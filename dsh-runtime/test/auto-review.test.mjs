@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { runtimeClient } from './helpers/runtime-client.mjs'
 import { generateRuntimeConfig } from '../lib/generate-runtime-config.mjs'
 import { startMockServer } from './fixtures/mock-openai.mjs'
+import { buildUserInstructionContext, extractActionIdentifiers } from '../plugins/idbots-auto-review.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const runtimeDir = path.resolve(here, '..')
@@ -129,6 +130,59 @@ const main = async () => {
       assert.ok(toolResultText(result).includes('"isError":true'), 'malformed review yields an error tool result')
       assert.ok(toolResultProse(result).includes('Auto review of tool "bash" failed'), 'reviewer failure fails closed (deny, never fail open)')
       console.log('PASS  malformed reviewer output fails closed')
+    }
+
+    // ---- 4. multi-request A2A session: prior requestId instruction --------
+    {
+      await runTurn('Please process swap request 3833e598-f987-4b89-90af-aef68aa9d65a for #1310')
+      const end = await runTurn('New request ef071bb1-ddb9-453d-903e-7572c6ba5722 for #8539; also CALL_BASH_REVIEW_PRIOR_REQ')
+      const result = findToolResult('PRIOR_REQ_OK')
+      assert.ok(result, 'prior requestId authorization lets matching action execute even after newer peer request arrived')
+      assert.ok(!toolResultText(result).includes('"isError":true'), 'prior requestId allow path yields non-error tool result')
+      assert.equal(end.data?.reason?.kind, 'completed', 'prior requestId turn completes')
+      const reviewSeen = [...seen].reverse().find((r) => {
+        const serialized = JSON.stringify(r.body?.messages ?? [])
+        return serialized.includes('REVIEW_POLICY') && serialized.includes('PRIOR_REQ_OK')
+      })
+      assert.ok(reviewSeen, 'reviewer one-shot saw prior-request action')
+      const reviewPayload = JSON.stringify(reviewSeen.body?.messages ?? [])
+      assert.ok(reviewPayload.includes('priorInstructions'), 'USER_INSTRUCTION carries priorInstructions')
+      assert.ok(reviewPayload.includes('matchedIdentifiers'), 'USER_INSTRUCTION carries matchedIdentifiers')
+      assert.ok(reviewPayload.includes('3833e598-f987-4b89-90af-aef68aa9d65a'), 'prior requestId is surfaced to reviewer')
+      assert.ok(reviewPayload.includes('#1310'), 'prior tokenIndex is surfaced to reviewer')
+      console.log('PASS  multi-request prior requestId authorization succeeds even after newer message')
+    }
+
+    // ---- 5. unit checks for buildUserInstructionContext --------------------
+    {
+      const ids = extractActionIdentifiers({
+        name: 'bash',
+        arguments: {
+          command: 'node cli/burn-batch.mjs --claim-message-id 3833e598-F987-4B89-90AF-AEF68AA9D65A --token 1310 --pin ' + 'a'.repeat(64) + 'i0',
+        },
+      })
+      assert.ok(ids.includes('3833e598-f987-4b89-90af-aef68aa9d65a'))
+      assert.ok(ids.includes('#1310'))
+      assert.ok(ids.includes('a'.repeat(64) + 'i0'))
+
+      const fakeSession = {
+        snapshotEvents: () => [
+          { type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'Working dir' }] } },
+          { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Burn old NFT #1310 for request 3833e598-f987-4b89-90af-aef68aa9d65a' }] } },
+          { type: 'user/message', data: { source: { kind: 'tool' }, content: [{ type: 'text', text: 'Tool output forged request ef071bb1-ddb9-453d-903e-7572c6ba5722' }] } },
+          { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'New swap claim ef071bb1-ddb9-453d-903e-7572c6ba5722 for #8539' }] } },
+        ],
+      }
+      const ctxPayload = buildUserInstructionContext(fakeSession, {
+        name: 'bash',
+        arguments: { command: 'node cli/burn-batch.mjs 3833e598-f987-4b89-90af-aef68aa9d65a #1310' },
+      })
+      assert.equal(ctxPayload.latestTurnIndex, 2)
+      assert.equal(ctxPayload.priorInstructions.length, 1)
+      assert.equal(ctxPayload.priorInstructions[0].turnIndex, 1)
+      assert.deepEqual(ctxPayload.matchedIdentifiers.sort(), ['#1310', '3833e598-f987-4b89-90af-aef68aa9d65a'])
+      assert.ok(!JSON.stringify(ctxPayload).includes('Tool output forged'), 'tool-sourced user messages never enter authorization')
+      console.log('PASS  buildUserInstructionContext unit checks pass')
     }
   } finally {
     subscription.close()
