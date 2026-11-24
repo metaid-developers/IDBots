@@ -41,6 +41,7 @@ import {
 import { listMvcFtAssets, type MvcFtAsset } from './mvcFtService';
 
 const METALET_HOST = 'https://www.metalet.space';
+const MANAPI_HOST = 'https://manapi.metaid.io';
 const MEMPOOL_HOST = 'https://mempool.space';
 const BLOCKCHAIR_HOST = 'https://api.blockchair.com';
 const NET = 'livenet';
@@ -104,11 +105,22 @@ export interface WalletTxVerifyResult {
   status: WalletTxStatus;
 }
 
+export interface MvcTxStatusInfo {
+  found: boolean;
+  confirmed?: boolean;
+  confirmations?: number;
+  blockHeight?: number;
+}
+
 export interface WalletTxStatusDeps {
   fetchMvcRawTxHex?: (txid: string) => Promise<string>;
   fetchMvcUtxoList?: (
     address: string,
   ) => Promise<Array<{ txid?: string; outIndex?: number; height?: number }>>;
+  fetchMvcNftUtxoList?: (
+    address: string,
+  ) => Promise<Array<{ txid?: string; txId?: string; outIndex?: number; txIndex?: number; height?: number }>>;
+  fetchMvcTxStatus?: (txid: string) => Promise<MvcTxStatusInfo | null>;
   fetchBtcTx?: (txid: string) => Promise<Record<string, unknown> | null>;
   fetchBtcTipHeight?: () => Promise<number | null>;
   fetchDogeTx?: (txid: string) => Promise<Record<string, unknown> | null>;
@@ -200,6 +212,77 @@ async function fetchMvcUtxoListDefault(address: string) {
     if (!flag) break;
   }
   return rows;
+}
+
+/** Walk the metalet v4 contract/nft/utxo-list pages for non-standard MetaContract NFT outputs. */
+async function fetchMvcNftUtxoListDefault(address: string) {
+  const rows: Array<{ txid?: string; txId?: string; outIndex?: number; txIndex?: number; height?: number }> = [];
+  let flag: string | undefined;
+  for (let page = 0; page < MAX_UTXO_PAGES; page++) {
+    const params = new URLSearchParams({ address, net: NET });
+    if (flag) params.set('flag', flag);
+    const response = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/contract/nft/utxo-list?${params}`);
+    const json = (await response.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        list?: Array<{ txid?: string; txId?: string; outIndex?: number; txIndex?: number; height?: number; flag?: string }>;
+      };
+    };
+    if (json.code !== 0 && json.code !== undefined) {
+      throw new Error(json.message || 'mvc contract nft utxo-list failed');
+    }
+    const list = json.data?.list ?? [];
+    if (list.length === 0) break;
+    for (const row of list) {
+      rows.push({
+        txid: row.txid ?? row.txId,
+        outIndex: row.outIndex ?? row.txIndex,
+        height: row.height,
+      });
+    }
+    const nextFlag = list[list.length - 1]?.flag;
+    if (!nextFlag || nextFlag === flag) break;
+    flag = nextFlag;
+  }
+  return rows;
+}
+
+/** Authoritative MVC tx status / block height cross-check via manapi `/api/tx/status`. */
+async function fetchMvcTxStatusDefault(txid: string): Promise<MvcTxStatusInfo | null> {
+  try {
+    const response = await fetch(`${MANAPI_HOST}/api/tx/status?chainName=mvc&txid=${encodeURIComponent(txid)}`);
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      code?: number;
+      data?: {
+        found?: boolean;
+        confirmations?: number;
+        height?: number;
+        blockHeight?: number;
+        txStatus?: string;
+      };
+    };
+    if (json.code !== 1 || !json.data) return null;
+    const found = Boolean(json.data.found);
+    if (!found) return { found: false };
+    const confirmations = Number(json.data.confirmations ?? 0);
+    const blockHeight = Number(json.data.height ?? json.data.blockHeight ?? 0);
+    const safeConfirmations = Number.isFinite(confirmations) ? Math.max(0, confirmations) : undefined;
+    const safeHeight = Number.isFinite(blockHeight) && blockHeight > 0 ? blockHeight : undefined;
+    const confirmed =
+      (safeConfirmations !== undefined && safeConfirmations > 0)
+      || safeHeight !== undefined
+      || String(json.data.txStatus ?? '').toLowerCase() === 'confirmed';
+    return {
+      found: true,
+      confirmed,
+      ...(safeConfirmations !== undefined ? { confirmations: safeConfirmations } : {}),
+      ...(safeHeight !== undefined ? { blockHeight: safeHeight } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function fetchBtcTxDefault(txid: string): Promise<Record<string, unknown> | null> {
@@ -320,8 +403,12 @@ export async function getWalletTxStatus(
     };
   }
 
-  // MVC: raw tx retrievable + receiver-utxo-list confirmation derivation.
+  // MVC: raw tx retrievable + receiver-utxo-list + contract/nft/utxo-list + manapi tx/status cross-check.
+  const isDefaultRuntime = !deps.fetchMvcRawTxHex && !deps.fetchMvcUtxoList;
   const fetchRaw = deps.fetchMvcRawTxHex ?? fetchMvcRawTxHexDefault;
+  const fetchMvcTxStatus = deps.fetchMvcTxStatus ?? (isDefaultRuntime ? fetchMvcTxStatusDefault : undefined);
+  const fetchMvcNftUtxos = deps.fetchMvcNftUtxoList ?? (isDefaultRuntime ? fetchMvcNftUtxoListDefault : undefined);
+
   const rawHex = String((await fetchRaw(txid)) || '');
   if (!rawHex) {
     return { chain, txid, found: false, outputs: [], evidence: 'not-found', explorerUrl: EXPLORER_URLS.mvc(txid) };
@@ -333,7 +420,48 @@ export async function getWalletTxStatus(
     scriptHex: out.scriptPubKeyHex,
   }));
 
+  const readTxStatusSafe = async (): Promise<MvcTxStatusInfo | null> => {
+    if (!fetchMvcTxStatus) return null;
+    try {
+      return await fetchMvcTxStatus(txid);
+    } catch {
+      return null;
+    }
+  };
+
   if (!receiver) {
+    const txStatus = await readTxStatusSafe();
+    if (txStatus?.found) {
+      const isConfirmed = Boolean(
+        txStatus.confirmed || (txStatus.confirmations ?? 0) > 0 || (txStatus.blockHeight ?? 0) > 0,
+      );
+      if (isConfirmed) {
+        return {
+          chain,
+          txid,
+          found: true,
+          confirmed: true,
+          ...(txStatus.blockHeight ? { blockHeight: txStatus.blockHeight } : {}),
+          ...(txStatus.confirmations != null ? { confirmations: txStatus.confirmations } : {}),
+          outputs,
+          evidence: 'block-source',
+          explorerUrl: EXPLORER_URLS.mvc(txid),
+        };
+      }
+      if (txStatus.confirmations === 0) {
+        return {
+          chain,
+          txid,
+          found: true,
+          confirmed: false,
+          confirmations: 0,
+          outputs,
+          evidence: 'block-source',
+          note: 'transaction is in mempool (0 confirmations) according to tx/status',
+          explorerUrl: EXPLORER_URLS.mvc(txid),
+        };
+      }
+    }
     return {
       chain,
       txid,
@@ -359,17 +487,92 @@ export async function getWalletTxStatus(
     }
   }
   if (matchedHeight != null) {
+    const txStatus = await readTxStatusSafe();
     return {
       chain,
       txid,
       found: true,
       confirmed: true,
       blockHeight: matchedHeight,
+      ...(txStatus?.found && txStatus.confirmations != null ? { confirmations: txStatus.confirmations } : {}),
       outputs,
       evidence: 'receiver-utxo-list',
       explorerUrl: EXPLORER_URLS.mvc(txid),
     };
   }
+
+  // Non-standard script outputs (e.g. MetaContract NFT/FT) do not appear in
+  // standard P2PKH utxo-list; check contract/nft/utxo-list when available.
+  if (fetchMvcNftUtxos) {
+    try {
+      const nftRows = await fetchMvcNftUtxos(receiver);
+      let nftHeight: number | null = null;
+      for (const row of nftRows) {
+        if (String(row.txid ?? row.txId ?? '').toLowerCase() !== txid) continue;
+        const outIdx = row.outIndex ?? row.txIndex;
+        if (outIdx != null && !outIndexes.has(Number(outIdx))) continue;
+        const height = Number(row.height ?? 0);
+        if (height > 0) {
+          nftHeight = height;
+          break;
+        }
+      }
+      if (nftHeight != null) {
+        const txStatus = await readTxStatusSafe();
+        return {
+          chain,
+          txid,
+          found: true,
+          confirmed: true,
+          blockHeight: nftHeight,
+          ...(txStatus?.found && txStatus.confirmations != null ? { confirmations: txStatus.confirmations } : {}),
+          outputs,
+          evidence: 'receiver-utxo-list',
+          note: 'matched non-standard contract NFT output in receiver contract utxo-list',
+          explorerUrl: EXPLORER_URLS.mvc(txid),
+        };
+      }
+    } catch {
+      // Fall through to tx/status cross-check
+    }
+  }
+
+  // Block-height / tx-status cross-check so confirmed non-standard scripts or
+  // spent-onward outputs never produce a false-negative "not confirmed".
+  const txStatus = await readTxStatusSafe();
+  if (txStatus?.found) {
+    const isConfirmed = Boolean(
+      txStatus.confirmed || (txStatus.confirmations ?? 0) > 0 || (txStatus.blockHeight ?? 0) > 0,
+    );
+    if (isConfirmed) {
+      return {
+        chain,
+        txid,
+        found: true,
+        confirmed: true,
+        ...(txStatus.blockHeight ? { blockHeight: txStatus.blockHeight } : {}),
+        ...(txStatus.confirmations != null ? { confirmations: txStatus.confirmations } : {}),
+        outputs,
+        evidence: 'block-source',
+        note: 'confirmed via tx/status block cross-check (standard P2PKH utxo-list had no unspent match, e.g. non-standard contract output or already spent onward)',
+        explorerUrl: EXPLORER_URLS.mvc(txid),
+      };
+    }
+    if (txStatus.confirmations === 0) {
+      return {
+        chain,
+        txid,
+        found: true,
+        confirmed: false,
+        confirmations: 0,
+        outputs,
+        evidence: 'block-source',
+        note: 'transaction is in mempool (0 confirmations) according to tx/status',
+        explorerUrl: EXPLORER_URLS.mvc(txid),
+      };
+    }
+  }
+
   return {
     chain,
     txid,

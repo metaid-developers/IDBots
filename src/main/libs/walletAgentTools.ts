@@ -561,8 +561,12 @@ function formatTxStatus(status: WalletTxStatus): string {
     return lines.join('\n');
   }
   const lines = [`Tx status (${status.chain}): FOUND.`];
+  const detailParts: string[] = [];
+  if (status.blockHeight) detailParts.push(`block ${status.blockHeight}`);
+  if (status.confirmations != null) detailParts.push(`${status.confirmations} confirmations`);
+  const detailSuffix = detailParts.length > 0 ? ` (${detailParts.join(', ')})` : '';
   const confirmedText = status.confirmed === true
-    ? `yes${status.blockHeight ? ` (block ${status.blockHeight}` : ''}${status.confirmations != null ? `, ${status.confirmations} confirmations` : ''}${status.blockHeight ? ')' : ''}`
+    ? `yes${detailSuffix}`
     : status.confirmed === false
       ? 'not confirmed yet'
       : 'unknown';

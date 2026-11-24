@@ -146,12 +146,22 @@ export async function pollVault({
   const { matched, foreign } = classifyVaultRows(rows, album);
 
   const confirmationsOf = async (row) => {
+    const hasChainTip = Number.isFinite(chainTipHeight) && chainTipHeight != null;
     if (confirmationsResolver) {
-      const confs = Number(await confirmationsResolver(row.txid));
-      return Number.isFinite(confs) ? Math.max(0, confs) : 0;
+      try {
+        const confs = Number(await confirmationsResolver(row.txid));
+        const safeConfs = Number.isFinite(confs) ? Math.max(0, confs) : 0;
+        if (safeConfs > 0) return safeConfs;
+      } catch {
+        // Fall through to block-height cross-check when chainTipHeight is available
+      }
+      if (row.height > 0 && hasChainTip && chainTipHeight >= row.height) {
+        return Math.max(0, chainTipHeight - row.height + 1);
+      }
+      return 0;
     }
     if (row.height < 0) return 0;
-    if (!Number.isFinite(chainTipHeight) || chainTipHeight == null) return MVP_CONFIRMATIONS; // test mode: mined = mature
+    if (!hasChainTip) return MVP_CONFIRMATIONS; // test mode: mined = mature
     return Math.max(0, chainTipHeight - row.height + 1);
   };
 

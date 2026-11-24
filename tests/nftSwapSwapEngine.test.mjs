@@ -848,3 +848,25 @@ test('full lifecycle in one run: detected → claimed → minted → sent → bu
     assert.equal(ledger.reconCounts().sent, 1);
   });
 });
+
+test('verifyDepositLive cross-checks chainTipHeight when fetchConfirmations lags at 0 or throws', async () => {
+  await withTempLedger('verify-deposit-height-crosscheck', async (ledger) => {
+    const { row, txid } = detect(ledger, 851);
+    const { deps } = makeDeps({
+      vaultRows: [vaultRow(txid, 851, { height: 199907 })],
+      overrides: {
+        fetchConfirmations: async () => 0,
+        fetchChainTipHeight: async () => 199909,
+      },
+    });
+    const claimed = await verifyAndClaim({
+      ledger,
+      album: ALBUM,
+      row,
+      claimantAddress: CLAIMANT,
+      deps,
+    });
+    assert.equal(claimed.state, 'claimed');
+    assert.equal(claimed.confirmations, 3);
+  });
+});
