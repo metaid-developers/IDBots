@@ -2911,7 +2911,7 @@ export function buildWalletAgentTools(deps: {
     'wallet_token_card',
     [
       'Fetch live token market data + THIS session MetaBot\'s current wallet balance and emit a native visual ```token-card bubble.',
-      'ALWAYS call this tool first whenever the user asks about a token or coin ($METAID, $MOON, $MSP, $BTC, $SPACE, $DOGE, any MRC-20 / ID-Coin / MVC FT) — even if external market skills are also installed — so the chat displays a clean visual Token Card instead of a plain-text number dump.',
+      'ALWAYS call this tool first whenever the user asks about a token or coin — with or without a leading $ (e.g. "MetaID", "$METAID", "MSP", "BTC", "SPACE", "DOGE", "ETH", "SOL", any MRC-20 / ID-Coin / MVC FT) — even if external market skills are also installed — so the chat displays a clean visual Token Card instead of a plain-text number dump.',
       'Mode selection (YOU decide based on user intent):',
       '- mode="simple": use when the user casually mentions a token, asks "how much is $X?", checks 24h gain/loss, or asks how much $X their Bot wallet holds (displays Ticker, current price, 24h change, and Bot wallet balance).',
       '- mode="detailed": use when the user asks for full market overview / 行情概览 / details, floor price vs market spread, market cap, trading volume, holder/follower counts, or supply/mint status (displays full Modular Bento card + quick-action chips).',

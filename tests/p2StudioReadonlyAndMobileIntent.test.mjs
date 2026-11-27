@@ -406,3 +406,35 @@ test('Option 3: <browser_guide> and motion-video guidance are gated by turn inte
   assert.ok(videoFiltered.includes('search_preference_comparisons'), 'video turn keeps motion-video preference block');
   assert.ok(!videoFiltered.includes('<motion_video_guide>'), 'wrapper tags are stripped before prompt injection');
 });
+
+test('Mobile financial intent expands on bare-ticker prices, NFTs/goods, and asset bridges without breaking MetaWeb-only queries', () => {
+  const financialPositivePrompts = [
+    '再帮我查一下MetaID的价格。',
+    'ETH现在多少钱？',
+    '把 0.01 BTC 跨到 MVC',
+    '查一下 ab_demo_123 进度',
+    '看看 MetaBot Avatar 官方系列有什么在卖',
+    '查一下我的数字藏品',
+    '帮我看看 MetaID 的盘口和买单',
+  ];
+  for (const prompt of financialPositivePrompts) {
+    const expanded = toolRegistry.resolveMobileToolExpansions([], prompt);
+    assert.ok(
+      expanded.includes('financial'),
+      `expected mobile regex fallback to expand financial for "${prompt}", got [${expanded.join(', ')}]`,
+    );
+  }
+
+  for (const metawebOnlyPrompt of ['什么是 MetaID 协议？', '搜索 MetaWeb 上的一个协议']) {
+    const expanded = toolRegistry.resolveMobileToolExpansions([], metawebOnlyPrompt);
+    assert.equal(
+      expanded.includes('financial'),
+      false,
+      `expected "${metawebOnlyPrompt}" NOT to expand financial, got [${expanded.join(', ')}]`,
+    );
+  }
+
+  assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.financial, /with or without `\$/);
+  assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.financial, /asset bridge/i);
+  assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.metaweb, /MetaID的价格/);
+});

@@ -13,6 +13,7 @@ export function buildMobileModePrompt(
   const mobileStyle = '**Mobile conversation style.** Lead with the answer or outcome. For ordinary chat and quick questions, use one to three short paragraphs and no headings. Use a short list only for real choices or steps. Avoid long reports, implementation narratives, tool names, internal jargon, and absolute cloud paths unless the owner asks for them. Ask at most one focused question when essential information is missing; otherwise make reasonable progress. Never open with a bare acknowledgment such as "收到", "好的", or "Got it".';
   const mobileTools = '**Tools and skills.** Use the smallest sufficient tool set; a normal question usually needs no tool. Do not inventory tools or skills for the owner and do not invoke a skill merely because it exists. Use an enabled skill only when it directly serves the request. Ordinary web information belongs in web_search / web_fetch; browser automation is only for an explicit browser task and only when that capability is available. Never offer desktop control or claim to have used an unavailable tool. Tool execution happens in the cloud workspace, and generated files live there too.';
   const mobilePresentation = '**Mobile presentation.** There is only a phone conversation surface, not a side projector or a desktop workspace selector. Do not mention left/right panes, a big screen, a projector, or desktop-only navigation. Do not create HTML for a simple answer. When a real file or on-chain artifact is the deliverable, provide a concise mobile-openable link using the app\'s supported file link or full MetaWeb URI form; never invent a preview URL or hide an on-chain identifier behind vague link text.';
+  const mobileCards = '**Visual cards on phone screens (prefer cards over long text).** Mobile chat natively renders interactive protocol cards (```token-card, ```ft-*-card, ```asset-bridge-card, ```nft-*-card, ```pay-card, ```escrow-card). On a small phone screen, prefer calling a card-emitting host tool (whenever available for token prices/markets/orders/portfolios, NFTs/digital goods, or cross-chain asset bridges) instead of writing long text dumps, Markdown tables, or routing through web_search / CLI text scripts. When a tool returns a protocol card fenced block, preserve it verbatim in your reply and keep any accompanying prose to one or two short sentences without repeating the card\'s numbers.';
 
   if (!includeShared) {
     return [
@@ -27,6 +28,8 @@ export function buildMobileModePrompt(
       mobileTools,
       '',
       mobilePresentation,
+      '',
+      mobileCards,
       '',
       '**Mobile continuity.** Use `conversation_search` for other sessions. After a connection interruption, verify uncertain work instead of claiming it succeeded.',
     ].join('\n');
@@ -52,6 +55,8 @@ export function buildMobileModePrompt(
     mobileTools,
     '',
     mobilePresentation,
+    '',
+    mobileCards,
     '',
     `${buildOwnerRecallRule()} Use conversation_search for other sessions. After a connection interruption, verify uncertain work instead of claiming it succeeded. Payments, public publishing, private messages, skill installation, and other consequential actions still require the owner\'s explicit bounded approval.`,
   ].join('\n');
