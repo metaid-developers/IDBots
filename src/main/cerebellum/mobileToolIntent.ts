@@ -72,19 +72,24 @@ export const CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS: Record<MobileToolExpansio
     'Metaprotocol definitions, or prediction ledger records? False for casual talk or ordinary ' +
     'work/coding tasks.',
   financial:
-    'Does the user message at `current_message` explicitly ask to check wallet balances, look up ' +
-    'token/coin prices or market overviews ($TICKER, MRC-20, ID-Coin, MVC FT, BTC, SPACE, DOGE), ' +
-    'transfer tokens/BTC/NFTs, trade goods/MRC-721/MRC-20/NFTs, handle payments/ME charges/multisig PSBTs, ' +
-    'or inspect on-chain financial assets? False for unrelated casual chat.',
+    'Does the user message at `current_message` explicitly ask to look up token/coin prices, ' +
+    'market overviews, order books, or multi-rail quotes (with or without `$`, e.g. MetaID, $METAID, ' +
+    'MSP, BTC, WBTC, SPACE, DOGE, ETH, MRC-20, ID-Coin, MVC FT), check wallet balances/portfolios, ' +
+    'prepare or check cross-chain asset bridges (BTC <-> WBTC, MRC-20 <-> MVC, Octopus bridge, ab_* jobs), ' +
+    'browse/buy/sell/mint/transfer NFTs, MRC-721 collections, or digital goods (floor price, listings, ' +
+    'offers, inquiries, Avatar swaps), or handle payments/ME charges/multisig PSBTs? ' +
+    'True even when a token name like MetaID appears without `$` in a price/market/trade/bridge query; ' +
+    'false for unrelated casual chat.',
   social:
     'Does the user message at `current_message` explicitly ask to publish or send an on-chain ' +
     'social post (buzz, note, Q&A, log, omni cast), like/comment on a pin, or send a private/group ' +
     'chat message to another bot/user? False when only discussing news, trends, or replying directly.',
   metaweb:
     'Does the user message at `current_message` explicitly ask to search, browse, or query on-chain ' +
-    'MetaWeb / AI-Internet content (posts, pins, MetaID profiles, online bots/services, on-chain ' +
+    'MetaWeb / AI-Internet content (posts, pins, MetaID identity profiles, online bots/services, on-chain ' +
     'Q&A, MetaApps, or MetaID protocols)? False for general web search, HTTP/API programming talk, ' +
-    'or casual chat.',
+    'token/coin price, market, trading, or asset-bridge queries (for example "MetaID的价格" belongs to ' +
+    'financial, not metaweb), or casual chat.',
   orchestration:
     'Does the user message at `current_message` explicitly ask to create or manage persistent ' +
     'tasks or long-term tasks, schedule recurring jobs, delegate work to Worker Bots or subagents, ' +

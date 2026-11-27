@@ -478,6 +478,10 @@ test('wallet_token_card tool, Studio/Mobile governance, prompt contracts, and tu
   assert.ok(tickerExpansions.includes('financial'));
   assert.equal(isMobileToolVisible('wallet_token_card', tickerExpansions), true);
 
+  const bareTickerExpansions = resolveMobileToolExpansions(undefined, '再帮我查一下MetaID的价格。');
+  assert.ok(bareTickerExpansions.includes('financial'));
+  assert.equal(isMobileToolVisible('wallet_token_card', bareTickerExpansions), true);
+
   const overviewExpansions = resolveMobileToolExpansions(undefined, '帮我看下 MSP 的地板价和市值行情');
   assert.ok(overviewExpansions.includes('financial'));
   const casualExpansions = resolveMobileToolExpansions(
@@ -497,6 +501,19 @@ test('wallet_token_card tool, Studio/Mobile governance, prompt contracts, and tu
   assert.ok(ownerPrompt.includes('```token-card'));
   assert.ok(ownerPrompt.includes('wallet_token_card'));
   assert.ok(buildProjectorModePrompt().includes('```token-card'));
+
+  const mobileOwnerPrompt = buildOwnerInteractionPrompt({
+    surface: 'mobile_cloud',
+    presentation: 'mobile_phone',
+    hasOwnerUpdate: true,
+    hasProjector: false,
+    hasDesktopBrowser: false,
+    hasWebSearch: true,
+    mobileExpansions: bareTickerExpansions,
+  });
+  assert.ok(mobileOwnerPrompt.includes('wallet_token_card'));
+  assert.ok(mobileOwnerPrompt.includes('```token-card'));
+  assert.match(mobileOwnerPrompt, /MetaID/);
 
   // 3. Host tool execution & turn-end backstop
   const mockControl: WalletToolsControl = {

@@ -17,6 +17,9 @@ const {
   buildMobileTwinProductPrimerSection,
   buildMobileWelcomeGuidePrompt,
 } = require('../src/main/libs/mobileModePrompt.ts') as typeof import('../src/main/libs/mobileModePrompt.ts');
+const {
+  buildOwnerInteractionPrompt,
+} = require('../src/main/libs/ownerInteractionPrompt.ts') as typeof import('../src/main/libs/ownerInteractionPrompt.ts');
 Module._load = originalLoad;
 
 const runnerSource = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
@@ -61,4 +64,41 @@ test('mobile mode replaces Studio and projector prompts for both new and continu
   assert.match(runnerSource, /assistantOwnerChatForTurn = this\.isAssistantModeOwnerChatSession\(sessionId\)\s*\|\| this\.isMobileOwnerChatSession\(sessionId\)/);
   assert.match(mainSource, /const greetingPrompt = isServerMode\(\)/);
   assert.match(mainSource, /The user just opened IDBots on mobile for the first time/);
+});
+
+test('mobile mode and owner-interaction prompts prioritize native visual cards over text dumps on phone screens', () => {
+  const prompt = buildMobileModePrompt({ includeSharedOwnerRules: false });
+  assert.match(prompt, /Visual cards on phone screens/);
+  assert.match(prompt, /token-card/);
+  assert.match(prompt, /ft-\*-card/);
+  assert.match(prompt, /asset-bridge-card/);
+  assert.match(prompt, /nft-\*-card/);
+  assert.doesNotMatch(prompt, /projection_begin|bot_browser_preview_local|right projector|left chat|## Projector Mode|HTML visual reports|Embedded MetaApps/);
+
+  const expandedOwner = buildOwnerInteractionPrompt({
+    surface: 'mobile_cloud',
+    presentation: 'mobile_phone',
+    hasOwnerUpdate: true,
+    hasProjector: false,
+    hasDesktopBrowser: false,
+    hasWebSearch: true,
+    mobileExpansions: ['financial'],
+  });
+  assert.match(expandedOwner, /with or without a leading `\$`/);
+  assert.match(expandedOwner, /wallet_token_card/);
+  assert.match(expandedOwner, /asset_bridge_quote/);
+  assert.match(expandedOwner, /goods_market_summary/);
+  assert.match(expandedOwner, /goods_market_search/);
+  assert.match(expandedOwner, /nft_swap_order_status/);
+
+  const slimOwner = buildOwnerInteractionPrompt({
+    surface: 'mobile_cloud',
+    presentation: 'mobile_phone',
+    hasOwnerUpdate: true,
+    hasProjector: false,
+    hasDesktopBrowser: false,
+    hasWebSearch: true,
+    mobileExpansions: [],
+  });
+  assert.doesNotMatch(slimOwner, /wallet_token_card|goods_market_summary/);
 });
