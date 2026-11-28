@@ -33,6 +33,43 @@ describe('mobile chat projection', () => {
     assert.deepEqual(mobile.filter((entry) => entry.role !== 'user').map((entry) => entry.id), desktopIds);
   });
 
+  it('hides historical turn-ack bubbles whose stored text is leaked reasoning, keeps cleaned and legit acks', () => {
+    const reasoningOnly = 'We need answer in Chinese, acknowledge naming, no substance? It\'s a request to name assistant.';
+    const views = projectChatMessages([
+      message('u1', 'user', '你名字就叫小新吧。'),
+      message('ack', 'assistant', reasoningOnly, { turnAckReply: true, isFinal: true }),
+      message('answer', 'assistant', '小新，记住了。'),
+    ]);
+    assert.deepEqual(views.map((entry) => entry.id), ['u1', 'answer']);
+
+    // A leaked reasoning prefix with a real reply after it projects the cleaned reply.
+    const withReply = projectChatMessages([
+      message('u1', 'user', '你名字就叫小新吧。'),
+      message('ack', 'assistant', `${reasoningOnly} 好的，以后我就叫小新了。`, { turnAckReply: true, isFinal: true }),
+    ]);
+    assert.deepEqual(withReply.map((entry) => [entry.id, entry.text]), [
+      ['u1', '你名字就叫小新吧。'],
+      ['ack', '好的，以后我就叫小新了。'],
+    ]);
+
+    // A legit Chinese ack row is kept as-is.
+    const legit = projectChatMessages([
+      message('u1', 'user', '你名字就叫小新吧。'),
+      message('ack', 'assistant', '好的，我记住了。', { turnAckReply: true, isFinal: true }),
+    ]);
+    assert.deepEqual(legit.map((entry) => entry.id), ['u1', 'ack']);
+    assert.equal(legit[1]?.text, '好的，我记住了。');
+
+    // An ordinary English assistant reply (no turnAckReply tag) to a Chinese
+    // user is never judged by the ack guard.
+    const ordinary = projectChatMessages([
+      message('u1', 'user', '你名字就叫小新吧。'),
+      message('answer', 'assistant', 'I renamed myself as requested.'),
+    ]);
+    assert.deepEqual(ordinary.map((entry) => entry.id), ['u1', 'answer']);
+    assert.equal(ordinary[1]?.text, 'I renamed myself as requested.');
+  });
+
   it('strips think tags and never creates an empty Assistant bubble', () => {
     const views = projectChatMessages([
       message('a1', 'assistant', '<think>private</think>Visible answer'),

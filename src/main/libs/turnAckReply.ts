@@ -47,7 +47,97 @@ const TURN_ACK_GENRE_MARKERS = [
   'which means',
   'acknowledging something',
   'translates as',
+  'same language',
+  'status line',
+  'no substance',
+  'must not answer',
+  'state facts',
+  'these rules',
+  'first chat',
 ] as const;
+
+/**
+ * Chain-of-thought the thinking-disabled relay model writes INLINE in
+ * `content` before the real reply (2026-11-28 inline-reasoning leak: the
+ * openai-compat resolver never sees it as reasoning_content, so the
+ * promotedFromReasoning rejection never fires). The opening shapes are
+ * deliberation about the task or these rules — never a reply addressed to
+ * the user. Deliberately narrow: ordinary reply openers like "Let me…",
+ * "I'll…", "I need a minute…", "Okay, I'll check…" must keep passing.
+ */
+const LEAKED_REASONING_OPENING_RE =
+  /^(?:so,?\s+|okay,?\s+|ok,?\s+)?(?:we\s+(?:need|should|must|have\s+to|are\s+asked|can(?:'|no)t)\b|need\s+(?:to\s+)?(?:respond|reply|answer|acknowledge|write|output|produce|keep|say|be|same)\b|must\s+(?:not\s+)?(?:respond|reply|answer|acknowledge|write|output|state|say|be)\b|the\s+(?:user|owner)\b|(?:user|owner)\s+(?:wants|asks|asked|said|says|is|wrote|requests)\b|it'?s\s+(?:a|an)\s+(?:request|greeting|question|ask)\b|this\s+is\s+(?:a|an)\s+(?:request|greeting|question)\b|(?:respond|reply|answer|output)\s+(?:in|with|only)\b)/i;
+
+/**
+ * Cut the model-visible think-tag scaffold: anything before the LAST closing
+ * tag was reasoning (an orphan close tag included), and anything after an
+ * unclosed opening tag is reasoning to the end. Pure: no tags → unchanged.
+ */
+export function stripThinkTags(raw: string): string {
+  let text = raw ?? '';
+  const closeRe = /<\/think(?:ing)?\s*>/gi;
+  let lastCloseEnd = -1;
+  for (const match of text.matchAll(closeRe)) {
+    lastCloseEnd = (match.index ?? 0) + match[0].length;
+  }
+  if (lastCloseEnd >= 0) text = text.slice(lastCloseEnd);
+  const openMatch = /<think(?:ing)?\s*>/i.exec(text);
+  if (openMatch) text = text.slice(0, openMatch.index);
+  return text;
+}
+
+/** Normalized probe shape shared by the genre/opening guards. */
+function normalizeLeakProbe(text: string): string {
+  return (text ?? '')
+    .replace(/^[\s"'`«»“”‘’「」『』]+/, '')
+    .replace(/[‘’]/g, "'")
+    .toLowerCase();
+}
+
+/**
+ * True when the text reads as leaked chain-of-thought ABOUT the reply — a
+ * deliberation opening (LEAKED_REASONING_OPENING_RE) or a genre marker
+ * anywhere in the text. Subsumes the 2026-10-23 `startsWith('the user')`
+ * check.
+ */
+export function looksLikeLeakedReasoning(text: string): boolean {
+  const probe = normalizeLeakProbe(text);
+  if (!probe) return false;
+  if (LEAKED_REASONING_OPENING_RE.test(probe)) return true;
+  for (const marker of TURN_ACK_GENRE_MARKERS) {
+    if (probe.includes(marker)) return true;
+  }
+  return false;
+}
+
+/**
+ * Strip an inline-reasoning prefix ahead of the real reply (2026-11-28 leak:
+ * the model writes its English deliberation first, then the CJK ack it was
+ * asked for). Only a CJK user turn qualifies, and only when a substantial
+ * Latin run precedes the first CJK character — 4+ Latin words, so a short
+ * "OK，我先看看" / "BP 我来改" opener survives. The cut lands on the last
+ * sentence boundary inside the prefix; if the remainder STILL opens as
+ * deliberation ("So respond with 好的…"), it is cut at its first CJK char.
+ */
+export function stripLeakedReasoningPrefix(text: string, userText: string): string {
+  if (!containsCjk(userText) || !containsCjk(text)) return text;
+  const firstCjk = text.search(CJK_SCRIPT_RE);
+  if (firstCjk <= 0) return text;
+  const prefix = text.slice(0, firstCjk);
+  const latinWords = prefix.match(/[A-Za-z][A-Za-z'’-]*/g) ?? [];
+  if (latinWords.length < 4) return text;
+  let boundary = -1;
+  for (const stop of ['.', '!', '?', '。', '！', '？', '\n', ':', '：']) {
+    boundary = Math.max(boundary, prefix.lastIndexOf(stop));
+  }
+  const cut = boundary >= 0 ? boundary + 1 : firstCjk;
+  let out = text.slice(cut).trimStart();
+  if (LEAKED_REASONING_OPENING_RE.test(normalizeLeakProbe(out))) {
+    const outFirstCjk = out.search(CJK_SCRIPT_RE);
+    if (outFirstCjk > 0) out = out.slice(outFirstCjk);
+  }
+  return out;
+}
 
 /** Input cap for the user-text slice sent to the ack model. */
 const TURN_ACK_USER_TEXT_MAX_CHARS = 1200;
@@ -101,6 +191,7 @@ export function buildTurnAckReplyMessages(
         '- NEVER answer the user\'s question or state any fact, opinion, guess, or conclusion about its content — not even when the question looks simple. You write without the conversation context, memory, or the current date/time, so any substantive claim can contradict the real reply that follows.',
         'Rules: 1-2 sentences, under 40 words. Same language as the user message. Do not solve the task or promise deadlines. No markdown, lists, quotes, emoji. Output only the finished text — never your thinking or reasoning about these rules.',
         "Never describe, analyze, translate, or quote the user's message; never mention what language it is in.",
+        'Start directly with the reply itself: the very first word is already addressed to the user — never a note about what you need to do, which language to use, or these rules.',
       ].join('\n'),
     },
     {
@@ -298,23 +389,32 @@ export function buildDeterministicTurnAckOpening(userText: string): string {
  * Two deterministic rejections return '' BEFORE the length cap so the caller
  * shows NO first sentence rather than a bad one (the activity indicator keeps
  * covering the wait; a leaked-reasoning or wrong-language bubble is worse):
- *  - genre guard: the ack reads as meta-analysis about the message (starts
- *    with "The user" or contains one of TURN_ACK_GENRE_MARKERS);
+ *  - genre guard: the ack reads as meta-analysis about the message (a
+ *    leaked-reasoning opening or one of TURN_ACK_GENRE_MARKERS);
  *  - language guard: the user wrote CJK but the ack contains no CJK at all.
  * Anything else falls through to the plain sanitizer unchanged.
+ *
+ * 2026-11-28 inline-reasoning leak: the thinking-disabled relay model writes
+ * its chain-of-thought INLINE in content ahead of the real reply ("We need
+ * answer in Chinese, … assistant. 好的，以后我就叫小新了…"), so neither the
+ * promotedFromReasoning rejection nor the raw-text guards fire — the CJK
+ * language guard passed on the raw text (the reply half was Chinese) and the
+ * 160-char sentence-boundary cut then landed at the end of the English
+ * reasoning, storing an English-only bubble. The pipeline now strips think
+ * tags first, then the leaked-reasoning prefix (stripLeakedReasoningPrefix)
+ * so the guards and the cap judge the REPLY, and the language guard re-checks
+ * the final post-cap text.
  */
 export function sanitizeTurnAckReplyForInput(raw: string, userText: string): string {
-  const probe = (raw ?? '')
-    .replace(/^[\s"'`«»“”‘’「」『』]+/, '')
-    .replace(/[\u2018\u2019]/g, "'")
-    .toLowerCase();
+  const userIsCjk = containsCjk(userText ?? '');
+  let text = stripThinkTags(raw ?? '');
+  if (userIsCjk) text = stripLeakedReasoningPrefix(text, userText ?? '');
+  const probe = normalizeLeakProbe(text);
   if (!probe) return '';
-  if (probe.startsWith('the user')) return '';
-  for (const marker of TURN_ACK_GENRE_MARKERS) {
-    if (probe.includes(marker)) return '';
-  }
-  if (containsCjk(userText ?? '') && !containsCjk(raw ?? '')) return '';
-  return sanitizeTurnAckReply(raw);
+  if (looksLikeLeakedReasoning(text)) return '';
+  const out = sanitizeTurnAckReply(text);
+  if (userIsCjk && !containsCjk(out)) return '';
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +462,7 @@ export function buildTurnStatusGoalMessages(
         '- NEVER answer the message, state facts, or promise outcomes; you see no conversation context, so any substantive claim can contradict the real work that follows.',
         '- NEVER restate the user\'s sentence; compress it into the intent. Never analyze it, never mention what language it is in.',
         'Rules: ONE clause only — under 14 characters for CJK, under 8 words otherwise. Same language as the user message. No quotes, markdown, emoji, or ending punctuation. Output only the finished line — never your thinking about these rules.',
+        'Start directly with the status line itself — never a note about what you need to do or these rules.',
       ].join('\n'),
     },
     {
@@ -392,15 +493,25 @@ export function sanitizeTurnStatusGoal(raw: string): string {
  * meta-analysis about the message ("The user wants...") and wrong-language
  * output (CJK user, non-CJK phrase) are both worse than no headline, so they
  * return '' and the indicator keeps its generic phrase pool.
+ *
+ * 2026-11-28 inline-reasoning leak: same shape as the ack — the model writes
+ * its deliberation inline before the real status line ("We need answer only
+ * status line in Chinese. 正在为助手改名"), the raw-text guards passed on
+ * the mixed text, and the 30-char truncation then kept only the English
+ * reasoning as the indicator headline. Think tags and the leaked-reasoning
+ * prefix are stripped first, and the language guard re-checks the final
+ * post-truncation text.
  */
 export function sanitizeTurnStatusGoalForInput(raw: string, userText: string): string {
-  const probe = (raw ?? '')
-    .replace(/^[\s"'`«»“”‘’「」『』]+/, '')
-    .toLowerCase();
+  const userIsCjk = containsCjk(userText ?? '');
+  let text = stripThinkTags(raw ?? '');
+  if (userIsCjk) text = stripLeakedReasoningPrefix(text, userText ?? '');
+  const probe = normalizeLeakProbe(text);
   if (!probe) return '';
-  if (probe.startsWith('the user')) return '';
-  if (containsCjk(userText ?? '') && !containsCjk(raw ?? '')) return '';
-  return sanitizeTurnStatusGoal(raw);
+  if (looksLikeLeakedReasoning(text)) return '';
+  const out = sanitizeTurnStatusGoal(text);
+  if (userIsCjk && !containsCjk(out)) return '';
+  return out;
 }
 
 // ---------------------------------------------------------------------------

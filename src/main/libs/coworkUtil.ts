@@ -1363,6 +1363,11 @@ export function setTurnAckReplyBrainProvider(provider: (() => MetabotBrainOption
   turnAckReplyBrainProvider = provider;
 }
 
+/** Reasoning surfaced as the answer: 'reasoning' (openai-compat/Responses) or 'reasoning-fallback' (Anthropic wire, assembleAnthropicResult). */
+function isReasoningPromotedReply(metadata: { contentBlockTypes?: string[] } | null | undefined): boolean {
+  return metadata?.contentBlockTypes?.some((type) => type === 'reasoning' || type === 'reasoning-fallback') ?? false;
+}
+
 /**
  * One-shot LLM acknowledgment for a turn (first-response latency). Mirrors
  * generateSessionTitle: a direct cognitive-layer call — no kernel spawn, no
@@ -1431,7 +1436,7 @@ export async function generateTurnAckReply(userText: string, sessionTitle?: stri
     // the ack bubble. Reject reasoning-promoted content and length-truncated
     // completions outright; the runner retries once instead of showing them.
     const metadata = result.responseMetadata;
-    const promotedFromReasoning = metadata?.contentBlockTypes?.includes('reasoning') ?? false;
+    const promotedFromReasoning = isReasoningPromotedReply(metadata);
     if (promotedFromReasoning || metadata?.stopReason === 'length') {
       console.info(
         '[turnAck] dropped LLM ack reply:',
@@ -1488,7 +1493,7 @@ export async function generateOwnerWaitUpdate(input: OwnerWaitUpdateInput): Prom
       }
     );
     const metadata = result.responseMetadata;
-    const promotedFromReasoning = metadata?.contentBlockTypes?.includes('reasoning') ?? false;
+    const promotedFromReasoning = isReasoningPromotedReply(metadata);
     if (promotedFromReasoning || metadata?.stopReason === 'length') {
       console.info(
         '[ownerWait] dropped LLM wait update:',
@@ -1544,7 +1549,7 @@ export async function generateStudioWaitReassurance(
       }
     );
     const metadata = result.responseMetadata;
-    const promotedFromReasoning = metadata?.contentBlockTypes?.includes('reasoning') ?? false;
+    const promotedFromReasoning = isReasoningPromotedReply(metadata);
     if (promotedFromReasoning || metadata?.stopReason === 'length') {
       console.info(
         '[studioWait] dropped LLM waiting reassurance:',
@@ -1603,7 +1608,7 @@ export async function generateTurnStatusGoal(userText: string, sessionTitle?: st
       }
     );
     const metadata = result.responseMetadata;
-    const promotedFromReasoning = metadata?.contentBlockTypes?.includes('reasoning') ?? false;
+    const promotedFromReasoning = isReasoningPromotedReply(metadata);
     if (promotedFromReasoning || metadata?.stopReason === 'length') {
       console.info(
         '[turnStatusGoal] dropped LLM status goal:',

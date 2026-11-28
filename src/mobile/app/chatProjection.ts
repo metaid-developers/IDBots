@@ -6,6 +6,7 @@ import {
   getVisibleAssistantItems,
 } from '@/services/coworkConversationProjection';
 import { quotaKindFromErrorText } from './quotaCodes';
+import { sanitizeTurnAckReplyForInput } from '../../main/libs/turnAckReply';
 
 export type ChatDiagnosticKind =
   | 'compaction'
@@ -179,7 +180,18 @@ export function projectChatMessages(messages: CoworkMessage[]): ChatMessageView[
         ? (message.content.startsWith('Error:') || message.metadata?.isError ? 'error' : 'system')
         : 'assistant';
       const view = projectMessage(message, role);
-      if (view) views.push(view);
+      if (!view) continue;
+      // 2026-11-28 inline-reasoning leak: historical turn-ack bubbles already
+      // stored with the model's English deliberation inline are re-judged
+      // against the turn's user text — cleaned when the real reply survives,
+      // hidden when nothing usable remains. Only turnAckReply rows are
+      // judged; ordinary assistant replies project unchanged.
+      if (role === 'assistant' && message.metadata?.turnAckReply === true) {
+        const cleaned = sanitizeTurnAckReplyForInput(view.text, turn.userMessage?.content ?? '');
+        if (!cleaned) continue;
+        view.text = cleaned;
+      }
+      views.push(view);
     }
   }
   return views;
