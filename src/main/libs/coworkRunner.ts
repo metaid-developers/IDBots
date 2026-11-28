@@ -300,6 +300,7 @@ import {
   buildMobilePageAgentTools,
   type MobilePageAgentToolsControl,
 } from './mobilePageAgentTools';
+import { buildMobileMediaAgentTools } from './mobileMediaAgentTools';
 import {
   buildSocialRecallAgentTools,
   type SocialRecallControl,
@@ -17221,7 +17222,11 @@ export class CoworkRunner extends EventEmitter {
     // re-checked here as the second gate).
     if (this.mobilePage && isServerMode()) {
       memoryTools.push(
-        ...buildMobilePageAgentTools({ tool, control: this.mobilePage })
+        ...buildMobilePageAgentTools({ tool, control: this.mobilePage }),
+        // Inline media cards ride the same control (gateway context +
+        // realpath): mobile_show_media validates workspace files and returns
+        // the mobile-media-card fence the phone renders as a media bubble.
+        ...buildMobileMediaAgentTools({ tool, control: this.mobilePage })
       );
     }
     // On-chain social post search (MetaSo social recall) is registered for

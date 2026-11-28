@@ -5,8 +5,11 @@ import TokenSuiteSegmentCard from '@/components/chat/TokenSuiteSegmentCard';
 import {
   hasStandaloneTokenCardSegment,
   splitTokenCardMessageSegments,
+  type TokenCardMessageSegment,
 } from '@/components/chat/tokenCardSyntax';
 import MobileArtifactPreview from '../components/MobileArtifactPreview';
+import { MobileMediaCard, MediaCardStreamingPlaceholder } from '../components/media/MobileMediaCard';
+import { hasMediaCardSegment, splitMediaCardSegments } from '../chat/mediaCardSegments';
 import CoworkPermissionPanel from '@/components/cowork/CoworkPermissionPanel';
 import { AssistantActivityIndicator } from '@/components/cowork/AssistantActivityIndicator';
 import { coworkAttachmentAdmission } from '@/components/cowork/coworkComposerAttachments';
@@ -558,6 +561,94 @@ function AssistantMessageRow({ message, onOpenFile, onOpenUri, onStreamingAdvanc
       onStreamingAdvance?.();
     }
   }, [displayedText, message.streaming, onStreamingAdvance]);
+  const mediaSegments = splitMediaCardSegments(displayedText, {
+    isStreaming: Boolean(message.streaming),
+  });
+  if (hasMediaCardSegment(mediaSegments)) {
+    // Media fences split FIRST; each markdown chunk then goes through the
+    // token-card splitting so text bubbles, token cards and media bubbles
+    // interleave in order.
+    type Unit =
+      | { unit: 'markdown'; content: string }
+      | { unit: 'token'; seg: Exclude<TokenCardMessageSegment, { kind: 'markdown' }> }
+      | { unit: 'media'; seg: Extract<(typeof mediaSegments)[number], { kind: 'media' }> }
+      | { unit: 'media-streaming' };
+    const units: Unit[] = [];
+    for (const mediaSeg of mediaSegments) {
+      if (mediaSeg.kind === 'media') {
+        units.push({ unit: 'media', seg: mediaSeg });
+      } else if (mediaSeg.kind === 'media-streaming') {
+        units.push({ unit: 'media-streaming' });
+      } else {
+        for (const tokenSeg of splitTokenCardMessageSegments(mediaSeg.content, { isStreaming: Boolean(message.streaming) })) {
+          if (tokenSeg.kind === 'markdown') units.push({ unit: 'markdown', content: tokenSeg.content });
+          else units.push({ unit: 'token', seg: tokenSeg });
+        }
+      }
+    }
+    let lastMarkdownIdx = -1;
+    units.forEach((entry, idx) => {
+      if (entry.unit === 'markdown') lastMarkdownIdx = idx;
+    });
+    return (
+      <div className="flex flex-col items-start gap-2">
+        {units.map((entry, unitIdx) => {
+          if (entry.unit === 'media') {
+            return (
+              <div key={`mm-${unitIdx}`} className="twin-message flex w-full justify-start" data-standalone-media-bubble="true">
+                <MobileMediaCard data={entry.seg.data} />
+              </div>
+            );
+          }
+          if (entry.unit === 'media-streaming') {
+            return (
+              <div key={`mms-${unitIdx}`} className="twin-message flex w-full justify-start" data-standalone-media-bubble="true">
+                <MediaCardStreamingPlaceholder />
+              </div>
+            );
+          }
+          if (entry.unit === 'token') {
+            return (
+              <div
+                key={`ts-${entry.seg.kind}-${unitIdx}`}
+                data-standalone-token-bubble="true"
+                data-standalone-card-kind={entry.seg.kind}
+                className={
+                  entry.seg.kind === 'nft-card-group'
+                    ? 'twin-message flex w-full max-w-full justify-start'
+                    : 'twin-message flex w-full max-w-[364px] justify-start'
+                }
+              >
+                <TokenSuiteSegmentCard segment={entry.seg} />
+              </div>
+            );
+          }
+          const cursorHere = Boolean(message.streaming) && unitIdx === lastMarkdownIdx;
+          return (
+            <div key={`md-${unitIdx}`} className="twin-message flex justify-start">
+              <div className="twin-message-assistant">
+                <MarkdownContent
+                  content={mapWechatBracketCodesForDisplay(entry.content)}
+                  chatExperienceMode="assistant"
+                  compact
+                  isStreaming={cursorHere}
+                  onOpenLocalFile={onOpenFile}
+                  onOpenBotBrowserUri={onOpenUri}
+                  emojiImages
+                />
+                {cursorHere ? (
+                  <span
+                    className="mt-1 inline-block h-4 w-2 animate-pulse bg-[var(--color-primary)]"
+                    aria-hidden
+                  />
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
   const tokenSegments = splitTokenCardMessageSegments(displayedText, {
     isStreaming: Boolean(message.streaming),
   });

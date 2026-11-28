@@ -96,7 +96,7 @@ export function buildMobilePageAgentTools(deps: {
         'Safety envelope: the page must live inside the tenant data root; only HTML/static-asset extensions are served; 8 MiB per file, 32 MiB and 256 files per page; dot files are never served.',
         'The link is a temporary grant: `ttlHours` defaults to 24 and is capped at 168 (7 days); a traversal attempt or an expired token answers 404.',
         'The tool already returns a ready-to-post fenced `mobile-page-card` block — include it VERBATIM in your reply (never rewrite the URL or invent one).',
-        'Not for: putting a page on-chain or publishing a MetaApp (use the metaapp protocol), sending a downloadable document (the owner can use the file tools), or opening a page on the DESKTOP (desktop has its own surfaces; this tool exists only in server mode).',
+        'Not for: putting a page on-chain or publishing a MetaApp (use the metaapp protocol), sending a downloadable document (the owner can use the file tools), showing pictures/video/audio (use mobile_show_media), or opening a page on the DESKTOP (desktop has its own surfaces; this tool exists only in server mode).',
       ].join(' '),
       {
         path: z.string().min(1).describe('Absolute local path: an .html/.htm file, or a directory with index.html.'),

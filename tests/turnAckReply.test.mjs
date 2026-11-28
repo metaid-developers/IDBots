@@ -14,10 +14,13 @@ import {
   describeOwnerWaitActivity,
   resolveTurnAckActivity,
   remainingTurnAckBudgetMs,
+  looksLikeLeakedReasoning,
   sanitizeTurnAckReply,
   sanitizeTurnAckReplyForInput,
   sanitizeTurnStatusGoal,
   sanitizeTurnStatusGoalForInput,
+  stripLeakedReasoningPrefix,
+  stripThinkTags,
 } from '../src/main/libs/turnAckReply.ts';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
@@ -358,8 +361,12 @@ test('coworkUtil: generateTurnAckReply drops reasoning-promoted / length-truncat
   // F1: content promoted from reasoning_content and length-truncated
   // completions are rejected (2026-10-23 thinking-leak fix).
   assert.ok(
-    body.includes("contentBlockTypes?.includes('reasoning')"),
-    'reasoning-promoted content is rejected via responseMetadata'
+    body.includes('isReasoningPromotedReply(metadata)'),
+    'reasoning-promoted content is rejected via the shared helper on responseMetadata'
+  );
+  assert.ok(
+    source.includes("type === 'reasoning' || type === 'reasoning-fallback'"),
+    'the helper covers both the openai-compat tag and the Anthropic-wire reasoning-fallback tag'
   );
   assert.ok(body.includes("stopReason === 'length'"), 'length-truncated completions are rejected');
   // F2: thinking-aware budget — always-thinking models (glm-5.3 etc.) get
@@ -704,4 +711,107 @@ test('runner: an ack never lands while visible reply text is still streaming', (
   assert.match(source, /activeSession\.dshTurnAckStreamingTextIds = new Set\(\);/);
   assert.match(source, /dshStreamingTextCandidates\.has\(messageId\) && content\.trim\(\)\.length > 0/);
   assert.match(source, /activeSession\.dshTurnAckStreamingTextIds\?\.delete\(messageId\);/);
+});
+
+// ---------------------------------------------------------------------------
+// 2026-11-28 inline-reasoning leak: the thinking-disabled relay model writes
+// its chain-of-thought INLINE in content ahead of the real reply
+// ---------------------------------------------------------------------------
+
+test('stripThinkTags: closed, orphan-close and unclosed shapes', () => {
+  assert.equal(stripThinkTags('reasoning here</think>好的，我来看看。'), '好的，我来看看。');
+  assert.equal(stripThinkTags('<think>x</think>好的'), '好的');
+  assert.equal(stripThinkTags('好的<think>unclosed'), '好的');
+  assert.equal(stripThinkTags('<thinking>a</thinking><think>b</think>after'), 'after');
+  assert.equal(stripThinkTags('plain text'), 'plain text');
+});
+
+test('stripLeakedReasoningPrefix: cuts the Latin deliberation ahead of the CJK reply', () => {
+  const user = '你名字就叫小新吧。';
+  assert.equal(
+    stripLeakedReasoningPrefix('We need answer in Chinese. 好的，记住了。', user),
+    '好的，记住了。',
+  );
+  // Short Latin openers are legitimate reply text, not reasoning.
+  assert.equal(stripLeakedReasoningPrefix('OK，我先看看这个问题。', user), 'OK，我先看看这个问题。');
+  assert.equal(stripLeakedReasoningPrefix('BP 我来改，稍等。', user), 'BP 我来改，稍等。');
+  // No CJK in the text or a non-CJK user: unchanged.
+  assert.equal(stripLeakedReasoningPrefix('all english text', user), 'all english text');
+  assert.equal(stripLeakedReasoningPrefix('We need x. 好的', 'rename the bot'), 'We need x. 好的');
+});
+
+test('looksLikeLeakedReasoning: deliberation openings and genre markers', () => {
+  assert.equal(looksLikeLeakedReasoning('We need answer in Chinese, acknowledge naming.'), true);
+  assert.equal(looksLikeLeakedReasoning('we should respond first'), true);
+  assert.equal(looksLikeLeakedReasoning('The user wants a rename.'), true);
+  assert.equal(looksLikeLeakedReasoning('user is asking about tasks'), true);
+  assert.equal(looksLikeLeakedReasoning("It's a request to name the assistant."), true);
+  assert.equal(looksLikeLeakedReasoning('This is a greeting.'), true);
+  assert.equal(looksLikeLeakedReasoning('Respond in Chinese only.'), true);
+  assert.equal(looksLikeLeakedReasoning('Okay, we need to acknowledge this.'), true);
+  assert.equal(looksLikeLeakedReasoning('Sure — same language as the user, got it.'), true, 'genre marker anywhere');
+  assert.equal(looksLikeLeakedReasoning('Let me take a look at your wallet first.'), false);
+  assert.equal(looksLikeLeakedReasoning("I'll dig into this and report back."), false);
+  assert.equal(looksLikeLeakedReasoning("Okay, I'll check that for you."), false);
+  assert.equal(looksLikeLeakedReasoning('I need a minute for this one.'), false);
+  assert.equal(looksLikeLeakedReasoning('收到，我这就去看。'), false);
+});
+
+test('sanitizeTurnAckReplyForInput: 2026-11-28 inline-reasoning leak fixtures', () => {
+  const renameUser = '你名字就叫小新吧。';
+  // a) reasoning prefix + real CJK reply: the reply survives, reasoning is gone.
+  const a = sanitizeTurnAckReplyForInput(
+    'We need answer in Chinese, acknowledge naming, no substance? It\'s a request to name assistant. 好的，以后我就叫小新了，这个名字我很喜欢，接下来你想先做点什么，随时告诉我就行，我都在这儿陪着你慢慢来',
+    renameUser,
+  );
+  assert.ok(a.startsWith('好的'), `expected the reply to start with 好的, got: ${a}`);
+  assert.ok(!a.includes('We need'), 'no reasoning survives');
+
+  // b) reasoning only, no reply: no bubble at all.
+  assert.equal(
+    sanitizeTurnAckReplyForInput(
+      'We need answer in Chinese, acknowledge naming, no substance? It\'s a request to name assistant.',
+      renameUser,
+    ),
+    '',
+  );
+
+  // c) the bitcoin-image leak shape.
+  assert.equal(
+    sanitizeTurnAckReplyForInput(
+      'We need respond first chat acknowledgment. Need same language Chinese. Must not answer or state facts. 我先去找几张比特币的图片，稍等一下。',
+      '可以帮我搜一下比特币的图片。',
+    ),
+    '我先去找几张比特币的图片，稍等一下。',
+  );
+
+  // d) think-tag shapes with a CJK user.
+  assert.equal(sanitizeTurnAckReplyForInput('reasoning here</think>好的，我来看看。', renameUser), '好的，我来看看。');
+  assert.equal(sanitizeTurnAckReplyForInput('<think>x</think>好的', renameUser), '好的');
+  assert.equal(sanitizeTurnAckReplyForInput('好的<think>unclosed', renameUser), '好的');
+
+  // f) legit CJK acks pass unchanged.
+  assert.equal(sanitizeTurnAckReplyForInput('OK，我先看看这个问题。', renameUser), 'OK，我先看看这个问题。');
+  assert.equal(sanitizeTurnAckReplyForInput('BP 我来改，稍等。', renameUser), 'BP 我来改，稍等。');
+  assert.equal(
+    sanitizeTurnAckReplyForInput('我先确认一下在对话中展示图片的方式，稍后把可行的做法告诉你。', renameUser),
+    '我先确认一下在对话中展示图片的方式，稍后把可行的做法告诉你。',
+  );
+});
+
+test('sanitizeTurnAckReplyForInput: English user — leaked reasoning dropped, natural openers pass', () => {
+  const user = 'Can you check my wallet?';
+  assert.equal(sanitizeTurnAckReplyForInput("We need to acknowledge the request. Sure, I'll look into it.", user), '');
+  assert.equal(sanitizeTurnAckReplyForInput('Let me take a look at your wallet first.', user), 'Let me take a look at your wallet first.');
+  assert.equal(sanitizeTurnAckReplyForInput("I'll dig into this and report back.", user), "I'll dig into this and report back.");
+  assert.equal(sanitizeTurnAckReplyForInput("Okay, I'll check that for you.", user), "Okay, I'll check that for you.");
+});
+
+test('sanitizeTurnStatusGoalForInput: 2026-11-28 inline-reasoning leak fixtures', () => {
+  const user = '你名字就叫小新吧。';
+  assert.equal(
+    sanitizeTurnStatusGoalForInput('We need answer only status line in Chinese. 正在为助手改名', user),
+    '正在为助手改名',
+  );
+  assert.equal(sanitizeTurnStatusGoalForInput('We need answer only status line in Chinese', user), '');
 });

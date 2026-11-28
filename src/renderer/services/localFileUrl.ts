@@ -194,6 +194,32 @@ function scheduleRefresh(
 }
 
 /**
+ * Sign once WITHOUT the cache: same gateway round-trip, result validation and
+ * `/files/{token}` normalization as `resolveLocalFileUrl`, but no cache entry
+ * and no background refresh timer. For pinned media playback URLs — a chat
+ * with thirty images must not keep thirty refresh loops alive, and a pinned
+ * `<img>`/`<video>` src must never rotate underneath the element.
+ */
+export async function signLocalFileUrlUncached(
+  path: string,
+  options?: ResolveLocalFileUrlOptions,
+): Promise<string> {
+  if (!isMobileBridgeRuntime()) {
+    return buildLocalFileUrl(path);
+  }
+  let result: FileSignResult;
+  try {
+    result = await signWithGateway(path, options?.disposition);
+  } catch (error) {
+    throw toError(error, path);
+  }
+  if (!result || typeof (result as { url?: unknown }).url !== 'string') {
+    throw toError(result, path);
+  }
+  return toBrowserFileUrl((result as { url: string }).url);
+}
+
+/**
  * Resolve a `/data` path to a usable URL.
  *
  * Desktop: the same `file://` string the components have always built.

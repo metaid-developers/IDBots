@@ -70,5 +70,7 @@
 	<string>Take photos to attach them to your conversation.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose photos to attach them to your conversation.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save images and videos from your conversations to your photo library.</string>
 </dict>
 </plist>

@@ -16,6 +16,7 @@ function capabilities(overrides: Partial<MobileNativeCapabilities> = {}): Requir
     updateChecks: false,
     pushNotifications: false,
     haptics: false,
+    saveMedia: false,
     ...overrides,
   };
 }
@@ -292,4 +293,62 @@ test('manual update checks call the native method only when supported', async ()
 
   const unavailable = createNativeAdapter(target(nativeBridge()).value);
   await assert.rejects(unavailable.checkForUpdate(), (error) => (error as { code?: string }).code === 'UNAVAILABLE');
+});
+
+test('saveMedia capability defaults to false on web and reads true when the shell grants it', () => {
+  const web = createNativeAdapter(target().value);
+  assert.equal(web.getCapabilities().saveMedia, false);
+  const native = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ saveMedia: true }),
+    saveMedia: async () => 'saved',
+  })).value);
+  assert.equal(native.getCapabilities().saveMedia, true);
+});
+
+test('saveMedia throws UNAVAILABLE when the bridge lacks the capability or method', async () => {
+  const web = createNativeAdapter(target().value);
+  await assert.rejects(
+    web.saveMedia({ url: 'https://m.idbots.world/files/t', filename: 'pic.png', mime: 'image/png', kind: 'image' }),
+    (error: unknown) => (error as { code?: string }).code === 'UNAVAILABLE',
+  );
+  const noCap = createNativeAdapter(target(nativeBridge({
+    saveMedia: async () => 'saved',
+  })).value);
+  await assert.rejects(
+    noCap.saveMedia({ url: 'https://m.idbots.world/files/t', filename: 'pic.png', mime: 'image/png', kind: 'image' }),
+    (error: unknown) => (error as { code?: string }).code === 'UNAVAILABLE',
+  );
+});
+
+test('saveMedia passes the input through and maps CANCELLED to cancelled', async () => {
+  const seen: Array<{ url: string; filename: string; mime: string; kind: string }> = [];
+  const adapter = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ saveMedia: true }),
+    saveMedia: async (input) => {
+      seen.push(input);
+      return 'saved';
+    },
+  })).value);
+  const outcome = await adapter.saveMedia({ url: 'https://m.idbots.world/files/t', filename: 'clip.mp4', mime: 'video/mp4', kind: 'video' });
+  assert.equal(outcome, 'saved');
+  assert.deepEqual(seen, [{ url: 'https://m.idbots.world/files/t', filename: 'clip.mp4', mime: 'video/mp4', kind: 'video' }]);
+
+  const cancelling = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ saveMedia: true }),
+    saveMedia: async () => {
+      throw Object.assign(new Error('user cancelled'), { code: 'CANCELLED' });
+    },
+  })).value);
+  assert.equal(await cancelling.saveMedia({ url: 'u', filename: 'f', mime: 'image/png', kind: 'image' }), 'cancelled');
+
+  const failing = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ saveMedia: true }),
+    saveMedia: async () => {
+      throw Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' });
+    },
+  })).value);
+  await assert.rejects(
+    failing.saveMedia({ url: 'u', filename: 'f', mime: 'image/png', kind: 'image' }),
+    (error: unknown) => (error as { code?: string }).code === 'PERMISSION_DENIED',
+  );
 });

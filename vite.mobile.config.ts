@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'path';
-import { getMockArtifact, mockArtifactFilename } from './src/mobile/bridge/mockArtifacts';
+import { getMockArtifact, getMockMediaFixture, mockArtifactFilename } from './src/mobile/bridge/mockArtifacts';
 
 /**
  * Mobile builds (REQ-E-1): two bundles from one config, selected by the
@@ -186,9 +187,48 @@ function mobileDevEntriesPlugin() {
         }
         const filePath = decodeURIComponent(url.pathname.slice('/files/mock/'.length));
         const artifact = getMockArtifact(filePath);
-        if (!artifact) {
+        const mediaFixture = artifact ? undefined : getMockMediaFixture(filePath);
+        if (!artifact && !mediaFixture) {
           res.statusCode = 404;
           res.end('Artifact not found');
+          return;
+        }
+        if (mediaFixture) {
+          // Binary media-card fixtures live on disk (ffmpeg-generated) and are
+          // dev-only: video/audio playback in Safari/WebKit needs Range support.
+          let bytes: Buffer;
+          try {
+            bytes = readFileSync(path.resolve(__dirname, 'src/mobile/bridge/mock-media', mediaFixture.file));
+          } catch {
+            res.statusCode = 404;
+            res.end('Artifact not found');
+            return;
+          }
+          const disposition = url.searchParams.get('disposition') === 'inline' ? 'inline' : 'attachment';
+          const filename = mediaFixture.file;
+          res.setHeader('Content-Type', mediaFixture.mime);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+          const range = req.headers.range;
+          const rangeMatch = range ? /^bytes=(\d*)-(\d*)$/.exec(range) : null;
+          if (rangeMatch && (rangeMatch[1] !== '' || rangeMatch[2] !== '')) {
+            const start = rangeMatch[1] === '' ? Math.max(0, bytes.byteLength - Number(rangeMatch[2])) : Number(rangeMatch[1]);
+            const end = rangeMatch[1] !== '' && rangeMatch[2] !== '' ? Math.min(bytes.byteLength - 1, Number(rangeMatch[2])) : bytes.byteLength - 1;
+            if (Number.isFinite(start) && Number.isFinite(end) && start <= end && start < bytes.byteLength) {
+              res.statusCode = 206;
+              res.setHeader('Content-Range', `bytes ${start}-${end}/${bytes.byteLength}`);
+              res.setHeader('Content-Length', end - start + 1);
+              res.end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
+              return;
+            }
+            res.statusCode = 416;
+            res.setHeader('Content-Range', `bytes */${bytes.byteLength}`);
+            res.end();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Content-Length', bytes.byteLength);
+          res.end(req.method === 'HEAD' ? undefined : bytes);
           return;
         }
         const bytes = artifact.bytes();

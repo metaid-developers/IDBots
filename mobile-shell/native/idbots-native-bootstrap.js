@@ -162,6 +162,7 @@
       photos: hasNativeMethod('pickPhoto'),
       files: hasNativeMethod('pickFiles') && hasNativeMethod('readFile'),
       share: hasNativeMethod('shareArtifact'),
+      saveMedia: hasNativeMethod('saveMedia'),
       appState: hasAppListeners(),
       backButton: platform === 'android' && hasAppListeners(),
       externalUrls: true,
@@ -193,6 +194,25 @@
       }
       const result = await nativeCapabilitiesPlugin().shareArtifact({ url: parsed.toString(), filename });
       return result?.result === 'cancelled' ? 'cancelled' : 'shared';
+    },
+    saveMedia: async ({ url, filename, mime, kind } = {}) => {
+      if (!hasNativeMethod('saveMedia')) throw nativeFailure('Native media save is unavailable', 'UNAVAILABLE');
+      const parsed = new URL(String(url ?? '').trim());
+      const validKind = kind === 'image' || kind === 'video' || kind === 'audio';
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.origin !== remoteOrigin ||
+        !parsed.pathname.startsWith('/files/') ||
+        parsed.username ||
+        parsed.password
+      ) {
+        throw nativeFailure('Only same-origin signed media URLs can be saved', 'NATIVE_FAILED');
+      }
+      if (!validKind) throw nativeFailure('Only image, video and audio media can be saved', 'NATIVE_FAILED');
+      const safeName = String(filename ?? '').trim().slice(0, 120) || 'media';
+      const safeMime = String(mime ?? '').trim();
+      const result = await nativeCapabilitiesPlugin().saveMedia({ url: parsed.toString(), filename: safeName, mime: safeMime, kind });
+      return result?.result === 'saved' || result?.result === 'shared' || result?.result === 'cancelled' ? result.result : 'saved';
     },
     setSecureScreen: async (enabled) => {
       if (!hasNativeMethod('setSecureScreen')) throw nativeFailure('Secure screen is unavailable', 'UNAVAILABLE');

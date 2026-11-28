@@ -123,6 +123,10 @@ test('ToolCapabilityRegistry: fail-closed visibility and desktopOnly derivation'
   // Host env eligibility.
   assert.equal(isToolAllowedForHostEnv('mobile_open_page', 'server'), true);
   assert.equal(isToolAllowedForHostEnv('mobile_open_page', 'desktop'), false);
+  assert.equal(isToolAllowedForHostEnv('mobile_show_media', 'server'), true);
+  assert.equal(isToolAllowedForHostEnv('mobile_show_media', 'desktop'), false);
+  assert.equal(isMobileToolVisible('mobile_show_media', []), true);
+  assert.equal(isMobileToolVisible('mobile_open_page', []), true);
   assert.equal(isToolAllowedForHostEnv('projection_begin', 'server'), false);
   assert.equal(isToolAllowedForHostEnv('projection_begin', 'desktop'), true);
 

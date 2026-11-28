@@ -60,7 +60,7 @@ import type { AgentNotification } from '@/types/notification';
 import type { MetawebSurfRunInfo } from '@/types/metawebSurf';
 import { selectFileOnPhone, type PhoneFileSelectionOptions } from './installShim';
 import { uploadFile, type UploadTransport } from './upload';
-import { getMockArtifact, MOCK_ARTIFACT_PATHS } from './mockArtifacts';
+import { getMockArtifact, getMockMediaFixture, MOCK_ARTIFACT_PATHS } from './mockArtifacts';
 import {
   appendLongTermFixtureEvent,
   applyLongTermStage,
@@ -112,6 +112,80 @@ export const MOCK_CANNED_REPLIES = {
   permissionDenied: REPLY_PERMISSION_DENIED,
   quotaPrefix: REPLY_QUOTA_PREFIX,
 } as const;
+
+
+const MEDIA_BASE = '/data/workspace/media';
+const fence = (payload: object) =>
+  '\n\n```mobile-media-card\n' + JSON.stringify(payload) + '\n```\n';
+const REPLY_MEDIA =
+  'Here is the media roundup — one landscape shot, a four-image grid, a six-image grid, a short clip, and a tone.' +
+  fence({
+    v: 1,
+    title: 'Landscape sample',
+    items: [
+      {
+        kind: 'image',
+        path: `${MEDIA_BASE}/land.jpg`,
+        name: 'land.jpg',
+        mime: 'image/jpeg',
+        width: 1200,
+        height: 674,
+        caption: 'A wide test-pattern landscape.',
+      },
+    ],
+  }) +
+  '\nFour images in one grid:' +
+  fence({
+    v: 1,
+    items: [1, 2, 3, 4].map((n) => ({
+      kind: 'image',
+      path: `${MEDIA_BASE}/g${n}.jpg`,
+      name: `g${n}.jpg`,
+      mime: 'image/jpeg',
+      width: 600,
+      height: 600,
+    })),
+  }) +
+  '\nAnd six:' +
+  fence({
+    v: 1,
+    items: [1, 2, 3, 4, 5, 6].map((n) => ({
+      kind: 'image',
+      path: `${MEDIA_BASE}/g${n}.jpg`,
+      name: `g${n}.jpg`,
+      mime: 'image/jpeg',
+      width: 600,
+      height: 600,
+    })),
+  }) +
+  '\nPlus a short clip and a tone:' +
+  fence({
+    v: 1,
+    items: [
+      {
+        kind: 'video',
+        path: `${MEDIA_BASE}/clip.mp4`,
+        name: 'clip.mp4',
+        mime: 'video/mp4',
+        width: 480,
+        height: 270,
+        caption: 'Three seconds of test pattern.',
+      },
+    ],
+  }) +
+  fence({
+    v: 1,
+    items: [
+      {
+        kind: 'audio',
+        path: `${MEDIA_BASE}/tone.mp3`,
+        name: 'tone.mp3',
+        mime: 'audio/mpeg',
+        caption: 'A 440 Hz tone.',
+      },
+    ],
+  }) +
+  '\nThat is the full media demo.';
 
 const MOCK_WORKSPACE = '/data/workspace';
 
@@ -457,6 +531,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
     const wantsQuota = /quota/i.test(userText);
     const wantsPermission = !wantsQuota && /permission/i.test(userText);
     const wantsArtifacts = !wantsQuota && !wantsPermission && /artifact|preview/i.test(userText);
+    const wantsMedia = !wantsQuota && !wantsPermission && !wantsArtifacts && /media/i.test(userText);
 
     if (wantsQuota) {
       await streamChunks(session, assistantMessage, REPLY_QUOTA_PREFIX);
@@ -464,6 +539,8 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
       await streamChunks(session, assistantMessage, REPLY_PERMISSION_PART1);
     } else if (wantsArtifacts) {
       await streamChunks(session, assistantMessage, REPLY_ARTIFACT);
+    } else if (wantsMedia) {
+      await streamChunks(session, assistantMessage, REPLY_MEDIA);
     } else {
       await streamChunks(session, assistantMessage, REPLY_NORMAL);
     }
@@ -2557,13 +2634,14 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
         guardOnline(async () => {
           const filePath = String(input?.path ?? '');
           const artifact = getMockArtifact(filePath);
+          const mediaFixture = artifact ? undefined : getMockMediaFixture(filePath);
           const disposition = input?.disposition === 'inline' ? 'inline' : 'attachment';
           const expiresAt = now() + (filePath === MOCK_ARTIFACT_PATHS.refresh ? 61_500 : 10 * 60 * 1000);
           return {
             url: `/files/mock/${encodeURIComponent(filePath)}?disposition=${disposition}&expires=${expiresAt}`,
             expiresAt,
             size: artifact?.bytes().byteLength ?? 0,
-            mime: artifact?.mime ?? 'application/octet-stream',
+            mime: artifact?.mime ?? mediaFixture?.mime ?? 'application/octet-stream',
           };
         }),
     },

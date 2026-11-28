@@ -102,3 +102,13 @@ test('mobile mode and owner-interaction prompts prioritize native visual cards o
   });
   assert.doesNotMatch(slimOwner, /wallet_token_card|goods_market_summary/);
 });
+
+test('mobile mode prompt teaches mobile_show_media in both branches next to mobile_open_page', () => {
+  for (const prompt of [buildMobileModePrompt(), buildMobileModePrompt({ includeSharedOwnerRules: false })]) {
+    assert.match(prompt, /Pictures, video and audio in the chat/);
+    assert.match(prompt, /mobile_show_media/);
+    assert.match(prompt, /download remote media into the workspace first/);
+    assert.match(prompt, /```mobile-media-card/);
+    assert.match(prompt, /Never build an HTML page just to display pictures, video or audio/);
+  }
+});

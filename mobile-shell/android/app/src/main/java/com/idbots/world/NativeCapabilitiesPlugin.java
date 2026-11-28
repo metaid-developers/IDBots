@@ -25,10 +25,18 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import android.content.ContentValues;
+import android.os.Environment;
+import android.webkit.CookieManager;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -257,6 +265,196 @@ public class NativeCapabilitiesPlugin extends Plugin {
         }
         if ("file".equals(scheme) && !isOwnedCameraFile(new File(uri.getPath() == null ? "" : uri.getPath()))) {
             throw new SecurityException("Only temporary camera files can be read by path");
+        }
+    }
+
+    private static final long MAX_MEDIA_BYTES = 250L * 1024L * 1024L;
+
+    @PluginMethod
+    public void saveMedia(PluginCall call) {
+        String raw = call.getString("url", "");
+        String kind = call.getString("kind", "");
+        String filename = call.getString("filename", "media");
+        String mime = call.getString("mime", "");
+        if (raw == null) raw = "";
+        if (kind == null) kind = "";
+        if (filename == null || filename.trim().isEmpty()) filename = "media";
+        if (mime == null) mime = "";
+
+        // Same-origin signed `/files/` validation — the native mirror of the
+        // bootstrap check, so the plugin never becomes an open downloader.
+        boolean validKind = "image".equals(kind) || "video".equals(kind) || "audio".equals(kind);
+        boolean validUrl = false;
+        try {
+            URI uri = URI.create(raw.trim());
+            validUrl = NativeOriginPolicy.isTrustedRemote(raw.trim(), BuildConfig.NATIVE_REMOTE_ORIGIN)
+                && uri.getPath() != null && uri.getPath().startsWith("/files/")
+                && uri.getUserInfo() == null;
+        } catch (RuntimeException error) {
+            validUrl = false;
+        }
+        if (!validUrl || !validKind) {
+            call.reject("Only same-origin signed image, video and audio URLs can be saved", "NATIVE_FAILED");
+            return;
+        }
+
+        final String targetUrl = raw.trim();
+        final String targetName = sanitizeMediaFilename(filename.trim(), mime);
+        final String targetMime = mime.trim();
+        final String targetKind = kind;
+        new Thread(() -> saveMediaOnWorker(call, targetUrl, targetName, targetMime, targetKind), "idbots-native-media-save").start();
+    }
+
+    private void saveMediaOnWorker(PluginCall call, String targetUrl, String displayName, String mime, String kind) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(targetUrl).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(60_000);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("Cookie", CookieManager.getInstance().getCookie(targetUrl) == null
+                ? "" : CookieManager.getInstance().getCookie(targetUrl));
+            connection.connect();
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                call.reject("Media download returned HTTP " + status, "NATIVE_FAILED");
+                return;
+            }
+            long declaredLength = connection.getContentLengthLong();
+            if (declaredLength > MAX_MEDIA_BYTES) {
+                call.reject("Media exceeds the 250 MB limit", "TOO_LARGE");
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveMediaIntoStore(call, connection.getInputStream(), displayName, mime, kind);
+            } else {
+                saveMediaToCacheAndShare(call, connection.getInputStream(), displayName, mime);
+            }
+        } catch (OversizeException error) {
+            call.reject("Media exceeds the 250 MB limit", "TOO_LARGE");
+        } catch (Exception error) {
+            call.reject("Media download failed", "NATIVE_FAILED", error);
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void saveMediaIntoStore(PluginCall call, InputStream body, String displayName, String mime, String kind) throws Exception {
+        String collection;
+        String relativePath;
+        if ("video".equals(kind)) {
+            collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY).toString();
+            relativePath = Environment.DIRECTORY_MOVIES + "/IDBots";
+        } else if ("audio".equals(kind)) {
+            collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY).toString();
+            relativePath = Environment.DIRECTORY_MUSIC + "/IDBots";
+        } else {
+            collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY).toString();
+            relativePath = Environment.DIRECTORY_PICTURES + "/IDBots";
+        }
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+        if (!mime.isEmpty()) values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri inserted = getContext().getContentResolver().insert(Uri.parse(collection), values);
+        if (inserted == null) throw new IllegalStateException("MediaStore insert failed");
+        boolean finished = false;
+        try {
+            try (OutputStream output = getContext().getContentResolver().openOutputStream(inserted)) {
+                if (output == null) throw new IllegalStateException("MediaStore output stream failed");
+                streamBody(body, output);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContext().getContentResolver().update(inserted, done, null, null);
+            finished = true;
+        } finally {
+            if (!finished) {
+                try {
+                    getContext().getContentResolver().delete(inserted, null, null);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        call.resolve((JSObject) new JSObject().put("result", "saved"));
+    }
+
+    private void saveMediaToCacheAndShare(PluginCall call, InputStream body, String displayName, String mime) throws Exception {
+        File directory = new File(getContext().getCacheDir(), "media-share");
+        if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("Unable to create the share directory");
+        final File target = new File(directory, displayName);
+        try (OutputStream output = new FileOutputStream(target)) {
+            streamBody(body, output);
+        }
+        final String shareMime = mime.isEmpty() ? "application/octet-stream" : mime;
+        getBridge().getActivity().runOnUiThread(() -> {
+            try {
+                Uri content = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", target);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(shareMime);
+                send.putExtra(Intent.EXTRA_STREAM, content);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(send, displayName);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getBridge().getActivity().startActivity(chooser);
+                call.resolve((JSObject) new JSObject().put("result", "shared"));
+            } catch (Exception error) {
+                call.reject("No system share target is available", "UNAVAILABLE", error);
+            }
+        });
+    }
+
+    private void streamBody(InputStream input, OutputStream output) throws Exception {
+        byte[] buffer = new byte[64 * 1024];
+        long total = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > MAX_MEDIA_BYTES) throw new OversizeException();
+            output.write(buffer, 0, read);
+        }
+    }
+
+    private String sanitizeMediaFilename(String raw, String mime) {
+        StringBuilder cleaned = new StringBuilder();
+        for (int index = 0; index < raw.length() && cleaned.length() < 120; index += 1) {
+            char c = raw.charAt(index);
+            if (c == '/' || c == '\\' || c == ':' || Character.isISOControl(c)) {
+                cleaned.append('-');
+            } else {
+                cleaned.append(c);
+            }
+        }
+        String name = cleaned.length() == 0 ? "media" : cleaned.toString();
+        String extension = extensionForMime(mime);
+        if (extension != null) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (!lower.endsWith("." + extension)) {
+                int dot = name.lastIndexOf('.');
+                if (dot > 0) name = name.substring(0, dot);
+                name = name + "." + extension;
+            }
+        }
+        return name;
+    }
+
+    private String extensionForMime(String mime) {
+        switch (mime) {
+            case "image/png": return "png";
+            case "image/jpeg": return "jpg";
+            case "image/gif": return "gif";
+            case "image/webp": return "webp";
+            case "image/avif": return "avif";
+            case "video/mp4": return "mp4";
+            case "video/quicktime": return "mov";
+            case "video/webm": return "webm";
+            case "audio/mpeg": return "mp3";
+            case "audio/mp4": return "m4a";
+            case "audio/aac": return "aac";
+            case "audio/wav": return "wav";
+            default: return null;
         }
     }
 

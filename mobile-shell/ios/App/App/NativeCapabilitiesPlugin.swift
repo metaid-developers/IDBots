@@ -13,6 +13,7 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         CAPPluginMethod(name: "pickFiles", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareArtifact", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setSecureScreen", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
     ]
@@ -275,6 +276,207 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
             }
         }
         bridge?.viewController?.present(activity, animated: true)
+    }
+
+    // MARK: saveMedia
+
+    private let maxMediaBytes = 250 * 1024 * 1024
+
+    /// Same-origin signed `/files/` URL validation — the shell mirror of the
+    /// bootstrap check, so a compromised or buggy web layer cannot turn the
+    /// plugin into an open downloader.
+    private func validatedMediaURL(_ call: CAPPluginCall) -> (url: URL, kind: String, filename: String, mime: String)? {
+        guard let raw = call.getString("url"),
+              let url = URL(string: raw),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(),
+              let remoteHost = URLComponents(string: NativeShellConfiguration.load()?.remoteOrigin ?? "")?.host?.lowercased(),
+              host == remoteHost,
+              components.path.hasPrefix("/files/"),
+              components.user == nil,
+              components.password == nil else {
+            call.reject("Only same-origin signed media URLs can be saved", "NATIVE_FAILED")
+            return nil
+        }
+        guard let kind = call.getString("kind"), kind == "image" || kind == "video" || kind == "audio" else {
+            call.reject("Only image, video and audio media can be saved", "NATIVE_FAILED")
+            return nil
+        }
+        let filename = call.getString("filename", "media")
+        let mime = call.getString("mime", "")
+        return (url, kind, filename, mime)
+    }
+
+    @objc func saveMedia(_ call: CAPPluginCall) {
+        guard let input = validatedMediaURL(call) else { return }
+        let needsPhotos = input.kind == "image" || input.kind == "video"
+        let begin = { [weak self] in
+            self?.downloadMedia(call, input: input)
+        }
+        if needsPhotos {
+            // Permission is checked and requested BEFORE any byte is downloaded.
+            switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+            case .authorized:
+                begin()
+            case .notDetermined:
+                PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                    DispatchQueue.main.async {
+                        if status == .authorized {
+                            begin()
+                        } else {
+                            call.reject("Photo library permission was denied", "PERMISSION_DENIED")
+                        }
+                    }
+                }
+            case .denied, .restricted, .limited:
+                call.reject("Photo library permission was denied", "PERMISSION_DENIED")
+            @unknown default:
+                call.reject("Photo library permission was denied", "PERMISSION_DENIED")
+            }
+        } else {
+            begin()
+        }
+    }
+
+    private func downloadMedia(_ call: CAPPluginCall, input: (url: URL, kind: String, filename: String, mime: String)) {
+        // The signed route requires the WebView session cookie; copy the
+        // matching cookies into a one-shot ephemeral session (no cache, no
+        // shared cookie jar).
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard let webView = self.bridge?.webView else {
+                call.reject("The web view is unavailable", "UNAVAILABLE")
+                return
+            }
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                let matching = cookies.filter { cookie in
+                    if let expires = cookie.expiresDate, expires < Date() { return false }
+                    let cookieDomain = cookie.domain.lowercased()
+                    let host = (input.url.host ?? "").lowercased()
+                    let domainMatch = cookieDomain.hasPrefix(".")
+                        ? (host.hasSuffix(cookieDomain) || host == String(cookieDomain.dropFirst()))
+                        : host == cookieDomain
+                    if !domainMatch { return false }
+                    return input.url.path.hasPrefix(cookie.path)
+                }
+                var request = URLRequest(url: input.url, timeoutInterval: 60)
+                if !matching.isEmpty {
+                    let headers = HTTPCookie.requestHeaderFields(with: matching)
+                    for (field, value) in headers {
+                        request.setValue(value, forHTTPHeaderField: field)
+                    }
+                }
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = 60
+                configuration.timeoutIntervalForResource = 600
+                configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                let session = URLSession(configuration: configuration)
+                let task = session.downloadTask(with: request) { [weak self] location, response, error in
+                    session.invalidateAndCancel()
+                    self?.handleMediaDownload(call, input: input, location: location, response: response, error: error)
+                }
+                task.resume()
+            }
+        }
+    }
+
+    private func handleMediaDownload(_ call: CAPPluginCall, input: (url: URL, kind: String, filename: String, mime: String), location: URL?, response: URLResponse?, error: Error?) {
+        guard error == nil, let location, let http = response as? HTTPURLResponse else {
+            call.reject("Media download failed", "NATIVE_FAILED", error)
+            return
+        }
+        guard http.statusCode == 200 else {
+            call.reject("Media download returned HTTP \(http.statusCode)", "NATIVE_FAILED")
+            return
+        }
+        if http.expectedContentLength > 0, http.expectedContentLength > Int64(maxMediaBytes) {
+            call.reject("Media exceeds the 250 MB limit", "TOO_LARGE")
+            return
+        }
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: location.path)
+            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            if size > Int64(maxMediaBytes) {
+                call.reject("Media exceeds the 250 MB limit", "TOO_LARGE")
+                return
+            }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("idbots-media-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let target = directory.appendingPathComponent(sanitizedMediaFilename(input.filename, mime: input.mime))
+            try FileManager.default.moveItem(at: location, to: target)
+            finishMediaSave(call, input: input, file: target, directory: directory)
+        } catch {
+            call.reject("Media download failed", "NATIVE_FAILED", error)
+        }
+    }
+
+    private func finishMediaSave(_ call: CAPPluginCall, input: (url: URL, kind: String, filename: String, mime: String), file: URL, directory: URL) {
+        let cleanup: () -> Void = { _ = try? FileManager.default.removeItem(at: directory) }
+        if input.kind == "audio" {
+            shareMediaFile(call, file: file, cleanup: cleanup)
+            return
+        }
+        let mediaType: PHAssetResourceType = input.kind == "video" ? .video : .photo
+        PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            request.addResource(with: mediaType, fileURL: file, options: options)
+        } completionHandler: { [weak self] success, error in
+            if success {
+                cleanup()
+                call.resolve(["result": "saved"])
+                return
+            }
+            // Photos can refuse formats it cannot import (e.g. webm): fall
+            // back to the share sheet with the same file instead of failing.
+            self?.shareMediaFile(call, file: file, cleanup: cleanup)
+        }
+    }
+
+    private func shareMediaFile(_ call: CAPPluginCall, file: URL, cleanup: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let viewController = self.bridge?.viewController else {
+                cleanup()
+                call.reject("System sharing is unavailable", "UNAVAILABLE")
+                return
+            }
+            let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+            if let popover = activity.popoverPresentationController, let view = viewController.view {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 1, width: 1, height: 1)
+            }
+            activity.completionWithItemsHandler = { _, completed, _, error in
+                cleanup()
+                if let error {
+                    call.reject("System sharing failed", "NATIVE_FAILED", error)
+                } else {
+                    call.resolve(["result": completed ? "shared" : "cancelled"])
+                }
+            }
+            viewController.present(activity, animated: true)
+        }
+    }
+
+    /// Photos picks the asset type from the extension: strip path-hostile
+    /// characters and force the extension consistent with the declared mime.
+    private func sanitizedMediaFilename(_ raw: String, mime: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { name = "media" }
+        name = String(name.unicodeScalars.map { scalar -> Character in
+            if scalar == "/" || scalar == "\\" || scalar == ":" || CharacterSet.controlCharacters.contains(scalar) {
+                return "-"
+            }
+            return Character(scalar)
+        })
+        name = String(name.prefix(120))
+        if let mimeExtension = UTType(mimeType: mime)?.preferredFilenameExtension {
+            let current = (name as NSString).pathExtension.lowercased()
+            if current != mimeExtension.lowercased() {
+                name = (name as NSString).deletingPathExtension + "." + mimeExtension
+            }
+        }
+        return name
     }
 
     @objc func setSecureScreen(_ call: CAPPluginCall) {
