@@ -157,6 +157,7 @@ Edit `release-notes/android-release.json` for each release's date and bilingual 
 | `camera`, `photos` | `true` when `NativeCapabilities.pickPhoto` exists | System camera/photo-library selection is available; hardware or permission failure is reported separately |
 | `files` | `true` when `pickFiles` and `readFile` exist | Ordered multi-document selection and bounded reads are available |
 | `share` | `true` when `shareArtifact` exists | Current signed HTTP(S) artifact URLs can enter the system share flow |
+| `saveMedia` | `true` when `saveMedia` exists | Same-origin signed `/files/` media can be downloaded and saved to the system library |
 | `appState` | `true` when the App listener exists | Native foreground/background events are available; otherwise the adapter falls back |
 | `backButton` | Android when the App listener exists | Current UI handlers run first; product roots exit rather than history-returning to login |
 | `externalUrls` | `true` | Native exact-origin policy and system handoff are implemented |
@@ -173,6 +174,8 @@ Picker cancellation resolves without an error. Permission denial, unsupported ca
 Voice input keeps using the remote PWA's `getUserMedia` pipeline; audio does not cross the `NativeCapabilities` plugin. On Android, the installed Capacitor `BridgeWebChromeClient` handles `AUDIO_CAPTURE` and launches the runtime `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS` requests declared in the manifest. iOS declares `NSMicrophoneUsageDescription` so the system can present its permission prompt when recording is first requested. Neither platform requests microphone access at application launch, and a denial leaves the existing voice error handling intact.
 
 Android sharing reports that the system chooser was handed the signed URL; Android does not expose a reliable user-cancellation result. iOS reports the `UIActivityViewController` completed/cancelled result. Signed URLs are never logged or persisted by the shell. iOS secure screen is an opaque background mask, not a claim that screenshots can be prevented.
+
+`saveMedia` downloads a same-origin signed `/files/<token>` media URL with the WebView session cookies (both shells re-validate scheme, exact host, `/files/` prefix and media kind natively, cap the download at 250 MiB, and never persist or log the signed URL). iOS checks the add-only Photos permission before downloading anything, imports images and videos into the photo library, and falls back to the share sheet for audio and for formats Photos refuses; Android inserts images, videos and audio into `MediaStore` under `IDBots/` on API 29+ without any new manifest permission, and shares through the existing FileProvider on older devices. The capability ships with a new shell release: older shells report `saveMedia: false`, so the PWA falls back to the Web Share file flow in browsers that support it, or shows the owner an update-the-app message instead of a dead end.
 
 ## Lifecycle and Navigation
 

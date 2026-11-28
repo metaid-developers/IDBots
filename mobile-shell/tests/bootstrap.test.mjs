@@ -64,6 +64,7 @@ test('Android installs the versioned bridge at document start on the exact origi
     photos: false,
     files: false,
     share: false,
+    saveMedia: false,
     appState: true,
     backButton: true,
     externalUrls: true,
@@ -228,6 +229,7 @@ test('NS2 capabilities convert native files in order and preserve share and secu
     photos: true,
     files: true,
     share: true,
+    saveMedia: false,
     appState: true,
     backButton: true,
     externalUrls: true,
@@ -313,4 +315,87 @@ test('NativeCapabilities haptic forwards normalized tactile styles and rejects U
   await window.idbotsNative.haptic('light');
   await window.idbotsNative.haptic();
   assert.deepEqual(styles, ['prepare', 'ready', 'light', 'medium']);
+});
+
+test('saveMedia capability tracks the plugin method and validates the signed same-origin URL', async () => {
+  const window = bootstrap('https://staging.idbots.world');
+  assert.equal(window.idbotsNative.getCapabilities().saveMedia, false);
+  await assert.rejects(
+    window.idbotsNative.saveMedia({ url: 'https://staging.idbots.world/files/token', filename: 'a.png', mime: 'image/png', kind: 'image' }),
+    (error) => error.code === 'UNAVAILABLE',
+  );
+
+  const calls = [];
+  window.Capacitor.Plugins.NativeCapabilities = {
+    async saveMedia(input) {
+      calls.push(input);
+      return { result: 'saved' };
+    },
+  };
+  assert.equal(window.idbotsNative.getCapabilities().saveMedia, true);
+  const outcome = await window.idbotsNative.saveMedia({
+    url: ' https://staging.idbots.world/files/abc.def?x=1 ',
+    filename: '  photo.png  ',
+    mime: ' image/png ',
+    kind: 'image',
+  });
+  assert.equal(outcome, 'saved');
+  assert.deepEqual({ ...calls[0] }, {
+    url: 'https://staging.idbots.world/files/abc.def?x=1',
+    filename: 'photo.png',
+    mime: 'image/png',
+    kind: 'image',
+  });
+});
+
+test('saveMedia maps plugin results and rejects everything outside the signed same-origin contract', async () => {
+  const window = bootstrap('https://staging.idbots.world');
+  window.Capacitor.Plugins.NativeCapabilities = {
+    async saveMedia(input) {
+      if (input.filename === 'cancel-me') return { result: 'cancelled' };
+      if (input.filename === 'share-me') return { result: 'shared' };
+      return { result: 'saved' };
+    },
+  };
+  const base = { url: 'https://staging.idbots.world/files/t', filename: 'a.png', mime: 'image/png', kind: 'image' };
+  assert.equal(await window.idbotsNative.saveMedia({ ...base, filename: 'cancel-me' }), 'cancelled');
+  assert.equal(await window.idbotsNative.saveMedia({ ...base, filename: 'share-me' }), 'shared');
+  // An unknown plugin result normalizes to 'saved'.
+  window.Capacitor.Plugins.NativeCapabilities.saveMedia = async () => ({});
+  assert.equal(await window.idbotsNative.saveMedia(base), 'saved');
+
+  const rejected = [
+    { ...base, url: 'https://app.idbots.world/files/t' }, // cross-origin shell mismatch
+    { ...base, url: 'http://staging.idbots.world/files/t' }, // http
+    { ...base, url: 'https://staging.idbots.world/other/t' }, // non-/files/ path
+    { ...base, url: 'https://user@staging.idbots.world/files/t' }, // userinfo
+    { ...base, kind: 'document' }, // bad kind
+    { ...base, kind: undefined },
+    { url: 'https://staging.idbots.world/files/t' }, // missing kind
+  ];
+  for (const input of rejected) {
+    await assert.rejects(
+      window.idbotsNative.saveMedia(input),
+      (error) => error.code === 'NATIVE_FAILED',
+      JSON.stringify(input),
+    );
+  }
+});
+
+test('saveMedia caps the filename at 120 chars and falls back to media', async () => {
+  const window = bootstrap('https://staging.idbots.world');
+  const calls = [];
+  window.Capacitor.Plugins.NativeCapabilities = {
+    async saveMedia(input) {
+      calls.push(input);
+      return { result: 'saved' };
+    },
+  };
+  const base = { url: 'https://staging.idbots.world/files/t', mime: 'image/png', kind: 'image' };
+  await window.idbotsNative.saveMedia({ ...base, filename: 'x'.repeat(200) });
+  assert.equal(calls[0].filename.length, 120);
+  await window.idbotsNative.saveMedia({ ...base, filename: '   ' });
+  assert.equal(calls[1].filename, 'media');
+  await window.idbotsNative.saveMedia({ ...base });
+  assert.equal(calls[2].filename, 'media');
 });
