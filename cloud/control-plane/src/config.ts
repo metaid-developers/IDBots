@@ -75,6 +75,13 @@ export interface ControlPlaneConfig {
     templateLogin: string | null;
     templateReverify: string | null;
   };
+  /**
+   * Numbers from CP_FAKE_SMS_NUMBERS. In `fake` mode: the only numbers that
+   * can receive the fixture code (send is recorded in memory). In real
+   * provider modes (aliyun): listed numbers are App Review demo accounts —
+   * they get the fixed 246810 code and never trigger a real send. On a
+   * production host list ONLY dedicated demo numbers.
+   */
   fakeSmsNumbers: string[];
   alertWebhook: string | null;
   /**
