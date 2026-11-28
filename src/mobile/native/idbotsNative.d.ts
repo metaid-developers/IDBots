@@ -10,6 +10,7 @@ interface MobileNativeCapabilities {
   updateChecks: boolean;
   pushNotifications: boolean;
   haptics?: boolean;
+  saveMedia?: boolean;
 }
 
 interface IdbotsNativeListenerHandle {
@@ -40,6 +41,7 @@ interface IdbotsNativeBridge {
   pickPhoto?(source: MobileNativePhotoSource): Promise<File | null>;
   pickFiles?(multi: boolean): Promise<File[]>;
   shareArtifact?(input: { url: string; filename: string }): Promise<'shared' | 'cancelled'>;
+  saveMedia?(input: { url: string; filename: string; mime: string; kind: 'image' | 'video' | 'audio' }): Promise<'saved' | 'shared' | 'cancelled'>;
   setSecureScreen?(enabled: boolean): Promise<void>;
   haptic?(style?: MobileNativeHapticStyle): Promise<void>;
   openExternal?(url: string): Promise<void>;

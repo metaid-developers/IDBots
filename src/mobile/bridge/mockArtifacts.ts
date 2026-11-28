@@ -65,3 +65,27 @@ export function getMockArtifact(path: string): MockArtifact | undefined {
 export function mockArtifactFilename(path: string): string {
   return path.replace(/\\/g, '/').split('/').pop() || 'file';
 }
+
+/**
+ * Media-card fixtures (dev mock only): real ffmpeg-generated files under
+ * src/mobile/bridge/mock-media/, served by the vite dev middleware with
+ * Range support. The browser bundle only needs the manifest (mime hints);
+ * the bytes never ship in any bundle.
+ */
+export const MOCK_MEDIA_FIXTURE_FILES = {
+  '/data/workspace/media/land.jpg': { mime: 'image/jpeg', file: 'land.jpg' },
+  '/data/workspace/media/g1.jpg': { mime: 'image/jpeg', file: 'g1.jpg' },
+  '/data/workspace/media/g2.jpg': { mime: 'image/jpeg', file: 'g2.jpg' },
+  '/data/workspace/media/g3.jpg': { mime: 'image/jpeg', file: 'g3.jpg' },
+  '/data/workspace/media/g4.jpg': { mime: 'image/jpeg', file: 'g4.jpg' },
+  '/data/workspace/media/g5.jpg': { mime: 'image/jpeg', file: 'g5.jpg' },
+  '/data/workspace/media/g6.jpg': { mime: 'image/jpeg', file: 'g6.jpg' },
+  '/data/workspace/media/clip.mp4': { mime: 'video/mp4', file: 'clip.mp4' },
+  '/data/workspace/media/tone.mp3': { mime: 'audio/mpeg', file: 'tone.mp3' },
+} as const;
+
+export type MockMediaFixturePath = keyof typeof MOCK_MEDIA_FIXTURE_FILES;
+
+export function getMockMediaFixture(path: string): { mime: string; file: string } | undefined {
+  return (MOCK_MEDIA_FIXTURE_FILES as Record<string, { mime: string; file: string }>)[path];
+}

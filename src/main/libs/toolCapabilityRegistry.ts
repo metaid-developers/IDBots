@@ -178,6 +178,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
 
   mobile_host: [
     'mobile_open_page',
+    'mobile_show_media',
   ],
 
   im: [

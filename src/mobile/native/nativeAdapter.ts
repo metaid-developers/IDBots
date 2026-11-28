@@ -12,6 +12,7 @@ const CAPABILITY_KEYS = [
   'updateChecks',
   'pushNotifications',
   'haptics',
+  'saveMedia',
 ] as const;
 
 const WEB_CAPABILITIES: Required<MobileNativeCapabilities> = Object.freeze({
@@ -26,6 +27,7 @@ const WEB_CAPABILITIES: Required<MobileNativeCapabilities> = Object.freeze({
   updateChecks: false,
   pushNotifications: false,
   haptics: false,
+  saveMedia: false,
 });
 
 export interface MobileNativeAdapter {
@@ -35,6 +37,7 @@ export interface MobileNativeAdapter {
   pickPhoto(source: 'camera' | 'photos'): Promise<File | null>;
   pickFiles(multi: boolean): Promise<File[]>;
   shareArtifact(input: { url: string; filename: string }): Promise<'shared' | 'cancelled'>;
+  saveMedia(input: { url: string; filename: string; mime: string; kind: 'image' | 'video' | 'audio' }): Promise<'saved' | 'shared' | 'cancelled'>;
   setSecureScreen(enabled: boolean): Promise<void>;
   triggerHaptic(style?: MobileNativeHapticStyle): void;
   openExternal(url: string): Promise<void>;
@@ -168,6 +171,18 @@ export function createNativeAdapter(target: Window): MobileNativeAdapter {
       }
       try {
         return await bridge.shareArtifact(input);
+      } catch (error) {
+        const normalized = normalizeNativeError(error);
+        if (normalized.code === 'CANCELLED') return 'cancelled';
+        throw normalized;
+      }
+    },
+    saveMedia: async (input) => {
+      if (!bridge || !hasCapability('saveMedia') || typeof bridge.saveMedia !== 'function') {
+        throw nativeError('UNAVAILABLE', 'Native media save is unavailable');
+      }
+      try {
+        return await bridge.saveMedia(input);
       } catch (error) {
         const normalized = normalizeNativeError(error);
         if (normalized.code === 'CANCELLED') return 'cancelled';

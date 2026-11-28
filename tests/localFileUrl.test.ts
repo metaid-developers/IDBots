@@ -12,6 +12,7 @@ import {
   buildLocalFileUrl,
   clearLocalFileUrlCache,
   resolveLocalFileUrl,
+  signLocalFileUrlUncached,
   subscribeLocalFileUrl,
 } from '../src/renderer/services/localFileUrl';
 import {
@@ -301,4 +302,41 @@ test('mobile a missing fileSign bridge rejects with a clear error', async (t) =>
     assert.ok(error.message.includes('fileSign'));
     return true;
   });
+});
+
+// ---------------------------------------------------------------------------
+// signLocalFileUrlUncached: pinned media URLs sign fresh every call and never
+// touch the shared cache or its refresh timers.
+// ---------------------------------------------------------------------------
+
+test('desktop signLocalFileUrlUncached returns the file:// string without signing', async () => {
+  assert.equal(await signLocalFileUrlUncached('/tmp/a.png', { disposition: 'inline' }), 'file:///tmp/a.png');
+});
+
+test('mobile signLocalFileUrlUncached signs every call and normalizes the tenant route', async (t) => {
+  const { calls } = installMobileWindow(signOk('/gateway/v1/files/pinned.sig', Date.now() + TEN_MINUTES_MS));
+  t.after(uninstallMobileWindow);
+  const first = await signLocalFileUrlUncached('/data/a.png', { disposition: 'inline' });
+  const second = await signLocalFileUrlUncached('/data/a.png', { disposition: 'inline' });
+  assert.equal(first, '/files/pinned.sig');
+  assert.equal(second, '/files/pinned.sig');
+  assert.equal(calls.length, 2, 'no cache: every call signs through the gateway');
+  assert.deepEqual(calls[0], { path: '/data/a.png', disposition: 'inline' });
+});
+
+test('mobile signLocalFileUrlUncached leaves no cache entry and no refresh timer behind', async (t) => {
+  const { calls } = installMobileWindow(signOk('/files/cached-token', Date.now() + TEN_MINUTES_MS));
+  t.after(uninstallMobileWindow);
+  await signLocalFileUrlUncached('/data/pinned.png', { disposition: 'inline' });
+  assert.equal(calls.length, 1);
+  // A cached resolve of the same path must sign again: the uncached sign
+  // never populated the cache (and therefore scheduled no refresh timer).
+  await resolveLocalFileUrl('/data/pinned.png', { disposition: 'inline' });
+  assert.equal(calls.length, 2, 'the uncached sign left no cache entry for resolveLocalFileUrl to hit');
+});
+
+test('mobile signLocalFileUrlUncached rejects on a failure result like the cached path', async (t) => {
+  installMobileWindow(() => Promise.resolve({ success: false, error: 'denied' }));
+  t.after(uninstallMobileWindow);
+  await assert.rejects(signLocalFileUrlUncached('/data/a.png', { disposition: 'inline' }), /denied/);
 });

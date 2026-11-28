@@ -159,6 +159,8 @@ tests/*
 !tests/mobileSettings.test.ts
 !tests/mobileModelSettings.test.tsx
 !tests/mobileOpenPage.test.mjs
+!tests/mobileShowMedia.test.mjs
+!tests/mobileMediaCard.test.tsx
 !tests/mobileRechargeRecovery.test.ts
 !tests/mobileBotLifecycle.test.ts
 !tests/mobileBotEditor.test.tsx
