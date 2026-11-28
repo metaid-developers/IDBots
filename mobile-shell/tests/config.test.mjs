@@ -59,6 +59,14 @@ test('production startup uses declarative config, safe lifecycle, version 0.1.9,
   assert.equal(iosProject.match(/CURRENT_PROJECT_VERSION = 11;/g)?.length, 2);
   assert.equal(iosProject.match(/MARKETING_VERSION = 0\.1\.9;/g)?.length, 2);
   assert.equal(iosProject.match(/CODE_SIGN_IDENTITY = "iPhone Distribution: SHOWPAY LIMITED \(48AW2FB7Y2\)";/g)?.length, 2);
+  // The Capacitor sync generates ios/App/App/{public,capacitor.config.json,config.xml}
+  // right before archiving, so the project MUST reference them as resources or the
+  // archived .ipa boots with no web assets and no config (the cause of the 11-03
+  // App Store rejection: the app quits at launch with "Unable to find
+  // capacitor.config.json").
+  assert.equal(iosProject.match(/public in Resources/g)?.length, 2);
+  assert.equal(iosProject.match(/capacitor\.config\.json in Resources/g)?.length, 2);
+  assert.equal(iosProject.match(/config\.xml in Resources/g)?.length, 2);
   const bootstrap = read('../android/app/src/main/java/com/idbots/world/NativeBootstrap.java');
   assert.match(bootstrap, /BuildConfig\.VERSION_NAME/);
   assert.match(bootstrap, /BuildConfig\.VERSION_CODE/);
