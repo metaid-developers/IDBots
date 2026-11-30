@@ -36,6 +36,18 @@ All signing uses the main-process local user identity (`me:<action>:<tsSeconds>`
 | `me:generateInviteCode` | `P1` | — | Issue a single-use invite code for an eligible identity. |
 | `me:claimInviteRefill` | `P1` | — | Redeem one earned weekly quota refill opportunity to restore current-cycle `remainingMilli` to `amountMilli`. |
 
+### 3. Invite Unlock, Progressive 5-Slot Accrual & Stackable Manual Refill Semantics (2026-04-21 Update)
+
+- **First Invite Code Unlock**:
+  - Track 1 (Active Veteran): `activeDays >= 3` (distinct UTC+8 / CST calendar days with positive ME spend `> 0` milliME) AND `totalSpentMilli >= 1_500_000` (`1,500 ME`).
+  - Track 2 (Paid Subscriber): Active real paid subscription (`sourceType != "invite_trial"`) unlocks the first invite code immediately.
+- **Progressive Daily Bonus Codes (Up to 5 User Slots)**:
+  - Each CST calendar day strictly after `firstUnlockedOn` (`cstDay > firstUnlockedOn`) with daily ME spend `>= 1_000_000` (`1,000 ME`) grants `+1` additional invite code slot, capped at `maxUserQuota = 5` standard user-earned slots (admin `extra_code_quota` continues to stack above 5).
+  - `me:getInviteStatus` (`progress`) carries additive fields: `activeDays`, `requiredActiveDays`, `maxUserQuota`, `earnedUserQuota`, `dailyBonusEarned`, `extraDailySpentTargetMilli`, `todaySpentMilli`, `todayBonusEarned`, `unlockedToday`, and `firstUnlockedOn` while keeping `accountAgeDays` / `requiredAgeDays` populated for older clients.
+- **Stackable, User-Triggered Weekly Quota Reset**:
+  - Each invited friend who activates (`claim-grant`) increments `refill.earnedTotal` by `+1` without auto-consuming.
+  - Credits stack indefinitely (`availableCount = earnedTotal - usedTotal`) and are consumed one at a time only when the user explicitly confirms `me:claimInviteRefill` from either `Me -> Invite Friends` or `Me -> Usage & Credits`.
+
 ## Security & Compatibility Notes
 
 - Existing `sendCode(phone, purpose)` callers without `inviteCode` remain wire-identical.

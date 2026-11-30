@@ -339,8 +339,18 @@ interface MeSubscriptionInfo {
 interface MeInviteProgressInfo {
   accountAgeDays: number;
   requiredAgeDays: number;
+  activeDays?: number;
+  requiredActiveDays?: number;
   totalSpentMilli: number;
   requiredSpentMilli: number;
+  maxUserQuota?: number;
+  earnedUserQuota?: number;
+  dailyBonusEarned?: number;
+  extraDailySpentTargetMilli?: number;
+  todaySpentMilli?: number;
+  todayBonusEarned?: boolean;
+  unlockedToday?: boolean;
+  firstUnlockedOn?: string;
   paidBypassEnabled: boolean;
   hasPaidSubscription: boolean;
   isTrialSubscription: boolean;

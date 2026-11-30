@@ -23,6 +23,10 @@ import {
   selectPrimaryInviteCode,
   sortInviteCodes,
 } from '../src/mobile/app/screens/me/InvitePage.tsx';
+import { UsageCreditsPage } from '../src/mobile/app/screens/me/UsageCreditsPage.tsx';
+import { WeeklyRefillSheet } from '../src/mobile/app/components/WeeklyRefillSheet.tsx';
+import { normalizeMeInviteStatus } from '../src/main/services/mePointsService.ts';
+import { createMobileMockBridge } from '../src/mobile/bridge/mockBridge.ts';
 import ChatScreen from '../src/mobile/app/screens/ChatScreen.tsx';
 import TasksScreen from '../src/mobile/app/screens/TasksScreen.tsx';
 import { BotAutomationSection } from '../src/mobile/app/automation/BotAutomationSection.tsx';
@@ -305,7 +309,7 @@ test('InvitePage SSR: multi-code quota shows generate-next regardless of unused 
   }
 });
 
-test('InvitePage SSR: locked trial user sees dual-track progress, anti-arbitrage trial hint, and subscribe CTA', () => {
+test('InvitePage SSR: locked trial user sees >=3 active days & >=1,500 ME progress, anti-arbitrage trial hint, and subscribe CTA', () => {
   const prevLang = mobileI18n.getLanguage();
   const lockedTrialFixture: MobileMeInviteStatus = {
     identityAddress: 'mvc1trial',
@@ -313,10 +317,19 @@ test('InvitePage SSR: locked trial user sees dual-track progress, anti-arbitrage
     eligible: false,
     eligibleReason: '',
     progress: {
-      accountAgeDays: 3,
-      requiredAgeDays: 7,
-      totalSpentMilli: 2_100_000,
-      requiredSpentMilli: 5_000_000,
+      accountAgeDays: 2,
+      requiredAgeDays: 3,
+      activeDays: 2,
+      requiredActiveDays: 3,
+      totalSpentMilli: 850_000,
+      requiredSpentMilli: 1_500_000,
+      maxUserQuota: 5,
+      earnedUserQuota: 0,
+      dailyBonusEarned: 0,
+      extraDailySpentTargetMilli: 1_000_000,
+      todaySpentMilli: 350_000,
+      todayBonusEarned: false,
+      unlockedToday: false,
       paidBypassEnabled: true,
       hasPaidSubscription: false,
       isTrialSubscription: true,
@@ -340,14 +353,340 @@ test('InvitePage SSR: locked trial user sees dual-track progress, anti-arbitrage
       React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
     );
     assert.match(html, /data-testid="invite-locked-card"/);
-    assert.match(html, /3 \/ 7 天/);
-    assert.match(html, /2,100 \/ 5,000 ME/);
+    assert.match(html, /2 \/ 3 天/);
+    assert.match(html, /850 \/ 1,500 ME/);
     assert.match(html, /体验期套餐不直接解锁邀请码/);
+    assert.match(html, /满 3 个活跃日且消耗 1,500 ME/);
     assert.match(html, /data-testid="invite-locked-subscribe"/);
+
+    mobileI18n.setLanguage('en');
+    const enHtml = renderToStaticMarkup(
+      React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
+    );
+    assert.match(enHtml, /2 \/ 3 days/);
+    assert.match(enHtml, /850 \/ 1,500 ME/);
+    assert.match(enHtml, /reach 3 active days and 1,500 ME spent/);
   } finally {
     resetMeStoreForTests();
     mobileI18n.setLanguage(prevLang);
   }
+});
+
+test('InvitePage SSR: progressive +1 daily accrual renders unlocked-today, in-progress, today-done, and 5/5 maxed states', () => {
+  const prevLang = mobileI18n.getLanguage();
+  const baseEligible: MobileMeInviteStatus = {
+    identityAddress: 'mvc1accrual',
+    issueEnabled: true,
+    eligible: true,
+    eligibleReason: 'active_veteran',
+    progress: {
+      accountAgeDays: 3,
+      requiredAgeDays: 3,
+      activeDays: 3,
+      requiredActiveDays: 3,
+      totalSpentMilli: 1_650_000,
+      requiredSpentMilli: 1_500_000,
+      maxUserQuota: 5,
+      earnedUserQuota: 1,
+      dailyBonusEarned: 0,
+      extraDailySpentTargetMilli: 1_000_000,
+      todaySpentMilli: 450_000,
+      todayBonusEarned: false,
+      unlockedToday: true,
+      firstUnlockedOn: '2026-04-21',
+      paidBypassEnabled: true,
+      hasPaidSubscription: false,
+      isTrialSubscription: false,
+    },
+    totalQuota: 1,
+    usedQuota: 0,
+    remainingQuota: 1,
+    defaultGrant: { planId: 'me_pro', planName: 'ID.Student', planNameEn: 'ID.Student', periodDays: 14 },
+    codes: [],
+    refill: { availableCount: 0, earnedTotal: 0, usedTotal: 0 },
+  };
+
+  try {
+    mobileI18n.setLanguage('zh');
+
+    // 1. Freshly unlocked today -> bonus starts tomorrow (UTC+8)
+    patchMeStoreForTests({ inviteStatus: baseEligible, inviteLoading: false });
+    const freshHtml = renderToStaticMarkup(
+      React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
+    );
+    assert.match(freshHtml, /data-testid="invite-accrual-card"/);
+    assert.match(freshHtml, /已获 1 \/ 5/);
+    assert.match(freshHtml, /首码今日已解锁；自明日（UTC\+8）起，单日消耗满 1,000 ME 可额外获得 1 个邀请码（上限 5 个）/);
+
+    // 2. Subsequent day in progress (620 / 1,000 ME toward next +1)
+    patchMeStoreForTests({
+      inviteStatus: {
+        ...baseEligible,
+        totalQuota: 3,
+        remainingQuota: 3,
+        progress: {
+          ...baseEligible.progress,
+          activeDays: 5,
+          earnedUserQuota: 3,
+          dailyBonusEarned: 2,
+          todaySpentMilli: 620_000,
+          todayBonusEarned: false,
+          unlockedToday: false,
+        },
+      },
+      inviteLoading: false,
+    });
+    const inProgressHtml = renderToStaticMarkup(
+      React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
+    );
+    assert.match(inProgressHtml, /已获 3 \/ 5/);
+    assert.match(inProgressHtml, /data-testid="invite-accrual-today"/);
+    assert.match(inProgressHtml, /620 \/ 1,000 ME/);
+
+    // 3. Subsequent day with >=1,000 ME achieved today
+    patchMeStoreForTests({
+      inviteStatus: {
+        ...baseEligible,
+        totalQuota: 4,
+        remainingQuota: 4,
+        progress: {
+          ...baseEligible.progress,
+          activeDays: 6,
+          earnedUserQuota: 4,
+          dailyBonusEarned: 3,
+          todaySpentMilli: 1_250_000,
+          todayBonusEarned: true,
+          unlockedToday: false,
+        },
+      },
+      inviteLoading: false,
+    });
+    const todayDoneHtml = renderToStaticMarkup(
+      React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
+    );
+    assert.match(todayDoneHtml, /已获 4 \/ 5/);
+    assert.match(todayDoneHtml, /data-testid="invite-accrual-today-done"/);
+    assert.match(todayDoneHtml, /今日 \+1 已达成/);
+
+    // 4. Maxed at 5 / 5
+    patchMeStoreForTests({
+      inviteStatus: {
+        ...baseEligible,
+        totalQuota: 5,
+        remainingQuota: 5,
+        progress: {
+          ...baseEligible.progress,
+          activeDays: 8,
+          earnedUserQuota: 5,
+          dailyBonusEarned: 4,
+          todaySpentMilli: 1_500_000,
+          todayBonusEarned: true,
+          unlockedToday: false,
+        },
+      },
+      inviteLoading: false,
+    });
+    const maxedHtml = renderToStaticMarkup(
+      React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
+    );
+    assert.match(maxedHtml, /已获 5 \/ 5/);
+    assert.match(maxedHtml, /data-testid="invite-accrual-maxed"/);
+    assert.match(maxedHtml, /已解锁全部 5 个常规邀请名额/);
+  } finally {
+    resetMeStoreForTests();
+    mobileI18n.setLanguage(prevLang);
+  }
+});
+
+test('Stackable manual weekly quota reset renders on both InvitePage and UsageCreditsPage with confirmation safeguards', () => {
+  const prevLang = mobileI18n.getLanguage();
+  const stackedStatus: MobileMeInviteStatus = {
+    identityAddress: 'mvc1stack',
+    issueEnabled: true,
+    eligible: true,
+    eligibleReason: 'paid_subscriber',
+    progress: {
+      accountAgeDays: 5,
+      requiredAgeDays: 3,
+      activeDays: 5,
+      requiredActiveDays: 3,
+      totalSpentMilli: 4_000_000,
+      requiredSpentMilli: 1_500_000,
+      maxUserQuota: 5,
+      earnedUserQuota: 3,
+      dailyBonusEarned: 2,
+      extraDailySpentTargetMilli: 1_000_000,
+      todaySpentMilli: 200_000,
+      todayBonusEarned: false,
+      unlockedToday: false,
+      paidBypassEnabled: true,
+      hasPaidSubscription: true,
+      isTrialSubscription: false,
+    },
+    totalQuota: 3,
+    usedQuota: 3,
+    remainingQuota: 0,
+    defaultGrant: { planId: 'me_pro', planName: 'ID.Student', planNameEn: 'ID.Student', periodDays: 14 },
+    codes: [],
+    refill: {
+      availableCount: 2,
+      earnedTotal: 3,
+      usedTotal: 1,
+      weeklyGrant: {
+        amountMilli: 10_000_000,
+        remainingMilli: 2_500_000,
+        cycleStart: 1_780_000_000,
+        cycleEnd: 1_780_604_800,
+        isResidual: false,
+        nextResetAt: 1_780_604_800_000,
+      },
+    },
+  };
+
+  try {
+    mobileI18n.setLanguage('zh');
+    patchMeStoreForTests({ inviteStatus: stackedStatus, inviteLoading: false });
+
+    const inviteHtml = renderToStaticMarkup(
+      React.createElement(InvitePage, { onBack: () => undefined, onOpenSubscribe: () => undefined }),
+    );
+    assert.match(inviteHtml, /data-testid="invite-refill-card"/);
+    assert.match(inviteHtml, /data-testid="invite-claim-refill-open"/);
+    assert.match(inviteHtml, /data-testid="invite-refill-stats"/);
+    assert.match(inviteHtml, /周额度手动重置 · 2 次可用/);
+    assert.match(inviteHtml, /累计获得 3 次 · 已使用 1 次 · 剩余可用 2 次/);
+
+    const usageHtml = renderToStaticMarkup(
+      React.createElement(UsageCreditsPage, { onBack: () => undefined, onOpenInvite: () => undefined }),
+    );
+    assert.match(usageHtml, /data-testid="usage-refill-card"/);
+    assert.match(usageHtml, /data-testid="usage-claim-refill-open"/);
+    assert.match(usageHtml, /data-testid="usage-refill-stats"/);
+    assert.match(usageHtml, /周额度手动重置 · 2 次可用/);
+
+    // Confirmation sheet shows current -> full weekly quota and remaining credits after 1 manual use (2 - 1 = 1)
+    const sheetReadyHtml = renderToStaticMarkup(
+      React.createElement(WeeklyRefillSheet, {
+        open: true,
+        onClose: () => undefined,
+        weeklyGrant: stackedStatus.refill.weeklyGrant,
+        availableCount: 2,
+        claiming: false,
+        onConfirm: () => undefined,
+        testIdPrefix: 'usage',
+      }),
+    );
+    assert.match(sheetReadyHtml, /data-testid="usage-refill-sheet"/);
+    assert.match(sheetReadyHtml, /2,500 ME/);
+    assert.match(sheetReadyHtml, /10,000 ME/);
+    assert.match(sheetReadyHtml, /data-testid="usage-refill-remaining-credits"[^>]*>1 次</);
+    assert.match(sheetReadyHtml, /不会自动触发/);
+    assert.doesNotMatch(sheetReadyHtml, /<button[^>]*data-testid="usage-claim-refill-confirm"[^>]*disabled=""/);
+
+    // Confirmation sheet blocks accidental burn when weekly quota is already full
+    const sheetFullHtml = renderToStaticMarkup(
+      React.createElement(WeeklyRefillSheet, {
+        open: true,
+        onClose: () => undefined,
+        weeklyGrant: { amountMilli: 10_000_000, remainingMilli: 10_000_000 },
+        availableCount: 2,
+        claiming: false,
+        onConfirm: () => undefined,
+        testIdPrefix: 'usage',
+      }),
+    );
+    assert.match(sheetFullHtml, /data-testid="usage-refill-warning"/);
+    assert.match(sheetFullHtml, /<button[^>]*data-testid="usage-claim-refill-confirm"[^>]*disabled=""/);
+
+    // UsageCreditsPage with 0 available credits offers quick link to Invite Friends
+    patchMeStoreForTests({
+      inviteStatus: {
+        ...stackedStatus,
+        refill: { availableCount: 0, earnedTotal: 1, usedTotal: 1 },
+      },
+      inviteLoading: false,
+    });
+    const usageZeroHtml = renderToStaticMarkup(
+      React.createElement(UsageCreditsPage, { onBack: () => undefined, onOpenInvite: () => undefined }),
+    );
+    assert.match(usageZeroHtml, /data-testid="usage-open-invite"/);
+  } finally {
+    resetMeStoreForTests();
+    mobileI18n.setLanguage(prevLang);
+  }
+});
+
+test('normalizeMeInviteStatus & mockBridge preserve activeDays=0, snake_case accrual fields, and stackable manual refills', async (t) => {
+  const normalized = normalizeMeInviteStatus({
+    identity_address: 'mvc1new',
+    issue_enabled: true,
+    eligible: false,
+    progress: {
+      account_age_days: 5,
+      required_age_days: 3,
+      active_days: 0,
+      required_active_days: 3,
+      total_spent_milli: 0,
+      required_spent_milli: 1_500_000,
+      max_user_quota: 5,
+      earned_user_quota: 0,
+      daily_bonus_earned: 0,
+      extra_daily_spent_target_milli: 1_000_000,
+      today_spent_milli: 0,
+      today_bonus_earned: false,
+      unlocked_today: false,
+      paid_bypass_enabled: true,
+      has_paid_subscription: false,
+      is_trial_subscription: true,
+    },
+    total_quota: 0,
+    used_quota: 0,
+    remaining_quota: 0,
+    refill: { available_count: 2, earned_total: 2, used_total: 0 },
+  });
+  assert.equal(normalized.progress.activeDays, 0);
+  assert.equal(normalized.progress.requiredActiveDays, 3);
+  assert.equal(normalized.progress.requiredSpentMilli, 1_500_000);
+  assert.equal(normalized.progress.maxUserQuota, 5);
+  assert.equal(normalized.progress.extraDailySpentTargetMilli, 1_000_000);
+  assert.equal(normalized.refill.availableCount, 2);
+
+  const bridge = createMobileMockBridge({
+    streamTokenIntervalMs: 1,
+    orderCompleteDelayMs: 60,
+    reconnectBlackoutMs: 30,
+    scheduledRunDelayMs: 40,
+    systemLocale: 'zh-CN',
+  });
+  t.after(() => bridge.destroy());
+
+  bridge.control.setMeInviteScenario?.('locked_trial');
+  const locked = await bridge.electron.mePoints.getInviteStatus();
+  assert.equal(locked.success, true);
+  assert.equal(locked.inviteStatus?.eligible, false);
+  assert.equal(locked.inviteStatus?.progress.activeDays, 2);
+  assert.equal(locked.inviteStatus?.progress.requiredActiveDays, 3);
+  assert.equal(locked.inviteStatus?.progress.requiredSpentMilli, 1_500_000);
+
+  bridge.control.setMeInviteScenario?.('eligible_unissued');
+  const fresh = await bridge.electron.mePoints.getInviteStatus();
+  assert.equal(fresh.inviteStatus?.eligible, true);
+  assert.equal(fresh.inviteStatus?.totalQuota, 1);
+  assert.equal(fresh.inviteStatus?.progress.unlockedToday, true);
+
+  bridge.control.setMeInviteScenario?.('refill_ready');
+  const ready = await bridge.electron.mePoints.getInviteStatus();
+  assert.equal(ready.inviteStatus?.totalQuota, 3);
+  assert.equal(ready.inviteStatus?.refill.availableCount, 2);
+
+  const claimed = await bridge.electron.mePoints.claimInviteRefill();
+  assert.equal(claimed.success, true);
+  assert.equal(claimed.refillResult?.applied, true);
+  assert.equal(claimed.refillResult?.availableRefillsLeft, 1, 'remaining stacked refill credit must stay preserved');
+
+  const afterClaim = await bridge.electron.mePoints.getInviteStatus();
+  assert.equal(afterClaim.inviteStatus?.refill.availableCount, 1);
+  assert.equal(afterClaim.inviteStatus?.refill.usedTotal, 1);
 });
 
 test('Trial-expired gate Variant A: ChatScreen, TasksScreen, and BotAutomationSection block turns while keeping history readable', () => {

@@ -342,6 +342,7 @@ export default function MeScreen(props: {
             onResumeOrder={(section, subjectId, orderId) => props.onOpenPurchase(section, subjectId, orderId)}
             onUpgrade={() => openUpgrade(activePlanId || undefined)}
             onRecharge={openRecharge}
+            onOpenInvite={() => pushRoute('invite')}
           />
         );
       case 'bots':
