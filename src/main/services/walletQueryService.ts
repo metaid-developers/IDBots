@@ -197,6 +197,7 @@ async function fetchV4UtxoBalanceSum(
   let confirmed = 0;
   let unconfirmed = 0;
   let utxoCount = 0;
+  const seenOutpoints = new Set<string>();
   for (let page = 0; page < MAX_UTXO_PAGES; page++) {
     const params = new URLSearchParams({ address, net: NET });
     if (flag) params.set('flag', flag);
@@ -208,6 +209,13 @@ async function fetchV4UtxoBalanceSum(
     const list = json.data?.list ?? [];
     if (list.length === 0) break;
     for (const utxo of list) {
+      const txid = String(utxo?.txid ?? '').trim().toLowerCase();
+      const outIndex = utxo?.outIndex;
+      if (txid && outIndex != null && Number.isInteger(Number(outIndex))) {
+        const outpointKey = `${txid}:${Number(outIndex)}`;
+        if (seenOutpoints.has(outpointKey)) continue;
+        seenOutpoints.add(outpointKey);
+      }
       const value = Number(utxo?.value ?? 0);
       if (!Number.isFinite(value) || value <= 0) continue;
       // height <= 0 (typically -1) means the UTXO is still in mempool.
@@ -215,8 +223,11 @@ async function fetchV4UtxoBalanceSum(
       else unconfirmed += value;
       utxoCount++;
     }
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
+    const nextFlag = typeof list[list.length - 1]?.flag === 'string'
+      ? list[list.length - 1]!.flag!.trim()
+      : '';
+    if (!nextFlag || nextFlag === '0' || nextFlag === flag) break;
+    flag = nextFlag;
   }
   return {
     confirmed_sats: confirmed,

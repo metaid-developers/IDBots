@@ -593,3 +593,47 @@ test('mvc truth layer: negative unconfirmed delta (mempool spend) reconciles wit
   }
 });
 
+test('mvc truth layer: utxo-list stops on terminal flag "0" / repeated flag and deduplicates outpoints', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const originalFetch = global.fetch;
+  let utxoPages = 0;
+  global.fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('/mvc/address/balance-info')) {
+      return jsonResponse({ code: 0, data: { confirmed: 1500, unconfirmed: 0, utxoCount: 2 } });
+    }
+    if (href.includes('/mvc/address/utxo-list')) {
+      utxoPages += 1;
+      if (!href.includes('flag=')) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            list: [
+              { txid: '1'.repeat(64), outIndex: 0, value: 1000, height: 100, flag: 'cur-1' },
+            ],
+          },
+        });
+      }
+      return jsonResponse({
+        code: 0,
+        data: {
+          list: [
+            { txid: '1'.repeat(64), outIndex: 0, value: 1000, height: 100, flag: 'cur-1' },
+            { txid: '2'.repeat(64), outIndex: 1, value: 500, height: 100, flag: '0' },
+          ],
+        },
+      });
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  };
+  try {
+    const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1');
+    assert.equal(utxoPages, 2, 'pagination stops at terminal flag "0" without looping');
+    assert.equal(snapshot.utxo_count, 2, 'duplicate outpoint across pages is counted once');
+    assert.equal(snapshot.mvc_truth.utxo_listed_sum_sats, 1500);
+    assert.equal(snapshot.mvc_truth.verdict, 'ok');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
