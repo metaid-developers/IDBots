@@ -554,3 +554,42 @@ test('withMvcBalanceHint rethrows the SAME error with data preserved, mvc only',
     global.fetch = originalFetch;
   }
 });
+
+test('mvc truth layer: negative unconfirmed delta (mempool spend) reconciles with utxo-list instead of clamping to 0', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const originalFetch = global.fetch;
+  const seenUrls = [];
+  global.fetch = async (url) => {
+    const href = String(url);
+    seenUrls.push(href);
+    if (href.includes('/mvc/address/balance-info')) {
+      return jsonResponse({
+        code: 0,
+        data: { confirmed: 206_640_467, unconfirmed: -111_501_031, utxoCount: 5 },
+      });
+    }
+    if (href.includes('/mvc/address/utxo-list')) {
+      return jsonResponse({
+        code: 0,
+        data: {
+          list: [
+            { txid: 'a'.repeat(64), outIndex: 0, value: 95_139_436, height: 100 },
+          ],
+        },
+      });
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  };
+  try {
+    const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1');
+    assert.equal(snapshot.total_sats, 95_139_436, 'net balance includes negative unconfirmed spend');
+    assert.equal(snapshot.confirmed_sats, 206_640_467);
+    assert.equal(snapshot.unconfirmed_sats, -111_501_031);
+    assert.equal(snapshot.mvc_truth.verdict, 'ok', 'pending mempool spend must not trigger false degraded verdict');
+    assert.equal(snapshot.mvc_truth.index_total_sats, 95_139_436);
+    assert.ok(!seenUrls.some((u) => u.includes('/mvc/address/tx-list')), 'no history walk runs when net index matches list');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+

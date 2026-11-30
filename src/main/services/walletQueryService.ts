@@ -387,11 +387,18 @@ export async function resolveMvcBalanceTruth(
     throw new Error(`mvc balance unavailable: balance-info ${fmt(balanceInfoError)}; utxo-list ${fmt(utxoError)}`);
   }
 
-  const indexTotal = balanceInfo != null
-    ? Math.max(0, Number(balanceInfo.confirmed ?? 0)) + Math.max(0, Number(balanceInfo.unconfirmed ?? 0))
-    : null;
+  // balance-info `unconfirmed` can be negative while a mempool transaction spends
+  // confirmed UTXOs (just like Electrum/addressBalanceService: total = confirmed
+  // + unconfirmed). Clamping `unconfirmed` to >= 0 before summing inflated the
+  // index headline and fabricated a fake disagreement against `utxo-list`.
   const indexConfirmed = balanceInfo != null ? Math.max(0, Number(balanceInfo.confirmed ?? 0)) : null;
-  const indexUnconfirmed = balanceInfo != null ? Math.max(0, Number(balanceInfo.unconfirmed ?? 0)) : null;
+  const rawIndexUnconfirmed = balanceInfo != null ? Number(balanceInfo.unconfirmed ?? 0) : null;
+  const indexTotal = indexConfirmed != null && rawIndexUnconfirmed != null
+    ? Math.max(0, indexConfirmed + rawIndexUnconfirmed)
+    : null;
+  const indexUnconfirmed = indexConfirmed != null && rawIndexUnconfirmed != null
+    ? Math.max(-indexConfirmed, rawIndexUnconfirmed)
+    : null;
   const indexUtxoCount = balanceInfo != null && Number.isFinite(Number(balanceInfo.utxoCount))
     ? Math.max(0, Math.trunc(Number(balanceInfo.utxoCount)))
     : undefined;
@@ -432,7 +439,7 @@ export async function resolveMvcBalanceTruth(
   const dustAttributed = missingUtxos != null && indexListGap != null
     && indexListGap > 0
     && indexListGap <= tolerance;
-  const zeroWallet = balanceInfo != null && indexTotal === 0 && (indexUtxoCount ?? 0) === 0
+  const zeroWallet = balanceInfo != null && indexTotal === 0 && indexConfirmed === 0 && (indexUtxoCount ?? 0) === 0
     && (utxoSum == null || (utxoSum.total_sats === 0 && utxoSum.utxo_count === 0));
   const sourcesDisagree = balanceInfo != null && utxoSum != null
     && !dustAttributed
