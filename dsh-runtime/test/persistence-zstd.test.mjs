@@ -84,6 +84,40 @@ const EVENTS = (n) => Array.from({ length: n }, (_, i) =>
   console.log('PASS  migration unit: atomic rewrite, roundtrip, idempotence, crash recovery')
 }
 
+// ---- 1a. versioned-generation migration unit --------------------------------
+// The backend's discovery preflight scans EVERY canonical generation name
+// (parseGenerationLogFilename), so a stray plaintext `session.v4.jsonl`
+// poisons a zstd root exactly like a legacy v0 artifact. The migrator must
+// cover versioned names — and NOT touch noncanonical ones (leading zeros,
+// `.v0`, `.migrating-`, `.rollback-`, unknown shapes).
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zstd-unit-v4-'))
+  const dir = path.join(root, 'proj', 'sess-1')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl'), `${HEADER('sess-1')}\n${EVENTS(30)}\n`)
+  // Noncanonical neighbors must stay untouched.
+  fs.writeFileSync(path.join(dir, 'session.v04.jsonl'), 'leading zero\n')
+  fs.writeFileSync(path.join(dir, 'session.v0.jsonl'), 'v0 tagged\n')
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.migrating-x'), 'temp\n')
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.rollback-x'), 'temp\n')
+
+  const result = await migrateSessionRootToZstd(root)
+  assert.equal(result.migrated, 1, 'exactly the canonical v4 artifact migrated')
+  assert.equal(result.recovered, 0, 'nothing to recover')
+  assert.ok(!fs.existsSync(path.join(dir, 'session.v4.jsonl')), 'plaintext v4 gone')
+  assert.ok(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), 'zstd v4 present')
+  const restored = await decodeZstdArtifact(fs.readFileSync(path.join(dir, 'session.v4.jsonl.zstd')))
+  assert.ok(restored.toString('utf8').includes('"id":"sess-1"'), 'v4 content roundtrips losslessly')
+  for (const name of ['session.v04.jsonl', 'session.v0.jsonl', 'session.v4.jsonl.migrating-x', 'session.v4.jsonl.rollback-x']) {
+    assert.ok(fs.readFileSync(path.join(dir, name), 'utf8').endsWith('\n'), `noncanonical ${name} untouched`)
+  }
+  // Idempotent second pass.
+  const again = await migrateSessionRootToZstd(root)
+  assert.equal(again.migrated, 0, 'second pass finds nothing')
+  fs.rmSync(root, { recursive: true, force: true })
+  console.log('PASS  versioned-generation migration: session.v4.jsonl migrated, noncanonical names untouched')
+}
+
 // ---- 1b. concurrent callers collapse onto one pass ---------------------------
 // Provider slots share one sessionRoot and may warm up in parallel; without
 // the in-flight dedup their passes interleave (rename/unlink race → the losing
