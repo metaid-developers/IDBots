@@ -1227,3 +1227,6 @@ blob-report/
 
 !tests/assetBridgeProgress.test.ts
 !tests/assetBridgeCardRender.test.tsx
+
+# Windows desktop startup resilience (fix/windows-startup-resilience)
+!tests/windowsStartupResilience.test.mjs

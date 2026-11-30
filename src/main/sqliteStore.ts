@@ -13,6 +13,7 @@ import { OWNER_SCOPE_KEY } from './memory/memoryScope';
 import { findNearestExistingFile } from './libs/runtimePaths';
 import { writeFileAtomicSync } from './libs/atomicFile';
 import { createNativeSqliteDatabase } from './nativeSqliteDatabase';
+import { openNativeSqliteWithRetry } from './libs/startupResilience';
 import { SqliteReadWorker } from './sqliteReadWorker';
 import type { SqliteDatabase } from './sqliteTypes';
 import { disableDeadFetchMcpServers } from './mcpStore';
@@ -361,7 +362,11 @@ export class SqliteStore {
     fs.mkdirSync(basePath, { recursive: true });
 
     if (process.env.IDBOTS_SQLITE_BACKEND !== 'sqljs') {
-      const nativeDb = createNativeSqliteDatabase(dbPath);
+      const nativeDb = await openNativeSqliteWithRetry({
+        dbPath,
+        openNative: (targetPath) => createNativeSqliteDatabase(targetPath),
+        warn: (message, error) => console.warn(message, error),
+      });
       if (nativeDb) {
         const store = new SqliteStore(nativeDb, dbPath, 'native');
         store.initializeTables(basePath);
@@ -378,11 +383,14 @@ export class SqliteStore {
     }
     const SQL = await SqliteStore.sqlPromise;
 
-    // Load existing database or create new one
+    // Load existing database or create new one (a 0-byte stub left by a failed
+    // native open starts cleanly as an empty database).
     let db: SqlJsDatabase;
     if (fs.existsSync(dbPath)) {
       const buffer = fs.readFileSync(dbPath);
-      db = new SQL.Database(buffer) as SqlJsDatabase;
+      db = buffer.length > 0
+        ? (new SQL.Database(buffer) as SqlJsDatabase)
+        : (new SQL.Database() as SqlJsDatabase);
     } else {
       db = new SQL.Database() as SqlJsDatabase;
     }

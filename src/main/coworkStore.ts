@@ -106,13 +106,14 @@ import {
   shouldHideA2AInternalMessage,
   type A2AHideContext,
 } from './shared/a2aInternalMessageFilter';
-import { resolveServerWorkspacePath } from './server/serverMode';
+import { getActiveDefaultWorkspaceDir } from './libs/startupResilience';
 
 // Default working directory for new users
 const getDefaultWorkingDirectory = (): string => {
   // REQ-A-7: server mode defaults the cowork workspace to /data/workspace
-  // (C1); desktop keeps ~/idbots/project.
-  return resolveServerWorkspacePath(path.join(os.homedir(), 'idbots', 'project'));
+  // (C1); desktop keeps ~/idbots/project unless startup fell back when the
+  // home folder was inaccessible.
+  return getActiveDefaultWorkspaceDir();
 };
 
 const TASK_WORKSPACE_CONTAINER_DIR = '.idbots-tasks';
