@@ -74,6 +74,19 @@ import { rankMemoriesWithCerebellum } from './cerebellum/memoryRank';
 import { startEventLoopLagMonitor } from './libs/eventLoopLagMonitor';
 import { startRendererHangMonitor } from './libs/rendererHangMonitor';
 import { initRuntimeDiagLog, runtimeDiagLog } from './libs/runtimeDiagLogger';
+import {
+  READY_TO_SHOW_FALLBACK_AFTER_LOAD_MS,
+  PreShowCrashRecoveryController,
+  buildSafeFallbackRelaunchArgs,
+  ensureResilientDefaultWorkspaceDir,
+  extractStartupErrorMessage,
+  formatPreShowRendererCrashDialog,
+  handleFatalStartupError,
+  resolveEarlyStartupRenderingFallback,
+  resolveSecondInstanceAction,
+  runBoundedStartupStep,
+  writeStartupGpuFallbackMarker,
+} from './libs/startupResilience';
 import { rankConversationsWithCerebellum } from './cerebellum/conversationSearchRank';
 import { decideGroupReplyWithCerebellum } from './cerebellum/groupReplyGate';
 import { classifySessionFollowUpWithCerebellum } from './cerebellum/sessionFollowUpGate';
@@ -3155,12 +3168,46 @@ if (isLinux) {
   }
   app.commandLine.appendSwitch('disable-dev-shm-usage');
 }
+const earlyStartupFallback = resolveEarlyStartupRenderingFallback({
+  userDataPath: app.getPath('userData'),
+  electronVersion: process.versions.electron,
+});
 if (disableGpu) {
   app.commandLine.appendSwitch('disable-gpu');
   app.commandLine.appendSwitch('disable-software-rasterizer');
   // 禁用硬件加速
   app.disableHardwareAcceleration();
+} else if (earlyStartupFallback.active) {
+  console.warn(
+    `[Startup] Activating safe rendering fallback (reason=${earlyStartupFallback.reason ?? 'unknown'}, electron=${process.versions.electron})`,
+  );
+  runtimeDiagLog('startup-rendering-fallback', {
+    reason: earlyStartupFallback.reason,
+    disableHardwareAcceleration: earlyStartupFallback.disableHardwareAcceleration,
+    disableRendererCodeIntegrity: earlyStartupFallback.disableRendererCodeIntegrity,
+    disableSandbox: earlyStartupFallback.disableSandbox,
+  });
+  if (earlyStartupFallback.disableHardwareAcceleration) {
+    app.disableHardwareAcceleration();
+  }
+  if (earlyStartupFallback.disableRendererCodeIntegrity) {
+    app.commandLine.appendSwitch('disable-features', 'RendererCodeIntegrity');
+  }
+  if (earlyStartupFallback.disableSandbox) {
+    app.commandLine.appendSwitch('no-sandbox');
+  }
 }
+const preShowCrashController = new PreShowCrashRecoveryController({
+  enabled: !isDev && !isServerMode(),
+  fallbackAlreadyActive: disableGpu || earlyStartupFallback.active,
+});
+const safeGetLogFilePath = (): string | null => {
+  try {
+    return getLogFilePath();
+  } catch {
+    return null;
+  }
+};
 if (enableVerboseLogging && !isServerMode()) {
   app.commandLine.appendSwitch('enable-logging');
   app.commandLine.appendSwitch('v', '1');
@@ -3179,6 +3226,9 @@ app.on('ready', () => {
 app.on('render-process-gone', (_event, webContents, details) => {
   console.error('Render process gone:', details);
   runtimeDiagLog('render-process-gone', { details: { ...details }, ...captureDiagMemorySnapshot() });
+  if (preShowCrashController.isRecoveryTriggered()) {
+    return;
+  }
   const shouldReload =
     details.reason === 'crashed' ||
     details.reason === 'killed' ||
@@ -3201,10 +3251,18 @@ app.on('child-process-gone', (_event, details) => {
 // 处理未捕获的异常
 process.on('uncaughtException', (error) => {
   console.error('Uncaught Exception:', error);
+  runtimeDiagLog('uncaught-exception', {
+    message: extractStartupErrorMessage(error),
+    stack: error instanceof Error ? error.stack ?? null : null,
+  });
 });
 
 process.on('unhandledRejection', (error) => {
   console.error('Unhandled Rejection:', error);
+  runtimeDiagLog('unhandled-rejection', {
+    message: extractStartupErrorMessage(error),
+    stack: error instanceof Error ? error.stack ?? null : null,
+  });
 });
 
 let store: SqliteStore | null = null;
@@ -15088,6 +15146,8 @@ let mainWindow: BrowserWindow | null = null;
 
 // 进程级单次初始化标记：重维护任务/托盘/调度器只在首个窗口就绪时执行一次
 let didInitAppOnce = false;
+let didPassInitialWindowCreation = false;
+let secondInstanceRequestedShow = false;
 
 onSandboxProgress((progress) => {
   broadcastToRenderers('cowork:sandbox:downloadProgress', progress);
@@ -15259,11 +15319,38 @@ if (!gotTheLock) {
   if (shouldUseSingleInstanceLock) {
     app.on('second-instance', (_event, commandLine, workingDirectory) => {
       console.log('[Main] second-instance event', { commandLine, workingDirectory });
-      // 如果尝试启动第二个实例，则聚焦到主窗口
-      if (mainWindow) {
+      const liveWindows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+      const hasLiveMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed());
+      const action = resolveSecondInstanceAction({
+        isServerMode: isServerMode(),
+        hasLiveMainWindow,
+        hasOtherLiveWindow: liveWindows.length > 0,
+        didPassInitialWindowCreation,
+        isStoreReady: store !== null,
+      });
+      if (action === 'focus-existing' && mainWindow) {
+        if (!didInitAppOnce) {
+          secondInstanceRequestedShow = true;
+        }
         if (mainWindow.isMinimized()) mainWindow.restore();
         if (!mainWindow.isVisible()) mainWindow.show();
         if (!mainWindow.isFocused()) mainWindow.focus();
+        return;
+      }
+      if (action === 'adopt-and-focus-existing' && liveWindows[0]) {
+        mainWindow = liveWindows[0];
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        if (!mainWindow.isVisible()) mainWindow.show();
+        if (!mainWindow.isFocused()) mainWindow.focus();
+        return;
+      }
+      if (action === 'create-window') {
+        secondInstanceRequestedShow = true;
+        createAppWindow();
+        return;
+      }
+      if (action === 'defer-show-until-ready') {
+        secondInstanceRequestedShow = true;
       }
     });
   } else {
@@ -24747,9 +24834,35 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       }
     }, LOAD_TIMEOUT_MS);
 
-    // 清除超时
+    let didWindowReachReadyToShow = false;
+    let readyToShowFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearReadyToShowFallbackTimer = (): void => {
+      if (readyToShowFallbackTimer !== null) {
+        clearTimeout(readyToShowFallbackTimer);
+        readyToShowFallbackTimer = null;
+      }
+    };
+
+    // Clear the load timeout and arm a post-load fallback in case the OS
+    // compositor swallows ready-to-show after the main frame finishes loading.
     win.webContents.once('did-finish-load', () => {
       clearTimeout(loadTimeout);
+      if (!didWindowReachReadyToShow && !win.isDestroyed()) {
+        readyToShowFallbackTimer = setTimeout(() => {
+          readyToShowFallbackTimer = null;
+          if (didWindowReachReadyToShow || win.isDestroyed() || isQuitting) {
+            return;
+          }
+          console.warn(
+            `[Startup] Window finished loading without ready-to-show after ${READY_TO_SHOW_FALLBACK_AFTER_LOAD_MS}ms; triggering fallback ready-to-show.`,
+          );
+          runtimeDiagLog('ready-to-show-fallback', {
+            delayMs: READY_TO_SHOW_FALLBACK_AFTER_LOAD_MS,
+          });
+          win.emit('ready-to-show');
+        }, READY_TO_SHOW_FALLBACK_AFTER_LOAD_MS);
+        readyToShowFallbackTimer.unref?.();
+      }
     });
     win.webContents.on('did-finish-load', () => {
       startupLog('main frame did-finish-load');
@@ -24830,6 +24943,55 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     win.webContents.on('render-process-gone', (_event, details) => {
       console.error('Window render process gone:', details);
       runtimeDiagLog('window-render-process-gone', { details: { ...details }, ...captureDiagMemorySnapshot() });
+      if (win === mainWindow) {
+        const decision = preShowCrashController.recordPreShowRendererGone(details, { isQuitting });
+        if (decision.type === 'reload-once') {
+          lastReloadAt = Date.now();
+          console.warn(`[Startup] Pre-show renderer crash (${decision.reason}); reloading once.`);
+          runtimeDiagLog('window-pre-show-reload', { reason: decision.reason });
+          if (!win.webContents.isDestroyed()) {
+            win.webContents.reloadIgnoringCache();
+          }
+          return;
+        }
+        if (decision.type === 'relaunch-with-fallback') {
+          writeStartupGpuFallbackMarker(app.getPath('userData'), {
+            electronVersion: process.versions.electron,
+            reason: decision.reason,
+          });
+          const relaunchArgs = buildSafeFallbackRelaunchArgs(process.argv.slice(1));
+          console.warn(
+            `[Startup] Repeated pre-show renderer crash (${decision.reason}); relaunching once with safe rendering fallback.`,
+          );
+          runtimeDiagLog('startup-fallback-relaunch', {
+            reason: decision.reason,
+            exitCode: decision.exitCode ?? null,
+            args: relaunchArgs,
+          });
+          isQuitting = true;
+          app.relaunch({ args: relaunchArgs });
+          app.exit(0);
+          return;
+        }
+        if (decision.type === 'fatal-exit') {
+          const dialogCopy = formatPreShowRendererCrashDialog({
+            reason: decision.reason,
+            exitCode: decision.exitCode,
+            logFilePath: safeGetLogFilePath(),
+          });
+          console.error(
+            `[Startup] Renderer crashed repeatedly even with safe rendering fallback (${decision.reason}); exiting cleanly.`,
+          );
+          runtimeDiagLog('startup-pre-show-fatal', {
+            reason: decision.reason,
+            exitCode: decision.exitCode ?? null,
+          });
+          isQuitting = true;
+          dialog.showErrorBox(dialogCopy.title, dialogCopy.message);
+          app.exit(1);
+          return;
+        }
+      }
       scheduleReload('webContents-crashed', win.webContents);
     });
 
@@ -24903,6 +25065,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
 
     // 当窗口关闭时，若关闭的是主窗口则把主窗口引用移交到剩余窗口
     win.on('closed', () => {
+      clearReadyToShowFallbackTimer();
       if (mainWindow === win) {
         mainWindow = BrowserWindow.getAllWindows()[0] ?? null;
       }
@@ -24919,6 +25082,9 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // 等待内容加载完成后再显示窗口
     win.once('ready-to-show', () => {
       startupLog('window ready-to-show');
+      didWindowReachReadyToShow = true;
+      clearReadyToShowFallbackTimer();
+      preShowCrashController.markWindowReadyToShow();
       // 进程级单次初始化：重维护任务、系统托盘、调度器与休眠守护只在首个窗口就绪时执行
       if (!didInitAppOnce) {
         didInitAppOnce = true;
@@ -24931,7 +25097,8 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       emitWindowState(win);
       // 开机自启时不显示首个窗口，仅显示托盘图标；新窗口始终显示
       const isPrimaryWindow = mainWindow === win;
-      if (!isAutoLaunched() || !isPrimaryWindow) {
+      if (!isAutoLaunched() || !isPrimaryWindow || secondInstanceRequestedShow) {
+        secondInstanceRequestedShow = false;
         win.show();
       }
     });
@@ -25301,14 +25468,15 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // Note: Calendar permission is checked on-demand when calendar operations are requested
     // We don't trigger permission dialogs at startup to avoid annoying users
 
-    // Ensure default working directory exists
+    // Ensure default working directory exists (falls back under userData on
+    // desktop if the home directory is blocked by Controlled Folder Access / AV).
     // REQ-A-7: server mode defaults the workspace to /data/workspace (C1);
     // desktop keeps ~/idbots/project.
-    const defaultProjectDir = resolveServerWorkspacePath(path.join(os.homedir(), 'idbots', 'project'));
-    if (!fs.existsSync(defaultProjectDir)) {
-      fs.mkdirSync(defaultProjectDir, { recursive: true });
-      console.log('Created default project directory:', defaultProjectDir);
-    }
+    ensureResilientDefaultWorkspaceDir({
+      userDataPath: app.getPath('userData'),
+      log: (message) => console.log(message),
+      warn: (message, error) => console.warn(message, error),
+    });
 
     // Snapshot before SqliteStore.create can migrate the database. File I/O
     // stays asynchronous so a large upgraded database cannot freeze desktop
@@ -25717,21 +25885,29 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // REQ-A-33: bundled-skill sync + watching is staggered in server mode;
     // desktop runs it inline as before.
     startServerAwareBootJob('skill manager sync+watch', () => {
-      manager.syncBundledSkillsToUserData();
-      startupLog('sync bundled skills done');
-      startupLog('skill manager watching begin');
-      manager.startWatching();
-      startupLog('skill manager watching done');
+      try {
+        manager.syncBundledSkillsToUserData();
+        startupLog('sync bundled skills done');
+        startupLog('skill manager watching begin');
+        manager.startWatching();
+        startupLog('skill manager watching done');
+      } catch (error) {
+        console.error('[SkillManager] startup sync/watch failed (non-fatal):', error);
+      }
     });
 
     const metaAppMgr = getMetaAppManager();
     startupLog('sync bundled metaapps begin');
     startServerAwareBootJob('metaapp manager sync+watch', () => {
-      metaAppMgr.syncBundledMetaAppsToUserData();
-      startupLog('sync bundled metaapps done');
-      startupLog('metaapp manager watching begin');
-      metaAppMgr.startWatching();
-      startupLog('metaapp manager watching done');
+      try {
+        metaAppMgr.syncBundledMetaAppsToUserData();
+        startupLog('sync bundled metaapps done');
+        startupLog('metaapp manager watching begin');
+        metaAppMgr.startWatching();
+        startupLog('metaapp manager watching done');
+      } catch (error) {
+        console.error('[MetaAppManager] startup sync/watch failed (non-fatal):', error);
+      }
     });
 
     // Start skill services. Deliberately not awaited: the web-search bridge
@@ -25750,7 +25926,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
 
     // [关键代码] 显式告诉 Electron 使用系统的代理配置
     // 这会涵盖绝大多数 VPN（如 Clash, V2Ray 等开启了"系统代理"模式的情况）
-    await applySystemProxyWithLoopbackBypass(session.defaultSession, 'default session');
+    await runBoundedStartupStep({
+      label: 'default session system proxy setup',
+      run: () => applySystemProxyWithLoopbackBypass(session.defaultSession, 'default session'),
+      warn: (message, error) => console.warn(message, error),
+    });
 
     await startCoworkOpenAICompatProxy().catch((error) => {
       console.error('Failed to start OpenAI compatibility proxy:', error);
@@ -25859,6 +26039,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     } else {
       // 创建窗口
       startupLog('about to create window');
+      didPassInitialWindowCreation = true;
       createAppWindow();
     }
 
@@ -26059,8 +26240,23 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     });
   };
 
-  // 启动应用
-  initApp().catch(console.error);
+  // Launch startup and surface any critical initialization failure cleanly so a
+  // windowless process never stays alive holding the single-instance lock.
+  initApp().catch((error) => {
+    handleFatalStartupError({
+      error,
+      isQuitting,
+      isServerMode: isServerMode(),
+      logFilePath: safeGetLogFilePath(),
+      logError: (message, err) => console.error(message, err),
+      diagLog: (event, payload) => runtimeDiagLog(event, payload),
+      showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+      exitApp: (code) => {
+        isQuitting = true;
+        app.exit(code);
+      },
+    });
+  });
 
   // 当所有窗口关闭时退出应用
   // REQ-A-2: with no window in server mode this event fires immediately at
