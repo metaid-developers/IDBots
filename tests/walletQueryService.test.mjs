@@ -637,3 +637,29 @@ test('mvc truth layer: utxo-list stops on terminal flag "0" / repeated flag and 
   }
 });
 
+test('mvc truth layer: disagreement stays degraded even when history endpoint fails', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('/mvc/address/balance-info')) {
+      return jsonResponse({ code: 0, data: { confirmed: 206_640_467, unconfirmed: 0, utxoCount: 2 } });
+    }
+    if (href.includes('/mvc/address/utxo-list')) {
+      return jsonResponse({ code: 0, data: { list: [{ txid: 'a'.repeat(64), outIndex: 0, value: 95_139_436, height: 100 }] } });
+    }
+    if (href.includes('/mvc/address/tx-list')) {
+      return new Response('503 service unavailable', { status: 503 });
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  };
+  try {
+    const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1');
+    assert.equal(snapshot.mvc_truth.verdict, 'degraded');
+    assert.match(snapshot.mvc_truth.reason, /beyond the dust allowance/);
+    assert.match(snapshot.mvc_truth.reason, /transaction history could not be fetched/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+

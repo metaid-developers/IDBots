@@ -506,6 +506,11 @@ export async function resolveMvcBalanceTruth(
         `(index ${indexTotal} vs list ${listedSum} sats) and the history walk stopped at ` +
         `the ${probeTxs}-tx bound — unverified; cross-check Metalet or an explorer before acting on this number`;
     }
+  } else if (sourcesDisagree) {
+    verdict = 'degraded';
+    reason = `balance endpoint and UTXO list disagree beyond the dust allowance ` +
+      `(index ${indexTotal} vs list ${listedSum} sats) and transaction history could not be fetched — ` +
+      'unverified; cross-check Metalet or an explorer before acting on this number';
   }
 
   const truth: MvcBalanceTruth = {
