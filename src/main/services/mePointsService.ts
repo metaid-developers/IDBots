@@ -982,8 +982,18 @@ export const ME_INVITE_CLAIM_REFILL_ACTION = 'invite_refill';
 export interface MeInviteProgress {
   accountAgeDays: number;
   requiredAgeDays: number;
+  activeDays?: number;
+  requiredActiveDays?: number;
   totalSpentMilli: number;
   requiredSpentMilli: number;
+  maxUserQuota?: number;
+  earnedUserQuota?: number;
+  dailyBonusEarned?: number;
+  extraDailySpentTargetMilli?: number;
+  todaySpentMilli?: number;
+  todayBonusEarned?: boolean;
+  unlockedToday?: boolean;
+  firstUnlockedOn?: string;
   paidBypassEnabled: boolean;
   hasPaidSubscription: boolean;
   isTrialSubscription: boolean;
@@ -1070,7 +1080,7 @@ function normalizeMeWeeklyGrant(raw: unknown): MeBalance['weeklyGrant'] | undefi
   };
 }
 
-function normalizeMeInviteStatus(record: Record<string, unknown>): MeInviteStatus {
+export function normalizeMeInviteStatus(record: Record<string, unknown>): MeInviteStatus {
   const progressRaw = (record.progress && typeof record.progress === 'object' && !Array.isArray(record.progress))
     ? (record.progress as Record<string, unknown>)
     : {};
@@ -1110,21 +1120,54 @@ function normalizeMeInviteStatus(record: Record<string, unknown>): MeInviteStatu
     });
   }
 
+  const totalQuota = pickNumber(record, 'totalQuota', 'total_quota');
+  const accountAgeDays = pickNumber(progressRaw, 'accountAgeDays', 'account_age_days');
+  const hasActiveDays = progressRaw.activeDays !== undefined || progressRaw.active_days !== undefined;
+  const activeDays = hasActiveDays ? pickNumber(progressRaw, 'activeDays', 'active_days') : accountAgeDays;
+  const requiredAgeDays = pickNumber(progressRaw, 'requiredAgeDays', 'required_age_days') || 3;
+  const requiredActiveDays = pickNumber(progressRaw, 'requiredActiveDays', 'required_active_days') || requiredAgeDays;
+  const requiredSpentMilli = pickNumber(progressRaw, 'requiredSpentMilli', 'required_spent_milli') || 1_500_000;
+  const maxUserQuota = pickNumber(progressRaw, 'maxUserQuota', 'max_user_quota') || 5;
+  const hasEarnedUserQuota = progressRaw.earnedUserQuota !== undefined || progressRaw.earned_user_quota !== undefined;
+  const earnedUserQuota = hasEarnedUserQuota
+    ? pickNumber(progressRaw, 'earnedUserQuota', 'earned_user_quota')
+    : Math.min(maxUserQuota, totalQuota);
+  const dailyBonusEarned = pickNumber(progressRaw, 'dailyBonusEarned', 'daily_bonus_earned');
+  const extraDailySpentTargetMilli = pickNumber(
+    progressRaw,
+    'extraDailySpentTargetMilli',
+    'extra_daily_spent_target_milli',
+  ) || 1_000_000;
+  const todaySpentMilli = pickNumber(progressRaw, 'todaySpentMilli', 'today_spent_milli');
+  const todayBonusEarned = progressRaw.todayBonusEarned === true || progressRaw.today_bonus_earned === true;
+  const unlockedToday = progressRaw.unlockedToday === true || progressRaw.unlocked_today === true;
+  const firstUnlockedOn = pickText(progressRaw, 'firstUnlockedOn', 'first_unlocked_on') || undefined;
+
   return {
     identityAddress: pickText(record, 'identityAddress', 'identity_address'),
     issueEnabled: record.issueEnabled !== false && record.issue_enabled !== false,
     eligible: record.eligible === true,
     eligibleReason: pickText(record, 'eligibleReason', 'eligible_reason'),
     progress: {
-      accountAgeDays: pickNumber(progressRaw, 'accountAgeDays', 'account_age_days'),
-      requiredAgeDays: pickNumber(progressRaw, 'requiredAgeDays', 'required_age_days'),
+      accountAgeDays,
+      requiredAgeDays,
+      activeDays,
+      requiredActiveDays,
       totalSpentMilli: pickNumber(progressRaw, 'totalSpentMilli', 'total_spent_milli'),
-      requiredSpentMilli: pickNumber(progressRaw, 'requiredSpentMilli', 'required_spent_milli'),
+      requiredSpentMilli,
+      maxUserQuota,
+      earnedUserQuota,
+      dailyBonusEarned,
+      extraDailySpentTargetMilli,
+      todaySpentMilli,
+      todayBonusEarned,
+      unlockedToday,
+      firstUnlockedOn,
       paidBypassEnabled: progressRaw.paidBypassEnabled !== false && progressRaw.paid_bypass_enabled !== false,
       hasPaidSubscription: progressRaw.hasPaidSubscription === true || progressRaw.has_paid_subscription === true,
       isTrialSubscription: progressRaw.isTrialSubscription === true || progressRaw.is_trial_subscription === true,
     },
-    totalQuota: pickNumber(record, 'totalQuota', 'total_quota'),
+    totalQuota,
     usedQuota: pickNumber(record, 'usedQuota', 'used_quota'),
     remainingQuota: pickNumber(record, 'remainingQuota', 'remaining_quota'),
     defaultGrant: {

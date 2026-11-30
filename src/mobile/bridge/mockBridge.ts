@@ -2117,7 +2117,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
       ],
     },
   ];
-  let mockRefillEarned = 1;
+  let mockRefillEarned = 2;
   let mockRefillUsed = 0;
 
   const mockMeBalance = () => {
@@ -2148,10 +2148,18 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
   const buildMockInviteStatus = () => {
     const bal = mockMeBalance();
     const isLocked = mockInviteScenario === 'locked_trial';
-    const totalQuota = isLocked ? 0 : 2;
+    const isFreshUnlock = mockInviteScenario === 'eligible_unissued';
+    const isTodayBonusDone = mockInviteScenario === 'eligible_issued';
+    const maxUserQuota = 5;
+    const earnedUserQuota = isLocked ? 0 : isFreshUnlock ? 1 : isTodayBonusDone ? 2 : 3;
+    const dailyBonusEarned = Math.max(0, earnedUserQuota - 1);
+    const totalQuota = earnedUserQuota;
     const usedQuota = mockInviteIssuedCodes.length;
     const remainingQuota = Math.max(0, totalQuota - usedQuota);
     const availableCount = Math.max(0, mockRefillEarned - mockRefillUsed);
+    const activeDays = isLocked ? 2 : isFreshUnlock ? 3 : isTodayBonusDone ? 4 : 5;
+    const totalSpentMilli = isLocked ? 850_000 : isFreshUnlock ? 1_650_000 : isTodayBonusDone ? 2_800_000 : 3_850_000;
+    const todaySpentMilli = isLocked ? 350_000 : isFreshUnlock ? 450_000 : isTodayBonusDone ? 1_150_000 : 620_000;
     const planLabel = mockMeSubscribed
       ? (mockMePlans.find((plan) => plan.planId === mockMeActivePlanId)?.name ?? 'ID.Pupil')
       : 'Free';
@@ -2161,10 +2169,20 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
       eligible: !isLocked,
       eligibleReason: isLocked ? '' : (mockMeSubscribed ? 'paid_subscriber' : 'active_veteran'),
       progress: {
-        accountAgeDays: isLocked ? 3 : 12,
-        requiredAgeDays: 7,
-        totalSpentMilli: isLocked ? 1_850_000 : 6_400_000,
-        requiredSpentMilli: 5_000_000,
+        accountAgeDays: activeDays,
+        requiredAgeDays: 3,
+        activeDays,
+        requiredActiveDays: 3,
+        totalSpentMilli,
+        requiredSpentMilli: 1_500_000,
+        maxUserQuota,
+        earnedUserQuota,
+        dailyBonusEarned,
+        extraDailySpentTargetMilli: 1_000_000,
+        todaySpentMilli,
+        todayBonusEarned: isTodayBonusDone,
+        unlockedToday: isFreshUnlock,
+        firstUnlockedOn: isLocked ? undefined : '2026-04-16',
         paidBypassEnabled: true,
         hasPaidSubscription: !isLocked && mockMeSubscribed,
         isTrialSubscription: isLocked,
@@ -3070,7 +3088,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
             ],
           },
         ];
-        mockRefillEarned = 1;
+        mockRefillEarned = 2;
         mockRefillUsed = 0;
       }
     },

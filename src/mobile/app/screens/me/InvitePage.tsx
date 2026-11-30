@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { mobileI18n, t } from '../../../i18n';
 import { copyTextToClipboard } from '../../../login/inAppBrowser';
 import { BottomSheet } from '../../components/BottomSheet';
+import { WeeklyRefillCard, WeeklyRefillSheet } from '../../components/WeeklyRefillSheet';
 import {
   claimMeWeeklyRefill,
   ensureMeOverview,
@@ -385,39 +386,81 @@ export function InvitePage(props: {
     }
   };
 
-  const renderRefillCard = (info: MobileMeInviteStatus) => {
-    const availableCount = info.refill.availableCount;
-    const ready = availableCount > 0;
+  const renderAccrualCard = (info: MobileMeInviteStatus) => {
+    const maxUserQuota = info.progress.maxUserQuota && info.progress.maxUserQuota > 0
+      ? info.progress.maxUserQuota
+      : 5;
+    const earnedUserQuota = info.progress.earnedUserQuota ?? Math.min(maxUserQuota, info.totalQuota);
+    const extraTargetMilli = info.progress.extraDailySpentTargetMilli && info.progress.extraDailySpentTargetMilli > 0
+      ? info.progress.extraDailySpentTargetMilli
+      : 1_000_000;
+    const todaySpentMilli = info.progress.todaySpentMilli ?? 0;
+    const todayBonusEarned = Boolean(info.progress.todayBonusEarned);
+    const unlockedToday = Boolean(info.progress.unlockedToday);
+    const maxed = earnedUserQuota >= maxUserQuota;
+    const targetMe = formatNum(meFromMilli(extraTargetMilli));
+    const todayMe = formatNum(meFromMilli(todaySpentMilli));
+    const progressPct = todayBonusEarned
+      ? 100
+      : Math.min(100, Math.round((todaySpentMilli / Math.max(1, extraTargetMilli)) * 100));
+
     return (
-      <section
-        data-testid="invite-refill-card"
-        className={`twin-panel twin-panel-padded flex items-center justify-between gap-3 ${
-          ready ? 'border-[rgba(255,220,81,0.5)]' : 'opacity-85'
-        }`}
-      >
-        <div className="min-w-0 flex-1">
-          <p className="twin-list-title">
-            {ready
-              ? t('mobile.me.invite.refillTitleReady', { count: availableCount })
-              : t('mobile.me.invite.refillTitle')}
-          </p>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            {t(ready ? 'mobile.me.invite.refillSubReady' : 'mobile.me.invite.refillSubLocked')}
-          </p>
-        </div>
-        {ready ? (
-          <button
-            type="button"
-            data-testid="invite-claim-refill-open"
-            onClick={() => setRefillSheetOpen(true)}
-            className="twin-button twin-button-primary twin-button-small shrink-0 rounded-full px-3.5"
+      <section className="twin-panel twin-panel-padded space-y-2.5" data-testid="invite-accrual-card">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-[var(--text-secondary)]">
+            {t('mobile.me.invite.accrualTitle')}
+          </h3>
+          <span
+            data-testid="invite-accrual-cap"
+            className="rounded-full bg-[var(--bg-hover)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]"
           >
-            {t('mobile.me.invite.refillAction')}
-          </button>
-        ) : (
-          <span className="shrink-0 text-xs text-[var(--text-secondary)]" data-testid="invite-refill-pending">
-            {t('mobile.me.invite.refillPendingTag')}
+            {t('mobile.me.invite.accrualCapBadge', { earned: earnedUserQuota, max: maxUserQuota })}
           </span>
+        </div>
+
+        {maxed ? (
+          <p className="text-xs text-[var(--text-secondary)]" data-testid="invite-accrual-maxed">
+            {t('mobile.me.invite.accrualMaxedBody', { max: maxUserQuota })}
+          </p>
+        ) : unlockedToday ? (
+          <p className="text-xs text-[var(--text-secondary)]" data-testid="invite-accrual-rule">
+            {t('mobile.me.invite.accrualUnlockedTodayBody', { target: targetMe, max: maxUserQuota })}
+          </p>
+        ) : (
+          <>
+            <div className="space-y-1.5" data-testid="invite-accrual-today">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--text-secondary)]">{t('mobile.me.invite.accrualTodayLabel')}</span>
+                <div className="flex items-center gap-1.5">
+                  {todayBonusEarned ? (
+                    <span
+                      data-testid="invite-accrual-today-done"
+                      className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600"
+                    >
+                      {t('mobile.me.invite.accrualTodayDoneTag')}
+                    </span>
+                  ) : null}
+                  <strong className="font-semibold text-[var(--text-primary)]">
+                    {t('mobile.me.invite.progressSpentValue', { current: todayMe, target: targetMe })}
+                  </strong>
+                </div>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-hover)]">
+                <div
+                  className="h-full rounded-full bg-[var(--color-primary)] transition-all"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]" data-testid="invite-accrual-rule">
+              {t(
+                todayBonusEarned
+                  ? 'mobile.me.invite.accrualTodayDoneBody'
+                  : 'mobile.me.invite.accrualProgressBody',
+                { target: targetMe, max: maxUserQuota },
+              )}
+            </p>
+          </>
         )}
       </section>
     );
@@ -639,93 +682,110 @@ export function InvitePage(props: {
             </section>
           ) : null}
 
-          {renderRefillCard(status)}
+          {renderAccrualCard(status)}
+          <WeeklyRefillCard
+            refill={status.refill}
+            onOpenClaim={() => setRefillSheetOpen(true)}
+            testIdPrefix="invite"
+          />
         </>
       ) : null}
 
-      {status && !status.eligible ? (
-        <>
-          <section className="twin-panel twin-panel-padded space-y-3.5" data-testid="invite-locked-card">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="twin-list-title">{t('mobile.me.invite.lockedTitle')}</h2>
-              <span className="rounded-full bg-[rgba(255,220,81,0.18)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
-                {t('mobile.me.invite.lockedTag')}
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[var(--text-secondary)]">{t('mobile.me.invite.progressAgeLabel')}</span>
-                <strong className="font-semibold text-[var(--text-primary)]" data-testid="invite-progress-age">
-                  {t('mobile.me.invite.progressAgeValue', {
-                    current: status.progress.accountAgeDays,
-                    target: status.progress.requiredAgeDays,
-                  })}
-                </strong>
+      {status && !status.eligible ? (() => {
+        const activeDays = status.progress.activeDays ?? status.progress.accountAgeDays;
+        const requiredActiveDays = status.progress.requiredActiveDays ?? status.progress.requiredAgeDays;
+        const requiredMeText = formatNum(meFromMilli(status.progress.requiredSpentMilli));
+        return (
+          <>
+            <section className="twin-panel twin-panel-padded space-y-3.5" data-testid="invite-locked-card">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="twin-list-title">{t('mobile.me.invite.lockedTitle')}</h2>
+                <span className="rounded-full bg-[rgba(255,220,81,0.18)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                  {t('mobile.me.invite.lockedTag')}
+                </span>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-hover)]">
-                <div
-                  className="h-full rounded-full bg-[var(--color-primary)] transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (status.progress.accountAgeDays / Math.max(1, status.progress.requiredAgeDays)) * 100,
-                      ),
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[var(--text-secondary)]">{t('mobile.me.invite.progressSpentLabel')}</span>
-                <strong className="font-semibold text-[var(--text-primary)]" data-testid="invite-progress-spent">
-                  {t('mobile.me.invite.progressSpentValue', {
-                    current: formatNum(meFromMilli(status.progress.totalSpentMilli)),
-                    target: formatNum(meFromMilli(status.progress.requiredSpentMilli)),
-                  })}
-                </strong>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--text-secondary)]">{t('mobile.me.invite.progressAgeLabel')}</span>
+                  <strong className="font-semibold text-[var(--text-primary)]" data-testid="invite-progress-age">
+                    {t('mobile.me.invite.progressAgeValue', {
+                      current: activeDays,
+                      target: requiredActiveDays,
+                    })}
+                  </strong>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-hover)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--color-primary)] transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (activeDays / Math.max(1, requiredActiveDays)) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-hover)]">
-                <div
-                  className="h-full rounded-full bg-[var(--color-primary)] transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (status.progress.totalSpentMilli / Math.max(1, status.progress.requiredSpentMilli)) * 100,
-                      ),
-                    )}%`,
-                  }}
-                />
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--text-secondary)]">{t('mobile.me.invite.progressSpentLabel')}</span>
+                  <strong className="font-semibold text-[var(--text-primary)]" data-testid="invite-progress-spent">
+                    {t('mobile.me.invite.progressSpentValue', {
+                      current: formatNum(meFromMilli(status.progress.totalSpentMilli)),
+                      target: requiredMeText,
+                    })}
+                  </strong>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-hover)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--color-primary)] transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (status.progress.totalSpentMilli / Math.max(1, status.progress.requiredSpentMilli)) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
               </div>
-            </div>
 
-            <p className="text-xs text-[var(--text-secondary)]" data-testid="invite-locked-hint">
-              {t(
-                status.progress.isTrialSubscription
-                  ? 'mobile.me.invite.lockedTrialHint'
-                  : 'mobile.me.invite.lockedHint',
-              )}
-            </p>
+              <p className="text-xs text-[var(--text-secondary)]" data-testid="invite-locked-hint">
+                {t(
+                  status.progress.isTrialSubscription
+                    ? 'mobile.me.invite.lockedTrialHint'
+                    : 'mobile.me.invite.lockedHint',
+                  { days: requiredActiveDays, me: requiredMeText },
+                )}
+              </p>
 
-            {status.progress.paidBypassEnabled ? (
-              <button
-                type="button"
-                data-testid="invite-locked-subscribe"
-                onClick={props.onOpenSubscribe}
-                className="twin-button twin-button-primary twin-button-full"
-              >
-                {t('mobile.me.invite.lockedSubscribeCta')}
-              </button>
+              {status.progress.paidBypassEnabled ? (
+                <button
+                  type="button"
+                  data-testid="invite-locked-subscribe"
+                  onClick={props.onOpenSubscribe}
+                  className="twin-button twin-button-primary twin-button-full"
+                >
+                  {t('mobile.me.invite.lockedSubscribeCta')}
+                </button>
+              ) : null}
+            </section>
+
+            {status.refill.availableCount > 0 || status.refill.earnedTotal > 0 ? (
+              <WeeklyRefillCard
+                refill={status.refill}
+                onOpenClaim={() => setRefillSheetOpen(true)}
+                testIdPrefix="invite"
+              />
             ) : null}
-          </section>
-
-          {status.refill.availableCount > 0 ? renderRefillCard(status) : null}
-        </>
-      ) : null}
+          </>
+        );
+      })() : null}
 
       {allInvitees.length > 0 ? (
         <section className="twin-panel twin-panel-padded space-y-2.5" data-testid="invite-history-card">
@@ -750,55 +810,15 @@ export function InvitePage(props: {
         </section>
       ) : null}
 
-      {refillSheetOpen ? (
-        <BottomSheet title={t('mobile.me.invite.refillSheetTitle')} onClose={() => setRefillSheetOpen(false)}>
-          <div className="space-y-3.5" data-testid="invite-refill-sheet">
-            <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-hover)] p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                <span>{t('mobile.me.invite.refillCurrentLabel')}</span>
-                <span className="font-mono font-semibold text-[var(--text-primary)]">
-                  {weeklyGrant ? `${formatNum(meFromMilli(weeklyGrant.remainingMilli))} ME` : '0 ME'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-sm font-bold text-[var(--text-primary)]">
-                <span>{t('mobile.me.invite.refillAfterLabel')}</span>
-                <span className="font-mono text-emerald-600">
-                  {weeklyGrant ? `${formatNum(meFromMilli(weeklyGrant.amountMilli))} ME` : '0 ME'}
-                </span>
-              </div>
-            </div>
-
-            {noWeeklyGrant ? (
-              <p className="text-xs text-amber-600" data-testid="invite-refill-warning">
-                {t('mobile.me.invite.refillNoGrant')}
-              </p>
-            ) : weeklyAlreadyFull ? (
-              <p className="text-xs text-amber-600" data-testid="invite-refill-warning">
-                {t('mobile.me.invite.refillAlreadyFull')}
-              </p>
-            ) : null}
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setRefillSheetOpen(false)}
-                className="twin-button twin-button-secondary"
-              >
-                {t('mobile.me.invite.refillLater')}
-              </button>
-              <button
-                type="button"
-                data-testid="invite-claim-refill-confirm"
-                disabled={claimingRefill || noWeeklyGrant || weeklyAlreadyFull}
-                onClick={() => void handleConfirmRefill()}
-                className="twin-button twin-button-primary"
-              >
-                {t(claimingRefill ? 'mobile.me.invite.refillClaiming' : 'mobile.me.invite.refillConfirm')}
-              </button>
-            </div>
-          </div>
-        </BottomSheet>
-      ) : null}
+      <WeeklyRefillSheet
+        open={refillSheetOpen}
+        onClose={() => setRefillSheetOpen(false)}
+        weeklyGrant={weeklyGrant}
+        availableCount={status?.refill.availableCount ?? 0}
+        claiming={claimingRefill}
+        onConfirm={() => void handleConfirmRefill()}
+        testIdPrefix="invite"
+      />
 
       {posterOpen && activeCode ? (
         <BottomSheet title={t('mobile.me.invite.posterSheetTitle')} onClose={() => setPosterOpen(false)}>

@@ -1,10 +1,12 @@
 import { ArrowLeftIcon, ArrowPathIcon, ChevronDownIcon } from '@heroicons/react/24/outline';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { mePaymentPhase } from '@/components/me/mePayment';
 import { t } from '../../../i18n';
 import { getMobileElectron } from '../../appBridge';
 import { MePointsHero } from '../../components/MePointsHero';
+import { WeeklyRefillCard, WeeklyRefillSheet } from '../../components/WeeklyRefillSheet';
 import {
+  claimMeWeeklyRefill,
   formatMe,
   formatMeRate,
   formatMeSigned,
@@ -17,6 +19,7 @@ import {
   refreshMeBalance,
   refreshMeCatalog,
   refreshMeHistory,
+  refreshMeInviteStatus,
   refreshMeSubscription,
   refreshMeTopupOrders,
   useMeStore,
@@ -186,6 +189,7 @@ export function UsageCreditsPage(props: {
   onResumeOrder?: (section: 'subscribe' | 'topup', subjectId: string, orderId: string) => void;
   onUpgrade?: () => void;
   onRecharge?: () => void;
+  onOpenInvite?: () => void;
 }): JSX.Element {
   const snapshot = useMeStore();
   const [filter, setFilter] = useState<HistoryFilter>('all');
@@ -193,8 +197,14 @@ export function UsageCreditsPage(props: {
   const [subscriptionOrders, setSubscriptionOrders] = useState<SubscriptionOrder[]>([]);
   const [subscriptionOrdersLoading, setSubscriptionOrdersLoading] = useState(false);
   const [subscriptionOrdersError, setSubscriptionOrdersError] = useState('');
+  const [refillSheetOpen, setRefillSheetOpen] = useState(false);
+  const [claimingRefill, setClaimingRefill] = useState(false);
+  const [refillFeedback, setRefillFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const refillFeedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const balance = snapshot.balance;
+  const inviteStatus = snapshot.inviteStatus;
   const weekly = balance?.weeklyGrant ?? null;
+  const effectiveWeeklyGrant = weekly ?? inviteStatus?.refill.weeklyGrant;
   const total = balance ? meFromMilli(meSpendableMilli(balance)) : null;
   const subscribed = isMeSubscribed(snapshot.subscription);
   const expiryMs = meSubscriptionExpiryMs(snapshot.subscription);
@@ -202,6 +212,16 @@ export function UsageCreditsPage(props: {
     () => meCurrentPlan(snapshot.plans, snapshot.subscription),
     [snapshot.plans, snapshot.subscription],
   );
+
+  const showRefillFeedback = useCallback((kind: 'ok' | 'err', text: string) => {
+    setRefillFeedback({ kind, text });
+    if (refillFeedbackTimer.current) clearTimeout(refillFeedbackTimer.current);
+    refillFeedbackTimer.current = setTimeout(() => setRefillFeedback(null), 2600);
+  }, []);
+
+  useEffect(() => () => {
+    if (refillFeedbackTimer.current) clearTimeout(refillFeedbackTimer.current);
+  }, []);
 
   const loadSubscriptionOrders = useCallback(async () => {
     setSubscriptionOrdersLoading(true);
@@ -221,6 +241,7 @@ export function UsageCreditsPage(props: {
     void refreshMeBalance();
     void refreshMeCatalog();
     void refreshMeSubscription();
+    void refreshMeInviteStatus();
     void refreshMeTopupOrders();
     void refreshMeHistory({ reset: true, type: filter === 'all' ? undefined : filter });
     void loadSubscriptionOrders();
@@ -229,6 +250,29 @@ export function UsageCreditsPage(props: {
   useEffect(() => {
     loadAll();
   }, [loadAll, props.resyncCounter]);
+
+  const handleConfirmRefill = async () => {
+    const noGrant = !effectiveWeeklyGrant || effectiveWeeklyGrant.amountMilli <= 0;
+    const alreadyFull = Boolean(
+      effectiveWeeklyGrant
+      && effectiveWeeklyGrant.amountMilli > 0
+      && effectiveWeeklyGrant.remainingMilli >= effectiveWeeklyGrant.amountMilli,
+    );
+    if (claimingRefill || noGrant || alreadyFull) return;
+    setClaimingRefill(true);
+    const res = await claimMeWeeklyRefill();
+    setClaimingRefill(false);
+    if (res.success) {
+      setRefillSheetOpen(false);
+      showRefillFeedback(
+        'ok',
+        t('mobile.me.invite.refillSuccess', { me: formatMe(meFromMilli(res.refill.afterRemainingMilli)) }),
+      );
+    } else {
+      const errMsg = 'error' in res && res.error ? res.error : t('mobile.common.error');
+      showRefillFeedback('err', errMsg);
+    }
+  };
 
   // Merged payment records (subscription + topup) newest first — a missing
   // createdAt sorts to the bottom instead of splitting the two blocks.
@@ -298,6 +342,25 @@ export function UsageCreditsPage(props: {
             <p className="twin-notice twin-notice-warning mt-2 text-xs">{t('mobile.me.points.loadFailed')}</p>
           ) : null}
         </section>
+
+        {refillFeedback ? (
+          <div
+            role="status"
+            data-testid="usage-refill-feedback"
+            className={`twin-notice ${refillFeedback.kind === 'err' ? 'twin-notice-error' : ''}`}
+          >
+            {refillFeedback.text}
+          </div>
+        ) : null}
+
+        {inviteStatus ? (
+          <WeeklyRefillCard
+            refill={inviteStatus.refill}
+            onOpenClaim={() => setRefillSheetOpen(true)}
+            onOpenInvite={props.onOpenInvite}
+            testIdPrefix="usage"
+          />
+        ) : null}
 
         <section className="twin-panel twin-panel-padded" data-testid="usage-unified">
           <h2 className="me-usage-title">{t('mobile.me.usage.unifiedTitle')}</h2>
@@ -389,6 +452,16 @@ export function UsageCreditsPage(props: {
           </ul>
         </section>
       </div>
+
+      <WeeklyRefillSheet
+        open={refillSheetOpen}
+        onClose={() => setRefillSheetOpen(false)}
+        weeklyGrant={effectiveWeeklyGrant}
+        availableCount={inviteStatus?.refill.availableCount ?? 0}
+        claiming={claimingRefill}
+        onConfirm={() => void handleConfirmRefill()}
+        testIdPrefix="usage"
+      />
     </div>
   );
 }

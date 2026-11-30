@@ -217,4 +217,55 @@ test.describe('A6 settings IA', () => {
     expect(storageContainsKey).toBe(false);
     await attachScreen(testInfo, page, 'mobile-model-custom-provider-saved');
   });
+
+  test('invite friends & usage manual weekly quota reset support 5-slot accrual and stacked credits', async ({ page }, testInfo) => {
+    await openMe(page);
+
+    // 1. Invite friends eligible view: 3/5 accrual, multi-code generation, and 2 stacked reset credits
+    await page.getByTestId('me-entry-invite').click();
+    await expect(page.getByTestId('me-page-invite')).toBeVisible();
+    await expect(page.getByTestId('invite-accrual-cap')).toHaveText('3 / 5 earned');
+    await expect(page.getByTestId('invite-accrual-today')).toContainText('620 / 1,000 ME');
+    await expect(page.getByTestId('invite-refill-card')).toContainText('Manual weekly reset · 2 available');
+    await expect(page.getByTestId('invite-refill-stats')).toHaveText('Earned 2 · Used 0 · Available 2');
+
+    await page.getByTestId('invite-generate-next-btn').click();
+    await expect(page.getByTestId('invite-code-list')).toBeVisible();
+    await expect(page.getByTestId('invite-quota-summary')).toContainText('3 total · 1 ready · 1 ungenerated');
+    await attachScreen(testInfo, page, 'invite-multi-code-accrual');
+
+    // 2.Usage & credits manual weekly reset: consumes 1 stacked credit (2 -> 1) and restores weekly quota
+    await page.getByTestId('me-secondary-back').click();
+    await page.getByTestId('me-entry-usage').click();
+    await expect(page.getByTestId('me-page-usage')).toBeVisible();
+    await expect(page.getByTestId('usage-refill-card')).toContainText('Manual weekly reset · 2 available');
+
+    await page.getByTestId('usage-claim-refill-open').click();
+    await expect(page.getByTestId('usage-refill-sheet')).toBeVisible();
+    await expect(page.getByTestId('usage-refill-remaining-credits')).toHaveText('1');
+    await page.getByTestId('usage-claim-refill-confirm').click();
+
+    await expect(page.getByTestId('usage-refill-feedback')).toContainText('Weekly quota refilled to 2,000 ME');
+    await expect(page.getByTestId('usage-refill-card')).toContainText('Manual weekly reset · 1 available');
+    await expect(page.getByTestId('usage-refill-stats')).toHaveText('Earned 2 · Used 1 · Available 1');
+
+    // Reopening while weekly quota is full blocks accidental burn of the remaining stacked credit
+    await page.getByTestId('usage-claim-refill-open').click();
+    await expect(page.getByTestId('usage-refill-warning')).toContainText('Weekly quota is already full');
+    await expect(page.getByTestId('usage-claim-refill-confirm')).toBeDisabled();
+    await page.getByRole('button', { name: 'Save for later' }).click();
+    await attachScreen(testInfo, page, 'usage-stacked-manual-refill');
+
+    // 3. Locked trial scenario: >= 3 active days & >= 1,500 ME progress bars + subscribe CTA
+    await page.evaluate(() => {
+      window.idbotsMobile?.mock?.setMeInviteScenario?.('locked_trial');
+    });
+    await page.getByTestId('me-secondary-back').click();
+    await page.getByTestId('me-entry-invite').click();
+    await expect(page.getByTestId('invite-locked-card')).toBeVisible();
+    await expect(page.getByTestId('invite-progress-age')).toHaveText('2 / 3 days');
+    await expect(page.getByTestId('invite-progress-spent')).toHaveText('850 / 1,500 ME');
+    await expect(page.getByTestId('invite-locked-subscribe')).toBeVisible();
+    await attachScreen(testInfo, page, 'invite-locked-3d-1500me');
+  });
 });
