@@ -51,6 +51,8 @@ const PASS_HEADERS = new Set([
   'etag',
   'accept-ranges',
   'last-modified',
+  'x-content-type-options',
+  'content-security-policy',
 ]);
 
 export interface DesktopRelayHubOptions {
@@ -374,16 +376,27 @@ export class DesktopRelayHub {
         waitingDrain: false,
         timeout: setTimeout(() => {}, this.#httpResponseTimeoutMs),
         onResHead: (head) => {
-          if (stream.finished) return;
+          if (stream.finished || stream.headersSent) return;
           resetTimer();
-          stream.headersSent = true;
           const out: Record<string, string> = {};
           for (const [k, v] of Object.entries(head.headers)) {
             if (PASS_HEADERS.has(k.toLowerCase())) {
               out[k.toLowerCase()] = v;
             }
           }
-          reqCtx.res.writeHead(head.status, out);
+          try {
+            reqCtx.res.writeHead(head.status, out);
+            stream.headersSent = true;
+          } catch {
+            this.#sendText(tunnel, { v: 1, op: 'http_abort', reqId, reason: 'invalid response head' });
+            if (!reqCtx.res.headersSent) {
+              writeError(reqCtx.res, 502, 'UPSTREAM_ERROR', 'invalid response from desktop');
+            } else if (!reqCtx.res.writableEnded) {
+              reqCtx.res.destroy();
+            }
+            finish();
+            return;
+          }
           if (!head.hasBody) {
             reqCtx.res.end();
             finish();
@@ -557,16 +570,28 @@ export class DesktopRelayHub {
           flushUpload();
         },
         onResHead: (head) => {
-          if (stream.finished) return;
+          if (stream.finished || stream.headersSent) return;
           resetTimer();
-          stream.headersSent = true;
           const out: Record<string, string> = {};
           for (const [k, v] of Object.entries(head.headers)) {
             if (PASS_HEADERS.has(k.toLowerCase())) {
               out[k.toLowerCase()] = v;
             }
           }
-          reqCtx.res.writeHead(head.status, out);
+          try {
+            reqCtx.res.writeHead(head.status, out);
+            stream.headersSent = true;
+          } catch {
+            this.#sendText(tunnel, { v: 1, op: 'http_abort', reqId, reason: 'invalid response head' });
+            if (!reqCtx.res.headersSent) {
+              writeError(reqCtx.res, 502, 'UPSTREAM_ERROR', 'invalid response from desktop');
+            } else if (!reqCtx.res.writableEnded) {
+              reqCtx.res.destroy();
+            }
+            req.resume();
+            finish();
+            return;
+          }
           if (!head.hasBody) {
             reqCtx.res.end();
             finish();

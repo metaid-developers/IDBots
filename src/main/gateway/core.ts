@@ -620,12 +620,22 @@ export class GatewayCore {
       return { status: 404, headers: {} };
     }
     const size = stat.size;
+    const ext = path.extname(payload.p).toLowerCase();
     const headers: Record<string, string> = {
       'Content-Type': mimeForPath(payload.p, payload.d),
       'Content-Disposition': contentDisposition(payload.d, path.basename(payload.p)),
       'Accept-Ranges': 'bytes',
       'Access-Control-Allow-Origin': '*',
+      'X-Content-Type-Options': 'nosniff',
     };
+    if (ext === '.svg') {
+      headers['Content-Security-Policy'] = 'sandbox';
+    } else if (ext === '.html' || ext === '.htm' || ext === '.xhtml' || ext === '.xml') {
+      // Force an opaque origin (no allow-same-origin) so direct navigation to a
+      // signed preview URL cannot run same-origin XSS against the session cookie
+      // or control-plane API, while keeping MetaApp preview scripts functional.
+      headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-forms allow-downloads allow-modals allow-popups';
+    }
 
     if (rangeHeader) {
       const range = parseRangeHeader(rangeHeader, size);

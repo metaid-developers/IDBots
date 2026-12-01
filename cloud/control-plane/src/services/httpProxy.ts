@@ -38,6 +38,8 @@ const PASS_HEADERS = [
   'etag',
   'accept-ranges',
   'last-modified',
+  'x-content-type-options',
+  'content-security-policy',
 ];
 
 const STATIC_APP_CONTENT_TYPES: Record<string, string> = {
@@ -102,6 +104,25 @@ async function streamToRes(
     });
     upstreamReq.end();
   });
+}
+
+function resolveStaticMobileAppAssetPath(app: AppContext, rest: string): string | null {
+  const bundleDir = app.config.mobileAppBundleDir;
+  if (!bundleDir) return null;
+  const cleaned = rest.replace(/^\/+/, '');
+  if (!cleaned) return null;
+  const ext = path.extname(cleaned).toLowerCase();
+  // Only match concrete non-HTML static assets (hashed JS/CSS, icons, fonts,
+  // manifest). Never intercept the SPA entrypoint or extensionless deep links.
+  if (!ext || ext === '.html') return null;
+  const base = path.resolve(bundleDir);
+  const file = path.normalize(path.join(base, cleaned));
+  if (!file.startsWith(base + path.sep)) return null;
+  try {
+    return fs.statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
 }
 
 function serveStaticMobileAppBundle(app: AppContext, reqCtx: RequestCtx, rest: string): void {
@@ -336,6 +357,18 @@ async function proxyApp(
       redirectToLogin(reqCtx);
       return;
     }
+    serveStaticMobileAppBundle(app, reqCtx, rest);
+    return;
+  }
+
+  // Sub-resources referenced by /app/?node=d_... (e.g. /app/assets/index-<hash>.js)
+  // do not carry ?node= in their URL. Serve concrete non-HTML static assets directly
+  // from mobileAppBundleDir for users with an active bound desktop so a hibernated
+  // or version-skewed cloud tenant cannot 302/404 break the desktop PWA load.
+  if (
+    resolveStaticMobileAppAssetPath(app, rest) !== null &&
+    listActiveDesktopNodes(app, session.user.id).length > 0
+  ) {
     serveStaticMobileAppBundle(app, reqCtx, rest);
     return;
   }

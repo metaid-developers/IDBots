@@ -410,6 +410,7 @@ export default function MeScreen(props: {
               onOpenSubscribe={() => openUpgrade()}
               initialTab={props.automationRequest ? 'advanced' : 'basic'}
               initialSurfRunId={props.automationRequest?.section === 'surf' ? props.automationRequest.runId : undefined}
+              canRevealMnemonic={props.canRevealMnemonic}
             />
             {confirmDiscard ? <DiscardConfirmSheet onCancel={() => setConfirmDiscard(false)} onDiscard={discardAndBack} /> : null}
             {iosOpen ? <IosGuidanceSheet onClose={() => setIosOpen(false)} /> : null}

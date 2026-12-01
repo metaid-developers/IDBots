@@ -24224,8 +24224,9 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       if (!stats.isFile()) {
         return { success: false, error: 'not_a_file' };
       }
-      const limit = typeof payload?.maxBytes === 'number' && payload.maxBytes > 0
-        ? payload.maxBytes
+      const MAX_READ_TEXT_FILE_BYTES = 4 * 1024 * 1024;
+      const limit = typeof payload?.maxBytes === 'number' && Number.isFinite(payload.maxBytes) && payload.maxBytes > 0
+        ? Math.min(payload.maxBytes, MAX_READ_TEXT_FILE_BYTES)
         : MAX_TEXT_COPY_BYTES;
       if (stats.size > limit) {
         return { success: false, error: 'file_too_large', size: stats.size, limit };

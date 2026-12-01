@@ -101,12 +101,24 @@ export function isBlockedDshFilePath(
     return true;
   }
 
-  // Block sensitive userData files when userDataPath is known.
+  // Block sensitive userData files and credential directories when userDataPath is known.
   if (userDataPath && userDataPath.trim()) {
     const udNorm = normalizePathForCheck(userDataPath);
     if (
       isInsideDir(norm, `${udNorm}/dsh-skill-env`)
+      || isInsideDir(norm, `${udNorm}/qq`)
+      || isInsideDir(norm, `${udNorm}/weixin`)
+      || isInsideDir(norm, `${udNorm}/backups`)
+      || isInsideDir(norm, `${udNorm}/local storage`)
+      || isInsideDir(norm, `${udNorm}/session storage`)
+      || isInsideDir(norm, `${udNorm}/indexeddb`)
       || norm === `${udNorm}/metaid-rpc-token`
+      || norm === `${udNorm}/config.json`
+      || norm === `${udNorm}/cookies`
+      || norm === `${udNorm}/cookies-journal`
+      || norm === `${udNorm}/network/cookies`
+      || norm === `${udNorm}/network/cookies-journal`
+      || norm === `${udNorm}/network/transportsecurity`
       || norm.startsWith(`${udNorm}/idbots.sqlite`)
       || norm.startsWith(`${udNorm}/cowork.sqlite`)
     ) {

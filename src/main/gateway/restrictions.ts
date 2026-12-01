@@ -58,23 +58,49 @@ export function workspaceRootList(paths: GatewayPaths): string[] {
 
 /**
  * Resolve a user-supplied path for confinement checks: realpath when the path
- * exists (so symlinks cannot escape the root), otherwise the lexical
- * path.resolve + path.normalize result.
+ * exists (so symlinks cannot escape the root), otherwise walk up to the
+ * nearest existing ancestor, resolve that ancestor with realpathSync, and
+ * rejoin the remaining segments so symlinked parents cannot escape confinement.
  */
 export function resolveConfinementPath(rawPath: string): string {
   const resolved = path.resolve(rawPath);
   try {
     return fs.realpathSync(resolved);
   } catch {
-    return path.normalize(resolved);
+    let current = resolved;
+    const suffix: string[] = [];
+    for (;;) {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.normalize(resolved);
+      }
+      suffix.unshift(path.basename(current));
+      current = parent;
+      try {
+        const realAncestor = fs.realpathSync(current);
+        return path.normalize(path.join(realAncestor, ...suffix));
+      } catch {
+        // Keep walking up to the nearest existing ancestor.
+      }
+    }
   }
 }
 
 /** True when `resolvedPath` equals `root` or lives strictly inside it. */
 export function isPathInside(resolvedPath: string, root: string): boolean {
-  const normalizedRoot = path.normalize(root);
-  const normalizedPath = path.normalize(resolvedPath);
-  return normalizedPath === normalizedRoot || normalizedPath.startsWith(normalizedRoot + path.sep);
+  const normalize = (value: string): string => {
+    let normalized = path.normalize(value);
+    const parsedRoot = path.parse(normalized).root;
+    while (normalized.length > parsedRoot.length && normalized.endsWith(path.sep)) {
+      normalized = normalized.slice(0, -1);
+    }
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  };
+  const normalizedRoot = normalize(root);
+  const normalizedPath = normalize(resolvedPath);
+  if (normalizedPath === normalizedRoot) return true;
+  const prefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : normalizedRoot + path.sep;
+  return normalizedPath.startsWith(prefix);
 }
 
 /** Canonicalize an injected root the same way (roots exist in practice). */
@@ -82,8 +108,13 @@ function canonicalRoot(root: string): string {
   return resolveConfinementPath(root);
 }
 
-function looksLikeAbsolutePath(value: string): boolean {
-  return path.isAbsolute(value);
+function isDisallowedPathForm(trimmed: string): boolean {
+  // Reject file:// URIs (handlers such as normalizeWindowsShellPath rewrite
+  // them to local OS paths) and Windows drive-less rooted paths like /c/...
+  if (/^file:\/\//i.test(trimmed)) return true;
+  if (!path.isAbsolute(trimmed)) return true;
+  if (process.platform === 'win32' && /^[\\/][^\\/]/.test(trimmed)) return true;
+  return false;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -100,8 +131,14 @@ function argRestricted(message: string): GatewayError {
 
 const CWD_KEYS = ['cwd', 'workingDirectory'] as const;
 
-function checkCwd(args: unknown[], workspaceRoots: string[], channel: string): GatewayError | null {
+function checkCwd(
+  args: unknown[],
+  workspaceRoots: string[],
+  channel: string,
+  userDataRoot?: string,
+): GatewayError | null {
   const canonicals = workspaceRoots.map(canonicalRoot);
+  const canonicalUserData = userDataRoot ? canonicalRoot(userDataRoot) : undefined;
   for (const [index, arg] of args.entries()) {
     // The first scheduledTask:update argument is an opaque task ID, not a path.
     if (channel === 'scheduledTask:update' && index === 0) continue;
@@ -125,12 +162,15 @@ function checkCwd(args: unknown[], workspaceRoots: string[], channel: string): G
       // Empty / whitespace-only means the workspace root.
       const trimmed = raw.trim();
       if (trimmed.length === 0) continue;
+      if (isDisallowedPathForm(trimmed)) {
+        return argRestricted(`${source} must be an absolute path inside the workspace root`);
+      }
       const resolved = resolveConfinementPath(trimmed);
       const matchedRoot = canonicals.find((root) => isPathInside(resolved, root));
       if (!matchedRoot) {
         return argRestricted(`${source} resolves outside the workspace root`);
       }
-      if (isBlockedDshFilePath(resolved, matchedRoot)) {
+      if (isBlockedDshFilePath(resolved, matchedRoot, canonicalUserData)) {
         return argRestricted(`${source} points to a protected host credential/database path`);
       }
     }
@@ -139,44 +179,85 @@ function checkCwd(args: unknown[], workspaceRoots: string[], channel: string): G
 }
 
 // ---------------------------------------------------------------------------
-// R-path / R-upload — absolute-path-looking args must resolve inside the root
+// R-path / R-upload — path args must be absolute and resolve inside the root
 // ---------------------------------------------------------------------------
 
-function collectPathStrings(arg: unknown, out: string[]): void {
-  if (typeof arg === 'string') {
-    out.push(arg);
-    return;
-  }
-  if (Array.isArray(arg)) {
-    // e.g. knowledgeBase:importFiles(metabotId, kbId, filePaths: string[]).
-    for (const entry of arg) {
-      if (typeof entry === 'string') out.push(entry);
-    }
-    return;
-  }
-  if (isPlainRecord(arg)) {
-    // e.g. fs:readTextFile { filePath }, readLocalImage { path },
-    // gateway:file:sign { path, disposition }.
-    for (const value of Object.values(arg)) {
-      if (typeof value === 'string') out.push(value);
-    }
-  }
-}
+const PATH_OBJECT_KEYS = new Set(['filePath', 'file_path', 'path', 'targetPath', 'target_path']);
 
-function checkFilePaths(args: unknown[], roots: string[]): GatewayError | null {
+function checkFilePaths(
+  channel: string,
+  args: unknown[],
+  roots: string[],
+  userDataRoot?: string,
+): GatewayError | null {
   const canonicals = roots.map(canonicalRoot);
+  const canonicalUserData = userDataRoot ? canonicalRoot(userDataRoot) : undefined;
+
+  const validateSinglePath = (raw: unknown, source: string): GatewayError | null => {
+    if (typeof raw !== 'string') {
+      return argRestricted(`${source} must be a string path`);
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return argRestricted(`${source} must be a non-empty absolute path`);
+    }
+    if (isDisallowedPathForm(trimmed)) {
+      return argRestricted(`${source} must be an absolute path inside the allowed root`);
+    }
+    const resolved = resolveConfinementPath(trimmed);
+    const matchedRoot = canonicals.find((canonical) => isPathInside(resolved, canonical));
+    if (!matchedRoot) {
+      return argRestricted(`${source} path resolves outside the allowed root`);
+    }
+    if (isBlockedDshFilePath(resolved, matchedRoot, canonicalUserData)) {
+      return argRestricted(`${source} path targets a protected host credential/database file`);
+    }
+    return null;
+  };
+
   for (const [index, arg] of args.entries()) {
-    const strings: string[] = [];
-    collectPathStrings(arg, strings);
-    for (const value of strings) {
-      const trimmed = value.trim();
-      if (!looksLikeAbsolutePath(trimmed)) continue;
-      const resolved = resolveConfinementPath(trimmed);
-      if (!canonicals.some((canonical) => isPathInside(resolved, canonical))) {
-        return argRestricted(`arg[${index}] path resolves outside the allowed root`);
+    // knowledgeBase:importFiles(metabotId: number, kbId: string, filePaths: string[])
+    if (channel === 'knowledgeBase:importFiles') {
+      if (index < 2) continue;
+      if (!Array.isArray(arg)) {
+        return argRestricted(`arg[${index}] must be an array of file paths`);
       }
-      if (isBlockedDshFilePath(resolved, canonicals[0] ?? path.dirname(resolved))) {
-        return argRestricted(`arg[${index}] path targets a protected host credential/database file`);
+      for (const [entryIndex, entry] of arg.entries()) {
+        const error = validateSinglePath(entry, `arg[${index}][${entryIndex}]`);
+        if (error) return error;
+      }
+      continue;
+    }
+
+    if (typeof arg === 'string') {
+      const error = validateSinglePath(arg, `arg[${index}]`);
+      if (error) return error;
+      continue;
+    }
+
+    if (Array.isArray(arg)) {
+      for (const [entryIndex, entry] of arg.entries()) {
+        const error = validateSinglePath(entry, `arg[${index}][${entryIndex}]`);
+        if (error) return error;
+      }
+      continue;
+    }
+
+    if (isPlainRecord(arg)) {
+      for (const [key, value] of Object.entries(arg)) {
+        if (PATH_OBJECT_KEYS.has(key)) {
+          const error = validateSinglePath(value, `arg[${index}].${key}`);
+          if (error) return error;
+        } else if (typeof value === 'string') {
+          // Defense in depth: if an unexpected string field looks like an
+          // absolute path or file:// URI, enforce confinement on it too while
+          // allowing known metadata strings like disposition/scope.
+          const trimmed = value.trim();
+          if (path.isAbsolute(trimmed) || /^file:\/\//i.test(trimmed)) {
+            const error = validateSinglePath(value, `arg[${index}].${key}`);
+            if (error) return error;
+          }
+        }
       }
     }
   }
@@ -221,7 +302,7 @@ function checkConfigKeys(args: unknown[], paths: GatewayPaths): GatewayError | n
       }
     }
   }
-  const cwdError = checkCwd(args, workspaceRootList(paths), 'cowork:config:set');
+  const cwdError = checkCwd(args, workspaceRootList(paths), 'cowork:config:set', paths.dataRoot);
   if (cwdError) return cwdError;
   return checkExecMode(args);
 }
@@ -261,17 +342,17 @@ export function validateInvokeRestrictions(
   for (const rule of restrictions) {
     switch (rule) {
       case 'R-cwd': {
-        const error = checkCwd(args, workspaceRootList(paths), channel);
+        const error = checkCwd(args, workspaceRootList(paths), channel, paths.dataRoot);
         if (error) return error;
         break;
       }
       case 'R-path': {
-        const error = checkFilePaths(args, dataRootList(paths));
+        const error = checkFilePaths(channel, args, dataRootList(paths), paths.dataRoot);
         if (error) return error;
         break;
       }
       case 'R-upload': {
-        const error = checkFilePaths(args, [paths.uploadsRoot]);
+        const error = checkFilePaths(channel, args, [paths.uploadsRoot], paths.dataRoot);
         if (error) return error;
         break;
       }

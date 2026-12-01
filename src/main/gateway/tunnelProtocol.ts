@@ -140,6 +140,17 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return true;
 }
 
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const INVALID_HEADER_VALUE_RE = /[\r\n\0]/;
+
+function isSafeHeaderRecord(value: unknown): value is Record<string, string> {
+  if (!isStringRecord(value)) return false;
+  for (const [k, v] of Object.entries(value)) {
+    if (!HTTP_HEADER_NAME_RE.test(k) || INVALID_HEADER_VALUE_RE.test(v)) return false;
+  }
+  return true;
+}
+
 export function parseTunnelTextFrame(raw: string): TunnelTextFrame | null {
   let parsed: unknown;
   try {
@@ -211,7 +222,9 @@ export function parseTunnelTextFrame(raw: string): TunnelTextFrame | null {
         parsed.reqId.length > 0 &&
         typeof parsed.status === 'number' &&
         Number.isInteger(parsed.status) &&
-        isStringRecord(parsed.headers) &&
+        parsed.status >= 100 &&
+        parsed.status <= 599 &&
+        isSafeHeaderRecord(parsed.headers) &&
         typeof parsed.hasBody === 'boolean'
       ) {
         return parsed as unknown as TunnelHttpResHead;

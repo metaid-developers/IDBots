@@ -459,7 +459,7 @@ const RemoteAccessSettings: React.FC = () => {
                       type="button"
                       disabled={savingName || !nameDraft.trim()}
                       onClick={() => void handleSaveDeviceName()}
-                      className="rounded-md bg-claude-accent p-1 text-white disabled:opacity-50"
+                      className="rounded-md bg-claude-accent p-1 text-claude-accentInk disabled:opacity-50"
                     >
                       <CheckIcon className="h-3.5 w-3.5" />
                     </button>
@@ -625,7 +625,7 @@ const RemoteAccessSettings: React.FC = () => {
               <button
                 type="submit"
                 disabled={!status.encryptionAvailable || !phone.trim() || !smsCode.trim() || verifyingSms}
-                className="rounded-lg bg-claude-accent px-4 py-2 text-sm font-medium text-white hover:opacity-95 disabled:opacity-50"
+                className="rounded-lg bg-claude-accent px-4 py-2 text-sm font-medium text-claude-accentInk hover:opacity-95 disabled:opacity-50"
               >
                 {verifyingSms
                   ? i18nService.t('remoteAccessBinding')

@@ -21,6 +21,7 @@ export function BotEditPage(props: {
   onOpenSubscribe?: () => void;
   initialTab?: import('../../components/BotEditorForm').EditorTabKey;
   initialSurfRunId?: string;
+  canRevealMnemonic?: boolean;
 }): JSX.Element {
   const manager = useMetabots();
   const [busy, setBusy] = useState(false);
@@ -55,6 +56,7 @@ export function BotEditPage(props: {
           onOpenSubscribe={props.onOpenSubscribe}
           initialTab={props.initialTab}
           initialSurfRunId={props.initialSurfRunId}
+          canRevealMnemonic={props.canRevealMnemonic}
           onClose={props.onBack}
           onSave={async (input: MobileBotInput) => {
             setBusy(true);

@@ -108,6 +108,10 @@ test('a mid-write failure through the atomic helper leaves a v4 artifact byte-id
       'the failed write leaves no temp file behind',
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup so Windows Defender/file handles cannot fail CI.
+    }
   }
 });

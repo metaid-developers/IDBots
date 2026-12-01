@@ -10,6 +10,7 @@ import { WebSocket } from 'ws';
 import { MIGRATIONS } from '../src/db/migrations.js';
 import { runMigrations } from '../src/db/index.js';
 import { UPLOAD_LIMIT_BYTES } from '../src/services/httpProxy.js';
+import { parseTunnelTextFrame } from '../src/services/desktopTunnelProtocol.js';
 import { FakeDocker } from './fake-docker/index.mjs';
 import {
   api,
@@ -661,5 +662,148 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
     assert.equal(cloudBody.nodes.some((n) => n.kind === 'cloud'), true);
 
     core.close();
+  });
+
+  test('P0 regressions: tunnel http_res_head validation, security headers passthrough, and hybrid hibernated-tenant /app/assets/*', async () => {
+    // 1. Protocol rejects invalid status codes and CRLF/NUL headers.
+    assert.equal(
+      parseTunnelTextFrame(JSON.stringify({ v: 1, op: 'http_res_head', reqId: 'r1', status: 999, headers: {}, hasBody: false })),
+      null,
+    );
+    assert.equal(
+      parseTunnelTextFrame(JSON.stringify({ v: 1, op: 'http_res_head', reqId: 'r1', status: 200, headers: { 'content-type': 'text/plain\r\nX-Bad: 1' }, hasBody: false })),
+      null,
+    );
+    assert.ok(
+      parseTunnelTextFrame(
+        JSON.stringify({
+          v: 1,
+          op: 'http_res_head',
+          reqId: 'r1',
+          status: 200,
+          headers: { 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox' },
+          hasBody: false,
+        }),
+      ),
+    );
+
+    // 2. Bind a fresh desktop node on a new phone that ALSO has a hibernated cloud tenant.
+    const phoneHybrid = '+8613900008101'; // PHONE_A already has a cloud tenant from test 1 (provisioning/not ready)
+    db.prepare('DELETE FROM sms_codes WHERE phone_e164 = ?').run(phoneHybrid);
+    const bindSend = await api(app.baseUrl, '/api/v1/desktop/bind/sms/send', {
+      method: 'POST',
+      origin: null,
+      body: { phone: phoneHybrid },
+    });
+    assert.equal(bindSend.status, 200);
+    const bindVerify = await api(app.baseUrl, '/api/v1/desktop/bind/sms/verify', {
+      method: 'POST',
+      origin: null,
+      body: { phone: phoneHybrid, code: '246810', deviceName: 'Hybrid Mac', platform: 'darwin' },
+    });
+    assert.equal(bindVerify.status, 200);
+    const hybridNode = bindVerify.json as { nodeId: string; deviceToken: string; user: { id: string } };
+
+    // Put the cloud tenant in 'hibernated' state (not ready).
+    db.prepare("UPDATE tenants SET status = 'hibernated' WHERE user_id = ?").run(hybridNode.user.id);
+
+    db.prepare('DELETE FROM sms_codes WHERE phone_e164 = ?').run(phoneHybrid);
+    await api(app.baseUrl, '/api/v1/auth/sms/send', {
+      method: 'POST',
+      body: { phone: phoneHybrid, purpose: 'login', mode: 'desktop' },
+    });
+    const loginRes = await api(app.baseUrl, '/api/v1/auth/sms/verify', {
+      method: 'POST',
+      body: { phone: phoneHybrid, code: '246810', mode: 'desktop' },
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = sessionCookieFrom(loginRes.setCookie);
+
+    // 3. Hybrid user fetches /app/assets/main.js WITHOUT ?node=d_... while cloud tenant is hibernated -> 200 (not 302 /login)!
+    const assetRes = await rawHttpRequest(app.baseUrl, 'GET', '/app/assets/main.js', { Cookie: cookie });
+    assert.equal(assetRes.status, 200);
+    assert.match(assetRes.body.toString('utf8'), /static-app/);
+
+    // 4. Connect a real Desktop GatewayCore and verify X-Content-Type-Options & Content-Security-Policy pass through /files/*
+    const ticketRes = await api(app.baseUrl, '/api/v1/desktop/tunnel-ticket', {
+      method: 'POST',
+      origin: null,
+      headers: { Authorization: `Bearer ${hybridNode.deviceToken}` },
+      body: {},
+    });
+    assert.equal(ticketRes.status, 200);
+    const { ticket, relayUrl } = ticketRes.json as { ticket: string; relayUrl: string };
+
+    const svgFile = path.join(desktopWorkspace, 'vector.svg');
+    fs.writeFileSync(svgFile, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8');
+    const deskSecret = 'hybrid-desktop-secret';
+    const core = new GatewayCore({
+      secret: deskSecret,
+      tenantId: hybridNode.nodeId,
+      paths: { dataRoot: desktopWorkspace, workspaceRoot: desktopWorkspace, uploadsRoot: desktopUploads },
+      dispatch: async () => null,
+      addBroadcastListener: () => () => {},
+      getHealth: () => ({ phase: 'ready', version: '1.1.4', commit: 'test', contractVersion: '1', onboarding: null }),
+    });
+    const ws = new WebSocket(`${relayUrl}?ticket=${encodeURIComponent(ticket)}`);
+    const handle = attachGatewayCoreToTunnelSocket(core, ws, {
+      nodeId: hybridNode.nodeId,
+      appVersion: '1.1.4',
+      contractVersion: '1.0.0',
+      platform: 'darwin',
+      capabilities: { revealMnemonic: false, cloudBilling: false, mobilePages: true, pushNotify: false },
+    });
+    await handle.ready;
+
+    const svgToken = signFileToken(deskSecret, hybridNode.nodeId, fs.realpathSync(svgFile), 'inline', Date.now() + 60_000);
+    const svgRes = await rawHttpRequest(app.baseUrl, 'GET', `/files/${encodeURIComponent(svgToken)}`, { Cookie: cookie });
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers['x-content-type-options'], 'nosniff');
+    assert.equal(svgRes.headers['content-security-policy'], 'sandbox');
+
+    handle.shutdown('done');
+    core.close();
+
+    // 5. Rogue desktop sending invalid http_res_head status=999 must NOT crash the control-plane process.
+    const ticketRogueRes = await api(app.baseUrl, '/api/v1/desktop/tunnel-ticket', {
+      method: 'POST',
+      origin: null,
+      headers: { Authorization: `Bearer ${hybridNode.deviceToken}` },
+      body: {},
+    });
+    const rogueTicket = (ticketRogueRes.json as { ticket: string }).ticket;
+    const rogueWs = new WebSocket(`${relayUrl}?ticket=${encodeURIComponent(rogueTicket)}`);
+    await new Promise<void>((resolve, reject) => {
+      rogueWs.once('open', () => {
+        rogueWs.send(
+          JSON.stringify({
+            v: 1,
+            op: 'hello',
+            nodeId: hybridNode.nodeId,
+            appVersion: '1.1.4',
+            contractVersion: '1.0.0',
+            platform: 'darwin',
+            capabilities: { revealMnemonic: false, cloudBilling: false, mobilePages: true, pushNotify: false },
+          }),
+        );
+      });
+      rogueWs.on('message', (data) => {
+        const frame = JSON.parse(data.toString('utf8')) as { op?: string; reqId?: string };
+        if (frame.op === 'hello_ack') resolve();
+        if (frame.op === 'http_req' && frame.reqId) {
+          // Send malformed status=999 (rejected by protocol parser) then valid 502.
+          rogueWs.send(JSON.stringify({ v: 1, op: 'http_res_head', reqId: frame.reqId, status: 999, headers: {}, hasBody: false }));
+          rogueWs.send(JSON.stringify({ v: 1, op: 'http_res_head', reqId: frame.reqId, status: 502, headers: { 'content-type': 'text/plain' }, hasBody: false }));
+        }
+      });
+      rogueWs.once('error', reject);
+    });
+
+    const rogueFileRes = await rawHttpRequest(app.baseUrl, 'GET', `/files/${encodeURIComponent(svgToken)}`, { Cookie: cookie });
+    assert.equal(rogueFileRes.status, 502);
+    // Control plane process is still healthy and responding.
+    const healthRes = await fetch(`${app.baseUrl}/health`);
+    assert.equal(healthRes.status, 200);
+    rogueWs.close();
   });
 });

@@ -359,7 +359,10 @@ export function BotEditorForm(props: {
   onOpenSubscribe?: () => void;
   initialTab?: EditorTabKey;
   initialSurfRunId?: string;
+  /** False on Desktop nodes where remote mnemonic export is disabled (CR-DESK-001). */
+  canRevealMnemonic?: boolean;
 }): JSX.Element {
+  const canRevealMnemonic = props.canRevealMnemonic !== false;
   const { bot, busy, outcome } = props.state;
   const isEdit = Boolean(bot);
   const tabs: ReadonlyArray<EditorTabKey> = ['basic', 'persona', 'model', 'chatSettings', 'advanced'];
@@ -751,19 +754,30 @@ export function BotEditorForm(props: {
                 <p className="text-sm font-semibold text-[var(--text-primary)]">
                   {t('mobile.me.mnemonic.botSectionTitle')}
                 </p>
-                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {t('mobile.me.mnemonic.botSectionDesc')}
-                </p>
-                <button
-                  type="button"
-                  data-testid="bot-backup-mnemonic-btn"
-                  disabled={busy}
-                  onClick={() => setMnemonicBackupOpen(true)}
-                  className="twin-button twin-button-secondary twin-button-full mt-3"
-                >
-                  <KeyIcon className="h-4 w-4" aria-hidden />
-                  <span>{t('mobile.me.mnemonic.botButton')}</span>
-                </button>
+                {canRevealMnemonic ? (
+                  <>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {t('mobile.me.mnemonic.botSectionDesc')}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="bot-backup-mnemonic-btn"
+                      disabled={busy}
+                      onClick={() => setMnemonicBackupOpen(true)}
+                      className="twin-button twin-button-secondary twin-button-full mt-3"
+                    >
+                      <KeyIcon className="h-4 w-4" aria-hidden />
+                      <span>{t('mobile.me.mnemonic.botButton')}</span>
+                    </button>
+                  </>
+                ) : (
+                  <p
+                    className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]"
+                    data-testid="bot-mnemonic-desktop-disabled"
+                  >
+                    {t('mobile.me.mnemonic.desktopDisabled')}
+                  </p>
+                )}
               </div>
             ) : null}
             <div className="twin-panel twin-panel-padded space-y-1.5">
@@ -807,7 +821,7 @@ export function BotEditorForm(props: {
       >
         {t('mobile.me.botSave')}
       </button>
-      {mnemonicBackupOpen && bot ? (
+      {canRevealMnemonic && mnemonicBackupOpen && bot ? (
         <MnemonicBackupSheet
           target={{
             kind: 'metabot',

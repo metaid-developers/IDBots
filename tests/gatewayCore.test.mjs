@@ -283,11 +283,34 @@ test('restrictions: R-path rejects paths outside dataRoot, including symlink esc
   const entry = { tier: 'P1', restrictions: ['R-path'] };
   const check = (args) => restrictions.validateInvokeRestrictions('fs:readTextFile', args, entry, paths);
 
+  const outsideDir = path.join(base, 'outside-dir');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const symlinkDir = path.join(paths.dataRoot, 'escape-dir');
+  fs.symlinkSync(outsideDir, symlinkDir);
+
   assert.equal(check([{ filePath: insideFile }]), null);
   assert.equal(check([{ filePath: '/etc/passwd' }]).code, 'ARG_RESTRICTED');
   assert.equal(check([{ filePath: symlink }]).code, 'ARG_RESTRICTED', 'symlink escape rejected via realpath');
+  assert.equal(check([{ filePath: path.join(symlinkDir, 'nonexistent-child.txt') }]).code, 'ARG_RESTRICTED', 'symlinked parent escape on non-existent child rejected');
   assert.equal(check([insideFile]), null, 'bare positional path allowed when inside');
-  assert.equal(check(['relative/thing.txt']), null, 'relative paths are not absolute-looking, left to the handler');
+  assert.equal(check(['relative/thing.txt']).code, 'ARG_RESTRICTED', 'relative paths must not bypass R-path confinement');
+  assert.equal(check([{ filePath: '../secret.txt' }]).code, 'ARG_RESTRICTED', 'relative object filePath rejected');
+  assert.equal(check([{ filePath: 'file:///etc/passwd' }]).code, 'ARG_RESTRICTED', 'file:// URI rejected');
+
+  // Metadata fields like scope/disposition do not break R-path when path is valid.
+  const imgCheck = (args) => restrictions.validateInvokeRestrictions('cowork:session:readLocalImage', args, entry, paths);
+  assert.equal(imgCheck([{ path: insideFile, scope: 'peer-attachment' }]), null);
+  assert.equal(imgCheck([{ path: '../secret.png', scope: 'peer-attachment' }]).code, 'ARG_RESTRICTED');
+
+  // Sensitive userData subdirectories/files are blocked under R-path.
+  const qqFile = path.join(paths.dataRoot, 'qq', 'session.json');
+  const weixinFile = path.join(paths.dataRoot, 'weixin', 'token.json');
+  const configFile = path.join(paths.dataRoot, 'config.json');
+  const cookieFile = path.join(paths.dataRoot, 'Network', 'Cookies');
+  assert.equal(check([{ filePath: qqFile }]).code, 'ARG_RESTRICTED');
+  assert.equal(check([{ filePath: weixinFile }]).code, 'ARG_RESTRICTED');
+  assert.equal(check([{ filePath: configFile }]).code, 'ARG_RESTRICTED');
+  assert.equal(check([{ filePath: cookieFile }]).code, 'ARG_RESTRICTED');
 });
 
 test('restrictions: R-upload restricts to the uploads root', (t) => {
@@ -299,6 +322,8 @@ test('restrictions: R-upload restricts to the uploads root', (t) => {
   assert.equal(check([1, 'kb-1', [path.join(dayDir, 'note.txt')]]), null, 'nonexistent in-root path passes lexically');
   assert.equal(check([1, 'kb-1', [path.join(paths.dataRoot, 'outside-uploads.txt')]]).code, 'ARG_RESTRICTED');
   assert.equal(check([1, 'kb-1', ['/etc/passwd']]).code, 'ARG_RESTRICTED');
+  assert.equal(check([1, 'kb-1', ['../idbots.sqlite']]).code, 'ARG_RESTRICTED', 'relative path rejected under R-upload');
+  assert.equal(check([1, 'kb-1', ['file:///etc/passwd']]).code, 'ARG_RESTRICTED', 'file:// URI rejected under R-upload');
 });
 
 // ---------------------------------------------------------------------------
@@ -443,6 +468,82 @@ test('fileSign: ARG_RESTRICTED on symlink escape, outside path, and unresolvable
   assert.equal(missing.code, 'ARG_RESTRICTED');
   const empty = fileSign.signFileDownload(deps, { path: '   ' });
   assert.equal(empty.code, 'INVALID_ARGS');
+
+  // Relative paths, file:// URIs, and sensitive userData files are rejected.
+  assert.equal(fileSign.signFileDownload(deps, { path: 'relative.md' }).code, 'ARG_RESTRICTED');
+  assert.equal(fileSign.signFileDownload(deps, { path: 'file:///etc/passwd' }).code, 'ARG_RESTRICTED');
+  const sensitiveFiles = [
+    path.join(paths.dataRoot, 'idbots.sqlite'),
+    path.join(paths.dataRoot, 'qq', 'creds.json'),
+    path.join(paths.dataRoot, 'weixin', 'creds.json'),
+    path.join(paths.dataRoot, 'backups', 'wallet.bak'),
+    path.join(paths.dataRoot, 'config.json'),
+    path.join(paths.dataRoot, 'Cookies'),
+  ];
+  for (const target of sensitiveFiles) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, 'secret');
+    assert.equal(fileSign.signFileDownload(deps, { path: target }).code, 'ARG_RESTRICTED', `fileSign must reject ${target}`);
+  }
+});
+
+test('GatewayCore.handleFileDownload sets nosniff and sandbox CSP for SVG/HTML', async (t) => {
+  const { GatewayCore } = require('../dist-electron/main/gateway/core.js');
+  const { paths } = makeTenantTree(t);
+  const svgPath = path.join(paths.dataRoot, 'icon.svg');
+  const htmlPath = path.join(paths.dataRoot, 'preview.html');
+  const txtPath = path.join(paths.dataRoot, 'note.txt');
+  fs.writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  fs.writeFileSync(htmlPath, '<html><body><script>alert(1)</script></body></html>');
+  fs.writeFileSync(txtPath, 'hello');
+
+  const core = new GatewayCore({
+    secret: SECRET,
+    tenantId: TENANT,
+    paths,
+    dispatch: async () => null,
+    addBroadcastListener: () => () => {},
+    getHealth: () => ({ phase: 'ready', version: '1.1.4', commit: 'test', contractVersion: '1', onboarding: null }),
+  });
+  t.after(() => core.close());
+
+  const drainStream = async (stream) => {
+    if (!stream) return;
+    await new Promise((resolve, reject) => {
+      stream.on('error', reject);
+      stream.on('end', resolve);
+      stream.resume();
+    });
+  };
+
+  const svgTok = tokens.signFileToken(SECRET, TENANT, svgPath, 'inline', Date.now() + 60_000);
+  const svgRes = core.handleFileDownload(svgTok);
+  await drainStream(svgRes.stream);
+  assert.equal(svgRes.status, 200);
+  assert.equal(svgRes.headers['X-Content-Type-Options'], 'nosniff');
+  assert.equal(svgRes.headers['Content-Security-Policy'], 'sandbox');
+
+  const htmlTok = tokens.signFileToken(SECRET, TENANT, htmlPath, 'inline', Date.now() + 60_000);
+  const htmlRes = core.handleFileDownload(htmlTok);
+  await drainStream(htmlRes.stream);
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers['X-Content-Type-Options'], 'nosniff');
+  assert.ok(htmlRes.headers['Content-Security-Policy']?.startsWith('sandbox '));
+  assert.ok(!htmlRes.headers['Content-Security-Policy']?.includes('allow-same-origin'));
+
+  const txtTok = tokens.signFileToken(SECRET, TENANT, txtPath, 'attachment', Date.now() + 60_000);
+  const txtRes = core.handleFileDownload(txtTok);
+  await drainStream(txtRes.stream);
+  assert.equal(txtRes.status, 200);
+  assert.equal(txtRes.headers['X-Content-Type-Options'], 'nosniff');
+});
+
+test('tunnelProtocol: parseTunnelTextFrame rejects invalid http_res_head status and CRLF headers', () => {
+  const { parseTunnelTextFrame } = require('../dist-electron/main/gateway/tunnelProtocol.js');
+  assert.equal(parseTunnelTextFrame(JSON.stringify({ v: 1, op: 'http_res_head', reqId: 'r1', status: 999, headers: {}, hasBody: false })), null);
+  assert.equal(parseTunnelTextFrame(JSON.stringify({ v: 1, op: 'http_res_head', reqId: 'r1', status: 99, headers: {}, hasBody: false })), null);
+  assert.equal(parseTunnelTextFrame(JSON.stringify({ v: 1, op: 'http_res_head', reqId: 'r1', status: 200, headers: { 'content-type': 'text/plain\r\nX-Evil: 1' }, hasBody: false })), null);
+  assert.ok(parseTunnelTextFrame(JSON.stringify({ v: 1, op: 'http_res_head', reqId: 'r1', status: 200, headers: { 'content-type': 'text/plain', 'x-content-type-options': 'nosniff' }, hasBody: false })));
 });
 
 // ---------------------------------------------------------------------------
