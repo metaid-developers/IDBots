@@ -102,3 +102,63 @@ test('kill-switch accessors: default allow, explicit kill, fail-open on store er
   const brokenWriter = { get: () => undefined, set: () => { throw new Error('readonly') } }
   setExperimentalAutomationAllowed(brokenWriter, false)
 })
+
+test('server-mode automation defaults: experimental automation and surf-before-dream default off while desktop stays unchanged', (t) => {
+  const compiledPref = path.resolve(here, '..', 'dist-electron/main/services/coworkAutomationPreference.js')
+  const compiledSurf = path.resolve(here, '..', 'dist-electron/main/services/surfSettings.js')
+  if (!fs.existsSync(compiledPref) || !fs.existsSync(compiledSurf)) {
+    t.skip('dist-electron not compiled (run npm run compile:electron)')
+    return
+  }
+  const {
+    EXPERIMENTAL_AUTOMATION_GLOBAL_KEY,
+    isExperimentalAutomationAllowed,
+    setExperimentalAutomationAllowed,
+  } = require(compiledPref)
+  const {
+    SURF_BEFORE_DREAM_ENABLED_KEY,
+    isSurfBeforeDreamEnabled,
+  } = require(compiledSurf)
+
+  const serverEnv = { IDBOTS_SERVER_MODE: '1' }
+  const desktopEnv = {}
+
+  const kv = new Map()
+  const store = { get: (k) => kv.get(k), set: (k, v) => kv.set(k, v) }
+  const broken = { get: () => { throw new Error('store not ready') } }
+
+  // Cloud tenant defaults experimentalAutomation to OFF (and fails closed), while desktop stays ON.
+  assert.equal(isExperimentalAutomationAllowed(null, serverEnv), false)
+  assert.equal(isExperimentalAutomationAllowed(store, serverEnv), false)
+  assert.equal(isExperimentalAutomationAllowed(broken, serverEnv), false)
+  assert.equal(isExperimentalAutomationAllowed(store, desktopEnv), true)
+
+  setExperimentalAutomationAllowed(store, true)
+  assert.equal(kv.get(EXPERIMENTAL_AUTOMATION_GLOBAL_KEY), '1')
+  assert.equal(isExperimentalAutomationAllowed(store, serverEnv), true)
+  setExperimentalAutomationAllowed(store, false)
+  assert.equal(isExperimentalAutomationAllowed(store, serverEnv), false)
+
+  // Surf-before-dream: unset Twin is OFF on cloud tenants, ON on desktop; explicit '1'/'0' wins on both.
+  const metabotKv = new Map()
+  const reader = {
+    getMetabotSetting: (id, key) => metabotKv.get(`${id}:${key}`) ?? null,
+    isTwinMetabot: (id) => id === 1,
+  }
+  assert.equal(isSurfBeforeDreamEnabled(reader, 1, serverEnv), false)
+  assert.equal(isSurfBeforeDreamEnabled(reader, 1, desktopEnv), true)
+  assert.equal(isSurfBeforeDreamEnabled(reader, 2, desktopEnv), false)
+
+  metabotKv.set(`1:${SURF_BEFORE_DREAM_ENABLED_KEY}`, '1')
+  assert.equal(isSurfBeforeDreamEnabled(reader, 1, serverEnv), true)
+  metabotKv.set(`1:${SURF_BEFORE_DREAM_ENABLED_KEY}`, '0')
+  assert.equal(isSurfBeforeDreamEnabled(reader, 1, serverEnv), false)
+  assert.equal(isSurfBeforeDreamEnabled(reader, 1, desktopEnv), false)
+
+  // Daily report service in main.ts decouples from experimentalAutomation in server mode only.
+  const main = readSrc('src/main/main.ts')
+  assert.match(
+    main,
+    /startDailyReportService\(\{[\s\S]*?isExperimentalAutomationAllowed:\s*isServerMode\(\)\s*\?\s*\(\)\s*=>\s*true\s*:\s*isExperimentalAutomationAllowed/,
+  )
+})

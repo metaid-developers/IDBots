@@ -41,9 +41,14 @@ test.describe('Bot lifecycle and configuration', () => {
     await expect(page.getByTestId('me-page-bot-edit')).toBeVisible();
     const editForm = page.getByTestId('bot-form');
     await expect(editForm.getByTestId('bot-tab-basic')).toHaveAttribute('aria-selected', 'true');
-    for (const tab of ['persona', 'model', 'chatSettings', 'other']) {
+    for (const tab of ['persona', 'model', 'chatSettings', 'advanced']) {
       await expect(editForm.getByTestId(`bot-tab-${tab}`)).toBeVisible();
     }
+    await expect(editForm.getByTestId('bot-tab-automation')).toHaveCount(0);
+    await expect(editForm.getByTestId('bot-tab-other')).toHaveCount(0);
+    await editForm.getByTestId('bot-tab-advanced').click();
+    await expect(editForm.getByTestId('bot-automation-page')).toBeVisible();
+    await expect(editForm.getByTestId('bot-balance-hint')).toBeVisible();
     await editForm.getByTestId('bot-tab-basic').click();
     await editForm.getByLabel('Bio').fill('Created through the shared on-chain flow');
     await editForm.getByTestId('bot-tab-persona').click();

@@ -56,7 +56,7 @@ export function BotAutomationSection(props: {
     if (!await controller.saveSetting(key, value)) await controller.reload();
   };
   const disabled = controller.saving || !controller.loaded;
-  const dailyDisabled = disabled || !controller.settings.experimentalAutomation;
+  const dailyDisabled = disabled;
 
   return (
     <div className="space-y-3" data-testid="bot-automation-page">
@@ -115,18 +115,6 @@ export function BotAutomationSection(props: {
         {operation ? <p className="text-xs text-[var(--text-secondary)]" data-testid="bot-automation-operation">{t(`mobile.me.botOutcome.${operation.state}`)}{operation.message ? ` · ${operation.message}` : ''}</p> : null}
       </section>
 
-      <section className="twin-panel twin-panel-padded">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-sm text-[var(--text-primary)]">{t('mobile.automation.masterSwitch')}</span>
-          <Switch
-            checked={controller.settings.experimentalAutomation}
-            disabled={disabled}
-            onChange={(enabled) => void controller.setExperimentalAutomation(enabled)}
-            label={t('mobile.automation.masterSwitch')}
-          />
-        </div>
-        <p className="mt-1 text-xs text-[var(--text-secondary)]">{t('mobile.automation.masterHint')}</p>
-      </section>
 
       <section className="twin-panel twin-panel-padded space-y-3" data-testid="bot-surf-settings">
         <div>
@@ -211,7 +199,6 @@ export function BotAutomationSection(props: {
             <h2 className="twin-list-title">{t('mobile.automation.dailyTitle')}</h2>
             <p className="text-xs text-[var(--text-secondary)]">{t('mobile.automation.dailyHint')}</p>
           </div>
-          {!controller.settings.experimentalAutomation ? <p className="text-xs text-amber-600">{t('mobile.automation.dailyGateRequired')}</p> : null}
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm text-[var(--text-primary)]">{t('mobile.automation.dailyEnabled')}</span>
             <Switch

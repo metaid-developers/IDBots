@@ -21,21 +21,21 @@ test('automation input clamps preserve desktop defaults and reason mapping', () 
   assert.equal(dailyReportUnavailableCopyKey('unexpected'), 'mobile.automation.dailyUnavailable.unknown');
 });
 
-test('mock automation settings persist and the global gate blocks daily reports', async (t) => {
+test('mock automation defaults experimentalAutomation to off while daily reports run independently', async (t) => {
   const bridge = createMobileMockBridge();
   const api = bridge.electron as Window['electron'];
   t.after(() => bridge.destroy());
+  assert.equal((await api.experimentalAutomation.get()).enabled, false);
+  assert.equal((await api.metabot.getSetting(1, 'surf_before_dream_enabled')).value, null);
   assert.equal((await api.metabot.getSetting(1, 'surf_creation_budget')).value, null);
   assert.equal((await api.metabot.setSetting(1, 'surf_creation_budget', '7')).success, true);
   assert.equal((await api.metabot.getSetting(1, 'surf_creation_budget')).value, '7');
-  assert.equal((await api.experimentalAutomation.set(false)).success, true);
-  assert.equal((await api.experimentalAutomation.get()).enabled, false);
-  assert.deepEqual(await api.dailyReport.runNow(), { status: 'unavailable', reason: 'experimental_disabled' });
+  assert.deepEqual(await api.dailyReport.runNow(), { status: 'unavailable', reason: 'feature_disabled' });
   await api.metabot.setSetting(1, 'dailyReport.enabled', '1');
   await api.metabot.setSetting(1, 'dailyReport.hour', '9');
   assert.equal((await api.metabot.getSetting(1, 'dailyReport.hour')).value, '9');
-  assert.deepEqual(await api.dailyReport.runNow(), { status: 'unavailable', reason: 'experimental_disabled' });
-  await api.experimentalAutomation.set(true);
+  // Daily report remains independently runnable while experimentalAutomation stays off.
+  assert.equal((await api.experimentalAutomation.get()).enabled, false);
   const result = await api.dailyReport.runNow();
   assert.equal(result.status, 'completed');
   if (result.status === 'completed') {

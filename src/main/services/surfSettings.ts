@@ -11,6 +11,7 @@
  */
 
 import type { MetabotStore } from '../metabotStore';
+import { isServerMode } from '../server/serverMode';
 
 /** Structural subset of MetabotStore the surf settings need (test-friendly). */
 export interface SurfSettingsReader {
@@ -62,10 +63,15 @@ export const normalizeSurfBudgetValue = (value: unknown): string | null => {
  * explicit '1' from the one-time migration, so existing users keep surfing
  * until they opt out themselves (announced release note).
  */
-export const isSurfBeforeDreamEnabled = (reader: SurfSettingsReader, metabotId: number): boolean => {
+export const isSurfBeforeDreamEnabled = (
+  reader: SurfSettingsReader,
+  metabotId: number,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean => {
   const explicit = reader.getMetabotSetting(metabotId, SURF_BEFORE_DREAM_ENABLED_KEY);
   if (explicit === '0') return false;
   if (explicit === '1') return true;
+  if (isServerMode(env)) return false;
   return reader.isTwinMetabot?.(metabotId) ?? false;
 };
 
