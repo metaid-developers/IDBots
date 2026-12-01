@@ -1,21 +1,21 @@
 {
-  "date": "2026-11-26",
+  "date": "2026-12-01",
   "minVersionCode": 0,
   "changeLog": {
     "ch": {
       "title": "更新说明",
       "content": [
-        "提升部分 Android 设备的更新下载可靠性，改用应用私有目录直连下载，并显示具体失败原因。",
-        "“我的 > 关于”新增“检查新版本”，可随时手动检查。",
-        "点击“稍后”后也能通过手动按钮再次检查更新，自动提醒仍按 24 小时去重。"
+        "新增聊天图片、视频与音频原文件保存到手机相册/媒体库（IDBots 目录）支持，无需新增存储权限。",
+        "配合最新版聊天媒体卡片与全屏预览，支持一键保存 AI 生成或发送的媒体文件。",
+        "老用户可直接覆盖升级，账号与云端数据保持不变。"
       ]
     },
     "en": {
       "title": "Release Notes",
       "content": [
-        "Improves update-download reliability on affected Android devices by downloading directly into private app storage, with specific error details.",
-        "Adds Check for updates under Me > About for an on-demand check at any time.",
-        "Manual checks work even after choosing Later; automatic reminders remain deduplicated for 24 hours."
+        "Adds native Save to phone support for chat images, videos, and audio into the device library (IDBots folder) without new storage permissions.",
+        "Works with chat media cards and the full-screen viewer to save generated or shared media directly to your phone.",
+        "Existing users can install over the current app while keeping their account and cloud data."
       ]
     }
   }
