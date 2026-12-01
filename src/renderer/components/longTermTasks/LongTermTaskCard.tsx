@@ -1,28 +1,9 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
-import { longTermTaskService } from '../../services/longTermTask';
-import type { LongTermColumn, LongTermTaskSummary } from '../../types/longTermTask';
+import type { LongTermTaskSummary } from '../../types/longTermTask';
 import ParticipantAvatars from './ParticipantAvatars';
-
-/**
- * One long-term task card on the status-column kanban. Content follows the
- * frozen prototype (docs/design/long-term-task-board-prototype.html): title,
- * sub-project progress bar (x/n), current stage, next action, timestamps.
- *
- * The root is a div with role="button" (not a <button>) so the waiting-owner
- * verdict row can hold real buttons. The "next step" text clamps to 3 lines
- * with an expand toggle (owner feedback: a long wait-note made the card
- * unreadably tall).
- */
-
-const COLUMN_BAR_CLASS: Record<LongTermColumn, string> = {
-  waiting_owner: 'bg-amber-400',
-  in_progress: 'bg-sky-400',
-  waiting_external: 'bg-violet-400',
-  defining: 'bg-claude-textSecondary dark:bg-claude-darkTextSecondary',
-  paused: 'bg-zinc-500',
-  done: 'bg-emerald-400',
-};
+import { COLUMN_BAR_CLASS, formatBudgetCompact, jumpToCoworkSession } from './taskCanvasUi';
 
 export function formatRelativeTime(iso: string): string {
   const ms = Date.parse(iso);
@@ -44,13 +25,6 @@ export function formatAbsDate(iso: string): string {
   }
 }
 
-/** Compact budget rendering for the card line: 240 → 4h, 90 → 1.5h, 45 → 45min. */
-function formatBudget(minutes: number): string {
-  if (minutes < 60) return `${minutes}min`;
-  const hours = minutes / 60;
-  return `${Number.isInteger(hours) ? hours : hours.toFixed(1)}h`;
-}
-
 /** The "next step" line under the current stage (renderer composes, main supplies facts). */
 export function nextActionText(card: LongTermTaskSummary): string {
   const note = card.currentWaitNote ?? '';
@@ -62,7 +36,7 @@ export function nextActionText(card: LongTermTaskSummary): string {
     case 'in_progress': {
       const base = i18nService.t('longTermTask.next.inProgress');
       return card.currentExpectedMinutes !== null
-        ? `${base} · ${i18nService.t('longTermTask.next.budget').replace('{minutes}', formatBudget(card.currentExpectedMinutes))}`
+        ? `${base} · ${i18nService.t('longTermTask.next.budget').replace('{minutes}', formatBudgetCompact(card.currentExpectedMinutes))}`
         : base;
     }
     default:
@@ -72,35 +46,48 @@ export function nextActionText(card: LongTermTaskSummary): string {
   }
 }
 
-/** Rough "does this next-step text need clamping" check (~3 lines at card width). */
-const CLAMP_THRESHOLD = 90;
-
-const LongTermTaskCard: React.FC<{
+interface LongTermTaskCardProps {
   card: LongTermTaskSummary;
+  /** Single-click handler (opens instant Peek Drawer on the Canvas board). */
+  onSelect?: (taskId: string) => void;
+  /** Double-click (or primary fallback) handler (opens full 3-zone Detail page). */
   onOpen: (taskId: string) => void;
+  /** True when currently highlighted in the right-side Peek Drawer. */
+  isSelected?: boolean;
   /** True when rendered directly underneath its parent card inside the same column. */
   indentedUnderParent?: boolean;
-}> = ({ card, onOpen, indentedUnderParent = false }) => {
+  /** Optional micro status tag shown in merged lanes (e.g. Defining / Paused). */
+  laneSubtag?: string | null;
+}
+
+const LongTermTaskCard: React.FC<LongTermTaskCardProps> = ({
+  card,
+  onSelect,
+  onOpen,
+  isSelected = false,
+  indentedUnderParent = false,
+  laneSubtag = null,
+}) => {
   const isWaitingOwner = card.column === 'waiting_owner';
-  const dimmed = card.column === 'paused' || card.column === 'done';
-  const [expanded, setExpanded] = useState(false);
-  const [rejecting, setRejecting] = useState(false);
-  const [rejectText, setRejectText] = useState('');
-  const [actionError, setActionError] = useState<string | null>(null);
+  const isPausedOrDone = card.column === 'paused' || card.column === 'done';
+  const sessionCount = card.sessionCount ?? (card.decisionSessionIds.length || (card.originSessionId ? 1 : 0));
 
-  const nextText = nextActionText(card);
-  const needsClamp = nextText.length > CLAMP_THRESHOLD;
-  const subtaskId = card.currentSubtaskId;
+  const focusLine = (() => {
+    if (card.currentProgressNote && card.currentSubtaskStatus === 'in_progress') {
+      return card.currentProgressNote;
+    }
+    if (card.currentSubtaskTitle) {
+      return card.currentSubtaskTitle;
+    }
+    return card.goal;
+  })();
 
-  const stop = (event: React.MouseEvent | React.KeyboardEvent) => {
-    event.stopPropagation();
-    event.preventDefault();
-  };
-
-  const runVerdict = async (action: () => Promise<{ error: string | null }>) => {
-    setActionError(null);
-    const { error } = await action();
-    if (error) setActionError(error);
+  const handleClick = () => {
+    if (onSelect) {
+      onSelect(card.id);
+    } else {
+      onOpen(card.id);
+    }
   };
 
   return (
@@ -108,34 +95,58 @@ const LongTermTaskCard: React.FC<{
       role="button"
       tabIndex={0}
       data-slot={card.parentTaskId ? 'task-child-card' : 'task-card'}
-      onClick={() => onOpen(card.id)}
+      data-selected={isSelected ? 'true' : 'false'}
+      onClick={handleClick}
+      onDoubleClick={() => onOpen(card.id)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') onOpen(card.id);
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          onOpen(card.id);
+        } else if (event.key === ' ') {
+          event.preventDefault();
+          handleClick();
+        }
       }}
-      className={`cursor-pointer rounded-lg border p-3 text-left transition dark:bg-claude-darkSurface bg-claude-surface ${
-        indentedUnderParent ? 'ml-3.5 border-l-2 border-l-amber-400/60' : 'w-full'
+      className={`group relative cursor-pointer rounded-[8px] border px-3 py-2.5 text-left transition-colors ${
+        indentedUnderParent ? 'ml-3 border-l-2 border-l-amber-400/70' : 'w-full'
       } ${
-        isWaitingOwner
-          ? 'border-amber-500/40 hover:border-amber-400/70'
-          : 'dark:border-claude-darkBorder border-claude-border hover:border-brand/60'
-      } ${dimmed ? 'opacity-75 hover:opacity-100' : ''} ${card.column === 'defining' ? 'border-dashed' : ''}`}
+        isSelected
+          ? 'border-[#FFDC51] bg-[#fffdf3] ring-1 ring-[#FFDC51]/45 dark:border-[#FFDC51]/90 dark:bg-[#1e2e45] dark:ring-[#FFDC51]/35'
+          : isWaitingOwner
+            ? 'border-amber-400/45 bg-white hover:border-amber-400/80 dark:border-amber-500/35 dark:bg-[#182538] dark:hover:border-amber-400/65'
+            : 'border-[#e2e8f0] bg-white hover:border-[#cbd5e1] dark:border-[#233349] dark:bg-[#182538] dark:hover:border-[#344b69]'
+      } ${card.column === 'defining' ? 'border-dashed' : ''} ${isPausedOrDone && !isSelected ? 'opacity-80 hover:opacity-100' : ''}`}
     >
-      {card.parentTaskId && !indentedUnderParent && card.parentTaskTitle && (
-        <div
-          data-slot="task-parent-breadcrumb"
-          className="mb-1 truncate text-[10px] font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary"
-        >
-          ↳ {i18nService.t('longTermTask.parentPrefix').replace('{title}', card.parentTaskTitle)}
+      {/* Parent breadcrumb or merged-lane micro status tag */}
+      {((card.parentTaskId && !indentedUnderParent && card.parentTaskTitle) || laneSubtag) && (
+        <div className="mb-1 flex items-center justify-between gap-2">
+          {card.parentTaskId && !indentedUnderParent && card.parentTaskTitle ? (
+            <div
+              data-slot="task-parent-breadcrumb"
+              className="truncate text-[10px] font-medium text-[#64748b] dark:text-[#8fa3bc]"
+            >
+              ↳ {i18nService.t('longTermTask.parentPrefix').replace('{title}', card.parentTaskTitle)}
+            </div>
+          ) : (
+            <span />
+          )}
+          {laneSubtag && (
+            <span className="inline-flex shrink-0 items-center rounded-[4px] border border-[#dce3ed] bg-[#f1f5f9] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-[#64748b] dark:border-[#2a3b52] dark:bg-[#131e2f] dark:text-[#8fa3bc]">
+              {laneSubtag}
+            </span>
+          )}
         </div>
       )}
+
+      {/* Title + Long-Term badge */}
       <div className="flex items-start justify-between gap-2">
-        <h3 className="text-[13px] font-semibold leading-snug dark:text-claude-darkText text-claude-text">
+        <h3 className="line-clamp-2 text-[13px] font-semibold leading-[1.35] text-[#181d25] dark:text-[#f1f5f9]">
           {indentedUnderParent ? `↳ ${card.title}` : card.title}
         </h3>
         {card.isLongTerm && (
           <span
             data-slot="task-longterm-badge"
-            className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+            className={`inline-flex shrink-0 items-center rounded-[5px] border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
               isWaitingOwner
                 ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
                 : 'border-indigo-500/35 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
@@ -145,118 +156,63 @@ const LongTermTaskCard: React.FC<{
           </span>
         )}
       </div>
-      {card.participants.length > 0 && (
-        <div className="mt-1.5">
-          <ParticipantAvatars participants={card.participants} size="sm" />
-        </div>
+
+      {/* Single-line focus / progress / waiting summary */}
+      {focusLine && (
+        <p
+          className={`mt-1.5 truncate text-[11.5px] leading-snug ${
+            isWaitingOwner
+              ? 'text-amber-700 dark:text-amber-300/95'
+              : card.currentProgressNote && card.currentSubtaskStatus === 'in_progress'
+                ? 'text-sky-700 dark:text-sky-300/95'
+                : 'text-[#64748b] dark:text-[#94a3b8]'
+          }`}
+        >
+          {focusLine}
+        </p>
       )}
-      <div className="mt-2 h-1.5 w-full rounded-full dark:bg-claude-darkSurfaceHover bg-claude-surfaceHover">
-        <div className={`h-1.5 rounded-full ${COLUMN_BAR_CLASS[card.column]}`} style={{ width: `${card.progress.percent}%` }} />
-      </div>
-      <div className="mt-1 flex justify-between text-[10px] dark:text-claude-darkTextSecondary text-claude-textSecondary">
-        <span>
-          {i18nService.t('longTermTask.progressCounts')
-            .replace('{accepted}', String(card.progress.accepted))
-            .replace('{active}', String(card.counts.in_progress + card.counts.waiting_owner + card.counts.waiting_external))
-            .replace('{pending}', String(card.counts.pending))}
-        </span>
-        <span>{i18nService.t('longTermTask.progress').replace('{accepted}', String(card.progress.accepted)).replace('{total}', String(card.progress.total))}</span>
-      </div>
-      {card.currentSubtaskTitle && (
-        <div className="mt-2 rounded-md px-2.5 py-1.5 dark:bg-claude-darkSurfaceHover/70 bg-claude-surfaceHover/70">
-          <div className="text-xs dark:text-claude-darkText text-claude-text">
-            {i18nService.t('longTermTask.currentPrefix').replace('{title}', card.currentSubtaskTitle)}
-          </div>
-          {card.currentProgressNote && card.currentSubtaskStatus === 'in_progress' && (
-            <div className="mt-0.5 truncate text-[11px] text-sky-600 dark:text-sky-400">
-              {i18nService.t('longTermTask.liveProgressPrefix').replace('{note}', card.currentProgressNote)}
-            </div>
-          )}
+
+      {/* Smooth progress rail + tabular ratio */}
+      <div className="mt-2.5 flex items-center gap-2">
+        <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[#e8edf5] dark:bg-[#111a28]">
           <div
-            className={`mt-0.5 text-[11px] ${isWaitingOwner ? 'text-amber-600 dark:text-amber-400' : 'dark:text-claude-darkTextSecondary text-claude-textSecondary'} ${
-              needsClamp && !expanded ? 'line-clamp-3' : ''
-            }`}
-          >
-            {i18nService.t('longTermTask.nextPrefix').replace('{action}', nextText)}
-          </div>
-          {needsClamp && (
+            className={`h-full rounded-full transition-all duration-300 ${COLUMN_BAR_CLASS[card.column]}`}
+            style={{ width: `${Math.max(card.progress.percent, card.progress.total > 0 && card.stage === 'active' ? 6 : 0)}%` }}
+          />
+        </div>
+        <span className="shrink-0 text-[10.5px] font-medium tabular-nums text-[#64748b] dark:text-[#8fa3bc]">
+          {card.progress.accepted}/{card.progress.total}
+        </span>
+      </div>
+
+      {/* Footer hairline: participating Bots + linked sessions chip + relative time */}
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#eef2f7] pt-2 dark:border-[#213147]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {card.participants.length > 0 && (
+            <ParticipantAvatars participants={card.participants} size="sm" maxVisible={3} />
+          )}
+          {sessionCount > 0 && (
             <button
               type="button"
               onClick={(event) => {
-                stop(event);
-                setExpanded((value) => !value);
+                event.stopPropagation();
+                if (card.primarySessionId) {
+                  jumpToCoworkSession(card.primarySessionId);
+                } else {
+                  handleClick();
+                }
               }}
-              className="mt-0.5 text-[10px] text-sky-600 hover:underline dark:text-sky-400"
+              title={i18nService.t('longTermTask.sessions.count').replace('{count}', String(sessionCount))}
+              className="inline-flex items-center gap-1 rounded-[5px] border border-[#e2e8f0] bg-[#f8fafc] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[#475569] transition-colors hover:border-[#cbd5e1] hover:text-[#181d25] dark:border-[#283a52] dark:bg-[#131e2f] dark:text-[#94a3b8] dark:hover:border-[#3d5678] dark:hover:text-[#e2e8f0]"
             >
-              {expanded ? i18nService.t('longTermTask.collapse') : i18nService.t('longTermTask.expand')}
+              <ChatBubbleLeftRightIcon className="h-3 w-3 shrink-0" />
+              <span>{sessionCount}</span>
             </button>
           )}
         </div>
-      )}
-      {isWaitingOwner && subtaskId && (
-        <div className="mt-2 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={(event) => {
-              stop(event);
-              void runVerdict(() => longTermTaskService.acceptSubtask(card.id, subtaskId));
-            }}
-            className="border border-emerald-600 rounded-md bg-emerald-600/90 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
-          >
-            {i18nService.t('longTermTask.action.accept')}
-          </button>
-          <button
-            type="button"
-            onClick={(event) => {
-              stop(event);
-              setRejectText('');
-              setRejecting((value) => !value);
-            }}
-            className="rounded-md border border-red-500/40 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/10"
-          >
-            {i18nService.t('longTermTask.action.reject')}
-          </button>
-        </div>
-      )}
-      {rejecting && subtaskId && (
-        <div className="mt-2 rounded-lg border border-red-500/30 p-2">
-          <textarea
-            value={rejectText}
-            onChange={(event) => setRejectText(event.target.value)}
-            onClick={stop}
-            placeholder={i18nService.t('longTermTask.rejectPlaceholder')}
-            className="w-full rounded-md border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurfaceInset bg-claude-surfaceInset px-2 py-1.5 text-[11px] dark:text-claude-darkText text-claude-text"
-            rows={2}
-          />
-          <div className="mt-1.5 flex gap-2">
-            <button
-              type="button"
-              disabled={!rejectText.trim()}
-              onClick={(event) => {
-                stop(event);
-                void runVerdict(() => longTermTaskService.rejectSubtask(card.id, subtaskId, rejectText.trim())).then(() => setRejecting(false));
-              }}
-              className="border border-red-600 rounded-md bg-red-500/90 px-2 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-            >
-              {i18nService.t('longTermTask.rejectConfirm')}
-            </button>
-            <button
-              type="button"
-              onClick={(event) => {
-                stop(event);
-                setRejecting(false);
-              }}
-              className="rounded-md border dark:border-claude-darkBorder border-claude-border px-2 py-1 text-[11px] dark:text-claude-darkTextSecondary text-claude-textSecondary"
-            >
-              {i18nService.t('cancel')}
-            </button>
-          </div>
-        </div>
-      )}
-      {actionError && <div className="mt-1 text-[10px] text-red-500">{actionError}</div>}
-      <div className="mt-2 flex items-center justify-between text-[10px] dark:text-claude-darkTextSecondary text-claude-textSecondary">
-        <span>{i18nService.t('longTermTask.updatedAt').replace('{time}', formatRelativeTime(card.updatedAt))}</span>
-        <span>{i18nService.t('longTermTask.createdAt').replace('{time}', formatAbsDate(card.createdAt))}</span>
+        <span className="shrink-0 text-[10px] tabular-nums text-[#94a3b8] dark:text-[#6f849f]">
+          {formatRelativeTime(card.updatedAt)}
+        </span>
       </div>
     </div>
   );
