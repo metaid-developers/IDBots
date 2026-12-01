@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, Notification, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, powerMonitor, Notification, screen } from 'electron';
 import type { FileFilter, MessageBoxOptions, OpenDialogOptions, Session, WebContents } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
-import { startGatewayFromApp, getActiveGatewayContext, getActiveGatewayReadiness, setGatewayReadinessProvider, GATEWAY_CONTRACT_VERSION } from './gateway/wiring';
+import { startGatewayFromApp, getActiveGatewayContext, getActiveGatewayReadiness, setGatewayReadinessProvider, setRemoteGatewayContextProvider, GATEWAY_CONTRACT_VERSION } from './gateway/wiring';
+import { DesktopRemoteService } from './remote/desktopRemoteService';
 import { createGatewayFileSignHandler } from './gateway/fileSignChannel';
 import {
   readCoworkSessionMessagesPageForTransport,
@@ -28,8 +29,8 @@ import {
   registerLocalSecretProvider,
   registerSensitiveUserDataPath,
 } from './security/secretEgressGuard';
-import { isGatewayInvokeEvent, registerIpcHandler } from './ipc/registry';
-import { broadcastToRenderers } from './ipc/broadcast';
+import { hasRegisteredIpcHandler, invokeRegisteredHandler, isGatewayInvokeEvent, registerIpcHandler } from './ipc/registry';
+import { addBroadcastListener, broadcastToRenderers } from './ipc/broadcast';
 import {
   listPendingPermissions,
   resolvePendingPermission,
@@ -155,7 +156,7 @@ import {
   type DataGuardFingerprint,
 } from './libs/dataGuard';
 import { getSkillServiceManager } from './skillServices';
-import { createTray, destroyTray, updateTrayMenu } from './trayManager';
+import { createTray, destroyTray, setTrayRemoteAccessState, updateTrayMenu } from './trayManager';
 import { isAutoLaunched, getAutoLaunchEnabled, setAutoLaunchEnabled, shouldRetargetAutoLaunch } from './autoLaunchManager';
 import { ScheduledTaskStore, DEFAULT_AGENT_MAX_FIRES, SCHEDULED_TASK_SESSION_MODES } from './scheduledTaskStore';
 import { dshPluginsDirFor, resolveDshPluginEntries } from './libs/dshPluginManager';
@@ -3322,6 +3323,56 @@ let scheduler: Scheduler | null = null;
 let metaidRpcServer: ReturnType<typeof startMetaidRpcServer> | null = null;
 /** REQ-A-3: the running gateway handle, closed first in server-mode shutdown. */
 let gatewayHandle: GatewayHandle | null = null;
+/** CR-DESK-001 (M2): Desktop outbound C5 remote access service (desktop-only). */
+let desktopRemoteService: DesktopRemoteService | null = null;
+
+function getOrCreateDesktopRemoteService(): DesktopRemoteService {
+  if (!desktopRemoteService) {
+    desktopRemoteService = new DesktopRemoteService({
+      kv: getStore(),
+      userDataPath: app.getPath('userData'),
+      appVersion: app.getVersion(),
+      commit: process.env.IDBOTS_COMMIT || 'desktop',
+      getDefaultWorkspaceDir: () => getCoworkStore().getConfig().workingDirectory,
+      getSessionCwds: () => {
+        try {
+          return getCoworkStore()
+            .listSessions({ omitInlinePeerDataAvatar: true })
+            .map((s) => s.cwd)
+            .filter((cwd): cwd is string => typeof cwd === 'string' && cwd.trim().length > 0);
+        } catch {
+          return [];
+        }
+      },
+      invokeHandler: invokeRegisteredHandler,
+      hasHandler: hasRegisteredIpcHandler,
+      addBroadcastListener,
+      storeGet: (key) => getStore().get(key),
+      registerGatewayContextProvider: setRemoteGatewayContextProvider,
+      powerSaveBlocker,
+      powerMonitor,
+      onStatusChange: (status) => {
+        broadcastToRenderers('remoteAccess:statusChanged', status);
+        setTrayRemoteAccessState({
+          bound: status.bound,
+          enabled: status.enabled,
+          state: status.state,
+          connectedMobileClients: status.connectedMobileClients,
+          onToggleEnabled: (nextEnabled) => {
+            desktopRemoteService?.setEnabled(nextEnabled);
+          },
+        });
+      },
+      logger: (level, component, msg, extra) => {
+        const line = JSON.stringify({ ts: new Date().toISOString(), level, component, msg, ...extra });
+        if (level === 'error') console.error(line);
+        else if (level === 'warn') console.warn(line);
+        else console.log(line);
+      },
+    });
+  }
+  return desktopRemoteService;
+}
 /** REQ-A-8: the running server bootstrap state machine (server mode only). */
 let serverBootstrapRun: ServerBootstrapRun | null = null;
 /** REQ-A-10: shutdown-phase logger (component 'shutdown') that bypasses the console. */
@@ -23298,6 +23349,62 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   // answers a structured "gateway not running" instead of throwing.
   registerIpcHandler('gateway:file:sign', createGatewayFileSignHandler(getActiveGatewayContext));
 
+  // CR-DESK-001 (M2): Desktop-only Mobile Remote Access management channels.
+  // Registered directly on `ipcMain` (not in the gateway invoke registry) so
+  // remote mobile clients can never invoke them even if allowlist is bypassed.
+  const ensureDesktopRemoteService = getOrCreateDesktopRemoteService;
+
+  ipcMain.handle('remoteAccess:getStatus', async () => {
+    if (isServerMode()) {
+      return { success: false, error: 'Remote access settings are unavailable in server mode.' };
+    }
+    return { success: true, status: ensureDesktopRemoteService().getStatus() };
+  });
+  ipcMain.handle('remoteAccess:sendBindSms', async (_event, payload: { phone?: string } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().sendBindSms(payload.phone ?? '');
+  });
+  ipcMain.handle('remoteAccess:verifyBindSms', async (_event, payload: { phone?: string; code?: string; deviceName?: string } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().verifyBindSms({
+      phone: payload.phone ?? '',
+      code: payload.code ?? '',
+      deviceName: payload.deviceName,
+    });
+  });
+  ipcMain.handle('remoteAccess:unbind', async () => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().unbind();
+  });
+  ipcMain.handle('remoteAccess:setEnabled', async (_event, payload: { enabled?: boolean } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().setEnabled(Boolean(payload.enabled));
+  });
+  ipcMain.handle('remoteAccess:reconnectNow', async () => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().reconnectNow();
+  });
+  ipcMain.handle('remoteAccess:renameDevice', async (_event, payload: { deviceName?: string } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().renameDevice(payload.deviceName ?? '');
+  });
+  ipcMain.handle('remoteAccess:setPreventSleep', async (_event, payload: { preventSleep?: boolean } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().setPreventSleep(Boolean(payload.preventSleep));
+  });
+  ipcMain.handle('remoteAccess:addAllowedDir', async (_event, payload: { dirPath?: string } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().addAllowedDir(payload.dirPath ?? '');
+  });
+  ipcMain.handle('remoteAccess:removeAllowedDir', async (_event, payload: { dirPath?: string } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().removeAllowedDir(payload.dirPath ?? '');
+  });
+  ipcMain.handle('remoteAccess:setControlPlaneOrigin', async (_event, payload: { origin?: string } = {}) => {
+    if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+    return ensureDesktopRemoteService().setControlPlaneOrigin(payload.origin ?? '');
+  });
+
   registerIpcHandler('notification:list', async (_event, payload: {
     category?: 'work' | 'action' | 'report' | 'system';
     unreadOnly?: boolean;
@@ -25203,6 +25310,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // Release the sleep guard first so the device may sleep normally during
     // shutdown even if a later cleanup step stalls.
     stopSleepGuardRefresh();
+    if (desktopRemoteService) {
+      try {
+        desktopRemoteService.dispose('app_shutdown');
+      } catch (error) {
+        console.warn('[DesktopRemote] Failed to dispose remote service during cleanup:', error);
+      }
+      desktopRemoteService = null;
+    }
     if (relayCatalogRefreshTimer) {
       clearInterval(relayCatalogRefreshTimer);
       relayCatalogRefreshTimer = null;
@@ -25662,6 +25777,18 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
           // Server mode without a gateway is a failed tenant — fail fast.
           app.exit(1);
         }
+      }
+    }
+
+    // CR-DESK-001 (M2): Start Desktop Remote Access agent (desktop-only).
+    // If previously bound & enabled, opens an outbound WSS reverse tunnel with
+    // zero local listening ports; otherwise stays idle until bound in Settings.
+    if (!isServerMode()) {
+      try {
+        getOrCreateDesktopRemoteService().start();
+        startupLog('desktop remote access service ready');
+      } catch (error) {
+        console.warn('[DesktopRemote] failed to start on boot:', error);
       }
     }
 

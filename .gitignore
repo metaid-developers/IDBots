@@ -130,6 +130,7 @@ tests/*
 !tests/webSearchOnDemand.test.mjs
 !tests/gatewayServer.test.mjs
 !tests/gatewayTunnel.test.mjs
+!tests/desktopRemoteAgent.test.mjs
 !tests/reverifyTokenCrossImpl.test.mjs
 !tests/bundleService.test.mjs
 !tests/bundleCreditBalance.test.mjs

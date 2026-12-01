@@ -30,8 +30,8 @@ import { addBroadcastListener } from '../ipc/broadcast';
 import { isServerMode, resolveTenantId } from '../server/serverMode';
 import { makeServerLogger } from '../server/logger';
 
-/** Contract version frozen by the owner in 01-interface-contracts.md (M1). */
-export const GATEWAY_CONTRACT_VERSION = '1.0.0';
+import { GATEWAY_CONTRACT_VERSION } from './protocol';
+export { GATEWAY_CONTRACT_VERSION };
 export const GATEWAY_DEFAULT_PORT = 8790;
 export const GATEWAY_DEV_TENANT_ID = 't_dev_local';
 
@@ -79,11 +79,25 @@ export interface ActiveGatewayContext {
 }
 
 let activeGatewayContext: ActiveGatewayContext | null = null;
+let remoteGatewayContextProvider: (() => ActiveGatewayContext | null) | null = null;
 let activeReadinessProvider: (() => ReadinessState) | null = null;
 
-/** Context of the running gateway, or null when the gateway is not running. */
+/**
+ * Register a dynamic gateway context provider for Desktop Remote Access (M2).
+ * Used as a fallback when no local HTTP gateway (server mode / dev mode) is
+ * running, so `gateway:file:sign` and mobile page hosting work seamlessly over
+ * the C5 desktop reverse tunnel.
+ */
+export function setRemoteGatewayContextProvider(
+  provider: (() => ActiveGatewayContext | null) | null,
+): void {
+  remoteGatewayContextProvider = provider;
+}
+
+/** Context of the running gateway (HTTP server or Desktop C5 tunnel), or null. */
 export function getActiveGatewayContext(): ActiveGatewayContext | null {
-  return activeGatewayContext;
+  if (activeGatewayContext) return activeGatewayContext;
+  return remoteGatewayContextProvider ? remoteGatewayContextProvider() : null;
 }
 
 /**

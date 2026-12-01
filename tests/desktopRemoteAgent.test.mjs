@@ -1,0 +1,542 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { EventEmitter } from 'node:events';
+
+const require = createRequire(import.meta.url);
+const { WebSocketServer } = require('ws');
+
+const {
+  DesktopRemoteStore,
+  RemoteSafeStorageUnavailableError,
+  RemoteCredentialDecryptError,
+  normalizeControlPlaneOrigin,
+  DESKTOP_REMOTE_CREDENTIALS_KEY,
+} = require('../dist-electron/main/remote/desktopRemoteStore.js');
+
+const {
+  validateAllowedDirectoryCandidate,
+  computeDesktopGatewayPaths,
+} = require('../dist-electron/main/remote/desktopPathPolicy.js');
+
+const { DesktopRemoteService } = require('../dist-electron/main/remote/desktopRemoteService.js');
+const {
+  parseTunnelTextFrame,
+  encodeTunnelTextFrame,
+} = require('../dist-electron/main/gateway/tunnelProtocol.js');
+const { createGatewayFileSignHandler } = require('../dist-electron/main/gateway/fileSignChannel.js');
+
+function tolerantRm(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Tolerant cleanup for Windows CI file-handle semantics.
+  }
+}
+
+function makeMemoryKv() {
+  const map = new Map();
+  return {
+    map,
+    get(key) {
+      return map.get(key);
+    },
+    set(key, value) {
+      map.set(key, value);
+    },
+  };
+}
+
+function makeMockSafeStorage(available = true) {
+  return {
+    available,
+    isEncryptionAvailable() {
+      return this.available;
+    },
+    encryptString(plain) {
+      // Reversible XOR/prefix test cipher (distinct from plaintext).
+      const buf = Buffer.from(`sealed::${plain}`, 'utf8');
+      for (let i = 0; i < buf.length; i += 1) buf[i] ^= 0x5a;
+      return buf;
+    },
+    decryptString(enc) {
+      const buf = Buffer.from(enc);
+      for (let i = 0; i < buf.length; i += 1) buf[i] ^= 0x5a;
+      const text = buf.toString('utf8');
+      if (!text.startsWith('sealed::')) {
+        throw new Error('corrupted ciphertext');
+      }
+      return text.slice('sealed::'.length);
+    },
+  };
+}
+
+function makeMockPowerSaveBlocker() {
+  let nextId = 1;
+  const active = new Set();
+  return {
+    active,
+    startCalls: 0,
+    stopCalls: 0,
+    start() {
+      this.startCalls += 1;
+      const id = nextId++;
+      active.add(id);
+      return id;
+    },
+    stop(id) {
+      this.stopCalls += 1;
+      active.delete(id);
+    },
+    isStarted(id) {
+      return active.has(id);
+    },
+  };
+}
+
+async function waitFor(predicate, timeoutMs = 4000, intervalMs = 15) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error('waitFor timed out');
+}
+
+// ---------------------------------------------------------------------------
+// 1. DesktopRemoteStore (safeStorage fail-closed + origin normalization)
+// ---------------------------------------------------------------------------
+
+test('DesktopRemoteStore encrypts credentials via safeStorage and fails closed when unavailable', () => {
+  const kv = makeMemoryKv();
+  const ss = makeMockSafeStorage(true);
+  const store = new DesktopRemoteStore(kv, ss);
+
+  assert.equal(store.isEncryptionAvailable(), true);
+  store.saveCredentials({
+    deviceToken: 'dt_super_secret_token',
+    gatewaySecret: 'gw_super_secret_key',
+  });
+
+  const storedRaw = kv.get(DESKTOP_REMOTE_CREDENTIALS_KEY);
+  assert.ok(storedRaw && typeof storedRaw === 'object');
+  assert.ok(storedRaw.deviceToken.startsWith('enc:v1:'));
+  assert.ok(storedRaw.gatewaySecret.startsWith('enc:v1:'));
+  assert.ok(!storedRaw.deviceToken.includes('dt_super_secret_token'));
+  assert.ok(!storedRaw.gatewaySecret.includes('gw_super_secret_key'));
+
+  const loaded = store.loadCredentials();
+  assert.deepEqual(loaded, {
+    deviceToken: 'dt_super_secret_token',
+    gatewaySecret: 'gw_super_secret_key',
+  });
+
+  // Fail-closed when safeStorage becomes unavailable.
+  ss.available = false;
+  assert.throws(
+    () => store.saveCredentials({ deviceToken: 'a', gatewaySecret: 'b' }),
+    (err) => err instanceof RemoteSafeStorageUnavailableError && err.code === 'SAFE_STORAGE_UNAVAILABLE',
+  );
+  assert.throws(
+    () => store.loadCredentials(),
+    (err) => err instanceof RemoteCredentialDecryptError && err.code === 'CREDENTIAL_DECRYPT_FAILED',
+  );
+
+  // Also fail-closed when no safeStorage backend exists at all.
+  const noSsStore = new DesktopRemoteStore(makeMemoryKv(), null);
+  assert.equal(noSsStore.isEncryptionAvailable(), false);
+  assert.throws(
+    () => noSsStore.saveCredentials({ deviceToken: 'a', gatewaySecret: 'b' }),
+    RemoteSafeStorageUnavailableError,
+  );
+});
+
+test('normalizeControlPlaneOrigin accepts https and localhost http, rejects remote http', () => {
+  assert.equal(normalizeControlPlaneOrigin('https://app.idbots.world/'), 'https://app.idbots.world');
+  assert.equal(normalizeControlPlaneOrigin('http://127.0.0.1:8780/foo'), 'http://127.0.0.1:8780');
+  assert.equal(normalizeControlPlaneOrigin('http://localhost:8780'), 'http://localhost:8780');
+  assert.throws(() => normalizeControlPlaneOrigin('http://evil.example.com'));
+  assert.throws(() => normalizeControlPlaneOrigin('not-a-url'));
+});
+
+// ---------------------------------------------------------------------------
+// 2. desktopPathPolicy (dynamic roots + sensitive dir & symlink defense)
+// ---------------------------------------------------------------------------
+
+test('desktopPathPolicy allows valid project dirs and blocks sensitive paths, symlinks, home, and root', (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'desk-path-policy-')));
+  t.after(() => tolerantRm(base));
+
+  const fakeHome = path.join(base, 'home');
+  const userData = path.join(base, 'userData');
+  const defaultWs = path.join(fakeHome, 'idbots-project');
+  const sessionDir = path.join(fakeHome, 'work', 'repo-a');
+  const extraDir = path.join(fakeHome, 'work', 'repo-b');
+  const sshDir = path.join(fakeHome, '.ssh');
+  const awsDir = path.join(fakeHome, '.aws');
+  const symlinkToSsh = path.join(fakeHome, 'work', 'innocent-link');
+  const plainFile = path.join(extraDir, 'readme.txt');
+
+  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(defaultWs, { recursive: true });
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.mkdirSync(sshDir, { recursive: true });
+  fs.mkdirSync(awsDir, { recursive: true });
+  fs.writeFileSync(plainFile, 'hello');
+  fs.symlinkSync(sshDir, symlinkToSsh);
+
+  const opts = { homeDir: fakeHome, userDataPath: userData };
+
+  // Valid folders pass.
+  assert.equal(validateAllowedDirectoryCandidate(extraDir, opts).ok, true);
+
+  // Sensitive folders, symlinks to sensitive folders, home root, filesystem root, files, missing paths all fail.
+  assert.equal(validateAllowedDirectoryCandidate(sshDir, opts).code, 'SENSITIVE_PATH');
+  assert.equal(validateAllowedDirectoryCandidate(awsDir, opts).code, 'SENSITIVE_PATH');
+  assert.equal(validateAllowedDirectoryCandidate(symlinkToSsh, opts).code, 'SENSITIVE_PATH');
+  assert.equal(validateAllowedDirectoryCandidate(fakeHome, opts).code, 'TOO_BROAD');
+  assert.equal(validateAllowedDirectoryCandidate(path.parse(base).root, opts).code, 'TOO_BROAD');
+  assert.equal(validateAllowedDirectoryCandidate(plainFile, opts).code, 'NOT_DIRECTORY');
+  assert.equal(validateAllowedDirectoryCandidate(path.join(base, 'missing'), opts).code, 'NOT_FOUND');
+
+  // Dynamic GatewayPaths aggregates default + session + user dirs and drops sensitive/duplicate entries.
+  const paths = computeDesktopGatewayPaths({
+    userDataPath: userData,
+    defaultWorkspaceDir: defaultWs,
+    sessionCwds: [sessionDir, sshDir, symlinkToSsh, defaultWs],
+    userAllowedDirs: [extraDir, awsDir, extraDir],
+    homeDir: fakeHome,
+  });
+
+  assert.equal(paths.workspaceRoot, fs.realpathSync(defaultWs));
+  assert.deepEqual(paths.workspaceRoots, [
+    fs.realpathSync(defaultWs),
+    fs.realpathSync(sessionDir),
+    fs.realpathSync(extraDir),
+  ]);
+  assert.equal(paths.dataRoot, fs.realpathSync(userData));
+  assert.deepEqual(paths.dataRoots, paths.workspaceRoots);
+});
+
+// ---------------------------------------------------------------------------
+// 3. End-to-end DesktopRemoteService + DesktopTunnelClient + Mock Relay
+// ---------------------------------------------------------------------------
+
+test('DesktopRemoteService full lifecycle: bind, C5 tunnel, dynamic roots, sleep blocker, resume reconnect, revoke halt, unbind', async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'desk-remote-e2e-')));
+  let remoteGwContextProvider = null;
+  t.after(() => {
+    remoteGwContextProvider = null;
+    tolerantRm(base);
+  });
+
+  const fakeHome = path.join(base, 'home');
+  const userData = path.join(base, 'userData');
+  const defaultWs = path.join(fakeHome, 'workspace');
+  const extraDir = path.join(fakeHome, 'extra-repo');
+  const blockedDir = path.join(fakeHome, 'not-allowed');
+  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(defaultWs, { recursive: true });
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.mkdirSync(blockedDir, { recursive: true });
+  const sampleFile = path.join(defaultWs, 'hello.txt');
+  fs.writeFileSync(sampleFile, 'desktop-file-body');
+
+  // Mock Control Plane HTTP + C5 Relay WebSocket server
+  const NODE_ID = 'd_testdesktop000000001';
+  const DEVICE_TOKEN = 'dt_live_test_token_12345';
+  const GATEWAY_SECRET = 'gw_live_test_secret_67890';
+  let revoked = false;
+  let ticketCalls = 0;
+  let lastSyncedDeviceName = null;
+  let unbindCalled = false;
+  let activeTunnelWs = null;
+  const receivedTunnelFrames = [];
+  let relayServer = null;
+  let wss = null;
+
+  const readJsonBody = (req) =>
+    new Promise((resolve) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        } catch {
+          resolve({});
+        }
+      });
+    });
+
+  relayServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/api/v1/desktop/bind/sms/send') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ resendAfterSec: 45 }));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/desktop/bind/sms/verify') {
+      const body = await readJsonBody(req);
+      lastSyncedDeviceName = body.deviceName || null;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          nodeId: NODE_ID,
+          deviceToken: DEVICE_TOKEN,
+          gatewaySecret: GATEWAY_SECRET,
+          user: { id: 'u_test', phoneMasked: '+86138****8000' },
+        }),
+      );
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/desktop/tunnel-ticket') {
+      ticketCalls += 1;
+      const auth = req.headers.authorization || '';
+      if (revoked || auth !== `Bearer ${DEVICE_TOKEN}`) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'NODE_REVOKED', message: 'Device binding was revoked' } }));
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body.deviceName) lastSyncedDeviceName = body.deviceName;
+      const addr = relayServer.address();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          relayUrl: `ws://127.0.0.1:${addr.port}/api/v1/desktop/tunnel`,
+          ticket: `tkt_${ticketCalls}`,
+          expiresAt: Date.now() + 60_000,
+        }),
+      );
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/desktop/unbind') {
+      unbindCalled = true;
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  wss = new WebSocketServer({ noServer: true });
+  relayServer.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/v1/desktop/tunnel') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        activeTunnelWs = ws;
+        ws.on('message', (data, isBinary) => {
+          if (isBinary) return;
+          const frame = parseTunnelTextFrame(data.toString('utf8'));
+          if (!frame) return;
+          receivedTunnelFrames.push(frame);
+          if (frame.op === 'hello') {
+            ws.send(encodeTunnelTextFrame({ v: 1, op: 'hello_ack', serverTime: Date.now() }));
+          }
+        });
+      });
+      return;
+    }
+    socket.destroy();
+  });
+
+  await new Promise((resolve) => relayServer.listen(0, '127.0.0.1', resolve));
+  const port = relayServer.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  t.after(async () => {
+    for (const c of wss.clients) {
+      try { c.terminate(); } catch {}
+    }
+    await new Promise((resolve) => relayServer.close(resolve));
+  });
+
+  const kv = makeMemoryKv();
+  const safeStorage = makeMockSafeStorage(true);
+  const sleepBlocker = makeMockPowerSaveBlocker();
+  const powerMonitor = new EventEmitter();
+
+  const handlers = new Map([
+    ['cowork:session:start', async (_clientId, args) => ({ started: true, cwd: args[0]?.cwd })],
+    ['gateway:file:sign', async (_clientId, args) => {
+      const fn = createGatewayFileSignHandler(() => (remoteGwContextProvider ? remoteGwContextProvider() : null));
+      return fn({}, args[0]);
+    }],
+  ]);
+
+  const service = new DesktopRemoteService({
+    kv,
+    userDataPath: userData,
+    appVersion: '1.2.3-test',
+    getDefaultWorkspaceDir: () => defaultWs,
+    getSessionCwds: () => [],
+    invokeHandler: async (channel, clientId, args) => {
+      const h = handlers.get(channel);
+      if (!h) throw new Error(`missing handler ${channel}`);
+      return h(clientId, args);
+    },
+    hasHandler: (channel) => handlers.has(channel),
+    addBroadcastListener: () => () => {},
+    storeGet: (key) => kv.get(key),
+    registerGatewayContextProvider: (provider) => {
+      remoteGwContextProvider = provider;
+    },
+    safeStorage,
+    powerSaveBlocker: sleepBlocker,
+    powerMonitor,
+    homeDir: fakeHome,
+    backoffScheduleMs: [500, 1000],
+    jitterFraction: 0,
+  });
+  t.after(() => service.dispose('test_end'));
+
+  service.start();
+  assert.equal(service.getStatus().state, 'unbound');
+
+  // Configure local test control plane origin & send SMS.
+  const setOriginRes = service.setControlPlaneOrigin(origin);
+  assert.equal(setOriginRes.success, true);
+
+  const smsRes = await service.sendBindSms('+8613800138000');
+  assert.equal(smsRes.success, true);
+  assert.equal(smsRes.resendAfterSec, 45);
+
+  // Verify bind -> encrypted storage + auto-connect C5 outbound tunnel.
+  const bindRes = await service.verifyBindSms({
+    phone: '+8613800138000',
+    code: '123456',
+    deviceName: 'Office Mac Studio',
+  });
+  assert.equal(bindRes.success, true);
+  assert.equal(lastSyncedDeviceName, 'Office Mac Studio');
+
+  await waitFor(() => service.getStatus().state === 'online');
+  const onlineStatus = service.getStatus();
+  assert.equal(onlineStatus.nodeId, NODE_ID);
+  assert.equal(onlineStatus.phoneMasked, '+86138****8000');
+  assert.equal(onlineStatus.connectedMobileClients, 0);
+  assert.equal(sleepBlocker.active.size, 0, 'sleep blocker stays off with 0 connected mobile clients');
+
+  // Verify hello frame advertised revealMnemonic: false.
+  const helloFrame = receivedTunnelFrames.find((f) => f.op === 'hello');
+  assert.ok(helloFrame);
+  assert.equal(helloFrame.capabilities.revealMnemonic, false);
+
+  // Helper to send a C2 invoke over stream s1 and wait for matching result frame.
+  const waitFrame = (pred) => waitFor(() => receivedTunnelFrames.find(pred));
+
+  // Open a mobile WS stream over C5 tunnel -> expect welcome + powerSaveBlocker started.
+  activeTunnelWs.send(encodeTunnelTextFrame({ v: 1, op: 'ws_open', streamId: 's1', clientId: 'mob_1' }));
+  const welcomeTunnelFrame = await waitFrame((f) => {
+    if (f.op !== 'ws_frame' || f.streamId !== 's1') return false;
+    const msg = JSON.parse(f.payload);
+    return msg.type === 'welcome';
+  });
+  const welcome = JSON.parse(welcomeTunnelFrame.payload);
+  assert.equal(welcome.nodeType, 'desktop');
+  assert.equal(welcome.capabilities.revealMnemonic, false);
+
+  await waitFor(() => service.getStatus().connectedMobileClients === 1);
+  assert.equal(sleepBlocker.active.size, 1, 'sleep blocker activates while mobile client is connected');
+
+  // Helper to run C2 invoke.
+  let reqSeq = 0;
+  const invokeViaTunnel = async (channel, args) => {
+    const id = `req_${++reqSeq}`;
+    activeTunnelWs.send(
+      encodeTunnelTextFrame({
+        v: 1,
+        op: 'ws_frame',
+        streamId: 's1',
+        payload: JSON.stringify({ v: 1, type: 'invoke', id, channel, args }),
+      }),
+    );
+    const frame = await waitFrame((f) => {
+      if (f.op !== 'ws_frame' || f.streamId !== 's1') return false;
+      const msg = JSON.parse(f.payload);
+      return msg.type === 'result' && msg.id === id;
+    });
+    return JSON.parse(frame.payload);
+  };
+
+  // Remote access management channel MUST be denied to remote mobile clients (tier N).
+  const deniedAdmin = await invokeViaTunnel('remoteAccess:getStatus', []);
+  assert.equal(deniedAdmin.ok, false);
+  assert.equal(deniedAdmin.error.code, 'CHANNEL_NOT_ALLOWED');
+
+  // Extra dir is initially blocked by R-cwd confinement.
+  const beforeAllow = await invokeViaTunnel('cowork:session:start', [{ cwd: extraDir }]);
+  assert.equal(beforeAllow.ok, false);
+  assert.equal(beforeAllow.error.code, 'ARG_RESTRICTED');
+
+  // Dynamically add extraDir (no tunnel restart needed!) -> immediately accepted.
+  const addDirRes = service.addAllowedDir(extraDir);
+  assert.equal(addDirRes.success, true);
+  const afterAllow = await invokeViaTunnel('cowork:session:start', [{ cwd: extraDir }]);
+  assert.equal(afterAllow.ok, true);
+  assert.equal(afterAllow.value.cwd, extraDir);
+
+  // Blocked dir remains rejected.
+  const stillBlocked = await invokeViaTunnel('cowork:session:start', [{ cwd: blockedDir }]);
+  assert.equal(stillBlocked.ok, false);
+  assert.equal(stillBlocked.error.code, 'ARG_RESTRICTED');
+
+  // gateway:file:sign works through registered RemoteGatewayContextProvider!
+  const signRes = await invokeViaTunnel('gateway:file:sign', [{ path: sampleFile, disposition: 'inline' }]);
+  assert.equal(signRes.ok, true);
+  assert.match(signRes.value.url, /^\/gateway\/v1\/files\//);
+
+  // Remote mnemonic reveal HTTP request over C5 MUST return 403 MNEMONIC_REMOTE_DISABLED.
+  activeTunnelWs.send(
+    encodeTunnelTextFrame({
+      v: 1,
+      op: 'http_req',
+      reqId: 'h_mnem',
+      method: 'POST',
+      path: '/gateway/v1/sensitive/reveal-mnemonic',
+      headers: { 'content-type': 'application/json' },
+      hasBody: false,
+    }),
+  );
+  const mnemRes = await waitFrame((f) => f.op === 'http_res_head' && f.reqId === 'h_mnem');
+  assert.equal(mnemRes.status, 403);
+
+  // Close mobile WS stream -> sleep blocker immediately stops.
+  activeTunnelWs.send(encodeTunnelTextFrame({ v: 1, op: 'ws_close', streamId: 's1', code: 1000 }));
+  await waitFor(() => service.getStatus().connectedMobileClients === 0);
+  assert.equal(sleepBlocker.active.size, 0);
+
+  // Rename device syncs to control plane.
+  const renameRes = await service.renameDevice('Home Mac Mini');
+  assert.equal(renameRes.success, true);
+  assert.equal(lastSyncedDeviceName, 'Home Mac Mini');
+
+  // Simulate abrupt network drop -> enters reconnecting -> OS powerMonitor resume triggers immediate reconnect!
+  const prevTicketCalls = ticketCalls;
+  activeTunnelWs.terminate();
+  await waitFor(() => service.getStatus().state === 'reconnecting');
+  powerMonitor.emit('resume');
+  await waitFor(() => service.getStatus().state === 'online' && ticketCalls > prevTicketCalls);
+
+  // Simulate control-plane revocation (401) -> stops reconnect loop and enters auth_revoked.
+  revoked = true;
+  const callsBeforeRevoke = ticketCalls;
+  activeTunnelWs.terminate();
+  await waitFor(() => service.getStatus().state === 'auth_revoked');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(ticketCalls, callsBeforeRevoke + 1, 'must stop retrying after 401 revocation');
+
+  // Unbind clears credentials, calls remote unbind endpoint, and resets state to unbound.
+  const unbindRes = await service.unbind();
+  assert.equal(unbindRes.success, true);
+  assert.equal(unbindCalled, true);
+  assert.equal(service.getStatus().state, 'unbound');
+  assert.equal(service.getStatus().bound, false);
+  assert.equal(kv.get(DESKTOP_REMOTE_CREDENTIALS_KEY), null);
+});
