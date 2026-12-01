@@ -12,11 +12,16 @@ import { ensureMeOverview, getMeStore, isMeSubscribed } from './me/mePointsStore
 import { BottomSheet } from './components/BottomSheet';
 import { BridgeUnavailable } from './components/BridgeUnavailable';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { ChevronDownIcon, CloudIcon, ComputerDesktopIcon } from '@heroicons/react/24/outline';
 import {
+  DesktopOfflineScreen,
   TenantUnavailableScreen,
   TooManyDevicesScreen,
   VersionMismatchScreen,
 } from './components/GatewayTerminalScreens';
+import { NodeSwitcherSheet } from './components/NodeSwitcherSheet';
+import { useActiveNode } from './hooks/useActiveNode';
+import { buildMobileAppPath } from './nodeContext';
 import { TabBar } from './components/TabBar';
 import type { MobileTab } from './components/TabBar';
 import { handleMobileRootBack } from './nativeBack';
@@ -94,10 +99,12 @@ export default function MobileApp(): JSX.Element {
       : undefined,
   );
 
+  const [nodeSwitcherOpen, setNodeSwitcherOpen] = useState(false);
+
   const clearAutomationRequest = useCallback(() => {
     setAutomationRequest(null);
     if (parseMobileAppRoute(window.location.pathname, window.location.search).kind === 'bot_automation') {
-      window.history.replaceState({}, '', '/app/');
+      window.history.replaceState({}, '', buildMobileAppPath('/app/'));
     }
   }, []);
   const selectTab = useCallback((next: MobileTab) => {
@@ -106,7 +113,7 @@ export default function MobileApp(): JSX.Element {
     setTaskDeepLink(undefined);
     setScheduledDeepLink(undefined);
     setNotificationCenterOpen(false);
-    window.history.replaceState({}, '', '/app/');
+    window.history.replaceState({}, '', buildMobileAppPath('/app/'));
     setTab(next);
   }, []);
   const openBrowser = useCallback((uri: string) => {
@@ -116,7 +123,7 @@ export default function MobileApp(): JSX.Element {
     setAutomationRequest(null);
     setNotificationCenterOpen(false);
     if (window.location.pathname !== '/app/') {
-      window.history.replaceState({}, '', '/app/');
+      window.history.replaceState({}, '', buildMobileAppPath('/app/'));
     }
     setTab('browser');
   }, []);
@@ -146,7 +153,7 @@ export default function MobileApp(): JSX.Element {
     setPurchase(null);
     setAutomationRequest(null);
     if (window.location.pathname !== '/app/') {
-      window.history.replaceState({}, '', '/app/');
+      window.history.replaceState({}, '', buildMobileAppPath('/app/'));
     }
     setTab('me');
     setUsageSignal((value) => value + 1);
@@ -174,7 +181,7 @@ export default function MobileApp(): JSX.Element {
     setPurchase(null);
     setAutomationRequest(null);
     if (window.location.pathname !== '/app/') {
-      window.history.replaceState({}, '', '/app/');
+      window.history.replaceState({}, '', buildMobileAppPath('/app/'));
     }
     setTab('chat');
   }, [chat.setMetabotId, chat.newChat, chat.setDraft]);
@@ -190,7 +197,7 @@ export default function MobileApp(): JSX.Element {
     if (opened) {
       setAutomationRequest(null);
       if (parseMobileAppRoute(window.location.pathname, window.location.search).kind === 'bot_automation') {
-        window.history.replaceState({}, '', '/app/');
+        window.history.replaceState({}, '', buildMobileAppPath('/app/'));
       }
       setTab('chat');
       return true;
@@ -207,7 +214,7 @@ export default function MobileApp(): JSX.Element {
     setPurchase(null);
     setAutomationRequest(null);
     if (window.location.pathname !== '/app/') {
-      window.history.replaceState({}, '', '/app/');
+      window.history.replaceState({}, '', buildMobileAppPath('/app/'));
     }
     setTab('chat');
   }, [chat.setDraft, chat.setMetabotId, chat.newChat, twinMetabotId]);
@@ -221,6 +228,7 @@ export default function MobileApp(): JSX.Element {
     },
     chat.applyResync,
   );
+  const activeNode = useActiveNode(resyncCounter);
   useEffect(() => {
     const coordinator = getPushNotificationCoordinator();
     void coordinator.load();
@@ -230,8 +238,9 @@ export default function MobileApp(): JSX.Element {
   }, []);
 
   useEffect(() => {
+    if (activeNode.isDesktop) return;
     ensureMeOverview();
-  }, [resyncCounter, billingRevision]);
+  }, [resyncCounter, billingRevision, activeNode.isDesktop]);
 
   const notificationUnreadCount = useNotificationUnreadCount(resyncCounter);
   useNotificationReadThrough(
@@ -349,7 +358,7 @@ export default function MobileApp(): JSX.Element {
   const closeNotificationCenter = useCallback(() => {
     setNotificationCenterOpen(false);
     if (window.history.state?.notificationCenter) window.history.back();
-    else window.history.replaceState({}, '', '/app/');
+    else window.history.replaceState({}, '', buildMobileAppPath('/app/'));
   }, []);
 
   useNativeBackHandler(() => {
@@ -380,6 +389,30 @@ export default function MobileApp(): JSX.Element {
   if (terminal === 'tenant-unavailable') {
     return <TenantUnavailableScreen />;
   }
+  if (terminal === 'desktop-offline') {
+    return (
+      <>
+        <DesktopOfflineScreen
+          nodeId={activeNode.activeNodeId}
+          nodeName={activeNode.currentNode?.name ?? null}
+          onSwitchNode={() => {
+            void activeNode.refreshNodes();
+            setNodeSwitcherOpen(true);
+          }}
+        />
+        {nodeSwitcherOpen ? (
+          <NodeSwitcherSheet
+            nodes={activeNode.nodes}
+            activeNodeId={activeNode.activeNodeId}
+            hasCloudNode={activeNode.hasCloudNode}
+            loading={activeNode.loadingNodes}
+            onRefresh={activeNode.refreshNodes}
+            onClose={() => setNodeSwitcherOpen(false)}
+          />
+        ) : null}
+      </>
+    );
+  }
   if (terminal === 'too-many-devices') {
     return <TooManyDevicesScreen />;
   }
@@ -387,12 +420,49 @@ export default function MobileApp(): JSX.Element {
     return <VersionMismatchScreen mismatch={versionMismatch} />;
   }
 
+  const showNodeBar = activeNode.isDesktop || activeNode.nodes.length > 1;
+  const activeNodeLabel = activeNode.isDesktop
+    ? (activeNode.currentNode?.name || t('mobile.nodes.desktopLabel'))
+    : t('mobile.nodes.cloudLabel');
+
   return (
     <div
       className="twin-page h-[100dvh]"
       style={{ paddingTop: 'env(safe-area-inset-top)' }}
     >
       <ConnectionBanner />
+      {showNodeBar ? (
+        <div
+          className="flex items-center justify-between border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-3 py-1.5 text-xs"
+          data-testid="active-node-bar"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            {activeNode.isDesktop ? (
+              <ComputerDesktopIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden />
+            ) : (
+              <CloudIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden />
+            )}
+            <span className="truncate font-medium text-[var(--text-primary)]">{activeNodeLabel}</span>
+            {activeNode.isDesktop ? (
+              <span className="shrink-0 rounded bg-[var(--bg-tertiary,rgba(128,128,135,0.14))] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                {t('mobile.nodes.desktopLabel')}
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            data-testid="active-node-switch-btn"
+            onClick={() => {
+              void activeNode.refreshNodes();
+              setNodeSwitcherOpen(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[var(--text-secondary)] active:text-[var(--text-primary)]"
+          >
+            <span>{t('mobile.nodes.switchAction')}</span>
+            <ChevronDownIcon className="h-3.5 w-3.5" aria-hidden />
+          </button>
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 flex-col">
         {notificationCenterOpen ? (
           <Suspense fallback={<TabFallback />}>
@@ -442,7 +512,7 @@ export default function MobileApp(): JSX.Element {
               <Suspense fallback={<TabFallback />}>
                 <MeScreen
                   resyncCounter={resyncCounter + billingRevision}
-                  canPurchase={purchaseAllowed}
+                  canPurchase={purchaseAllowed && !activeNode.isDesktop}
                   onOpenPurchase={openPurchase}
                   onMintNft={openMintNft}
                   onOpenUri={openBrowser}
@@ -452,6 +522,14 @@ export default function MobileApp(): JSX.Element {
                   onOpenWorkSession={openWorkSession}
                   automationRequest={automationRequest}
                   onClearAutomationRequest={clearAutomationRequest}
+                  isDesktopNode={activeNode.isDesktop}
+                  canRevealMnemonic={activeNode.canRevealMnemonic}
+                  activeNodeName={activeNode.currentNode?.name ?? null}
+                  nodes={activeNode.nodes}
+                  onOpenNodeSwitcher={() => {
+                    void activeNode.refreshNodes();
+                    setNodeSwitcherOpen(true);
+                  }}
                 />
               </Suspense>
             ) : null}
@@ -507,6 +585,16 @@ export default function MobileApp(): JSX.Element {
             {t('mobile.me.points.iosAck')}
           </button>
         </BottomSheet>
+      ) : null}
+      {nodeSwitcherOpen ? (
+        <NodeSwitcherSheet
+          nodes={activeNode.nodes}
+          activeNodeId={activeNode.activeNodeId}
+          hasCloudNode={activeNode.hasCloudNode}
+          loading={activeNode.loadingNodes}
+          onRefresh={activeNode.refreshNodes}
+          onClose={() => setNodeSwitcherOpen(false)}
+        />
       ) : null}
     </div>
   );

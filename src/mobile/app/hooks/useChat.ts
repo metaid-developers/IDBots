@@ -17,6 +17,7 @@ import {
   resolveDefaultMetabotId,
 } from '@/services/coworkSessionStart';
 import { getMobileElectron, hasAppBridge } from '../appBridge';
+import { createNodeScopedStorage, getActiveNodeId } from '../nodeContext';
 import type { CoworkSessionSummary, MockMetabot } from '../../bridge/types';
 import { projectChatMessages } from '../chatProjection';
 import {
@@ -146,7 +147,8 @@ function createController(): CoworkSessionController | null {
   if (!hasAppBridge()) return null;
   let storage: Storage | null = null;
   try {
-    storage = typeof window === 'undefined' ? null : window.localStorage;
+    const rawStorage = typeof window === 'undefined' ? null : window.localStorage;
+    storage = createNodeScopedStorage(rawStorage, getActiveNodeId());
   } catch {
     storage = null;
   }

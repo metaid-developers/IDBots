@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { t } from '../../../i18n';
-import { logout, requestAccountDeletion } from '../../../login/loginApi';
+import { logout, requestAccountDeletion, type NodeSummary } from '../../../login/loginApi';
 import { BottomSheet } from '../../components/BottomSheet';
 import { SecondaryPageShell } from './SecondaryPageShell';
 import { createPushDeviceApi, unregisterCurrentInstallation } from '../../../native/pushNotifications';
@@ -11,7 +11,15 @@ import { getNativeAdapter } from '../../../native/nativeAdapter';
  * Deliberately NO mnemonic/import/chain-backup entries (IA-PLAN §3.1:
  * mobile is a thin tenant client; scope OUT for this cycle).
  */
-export function AccountPage(props: { onBack: () => void }): JSX.Element {
+export function AccountPage(props: {
+  onBack: () => void;
+  isDesktopNode?: boolean;
+  nodes?: NodeSummary[];
+  onOpenNodeSwitcher?: () => void;
+}): JSX.Element {
+  const isDesktop = props.isDesktopNode === true;
+  const desktopCount = (props.nodes ?? []).filter((n) => n.kind === 'desktop').length;
+  const showDevicesRow = Boolean(props.onOpenNodeSwitcher && (isDesktop || desktopCount > 0));
   const [sheet, setSheet] = useState<'logout' | 'delete' | null>(null);
   const [reason, setReason] = useState('');
   const [confirmText, setConfirmText] = useState('');
@@ -44,6 +52,21 @@ export function AccountPage(props: { onBack: () => void }): JSX.Element {
 
   return (
     <SecondaryPageShell title={t('mobile.me.entry.account')} onBack={props.onBack} testId="me-page-account">
+      {showDevicesRow ? (
+        <div className="twin-panel twin-panel-padded mb-3" data-testid="account-devices-panel">
+          <button
+            type="button"
+            data-testid="account-manage-devices"
+            onClick={props.onOpenNodeSwitcher}
+            className="twin-list-row justify-between"
+          >
+            <span>{t('mobile.nodes.linkedDevicesTitle')}</span>
+            <span className="text-xs text-[var(--text-secondary)]">
+              {t('mobile.nodes.linkedDevicesManage')}
+            </span>
+          </button>
+        </div>
+      ) : null}
       <div className="twin-panel twin-panel-padded">
         <button
           type="button"
@@ -53,19 +76,21 @@ export function AccountPage(props: { onBack: () => void }): JSX.Element {
         >
           {t('mobile.me.logout')}
         </button>
-        <button
-          type="button"
-          data-testid="account-delete"
-          onClick={() => {
-            setDone(false);
-            setReason('');
-            setConfirmText('');
-            setSheet('delete');
-          }}
-          className="twin-list-row text-[var(--twin-danger)]"
-        >
-          {t('mobile.me.deleteAccount')}
-        </button>
+        {!isDesktop ? (
+          <button
+            type="button"
+            data-testid="account-delete"
+            onClick={() => {
+              setDone(false);
+              setReason('');
+              setConfirmText('');
+              setSheet('delete');
+            }}
+            className="twin-list-row text-[var(--twin-danger)]"
+          >
+            {t('mobile.me.deleteAccount')}
+          </button>
+        ) : null}
       </div>
 
       {sheet === 'logout' ? (

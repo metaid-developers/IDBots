@@ -32,12 +32,12 @@ export default function PreparingScreen(props: { onSignOut: () => void }): JSX.E
         if (cancelled || navigated) return;
         setTenant(me.tenant);
         setPollFailed(false);
-        if (me.tenant.status === 'ready' || me.tenant.status === 'degraded') {
+        if (me.tenant && (me.tenant.status === 'ready' || me.tenant.status === 'degraded')) {
           navigated = true;
           window.location.replace(postLoginDestination());
           return;
         }
-        if (me.tenant.status === 'failed' && timer !== undefined) {
+        if (me.tenant?.status === 'failed' && timer !== undefined) {
           window.clearInterval(timer);
           timer = undefined;
         }

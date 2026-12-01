@@ -43,8 +43,25 @@ export interface SendCodeResult {
   resendAfterSec: number;
 }
 
+export type LoginMode = 'cloud' | 'desktop';
+
+export type NodeKind = 'cloud' | 'desktop';
+
+export interface NodeSummary {
+  id: string;
+  kind: NodeKind;
+  name: string;
+  online: boolean;
+  status: string;
+  platform?: 'darwin' | 'win32' | 'linux';
+  appVersion: string | null;
+  contractVersion: string | null;
+  lastSeenAt: number | null;
+}
+
 export interface SendCodeOptions {
   inviteCode?: string;
+  mode?: LoginMode;
 }
 
 export interface InvitePreviewResult {
@@ -61,18 +78,25 @@ export interface InvitePreviewResult {
 
 export interface VerifyCodeResult {
   user: LoginUser;
-  tenant: LoginTenant;
+  tenant: LoginTenant | null;
+  nodes?: NodeSummary[];
 }
 
-/** C3 `sms/verify` extras: invite-only sign-up and the on-chain display name. */
+/** C3 `sms/verify` extras: invite-only sign-up, display name, and login mode. */
 export interface VerifyCodeOptions {
   inviteCode?: string;
   displayName?: string;
+  mode?: LoginMode;
 }
 
 export interface GetMeResult {
   user: LoginUser;
-  tenant: LoginTenant;
+  tenant: LoginTenant | null;
+  nodes?: NodeSummary[];
+}
+
+export interface RenameNodeResult {
+  node: NodeSummary;
 }
 
 export interface LogoutResult {
@@ -160,25 +184,30 @@ export async function sendCode(
   options?: SendCodeOptions,
 ): Promise<SendCodeResult> {
   const inviteCode = options?.inviteCode?.trim();
+  const mode = options?.mode;
   if (MOCK_LOGIN_API) {
-    return mockSendCode(phone, purpose, inviteCode);
+    return mockSendCode(phone, purpose, inviteCode, mode);
   }
   console.info('[loginApi] sendCode', {
     purpose,
     ...(inviteCode ? { hasInviteCode: true } : {}),
+    ...(mode ? { mode } : {}),
   });
   if (!/^\+86\d{11}$/.test(phone)) {
     throw errorWithCode('INVALID_PHONE');
   }
+  const jsonBody: Record<string, unknown> = { phone, purpose };
+  if (inviteCode) jsonBody.inviteCode = inviteCode;
+  if (mode) jsonBody.mode = mode;
   return requestJson<SendCodeResult>('/api/v1/auth/sms/send', {
     method: 'POST',
-    jsonBody: inviteCode ? { phone, purpose, inviteCode } : { phone, purpose },
+    jsonBody,
   });
 }
 
 /**
  * C3 `POST /api/v1/auth/sms/verify` with
- * `{ phone, code, inviteCode?, displayName? }`. Success sets the
+ * `{ phone, code, inviteCode?, displayName?, mode? }`. Success sets the
  * `idb_session` cookie; error codes pass through verbatim.
  */
 export async function verifyCode(
@@ -191,9 +220,11 @@ export async function verifyCode(
   }
   const inviteCode = options?.inviteCode;
   const displayName = options?.displayName;
+  const mode = options?.mode;
   console.info('[loginApi] verifyCode', {
     hasInviteCode: Boolean(inviteCode),
     hasDisplayName: Boolean(displayName),
+    ...(mode ? { mode } : {}),
   });
   if (!code) {
     throw errorWithCode('CODE_INVALID');
@@ -205,6 +236,7 @@ export async function verifyCode(
       code,
       ...(inviteCode !== undefined ? { inviteCode } : {}),
       ...(displayName !== undefined ? { displayName } : {}),
+      ...(mode !== undefined ? { mode } : {}),
     },
   });
 }
@@ -250,6 +282,38 @@ export async function requestAccountDeletion(reason?: string): Promise<AccountDe
     method: 'POST',
     jsonBody: trimmed ? { reason: trimmed } : {},
   });
+  return { success: true };
+}
+
+/** CR-DESK-001 `PATCH /api/v1/nodes/:nodeId` to rename a bound Desktop node. */
+export async function renameNode(nodeId: string, deviceName: string): Promise<RenameNodeResult> {
+  const trimmed = deviceName.trim();
+  if (!trimmed || trimmed.length > 64) {
+    throw errorWithCode('INVALID_ARGS');
+  }
+  if (MOCK_LOGIN_API) {
+    return mockRenameNode(nodeId, trimmed);
+  }
+  console.info('[loginApi] renameNode');
+  return requestJson<RenameNodeResult>(`/api/v1/nodes/${encodeURIComponent(nodeId)}`, {
+    method: 'PATCH',
+    jsonBody: { deviceName: trimmed },
+  });
+}
+
+/** CR-DESK-001 `DELETE /api/v1/nodes/:nodeId` to revoke a bound Desktop node. */
+export async function revokeNode(nodeId: string): Promise<{ success: boolean }> {
+  if (MOCK_LOGIN_API) {
+    return mockRevokeNode(nodeId);
+  }
+  console.info('[loginApi] revokeNode');
+  const response = await fetch(`/api/v1/nodes/${encodeURIComponent(nodeId)}`, {
+    credentials: 'same-origin',
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    throw await responseError(response);
+  }
   return { success: true };
 }
 
@@ -369,20 +433,24 @@ function validateMockInviteCode(inviteCode: string): void {
   }
 }
 
+const mockDesktopNodes: NodeSummary[] = [];
+
 async function mockSendCode(
   phone: string,
   purpose: string,
   inviteCode?: string,
+  mode?: LoginMode,
 ): Promise<SendCodeResult> {
   console.info('[loginApi] sendCode called (mock)', {
     purpose,
     ...(inviteCode ? { hasInviteCode: true } : {}),
+    ...(mode ? { mode } : {}),
   });
   await wait(MOCK_LATENCY_MS);
   if (!/^\+86\d{11}$/.test(phone)) {
     throw errorWithCode('INVALID_PHONE');
   }
-  if (inviteCode && !verifiedPhones.has(phone)) {
+  if (mode !== 'desktop' && inviteCode && !verifiedPhones.has(phone)) {
     validateMockInviteCode(inviteCode);
   }
   return { resendAfterSec: 60 };
@@ -395,9 +463,11 @@ async function mockVerifyCode(
 ): Promise<VerifyCodeResult> {
   const inviteCode = options?.inviteCode;
   const displayName = options?.displayName;
+  const mode = options?.mode;
   console.info('[loginApi] verifyCode called (mock)', {
     hasInviteCode: Boolean(inviteCode),
     hasDisplayName: Boolean(displayName),
+    ...(mode ? { mode } : {}),
   });
   await wait(MOCK_LATENCY_MS);
   if (!code) {
@@ -405,6 +475,33 @@ async function mockVerifyCode(
   }
   if (code === '000000') {
     throw errorWithCode('CODE_EXPIRED');
+  }
+  if (mode === 'desktop') {
+    verifiedPhones.add(phone);
+    writeMockSession(phone);
+    if (mockDesktopNodes.length === 0) {
+      mockDesktopNodes.push({
+        id: 'd_mock_mac',
+        kind: 'desktop',
+        name: 'My MacBook Pro',
+        online: true,
+        status: 'online',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        contractVersion: '1.0.0',
+        lastSeenAt: Date.now(),
+      });
+    }
+    return {
+      user: {
+        id: 'mock-user',
+        phoneMasked: `${phone.slice(0, 3)}****${phone.slice(-4)}`,
+        createdAt: Date.now(),
+        locale: 'zh',
+      },
+      tenant: null,
+      nodes: [...mockDesktopNodes],
+    };
   }
   const isReturningPhone = verifiedPhones.has(phone);
   if (!isReturningPhone && !inviteCode) {
@@ -431,6 +528,26 @@ async function mockVerifyCode(
       error: null,
     },
   };
+}
+
+async function mockRenameNode(nodeId: string, deviceName: string): Promise<RenameNodeResult> {
+  await wait(120);
+  const existing = mockDesktopNodes.find((n) => n.id === nodeId);
+  if (!existing) {
+    throw errorWithCode('NOT_FOUND');
+  }
+  existing.name = deviceName;
+  return { node: { ...existing } };
+}
+
+async function mockRevokeNode(nodeId: string): Promise<{ success: boolean }> {
+  await wait(120);
+  const idx = mockDesktopNodes.findIndex((n) => n.id === nodeId);
+  if (idx < 0) {
+    throw errorWithCode('NOT_FOUND');
+  }
+  mockDesktopNodes.splice(idx, 1);
+  return { success: true };
 }
 
 const TENANT_PROGRESSION: LoginTenant['status'][] = [

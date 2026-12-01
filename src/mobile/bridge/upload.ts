@@ -267,7 +267,9 @@ export async function uploadFile(file: Blob, options: UploadFileOptions = {}): P
   }
 
   const name = resolveUploadName(file, options.name, payload !== file);
-  const url = `${options.url ?? DEFAULT_UPLOAD_URL}?name=${encodeURIComponent(name)}`;
+  const baseUrl = options.url ?? DEFAULT_UPLOAD_URL;
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  const url = `${baseUrl}${separator}name=${encodeURIComponent(name)}`;
   const transport = options.fetchImpl ?? xhrUploadTransport();
 
   let response: UploadTransportResponse;

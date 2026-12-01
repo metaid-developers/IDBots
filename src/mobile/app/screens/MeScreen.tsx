@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRightIcon } from '@heroicons/react/24/outline';
+import { ChevronRightIcon, ComputerDesktopIcon } from '@heroicons/react/24/outline';
 import { t } from '../../i18n';
+import type { NodeSummary } from '../../login/loginApi';
+import { buildMobileAppPath } from '../nodeContext';
 import { getMobileElectron } from '../appBridge';
 import { getNativeAdapter } from '../../native/nativeAdapter';
 import { useIdentity } from '../hooks/useIdentity';
@@ -127,7 +129,13 @@ export default function MeScreen(props: {
   onOpenWorkSession?: (sessionId: string) => Promise<boolean>;
   automationRequest?: { metabotId: number; section: 'surf' | 'daily_report'; runId?: string; nonce: number } | null;
   onClearAutomationRequest?: () => void;
+  isDesktopNode?: boolean;
+  canRevealMnemonic?: boolean;
+  activeNodeName?: string | null;
+  nodes?: NodeSummary[];
+  onOpenNodeSwitcher?: () => void;
 }): JSX.Element {
+  const isDesktop = props.isDesktopNode === true;
   const identity = useIdentity(props.resyncCounter);
   const [stack, setStack] = useState<MeStackEntry[]>([]);
   const [editingBotId, setEditingBotId] = useState<number | null>(null);
@@ -159,13 +167,14 @@ export default function MeScreen(props: {
   }, []);
 
   useEffect(() => {
+    if (isDesktop) return undefined;
     ensureMeOverview();
     const onVisible = () => {
       if (document.visibilityState === 'visible') refreshPoints();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refreshPoints, props.resyncCounter]);
+  }, [refreshPoints, props.resyncCounter, isDesktop]);
 
   const subscribed = isMeSubscribed(me.subscription);
   const activePlanId = meActivePlanId(me.subscription);
@@ -179,7 +188,7 @@ export default function MeScreen(props: {
 
   const pushHistoryEntry = useCallback((): boolean => {
     try {
-      window.history.pushState({ idbotsMe: historyOwnedStackRef.current.length + 1 }, '', '/app/');
+      window.history.pushState({ idbotsMe: historyOwnedStackRef.current.length + 1 }, '', buildMobileAppPath('/app/'));
       return true;
     } catch {
       // History unavailable: the top-bar back button still pops via fallback.
@@ -340,6 +349,7 @@ export default function MeScreen(props: {
           <>
             <ProfilePage
               identity={identity.identity}
+              canRevealMnemonic={props.canRevealMnemonic}
               onBack={requestBack}
               onDirtyChange={(dirty) => {
                 dirtyRef.current = dirty;
@@ -414,7 +424,14 @@ export default function MeScreen(props: {
       case 'general':
         return <GeneralPage onBack={requestBack} />;
       case 'account':
-        return <AccountPage onBack={requestBack} />;
+        return (
+          <AccountPage
+            onBack={requestBack}
+            isDesktopNode={isDesktop}
+            nodes={props.nodes}
+            onOpenNodeSwitcher={props.onOpenNodeSwitcher}
+          />
+        );
       case 'about':
         return <AboutPage onBack={requestBack} />;
     }
@@ -427,23 +444,49 @@ export default function MeScreen(props: {
           <h1 className="twin-title">{t('mobile.me.title')}</h1>
           <p className="twin-subtitle">{t('mobile.me.subtitle')}</p>
         </div>
-        <MeBalanceChip balance={me.balance} loading={me.balanceLoading} onOpen={() => pushRoute('usage')} />
+        {!isDesktop ? (
+          <MeBalanceChip balance={me.balance} loading={me.balanceLoading} onOpen={() => pushRoute('usage')} />
+        ) : null}
       </div>
       <div className="twin-scroll space-y-3 p-3" data-testid="me-primary-page">
+        {isDesktop && props.onOpenNodeSwitcher ? (
+          <button
+            type="button"
+            data-testid="me-desktop-node-card"
+            onClick={props.onOpenNodeSwitcher}
+            className="twin-panel twin-panel-padded flex w-full items-center gap-3 text-left"
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600">
+              <ComputerDesktopIcon className="h-5 w-5" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="twin-list-title truncate">
+                {props.activeNodeName || t('mobile.nodes.desktopLabel')}
+              </p>
+              <p className="twin-list-subtitle truncate">{t('mobile.nodes.connectedDesktopBanner')}</p>
+            </div>
+            <span className="twin-list-value">{t('mobile.nodes.switchAction')}</span>
+            <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden />
+          </button>
+        ) : null}
         <UserCard identity={identity.identity} onOpen={() => pushRoute('profile')} />
-        <MeCompactCreditsRow
-          balance={me.balance}
-          error={me.balanceError}
-          plan={currentPlan}
-          subscribed={subscribed}
-          onOpen={() => pushRoute('usage')}
-          onRetry={refreshPoints}
-        />
+        {!isDesktop ? (
+          <MeCompactCreditsRow
+            balance={me.balance}
+            error={me.balanceError}
+            plan={currentPlan}
+            subscribed={subscribed}
+            onOpen={() => pushRoute('usage')}
+            onRetry={refreshPoints}
+          />
+        ) : null}
         {ME_ENTRY_GROUPS.map((group) => (
           <div key={group.group}>
             {group.titleKey ? <p className="twin-section-label">{t(group.titleKey)}</p> : null}
             <div className="twin-list" data-testid={`me-group-${group.group}`}>
-              {meEntriesForGroup(group.group).map((entry) => {
+              {meEntriesForGroup(group.group)
+                .filter((entry) => !(isDesktop && (entry.id === 'usage' || entry.id === 'invite')))
+                .map((entry) => {
                 const Icon = entry.icon;
                 const summary = entry.summary ? entry.summary(summaryInput) : null;
                 return (

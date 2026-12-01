@@ -1,6 +1,7 @@
 /**
- * Mobile login entry (REQ-E-10 + CR-WSE-005 Variant A): minimalist segmented
- * SMS sign-in / invited sign-up flow on top of the loginApi seam.
+ * Mobile login entry (REQ-E-10 + CR-WSE-005 Variant A + CR-DESK-001):
+ * minimalist segmented SMS sign-in / Desktop connect / invited Cloud sign-up
+ * flow on top of the loginApi seam.
  *
  * Also renders the WeChat/QQ in-app browser guide and the iPhone Safari
  * "Add to Home Screen" hint while keeping the bundle well within the 80 KB
@@ -24,17 +25,24 @@ import {
   previewInvite,
   sendCode,
   verifyCode,
+  type GetMeResult,
   type InvitePreviewResult,
 } from './loginApi';
-import { probeSessionRecovery } from './sessionRecovery';
+import {
+  probeSessionRecoveryDetailed,
+  readLastSelectedNodeId,
+  resolvePostAuthDestination,
+  writeLastSelectedNodeId,
+} from './sessionRecovery';
 import { mobileLegalUrl } from '../legal';
 import { LoginPlaceholderStyle, useLoginStyles } from './loginStyleHooks';
 
 const PreparingScreen = React.lazy(() => import('./PreparingScreen'));
+const NodePickerScreen = React.lazy(() => import('./NodePickerScreen'));
 
 mobileI18n.initFromDeviceLocale();
 
-type LoginTab = 'signin' | 'signup';
+type LoginTab = 'signin' | 'desktop' | 'signup';
 type ErrorField = 'phone' | 'code' | 'invite' | 'general';
 
 function readInitialInviteParam(): string {
@@ -44,6 +52,38 @@ function readInitialInviteParam(): string {
     return raw.trim().toUpperCase().slice(0, 32);
   } catch {
     return '';
+  }
+}
+
+function readInitialTab(initialInvite: string): LoginTab {
+  if (initialInvite) return 'signup';
+  if (typeof window === 'undefined') return 'signin';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'desktop' || params.get('tab') === 'desktop') return 'desktop';
+    if (params.get('tab') === 'signup') return 'signup';
+  } catch {
+    // Ignore malformed query strings.
+  }
+  return 'signin';
+}
+
+function readQueryFlag(name: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const val = new URLSearchParams(window.location.search).get(name);
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function readReturnToParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return new URLSearchParams(window.location.search).get('returnTo');
+  } catch {
+    return null;
   }
 }
 
@@ -63,6 +103,8 @@ function authErrorText(code: string | undefined): string {
   switch (code) {
     case 'INVALID_PHONE':
       return t('mobile.login.invalidPhone');
+    case 'NO_DESKTOP_BOUND':
+      return t('mobile.login.noDesktopBound');
     case 'INVITE_REQUIRED':
       return t('mobile.login.inviteRequired');
     case 'INVITE_INVALID':
@@ -109,10 +151,11 @@ function SessionRecoveryScreen(props: { failed: boolean; onRetry: () => void }):
 function LoginPage(): JSX.Element {
   const styles = useLoginStyles();
   const [initialInvite] = useState(readInitialInviteParam);
-  const [activeTab, setActiveTab] = useState<LoginTab>(() => (initialInvite ? 'signup' : 'signin'));
+  const [activeTab, setActiveTab] = useState<LoginTab>(() => readInitialTab(initialInvite));
   const [inviteCode, setInviteCode] = useState(initialInvite);
   const [invitePreview, setInvitePreview] = useState<InvitePreviewResult | null>(null);
   const [capFullAlert, setCapFullAlert] = useState(false);
+  const [noDesktopAlert, setNoDesktopAlert] = useState(false);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [countdown, setCountdown] = useState(0);
@@ -122,28 +165,47 @@ function LoginPage(): JSX.Element {
   const [errorField, setErrorField] = useState<ErrorField>('general');
   const [agreed, setAgreed] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [pickerMe, setPickerMe] = useState<GetMeResult | null>(null);
   const [sessionState, setSessionState] = useState<'checking' | 'login' | 'retry'>('checking');
   const [sessionAttempt, setSessionAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setSessionState('checking');
-    void probeSessionRecovery(getMe).then((action) => {
+    const forcePicker = readQueryFlag('pick');
+    const forceSignupTab = readInitialTab(initialInvite) === 'signup';
+    const returnTo = readReturnToParam();
+    void probeSessionRecoveryDetailed(getMe, {
+      preferredNodeId: readLastSelectedNodeId(),
+      forcePicker,
+      returnTo,
+    }).then((result) => {
       if (cancelled) return;
-      if (action === 'open-app') {
-        window.location.replace('/app/');
+      // Allow a desktop-only signed-in user visiting `/login?tab=signup` to
+      // enter an invite code and upgrade to a Cloud Computer without auto-redirecting.
+      if (forceSignupTab && result.action !== 'login' && result.action !== 'retry' && result.me.tenant === null) {
+        setSessionState('login');
         return;
       }
-      if (action === 'preparing') {
+      if (result.action === 'open-app') {
+        if (result.nodeId) writeLastSelectedNodeId(result.nodeId);
+        window.location.replace(result.targetUrl);
+        return;
+      }
+      if (result.action === 'preparing') {
         setPreparing(true);
         return;
       }
-      setSessionState(action);
+      if (result.action === 'node-picker') {
+        setPickerMe(result.me);
+        return;
+      }
+      setSessionState(result.action);
     });
     return () => {
       cancelled = true;
     };
-  }, [sessionAttempt]);
+  }, [sessionAttempt, initialInvite]);
 
   useEffect(() => {
     if (countdown <= 0) {
@@ -184,6 +246,7 @@ function LoginPage(): JSX.Element {
   const clearError = () => {
     setError('');
     setErrorField('general');
+    setNoDesktopAlert(false);
   };
 
   const showError = (message: string, field: ErrorField = 'general') => {
@@ -194,7 +257,7 @@ function LoginPage(): JSX.Element {
   const switchTab = (tab: LoginTab) => {
     setActiveTab(tab);
     clearError();
-    if (tab === 'signin') {
+    if (tab !== 'signup') {
       setCapFullAlert(false);
     }
   };
@@ -233,11 +296,20 @@ function LoginPage(): JSX.Element {
       const result = await sendCode(
         normalizedPhone,
         'login',
-        activeTab === 'signup' ? { inviteCode: inviteCode.trim() } : undefined,
+        activeTab === 'desktop'
+          ? { mode: 'desktop' }
+          : activeTab === 'signup'
+            ? { inviteCode: inviteCode.trim(), mode: 'cloud' }
+            : undefined,
       );
       setCountdown(result.resendAfterSec);
     } catch (sendError) {
       const errCode = readErrorCode(sendError);
+      if (errCode === 'NO_DESKTOP_BOUND') {
+        setNoDesktopAlert(true);
+        showError(authErrorText(errCode), 'general');
+        return;
+      }
       if (errCode === 'INVITE_DAILY_CAP_FULL') {
         setActiveTab('signup');
         setCapFullAlert(true);
@@ -268,12 +340,32 @@ function LoginPage(): JSX.Element {
     }
     setVerifying(true);
     try {
-      await verifyCode(normalizedPhone, code, {
-        inviteCode: activeTab === 'signup' && inviteCode.trim() ? inviteCode.trim() : undefined,
+      const result = await verifyCode(normalizedPhone, code, {
+        ...(activeTab === 'signup' && inviteCode.trim() ? { inviteCode: inviteCode.trim() } : {}),
+        ...(activeTab === 'desktop' ? { mode: 'desktop' as const } : {}),
+        ...(activeTab === 'signup' ? { mode: 'cloud' as const } : {}),
       });
+      const destination = resolvePostAuthDestination(result, {
+        preferredNodeId: readLastSelectedNodeId(),
+        returnTo: readReturnToParam(),
+      });
+      if (destination.action === 'open-app') {
+        if (destination.nodeId) writeLastSelectedNodeId(destination.nodeId);
+        window.location.replace(destination.targetUrl);
+        return;
+      }
+      if (destination.action === 'node-picker') {
+        setPickerMe(destination.me);
+        return;
+      }
       setPreparing(true);
     } catch (verifyError) {
       const errCode = readErrorCode(verifyError);
+      if (errCode === 'NO_DESKTOP_BOUND') {
+        setNoDesktopAlert(true);
+        showError(authErrorText(errCode), 'general');
+        return;
+      }
       if (errCode === 'INVITE_DAILY_CAP_FULL') {
         setActiveTab('signup');
         setCapFullAlert(true);
@@ -306,6 +398,7 @@ function LoginPage(): JSX.Element {
       await logout();
     } finally {
       setPreparing(false);
+      setPickerMe(null);
       setSessionState('login');
     }
   };
@@ -314,6 +407,29 @@ function LoginPage(): JSX.Element {
     return (
       <React.Suspense fallback={<div style={styles.page}><p style={styles.note}>{t('mobile.login.preparingTitle')}</p></div>}>
         <PreparingScreen
+          onSignOut={() => {
+            void onSignOut();
+          }}
+        />
+      </React.Suspense>
+    );
+  }
+
+  if (pickerMe) {
+    return (
+      <React.Suspense fallback={<div style={styles.page}><p style={styles.note}>{t('mobile.common.loading')}</p></div>}>
+        <NodePickerScreen
+          initialMe={pickerMe}
+          returnTo={readReturnToParam()}
+          onSelectCloudPreparing={() => {
+            setPickerMe(null);
+            setPreparing(true);
+          }}
+          onActivateCloud={() => {
+            setPickerMe(null);
+            setActiveTab('signup');
+            setSessionState('login');
+          }}
           onSignOut={() => {
             void onSignOut();
           }}
@@ -339,6 +455,18 @@ function LoginPage(): JSX.Element {
     : '';
   const previewDays = invitePreview?.periodDays || 14;
   const demoNote = t('mobile.login.demoNote');
+  const subtitleKey =
+    activeTab === 'signup'
+      ? 'mobile.login.subtitleSignup'
+      : activeTab === 'desktop'
+        ? 'mobile.login.subtitleDesktop'
+        : 'mobile.login.subtitleSignin';
+  const submitKey =
+    activeTab === 'signup'
+      ? 'mobile.login.submitSignup'
+      : activeTab === 'desktop'
+        ? 'mobile.login.submitDesktop'
+        : 'mobile.login.verify';
 
   return (
     <div style={styles.page}>
@@ -347,13 +475,11 @@ function LoginPage(): JSX.Element {
           <img src="/icon-192.png" alt="IDBots" style={styles.brandLogo} />
           <div>
             <h1 style={styles.brandTitle}>{t('mobile.login.title')}</h1>
-            <p style={styles.brandSubtitle}>
-              {t(activeTab === 'signup' ? 'mobile.login.subtitleSignup' : 'mobile.login.subtitleSignin')}
-            </p>
+            <p style={styles.brandSubtitle}>{t(subtitleKey)}</p>
           </div>
         </div>
 
-        <div style={styles.segBar} role="tablist">
+        <div style={{ ...styles.segBar, gridTemplateColumns: '1fr 1fr 1fr' }} role="tablist">
           <button
             type="button"
             role="tab"
@@ -366,6 +492,19 @@ function LoginPage(): JSX.Element {
             }}
           >
             {t('mobile.login.tabSignin')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'desktop'}
+            data-testid="login-tab-desktop"
+            onClick={() => switchTab('desktop')}
+            style={{
+              ...styles.segBtn,
+              ...(activeTab === 'desktop' ? styles.segBtnActive : null),
+            }}
+          >
+            {t('mobile.login.tabDesktop')}
           </button>
           <button
             type="button"
@@ -385,6 +524,12 @@ function LoginPage(): JSX.Element {
         {capacityBlocked ? (
           <div style={styles.softAlert} role="status" data-testid="login-capacity-alert">
             {t('mobile.login.inviteDailyCapFull')}
+          </div>
+        ) : null}
+
+        {activeTab === 'desktop' ? (
+          <div style={styles.softAlert} data-testid="login-desktop-hint">
+            {t('mobile.login.desktopHint')}
           </div>
         ) : null}
 
@@ -527,7 +672,7 @@ function LoginPage(): JSX.Element {
             <a href={mobileLegalUrl('privacy')} target="_blank" rel="noreferrer" style={styles.link}>
               {t('mobile.login.privacyLink')}
             </a>
-            {t('mobile.login.agreeHkSuffix')}
+            {activeTab === 'desktop' ? '' : t('mobile.login.agreeHkSuffix')}
           </span>
         </label>
 
@@ -540,15 +685,25 @@ function LoginPage(): JSX.Element {
           disabled={!canSubmit}
           style={{ ...styles.button, ...(!canSubmit ? styles.buttonDisabled : null) }}
         >
-          {verifying
-            ? t('mobile.login.verifying')
-            : t(activeTab === 'signup' ? 'mobile.login.submitSignup' : 'mobile.login.verify')}
+          {verifying ? t('mobile.login.verifying') : t(submitKey)}
         </button>
 
         {errorField === 'general' && error ? (
-          <p style={styles.error} role="alert">
-            {error}
-          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+            <p style={styles.error} role="alert">
+              {error}
+            </p>
+            {noDesktopAlert ? (
+              <button
+                type="button"
+                data-testid="login-switch-to-cloud"
+                onClick={() => switchTab('signup')}
+                style={{ ...styles.textButton, cursor: 'pointer', textDecoration: 'underline' }}
+              >
+                {t('mobile.login.switchToCloud')}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {demoNote ? <p style={styles.noteSmall}>{demoNote}</p> : null}
       </div>

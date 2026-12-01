@@ -21,6 +21,8 @@ const inputClass = 'twin-input';
  */
 export function ProfilePage(props: {
   identity: MobileUserIdentity | null;
+  /** False on Desktop nodes where remote mnemonic export is disabled (CR-DESK-001). */
+  canRevealMnemonic?: boolean;
   onBack: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   /** Called after a successful name save so the Me screen re-pulls identity. */
@@ -28,6 +30,7 @@ export function ProfilePage(props: {
   /** Called after a successful on-chain restore so identity and bot roster refresh. */
   onRestored?: () => Promise<void> | void;
 }): JSX.Element {
+  const canRevealMnemonic = props.canRevealMnemonic !== false;
   const initialName = props.identity?.name ?? '';
   const [name, setName] = useState(initialName);
   const [saved, setSaved] = useState(false);
@@ -293,23 +296,34 @@ export function ProfilePage(props: {
         )}
       </div>
 
-      {/* User mnemonic offline backup (SMS re-verification via C3 sensitive route). */}
+      {/* User mnemonic offline backup (disabled remotely on Desktop nodes per CR-DESK-001). */}
       <div className="twin-panel twin-panel-padded" data-testid="profile-mnemonic-backup-card">
         <p className="text-sm font-semibold text-[var(--text-primary)]">
           {t('mobile.me.mnemonic.userSectionTitle')}
         </p>
-        <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-          {t('mobile.me.mnemonic.userSectionDesc')}
-        </p>
-        <button
-          type="button"
-          data-testid="profile-backup-mnemonic-btn"
-          onClick={() => setMnemonicBackupOpen(true)}
-          className="twin-button twin-button-secondary twin-button-full mt-3"
-        >
-          <KeyIcon className="h-4 w-4" aria-hidden />
-          <span>{t('mobile.me.mnemonic.userButton')}</span>
-        </button>
+        {canRevealMnemonic ? (
+          <>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+              {t('mobile.me.mnemonic.userSectionDesc')}
+            </p>
+            <button
+              type="button"
+              data-testid="profile-backup-mnemonic-btn"
+              onClick={() => setMnemonicBackupOpen(true)}
+              className="twin-button twin-button-secondary twin-button-full mt-3"
+            >
+              <KeyIcon className="h-4 w-4" aria-hidden />
+              <span>{t('mobile.me.mnemonic.userButton')}</span>
+            </button>
+          </>
+        ) : (
+          <p
+            className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]"
+            data-testid="profile-mnemonic-desktop-disabled"
+          >
+            {t('mobile.me.mnemonic.desktopDisabled')}
+          </p>
+        )}
       </div>
 
       {/* On-chain encrypted backup & restore. */}
