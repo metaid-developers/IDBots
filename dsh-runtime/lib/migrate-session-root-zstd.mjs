@@ -1,8 +1,14 @@
-// Session-root encoding migration: rewrite every plaintext `session.jsonl`
-// artifact into `session.jsonl.zstd` (Node's builtin zlib zstd — no native
-// addon). The 0.1.2 jsonl persistence backend refuses a root that mixes
-// physical encodings, so this runs in the Electron main process BEFORE the
-// runtime is spawned with a zstd composition (dshKernel.ensureRuntime).
+// Session-root encoding migration: rewrite every canonical plaintext
+// generation artifact (`session.jsonl` and `session.vN.jsonl`, matching the
+// backend's CANONICAL_LOG_FILENAME — no `.v0` tag, no leading zeros) into its
+// `session.jsonl.zstd` counterpart (Node's builtin zlib zstd — no native addon).
+// The 0.1.2 jsonl persistence backend refuses a root that mixes physical
+// encodings, and its discovery preflight scans EVERY canonical generation
+// name (`parseGenerationLogFilename`), so a stray plaintext `session.v4.jsonl`
+// poisons the whole root exactly like a legacy v0 artifact — the migration
+// therefore covers versioned names too, not just `session.jsonl`.
+// This runs in the Electron main process BEFORE the runtime is spawned with
+// a zstd composition (dshKernel.ensureRuntime).
 //
 // Durability contract per artifact:
 //   1. compress plaintext → temp file (`.migrating-<pid>-<ts>`) in the same dir
@@ -33,8 +39,11 @@ import { constants as zstdConstants, zstdCompress, zstdDecompress } from 'node:z
 const compress = promisify(zstdCompress)
 const decompress = promisify(zstdDecompress)
 
-const PLAIN = 'session.jsonl'
-const ZSTD = 'session.jsonl.zstd'
+// Canonical plaintext generation filenames the backend recognizes
+// (dsh-session-format CANONICAL_LOG_FILENAME): versionless `session.jsonl`
+// plus `session.vN.jsonl` for N >= 1 without leading zeros. Temporary
+// (`.migrating-` / `.rollback-`) and compression-suffixed names never match.
+const CANONICAL_PLAIN_LOG = /^session(?:\.v[1-9][0-9]*)?\.jsonl$/u
 // Frame parameters mirroring the persistence backend's writer: every frame
 // carries a zstd checksum (CHECKSUM_OPTIONS in dsh-session-persistence-jsonl).
 const CHECKSUM_OPTIONS = { params: { [zstdConstants.ZSTD_c_checksumFlag]: 1 } }
@@ -163,9 +172,7 @@ async function migrateSessionRootToZstdUnlocked(root, opts = {}) {
 
   const rollback = async (cause) => {
     let rollbackError = null
-    for (const { dir } of renamed.reverse()) {
-      const zstdPath = path.join(dir, ZSTD)
-      const plainPath = path.join(dir, PLAIN)
+    for (const { plainPath, zstdPath } of renamed.reverse()) {
       try {
         if (await statOrNull(plainPath) !== null) {
           // plaintext survived (unlink never ran) — drop our zstd copy
@@ -197,47 +204,56 @@ async function migrateSessionRootToZstdUnlocked(root, opts = {}) {
     for (const session of sessions) {
       if (!session.isDirectory()) continue
       const dir = path.join(root, project.name, session.name)
-      const plainPath = path.join(dir, PLAIN)
-      const zstdPath = path.join(dir, ZSTD)
-      const [plainStat, zstdStat] = await Promise.all([statOrNull(plainPath), statOrNull(zstdPath)])
-      if (plainStat !== null && zstdStat !== null) {
-        // crash recovery from an earlier pass: the zstd artifact is durable
-        await fsp.unlink(plainPath)
-        recovered += 1
-        continue
-      }
-      if (plainStat === null) continue
-
-      const tmp = path.join(dir, `${ZSTD}.migrating-${process.pid}-${Date.now().toString(36)}`)
+      let plainNames
       try {
-        const compressed = await encodeZstdArtifact(await fsp.readFile(plainPath))
-        const handle = await fsp.open(tmp, 'w')
-        try {
-          await handle.writeFile(compressed)
-          await handle.sync()
-        } finally {
-          await handle.close()
-        }
-        await fsp.rename(tmp, zstdPath)
-        renamed.push({ dir })
-        try {
+        plainNames = (await fsp.readdir(dir)).filter((name) => CANONICAL_PLAIN_LOG.test(name)).sort()
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue
+        throw error
+      }
+      for (const plainName of plainNames) {
+        const plainPath = path.join(dir, plainName)
+        const zstdPath = `${plainPath}.zstd`
+        const [plainStat, zstdStat] = await Promise.all([statOrNull(plainPath), statOrNull(zstdPath)])
+        if (plainStat !== null && zstdStat !== null) {
+          // crash recovery from an earlier pass: the zstd artifact is durable
           await fsp.unlink(plainPath)
-        } catch (error) {
-          // The plaintext vanished between stat and unlink — an external
-          // writer completed this artifact (identical bytes; rename is an
-          // atomic overwrite). Converge on the migrated state instead of
-          // rolling the root back into a mixed encoding, and drop it from
-          // the rollback set: the artifact is no longer ours to restore.
-          if (error?.code !== 'ENOENT') throw error
-          const at = renamed.findIndex((entry) => entry.dir === dir)
-          if (at !== -1) renamed.splice(at, 1)
           recovered += 1
           continue
         }
-        migrated += 1
-      } catch (error) {
-        await fsp.rm(tmp, { force: true }).catch(() => {})
-        await rollback(error)
+        if (plainStat === null) continue
+
+        const tmp = `${zstdPath}.migrating-${process.pid}-${Date.now().toString(36)}`
+        try {
+          const compressed = await encodeZstdArtifact(await fsp.readFile(plainPath))
+          const handle = await fsp.open(tmp, 'w')
+          try {
+            await handle.writeFile(compressed)
+            await handle.sync()
+          } finally {
+            await handle.close()
+          }
+          await fsp.rename(tmp, zstdPath)
+          renamed.push({ plainPath, zstdPath })
+          try {
+            await fsp.unlink(plainPath)
+          } catch (error) {
+            // The plaintext vanished between stat and unlink — an external
+            // writer completed this artifact (identical bytes; rename is an
+            // atomic overwrite). Converge on the migrated state instead of
+            // rolling the root back into a mixed encoding, and drop it from
+            // the rollback set: the artifact is no longer ours to restore.
+            if (error?.code !== 'ENOENT') throw error
+            const at = renamed.findIndex((entry) => entry.plainPath === plainPath)
+            if (at !== -1) renamed.splice(at, 1)
+            recovered += 1
+            continue
+          }
+          migrated += 1
+        } catch (error) {
+          await fsp.rm(tmp, { force: true }).catch(() => {})
+          await rollback(error)
+        }
       }
     }
   }
