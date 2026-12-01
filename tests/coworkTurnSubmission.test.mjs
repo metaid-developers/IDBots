@@ -74,8 +74,9 @@ class FakeRunner extends EventEmitter {
     return this.capability;
   }
 
-  trySubmitSteer(sessionId, submissionId, text) {
-    this.steerCalls.push({ sessionId, submissionId, text });
+  trySubmitSteer(sessionId, submissionId, text, options) {
+    // CR-WSA-007: the lock option is recorded only when the submission carries it.
+    this.steerCalls.push({ sessionId, submissionId, text, ...(options !== undefined ? { options } : {}) });
     if (!this.admissionAccepted) return { accepted: false, reason: 'closing' };
     return { accepted: true, delivered: this.delivery };
   }
@@ -221,6 +222,56 @@ test('inactive sessions continue once with the requested system prompt and skill
   }]);
   assert.equal(result.message.metadata.interactionKind, undefined);
   assert.equal(result.message.metadata.submissionMode, 'continue');
+});
+
+test('CR-WSA-007 a submission from the App Store shell locks the turn it continues', async () => {
+  const harness = createHarness();
+  const result = await harness.controller.submit(input({ crossUserLocked: true }));
+
+  assert.equal(result.success, true);
+  assert.equal(result.mode, 'continue');
+  assert.deepEqual(harness.runner.continueCalls, [{
+    sessionId: 'session-1',
+    text: buildOwnerTurnInputPrompt('next direction'),
+    options: {
+      skipUserMessage: true,
+      acknowledgeOwner: true,
+      systemPrompt: undefined,
+      skillIds: undefined,
+      crossUserLocked: true,
+    },
+  }]);
+});
+
+test('CR-WSA-007 a live steer from the App Store shell hands the lock to the running turn', async () => {
+  const harness = createHarness({ capability: 'open-dsh' });
+  const result = await harness.controller.submit(input({ crossUserLocked: true }));
+
+  assert.equal(result.success, true);
+  assert.equal(result.mode, 'steer');
+  assert.deepEqual(harness.runner.steerCalls, [{
+    sessionId: 'session-1', submissionId: UUID, text: 'next direction', options: { crossUserLocked: true },
+  }]);
+});
+
+test('CR-WSA-007 an unlocked submission leaves no lock key behind (the payload cannot unlock or lock itself by omission)', async () => {
+  for (const crossUserLocked of [undefined, false]) {
+    const continueHarness = createHarness();
+    await continueHarness.controller.submit(input(crossUserLocked === undefined ? {} : { crossUserLocked }));
+    assert.equal(
+      Object.hasOwn(continueHarness.runner.continueCalls[0].options, 'crossUserLocked'),
+      false,
+      `continue options with crossUserLocked=${crossUserLocked}`,
+    );
+
+    const steerHarness = createHarness({ capability: 'open-dsh' });
+    await steerHarness.controller.submit(input(crossUserLocked === undefined ? {} : { crossUserLocked }));
+    assert.equal(
+      Object.hasOwn(steerHarness.runner.steerCalls[0], 'options'),
+      false,
+      `steer call with crossUserLocked=${crossUserLocked}`,
+    );
+  }
 });
 
 test('human input during a kernel-initiated turn interrupts at the kernel, then continues', async () => {

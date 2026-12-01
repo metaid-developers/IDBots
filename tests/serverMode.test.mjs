@@ -567,7 +567,9 @@ test('mobile intent patterns cover automation, MetaWeb, orchestration, and advan
 
 test('mobile Playwright is intent-gated before runtime prewarm', () => {
   const runnerTs = fs.readFileSync(path.join(srcMainDir, 'libs', 'coworkRunner.ts'), 'utf8');
-  assert.match(runnerTs, /this\.updateMobileToolExpansions\(sessionId, prompt\);\s*const hub = this\.ensureDshTurnHub\(\)/);
+  // CR-WSA-007: the per-turn cross-user lock rides the same call, so a locked
+  // turn settles its (narrowed) expansions before anything is pre-warmed.
+  assert.match(runnerTs, /this\.updateMobileToolExpansions\(sessionId, prompt, activeSession\.crossUserLocked\);\s*const hub = this\.ensureDshTurnHub\(\)/);
   assert.match(runnerTs, /mobileBrowserAutomationAllowed\(sessionId: string\): boolean/);
   assert.match(mainTs, /if \(!getCoworkRunner\(\)\.mobileBrowserAutomationAllowed\(coworkSessionId\)\) return undefined;/);
   assert.match(mainTs, /browserAutomationForMetabot:[\s\S]*?if \(isServerMode\(\)\) return undefined;/);

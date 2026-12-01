@@ -53,10 +53,13 @@ The cross-user set is listed in `02`. It only narrows: a channel the tier alread
 
 A turn is **cross-user locked** when any of its input came from an `appstore` client: the prompt that starts it, or a steer submitted while it runs. A locked turn:
 
-- is never granted the `social`, `workerEconomy`, and `financial` tool expansions, even when the session already holds them from another client;
-- is not mounted the cross-user tools that live in the expansions it may keep: `check_peer_relationship`, `list_social_connections`, `list_online_bots`, `list_online_services` (metaweb) and `followup_reply_a2a`, `preference_lesson_publish`, `preference_lessons_search`, `preference_round_open`, `preference_round_status`, `preference_rounds_list`, `preference_vote_commit` (orchestration);
+- is never granted the `social` and `workerEconomy` tool expansions, even when the session already holds them from another client;
+- mounts none of the cross-user tools that live in the expansions it may keep:
+  - metaweb: `check_peer_relationship`, `list_social_connections`, `list_online_bots`, `list_online_services`;
+  - orchestration: `followup_reply_a2a`, `preference_lesson_publish`, `preference_lessons_search`, `preference_round_open`, `preference_round_status`, `preference_rounds_list`, `preference_vote_commit`;
+  - financial: every trading tool (listings, offers, orders, swaps, goods, bridges, transfers, minting). Only the read-only lookups of the account's own wallets stay: `wallet_balance`, `wallet_token_balance`, `wallet_mrc20_balance`, `wallet_nft_balance`, `mrc721_balance`, `mrc721_verify_holding`, `wallet_tx_status`, `wallet_tx_verify`, `wallet_resolve_global_metaid`, `wallet_btc_multisig_address`, `wallet_btc_pubkey`, `wallet_btc_utxos`, `wallet_token_portfolio`, `wallet_token_issued_list`, `wallet_token_my_orders` (`CROSS_USER_FINANCE_OWN_READ_TOOLS` in `toolCapabilityRegistry.ts`);
 - has a tool-call backstop: a cross-user tool call is denied at execution time with a reason, so a tool mounted before the lock cannot run;
-- does not receive the `<available_remote_services>` prompt block and does not emit a remote-service delegation request.
+- does not receive the `<available_remote_services>` prompt block and emits no remote-service delegation request.
 
 Expansions that serve the account alone are untouched: `core`, `mobile_host`, `automation`, `memoryAdvanced`, and the rest of `orchestration` (the owner's own Bots, Twin tasks, long-term tasks, task cards).
 
@@ -77,7 +80,7 @@ A notification that belongs to a cross-user session carries `crossUser: true` fr
 - Android, the PWA, desktop, and every pre-CR client keep every capability.
 - The tenant's background services (private chat daemon, group task daemon, Gig Square sync, seller auto-fulfill) keep running as they do today: they act for the account, not for a client. The iOS app neither shows nor triggers them.
 - The client declaration is asserted by the client. It is a product-scope gate for App Store review, not a security boundary against a modified client.
-- **Defaults waiting for the owner:** public posting (`post_buzz`, `post_simple*`, `comment_pin`, `like_pin`, `omni_cast`) and the task/trade marketplaces (`metatask_*`, `escrow_*`, `goods_*`, trading tools) are switched off with the same profile. Keeping either one on iOS is a narrowing of section 3, not a redesign.
+- **Defaults waiting for the owner:** public posting (`post_buzz`, `post_simple*`, `comment_pin`, `like_pin`, `omni_cast`) and the task/trade marketplaces (`metatask_*`, `escrow_*`, `agentpedia_*`, `goods_*`, the trading tools of the financial domain) are switched off with the same profile; read-only lookups of the account's own wallets stay. Keeping either one on iOS is a narrowing of section 3, not a redesign.
 
 ## Migration and Acceptance
 

@@ -503,6 +503,84 @@ export function applyMobileToolExpansionVerdict(
   return resolveMobileToolExpansions(previous, prompt);
 }
 
+// ---------------------------------------------------------------------------
+// CR-WSA-007 — cross-user tools and the App Store client profile
+//
+// A turn is "cross-user locked" when any of its input came from the App
+// Store iOS shell. Such a turn is never granted the expansions that exist
+// only to reach other accounts, and never mounts the cross-user tools that
+// live in the expansions it may keep. Everything here serves the account
+// alone and stays untouched: core, mobile_host, automation, memoryAdvanced,
+// and the rest of orchestration (own Bots, Twin tasks, long-term tasks).
+// ---------------------------------------------------------------------------
+
+/** Expansions that exist only to reach other accounts: messaging, public posting, the task marketplace. */
+export const CROSS_USER_TOOL_EXPANSIONS: readonly MobileToolExpansion[] = ['social', 'workerEconomy'];
+
+/**
+ * Cross-user tools inside expansions the locked profile may keep: the social
+ * graph and the service/Bot directories (metaweb), and the A2A follow-up reply
+ * and the public preference rounds (orchestration).
+ */
+export const CROSS_USER_LOCKED_TOOLS: ReadonlySet<string> = new Set([
+  'check_peer_relationship',
+  'list_social_connections',
+  'list_online_bots',
+  'list_online_services',
+  'followup_reply_a2a',
+  'preference_lesson_publish',
+  'preference_lessons_search',
+  'preference_round_open',
+  'preference_round_status',
+  'preference_rounds_list',
+  'preference_vote_commit',
+]);
+
+/**
+ * The `financial` domain mixes trading with other people (listings, offers,
+ * orders, swaps, goods) with plain reads of the account's own wallets. The
+ * reads below are the part a locked turn keeps; every other financial tool is
+ * cross-user. Keep this list to read-only lookups of the account itself.
+ */
+export const CROSS_USER_FINANCE_OWN_READ_TOOLS: ReadonlySet<string> = new Set([
+  'wallet_balance',
+  'wallet_token_balance',
+  'wallet_mrc20_balance',
+  'wallet_nft_balance',
+  'mrc721_balance',
+  'mrc721_verify_holding',
+  'wallet_tx_status',
+  'wallet_tx_verify',
+  'wallet_resolve_global_metaid',
+  'wallet_btc_multisig_address',
+  'wallet_btc_pubkey',
+  'wallet_btc_utxos',
+  'wallet_token_portfolio',
+  'wallet_token_issued_list',
+  'wallet_token_my_orders',
+]);
+
+const CROSS_USER_TOOL_DOMAINS: ReadonlySet<ToolDomain> = new Set(['social', 'worker_economy']);
+
+/** Deny reason the model sees when a locked turn still reaches for a cross-user tool. */
+export const CROSS_USER_LOCKED_REASON =
+  'Not available in this turn: cross-user features (Bot private chat, group tasks, Gig Square, public posting, marketplaces) are not offered in the iOS app. Answer from what you already have and do not retry.';
+
+export function excludeCrossUserExpansions(
+  expansions: readonly MobileToolExpansion[],
+): MobileToolExpansion[] {
+  return expansions.filter((expansion) => !CROSS_USER_TOOL_EXPANSIONS.includes(expansion));
+}
+
+/** True for every tool through which one account reaches another account. */
+export function isCrossUserTool(toolName: string): boolean {
+  if (CROSS_USER_LOCKED_TOOLS.has(toolName)) return true;
+  const spec = getToolCapabilitySpec(toolName);
+  if (!spec) return false;
+  if (CROSS_USER_TOOL_DOMAINS.has(spec.domain)) return true;
+  return spec.domain === 'financial' && !CROSS_USER_FINANCE_OWN_READ_TOOLS.has(toolName);
+}
+
 export interface ReadOnlyToolMountPolicy {
   readonly economyRead: boolean;
   readonly socialRead: boolean;
@@ -545,15 +623,17 @@ export function resolveToolMountPolicy(
  * Fail-closed tool visibility gate for Cloud Mobile owner chats.
  * Any tool not declared in `TOOL_CAPABILITY_REGISTRY` (or Playwright MCP)
  * returns `false` so newly added tools never leak onto the mobile core surface.
+ * `crossUserLocked` (CR-WSA-007) additionally hides every cross-user tool.
  */
 export function isMobileToolVisible(
   toolName: string,
   expansions: readonly MobileToolExpansion[],
-  options?: { executionRole?: ExecutionRole },
+  options?: { executionRole?: ExecutionRole; crossUserLocked?: boolean },
 ): boolean {
   const spec = getToolCapabilitySpec(toolName);
   if (!spec) return false;
   if (spec.desktopOnly || spec.imOnly) return false;
+  if (options?.crossUserLocked && isCrossUserTool(toolName)) return false;
   if (spec.domain === 'core' || spec.domain === 'mobile_host') return true;
   if (options?.executionRole === 'welcome' && WELCOME_MOBILE_CORE_TOOLS.has(toolName)) {
     return true;

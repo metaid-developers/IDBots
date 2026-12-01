@@ -29,7 +29,7 @@ import {
   registerLocalSecretProvider,
   registerSensitiveUserDataPath,
 } from './security/secretEgressGuard';
-import { hasRegisteredIpcHandler, invokeRegisteredHandler, isGatewayInvokeEvent, registerIpcHandler } from './ipc/registry';
+import { hasRegisteredIpcHandler, invokeRegisteredHandler, isAppStoreInvoke, isGatewayInvokeEvent, registerIpcHandler } from './ipc/registry';
 import { addBroadcastListener, broadcastToRenderers } from './ipc/broadcast';
 import {
   listPendingPermissions,
@@ -16437,7 +16437,7 @@ if (!gotTheLock) {
   });
 
   // Cowork IPC handlers
-  registerIpcHandler('cowork:session:start', async (_event, options: {
+  registerIpcHandler('cowork:session:start', async (event, options: {
     prompt: string;
     cwd?: string;
     systemPrompt?: string;
@@ -16469,6 +16469,12 @@ if (!gotTheLock) {
     // A session is starting: engage the sleep guard immediately so the device
     // does not sleep while the harness is working.
     recomputeSleepGuard();
+    // CR-WSA-007: the App Store iOS shell starts no online (A2A) chat, and the
+    // turn it starts here is cross-user locked wherever the prompt goes.
+    const crossUserLocked = isAppStoreInvoke(event);
+    if (crossUserLocked && options?.sessionType === 'a2a') {
+      return { success: false, error: 'Online Bot chat is not available in the iOS app.' };
+    }
     return withSqliteRecovery('cowork:session:start', async () => {
     try {
       const coworkStoreInstance = getCoworkStore();
@@ -16616,6 +16622,7 @@ if (!gotTheLock) {
         effortOverride: options.effort !== undefined
           ? (options.effort?.trim() || null)
           : undefined,
+        ...(crossUserLocked ? { crossUserLocked: true } : {}),
       }).catch(error => {
         console.error('Cowork session error:', error);
       });
@@ -16864,13 +16871,14 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:continue', async (_event, options: {
+  registerIpcHandler('cowork:session:continue', async (event, options: {
     sessionId: string;
     prompt: string;
     systemPrompt?: string;
     activeSkillIds?: string[];
     permissionMode?: 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions';
   }) => {
+    const crossUserLocked = isAppStoreInvoke(event);
     return withSqliteRecovery('cowork:session:continue', async () => {
     try {
       const runner = getCoworkRunner();
@@ -16888,7 +16896,9 @@ if (!gotTheLock) {
         activeSkillIds: sanitizedSkillIds,
         persistedActiveSkillIds: session?.activeSkillIds,
       });
-      runner.continueSession(options.sessionId, options.prompt, { systemPrompt, skillIds: sanitizedSkillIds, permissionMode: options.permissionMode }).catch(error => {
+      // CR-WSA-007: a turn continued from the App Store iOS shell is cross-user locked;
+      // every other client calls the runner exactly as before.
+      runner.continueSession(options.sessionId, options.prompt, { systemPrompt, skillIds: sanitizedSkillIds, permissionMode: options.permissionMode, ...(crossUserLocked ? { crossUserLocked: true } : {}) }).catch(error => {
         console.error('Cowork continue error:', error);
       });
 
@@ -16903,9 +16913,10 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:submitInput', async (_event, input: CoworkSubmitInput) =>
+  registerIpcHandler('cowork:session:submitInput', async (event, input: CoworkSubmitInput) =>
     withSqliteRecovery('cowork:session:submitInput', async () =>
-      getCoworkTurnSubmissionController().submit(input)
+      // CR-WSA-007: the cross-user lock is decided by the calling client, never by the payload.
+      getCoworkTurnSubmissionController().submit({ ...input, crossUserLocked: isAppStoreInvoke(event) })
     )
   );
 
