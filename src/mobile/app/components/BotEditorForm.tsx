@@ -26,9 +26,10 @@ import { BotAutomationSection, type BotAutomationActions } from '../automation/B
  *   fallback to glm-5.3-flash when the catalog carries them; both effort
  *   selectors start on Auto (null, the runner's automatic effort rung).
  * - EDIT: full desktop-aligned field set in five tabs (Basic / Persona /
- *   Model / Chat settings / Other), mirroring the desktop edit tabs'
+ *   Model / Chat settings / Advanced), mirroring the desktop edit tabs'
  *   ownership: avatar+bio (Basic), soul+goal (Persona), primary+fallback
- *   brain (Model), chat skills + A2A limits (Chat settings). Tab panels
+ *   brain (Model), chat skills + A2A limits (Chat settings), automation +
+ *   chain/balance info (Advanced). Tab panels
  *   STAY MOUNTED and are only CSS-hidden, so edits survive tab switches —
  *   the same rule the desktop tabbed form follows.
  */
@@ -45,7 +46,7 @@ interface BotEditorState {
   outcome: BotOperationResult | null;
 }
 
-export type EditorTabKey = 'basic' | 'persona' | 'model' | 'chatSettings' | 'automation' | 'other';
+export type EditorTabKey = 'basic' | 'persona' | 'model' | 'chatSettings' | 'advanced';
 
 const EFFORT_LEVELS: ReadonlyArray<string> = ['', 'off', 'low', 'high', 'max'];
 
@@ -360,9 +361,7 @@ export function BotEditorForm(props: {
 }): JSX.Element {
   const { bot, busy, outcome } = props.state;
   const isEdit = Boolean(bot);
-  const tabs: ReadonlyArray<EditorTabKey> = isEdit && props.automationActions
-    ? ['basic', 'persona', 'model', 'chatSettings', 'automation', 'other']
-    : ['basic', 'persona', 'model', 'chatSettings', 'other'];
+  const tabs: ReadonlyArray<EditorTabKey> = ['basic', 'persona', 'model', 'chatSettings', 'advanced'];
 
   const [tab, setTab] = useState<EditorTabKey>(props.initialTab ?? 'basic');
 
@@ -734,7 +733,8 @@ export function BotEditorForm(props: {
             </div>
           </div>
 
-          <div data-testid="bot-panel-automation" className={TAB_PANEL_CLASS} style={panelHidden('automation')}>
+          {/* Advanced: automation controls + binding notes, fees, and live balance. */}
+          <div data-testid="bot-panel-advanced" className={TAB_PANEL_CLASS} style={panelHidden('advanced')}>
             {bot && props.automationActions ? (
               <BotAutomationSection
                 bot={bot}
@@ -744,20 +744,18 @@ export function BotEditorForm(props: {
                 highlightRunId={props.initialSurfRunId}
               />
             ) : null}
-          </div>
-
-          {/* Other: binding notes, fees, live balance. */}
-          <div data-testid="bot-panel-other" className={TAB_PANEL_CLASS} style={panelHidden('other')}>
-            <p className="text-xs text-[var(--text-secondary)]">{t('mobile.me.botModelBindingNote')}</p>
-            <p className="text-xs text-[var(--text-secondary)]">{t('mobile.me.botFeeHint')}</p>
-            <p className="text-xs text-[var(--text-secondary)]" data-testid="bot-balance-hint">
-              {balance.loading
-                ? t('mobile.common.loading')
-                : balance.error
-                  ? t('mobile.me.botBalanceUnavailable')
-                  : t('mobile.me.botBalance', { balance: balance.value ?? '' })}
-            </p>
-            {props.catalogError ? <p className="text-xs text-red-600">{props.catalogError}</p> : null}
+            <div className="twin-panel twin-panel-padded space-y-1.5">
+              <p className="text-xs text-[var(--text-secondary)]">{t('mobile.me.botModelBindingNote')}</p>
+              <p className="text-xs text-[var(--text-secondary)]">{t('mobile.me.botFeeHint')}</p>
+              <p className="text-xs text-[var(--text-secondary)]" data-testid="bot-balance-hint">
+                {balance.loading
+                  ? t('mobile.common.loading')
+                  : balance.error
+                    ? t('mobile.me.botBalanceUnavailable')
+                    : t('mobile.me.botBalance', { balance: balance.value ?? '' })}
+              </p>
+              {props.catalogError ? <p className="text-xs text-red-600">{props.catalogError}</p> : null}
+            </div>
           </div>
         </>
       )}

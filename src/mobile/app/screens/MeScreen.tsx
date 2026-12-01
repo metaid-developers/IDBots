@@ -126,6 +126,7 @@ export default function MeScreen(props: {
   onOpenNotification: (item: AgentNotification) => Promise<boolean>;
   onOpenWorkSession?: (sessionId: string) => Promise<boolean>;
   automationRequest?: { metabotId: number; section: 'surf' | 'daily_report'; runId?: string; nonce: number } | null;
+  onClearAutomationRequest?: () => void;
 }): JSX.Element {
   const identity = useIdentity(props.resyncCounter);
   const [stack, setStack] = useState<MeStackEntry[]>([]);
@@ -133,7 +134,7 @@ export default function MeScreen(props: {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [iosOpen, setIosOpen] = useState(false);
   const dirtyRef = useRef(false);
-  const pushedRef = useRef(0);
+  const historyOwnedStackRef = useRef<boolean[]>([]);
   const me = useMeStore();
 
   // Registry summaries (IA-PLAN §4.1): count/enabled/combo/version.
@@ -176,12 +177,13 @@ export default function MeScreen(props: {
 
   const top: MeStackEntry | null = stack.length > 0 ? stack[stack.length - 1] : null;
 
-  const pushHistoryEntry = useCallback(() => {
+  const pushHistoryEntry = useCallback((): boolean => {
     try {
-      window.history.pushState({ idbotsMe: pushedRef.current + 1 }, '');
-      pushedRef.current += 1;
+      window.history.pushState({ idbotsMe: historyOwnedStackRef.current.length + 1 }, '', '/app/');
+      return true;
     } catch {
       // History unavailable: the top-bar back button still pops via fallback.
+      return false;
     }
   }, []);
 
@@ -192,18 +194,37 @@ export default function MeScreen(props: {
       if (botId === undefined) return;
       setEditingBotId(botId);
     }
+    const owned = pushHistoryEntry();
+    historyOwnedStackRef.current.push(owned);
     setStack((current) => [...current, route]);
-    pushHistoryEntry();
   }, [pushHistoryEntry]);
 
   const lastAutomationRequestRef = useRef(0);
   useEffect(() => {
     const request = props.automationRequest;
-    if (!request || request.nonce === lastAutomationRequestRef.current) return;
+    if (!request) {
+      const topOwned = historyOwnedStackRef.current[historyOwnedStackRef.current.length - 1];
+      if (top === 'botEdit' && topOwned === false) {
+        historyOwnedStackRef.current.pop();
+        dirtyRef.current = false;
+        setConfirmDiscard(false);
+        setEditingBotId(null);
+        setStack((current) => current.slice(0, -1));
+      }
+      return;
+    }
+    if (request.nonce === lastAutomationRequestRef.current) return;
     lastAutomationRequestRef.current = request.nonce;
-    if (top === 'botEdit') setEditingBotId(request.metabotId);
-    else pushRoute('botEdit', request.metabotId);
-  }, [props.automationRequest, pushRoute, top]);
+    dirtyRef.current = false;
+    setConfirmDiscard(false);
+    setEditingBotId(request.metabotId);
+    if (top !== 'botEdit') {
+      // MobileApp already owns the deep-link URL/history entry for automationRequest.
+      // Do not push a duplicate history entry or rewind history on tab switch.
+      historyOwnedStackRef.current.push(false);
+      setStack((current) => [...current, 'botEdit']);
+    }
+  }, [props.automationRequest, top]);
 
   const lastUsageSignal = useRef(0);
   useEffect(() => {
@@ -213,11 +234,15 @@ export default function MeScreen(props: {
   }, [props.usageSignal, pushRoute, top]);
 
   const popRoute = useCallback(() => {
+    const owned = historyOwnedStackRef.current.pop() ?? false;
     if (top === 'botEdit') setEditingBotId(null);
     dirtyRef.current = false;
     setConfirmDiscard(false);
     setStack((current) => current.slice(0, -1));
-  }, [top]);
+    if (!owned) {
+      props.onClearAutomationRequest?.();
+    }
+  }, [props.onClearAutomationRequest, top]);
 
   /** Top-bar back / discard-confirm back: route through history when we own
    * an entry, so the browser back stack never desyncs from the stack. */
@@ -226,7 +251,8 @@ export default function MeScreen(props: {
       setConfirmDiscard(true);
       return;
     }
-    if (pushedRef.current > 0) window.history.back();
+    const topOwned = historyOwnedStackRef.current[historyOwnedStackRef.current.length - 1] ?? false;
+    if (topOwned) window.history.back();
     else popRoute();
   }, [popRoute]);
 
@@ -235,13 +261,14 @@ export default function MeScreen(props: {
   // page stays mounted until the confirm sheet is answered.
   useEffect(() => {
     const onPop = () => {
-      if (pushedRef.current <= 0) return;
-      pushedRef.current -= 1;
+      const topOwned = historyOwnedStackRef.current[historyOwnedStackRef.current.length - 1] ?? false;
+      if (!topOwned) return;
       if (dirtyRef.current) {
         pushHistoryEntry();
         setConfirmDiscard(true);
         return;
       }
+      historyOwnedStackRef.current.pop();
       if (top === 'botEdit') setEditingBotId(null);
       setStack((current) => current.slice(0, -1));
     };
@@ -249,22 +276,11 @@ export default function MeScreen(props: {
     return () => window.removeEventListener('popstate', onPop);
   }, [top, pushHistoryEntry]);
 
-  // Leaving the Me tab with pages open: give the pushed entries back.
-  useEffect(() => () => {
-    if (pushedRef.current > 0) {
-      try {
-        window.history.go(-pushedRef.current);
-      } catch {
-        // noop
-      }
-      pushedRef.current = 0;
-    }
-  }, []);
-
   const discardAndBack = useCallback(() => {
     dirtyRef.current = false;
     setConfirmDiscard(false);
-    if (pushedRef.current > 0) window.history.back();
+    const topOwned = historyOwnedStackRef.current[historyOwnedStackRef.current.length - 1] ?? false;
+    if (topOwned) window.history.back();
     else popRoute();
   }, [popRoute]);
 
@@ -379,7 +395,7 @@ export default function MeScreen(props: {
               }}
               onOpenSession={props.onOpenWorkSession}
               onOpenSubscribe={() => openUpgrade()}
-              initialTab={props.automationRequest ? 'automation' : 'basic'}
+              initialTab={props.automationRequest ? 'advanced' : 'basic'}
               initialSurfRunId={props.automationRequest?.section === 'surf' ? props.automationRequest.runId : undefined}
             />
             {confirmDiscard ? <DiscardConfirmSheet onCancel={() => setConfirmDiscard(false)} onDiscard={discardAndBack} /> : null}

@@ -2389,7 +2389,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
     createdAt: new Date(bootAt - 3_600_000).toISOString(),
     updatedAt: new Date(bootAt - 3_500_000).toISOString(),
   }];
-  let experimentalAutomationEnabled = true;
+  let experimentalAutomationEnabled = false;
 
   const electron: Record<string, unknown> = {
     // REQ-E-3: the server is linux/x64; keep the same values so desktop
@@ -2485,7 +2485,6 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
     },
     dailyReport: {
       runNow: () => guardOnline(async () => {
-        if (!experimentalAutomationEnabled) return { status: 'unavailable', reason: 'experimental_disabled' };
         if (automationSettings.get(1)?.get('dailyReport.enabled') !== '1') {
           return { status: 'unavailable', reason: 'feature_disabled' };
         }

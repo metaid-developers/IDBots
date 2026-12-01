@@ -6926,7 +6926,9 @@ const startStartupNightlyServices = (): void => {
     dailyReportStore: getDailyReportStore(),
     experimentalAutomationStore: getStore(),
     backgroundDeferral: resolveBackgroundAutomationDeferral,
-    isExperimentalAutomationAllowed,
+    // Cloud tenants default experimentalAutomation to off and hide that switch
+    // on mobile, while Daily Report remains independently toggleable by the user.
+    isExperimentalAutomationAllowed: isServerMode() ? () => true : isExperimentalAutomationAllowed,
     collectFacts: async ({ windowStartMs, windowEndMs, twinId }) => {
       const readWorker = getStore().getReadWorker();
       if (readWorker) {

@@ -94,9 +94,17 @@ export default function MobileApp(): JSX.Element {
       : undefined,
   );
 
+  const clearAutomationRequest = useCallback(() => {
+    setAutomationRequest(null);
+    if (parseMobileAppRoute(window.location.pathname, window.location.search).kind === 'bot_automation') {
+      window.history.replaceState({}, '', '/app/');
+    }
+  }, []);
   const selectTab = useCallback((next: MobileTab) => {
     if (next === 'browser') setBrowserVisited(true);
     setAutomationRequest(null);
+    setTaskDeepLink(undefined);
+    setScheduledDeepLink(undefined);
     setNotificationCenterOpen(false);
     window.history.replaceState({}, '', '/app/');
     setTab(next);
@@ -105,7 +113,11 @@ export default function MobileApp(): JSX.Element {
     setBrowserRequest((current) => ({ uri, nonce: (current?.nonce ?? 0) + 1, newTab: true }));
     setBrowserVisited(true);
     setPurchase(null);
+    setAutomationRequest(null);
     setNotificationCenterOpen(false);
+    if (window.location.pathname !== '/app/') {
+      window.history.replaceState({}, '', '/app/');
+    }
     setTab('browser');
   }, []);
   const [iosHintOpen, setIosHintOpen] = useState(false);
@@ -132,6 +144,10 @@ export default function MobileApp(): JSX.Element {
   }, [purchaseAllowed]);
   const openUsage = useCallback(() => {
     setPurchase(null);
+    setAutomationRequest(null);
+    if (window.location.pathname !== '/app/') {
+      window.history.replaceState({}, '', '/app/');
+    }
     setTab('me');
     setUsageSignal((value) => value + 1);
   }, []);
@@ -156,6 +172,10 @@ export default function MobileApp(): JSX.Element {
     chat.newChat();
     chat.setDraft(prompt);
     setPurchase(null);
+    setAutomationRequest(null);
+    if (window.location.pathname !== '/app/') {
+      window.history.replaceState({}, '', '/app/');
+    }
     setTab('chat');
   }, [chat.setMetabotId, chat.newChat, chat.setDraft]);
   const openWorkSession = useCallback(async (sessionId: string): Promise<boolean> => {
@@ -168,6 +188,10 @@ export default function MobileApp(): JSX.Element {
     const previousSessionId = chat.getOpenSessionId();
     const opened = await chat.openSession(sessionId);
     if (opened) {
+      setAutomationRequest(null);
+      if (parseMobileAppRoute(window.location.pathname, window.location.search).kind === 'bot_automation') {
+        window.history.replaceState({}, '', '/app/');
+      }
       setTab('chat');
       return true;
     }
@@ -181,6 +205,10 @@ export default function MobileApp(): JSX.Element {
     chat.newChat();
     chat.setDraft(draft);
     setPurchase(null);
+    setAutomationRequest(null);
+    if (window.location.pathname !== '/app/') {
+      window.history.replaceState({}, '', '/app/');
+    }
     setTab('chat');
   }, [chat.setDraft, chat.setMetabotId, chat.newChat, twinMetabotId]);
 
@@ -250,9 +278,11 @@ export default function MobileApp(): JSX.Element {
   const handleRoute = useCallback(async (route: MobileAppRoute): Promise<void> => {
     if (route.kind === 'root') {
       setNotificationCenterOpen(false);
+      setAutomationRequest(null);
       return;
     }
     if (route.kind === 'notifications') {
+      setAutomationRequest(null);
       setNotificationCenterOpen(true);
       return;
     }
@@ -267,6 +297,7 @@ export default function MobileApp(): JSX.Element {
       openBotAutomation(route);
       return;
     }
+    setAutomationRequest(null);
     if (route.kind === 'session') {
       setTab('chat');
       await openWorkSession(route.sessionId);
@@ -420,6 +451,7 @@ export default function MobileApp(): JSX.Element {
                   onOpenNotification={openNotification}
                   onOpenWorkSession={openWorkSession}
                   automationRequest={automationRequest}
+                  onClearAutomationRequest={clearAutomationRequest}
                 />
               </Suspense>
             ) : null}

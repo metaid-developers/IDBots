@@ -22,6 +22,7 @@
  */
 
 import type { MetabotStore } from '../metabotStore';
+import { isServerMode } from '../server/serverMode';
 
 /** metabot_settings keys; values are '1' (explicit opt-in) / '0' (off, the
  * default for bots created after the 2026-11-12 flip). Pre-existing bots
@@ -30,9 +31,9 @@ export const COWORK_BROWSER_AUTOMATION_KEY = 'cowork.browserAutomation';
 export const COWORK_COMPUTER_USE_KEY = 'cowork.computerUse';
 
 /** App-scoped kv key for the fleet-wide kill-switch: '0'/false disables BOTH
- * backends for every bot regardless of the per-bot switches. Missing or
- * unparsable means allowed — this gate is the fleet-wide containment for a
- * backend incident in one flip. */
+ * backends for every bot regardless of the per-bot switches. On desktop,
+ * missing or unparsable means allowed; on cloud tenants (IDBOTS_SERVER_MODE=1),
+ * missing or unparsable defaults to off and requires an explicit '1'/true. */
 export const EXPERIMENTAL_AUTOMATION_GLOBAL_KEY = 'automation.experimentalEnabled';
 
 /** Minimal kv reader/writer shape shared by SqliteStore and test doubles. */
@@ -43,12 +44,17 @@ export interface ExperimentalAutomationStore {
 
 export function isExperimentalAutomationAllowed(
   store: Pick<ExperimentalAutomationStore, 'get'> | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  const serverMode = isServerMode(env);
   try {
     const value = store?.get(EXPERIMENTAL_AUTOMATION_GLOBAL_KEY);
+    if (serverMode) {
+      return value === '1' || value === true;
+    }
     return value !== '0' && value !== false;
   } catch {
-    return true;
+    return !serverMode;
   }
 }
 

@@ -25,18 +25,16 @@ export interface BotAutomationSettings {
   creationMode: SurfCreationMode;
   dailyEnabled: boolean;
   dailyHour: number;
-  experimentalAutomation: boolean;
 }
 
-export function useBotAutomation(metabotId: number, metabotType: 'twin' | 'worker' | 'welcome') {
+export function useBotAutomation(metabotId: number, _metabotType?: 'twin' | 'worker' | 'welcome') {
   const [settings, setSettings] = useState<BotAutomationSettings>({
-    surfBeforeDream: metabotType === 'twin',
+    surfBeforeDream: false,
     interactionBudget: DEFAULT_SURF_INTERACTION_BUDGET,
     creationBudget: DEFAULT_SURF_CREATION_BUDGET,
     creationMode: 'organic',
     dailyEnabled: false,
     dailyHour: DEFAULT_DAILY_REPORT_HOUR,
-    experimentalAutomation: false,
   });
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -69,24 +67,22 @@ export function useBotAutomation(metabotId: number, metabotType: 'twin' | 'worke
       return result.value ?? null;
     };
     try {
-      const [beforeDream, interaction, creation, mode, dailyEnabled, dailyHour, experimental, ] = await Promise.all([
+      const [beforeDream, interaction, creation, mode, dailyEnabled, dailyHour] = await Promise.all([
         read(SURF_BEFORE_DREAM_ENABLED_KEY),
         read(SURF_INTERACTION_BUDGET_KEY),
         read(SURF_CREATION_BUDGET_KEY),
         read(SURF_CREATION_MODE_KEY),
         read(DAILY_REPORT_ENABLED_KEY),
         read(DAILY_REPORT_HOUR_KEY),
-        api.experimentalAutomation.get(),
       ]);
       if (request !== requestRef.current) return;
       setSettings({
-        surfBeforeDream: beforeDream === null ? metabotType === 'twin' : beforeDream !== '0',
+        surfBeforeDream: beforeDream === '1',
         interactionBudget: clampBudget(interaction ?? '', DEFAULT_SURF_INTERACTION_BUDGET, 500),
         creationBudget: clampBudget(creation ?? '', DEFAULT_SURF_CREATION_BUDGET, 20),
         creationMode: normalizeCreationMode(mode),
         dailyEnabled: dailyEnabled === '1',
         dailyHour: clampBudget(dailyHour ?? '', DEFAULT_DAILY_REPORT_HOUR, 23),
-        experimentalAutomation: experimental.enabled,
       });
       setLoaded(true);
     } catch (cause) {
@@ -96,7 +92,7 @@ export function useBotAutomation(metabotId: number, metabotType: 'twin' | 'worke
       }
     }
     await reloadRuns();
-  }, [metabotId, metabotType, reloadRuns]);
+  }, [metabotId, reloadRuns]);
 
   useEffect(() => {
     void load();
@@ -126,7 +122,7 @@ export function useBotAutomation(metabotId: number, metabotType: 'twin' | 'worke
       if (!confirmed.success || confirmed.value !== value) throw new Error(t('mobile.automation.saveFailed'));
       setSettings((current) => {
         switch (key) {
-          case SURF_BEFORE_DREAM_ENABLED_KEY: return { ...current, surfBeforeDream: value !== '0' };
+          case SURF_BEFORE_DREAM_ENABLED_KEY: return { ...current, surfBeforeDream: value === '1' };
           case SURF_INTERACTION_BUDGET_KEY: return { ...current, interactionBudget: Number(value) };
           case SURF_CREATION_BUDGET_KEY: return { ...current, creationBudget: Number(value) };
           case SURF_CREATION_MODE_KEY: return { ...current, creationMode: normalizeCreationMode(value) };
@@ -143,25 +139,6 @@ export function useBotAutomation(metabotId: number, metabotType: 'twin' | 'worke
       setSaving(false);
     }
   }, [metabotId]);
-
-  const setExperimentalAutomation = useCallback(async (enabled: boolean): Promise<boolean> => {
-    setSaving(true);
-    setError(null);
-    try {
-      const api = getMobileElectron();
-      const result = await api.experimentalAutomation.set(enabled);
-      if (!result.success) throw new Error(result.error || t('mobile.automation.saveFailed'));
-      const confirmed = await api.experimentalAutomation.get();
-      if (confirmed.enabled !== enabled) throw new Error(t('mobile.automation.saveFailed'));
-      setSettings((current) => ({ ...current, experimentalAutomation: enabled }));
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('mobile.automation.saveFailed'));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }, []);
 
   const runSurf = useCallback(async (): Promise<void> => {
     if (busy || runningId) return;
@@ -207,7 +184,6 @@ export function useBotAutomation(metabotId: number, metabotType: 'twin' | 'worke
     runningId,
     busy,
     saveSetting,
-    setExperimentalAutomation,
     runSurf,
     runDaily,
     reloadRuns,
