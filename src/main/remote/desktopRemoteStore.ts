@@ -1,11 +1,15 @@
 /**
  * Desktop Remote Access credential & configuration store (CR-DESK-001, M2).
  *
- * Security invariants:
- * - `deviceToken` and `gatewaySecret` MUST be encrypted at rest via Electron's
- *   OS-level `safeStorage.encryptString` (`enc:v1:<base64>`).
- * - Fail-closed: if OS keychain / safeStorage is unavailable, saving
- *   credentials throws a structured error instead of falling back to plaintext.
+ * Storage model (Option B):
+ * - `deviceToken` and `gatewaySecret` are stored directly in the local SQLite
+ *   `kv` store (protected by `0600` POSIX database file permissions, OS disk
+ *   encryption, and DSH/egress guards) instead of OS `safeStorage`, avoiding
+ *   macOS Keychain password prompts on launch/reboot.
+ * - Legacy `enc:v1:<base64>` credentials written by earlier builds are
+ *   transparently decrypted once via `safeStorage.decryptString` and
+ *   auto-migrated in place to plaintext so subsequent launches never touch
+ *   OS Keychain again.
  * - Non-secret configuration (`enabled`, `nodeId`, `deviceName`, `phoneMasked`,
  *   `controlPlaneOrigin`, `preventSleep`, `allowedDirs`, `boundAt`) lives in
  *   the existing SQLite `kv` store so no schema migration is required.
@@ -45,7 +49,7 @@ export interface DesktopRemoteCredentials {
   gatewaySecret: string;
 }
 
-interface StoredEncryptedCredentials {
+interface StoredRemoteCredentials {
   deviceToken: string;
   gatewaySecret: string;
   updatedAt: number;
@@ -67,7 +71,7 @@ export class RemoteCredentialDecryptError extends Error {
   constructor(message?: string) {
     super(
       message
-        || 'Unable to decrypt stored remote access credentials via OS Keychain. Please unbind and bind this computer again.',
+        || 'Unable to decrypt legacy remote access credentials via OS Keychain. Please unbind and bind this computer again.',
     );
     this.name = 'RemoteCredentialDecryptError';
   }
@@ -96,6 +100,10 @@ function getDefaultSafeStorageBackend(): SafeStorageBackend | null {
   }
   cachedElectronSafeStorage = null;
   return null;
+}
+
+function isLegacyEncryptedRemoteSecret(value: string): boolean {
+  return value.startsWith(REMOTE_SECRET_ENC_PREFIX);
 }
 
 export function defaultDesktopDeviceName(): string {
@@ -159,7 +167,15 @@ export class DesktopRemoteStore {
       : getDefaultSafeStorageBackend;
   }
 
+  /**
+   * Local SQLite credential storage (`0600` file permissions) does not depend
+   * on OS Keychain / `safeStorage`, so credential storage is always available.
+   */
   isEncryptionAvailable(): boolean {
+    return true;
+  }
+
+  private isLegacySafeStorageAvailable(): boolean {
     const ss = this.safeStorageProvider();
     if (!ss) return false;
     try {
@@ -217,31 +233,16 @@ export class DesktopRemoteStore {
     return next;
   }
 
-  private encryptSecret(plain: string): string {
+  private decryptLegacySecret(stored: string): string {
     const ss = this.safeStorageProvider();
-    if (!ss || !this.isEncryptionAvailable()) {
-      throw new RemoteSafeStorageUnavailableError();
-    }
-    try {
-      const buf = ss.encryptString(plain);
-      return `${REMOTE_SECRET_ENC_PREFIX}${buf.toString('base64')}`;
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      throw new RemoteSafeStorageUnavailableError(`Failed to encrypt credential via safeStorage: ${detail}`);
-    }
-  }
-
-  private decryptSecret(stored: string): string {
-    if (typeof stored !== 'string' || !stored.startsWith(REMOTE_SECRET_ENC_PREFIX)) {
-      throw new RemoteCredentialDecryptError('Stored remote credential is missing expected encryption envelope.');
-    }
-    const ss = this.safeStorageProvider();
-    if (!ss || !this.isEncryptionAvailable()) {
-      throw new RemoteCredentialDecryptError('OS credential decryption (safeStorage) is currently unavailable.');
+    if (!ss || !this.isLegacySafeStorageAvailable()) {
+      throw new RemoteCredentialDecryptError(
+        'OS credential decryption (safeStorage) is currently unavailable. Please unbind and bind this computer again.',
+      );
     }
     try {
       const payload = Buffer.from(stored.slice(REMOTE_SECRET_ENC_PREFIX.length), 'base64');
-      const plain = ss.decryptString(payload);
+      const plain = ss.decryptString(payload).trim();
       if (!plain) {
         throw new Error('empty decrypted secret');
       }
@@ -258,25 +259,47 @@ export class DesktopRemoteStore {
     if (!deviceToken || !gatewaySecret) {
       throw new Error('deviceToken and gatewaySecret are required');
     }
-    const encrypted: StoredEncryptedCredentials = {
-      deviceToken: this.encryptSecret(deviceToken),
-      gatewaySecret: this.encryptSecret(gatewaySecret),
+    const stored: StoredRemoteCredentials = {
+      deviceToken,
+      gatewaySecret,
       updatedAt: Date.now(),
     };
-    this.kv.set(DESKTOP_REMOTE_CREDENTIALS_KEY, encrypted);
+    this.kv.set(DESKTOP_REMOTE_CREDENTIALS_KEY, stored);
   }
 
   loadCredentials(): DesktopRemoteCredentials | null {
-    const raw = this.kv.get<Partial<StoredEncryptedCredentials> | null>(DESKTOP_REMOTE_CREDENTIALS_KEY);
+    const raw = this.kv.get<Partial<StoredRemoteCredentials> | null>(DESKTOP_REMOTE_CREDENTIALS_KEY);
     if (!raw || typeof raw !== 'object') return null;
     if (!raw.deviceToken && !raw.gatewaySecret) return null;
     if (typeof raw.deviceToken !== 'string' || typeof raw.gatewaySecret !== 'string') {
       throw new RemoteCredentialDecryptError('Stored remote credentials are corrupted.');
     }
-    return {
-      deviceToken: this.decryptSecret(raw.deviceToken),
-      gatewaySecret: this.decryptSecret(raw.gatewaySecret),
-    };
+
+    const tokenEncrypted = isLegacyEncryptedRemoteSecret(raw.deviceToken);
+    const secretEncrypted = isLegacyEncryptedRemoteSecret(raw.gatewaySecret);
+    if (!tokenEncrypted && !secretEncrypted) {
+      const deviceToken = raw.deviceToken.trim();
+      const gatewaySecret = raw.gatewaySecret.trim();
+      if (!deviceToken || !gatewaySecret) {
+        throw new RemoteCredentialDecryptError('Stored remote credentials are corrupted.');
+      }
+      return { deviceToken, gatewaySecret };
+    }
+
+    const deviceToken = tokenEncrypted
+      ? this.decryptLegacySecret(raw.deviceToken)
+      : raw.deviceToken.trim();
+    const gatewaySecret = secretEncrypted
+      ? this.decryptLegacySecret(raw.gatewaySecret)
+      : raw.gatewaySecret.trim();
+    if (!deviceToken || !gatewaySecret) {
+      throw new RemoteCredentialDecryptError('Stored remote credentials are corrupted.');
+    }
+
+    // One-time auto-migration: rewrite decrypted legacy enc:v1: credentials as
+    // plaintext so subsequent boots never invoke OS Keychain / safeStorage.
+    this.saveCredentials({ deviceToken, gatewaySecret });
+    return { deviceToken, gatewaySecret };
   }
 
   clearBinding(): DesktopRemoteConfig {

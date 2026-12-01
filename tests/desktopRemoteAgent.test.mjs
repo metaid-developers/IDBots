@@ -12,7 +12,6 @@ const { WebSocketServer } = require('ws');
 
 const {
   DesktopRemoteStore,
-  RemoteSafeStorageUnavailableError,
   RemoteCredentialDecryptError,
   normalizeControlPlaneOrigin,
   DESKTOP_REMOTE_CREDENTIALS_KEY,
@@ -109,51 +108,102 @@ async function waitFor(predicate, timeoutMs = 4000, intervalMs = 15) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. DesktopRemoteStore (safeStorage fail-closed + origin normalization)
+// 1. DesktopRemoteStore (no OS Keychain prompts + legacy enc:v1: migration)
 // ---------------------------------------------------------------------------
 
-test('DesktopRemoteStore encrypts credentials via safeStorage and fails closed when unavailable', () => {
+test('DesktopRemoteStore stores credentials without invoking safeStorage and auto-migrates legacy enc:v1: rows', () => {
   const kv = makeMemoryKv();
-  const ss = makeMockSafeStorage(true);
-  const store = new DesktopRemoteStore(kv, ss);
+  let availCalls = 0;
+  let encryptCalls = 0;
+  let decryptCalls = 0;
+  const baseSs = makeMockSafeStorage(true);
+  const ss = {
+    get available() {
+      return baseSs.available;
+    },
+    set available(v) {
+      baseSs.available = v;
+    },
+    isEncryptionAvailable() {
+      availCalls += 1;
+      return baseSs.isEncryptionAvailable();
+    },
+    encryptString(plain) {
+      encryptCalls += 1;
+      return baseSs.encryptString(plain);
+    },
+    decryptString(enc) {
+      decryptCalls += 1;
+      return baseSs.decryptString(enc);
+    },
+  };
 
+  const store = new DesktopRemoteStore(kv, ss);
   assert.equal(store.isEncryptionAvailable(), true);
+
+  // New writes never touch safeStorage
   store.saveCredentials({
     deviceToken: 'dt_super_secret_token',
     gatewaySecret: 'gw_super_secret_key',
   });
-
   const storedRaw = kv.get(DESKTOP_REMOTE_CREDENTIALS_KEY);
-  assert.ok(storedRaw && typeof storedRaw === 'object');
-  assert.ok(storedRaw.deviceToken.startsWith('enc:v1:'));
-  assert.ok(storedRaw.gatewaySecret.startsWith('enc:v1:'));
-  assert.ok(!storedRaw.deviceToken.includes('dt_super_secret_token'));
-  assert.ok(!storedRaw.gatewaySecret.includes('gw_super_secret_key'));
-
-  const loaded = store.loadCredentials();
-  assert.deepEqual(loaded, {
+  assert.equal(storedRaw.deviceToken, 'dt_super_secret_token');
+  assert.equal(storedRaw.gatewaySecret, 'gw_super_secret_key');
+  assert.deepEqual(store.loadCredentials(), {
     deviceToken: 'dt_super_secret_token',
     gatewaySecret: 'gw_super_secret_key',
   });
+  assert.equal(availCalls, 0);
+  assert.equal(encryptCalls, 0);
+  assert.equal(decryptCalls, 0);
 
-  // Fail-closed when safeStorage becomes unavailable.
+  // Also works when no safeStorage backend exists at all (e.g. headless/Linux)
+  const noSsStore = new DesktopRemoteStore(makeMemoryKv(), null);
+  assert.equal(noSsStore.isEncryptionAvailable(), true);
+  noSsStore.saveCredentials({ deviceToken: 'dt_headless', gatewaySecret: 'gw_headless' });
+  assert.deepEqual(noSsStore.loadCredentials(), {
+    deviceToken: 'dt_headless',
+    gatewaySecret: 'gw_headless',
+  });
+
+  // Legacy enc:v1: credentials from earlier builds
+  const legacyToken = `enc:v1:${baseSs.encryptString('dt_legacy_token').toString('base64')}`;
+  const legacySecret = `enc:v1:${baseSs.encryptString('gw_legacy_secret').toString('base64')}`;
+  kv.set(DESKTOP_REMOTE_CREDENTIALS_KEY, {
+    deviceToken: legacyToken,
+    gatewaySecret: legacySecret,
+    updatedAt: 1,
+  });
+
+  // Fails clearly when safeStorage is unavailable for legacy ciphertext
   ss.available = false;
-  assert.throws(
-    () => store.saveCredentials({ deviceToken: 'a', gatewaySecret: 'b' }),
-    (err) => err instanceof RemoteSafeStorageUnavailableError && err.code === 'SAFE_STORAGE_UNAVAILABLE',
-  );
   assert.throws(
     () => store.loadCredentials(),
     (err) => err instanceof RemoteCredentialDecryptError && err.code === 'CREDENTIAL_DECRYPT_FAILED',
   );
 
-  // Also fail-closed when no safeStorage backend exists at all.
-  const noSsStore = new DesktopRemoteStore(makeMemoryKv(), null);
-  assert.equal(noSsStore.isEncryptionAvailable(), false);
-  assert.throws(
-    () => noSsStore.saveCredentials({ deviceToken: 'a', gatewaySecret: 'b' }),
-    RemoteSafeStorageUnavailableError,
-  );
+  // When safeStorage is available, decrypts AND auto-migrates in place to plaintext
+  ss.available = true;
+  availCalls = 0;
+  decryptCalls = 0;
+  assert.deepEqual(store.loadCredentials(), {
+    deviceToken: 'dt_legacy_token',
+    gatewaySecret: 'gw_legacy_secret',
+  });
+  assert.equal(decryptCalls, 2);
+
+  // Stored kv entry is now plaintext, so subsequent loads never touch safeStorage
+  const migratedRaw = kv.get(DESKTOP_REMOTE_CREDENTIALS_KEY);
+  assert.equal(migratedRaw.deviceToken, 'dt_legacy_token');
+  assert.equal(migratedRaw.gatewaySecret, 'gw_legacy_secret');
+  availCalls = 0;
+  decryptCalls = 0;
+  assert.deepEqual(store.loadCredentials(), {
+    deviceToken: 'dt_legacy_token',
+    gatewaySecret: 'gw_legacy_secret',
+  });
+  assert.equal(availCalls, 0);
+  assert.equal(decryptCalls, 0);
 });
 
 test('normalizeControlPlaneOrigin accepts https and localhost http, rejects remote http', () => {

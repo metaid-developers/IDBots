@@ -5,6 +5,7 @@ export interface AtomicFileWriteDeps {
   renameSync?: typeof fs.renameSync;
   unlinkSync?: typeof fs.unlinkSync;
   existsSync?: typeof fs.existsSync;
+  mode?: number;
 }
 
 export function writeFileAtomicSync(
@@ -20,7 +21,11 @@ export function writeFileAtomicSync(
   let renamed = false;
 
   try {
-    writeFileSync(tempPath, data);
+    if (deps.mode !== undefined && process.platform !== 'win32') {
+      writeFileSync(tempPath, data, { mode: deps.mode });
+    } else {
+      writeFileSync(tempPath, data);
+    }
     renameSync(tempPath, filePath);
     renamed = true;
   } finally {
