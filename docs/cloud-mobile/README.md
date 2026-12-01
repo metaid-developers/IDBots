@@ -67,6 +67,7 @@ it has to satisfy.
 | [`70-phase-2-optimization-and-iteration-plan.md`](70-phase-2-optimization-and-iteration-plan.md) | Productization baseline: Twin-first vertical plan, capability matrix, WP0–WP5 packages, CR backlog, and acceptance gates | Everyone, especially cloud/mobile and acceptance |
 | [`../../deploy/runbooks/commercial-operations.md`](../../deploy/runbooks/commercial-operations.md) | Implemented commercial rollout/RBAC backend and the follow-up Web admin boundary | Operations, control plane, future Web admin |
 | [`71-commercial-mobile-experience-plan.md`](71-commercial-mobile-experience-plan.md) | Proposed commercial mobile audit: notification/inbox architecture, desktop parity, login and first-run improvements, CM0–CM6 packages, and launch acceptance | Owner, mobile, control-plane, native-shell, and acceptance |
+| [`73-desktop-remote-connection-plan.md`](73-desktop-remote-connection-plan.md) | Mobile-to-Desktop remote connection plan (multi-node account routing, outbound C5 WSS reverse tunnel, desktop path confinement, M0–M3 delivery); companion CR: [`CR-DESK-001`](change-requests/CR-DESK-001-mobile-desktop-remote-nodes.md) | Owner, WS-A, WS-B, WS-C, WS-E, acceptance |
 | [`native-shell/README.md`](native-shell/README.md) | Capacitor native-shell architecture, NS0–NS3 implementation packages, acceptance, and copy-paste development/review prompts | Native mobile development, owner, acceptance |
 
 Phase 0 has passed (GO, signed 2026-10-15). Its plan stays at
