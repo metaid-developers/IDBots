@@ -17,6 +17,9 @@ import { proxyRoutes } from './services/httpProxy.js';
 import { loginRoutes } from './services/loginBundle.js';
 import { attachAsrGateway, type AsrGatewayOptions } from './services/asr/gateway.js';
 import { attachWsProxy, type WsProxyOptions } from './services/wsProxy.js';
+import { DesktopRelayHub, type DesktopRelayHubOptions } from './services/desktopRelayHub.js';
+import { desktopRoutes } from './routes/desktop.js';
+import { nodeRoutes } from './routes/nodes.js';
 import { adminRoutes } from './admin/routes.js';
 
 /**
@@ -234,6 +237,8 @@ export function createRequestHandler(app: AppContext): http.RequestListener {
 const routes: Route[] = [
   ...adminRoutes,
   ...authRoutes,
+  ...desktopRoutes,
+  ...nodeRoutes,
   ...sensitiveRoutes,
   ...accountRoutes,
   ...creditRoutes,
@@ -261,14 +266,21 @@ export interface PublicServerOptions {
   wsProxy?: WsProxyOptions;
   /** Overrides for the ASR voice gateway (tests inject the stub upstream). */
   asr?: AsrGatewayOptions;
+  /** Overrides for the C5 Desktop reverse tunnel hub (tests inject short timeouts). */
+  desktopRelay?: DesktopRelayHubOptions;
 }
 
 export function createPublicServer(app: AppContext, opts: PublicServerOptions = {}): http.Server {
   const server = http.createServer(createRequestHandler(app));
+  if (!app.desktopRelay) {
+    app.desktopRelay = new DesktopRelayHub(app, opts.desktopRelay);
+  }
+  app.desktopRelay.attach(server);
+  app.metrics.gaugeFn('cp_desktop_tunnels_connected', () => app.desktopRelay?.connectedCount() ?? 0);
+
   const stats = attachWsProxy(app, server, opts.wsProxy);
   app.metrics.gaugeFn('cp_open_sockets', () => stats.openSockets);
-  // Attached after the chat proxy: the ASR gateway owns the 404 for upgrade
-  // paths nobody claims (voice channel — new capability).
+  // Attached last: the ASR gateway owns the 404 for upgrade paths nobody claims.
   const asrStats = attachAsrGateway(app, server, opts.asr);
   app.metrics.gaugeFn('cp_asr_open_sockets', () => asrStats.openSockets);
   return server;

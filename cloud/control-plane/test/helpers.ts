@@ -60,8 +60,12 @@ export async function startTestApp(options: {
   wsProxy?: import('../src/server.js').PublicServerOptions['wsProxy'];
   /** Overrides for the ASR voice gateway (upstream/quota injection). */
   asr?: import('../src/server.js').PublicServerOptions['asr'];
+  /** Overrides for the C5 Desktop reverse tunnel hub. */
+  desktopRelay?: import('../src/server.js').PublicServerOptions['desktopRelay'];
   /** CP_LOGIN_BUNDLE_DIR override. */
   loginBundleDir?: string;
+  /** CP_MOBILE_APP_BUNDLE_DIR override. */
+  mobileAppBundleDir?: string;
   /** CP_LEGAL_DIR override. */
   legalDir?: string;
   /** CP_ADMIN_API_TOKEN override (credit routes; unset = surface disabled). */
@@ -98,6 +102,7 @@ export async function startTestApp(options: {
       ? Object.fromEntries(Object.entries(options.tenantEnv).map(([k, v]) => [`CP_TENANT_ENV_${k}`, v]))
       : {}),
     ...(options.loginBundleDir ? { CP_LOGIN_BUNDLE_DIR: options.loginBundleDir } : {}),
+    ...(options.mobileAppBundleDir ? { CP_MOBILE_APP_BUNDLE_DIR: options.mobileAppBundleDir } : {}),
     ...(options.legalDir ? { CP_LEGAL_DIR: options.legalDir } : {}),
     ...(options.adminApiToken ? { CP_ADMIN_API_TOKEN: options.adminApiToken } : {}),
     ...(options.inviteService
@@ -131,6 +136,7 @@ export async function startTestApp(options: {
   const server = createPublicServer(app, {
     ...(options.wsProxy ? { wsProxy: options.wsProxy } : {}),
     ...(options.asr ? { asr: options.asr } : {}),
+    ...(options.desktopRelay ? { desktopRelay: options.desktopRelay } : {}),
   });
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
   const metricsServer = createMetricsServer(app);
@@ -140,10 +146,12 @@ export async function startTestApp(options: {
     config,
     baseUrl: `http://127.0.0.1:${port}`,
     metricsUrl: `http://127.0.0.1:${metricsPort}`,
-    close: () =>
-      new Promise((resolve) =>
+    close: async () => {
+      await app.desktopRelay?.close();
+      await new Promise<void>((resolve) =>
         server.close(() => metricsServer.close(() => resolve())),
-      ),
+      );
+    },
   };
 }
 

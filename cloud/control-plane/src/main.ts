@@ -104,6 +104,7 @@ async function main(): Promise<void> {
     void (async () => {
       await rolloutManager.stop();
       await app.hostAgents?.close();
+      await app.desktopRelay?.close();
       if (agentServer) await new Promise<void>((resolve) => agentServer.close(() => resolve()));
       await poller.stop();
       await new Promise<void>((resolve) => publicServer.close(() => resolve()));

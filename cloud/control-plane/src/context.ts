@@ -7,6 +7,7 @@ import type { MetricsRegistry } from './metrics.js';
 import type { PushDeliveryService } from './services/pushDelivery.js';
 import type { RolloutManager } from './rollout/manager.js';
 import type { HostAgentGateway } from './agent/gateway.js';
+import type { DesktopRelayHub } from './services/desktopRelayHub.js';
 
 /** Shared application context passed to routes and services. */
 export interface AppContext {
@@ -19,5 +20,6 @@ export interface AppContext {
   push: PushDeliveryService;
   rollouts?: RolloutManager;
   hostAgents?: HostAgentGateway;
+  desktopRelay?: DesktopRelayHub;
   localHostId?: string;
 }

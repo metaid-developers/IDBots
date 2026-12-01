@@ -37,6 +37,10 @@ export function newTenantId(): string {
   return `t_${base32Random(20)}`;
 }
 
+export function newDesktopNodeId(): string {
+  return `d_${base32Random(20)}`;
+}
+
 /** Uppercase alphabet without 0, O, 1, I, L. */
 export const INVITE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -54,5 +58,13 @@ export function newSessionToken(): string {
 }
 
 export function newGatewaySecret(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function newDeviceToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function newTunnelTicket(): string {
   return randomBytes(32).toString('base64url');
 }

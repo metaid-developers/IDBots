@@ -8,6 +8,8 @@ import { resolveSession } from '../routes/auth.js';
 import { sha256Hex, maskPhone } from '../crypto.js';
 import { triggerWakeHibernatedTenant } from './hibernation.js';
 import { resolveTenantForUser } from './tenantLookup.js';
+import { findOwnedActiveDesktopNode } from './nodes.js';
+import { CLOSE_DESKTOP_OFFLINE } from './desktopTunnelProtocol.js';
 
 /**
  * `GET /ws` — the C2 gateway proxy (REQ-B-13, REQ-B-15).
@@ -119,7 +121,57 @@ async function handleUpgrade(
     return;
   }
 
-  // 3. Tenant from the session only (REQ-B-15).
+  const url = new URL(req.url ?? '/ws', 'http://localhost');
+  const requestedNode = url.searchParams.get('node')?.trim() || null;
+  const clientId = `c_${sha256Hex(session.token).slice(0, 16)}`;
+
+  // 3a. Desktop node selector (`?node=d_...`, CR-DESK-001 §4.3): strictly
+  // scoped to desktop_nodes owned by session.user.id.
+  if (requestedNode && requestedNode.startsWith('d_')) {
+    const owned = findOwnedActiveDesktopNode(app, session.user.id, requestedNode);
+    if (!owned) {
+      await closeWith(4013, 'desktop node not found', {
+        user: maskPhone(session.user.phone_e164),
+        node: requestedNode,
+      });
+      return;
+    }
+    if (!app.desktopRelay || !app.desktopRelay.isOnline(owned.id)) {
+      await closeWith(CLOSE_DESKTOP_OFFLINE, 'desktop offline', {
+        user: maskPhone(session.user.phone_e164),
+        node: owned.id,
+      });
+      return;
+    }
+    const phone = await accept();
+    stats.openSockets += 1;
+    let decremented = false;
+    const onClosed = (): void => {
+      if (!decremented) {
+        decremented = true;
+        stats.openSockets -= 1;
+      }
+    };
+    const bridged = app.desktopRelay.bridgeMobileWs(owned.id, phone, clientId, {
+      pingIntervalMs: opts.pingIntervalMs,
+      pongTimeoutMs: opts.pongTimeoutMs,
+      onClosed,
+    });
+    if (!bridged) {
+      onClosed();
+      phone.close(CLOSE_DESKTOP_OFFLINE, 'desktop offline');
+    }
+    return;
+  }
+
+  if (requestedNode && !requestedNode.startsWith('t_')) {
+    await closeWith(4013, 'invalid node selector', {
+      user: maskPhone(session.user.phone_e164),
+    });
+    return;
+  }
+
+  // 3b. Cloud tenant from the session only (REQ-B-15).
   const lookup = await resolveTenantForUser(app, session.user.id);
   if (!lookup.ok) {
     triggerWakeHibernatedTenant(app, session.user.id);
@@ -129,8 +181,13 @@ async function handleUpgrade(
     });
     return;
   }
+  if (requestedNode && lookup.resolved.tenant.id !== requestedNode) {
+    await closeWith(4013, 'tenant not found', {
+      user: maskPhone(session.user.phone_e164),
+    });
+    return;
+  }
   const { baseUrl, secret } = lookup.resolved;
-  const clientId = `c_${sha256Hex(session.token).slice(0, 16)}`;
 
   const phone = await accept();
   stats.openSockets += 1;

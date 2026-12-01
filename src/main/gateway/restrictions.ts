@@ -25,11 +25,16 @@ export interface GatewayPaths {
   dataRoot: string;
   /**
    * Additional roots accepted by R-path confinement. Server mode keeps the
-   * single `/data` root; desktop dev mode adds the userData directory, which
-   * lives outside the cowork workspace root there.
+   * single `/data` root; desktop mode adds userData plus configured/session
+   * workspace roots.
    */
   dataRoots?: string[];
   workspaceRoot: string;
+  /**
+   * Additional workspace roots accepted by R-cwd confinement on Desktop nodes
+   * (existing cowork session directories plus user-configured allowed folders).
+   */
+  workspaceRoots?: string[];
   uploadsRoot: string;
 }
 
@@ -38,6 +43,13 @@ export function dataRootList(paths: GatewayPaths): string[] {
   return paths.dataRoots && paths.dataRoots.length > 0
     ? [paths.dataRoot, ...paths.dataRoots.filter((root) => root !== paths.dataRoot)]
     : [paths.dataRoot];
+}
+
+/** All workspace roots R-cwd confinement accepts (workspaceRoot plus workspaceRoots extras). */
+export function workspaceRootList(paths: GatewayPaths): string[] {
+  return paths.workspaceRoots && paths.workspaceRoots.length > 0
+    ? [paths.workspaceRoot, ...paths.workspaceRoots.filter((root) => root !== paths.workspaceRoot)]
+    : [paths.workspaceRoot];
 }
 
 // ---------------------------------------------------------------------------
@@ -88,8 +100,8 @@ function argRestricted(message: string): GatewayError {
 
 const CWD_KEYS = ['cwd', 'workingDirectory'] as const;
 
-function checkCwd(args: unknown[], workspaceRoot: string, channel: string): GatewayError | null {
-  const root = canonicalRoot(workspaceRoot);
+function checkCwd(args: unknown[], workspaceRoots: string[], channel: string): GatewayError | null {
+  const canonicals = workspaceRoots.map(canonicalRoot);
   for (const [index, arg] of args.entries()) {
     // The first scheduledTask:update argument is an opaque task ID, not a path.
     if (channel === 'scheduledTask:update' && index === 0) continue;
@@ -114,10 +126,11 @@ function checkCwd(args: unknown[], workspaceRoot: string, channel: string): Gate
       const trimmed = raw.trim();
       if (trimmed.length === 0) continue;
       const resolved = resolveConfinementPath(trimmed);
-      if (!isPathInside(resolved, root)) {
+      const matchedRoot = canonicals.find((root) => isPathInside(resolved, root));
+      if (!matchedRoot) {
         return argRestricted(`${source} resolves outside the workspace root`);
       }
-      if (isBlockedDshFilePath(resolved, root)) {
+      if (isBlockedDshFilePath(resolved, matchedRoot)) {
         return argRestricted(`${source} points to a protected host credential/database path`);
       }
     }
@@ -208,7 +221,7 @@ function checkConfigKeys(args: unknown[], paths: GatewayPaths): GatewayError | n
       }
     }
   }
-  const cwdError = checkCwd(args, paths.workspaceRoot, 'cowork:config:set');
+  const cwdError = checkCwd(args, workspaceRootList(paths), 'cowork:config:set');
   if (cwdError) return cwdError;
   return checkExecMode(args);
 }
@@ -248,7 +261,7 @@ export function validateInvokeRestrictions(
   for (const rule of restrictions) {
     switch (rule) {
       case 'R-cwd': {
-        const error = checkCwd(args, paths.workspaceRoot, channel);
+        const error = checkCwd(args, workspaceRootList(paths), channel);
         if (error) return error;
         break;
       }

@@ -68,6 +68,16 @@ async function serveLoginBundle(app: AppContext, reqCtx: RequestCtx): Promise<vo
       reqCtx.res.end();
       return;
     }
+    if (!tenant && app.config.mobileAppBundleDir) {
+      const desktop = app.db
+        .prepare("SELECT id FROM desktop_nodes WHERE user_id = ? AND status = 'active' LIMIT 1")
+        .get(session.user.id) as { id: string } | undefined;
+      if (desktop) {
+        reqCtx.res.writeHead(302, { Location: `/app/?node=${encodeURIComponent(desktop.id)}` });
+        reqCtx.res.end();
+        return;
+      }
+    }
   }
 
   const base = path.resolve(app.config.loginBundleDir);

@@ -129,6 +129,7 @@ tests/*
 !tests/webSearchRuntimeDir.test.mjs
 !tests/webSearchOnDemand.test.mjs
 !tests/gatewayServer.test.mjs
+!tests/gatewayTunnel.test.mjs
 !tests/reverifyTokenCrossImpl.test.mjs
 !tests/bundleService.test.mjs
 !tests/bundleCreditBalance.test.mjs

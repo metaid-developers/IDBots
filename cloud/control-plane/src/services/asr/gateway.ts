@@ -12,6 +12,7 @@ import { FunAsrUpstream } from './upstream-funasr.js';
 import { StubUpstream } from './upstream-stub.js';
 import type { AsrUpstreamEvent, AsrUpstreamProvider, AsrUpstreamSession } from './types.js';
 import { finalizeUsageRow, insertUsageRow, quotaFor } from './usage.js';
+import { DESKTOP_TUNNEL_WS_PATH } from '../desktopTunnelProtocol.js';
 
 /**
  * `GET /asr/v1/ws` — the ASR voice gateway (voice channel — NEW capability,
@@ -89,7 +90,11 @@ export function attachAsrGateway(
     // OUR path, and 404 only paths no sibling claims. `/ws` belongs to the
     // chat proxy (its own listener is passive for other paths since this
     // gateway was attached).
-    if (url.pathname !== ASR_WS_PATH && url.pathname !== '/ws') {
+    if (
+      url.pathname !== ASR_WS_PATH &&
+      url.pathname !== '/ws' &&
+      url.pathname !== DESKTOP_TUNNEL_WS_PATH
+    ) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;

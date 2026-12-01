@@ -8,7 +8,7 @@ import { sha256Hex } from './crypto.js';
  * records) a code. Codes are 6 digits and always stored/transported hashed.
  */
 
-export type SmsPurpose = 'login' | 'reverify';
+export type SmsPurpose = 'login' | 'reverify' | 'desktop_bind';
 
 export interface SmsSendRecord {
   phone: string;
