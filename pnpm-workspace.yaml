@@ -37,6 +37,9 @@ overrides:
   # CVE-2026-107846 (CRITICAL, fixed): transitive through @metalet/utxo-wallet-sdk.
   bitcoinjs-lib: 6.1.8
   'bn.js': 4.12.5
+  # CVE-2026-137199 (CRITICAL, fixed): pin patched cross-spawn across v6 (patch-package) and v7 trees.
+  'cross-spawn@<7': 6.0.10
+  'cross-spawn@>=7 <8': 7.1.2
   elliptic: 6.6.1
   follow-redirects: 1.16.0
   lodash: 4.18.1
@@ -90,6 +93,7 @@ minimumReleaseAgeExclude:
   - '@openagentinternet/agent-browser-name-resolvers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
   - '@openagentinternet/agent-browser-renderers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
   - '@openagentinternet/agent-browser-ui@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
+  - 'cross-spawn@6.0.10 || 7.1.2'
 
 # pnpm 11 hard-errors when a patchedDependencies key stops matching any
 # installed package (ERR_PNPM_UNUSED_PATCH). The previous allow-forms patch
