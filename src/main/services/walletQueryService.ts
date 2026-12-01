@@ -197,6 +197,7 @@ async function fetchV4UtxoBalanceSum(
   let confirmed = 0;
   let unconfirmed = 0;
   let utxoCount = 0;
+  const seenOutpoints = new Set<string>();
   for (let page = 0; page < MAX_UTXO_PAGES; page++) {
     const params = new URLSearchParams({ address, net: NET });
     if (flag) params.set('flag', flag);
@@ -208,6 +209,13 @@ async function fetchV4UtxoBalanceSum(
     const list = json.data?.list ?? [];
     if (list.length === 0) break;
     for (const utxo of list) {
+      const txid = String(utxo?.txid ?? '').trim().toLowerCase();
+      const outIndex = utxo?.outIndex;
+      if (txid && outIndex != null && Number.isInteger(Number(outIndex))) {
+        const outpointKey = `${txid}:${Number(outIndex)}`;
+        if (seenOutpoints.has(outpointKey)) continue;
+        seenOutpoints.add(outpointKey);
+      }
       const value = Number(utxo?.value ?? 0);
       if (!Number.isFinite(value) || value <= 0) continue;
       // height <= 0 (typically -1) means the UTXO is still in mempool.
@@ -215,8 +223,11 @@ async function fetchV4UtxoBalanceSum(
       else unconfirmed += value;
       utxoCount++;
     }
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
+    const nextFlag = typeof list[list.length - 1]?.flag === 'string'
+      ? list[list.length - 1]!.flag!.trim()
+      : '';
+    if (!nextFlag || nextFlag === '0' || nextFlag === flag) break;
+    flag = nextFlag;
   }
   return {
     confirmed_sats: confirmed,
@@ -387,11 +398,18 @@ export async function resolveMvcBalanceTruth(
     throw new Error(`mvc balance unavailable: balance-info ${fmt(balanceInfoError)}; utxo-list ${fmt(utxoError)}`);
   }
 
-  const indexTotal = balanceInfo != null
-    ? Math.max(0, Number(balanceInfo.confirmed ?? 0)) + Math.max(0, Number(balanceInfo.unconfirmed ?? 0))
-    : null;
+  // balance-info `unconfirmed` can be negative while a mempool transaction spends
+  // confirmed UTXOs (just like Electrum/addressBalanceService: total = confirmed
+  // + unconfirmed). Clamping `unconfirmed` to >= 0 before summing inflated the
+  // index headline and fabricated a fake disagreement against `utxo-list`.
   const indexConfirmed = balanceInfo != null ? Math.max(0, Number(balanceInfo.confirmed ?? 0)) : null;
-  const indexUnconfirmed = balanceInfo != null ? Math.max(0, Number(balanceInfo.unconfirmed ?? 0)) : null;
+  const rawIndexUnconfirmed = balanceInfo != null ? Number(balanceInfo.unconfirmed ?? 0) : null;
+  const indexTotal = indexConfirmed != null && rawIndexUnconfirmed != null
+    ? Math.max(0, indexConfirmed + rawIndexUnconfirmed)
+    : null;
+  const indexUnconfirmed = indexConfirmed != null && rawIndexUnconfirmed != null
+    ? Math.max(-indexConfirmed, rawIndexUnconfirmed)
+    : null;
   const indexUtxoCount = balanceInfo != null && Number.isFinite(Number(balanceInfo.utxoCount))
     ? Math.max(0, Math.trunc(Number(balanceInfo.utxoCount)))
     : undefined;
@@ -432,7 +450,7 @@ export async function resolveMvcBalanceTruth(
   const dustAttributed = missingUtxos != null && indexListGap != null
     && indexListGap > 0
     && indexListGap <= tolerance;
-  const zeroWallet = balanceInfo != null && indexTotal === 0 && (indexUtxoCount ?? 0) === 0
+  const zeroWallet = balanceInfo != null && indexTotal === 0 && indexConfirmed === 0 && (indexUtxoCount ?? 0) === 0
     && (utxoSum == null || (utxoSum.total_sats === 0 && utxoSum.utxo_count === 0));
   const sourcesDisagree = balanceInfo != null && utxoSum != null
     && !dustAttributed
@@ -488,6 +506,11 @@ export async function resolveMvcBalanceTruth(
         `(index ${indexTotal} vs list ${listedSum} sats) and the history walk stopped at ` +
         `the ${probeTxs}-tx bound — unverified; cross-check Metalet or an explorer before acting on this number`;
     }
+  } else if (sourcesDisagree) {
+    verdict = 'degraded';
+    reason = `balance endpoint and UTXO list disagree beyond the dust allowance ` +
+      `(index ${indexTotal} vs list ${listedSum} sats) and transaction history could not be fetched — ` +
+      'unverified; cross-check Metalet or an explorer before acting on this number';
   }
 
   const truth: MvcBalanceTruth = {
