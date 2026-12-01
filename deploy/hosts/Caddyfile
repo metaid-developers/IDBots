@@ -67,8 +67,10 @@
 		format filter {
 			wrap json
 			fields {
-				# /files/{token} grants short-lived access; never log the token.
+				# /files/{token}, /pages/{token}/*, and desktop tunnel tickets carry short-lived secrets; never log them.
 				request>uri regexp ^/files/.* /files/REDACTED
+				request>uri regexp ^/pages/.* /pages/REDACTED
+				request>uri regexp ([?&]ticket=)[^&]+ ${1}REDACTED
 			}
 		}
 	}

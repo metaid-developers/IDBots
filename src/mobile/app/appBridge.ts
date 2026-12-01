@@ -1,4 +1,4 @@
-import type { GatewayConnectionState, GatewayVersionMismatch } from '../bridge/gatewayClient';
+import type { GatewayConnectionState, GatewayServerInfo, GatewayVersionMismatch } from '../bridge/gatewayClient';
 import type { ConnectionState, MobileMockControl, MockElectronAPI } from '../bridge/types';
 
 /**
@@ -30,6 +30,7 @@ export interface AppBridgeConnection {
 export type TerminalBridgeState =
   | 'unauthorized'
   | 'tenant-unavailable'
+  | 'desktop-offline'
   | 'too-many-devices'
   | 'version-mismatch';
 
@@ -38,6 +39,8 @@ export interface RealGatewayHandle {
   getTerminalState: () => TerminalBridgeState | null;
   onTerminalChange: (callback: (state: TerminalBridgeState | null) => void) => () => void;
   getVersionMismatch: () => GatewayVersionMismatch | null;
+  /** Latest C2 `welcome` payload (includes optional nodeType & capabilities). */
+  getServerInfo?: () => GatewayServerInfo | null;
   /** Fires after every successful (re)connect, first connect included. */
   onReconnected: (callback: () => void) => () => void;
   reconnectNow: () => void;
@@ -87,6 +90,7 @@ export function getMobileElectron(): MockElectronAPI {
 const TERMINAL_STATES: ReadonlySet<GatewayConnectionState> = new Set([
   'unauthorized',
   'tenant-unavailable',
+  'desktop-offline',
   'too-many-devices',
   'version-mismatch',
 ]);

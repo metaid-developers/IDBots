@@ -71,6 +71,7 @@ export const GATEWAY_CLOSE_CODES = {
   TOO_MANY_DEVICES: 4009,
   UPGRADING: 4012,
   TENANT_UNAVAILABLE: 4013,
+  DESKTOP_OFFLINE: 4014,
 } as const;
 
 /** Reconnection delay for the given 1-based attempt, ±20 % jitter. */
@@ -96,6 +97,10 @@ export interface GatewayErrorShape {
   retryable: boolean;
 }
 
+export interface GatewayCapabilities {
+  revealMnemonic?: boolean;
+}
+
 export interface WelcomeFrame {
   v: 1;
   type: 'welcome';
@@ -105,6 +110,8 @@ export interface WelcomeFrame {
   serverTime: number;
   ready: boolean;
   phase: string;
+  nodeType?: 'cloud' | 'desktop';
+  capabilities?: GatewayCapabilities;
 }
 
 export interface InvokeFrame {
@@ -193,12 +200,14 @@ export type GatewayConnectionState =
   | 'upgrading'
   | 'version-mismatch'
   | 'tenant-unavailable'
+  | 'desktop-offline'
   | 'unauthorized'
   | 'too-many-devices';
 
 const TERMINAL_STATES: ReadonlyArray<GatewayConnectionState> = [
   'version-mismatch',
   'tenant-unavailable',
+  'desktop-offline',
   'unauthorized',
   'too-many-devices',
 ];
@@ -211,6 +220,8 @@ export interface GatewayServerInfo {
   serverTime: number;
   ready: boolean;
   phase: string;
+  nodeType?: 'cloud' | 'desktop';
+  capabilities?: GatewayCapabilities;
 }
 
 /** Populated when the server's contract major differs from the client's. */
@@ -755,6 +766,8 @@ export class GatewayClient {
       this.enterTerminal('too-many-devices');
     } else if (code === GATEWAY_CLOSE_CODES.TENANT_UNAVAILABLE) {
       this.enterTerminal('tenant-unavailable');
+    } else if (code === GATEWAY_CLOSE_CODES.DESKTOP_OFFLINE) {
+      this.enterTerminal('desktop-offline');
     } else if (code === GATEWAY_CLOSE_CODES.UPGRADING) {
       // Banner state; keep reconnecting below and stay 'upgrading' (not
       // 'reconnecting') so the UI keeps showing "updating" until 'online'.
@@ -878,6 +891,18 @@ export class GatewayClient {
       }
       return;
     }
+    const nodeType = frame.nodeType === 'cloud' || frame.nodeType === 'desktop'
+      ? frame.nodeType
+      : undefined;
+    const rawCaps = frame.capabilities;
+    const capabilities: GatewayCapabilities | undefined =
+      rawCaps && typeof rawCaps === 'object'
+        ? {
+            ...(typeof (rawCaps as Record<string, unknown>).revealMnemonic === 'boolean'
+              ? { revealMnemonic: (rawCaps as Record<string, unknown>).revealMnemonic as boolean }
+              : {}),
+          }
+        : undefined;
     this.serverInfo = {
       contractVersion: frame.contractVersion,
       appVersion: frame.appVersion,
@@ -885,6 +910,8 @@ export class GatewayClient {
       serverTime: typeof frame.serverTime === 'number' ? frame.serverTime : this.now(),
       ready: frame.ready,
       phase: frame.phase,
+      ...(nodeType ? { nodeType } : {}),
+      ...(capabilities ? { capabilities } : {}),
     };
     this.hasConnected = true;
     this.reconnectAttempts = 0;
