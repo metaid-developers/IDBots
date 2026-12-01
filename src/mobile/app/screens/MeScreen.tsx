@@ -345,6 +345,9 @@ export default function MeScreen(props: {
                 dirtyRef.current = dirty;
               }}
               onNameSaved={() => identity.reload()}
+              onRestored={async () => {
+                await Promise.all([identity.reload(), metabots.reload()]);
+              }}
             />
             {confirmDiscard ? <DiscardConfirmSheet onCancel={() => setConfirmDiscard(false)} onDiscard={discardAndBack} /> : null}
           </>

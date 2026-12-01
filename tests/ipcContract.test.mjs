@@ -42,7 +42,7 @@ test('generated IPC contract is fresh (generate-ipc-contract.mjs --check)', () =
 test('contract shape: versions, sorted unique method paths', () => {
   assert.equal(contract.contractVersion, '1.0.0');
   assert.equal(contract.allowlistVersion, allowlist.ALLOWLIST_VERSION);
-  assert.equal(allowlist.ALLOWLIST_VERSION, '1.2.0');
+  assert.equal(allowlist.ALLOWLIST_VERSION, '1.3.0');
   assert.equal(contract.source, 'src/main/preload.ts');
   assert.ok(Array.isArray(contract.methods) && contract.methods.length > 0);
 
@@ -149,11 +149,14 @@ test('spot checks from `02`: tiers, restrictions, timeouts', () => {
   assert.equal(allowlist.DEFAULT_INVOKE_TIMEOUT_MS, 120_000);
   assert.equal(invoke('idbots:createMetaBotOnChain').timeoutMs, 300_000);
   assert.equal(invoke('idbots:createMetaBotOnChain').tier, 'P1');
+  assert.equal(invoke('chainBackup:getState').tier, 'P1');
   assert.equal(invoke('chainBackup:backup').timeoutMs, 900_000);
-  assert.equal(invoke('chainBackup:backup').tier, 'P2');
+  assert.equal(invoke('chainBackup:backup').tier, 'P1');
+  assert.equal(invoke('chainBackup:restore').timeoutMs, 900_000);
+  assert.equal(invoke('chainBackup:restore').tier, 'P1');
   assert.equal(invoke('gigSquare:sendOrder').timeoutMs, 300_000);
   assert.equal(invoke('gigSquare:sendOrder').tier, 'P2');
-  assert.equal(invoke('cowork:session:start').timeoutMs, undefined, 'only the three long-running channels carry a timeout override');
+  assert.equal(invoke('cowork:session:start').timeoutMs, undefined, 'only the long-running channels carry a timeout override');
 
   // Staging-only note.
   assert.equal(invoke('traffic:mockConfirmRechargeOrder').tier, 'P1');
@@ -162,7 +165,8 @@ test('spot checks from `02`: tiers, restrictions, timeouts', () => {
   // Events.
   assert.equal(event('store:changed').tier, 'P1');
   assert.deepEqual(event('store:changed').restrictions, ['R-store']);
-  assert.equal(event('chainBackup:restoreProgress').tier, 'N');
+  assert.equal(event('chainBackup:progress').tier, 'P1');
+  assert.equal(event('chainBackup:restoreProgress').tier, 'P1');
   assert.equal(event('agentGame:consentRequired').tier, 'N');
   assert.equal(event('window:state-changed').tier, 'N');
   assert.equal(event('cowork:stream:message').tier, 'P1');
@@ -273,7 +277,6 @@ test('`02` invoke channels exist in the data: WS-A new channels + broad P1 spot-
     'userIdentity:import',
     'userIdentity:logout',
     'knowledgeBase:openDir',
-    'chainBackup:restore',
     'app:getAutoLaunch',
     'app:setAutoLaunch',
   ]) {

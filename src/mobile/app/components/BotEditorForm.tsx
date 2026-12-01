@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
+import { ChevronDownIcon, ChevronRightIcon, KeyIcon } from '@heroicons/react/24/outline';
 import { t } from '../../i18n';
 import type { MobileMetabot } from '../../bridge/types';
 import type { BotOperationResult, MobileBotInput } from '../hooks/useMetabots';
@@ -17,6 +17,7 @@ import {
   cooldownMinutes,
 } from '../a2aLimits';
 import { BotAutomationSection, type BotAutomationActions } from '../automation/BotAutomationSection';
+import { MnemonicBackupSheet } from './MnemonicBackupSheet';
 
 /**
  * MetaBot create/edit forms, split per the UE rework (2026-10-29, A5):
@@ -425,6 +426,7 @@ export function BotEditorForm(props: {
     if (!fallbackBrainTouchedRef.current) setFallbackBrain(defaults.fallback);
   }, [isEdit, optionsSignature]);
   const [balance, setBalance] = useState<{ loading: boolean; value?: string; error?: string }>({ loading: Boolean(bot) });
+  const [mnemonicBackupOpen, setMnemonicBackupOpen] = useState(false);
 
   // Dirty detection (A6, IA-PLAN §2.5 rule 2): any editor field differing
   // from the values the form was initialized with. avatarTouched gates the
@@ -733,7 +735,7 @@ export function BotEditorForm(props: {
             </div>
           </div>
 
-          {/* Advanced: automation controls + binding notes, fees, and live balance. */}
+          {/* Advanced: automation controls, mnemonic backup, binding notes, fees, and live balance. */}
           <div data-testid="bot-panel-advanced" className={TAB_PANEL_CLASS} style={panelHidden('advanced')}>
             {bot && props.automationActions ? (
               <BotAutomationSection
@@ -743,6 +745,26 @@ export function BotEditorForm(props: {
                 onOpenSubscribe={props.onOpenSubscribe}
                 highlightRunId={props.initialSurfRunId}
               />
+            ) : null}
+            {bot ? (
+              <div className="twin-panel twin-panel-padded" data-testid="bot-mnemonic-backup-card">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                  {t('mobile.me.mnemonic.botSectionTitle')}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {t('mobile.me.mnemonic.botSectionDesc')}
+                </p>
+                <button
+                  type="button"
+                  data-testid="bot-backup-mnemonic-btn"
+                  disabled={busy}
+                  onClick={() => setMnemonicBackupOpen(true)}
+                  className="twin-button twin-button-secondary twin-button-full mt-3"
+                >
+                  <KeyIcon className="h-4 w-4" aria-hidden />
+                  <span>{t('mobile.me.mnemonic.botButton')}</span>
+                </button>
+              </div>
             ) : null}
             <div className="twin-panel twin-panel-padded space-y-1.5">
               <p className="text-xs text-[var(--text-secondary)]">{t('mobile.me.botModelBindingNote')}</p>
@@ -785,6 +807,17 @@ export function BotEditorForm(props: {
       >
         {t('mobile.me.botSave')}
       </button>
+      {mnemonicBackupOpen && bot ? (
+        <MnemonicBackupSheet
+          target={{
+            kind: 'metabot',
+            metabotId: bot.id,
+            botName: bot.name,
+            derivationPath: (bot as MobileMetabot & { path?: string }).path,
+          }}
+          onClose={() => setMnemonicBackupOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

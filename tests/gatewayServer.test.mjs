@@ -1251,3 +1251,35 @@ test('close(): shuts the server down and terminates open sockets with 4012', asy
   await assert.rejects(() => httpRequest(handle.port, 'GET', '/healthz', { secret: null }), /fetch failed/);
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test('CR-WSE-006: chainBackup invoke + progress events are allowed at tier P1 while mnemonic reveal stays blocked over WS', async (t) => {
+  const { handle, calls, broadcast } = await startServer(t);
+  const client = await openClient(handle.port);
+  t.after(() => client.close());
+  await client.welcome();
+
+  for (const channel of ['chainBackup:getState', 'chainBackup:backup', 'chainBackup:restore']) {
+    const res = await client.invoke(channel, []);
+    assert.equal(res.ok, true, `${channel} must be allowed at tier P1`);
+  }
+  assert.deepEqual(
+    calls.map((entry) => entry.channel),
+    ['chainBackup:getState', 'chainBackup:backup', 'chainBackup:restore'],
+  );
+
+  // Mnemonic reveal channels remain strictly H-tier (never over WebSocket).
+  for (const channel of ['userIdentity:revealMnemonic', 'idbots:getMetaBotMnemonic']) {
+    const denied = await client.invoke(channel, []);
+    assert.equal(denied.ok, false, `${channel} must stay denied over WS`);
+    assert.equal(denied.error.code, 'CHANNEL_NOT_ALLOWED');
+  }
+
+  // Backup and restore progress events both fan out at tier P1.
+  broadcast('chainBackup:progress', [{ phase: 'uploading', botName: 'Twin', segmentsDone: 1, segmentsTotal: 2 }]);
+  const backupEvent = await client.nextEvent((frame) => frame.type === 'event' && frame.channel === 'chainBackup:progress');
+  assert.equal(backupEvent.args[0].phase, 'uploading');
+
+  broadcast('chainBackup:restoreProgress', [{ phase: 'restoring', botName: 'Twin', segmentsDone: 1, segmentsTotal: 1 }]);
+  const restoreEvent = await client.nextEvent((frame) => frame.type === 'event' && frame.channel === 'chainBackup:restoreProgress');
+  assert.equal(restoreEvent.args[0].phase, 'restoring');
+});
