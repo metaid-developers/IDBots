@@ -174,6 +174,13 @@ function getTenantByUserId(app: AppContext, userId: string): TenantRow | undefin
  * test fixture design). In real provider modes (`aliyun`), delivery failures
  * roll back the unverified SMS row so the 60 s cooldown does not trap the user
  * and surface `502 SMS_SEND_FAILED`.
+ *
+ * Fake-listed numbers under a REAL provider (aliyun) are the App Review demo
+ * accounts: they get the fixed 246810 code and never touch the real provider
+ * (the number cannot receive SMS). CP_FAKE_SMS_NUMBERS on a production host
+ * must therefore only ever contain dedicated demo numbers — anyone who knows
+ * such a number can sign into that account (tenant isolation caps the blast
+ * radius at that demo tenant).
  */
 export async function issueSmsCode(
   app: AppContext,
@@ -190,7 +197,7 @@ export async function issueSmsCode(
     });
     throw new HttpError(429, 'RATE_LIMITED', `sms send refused: ${check.reason ?? 'rate limited'}`);
   }
-  const fakeListed = app.config.smsMode === 'fake' && app.config.fakeSmsNumbers.includes(phone);
+  const fakeListed = app.config.fakeSmsNumbers.includes(phone);
   const code = fakeListed ? '246810' : generateSmsCode();
   const inserted = app.db
     .prepare(
@@ -199,6 +206,14 @@ export async function issueSmsCode(
     )
     .run(phone, purpose, hashSmsCode(phone, purpose, code), now + SMS_CODE_TTL_MS, reqCtx.ip, now);
   const smsRowId = Number(inserted.lastInsertRowid);
+  if (fakeListed && app.sms.mode !== 'fake') {
+    // Demo number on a real provider: no external send, the fixed code row above is enough.
+    reqCtx.log('info', 'fixed demo code issued without external SMS send', {
+      phone: maskPhone(phone),
+    });
+    app.metrics.smsSend(purpose, true);
+    return true;
+  }
   let delivered = true;
   try {
     await app.sms.send(phone, purpose, code);
