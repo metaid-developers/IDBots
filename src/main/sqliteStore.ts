@@ -142,6 +142,29 @@ function getWasmPath(): string {
 
 type SqliteBackendKind = 'native' | 'sqljs';
 
+const SQLITE_PERMISSION_SUFFIXES = ['', '-wal', '-shm'] as const;
+
+/**
+ * Restrict SQLite database files (`idbots.sqlite`, `-wal`, `-shm`) to owner-only
+ * read/write (`0600`) on POSIX platforms. Best-effort: never throws on filesystems
+ * that do not support chmod (e.g. exFAT, network mounts, or Windows).
+ */
+export function restrictDatabaseFilePermissions(dbPath: string): void {
+  if (process.platform === 'win32' || !dbPath || dbPath === ':memory:') {
+    return;
+  }
+  for (const suffix of SQLITE_PERMISSION_SUFFIXES) {
+    const candidate = `${dbPath}${suffix}`;
+    try {
+      if (fs.existsSync(candidate)) {
+        fs.chmodSync(candidate, 0o600);
+      }
+    } catch {
+      // Best-effort only; never disrupt DB open/save on exotic filesystems.
+    }
+  }
+}
+
 function listTableColumns(db: SqliteDatabase, tableName: string): string[] {
   const result = db.exec(`PRAGMA table_info(${tableName});`);
   if (!result[0]?.values) return [];
@@ -370,6 +393,7 @@ export class SqliteStore {
       if (nativeDb) {
         const store = new SqliteStore(nativeDb, dbPath, 'native');
         store.initializeTables(basePath);
+        restrictDatabaseFilePermissions(dbPath);
         return store;
       }
     }
@@ -397,6 +421,7 @@ export class SqliteStore {
 
     const store = new SqliteStore(db as unknown as SqliteDatabase, dbPath, 'sqljs');
     store.initializeTables(basePath);
+    restrictDatabaseFilePermissions(dbPath);
     return store;
   }
 
@@ -4564,7 +4589,8 @@ export class SqliteStore {
       throw new Error('SQLite backend does not support export');
     }
     const buffer = Buffer.from(data);
-    writeFileAtomicSync(this.dbPath, buffer);
+    writeFileAtomicSync(this.dbPath, buffer, { mode: 0o600 });
+    restrictDatabaseFilePermissions(this.dbPath);
   }
 
   /** Run lightweight SQLite maintenance without rewriting the whole database file. */

@@ -3,7 +3,7 @@
  * 1. No IDBOTS_METABOT_MNEMONIC in DSH BASH_ENV / skill envs; per-session scoped rpc-token authfiles
  * 2. Scoped session/metabot-bound RPC tokens + A2A lockdown + no client-trusted external_confirmed
  * 3. DSH fs/bash sensitive host access guard (unconditional before permissionMode/autoApprove)
- * 4. At-rest safeStorage encryption + idempotent migration for metabot_wallets & user_identity
+ * 4. Plaintext mnemonic storage (0600 SQLite, no OS Keychain prompts) + one-time v1.1.3 enc:v1: migration
  * 5. Gateway R-path/R-cwd rejection of sensitive userData files + nft-swap non-SQLite config path
  */
 
@@ -55,7 +55,7 @@ const {
   isEncryptedMnemonic,
   encryptMnemonicAtRest,
   decryptMnemonicAtRest,
-  migratePlaintextMnemonicsAtRest,
+  migrateEncryptedMnemonicsToPlaintext,
 } = require('../dist-electron/main/security/mnemonicVault.js');
 
 const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
@@ -546,32 +546,44 @@ test('dshSensitiveAccessGuard blocks fs & bash access to wallet DBs, RPC tokens,
 });
 
 // ---------------------------------------------------------------------------
-// 4. At-Rest Mnemonic Encryption & Idempotent Migration
+// 4. Mnemonic Storage (No OS Keychain Prompts) & Legacy v1.1.3 Migration
 // ---------------------------------------------------------------------------
 
-test('mnemonicVault encrypts metabot_wallets & user_identity at rest and migrates legacy plaintext rows idempotently', async () => {
+test('mnemonicVault avoids OS safeStorage on new/<=v1.1.2 DBs, tightens SQLite permissions to 0600, and migrates legacy v1.1.3 enc:v1: rows once', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-vault-b2-'));
   const sqliteStore = await SqliteStore.create(dir);
 
-  // Reversible XOR-with-nonce mock safeStorage backend (proves randomized ciphertext + decrypt)
+  // Reversible XOR-with-nonce mock safeStorage backend to simulate legacy v1.1.3 ciphertext
   let counter = 0;
+  let availCalls = 0;
+  let encryptCalls = 0;
+  let decryptCalls = 0;
+  const encodeLegacyCiphertext = (plain) => {
+    counter += 1;
+    const key = (counter & 0x7f) || 1;
+    const raw = Buffer.from(plain, 'utf8');
+    const out = Buffer.alloc(raw.length + 1);
+    out[0] = key;
+    for (let i = 0; i < raw.length; i += 1) {
+      out[i + 1] = raw[i] ^ key;
+    }
+    return `${MNEMONIC_ENC_PREFIX}${out.toString('base64')}`;
+  };
   const mockSafeStorage = {
     available: true,
     isEncryptionAvailable() {
+      availCalls += 1;
       return this.available;
     },
-    encryptString(plain) {
-      counter += 1;
-      const key = (counter & 0x7f) || 1;
-      const raw = Buffer.from(plain, 'utf8');
-      const out = Buffer.alloc(raw.length + 1);
-      out[0] = key;
-      for (let i = 0; i < raw.length; i += 1) {
-        out[i + 1] = raw[i] ^ key;
-      }
-      return out;
+    encryptString() {
+      encryptCalls += 1;
+      throw new Error('encryptString must never be invoked');
     },
     decryptString(buf) {
+      decryptCalls += 1;
+      if (buf.length < 2 || buf[0] === 0xff) {
+        throw new Error('corrupt ciphertext');
+      }
       const key = buf[0];
       const out = Buffer.alloc(buf.length - 1);
       for (let i = 1; i < buf.length; i += 1) {
@@ -582,17 +594,27 @@ test('mnemonicVault encrypts metabot_wallets & user_identity at rest and migrate
   };
 
   try {
+    // POSIX file permissions on idbots.sqlite are tightened to 0600
+    if (process.platform !== 'win32') {
+      const dbPath = path.join(dir, 'idbots.sqlite');
+      if (fs.existsSync(dbPath)) {
+        const mode = fs.statSync(dbPath).mode & 0o777;
+        assert.equal(mode, 0o600, `idbots.sqlite should have 0600 permissions, got ${mode.toString(8)}`);
+      }
+    }
+
     const db = sqliteStore.getDatabase();
     const save = sqliteStore.getSaveFunction();
     const metabotStore = new MetabotStore(db, save);
     const userIdentityStore = new UserIdentityStore(db, save);
 
-    // Phase A: simulate legacy plaintext rows inserted before encryption existed
-    setMnemonicVaultBackendForTests({ ...mockSafeStorage, isEncryptionAvailable: () => false });
-    const legacyWallet = metabotStore.insertMetabotWallet({ mnemonic: TEST_SEED_PHRASE_A });
-    const rawLegacyRow = db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [legacyWallet.id])[0].values[0][0];
-    assert.equal(rawLegacyRow, TEST_SEED_PHRASE_A);
-    assert.equal(isEncryptedMnemonic(rawLegacyRow), false);
+    // Phase A: Fresh install / <=v1.1.2 plaintext rows never touch safeStorage
+    setMnemonicVaultBackendForTests(mockSafeStorage);
+    const plainWallet = metabotStore.insertMetabotWallet({ mnemonic: TEST_SEED_PHRASE_A });
+    const rawPlainRow = db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [plainWallet.id])[0].values[0][0];
+    assert.equal(rawPlainRow, TEST_SEED_PHRASE_A);
+    assert.equal(isEncryptedMnemonic(rawPlainRow), false);
+    assert.equal(encryptMnemonicAtRest(TEST_SEED_PHRASE_A), TEST_SEED_PHRASE_A);
 
     userIdentityStore.insert({
       mnemonic: TEST_SEED_PHRASE_B,
@@ -604,60 +626,43 @@ test('mnemonicVault encrypts metabot_wallets & user_identity at rest and migrate
       metaid: 'user-metaid',
       name: 'Owner',
     });
-    const rawLegacyUser = db.exec('SELECT mnemonic FROM user_identity WHERE id = 1')[0].values[0][0];
-    assert.equal(rawLegacyUser, TEST_SEED_PHRASE_B);
 
-    // Migration skipped when encryption unavailable
-    const skipped = migratePlaintextMnemonicsAtRest(db, save);
-    assert.equal(skipped.skipped, true);
-
-    // Phase B: enable OS encryption and run migration
-    setMnemonicVaultBackendForTests(mockSafeStorage);
-    const migrated = migratePlaintextMnemonicsAtRest(db, save);
-    assert.equal(migrated.skipped, false);
-    assert.equal(migrated.encryptedWallets, 1);
-    assert.equal(migrated.encryptedUserIdentity, 1);
-
-    // On-disk SQLite rows are now ciphertext, not plaintext
-    const encWalletRow = db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [legacyWallet.id])[0].values[0][0];
-    const encUserRow = db.exec('SELECT mnemonic FROM user_identity WHERE id = 1')[0].values[0][0];
-    assert.ok(String(encWalletRow).startsWith(MNEMONIC_ENC_PREFIX));
-    assert.ok(!String(encWalletRow).includes(TEST_SEED_PHRASE_A));
-    assert.ok(String(encUserRow).startsWith(MNEMONIC_ENC_PREFIX));
-    assert.ok(!String(encUserRow).includes(TEST_SEED_PHRASE_B));
-
-    // Store reads transparently decrypt
-    assert.equal(metabotStore.getMetabotWalletById(legacyWallet.id)?.mnemonic, TEST_SEED_PHRASE_A);
-    assert.equal(metabotStore.getMetabotWalletByMnemonic(TEST_SEED_PHRASE_A)?.id, legacyWallet.id);
-    assert.equal(metabotStore.getMetabotWalletByMnemonicNormalized(TEST_SEED_PHRASE_A.toUpperCase())?.id, legacyWallet.id);
-    assert.deepEqual(metabotStore.listAllMetabotWalletMnemonics(), [TEST_SEED_PHRASE_A]);
+    const noOpMig = migrateEncryptedMnemonicsToPlaintext(db, save);
+    assert.deepEqual(noOpMig, {
+      decryptedWallets: 0,
+      decryptedUserIdentity: 0,
+      failedWallets: 0,
+      failedUserIdentity: 0,
+      skipped: false,
+      hadEncryptedRows: false,
+    });
+    assert.equal(metabotStore.getMetabotWalletById(plainWallet.id)?.mnemonic, TEST_SEED_PHRASE_A);
     assert.equal(userIdentityStore.get()?.mnemonic, TEST_SEED_PHRASE_B);
+    assert.equal(availCalls, 0, 'plaintext DB must never probe safeStorage.isEncryptionAvailable');
+    assert.equal(encryptCalls, 0, 'writes must never invoke safeStorage.encryptString');
+    assert.equal(decryptCalls, 0, 'plaintext DB must never invoke safeStorage.decryptString');
 
-    // Second migration run is completely idempotent
-    const secondRun = migratePlaintextMnemonicsAtRest(db, save);
-    assert.equal(secondRun.skipped, false);
-    assert.equal(secondRun.encryptedWallets, 0);
-    assert.equal(secondRun.encryptedUserIdentity, 0);
+    // Phase B: Simulate v1.1.3 database containing enc:v1: rows
+    const legacyEncWalletCipher = encodeLegacyCiphertext(TEST_SEED_PHRASE_A);
+    const legacyEncUserCipher = encodeLegacyCiphertext(TEST_SEED_PHRASE_B);
+    const corruptEncWalletCipher = `${MNEMONIC_ENC_PREFIX}${Buffer.from([0xff, 0x01, 0x02]).toString('base64')}`;
 
-    // Append-only trigger on metabot_wallets must remain active after migration
-    assert.throws(
-      () => db.run('UPDATE metabot_wallets SET path = ? WHERE id = ?', ['m/0/0', legacyWallet.id]),
-      /append-only/i,
-    );
+    db.run('DROP TRIGGER IF EXISTS prevent_metabot_wallets_update');
+    db.run('UPDATE metabot_wallets SET mnemonic = ? WHERE id = ?', [legacyEncWalletCipher, plainWallet.id]);
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS prevent_metabot_wallets_update
+      BEFORE UPDATE ON metabot_wallets
+      BEGIN
+        SELECT RAISE(ABORT, 'Security Error: metabot_wallets table is append-only. Updates are strictly prohibited.');
+      END;
+    `);
+    db.run('UPDATE user_identity SET mnemonic = ? WHERE id = 1', [legacyEncUserCipher]);
 
-    // Newly inserted wallet is encrypted immediately on write
-    const enc = encryptMnemonicAtRest(TEST_SEED_PHRASE_B);
-    assert.ok(enc.startsWith(MNEMONIC_ENC_PREFIX));
-    assert.equal(decryptMnemonicAtRest(enc), TEST_SEED_PHRASE_B);
-    assert.equal(encryptMnemonicAtRest(enc), enc, 'encryptMnemonicAtRest must be idempotent');
-
-    // Phase C: simulate Electron safeStorage decryption becoming unavailable
-    // (e.g. Keychain locked or signature mismatch between dev Electron and packaged IDBots.app)
     const twinBot = metabotStore.createMetabot({
       name: 'TwinBot',
       metabot_type: 'twin',
       created_by: 'local',
-      wallet_id: legacyWallet.id,
+      wallet_id: plainWallet.id,
       mvc_address: '1TwinMvc',
       btc_address: '1TwinBtc',
       doge_address: 'DTwinDoge',
@@ -670,48 +675,45 @@ test('mnemonicVault encrypts metabot_wallets & user_identity at rest and migrate
     });
     assert.ok(twinBot);
 
-    let decryptCalls = 0;
-    setMnemonicVaultBackendForTests({
-      isEncryptionAvailable: () => false,
-      encryptString: () => {
-        throw new Error('Encryption is not available');
-      },
-      decryptString: () => {
-        decryptCalls += 1;
-        throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString. Decryption is not available.');
-      },
-    });
+    // Phase B1: If safeStorage is unavailable on launch, migration skips cleanly
+    // without corrupting rows, metadata/public getters still work, and secret
+    // getters fail closed with an actionable error.
+    mockSafeStorage.available = false;
+    const skippedMig = migrateEncryptedMnemonicsToPlaintext(db, save);
+    assert.equal(skippedMig.skipped, true);
+    assert.equal(skippedMig.hadEncryptedRows, true);
+    assert.equal(skippedMig.decryptedWallets, 0);
+    assert.equal(skippedMig.decryptedUserIdentity, 0);
+    assert.equal(
+      db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [plainWallet.id])[0].values[0][0],
+      legacyEncWalletCipher,
+      'skipped migration must preserve legacy ciphertext intact',
+    );
 
-    // Non-decrypting metadata/public getters succeed without touching safeStorage.decryptString
-    const metaById = metabotStore.getMetabotWalletMetadataById(legacyWallet.id);
-    assert.deepEqual(metaById, {
-      id: legacyWallet.id,
-      path: legacyWallet.path,
-      created_at: legacyWallet.created_at,
+    const decryptCallsBeforeMeta = decryptCalls;
+    assert.deepEqual(metabotStore.getMetabotWalletMetadataById(plainWallet.id), {
+      id: plainWallet.id,
+      path: plainWallet.path,
+      created_at: plainWallet.created_at,
     });
-    const metaByBot = metabotStore.getMetabotWalletMetadataByMetabotId(twinBot.id);
-    assert.deepEqual(metaByBot, {
-      id: legacyWallet.id,
-      path: legacyWallet.path,
-      created_at: legacyWallet.created_at,
+    assert.deepEqual(metabotStore.getMetabotWalletMetadataByMetabotId(twinBot.id), {
+      id: plainWallet.id,
+      path: plainWallet.path,
+      created_at: plainWallet.created_at,
     });
-    const twinMeta = metabotStore.getTwinWalletMetadata();
-    assert.deepEqual(twinMeta, {
+    assert.deepEqual(metabotStore.getTwinWalletMetadata(), {
       id: twinBot.id,
       name: 'TwinBot',
-      path: legacyWallet.path,
+      path: plainWallet.path,
     });
-
     const publicUser = userIdentityStore.getPublic();
     assert.ok(publicUser);
     assert.equal(publicUser.name, 'Owner');
-    assert.equal(publicUser.mvc_address, '1UserMvc');
-    assert.equal('mnemonic' in publicUser, false, 'getPublic() must not expose mnemonic');
-    assert.equal(decryptCalls, 0, 'metadata/public getters must never invoke safeStorage.decryptString');
+    assert.equal('mnemonic' in publicUser, false);
+    assert.equal(decryptCalls, decryptCallsBeforeMeta, 'metadata/public getters must never invoke decryptString');
 
-    // Decrypting getters still fail closed with an actionable error when decryption is unavailable
     assert.throws(
-      () => decryptMnemonicAtRest(enc),
+      () => decryptMnemonicAtRest(legacyEncWalletCipher),
       /safeStorage\.decryptString.*Decryption is not available.*Keychain/i,
     );
     assert.throws(
@@ -721,6 +723,74 @@ test('mnemonicVault encrypts metabot_wallets & user_identity at rest and migrate
     assert.throws(
       () => userIdentityStore.get(),
       /safeStorage\.decryptString.*Decryption is not available/i,
+    );
+
+    // Phase B2: Enable safeStorage and run the one-time upgrade migration
+    mockSafeStorage.available = true;
+    const migrated = migrateEncryptedMnemonicsToPlaintext(db, save);
+    assert.equal(migrated.skipped, false);
+    assert.equal(migrated.hadEncryptedRows, true);
+    assert.equal(migrated.decryptedWallets, 1);
+    assert.equal(migrated.decryptedUserIdentity, 1);
+    assert.equal(migrated.failedWallets, 0);
+    assert.equal(migrated.failedUserIdentity, 0);
+
+    // Migrated rows are now plaintext in SQLite
+    assert.equal(
+      db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [plainWallet.id])[0].values[0][0],
+      TEST_SEED_PHRASE_A,
+    );
+    assert.equal(
+      db.exec('SELECT mnemonic FROM user_identity WHERE id = 1')[0].values[0][0],
+      TEST_SEED_PHRASE_B,
+    );
+
+    // Append-only trigger on metabot_wallets must remain active after migration
+    assert.throws(
+      () => db.run('UPDATE metabot_wallets SET path = ? WHERE id = ?', ['m/0/0', plainWallet.id]),
+      /append-only/i,
+    );
+
+    // Subsequent boot makes ZERO safeStorage calls
+    availCalls = 0;
+    encryptCalls = 0;
+    decryptCalls = 0;
+
+    const secondRun = migrateEncryptedMnemonicsToPlaintext(db, save);
+    assert.equal(secondRun.hadEncryptedRows, false);
+    assert.equal(secondRun.decryptedWallets, 0);
+    assert.equal(secondRun.decryptedUserIdentity, 0);
+    assert.equal(metabotStore.getMetabotWalletById(plainWallet.id)?.mnemonic, TEST_SEED_PHRASE_A);
+    assert.equal(metabotStore.getMetabotWalletByMnemonic(TEST_SEED_PHRASE_A)?.id, plainWallet.id);
+    assert.equal(metabotStore.getMetabotWalletByMnemonicNormalized(TEST_SEED_PHRASE_A.toUpperCase())?.id, plainWallet.id);
+    assert.deepEqual(metabotStore.listAllMetabotWalletMnemonics(), [TEST_SEED_PHRASE_A]);
+    assert.equal(userIdentityStore.get()?.mnemonic, TEST_SEED_PHRASE_B);
+    assert.equal(availCalls, 0, 'post-migration launch must never touch safeStorage.isEncryptionAvailable');
+    assert.equal(encryptCalls, 0, 'post-migration launch must never touch safeStorage.encryptString');
+    assert.equal(decryptCalls, 0, 'post-migration launch must never touch safeStorage.decryptString');
+
+    // Phase C: Partial-failure resilience (undecryptable legacy row is preserved untouched, valid sibling still migrates)
+    const badWalletRow = metabotStore.insertMetabotWallet({ mnemonic: corruptEncWalletCipher });
+    const anotherValidEnc = encodeLegacyCiphertext('zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong');
+    const goodWalletRow = metabotStore.insertMetabotWallet({ mnemonic: anotherValidEnc });
+
+    const partialMig = migrateEncryptedMnemonicsToPlaintext(db, save);
+    assert.equal(partialMig.skipped, false);
+    assert.equal(partialMig.hadEncryptedRows, true);
+    assert.equal(partialMig.decryptedWallets, 1);
+    assert.equal(partialMig.failedWallets, 1);
+    assert.equal(
+      db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [goodWalletRow.id])[0].values[0][0],
+      'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong',
+    );
+    assert.equal(
+      db.exec('SELECT mnemonic FROM metabot_wallets WHERE id = ?', [badWalletRow.id])[0].values[0][0],
+      corruptEncWalletCipher,
+      'undecryptable row must be preserved untouched',
+    );
+    assert.throws(
+      () => db.run('UPDATE metabot_wallets SET path = ? WHERE id = ?', ['m/0/0', goodWalletRow.id]),
+      /append-only/i,
     );
   } finally {
     setMnemonicVaultBackendForTests(null);

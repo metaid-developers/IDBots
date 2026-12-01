@@ -1,16 +1,22 @@
 /**
- * At-rest encryption for wallet mnemonics stored in SQLite (`metabot_wallets`
- * and `user_identity`) backed by Electron's OS-level `safeStorage`
- * (macOS Keychain, Windows DPAPI, Linux Secret Service / KWallet).
+ * Storage codec & legacy migration for wallet mnemonics stored in SQLite
+ * (`metabot_wallets` and `user_identity`).
  *
- * Design invariants:
- * - Ciphertext is tagged with `enc:v1:<base64>` so encrypted and legacy
- *   plaintext rows are unambiguously distinguishable and migration is 100%
- *   idempotent.
- * - Headless / non-Electron / test environments where `safeStorage` is
- *   unavailable fall back gracefully to plaintext storage rather than breaking
- *   startup or CI.
- * - Existing plaintext rows remain readable even before migration runs.
+ * Security & recovery model (Option B):
+ * - New writes are stored as plaintext inside `idbots.sqlite`, which is
+ *   protected by `0600` owner-only POSIX file permissions, OS full-disk
+ *   encryption (FileVault / BitLocker), DSH sensitive-access file guards,
+ *   and outbound secret-egress DLP.
+ * - We intentionally do NOT encrypt new rows with Electron's OS `safeStorage`
+ *   (macOS Keychain / Windows DPAPI): on macOS it triggers recurring system
+ *   Keychain password prompts, and on both macOS and Windows it binds
+ *   `idbots.sqlite` to a single OS keychain/account so backups cannot be
+ *   restored on another machine or fresh OS install.
+ * - Legacy v1.1.3 rows tagged with `enc:v1:<base64>` remain transparently
+ *   readable via `decryptMnemonicAtRest` and are decrypted back to plaintext
+ *   in a one-time idempotent startup migration (`migrateEncryptedMnemonicsToPlaintext`).
+ *   Once no `enc:v1:` rows remain, `safeStorage` (macOS Keychain) is never
+ *   touched again.
  */
 
 import type { SqliteDatabase as Database } from '../sqliteTypes';
@@ -72,38 +78,25 @@ export function isMnemonicEncryptionAvailable(): boolean {
 }
 
 /**
- * Encrypt a plaintext mnemonic for SQLite persistence when OS encryption is
- * available. Already-encrypted strings pass through unchanged (idempotent).
+ * Normalize a mnemonic for SQLite persistence without invoking OS `safeStorage`.
+ * Kept as a stable helper for callers (`MetabotStore`, `UserIdentityStore`).
  */
 export function encryptMnemonicAtRest(mnemonic: string): string {
-  const value = String(mnemonic ?? '');
-  if (!value || isEncryptedMnemonic(value)) {
-    return value;
-  }
-  const ss = getElectronSafeStorage();
-  if (!ss) return value;
-  try {
-    if (!ss.isEncryptionAvailable()) {
-      return value;
-    }
-    const encrypted = ss.encryptString(value);
-    return `${MNEMONIC_ENC_PREFIX}${encrypted.toString('base64')}`;
-  } catch {
-    return value;
-  }
+  return String(mnemonic ?? '');
 }
 
 function formatSafeStorageDecryptUnavailableError(cause?: string): Error {
   const detail = cause && cause.trim() ? cause.trim() : 'Decryption is not available.';
   return new Error(
-    `Cannot decrypt at-rest mnemonic via safeStorage.decryptString: ${detail} `
+    `Cannot decrypt legacy at-rest mnemonic via safeStorage.decryptString: ${detail} `
     + 'Check OS Keychain / Safe Storage access for this app build (or switch back to the build/signature that created the Keychain item).'
   );
 }
 
 /**
- * Decrypt a stored mnemonic value. Legacy plaintext values pass through
- * unchanged so existing databases remain seamlessly readable.
+ * Read a stored mnemonic value. Plaintext rows return immediately without
+ * touching OS `safeStorage`. Legacy v1.1.3 `enc:v1:` rows are transparently
+ * decrypted via `safeStorage.decryptString`.
  */
 export function decryptMnemonicAtRest(stored: string): string {
   const value = String(stored ?? '');
@@ -112,7 +105,7 @@ export function decryptMnemonicAtRest(stored: string): string {
   }
   const ss = getElectronSafeStorage();
   if (!ss) {
-    throw new Error('Cannot decrypt at-rest mnemonic: OS safeStorage backend is unavailable');
+    throw new Error('Cannot decrypt legacy at-rest mnemonic: OS safeStorage backend is unavailable');
   }
   let available = false;
   try {
@@ -152,42 +145,104 @@ export function tryDecryptMnemonicAtRest(stored: string | null | undefined): str
   }
 }
 
-export interface MnemonicMigrationResult {
-  encryptedWallets: number;
-  encryptedUserIdentity: number;
+export interface MnemonicDecryptMigrationResult {
+  decryptedWallets: number;
+  decryptedUserIdentity: number;
+  failedWallets: number;
+  failedUserIdentity: number;
   skipped: boolean;
+  hadEncryptedRows: boolean;
 }
 
 /**
- * Safe, idempotent first-run migration: encrypts any legacy plaintext rows in
- * `metabot_wallets` and `user_identity` in-place once OS encryption is ready.
+ * Safe, idempotent upgrade migration for users coming from v1.1.3:
+ * - Scans `metabot_wallets` and `user_identity` for legacy `enc:v1:` rows.
+ * - If none exist (fresh installs, <=v1.1.2 upgrades, or already-migrated DBs),
+ *   returns immediately WITHOUT touching OS `safeStorage` / Keychain.
+ * - Otherwise decrypts each `enc:v1:` row once and persists plaintext back to
+ *   SQLite so subsequent launches never need OS Keychain access and backups
+ *   remain portable across machines.
+ * - Any row that fails to decrypt is left untouched (never corrupted or lost).
  */
-export function migratePlaintextMnemonicsAtRest(
+export function migrateEncryptedMnemonicsToPlaintext(
   db: Database,
   saveDb: () => void,
-): MnemonicMigrationResult {
-  if (!isMnemonicEncryptionAvailable()) {
-    return { encryptedWallets: 0, encryptedUserIdentity: 0, skipped: true };
-  }
-
-  let encryptedWallets = 0;
-  let encryptedUserIdentity = 0;
+): MnemonicDecryptMigrationResult {
+  const encryptedWalletRows: Array<{ id: number; raw: string }> = [];
+  const encryptedIdentityRows: Array<{ id: number; raw: string }> = [];
 
   try {
     const walletRows = db.exec('SELECT id, mnemonic FROM metabot_wallets');
-    const pendingWalletUpdates: Array<{ id: number; encrypted: string }> = [];
     for (const row of walletRows[0]?.values ?? []) {
       const id = Number(row[0]);
       const raw = typeof row[1] === 'string' ? row[1] : '';
-      if (!raw.trim() || isEncryptedMnemonic(raw)) continue;
-      const encrypted = encryptMnemonicAtRest(raw);
-      if (isEncryptedMnemonic(encrypted)) {
-        pendingWalletUpdates.push({ id, encrypted });
+      if (isEncryptedMnemonic(raw)) {
+        encryptedWalletRows.push({ id, raw });
       }
     }
+  } catch {
+    // Table may not exist yet in partial test DBs.
+  }
+
+  try {
+    const identityRows = db.exec('SELECT id, mnemonic FROM user_identity');
+    for (const row of identityRows[0]?.values ?? []) {
+      const id = Number(row[0]);
+      const raw = typeof row[1] === 'string' ? row[1] : '';
+      if (isEncryptedMnemonic(raw)) {
+        encryptedIdentityRows.push({ id, raw });
+      }
+    }
+  } catch {
+    // Table may not exist yet in partial test DBs.
+  }
+
+  const hadEncryptedRows = encryptedWalletRows.length > 0 || encryptedIdentityRows.length > 0;
+  if (!hadEncryptedRows) {
+    return {
+      decryptedWallets: 0,
+      decryptedUserIdentity: 0,
+      failedWallets: 0,
+      failedUserIdentity: 0,
+      skipped: false,
+      hadEncryptedRows: false,
+    };
+  }
+
+  if (!isMnemonicEncryptionAvailable()) {
+    return {
+      decryptedWallets: 0,
+      decryptedUserIdentity: 0,
+      failedWallets: encryptedWalletRows.length,
+      failedUserIdentity: encryptedIdentityRows.length,
+      skipped: true,
+      hadEncryptedRows: true,
+    };
+  }
+
+  let decryptedWallets = 0;
+  let decryptedUserIdentity = 0;
+  let failedWallets = 0;
+  let failedUserIdentity = 0;
+
+  if (encryptedWalletRows.length > 0) {
+    const pendingWalletUpdates: Array<{ id: number; plain: string }> = [];
+    for (const item of encryptedWalletRows) {
+      try {
+        const plain = decryptMnemonicAtRest(item.raw);
+        if (plain && !isEncryptedMnemonic(plain)) {
+          pendingWalletUpdates.push({ id: item.id, plain });
+        } else {
+          failedWallets += 1;
+        }
+      } catch {
+        failedWallets += 1;
+      }
+    }
+
     if (pendingWalletUpdates.length > 0) {
       // metabot_wallets carries an append-only BEFORE UPDATE trigger; drop it
-      // only for this one-shot plaintext->ciphertext migration and restore it
+      // only for this one-shot ciphertext->plaintext migration and restore it
       // unconditionally in finally so the append-only invariant remains intact.
       const triggerExists =
         (db.exec(
@@ -198,8 +253,13 @@ export function migratePlaintextMnemonicsAtRest(
       }
       try {
         for (const item of pendingWalletUpdates) {
-          db.run('UPDATE metabot_wallets SET mnemonic = ? WHERE id = ?', [item.encrypted, item.id]);
-          encryptedWallets += 1;
+          try {
+            db.run('UPDATE metabot_wallets SET mnemonic = ? WHERE id = ?', [item.plain, item.id]);
+            decryptedWallets += 1;
+          } catch {
+            // Preserve the row untouched if an unexpected constraint (e.g. UNIQUE) occurs.
+            failedWallets += 1;
+          }
         }
       } finally {
         if (triggerExists) {
@@ -213,29 +273,32 @@ export function migratePlaintextMnemonicsAtRest(
         }
       }
     }
-  } catch {
-    // Table may not exist yet in partial test DBs.
   }
 
-  try {
-    const identityRows = db.exec('SELECT id, mnemonic FROM user_identity');
-    for (const row of identityRows[0]?.values ?? []) {
-      const id = Number(row[0]);
-      const raw = typeof row[1] === 'string' ? row[1] : '';
-      if (!raw.trim() || isEncryptedMnemonic(raw)) continue;
-      const encrypted = encryptMnemonicAtRest(raw);
-      if (isEncryptedMnemonic(encrypted)) {
-        db.run('UPDATE user_identity SET mnemonic = ? WHERE id = ?', [encrypted, id]);
-        encryptedUserIdentity += 1;
+  for (const item of encryptedIdentityRows) {
+    try {
+      const plain = decryptMnemonicAtRest(item.raw);
+      if (plain && !isEncryptedMnemonic(plain)) {
+        db.run('UPDATE user_identity SET mnemonic = ? WHERE id = ?', [plain, item.id]);
+        decryptedUserIdentity += 1;
+      } else {
+        failedUserIdentity += 1;
       }
+    } catch {
+      failedUserIdentity += 1;
     }
-  } catch {
-    // Table may not exist yet in partial test DBs.
   }
 
-  if (encryptedWallets > 0 || encryptedUserIdentity > 0) {
+  if (decryptedWallets > 0 || decryptedUserIdentity > 0) {
     saveDb();
   }
 
-  return { encryptedWallets, encryptedUserIdentity, skipped: false };
+  return {
+    decryptedWallets,
+    decryptedUserIdentity,
+    failedWallets,
+    failedUserIdentity,
+    skipped: false,
+    hadEncryptedRows: true,
+  };
 }

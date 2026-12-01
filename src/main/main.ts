@@ -811,7 +811,7 @@ import {
   issueScopedMetaidRpcToken,
   listActiveScopedMetaidRpcTokens,
 } from './services/metaidRpcEndpoint';
-import { migratePlaintextMnemonicsAtRest } from './security/mnemonicVault';
+import { migrateEncryptedMnemonicsToPlaintext } from './security/mnemonicVault';
 import { isSemanticallyEmptyMetaidInfoPayload } from './services/metabotRestoreService';
 import {
   ServiceOrderLifecycleService,
@@ -25821,18 +25821,22 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // Local Q&A answer ledger (post_simpleanswer repeat notice): same kv store.
     setSimpleQaAnswerLedgerStore(getStore());
 
-    // At-rest encryption for wallet mnemonics: idempotently migrate any legacy
-    // plaintext rows in metabot_wallets & user_identity using OS safeStorage.
+    // Legacy v1.1.3 mnemonic upgrade migration: if any rows in metabot_wallets
+    // or user_identity were previously encrypted with OS safeStorage (enc:v1:),
+    // decrypt them back to plaintext once so future launches never touch macOS
+    // Keychain and idbots.sqlite backups remain portable across machines.
+    // Fresh installs and <=v1.1.2 databases have no enc:v1: rows and skip
+    // safeStorage completely.
     try {
       const store = getStore();
-      const mig = migratePlaintextMnemonicsAtRest(store.getDatabase(), store.getSaveFunction());
-      if (!mig.skipped && (mig.encryptedWallets > 0 || mig.encryptedUserIdentity > 0)) {
+      const mig = migrateEncryptedMnemonicsToPlaintext(store.getDatabase(), store.getSaveFunction());
+      if (mig.hadEncryptedRows) {
         startupLog(
-          `encrypted legacy mnemonics at rest (wallets=${mig.encryptedWallets}, userIdentity=${mig.encryptedUserIdentity})`
+          `legacy mnemonic migration finished (skipped=${mig.skipped}, decryptedWallets=${mig.decryptedWallets}, decryptedUserIdentity=${mig.decryptedUserIdentity}, failedWallets=${mig.failedWallets}, failedUserIdentity=${mig.failedUserIdentity})`
         );
       }
     } catch (err) {
-      startupLog(`mnemonic at-rest migration skipped: ${err instanceof Error ? err.message : String(err)}`);
+      startupLog(`legacy mnemonic migration failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     // Outbound DLP / secret-egress guard: register local wallet mnemonics,
