@@ -659,6 +659,7 @@ import {
   removeMetaApp,
 } from './services/metaAppOwnerService';
 import { shouldForwardCoworkStreamEvent } from './services/coworkStreamForwarding';
+import { CROSS_USER_SESSION_MESSAGE, isCrossUserSession } from './services/crossUserSession';
 import type { DiscoverySnapshot } from './services/providerDiscoveryService';
 import { ProviderDiscoveryService } from './services/providerDiscoveryService';
 import { IdchatPresenceService } from './services/idchatPresenceService';
@@ -16883,6 +16884,10 @@ if (!gotTheLock) {
     try {
       const runner = getCoworkRunner();
       const session = getCoworkStore().getSession(options.sessionId);
+      // CR-WSA-007: the App Store iOS shell cannot continue a cross-user conversation.
+      if (crossUserLocked && isCrossUserSession(session)) {
+        return { success: false, error: CROSS_USER_SESSION_MESSAGE };
+      }
       // Pinned-skill backstop: scope renderer-supplied ids to the session
       // bot's visible set; undefined stays undefined ("no pins this turn").
       const sanitizedSkillIds = sanitizePinnedSkillIds(
@@ -17796,7 +17801,7 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:listArchived', async (_event, options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => {
+  registerIpcHandler('cowork:session:listArchived', async (event, options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => {
     return withSqliteRecovery('cowork:session:listArchived', async () => {
       try {
         const coworkStoreInstance = getCoworkStore();
@@ -17804,7 +17809,12 @@ if (!gotTheLock) {
           options,
           getStore().getReadWorker(),
         );
-        return { success: true, sessions, total };
+        // CR-WSA-007: cross-user conversations stay out of the App Store iOS shell's archive.
+        const hideCrossUser = isAppStoreInvoke(event);
+        const visible = hideCrossUser
+          ? sessions.filter((session) => !isCrossUserSession(session))
+          : sessions;
+        return { success: true, sessions: visible, total: hideCrossUser ? visible.length : total };
       } catch (error) {
         if (isSqliteWasmBoundsError(error)) throw error;
         return {
@@ -17977,13 +17987,17 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:get', async (_event, payload: string | { sessionId?: unknown; messageLimit?: unknown }, options?: { messageLimit?: unknown }) => {
+  registerIpcHandler('cowork:session:get', async (event, payload: string | { sessionId?: unknown; messageLimit?: unknown }, options?: { messageLimit?: unknown }) => {
     return withSqliteRecovery('cowork:session:get', async () => {
       try {
         repairSelfDirectedServiceOrders();
         const session = enrichCoworkSessionWithServiceOrderSummary(
-          readCoworkSessionViewForTransport(_event, payload, options, getCoworkStore())
+          readCoworkSessionViewForTransport(event, payload, options, getCoworkStore())
         );
+        // CR-WSA-007: the App Store iOS shell opens no cross-user conversation, by list or by id.
+        if (session && isAppStoreInvoke(event) && isCrossUserSession(session)) {
+          return { success: false, error: CROSS_USER_SESSION_MESSAGE };
+        }
         const sessionId = session?.id ?? '';
         if (session?.sessionType === 'a2a') {
           scheduleA2APeerProfileRefresh(session.id);
@@ -18104,7 +18118,7 @@ if (!gotTheLock) {
     return { success: true, changed: result.changed };
   });
 
-  registerIpcHandler('cowork:session:getMessagesPage', async (_event, input: {
+  registerIpcHandler('cowork:session:getMessagesPage', async (event, input: {
     sessionId?: unknown;
     beforeSequence?: unknown;
     beforeTranscriptCursor?: unknown;
@@ -18117,7 +18131,17 @@ if (!gotTheLock) {
         if (!sessionId || !metadata) {
           return { success: false, error: 'Session not found' };
         }
-        const page = readCoworkSessionMessagesPageForTransport(_event, {
+        // CR-WSA-007: no page of a cross-user conversation reaches the App Store
+        // iOS shell. The metadata row may omit the IM channel, so decide on the
+        // full row (an IM session is stored as 'a2a' but is the owner's own Bot).
+        if (
+          isCrossUserSession(metadata)
+          && isAppStoreInvoke(event)
+          && isCrossUserSession(getCoworkStore().getSessionWithoutMessages(sessionId) ?? metadata)
+        ) {
+          return { success: false, error: CROSS_USER_SESSION_MESSAGE };
+        }
+        const page = readCoworkSessionMessagesPageForTransport(event, {
           ...input,
           displayWindow: metadata.sessionType === 'a2a',
         }, getCoworkStore());
@@ -18265,6 +18289,8 @@ if (!gotTheLock) {
       try {
         repairSelfDirectedServiceOrders();
         const isDesktopRenderer = event.sender !== null;
+        // CR-WSA-007: the App Store iOS shell does not see cross-user conversations.
+        const hideCrossUser = isAppStoreInvoke(event);
         // §9 visibility: the live fallback-brain marker rides every summary
         // (no DB column — see decorateWithFallbackBrain).
         const sessions = decorateWithFallbackBrain(
@@ -18274,7 +18300,7 @@ if (!gotTheLock) {
               omitInlinePeerDataAvatar: options?.omitInlinePeerDataAvatar ?? isDesktopRenderer,
             })
           )
-        );
+        ).filter((session) => !(hideCrossUser && isCrossUserSession(session)));
         return { success: true, sessions };
       } catch (error) {
         if (isSqliteWasmBoundsError(error)) throw error;
@@ -25777,7 +25803,12 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
           storeGet: (key) => getStore().get(key),
           getWorkspaceRoot: () => getCoworkStore().getConfig().workingDirectory,
           revealUserMnemonic: revealUserMnemonicCore,
-          revealMetabotMnemonic: revealMetabotMnemonicCore,
+          revealMetabotMnemonic: revealUserMnemonicCore,
+          // CR-WSA-007: decided on the full session row — an IM session is stored
+          // as 'a2a' but carries its channel and is the owner's own Bot.
+          isCrossUserSessionId: (sessionId) => isCrossUserSession(
+            getCoworkStore().getSessionWithoutMessages(sessionId) ?? getCoworkStore().getSessionMetadata(sessionId),
+          ),
         });
         const gatewayHost = isServerMode() ? '0.0.0.0' : '127.0.0.1';
         startupLog(`gateway listening on ${gatewayHost}:${gatewayHandle.port}`);

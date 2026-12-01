@@ -511,6 +511,46 @@ test('ws: CR-WSA-007 cross-user events are withheld from the App Store client on
   assert.equal(ios.events.filter((frame) => frame.channel === 'groupTask:statusChanged').length, 0);
 });
 
+test('ws: CR-WSA-007 a cowork event that carries a cross-user session is withheld from the App Store client only', async (t) => {
+  const classified = [];
+  const { handle, broadcast } = await startServer(t, {
+    gateway: {
+      tier: 'P1',
+      isCrossUserSessionId: (sessionId) => {
+        classified.push(sessionId);
+        return sessionId === 's-a2a';
+      },
+    },
+  });
+  const ios = await openClient(handle.port, { clientId: 'client-ios' });
+  t.after(() => ios.close());
+  await ios.welcome();
+  await ios.invoke('cowork:session:list', [], APP_STORE_CLIENT);
+  const android = await openClient(handle.port, { clientId: 'client-android' });
+  t.after(() => android.close());
+  await android.welcome();
+
+  const streamOf = (sessionId) => (frame) => frame.channel === 'cowork:stream:message' && frame.args[0].sessionId === sessionId;
+  // Two deltas of the cross-user session, then one of the owner's own session.
+  broadcast('cowork:stream:message', [{ sessionId: 's-a2a', message: { id: 'm1', content: 'peer: hello' } }]);
+  broadcast('cowork:stream:message', [{ sessionId: 's-a2a', message: { id: 'm1', content: 'peer: hello again' } }]);
+  broadcast('cowork:stream:message', [{ sessionId: 's-mine', message: { id: 'm2', content: 'mine' } }]);
+  await android.nextEvent(streamOf('s-a2a'));
+  await android.nextEvent(streamOf('s-a2a'));
+  await android.nextEvent(streamOf('s-mine'));
+  await ios.nextEvent(streamOf('s-mine'));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  assert.deepEqual(
+    ios.events.filter((frame) => frame.channel === 'cowork:stream:message').map((frame) => frame.args[0].sessionId),
+    [],
+    'the App Store socket never receives the cross-user session deltas',
+  );
+  // A session is classified once, however many deltas stream for it.
+  assert.equal(classified.filter((sessionId) => sessionId === 's-a2a').length, 1);
+  assert.equal(classified.filter((sessionId) => sessionId === 's-mine').length, 1);
+});
+
 test('ws: ME settings and traffic capability channels are allowed at P1', async (t) => {
   const { handle, calls } = await startServer(t);
   const client = await openClient(handle.port);

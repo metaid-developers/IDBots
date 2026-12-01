@@ -6,6 +6,7 @@ import type {
 } from '../coworkStore';
 import { CoworkDshSteerWindowClosedError } from '../libs/coworkSteerChannel';
 import { buildOwnerTurnInputPrompt, resolveContinueSystemPrompt } from '../libs/coworkPromptStrategy';
+import { CROSS_USER_SESSION_MESSAGE, isCrossUserSession } from './crossUserSession';
 
 export type CoworkSubmitInput = {
   sessionId: string;
@@ -135,7 +136,10 @@ function errorResult(code: CoworkSubmitInputErrorCode, error: string): CoworkSub
   return { success: false, code, error };
 }
 
-function validateStandardSession(session: CoworkSession | null): CoworkSubmitInputFailure | null {
+function validateStandardSession(
+  session: CoworkSession | null,
+  crossUserLocked = false,
+): CoworkSubmitInputFailure | null {
   if (!session) {
     return errorResult('session_not_found', 'Cowork session not found');
   }
@@ -144,6 +148,10 @@ function validateStandardSession(session: CoworkSession | null): CoworkSubmitInp
       'unsupported_session',
       'Runtime input submission is not supported for A2A sessions'
     );
+  }
+  // CR-WSA-007: the App Store iOS shell submits no input to a cross-user conversation.
+  if (crossUserLocked && isCrossUserSession(session)) {
+    return errorResult('unsupported_session', CROSS_USER_SESSION_MESSAGE);
   }
   return null;
 }
@@ -340,7 +348,7 @@ export class CoworkTurnSubmissionController {
     }
 
     const initialSession = this.store.getSession(sessionId);
-    const sessionError = validateStandardSession(initialSession);
+    const sessionError = validateStandardSession(initialSession, input.crossUserLocked === true);
     if (sessionError) return sessionError;
 
     // This synchronous capability -> persistence -> admission segment is the
@@ -510,7 +518,7 @@ export class CoworkTurnSubmissionController {
     }
 
     const currentSession = this.store.getSession(sessionId);
-    const currentSessionError = validateStandardSession(currentSession);
+    const currentSessionError = validateStandardSession(currentSession, input.crossUserLocked === true);
     if (currentSessionError) {
       this.markSubmissionFailed(sessionId, message, currentSessionError.code, currentSessionError.error);
       return currentSessionError;

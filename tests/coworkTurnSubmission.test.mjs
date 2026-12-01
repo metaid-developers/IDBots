@@ -612,6 +612,24 @@ test('rejects A2A sessions before persistence or execution', async () => {
   assert.equal(harness.runner.continueCalls.length, 0);
 });
 
+test('CR-WSA-007 the App Store shell submits no input to a group task; every other client still can', async () => {
+  const locked = createHarness({ sessionOverrides: { sessionType: 'group_task' } });
+  const rejected = await locked.controller.submit(input({ crossUserLocked: true }));
+
+  assert.deepEqual(rejected, {
+    success: false,
+    code: 'unsupported_session',
+    error: 'This conversation is not available in the iOS app.',
+  });
+  assert.equal(locked.store.session.messages.length, 0);
+  assert.equal(locked.runner.continueCalls.length, 0);
+
+  const open = createHarness({ sessionOverrides: { sessionType: 'group_task' } });
+  const accepted = await open.controller.submit(input());
+  assert.equal(accepted.success, true);
+  assert.equal(accepted.mode, 'continue');
+});
+
 test('rejects an active sandbox turn but allows an inactive sandbox session to continue', async () => {
   const active = createHarness({
     capability: 'sandbox',

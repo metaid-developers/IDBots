@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Module from 'node:module';
 
 import { createCoworkStore, createSqliteStore } from './memoryTestUtils.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * CR-WSA-007 — cross-user locked turns (input that came from the App Store iOS
@@ -226,4 +231,76 @@ test('CR-WSA-007 a delegation text becomes a request on an open turn and never o
   assert.equal(runner.emitDelegationRequestIfPresent('s-locked', locked, content), true);
   assert.deepEqual(requested, ['s-open'], 'no request for the locked turn');
   assert.equal(locked.delegationRequestEmitted, false);
+});
+
+// ---------------------------------------------------------------------------
+// Sessions that belong to a cross-user capability
+// ---------------------------------------------------------------------------
+
+const { isCrossUserSession, CROSS_USER_SESSION_MESSAGE } = loadWithElectronStub('../dist-electron/main/services/crossUserSession.js');
+
+test('CR-WSA-007 a Bot private chat or a group task is a cross-user session; the owner\'s own surfaces are not', () => {
+  assert.equal(isCrossUserSession({ sessionType: 'a2a' }), true, 'Bot-to-Bot private chat');
+  assert.equal(isCrossUserSession({ sessionType: 'group_task' }), true, 'group task between several accounts');
+  assert.equal(isCrossUserSession({ sessionType: 'a2a', imChannel: null }), true);
+  for (const session of [
+    { sessionType: 'standard' },
+    { sessionType: 'browser' },
+    { sessionType: 'longterm' },
+    // IM sessions are stored as 'a2a' but are the owner talking to their own Bot.
+    { sessionType: 'a2a', imChannel: 'im:qq:group' },
+    { sessionType: 'a2a', imChannel: 'im:weixin' },
+    {},
+    null,
+    undefined,
+  ]) {
+    assert.equal(isCrossUserSession(session), false, JSON.stringify(session));
+  }
+  assert.equal(typeof CROSS_USER_SESSION_MESSAGE, 'string');
+  assert.ok(CROSS_USER_SESSION_MESSAGE.length > 0);
+});
+
+test('CR-WSA-007 every session read and input surface in main.ts is gated for the App Store client', () => {
+  const mainTs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8');
+
+  /** The source of one `registerIpcHandler('<channel>' …)` registration, up to the next registration. */
+  const handlerSource = (channel) => {
+    const start = mainTs.indexOf(`registerIpcHandler('${channel}'`);
+    assert.ok(start >= 0, `${channel} handler registered`);
+    const end = mainTs.indexOf('registerIpcHandler(', start + 10);
+    return mainTs.slice(start, end < 0 ? undefined : end);
+  };
+
+  // Listing surfaces drop cross-user sessions.
+  for (const channel of ['cowork:session:list', 'cowork:session:listArchived']) {
+    const source = handlerSource(channel);
+    assert.match(source, /isAppStoreInvoke\(event\)/, `${channel} resolves the client profile`);
+    assert.match(source, /isCrossUserSession\(session\)/, `${channel} filters cross-user sessions`);
+    assert.match(source, /async \(event,/, `${channel} handler receives the event`);
+  }
+  // By-id reads, the message page, and Continue refuse them.
+  for (const channel of ['cowork:session:get', 'cowork:session:getMessagesPage']) {
+    const source = handlerSource(channel);
+    assert.match(source, /isAppStoreInvoke\(event\)/, `${channel} resolves the client profile`);
+    assert.match(source, /isCrossUserSession\(/, `${channel} classifies the session`);
+    assert.match(source, /CROSS_USER_SESSION_MESSAGE/, `${channel} answers with the cross-user message`);
+  }
+  const continueSource = handlerSource('cowork:session:continue');
+  assert.match(continueSource, /const crossUserLocked = isAppStoreInvoke\(event\);/);
+  assert.match(continueSource, /if \(crossUserLocked && isCrossUserSession\(session\)\) \{\s*return \{ success: false, error: CROSS_USER_SESSION_MESSAGE \};/);
+  assert.match(continueSource, /\.\.\.\(crossUserLocked \? \{ crossUserLocked: true \} : \{\}\)/);
+  // No gated handler still reads through an unused `_event`.
+  for (const channel of ['cowork:session:list', 'cowork:session:listArchived', 'cowork:session:get', 'cowork:session:getMessagesPage', 'cowork:session:continue']) {
+    assert.doesNotMatch(handlerSource(channel), /\(_event,/, `${channel} receives the event`);
+  }
+  // The turn start is locked, and an A2A chat cannot be started from the App Store shell at all.
+  const start = handlerSource('cowork:session:start');
+  assert.match(start, /const crossUserLocked = isAppStoreInvoke\(event\);/);
+  assert.match(start, /crossUserLocked && options\?\.sessionType === 'a2a'/);
+  assert.match(start, /\.\.\.\(crossUserLocked \? \{ crossUserLocked: true \} : \{\}\),/);
+  // The runtime-input boundary decides the lock from the client, never from the payload.
+  const submit = handlerSource('cowork:session:submitInput');
+  assert.match(submit, /submit\(\{ \.\.\.input, crossUserLocked: isAppStoreInvoke\(event\) \}\)/);
+  // The gateway can classify the session a cowork event carries.
+  assert.match(mainTs, /isCrossUserSessionId: \(sessionId\) => isCrossUserSession\(/);
 });
