@@ -54,6 +54,15 @@ export interface GatewayError {
 // Frame types (C2 "Frames"); every frame carries v: 1.
 // ---------------------------------------------------------------------------
 
+export type GatewayNodeType = 'cloud' | 'desktop';
+
+export interface GatewayCapabilities {
+  revealMnemonic?: boolean;
+  cloudBilling?: boolean;
+  mobilePages?: boolean;
+  pushNotify?: boolean;
+}
+
 export type Welcome = {
   v: 1;
   type: 'welcome';
@@ -63,6 +72,10 @@ export type Welcome = {
   serverTime: number;
   ready: boolean;
   phase: string;
+  /** Additive CR-DESK-001 field; omitted or 'cloud' on cloud tenants. */
+  nodeType?: GatewayNodeType;
+  /** Additive CR-DESK-001 feature flags for capability-gated mobile UI. */
+  capabilities?: GatewayCapabilities;
 };
 
 export type Invoke = {

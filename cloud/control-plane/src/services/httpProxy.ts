@@ -1,28 +1,30 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import type { AppContext } from '../context.js';
 import { writeError, type RequestCtx, type Route } from '../http.js';
 import { resolveSession } from '../routes/auth.js';
 import { triggerWakeHibernatedTenant } from './hibernation.js';
 import { resolveTenantForUser, type TenantLookupResult } from './tenantLookup.js';
+import {
+  extractTokenTargetNodeId,
+  findOwnedActiveDesktopNode,
+  listActiveDesktopNodes,
+} from './nodes.js';
 
 /**
- * HTTP proxy routes (REQ-B-14), all streamed (no full buffering):
+ * HTTP proxy routes (REQ-B-14 + CR-DESK-001 §4.3), all streamed:
  *
- * - `GET /files/{token}` (cookie) → `GET {tenant}/gateway/v1/files/{token}`
- *   with the gateway secret; status/headers/body pipe through and Range
- *   requests work (206). Token validity is the tenant's job: a bad token is
- *   the tenant's 404, passed through unchanged.
- * - `POST /upload?name=` (cookie + Origin) → the tenant upload route with
- *   the secret and the original Content-Type. The 25 MB cap is enforced AT
- *   THE PROXY by counting streamed bytes: over the cap the upstream request
- *   is aborted and the phone gets `413` immediately.
- * - `GET /app/*` (cookie) → the tenant's mobile bundle. No valid cookie, or
- *   the tenant not ready/degraded, → `302 /login` (the client polls /me and
- *   comes back). For /files and /upload a not-ready tenant answers
- *   `503 TENANT_NOT_READY` instead — API clients get JSON they can handle.
- *
- * Upstream connection errors answer `502` with the generic C3 envelope;
- * upstream statuses (404, 415, 507, …) pass through untouched.
+ * - `GET /files/{token}` (cookie) → self-routes via unverified payload `t`
+ *   (`d_...` to DesktopRelayHub after ownership check, else cloud tenant).
+ * - `POST /upload?name=&node=...` (cookie + Origin) → routes `d_...` over
+ *   DesktopRelayHub or cloud tenant HTTP, enforcing the 25 MB cap at the proxy.
+ * - `GET /app/*` (cookie) → serves static `mobileAppBundleDir` directly from
+ *   the control plane for Desktop nodes (and users without a cloud tenant) so
+ *   static assets never traverse residential upload links; cloud-only requests
+ *   continue proxying to the tenant container.
+ * - `GET /pages/*` (cookie) → self-routes via the page token's `t` claim
+ *   (`d_...` to DesktopRelayHub after ownership check, else cloud tenant).
  */
 
 export const UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
@@ -37,6 +39,25 @@ const PASS_HEADERS = [
   'accept-ranges',
   'last-modified',
 ];
+
+const STATIC_APP_CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json; charset=utf-8',
+};
 
 function tenantNotReadyOrError(lookup: TenantLookupResult, reqCtx: RequestCtx): void {
   if (!lookup.ok) {
@@ -83,25 +104,80 @@ async function streamToRes(
   });
 }
 
+function serveStaticMobileAppBundle(app: AppContext, reqCtx: RequestCtx, rest: string): void {
+  const bundleDir = app.config.mobileAppBundleDir;
+  if (!bundleDir || !fs.existsSync(bundleDir)) {
+    writeError(reqCtx.res, 503, 'BUNDLE_UNAVAILABLE', 'static mobile app bundle is not configured');
+    return;
+  }
+  const base = path.resolve(bundleDir);
+  const cleaned = rest.replace(/^\/+/, '');
+  const candidateRel = cleaned.length === 0 ? 'index.html' : cleaned;
+  let file = path.normalize(path.join(base, candidateRel));
+  if (!file.startsWith(base + path.sep) && file !== base) {
+    writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
+    return;
+  }
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    // SPA fallback for extensionless routes inside /app/*
+    if (!path.extname(candidateRel)) {
+      file = path.join(base, 'index.html');
+    }
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
+      return;
+    }
+  }
+  const ext = path.extname(file).toLowerCase();
+  const isHtml = ext === '.html';
+  reqCtx.res.writeHead(200, {
+    'Content-Type': STATIC_APP_CONTENT_TYPES[ext] ?? 'application/octet-stream',
+    'Cache-Control': isHtml ? 'no-cache' : 'public, max-age=31536000, immutable',
+  });
+  fs.createReadStream(file).pipe(reqCtx.res);
+}
+
 async function proxyFile(
   app: AppContext,
   reqCtx: RequestCtx,
   _body: unknown,
   params: Record<string, string>,
 ): Promise<void> {
+  const rawToken = params.token;
+  const targetNodeId = extractTokenTargetNodeId(rawToken);
+  const range = reqCtx.req?.headers.range;
+
+  if (targetNodeId && targetNodeId.startsWith('d_')) {
+    const owned = findOwnedActiveDesktopNode(app, reqCtx.user!.id, targetNodeId);
+    if (!owned) {
+      writeError(reqCtx.res, 404, 'NOT_FOUND', 'file not found');
+      return;
+    }
+    if (!app.desktopRelay) {
+      writeError(reqCtx.res, 503, 'NODE_OFFLINE', 'desktop relay is unavailable');
+      return;
+    }
+    await app.desktopRelay.proxyHttpGet(
+      owned.id,
+      reqCtx,
+      `/gateway/v1/files/${encodeURIComponent(rawToken)}`,
+      typeof range === 'string' ? { Range: range } : {},
+    );
+    return;
+  }
+
   const lookup = await resolveTenantForUser(app, reqCtx.user!.id);
   if (!lookup.ok) {
     tenantNotReadyOrError(lookup, reqCtx);
     return;
   }
   const headers: Record<string, string> = { 'X-IDBots-Gateway-Secret': lookup.resolved.secret };
-  const range = reqCtx.req?.headers.range;
   if (typeof range === 'string') {
     headers.Range = range;
   }
   await streamToRes(
     reqCtx,
-    `${lookup.resolved.baseUrl}/gateway/v1/files/${params.token}`,
+    `${lookup.resolved.baseUrl}/gateway/v1/files/${rawToken}`,
     'GET',
     headers,
   );
@@ -109,13 +185,50 @@ async function proxyFile(
 
 async function proxyUpload(app: AppContext, reqCtx: RequestCtx): Promise<void> {
   const req = reqCtx.req!;
+  const original = new URL(req.url ?? '/upload', 'http://localhost');
+  const requestedNode = original.searchParams.get('node')?.trim() || null;
+
+  if (requestedNode && requestedNode.startsWith('d_')) {
+    const owned = findOwnedActiveDesktopNode(app, reqCtx.user!.id, requestedNode);
+    if (!owned) {
+      writeError(reqCtx.res, 404, 'NOT_FOUND', 'desktop node not found');
+      req.resume();
+      return;
+    }
+    if (!app.desktopRelay) {
+      writeError(reqCtx.res, 503, 'NODE_OFFLINE', 'desktop relay is unavailable');
+      req.resume();
+      return;
+    }
+    const forwardParams = new URLSearchParams(original.searchParams);
+    forwardParams.delete('node');
+    const query = forwardParams.toString();
+    await app.desktopRelay.proxyHttpUpload(
+      owned.id,
+      reqCtx,
+      `/gateway/v1/upload${query ? `?${query}` : ''}`,
+      UPLOAD_LIMIT_BYTES,
+    );
+    return;
+  }
+
+  if (requestedNode && !requestedNode.startsWith('t_')) {
+    writeError(reqCtx.res, 404, 'NOT_FOUND', 'invalid node selector');
+    req.resume();
+    return;
+  }
+
   const lookup = await resolveTenantForUser(app, reqCtx.user!.id);
   if (!lookup.ok) {
     tenantNotReadyOrError(lookup, reqCtx);
     req.resume();
     return;
   }
-  const original = new URL(req.url ?? '/upload', 'http://localhost');
+  if (requestedNode && lookup.resolved.tenant.id !== requestedNode) {
+    writeError(reqCtx.res, 404, 'NOT_FOUND', 'tenant not found');
+    req.resume();
+    return;
+  }
   const target = `${lookup.resolved.baseUrl}/gateway/v1/upload${original.search}`;
 
   await new Promise<void>((resolve) => {
@@ -212,32 +325,40 @@ async function proxyApp(
     redirectToLogin(reqCtx);
     return;
   }
+  const original = new URL(reqCtx.req?.url ?? '/app/', 'http://localhost');
+  const requestedNode = original.searchParams.get('node')?.trim() || null;
+  const rest = params['*'] ?? '';
+
+  // Static /app/* for Desktop nodes (never proxied over residential upload links).
+  if (requestedNode && requestedNode.startsWith('d_')) {
+    const owned = findOwnedActiveDesktopNode(app, session.user.id, requestedNode);
+    if (!owned) {
+      redirectToLogin(reqCtx);
+      return;
+    }
+    serveStaticMobileAppBundle(app, reqCtx, rest);
+    return;
+  }
+
   const lookup = await resolveTenantForUser(app, session.user.id);
   if (!lookup.ok) {
+    // Desktop-only users (no cloud tenant row) also load the static app bundle
+    // directly from the control plane when they have at least one bound desktop.
+    if (lookup.code === 'NO_TENANT' && listActiveDesktopNodes(app, session.user.id).length > 0) {
+      serveStaticMobileAppBundle(app, reqCtx, rest);
+      return;
+    }
     triggerWakeHibernatedTenant(app, session.user.id);
     // Not ready/degraded (or anything else): the client polls /me and returns.
     redirectToLogin(reqCtx);
     return;
   }
-  const original = new URL(reqCtx.req?.url ?? '/app/', 'http://localhost');
-  const rest = params['*'] ?? '';
   const target = `${lookup.resolved.baseUrl}/app/${rest}${original.search}`;
   await streamToRes(reqCtx, target, 'GET', {
     'X-IDBots-Gateway-Secret': lookup.resolved.secret,
   });
 }
 
-/**
- * `GET /pages/*` (cookie) → `GET {tenant}/gateway/v1/pages/*`.
- *
- * Server-mode mobile page hosting (`mobile_open_page`): the bot mints one
- * HMAC-signed page token, the chat card points at `/pages/<token>/`, and this
- * route forwards the page and every asset it loads to the tenant gateway —
- * which re-validates the token on each request and confines every path to
- * the hosted page root. Cookie auth means the page opens in the signed-in
- * in-app browser exactly like `/app/*`; an expired/invalid token is the
- * tenant's own 404, passed through unchanged.
- */
 async function proxyPages(
   app: AppContext,
   reqCtx: RequestCtx,
@@ -249,15 +370,38 @@ async function proxyPages(
     redirectToLogin(reqCtx);
     return;
   }
+  const original = new URL(reqCtx.req?.url ?? '/pages/', 'http://localhost');
+  const rest = params['*'] ?? '';
+  const firstSlash = rest.indexOf('/');
+  const rawToken = firstSlash === -1 ? rest : rest.slice(0, firstSlash);
+  const targetNodeId = extractTokenTargetNodeId(rawToken);
+  const range = reqCtx.req?.headers.range;
+
+  if (targetNodeId && targetNodeId.startsWith('d_')) {
+    const owned = findOwnedActiveDesktopNode(app, session.user.id, targetNodeId);
+    if (!owned) {
+      writeError(reqCtx.res, 404, 'NOT_FOUND', 'page not found');
+      return;
+    }
+    if (!app.desktopRelay) {
+      writeError(reqCtx.res, 503, 'NODE_OFFLINE', 'desktop relay is unavailable');
+      return;
+    }
+    await app.desktopRelay.proxyHttpGet(
+      owned.id,
+      reqCtx,
+      `/gateway/v1/pages/${rest}${original.search}`,
+      typeof range === 'string' ? { Range: range } : {},
+    );
+    return;
+  }
+
   const lookup = await resolveTenantForUser(app, session.user.id);
   if (!lookup.ok) {
     tenantNotReadyOrError(lookup, reqCtx);
     return;
   }
-  const original = new URL(reqCtx.req?.url ?? '/pages/', 'http://localhost');
-  const rest = params['*'] ?? '';
   const headers: Record<string, string> = { 'X-IDBots-Gateway-Secret': lookup.resolved.secret };
-  const range = reqCtx.req?.headers.range;
   if (typeof range === 'string') {
     headers.Range = range;
   }

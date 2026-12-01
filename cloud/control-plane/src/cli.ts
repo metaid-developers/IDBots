@@ -96,6 +96,7 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     alertWebhook: env.CP_ALERT_WEBHOOK ?? null,
     // The CLI never serves HTTP; these are inert defaults.
     loginBundleDir: '',
+    mobileAppBundleDir: null,
     legalDir: '',
     inviteService: {
       baseUrl: null,

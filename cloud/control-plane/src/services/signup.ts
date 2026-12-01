@@ -58,6 +58,8 @@ export interface SignupOk {
   user: UserRow;
   tenant: TenantRow | null;
   isNewUser: boolean;
+  /** True when a new cloud tenant row was just created (new user or desktop-to-cloud upgrade). */
+  tenantCreated?: boolean;
   /** Whether an invite use was consumed by this call. */
   inviteConsumed: boolean;
   /** Whether a redeem code was assigned (false = empty pool, caller warns/alerts). */
@@ -108,7 +110,7 @@ export function countSignupsToday(db: Database.Database, now = Date.now()): numb
   const start = dayStartMs(now);
   const end = start + DAY_MS;
   const row = db
-    .prepare('SELECT COUNT(*) AS n FROM users WHERE created_at >= ? AND created_at < ?')
+    .prepare('SELECT COUNT(*) AS n FROM tenants WHERE created_at >= ? AND created_at < ?')
     .get(start, end) as { n: number };
   return row.n;
 }
@@ -155,14 +157,21 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
     if (existing.status === 'disabled') {
       return { ok: false, code: 'USER_DISABLED', message: 'this account is disabled' };
     }
-    return {
-      ok: true,
-      user: existing,
-      tenant: getTenantByUserId(db, existing.id) ?? null,
-      isNewUser: false,
-      inviteConsumed: false,
-      redeemCodeClaimed: false,
-    };
+    const existingTenant = getTenantByUserId(db, existing.id);
+    if (existingTenant) {
+      return {
+        ok: true,
+        user: existing,
+        tenant: existingTenant,
+        isNewUser: false,
+        tenantCreated: false,
+        inviteConsumed: false,
+        redeemCodeClaimed: false,
+      };
+    }
+    // Desktop-only user activating a cloud tenant for the first time: fall
+    // through to the invite + daily cap checks and attach a new tenant row to
+    // `existing.id` without duplicating the user.
   }
 
   if (isDailySignupCapReached(db, input.dailySignupCap, now)) {
@@ -178,14 +187,21 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
 
   if (input.externalInviteGrant) {
     const ext = input.externalInviteGrant;
-    const userId = ext.userId;
+    const userId = existing ? existing.id : ext.userId;
     const tenantId = ext.tenantId;
     const secret = newGatewaySecret();
 
-    db.prepare(
-      `INSERT INTO users (id, phone_e164, display_name, locale, status, invite_code, created_at)
-       VALUES (?, ?, ?, ?, 'active', ?, ?)`,
-    ).run(userId, input.phone, displayName, locale, ext.code, now);
+    if (existing) {
+      db.prepare('UPDATE users SET invite_code = COALESCE(invite_code, ?) WHERE id = ?').run(
+        ext.code,
+        userId,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO users (id, phone_e164, display_name, locale, status, invite_code, created_at)
+         VALUES (?, ?, ?, ?, 'active', ?, ?)`,
+      ).run(userId, input.phone, displayName, locale, ext.code, now);
+    }
 
     db.prepare(
       `INSERT INTO tenants (
@@ -238,7 +254,8 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
       ok: true,
       user,
       tenant,
-      isNewUser: true,
+      isNewUser: !existing,
+      tenantCreated: true,
       inviteConsumed: true,
       redeemCodeClaimed: false,
     };
@@ -260,7 +277,7 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
     return { ok: false, code: 'INVITE_EXHAUSTED', message: 'invite code has no uses left' };
   }
 
-  const userId = newUserId();
+  const userId = existing ? existing.id : newUserId();
   const tenantId = newTenantId();
 
   // Spend the invite use before writing anything else; a guarded failure here
@@ -273,10 +290,17 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
     return { ok: false, code: 'INVITE_EXHAUSTED', message: 'invite code has no uses left' };
   }
 
-  db.prepare(
-    `INSERT INTO users (id, phone_e164, display_name, locale, status, invite_code, created_at)
-     VALUES (?, ?, ?, ?, 'active', ?, ?)`,
-  ).run(userId, input.phone, displayName, locale, invite.code, now);
+  if (existing) {
+    db.prepare('UPDATE users SET invite_code = COALESCE(invite_code, ?) WHERE id = ?').run(
+      invite.code,
+      userId,
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO users (id, phone_e164, display_name, locale, status, invite_code, created_at)
+       VALUES (?, ?, ?, ?, 'active', ?, ?)`,
+    ).run(userId, input.phone, displayName, locale, invite.code, now);
+  }
 
   let redeemCodeClaimed = false;
   if (invite.with_redeem === 1) {
@@ -319,7 +343,15 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
 
   const user = getUserByPhone(db, input.phone) as UserRow;
   const tenant = getTenantByUserId(db, userId) as TenantRow;
-  return { ok: true, user, tenant, isNewUser: true, inviteConsumed: true, redeemCodeClaimed };
+  return {
+    ok: true,
+    user,
+    tenant,
+    isNewUser: !existing,
+    tenantCreated: true,
+    inviteConsumed: true,
+    redeemCodeClaimed,
+  };
 }
 
 /** Run the whole sign-up decision in a single transaction. */

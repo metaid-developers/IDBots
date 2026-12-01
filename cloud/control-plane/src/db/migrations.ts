@@ -430,6 +430,55 @@ function migration11(db: Database.Database): void {
   `);
 }
 
+/**
+ * Migration 12 (CR-DESK-001 — Mobile-to-Desktop remote nodes):
+ * - Create `desktop_nodes` table (0..N bound Desktop IDBots per user).
+ * - Expand `sms_codes.purpose` CHECK constraint to include `'desktop_bind'`
+ *   while preserving all existing rows and IDs intact.
+ */
+function migration12(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE desktop_nodes (
+      id                  TEXT PRIMARY KEY,
+      user_id             TEXT NOT NULL REFERENCES users(id),
+      device_name         TEXT NOT NULL,
+      platform            TEXT NOT NULL CHECK (platform IN ('darwin', 'win32', 'linux')),
+      device_token_hash   TEXT NOT NULL UNIQUE,
+      gateway_secret_enc  TEXT NOT NULL,
+      status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+      app_version         TEXT,
+      contract_version    TEXT,
+      capabilities_json   TEXT,
+      created_at          INTEGER NOT NULL,
+      last_seen_at        INTEGER,
+      revoked_at          INTEGER
+    );
+    CREATE INDEX idx_desktop_nodes_user_id ON desktop_nodes(user_id);
+
+    CREATE TABLE sms_codes_v2 (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      phone_e164  TEXT NOT NULL,
+      purpose     TEXT NOT NULL CHECK (purpose IN ('login', 'reverify', 'desktop_bind')),
+      code_hash   TEXT NOT NULL,
+      attempts    INTEGER NOT NULL DEFAULT 0,
+      expires_at  INTEGER NOT NULL,
+      consumed_at INTEGER,
+      ip          TEXT,
+      created_at  INTEGER NOT NULL
+    );
+    INSERT INTO sms_codes_v2 (
+      id, phone_e164, purpose, code_hash, attempts, expires_at, consumed_at, ip, created_at
+    )
+    SELECT
+      id, phone_e164, purpose, code_hash, attempts, expires_at, consumed_at, ip, created_at
+    FROM sms_codes;
+    DROP TABLE sms_codes;
+    ALTER TABLE sms_codes_v2 RENAME TO sms_codes;
+    CREATE INDEX idx_sms_codes_phone_created ON sms_codes(phone_e164, created_at);
+    CREATE INDEX idx_sms_codes_ip_created ON sms_codes(ip, created_at);
+  `);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'initial-schema', up: migration1 },
   { version: 2, name: 'asr-usage', up: migration2 },
@@ -442,4 +491,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 9, name: 'persistent-rollout-jobs', up: migration9 },
   { version: 10, name: 'admin-rbac-mfa-approvals', up: migration10 },
   { version: 11, name: 'host-agent-identity', up: migration11 },
+  { version: 12, name: 'desktop-remote-nodes', up: migration12 },
 ];

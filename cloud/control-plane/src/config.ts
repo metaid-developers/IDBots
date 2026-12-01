@@ -85,6 +85,12 @@ export interface ControlPlaneConfig {
    */
   loginBundleDir: string;
   /**
+   * Optional directory with the pre-built static mobile app bundle (`dist-mobile/`)
+   * served at `/app/*` for Desktop nodes (and users without a cloud tenant) so
+   * static assets are never proxied over residential upload links (CR-DESK-001).
+   */
+  mobileAppBundleDir: string | null;
+  /**
    * Directory with static legal HTML documents (`terms.html`, `privacy.html`,
    * `custody.html`, `support.html`) served at `/terms`, `/privacy`, `/custody`,
    * `/support`, and `/disclosure` when reached directly at the control plane.
@@ -158,6 +164,14 @@ function defaultLoginBundleDir(): string {
     return repoRootBundle;
   }
   return path.join(PACKAGE_ROOT, 'static-login');
+}
+
+function defaultMobileAppBundleDir(): string | null {
+  const repoRootBundle = path.resolve(PACKAGE_ROOT, '..', '..', 'dist-mobile');
+  if (fs.existsSync(repoRootBundle)) {
+    return repoRootBundle;
+  }
+  return null;
 }
 
 function defaultLegalDir(): string {
@@ -388,6 +402,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     fakeSmsNumbers,
     alertWebhook: env.CP_ALERT_WEBHOOK ?? null,
     loginBundleDir: env.CP_LOGIN_BUNDLE_DIR ?? defaultLoginBundleDir(),
+    mobileAppBundleDir: env.CP_MOBILE_APP_BUNDLE_DIR?.trim() || defaultMobileAppBundleDir(),
     legalDir: env.CP_LEGAL_DIR ?? defaultLegalDir(),
     inviteService,
     dailySignupCap,

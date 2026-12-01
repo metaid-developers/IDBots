@@ -10,8 +10,9 @@ import {
 } from '../http.js';
 import { maskPhone, sha256Hex } from '../crypto.js';
 import { checkPhoneLock, checkSmsSend, incrementCodeAttempts } from '../rateLimit.js';
-import { generateSmsCode, hashSmsCode } from '../sms.js';
+import { generateSmsCode, hashSmsCode, type SmsPurpose } from '../sms.js';
 import { isDailySignupCapReached, signup } from '../services/signup.js';
+import { listActiveDesktopNodes, listUserNodes } from '../services/nodes.js';
 import {
   consumePartnerInvite,
   fetchInvitePublicPreview,
@@ -148,9 +149,9 @@ export function tenantShape(tenant: TenantRow | null | undefined): {
   appVersion: string | null;
   contractVersion: string | null;
   error: string | null;
-} {
+} | null {
   if (!tenant) {
-    return { status: 'provisioning', phase: null, appVersion: null, contractVersion: null, error: null };
+    return null;
   }
   const booting = tenant.status === 'booting' || tenant.status === 'onboarding';
   return {
@@ -178,7 +179,7 @@ export async function issueSmsCode(
   app: AppContext,
   reqCtx: RequestCtx,
   phone: string,
-  purpose: 'login' | 'reverify',
+  purpose: SmsPurpose,
 ): Promise<boolean> {
   const now = Date.now();
   const check = checkSmsSend(app.db, { phone, ip: reqCtx.ip, now });
@@ -225,7 +226,7 @@ export async function issueSmsCode(
 function verifySmsCode(
   app: AppContext,
   phone: string,
-  purpose: 'login' | 'reverify',
+  purpose: SmsPurpose,
   code: string,
   consume: boolean,
 ): void {
@@ -260,7 +261,7 @@ function verifySmsCode(
 export function validateSmsCode(
   app: AppContext,
   phone: string,
-  purpose: 'login' | 'reverify',
+  purpose: SmsPurpose,
   code: string,
 ): void {
   verifySmsCode(app, phone, purpose, code, false);
@@ -269,7 +270,7 @@ export function validateSmsCode(
 export function consumeSmsCode(
   app: AppContext,
   phone: string,
-  purpose: 'login' | 'reverify',
+  purpose: SmsPurpose,
   code: string,
 ): void {
   verifySmsCode(app, phone, purpose, code, true);
@@ -347,10 +348,21 @@ async function invitePreview(app: AppContext, reqCtx: RequestCtx): Promise<void>
   writeJson(reqCtx.res, 200, previewLocalInvite(app, rawCode, localCapFull));
 }
 
+function parseLoginMode(raw: string | null): 'cloud' | 'desktop' {
+  if (raw === null || raw === '' || raw === 'cloud') {
+    return 'cloud';
+  }
+  if (raw === 'desktop') {
+    return 'desktop';
+  }
+  throw new HttpError(400, 'INVALID_ARGS', 'mode must be "cloud" or "desktop"');
+}
+
 async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Promise<void> {
   const phone = requireStringField(body, 'phone');
   const purpose = requireStringField(body, 'purpose');
   const inviteCode = optionalStringField(body, 'inviteCode');
+  const mode = parseLoginMode(optionalStringField(body, 'mode'));
   if (purpose !== LOGIN_PURPOSE) {
     throw new HttpError(400, 'INVALID_PURPOSE', `purpose must be "${LOGIN_PURPOSE}"`);
   }
@@ -365,26 +377,32 @@ async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Prom
     throw new HttpError(403, 'USER_DISABLED', 'this account is disabled');
   }
 
-  // Pre-validate invite + daily cap BEFORE sending SMS for unknown phones.
-  if (!existing) {
-    if (isDailySignupCapReached(app.db, app.config.dailySignupCap)) {
-      throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
-    }
-    if (app.config.inviteService.baseUrl) {
-      if (!inviteCode?.trim()) {
-        throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
+  // Desktop-only login never requires an invite code or counts toward cloud
+  // capacity limits (CR-DESK-001 §4.2).
+  if (mode === 'cloud') {
+    const existingTenant = existing ? getTenantByUserId(app, existing.id) : undefined;
+    // Pre-validate invite + daily cap BEFORE sending SMS for unknown phones or
+    // desktop-only accounts activating a cloud tenant for the first time.
+    if (!existing || !existingTenant) {
+      if (isDailySignupCapReached(app.db, app.config.dailySignupCap)) {
+        throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
       }
-      const precheck = await precheckPartnerInvite(app.config, inviteCode);
-      if (!precheck.allowed) {
-        throw mapInviteReasonToHttpError(precheck.reasonCode);
-      }
-    } else if (inviteCode !== null) {
-      if (!inviteCode.trim()) {
-        throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
-      }
-      const localPreview = previewLocalInvite(app, inviteCode, false);
-      if (!localPreview.valid) {
-        throw mapInviteReasonToHttpError(localPreview.reasonCode);
+      if (app.config.inviteService.baseUrl) {
+        if (!inviteCode?.trim()) {
+          throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
+        }
+        const precheck = await precheckPartnerInvite(app.config, inviteCode);
+        if (!precheck.allowed) {
+          throw mapInviteReasonToHttpError(precheck.reasonCode);
+        }
+      } else if (inviteCode !== null) {
+        if (!inviteCode.trim()) {
+          throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
+        }
+        const localPreview = previewLocalInvite(app, inviteCode, false);
+        if (!localPreview.valid) {
+          throw mapInviteReasonToHttpError(localPreview.reasonCode);
+        }
       }
     }
   }
@@ -398,6 +416,7 @@ async function smsVerify(app: AppContext, reqCtx: RequestCtx, body: unknown): Pr
   const code = requireStringField(body, 'code');
   const inviteCode = optionalStringField(body, 'inviteCode');
   const displayName = optionalStringField(body, 'displayName');
+  const mode = parseLoginMode(optionalStringField(body, 'mode'));
   if (!PHONE_RE.test(phone)) {
     throw new HttpError(400, 'INVALID_PHONE', `expected a mainland China number like +861xxxxxxxxxx`);
   }
@@ -421,109 +440,130 @@ async function smsVerify(app: AppContext, reqCtx: RequestCtx, body: unknown): Pr
   let user: UserRow;
   let tenant: TenantRow | null | undefined;
   let isNewUser = false;
-  if (existing) {
-    if (existing.status !== 'active') {
+
+  if (mode === 'desktop') {
+    if (existing && existing.status !== 'active') {
       throw new HttpError(403, 'USER_DISABLED', 'this account is disabled');
+    }
+    const activeDesktops = existing ? listActiveDesktopNodes(app, existing.id) : [];
+    if (!existing || activeDesktops.length === 0) {
+      throw new HttpError(
+        404,
+        'NO_DESKTOP_BOUND',
+        'no Desktop IDBots is bound to this phone number; bind your phone on Desktop first',
+      );
     }
     user = existing;
     tenant = getTenantByUserId(app, existing.id);
-    if (isHibernatedTrialTenant(app.db, existing.id, tenant)) {
-      triggerWakeHibernatedTenant(app, existing.id, now);
-      tenant = getTenantByUserId(app, existing.id);
-    } else if (tenant && isRecoverableProvisionFailure(tenant)) {
-      triggerRetryFailedProvisioning(app, tenant.id, { source: 'sms_verify', now });
-      tenant = getTenantByUserId(app, existing.id);
-    }
   } else {
-    const host = app.db.prepare('SELECT id FROM hosts ORDER BY rowid LIMIT 1').get() as
-      | { id: string }
-      | undefined;
-
-    if (isDailySignupCapReached(app.db, app.config.dailySignupCap, now)) {
-      throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+    if (existing && existing.status !== 'active') {
+      throw new HttpError(403, 'USER_DISABLED', 'this account is disabled');
     }
-
-    if (app.config.inviteService.baseUrl) {
-      if (!inviteCode?.trim()) {
-        throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
+    const existingTenant = existing ? getTenantByUserId(app, existing.id) : undefined;
+    if (existing && existingTenant) {
+      user = existing;
+      tenant = existingTenant;
+      if (isHibernatedTrialTenant(app.db, existing.id, tenant)) {
+        triggerWakeHibernatedTenant(app, existing.id, now);
+        tenant = getTenantByUserId(app, existing.id);
+      } else if (tenant && isRecoverableProvisionFailure(tenant)) {
+        triggerRetryFailedProvisioning(app, tenant.id, { source: 'sms_verify', now });
+        tenant = getTenantByUserId(app, existing.id);
       }
-      const preUserId = newUserId();
-      const preTenantId = newTenantId();
-      const consumed = await consumePartnerInvite(app.config, {
-        code: inviteCode,
-        cpUserId: preUserId,
-        cpTenantId: preTenantId,
-        phoneMasked: maskPhone(phone),
-      });
-      if (!consumed.allowed) {
-        throw mapInviteReasonToHttpError(consumed.reasonCode);
-      }
-      const result = signup(app.db, {
-        phone,
-        displayName,
-        locale: 'zh',
-        inviteCode: consumed.code,
-        now,
-        tenantDefaults: {
-          hostId: host?.id ?? 'host-unknown',
-          tenantImage: app.config.tenantImage,
-        },
-        masterKey: app.config.masterKey,
-        dailySignupCap: app.config.dailySignupCap,
-        externalInviteGrant: {
-          userId: preUserId,
-          tenantId: preTenantId,
-          code: consumed.code,
-          redemptionId: consumed.redemptionId ?? null,
-          grantTicket: consumed.grantTicket ?? null,
-          planId: consumed.planId || 'me_pro',
-          planName: consumed.planName ?? null,
-          planNameEn: consumed.planNameEn ?? null,
-          periodDays: consumed.periodDays || 14,
-        },
-      });
-      if (!result.ok) {
-        if (result.code === 'INVITE_DAILY_CAP_FULL') {
-          throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
-        }
-        throw new HttpError(403, result.code, result.message);
-      }
-      user = result.user;
-      tenant = result.tenant;
-      isNewUser = result.isNewUser;
     } else {
-      const result = signup(app.db, {
-        phone,
-        displayName,
-        locale: 'zh',
-        inviteCode,
-        now,
-        tenantDefaults: {
-          hostId: host?.id ?? 'host-unknown',
-          tenantImage: app.config.tenantImage,
-        },
-        masterKey: app.config.masterKey,
-        dailySignupCap: app.config.dailySignupCap,
-      });
-      if (!result.ok) {
-        if (result.code === 'INVITE_DAILY_CAP_FULL') {
-          throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
-        }
-        throw new HttpError(403, result.code, result.message);
-      }
-      user = result.user;
-      tenant = result.tenant;
-      isNewUser = result.isNewUser;
-    }
+      const host = app.db.prepare('SELECT id FROM hosts ORDER BY rowid LIMIT 1').get() as
+        | { id: string }
+        | undefined;
 
-    if (isNewUser && tenant) {
-      const newTenantId = tenant.id;
-      void provisionTenant(app, newTenantId).catch((err: unknown) => {
-        const message = `provisioning failed: ${err instanceof Error ? err.message : String(err)}`;
-        reqCtx.log('error', 'provisioning failed unexpectedly', { tenantId: newTenantId, error: message });
-        markFailed(app, newTenantId, message);
-        void sendAlert(app.config, `tenant ${newTenantId}: ${message}`);
-      });
+      if (isDailySignupCapReached(app.db, app.config.dailySignupCap, now)) {
+        throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+      }
+
+      let tenantCreated = false;
+      if (app.config.inviteService.baseUrl) {
+        if (!inviteCode?.trim()) {
+          throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
+        }
+        const preUserId = existing ? existing.id : newUserId();
+        const preTenantId = newTenantId();
+        const consumed = await consumePartnerInvite(app.config, {
+          code: inviteCode,
+          cpUserId: preUserId,
+          cpTenantId: preTenantId,
+          phoneMasked: maskPhone(phone),
+        });
+        if (!consumed.allowed) {
+          throw mapInviteReasonToHttpError(consumed.reasonCode);
+        }
+        const result = signup(app.db, {
+          phone,
+          displayName,
+          locale: 'zh',
+          inviteCode: consumed.code,
+          now,
+          tenantDefaults: {
+            hostId: host?.id ?? 'host-unknown',
+            tenantImage: app.config.tenantImage,
+          },
+          masterKey: app.config.masterKey,
+          dailySignupCap: app.config.dailySignupCap,
+          externalInviteGrant: {
+            userId: preUserId,
+            tenantId: preTenantId,
+            code: consumed.code,
+            redemptionId: consumed.redemptionId ?? null,
+            grantTicket: consumed.grantTicket ?? null,
+            planId: consumed.planId || 'me_pro',
+            planName: consumed.planName ?? null,
+            planNameEn: consumed.planNameEn ?? null,
+            periodDays: consumed.periodDays || 14,
+          },
+        });
+        if (!result.ok) {
+          if (result.code === 'INVITE_DAILY_CAP_FULL') {
+            throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+          }
+          throw new HttpError(403, result.code, result.message);
+        }
+        user = result.user;
+        tenant = result.tenant;
+        isNewUser = result.isNewUser;
+        tenantCreated = Boolean(result.tenantCreated ?? result.isNewUser);
+      } else {
+        const result = signup(app.db, {
+          phone,
+          displayName,
+          locale: 'zh',
+          inviteCode,
+          now,
+          tenantDefaults: {
+            hostId: host?.id ?? 'host-unknown',
+            tenantImage: app.config.tenantImage,
+          },
+          masterKey: app.config.masterKey,
+          dailySignupCap: app.config.dailySignupCap,
+        });
+        if (!result.ok) {
+          if (result.code === 'INVITE_DAILY_CAP_FULL') {
+            throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+          }
+          throw new HttpError(403, result.code, result.message);
+        }
+        user = result.user;
+        tenant = result.tenant;
+        isNewUser = result.isNewUser;
+        tenantCreated = Boolean(result.tenantCreated ?? result.isNewUser);
+      }
+
+      if (tenantCreated && tenant) {
+        const createdTenantId = tenant.id;
+        void provisionTenant(app, createdTenantId).catch((err: unknown) => {
+          const message = `provisioning failed: ${err instanceof Error ? err.message : String(err)}`;
+          reqCtx.log('error', 'provisioning failed unexpectedly', { tenantId: createdTenantId, error: message });
+          markFailed(app, createdTenantId, message);
+          void sendAlert(app.config, `tenant ${createdTenantId}: ${message}`);
+        });
+      }
     }
   }
 
@@ -545,8 +585,12 @@ async function smsVerify(app: AppContext, reqCtx: RequestCtx, body: unknown): Pr
       reqCtx.ip,
     );
   reqCtx.res.setHeader('Set-Cookie', serializeSessionCookie(token, now));
-  reqCtx.log('info', 'login', { userId: user.id, phone: maskPhone(phone), isNewUser });
-  writeJson(reqCtx.res, 200, { user: publicUser(user), tenant: tenantShape(tenant) });
+  reqCtx.log('info', 'login', { userId: user.id, phone: maskPhone(phone), isNewUser, mode });
+  writeJson(reqCtx.res, 200, {
+    user: publicUser(user),
+    tenant: tenantShape(tenant),
+    nodes: listUserNodes(app, user.id),
+  });
 }
 
 async function me(app: AppContext, reqCtx: RequestCtx): Promise<void> {
@@ -562,7 +606,11 @@ async function me(app: AppContext, reqCtx: RequestCtx): Promise<void> {
     });
     tenant = getTenantByUserId(app, reqCtx.user!.id);
   }
-  writeJson(reqCtx.res, 200, { user: publicUser(reqCtx.user!), tenant: tenantShape(tenant) });
+  writeJson(reqCtx.res, 200, {
+    user: publicUser(reqCtx.user!),
+    tenant: tenantShape(tenant),
+    nodes: listUserNodes(app, reqCtx.user!.id),
+  });
 }
 
 async function logout(app: AppContext, reqCtx: RequestCtx): Promise<void> {
