@@ -48,8 +48,8 @@ test('the v0 migration opens only temp files for writing and fsyncs before renam
   assert.ok(writeTargets.length >= 2, 'both the migration stage and the rollback stage open a temp file');
   assert.deepEqual([...new Set(writeTargets)], ['tmp'], 'no session artifact is ever opened for in-place writing');
 
-  const stageStart = migration.indexOf('const tmp = path.join(dir,');
-  const stageEnd = migration.indexOf('renamed.push({ dir })');
+  const stageStart = migration.indexOf('const tmp = `${zstdPath}.migrating-');
+  const stageEnd = migration.indexOf('renamed.push({ plainPath, zstdPath })');
   assert.ok(stageStart > 0 && stageEnd > stageStart, 'the migration stage block is locatable');
   const stage = migration.slice(stageStart, stageEnd);
   const writeAt = stage.indexOf('await handle.writeFile(compressed)');
