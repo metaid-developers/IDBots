@@ -604,7 +604,7 @@ import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
 import { NotificationStore } from './notificationStore';
-import { NotificationService } from './services/notificationService';
+import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
   buildDecisionEnqueuedCopy,
   buildLongTermTaskCopy,
@@ -7293,6 +7293,22 @@ const getDreamStore = (): DreamStore => {
   }
   return dreamStore;
 };
+
+/**
+ * CR-WSA-007: cross-user classification of a cowork session, decided on the
+ * full row — an IM session is stored as 'a2a' but carries its channel and is
+ * the owner's own Bot. Shared by the gateway event filter and notifications.
+ */
+const isCrossUserSessionId = (sessionId: string): boolean => {
+  const coworkStoreInstance = getCoworkStore();
+  return isCrossUserSession(
+    coworkStoreInstance.getSessionWithoutMessages(sessionId) ?? coworkStoreInstance.getSessionMetadata(sessionId),
+  );
+};
+
+// A notification about a cross-user conversation is flagged on its target so
+// the control plane keeps the push off iOS devices.
+setCrossUserSessionClassifier(isCrossUserSessionId);
 
 const getNotificationService = (): NotificationService => {
   if (!notificationService) {
@@ -25804,11 +25820,8 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
           getWorkspaceRoot: () => getCoworkStore().getConfig().workingDirectory,
           revealUserMnemonic: revealUserMnemonicCore,
           revealMetabotMnemonic: revealUserMnemonicCore,
-          // CR-WSA-007: decided on the full session row — an IM session is stored
-          // as 'a2a' but carries its channel and is the owner's own Bot.
-          isCrossUserSessionId: (sessionId) => isCrossUserSession(
-            getCoworkStore().getSessionWithoutMessages(sessionId) ?? getCoworkStore().getSessionMetadata(sessionId),
-          ),
+          // CR-WSA-007: a cowork event about a cross-user session never reaches an App Store socket.
+          isCrossUserSessionId,
         });
         const gatewayHost = isServerMode() ? '0.0.0.0' : '127.0.0.1';
         startupLog(`gateway listening on ${gatewayHost}:${gatewayHandle.port}`);

@@ -301,8 +301,56 @@ test('CR-WSA-007 every session read and input surface in main.ts is gated for th
   // The runtime-input boundary decides the lock from the client, never from the payload.
   const submit = handlerSource('cowork:session:submitInput');
   assert.match(submit, /submit\(\{ \.\.\.input, crossUserLocked: isAppStoreInvoke\(event\) \}\)/);
-  // The gateway can classify the session a cowork event carries.
-  assert.match(mainTs, /isCrossUserSessionId: \(sessionId\) => isCrossUserSession\(/);
+  // One classifier serves the gateway event filter and the notifications.
+  assert.match(mainTs, /const isCrossUserSessionId = \(sessionId: string\): boolean => \{[\s\S]*?isCrossUserSession\(\s*coworkStoreInstance\.getSessionWithoutMessages\(sessionId\) \?\? coworkStoreInstance\.getSessionMetadata\(sessionId\),\s*\);\s*\};/);
+  assert.match(mainTs, /revealMetabotMnemonic: revealUserMnemonicCore,\s*\/\/ CR-WSA-007:[^\n]*\n\s*isCrossUserSessionId,\s*\}\);/);
+  assert.match(mainTs, /setCrossUserSessionClassifier\(isCrossUserSessionId\);/);
+});
+
+test('CR-WSA-007 a session notification about a cross-user conversation carries the flag on its target, and nothing else does', () => {
+  const { NotificationService, setCrossUserSessionClassifier } =
+    loadWithElectronStub('../dist-electron/main/services/notificationService.js');
+  const recorded = [];
+  const service = new NotificationService({ record: (input) => { recorded.push(input); return true; } }, () => {});
+  const targets = () => recorded.map((input) => input.target);
+  const terminal = (sessionId) => ({ sessionId, terminalMarker: 1, outcome: 'completed', title: 'A conversation', metabotId: null });
+  const permission = (sessionId) => ({ sessionId, requestId: `req-${sessionId}`, metabotId: null });
+  const followUp = (sessionId) => ({ followUpId: `f-${sessionId}`, tier: 'inform', title: 'Update', body: 'Body', metabotId: null, sessionId });
+
+  try {
+    setCrossUserSessionClassifier((sessionId) => sessionId === 's-a2a');
+    assert.equal(service.recordCoworkTerminal(terminal('s-a2a')), true);
+    assert.equal(service.recordPermissionRequired(permission('s-a2a')), true);
+    assert.equal(service.recordProactiveFollowUp(followUp('s-a2a')), true);
+    assert.deepEqual(targets(), [
+      { kind: 'session', sessionId: 's-a2a', crossUser: true },
+      { kind: 'session', sessionId: 's-a2a', crossUser: true },
+      { kind: 'session', sessionId: 's-a2a', crossUser: true },
+    ]);
+
+    // The owner's own conversation is flagged nowhere — not even with an undefined key.
+    recorded.length = 0;
+    service.recordCoworkTerminal(terminal('s-mine'));
+    service.recordPermissionRequired(permission('s-mine'));
+    service.recordProactiveFollowUp(followUp('s-mine'));
+    for (const target of targets()) {
+      assert.deepEqual(target, { kind: 'session', sessionId: 's-mine' });
+      assert.equal(Object.hasOwn(target, 'crossUser'), false);
+    }
+
+    // A failing lookup never blocks the notification; it is simply not flagged.
+    setCrossUserSessionClassifier(() => { throw new Error('store unavailable'); });
+    recorded.length = 0;
+    assert.equal(service.recordCoworkTerminal(terminal('s-a2a')), true);
+    assert.equal(Object.hasOwn(targets()[0], 'crossUser'), false);
+  } finally {
+    setCrossUserSessionClassifier(null);
+  }
+
+  // Without a classifier nothing is flagged (hosts that never wire it).
+  recorded.length = 0;
+  service.recordCoworkTerminal(terminal('s-a2a'));
+  assert.deepEqual(targets(), [{ kind: 'session', sessionId: 's-a2a' }]);
 });
 
 // ---------------------------------------------------------------------------

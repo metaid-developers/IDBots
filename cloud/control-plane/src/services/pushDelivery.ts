@@ -101,14 +101,17 @@ export class PushDeliveryService {
     const tenant = this.db.prepare('SELECT user_id FROM tenants WHERE id = ?').get(tenantId) as { user_id: string } | undefined;
     if (!tenant) throw new Error('TENANT_NOT_FOUND');
     const existing = this.db.prepare('SELECT COUNT(*) AS count FROM push_deliveries WHERE event_id = ?').get(event.eventId) as { count: number };
-    const devices = this.db.prepare(`
-      SELECT d.device_id FROM user_devices d
+    const devices = (this.db.prepare(`
+      SELECT d.device_id, d.platform FROM user_devices d
       LEFT JOIN notification_preferences p ON p.user_id = d.user_id
       WHERE d.user_id = ? AND d.enabled = 1
         AND COALESCE(p.enabled, 1) = 1
         AND CASE ? WHEN 'work' THEN COALESCE(p.work, 1) WHEN 'action' THEN COALESCE(p.action, 1)
           WHEN 'report' THEN COALESCE(p.report, 1) ELSE COALESCE(p.system, 1) END = 1
-    `).all(tenant.user_id, event.category) as Array<{ device_id: string }>;
+    `).all(tenant.user_id, event.category) as Array<{ device_id: string; platform: string }>)
+      // CR-WSA-007: the iOS app does not show cross-user conversations, so a
+      // push about one would open nothing. Other platforms keep the push.
+      .filter((device) => !(event.crossUser === true && device.platform === 'ios'));
     const now = this.now();
     this.db.transaction(() => {
       for (const device of devices) {

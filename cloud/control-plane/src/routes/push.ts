@@ -75,6 +75,10 @@ function notificationEvent(body: unknown): AgentPushEvent {
   }
   const priority = stringField(body, 'priority', 20);
   if (priority !== 'normal' && priority !== 'high') throw new HttpError(400, 'INVALID_BODY', 'unknown notification priority');
+  // CR-WSA-007: the tenant flags a notification about a cross-user conversation
+  // on its navigation target; the delivery service keeps it off iOS devices.
+  const target = (body as { target?: { crossUser?: unknown } } | null)?.target;
+  const crossUser = !!target && typeof target === 'object' && target.crossUser === true;
   return {
     eventId: stringField(body, 'eventId', 200),
     type: stringField(body, 'type', 80),
@@ -82,6 +86,7 @@ function notificationEvent(body: unknown): AgentPushEvent {
     title: stringField(body, 'title', 200),
     body: stringField(body, 'body', 500),
     priority,
+    ...(crossUser ? { crossUser: true } : {}),
   };
 }
 

@@ -8,6 +8,11 @@ export interface AgentPushEvent {
   title: string;
   body: string;
   priority: 'normal' | 'high';
+  /**
+   * CR-WSA-007: the notification is about a cross-user conversation (Bot
+   * private chat, group task). It is not delivered to iOS devices.
+   */
+  crossUser?: boolean;
 }
 
 export class PushProviderError extends Error {
