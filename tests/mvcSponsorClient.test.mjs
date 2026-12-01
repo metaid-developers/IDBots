@@ -602,6 +602,7 @@ test('sponsor signing honours an explicit 236 coin-type path (legacy-imported wa
   // User inputs owned by the 236 address must be unlocked with the 236 key.
   const legacyUtxo = { ...TEST_UTXO, address: legacyAddress };
   const tx = new mvc.Transaction();
+  tx.version = 10;
   tx.addInput(new mvc.Transaction.Input.PublicKeyHash({
     output: new mvc.Transaction.Output({ script: mvc.Script.buildPublicKeyHashOut(legacyAddress), satoshis: legacyUtxo.satoshis }),
     prevTxId: legacyUtxo.txId,
@@ -650,6 +651,26 @@ test('signMvcPreparedUserInputs unlocks only the user-owned inputs', async () =>
     }),
     /Missing user-owned MVC UTXO descriptor/,
   );
+});
+
+test('signMvcPreparedUserInputs rejects prepared transactions below MVC version 10', async () => {
+  const preparedTxHex = buildPreparedTxHex();
+  assert.equal(new mvc.Transaction(preparedTxHex).version, 10);
+
+  for (const badVersionHex of ['02000000', 'ffffffff']) {
+    const badPreparedTxHex = `${badVersionHex}${preparedTxHex.slice(8)}`;
+    await assert.rejects(
+      signMvcPreparedUserInputs({
+        mnemonic: MNEMONIC,
+        walletPath: WALLET_PATH,
+        mvcAddress: MVC_ADDRESS,
+        preparedTxHex: badPreparedTxHex,
+        userInputs: [TEST_UTXO],
+        userInputIndexes: [0],
+      }),
+      /Unsupported MVC transaction version/,
+    );
+  }
 });
 
 test('estimation helpers size op-return scripts and base transactions', () => {
