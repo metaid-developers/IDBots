@@ -304,3 +304,177 @@ test('CR-WSA-007 every session read and input surface in main.ts is gated for th
   // The gateway can classify the session a cowork event carries.
   assert.match(mainTs, /isCrossUserSessionId: \(sessionId\) => isCrossUserSession\(/);
 });
+
+// ---------------------------------------------------------------------------
+// Skills and the local RPC
+// ---------------------------------------------------------------------------
+
+test("CR-WSA-007 the cross-user skill list names bundled skills, and the owner's own skills stay", () => {
+  for (const id of registry.CROSS_USER_SKILL_IDS) {
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'SKILLs', id, 'SKILL.md')), `${id} is a bundled skill`);
+    assert.equal(registry.isCrossUserSkill(id), true, id);
+    assert.equal(registry.isCrossUserSkill(id.toUpperCase()), true, `${id} matches case-insensitively`);
+  }
+  assert.equal(registry.isCrossUserSkill('metabotgrouptask'), true, 'hyphen-less spelling still matches');
+  for (const id of [
+    'scheduled-task',
+    'long-term-task',
+    'long-term-task-exec',
+    'team-builder',
+    'metabot-create-wiki',
+    'web-search',
+    'weather',
+    'docx',
+    'seedream',
+  ]) {
+    assert.equal(registry.isCrossUserSkill(id), false, id);
+  }
+  assert.equal(registry.isCrossUserSkill(''), false);
+  assert.equal(registry.isCrossUserSkill(null), false);
+  assert.equal(registry.isCrossUserSkill(undefined), false);
+});
+
+test('CR-WSA-007 skill_tool lists and loads no cross-user skill on a locked turn, and is unchanged otherwise', async () => {
+  const { buildSkillAgentTools } = loadWithElectronStub('../dist-electron/main/libs/skillAgentTools.js');
+  const skills = [
+    { id: 'scheduled-task', name: 'scheduled-task', origin: 'bundled' },
+    { id: 'metabot-group-task', name: 'metabot-group-task', origin: 'bundled' },
+    { id: 'metabot-post-skillservice', name: 'Skill Service Publisher', origin: 'bundled' },
+    { id: 'web-search', name: 'web-search', origin: 'bundled' },
+  ];
+  const reads = [];
+  const control = {
+    listInstalledSkills: () => skills,
+    // Production resolves an id or a (case-insensitive) display name; mirror that.
+    readSkill: (nameOrId) => {
+      reads.push(nameOrId);
+      const wanted = String(nameOrId).toLowerCase();
+      const match = skills.find((skill) => skill.id.toLowerCase() === wanted || skill.name.toLowerCase() === wanted);
+      return match ? { id: match.id, name: match.name, directory: '/x', skillPath: '/x/SKILL.md', content: 'body' } : null;
+    },
+  };
+  const build = (isCrossUserLocked) => buildSkillAgentTools({
+    tool: (name, description, parameters, handler) => ({ name, description, parameters, handler }),
+    control,
+    getWorkspaceDir: () => '/tmp',
+    getMetabotId: () => null,
+    isCrossUserLocked,
+  })[0];
+  const text = (result) => result.content.map((part) => part.text).join('\n');
+
+  const locked = build(() => true);
+  const listed = await locked.handler({ action: 'list_installed_skills' });
+  assert.match(text(listed), /scheduled-task \(scheduled-task, bundled\)/);
+  assert.match(text(listed), /web-search \(web-search, bundled\)/);
+  assert.doesNotMatch(text(listed), /metabot-group-task/);
+  assert.doesNotMatch(text(listed), /Skill Service Publisher|metabot-post-skillservice/);
+  // By id and by display name, the cross-user skill is refused; nothing of it is returned.
+  for (const name of ['metabot-group-task', 'Skill Service Publisher']) {
+    const refused = await locked.handler({ action: 'read_skill', name });
+    assert.equal(refused.isError, true, name);
+    assert.match(text(refused), /not available in the iOS app/);
+    assert.doesNotMatch(text(refused), /body|Skill directory/, `${name}: no skill content leaks`);
+  }
+  reads.length = 0;
+  const personal = await locked.handler({ action: 'read_skill', name: 'scheduled-task' });
+  assert.equal(personal.isError, undefined);
+  assert.match(text(personal), /## Skill: scheduled-task/);
+  assert.deepEqual(reads, ['scheduled-task']);
+
+  // Unlocked: the pre-CR behavior, including a cross-user skill.
+  const open = build(() => false);
+  const openListed = await open.handler({ action: 'list_installed_skills' });
+  assert.match(text(openListed), /metabot-group-task/);
+  const openRead = await open.handler({ action: 'read_skill', name: 'metabot-group-task' });
+  assert.equal(openRead.isError, undefined);
+  assert.match(text(openRead), /## Skill: metabot-group-task/);
+  // A host that does not provide the probe behaves as before.
+  const legacy = buildSkillAgentTools({
+    tool: (name, description, parameters, handler) => ({ name, description, parameters, handler }),
+    control,
+    getWorkspaceDir: () => '/tmp',
+    getMetabotId: () => null,
+  })[0];
+  assert.match(text(await legacy.handler({ action: 'list_installed_skills' })), /metabot-group-task/);
+});
+
+test('CR-WSA-007 the skill catalog a locked turn reads never advertises a cross-user skill', () => {
+  const { SkillManager } = loadWithElectronStub('../dist-electron/main/skillManager.js');
+  const skills = [
+    { id: 'scheduled-task', name: 'scheduled-task', description: 'Create scheduled tasks', enabled: true },
+    { id: 'metabot-group-task', name: 'metabot-group-task', description: 'Run an on-chain group task', enabled: true },
+    { id: 'nft-trade', name: 'NFT Trade', description: 'Trade NFTs', enabled: true },
+  ];
+  /** Only the scanning collaborators are faked; the builders under test are the real ones. */
+  const manager = {
+    listSkillsForMetabot: () => skills,
+    buildCoworkSuperpowersBootstrap: SkillManager.prototype.buildCoworkSuperpowersBootstrap,
+    buildRoutingPromptFromSkills: SkillManager.prototype.buildRoutingPromptFromSkills,
+    buildSkillCatalogLines: SkillManager.prototype.buildSkillCatalogLines,
+    buildSkillEntries: SkillManager.prototype.buildSkillEntries,
+    truncateSkillDescriptionForListing: SkillManager.prototype.truncateSkillDescriptionForListing,
+    isSuperpowersSkillId: () => false,
+  };
+
+  const open = SkillManager.prototype.buildCoworkSkillPromptParts.call(manager, null);
+  assert.match(open.catalog, /scheduled-task/);
+  assert.match(open.catalog, /metabot-group-task/);
+  assert.match(open.catalog, /NFT Trade/);
+
+  const locked = SkillManager.prototype.buildCoworkSkillPromptParts.call(manager, null, {
+    excludeSkillIds: [...registry.CROSS_USER_SKILL_IDS],
+  });
+  assert.match(locked.catalog, /scheduled-task/);
+  assert.doesNotMatch(locked.catalog, /metabot-group-task/);
+  assert.doesNotMatch(locked.catalog, /NFT Trade/);
+  assert.match(locked.rules, /## Skills \(mandatory\)/, 'the rules section still rides the turn');
+});
+
+test('CR-WSA-007 the local RPC refuses exactly the private-chat and group-task routes to a locked session', () => {
+  const rpc = loadWithElectronStub('../dist-electron/main/services/metaidRpcServer.js');
+  const crossUser = [
+    '/api/idbots/chat/private-send',
+    '/api/idbots/chat/private-history',
+    '/api/idbots/chat/group-history',
+    '/api/idbots/assign-group-chat-task',
+    '/api/idbots/group-task/create',
+    '/api/idbots/group-task/send',
+    '/api/idbots/group-task/invite-remote',
+    '/api/idbots/group-task/list',
+    '/api/idbots/group-task/export',
+  ];
+  for (const route of crossUser) {
+    assert.equal(rpc.isCrossUserLockedRpcRoute(route), true, route);
+    assert.ok(rpc.CROSS_USER_LOCKED_RPC_PATHS.has(route), route);
+  }
+  // Every group-task route the server defines is covered.
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'services', 'metaidRpcServer.ts'), 'utf8');
+  const definedGroupTaskRoutes = [...serverSource.matchAll(/'(\/api\/idbots\/group-task\/[a-z-]+)'/g)].map((match) => match[1]);
+  assert.ok(definedGroupTaskRoutes.length >= 15, 'fixture expects the group-task route family');
+  for (const route of definedGroupTaskRoutes) {
+    assert.equal(rpc.isCrossUserLockedRpcRoute(route), true, route);
+  }
+  // The account's own routes are untouched.
+  for (const route of [
+    '/api/metaid/create-pin',
+    '/api/idbots/memory/create',
+    '/api/idbots/memory/list',
+    '/api/idbots/list-metabots',
+    '/api/idbots/bot-browser/tabs',
+  ]) {
+    assert.equal(rpc.isCrossUserLockedRpcRoute(route), false, route);
+  }
+
+  // The request path consults the probe only for a session-scoped caller and answers 403 cross_user_locked.
+  assert.match(serverSource, /rpcAuth\.scope === 'session'\s*&& isCrossUserLockedRpcRoute\(pathname\)\s*&& options\.isSessionCrossUserLocked\?\.\(rpcAuth\.sessionId\) === true/);
+  assert.match(serverSource, /cross_user_locked: route \$\{pathname\} is not available in the iOS app/);
+  // The probe is wired to the runner's live turn state, and the runner reports the lock.
+  const mainTs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8');
+  assert.match(mainTs, /isSessionCrossUserLocked: \(sessionId\) => getCoworkRunner\(\)\.isSessionCrossUserLocked\(sessionId\),/);
+  const runnerSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'libs', 'coworkRunner.ts'), 'utf8');
+  assert.match(runnerSource, /isSessionCrossUserLocked\(sessionId: string\): boolean \{\s*return this\.activeSessions\.get\(sessionId\)\?\.crossUserLocked === true;/);
+  // The catalog the turn reads is filtered through the same lock.
+  assert.match(runnerSource, /private crossUserSkillExclusionFor\(sessionId: string\)/);
+  assert.equal(runnerSource.match(/this\.crossUserSkillExclusionFor\(sessionId\)/g)?.length, 2, 'both catalog call sites pass the exclusion');
+  assert.match(runnerSource, /isCrossUserLocked: \(\) => crossUserLocked,/);
+});

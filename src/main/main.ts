@@ -8442,7 +8442,7 @@ const getCoworkRunner = () => {
       // and sandbox sessions get the legacy inline-catalog section for
       // guest-path rewriting. The renderer no longer bakes the catalog into
       // the stored session prompt.
-      coworkSkillPromptsProvider: (metabotId) => getSkillManager().buildCoworkSkillPromptParts(metabotId),
+      coworkSkillPromptsProvider: (metabotId, options) => getSkillManager().buildCoworkSkillPromptParts(metabotId, options),
       // User-managed DSH plugin directory (userData/dsh-plugins): entries are
       // re-resolved every turn, so an install applies on the next turn and a
       // config change restarts the runtime only after in-flight turns settle.
@@ -25924,6 +25924,9 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         }
         return host.handleSessionMethod(input.method, input.payload, input.actorId, { resourceUri: input.resourceUri });
       },
+      // CR-WSA-007: a cross-user locked turn is refused the private-chat and
+      // group-task routes, same as it is refused the tools and the channels.
+      isSessionCrossUserLocked: (sessionId) => getCoworkRunner().isSessionCrossUserLocked(sessionId),
     });
     startupLog('metaid rpc server started');
 

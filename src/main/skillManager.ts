@@ -1598,12 +1598,18 @@ export class SkillManager {
    *   for sandbox sessions, whose prompt must carry the catalog inline so
    *   resolveAutoRoutingForSandbox can rewrite locations to guest paths.
    */
-  buildCoworkSkillPromptParts(metabotId: number | null = null): {
+  buildCoworkSkillPromptParts(
+    metabotId: number | null = null,
+    options?: { excludeSkillIds?: readonly string[] },
+  ): {
     rules: string | null;
     catalog: string | null;
     sandboxSection: string | null;
   } {
-    const enabled = this.listSkillsForMetabot(metabotId);
+    // CR-WSA-007: a cross-user locked turn's catalog never advertises a cross-user skill.
+    const excluded = new Set((options?.excludeSkillIds ?? []).map((id) => id.toLowerCase()));
+    const enabled = this.listSkillsForMetabot(metabotId)
+      .filter((skill) => !excluded.has(skill.id.toLowerCase()) && !excluded.has(skill.name.toLowerCase()));
     const introBlocks = [this.buildCoworkSuperpowersBootstrap(enabled)].filter(Boolean);
     return {
       rules: this.buildRoutingPromptFromSkills(enabled, { introBlocks, catalogPlacement: 'volatile' }),

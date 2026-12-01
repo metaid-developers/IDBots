@@ -572,6 +572,36 @@ export function excludeCrossUserExpansions(
   return expansions.filter((expansion) => !CROSS_USER_TOOL_EXPANSIONS.includes(expansion));
 }
 
+/**
+ * Bundled skills that exist only for a cross-user capability. A locked turn
+ * neither sees them in its skill catalog nor loads them through skill_tool.
+ * The skills that serve the account alone stay: office documents, scheduled
+ * and long-term tasks, image and video generation, web search, building the
+ * owner's own Bots, local wiki skills.
+ */
+export const CROSS_USER_SKILL_IDS: ReadonlySet<string> = new Set([
+  // Group tasks between several accounts' Bots.
+  'metabot-group-task',
+  // Gig Square: publishing a paid service; the task marketplace.
+  'metabot-post-skillservice',
+  'metatask-wizard',
+  // Trading: NFT swap station, listings, escrow, minting and publishing collections.
+  'nft-swap',
+  'nft-trade',
+  'metabot-publish-nft',
+  // Public posting: skills, MetaApps, and the public preference rounds.
+  'metabot-post-skill',
+  'metabot-metaapp',
+  'metaapp-preference-judge',
+]);
+
+/** True for a skill id or name (case-insensitive) that belongs to a cross-user capability. */
+export function isCrossUserSkill(idOrName: string | null | undefined): boolean {
+  if (!idOrName) return false;
+  const normalized = idOrName.trim().toLowerCase();
+  return CROSS_USER_SKILL_IDS.has(normalized) || [...CROSS_USER_SKILL_IDS].some((id) => id.replace(/-/g, '') === normalized.replace(/-/g, ''));
+}
+
 /** True for every tool through which one account reaches another account. */
 export function isCrossUserTool(toolName: string): boolean {
   if (CROSS_USER_LOCKED_TOOLS.has(toolName)) return true;

@@ -31,6 +31,7 @@ import { resolveConversationProfile, type ConversationProfile, type ExecutionRol
 import {
   applyMobileToolExpansionVerdict,
   CROSS_USER_LOCKED_REASON,
+  CROSS_USER_SKILL_IDS,
   excludeCrossUserExpansions,
   isCrossUserTool,
   isMobileToolVisible,
@@ -2518,7 +2519,7 @@ export interface CoworkRunnerOptions {
    * argument scopes the catalog to the session's bot (null = bot-less user
    * session: bundled + global skills only).
    */
-  coworkSkillPromptsProvider?: (metabotId: number | null) => {
+  coworkSkillPromptsProvider?: (metabotId: number | null, options?: { excludeSkillIds?: readonly string[] }) => {
     rules: string | null;
     catalog: string | null;
     sandboxSection: string | null;
@@ -3149,7 +3150,7 @@ export class CoworkRunner extends EventEmitter {
   private browserAutomationForMetabot?: (metabotId: number | null) => DshRuntimeConfigInput['browserUse'] | undefined;
   private computerUseForMetabot?: (metabotId: number | null) => boolean;
   private mcpServersForMetabot?: (metabotId: number | null) => UserConfiguredMcpServerDefinition[];
-  private coworkSkillPromptsProvider?: (metabotId: number | null) => {
+  private coworkSkillPromptsProvider?: (metabotId: number | null, options?: { excludeSkillIds?: readonly string[] }) => {
     rules: string | null;
     catalog: string | null;
     sandboxSection: string | null;
@@ -7329,6 +7330,15 @@ export class CoworkRunner extends EventEmitter {
     return expansions;
   }
 
+  /**
+   * CR-WSA-007: true while the session's current turn is cross-user locked.
+   * Read by the local RPC server to refuse the cross-user routes to a shell
+   * script the turn runs.
+   */
+  isSessionCrossUserLocked(sessionId: string): boolean {
+    return this.activeSessions.get(sessionId)?.crossUserLocked === true;
+  }
+
   mobileBrowserAutomationAllowed(sessionId: string): boolean {
     if (!this.isMobileOwnerChatSession(sessionId)) return true;
     return this.mobileToolExpansions.get(sessionId)?.includes('automation') ?? false;
@@ -8070,6 +8080,14 @@ export class CoworkRunner extends EventEmitter {
    *   catalog rides the per-turn user-message tail via
    *   buildVolatileContextPrompt.
    */
+  /**
+   * CR-WSA-007: skill ids a cross-user locked turn must not see in its
+   * catalog; empty for every other turn.
+   */
+  private crossUserSkillExclusionFor(sessionId: string): { excludeSkillIds?: readonly string[] } {
+    return this.activeSessions.get(sessionId)?.crossUserLocked ? { excludeSkillIds: [...CROSS_USER_SKILL_IDS] } : {};
+  }
+
   private resolveSkillsPromptForTurn(
     sessionId: string,
     activeSession: ActiveSession,
@@ -8093,7 +8111,7 @@ export class CoworkRunner extends EventEmitter {
     }
     // The session's REAL metabot binding (no twin fallback): bot-less user
     // sessions see bundled + global only, bot sessions see that bot's set.
-    const parts = this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId)) ?? null;
+    const parts = this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId), this.crossUserSkillExclusionFor(sessionId)) ?? null;
     const config = this.store.getConfig();
     const plannedMode: CoworkExecutionMode = this.store.getSession(sessionId)?.executionMode
       || config.executionMode
@@ -8575,7 +8593,7 @@ export class CoworkRunner extends EventEmitter {
     if (this.activeSessions.get(sessionId)?.skillsCatalogMode === 'volatile' && !trustSuppressed && !isProactiveStudioBriefingTurn) {
       sections.push({
         key: 'skills-catalog',
-        text: this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId))?.catalog ?? '',
+        text: this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId), this.crossUserSkillExclusionFor(sessionId))?.catalog ?? '',
       });
       // Cerebellum shortlist rides next to the untouched catalog: top-3
       // re-read + a one-line suggestion. The catalog block itself stays
@@ -16643,6 +16661,8 @@ export class CoworkRunner extends EventEmitter {
           // The session's REAL metabot binding (no twin fallback): installs
           // auto-assign to this bot; list/read stay scoped to its skills.
           getMetabotId: () => this.store.getMetabotIdForSession(sessionId),
+          // CR-WSA-007: a cross-user locked turn lists and loads no cross-user skill.
+          isCrossUserLocked: () => crossUserLocked,
         })
       );
     }
