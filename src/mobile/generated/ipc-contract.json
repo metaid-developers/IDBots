@@ -1,6 +1,6 @@
 {
   "contractVersion": "1.0.0",
-  "allowlistVersion": "1.3.0",
+  "allowlistVersion": "1.4.0",
   "source": "src/main/preload.ts",
   "methods": [
     {
@@ -3162,6 +3162,93 @@
       "path": "providerDiscovery.onChanged",
       "kind": "on",
       "channel": "providerDiscovery:changed"
+    },
+    {
+      "path": "remoteAccess.addAllowedDir",
+      "kind": "invoke",
+      "channel": "remoteAccess:addAllowedDir",
+      "args": [
+        "dirPath"
+      ]
+    },
+    {
+      "path": "remoteAccess.getStatus",
+      "kind": "invoke",
+      "channel": "remoteAccess:getStatus",
+      "args": []
+    },
+    {
+      "path": "remoteAccess.onStatusChanged",
+      "kind": "on",
+      "channel": "remoteAccess:statusChanged"
+    },
+    {
+      "path": "remoteAccess.reconnectNow",
+      "kind": "invoke",
+      "channel": "remoteAccess:reconnectNow",
+      "args": []
+    },
+    {
+      "path": "remoteAccess.removeAllowedDir",
+      "kind": "invoke",
+      "channel": "remoteAccess:removeAllowedDir",
+      "args": [
+        "dirPath"
+      ]
+    },
+    {
+      "path": "remoteAccess.renameDevice",
+      "kind": "invoke",
+      "channel": "remoteAccess:renameDevice",
+      "args": [
+        "deviceName"
+      ]
+    },
+    {
+      "path": "remoteAccess.sendBindSms",
+      "kind": "invoke",
+      "channel": "remoteAccess:sendBindSms",
+      "args": [
+        "phone"
+      ]
+    },
+    {
+      "path": "remoteAccess.setControlPlaneOrigin",
+      "kind": "invoke",
+      "channel": "remoteAccess:setControlPlaneOrigin",
+      "args": [
+        "origin"
+      ]
+    },
+    {
+      "path": "remoteAccess.setEnabled",
+      "kind": "invoke",
+      "channel": "remoteAccess:setEnabled",
+      "args": [
+        "enabled"
+      ]
+    },
+    {
+      "path": "remoteAccess.setPreventSleep",
+      "kind": "invoke",
+      "channel": "remoteAccess:setPreventSleep",
+      "args": [
+        "preventSleep"
+      ]
+    },
+    {
+      "path": "remoteAccess.unbind",
+      "kind": "invoke",
+      "channel": "remoteAccess:unbind",
+      "args": []
+    },
+    {
+      "path": "remoteAccess.verifyBindSms",
+      "kind": "invoke",
+      "channel": "remoteAccess:verifyBindSms",
+      "args": [
+        "input"
+      ]
     },
     {
       "path": "saveApiConfig",

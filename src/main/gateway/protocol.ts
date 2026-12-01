@@ -11,6 +11,7 @@
  */
 
 import { DEFAULT_INVOKE_TIMEOUT_MS } from './allowlist';
+import type { GatewayClientFacts } from './clientProfile';
 
 /** Contract version frozen by the owner in 01-interface-contracts.md (M1). */
 export const GATEWAY_CONTRACT_VERSION = '1.0.0';
@@ -87,6 +88,12 @@ export type Invoke = {
   id: string;
   channel: string;
   args: unknown[];
+  /**
+   * Additive CR-WSA-007 field: the client's platform facts (`shell`, `os`), as
+   * `window.idbotsMobile` reports them. Omitted by clients built before the
+   * CR, which keeps them on the `open` profile.
+   */
+  client?: GatewayClientFacts;
 };
 
 export type Result =
@@ -151,6 +158,36 @@ export function isGatewayError(value: unknown): value is GatewayError {
 // ---------------------------------------------------------------------------
 
 const MAX_INVOKE_ID_LENGTH = 64;
+const MAX_CLIENT_FACT_LENGTH = 32;
+const CLIENT_FACT_PATTERN = /^[a-z0-9_-]+$/;
+
+/**
+ * Validate the optional CR-WSA-007 `client` declaration. Absent → undefined.
+ * Present but malformed → invalid frame: a profile gate must never be decided
+ * by a half-parsed declaration.
+ */
+function parseClientFacts(raw: unknown): { ok: true; client?: GatewayClientFacts } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'client must be an object' };
+  }
+  const record = raw as Record<string, unknown>;
+  const client: GatewayClientFacts = {};
+  for (const key of ['shell', 'os'] as const) {
+    const value = record[key];
+    if (value === undefined) continue;
+    if (
+      typeof value !== 'string'
+      || value.length === 0
+      || value.length > MAX_CLIENT_FACT_LENGTH
+      || !CLIENT_FACT_PATTERN.test(value)
+    ) {
+      return { ok: false, error: `client.${key} must be a 1..${MAX_CLIENT_FACT_LENGTH} char [a-z0-9_-] string` };
+    }
+    client[key] = value;
+  }
+  return { ok: true, client };
+}
 
 function invalidFrame(message: string): { ok: false; error: GatewayError } {
   return { ok: false, error: makeError('INVALID_FRAME', message) };
@@ -196,9 +233,20 @@ export function parseInboundFrame(text: string): { ok: true; frame: InboundFrame
   if (!Array.isArray(frame.args)) {
     return invalidFrame('invoke frame requires an args array');
   }
+  const client = parseClientFacts(frame.client);
+  if (client.ok === false) {
+    return invalidFrame(client.error);
+  }
   return {
     ok: true,
-    frame: { v: 1, type: 'invoke', id: frame.id, channel: frame.channel, args: frame.args },
+    frame: {
+      v: 1,
+      type: 'invoke',
+      id: frame.id,
+      channel: frame.channel,
+      args: frame.args,
+      ...(client.client ? { client: client.client } : {}),
+    },
   };
 }
 

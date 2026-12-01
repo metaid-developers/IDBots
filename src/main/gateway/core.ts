@@ -21,8 +21,17 @@ import {
   DEFAULT_INVOKE_TIMEOUT_MS,
   lookupEventChannel,
   lookupInvokeChannel,
+  isCrossUserEventChannel,
+  isCrossUserInvokeChannel,
   type AllowlistEntry,
 } from './allowlist';
+import {
+  APPSTORE_PROFILE_REASON,
+  isAppStoreProfile,
+  resolveClientProfile,
+  type ClientProfile,
+  type GatewayClientFacts,
+} from './clientProfile';
 import {
   INBOUND_FRAME_MAX_BYTES,
   INVOKE_RATE_BURST,
@@ -92,7 +101,12 @@ export interface GatewayCoreOptions {
    */
   allowRemoteMnemonic?: boolean;
   readiness: () => ReadinessState;
-  invokeHandler: (channel: string, clientId: string, args: unknown[]) => Promise<unknown>;
+  invokeHandler: (
+    channel: string,
+    clientId: string,
+    args: unknown[],
+    client?: GatewayClientFacts,
+  ) => Promise<unknown>;
   hasHandler: (channel: string) => boolean;
   addBroadcastListener: (listener: (channel: string, args: unknown[]) => void) => () => void;
   /** store:get accessor for the R-store set-merge; without it store:set is dispatched unmerged. */
@@ -145,6 +159,12 @@ export interface GatewayUploadSession {
 interface ClientState {
   transport: GatewayClientTransport;
   clientId: string;
+  /**
+   * Platform facts declared by the client on its invoke frames (CR-WSA-007).
+   * Sticky for the socket: once a client has declared itself, a later frame
+   * that omits `client` keeps the declared profile.
+   */
+  client?: GatewayClientFacts;
   inFlight: number;
   bucketTokens: number;
   bucketRefillAt: number;
@@ -272,6 +292,20 @@ export class GatewayCore {
 
   private isTierAllowed(entry: AllowlistEntry): boolean {
     return entry.tier === 'P1' || (entry.tier === 'P2' && this.options.tier === 'P2');
+  }
+
+  /** CR-WSA-007 client profile of a socket, from the facts its client has declared. */
+  private profileOf(state: ClientState): ClientProfile {
+    return resolveClientProfile(state.client);
+  }
+
+  /**
+   * A socket on the App Store client profile never learns about cross-user
+   * activity, so cross-user events are not written to it (CR-WSA-007).
+   */
+  private receivesEvent(state: ClientState, channel: string): boolean {
+    if (!isCrossUserEventChannel(channel)) return true;
+    return !isAppStoreProfile(this.profileOf(state));
   }
 
   private buildWelcome(): Welcome {
@@ -422,6 +456,7 @@ export class GatewayCore {
       }
       return;
     }
+    if (frame.client) state.client = frame.client;
     this.onInvoke(state, frame.id, frame.channel, frame.args);
   }
 
@@ -466,6 +501,20 @@ export class GatewayCore {
         makeResultError(
           id,
           makeError('CHANNEL_NOT_ALLOWED', `channel '${channel}' is not allowed at tier ${this.options.tier}`),
+        ),
+      );
+      return;
+    }
+
+    // CR-WSA-007: the App Store client profile is denied cross-user channels
+    // at every tier. Checked after the tier gate so non-App Store clients see
+    // exactly the tier decision they saw before.
+    if (!isTestSleep && isAppStoreProfile(this.profileOf(state)) && isCrossUserInvokeChannel(channel)) {
+      this.sendResult(
+        state,
+        makeResultError(
+          id,
+          makeError('CHANNEL_NOT_ALLOWED', `channel '${channel}' is ${APPSTORE_PROFILE_REASON}`),
         ),
       );
       return;
@@ -533,7 +582,7 @@ export class GatewayCore {
     } else if (channel === 'store:set' && this.options.storeGet) {
       invokePromise = this.enqueueStoreSet(state.clientId, args[1]);
     } else {
-      invokePromise = this.options.invokeHandler(channel, state.clientId, args);
+      invokePromise = this.options.invokeHandler(channel, state.clientId, args, state.client);
     }
 
     invokePromise
@@ -591,6 +640,7 @@ export class GatewayCore {
       return;
     }
     for (const state of this.clients) {
+      if (!this.receivesEvent(state, channel)) continue;
       try {
         state.transport.sendText(frameText);
       } catch {
