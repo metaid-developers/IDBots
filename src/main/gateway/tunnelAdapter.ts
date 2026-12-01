@@ -74,15 +74,28 @@ function headerValue(headers: Record<string, string>, name: string): string | un
   return undefined;
 }
 
+export interface DesktopTunnelAdapterHooks {
+  onStreamCountChange?: (count: number) => void;
+}
+
 export function attachGatewayCoreToTunnelSocket(
   core: GatewayCore,
   ws: WebSocket,
   hello: DesktopTunnelHelloInfo,
+  hooks?: DesktopTunnelAdapterHooks,
 ): DesktopTunnelSessionHandle {
   const wsStreams = new Map<string, GatewayClientHandle>();
   const outboundHttp = new Map<string, OutboundHttpStream>();
   const inboundUploads = new Map<string, InboundHttpUpload>();
   let closed = false;
+
+  const notifyStreamCount = (): void => {
+    try {
+      hooks?.onStreamCountChange?.(wsStreams.size);
+    } catch {
+      // Never let UI/metrics hooks break tunnel framing.
+    }
+  };
 
   let resolveReady!: (ack: { serverTime: number }) => void;
   let rejectReady!: (err: Error) => void;
@@ -294,10 +307,12 @@ export function attachGatewayCoreToTunnelSocket(
       readySettled = true;
       rejectReady(new Error(reason));
     }
+    const hadStreams = wsStreams.size > 0;
     for (const handle of wsStreams.values()) {
       handle.onClose();
     }
     wsStreams.clear();
+    if (hadStreams) notifyStreamCount();
     for (const out of [...outboundHttp.values()]) {
       out.abort();
     }
@@ -368,12 +383,14 @@ export function attachGatewayCoreToTunnelSocket(
             sendText({ v: 1, op: 'ws_frame', streamId: frame.streamId, payload });
           },
           close: (code: number, reason?: string) => {
-            wsStreams.delete(frame.streamId);
+            const deleted = wsStreams.delete(frame.streamId);
+            if (deleted) notifyStreamCount();
             sendText({ v: 1, op: 'ws_close', streamId: frame.streamId, code, reason });
           },
         });
         if (handle) {
           wsStreams.set(frame.streamId, handle);
+          notifyStreamCount();
         }
         break;
       }
@@ -388,6 +405,7 @@ export function attachGatewayCoreToTunnelSocket(
         const handle = wsStreams.get(frame.streamId);
         if (handle) {
           wsStreams.delete(frame.streamId);
+          notifyStreamCount();
           handle.onClose();
         }
         break;

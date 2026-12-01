@@ -11,7 +11,7 @@ import { imService } from '../services/im';
 import { APP_ID, EXPORT_FORMAT_TYPE, EXPORT_PASSWORD } from '../constants/app';
 import ErrorMessage from './ErrorMessage';
 import FreeQuotaCard from './FreeQuotaCard';
-import { XMarkIcon, Cog6ToothIcon, PlusCircleIcon, TrashIcon, PencilIcon, SignalIcon, CheckCircleIcon, XCircleIcon, CubeIcon, ChatBubbleLeftIcon, ArchiveBoxIcon, PuzzlePieceIcon, BriefcaseIcon, BoltIcon, ArrowPathIcon, QuestionMarkCircleIcon, ChevronDownIcon, CheckIcon } from '@heroicons/react/24/outline';
+import { XMarkIcon, Cog6ToothIcon, PlusCircleIcon, TrashIcon, PencilIcon, SignalIcon, CheckCircleIcon, XCircleIcon, CubeIcon, ChatBubbleLeftIcon, ArchiveBoxIcon, PuzzlePieceIcon, BriefcaseIcon, BoltIcon, ArrowPathIcon, QuestionMarkCircleIcon, ChevronDownIcon, CheckIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
 import BrainIcon from './icons/BrainIcon';
 import { fetchProviderModelList, providerSupportsModelListSync } from '../services/providerModels';
 import { testCerebellumConnection } from '../services/cerebellumConnection';
@@ -43,6 +43,7 @@ const SkillMcpManager = React.lazy(() => import('./skills/SkillMcpManager'));
 const ProjectsManager = React.lazy(() => import('./projects/ProjectsManager'));
 const MeUsageAndCredits = React.lazy(() => import('./me/MeUsageAndCredits'));
 const TrafficSettings = React.lazy(() => import('./traffic/TrafficSettings'));
+const RemoteAccessSettings = React.lazy(() => import('./settings/RemoteAccessSettings'));
 import { findMeRateForModel } from './me/meRates';
 import { ensureMeSnapshot, getMeSnapshot, subscribeMeSnapshot } from './me/mePointsStore';
 import { defaultConfig, type AppConfig } from '../config';
@@ -51,7 +52,7 @@ import { type ProviderTemplate } from '../services/providerTemplates';
 import { getBuiltInProviderLabel, isCustomProviderKey, providerKeys, ProviderIcon } from './settings/providerIcons';
 import ProviderTemplatePicker from './settings/ProviderTemplatePicker';
 
-type TabType = 'general' | 'model' | 'skills' | 'projects' | 'coworkSandbox' | 'coworkMemory' | 'archivedChats' | 'shortcuts' | 'im' | 'email' | 'paramsConfig' | 'traffic';
+type TabType = 'general' | 'model' | 'skills' | 'projects' | 'coworkSandbox' | 'coworkMemory' | 'archivedChats' | 'shortcuts' | 'im' | 'email' | 'paramsConfig' | 'traffic' | 'remoteAccess';
 
 export type SettingsOpenOptions = {
   initialTab?: TabType;
@@ -2334,6 +2335,7 @@ const Settings: React.FC<SettingsProps> = ({
     { key: 'skills',         label: i18nService.t('skills'),         icon: <PuzzlePieceIcon className="h-5 w-5" /> },
     { key: 'projects',       label: i18nService.t('projectsTab'),    icon: <BriefcaseIcon className="h-5 w-5" /> },
     { key: 'im',             label: i18nService.t('imBot'),          icon: <ChatBubbleLeftIcon className="h-5 w-5" /> },
+    { key: 'remoteAccess',   label: i18nService.t('remoteAccessTab'), icon: <DevicePhoneMobileIcon className="h-5 w-5" /> },
     { key: 'archivedChats',  label: i18nService.t('archivedChatsTab'),  icon: <ArchiveBoxIcon className="h-5 w-5" /> },
   ], [language]);
 
@@ -3906,6 +3908,9 @@ const Settings: React.FC<SettingsProps> = ({
 
       case 'im':
         return <IMSettings />;
+
+      case 'remoteAccess':
+        return <RemoteAccessSettings />;
 
       case 'traffic': {
         // 「积分 & 流量」: two sub-pages — the ME credits page (default)

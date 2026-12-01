@@ -1783,8 +1783,12 @@ const App: React.FC = () => {
 
   // 监听托盘菜单打开设置的 IPC 事件
   useEffect(() => {
-    const unsubscribe = window.electron.appEvents.onOpenSettings(() => {
-      handleShowSettings();
+    const unsubscribe = window.electron.appEvents.onOpenSettings((options) => {
+      handleShowSettings(
+        options?.initialTab
+          ? { initialTab: options.initialTab as SettingsOpenOptions['initialTab'] }
+          : undefined,
+      );
     });
     return unsubscribe;
   }, [handleShowSettings]);

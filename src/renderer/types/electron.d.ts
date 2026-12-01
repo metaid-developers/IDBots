@@ -1483,7 +1483,7 @@ interface IElectronAPI {
   getRecentCwds: (limit?: number) => Promise<string[]>;
   getGitBranch: (cwd: string) => Promise<string | null>;
   appEvents: {
-    onOpenSettings: (callback: () => void) => () => void;
+    onOpenSettings: (callback: (options?: { initialTab?: string }) => void) => () => void;
     onNewTask: (callback: () => void) => () => void;
   };
   window: {
@@ -3050,6 +3050,20 @@ interface IElectronAPI {
     listContacts: (params: { observerGlobalMetaId: string }) => Promise<{ success: boolean; contacts?: CoworkMetaIDContactSummary[]; error?: string }>;
     getContactDetail: (params: { observerGlobalMetaId: string; subjectGlobalMetaId: string }) => Promise<{ success: boolean; detail?: CoworkMetaIDContactDetail; error?: string }>;
   };
+  remoteAccess: {
+    getStatus: () => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string }>;
+    sendBindSms: (phone: string) => Promise<{ success: boolean; resendAfterSec?: number; error?: string; code?: string }>;
+    verifyBindSms: (input: { phone: string; code: string; deviceName?: string }) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    unbind: () => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    setEnabled: (enabled: boolean) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    reconnectNow: () => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    renameDevice: (deviceName: string) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    setPreventSleep: (preventSleep: boolean) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    addAllowedDir: (dirPath: string) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    removeAllowedDir: (dirPath: string) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    setControlPlaneOrigin: (origin: string) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
+    onStatusChanged: (callback: (status: DesktopRemoteStatus) => void) => () => void;
+  };
   providerDiscovery: {
     getOnlineServices: () => Promise<{ success: boolean; services?: unknown[]; error?: string }>;
     getOnlineBots: () => Promise<{ success: boolean; bots?: Record<string, number>; error?: string }>;
@@ -3515,6 +3529,26 @@ interface IMMessage {
   content: string;
   chatType: 'direct' | 'group';
   timestamp: number;
+}
+
+export interface DesktopRemoteStatus {
+  state: 'unbound' | 'paused' | 'connecting' | 'online' | 'reconnecting' | 'auth_revoked' | 'error';
+  bound: boolean;
+  enabled: boolean;
+  nodeId: string | null;
+  deviceName: string;
+  phoneMasked: string | null;
+  controlPlaneOrigin: string;
+  preventSleep: boolean;
+  allowedDirs: string[];
+  defaultWorkspaceDir: string;
+  sessionWorkspaceCount: number;
+  connectedMobileClients: number;
+  lastConnectedAt: number | null;
+  lastError: string | null;
+  retryInMs: number | null;
+  encryptionAvailable: boolean;
+  boundAt: number | null;
 }
 
 declare global {

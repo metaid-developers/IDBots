@@ -12,6 +12,9 @@
 
 import { DEFAULT_INVOKE_TIMEOUT_MS } from './allowlist';
 
+/** Contract version frozen by the owner in 01-interface-contracts.md (M1). */
+export const GATEWAY_CONTRACT_VERSION = '1.0.0';
+
 // ---------------------------------------------------------------------------
 // Error codes (C2 "Error Codes")
 // ---------------------------------------------------------------------------

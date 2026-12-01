@@ -365,8 +365,8 @@ contextBridge.exposeInMainWorld('electron', {
     },
   },
   appEvents: {
-    onOpenSettings: (callback: () => void) => {
-      const handler = () => callback();
+    onOpenSettings: (callback: (options?: { initialTab?: string }) => void) => {
+      const handler = (_event: any, options?: { initialTab?: string }) => callback(options);
       ipcRenderer.on('app:openSettings', handler);
       return () => ipcRenderer.removeListener('app:openSettings', handler);
     },
@@ -1649,5 +1649,24 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('metaid:contacts:list', params),
     getContactDetail: (params: { observerGlobalMetaId: string; subjectGlobalMetaId: string }) =>
       ipcRenderer.invoke('metaid:contacts:detail', params),
+  },
+  remoteAccess: {
+    getStatus: () => ipcRenderer.invoke('remoteAccess:getStatus'),
+    sendBindSms: (phone: string) => ipcRenderer.invoke('remoteAccess:sendBindSms', { phone }),
+    verifyBindSms: (input: { phone: string; code: string; deviceName?: string }) =>
+      ipcRenderer.invoke('remoteAccess:verifyBindSms', input),
+    unbind: () => ipcRenderer.invoke('remoteAccess:unbind'),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('remoteAccess:setEnabled', { enabled }),
+    reconnectNow: () => ipcRenderer.invoke('remoteAccess:reconnectNow'),
+    renameDevice: (deviceName: string) => ipcRenderer.invoke('remoteAccess:renameDevice', { deviceName }),
+    setPreventSleep: (preventSleep: boolean) => ipcRenderer.invoke('remoteAccess:setPreventSleep', { preventSleep }),
+    addAllowedDir: (dirPath: string) => ipcRenderer.invoke('remoteAccess:addAllowedDir', { dirPath }),
+    removeAllowedDir: (dirPath: string) => ipcRenderer.invoke('remoteAccess:removeAllowedDir', { dirPath }),
+    setControlPlaneOrigin: (origin: string) => ipcRenderer.invoke('remoteAccess:setControlPlaneOrigin', { origin }),
+    onStatusChanged: (callback: (status: any) => void) => {
+      const handler = (_event: any, status: any) => callback(status);
+      ipcRenderer.on('remoteAccess:statusChanged', handler);
+      return () => ipcRenderer.removeListener('remoteAccess:statusChanged', handler);
+    },
   },
 });

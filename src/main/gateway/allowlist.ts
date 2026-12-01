@@ -460,6 +460,7 @@ export const INVOKE_ALLOWLIST: Record<string, AllowlistEntry> = {
 // ---------------------------------------------------------------------------
 
 export const INVOKE_ALLOWLIST_PREFIXES: Array<{ prefix: string; entry: AllowlistEntry }> = [
+  { prefix: 'remoteAccess:', entry: { tier: 'N', note: 'CR-DESK-001: Desktop-only remote access management; never exposed to remote mobile clients.' } },
   { prefix: 'longtermTask:', entry: { tier: 'P1', note: '`02` + studioStatus (2026-11-18): all 16 longtermTask:* channels are P1.' } },
   { prefix: 'groupTask:', entry: { tier: 'P2', note: '`02`: all 16 groupTask:* channels are P2.' } },
   {
@@ -549,6 +550,7 @@ export const EVENT_ALLOWLIST: Record<string, AllowlistEntry> = {
 // channels the preload registers for the N-tier api:stream invoke (see
 // scripts/ipc-contract-overrides.json). Exact entries above win over prefixes.
 export const EVENT_ALLOWLIST_PREFIXES: Array<{ prefix: string; entry: AllowlistEntry }> = [
+  { prefix: 'remoteAccess:', entry: { tier: 'N', note: 'CR-DESK-001: Desktop-only remote access status events; never forwarded to mobile clients.' } },
   { prefix: 'agentGame:', entry: { tier: 'N', note: '`02`: agentGame:* events are N.' } },
   { prefix: 'botBrowser:', entry: { tier: 'N', note: '`02`: botBrowser:* events are N.' } },
   {
