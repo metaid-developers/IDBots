@@ -13,3 +13,10 @@ allowBuilds:
   'esbuild': true
 
 nodeLinker: hoisted
+
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
+
+overrides:
+  # CVE-2026-137199 (CRITICAL, fixed): pin patched cross-spawn in the control-plane image.
+  cross-spawn: 7.1.2

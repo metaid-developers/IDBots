@@ -29,6 +29,7 @@ overrides:
   '@deepseek-ai/dsh-subprocess': 0.2.2-rc.1
   '@deepseek-ai/dsh-timeout': 0.2.2-rc.1
   '@deepseek-ai/dsh-typert-protocol': 0.2.2-rc.1
+  cross-spawn: 7.1.2
 
 patchedDependencies:
   '@deepseek-ai/dsh-tool-fs-search@0.2.2-rc.1': 32678bc0d4345bf7fcfe88d3345d3ec71d319cdefd44c2b60bbdd19fe80cb304
@@ -3750,8 +3751,8 @@ packages:
     resolution: {integrity: sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==}
     engines: {node: '>=18'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   data-uri-to-buffer@4.0.1:
@@ -8661,7 +8662,7 @@ snapshots:
   '@modelcontextprotocol/client@2.2.0':
     dependencies:
       '@modelcontextprotocol/core': 2.2.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       jose: 6.2.15
@@ -9016,7 +9017,7 @@ snapshots:
 
   content-type@2.1.0: {}
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
