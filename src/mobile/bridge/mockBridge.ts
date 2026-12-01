@@ -1602,6 +1602,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
   // fixture scale so the pages read plausibly in e2e.
   const FREE_GRANT_BYTES = 10 * 1_000_000; // desktop DEFAULT_FREE_GRANT_BYTES parity
   let freeGrantClaimed = false;
+  let mockChainBackupLastRun: number | null = null;
   const ledgerPageBytes = (page: number): number[] =>
     Array.from({ length: page === 0 ? 20 : 6 }, (_, index) => (index + 1) * (1024 * 1024) + page);
   const makeLedgerEntries = (page: number, baseId: number) =>
@@ -2972,6 +2973,88 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
           return { success: true, result };
         }),
     },
+    chainBackup: {
+      getState: () =>
+        guardOnline(async () => ({
+          success: true,
+          states: mockChainBackupLastRun
+            ? [
+                {
+                  bot_globalmetaid: metabotFixtures[0]?.globalmetaid ?? 'mock-twin-globalmetaid',
+                  manifest_pinid: 'mock-manifest-pin-1',
+                  segments_json: '[]',
+                  uploaded_object_ids_json: '[]',
+                  last_backup_at: mockChainBackupLastRun,
+                  updated_at: mockChainBackupLastRun,
+                },
+              ]
+            : [],
+        })),
+      backup: () =>
+        guardOnline(async () => {
+          const twinName = metabotFixtures[0]?.name ?? 'Twin';
+          const twinGlobalId = metabotFixtures[0]?.globalmetaid ?? 'mock-twin-globalmetaid';
+          emitter.emit('chainBackup:progress', {
+            phase: 'uploading',
+            botName: twinName,
+            botIndex: 1,
+            botCount: 1,
+            segmentsDone: 1,
+            segmentsTotal: 1,
+          });
+          await new Promise<void>((resolve) => setTimeout(resolve, 180));
+          mockChainBackupLastRun = now();
+          return {
+            success: true,
+            bots: [
+              {
+                globalMetaId: twinGlobalId,
+                name: twinName,
+                uploadedObjects: 4,
+                skippedObjects: 1,
+                segments: 1,
+                resumedSegments: 0,
+                networkRetries: 0,
+                bytes: 2048,
+                costSats: 1200,
+                manifestPinId: 'mock-manifest-pin-1',
+              },
+            ],
+            totalBytes: 2048,
+            totalCostSats: 1200,
+            botsManifestSynced: true,
+          };
+        }),
+      restore: () =>
+        guardOnline(async () => {
+          const twinName = metabotFixtures[0]?.name ?? 'Twin';
+          const twinGlobalId = metabotFixtures[0]?.globalmetaid ?? 'mock-twin-globalmetaid';
+          emitter.emit('chainBackup:restoreProgress', {
+            phase: 'restoring',
+            botName: twinName,
+            botIndex: 1,
+            botCount: 1,
+            segmentsDone: 1,
+            segmentsTotal: 1,
+          });
+          await new Promise<void>((resolve) => setTimeout(resolve, 180));
+          return {
+            success: true,
+            bots: [
+              {
+                globalMetaId: twinGlobalId,
+                name: twinName,
+                restored: true,
+                imported: 4,
+                skipped: 1,
+              },
+            ],
+          };
+        }),
+      onProgress: (callback: (data: unknown) => void) => emitter.on('chainBackup:progress', callback as never),
+      onRestoreProgress: (callback: (data: unknown) => void) =>
+        emitter.on('chainBackup:restoreProgress', callback as never),
+    },
     llmRelay: {
       getQuota: () =>
         guardOnline(async () => ({
@@ -3007,7 +3090,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
   }
   // Wrap the implemented namespaces too, so even they reject (never TypeError)
   // on methods the mock did not implement.
-  for (const name of ['store', 'cowork', 'scheduledTasks', 'bundle', 'mobile', 'notification', 'gateway', 'metabot', 'skills', 'traffic', 'llmRelay', 'startup', 'window', 'dialog', 'shell', 'appInfo', 'userIdentity', 'p2p'] as const) {
+  for (const name of ['store', 'cowork', 'scheduledTasks', 'bundle', 'mobile', 'notification', 'gateway', 'metabot', 'skills', 'traffic', 'chainBackup', 'llmRelay', 'startup', 'window', 'dialog', 'shell', 'appInfo', 'userIdentity', 'p2p'] as const) {
     electron[name] = stubNamespace(name, (electron[name] as Record<string, unknown>) ?? {});
   }
 

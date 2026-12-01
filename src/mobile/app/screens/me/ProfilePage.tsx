@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ClipboardDocumentIcon } from '@heroicons/react/24/outline';
+import { ClipboardDocumentIcon, KeyIcon } from '@heroicons/react/24/outline';
 import { t } from '../../../i18n';
 import type { MobileUserIdentity } from '../../hooks/useIdentity';
 import { getMobileElectron } from '../../appBridge';
@@ -7,6 +7,8 @@ import { formatDateTime } from '../../format';
 import { BotAvatar } from '../../components/BotAvatar';
 import AvatarPickerModal, { type AvatarPickerNftItem } from '../../../../renderer/components/avatar/AvatarPickerModal';
 import { fileToAvatarDataUrl } from '../../avatarUpload';
+import { ChainBackupSection } from '../../components/ChainBackupSection';
+import { MnemonicBackupSheet } from '../../components/MnemonicBackupSheet';
 import { SecondaryPageShell } from './SecondaryPageShell';
 
 const inputClass = 'twin-input';
@@ -23,6 +25,8 @@ export function ProfilePage(props: {
   onDirtyChange?: (dirty: boolean) => void;
   /** Called after a successful name save so the Me screen re-pulls identity. */
   onNameSaved?: () => Promise<void> | void;
+  /** Called after a successful on-chain restore so identity and bot roster refresh. */
+  onRestored?: () => Promise<void> | void;
 }): JSX.Element {
   const initialName = props.identity?.name ?? '';
   const [name, setName] = useState(initialName);
@@ -36,6 +40,7 @@ export function ProfilePage(props: {
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [mnemonicBackupOpen, setMnemonicBackupOpen] = useState(false);
   const loadUserNfts = useCallback(async (): Promise<AvatarPickerNftItem[]> => {
     const response = await getMobileElectron().userIdentity.getNfts();
     if (!response.success) throw new Error(response.error || 'NFT load failed');
@@ -287,6 +292,38 @@ export function ProfilePage(props: {
           <p className="text-sm text-emerald-600">{t('mobile.me.profile.syncOk')}</p>
         )}
       </div>
+
+      {/* User mnemonic offline backup (SMS re-verification via C3 sensitive route). */}
+      <div className="twin-panel twin-panel-padded" data-testid="profile-mnemonic-backup-card">
+        <p className="text-sm font-semibold text-[var(--text-primary)]">
+          {t('mobile.me.mnemonic.userSectionTitle')}
+        </p>
+        <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+          {t('mobile.me.mnemonic.userSectionDesc')}
+        </p>
+        <button
+          type="button"
+          data-testid="profile-backup-mnemonic-btn"
+          onClick={() => setMnemonicBackupOpen(true)}
+          className="twin-button twin-button-secondary twin-button-full mt-3"
+        >
+          <KeyIcon className="h-4 w-4" aria-hidden />
+          <span>{t('mobile.me.mnemonic.userButton')}</span>
+        </button>
+      </div>
+
+      {/* On-chain encrypted backup & restore. */}
+      <ChainBackupSection
+        onOpenMnemonicBackup={() => setMnemonicBackupOpen(true)}
+        onRestored={props.onRestored}
+      />
+
+      {mnemonicBackupOpen ? (
+        <MnemonicBackupSheet
+          target={{ kind: 'user' }}
+          onClose={() => setMnemonicBackupOpen(false)}
+        />
+      ) : null}
     </SecondaryPageShell>
   );
 }

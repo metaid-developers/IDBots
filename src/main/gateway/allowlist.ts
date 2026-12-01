@@ -32,8 +32,8 @@ export interface AllowlistEntry {
   note?: string;
 }
 
-/** Allowlist version after approved CR-WSE-003 mobile automation additions. */
-export const ALLOWLIST_VERSION = '1.2.0';
+/** Allowlist version after approved CR-WSE-006 mobile chain backup & restore promotion. */
+export const ALLOWLIST_VERSION = '1.3.0';
 
 /** C2 Limits: default invoke timeout. Channel-specific overrides live on entries. */
 export const DEFAULT_INVOKE_TIMEOUT_MS = 120_000;
@@ -315,9 +315,9 @@ const FEATURES_UTIL_INVOKE: Record<string, AllowlistEntry> = {
   'im:qq:groups:candidates:dismiss': { tier: 'P2', note: 'marks a candidate ignored; never grants access.' },
   'im:qq:groups:candidates:restore': { tier: 'P2', note: 'undoes an ignore; never grants access.' },
   'im:qq:groups:candidates:name': { tier: 'P2', note: 'optional platform name lookup; returns nameStatus, never invents a name.' },
-  'chainBackup:getState': { tier: 'P2' },
-  'chainBackup:backup': { tier: 'P2', timeoutMs: 900_000, note: '`02`/C2 Limits: timeout 900 s.' },
-  'chainBackup:restore': { tier: 'N', note: '`02`: needs mnemonic import; later release.' },
+  'chainBackup:getState': { tier: 'P1', note: 'CR-WSE-006: mobile chain backup status.' },
+  'chainBackup:backup': { tier: 'P1', timeoutMs: 900_000, note: 'CR-WSE-006 / C2 Limits: timeout 900 s.' },
+  'chainBackup:restore': { tier: 'P1', timeoutMs: 900_000, note: 'CR-WSE-006 / C2 Limits: timeout 900 s.' },
   'gigSquare:sendOrder': { tier: 'P2', timeoutMs: 300_000, note: '`02`/C2 Limits: timeout 300 s; exact entry so the timeout rides the channel.' },
   'app:getVersion': { tier: 'P1' },
   'app:getSystemLocale': { tier: 'P1' },
@@ -522,12 +522,12 @@ export const EVENT_ALLOWLIST: Record<string, AllowlistEntry> = {
   'groupTask:ownerReportDelivery': { tier: 'P2' },
   'metatask:update': { tier: 'P2' },
   'knowledgeBase:learnStatus': { tier: 'P2' },
-  'chainBackup:progress': { tier: 'P2' },
+  'chainBackup:progress': { tier: 'P1', note: 'CR-WSE-006: mobile chain backup progress.' },
   'providerDiscovery:changed': { tier: 'P2' },
   'memoryHygiene:statusChanged': { tier: 'P2' },
   'im:status:change': { tier: 'P2' },
   'im:message:received': { tier: 'P2' },
-  'chainBackup:restoreProgress': { tier: 'N', note: '`02`: restore is not allowed.' },
+  'chainBackup:restoreProgress': { tier: 'P1', note: 'CR-WSE-006: mobile chain restore progress.' },
   'agentGame:consentRequired': { tier: 'N', note: '`02`: named agentGame:* event, tier N.' },
   'agentGame:sessionUpdated': { tier: 'N', note: '`02`: named agentGame:* event, tier N.' },
   'app:newTask': { tier: 'N', note: '`02`: N event.' },

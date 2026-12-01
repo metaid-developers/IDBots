@@ -187,6 +187,7 @@ tests/*
 !tests/longTermTaskChangeLiveStage.test.mjs
 !tests/trackedTaskDecisionBadge.test.ts
 !tests/twinDelegationAnchor.test.mjs
+!tests/mobileMnemonicChainBackup.test.tsx
 !tests/longTermTaskAgentTools.test.mjs
 !tests/heartbeatService.test.mjs
 !tests/longTermAdvanceService.test.mjs
