@@ -125,6 +125,12 @@ export interface TaskSessionLink {
   anchorMessageId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Read-time enriched session title from cowork_sessions (optional for backward compatibility). */
+  sessionTitle?: string | null;
+  /** Read-time enriched responsible Bot id from cowork_sessions.metabot_id. */
+  sessionMetabotId?: number | null;
+  /** Read-time enriched cowork_sessions.status (e.g. 'running' | 'idle'). */
+  sessionStatus?: string | null;
 }
 
 export type LongTermReason =
@@ -295,6 +301,10 @@ export interface LongTermTaskSummary {
   decisionSessionIds: string[];
   /** Participating bots: twin + delegated workers + group-task members (derived read-time). */
   participants: LongTermParticipant[];
+  /** Unique count of cowork sessions associated with this task (derived read-time). */
+  sessionCount?: number;
+  /** Best session id to jump to directly from the board card / peek drawer (derived read-time). */
+  primarySessionId?: string | null;
   createdAt: string;
   updatedAt: string;
   doneAt: string | null;

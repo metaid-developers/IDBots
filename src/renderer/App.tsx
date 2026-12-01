@@ -2076,9 +2076,9 @@ const App: React.FC = () => {
 
   const internetPaneKey = resolveInternetPaneRenderer(botBrowserShell.internetPane);
   const internetCatalogContent = internetPaneKey === 'studioTasksView' ? (
-    <div className="flex h-full flex-col">
-      <div className="draggable flex h-12 shrink-0 items-center justify-between border-b border-claude-border px-4 dark:border-claude-darkBorder">
-        <h1 className="text-lg font-semibold text-claude-text dark:text-claude-darkText">
+    <div className="flex h-full flex-col bg-[#f5f7fa] dark:bg-[#0f1724]">
+      <div className="draggable flex h-[52px] shrink-0 items-center justify-between border-b border-[#e2e8f0] bg-white px-5 dark:border-[#1e2d42] dark:bg-[#121c2b]">
+        <h1 className="text-[16px] font-semibold tracking-tight text-[#181d25] dark:text-[#f3f5f8]">
           {i18nService.t('railLongTermTasks')}
         </h1>
         <WindowTitleBar inline />

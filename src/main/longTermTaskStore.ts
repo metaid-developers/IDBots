@@ -1047,6 +1047,10 @@ export class LongTermTaskStore {
     const parentRow = task.parentTaskId
       ? this.getOne<{ id: string; title: string }>('SELECT id, title FROM long_term_tasks WHERE id = ?', [task.parentTaskId])
       : null;
+    const decisionSessionIds = subtasks
+      .filter((sub) => sub.status === 'waiting_owner' && sub.sessionId)
+      .map((sub) => sub.sessionId as string);
+    const { sessionCount, primarySessionId } = this.summarizeTaskSessions(taskRow, subtasks, current, decisionSessionIds);
     return {
       id: task.id,
       title: task.title,
@@ -1081,14 +1085,143 @@ export class LongTermTaskStore {
       // collapsed autonomous fold: a decision the owner must make belongs on
       // the main timeline, derived live — folds back automatically the moment
       // the verdict lands.
-      decisionSessionIds: subtasks
-        .filter((sub) => sub.status === 'waiting_owner' && sub.sessionId)
-        .map((sub) => sub.sessionId as string),
+      decisionSessionIds,
       participants,
+      sessionCount,
+      primarySessionId,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       doneAt: task.doneAt,
     };
+  }
+
+  private lookupSessionMeta(sessionId: string): { title: string | null; metabotId: number | null; status: string | null } | null {
+    const sid = asText(sessionId).trim();
+    if (!sid) return null;
+    try {
+      const row = this.getOne<{ title?: string | null; metabot_id?: number | null; status?: string | null }>(
+        'SELECT title, metabot_id, status FROM cowork_sessions WHERE id = ?',
+        [sid],
+      );
+      if (!row) return null;
+      return {
+        title: (row.title ?? '').trim() || null,
+        metabotId: typeof row.metabot_id === 'number' && Number.isFinite(row.metabot_id) ? row.metabot_id : null,
+        status: (row.status ?? '').trim() || null,
+      };
+    } catch {
+      try {
+        const row = this.getOne<{ title?: string | null; status?: string | null }>(
+          'SELECT title, status FROM cowork_sessions WHERE id = ?',
+          [sid],
+        );
+        if (!row) return null;
+        return {
+          title: (row.title ?? '').trim() || null,
+          metabotId: null,
+          status: (row.status ?? '').trim() || null,
+        };
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  private summarizeTaskSessions(
+    taskRow: TaskRow,
+    subtasks: LongTermSubtask[],
+    current: LongTermSubtask | null,
+    decisionSessionIds: string[],
+  ): { sessionCount: number; primarySessionId: string | null } {
+    const seen = new Set<string>();
+    const linkedRows = this.getAll<{ session_id: string }>(
+      'SELECT session_id FROM task_session_links WHERE task_id = ? ORDER BY updated_at DESC',
+      [taskRow.id],
+    );
+    for (const r of linkedRows) {
+      const sid = (r.session_id ?? '').trim();
+      if (sid) seen.add(sid);
+    }
+    const originSid = (taskRow.origin_session_id ?? '').trim();
+    if (originSid) seen.add(originSid);
+    const defSid = (taskRow.definition_session_id ?? '').trim();
+    if (defSid) seen.add(defSid);
+    for (const sub of subtasks) {
+      if (sub.sessionId && sub.sessionId.trim()) seen.add(sub.sessionId.trim());
+      for (const h of sub.sessionHistory ?? []) {
+        if (h && h.trim()) seen.add(h.trim());
+      }
+    }
+    const primarySessionId =
+      decisionSessionIds[0]
+      ?? (current?.sessionId?.trim() || null)
+      ?? (linkedRows[0]?.session_id?.trim() || null)
+      ?? (originSid || null)
+      ?? (defSid || null)
+      ?? null;
+    return { sessionCount: seen.size, primarySessionId };
+  }
+
+  private enrichSessionLinks(taskRow: TaskRow, subtasks: LongTermSubtask[]): TaskSessionLink[] {
+    const rawLinks = this.getAll<SessionLinkRow>(
+      'SELECT * FROM task_session_links WHERE task_id = ? ORDER BY updated_at DESC',
+      [taskRow.id],
+    ).map((r) => this.mapSessionLink(r));
+    const bySession = new Map<string, TaskSessionLink>();
+    for (const link of rawLinks) {
+      if (!link.sessionId || bySession.has(link.sessionId)) continue;
+      bySession.set(link.sessionId, link);
+    }
+    const addFallback = (
+      sessionId: string | null | undefined,
+      role: TaskSessionLinkRole,
+      subtaskId: string | null,
+      createdAt: string,
+      updatedAt: string,
+    ) => {
+      const sid = (sessionId ?? '').trim();
+      if (!sid || bySession.has(sid)) return;
+      bySession.set(sid, {
+        taskId: taskRow.id,
+        sessionId: sid,
+        subtaskId,
+        role,
+        channel: ORIGIN_CHANNELS.includes((taskRow.origin_channel ?? '') as TaskOriginChannel)
+          ? (taskRow.origin_channel as TaskOriginChannel)
+          : null,
+        anchorMessageId: role === 'origin' ? (taskRow.origin_message_id ?? null) : null,
+        createdAt,
+        updatedAt,
+      });
+    };
+    for (const sub of subtasks) {
+      if (sub.sessionId) {
+        addFallback(
+          sub.sessionId,
+          sub.assigneeMetabotId ? 'worker_exec' : 'discussion',
+          sub.id,
+          sub.createdAt,
+          sub.updatedAt,
+        );
+      }
+      for (const histSid of sub.sessionHistory ?? []) {
+        addFallback(histSid, 'discussion', sub.id, sub.createdAt, sub.updatedAt);
+      }
+    }
+    addFallback(taskRow.origin_session_id, 'origin', null, taskRow.created_at, taskRow.updated_at);
+    addFallback(taskRow.definition_session_id, 'origin', null, taskRow.created_at, taskRow.updated_at);
+
+    return Array.from(bySession.values())
+      .map((link) => {
+        const meta = this.lookupSessionMeta(link.sessionId);
+        return {
+          ...link,
+          sessionTitle: meta?.title ?? null,
+          sessionMetabotId: meta?.metabotId ?? null,
+          sessionStatus: meta?.status ?? null,
+        };
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /**
@@ -1716,7 +1849,7 @@ export class LongTermTaskStore {
       'SELECT * FROM long_term_events WHERE task_id = ? ORDER BY id DESC LIMIT 200',
       [taskId],
     ).map((event) => this.mapEvent(event));
-    const sessionLinks = this.listSessionLinks(taskId);
+    const sessionLinks = this.enrichSessionLinks(row, subtasks);
     return {
       ...summary,
       subtasks,

@@ -182,6 +182,7 @@ tests/*
 !tests/sessionAutoGrouping.test.ts
 !tests/coworkUnreadAutoOrigin.test.ts
 !tests/longTermTaskStore.test.mjs
+!tests/studioTasksCanvasRedesign.test.mjs
 !tests/longTermTaskStoreNotify.test.mjs
 !tests/longTermTaskChangeLiveStage.test.mjs
 !tests/trackedTaskDecisionBadge.test.ts
