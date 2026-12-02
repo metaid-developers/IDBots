@@ -11,7 +11,10 @@ import {
 } from '../src/main/shared/mobileMediaCard';
 import { splitMediaCardSegments, hasMediaCardSegment } from '../src/mobile/app/chat/mediaCardSegments';
 import { saveMediaItem, MEDIA_SAVE_SHARE_MAX_BYTES, type MediaSaveDeps } from '../src/mobile/app/components/media/mediaSave';
+import { feedbackKeyForMediaSaveError } from '../src/mobile/app/components/media/useMediaSaveFeedback';
+import { MediaViewer } from '../src/mobile/app/components/media/MediaViewer';
 import { MobileMediaCard, MediaCardStreamingPlaceholder } from '../src/mobile/app/components/media/MobileMediaCard';
+import { mobileI18n } from '../src/mobile/i18n';
 
 /**
  * `mobile-media-card` — phone side of the server-mode inline media feature.
@@ -278,6 +281,55 @@ test('saveMediaItem in a plain browser downloads, and oversize files skip the sh
   assert.equal(fetched, 0, 'no blob round-trip over the share cap');
 });
 
+test('saveMediaItem reuses cached inline URL on Web Share path to preserve user gesture, falling back to resolveUrl if fetch fails', async () => {
+  let resolveUrlCalls = 0;
+  const fetchedUrls: string[] = [];
+  const { deps, calls } = fakeDeps({
+    getCachedInlineUrl: () => '/files/inline-cached',
+    resolveUrl: async () => {
+      resolveUrlCalls += 1;
+      return '/files/attachment-fresh';
+    },
+    fetchBlob: async (url) => {
+      fetchedUrls.push(url);
+      return new Blob(['png-bytes'], { type: 'image/png' });
+    },
+    canShareFiles: () => true,
+  });
+
+  const outcome = await saveMediaItem(imageItem({ size: 1024 }), deps);
+  assert.equal(outcome, 'shared');
+  assert.equal(resolveUrlCalls, 0, 'cached inline hit avoids an extra gateway:file:sign round-trip before navigator.share');
+  assert.deepEqual(fetchedUrls, ['https://m.idbots.world/files/inline-cached']);
+  assert.equal(calls.shares, 1);
+
+  // If the cached inline URL expired (404), fall back seamlessly to resolveUrl.
+  const fallbackUrls: string[] = [];
+  const fallback = fakeDeps({
+    getCachedInlineUrl: () => '/files/inline-expired',
+    resolveUrl: async () => '/files/attachment-fresh',
+    fetchBlob: async (url) => {
+      fallbackUrls.push(url);
+      if (url === 'https://m.idbots.world/files/inline-expired') throw new Error('404 expired');
+      return new Blob(['png-bytes'], { type: 'image/png' });
+    },
+    canShareFiles: () => true,
+  });
+  const fallbackOutcome = await saveMediaItem(imageItem({ size: 1024 }), fallback.deps);
+  assert.equal(fallbackOutcome, 'shared');
+  assert.deepEqual(fallbackUrls, [
+    'https://m.idbots.world/files/inline-expired',
+    'https://m.idbots.world/files/attachment-fresh',
+  ]);
+});
+
+test('feedbackKeyForMediaSaveError maps permission, unsupported, and generic errors', () => {
+  assert.equal(feedbackKeyForMediaSaveError(Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' })), 'mobile.media.save.permissionDenied');
+  assert.equal(feedbackKeyForMediaSaveError(Object.assign(new Error('old'), { code: 'UPDATE_REQUIRED' })), 'mobile.media.save.unsupported');
+  assert.equal(feedbackKeyForMediaSaveError(Object.assign(new Error('na'), { code: 'UNAVAILABLE' })), 'mobile.media.save.unsupported');
+  assert.equal(feedbackKeyForMediaSaveError(new Error('boom')), 'mobile.media.save.failed');
+});
+
 // ---------------------------------------------------------------------------
 // 4. SSR structure
 // ---------------------------------------------------------------------------
@@ -340,4 +392,55 @@ test('SSR: consecutive images group, separated images do not', () => {
   const html = renderToStaticMarkup(<MobileMediaCard data={{ v: 1, items }} />);
   assert.doesNotMatch(html, /data-media-grid/, 'single images separated by a video never form a grid');
   assert.match(html, /data-media-video="true"/);
+});
+
+test('SSR: single image card provides 1-tap save button in footer and as overlay when there is no footer', () => {
+  const withCaption = renderToStaticMarkup(
+    <MobileMediaCard data={{ v: 1, items: [imageItem({ caption: 'a caption' })] }} />,
+  );
+  assert.match(withCaption, /data-media-footer="true"/);
+  assert.match(withCaption, /data-media-card-save="true"/);
+
+  const withoutFooter = renderToStaticMarkup(
+    <MobileMediaCard data={{ v: 1, items: [imageItem({ caption: undefined, size: undefined })] }} />,
+  );
+  assert.doesNotMatch(withoutFooter, /data-media-footer="true"/);
+  assert.match(withoutFooter, /data-media-card-save="true"/);
+});
+
+test('SSR: MediaViewer reflects saving state and feedback pill', () => {
+  const prevLang = mobileI18n.getLanguage();
+  try {
+    mobileI18n.setLanguage('zh');
+    const html = renderToStaticMarkup(
+      <MediaViewer
+        items={[imageItem()]}
+        initialIndex={0}
+        onClose={() => undefined}
+        onSave={() => undefined}
+        saving
+        feedback="Saved to Photos"
+      />,
+    );
+    assert.match(html, /data-media-viewer="true"/);
+    assert.match(html, /aria-busy="true"/);
+    assert.match(html, /disabled=""/);
+    assert.match(html, /正在保存…/);
+    assert.match(html, /Saved to Photos/);
+
+    mobileI18n.setLanguage('en');
+    const enHtml = renderToStaticMarkup(
+      <MediaViewer
+        items={[imageItem()]}
+        initialIndex={0}
+        onClose={() => undefined}
+        onSave={() => undefined}
+        saving
+        feedback="Saved to Photos"
+      />,
+    );
+    assert.match(enHtml, /Saving…/);
+  } finally {
+    mobileI18n.setLanguage(prevLang);
+  }
 });

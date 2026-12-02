@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { mobileI18n, t } from '../../../i18n';
 import { copyTextToClipboard } from '../../../login/inAppBrowser';
+import { getNativeAdapter } from '../../../native/nativeAdapter';
 import { BottomSheet } from '../../components/BottomSheet';
 import { WeeklyRefillCard, WeeklyRefillSheet } from '../../components/WeeklyRefillSheet';
 import {
@@ -13,6 +14,12 @@ import {
   useMeStore,
   type MobileMeInviteStatus,
 } from '../../me/mePointsStore';
+import {
+  canvasToPngBlob,
+  createInvitePosterSaveDeps,
+  feedbackKeyForInvitePosterError,
+  saveAndShareInvitePoster,
+} from './invitePosterSave';
 import { SecondaryPageShell } from './SecondaryPageShell';
 
 export type InvitePosterTheme = 'warm' | 'dark';
@@ -111,17 +118,11 @@ async function renderInvitePosterCanvas(
     plan: string;
     inviteUrl: string;
   },
+  isCancelled?: () => boolean,
 ): Promise<void> {
   const dpr = 2;
   const w = 256;
   const h = 368;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.save();
-  ctx.scale(dpr, dpr);
-
   const isWarm = options.theme === 'warm';
   const qrDataUrl = await QRCode.toDataURL(options.inviteUrl, {
     margin: 1,
@@ -133,8 +134,16 @@ async function renderInvitePosterCanvas(
 
   const [qrImg, logoImg] = await Promise.all([
     qrDataUrl ? loadImageElement(qrDataUrl) : Promise.resolve(null),
-    loadImageElement('/icon-192.png'),
+    loadImageElement('/app/icon-192.png').then((img) => img ?? loadImageElement('/icon-192.png')),
   ]);
+  if (isCancelled?.()) return;
+
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
 
   if (isWarm) {
     ctx.fillStyle = '#F4F0E8';
@@ -253,7 +262,12 @@ export function InvitePage(props: {
   const [posterTheme, setPosterTheme] = useState<InvitePosterTheme>('warm');
   const [selectedCodeValue, setSelectedCodeValue] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [posterFeedback, setPosterFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [savingPoster, setSavingPoster] = useState(false);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const posterFeedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savingPosterRef = useRef(false);
+  const posterRenderRef = useRef<Promise<void> | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const showFeedback = useCallback((kind: 'ok' | 'err', text: string) => {
@@ -262,11 +276,18 @@ export function InvitePage(props: {
     feedbackTimer.current = setTimeout(() => setFeedback(null), 2600);
   }, []);
 
+  const showPosterFeedback = useCallback((kind: 'ok' | 'err', text: string) => {
+    setPosterFeedback({ kind, text });
+    if (posterFeedbackTimer.current) clearTimeout(posterFeedbackTimer.current);
+    posterFeedbackTimer.current = setTimeout(() => setPosterFeedback(null), 3200);
+  }, []);
+
   useEffect(() => {
     ensureMeOverview();
     void refreshMeInviteStatus();
     return () => {
       if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
+      if (posterFeedbackTimer.current) clearTimeout(posterFeedbackTimer.current);
     };
   }, []);
 
@@ -305,14 +326,30 @@ export function InvitePage(props: {
 
   useEffect(() => {
     if (!posterOpen || !activeCode || !canvasRef.current) return;
-    void renderInvitePosterCanvas(canvasRef.current, {
+    let cancelled = false;
+    const canvas = canvasRef.current;
+    const task = renderInvitePosterCanvas(canvas, {
       theme: posterTheme,
       code: activeCode.code,
       days: grantDays,
       plan: grantPlan,
       inviteUrl: shareUrl,
-    });
+    }, () => cancelled);
+    posterRenderRef.current = task;
+    return () => {
+      cancelled = true;
+    };
   }, [posterOpen, posterTheme, activeCode, grantDays, grantPlan, shareUrl]);
+
+  useEffect(() => {
+    if (!posterOpen) {
+      setPosterFeedback(null);
+      if (posterFeedbackTimer.current) {
+        clearTimeout(posterFeedbackTimer.current);
+        posterFeedbackTimer.current = null;
+      }
+    }
+  }, [posterOpen]);
 
   const handleCopy = async (value: string, successKey: string) => {
     const ok = await copyTextToClipboard(value);
@@ -358,31 +395,49 @@ export function InvitePage(props: {
     }
   };
 
+  const handlePosterCopyLink = async () => {
+    const ok = await copyTextToClipboard(shareUrl);
+    showPosterFeedback(ok ? 'ok' : 'err', t(ok ? 'mobile.me.invite.linkCopied' : 'mobile.me.invite.copyFailed'));
+  };
+
   const handleSaveAndSharePoster = async () => {
     const canvas = canvasRef.current;
-    if (!canvas || !activeCode) return;
+    if (!canvas || !activeCode || savingPosterRef.current) return;
+    savingPosterRef.current = true;
+    setSavingPoster(true);
+    setPosterFeedback(null);
     const filename = `idbots-invite-${activeCode.code}.png`;
     try {
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (blob && typeof File !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        const file = new File([blob], filename, { type: 'image/png' });
-        const canShareFiles = typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
-        if (canShareFiles) {
-          await navigator.share({ files: [file], title: 'IDBots', text: shareUrl });
-          return;
-        }
+      if (posterRenderRef.current) {
+        await posterRenderRef.current;
       }
-      const dataUrl = canvas.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      showFeedback('ok', t('mobile.me.invite.posterSaved'));
-    } catch {
-      // Share dismissal or restricted webview download: copy link as safe fallback.
-      await handleCopy(shareUrl, 'mobile.me.invite.linkCopied');
+      const blob = await canvasToPngBlob(canvas);
+      if (!blob) {
+        showPosterFeedback('err', t('mobile.me.invite.posterSaveFailed'));
+        return;
+      }
+      const adapter = getNativeAdapter();
+      const outcome = await saveAndShareInvitePoster(
+        blob,
+        { filename, shareUrl, title: 'IDBots' },
+        createInvitePosterSaveDeps(adapter),
+      );
+      if (outcome === 'cancelled') return;
+      adapter.triggerHaptic('light');
+      if (outcome === 'saved') {
+        showPosterFeedback('ok', t('mobile.me.invite.posterSavedToGallery'));
+      } else if (outcome === 'shared') {
+        showPosterFeedback('ok', t('mobile.me.invite.posterShared'));
+      } else if (outcome === 'link-shared') {
+        showPosterFeedback('ok', t('mobile.me.invite.posterLinkShared'));
+      } else {
+        showPosterFeedback('ok', t('mobile.me.invite.posterSaved'));
+      }
+    } catch (error) {
+      showPosterFeedback('err', t(feedbackKeyForInvitePosterError(error)));
+    } finally {
+      savingPosterRef.current = false;
+      setSavingPoster(false);
     }
   };
 
@@ -852,11 +907,21 @@ export function InvitePage(props: {
               />
             </div>
 
+            {posterFeedback ? (
+              <div
+                role="status"
+                data-testid="invite-poster-feedback"
+                className={`twin-notice ${posterFeedback.kind === 'err' ? 'twin-notice-error' : 'twin-notice-success'}`}
+              >
+                {posterFeedback.text}
+              </div>
+            ) : null}
+
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 data-testid="invite-poster-copy-link"
-                onClick={() => void handleCopy(shareUrl, 'mobile.me.invite.linkCopied')}
+                onClick={() => void handlePosterCopyLink()}
                 className="twin-button twin-button-secondary"
               >
                 {t('mobile.me.invite.posterCopyLink')}
@@ -864,10 +929,12 @@ export function InvitePage(props: {
               <button
                 type="button"
                 data-testid="invite-poster-save-share"
+                disabled={savingPoster}
+                aria-busy={savingPoster}
                 onClick={() => void handleSaveAndSharePoster()}
                 className="twin-button twin-button-primary"
               >
-                {t('mobile.me.invite.posterSaveShare')}
+                {savingPoster ? t('mobile.me.invite.posterSaving') : t('mobile.me.invite.posterSaveShare')}
               </button>
             </div>
           </div>

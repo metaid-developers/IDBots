@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownTrayIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { isMobileBridgeRuntime, resolveLocalFileUrl } from '@/services/localFileUrl';
 import { t } from '../../../i18n';
 import type { MobileMediaItem } from '../../../../main/shared/mobileMediaCard';
 import { useNativeBackHandler } from '../../hooks/useNativeBackHandler';
@@ -123,12 +124,13 @@ interface GestureState {
  * tap point; pinch zooms 1–4× anchored at the finger midpoint; pan while
  * zoomed. Escape/arrows and the Android back button work too.
  */
-export function MediaViewer({ items, initialIndex, onClose, onSave, feedback }: {
+export function MediaViewer({ items, initialIndex, onClose, onSave, feedback, saving = false }: {
   items: MobileMediaItem[];
   initialIndex: number;
   onClose: () => void;
   onSave: (item: MobileMediaItem) => void;
   feedback: string | null;
+  saving?: boolean;
 }): JSX.Element {
   const [index, setIndex] = useState(initialIndex);
   const [scale, setScale] = useState(MIN_SCALE);
@@ -197,6 +199,13 @@ export function MediaViewer({ items, initialIndex, onClose, onSave, feedback }: 
     onClose();
     return true;
   }, true, 200);
+
+  // Pre-warm the signed attachment URL for the active image so tapping Save
+  // does not stall waiting for a gateway:file:sign round-trip.
+  useEffect(() => {
+    if (!item || !isMobileBridgeRuntime()) return;
+    void resolveLocalFileUrl(item.path, { disposition: 'attachment' }).catch(() => undefined);
+  }, [item]);
 
   // Body scroll lock while open.
   useEffect(() => {
@@ -399,7 +408,7 @@ export function MediaViewer({ items, initialIndex, onClose, onSave, feedback }: 
   const dragDown = Math.max(0, drag.y);
   const backdropOpacity = zoomed || dragDown === 0 ? 1 : Math.max(0, 1 - dragDown / BACKDROP_FADE_PX);
 
-  return createPortal(
+  const viewer = (
     <div
       className="fixed inset-0 z-[60]"
       data-media-viewer="true"
@@ -428,44 +437,66 @@ export function MediaViewer({ items, initialIndex, onClose, onSave, feedback }: 
         />
       </div>
 
-      <div className="absolute inset-x-0 top-0 flex items-center justify-between px-2 pt-2" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}>
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between bg-gradient-to-b from-black/65 to-transparent px-2 pb-4 pt-2"
+        style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}
+      >
         <button
           type="button"
           aria-label={t('mobile.media.close')}
-          className="flex h-11 w-11 items-center justify-center rounded-full text-white active:bg-white/10"
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white active:bg-white/10"
           onClick={onClose}
           data-media-viewer-close="true"
         >
           <XMarkIcon className="h-6 w-6" aria-hidden />
         </button>
         {items.length > 1 ? (
-          <span className="text-[13px] tabular-nums text-white/80" data-media-viewer-counter="true">
+          <span className="text-[13px] tabular-nums text-white/90 drop-shadow" data-media-viewer-counter="true">
             {t('mobile.media.counter', { index: index + 1, total: items.length })}
           </span>
         ) : null}
         <span className="h-11 w-11" aria-hidden />
       </div>
 
-      <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 px-4 pb-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 12px)' }}>
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end gap-3 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-4 pb-3 pt-8"
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 12px)' }}
+      >
         <div className="min-w-0 flex-1">
           {caption ? (
-            <div className="text-[13px] leading-[18px] text-white/90 line-clamp-2" data-media-viewer-caption="true">{caption}</div>
+            <div className="text-[13px] leading-[18px] text-white/95 drop-shadow line-clamp-2" data-media-viewer-caption="true">{caption}</div>
           ) : null}
           {feedback ? (
-            <div className="mt-1 text-[12px] leading-[16px] text-white/70" role="status" data-media-save-feedback="true">{feedback}</div>
+            <div
+              className="mt-1.5 inline-block rounded-full bg-black/60 px-2.5 py-1 text-[12px] font-medium leading-[16px] text-white backdrop-blur-sm"
+              role="status"
+              data-media-save-feedback="true"
+            >
+              {feedback}
+            </div>
           ) : null}
         </div>
         <button
           type="button"
-          className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-4 text-[13px] text-white active:bg-white/25"
+          disabled={saving}
+          aria-busy={saving}
+          className="pointer-events-auto flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-black/45 px-4 text-[13px] font-medium text-white ring-1 ring-white/25 backdrop-blur-sm active:bg-black/65 disabled:opacity-75"
           onClick={() => onSave(item)}
           data-media-viewer-save="true"
         >
-          <ArrowDownTrayIcon className="h-[18px] w-[18px]" aria-hidden />
-          {t('mobile.media.save')}
+          {saving ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden />
+          ) : (
+            <ArrowDownTrayIcon className="h-[18px] w-[18px]" aria-hidden />
+          )}
+          {saving ? t('mobile.media.saving') : t('mobile.media.save')}
         </button>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+
+  if (typeof document === 'undefined' || !document.body) {
+    return viewer;
+  }
+  return createPortal(viewer, document.body);
 }
