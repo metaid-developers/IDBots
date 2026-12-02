@@ -543,3 +543,34 @@ test('Desktop-mode UI hides cloud-only credits/usage/invite/delete and remote mn
   assert.ok(accountHtml.includes('data-testid="account-logout"'));
   assert.ok(!accountHtml.includes('data-testid="account-delete"'));
 });
+
+test('notification routes keep ?node= when wrapped with buildMobileAppPath and switchToNode rejects synthetic cloud id', async () => {
+  const { notificationCenterPath, notificationTargetPath } = await import('../src/mobile/app/notifications/notificationRoutes.ts');
+  const { switchToNode } = await import('../src/mobile/app/nodeContext.ts');
+
+  assert.equal(
+    buildMobileAppPath(notificationCenterPath('evt-1'), 'd_mac001'),
+    '/app/notifications/evt-1?node=d_mac001',
+  );
+  assert.equal(
+    buildMobileAppPath(
+      notificationTargetPath({ kind: 'bot_automation', metabotId: 7, section: 'surf', runId: 'r1' }),
+      'd_mac001',
+    ),
+    '/app/bots/7/automation?section=surf&runId=r1&node=d_mac001',
+  );
+
+  const storage = new MemoryStorage();
+  const navigated: string[] = [];
+  switchToNode('d_mac001', { navigate: (url) => navigated.push(url), storage });
+  assert.equal(navigated.at(-1), '/app/?node=d_mac001');
+  assert.equal(storage.getItem('idbots.mobile.lastNodeId.v1'), 'd_mac001');
+
+  // Synthetic or null cloud target clears stored desktop id and navigates to /app/ (never ?node=cloud).
+  switchToNode('cloud', { navigate: (url) => navigated.push(url), storage });
+  assert.equal(navigated.at(-1), '/app/');
+  assert.equal(storage.getItem('idbots.mobile.lastNodeId.v1'), null);
+
+  switchToNode(null, { navigate: (url) => navigated.push(url), storage });
+  assert.equal(navigated.at(-1), '/app/');
+});

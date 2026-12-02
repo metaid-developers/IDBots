@@ -17,7 +17,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isPathInside, resolveConfinementPath, type GatewayPaths } from './restrictions';
+import { isPathInside, resolveConfinementPath, workspaceRootList, type GatewayPaths } from './restrictions';
 import { makeError, type GatewayError } from './protocol';
 import {
   MOBILE_MEDIA_MAX_BYTES_BY_KIND,
@@ -178,8 +178,8 @@ export function resolveMobileMediaItem(
     return makeError('INVALID_ARGS', `media path is not readable: ${raw}`);
   }
 
-  const workspaceRoot = resolveConfinementPath(deps.paths.workspaceRoot);
-  if (!isPathInside(real, workspaceRoot)) {
+  const workspaceRoots = workspaceRootList(deps.paths).map((root) => resolveConfinementPath(root));
+  if (!workspaceRoots.some((root) => isPathInside(real, root))) {
     return makeError('ARG_RESTRICTED', 'media must live inside the workspace');
   }
 

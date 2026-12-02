@@ -198,7 +198,7 @@ async function proxyFile(
   }
   await streamToRes(
     reqCtx,
-    `${lookup.resolved.baseUrl}/gateway/v1/files/${rawToken}`,
+    `${lookup.resolved.baseUrl}/gateway/v1/files/${encodeURIComponent(rawToken)}`,
     'GET',
     headers,
   );

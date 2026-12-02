@@ -227,4 +227,28 @@ describe('tenant upgrade (REQ-B-12)', () => {
       assert.equal(tenantRow(id).image, IMAGE_1_1);
     }
   });
+
+  test('second upgrade failure rolls back to N-1 (oldImage), not stale N-2 previous_image', async () => {
+    seedUserAndTenant(db, {
+      userId: 'u_up_n1',
+      phone: '+8613900005099',
+      tenantId: 't_up_n1',
+      status: 'ready',
+      image: IMAGE_1_1,
+      appVersion: '1.1.0',
+    });
+    // Simulate a tenant that was previously upgraded from 1.0.0 -> 1.1.0 so previous_image holds N-2.
+    db.prepare('UPDATE tenants SET previous_image = ? WHERE id = ?').run(IMAGE_1_0, 't_up_n1');
+    await startTenantContainer('t_up_n1', IMAGE_1_1, '1.1.0');
+
+    const results = await upgradeTenants(app.app, ['t_up_n1'], IMAGE_1_1_BAD, {
+      operator: 'tester',
+      readyTimeoutMs: 1200,
+      readyPollMs: 100,
+    });
+    assert.deepEqual(results.map((r) => r.outcome), ['rolled-back']);
+    const row = tenantRow('t_up_n1');
+    assert.equal(row.status, 'ready');
+    assert.equal(row.image, IMAGE_1_1, 'must roll back to N-1 (IMAGE_1_1), not N-2 (IMAGE_1_0)');
+  });
 });

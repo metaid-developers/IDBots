@@ -7,7 +7,7 @@
  * truth-layer warnings.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftIcon,
   ArrowPathIcon,
@@ -827,6 +827,7 @@ const InlineWalletTransferPanel: React.FC<{
   const [validationError, setValidationError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [nativePreview, setNativePreview] = useState<NativeTransferPreview | null>(null);
   const [tokenPreview, setTokenPreview] = useState<TokenTransferPreview | null>(null);
   const [receipt, setReceipt] = useState<{ txId: string; commitTxId?: string; revealTxId?: string } | null>(null);
@@ -967,6 +968,8 @@ const InlineWalletTransferPanel: React.FC<{
   };
 
   const handleConfirmBroadcast = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     setValidationError('');
     setSending(true);
     try {
@@ -1010,6 +1013,7 @@ const InlineWalletTransferPanel: React.FC<{
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : i18nService.t('transferFailed'));
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };

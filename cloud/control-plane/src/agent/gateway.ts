@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
@@ -53,13 +53,18 @@ export class HostAgentGateway {
     const host = this.app.db.prepare('SELECT id, agent_token_hash, agent_fingerprint FROM hosts WHERE id = ? AND status = \'active\'')
       .get(hostId) as { id: string; agent_token_hash: string | null; agent_fingerprint: string | null } | undefined;
     if (!host) return reject(403);
+    const safeEqual = (a: string, b: string): boolean => {
+      const aBuf = Buffer.from(a, 'utf8');
+      const bBuf = Buffer.from(b, 'utf8');
+      return aBuf.length === bBuf.length && timingSafeEqual(aBuf, bBuf);
+    };
     const token = String(req.headers['x-idbots-agent-token'] ?? '');
-    if (host.agent_token_hash && sha256Hex(token) !== host.agent_token_hash) return reject(403);
+    if (host.agent_token_hash && !safeEqual(sha256Hex(token), host.agent_token_hash)) return reject(403);
     if (!host.agent_token_hash && !this.options.requireMtls) return reject(403);
     if (this.options.requireMtls) {
       const actual = fingerprint(socket);
       const expected = host.agent_fingerprint?.replaceAll(':', '').toUpperCase();
-      if (!actual || !expected || actual !== expected) return reject(403);
+      if (!actual || !expected || !safeEqual(actual, expected)) return reject(403);
     }
     return hostId;
   }

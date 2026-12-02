@@ -5,7 +5,7 @@ import type {
   UserIdentityPublic,
   UserIdentityUpdate,
 } from './types/userIdentity';
-import { decryptMnemonicAtRest, encryptMnemonicAtRest } from './security/mnemonicVault';
+import { decryptMnemonicAtRest, encryptMnemonicAtRest, tryDecryptMnemonicAtRest } from './security/mnemonicVault';
 
 const DEFAULT_WALLET_PATH = "m/44'/10001'/0'/0/0";
 /** The user_identity table is single-row by design; the row id is always 1. */
@@ -119,6 +119,19 @@ export class UserIdentityStore {
       [USER_IDENTITY_ROW_ID],
     );
     return row ? rowToPublicUserIdentity(row) : null;
+  }
+
+  /**
+   * Best-effort mnemonic accessor for background DLP / secret-egress guards.
+   * Uses `tryDecryptMnemonicAtRest` so undecryptable legacy `enc:v1:` rows do
+   * not trigger repeated OS Keychain prompts.
+   */
+  getMnemonicBestEffort(): string | null {
+    const row = this.getOne<{ mnemonic?: string | null }>(
+      'SELECT mnemonic FROM user_identity WHERE id = ? LIMIT 1',
+      [USER_IDENTITY_ROW_ID],
+    );
+    return row ? tryDecryptMnemonicAtRest(row.mnemonic) : null;
   }
 
   /** Creates the local user identity. Throws when one already exists. */

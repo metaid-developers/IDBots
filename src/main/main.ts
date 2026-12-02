@@ -6076,7 +6076,7 @@ const startStartupMessageTier = (): void => {
     if (!wallet?.mnemonic?.trim()) {
       throw new Error('chair wallet unavailable');
     }
-    const identity = getUserIdentityStore().get();
+    const identity = getUserIdentityStore().getPublic();
     if (!identity) {
       throw new Error('owner identity unavailable');
     }
@@ -13218,12 +13218,12 @@ const revealUserMnemonicCore = async (): Promise<{ success: boolean; mnemonic?: 
   }
 };
 
-const revealMetabotMnemonicCore = async (metabotId: number): Promise<{ success: boolean; mnemonic?: string; error?: string }> => {
+const revealMetabotMnemonicCore = async (metabotId: number): Promise<{ success: boolean; mnemonic?: string; path?: string; error?: string }> => {
   try {
     const store = getMetabotStore();
     const wallet = store.getMetabotWalletByMetabotId(metabotId);
     if (!wallet) return { success: false, error: 'Wallet not found for this MetaBot' };
-    return { success: true, mnemonic: wallet.mnemonic };
+    return { success: true, mnemonic: wallet.mnemonic, path: wallet.path };
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'Failed to get mnemonic' };
   }
@@ -13268,7 +13268,7 @@ const resolveAgentGameAdapterPath = async (manifestUri: string, manifest: GameMa
 const startAgentGameHost = (): void => {
   if (agentGameHost) return;
   const sqliteStore = getStore();
-  const owner = getUserIdentityStore().get();
+  const owner = getUserIdentityStore().getPublic();
   agentGameHost = createAgentGameHost({
     db: sqliteStore.getDatabase(),
     saveDb: sqliteStore.getSaveFunction(),
@@ -15196,6 +15196,9 @@ const getAppIconPath = (): string | undefined => {
 
 // 保存对主窗口的引用（首个创建的窗口；关闭后自动移交到剩余窗口）
 let mainWindow: BrowserWindow | null = null;
+// Track only genuine primary app windows created via createAppWindow(), so
+// second-instance never adopts transient progress or hidden utility windows.
+const appMainWindows = new WeakSet<BrowserWindow>();
 
 // 进程级单次初始化标记：重维护任务/托盘/调度器只在首个窗口就绪时执行一次
 let didInitAppOnce = false;
@@ -15372,7 +15375,9 @@ if (!gotTheLock) {
   if (shouldUseSingleInstanceLock) {
     app.on('second-instance', (_event, commandLine, workingDirectory) => {
       console.log('[Main] second-instance event', { commandLine, workingDirectory });
-      const liveWindows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+      const liveWindows = BrowserWindow.getAllWindows().filter(
+        (win) => !win.isDestroyed() && appMainWindows.has(win),
+      );
       const hasLiveMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed());
       const action = resolveSecondInstanceAction({
         isServerMode: isServerMode(),
@@ -24889,6 +24894,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       autoHideMenuBar: true,
       enableLargerThanScreen: false
     });
+    appMainWindows.add(win);
 
     // 第一个窗口作为主窗口引用（托盘、second-instance 聚焦等使用）
     if (!mainWindow) {
@@ -25852,7 +25858,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         // Store may not be initialized yet during early startup.
       }
       try {
-        const userMnemonic = getUserIdentityStore().get()?.mnemonic?.trim();
+        const userMnemonic = getUserIdentityStore().getMnemonicBestEffort()?.trim();
         if (userMnemonic) mnemonics.push(userMnemonic);
       } catch {
         // Ignore if user identity is not initialized.

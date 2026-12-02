@@ -85,6 +85,20 @@ function isSameOrChild(candidateNorm: string, rootNorm: string): boolean {
   return candidateNorm === rootNorm || candidateNorm.startsWith(`${rootNorm}/`);
 }
 
+const SYSTEM_SENSITIVE_ROOTS = [
+  '/etc',
+  '/private/etc',
+  '/var/db',
+  '/private/var/db',
+  '/system',
+  '/root',
+  '/proc',
+  '/sys',
+  '/dev',
+];
+
+const WINDOWS_SYSTEM_SENSITIVE_RE = /^[a-z]:\/(windows|programdata)(\/|$)/;
+
 function isFilesystemRoot(resolved: string): boolean {
   const parsed = path.parse(resolved);
   return path.resolve(resolved) === path.resolve(parsed.root);
@@ -100,6 +114,28 @@ export function isSensitiveDirectoryPath(
   }
 
   const norm = normalizeForward(resolvedPath);
+  if (WINDOWS_SYSTEM_SENSITIVE_RE.test(norm)) {
+    return true;
+  }
+  for (const sysRoot of SYSTEM_SENSITIVE_ROOTS) {
+    if (isSameOrChild(norm, sysRoot)) {
+      return true;
+    }
+  }
+
+  if (userDataPath) {
+    let realUserData = userDataPath;
+    try {
+      realUserData = fs.realpathSync(userDataPath);
+    } catch {
+      realUserData = path.resolve(userDataPath);
+    }
+    const userDataNorm = normalizeForward(realUserData);
+    if (isSameOrChild(norm, userDataNorm) || isSameOrChild(norm, normalizeForward(userDataPath))) {
+      return true;
+    }
+  }
+
   const segments = norm.split('/').filter(Boolean);
   for (const seg of segments) {
     if (SENSITIVE_SEGMENT_NAMES.has(seg)) {
@@ -111,7 +147,9 @@ export function isSensitiveDirectoryPath(
   if (homeNorm) {
     for (const rel of SENSITIVE_RELATIVE_DIRS) {
       const sensitiveTarget = normalizeForward(path.join(homeDir, rel));
-      if (isSameOrChild(norm, sensitiveTarget)) {
+      // Block both the sensitive directory itself/children AND any ancestor
+      // directory that encompasses it (e.g. ~/Library, ~/AppData, ~/.config).
+      if (isSameOrChild(norm, sensitiveTarget) || isSameOrChild(sensitiveTarget, norm)) {
         return true;
       }
     }
@@ -167,11 +205,11 @@ export function validateAllowedDirectoryCandidate(
   } catch {
     realHome = path.resolve(homeDir);
   }
-  if (normalizeForward(real) === normalizeForward(realHome)) {
+  if (isSameOrChild(normalizeForward(realHome), normalizeForward(real))) {
     return {
       ok: false,
       code: 'TOO_BROAD',
-      error: 'Your entire home folder cannot be shared. Choose specific project folders instead.',
+      error: 'Your home folder or its parent directory cannot be shared. Choose specific project folders instead.',
     };
   }
 

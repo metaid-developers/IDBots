@@ -368,7 +368,23 @@ export class GatewayCore {
 
   private sendResult(state: ClientState, result: Result): void {
     try {
-      state.transport.sendText(encodeFrame(result));
+      let frameText = encodeFrame(result);
+      const byteLength = Buffer.byteLength(frameText, 'utf8');
+      if (byteLength > OUTBOUND_FRAME_MAX_BYTES) {
+        this.log('warn', 'gateway.ws', 'result frame exceeds outbound frame limit', {
+          clientId: state.clientId,
+          id: result.id,
+          bytes: byteLength,
+          limit: OUTBOUND_FRAME_MAX_BYTES,
+        });
+        frameText = encodeFrame(
+          makeResultError(
+            result.id,
+            makeError('PAYLOAD_TOO_LARGE', 'result frame exceeds the 8 MiB limit'),
+          ),
+        );
+      }
+      state.transport.sendText(frameText);
     } catch (error) {
       this.log('warn', 'gateway.ws', 'failed to send result frame', {
         clientId: state.clientId,

@@ -152,6 +152,20 @@ function checkCwd(
       for (const key of CWD_KEYS) {
         if (key in arg) candidates.push({ raw: arg[key], source: `arg[${index}].${key}` });
       }
+      if ('lastWorkspaceSelection' in arg && arg.lastWorkspaceSelection !== undefined && arg.lastWorkspaceSelection !== null) {
+        if (!isPlainRecord(arg.lastWorkspaceSelection)) {
+          return argRestricted(`arg[${index}].lastWorkspaceSelection must be an object or null`);
+        }
+        const selection = arg.lastWorkspaceSelection;
+        for (const key of CWD_KEYS) {
+          if (key in selection) {
+            candidates.push({
+              raw: selection[key],
+              source: `arg[${index}].lastWorkspaceSelection.${key}`,
+            });
+          }
+        }
+      }
     }
     for (const { raw, source } of candidates) {
       // Missing (or explicitly null/undefined) means the workspace root.

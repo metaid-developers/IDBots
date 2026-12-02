@@ -240,7 +240,10 @@ async function upgradeOneInner(
     return fail(detail, detail);
   }
 
-  const rollbackImage = row.previous_image ?? oldImage;
+  // Always roll back to the image that was running before this failed upgrade
+  // (`oldImage`), never `row.previous_image` which holds the N-2 image from an
+  // earlier successful upgrade.
+  const rollbackImage = oldImage;
   audit(app, opts.operator, 'tenant.upgrade.rollback.start', tenantId, {
     from: newImage,
     to: rollbackImage,

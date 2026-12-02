@@ -81,12 +81,14 @@ function basenameOf(filePath: string): string {
   return filePath.replace(/\\/g, '/').split('/').pop() ?? '';
 }
 
-/** True when the path is a plausible confined absolute POSIX path. */
+/** True when the path is a plausible confined absolute POSIX or Windows drive path. */
 function isValidMediaPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0) return false;
-  if (!value.startsWith('/')) return false;
-  if (value.includes('\0') || value.includes('\\')) return false;
-  return !value.split('/').some((segment) => segment === '..');
+  if (value.includes('\0')) return false;
+  const isPosixAbsolute = value.startsWith('/') && !value.includes('\\');
+  const isWindowsDriveAbsolute = /^[A-Za-z]:[\\/]/.test(value);
+  if (!isPosixAbsolute && !isWindowsDriveAbsolute) return false;
+  return !value.split(/[\\/]/).some((segment) => segment === '..');
 }
 
 function parseItem(raw: unknown): MobileMediaItem | null {

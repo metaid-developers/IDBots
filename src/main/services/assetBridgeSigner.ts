@@ -2,7 +2,7 @@
 
 import { BtcWallet, SignType } from '@metalet/utxo-wallet-service';
 import type { MetabotStore } from '../metabotStore';
-import { parseAddressIndexFromPath } from './metabotWalletService';
+import { getMvcWalletFromPath, parseAddressIndexFromPath } from './metabotWalletService';
 import { getBtcWalletForTransfer, fetchBtcUtxosForTransfer } from './transferService';
 import { summarizeRawTx } from './btcMultisigScript';
 import { isBtcSpendableSats, BTC_MIN_SPENDABLE_SATS } from './btcSpendPolicy';
@@ -27,6 +27,8 @@ export interface AssetBridgeWalletContext {
   mvcAddress: string;
   publicKey: string;
   publicKeySign: string;
+  mvcPublicKey?: string;
+  mvcPublicKeySign?: string;
   mnemonic: string;
   addressIndex: number;
 }
@@ -70,16 +72,25 @@ export function auditBtcOutputsSpendable(rawTx: string): Array<{ address: string
 export async function deriveAssetBridgeWalletContext(store: MetabotStore, metabotId: number): Promise<AssetBridgeWalletContext> {
   const row = store.getMetabotWalletByMetabotId(metabotId);
   if (!row?.mnemonic?.trim()) throw new Error('MetaBot wallet not found');
-  const addressIndex = parseAddressIndexFromPath(row.path || "m/44'/10001'/0'/0/0");
+  const pathStr = row.path || "m/44'/10001'/0'/0/0";
+  const addressIndex = parseAddressIndexFromPath(pathStr);
   const wallet = getBtcWalletForTransfer(row.mnemonic, addressIndex);
+  const mvcWallet = await getMvcWalletFromPath(row.mnemonic, pathStr);
   const publicKey = Buffer.from(wallet.getPublicKey() as Uint8Array).toString('hex');
   const publicKeySign = await Promise.resolve(wallet.signMessage(publicKey, 'base64'));
+  const mvcAddress = mvcWallet.getAddress();
+  const mvcPublicKey = mvcWallet.getPublicKey().toString('hex');
+  const mvcPublicKeySign = mvcPublicKey === publicKey
+    ? publicKeySign
+    : await Promise.resolve(mvcWallet.signMessage(mvcPublicKey, 'base64'));
   return {
     wallet,
     btcAddress: wallet.getAddress(),
-    mvcAddress: wallet.getAddress(),
+    mvcAddress,
     publicKey,
     publicKeySign,
+    mvcPublicKey,
+    mvcPublicKeySign,
     mnemonic: row.mnemonic,
     addressIndex,
   };

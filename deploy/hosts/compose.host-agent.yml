@@ -8,10 +8,16 @@ services:
     image: ${REGISTRY:?set REGISTRY}/idbots/control-plane:${CP_IMAGE_TAG:?set CP_IMAGE_TAG}
     command: ["node", "dist/host-agent.js"]
     restart: unless-stopped
+    depends_on:
+      - docker-socket-proxy
     env_file:
       - /etc/idbots/agent.env
+    environment:
+      # Reach Docker strictly via docker-socket-proxy (REQ-C-7); never mount raw docker.sock.
+      AGENT_DOCKER_URL: ${AGENT_DOCKER_URL:-http://docker-socket-proxy:2375}
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/idbots/agent-tls:/etc/idbots/agent-tls:ro
     networks:
       - edge
+      - cp-docker
+      - tenants

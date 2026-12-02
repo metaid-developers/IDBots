@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownTrayIcon,
   ArrowsPointingOutIcon,
@@ -49,9 +49,18 @@ function ErrorTile({ onRetry, compact }: { onRetry: () => void; compact?: boolea
  * element error re-signs the URL (a rotated/expired token is the common
  * failure); only the second failure shows the error tile.
  */
-function useAutoRetry(retry: () => void): { failed: boolean; onMediaError: () => void } {
+function useAutoRetry(
+  retry: () => void,
+  resetKey: string,
+): { failed: boolean; onMediaError: () => void; manualRetry: () => void } {
   const retried = useRef(false);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    retried.current = false;
+    setFailed(false);
+  }, [resetKey]);
+
   const onMediaError = useCallback(() => {
     if (!retried.current) {
       retried.current = true;
@@ -60,7 +69,14 @@ function useAutoRetry(retry: () => void): { failed: boolean; onMediaError: () =>
     }
     setFailed(true);
   }, [retry]);
-  return { failed, onMediaError };
+
+  const manualRetry = useCallback(() => {
+    retried.current = false;
+    setFailed(false);
+    retry();
+  }, [retry]);
+
+  return { failed, onMediaError, manualRetry };
 }
 
 function SaveIconButton({ item, onSave, label }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void; label: string }): JSX.Element {
@@ -91,7 +107,7 @@ function MediaImage({
   onOpen: () => void;
 }): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
-  const { failed, onMediaError } = useAutoRetry(retry);
+  const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
   const [aspect, setAspect] = useState(() => {
     if (item.width && item.height) return clampAspect(item.width, item.height);
     return fill ? 1 : 4 / 3;
@@ -103,7 +119,7 @@ function MediaImage({
       {!url && !error && !failed ? <Skeleton className="absolute inset-0" /> : null}
       {failed || (error && !url) ? (
         <div className="absolute inset-0">
-          <ErrorTile onRetry={retry} compact={fill} />
+          <ErrorTile onRetry={manualRetry} compact={fill} />
         </div>
       ) : null}
       {url && !failed ? (
@@ -131,7 +147,7 @@ function MediaImage({
 
 function MediaVideo({ item, onSave }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void }): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
-  const { failed, onMediaError } = useAutoRetry(retry);
+  const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
   const resumeAt = useRef<{ time: number; paused: boolean } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const aspect = item.width && item.height ? clampAspect(item.width, item.height) : 16 / 9;
@@ -153,7 +169,7 @@ function MediaVideo({ item, onSave }: { item: MobileMediaItem; onSave: (item: Mo
         {!url && !error && !failed ? <Skeleton className="absolute inset-0" /> : null}
         {failed || (error && !url) ? (
           <div className="absolute inset-0">
-            <ErrorTile onRetry={retry} />
+            <ErrorTile onRetry={manualRetry} />
           </div>
         ) : null}
         {url && !failed ? (
@@ -210,7 +226,7 @@ function formatClock(seconds: number): string {
 
 function MediaAudio({ item, onSave }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void }): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
-  const { failed, onMediaError } = useAutoRetry(retry);
+  const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const resumeAt = useRef<{ time: number; paused: boolean } | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -230,7 +246,7 @@ function MediaAudio({ item, onSave }: { item: MobileMediaItem; onSave: (item: Mo
   if (failed || (error && !url)) {
     return (
       <div className="h-14" data-media-audio="true">
-        <ErrorTile onRetry={retry} compact />
+        <ErrorTile onRetry={manualRetry} compact />
       </div>
     );
   }

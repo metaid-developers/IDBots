@@ -506,7 +506,7 @@ jobs:
         id: test_long_term_task
         if: needs.gate.outputs.skip_tests != 'true'
         continue-on-error: true
-        run: node --test tests/longTermTaskStore.test.mjs tests/heartbeatService.test.mjs tests/longTermAdvanceService.test.mjs tests/longTermTaskAgentTools.test.mjs
+        run: pnpm run test:long-term-task
 
       # Agent-Game-v2 runtime: seat.claimed identity writes, membership
       # bootstrap before the first on-chain write (room 924-2 root cause),
@@ -663,6 +663,18 @@ jobs:
           pnpm run test:paybuzz
           pnpm run test:wallet-security
 
+      # v1.1.4 release regression gates: Windows startup resilience,
+      # BTC/MRC20/MVC asset bridge service/progress/card, and redesigned
+      # MetaBot wallet/backup/delete modals.
+      - name: Run v1.1.4 asset bridge, startup resilience, and modal tests
+        id: test_v114_release
+        if: needs.gate.outputs.skip_tests != 'true'
+        continue-on-error: true
+        run: |
+          pnpm run compile:electron
+          node --test tests/windowsStartupResilience.test.mjs
+          npx tsx --test tests/assetBridge.test.ts tests/assetBridgeProgress.test.ts tests/assetBridgeCardRender.test.tsx tests/metabotModalsRedesign.test.tsx
+
       # One verdict for every test step above. They run with
       # continue-on-error so one red suite no longer hides the next: v1.1.3
       # peeled the commerce block across two 50+ minute rounds (CRLF, then a
@@ -692,6 +704,7 @@ jobs:
           TEST_OMNI_READ_OUTCOME: ${{ steps.test_omni_read.outcome }}
           TEST_RPC_BODY_GUARD_OUTCOME: ${{ steps.test_rpc_body_guard.outcome }}
           TEST_COMMERCE_WALLET_OUTCOME: ${{ steps.test_commerce_wallet.outcome }}
+          TEST_V114_RELEASE_OUTCOME: ${{ steps.test_v114_release.outcome }}
         run: node scripts/ci-test-verdict.mjs
 
       - name: Install web-search skill dependencies
