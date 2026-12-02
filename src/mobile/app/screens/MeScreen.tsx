@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRightIcon, ComputerDesktopIcon } from '@heroicons/react/24/outline';
 import { t } from '../../i18n';
 import type { NodeSummary } from '../../login/loginApi';
@@ -33,22 +33,24 @@ import {
   type MeEntrySummaryInput,
   type MeRoute,
 } from './me/registry';
-import { ProfilePage } from './me/ProfilePage';
-import { UsageCreditsPage } from './me/UsageCreditsPage';
-import { NftGalleryPage } from './me/NftGalleryPage';
 import type { MobileNftMintRequest } from '../me/nftMint';
-import { BotsPage } from './me/BotsPage';
-import { BotEditPage } from './me/BotEditPage';
-import { SkillsPage } from './me/SkillsPage';
-import { MemoryPage } from './me/MemoryPage';
-import { ModelPage } from './me/ModelPage';
-import { GeneralPage } from './me/GeneralPage';
-import { AccountPage } from './me/AccountPage';
-import { WeixinBindPage } from './me/WeixinBindPage';
-import { InvitePage, countUsableInviteCodes } from './me/InvitePage';
-import { AboutPage } from './me/AboutPage';
-import NotificationsScreen from './NotificationsScreen';
+import { countUsableInviteCodes } from './me/inviteCodeHelpers';
 import type { AgentNotification } from '@/types/notification';
+
+const ProfilePage = lazy(() => import('./me/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const UsageCreditsPage = lazy(() => import('./me/UsageCreditsPage').then((m) => ({ default: m.UsageCreditsPage })));
+const NftGalleryPage = lazy(() => import('./me/NftGalleryPage').then((m) => ({ default: m.NftGalleryPage })));
+const BotsPage = lazy(() => import('./me/BotsPage').then((m) => ({ default: m.BotsPage })));
+const BotEditPage = lazy(() => import('./me/BotEditPage').then((m) => ({ default: m.BotEditPage })));
+const SkillsPage = lazy(() => import('./me/SkillsPage').then((m) => ({ default: m.SkillsPage })));
+const MemoryPage = lazy(() => import('./me/MemoryPage').then((m) => ({ default: m.MemoryPage })));
+const ModelPage = lazy(() => import('./me/ModelPage').then((m) => ({ default: m.ModelPage })));
+const GeneralPage = lazy(() => import('./me/GeneralPage').then((m) => ({ default: m.GeneralPage })));
+const AccountPage = lazy(() => import('./me/AccountPage').then((m) => ({ default: m.AccountPage })));
+const WeixinBindPage = lazy(() => import('./me/WeixinBindPage').then((m) => ({ default: m.WeixinBindPage })));
+const InvitePage = lazy(() => import('./me/InvitePage').then((m) => ({ default: m.InvitePage })));
+const AboutPage = lazy(() => import('./me/AboutPage').then((m) => ({ default: m.AboutPage })));
+const NotificationsScreen = lazy(() => import('./NotificationsScreen'));
 
 /**
  * Me tab (REQ-E-14), A6 settings IA rework (IA-PLAN v1) + S9 ME points home.
@@ -454,9 +456,21 @@ export default function MeScreen(props: {
     }
   };
 
+  const secondaryPage = renderSecondaryPage();
+
   return (
     <>
-      {renderSecondaryPage()}
+      {secondaryPage ? (
+        <Suspense
+          fallback={
+            <div className="twin-page flex items-center justify-center text-sm text-[var(--text-secondary)]">
+              {t('mobile.common.loading')}
+            </div>
+          }
+        >
+          {secondaryPage}
+        </Suspense>
+      ) : null}
       <div className="twin-page" style={{ display: top ? 'none' : undefined }}>
       <div className="twin-topbar twin-topbar-simple">
         <div>

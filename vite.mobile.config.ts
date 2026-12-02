@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'path';
 import { getMockArtifact, getMockMediaFixture, mockArtifactFilename } from './src/mobile/bridge/mockArtifacts';
+import { mobileRendererI18nTrimPlugin } from './scripts/mobile-renderer-i18n-plugin.mjs';
 
 /**
  * Mobile builds (REQ-E-1): two bundles from one config, selected by the
@@ -314,6 +315,7 @@ export default defineConfig(({ command }) => {
   // server.
   root: isDevServer ? __dirname : path.resolve(__dirname, 'src/mobile', mobileBundle === 'app' ? 'app' : 'login'),
   plugins: [
+    mobileRendererI18nTrimPlugin(__dirname),
     react(),
     ...(isDevServer ? [mobileDevEntriesPlugin()] : []),
     ...(!isDevServer && mobileBundle === 'app' ? [copyBuiltinAvatarsPlugin()] : []),
@@ -343,6 +345,9 @@ export default defineConfig(({ command }) => {
           const modulePath = id.replace(/\\/g, '/');
           if (!modulePath.includes('/node_modules/')) return undefined;
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(modulePath)) return 'vendor-react';
+          if (mobileBundle === 'app' && /\/node_modules\/@heroicons\/react\//.test(modulePath)) {
+            return 'vendor-icons';
+          }
           return undefined;
         },
       },

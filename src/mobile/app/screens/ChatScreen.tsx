@@ -1,20 +1,24 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bars3Icon, PlusIcon, PaperClipIcon, FaceSmileIcon, StopIcon, EllipsisHorizontalIcon, MagnifyingGlassIcon, PencilSquareIcon, TrashIcon, XMarkIcon, ArrowDownIcon } from '@heroicons/react/24/outline';
 import MarkdownContent from '@/components/MarkdownContent';
-import TokenSuiteSegmentCard from '@/components/chat/TokenSuiteSegmentCard';
 import {
   hasStandaloneTokenCardSegment,
   splitTokenCardMessageSegments,
   type TokenCardMessageSegment,
 } from '@/components/chat/tokenCardSyntax';
-import MobileArtifactPreview from '../components/MobileArtifactPreview';
 import { MobileMediaCard, MediaCardStreamingPlaceholder } from '../components/media/MobileMediaCard';
 import { hasMediaCardSegment, splitMediaCardSegments } from '../chat/mediaCardSegments';
 import CoworkPermissionPanel from '@/components/cowork/CoworkPermissionPanel';
 import { AssistantActivityIndicator } from '@/components/cowork/AssistantActivityIndicator';
 import { coworkAttachmentAdmission } from '@/components/cowork/coworkComposerAttachments';
 import ChatComposerAttachments from '../components/ChatComposerAttachments';
-import { EmojiPickerPanel, rememberRecentEmoji } from '../components/EmojiPickerPanel';
+import { rememberRecentEmoji } from '../components/emojiRecents';
+
+const TokenSuiteSegmentCard = lazy(() => import('@/components/chat/TokenSuiteSegmentCard'));
+const MobileArtifactPreview = lazy(() => import('../components/MobileArtifactPreview'));
+const EmojiPickerPanel = lazy(() =>
+  import('../components/EmojiPickerPanel').then((mod) => ({ default: mod.EmojiPickerPanel })),
+);
 import { insertEmojiAtCaret } from '../chat/emojiTextInsert';
 import { isNearBottom } from '../chat/autoScroll';
 import { useSmoothStreamingText } from '../chat/smoothStreaming';
@@ -619,7 +623,9 @@ function AssistantMessageRow({ message, onOpenFile, onOpenUri, onStreamingAdvanc
                     : 'twin-message flex w-full max-w-[364px] justify-start'
                 }
               >
-                <TokenSuiteSegmentCard segment={entry.seg} />
+                <Suspense fallback={null}>
+                  <TokenSuiteSegmentCard segment={entry.seg} />
+                </Suspense>
               </div>
             );
           }
@@ -669,7 +675,9 @@ function AssistantMessageRow({ message, onOpenFile, onOpenUri, onStreamingAdvanc
                     : 'twin-message flex w-full max-w-[364px] justify-start'
                 }
               >
-                <TokenSuiteSegmentCard segment={seg} />
+                <Suspense fallback={null}>
+                  <TokenSuiteSegmentCard segment={seg} />
+                </Suspense>
               </div>
             );
           }
@@ -730,7 +738,9 @@ const MessageRow = memo(function MessageRow({ message, sessionId, onOpenFile, on
                       : 'twin-message flex w-full max-w-[364px] justify-end'
                   }
                 >
-                  <TokenSuiteSegmentCard segment={seg} userSide />
+                  <Suspense fallback={null}>
+                    <TokenSuiteSegmentCard segment={seg} userSide />
+                  </Suspense>
                 </div>
               );
             }
@@ -1310,7 +1320,9 @@ export default function ChatScreen(props: {
         ) : (
           <>
             {emojiPanelOpen ? (
-              <EmojiPickerPanel onSelect={insertEmoji} onClose={() => setEmojiPanelOpen(false)} />
+              <Suspense fallback={null}>
+                <EmojiPickerPanel onSelect={insertEmoji} onClose={() => setEmojiPanelOpen(false)} />
+              </Suspense>
             ) : null}
             <ChatComposerAttachments chat={chat} />
             <VoiceErrorBanner state={voice.state} onDismiss={voice.dismissError} />
@@ -1485,7 +1497,9 @@ export default function ChatScreen(props: {
         </BottomSheet>
       ) : null}
       {previewPath ? (
-        <MobileArtifactPreview key={previewPath} path={previewPath} onClose={() => setPreviewPath(null)} />
+        <Suspense fallback={null}>
+          <MobileArtifactPreview key={previewPath} path={previewPath} onClose={() => setPreviewPath(null)} />
+        </Suspense>
       ) : null}
       <PermissionSheet chat={chat} />
     </div>

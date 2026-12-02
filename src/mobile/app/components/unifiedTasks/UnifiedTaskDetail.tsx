@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftIcon,
   ArrowDownIcon,
@@ -19,8 +19,9 @@ import {
 import { artifactBrowserUri } from '../../artifacts';
 import { useNativeBackHandler } from '../../hooks/useNativeBackHandler';
 import { BottomSheet } from '../BottomSheet';
-import MobileArtifactPreview from '../MobileArtifactPreview';
 import { Switch } from '../Switch';
+
+const MobileArtifactPreview = lazy(() => import('../MobileArtifactPreview'));
 
 export function UnifiedTaskDetail({
   screen,
@@ -393,7 +394,11 @@ export function UnifiedTaskDetail({
           </div>
         </BottomSheet>
       ) : null}
-      {previewPath ? <MobileArtifactPreview key={previewPath} path={previewPath} onClose={() => setPreviewPath(null)} /> : null}
+      {previewPath ? (
+        <Suspense fallback={null}>
+          <MobileArtifactPreview key={previewPath} path={previewPath} onClose={() => setPreviewPath(null)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
