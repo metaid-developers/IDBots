@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bars3Icon, PlusIcon, PaperClipIcon, FaceSmileIcon, StopIcon, EllipsisHorizontalIcon, MagnifyingGlassIcon, PencilSquareIcon, TrashIcon, XMarkIcon, ArrowDownIcon } from '@heroicons/react/24/outline';
 import MarkdownContent from '@/components/MarkdownContent';
 import {
@@ -21,6 +21,14 @@ const EmojiPickerPanel = lazy(() =>
 );
 import { insertEmojiAtCaret } from '../chat/emojiTextInsert';
 import { isNearBottom } from '../chat/autoScroll';
+import {
+  computePrependScrollTop,
+  createInitialMessageWindow,
+  expandMessageWindow,
+  resolveMessageWindow,
+  shouldAutoExpandOlderWindow,
+  type MessageWindowState,
+} from '../chat/messageWindow';
 import { useSmoothStreamingText } from '../chat/smoothStreaming';
 import { mapWechatBracketCodesForDisplay } from '../chat/wechatEmojiDisplay';
 import TwemojiText from '@/components/chat/TwemojiText';
@@ -866,8 +874,22 @@ export default function ChatScreen(props: {
   const [emojiPanelOpen, setEmojiPanelOpen] = useState(false);
   const [voiceComposerMode, setVoiceComposerMode] = useState<'text' | 'voice'>('text');
   const [previewPath, setPreviewPath] = useState<string | null>(null);
-  const [, refreshDismissedErrors] = useState(0);
-  const visibleMessages = filterDismissedErrorMessages(chat.messages);
+  const [dismissedVersion, refreshDismissedErrors] = useState(0);
+  const visibleMessages = useMemo(
+    () => filterDismissedErrorMessages(chat.messages),
+    // dismissedVersion invalidates the memo when a user dismisses an error bubble.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chat.messages, dismissedVersion],
+  );
+  const sessionWindowKey = chat.sessionId ?? '__new__';
+  const [windowState, setWindowState] = useState<MessageWindowState>(() => createInitialMessageWindow(sessionWindowKey));
+  const activeWindowState = windowState.sessionKey === sessionWindowKey
+    ? windowState
+    : createInitialMessageWindow(sessionWindowKey);
+  const { rendered: renderedMessages, hiddenCount: hiddenWindowCount } = useMemo(
+    () => resolveMessageWindow(visibleMessages, activeWindowState),
+    [visibleMessages, activeWindowState],
+  );
   const hideError = useCallback((id: string) => {
     dismissErrorMessage(id);
     refreshDismissedErrors((version) => version + 1);
@@ -882,6 +904,11 @@ export default function ChatScreen(props: {
   const pinningScrollRef = useRef(false);
   const pinningResetFrameRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
+  const prependAnchorRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
+  const expandingWindowRef = useRef(false);
+  const pendingServerPrependRef = useRef<{ anchorId: string; sessionKey: string } | null>(null);
+  const hiddenWindowCountRef = useRef(hiddenWindowCount);
+  hiddenWindowCountRef.current = hiddenWindowCount;
   const [showNewMessages, setShowNewMessages] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingCaretRef = useRef<number | null>(null);
@@ -1046,6 +1073,54 @@ export default function ChatScreen(props: {
     }
   }, []);
 
+  const visibleMessagesRef = useRef(visibleMessages);
+  visibleMessagesRef.current = visibleMessages;
+  const sessionWindowKeyRef = useRef(sessionWindowKey);
+  sessionWindowKeyRef.current = sessionWindowKey;
+
+  const expandRenderedWindow = useCallback(() => {
+    if (expandingWindowRef.current || hiddenWindowCountRef.current <= 0) return;
+    const list = listRef.current;
+    if (list) {
+      prependAnchorRef.current = { scrollTop: list.scrollTop, scrollHeight: list.scrollHeight };
+    }
+    expandingWindowRef.current = true;
+    stickToBottomRef.current = false;
+    const key = sessionWindowKeyRef.current;
+    const msgs = visibleMessagesRef.current;
+    setWindowState((prev) => {
+      const base = prev.sessionKey === key ? prev : createInitialMessageWindow(key);
+      return expandMessageWindow(msgs, base);
+    });
+  }, []);
+
+  const loadEarlierHistory = useCallback(async () => {
+    const list = listRef.current;
+    if (list) {
+      prependAnchorRef.current = { scrollTop: list.scrollTop, scrollHeight: list.scrollHeight };
+    }
+    stickToBottomRef.current = false;
+    const previousTopId = visibleMessagesRef.current[0]?.id ?? null;
+    const key = sessionWindowKeyRef.current;
+    if (previousTopId) {
+      pendingServerPrependRef.current = { anchorId: previousTopId, sessionKey: key };
+      setWindowState((prev) => {
+        const base = prev.sessionKey === key ? prev : createInitialMessageWindow(key);
+        return { ...base, anchorId: previousTopId };
+      });
+    }
+    try {
+      const loaded = await chat.loadEarlierMessages();
+      if (!loaded) {
+        pendingServerPrependRef.current = null;
+        prependAnchorRef.current = null;
+      }
+    } catch {
+      pendingServerPrependRef.current = null;
+      prependAnchorRef.current = null;
+    }
+  }, [chat]);
+
   // Track stickiness on user scroll: leaving the near-bottom zone releases
   // auto-follow; returning to it re-arms follow and dismisses the pill.
   // Synthetic scroll events fired by programmatic bottom-pinning are ignored
@@ -1062,6 +1137,9 @@ export default function ChatScreen(props: {
       const near = isNearBottom(list);
       stickToBottomRef.current = near;
       if (near) setShowNewMessages(false);
+      if (shouldAutoExpandOlderWindow(currentTop, hiddenWindowCountRef.current)) {
+        expandRenderedWindow();
+      }
     };
     list.addEventListener('scroll', onScroll, { passive: true });
     return () => {
@@ -1072,7 +1150,7 @@ export default function ChatScreen(props: {
       }
       pinningScrollRef.current = false;
     };
-  }, []);
+  }, [expandRenderedWindow]);
 
   // Keep the bottom pinned across async layout changes (e.g. keyboard resize,
   // markdown image load, or activity indicator wrapping) while sticky.
@@ -1089,11 +1167,40 @@ export default function ChatScreen(props: {
     return () => observer.disconnect();
   }, [pinToBottomIfSticky]);
 
+  // When a server-side "Load earlier" page lands, reveal one window step above
+  // the previously pinned top message without flashing all newly fetched rows.
+  useIsomorphicLayoutEffect(() => {
+    const pending = pendingServerPrependRef.current;
+    if (!pending || pending.sessionKey !== sessionWindowKey) return;
+    const anchorIndex = visibleMessages.findIndex((msg) => msg.id === pending.anchorId);
+    if (anchorIndex <= 0) return;
+    pendingServerPrependRef.current = null;
+    setWindowState((prev) => {
+      const base = prev.sessionKey === sessionWindowKey ? prev : createInitialMessageWindow(sessionWindowKey);
+      return expandMessageWindow(visibleMessages, { ...base, anchorId: pending.anchorId });
+    });
+  }, [visibleMessages, sessionWindowKey]);
+
+  // Preserve visual scroll position synchronously before paint when older
+  // messages are prepended into the rendered window.
+  useIsomorphicLayoutEffect(() => {
+    expandingWindowRef.current = false;
+    if (pendingServerPrependRef.current) return;
+    const anchor = prependAnchorRef.current;
+    const list = listRef.current;
+    if (!anchor || !list) return;
+    prependAnchorRef.current = null;
+    const nextTop = computePrependScrollTop(anchor.scrollTop, anchor.scrollHeight, list.scrollHeight);
+    list.scrollTop = nextTop;
+    lastScrollTopRef.current = nextTop;
+  }, [renderedMessages.length, sessionWindowKey]);
+
   // Auto-scroll on message/streaming updates before paint (useLayoutEffect)
   // so newly revealed lines never flash downward for a frame before snapping.
   useIsomorphicLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
+    if (pendingServerPrependRef.current || prependAnchorRef.current) return;
     if (stickToBottomRef.current) {
       pinToBottomIfSticky();
     } else {
@@ -1106,13 +1213,18 @@ export default function ChatScreen(props: {
     if (!list) return;
     stickToBottomRef.current = true;
     setShowNewMessages(false);
+    setWindowState(createInitialMessageWindow(sessionWindowKey));
     list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
   };
   useEffect(() => {
     setPreviewPath(null);
     stickToBottomRef.current = true;
+    prependAnchorRef.current = null;
+    expandingWindowRef.current = false;
+    pendingServerPrependRef.current = null;
+    setWindowState(createInitialMessageWindow(sessionWindowKey));
     setShowNewMessages(false);
-  }, [chat.sessionId]);
+  }, [chat.sessionId, sessionWindowKey]);
 
   // Insertion point: DOM selection (focused) / pending caret / end.
   const currentEmojiSelection = (): { start: number; end: number } | null => {
@@ -1208,12 +1320,21 @@ export default function ChatScreen(props: {
       <div className="relative min-h-0 flex-1">
         <div ref={listRef} className="twin-scroll overflow-anchor-none h-full px-4 py-4">
           <div ref={transcriptRef} className={visibleMessages.length === 0 ? 'h-full' : undefined}>
-            {chat.hasMoreHistory ? (
-              <button type="button" onClick={() => void chat.loadEarlierMessages()} className="twin-button twin-button-secondary twin-button-full mb-3">
+            {hiddenWindowCount > 0 ? (
+              <button
+                type="button"
+                data-testid="chat-show-older-window"
+                onClick={expandRenderedWindow}
+                className="twin-button twin-button-secondary twin-button-full mb-3"
+              >
+                {t('mobile.chat.loadEarlier')}
+              </button>
+            ) : chat.hasMoreHistory ? (
+              <button type="button" onClick={() => void loadEarlierHistory()} className="twin-button twin-button-secondary twin-button-full mb-3">
                 {t('mobile.chat.loadEarlier')}
               </button>
             ) : null}
-            {visibleMessages.length === 0 ? (
+            {renderedMessages.length === 0 ? (
               <div className="twin-empty h-full">
                 <p className="twin-empty-title">
                   {chat.restoring ? t('mobile.common.loading') : t('mobile.chat.emptyTitle')}
@@ -1221,7 +1342,7 @@ export default function ChatScreen(props: {
                 {!chat.restoring ? <p className="twin-empty-copy">{t('mobile.chat.emptyBody')}</p> : null}
               </div>
             ) : (
-              visibleMessages.map((message) => (
+              renderedMessages.map((message) => (
                 <MessageRow
                   key={message.id}
                   message={message}
