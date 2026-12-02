@@ -18,8 +18,8 @@
 
 /** Sustained-press gate on the dual-purpose icon button (tap = switch mode). */
 export const HOLD_START_DELAY_MS = 120;
-/** Faster activation on the dedicated "Hold to talk" bar while ignoring synthetic/accidental taps. */
-export const HOLD_DEDICATED_START_DELAY_MS = 85;
+/** Faster activation on the dedicated "Hold to talk" bar while still ignoring synthetic/accidental taps. */
+export const HOLD_DEDICATED_START_DELAY_MS = 30;
 export const HOLD_MIN_MS = 400;
 export const HOLD_CANCEL_DISTANCE_PX = 80;
 /** Re-arm band: travel must fall back below this before cancel disarms. */

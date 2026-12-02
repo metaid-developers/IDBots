@@ -4,11 +4,12 @@
  * tests/mobileVoiceButtonState.test.ts.
  *
  * Interaction decision (2026-11-10, owner explicitly overrode voice P0):
- * HOLD TO TALK — pointerdown immediately shows a Preparing UI while mic + ASR
- * initialize; once BOTH microphone capture and the ASR session are ready, the
- * phone vibrates and the overlay transitions into the live Listening state
- * with a voice-reactive waveform. Pointerup sends the final transcript as a
- * new message.
+ * HOLD TO TALK — pointerdown immediately shows a Preparing UI while the
+ * microphone initializes; as soon as microphone capture is live, the phone
+ * vibrates and the overlay transitions into the live Listening state with a
+ * voice-reactive waveform while the ASR WebSocket connects concurrently and
+ * drains buffered early PCM. Pointerup sends the final transcript as a new
+ * message.
  */
 
 export type VoicePhase =

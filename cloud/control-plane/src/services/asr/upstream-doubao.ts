@@ -342,8 +342,14 @@ export class DoubaoUpstream implements AsrUpstreamProvider {
       ws.once('open', () => {
         clearTimeout(openTimer);
         sendFrame(startRequest);
-        onEvent({ kind: 'ready', sessionId: `doubao-${connectId}` });
         resolve(session);
+        // Emit `ready` on the next microtask so callers awaiting startSession()
+        // always have the session handle bound before flushing early frames.
+        queueMicrotask(() => {
+          if (!dead && !done) {
+            onEvent({ kind: 'ready', sessionId: `doubao-${connectId}` });
+          }
+        });
       });
       ws.once('error', (err) => {
         clearTimeout(openTimer);

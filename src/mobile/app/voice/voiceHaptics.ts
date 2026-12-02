@@ -2,9 +2,9 @@
  * Voice tactile feedback helpers.
  *
  * Mainstream hold-to-talk UX relies on a crisp, unmistakable system vibration
- * at the exact instant BOTH microphone capture and ASR recognition are ready
- * ("speak now"), NOT on initial finger-down (which would trick users into
- * speaking before capture/ASR have started).
+ * at the exact instant microphone capture is live ("speak now"), NOT on initial
+ * finger-down (which would trick users into speaking before the mic starts),
+ * while client + gateway PCM buffers absorb the concurrent ASR handshake.
  *
  * Routes through MobileNativeAdapter first so iOS (UIImpactFeedbackGenerator,
  * since Safari/WKWebView lacks navigator.vibrate) and Android native shells

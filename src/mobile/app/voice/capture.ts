@@ -99,25 +99,90 @@ interface ActiveSession {
 
 const DEFAULT_WORKLET_URL = new URL('./pcm-capture-processor.js', import.meta.url).toString();
 
+const MIC_PERMISSION_HINT_KEY = 'idbots_voice_mic_granted';
+
 let warmContext: VoiceAudioContextLike | null = null;
 let warmWorkletPromise: Promise<void> | null = null;
 let warmContextInUse = false;
 let micPermissionGrantedCache = false;
+let micPermissionHintLoaded = false;
+let micPermissionProbed = false;
+
+function getBrowserLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+    // Node 25+ defines a lazy globalThis.localStorage getter that emits
+    // ExperimentalWarning without --localstorage-file; only use it when a
+    // caller explicitly defined a plain value (e.g. unit-test storage mock).
+    const desc =
+      typeof globalThis !== 'undefined'
+        ? Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+        : undefined;
+    if (desc && 'value' in desc && desc.value) {
+      return desc.value as Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readPersistedMicPermissionHint(): boolean {
+  try {
+    return getBrowserLocalStorage()?.getItem(MIC_PERMISSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePersistedMicPermissionHint(granted: boolean): void {
+  try {
+    const storage = getBrowserLocalStorage();
+    if (!storage) return;
+    if (granted) storage.setItem(MIC_PERMISSION_HINT_KEY, '1');
+    else storage.removeItem(MIC_PERMISSION_HINT_KEY);
+  } catch {
+    // Private browsing or restricted storage: memory cache still works.
+  }
+}
 
 export function isMicPermissionKnownGranted(): boolean {
+  if (!micPermissionHintLoaded) {
+    micPermissionHintLoaded = true;
+    if (!micPermissionGrantedCache && readPersistedMicPermissionHint()) {
+      micPermissionGrantedCache = true;
+    }
+  }
   return micPermissionGrantedCache;
 }
 
 export function markMicPermissionGranted(): void {
+  micPermissionHintLoaded = true;
   micPermissionGrantedCache = true;
+  writePersistedMicPermissionHint(true);
+}
+
+export function clearMicPermissionGranted(): void {
+  micPermissionHintLoaded = true;
+  micPermissionGrantedCache = false;
+  writePersistedMicPermissionHint(false);
 }
 
 /**
  * Best-effort non-prompting permission check so returning users get parallel
  * ASR socket dialing on their very first press after loading the page.
+ *
+ * Hydrates the persisted localStorage hint first (needed on iOS Safari /
+ * WKWebView where `navigator.permissions.query({ name: 'microphone' })` is
+ * unavailable), while still running `permissions.query` once on browsers that
+ * support it so a revoked permission clears any stale hint.
  */
 export function probeMicPermission(): void {
-  if (micPermissionGrantedCache || typeof navigator === 'undefined') return;
+  isMicPermissionKnownGranted();
+  if (micPermissionProbed || typeof navigator === 'undefined') return;
+  micPermissionProbed = true;
   const permissions = (navigator as unknown as {
     permissions?: {
       query?: (desc: { name: string }) => Promise<{ state?: string; onchange?: (() => void) | null }>;
@@ -127,19 +192,25 @@ export function probeMicPermission(): void {
   void permissions
     .query({ name: 'microphone' })
     .then((status) => {
-      if (status?.state === 'granted') micPermissionGrantedCache = true;
-      else if (status?.state === 'denied') micPermissionGrantedCache = false;
+      if (status?.state === 'granted') markMicPermissionGranted();
+      else if (status?.state === 'denied' || status?.state === 'prompt') clearMicPermissionGranted();
       if (status && 'onchange' in status) {
         status.onchange = () => {
-          micPermissionGrantedCache = status.state === 'granted';
+          if (status.state === 'granted') markMicPermissionGranted();
+          else clearMicPermissionGranted();
         };
       }
     })
     .catch(() => undefined);
 }
 
-export function resetVoiceWarmStateForTests(): void {
+export function resetVoiceWarmStateForTests(options: { clearPersisted?: boolean } = {}): void {
   micPermissionGrantedCache = false;
+  micPermissionHintLoaded = false;
+  micPermissionProbed = false;
+  if (options.clearPersisted !== false) {
+    writePersistedMicPermissionHint(false);
+  }
   warmContextInUse = false;
   warmWorkletPromise = null;
   if (warmContext) {
@@ -296,8 +367,10 @@ export class VoiceCapture {
         void pendingContext.close().catch(() => undefined);
       }
       const name = (error as { name?: string })?.name;
-      if (name === 'NotAllowedError' || name === 'SecurityError') this.events.onError('mic_denied');
-      else this.events.onError('mic_unavailable');
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        if (this.usesDefaultGetUserMedia) clearMicPermissionGranted();
+        this.events.onError('mic_denied');
+      } else this.events.onError('mic_unavailable');
       throw error;
     }
 

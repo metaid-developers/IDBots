@@ -4,9 +4,10 @@
  * Interaction: HOLD TO TALK. Pointerdown immediately shows a Preparing state
  * on the hold surface and pre-warms audio/haptics without touching the mic;
  * only a sustained press starts microphone capture, so a short tap never
- * requests mic permission. Once BOTH microphone capture and ASR (`asr.open`)
- * are ready, the phone vibrates and the overlay transitions into the live
- * Listening state. Pointerup sends the transcript as a new message, swiping up
+ * requests mic permission. As soon as microphone capture is live, the phone
+ * vibrates and the overlay transitions into the live Listening state while the
+ * ASR socket connects concurrently with buffered PCM. Pointerup sends the
+ * transcript as a new message, swiping up
  * arms cancel. In the icon variant a short press switches composer modes; in
  * the wide "hold to talk" variant it is only an accidental press. Keyboard and
  * screen-reader activation switches modes on the icon, or toggles recording on

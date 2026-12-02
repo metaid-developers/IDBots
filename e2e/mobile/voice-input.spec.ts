@@ -94,10 +94,20 @@ test.describe('voice input @voice', () => {
     expect(await page.evaluate(() => (window as unknown as { __voiceMockMicCalls?: number }).__voiceMockMicCalls)).toBe(1);
   });
 
-  test('pressing hold immediately shows Preparing, vibrates on ready, and undulates the waveform with speech', async ({ page }, testInfo) => {
+  test('pressing hold shows Preparing during mic startup, vibrates immediately on mic ready before slow asr.open, and undulates waveform', async ({ page }, testInfo) => {
     await page.addInitScript(() => {
+      const host = window as unknown as {
+        __vibrateCalls?: Array<number | number[]>;
+        __voiceMockMicDelayMs?: number;
+        __asrOpenDelivered?: boolean;
+      };
       const vibrateCalls: Array<number | number[]> = [];
-      (window as unknown as { __vibrateCalls?: Array<number | number[]> }).__vibrateCalls = vibrateCalls;
+      host.__vibrateCalls = vibrateCalls;
+      // Simulate realistic mobile microphone spin-up (~200 ms) while keeping
+      // cloud ASR `asr.open` much slower (~700 ms) to verify vibration does not
+      // wait on the remote handshake.
+      host.__voiceMockMicDelayMs = 450;
+      host.__asrOpenDelivered = false;
       Object.defineProperty(navigator, 'vibrate', {
         configurable: true,
         writable: true,
@@ -119,9 +129,9 @@ test.describe('voice input @voice', () => {
                   event.stopImmediatePropagation();
                   const cloned = new MessageEvent('message', { data: event.data });
                   setTimeout(() => {
-                    this.onopen; // keep reference alive
+                    host.__asrOpenDelivered = true;
                     this.onmessage?.(cloned);
-                  }, 420);
+                  }, 1200);
                 }
               },
               { capture: true },
@@ -145,7 +155,7 @@ test.describe('voice input @voice', () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
 
-    // 1. Immediate Preparing UI before ASR handshake completes, with ZERO premature vibration.
+    // 1. Immediate Preparing UI while mic capture is spinning up, with ZERO premature vibration.
     const preparingOverlay = page.getByTestId('voice-overlay-preparing');
     await expect(preparingOverlay).toBeVisible({ timeout: 2_000 });
     await expect(page.getByTestId('voice-overlay-text')).toContainText('speak after the vibration');
@@ -155,11 +165,21 @@ test.describe('voice input @voice', () => {
     await attachScreen(testInfo, page, 'voice-preparing-state');
     await page.screenshot({ path: shot('voice-preparing-state.png'), fullPage: false });
 
-    // 2. Once BOTH mic capture and `asr.open` are ready, phone vibrates and UI switches to Recording.
+    // 2. As soon as mic capture is live — even BEFORE slow `asr.open` lands —
+    //    the phone vibrates once and the UI switches to Recording.
     await expect(page.getByTestId('voice-overlay-recording')).toBeVisible({ timeout: 10_000 });
-    expect(
-      await page.evaluate(() => (window as unknown as { __vibrateCalls?: unknown[] }).__vibrateCalls),
-    ).toEqual([35]);
+    const readySnap = await page.evaluate(() => {
+      const host = window as unknown as {
+        __vibrateCalls?: unknown[];
+        __asrOpenDelivered?: boolean;
+      };
+      return {
+        vibrateCalls: host.__vibrateCalls ?? [],
+        asrOpenDelivered: host.__asrOpenDelivered ?? false,
+      };
+    });
+    expect(readySnap.vibrateCalls).toEqual([35]);
+    expect(readySnap.asrOpenDelivered).toBe(false);
 
     // 3. Waveform bars actively undulate with live speech input while partials stream in.
     await expect(page.getByTestId('voice-overlay-text')).toContainText('今天天气怎么样', { timeout: 15_000 });

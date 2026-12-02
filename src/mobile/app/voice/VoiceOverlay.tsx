@@ -10,8 +10,9 @@
  *   voice-overlay-error       failure card with an explicit salvage action
  *
  * Visual & tactile quality notes:
- *  - Preparing -> Recording transitions only once BOTH microphone capture and
- *    `asr.open` are live, synchronized with the phone's ready vibration.
+ *  - Preparing -> Recording transitions as soon as microphone capture is live,
+ *    synchronized with the phone's ready vibration while ASR connects in the
+ *    background and drains buffered early PCM.
  *  - The level bars read `levelRef` (PCM frame RMS from capture.ts) inside a
  *    ~30 fps requestAnimationFrame loop with fast attack / smooth release and
  *    deterministic travelling wave harmonics modulated strictly by real speech

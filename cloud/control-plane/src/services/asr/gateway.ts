@@ -207,8 +207,11 @@ async function handleUpgrade(
 
   let closed = false;
   let upstream: AsrUpstreamSession | null = null;
+  let openingUpstream: Promise<void> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let upstreamReady = false;
   let clientFinished = false;
+  let upstreamFinished = false;
   let upstreamDone = false;
   let reconnectsLeft = opts.reconnectAttempts;
   let audioBytes = 0;
@@ -220,6 +223,19 @@ async function handleUpgrade(
     }
   };
 
+  const flushEarlyFramesToUpstream = (): void => {
+    if (!upstream || !upstreamReady || closed) {
+      return;
+    }
+    for (const frame of earlyFrames.splice(0)) {
+      upstream.pushAudio(frame);
+    }
+    if (clientFinished && !upstreamFinished) {
+      upstreamFinished = true;
+      upstream.finish();
+    }
+  };
+
   const cleanup = (code: number, reason: string, direction: string): void => {
     if (closed) {
       return;
@@ -227,6 +243,10 @@ async function handleUpgrade(
     closed = true;
     clearInterval(pingTimer);
     clearInterval(quotaTimer);
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     stats.openSockets -= 1;
     app.metrics.inc('cp_asr_close_total', { code: String(code) });
     app.metrics.observe('cp_asr_session_seconds', {}, (Date.now() - startedAt) / 1000);
@@ -269,9 +289,7 @@ async function handleUpgrade(
       case 'ready': {
         upstreamReady = true;
         send({ type: 'asr.open', sessionId: event.sessionId, remainingMs: Math.max(0, budgetMs - (Date.now() - startedAt)) });
-        for (const frame of earlyFrames.splice(0)) {
-          upstream?.pushAudio(frame);
-        }
+        flushEarlyFramesToUpstream();
         log('info', 'upstream ready', { sessionId: event.sessionId });
         return;
       }
@@ -295,9 +313,14 @@ async function handleUpgrade(
         if (event.retryable && !clientFinished && reconnectsLeft > 0) {
           reconnectsLeft -= 1;
           upstreamReady = false;
+          upstreamFinished = false;
           upstream = null;
           send({ type: 'asr.error', code: event.code, message: event.message, retryable: true });
-          setTimeout(() => {
+          if (reconnectTimer !== null) {
+            clearTimeout(reconnectTimer);
+          }
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
             if (closed) {
               return;
             }
@@ -314,8 +337,35 @@ async function handleUpgrade(
     }
   };
 
-  const openUpstream = async (): Promise<void> => {
-    upstream = await provider.startSession({ userId: user.id, onEvent: onUpstreamEvent });
+  const openUpstream = (): Promise<void> => {
+    if (openingUpstream) {
+      return openingUpstream;
+    }
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const attempt = provider
+      .startSession({ userId: user.id, onEvent: onUpstreamEvent })
+      .then((session) => {
+        if (closed) {
+          try {
+            session.abort();
+          } catch {
+            // upstream already down
+          }
+          return;
+        }
+        upstream = session;
+        flushEarlyFramesToUpstream();
+      })
+      .finally(() => {
+        if (openingUpstream === attempt) {
+          openingUpstream = null;
+        }
+      });
+    openingUpstream = attempt;
+    return attempt;
   };
 
   phone.on('message', (data: Buffer, isBinary: boolean) => {
@@ -323,11 +373,16 @@ async function handleUpgrade(
       return;
     }
     if (isBinary) {
-      if (data.byteLength === 0) {
+      if (clientFinished || data.byteLength === 0) {
         return;
       }
       audioBytes += data.byteLength;
       if (upstreamReady && upstream) {
+        if (earlyFrames.length > 0) {
+          for (const buffered of earlyFrames.splice(0)) {
+            upstream.pushAudio(buffered);
+          }
+        }
         upstream.pushAudio(data);
       } else {
         earlyFrames.push(data);
@@ -349,23 +404,14 @@ async function handleUpgrade(
         return;
       }
       clientFinished = true;
-      for (const buffered of earlyFrames.splice(0)) {
-        upstream?.pushAudio(buffered);
-      }
-      if (upstream) {
-        upstream.finish();
-      } else {
-        // Upstream mid-reconnect: open one, flush, finish immediately.
-        openUpstream()
-          .then(() => {
-            for (const buffered of earlyFrames.splice(0)) {
-              upstream?.pushAudio(buffered);
-            }
-            upstream?.finish();
-          })
-          .catch((err) => {
-            cleanup(4105, `upstream unavailable: ${err instanceof Error ? err.message : String(err)}`, 'upstream');
-          });
+      if (upstream && upstreamReady) {
+        flushEarlyFramesToUpstream();
+      } else if (!openingUpstream && !upstream) {
+        // Upstream mid-reconnect backoff: open immediately; flushEarlyFramesToUpstream()
+        // drains buffered frames and calls finish() once both session and ready arrive.
+        openUpstream().catch((err) => {
+          cleanup(4105, `upstream unavailable: ${err instanceof Error ? err.message : String(err)}`, 'upstream');
+        });
       }
       return;
     }

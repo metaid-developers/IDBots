@@ -6,6 +6,7 @@ import { api, freshDb, seedUserAndTenant, startTestApp, type TestApp } from './h
 import { StubUpstream } from '../src/services/asr/upstream-stub.js';
 import { dayStartMs, insertUsageRow, finalizeUsageRow } from '../src/services/asr/usage.js';
 import type { AsrGatewayOptions } from '../src/services/asr/gateway.js';
+import type { AsrUpstreamEvent, AsrUpstreamProvider, AsrUpstreamSession } from '../src/services/asr/types.js';
 
 /**
  * Integration tests for the ASR voice gateway (`/asr/v1/ws`): auth
@@ -220,9 +221,9 @@ describe('asr gateway daily quota', () => {
   test('exhausted at connect → close 4104', async () => {
     const t = await setupGw();
     try {
-      const now = Date.now();
-      const id = insertUsageRow(t.app.app.db, { userId: USER_ID, upstream: 'stub', startedAt: now - 3700_000 });
-      finalizeUsageRow(t.app.app.db, { id, endedAt: now - 100_000, startedAt: now - 3700_000, audioBytes: 0, finished: true, closeCode: 1000 });
+      const todayStart = dayStartMs(Date.now());
+      const id = insertUsageRow(t.app.app.db, { userId: USER_ID, upstream: 'stub', startedAt: todayStart });
+      finalizeUsageRow(t.app.app.db, { id, endedAt: todayStart + 3600_000, startedAt: todayStart, audioBytes: 0, finished: true, closeCode: 1000 });
       const ws = connect(t.app.baseUrl, t.origin, { cookie: t.cookie });
       const closed = waitClose(ws);
       await waitOpen(ws);
@@ -325,6 +326,176 @@ describe('asr gateway upstream recovery', () => {
         .get(USER_ID, dayStartMs(Date.now())) as { n: number; s: number | null };
       assert.equal(rows.n, 2);
       assert.ok((rows.s ?? 0) > 0, 'accumulated seconds across both sessions');
+    } finally {
+      await t.app.close();
+    }
+  });
+});
+
+describe('asr gateway early-frame buffering & pre-open finish/abort races', () => {
+  test('early PCM frames sent before upstream resolves flush in FIFO order even if provider emits ready synchronously', async () => {
+    const received: Buffer[] = [];
+    let startCalls = 0;
+    let finishCalls = 0;
+
+    // Simulates an upstream whose startSession() stays in flight while early PCM
+    // arrives and whose ready callback fires synchronously before promise resolution.
+    const slowSyncReadyProvider: AsrUpstreamProvider = {
+      name: 'slow-sync-ready',
+      startSession({ onEvent }) {
+        startCalls += 1;
+        let finished = false;
+        const session: AsrUpstreamSession = {
+          pushAudio(chunk) {
+            received.push(Buffer.from(chunk));
+          },
+          finish() {
+            if (finished) return;
+            finished = true;
+            finishCalls += 1;
+            onEvent({ kind: 'final', text: `chunks:${received.length}` });
+            onEvent({ kind: 'done', durationMs: received.length * 100 });
+          },
+          abort() {},
+        };
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            onEvent({ kind: 'ready', sessionId: 'sync-ready-1' });
+            resolve(session);
+          }, 120);
+        });
+      },
+    };
+
+    const t = await setupGw({ upstream: slowSyncReadyProvider });
+    try {
+      const ws = connect(t.app.baseUrl, t.origin, { cookie: t.cookie });
+      const { waitFrame } = frameCollector(ws);
+      await waitOpen(ws);
+
+      // Stream early audio BEFORE `asr.open` arrives (mic-ready instant recording flow).
+      const c1 = Buffer.from([1, 2, 3, 4]);
+      const c2 = Buffer.from([5, 6, 7, 8]);
+      const c3 = Buffer.from([9, 10, 11, 12]);
+      ws.send(c1);
+      ws.send(c2);
+      ws.send(c3);
+
+      await waitFrame((f) => f.type === 'asr.open');
+      ws.send(JSON.stringify({ type: 'finish' }));
+      const final = await waitFrame((f) => f.type === 'asr.final');
+      assert.equal(final.text, 'chunks:3');
+      await waitFrame((f) => f.type === 'asr.done');
+      const { code } = await waitClose(ws);
+      assert.equal(code, 1000);
+
+      assert.equal(startCalls, 1);
+      assert.equal(finishCalls, 1);
+      assert.deepEqual(received, [c1, c2, c3], 'early audio chunks must flush in exact FIFO order without loss');
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  test('sending early PCM + finish before slow upstream opens flushes all frames once without opening a second upstream', async () => {
+    const received: Buffer[] = [];
+    let startCalls = 0;
+    let finishCalls = 0;
+
+    const slowProvider: AsrUpstreamProvider = {
+      name: 'slow-open',
+      startSession({ onEvent }) {
+        startCalls += 1;
+        const session: AsrUpstreamSession = {
+          pushAudio(chunk) {
+            received.push(Buffer.from(chunk));
+          },
+          finish() {
+            finishCalls += 1;
+            onEvent({ kind: 'final', text: `early:${received.map((b) => b[0]).join(',')}` });
+            onEvent({ kind: 'done', durationMs: received.length * 100 });
+          },
+          abort() {},
+        };
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            resolve(session);
+            queueMicrotask(() => {
+              onEvent({ kind: 'ready', sessionId: `slow-${startCalls}` });
+            });
+          }, 150);
+        });
+      },
+    };
+
+    const t = await setupGw({ upstream: slowProvider });
+    try {
+      const ws = connect(t.app.baseUrl, t.origin, { cookie: t.cookie });
+      const { waitFrame } = frameCollector(ws);
+      await waitOpen(ws);
+
+      // Client sends entire short utterance + finish while upstream handshake is still in flight.
+      ws.send(Buffer.from([11, 12]));
+      ws.send(Buffer.from([21, 22]));
+      ws.send(JSON.stringify({ type: 'finish' }));
+
+      const final = await waitFrame((f) => f.type === 'asr.final');
+      assert.equal(final.text, 'early:11,21');
+      await waitFrame((f) => f.type === 'asr.done');
+      const { code } = await waitClose(ws);
+      assert.equal(code, 1000);
+
+      assert.equal(startCalls, 1, 'must reuse in-flight upstream instead of dialing a duplicate session');
+      assert.equal(finishCalls, 1);
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  test('aborting while slow upstream is still opening aborts the resolved upstream session instead of leaking it', async () => {
+    let abortCalls = 0;
+    let resolveSession!: (s: AsrUpstreamSession) => void;
+    let emittedEvent: AsrUpstreamEvent | null = null;
+
+    const pendingProvider: AsrUpstreamProvider = {
+      name: 'pending-abort',
+      startSession({ onEvent }) {
+        const session: AsrUpstreamSession = {
+          pushAudio() {},
+          finish() {},
+          abort() {
+            abortCalls += 1;
+          },
+        };
+        return new Promise((resolve) => {
+          resolveSession = (s) => {
+            resolve(s);
+            emittedEvent = { kind: 'ready', sessionId: 'late-ready' };
+            onEvent(emittedEvent);
+          };
+          void session;
+        });
+      },
+    };
+
+    const t = await setupGw({ upstream: pendingProvider });
+    try {
+      const ws = connect(t.app.baseUrl, t.origin, { cookie: t.cookie });
+      await waitOpen(ws);
+      ws.send(JSON.stringify({ type: 'abort' }));
+      const { code } = await waitClose(ws);
+      assert.equal(code, 1000);
+
+      // Now the slow upstream resolves AFTER the phone socket already closed.
+      resolveSession({
+        pushAudio() {},
+        finish() {},
+        abort() {
+          abortCalls += 1;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(abortCalls, 1, 'late-resolving upstream session must be aborted immediately');
     } finally {
       await t.app.close();
     }
