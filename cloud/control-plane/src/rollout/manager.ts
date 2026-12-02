@@ -109,43 +109,43 @@ export class RolloutManager {
     });
   }
 
-  private async setStatus(id: string, status: RolloutJobStatus, reason: string | null, action: string): Promise<void> {
+  private async setStatus(id: string, status: RolloutJobStatus, reason: string | null, action: string, actor?: string): Promise<void> {
     await this.store.setJobStatus(id, status, reason);
     const view = await this.requireJob(id);
     this.app.db.prepare('INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)')
-      .run(Date.now(), `admin:${view.job.operator}`, action, id, JSON.stringify({ status, reason }));
+      .run(Date.now(), actor ?? `admin:${view.job.operator}`, action, id, JSON.stringify({ status, reason }));
     this.kick();
   }
 
-  async startJob(id: string): Promise<void> {
+  async startJob(id: string, actor?: string): Promise<void> {
     const view = await this.requireJob(id);
     if (view.job.status !== 'paused') throw new Error(`cannot start rollout in ${view.job.status}`);
     // Clear failed host preflight rows so a resumed job re-checks hosts after
     // operators remediate the image/agent issue instead of looping back to paused.
     await this.store.resetFailedPreflightHosts(id, Date.now());
-    await this.setStatus(id, 'running', null, 'rollout.start');
+    await this.setStatus(id, 'running', null, 'rollout.start', actor);
   }
 
-  async pause(id: string, reason = 'paused by operator'): Promise<void> {
-    await this.setStatus(id, 'paused', reason, 'rollout.pause');
+  async pause(id: string, reason = 'paused by operator', actor?: string): Promise<void> {
+    await this.setStatus(id, 'paused', reason, 'rollout.pause', actor);
   }
 
-  async resume(id: string): Promise<void> {
-    await this.startJob(id);
+  async resume(id: string, actor?: string): Promise<void> {
+    await this.startJob(id, actor);
   }
 
-  async cancel(id: string): Promise<void> {
-    await this.setStatus(id, 'cancelled', 'cancelled by operator', 'rollout.cancel');
+  async cancel(id: string, actor?: string): Promise<void> {
+    await this.setStatus(id, 'cancelled', 'cancelled by operator', 'rollout.cancel', actor);
   }
 
-  async retryFailed(id: string): Promise<number> {
+  async retryFailed(id: string, actor?: string): Promise<number> {
     const view = await this.requireJob(id);
     if (view.job.status !== 'paused') throw new Error('pause the rollout before retrying failed items');
     const now = Date.now();
     await this.store.resetFailedPreflightHosts(id, now);
     const count = await this.store.retryFailed(id);
     this.app.db.prepare('INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)')
-      .run(now, `admin:${view.job.operator}`, 'rollout.retry', id, JSON.stringify({ count }));
+      .run(now, actor ?? `admin:${view.job.operator}`, 'rollout.retry', id, JSON.stringify({ count }));
     return count;
   }
 

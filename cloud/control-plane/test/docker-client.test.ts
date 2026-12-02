@@ -259,6 +259,41 @@ describe('docker client against the fake engine', () => {
       await new Promise<void>((resolve) => slowServer.close(() => resolve()));
     }
   });
+
+  test('pullImage detects error payloads inside HTTP 200 NDJSON streams', async () => {
+    let mode: 'ok' | 'error' | 'errorDetail' = 'ok';
+    const stub = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (mode === 'ok') {
+        res.end('{"status":"Pulling from idbots/tenant"}\n{"status":"Status: Image is up to date"}\n');
+      } else if (mode === 'error') {
+        res.end('{"status":"Pulling from idbots/tenant"}\n{"error":"pull access denied for idbots/tenant"}\n');
+      } else {
+        res.end('{"status":"Pulling from idbots/tenant"}\n{"errorDetail":{"message":"manifest unknown"}}\n');
+      }
+    });
+    await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+    const addr = stub.address() as net.AddressInfo;
+    try {
+      const pullClient = new DockerClient(`http://127.0.0.1:${addr.port}`);
+      await pullClient.pullImage('idbots/tenant:v1');
+
+      mode = 'error';
+      await assert.rejects(
+        () => pullClient.pullImage('idbots/tenant:denied'),
+        (err: unknown) => err instanceof DockerError && /pull access denied/.test(err.message),
+      );
+
+      mode = 'errorDetail';
+      await assert.rejects(
+        () => pullClient.pullImage('idbots/tenant:missing'),
+        (err: unknown) => err instanceof DockerError && /manifest unknown/.test(err.message),
+      );
+    } finally {
+      await new Promise<void>((resolve) => stub.close(() => resolve()));
+    }
+  });
 });
 
 describe('tenantBaseUrl', () => {

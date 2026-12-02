@@ -124,5 +124,54 @@ describe('administrator RBAC, MFA, and two-person rollout approval', () => {
     assert.equal(replay.status, 409);
     const adminOnly = await api(app.baseUrl, '/api/v1/admin/users', auth(firstToken));
     assert.equal(adminOnly.status, 403);
+
+    // Rollout actions performed by a second operator must record that acting
+    // administrator in audit_log rather than the original job creator.
+    const rolloutId = String((created.json as { job: { id: string } }).job.id);
+    const paused = await api(app.baseUrl, `/api/v1/admin/rollouts/${rolloutId}/actions`, {
+      ...auth(secondToken),
+      method: 'POST',
+      body: { action: 'pause' },
+    });
+    assert.equal(paused.status, 200, JSON.stringify(paused.json));
+    const cancelled = await api(app.baseUrl, `/api/v1/admin/rollouts/${rolloutId}/actions`, {
+      ...auth(secondToken),
+      method: 'POST',
+      body: { action: 'cancel' },
+    });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.json));
+    const auditRows = db.prepare(
+      "SELECT actor, action FROM audit_log WHERE target = ? AND action IN ('rollout.pause', 'rollout.cancel') ORDER BY id ASC",
+    ).all(rolloutId) as Array<{ actor: string; action: string }>;
+    assert.deepEqual(auditRows, [
+      { actor: 'admin:operator.two', action: 'rollout.pause' },
+      { actor: 'admin:operator.two', action: 'rollout.cancel' },
+    ]);
+  });
+
+  test('admin auth rejects non-Bearer Authorization headers and falls back to the session cookie', async () => {
+    const support = administrator('support.auth', 'support');
+    const token = await login(support);
+
+    // Schemeless token without "Bearer " prefix is rejected.
+    const schemeless = await api(app.baseUrl, '/api/v1/admin/overview', {
+      headers: { Authorization: token },
+    });
+    assert.equal(schemeless.status, 401);
+
+    // Non-Bearer Authorization header without cookie is rejected.
+    const basicOnly = await api(app.baseUrl, '/api/v1/admin/overview', {
+      headers: { Authorization: 'Basic dXNlcjpwYXNz' },
+    });
+    assert.equal(basicOnly.status, 401);
+
+    // Non-Bearer Authorization header does not block a valid idb_admin_session cookie.
+    const basicWithCookie = await api(app.baseUrl, '/api/v1/admin/overview', {
+      headers: {
+        Authorization: 'Basic dXNlcjpwYXNz',
+        Cookie: `idb_admin_session=${encodeURIComponent(token)}`,
+      },
+    });
+    assert.equal(basicWithCookie.status, 200);
   });
 });

@@ -193,9 +193,9 @@ export function loginAdmin(
 }
 
 function tokenFromRequest(reqCtx: RequestCtx): string {
-  const authorization = String(reqCtx.req?.headers.authorization ?? '');
-  const bearer = authorization.replace(/^Bearer\s+/i, '').trim();
-  if (bearer) return bearer;
+  const authorization = String(reqCtx.req?.headers.authorization ?? '').trim();
+  const bearerMatch = authorization.match(/^Bearer\s+(\S+)$/i);
+  if (bearerMatch) return bearerMatch[1];
   const cookies = (reqCtx.cookieHeader ?? '').split(';').map((entry) => entry.trim());
   const session = cookies.find((entry) => entry.startsWith('idb_admin_session='));
   return session ? decodeURIComponent(session.slice('idb_admin_session='.length)) : '';

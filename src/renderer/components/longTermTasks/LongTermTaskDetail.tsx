@@ -14,7 +14,7 @@ import {
   PlayIcon,
   SparklesIcon,
 } from '@heroicons/react/24/outline';
-import { RootState, store } from '../../store';
+import { RootState } from '../../store';
 import { selectTask } from '../../store/slices/longTermTaskSlice';
 import { longTermTaskService } from '../../services/longTermTask';
 import { i18nService } from '../../services/i18n';
@@ -56,12 +56,6 @@ const SUBTASK_GLYPH: Record<LongTermSubtaskStatus, string> = {
   skipped: '—',
 };
 
-const metataskProgressLabel = (rootPinId: string): string => {
-  const summary = store.getState().metatask.board?.tasks.find((task) => task.rootPinId === rootPinId);
-  if (!summary) return '—';
-  return `${summary.progress.verified}/${summary.progress.total}`;
-};
-
 const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
   const dispatch = useDispatch();
   const detail = useSelector((state: RootState) => state.longTermTask.details[taskId]);
@@ -89,6 +83,14 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
     const wanted = selectedSubtaskId ?? detail.currentSubtaskId;
     return detail.subtasks.find((sub) => sub.id === wanted) ?? detail.subtasks[0] ?? null;
   }, [detail, selectedSubtaskId]);
+
+  const selectedMetataskRoot = selectedSubtask?.metataskRoot ?? null;
+  const selectedMetataskProgress = useSelector((state: RootState) => {
+    if (!selectedMetataskRoot) return '—';
+    const summary = state.metatask.board?.tasks.find((task) => task.rootPinId === selectedMetataskRoot);
+    if (!summary) return '—';
+    return `${summary.progress.verified}/${summary.progress.total}`;
+  });
 
   const linkedIds = useMemo(() => {
     const linked = new Set<string>();
@@ -584,7 +586,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                         <LinkIcon className="h-3 w-3" />
                         {i18nService
                           .t('longTermTask.subtask.metataskChip')
-                          .replace('{progress}', metataskProgressLabel(selectedSubtask.metataskRoot))}
+                          .replace('{progress}', selectedMetataskProgress)}
                       </button>
                     )}
 

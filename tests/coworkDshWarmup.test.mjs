@@ -17,6 +17,14 @@ const here = import.meta.dirname
 const runtimeDir = path.resolve(here, '..', 'dsh-runtime')
 const runtimeReady = fs.existsSync(path.join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client'))
 
+function tolerantRm(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true })
+  } catch {
+    // Best-effort cleanup: lingering Windows file handles must never fail a test.
+  }
+}
+
 function loadModules() {
   const originalLoad = Module._load
   Module._load = function patchedLoad(request, parent, isMain) {
@@ -118,7 +126,7 @@ test('prewarm then first turn on the same provider and cwd reuses the runtime', 
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })
 
@@ -170,7 +178,7 @@ test('overlapping prewarm and first turn serialize onto one runtime spawn', {
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })
 
@@ -211,7 +219,7 @@ test('a warmed slot that no turn ever lands on is still reaped after the idle TT
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })
 
@@ -282,7 +290,7 @@ test('prewarmTurnSlot accumulates the session MCP union; the follow-up turn neve
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })
 
@@ -330,7 +338,7 @@ test('prewarmTurnSlot resolves the session automation combo onto its .auto-* slo
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })
 

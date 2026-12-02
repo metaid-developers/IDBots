@@ -116,4 +116,7 @@ test('Studio Tasks Direction C UI invariants: Peek Drawer, 5-lane Canvas, and 3-
   assert.match(detail, /role="switch"/);
   assert.match(detail, /selectedSubtask\.submission/);
   assert.match(detail, /longTermTask\.sessions\.title/);
+  // MetaTask progress chip must subscribe reactively via useSelector rather than reading store.getState() directly.
+  assert.doesNotMatch(detail, /store\.getState\(\)/);
+  assert.match(detail, /useSelector\(\(state: RootState\)\s*=>\s*\{[\s\S]*state\.metatask\.board\?\.tasks/);
 });

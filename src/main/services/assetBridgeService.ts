@@ -124,6 +124,8 @@ export class AssetBridgeService {
   private readonly now: () => number;
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
+  private pollingActive = false;
+  private pollingGeneration = 0;
 
   constructor(
     private readonly metabotStore: MetabotStore,
@@ -679,15 +681,29 @@ export class AssetBridgeService {
   }
 
   startPolling(): void {
-    if (this.timer) return;
+    if (this.pollingActive) return;
+    this.pollingActive = true;
+    const generation = ++this.pollingGeneration;
     const tick = async () => {
+      if (!this.pollingActive || generation !== this.pollingGeneration) return;
+      this.timer = null;
       const jobs = this.store.listByState('bridging');
       if (!jobs.length) {
         this.stopPolling();
         return;
       }
-      await this.pollOnce();
-      const hasSlow = jobs.some((job) => job.view.broadcastAt && this.now() - job.view.broadcastAt > SLOW_AFTER_MS);
+      try {
+        await this.pollOnce();
+      } catch (error) {
+        console.warn(`[assetBridge] poll tick: ${errMsg(error)}`);
+      }
+      if (!this.pollingActive || generation !== this.pollingGeneration) return;
+      const remaining = this.store.listByState('bridging');
+      if (!remaining.length) {
+        this.stopPolling();
+        return;
+      }
+      const hasSlow = remaining.some((job) => job.view.broadcastAt && this.now() - job.view.broadcastAt > SLOW_AFTER_MS);
       this.timer = setTimeout(tick, hasSlow ? POLL_SLOW_MS : POLL_FAST_MS);
       this.timer.unref?.();
     };
@@ -696,6 +712,8 @@ export class AssetBridgeService {
   }
 
   stopPolling(): void {
+    this.pollingActive = false;
+    this.pollingGeneration += 1;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }

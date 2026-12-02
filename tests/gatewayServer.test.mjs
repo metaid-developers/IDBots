@@ -27,6 +27,14 @@ const WRONG_SECRET = 'test-gateway-secreX';
 // Fixtures
 // ---------------------------------------------------------------------------
 
+function tolerantRm(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup: lingering Windows file handles must never fail a test.
+  }
+}
+
 function makeTenantTree(t) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-server-')));
   const paths = {
@@ -35,7 +43,7 @@ function makeTenantTree(t) {
     uploadsRoot: path.join(base, 'data', 'workspace', 'uploads'),
   };
   fs.mkdirSync(paths.uploadsRoot, { recursive: true });
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => tolerantRm(base));
   return { base, paths };
 }
 
@@ -828,7 +836,7 @@ test('http: file route never reaches the handler for bad tokens (no leaks in res
 
 test('http: malformed percent encoding on /gateway/v1/files and /app answers 400 and never crashes the gateway', async (t) => {
   const bundle = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-bundle-')));
-  t.after(() => fs.rmSync(bundle, { recursive: true, force: true }));
+  t.after(() => tolerantRm(bundle));
   fs.writeFileSync(path.join(bundle, 'index.html'), '<html><body>mobile</body></html>');
   const { handle } = await startServer(t, { gateway: { staticBundleDir: bundle } });
 
@@ -1136,7 +1144,7 @@ test('http: /app/* 404s without a static bundle dir', async (t) => {
 
 test('http: /app/* serves the bundle with index no-cache and hashed assets immutable', async (t) => {
   const bundle = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-bundle-')));
-  t.after(() => fs.rmSync(bundle, { recursive: true, force: true }));
+  t.after(() => tolerantRm(bundle));
   fs.writeFileSync(path.join(bundle, 'index.html'), '<html><body>mobile</body></html>');
   fs.writeFileSync(path.join(bundle, 'app-DiWRgTda.js'), 'console.log(1)');
   fs.writeFileSync(path.join(bundle, 'logo.png'), 'png');
@@ -1178,13 +1186,29 @@ test('http: /app/* serves the bundle with index no-cache and hashed assets immut
   assert.equal(missing.status, 404);
 });
 
+test('http: /app/* returns 404 cleanly instead of crashing if staticBundleDir disappears', async (t) => {
+  const bundle = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-bundle-gone-')));
+  fs.writeFileSync(path.join(bundle, 'index.html'), '<html><body>mobile</body></html>');
+  const { handle } = await startServer(t, { gateway: { staticBundleDir: bundle } });
+
+  const before = await httpRequest(handle.port, 'GET', '/app/index.html');
+  assert.equal(before.status, 200);
+
+  tolerantRm(bundle);
+  const afterGone = await httpRequest(handle.port, 'GET', '/app/index.html');
+  assert.equal(afterGone.status, 404, 'missing bundle dir must answer 404 instead of throwing from realpathSync');
+
+  const alive = await httpRequest(handle.port, 'GET', '/healthz', { secret: null });
+  assert.equal(alive.status, 200, 'gateway stays healthy after missing static bundle request');
+});
+
 test('http: /app/* bundle MIME — browser-executable types for js/css/webmanifest; signed downloads still octet-stream', async (t) => {
   // Negative control: against the pre-fix bundle route (`.html` ternary +
   // mimeForPath from fileSign.ts) each bundle assertion below fails with
   // `application/octet-stream` — verified red on 2026-10-24 before the fix
   // landed (see the fix commit message for the captured red run).
   const bundle = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-bundle-mime-')));
-  t.after(() => fs.rmSync(bundle, { recursive: true, force: true }));
+  t.after(() => tolerantRm(bundle));
   fs.writeFileSync(path.join(bundle, 'index-Cj2fQa9x.js'), 'export default 1');
   fs.writeFileSync(path.join(bundle, 'index-Km3vTz8y.css'), 'body{margin:0}');
   fs.writeFileSync(path.join(bundle, 'manifest.webmanifest'), '{"name":"IDBots"}');
@@ -1249,7 +1273,7 @@ test('close(): shuts the server down and terminates open sockets with 4012', asy
   await closePromise;
   assert.equal(code, 4012);
   await assert.rejects(() => httpRequest(handle.port, 'GET', '/healthz', { secret: null }), /fetch failed/);
-  fs.rmSync(base, { recursive: true, force: true });
+  tolerantRm(base);
 });
 
 test('CR-WSE-006: chainBackup invoke + progress events are allowed at tier P1 while mnemonic reveal stays blocked over WS', async (t) => {
