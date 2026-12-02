@@ -766,6 +766,24 @@ test('Path A: builds real MVC FT atomic proposal, verifies offline, blocks anti-
   });
   assert.equal(drainRes.valid, false);
   if (!drainRes.valid) assert.match(drainRes.reason, /unauthorized_seller_utxo_spend/);
+
+  // Non-v10 amountCheckRawTx rejection (version 2 and negative version 0xffffffff)
+  assert.equal(new mvc.Transaction(proposal.amountCheckRawTx).version, 10);
+  for (const badVersionHex of ['02000000', 'ffffffff']) {
+    const badChkRawTx = `${badVersionHex}${proposal.amountCheckRawTx.slice(8)}`;
+    const badChkRes = verifyAndSignMvcFtGoodsAtomicProposal({
+      partialTx: proposal.partialTx,
+      amountCheckRawTx: badChkRawTx,
+      expectedItemOutpoint: itemOutpoint,
+      sellerMvcAddress: sellerAddr,
+      expectedCodehash: codehash,
+      expectedGenesis: genesis,
+      expectedMinAmountBase: '20000000000',
+      sellerWif,
+    });
+    assert.equal(badChkRes.valid, false);
+    if (!badChkRes.valid) assert.equal(badChkRes.reason, 'unsupported_amount_check_tx_version');
+  }
 });
 
 // ---------------------------------------------------------------------------

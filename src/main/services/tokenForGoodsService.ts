@@ -1315,6 +1315,9 @@ export function verifyAndSignMvcFtGoodsAtomicProposal(
   if (!tx || !Array.isArray(tx.inputs) || tx.inputs.length < 3 || !Array.isArray(tx.outputs) || tx.outputs.length < 2) {
     return { valid: false, reason: 'invalid_proposal_tx_shape' };
   }
+  if (!Number.isInteger(tx.version) || tx.version < 10) {
+    return { valid: false, reason: 'unsupported_proposal_tx_version' };
+  }
   tx.inputs.forEach((inp: any, index: number) => {
     if (!inp.output && parsedEnvelope.txPrevOutputs?.[index]) {
       inp.output = new mvc.Transaction.Output(parsedEnvelope.txPrevOutputs[index] as never);
@@ -1383,6 +1386,9 @@ export function verifyAndSignMvcFtGoodsAtomicProposal(
       chkTx = new mvc.Transaction(input.amountCheckRawTx);
     } catch {
       return { valid: false, reason: 'invalid_amount_check_raw_tx' };
+    }
+    if (!Number.isInteger(chkTx.version) || chkTx.version < 10) {
+      return { valid: false, reason: 'unsupported_amount_check_tx_version' };
     }
     const chkTxId = chkTx.id.toLowerCase();
     for (let i = 0; i < chkTx.inputs.length; i += 1) {

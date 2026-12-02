@@ -1188,7 +1188,11 @@ export async function signMvcPreparedUserInputs(input: {
   );
   const privateKey = childPrivateKey.privateKey;
 
-  const txComposer = new TxComposer(new mvc.Transaction(input.preparedTxHex));
+  const preparedTx = new mvc.Transaction(input.preparedTxHex);
+  if (!Number.isInteger(preparedTx.version) || preparedTx.version < 10) {
+    throw new Error(`Unsupported MVC transaction version ${preparedTx.version}; minimum required version is 10.`);
+  }
+  const txComposer = new TxComposer(preparedTx);
   for (const [userInputOffset, inputIndex] of input.userInputIndexes.entries()) {
     const utxo = input.userInputs[userInputOffset];
     if (!utxo) {
