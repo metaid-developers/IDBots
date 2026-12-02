@@ -632,8 +632,10 @@ test('dshSensitiveAccessGuard scans executed script content for sensitive names 
       ['time prefix keyword', `time bash "${evilScript}"`],
       ['nohup prefix keyword', `nohup bash "${evilScript}"`],
       ['leading ( group', `( bash "${evilScript}" )`],
+      ['leading ( group without spaces', `(bash "${evilScript}")`],
       ['leading { group', `{ bash "${evilScript}"; }`],
       ['leading ! negation', `! bash "${evilScript}"`],
+      ['if opens the command position', `if bash "${evilScript}"; then echo ok; fi`],
       ['then opens the command position', `if true; then bash "${evilScript}"; fi`],
       ['do opens the command position', `for i in 1; do bash "${evilTsScript}"; done`],
       ['deno run subcommand', `deno run "${evilTsScript}"`],
@@ -711,6 +713,7 @@ test('dshSensitiveAccessGuard scans executed script content for sensitive names 
       ['dotdot escape allowed (outside root)', 'bash ../escaped.sh'],
       ['binary file allowed (not read)', `bash "${binScript}"`],
       ['eval-style option stops operand scan', 'bash -c "echo clean"'],
+      ['python -c payload is not parsed as shell', 'python3 -c "bash evil.sh"'],
       ['node -e payload is not a file operand', `node -e "console.log('clean')"`],
       ['python -m module is not a file', 'python3 -m http.server'],
       ['source of missing file allowed', 'source does-not-exist.sh'],
@@ -761,6 +764,34 @@ test('dshSensitiveAccessGuard scans executed script content for sensitive names 
       true,
       'expected bash -c payload with a sensitive name to be blocked by the command-text layer',
     );
+
+    // --- Symlinked workspace root (mirrors macOS /var -> /private/var) ---
+    const wsLink = path.join(outsideDir, 'ws-link');
+    let wsSymlinkCreated = false;
+    try {
+      fs.symlinkSync(dir, wsLink, 'dir');
+      wsSymlinkCreated = true;
+    } catch {
+      // No symlink privilege on this platform — skip.
+    }
+    if (wsSymlinkCreated) {
+      const viaLinkVerdict = evaluateDshSensitiveAccess({
+        toolName: 'bash',
+        toolInput: { command: `bash "${path.join(wsLink, 'evil.sh')}"` },
+        cwd: wsLink,
+        userDataPath: userData,
+      });
+      assert.equal(viaLinkVerdict.blocked, true, 'expected script inside symlinked workspace root to be scanned and blocked');
+      if (symlinkCreated) {
+        const escapeViaLinkVerdict = evaluateDshSensitiveAccess({
+          toolName: 'bash',
+          toolInput: { command: `bash "${path.join(wsLink, 'link.sh')}"` },
+          cwd: wsLink,
+          userDataPath: userData,
+        });
+        assert.equal(escapeViaLinkVerdict.blocked, false, 'expected symlink escaping symlinked workspace root to remain unread');
+      }
+    }
 
     // Escaped-path fixture: resolving ../escaped.sh must land outside the root.
     assert.equal(
