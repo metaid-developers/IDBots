@@ -46,14 +46,28 @@ async function serveLegalDocument(app: AppContext, reqCtx: RequestCtx): Promise<
   }
   const base = path.resolve(app.config.legalDir);
   const file = path.normalize(path.join(base, filename));
-  if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  let stat: fs.Stats | null = null;
+  if (file.startsWith(base + path.sep)) {
+    try {
+      const candidate = fs.statSync(file);
+      if (candidate.isFile()) stat = candidate;
+    } catch {
+      stat = null;
+    }
+  }
+  if (!stat) {
     writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
     return;
   }
   reqCtx.res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': String(stat.size),
     'Cache-Control': 'no-cache',
   });
+  if (reqCtx.method === 'HEAD') {
+    reqCtx.res.end();
+    return;
+  }
   fs.createReadStream(file).pipe(reqCtx.res);
 }
 
@@ -163,16 +177,28 @@ async function serveLoginBundle(app: AppContext, reqCtx: RequestCtx): Promise<vo
     'Cache-Control': cacheControl,
     ETag: etag,
   });
+  if (reqCtx.method === 'HEAD') {
+    reqCtx.res.end();
+    return;
+  }
   fs.createReadStream(file).pipe(reqCtx.res);
 }
 
 export const loginRoutes: Route[] = [
   { method: 'GET', path: '/terms', handler: serveLegalDocument },
+  { method: 'HEAD', path: '/terms', handler: serveLegalDocument },
   { method: 'GET', path: '/privacy', handler: serveLegalDocument },
+  { method: 'HEAD', path: '/privacy', handler: serveLegalDocument },
   { method: 'GET', path: '/custody', handler: serveLegalDocument },
+  { method: 'HEAD', path: '/custody', handler: serveLegalDocument },
   { method: 'GET', path: '/support', handler: serveLegalDocument },
+  { method: 'HEAD', path: '/support', handler: serveLegalDocument },
   { method: 'GET', path: '/disclosure', handler: serveLegalDocument },
+  { method: 'HEAD', path: '/disclosure', handler: serveLegalDocument },
   { method: 'GET', path: '/', handler: serveLoginBundle },
+  { method: 'HEAD', path: '/', handler: serveLoginBundle },
   { method: 'GET', path: '/login', handler: serveLoginBundle },
+  { method: 'HEAD', path: '/login', handler: serveLoginBundle },
   { method: 'GET', path: '/*', handler: serveLoginBundle },
+  { method: 'HEAD', path: '/*', handler: serveLoginBundle },
 ];

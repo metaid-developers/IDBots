@@ -2,48 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import ReactMarkdown from 'react-markdown';
 // @ts-ignore
 import remarkGfm from 'remark-gfm';
-// @ts-ignore
-import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
-// @ts-ignore
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
-// @ts-ignore
-import prismTypescript from 'react-syntax-highlighter/dist/esm/languages/prism/typescript';
-// @ts-ignore
-import prismJavascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript';
-// @ts-ignore
-import prismJsx from 'react-syntax-highlighter/dist/esm/languages/prism/jsx';
-// @ts-ignore
-import prismTsx from 'react-syntax-highlighter/dist/esm/languages/prism/tsx';
-// @ts-ignore
-import prismJson from 'react-syntax-highlighter/dist/esm/languages/prism/json';
-// @ts-ignore
-import prismJson5 from 'react-syntax-highlighter/dist/esm/languages/prism/json5';
-// @ts-ignore
-import prismBash from 'react-syntax-highlighter/dist/esm/languages/prism/bash';
-// @ts-ignore
-import prismPython from 'react-syntax-highlighter/dist/esm/languages/prism/python';
-// @ts-ignore
-import prismYaml from 'react-syntax-highlighter/dist/esm/languages/prism/yaml';
-// @ts-ignore
-import prismToml from 'react-syntax-highlighter/dist/esm/languages/prism/toml';
-// @ts-ignore
-import prismMarkdown from 'react-syntax-highlighter/dist/esm/languages/prism/markdown';
-// @ts-ignore
-import prismMarkup from 'react-syntax-highlighter/dist/esm/languages/prism/markup';
-// @ts-ignore
-import prismCss from 'react-syntax-highlighter/dist/esm/languages/prism/css';
-// @ts-ignore
-import prismSql from 'react-syntax-highlighter/dist/esm/languages/prism/sql';
-// @ts-ignore
-import prismGo from 'react-syntax-highlighter/dist/esm/languages/prism/go';
-// @ts-ignore
-import prismRust from 'react-syntax-highlighter/dist/esm/languages/prism/rust';
-// @ts-ignore
-import prismC from 'react-syntax-highlighter/dist/esm/languages/prism/c';
-// @ts-ignore
-import prismCpp from 'react-syntax-highlighter/dist/esm/languages/prism/cpp';
-// @ts-ignore
-import prismDiff from 'react-syntax-highlighter/dist/esm/languages/prism/diff';
+import type { PrismCodeHighlighterProps } from './markdownPrismHighlighter';
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../services/i18n';
 import type { ChatExperienceMode } from '../config';
@@ -137,42 +96,25 @@ import { isTokenCardFenceLanguage, parseTokenCardFence } from './chat/tokenCardS
 import { splitStreamingMarkdownBlocks } from './streamingMarkdownSplit';
 
 /**
- * Code-block languages worth highlighting in chat output.
- *
- * The default `react-syntax-highlighter` Prism entry point imports refractor's
- * full grammar table (~300 languages, ~1 MB of source) for a surface that only
- * ever renders the handful of languages bots emit. The light entry point starts
- * with an empty grammar registry, so the bundle carries exactly this list.
- *
- * Keep it curated: every entry costs bytes on the first paint of every chat
- * message. Anything not listed here degrades to a plain code block (see
- * `CodeBlock`), which is the same rendering an unknown `language-` fence got
- * before.
+ * Lazy-loaded Prism syntax highlighter (19 curated grammars live in
+ * `./markdownPrismHighlighter`). Keeping it behind a cached dynamic import
+ * removes ~150 KB of refractor + grammars from the initial chat chunk while
+ * preserving synchronous plain-code rendering for SSR / first paint.
  */
-const PRISM_LANGUAGE_MODULES: Array<[string, unknown]> = [
-  ['typescript', prismTypescript],
-  ['javascript', prismJavascript],
-  ['jsx', prismJsx],
-  ['tsx', prismTsx],
-  ['json', prismJson],
-  ['json5', prismJson5],
-  ['bash', prismBash],
-  ['python', prismPython],
-  ['yaml', prismYaml],
-  ['toml', prismToml],
-  ['markdown', prismMarkdown],
-  ['markup', prismMarkup],
-  ['css', prismCss],
-  ['sql', prismSql],
-  ['go', prismGo],
-  ['rust', prismRust],
-  ['c', prismC],
-  ['cpp', prismCpp],
-  ['diff', prismDiff],
-];
+let cachedPrismHighlighter: React.ComponentType<PrismCodeHighlighterProps> | null = null;
+let prismHighlighterPromise: Promise<React.ComponentType<PrismCodeHighlighterProps>> | null = null;
 
-for (const [name, grammar] of PRISM_LANGUAGE_MODULES) {
-  SyntaxHighlighter.registerLanguage(name, grammar);
+function loadPrismHighlighter(): Promise<React.ComponentType<PrismCodeHighlighterProps>> {
+  if (cachedPrismHighlighter) {
+    return Promise.resolve(cachedPrismHighlighter);
+  }
+  if (!prismHighlighterPromise) {
+    prismHighlighterPromise = import('./markdownPrismHighlighter').then((mod) => {
+      cachedPrismHighlighter = mod.PrismCodeHighlighter;
+      return mod.PrismCodeHighlighter;
+    });
+  }
+  return prismHighlighterPromise;
 }
 
 /**
@@ -717,6 +659,9 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
     && trimmedCodeText.length <= CODE_BLOCK_CHAR_LIMIT
     && trimmedCodeText.split('\n').length <= CODE_BLOCK_LINE_LIMIT;
   const [isCopied, setIsCopied] = useState(false);
+  const [PrismHighlighter, setPrismHighlighter] = useState<React.ComponentType<PrismCodeHighlighterProps> | null>(
+    () => (shouldHighlight ? cachedPrismHighlighter : null),
+  );
   const copyTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => () => {
@@ -724,6 +669,17 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
       window.clearTimeout(copyTimeoutRef.current);
     }
   }, []);
+
+  useEffect(() => {
+    if (!shouldHighlight || PrismHighlighter) return;
+    let active = true;
+    void loadPrismHighlighter().then((Comp) => {
+      if (active) setPrismHighlighter(() => Comp);
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [shouldHighlight, PrismHighlighter]);
 
   const handleCopy = useCallback(async () => {
     try {
@@ -971,15 +927,12 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
             )}
           </button>
         </div>
-        {shouldHighlight ? (
-          <SyntaxHighlighter
-            style={oneDark}
+        {shouldHighlight && PrismHighlighter ? (
+          <PrismHighlighter
             language={fenceLanguage}
-            PreTag="div"
+            code={trimmedCodeText}
             customStyle={SYNTAX_HIGHLIGHTER_STYLE}
-          >
-            {trimmedCodeText}
-          </SyntaxHighlighter>
+          />
         ) : (
           <div className="m-0 overflow-x-auto bg-[#282c34] text-[11px] leading-[19px]">
             <code className="block p-[16px] font-mono text-slate-100 whitespace-pre">

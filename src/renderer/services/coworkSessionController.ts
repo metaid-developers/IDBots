@@ -116,6 +116,12 @@ export interface CoworkGreetingOptions {
   systemPrompt?: string;
 }
 
+export interface CoworkBootstrapPreload {
+  sessions?: CoworkSessionSummary[] | null;
+  session?: CoworkSession | null;
+  pendingPermissions?: PendingPermissionEntry[] | null;
+}
+
 export type CoworkSubmissionStatus = 'sending' | 'failed' | 'uncertain' | 'reconciling' | 'verified';
 
 export interface CoworkSubmissionAttempt {
@@ -515,20 +521,56 @@ export class CoworkSessionController {
     this.publish();
   }
 
-  async restore(metabotId: number | null, greeting?: CoworkGreetingOptions): Promise<void> {
+  private async hydratePreloadedSession(
+    session: CoworkSession,
+    pendingPermissions?: PendingPermissionEntry[] | null,
+  ): Promise<boolean> {
+    this.generation += 1;
+    this.currentSessionId = session.id;
+    this.ingestSessionSnapshot(session, {});
+    if (Array.isArray(pendingPermissions)) {
+      this.applyPendingPermissions(pendingPermissions);
+    } else {
+      await this.refreshPendingPermissions();
+    }
+    this.persistOpenSession();
+    return this.currentSessionId === session.id;
+  }
+
+  async restore(
+    metabotId: number | null,
+    greeting?: CoworkGreetingOptions,
+    preloaded?: CoworkBootstrapPreload,
+  ): Promise<void> {
     if (this.restorePromise) return this.restorePromise;
     const generation = this.generation;
     this.restoring = true;
     this.publish();
     this.restorePromise = (async () => {
-      await this.reloadSessions();
+      if (Array.isArray(preloaded?.sessions)) {
+        this.sessions = preloaded.sessions;
+        this.publish();
+      } else {
+        await this.reloadSessions();
+      }
       if (this.destroyed || generation !== this.generation) return;
       const saved = this.savedOpenSession();
       if (saved.explicitNew) {
-        await this.refreshPendingPermissions();
+        if (Array.isArray(preloaded?.pendingPermissions)) {
+          this.applyPendingPermissions(preloaded.pendingPermissions);
+        } else {
+          await this.refreshPendingPermissions();
+        }
         return;
       }
-      let restored = saved.id ? await this.openSession(saved.id) : false;
+      let restored = false;
+      if (saved.id) {
+        if (preloaded?.session && preloaded.session.id === saved.id) {
+          restored = await this.hydratePreloadedSession(preloaded.session, preloaded.pendingPermissions);
+        } else {
+          restored = await this.openSession(saved.id);
+        }
+      }
       if (!restored && saved.id) this.newChat();
       if (!restored) {
         const target = this.sessions
@@ -541,12 +583,22 @@ export class CoworkSessionController {
             if ((a.status === 'running') !== (b.status === 'running')) return a.status === 'running' ? -1 : 1;
             return b.updatedAt - a.updatedAt;
           })[0]?.id;
-        if (target) restored = await this.openSession(target);
+        if (target) {
+          if (preloaded?.session && preloaded.session.id === target) {
+            restored = await this.hydratePreloadedSession(preloaded.session, preloaded.pendingPermissions);
+          } else {
+            restored = await this.openSession(target);
+          }
+        }
       }
       if (!restored && this.currentSessionId) this.newChat();
       if (!this.currentSessionId) {
         if (greeting && metabotId !== null) await this.createGreeting(metabotId, greeting);
-        else await this.refreshPendingPermissions();
+        else if (Array.isArray(preloaded?.pendingPermissions)) {
+          this.applyPendingPermissions(preloaded.pendingPermissions);
+        } else {
+          await this.refreshPendingPermissions();
+        }
       }
     })().finally(() => {
       this.restoring = false;

@@ -29,6 +29,12 @@ import {
 } from '../quotaCodes';
 import { useChatAttachments } from './useChatAttachments';
 import type { MobileChatAttachment } from '@/services/coworkSessionDrafts';
+import {
+  awaitInitialBootstrapSnapshot,
+  consumeBootstrapChatPreload,
+  getFreshBootstrapSnapshotSync,
+  hasPendingOrFreshBootstrapSnapshot,
+} from '../services/bootstrapSnapshot';
 import { t } from '../../i18n';
 
 export type { ChatMessageView } from '../chatProjection';
@@ -177,9 +183,27 @@ export function useChat(bots: MockMetabot[] = []) {
 
   useEffect(() => {
     if (!controller) return;
-    void getMobileElectron().cowork.getConfig().then((result) => {
-      if (result?.success && result.config) configRef.current = result.config;
-    }).catch(() => undefined);
+    let active = true;
+    const loadConfig = async () => {
+      if (hasPendingOrFreshBootstrapSnapshot()) {
+        const bootstrap = await awaitInitialBootstrapSnapshot();
+        if (!active) return;
+        if (bootstrap?.coworkConfig) {
+          configRef.current = bootstrap.coworkConfig as Pick<CoworkConfig, 'workingDirectory' | 'systemPrompt'>;
+          return;
+        }
+      }
+      try {
+        const result = await getMobileElectron().cowork.getConfig();
+        if (active && result?.success && result.config) configRef.current = result.config;
+      } catch {
+        return;
+      }
+    };
+    void loadConfig();
+    return () => {
+      active = false;
+    };
   }, [controller]);
 
   useEffect(() => {
@@ -189,12 +213,17 @@ export function useChat(bots: MockMetabot[] = []) {
   useEffect(() => {
     if (!controller || metabotId === null || restoreStartedRef.current) return;
     restoreStartedRef.current = true;
+    const snapshotConfig = getFreshBootstrapSnapshotSync()?.coworkConfig as Pick<CoworkConfig, 'workingDirectory' | 'systemPrompt'> | null | undefined;
+    if (!configRef.current && snapshotConfig) {
+      configRef.current = snapshotConfig;
+    }
+    const preloaded = consumeBootstrapChatPreload();
     void controller.restore(metabotId, {
       title: t('mobile.chat.greetingTitle'),
       fallbackGreeting: t('mobile.chat.greetingFallback'),
       cwd: configRef.current?.workingDirectory,
       systemPrompt: configRef.current?.systemPrompt,
-    });
+    }, preloaded ?? undefined);
   }, [controller, metabotId]);
 
   const snapshot = controller?.getSnapshot() ?? EMPTY_SNAPSHOT;

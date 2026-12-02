@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, test } from 'node:test';
-import { ConfigError, assertFakeSmsOriginAllowed, loadConfig } from '../src/config.js';
+import { ConfigError, assertFakeSmsOriginAllowed, loadConfig, resolveDefaultLoginBundleDir } from '../src/config.js';
 
 const PRODUCTION_ORIGIN = 'https://app.idbots.world/';
 
@@ -145,6 +148,30 @@ describe('CP_DAILY_SIGNUP_CAP configuration', () => {
           return true;
         },
       );
+    }
+  });
+});
+
+describe('resolveDefaultLoginBundleDir', () => {
+  test('prefers packaged dist-mobile-login next to packageRoot (Docker image layout) over repo root and placeholder', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'cp-login-dir-'));
+    try {
+      const fakePkgRoot = path.join(tmp, 'a', 'b', 'app');
+      const packaged = path.join(fakePkgRoot, 'dist-mobile-login');
+      const repoRootBundle = path.resolve(fakePkgRoot, '..', '..', 'dist-mobile-login');
+      mkdirSync(repoRootBundle, { recursive: true });
+      mkdirSync(fakePkgRoot, { recursive: true });
+      // Without packaged dist-mobile-login, falls back to repo-root dist-mobile-login.
+      assert.equal(resolveDefaultLoginBundleDir(fakePkgRoot), repoRootBundle);
+      // With packaged dist-mobile-login (Docker COPY dist-mobile-login/ ./dist-mobile-login/), prefers it first.
+      mkdirSync(packaged, { recursive: true });
+      assert.equal(resolveDefaultLoginBundleDir(fakePkgRoot), packaged);
+    } finally {
+      try {
+        rmSync(tmp, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
     }
   });
 });

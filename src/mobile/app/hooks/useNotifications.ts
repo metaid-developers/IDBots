@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { AgentNotification, AgentNotificationCategory } from '@/types/notification';
 import { getMobileElectron, hasAppBridge } from '../appBridge';
+import {
+  awaitInitialBootstrapSnapshot,
+  hasPendingOrFreshBootstrapSnapshot,
+} from '../services/bootstrapSnapshot';
 import { t } from '../../i18n';
 
 export type NotificationFilter = 'unread' | 'all' | AgentNotificationCategory;
@@ -123,14 +127,22 @@ export function useNotificationUnreadCount(resyncCounter = 0): number {
   useEffect(() => {
     if (!hasAppBridge()) return undefined;
     let active = true;
-    const reload = async () => {
+    const reload = async (allowBootstrap: boolean) => {
+      if (allowBootstrap && resyncCounter === 0 && hasPendingOrFreshBootstrapSnapshot()) {
+        const bootstrap = await awaitInitialBootstrapSnapshot();
+        if (!active) return;
+        if (typeof bootstrap?.unreadNotificationCount === 'number') {
+          patchNotif({ unreadCount: bootstrap.unreadNotificationCount });
+          return;
+        }
+      }
       const result = await getMobileElectron().notification.getUnreadCount();
       if (active && result?.success && typeof result.count === 'number') {
         patchNotif({ unreadCount: result.count });
       }
     };
-    void reload();
-    const off = getMobileElectron().notification.onChanged(() => void reload());
+    void reload(true);
+    const off = getMobileElectron().notification.onChanged(() => void reload(false));
     return () => {
       active = false;
       off();

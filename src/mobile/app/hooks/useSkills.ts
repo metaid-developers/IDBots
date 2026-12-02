@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import type { MockSkill } from '../../bridge/types';
 import { getMobileElectron, hasAppBridge } from '../appBridge';
+import {
+  awaitInitialBootstrapSnapshot,
+  getFreshBootstrapSnapshotSync,
+  hasPendingOrFreshBootstrapSnapshot,
+} from '../services/bootstrapSnapshot';
 
 const SKILLS_FRESH_MS = 10_000;
 
@@ -25,14 +30,41 @@ export function subscribeSkills(listener: () => void): () => void {
   };
 }
 
+export function resetSkillsCacheForTests(): void {
+  cachedSkills = [];
+  hasLoadedSkills = false;
+  lastSkillsFetchedAt = 0;
+  skillsInFlight = null;
+}
+
 export async function loadSkillsCached(options: { force?: boolean } = {}): Promise<MockSkill[] | null> {
   if (!hasAppBridge()) return null;
   if (!options.force && hasLoadedSkills && Date.now() - lastSkillsFetchedAt < SKILLS_FRESH_MS) {
     return cachedSkills;
   }
+  if (!options.force && !hasLoadedSkills) {
+    const syncBootstrap = getFreshBootstrapSnapshotSync();
+    if (Array.isArray(syncBootstrap?.skills)) {
+      cachedSkills = syncBootstrap.skills;
+      hasLoadedSkills = true;
+      lastSkillsFetchedAt = Date.now();
+      emitSkills();
+      return cachedSkills;
+    }
+  }
   if (skillsInFlight) return skillsInFlight;
   skillsInFlight = (async () => {
     try {
+      if (!options.force && !hasLoadedSkills && hasPendingOrFreshBootstrapSnapshot()) {
+        const bootstrap = await awaitInitialBootstrapSnapshot();
+        if (Array.isArray(bootstrap?.skills)) {
+          cachedSkills = bootstrap.skills;
+          hasLoadedSkills = true;
+          lastSkillsFetchedAt = Date.now();
+          emitSkills();
+          return cachedSkills;
+        }
+      }
       const result = await getMobileElectron().skills.list();
       if (result?.success && Array.isArray(result.skills)) {
         cachedSkills = result.skills;

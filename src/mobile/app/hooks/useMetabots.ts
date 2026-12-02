@@ -6,6 +6,10 @@ import { getCachedSkills, loadSkillsCached, subscribeSkills } from './useSkills'
 import { t } from '../../i18n';
 import { buildModelGroupsFromConfig, type CatalogProviderGroup } from '../../../renderer/services/modelCatalog';
 import { resolveNewBotAvatar } from '../botAvatarSelection';
+import {
+  awaitInitialBootstrapSnapshot,
+  hasPendingOrFreshBootstrapSnapshot,
+} from '../services/bootstrapSnapshot';
 
 export interface MobileBotInput {
   name: string;
@@ -71,7 +75,19 @@ function subscribeMeta(listener: () => void): () => void {
   };
 }
 
-async function fetchMetabotsState(options: { force?: boolean } = {}): Promise<void> {
+export function resetMetabotsCacheForTests(): void {
+  metaSnapshot = {
+    modelGroups: [],
+    loading: true,
+    error: null,
+    catalogError: null,
+  };
+  hasLoadedMetabots = false;
+  lastMetabotsFetchedAt = 0;
+  metabotsInFlight = null;
+}
+
+export async function fetchMetabotsState(options: { force?: boolean } = {}): Promise<void> {
   if (!hasAppBridge()) {
     patchMeta({
       error: t('mobile.chat.rosterUnavailable'),
@@ -90,10 +106,19 @@ async function fetchMetabotsState(options: { force?: boolean } = {}): Promise<vo
     patchMeta({ loading: true });
   }
   const run = (async () => {
+    const bootstrap = !options.force && !hasLoadedMetabots && hasPendingOrFreshBootstrapSnapshot()
+      ? await awaitInitialBootstrapSnapshot()
+      : null;
+    const preloadedRoster = Array.isArray(bootstrap?.metabots) ? bootstrap.metabots : null;
+    const preloadedConfig = bootstrap && bootstrap.appConfig !== null ? bootstrap.appConfig : null;
     const [rosterResult, , configResult] = await Promise.allSettled([
-      getMobileElectron().metabot.list(),
+      preloadedRoster !== null
+        ? Promise.resolve({ success: true, list: preloadedRoster })
+        : getMobileElectron().metabot.list(),
       loadSkillsCached({ force: options.force }),
-      getMobileElectron().store.get('app_config'),
+      preloadedConfig !== null
+        ? Promise.resolve(preloadedConfig)
+        : getMobileElectron().store.get('app_config'),
     ]);
     let nextError: string | null = metaSnapshot.error;
     let nextModelGroups = metaSnapshot.modelGroups;

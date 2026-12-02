@@ -54,6 +54,7 @@ if (!fs.existsSync(serverJs)) {
 }
 const server = require(serverJs);
 const fileSignCore = require(path.join(repoRoot, 'dist-electron', 'main', 'gateway', 'fileSign.js'));
+const bootstrapSnapshotCore = require(path.join(repoRoot, 'dist-electron', 'main', 'gateway', 'bootstrapSnapshot.js'));
 
 // ---------------------------------------------------------------------------
 // (b) in-memory cowork fixture echoing the mock bridge's protocol
@@ -798,6 +799,11 @@ async function invokeHandler(channel, clientId, args) {
         globalMetaId: null,
         twinMetabotId: null,
       };
+    case 'mobile:bootstrap:snapshot':
+      return bootstrapSnapshotCore.createMobileBootstrapSnapshotHandler(invokeHandler)(
+        { gateway: { clientId } },
+        args[0],
+      );
     case 'store:get':
     case 'store:getStrict':
       return appConfigStore[args[0]] ?? null;

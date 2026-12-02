@@ -561,6 +561,18 @@ export class GatewayCore {
         let value = sanitizeIpcPayload(rawValue);
         if (channel === 'store:get' && args[0] === 'app_config') {
           value = redactAppConfig(value);
+        } else if (
+          channel === 'mobile:bootstrap:snapshot'
+          && value
+          && typeof value === 'object'
+          && !Array.isArray(value)
+          && 'appConfig' in (value as Record<string, unknown>)
+        ) {
+          const snapshot = value as Record<string, unknown>;
+          value = {
+            ...snapshot,
+            appConfig: snapshot.appConfig ? redactAppConfig(snapshot.appConfig) : snapshot.appConfig,
+          };
         }
         this.sendResult(state, makeResultOk(id, value));
       })

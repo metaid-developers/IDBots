@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import {
   buildMetafileAcceleratedContentUrl,
   preparePreviewHtml,
@@ -337,6 +336,7 @@ export function createMobileMetaAppPreviewSession(
       return publishEntry('index.html', new TextEncoder().encode(html));
     }
 
+    const { default: JSZip } = await import('jszip');
     const zip = await JSZip.loadAsync(bytes);
     const entries = Object.values(zip.files).filter((entry) => !entry.dir);
     if (entries.length > MAX_PACKAGE_FILES) throw new Error('MetaApp package has too many files for mobile preview.');

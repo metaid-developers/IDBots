@@ -96,7 +96,7 @@ function clientIp(req: http.IncomingMessage): string {
   return remote === '::1' ? '127.0.0.1' : remote.replace(/^::ffff:/, '');
 }
 
-async function handleHealth(app: AppContext, res: http.ServerResponse): Promise<void> {
+async function handleHealth(app: AppContext, res: http.ServerResponse, method: string): Promise<void> {
   let dbOk = false;
   try {
     app.db.prepare('SELECT 1').get();
@@ -111,7 +111,18 @@ async function handleHealth(app: AppContext, res: http.ServerResponse): Promise<
     dockerOk = false;
   }
   const ok = dbOk && dockerOk;
-  writeJson(res, ok ? 200 : 503, { ok, db: dbOk, docker: dockerOk });
+  const status = ok ? 200 : 503;
+  const payload = { ok, db: dbOk, docker: dockerOk };
+  if (method === 'HEAD') {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': String(Buffer.byteLength(body)),
+    });
+    res.end();
+    return;
+  }
+  writeJson(res, status, payload);
 }
 
 async function handle(
@@ -151,9 +162,9 @@ async function handle(
   const startedAtMs = Date.now();
   let routePattern = '(unmatched)';
   try {
-    if (method === 'GET' && url.pathname === '/health') {
+    if ((method === 'GET' || method === 'HEAD') && url.pathname === '/health') {
       routePattern = '/health';
-      await handleHealth(app, res);
+      await handleHealth(app, res, method);
       return;
     }
 
@@ -178,7 +189,7 @@ async function handle(
     // Server-to-server routes authenticated by a bearer secret opt out
     // (`skipOriginCheck`): they carry no cookie, so the CSRF reason for this
     // gate does not apply, and a machine client has no Origin to send.
-    if (method !== 'GET' && !matched.skipOriginCheck) {
+    if (method !== 'GET' && method !== 'HEAD' && !matched.skipOriginCheck) {
       const origin = req.headers.origin;
       if (!isOriginAllowed(typeof origin === 'string' ? origin : undefined, app.config.publicOrigin)) {
         reqCtx.log('warn', 'origin not allowed');

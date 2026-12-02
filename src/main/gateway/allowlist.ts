@@ -366,6 +366,7 @@ const WS_A_NEW_INVOKE: Record<string, AllowlistEntry> = {
   'gateway:file:sign': { tier: 'P1', restrictions: ['R-path'], note: '`02`: C2 File Download; R-path.' },
   'mobile:permission:listPending': { tier: 'P1' },
   'mobile:bootstrap:status': { tier: 'P1' },
+  'mobile:bootstrap:snapshot': { tier: 'P1', note: 'Read-only single-RTT cold-start snapshot (redacted app_config, metabots, skills, cowork config, sessions, active session, pending permissions, unread count).' },
   'notification:list': { tier: 'P1', note: 'CR-WSE-002: durable mobile inbox and deep links.' },
   'notification:get': { tier: 'P1', note: 'CR-WSE-002: durable mobile inbox and deep links.' },
   'notification:getUnreadCount': { tier: 'P1', note: 'CR-WSE-002: durable mobile inbox and deep links.' },

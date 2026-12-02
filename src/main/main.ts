@@ -6,6 +6,7 @@ import os from 'os';
 import { startGatewayFromApp, getActiveGatewayContext, getActiveGatewayReadiness, setGatewayReadinessProvider, setRemoteGatewayContextProvider, GATEWAY_CONTRACT_VERSION } from './gateway/wiring';
 import { DesktopRemoteService } from './remote/desktopRemoteService';
 import { createGatewayFileSignHandler } from './gateway/fileSignChannel';
+import { createMobileBootstrapSnapshotHandler } from './gateway/bootstrapSnapshot';
 import {
   readCoworkSessionMessagesPageForTransport,
   readCoworkSessionViewForTransport,
@@ -23506,6 +23507,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       };
     }
   });
+
+  // Read-only single-RTT cold-start snapshot aggregating app_config (redacted),
+  // metabots, skills, cowork config, sessions, active session, pending
+  // permissions, and unread notification count for mobile clients.
+  registerIpcHandler(
+    'mobile:bootstrap:snapshot',
+    createMobileBootstrapSnapshotHandler(invokeRegisteredHandler),
+  );
 
   // Vision relay (describe_image backend): reuses the free-quota relay
   // credentials (metaid-free provider key, identity-signed bootstrap on
