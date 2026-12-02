@@ -15076,7 +15076,8 @@ const getScheduler = () => {
       },
       isRecoverableSqliteError: isSqliteWasmBoundsError,
       recoverSqlite: recoverSqliteStore,
-      submitToSession: (input) => getCoworkTurnSubmissionController().submit(input),
+      submitToSession: (input) =>
+        getCoworkTurnSubmissionController().submit(input, { waitForTurnCompletion: true }),
       // A fire's prompt in a standing conversation (and the rotation pointer)
       // is persisted by the scheduler, not the runner — forward it through the
       // same sanitize+broadcast channel so an open conversation shows it live.

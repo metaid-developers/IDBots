@@ -357,3 +357,64 @@ test('isTransientDshTurnError classifies the mid-stream STREAM_CLOSED death as t
   assert.equal(isTransientDshTurnError({ kind: 'completed' }), false);
   assert.equal(isTransientDshTurnError({ kind: 'error', error: { code: 'INVALID_REQUEST', message: 'bad' } }), false);
 });
+
+test('isUpstreamUnavailableDshTurnError classifies 503 upstream_unavailable payloads and coworkRunner wires fast fallback + outage bypass', async () => {
+  const { isUpstreamUnavailableDshTurnError } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
+
+  assert.equal(
+    isUpstreamUnavailableDshTurnError({
+      kind: 'error',
+      error: {
+        code: 'SERVER',
+        message: '503: {"code":"upstream_unavailable","message":"no upstream provider available, please retry later","type":"server_error"}',
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    isUpstreamUnavailableDshTurnError({
+      kind: 'error',
+      error: {
+        code: 'SERVER',
+        message: 'LLM request failed: 503 {"type":"error","error":{"type":"api_error","message":"upstream_unavailable: no upstream provider available, please retry later"}}',
+      },
+    }),
+    true,
+  );
+  // Ordinary 500/502 server errors and quota errors must NOT trigger fast outage bypass.
+  assert.equal(
+    isUpstreamUnavailableDshTurnError({
+      kind: 'error',
+      error: { code: 'SERVER', message: 'OpenAI API error (500): internal error' },
+    }),
+    false,
+  );
+  assert.equal(
+    isUpstreamUnavailableDshTurnError({
+      kind: 'error',
+      error: { code: 'QUOTA', message: 'upstream_unavailable' },
+    }),
+    false,
+  );
+  assert.equal(isUpstreamUnavailableDshTurnError({ kind: 'completed' }), false);
+
+  const { readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const runnerSource = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '../src/main/libs/coworkRunner.ts'),
+    'utf8',
+  );
+  assert.ok(
+    runnerSource.includes('this.upstreamUnavailableBypassEntry(route.provider, route.model)'),
+    'coworkRunner must pre-gate known upstream-unavailable routes on subsequent turns',
+  );
+  assert.ok(
+    runnerSource.includes('isUpstreamUnavailableDshTurnError(outcome)'),
+    'coworkRunner must fast-break same-route resumes on 503 upstream_unavailable when a fallback exists',
+  );
+  assert.ok(
+    runnerSource.includes('this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model)'),
+    'coworkRunner must record upstream-unavailable routes into the short-lived bypass cache',
+  );
+});

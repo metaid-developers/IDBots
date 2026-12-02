@@ -162,6 +162,28 @@ export function isTransientDshTurnError(outcome: { kind?: string; error?: { code
 }
 
 /**
+ * Upstream relay / aggregator "503 no upstream provider available" fingerprint
+ * (e.g. ABS `upstream_unavailable`). Unlike a brief network flap or single 502,
+ * when the relay has already answered 503 `upstream_unavailable` across the
+ * full step-level retry window (~2 minutes), burning 3 more 2-minute resume
+ * loops on the exact same dead model route wastes ~8 minutes before switching
+ * to the bot's healthy fallback brain.
+ */
+const UPSTREAM_UNAVAILABLE_ERROR_FINGERPRINT = /upstream_unavailable|no upstream provider available/i;
+
+/** True when a DSH turn failed because the upstream relay reported that no
+ *  upstream provider is available for this route (HTTP 503 `upstream_unavailable`). */
+export function isUpstreamUnavailableDshTurnError(outcome: { kind?: string; error?: { code?: string; message?: string } }): boolean {
+  if (outcome?.kind !== 'error') return false;
+  const code = outcome.error?.code;
+  const message = String(outcome.error?.message ?? '');
+  if (!UPSTREAM_UNAVAILABLE_ERROR_FINGERPRINT.test(message)) return false;
+  if (!code) return true;
+  const upper = code.toUpperCase();
+  return upper === 'SERVER' || upper === 'PI_AI_ERROR' || upper === 'UNKNOWN';
+}
+
+/**
  * Upstream "account has no spendable credit left" fingerprints mirrored from
  * provider error bodies (OpenAI-compat relays, DeepSeek, aggregator gateways).
  * ASCII upstream error fingerprints only — never natural-language intent.

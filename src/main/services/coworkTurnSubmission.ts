@@ -32,6 +32,18 @@ export type CoworkSubmitInput = {
   quotedMessageIds?: string[];
 };
 
+export type CoworkSubmitOptions = {
+  /**
+   * Wait for the full Continue turn (including model execution) to finish
+   * before resolving. Interactive IPC callers (`cowork:session:submitInput`)
+   * leave this false so the invoke resolves as soon as the turn is validated
+   * and admitted — preventing C2 WebSocket 1006 drops and 120s gateway
+   * timeouts during long turns. Scheduled-task bound runs set this true so
+   * run duration and receipt evidence span the full turn.
+   */
+  waitForTurnCompletion?: boolean;
+};
+
 export type CoworkSubmitInputErrorCode =
   | 'invalid_input'
   | 'session_not_found'
@@ -89,7 +101,8 @@ interface SubmissionRunner {
   continueSession(
     sessionId: string,
     text: string,
-    options?: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; acknowledgeOwner?: boolean }
+    options?: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; acknowledgeOwner?: boolean },
+    hooks?: { onTurnStarted?: () => void }
   ): Promise<void>;
   on?: {
     (event: 'steerSettled', listener: (sessionId: string, submissionId: string) => void): unknown;
@@ -242,7 +255,7 @@ export class CoworkTurnSubmissionController {
     this.runner.on?.('steerCancelled', this.handleSteerCancelled);
   }
 
-  submit(input: CoworkSubmitInput): Promise<CoworkSubmitInputResult> {
+  submit(input: CoworkSubmitInput, options?: CoworkSubmitOptions): Promise<CoworkSubmitInputResult> {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId.trim() : '';
     const submissionId = typeof input?.submissionId === 'string' ? input.submissionId.trim() : '';
     const requestedText = typeof input?.text === 'string' ? input.text.trim() : '';
@@ -278,7 +291,7 @@ export class CoworkTurnSubmissionController {
     void pending.then(clear, clear);
     // Start only after publishing the deferred promise. Store and renderer
     // callbacks may synchronously reenter submit() with the same UUID.
-    void this.submitOnce(input).then(resolvePending, rejectPending);
+    void this.submitOnce(input, options).then(resolvePending, rejectPending);
     return pending;
   }
 
@@ -288,7 +301,10 @@ export class CoworkTurnSubmissionController {
     this.runner.off?.('steerCancelled', this.handleSteerCancelled);
   }
 
-  private async submitOnce(input: CoworkSubmitInput): Promise<CoworkSubmitInputResult> {
+  private async submitOnce(
+    input: CoworkSubmitInput,
+    options?: CoworkSubmitOptions
+  ): Promise<CoworkSubmitInputResult> {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId.trim() : '';
     const submissionId = typeof input?.submissionId === 'string' ? input.submissionId.trim() : '';
     const requestedText = typeof input?.text === 'string' ? input.text.trim() : '';
@@ -543,7 +559,7 @@ export class CoworkTurnSubmissionController {
         activeSkillIds: requestedSkillIds,
         persistedActiveSkillIds: currentSession.activeSkillIds,
       });
-      await this.runner.continueSession(sessionId, buildOwnerTurnInputPrompt(text), {
+      const continueOptions = {
         skipUserMessage: true,
         // The owner typed this in the composer: mark the turn owner-initiated
         // so the assistant-mode first-sentence bubble fires on follow-ups too
@@ -551,7 +567,39 @@ export class CoworkTurnSubmissionController {
         acknowledgeOwner: true,
         systemPrompt: resolvedSystemPrompt,
         skillIds: requestedSkillIds,
-      });
+      };
+      if (options?.waitForTurnCompletion) {
+        await this.runner.continueSession(sessionId, buildOwnerTurnInputPrompt(text), continueOptions);
+      } else {
+        // Resolve the interactive submit RPC as soon as the runner finishes
+        // pre-launch admission and starts the turn, instead of holding the
+        // IPC/WebSocket invoke open for the entire multi-minute LLM turn.
+        // Pre-launch failures (before onTurnStarted) still reject Promise.race
+        // and surface as delivery_failed; post-start rejections are already
+        // settled onto the session by CoworkRunner and caught below so they
+        // never become unhandledRejection.
+        let turnStarted = false;
+        let resolveTurnStarted!: () => void;
+        const turnStartedPromise = new Promise<void>((resolve) => {
+          resolveTurnStarted = () => {
+            if (turnStarted) return;
+            turnStarted = true;
+            resolve();
+          };
+        });
+        const continuePromise = this.runner.continueSession(
+          sessionId,
+          buildOwnerTurnInputPrompt(text),
+          continueOptions,
+          { onTurnStarted: resolveTurnStarted },
+        );
+        continuePromise.catch((error) => {
+          if (turnStarted) {
+            console.error('Cowork submitInput background turn error:', error);
+          }
+        });
+        await Promise.race([turnStartedPromise, continuePromise]);
+      }
     } catch (error) {
       // The Continue never started its turn, so it cannot release the gate
       // held since the kernel-turn interrupt — release it here or queued

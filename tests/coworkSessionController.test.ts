@@ -690,4 +690,31 @@ describe('cowork session controller', () => {
     );
     assert.equal(controller.getSnapshot().states.get('s1')?.messageHistory?.hasMoreBefore, false);
   });
+
+  it('clears stale actionErrors once an uncertain 1006 submission reconciles as landed', async (t) => {
+    const { harness, electron } = makeHarness();
+    harness.session = session('s1', 'idle', []);
+    harness.submitHandler = async () => {
+      throw new Error('connection closed with code 1006; invoke "cowork:session:submitInput" (q-test)');
+    };
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+    await controller.openSession('s1');
+
+    const sendResult = await controller.send('hello after blip', {});
+    assert.equal(sendResult.status, 'uncertain');
+    assert.match(controller.getSnapshot().actionErrors.s1 ?? '', /connection closed with code 1006/);
+
+    // Server persisted the user message despite the WS 1006 drop.
+    harness.session = session('s1', 'running', [
+      {
+        ...message('u-landed', 'user', 'hello after blip'),
+        metadata: { submissionId: sendResult.submissionId! },
+      },
+    ]);
+    const reconciled = await controller.reconcileSubmission(sendResult.submissionId!);
+    assert.equal(reconciled.status, 'accepted');
+    assert.equal(controller.getSnapshot().actionErrors.s1, undefined);
+    assert.equal(controller.getSnapshot().attempts.length, 0);
+  });
 });

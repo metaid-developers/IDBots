@@ -695,10 +695,18 @@ export class CoworkSessionController {
     this.publish();
   }
 
+  private clearActionError(errorKey: string): void {
+    if (!(errorKey in this.actionErrors)) return;
+    const remainingErrors = { ...this.actionErrors };
+    delete remainingErrors[errorKey];
+    this.actionErrors = remainingErrors;
+  }
+
   private finishAttempt(attempt: CoworkSubmissionAttempt): void {
     if (attempt.kind === 'submit') this.removeOptimisticMessage(attempt);
     this.attempts = this.attempts.filter((entry) => entry.submissionId !== attempt.submissionId);
     this.clearReconcilePin(attempt.submissionId);
+    this.clearActionError(attempt.sessionId ?? 'new');
     this.draftStore.clearIfUnchanged(attempt.draftToken, attempt.draftText, attempt.draftAttachments);
     this.publish();
   }
@@ -949,6 +957,7 @@ export class CoworkSessionController {
     // `metabot_create` → 'MetaBot created: 阿燃 (id=2 …)'.
     const verdict = detectSideEffectOutcome(messages, attempt);
     if (verdict) {
+      this.clearActionError(sessionId);
       this.updateAttempt({
         ...attempt,
         status: 'verified',
@@ -964,6 +973,12 @@ export class CoworkSessionController {
     if (attempt?.status === 'failed') this.removeOptimisticMessage(attempt);
     this.attempts = this.attempts.filter((entry) => entry.submissionId !== submissionId);
     this.clearReconcilePin(submissionId);
+    if (attempt) {
+      const errorKey = attempt.sessionId ?? 'new';
+      if (attempt.error && this.actionErrors[errorKey] === attempt.error) {
+        this.clearActionError(errorKey);
+      }
+    }
     this.publish();
   }
 
