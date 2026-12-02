@@ -2,6 +2,7 @@ import { mobileI18n } from '../../i18n';
 import type { MobileLanguage } from '../../i18n';
 import { normalizeThemeMode, THEME_MIRROR_STORAGE_KEY, type ThemeMode } from '../../themeMirror';
 import { getMobileElectron } from '../appBridge';
+import { awaitInitialBootstrapSnapshot, hasPendingOrFreshBootstrapSnapshot } from './bootstrapSnapshot';
 
 export type { ThemeMode };
 
@@ -74,7 +75,12 @@ export function onThemeChange(listener: () => void): () => void {
 export async function loadSettings(): Promise<void> {
   mobileI18n.initFromDeviceLocale();
   try {
-    const config = (await getMobileElectron().store.get('app_config')) as MobileAppConfig | null;
+    const bootstrap = hasPendingOrFreshBootstrapSnapshot()
+      ? await awaitInitialBootstrapSnapshot()
+      : null;
+    const config = (bootstrap && bootstrap.appConfig !== null
+      ? bootstrap.appConfig
+      : await getMobileElectron().store.get('app_config')) as MobileAppConfig | null;
     if (config?.language === 'zh' || config?.language === 'en') {
       mobileI18n.setLanguage(config.language as MobileLanguage);
     }

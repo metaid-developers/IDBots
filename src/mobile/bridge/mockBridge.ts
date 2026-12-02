@@ -38,6 +38,7 @@ import type {
   BundleMeters,
   BundlePlan,
   ConnectionState,
+  CoworkSessionSummary,
   MetabotCreateInput,
   MetabotUpdateInput,
   MetabotFallbackInput,
@@ -2476,6 +2477,63 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
           globalMetaId: 'mock-globalmetaid',
           twinMetabotId: 1,
         })),
+      getBootstrapSnapshot: (snapshotOptions?: { openSessionId?: string | null; explicitNew?: boolean; messageLimit?: number }) =>
+        guardOnline(async () => {
+          const explicitNew = snapshotOptions?.explicitNew === true;
+          const requestedId = !explicitNew && typeof snapshotOptions?.openSessionId === 'string' && snapshotOptions.openSessionId.trim()
+            ? snapshotOptions.openSessionId.trim()
+            : null;
+          const messageLimit = typeof snapshotOptions?.messageLimit === 'number' && Number.isFinite(snapshotOptions.messageLimit)
+            ? Math.max(1, Math.min(200, Math.floor(snapshotOptions.messageLimit)))
+            : 200;
+          const [rawAppConfig, rawMetabots, rawCoworkConfig, rawSessions] = await Promise.all([
+            (storeImpl.get as (key: string) => Promise<unknown>)('app_config'),
+            (metabotImpl.list as () => Promise<{ success: boolean; list?: MobileMetabot[] }>)(),
+            (coworkImpl.getConfig as () => Promise<{ success: boolean; config?: Record<string, unknown> }>)(),
+            (coworkImpl.listSessions as () => Promise<{ success: boolean; sessions?: CoworkSessionSummary[] }>)(),
+          ]);
+          const metabots = rawMetabots?.success && Array.isArray(rawMetabots.list) ? rawMetabots.list : [];
+          const sessionsList = rawSessions?.success && Array.isArray(rawSessions.sessions) ? rawSessions.sessions : [];
+          let activeSession: Record<string, unknown> | null = null;
+          const fetchSession = async (id: string) => {
+            const res = await (coworkImpl.getSession as (sessionId: string, opts?: { messageLimit?: number }) => Promise<{ success: boolean; session?: Record<string, unknown> }>)(id, { messageLimit });
+            return res?.success && res.session ? res.session : null;
+          };
+          if (!explicitNew) {
+            if (requestedId) {
+              activeSession = await fetchSession(requestedId);
+            }
+            if (!activeSession) {
+              const defaultBotId = metabots.find((b) => b.metabot_type === 'twin')?.id ?? metabots[0]?.id ?? null;
+              const target = defaultBotId === null
+                ? null
+                : sessionsList
+                    .filter((s) => s.metabotId === defaultBotId && (!s.sessionType || s.sessionType === 'standard') && !s.autoOrigin)
+                    .sort((a, b) => {
+                      if ((a.status === 'running') !== (b.status === 'running')) return a.status === 'running' ? -1 : 1;
+                      return b.updatedAt - a.updatedAt;
+                    })[0]?.id ?? null;
+              if (target && target !== requestedId) {
+                activeSession = await fetchSession(target);
+              }
+            }
+          }
+          return {
+            success: true as const,
+            appConfig: rawAppConfig && typeof rawAppConfig === 'object' ? (rawAppConfig as Record<string, unknown>) : null,
+            metabots,
+            skills: skillFixtures.map((skill) => ({ ...skill })),
+            coworkConfig: rawCoworkConfig?.success && rawCoworkConfig.config ? rawCoworkConfig.config : null,
+            sessions: sessionsList,
+            session: activeSession,
+            pendingPermissions: [...pendingPermissions.values()].map((p) => ({
+              sessionId: p.sessionId,
+              request: { ...p.request },
+              createdAt: p.createdAt,
+            })),
+            unreadNotificationCount: notifications.filter((item) => item.readAt === null).length,
+          };
+        }),
     },
     experimentalAutomation: {
       get: () => guardOnline(async () => ({ enabled: experimentalAutomationEnabled })),

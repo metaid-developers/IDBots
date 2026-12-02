@@ -1933,6 +1933,7 @@ interface IElectronAPI {
   mobile: {
     listPendingPermissions: () => Promise<Array<{ sessionId: string; request: any; createdAt: number }> | { success: false; error: string }>;
     getBootstrapStatus: () => Promise<Record<string, any> | { success: false; error: string }>;
+    getBootstrapSnapshot?: (options?: { openSessionId?: string | null; explicitNew?: boolean; messageLimit?: number }) => Promise<Record<string, any> | { success: false; error: string }>;
   };
   notification: {
     list: (options?: AgentNotificationListOptions) => Promise<{ success: boolean; items?: AgentNotification[]; nextCursor?: AgentNotificationCursor | null; error?: string }>;

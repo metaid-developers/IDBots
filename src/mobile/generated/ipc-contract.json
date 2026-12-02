@@ -1857,6 +1857,14 @@
       ]
     },
     {
+      "path": "idbots.estimateMaxBtcTransfer",
+      "kind": "invoke",
+      "channel": "idbots:estimateMaxBtcTransfer",
+      "args": [
+        "params"
+      ]
+    },
+    {
       "path": "idbots.executeTokenTransfer",
       "kind": "invoke",
       "channel": "idbots:executeTokenTransfer",
@@ -2818,6 +2826,14 @@
       "channel": "metawebStudy:list",
       "args": [
         "metabotId"
+      ]
+    },
+    {
+      "path": "mobile.getBootstrapSnapshot",
+      "kind": "invoke",
+      "channel": "mobile:bootstrap:snapshot",
+      "args": [
+        "options"
       ]
     },
     {

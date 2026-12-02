@@ -148,9 +148,31 @@ export interface PendingPermissionRequest {
  * src/renderer/types/electron.d.ts, so the mock and the real gateway shim
  * expose the same surface.
  */
+export interface MobileBootstrapSnapshotOptions {
+  openSessionId?: string | null;
+  explicitNew?: boolean;
+  messageLimit?: number;
+}
+
+export interface MobileBootstrapSnapshot {
+  success: true;
+  appConfig: Record<string, unknown> | null;
+  metabots: MobileMetabot[] | null;
+  skills: MockSkill[] | null;
+  coworkConfig: Record<string, unknown> | null;
+  sessions: CoworkSessionSummary[] | null;
+  session: Record<string, unknown> | null;
+  pendingPermissions: PendingPermissionRequest[] | null;
+  unreadNotificationCount: number | null;
+  sessionOmitted?: boolean;
+}
+
 export interface MobileChannelAPI {
   listPendingPermissions: () => Promise<PendingPermissionRequest[] | { success: false; error: string }>;
   getBootstrapStatus: () => Promise<Record<string, unknown> | { success: false; error: string }>;
+  getBootstrapSnapshot?: (
+    options?: MobileBootstrapSnapshotOptions,
+  ) => Promise<MobileBootstrapSnapshot | { success: false; error: string }>;
 }
 
 /**

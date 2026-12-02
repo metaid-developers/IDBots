@@ -936,6 +936,8 @@ contextBridge.exposeInMainWorld('electron', {
       >,
     getBootstrapStatus: () =>
       ipcRenderer.invoke('mobile:bootstrap:status') as Promise<Record<string, any> | { success: false; error: string }>,
+    getBootstrapSnapshot: (options?: { openSessionId?: string | null; explicitNew?: boolean; messageLimit?: number }) =>
+      ipcRenderer.invoke('mobile:bootstrap:snapshot', options) as Promise<Record<string, any> | { success: false; error: string }>,
   },
   bundle: {
     getPlans: () => ipcRenderer.invoke('bundle:getPlans'),
