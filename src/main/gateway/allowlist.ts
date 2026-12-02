@@ -160,6 +160,7 @@ const IDENTITY_INVOKE: Record<string, AllowlistEntry> = {
   'idbots:toggleListener': { tier: 'P2', note: '`02`: server mode keeps the listener running by default (REQ-A-8).' },
   'idbots:assignGroupChatTask': { tier: 'P2' },
   'idbots:buildTransferPreview': { tier: 'P2', note: '`02`: read-only preview.' },
+  'idbots:estimateMaxBtcTransfer': { tier: 'P2', note: '`02`: read-only max BTC transfer estimate.' },
   'idbots:buildTokenTransferPreview': { tier: 'P2', note: '`02`: read-only preview.' },
   'idbots:getTransferFeeSummary': { tier: 'P2', note: '`02`: read-only preview.' },
   'idbots:getTokenTransferFeeSummary': { tier: 'P2', note: '`02`: read-only preview.' },

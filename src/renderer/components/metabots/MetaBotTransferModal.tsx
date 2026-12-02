@@ -4,7 +4,7 @@
  * Supports SPACE (MVC) and DOGE only; BTC not implemented.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRightIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
 import type { Metabot } from '../../types/metabot';
@@ -61,8 +61,69 @@ const MetaBotTransferModal: React.FC<MetaBotTransferModalProps> = ({
   const [successTxId, setSuccessTxId] = useState<string>('');
   const [showFeeSelect, setShowFeeSelect] = useState(false);
   const [txIdCopied, setTxIdCopied] = useState(false);
+  const [btcMaxLoading, setBtcMaxLoading] = useState(false);
+  const [btcMaxActive, setBtcMaxActive] = useState(false);
+  const [btcMaxEstimate, setBtcMaxEstimate] = useState<{
+    canSend: boolean;
+    maxTransferableSats: number;
+    maxTransferableBtc: string;
+    spendableBalanceBtc: string;
+    protectedBalanceBtc: string;
+    protectedUtxoCount: number;
+    estimatedFeeBtc: string;
+  } | null>(null);
+  const btcMaxReqIdRef = useRef(0);
 
+  const isBtc = chain === 'btc';
   const maxBalanceNum = parseFloat(maxBalance) || 0;
+
+  const requestMaxBtc = useCallback(
+    async (feeRateValue: number, receiverValue: string) => {
+      if (!isBtc || !Number.isFinite(feeRateValue) || feeRateValue <= 0) return;
+      const reqId = ++btcMaxReqIdRef.current;
+      setBtcMaxLoading(true);
+      setValidationError('');
+      try {
+        const res = await window.electron.idbots.estimateMaxBtcTransfer({
+          metabotId: metabot.id,
+          feeRate: feeRateValue,
+          toAddress: receiverValue.trim() || undefined,
+        });
+        if (reqId !== btcMaxReqIdRef.current) return;
+        if (!res.success || !res.estimate) {
+          setBtcMaxActive(false);
+          setValidationError(res.error || i18nService.t('transferFailed'));
+          return;
+        }
+        setBtcMaxEstimate(res.estimate);
+        if (res.estimate.canSend && res.estimate.maxTransferableSats > 0) {
+          setAmount(res.estimate.maxTransferableBtc);
+          setBtcMaxActive(true);
+        } else {
+          setAmount('');
+          setBtcMaxActive(false);
+          setValidationError(i18nService.t('btcMaxTransferInsufficient'));
+        }
+      } catch (err) {
+        if (reqId !== btcMaxReqIdRef.current) return;
+        setBtcMaxActive(false);
+        setValidationError(err instanceof Error ? err.message : i18nService.t('transferFailed'));
+      } finally {
+        if (reqId === btcMaxReqIdRef.current) {
+          setBtcMaxLoading(false);
+        }
+      }
+    },
+    [isBtc, metabot.id],
+  );
+
+  useEffect(() => {
+    if (!isBtc || !btcMaxActive || step !== 1 || selectedFeeRate <= 0) return;
+    const timer = window.setTimeout(() => {
+      void requestMaxBtc(selectedFeeRate, receiver);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [isBtc, btcMaxActive, step, selectedFeeRate, receiver, requestMaxBtc]);
 
   const loadFeeSummary = useCallback(async () => {
     setFeeSummaryLoading(true);
@@ -93,11 +154,19 @@ const MetaBotTransferModal: React.FC<MetaBotTransferModalProps> = ({
       return;
     }
     const amountNum = parseFloat(amount);
+    const liveBtcSpendable = isBtc
+      ? (parseFloat(btcMaxEstimate?.spendableBalanceBtc || '0') || 0)
+      : 0;
+    const effectiveMaxNum = Math.max(maxBalanceNum, liveBtcSpendable);
     if (!Number.isFinite(amountNum) || amountNum <= 0) {
       setValidationError(i18nService.t('transferAmountInvalid'));
       return;
     }
-    if (amountNum > maxBalanceNum) {
+    if (!isBtc && amountNum > effectiveMaxNum) {
+      setValidationError(i18nService.t('transferAmountExceedsBalance'));
+      return;
+    }
+    if (isBtc && effectiveMaxNum > 0 && amountNum > effectiveMaxNum + 1e-12) {
       setValidationError(i18nService.t('transferAmountExceedsBalance'));
       return;
     }
@@ -185,14 +254,52 @@ const MetaBotTransferModal: React.FC<MetaBotTransferModalProps> = ({
                 <label className="block text-sm font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary mb-1">
                   {i18nService.t('transferAmount')}（{i18nService.t('transferAmountMax')}：{maxBalance} {unit}）
                 </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00000000"
-                  className="w-full rounded-xl border dark:border-claude-darkBorder border-claude-border bg-[var(--bg-panel)] dark:bg-claude-darkSurface px-3 py-2.5 text-sm dark:text-claude-darkText text-claude-text placeholder-claude-textSecondary focus:outline-none focus:ring-2 focus:ring-claude-accent"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={amount}
+                    onChange={(e) => {
+                      setAmount(e.target.value);
+                      if (btcMaxActive) setBtcMaxActive(false);
+                    }}
+                    placeholder="0.00000000"
+                    className={`w-full rounded-xl border dark:border-claude-darkBorder border-claude-border bg-[var(--bg-panel)] dark:bg-claude-darkSurface px-3 py-2.5 text-sm dark:text-claude-darkText text-claude-text placeholder-claude-textSecondary focus:outline-none focus:ring-2 focus:ring-claude-accent ${isBtc ? 'pr-24' : ''}`}
+                  />
+                  {isBtc && (
+                    <button
+                      type="button"
+                      data-slot="metabot-transfer-modal-max"
+                      onClick={() => void requestMaxBtc(selectedFeeRate, receiver)}
+                      disabled={feeSummaryLoading || btcMaxLoading || selectedFeeRate <= 0}
+                      className="absolute right-2 rounded-lg border border-claude-border dark:border-claude-darkBorder bg-[var(--bg-main)] dark:bg-claude-darkSurfaceHover px-2.5 py-1 text-xs font-semibold dark:text-claude-darkText text-claude-text hover:brightness-95 disabled:opacity-50"
+                    >
+                      {btcMaxLoading
+                        ? i18nService.t('btcMaxTransferComputing')
+                        : i18nService.t('metabotWalletMaxAction')}
+                    </button>
+                  )}
+                </div>
+                {isBtc && btcMaxEstimate && (
+                  <div className="mt-1.5 space-y-0.5 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
+                    {btcMaxEstimate.canSend && (
+                      <div>
+                        {i18nService
+                          .t('btcMaxTransferHint')
+                          .replace('{fee}', btcMaxEstimate.estimatedFeeBtc)
+                          .replace('{spendable}', btcMaxEstimate.spendableBalanceBtc)}
+                      </div>
+                    )}
+                    {btcMaxEstimate.protectedUtxoCount > 0 && (
+                      <div className="text-amber-600 dark:text-amber-400">
+                        {i18nService
+                          .t('btcProtectedUtxosExcluded')
+                          .replace('{count}', String(btcMaxEstimate.protectedUtxoCount))
+                          .replace('{amount}', btcMaxEstimate.protectedBalanceBtc)}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-sm font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary mb-1">
@@ -222,6 +329,9 @@ const MetaBotTransferModal: React.FC<MetaBotTransferModalProps> = ({
                           onClick={() => {
                             setSelectedFeeRate(opt.feeRate);
                             setShowFeeSelect(false);
+                            if (isBtc && btcMaxActive) {
+                              void requestMaxBtc(opt.feeRate, receiver);
+                            }
                           }}
                           className="w-full text-left px-3 py-2 text-sm dark:text-claude-darkText text-claude-text hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover"
                         >

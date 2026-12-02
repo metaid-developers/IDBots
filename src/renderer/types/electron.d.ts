@@ -2386,6 +2386,32 @@ interface IElectronAPI {
       };
       error?: string;
     }>;
+    estimateMaxBtcTransfer: (params: {
+      metabotId: number;
+      feeRate: number;
+      toAddress?: string;
+    }) => Promise<{
+      success: boolean;
+      estimate?: {
+        address: string;
+        feeRate: number;
+        canSend: boolean;
+        maxTransferableSats: number;
+        maxTransferableBtc: string;
+        spendableBalanceSats: number;
+        spendableBalanceBtc: string;
+        protectedBalanceSats: number;
+        protectedBalanceBtc: string;
+        protectedUtxoCount: number;
+        selectedUtxoCount: number;
+        uneconomicalUtxoCount: number;
+        estimatedFeeSats: number;
+        estimatedFeeBtc: string;
+        estimatedVsize: number;
+        mrc20ProtectionVerified: boolean;
+      };
+      error?: string;
+    }>;
     buildTokenTransferPreview: (params: {
       kind: 'mrc20' | 'mvc-ft';
       metabotId: number;

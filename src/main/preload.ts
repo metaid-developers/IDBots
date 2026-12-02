@@ -1305,6 +1305,11 @@ contextBridge.exposeInMainWorld('electron', {
       amountSpaceOrDoge: string;
       feeRate: number;
     }) => ipcRenderer.invoke('idbots:buildTransferPreview', params),
+    estimateMaxBtcTransfer: (params: {
+      metabotId: number;
+      feeRate: number;
+      toAddress?: string;
+    }) => ipcRenderer.invoke('idbots:estimateMaxBtcTransfer', params),
     buildTokenTransferPreview: (params: {
       kind: 'mrc20' | 'mvc-ft';
       metabotId: number;

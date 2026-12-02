@@ -5,7 +5,12 @@
  */
 
 import { freshGetUrlAndInit } from '../services/freshFetch';
-import { isBtcSpendableSats } from '../services/btcSpendPolicy';
+import {
+  getBtcOutpointKey,
+  hasProtectedBtcAssetMetadata,
+  isBtcSpendableSats,
+  isSafePlainBtcUtxo,
+} from '../services/btcSpendPolicy';
 
 const METALET_HOST = 'https://www.metalet.space';
 const MEMPOOL_HOST = 'https://mempool.space';
@@ -27,10 +32,23 @@ export interface BtcBalanceSnapshot {
   unconfirmedSatoshis: number;
 }
 
-interface BtcApiOptions {
+export interface BtcApiOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   preferMempool?: boolean;
+  protectedOutpoints?: ReadonlySet<string>;
+}
+
+export interface BtcUtxoInventory {
+  spendableUtxos: BtcUTXO[];
+  protectedUtxos: BtcUTXO[];
+  preferMempool: boolean;
+}
+
+export interface ProtectedMrc20OutpointsResult {
+  outpoints: Set<string>;
+  verified: boolean;
+  mrc20TickCount: number;
 }
 
 function debugLog(msg: string): void {
@@ -147,39 +165,214 @@ async function mempoolGetText(path: string, fetchImpl: typeof fetch = fetch): Pr
   return await res.text();
 }
 
-function normalizeBtcUtxos(
-  list: Array<{
-    txId?: string;
-    txid?: string;
-    outputIndex?: number;
-    vout?: number;
-    satoshis?: number;
-    value?: number;
-    address?: string;
-    confirmed?: boolean;
-    status?: { confirmed?: boolean };
-  }>,
-  address: string,
-): BtcUTXO[] {
-  const all = (Array.isArray(list) ? list : [])
-    .map((utxo) => ({
-      txId: String(utxo.txId || utxo.txid || '').trim(),
-      outputIndex: Number.isInteger(utxo.outputIndex) ? Number(utxo.outputIndex) : Number(utxo.vout),
-      satoshis: Number(utxo.satoshis ?? utxo.value ?? 0),
-      address: utxo.address || address,
-      confirmed: typeof utxo.confirmed === 'boolean'
-        ? utxo.confirmed
-        : typeof utxo.status?.confirmed === 'boolean'
-          ? utxo.status.confirmed
-          : undefined,
-    }))
-    // Metalet e266b9c: a <1000 sat output may be an MRC20 / Pin carrier (546
-    // sats); the provider list carries no inscription marker, so the amount
-    // floor is the client-side fallback and must match the send boundary.
-    .filter((utxo) => /^[0-9a-f]{64}$/i.test(utxo.txId) && Number.isInteger(utxo.outputIndex) && utxo.outputIndex >= 0 && isBtcSpendableSats(utxo.satoshis));
+type RawBtcUtxoRecord = {
+  txId?: string;
+  txid?: string;
+  outputIndex?: number;
+  vout?: number;
+  satoshis?: number;
+  value?: number;
+  address?: string;
+  confirmed?: boolean;
+  status?: { confirmed?: boolean };
+  [key: string]: unknown;
+};
 
-  const confirmed = all.filter((utxo) => utxo.confirmed !== false);
-  return confirmed.length > 0 ? confirmed : all;
+function unwrapUtxoList(raw: unknown): RawBtcUtxoRecord[] {
+  if (Array.isArray(raw)) return raw as RawBtcUtxoRecord[];
+  if (raw && typeof raw === 'object' && Array.isArray((raw as { list?: unknown }).list)) {
+    return (raw as { list: RawBtcUtxoRecord[] }).list;
+  }
+  return [];
+}
+
+function partitionBtcUtxos(
+  rawList: unknown,
+  address: string,
+  protectedOutpoints?: ReadonlySet<string>,
+): { spendableUtxos: BtcUTXO[]; protectedUtxos: BtcUTXO[] } {
+  const safeAll: BtcUTXO[] = [];
+  const protectedUtxos: BtcUTXO[] = [];
+
+  for (const raw of unwrapUtxoList(rawList)) {
+    const txId = String(raw?.txId || raw?.txid || '').trim();
+    const outputIndex = Number.isInteger(raw?.outputIndex) ? Number(raw.outputIndex) : Number(raw?.vout);
+    const satoshis = Number(raw?.satoshis ?? raw?.value ?? 0);
+    if (!/^[0-9a-f]{64}$/i.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) {
+      continue;
+    }
+    const normalized: BtcUTXO = {
+      txId,
+      outputIndex,
+      satoshis,
+      address: String(raw?.address || address),
+      confirmed: typeof raw?.confirmed === 'boolean'
+        ? raw.confirmed
+        : typeof raw?.status?.confirmed === 'boolean'
+          ? raw.status.confirmed
+          : undefined,
+    };
+
+    // Metalet e266b9c + explicit protected-asset defense:
+    // Exclude <1000 sat carriers (MRC20 / BRC20 / Pin), inline inscription
+    // markers, and explicitly identified protected outpoints (e.g. MRC20 UTXOs).
+    const isProtected =
+      !isBtcSpendableSats(satoshis)
+      || hasProtectedBtcAssetMetadata(raw)
+      || !isSafePlainBtcUtxo(normalized, protectedOutpoints);
+
+    if (isProtected) {
+      if (Number.isFinite(satoshis) && satoshis > 0) {
+        protectedUtxos.push(normalized);
+      }
+      continue;
+    }
+
+    safeAll.push(normalized);
+  }
+
+  const confirmed = safeAll.filter((utxo) => utxo.confirmed !== false);
+  return {
+    spendableUtxos: confirmed.length > 0 ? confirmed : safeAll,
+    protectedUtxos,
+  };
+}
+
+function normalizeBtcUtxos(
+  list: RawBtcUtxoRecord[],
+  address: string,
+  protectedOutpoints?: ReadonlySet<string>,
+): BtcUTXO[] {
+  return partitionBtcUtxos(list, address, protectedOutpoints).spendableUtxos;
+}
+
+function hasPositiveAmountText(raw: unknown): boolean {
+  const num = Number(String(raw ?? '').trim());
+  return Number.isFinite(num) && num > 0;
+}
+
+function isNoDataFoundError(error: unknown): boolean {
+  return getErrorMessage(error).toLowerCase().includes('no data found');
+}
+
+/**
+ * Query Metalet's MRC20 endpoints to collect every outpoint (`txid:vout`)
+ * carrying MRC20 assets on `address`, so plain BTC max-estimation and sends
+ * never spend an MRC20 UTXO even if it holds >= 1000 satoshis.
+ *
+ * Fail-closed when `balance-list` confirms the address holds MRC20 tokens and
+ * fetching any tick's UTXOs fails. Soft-falls back to the <1000 sat carrier
+ * floor when `balance-list` itself is unavailable (e.g. Metalet outage).
+ */
+export async function fetchProtectedMrc20Outpoints(
+  address: string,
+  options: Pick<BtcApiOptions, 'timeoutMs' | 'fetchImpl'> = {},
+): Promise<ProtectedMrc20OutpointsResult> {
+  const trimmed = String(address || '').trim();
+  if (!trimmed) {
+    return { outpoints: new Set(), verified: true, mrc20TickCount: 0 };
+  }
+
+  const requestOptions: Pick<BtcApiOptions, 'timeoutMs' | 'fetchImpl'> = {
+    ...options,
+    timeoutMs: options.timeoutMs ?? 2_500,
+  };
+
+  let rawBalanceRows: Array<{
+    mrc20Id?: string;
+    balance?: string;
+    unsafeBalance?: string;
+    pendingInBalance?: string;
+    pendingOutBalance?: string;
+  }> = [];
+
+  try {
+    const res = await metaletV3Get<{ list?: typeof rawBalanceRows } | typeof rawBalanceRows>(
+      '/mrc20/address/balance-list',
+      {
+        address: trimmed,
+        cursor: '0',
+        size: '1000',
+        source: 'mrc20-v2',
+      },
+      requestOptions,
+    );
+    rawBalanceRows = Array.isArray(res) ? res : Array.isArray(res?.list) ? res.list : [];
+  } catch (error) {
+    if (isNoDataFoundError(error)) {
+      return { outpoints: new Set(), verified: true, mrc20TickCount: 0 };
+    }
+    debugLog(`MRC20 balance-list unavailable for ${trimmed}, relying on 1000-sat carrier floor: ${getErrorMessage(error)}`);
+    return { outpoints: new Set(), verified: false, mrc20TickCount: 0 };
+  }
+
+  const tickIds = Array.from(new Set(
+    rawBalanceRows
+      .filter((row) => {
+        const id = String(row?.mrc20Id || '').trim();
+        if (!id) return false;
+        const hasAnyBalanceField =
+          row?.balance !== undefined
+          || row?.unsafeBalance !== undefined
+          || row?.pendingInBalance !== undefined;
+        if (!hasAnyBalanceField) return true;
+        return (
+          hasPositiveAmountText(row?.balance)
+          || hasPositiveAmountText(row?.unsafeBalance)
+          || hasPositiveAmountText(row?.pendingInBalance)
+        );
+      })
+      .map((row) => String(row.mrc20Id || '').trim()),
+  ));
+
+  if (tickIds.length === 0) {
+    return { outpoints: new Set(), verified: true, mrc20TickCount: 0 };
+  }
+
+  const outpoints = new Set<string>();
+  const batchSize = 4;
+  for (let i = 0; i < tickIds.length; i += batchSize) {
+    const batch = tickIds.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map(async (tickId) => {
+        try {
+          const res = await metaletV3Get<{ list?: RawBtcUtxoRecord[] } | RawBtcUtxoRecord[]>(
+            '/mrc20/address/utxo',
+            {
+              address: trimmed,
+              tickId,
+              source: 'mrc20-v2',
+            },
+            requestOptions,
+          );
+          return unwrapUtxoList(res);
+        } catch (error) {
+          if (isNoDataFoundError(error)) {
+            return [] as RawBtcUtxoRecord[];
+          }
+          throw new Error(
+            `Failed to verify protected MRC20 UTXOs for tick ${tickId}; refusing plain BTC transfer to protect MRC20 assets (${getErrorMessage(error)})`,
+          );
+        }
+      }),
+    );
+
+    for (const utxos of results) {
+      for (const utxo of utxos) {
+        const txId = String(utxo?.txId || utxo?.txid || '').trim();
+        const outputIndex = Number.isInteger(utxo?.outputIndex) ? Number(utxo.outputIndex) : Number(utxo?.vout);
+        if (/^[0-9a-f]{64}$/i.test(txId) && Number.isInteger(outputIndex) && outputIndex >= 0) {
+          outpoints.add(getBtcOutpointKey(txId, outputIndex));
+        }
+      }
+    }
+  }
+
+  return {
+    outpoints,
+    verified: true,
+    mrc20TickCount: tickIds.length,
+  };
 }
 
 export async function fetchBtcBalance(
@@ -220,50 +413,59 @@ export async function fetchBtcBalance(
   }
 }
 
-export async function fetchBtcUtxos(
+export async function fetchBtcUtxoInventory(
   address: string,
-  needRawTx = false,
   options: BtcApiOptions = {},
-): Promise<BtcUTXO[]> {
-  let filtered: BtcUTXO[];
+): Promise<BtcUtxoInventory> {
+  let rawList: unknown;
   let preferMempool = Boolean(options.preferMempool);
 
   if (preferMempool) {
-    const list = await mempoolGetJson<Array<{
-      txid: string;
-      vout: number;
-      value: number;
-      status?: { confirmed?: boolean };
-    }>>(`/address/${address}/utxo`, options.fetchImpl ?? fetch);
-    filtered = normalizeBtcUtxos(list, address);
+    rawList = await mempoolGetJson<RawBtcUtxoRecord[]>(
+      `/address/${address}/utxo`,
+      options.fetchImpl ?? fetch,
+    );
   } else {
     try {
-      const list = await metaletV3Get<Array<{
-        txId: string;
-        outputIndex: number;
-        satoshis: number;
-        address?: string;
-        confirmed?: boolean;
-      }>>('/address/btc-utxo', { address, unconfirmed: '1' }, options);
-      filtered = normalizeBtcUtxos(list, address);
+      rawList = await metaletV3Get<RawBtcUtxoRecord[] | { list?: RawBtcUtxoRecord[] }>(
+        '/address/btc-utxo',
+        { address, unconfirmed: '1' },
+        options,
+      );
     } catch (error) {
       if (!isRetryableBtcProviderError(error)) {
         throw error;
       }
       preferMempool = true;
       debugLog(`falling back to mempool utxos for ${address}: ${getErrorMessage(error)}`);
-      const list = await mempoolGetJson<Array<{
-        txid: string;
-        vout: number;
-        value: number;
-        status?: { confirmed?: boolean };
-      }>>(`/address/${address}/utxo`, options.fetchImpl ?? fetch);
-      filtered = normalizeBtcUtxos(list, address);
+      rawList = await mempoolGetJson<RawBtcUtxoRecord[]>(
+        `/address/${address}/utxo`,
+        options.fetchImpl ?? fetch,
+      );
     }
   }
 
+  const { spendableUtxos, protectedUtxos } = partitionBtcUtxos(
+    rawList,
+    address,
+    options.protectedOutpoints,
+  );
+  return {
+    spendableUtxos,
+    protectedUtxos,
+    preferMempool,
+  };
+}
+
+export async function fetchBtcUtxos(
+  address: string,
+  needRawTx = false,
+  options: BtcApiOptions = {},
+): Promise<BtcUTXO[]> {
+  const { spendableUtxos, preferMempool } = await fetchBtcUtxoInventory(address, options);
+
   if (needRawTx) {
-    for (const utxo of filtered) {
+    for (const utxo of spendableUtxos) {
       utxo.rawTx = await fetchBtcTxHex(utxo.txId, {
         ...options,
         preferMempool,
@@ -271,7 +473,7 @@ export async function fetchBtcUtxos(
     }
   }
 
-  return filtered;
+  return spendableUtxos;
 }
 
 export async function fetchBtcTxHex(
