@@ -892,7 +892,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
         const outcome = await deps.project({
           sessionId: run.state.sessionId,
           localPath: run.stagePath,
-          title: `${run.state.botName} · Live Stage`,
+          title: 'Live Stage',
           role: 'stage',
           draftClaim: run.draftClaimPending === true,
         });
@@ -957,7 +957,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
         return await deps.project({
           sessionId: run.state.sessionId,
           localPath: run.stagePath ?? '',
-          title: `${run.state.botName} · Live Stage`,
+          title: 'Live Stage',
           role: 'stage',
           draftClaim: run.draftClaimPending === true,
         });

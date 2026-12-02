@@ -86,6 +86,18 @@ const titleOf = (tab: BotBrowserTabInfo | null | undefined): string | null => {
   return title || null;
 };
 
+const isPreviewMetaAppUri = (uri: string | null | undefined): boolean =>
+  String(uri ?? '').trim().toLowerCase().startsWith('preview-metaapp://');
+
+const normalizePersistedPageTitle = (uri: string, title: unknown): string | null => {
+  const normalized = String(title ?? '').trim();
+  if (!normalized) return null;
+  // Older builds persisted the hardcoded resolver title 'Local Preview' for
+  // preview-metaapp:// resources; ignore it so restored tabs resolve cleanly.
+  if (isPreviewMetaAppUri(uri) && normalized === 'Local Preview') return null;
+  return normalized;
+};
+
 const isBlank = (tab: BotBrowserTabInfo | null | undefined): boolean => !uriOf(tab);
 
 /**
@@ -176,20 +188,23 @@ export function createSessionTabBinding(): SessionTabBinding {
       // per-turn stage file (or the persistent entry URI) is stage chrome and
       // must never be restored as the session's showcase page.
       if (isLiveStagePageUri(persisted.uri)) return null;
-      return persisted;
+      return {
+        uri: persisted.uri,
+        title: normalizePersistedPageTitle(persisted.uri, persisted.title),
+      };
     }
     const open = host?.getOpenSession();
     if (open?.id !== sessionId) return null;
     const uri = String(open.browserUri ?? '').trim();
     if (!uri || isLiveStagePageUri(uri)) return null;
-    return { uri, title: String(open.browserTitle ?? '').trim() || null };
+    return { uri, title: normalizePersistedPageTitle(uri, open.browserTitle) };
   };
 
   const rememberPage = (sessionId: string, uri: string, title?: string | null): void => {
     ensurePagesLoaded();
     const normalizedUri = uri.trim();
     if (!normalizedUri || isLiveStagePageUri(normalizedUri)) return;
-    const normalizedTitle = title?.trim() || null;
+    const normalizedTitle = normalizePersistedPageTitle(normalizedUri, title);
     const previous = sessionPages.get(sessionId);
     if (previous?.uri === normalizedUri && previous.title === normalizedTitle) return;
     sessionPages.delete(sessionId);
@@ -790,12 +805,18 @@ export function createSessionTabBinding(): SessionTabBinding {
       } else if (!keepCurrentInteractiveTab) {
         // No stage entry available (prewarm IPC missing): keep the legacy
         // behavior of restoring the session's last showcase page.
+        // Leave label unset for preview-metaapp:// pages so HTML <title> /
+        // 'Live Report' resolves live without locking tab.label across turns.
+        const restoreLabel =
+          page?.title && !isPreviewMetaAppUri(page.uri) && page.title !== 'Local Preview'
+            ? page.title
+            : undefined;
         await ensureSessionTab({
           sessionId,
           role: 'showcase',
           action: 'open-tab',
           uri: page?.uri,
-          ...(page?.title ? { label: page.title } : {}),
+          ...(restoreLabel ? { label: restoreLabel } : {}),
           activate: true,
           matchByUri: true,
         });
@@ -805,12 +826,16 @@ export function createSessionTabBinding(): SessionTabBinding {
       const afterStageTabs = (await listTabs())?.tabs ?? tabs;
       const showcaseTab = liveBoundTab(sessionId, 'showcase', afterStageTabs);
       if (!showcaseTab) {
+        const restoreLabel =
+          page.title && !isPreviewMetaAppUri(page.uri) && page.title !== 'Local Preview'
+            ? page.title
+            : undefined;
         await ensureSessionTab({
           sessionId,
           role: 'showcase',
           action: 'open-tab',
           uri: page.uri,
-          ...(page.title ? { label: page.title } : {}),
+          ...(restoreLabel ? { label: restoreLabel } : {}),
           activate: !keepCurrentInteractiveTab && wantShowcaseActive,
           matchByUri: true,
         });

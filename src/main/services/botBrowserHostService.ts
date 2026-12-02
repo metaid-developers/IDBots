@@ -34,6 +34,7 @@ import type { CommunityMetaAppInstallResult } from './metaAppChainService';
 import { normalizeProfileAvatarUrl } from '../utils/avatarSource';
 import { fetchLatestNftAvatarDeclaration, resolveLatestNftAvatarForIdentity } from './nftAvatarService';
 import { extractPinIdFromReference } from './pinAssetService';
+import { isLiveStagePageUri } from './studioLiveStageEntry';
 
 export interface BotBrowserHostService {
   resolveResource(input: BrowserResolveInput): Promise<BrowserCommandResult<BrowserResolveResult>>;
@@ -533,6 +534,133 @@ function createNameAliasProviders(input: {
   });
 }
 
+const PREVIEW_HTML_TITLE_MAX_BYTES = 1024 * 1024;
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  ndash: '\u2013',
+  mdash: '\u2014',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  middot: '\u00b7',
+  bull: '\u2022',
+  hellip: '\u2026',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  times: '\u00d7',
+  divide: '\u00f7',
+  plusmn: '\u00b1',
+  laquo: '\u00ab',
+  raquo: '\u00bb',
+};
+
+function decodeHtmlEntities(raw: string): string {
+  return raw.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (full, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const cp = Number.parseInt(entity.slice(2), 16);
+      if (Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+        return String.fromCodePoint(cp);
+      }
+      return full;
+    }
+    if (entity.startsWith('#')) {
+      const cp = Number.parseInt(entity.slice(1), 10);
+      if (Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+        return String.fromCodePoint(cp);
+      }
+      return full;
+    }
+    return NAMED_HTML_ENTITIES[entity] ?? NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? full;
+  });
+}
+
+function extractTitleFromHtmlText(html: string): string | null {
+  const withoutBom = html.replace(/^\uFEFF/, '');
+  const stripped = withoutBom
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, '')
+    .replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi, '')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg\s*>/gi, '');
+
+  const headMatch = /<head(?:\s[^>]*)?>([\s\S]*?)<\/head\s*>/i.exec(stripped);
+  const scope = headMatch ? headMatch[1] : stripped;
+  let titleMatch = /<title(?:\s[^>]*)?>([\s\S]*?)<\/title\s*>/i.exec(scope);
+  if (!titleMatch && headMatch) {
+    // Only search outside <head> if <head> had no <title> at all.
+    titleMatch = /<title(?:\s[^>]*)?>([\s\S]*?)<\/title\s*>/i.exec(stripped);
+  }
+  if (!titleMatch) return null;
+  const decoded = decodeHtmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim();
+  return decoded || null;
+}
+
+async function extractHtmlDocumentTitle(filePath: string): Promise<string | null> {
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(filePath, 'r');
+    const buffer = Buffer.alloc(PREVIEW_HTML_TITLE_MAX_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, PREVIEW_HTML_TITLE_MAX_BYTES, 0);
+    if (bytesRead <= 0) return null;
+    return extractTitleFromHtmlText(buffer.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function decoratePreviewMetaAppResult(
+  result: CoreBrowserCommandResult<BrowserResolveResult>,
+  resolvedFilePath: string | null,
+): Promise<CoreBrowserCommandResult<BrowserResolveResult>> {
+  if (!result.ok || result.data.source?.resolver !== 'preview-metaapp') {
+    return result;
+  }
+  const normalizedFilePath = resolvedFilePath ? resolvedFilePath.replace(/\\/g, '/') : null;
+  if (
+    isLiveStagePageUri(result.data.normalizedUri)
+    || isLiveStagePageUri(result.data.uri)
+    || isLiveStagePageUri(normalizedFilePath)
+  ) {
+    return {
+      ...result,
+      data: {
+        ...result.data,
+        title: 'Live Stage',
+        owner: {
+          ...result.data.owner,
+          name: 'Live Stage',
+        },
+      },
+    };
+  }
+  if (result.data.renderer?.type === 'html-iframe' && resolvedFilePath) {
+    const htmlTitle = await extractHtmlDocumentTitle(resolvedFilePath);
+    return {
+      ...result,
+      data: {
+        ...result.data,
+        title: htmlTitle ?? 'Live Report',
+        owner: {
+          ...result.data.owner,
+          name: 'Live Report',
+        },
+      },
+    };
+  }
+  return result;
+}
+
 /**
  * preview-metaapp://localhost resolution: stat the path, resolve the entry
  * file, and hand the directory to the host's local preview session factory.
@@ -541,7 +669,7 @@ function createNameAliasProviders(input: {
 async function resolveLocalPreviewPath(
   input: CreateBotBrowserHostServiceInput,
   localPath: string,
-): Promise<{ previewId: string; localPreviewUrl: string; contentType: string }> {
+): Promise<{ previewId: string; localPreviewUrl: string; contentType: string; resolvedFilePath: string }> {
   if (!input.createLocalPreviewSession) {
     throw new Error('Local preview is not supported by this host.');
   }
@@ -602,12 +730,18 @@ async function resolveLocalPreviewPath(
         previewId: session.previewId,
         localPreviewUrl: `${session.localPreviewUrl}?abc-viewer=1`,
         contentType,
+        resolvedFilePath: path.join(artifactDir, indexFile),
       };
     }
   }
 
   const session = await input.createLocalPreviewSession({ artifactDir, indexFile });
-  return { previewId: session.previewId, localPreviewUrl: session.localPreviewUrl, contentType };
+  return {
+    previewId: session.previewId,
+    localPreviewUrl: session.localPreviewUrl,
+    contentType,
+    resolvedFilePath: path.join(artifactDir, indexFile),
+  };
 }
 
 /**
@@ -717,6 +851,7 @@ export function createBotBrowserHostService(
         ensNameAliasProviderFactory: input.ensNameAliasProviderFactory,
         config: resolvedConfig,
       });
+      let resolvedMetaAppFilePath: string | null = null;
       const result = await resolveBrowserResource({
         uri: resolveInput.uri,
         config: resolvedConfig,
@@ -725,14 +860,21 @@ export function createBotBrowserHostService(
         metaAppResolve: (pinId) => resolveMetaAppRecord(input, pinId),
         ...(input.createLocalPreviewSession
           ? {
-            previewMetaAppLocalResolve: ({ path: localPath }: { path: string }) =>
-              resolveLocalPreviewPath(input, localPath),
+            previewMetaAppLocalResolve: async ({ path: localPath }: { path: string }) => {
+              const resolved = await resolveLocalPreviewPath(input, localPath);
+              resolvedMetaAppFilePath = resolved.resolvedFilePath;
+              return {
+                previewId: resolved.previewId,
+                localPreviewUrl: resolved.localPreviewUrl,
+                contentType: resolved.contentType,
+              };
+            },
             previewFileLocalResolve: ({ path: localPath }: { path: string }) =>
               resolveLocalFilePreviewPath(input, localPath),
           }
           : {}),
       });
-      return toHostResult(result);
+      return toHostResult(await decoratePreviewMetaAppResult(result, resolvedMetaAppFilePath));
     },
 
     async getProfile(profileInput) {

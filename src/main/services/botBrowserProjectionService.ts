@@ -65,7 +65,11 @@ export function createBotBrowserProjectionService(deps: {
     const result = await deps.getTabBridge().execute({
       action: 'open-tab',
       uri,
-      label,
+      // Leave tab.label unset on projections so Bot Browser renders the
+      // resolved resource title ('Live Stage' / HTML <title> / 'Live Report')
+      // and subsequent navigate-tab projections onto the same role tab update
+      // their tab title dynamically instead of staying pinned to turn 1's label.
+      label: undefined,
       sessionId: input.sessionId,
       tabId: input.tabId,
       role: input.role,

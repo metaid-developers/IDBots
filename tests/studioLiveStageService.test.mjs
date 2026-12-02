@@ -96,6 +96,7 @@ test('service materializes one persistent stage entry, dedupes messages, and kee
   assert.match(fs.readFileSync(firstStage, 'utf8'), /__INITIAL_LIVE_STAGE__=null/);
   assert.equal(projected.length, 1);
   assert.equal(projected[0].role, 'stage', 'stage projections land in the stage role');
+  assert.equal(projected[0].title, 'Live Stage', 'stage projections use the fixed Live Stage title');
   // A new human turn activates the stage tab (background, open-session guarded).
   await waitFor(() => activations.includes('s'));
 

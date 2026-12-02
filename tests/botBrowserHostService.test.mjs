@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -513,6 +513,97 @@ test('resolveResource serves a single-file preview-metaapp with its classified M
     assert.equal(result.data.renderer.contentType, 'application/pdf');
     assert.equal(harness.sessions.length, 1);
     assert.equal(harness.sessions[0].viewer, undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('resolveResource labels persistent and legacy Live Stage preview-metaapp pages as Live Stage', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bot-browser-live-stage-title-'));
+  try {
+    const stageDir = path.join(dir, 'live-stage', 'studio-live-stage-official-0123456789ab');
+    const reportsDir = path.join(dir, 'reports');
+    await mkdir(stageDir, { recursive: true });
+    await mkdir(reportsDir, { recursive: true });
+    const stagePath = path.join(stageDir, 'stage.html');
+    const legacyStagePath = path.join(reportsDir, 'live-stage-turn-1.html');
+    await writeFile(stagePath, '<!doctype html><html><head><title>Ignored Stage Title</title></head><body></body></html>', 'utf8');
+    await writeFile(legacyStagePath, '<!doctype html><html><head><title>Old Turn</title></head><body></body></html>', 'utf8');
+
+    const harness = createLocalPreviewHarness();
+    const service = createHostService(harness);
+
+    const persistentRes = await service.resolveResource({ uri: `preview-metaapp://localhost${stagePath}` });
+    assert.equal(persistentRes.ok, true);
+    assert.equal(persistentRes.data.title, 'Live Stage');
+    assert.equal(persistentRes.data.owner.name, 'Live Stage');
+
+    const legacyRes = await service.resolveResource({ uri: `preview-metaapp://localhost${legacyStagePath}` });
+    assert.equal(legacyRes.ok, true);
+    assert.equal(legacyRes.data.title, 'Live Stage');
+    assert.equal(legacyRes.data.owner.name, 'Live Stage');
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('resolveResource extracts HTML <title> (with entity decoding) for projected HTML and falls back to Live Report', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bot-browser-report-title-'));
+  try {
+    const titledHtmlPath = path.join(dir, 'q1-report.html');
+    await writeFile(
+      titledHtmlPath,
+      [
+        '<!doctype html>',
+        '<html><head>',
+        '<!-- <title>Commented Out Title</title> -->',
+        '<script>const fake = "<title>Script Title</title>";</script>',
+        '<title lang="en">\n  Q1 &amp; Q2 &#39;BTC&#39; &lt;Briefing&gt; &#x2014; 2026\n</title>',
+        '</head><body><svg><title>Chart Tooltip</title></svg></body></html>',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const appDir = path.join(dir, 'app-dir');
+    await mkdir(appDir, { recursive: true });
+    await writeFile(path.join(appDir, 'index.html'), '<html><head><title>Directory Report</title></head></html>', 'utf8');
+
+    const noTitlePath = path.join(dir, 'no-title.html');
+    await writeFile(
+      noTitlePath,
+      '<!doctype html><html><head><meta charset="utf-8"></head><body><svg><title>Icon</title></svg><h1>No Title</h1></body></html>',
+      'utf8',
+    );
+
+    const emptyTitlePath = path.join(dir, 'empty-title.html');
+    await writeFile(
+      emptyTitlePath,
+      '<!doctype html><html><head><title>   \n\t </title></head><body><title>Body Fallback Ignored</title></body></html>',
+      'utf8',
+    );
+
+    const harness = createLocalPreviewHarness();
+    const service = createHostService(harness);
+
+    const titledRes = await service.resolveResource({ uri: `preview-metaapp://localhost${titledHtmlPath}` });
+    assert.equal(titledRes.ok, true);
+    assert.equal(titledRes.data.title, "Q1 & Q2 'BTC' <Briefing> \u2014 2026");
+    assert.equal(titledRes.data.owner.name, 'Live Report');
+
+    const dirRes = await service.resolveResource({ uri: `preview-metaapp://localhost${appDir}` });
+    assert.equal(dirRes.ok, true);
+    assert.equal(dirRes.data.title, 'Directory Report');
+    assert.equal(dirRes.data.owner.name, 'Live Report');
+
+    const noTitleRes = await service.resolveResource({ uri: `preview-metaapp://localhost${noTitlePath}` });
+    assert.equal(noTitleRes.ok, true);
+    assert.equal(noTitleRes.data.title, 'Live Report');
+    assert.equal(noTitleRes.data.owner.name, 'Live Report');
+
+    const emptyTitleRes = await service.resolveResource({ uri: `preview-metaapp://localhost${emptyTitlePath}` });
+    assert.equal(emptyTitleRes.ok, true);
+    assert.equal(emptyTitleRes.data.title, 'Live Report');
+    assert.equal(emptyTitleRes.data.owner.name, 'Live Report');
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
