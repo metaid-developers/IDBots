@@ -15,7 +15,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  clearMicPermissionGranted,
+  isMicPermissionKnownGranted,
   markMicPermissionGranted,
+  probeMicPermission,
   resetVoiceWarmStateForTests,
   rmsToLevel,
   VoiceCapture,
@@ -350,9 +353,9 @@ test('swipe-up cancel discards the session: abort frame, no final text, no send'
 
 test('the hold activation gates are shorter than the send threshold, with faster dedicated hold start', () => {
   assert.equal(HOLD_START_DELAY_MS, 120);
-  assert.equal(HOLD_DEDICATED_START_DELAY_MS, 85);
+  assert.equal(HOLD_DEDICATED_START_DELAY_MS, 30);
   assert.equal(holdStartDelayMs('icon'), 120);
-  assert.equal(holdStartDelayMs('hold'), 85);
+  assert.equal(holdStartDelayMs('hold'), 30);
   assert.ok(HOLD_DEDICATED_START_DELAY_MS < HOLD_START_DELAY_MS);
   assert.ok(HOLD_START_DELAY_MS < 400);
 });
@@ -518,11 +521,12 @@ test('the session forwards capture levels to the consumer', async () => {
 // 5. Startup speed, pre-open audio buffering & coordinated ready vibration
 // ---------------------------------------------------------------------------
 
-test('pre-open PCM chunks captured during WebSocket handshake are buffered and flushed in FIFO order', async () => {
+test('micReady vibrates and enters recording immediately while pre-open PCM buffers and flushes in FIFO order', async () => {
   resetVoiceWarmStateForTests();
   let socketHandlers!: VoiceSocketHandlers;
   let captureEvents!: VoiceCaptureEvents;
   const sent: number[] = [];
+  let finishCalls = 0;
   const socket: VoiceSocketLike & { isOpen: boolean } = {
     isOpen: false,
     dial() {
@@ -531,7 +535,9 @@ test('pre-open PCM chunks captured during WebSocket handshake are buffered and f
     sendPcm(bytes) {
       sent.push(bytes[0]!);
     },
-    sendFinish() {},
+    sendFinish() {
+      finishCalls += 1;
+    },
     sendAbort() {},
     close() {
       this.isOpen = false;
@@ -574,10 +580,10 @@ test('pre-open PCM chunks captured during WebSocket handshake are buffered and f
 
   session.start();
   await settleMicrotasks();
-  assert.equal(ui.phase, 'connecting', 'still preparing while awaiting WS + asr.open');
-  assert.equal(readyCalls, 0, 'never vibrates before asr.open');
+  assert.equal(ui.phase, 'recording', 'enters recording as soon as mic capture is live');
+  assert.equal(readyCalls, 1, 'fires ready haptic immediately on micReady without waiting for asr.open');
 
-  // User starts speaking before WS opens -> frames are buffered, not dropped.
+  // User starts speaking right after vibration while WS is still connecting -> buffered, not dropped.
   captureEvents.onWireChunk(new Uint8Array([11]));
   captureEvents.onWireChunk(new Uint8Array([22]));
   captureEvents.onWireChunk(new Uint8Array([33]));
@@ -586,11 +592,12 @@ test('pre-open PCM chunks captured during WebSocket handshake are buffered and f
   socket.isOpen = true;
   socketHandlers.onOpen();
   assert.deepEqual(sent, [11, 22, 33], 'queued early syllables flush in exact FIFO order on open');
-  assert.equal(readyCalls, 0, 'WS open alone still awaits asr.open');
+  assert.equal(readyCalls, 1, 'WS open does not duplicate vibration');
 
+  // Late `asr.open` updates server budget without vibrating a second time.
   socketHandlers.onEvent({ kind: 'open', remainingMs: 60_000 });
-  assert.equal(ui.phase, 'recording', 'transitions to recording once BOTH mic and asr.open are ready');
-  assert.equal(readyCalls, 1, 'ready haptic callback fires exactly once');
+  assert.equal(ui.phase, 'recording');
+  assert.equal(readyCalls, 1, 'asr.open never triggers a duplicate vibration');
 
   // Upstream recovery sending a second asr.open must not vibrate again.
   socketHandlers.onEvent({ kind: 'open', remainingMs: 55_000 });
@@ -598,10 +605,141 @@ test('pre-open PCM chunks captured during WebSocket handshake are buffered and f
 
   captureEvents.onWireChunk(new Uint8Array([44]));
   assert.deepEqual(sent, [11, 22, 33, 44]);
+  assert.equal(finishCalls, 0);
   session.dispose();
 });
 
-test('parallel dial overlaps WS setup with mic startup and waits for BOTH before firing onReady', async () => {
+test('releasing before WS opens still flushes buffered early PCM + finish and delivers the final transcript', async () => {
+  resetVoiceWarmStateForTests();
+  let socketHandlers!: VoiceSocketHandlers;
+  let captureEvents!: VoiceCaptureEvents;
+  const sent: number[] = [];
+  let finishCalls = 0;
+  const finalTexts: string[] = [];
+  const socket: VoiceSocketLike & { isOpen: boolean } = {
+    isOpen: false,
+    dial() {},
+    sendPcm(bytes) {
+      sent.push(bytes[0]!);
+    },
+    sendFinish() {
+      finishCalls += 1;
+    },
+    sendAbort() {},
+    close() {
+      this.isOpen = false;
+    },
+  };
+
+  let ui = VOICE_UI_INITIAL;
+  const session = new VoiceSession(
+    { mode: 'hold', draft: '', caret: null, parallelDial: false },
+    {
+      onUiEvent: (event) => {
+        ui = reduceVoiceUi(ui, event);
+      },
+      onElapsed: () => {},
+      onLevel: () => {},
+      onRecognizedText: () => {},
+      onFinalText: (text) => finalTexts.push(text),
+    },
+    {
+      createCapture: (events) => {
+        captureEvents = events;
+        return {
+          async start() {
+            return { sampleRate: 16_000 };
+          },
+          stop() {
+            return new Uint8Array([99]);
+          },
+        };
+      },
+      createSocket: (handlers) => {
+        socketHandlers = handlers;
+        return socket;
+      },
+    },
+  );
+
+  session.start();
+  await settleMicrotasks();
+  assert.equal(ui.phase, 'recording');
+  captureEvents.onWireChunk(new Uint8Array([10]));
+  captureEvents.onWireChunk(new Uint8Array([20]));
+
+  // User releases while WS is still connecting.
+  session.finish();
+  assert.equal(ui.phase, 'stopping');
+  assert.equal(finishCalls, 0, 'finish waits for WS open');
+  assert.deepEqual(sent, []);
+
+  // WS opens: all early chunks + tail flush in exact order, followed by finish.
+  socket.isOpen = true;
+  socketHandlers.onOpen();
+  assert.deepEqual(sent, [10, 20, 99]);
+  assert.equal(finishCalls, 1);
+
+  socketHandlers.onEvent({ kind: 'open', remainingMs: 60_000 });
+  socketHandlers.onEvent({ kind: 'final', text: '秒开测试' });
+  socketHandlers.onEvent({ kind: 'done' });
+  assert.deepEqual(finalTexts, ['秒开测试']);
+  assert.equal(ui.phase, 'idle');
+});
+
+test('server close rejection while finalizing surfaces the error instead of hanging silently', async () => {
+  resetVoiceWarmStateForTests();
+  let socketHandlers!: VoiceSocketHandlers;
+  const finalTexts: string[] = [];
+  let ui = VOICE_UI_INITIAL;
+
+  const session = new VoiceSession(
+    { mode: 'hold', draft: '', caret: null, parallelDial: false },
+    {
+      onUiEvent: (event) => {
+        ui = reduceVoiceUi(ui, event);
+      },
+      onElapsed: () => {},
+      onLevel: () => {},
+      onRecognizedText: () => {},
+      onFinalText: (text) => finalTexts.push(text),
+    },
+    {
+      createCapture: () => ({
+        async start() {
+          return { sampleRate: 16_000 };
+        },
+        stop() {
+          return null;
+        },
+      }),
+      createSocket: (handlers) => {
+        socketHandlers = handlers;
+        return {
+          isOpen: false,
+          dial() {},
+          sendPcm() {},
+          sendFinish() {},
+          sendAbort() {},
+          close() {},
+        };
+      },
+    },
+  );
+
+  session.start();
+  await settleMicrotasks();
+  session.finish();
+  assert.equal(ui.phase, 'stopping');
+
+  // Gateway rejects quota right after user released.
+  socketHandlers.onClose({ code: 4104, wasOpen: true });
+  assert.equal(ui.phase, 'error');
+  assert.equal(ui.errorCode, 'server:quota');
+  assert.deepEqual(finalTexts, [], 'errored session never auto-sends');
+});
+
+test('parallel dial overlaps WS setup with mic startup and waits for micReady even if asr.open arrives first', async () => {
   resetVoiceWarmStateForTests();
   markMicPermissionGranted();
   let resolveMic!: (value: { sampleRate: number }) => void;
@@ -662,9 +800,74 @@ test('parallel dial overlaps WS setup with mic startup and waits for BOTH before
   await settleMicrotasks();
 
   assert.equal(ui.phase, 'recording', 'transitions straight into recording once mic catches up');
-  assert.equal(readyCalls, 1, 'fires ready haptic once BOTH mic and ASR are ready');
+  assert.equal(readyCalls, 1, 'fires ready haptic once mic is ready');
   session.dispose();
   resetVoiceWarmStateForTests();
+});
+
+test('mic permission grant hint persists across reload for iOS parallel dial and clears on denial/revocation', async () => {
+  const store = new Map<string, string>();
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const fakeStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: fakeStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    resetVoiceWarmStateForTests();
+    assert.equal(isMicPermissionKnownGranted(), false);
+
+    markMicPermissionGranted();
+    assert.equal(isMicPermissionKnownGranted(), true);
+
+    // Simulate a page reload on iOS Safari (permissions.query unavailable): memory resets, localStorage remains.
+    resetVoiceWarmStateForTests({ clearPersisted: false });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    probeMicPermission();
+    assert.equal(isMicPermissionKnownGranted(), true, 'persisted hint enables first-press parallelDial on iOS');
+
+    // Simulate permission revocation detected by navigator.permissions.query on browsers that support it.
+    resetVoiceWarmStateForTests({ clearPersisted: false });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        permissions: {
+          query: async () => ({ state: 'denied', onchange: null }),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    probeMicPermission();
+    await settleMicrotasks();
+    assert.equal(isMicPermissionKnownGranted(), false, 'permissions.query denial clears stale persisted hint');
+
+    // Re-grant and verify explicit clear removes persisted hint as well.
+    markMicPermissionGranted();
+    clearMicPermissionGranted();
+    resetVoiceWarmStateForTests({ clearPersisted: false });
+    assert.equal(isMicPermissionKnownGranted(), false);
+  } finally {
+    resetVoiceWarmStateForTests();
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    else delete (globalThis as Record<string, unknown>).localStorage;
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator);
+    else delete (globalThis as Record<string, unknown>).navigator;
+  }
 });
 
 test('voiceHaptics helpers emit prepare, ready, and light styles to the tactile sink', () => {

@@ -271,4 +271,32 @@ describe('DoubaoUpstream SAUC v3 protocol (fake server)', () => {
     await c2.wait((e) => e.kind === 'ready');
     s2.abort();
   });
+
+  test('startSession resolves with the session handle strictly before ready fires', async () => {
+    const upstream = makeUpstream(fake);
+    let sessionAssigned = false;
+    let sessionWasAssignedWhenReadyFired = false;
+    let resolveReady!: () => void;
+    const readyPromise = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const session = await upstream.startSession({
+      userId: 'u_doubao_order',
+      onEvent: (event) => {
+        if (event.kind === 'ready') {
+          sessionWasAssignedWhenReadyFired = sessionAssigned;
+          resolveReady();
+        }
+      },
+    });
+    sessionAssigned = true;
+    await readyPromise;
+    assert.equal(
+      sessionWasAssignedWhenReadyFired,
+      true,
+      'gateway must already hold the session handle before ready fires to flush earlyFrames',
+    );
+    session.abort();
+  });
 });

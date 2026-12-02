@@ -12,10 +12,13 @@
  *    waiting sequentially behind hardware startup. When permission is not yet
  *    known granted, dialing still waits for `capture.start()` so an unanswered
  *    OS permission prompt never burns ASR quota or hits `connect_timeout`.
- *  - Coordinated readiness (`micReady && asrReady`): `socketReady` + `onReady`
- *    (which triggers the phone vibration and switches UI from Preparing to
- *    Listening) fire ONLY when BOTH hardware audio capture is running AND
- *    `asr.open` has arrived — regardless of which finishes first.
+ *  - Instant mic-ready haptic (`micReady`): `socketReady` + `onReady` (which
+ *    triggers the phone vibration and switches UI from Preparing to Listening)
+ *    fire as soon as hardware audio capture is live, without blocking on the
+ *    remote ASR handshake (`asr.open`). Early speech is buffered losslessly on
+ *    both client and gateway until `asr.open` lands; if `asr.open` beats the
+ *    mic (parallel dial), we still wait for `micReady` so the phone never
+ *    vibrates before capture is running.
  */
 
 import {
@@ -42,6 +45,9 @@ const READY_TIMEOUT_MS = 8_000;
 // Safety net only: `asr.done` closes the interaction, this covers a silent
 // gateway (two-pass finals can be slow, so do not cut them at 600 ms).
 const STOP_GRACE_MAX_MS = 3_000;
+// Slightly wider safety net when the user releases a short utterance before
+// `asr.open` has finished handshaking, so slow mobile networks still settle.
+const STOP_GRACE_PREOPEN_MAX_MS = 5_000;
 
 /** Structural capture surface (real VoiceCapture or a test fake). */
 export interface VoiceCaptureLike {
@@ -121,6 +127,7 @@ export class VoiceSession {
   private micReady = false;
   private asrReady = false;
   private readyNotified = false;
+  private recordingStartedAt: number | null = null;
   private pendingBudgetMs: number = MAX_SESSION_MS;
   private finalizing = false;
   private finishPendingSocketOpen = false;
@@ -278,8 +285,9 @@ export class VoiceSession {
     if (this.socketDialed || this.cancelled || !this.socket) return;
     this.socketDialed = true;
     this.readyTimer = setTimeout(() => {
-      this.finalize(true);
+      if (this.cancelled || this.errored || this.asrReady || this.finalizing) return;
       this.errored = true;
+      this.teardownMedia();
       this.handlers.onUiEvent({ type: 'socketError', code: 'connect_timeout' });
     }, READY_TIMEOUT_MS);
     this.socket.dial();
@@ -318,12 +326,23 @@ export class VoiceSession {
     }
   }
 
-  private enterRecordingIfReady(): void {
-    if (!this.micReady || !this.asrReady || this.cancelled || this.finalizing || this.errored) return;
+  private armMaxTimer(): void {
+    if (this.cancelled || this.finalizing || this.errored) return;
     if (this.maxTimer !== null) clearTimeout(this.maxTimer);
-    this.maxTimer = setTimeout(() => this.finalize(true), this.pendingBudgetMs);
+    const localRemainingMs =
+      this.recordingStartedAt !== null
+        ? Math.max(0, MAX_SESSION_MS - (Date.now() - this.recordingStartedAt))
+        : MAX_SESSION_MS;
+    const delayMs = Math.min(localRemainingMs, this.pendingBudgetMs);
+    this.maxTimer = setTimeout(() => this.finalize(true), delayMs);
+  }
+
+  private enterRecordingIfReady(): void {
+    if (!this.micReady || this.cancelled || this.finalizing || this.errored) return;
     if (!this.readyNotified) {
       this.readyNotified = true;
+      this.recordingStartedAt = Date.now();
+      this.armMaxTimer();
       this.handlers.onUiEvent({ type: 'socketReady' });
       this.handlers.onReady?.();
       if (this.ticker !== null) clearInterval(this.ticker);
@@ -333,7 +352,9 @@ export class VoiceSession {
         elapsed += 1;
         this.handlers.onElapsed(elapsed);
       }, 1000);
+      return;
     }
+    this.armMaxTimer();
   }
 
   private pushDraft(): void {
@@ -405,8 +426,33 @@ export class VoiceSession {
   }
 
   private handleSocketClose(info: { code: number; wasOpen: boolean }): void {
-    // We closed it ourselves -> finalize() already owns the flow.
-    if (this.finalizing || this.cancelled) return;
+    if (this.cancelled || this.errored) return;
+    if (this.finalizing) {
+      // Our own settle() detaches ws.onclose before closing, so a close during
+      // finalizing came from the network/gateway while awaiting `asr.done`.
+      if (!info.wasOpen) {
+        this.errored = true;
+        this.teardownMedia();
+        this.handlers.onUiEvent({ type: 'socketError', code: 'connect_timeout' });
+        return;
+      }
+      const close = classifyVoiceClose(info.code, this.lastErrorClass);
+      if (close.action === 'none') {
+        this.settleFn?.(true);
+        return;
+      }
+      this.errored = true;
+      this.teardownMedia();
+      this.handlers.onRecognizedText(this.backfill.voiceText);
+      this.handlers.onUiEvent({
+        type: 'socketError',
+        code:
+          close.action === 'fail' && close.class
+            ? (`server:${close.class}` as VoiceClientErrorCode)
+            : 'connection_lost',
+      });
+      return;
+    }
     if (!info.wasOpen) {
       this.errored = true;
       this.teardownMedia();
@@ -482,7 +528,8 @@ export class VoiceSession {
       }
     };
     this.settleFn = settle;
-    this.stopGraceTimer = setTimeout(() => settle(dispatchDone), STOP_GRACE_MAX_MS);
+    const graceMs = this.asrReady ? STOP_GRACE_MAX_MS : STOP_GRACE_PREOPEN_MAX_MS;
+    this.stopGraceTimer = setTimeout(() => settle(dispatchDone), graceMs);
   }
 
   private teardownMedia(): void {

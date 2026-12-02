@@ -104,9 +104,19 @@ class MockAudioContext implements VoiceAudioContextLike {
 export function buildMockMicDeps(): VoiceCaptureDeps {
   return {
     getUserMedia: () => {
-      const host = window as unknown as { __voiceMockMicCalls?: number };
+      const host = window as unknown as {
+        __voiceMockMicCalls?: number;
+        __voiceMockMicDelayMs?: number;
+      };
       host.__voiceMockMicCalls = (host.__voiceMockMicCalls ?? 0) + 1;
-      return Promise.resolve(new MockMediaStream() as unknown as MediaStream);
+      const delayMs = host.__voiceMockMicDelayMs ?? 0;
+      const stream = new MockMediaStream() as unknown as MediaStream;
+      if (delayMs > 0) {
+        return new Promise<MediaStream>((resolve) => {
+          setTimeout(() => resolve(stream), delayMs);
+        });
+      }
+      return Promise.resolve(stream);
     },
 /** Constructable: `new` per capture session (arrow fns can't be `new`ed). */
     AudioContextCtor: MockAudioContext as unknown as VoiceCaptureDeps['AudioContextCtor'],
