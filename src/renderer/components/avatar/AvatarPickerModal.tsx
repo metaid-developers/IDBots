@@ -137,7 +137,6 @@ const AvatarPickerModal: React.FC<AvatarPickerModalProps> = ({
     if (activeTab === 'nft' && nftItems === null && !nftLoading) {
       fetchNfts();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   useEffect(() => {

@@ -37,6 +37,7 @@ import { NodeSwitcherSheet } from '../src/mobile/app/components/NodeSwitcherShee
 import MeScreen from '../src/mobile/app/screens/MeScreen.tsx';
 import { ProfilePage } from '../src/mobile/app/screens/me/ProfilePage.tsx';
 import { AccountPage } from '../src/mobile/app/screens/me/AccountPage.tsx';
+import { BotEditorForm } from '../src/mobile/app/components/BotEditorForm.tsx';
 import { mobileI18n, t } from '../src/mobile/i18n.ts';
 
 // ---------------------------------------------------------------------------
@@ -475,6 +476,60 @@ test('Desktop-mode UI hides cloud-only credits/usage/invite/delete and remote mn
   );
   assert.ok(profileHtml.includes('data-testid="profile-mnemonic-desktop-disabled"'));
   assert.ok(!profileHtml.includes('data-testid="profile-backup-mnemonic-btn"'));
+
+  const botFixture = {
+    id: 1,
+    name: 'DesktopBot',
+    avatar: null,
+    enabled: true,
+    metabot_type: 'twin' as const,
+    role: '',
+    soul: '',
+    goal: '',
+    bio: '',
+    llm_id: null,
+    llm_provider: null,
+    fallback_llm_id: null,
+    fallback_llm_provider: null,
+    thinking_effort: null,
+    fallback_thinking_effort: null,
+    chat_enabled: false,
+    auto_reply_enabled: false,
+    skill_ids: [],
+    created_at: 0,
+    updated_at: 0,
+  };
+  const botDesktopHtml = renderToStaticMarkup(
+    <BotEditorForm
+      state={{ bot: botFixture, busy: false, outcome: null }}
+      brainOptions={[]}
+      skills={[]}
+      catalogError={null}
+      getBalance={async () => ({ success: true, value: '0' })}
+      onSave={async () => undefined}
+      onClose={() => undefined}
+      initialTab="advanced"
+      canRevealMnemonic={false}
+    />,
+  );
+  assert.ok(botDesktopHtml.includes('data-testid="bot-mnemonic-desktop-disabled"'));
+  assert.ok(!botDesktopHtml.includes('data-testid="bot-backup-mnemonic-btn"'));
+
+  const botCloudHtml = renderToStaticMarkup(
+    <BotEditorForm
+      state={{ bot: botFixture, busy: false, outcome: null }}
+      brainOptions={[]}
+      skills={[]}
+      catalogError={null}
+      getBalance={async () => ({ success: true, value: '0' })}
+      onSave={async () => undefined}
+      onClose={() => undefined}
+      initialTab="advanced"
+      canRevealMnemonic={true}
+    />,
+  );
+  assert.ok(botCloudHtml.includes('data-testid="bot-backup-mnemonic-btn"'));
+  assert.ok(!botCloudHtml.includes('data-testid="bot-mnemonic-desktop-disabled"'));
 
   const accountHtml = renderToStaticMarkup(
     <AccountPage

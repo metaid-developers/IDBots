@@ -328,11 +328,11 @@ export function ProfilePage(props: {
 
       {/* On-chain encrypted backup & restore. */}
       <ChainBackupSection
-        onOpenMnemonicBackup={() => setMnemonicBackupOpen(true)}
+        onOpenMnemonicBackup={canRevealMnemonic ? () => setMnemonicBackupOpen(true) : undefined}
         onRestored={props.onRestored}
       />
 
-      {mnemonicBackupOpen ? (
+      {canRevealMnemonic && mnemonicBackupOpen ? (
         <MnemonicBackupSheet
           target={{ kind: 'user' }}
           onClose={() => setMnemonicBackupOpen(false)}

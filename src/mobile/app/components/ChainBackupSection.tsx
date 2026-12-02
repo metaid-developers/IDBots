@@ -53,7 +53,7 @@ export function formatChainBackupProgress(p: ProgressPayload): string {
  * - Uses a confirmation BottomSheet before restoring, then calls `onRestored`
  */
 export function ChainBackupSection(props: {
-  onOpenMnemonicBackup: () => void;
+  onOpenMnemonicBackup?: () => void;
   onRestored?: () => Promise<void> | void;
 }): JSX.Element {
   const [lastRun, setLastRun] = useState<number | null>(null);
@@ -342,6 +342,14 @@ export function ChainBackupSection(props: {
             <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
               {t('mobile.me.chainBackup.reminderBody')}
             </p>
+            {!props.onOpenMnemonicBackup ? (
+              <p
+                className="text-xs leading-relaxed text-[var(--text-secondary)]"
+                data-testid="chain-backup-reminder-desktop-disabled"
+              >
+                {t('mobile.me.mnemonic.desktopDisabled')}
+              </p>
+            ) : null}
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
@@ -351,18 +359,20 @@ export function ChainBackupSection(props: {
               >
                 {t('mobile.me.chainBackup.reminderDismiss')}
               </button>
-              <button
-                type="button"
-                data-testid="chain-backup-reminder-view"
-                onClick={() => {
-                  setMnemonicReminderOpen(false);
-                  props.onOpenMnemonicBackup();
-                }}
-                className="twin-button twin-button-primary flex-1"
-              >
-                <KeyIcon className="h-4 w-4" aria-hidden />
-                <span>{t('mobile.me.chainBackup.reminderView')}</span>
-              </button>
+              {props.onOpenMnemonicBackup ? (
+                <button
+                  type="button"
+                  data-testid="chain-backup-reminder-view"
+                  onClick={() => {
+                    setMnemonicReminderOpen(false);
+                    props.onOpenMnemonicBackup?.();
+                  }}
+                  className="twin-button twin-button-primary flex-1"
+                >
+                  <KeyIcon className="h-4 w-4" aria-hidden />
+                  <span>{t('mobile.me.chainBackup.reminderView')}</span>
+                </button>
+              ) : null}
             </div>
           </div>
         </BottomSheet>

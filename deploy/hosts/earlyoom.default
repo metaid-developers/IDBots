@@ -21,4 +21,4 @@
 #
 # Priority (Nice, OOMScoreAdjust) comes from the systemd drop-in
 # earlyoom-priority.conf: earlyoom -p cannot work under DynamicUser.
-EARLYOOM_ARGS="-m 8,6 -s 100,100 -r 60 --avoid ^(dockerd|containerd.*|runc.*|systemd.*|sshd|cron|rsyslogd|dbus-daemon|dbus-daem|journald|aliyun.*|AssistDaemon|AliYunDun.*|Aegis.*|caddy|snapd|earlyoom|agetty|multipath.*|unattended.*|sssd|chronyd|polkitd|fwupd.*|packagekit.*)$"
+EARLYOOM_ARGS="-m 8,6 -s 100,100 -r 60 --avoid ^(dockerd|containerd.*|runc.*|systemd.*|sshd|cron|rsyslogd|dbus-daemon|dbus-daem|journald|aliyun.*|AssistDaemon|AliYunDun.*|Aegis.*|caddy|haproxy|snapd|earlyoom|agetty|multipath.*|unattended.*|sssd|chronyd|polkitd|fwupd.*|packagekit.*)$"

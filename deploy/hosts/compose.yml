@@ -43,6 +43,7 @@ services:
     # 2.8.4 also validated, we pin the newer edge for its security fixes).
     image: caddy:2.10.2
     restart: unless-stopped
+    oom_score_adj: -500
     depends_on:
       - control-plane
     ports:
@@ -67,6 +68,7 @@ services:
   control-plane:
     image: ${REGISTRY:?set REGISTRY in /etc/idbots/deploy.env}/idbots/control-plane:${CP_IMAGE_TAG:?set CP_IMAGE_TAG in /etc/idbots/deploy.env}
     restart: unless-stopped
+    oom_score_adj: -500
     # /etc/idbots/cp.env — every CP_* variable (see cp.env.example), mode 0600.
     env_file:
       - /etc/idbots/cp.env
@@ -100,6 +102,7 @@ services:
     # raw socket is mounted into no other container.
     image: tecnativa/docker-socket-proxy:0.3.0
     restart: unless-stopped
+    oom_score_adj: -500
     environment:
       CONTAINERS: "1"
       IMAGES: "1"

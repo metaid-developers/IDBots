@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dataRootList, isPathInside, resolveConfinementPath, type GatewayPaths } from './restrictions';
 import { isGatewayError, makeError, type GatewayError } from './protocol';
+import { isBlockedDshFilePath } from '../security/dshSensitiveAccessGuard';
 import { signFileToken, type FileTokenDisposition } from './tokens';
 
 /** C2 File Download: expiry "at most 10 minutes ahead". */
@@ -109,9 +110,13 @@ export function signFileDownload(
   if (!rawPath) {
     return makeError('INVALID_ARGS', 'path is required');
   }
+  if (/^file:\/\//i.test(rawPath) || !path.isAbsolute(rawPath)) {
+    return makeError('ARG_RESTRICTED', 'path must be an absolute path inside the data root');
+  }
   const disposition: FileTokenDisposition = input.disposition === 'inline' ? 'inline' : 'attachment';
 
   const dataRoots = dataRootList(deps.paths).map(resolveConfinementPath);
+  const canonicalDataRoot = resolveConfinementPath(deps.paths.dataRoot);
   let resolved: string;
   try {
     // realpath follows symlinks, so a symlink pointing outside the data root
@@ -120,13 +125,21 @@ export function signFileDownload(
   } catch {
     return makeError('ARG_RESTRICTED', 'path does not resolve to a file inside the data root');
   }
-  if (!dataRoots.some((root) => isPathInside(resolved, root))) {
+  const matchedRoot = dataRoots.find((root) => isPathInside(resolved, root));
+  if (!matchedRoot) {
     return makeError('ARG_RESTRICTED', 'path resolves outside the data root');
+  }
+  if (isBlockedDshFilePath(resolved, matchedRoot, canonicalDataRoot)) {
+    return makeError('ARG_RESTRICTED', 'path targets a protected host credential/database file');
   }
 
   let size: number;
   try {
-    size = fs.statSync(resolved).size;
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      return makeError('INVALID_ARGS', 'path is not a file');
+    }
+    size = stat.size;
   } catch {
     return makeError('INVALID_ARGS', 'path is not readable');
   }
