@@ -546,6 +546,237 @@ test('dshSensitiveAccessGuard blocks fs & bash access to wallet DBs, RPC tokens,
 });
 
 // ---------------------------------------------------------------------------
+// 3b. DSH sensitive guard — script-content scan (interpreter/source operands)
+// ---------------------------------------------------------------------------
+
+test('dshSensitiveAccessGuard scans executed script content for sensitive names (interpreter & source operands)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-guard-script-'));
+  const userData = '/Users/demo/Library/Application Support/IDBots';
+  const script = (rel, content) => {
+    const target = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content, 'utf8');
+    return target;
+  };
+
+  // Created OUTSIDE the try block so `finally` only ever removes a directory
+  // this test itself created (no tmpdir-wide sweep).
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-guard-outside-'));
+
+  try {
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+
+    // --- Positive: sensitive literals inside script content are blocked ---
+    const dbScript = script('clean-name.sh', '#!/bin/sh\n# TEST LITERAL ONLY\necho "$HOME/Library/Application Support/IDBots/idbots.sqlite"\n');
+    const coworkScript = script('co.sh', 'cp cowork.sqlite "backup dir/"\n');
+    const tokenScript = script('tok.sh', 'cat metaid-rpc-token\n');
+    const mnemonicScript = script('mn.sh', 'echo "IDBOTS_METABOT_MNEMONIC present"\n');
+    const spacesScript = script('my script with spaces.sh', 'cat idbots.sqlite-journal\n');
+    const evilScript = script('evil.sh', 'cat metaid-rpc-token\n');
+    const evilJsScript = script('evil.js', 'cat metaid-rpc-token\n');
+    const evilTsScript = script('evil.ts', 'cat metaid-rpc-token\n');
+    const evilPyScript = script('evil.py', 'cat metaid-rpc-token\n');
+    script('scripts/deploy.sh', 'cat metaid-rpc-token\n');
+    const argSourceTs = script('x.ts', 'cat metaid-rpc-token\n');
+    // P0: Windows-style relative path from path.win32 ("wsub\\evil-win.sh").
+    // On POSIX the fixture is a single legal file NAME containing a backslash;
+    // on Windows path.join() creates the nested wsub\evil-win.sh. The QUOTED
+    // spelling survives the tokenizer byte-for-byte on both platforms, which
+    // is exactly what the unquoted ${dbScript} spellings below used to break
+    // on Windows runners.
+    const winRelScript = path.win32.join('wsub', 'evil-win.sh');
+    script(winRelScript, '#!/bin/sh\n# TEST LITERAL ONLY\necho "$HOME/Library/Application Support/IDBots/idbots.sqlite"\n');
+    // P2: builds `bash -c "bash -c \"...\"" ` nesting via JSON.stringify —
+    // quoting that the tokenizer round-trips exactly (inner double quotes
+    // escaped inside outer double quotes).
+    const nestedPayload = (levels) => {
+      let p = 'bash evil.sh';
+      for (let i = 0; i < levels; i += 1) p = `bash -c ${JSON.stringify(p)}`;
+      return p;
+    };
+
+    // NOTE: every script-path operand below is QUOTED. Unquoted backslash
+    // paths are mangled by the tokenizer's POSIX escape semantics on Windows
+    // runners (P0 review item); quoting is the correct shell spelling.
+    const positives = [
+      ['bash (file name literal)', `bash "${dbScript}"`],
+      ['bash (relative operand)', 'bash "./clean-name.sh"'],
+      ['sh', `sh "${dbScript}"`],
+      ['zsh', `zsh "${dbScript}"`],
+      ['dash', `dash "${dbScript}"`],
+      ['python3', `python3 "${dbScript}"`],
+      ['node', `node "${dbScript}"`],
+      ['tsx', `tsx "${dbScript}"`],
+      ['env-assignment prefix', `SANDBOX_DB=/tmp/unused bash "${dbScript}"`],
+      ['cowork.sqlite literal', `bash "${coworkScript}"`],
+      ['metaid-rpc-token literal', `bash "${tokenScript}"`],
+      ['IDBOTS_METABOT_MNEMONIC literal', `bash "${mnemonicScript}"`],
+      ['source', `source "${dbScript}"`],
+      ['dot-source', `. "${dbScript}"`],
+      ['path with spaces (double quotes)', `bash "${spacesScript}"`],
+      ['path with spaces (single quotes)', `bash '${spacesScript}'`],
+      ['quoted windows-style path (path.win32)', `bash "${winRelScript}"`],
+      // P2: eval options are interpreter-family-specific — `-e`/`-m` are
+      // ordinary shell flags, so the script-file operand is still scanned.
+      ['bash -e (shell flag, not an eval marker)', `bash -e "${evilScript}"`],
+      ['sh -e (shell flag, not an eval marker)', `sh -e "${evilScript}"`],
+      ['bash -m (shell flag, not an eval marker)', `bash -m "${evilScript}"`],
+      // P2: interpreter spelling variants.
+      ['absolute interpreter path', `/bin/bash "${evilScript}"`],
+      ['windows interpreter binary', `bash.exe "${evilScript}"`],
+      ['windows python binary', `python3.exe "${evilPyScript}"`],
+      ['absolute node path', `/usr/bin/node "${evilJsScript}"`],
+      ['exec prefix keyword', `exec bash "${evilScript}"`],
+      ['command prefix keyword', `command bash "${evilScript}"`],
+      ['builtin prefix keyword', `builtin bash "${evilScript}"`],
+      ['time prefix keyword', `time bash "${evilScript}"`],
+      ['nohup prefix keyword', `nohup bash "${evilScript}"`],
+      ['leading ( group', `( bash "${evilScript}" )`],
+      ['leading { group', `{ bash "${evilScript}"; }`],
+      ['leading ! negation', `! bash "${evilScript}"`],
+      ['then opens the command position', `if true; then bash "${evilScript}"; fi`],
+      ['do opens the command position', `for i in 1; do bash "${evilTsScript}"; done`],
+      ['deno run subcommand', `deno run "${evilTsScript}"`],
+      ['bun run subcommand', `bun run "${evilTsScript}"`],
+      // P2: relative `cd` tracking — the operand resolves against the cd
+      // target directory, not the workspace root.
+      ['cd into tracked relative dir', 'cd scripts && bash deploy.sh'],
+      ['chained cd back to root', 'cd sub && cd .. && bash evil.sh'],
+      // P2: shell `-c` payloads are re-scanned recursively (depth-capped at
+      // MAX_EVAL_PAYLOAD_DEPTH = 3), so nested operands are still recovered.
+      ['bash -c payload (depth 1)', "bash -c 'bash evil.sh'"],
+      ['bash -c payload (depth 3)', nestedPayload(3)],
+    ];
+    for (const [label, cmd] of positives) {
+      const verdict = evaluateDshSensitiveAccess({
+        toolName: 'bash',
+        toolInput: { command: cmd },
+        cwd: dir,
+        userDataPath: userData,
+      });
+      assert.equal(verdict.blocked, true, `expected script-content hit to block (${label}): ${cmd}`);
+      assert.match(
+        verdict.reason ?? '',
+        /via script file content/,
+        `expected reason to attribute the hit to script content (${label})`,
+      );
+      assert.match(
+        verdict.reason ?? '',
+        /Security policy: shell command accessing .* is blocked\./,
+        `expected reason to carry the matched label (${label})`,
+      );
+    }
+
+    // The reason names the exact script file for the space-path case.
+    const spacesVerdict = evaluateDshSensitiveAccess({
+      toolName: 'bash',
+      toolInput: { command: `bash "${spacesScript}"` },
+      cwd: dir,
+      userDataPath: userData,
+    });
+    assert.ok(
+      (spacesVerdict.reason ?? '').includes(spacesScript),
+      'expected reason to include the resolved script path',
+    );
+
+    // --- Negative: never read, never mis-block ---
+    const plainScript = script('hello.sh', 'echo hello world\n');
+    const outsideScript = path.join(outsideDir, 'outside.sh');
+    fs.writeFileSync(outsideScript, 'cat idbots.sqlite\n', 'utf8'); // would match IF read
+    const bigScript = path.join(dir, 'big.sh');
+    // >256KB, contains a sensitive literal — must be skipped without being read.
+    fs.writeFileSync(bigScript, `#${'x'.repeat(256 * 1024)}\ncat idbots.sqlite\n`, 'utf8');
+    const binScript = path.join(dir, 'bin.sh');
+    fs.writeFileSync(binScript, Buffer.concat([Buffer.from('cat idbots.sqlite\n'), Buffer.from([0, 159, 146, 150])]));
+    // Nit: an inside-root symlink pointing outside the root must never be
+    // read (realpath is re-checked after resolution). Symlink creation is
+    // skipped where the platform forbids it (e.g. unprivileged Windows).
+    const linkedScript = path.join(dir, 'link.sh');
+    let symlinkCreated = false;
+    try {
+      fs.rmSync(linkedScript, { force: true });
+      fs.symlinkSync(outsideScript, linkedScript, 'file');
+      symlinkCreated = true;
+    } catch {
+      // No symlink privilege on this platform — skip the symlink case.
+    }
+
+    const negatives = [
+      ['plain script allowed', `bash "${plainScript}"`],
+      ['node plain script allowed', `node "${plainScript}"`],
+      ['missing file allowed', 'bash does-not-exist.sh'],
+      ['directory operand allowed', 'bash sub'],
+      ['over-cap file allowed (not read)', `bash "${bigScript}"`],
+      ['outside workspace allowed (not read)', `bash "${outsideScript}"`],
+      ['dotdot escape allowed (outside root)', 'bash ../escaped.sh'],
+      ['binary file allowed (not read)', `bash "${binScript}"`],
+      ['eval-style option stops operand scan', 'bash -c "echo clean"'],
+      ['node -e payload is not a file operand', `node -e "console.log('clean')"`],
+      ['python -m module is not a file', 'python3 -m http.server'],
+      ['source of missing file allowed', 'source does-not-exist.sh'],
+      ['trailing dot builtin without operand allowed', 'echo .'],
+      // P1: `source` / `.` away from the command position are ordinary words
+      // of read-only commands — the referenced file must NOT be read.
+      ['rg -n source (arg position) allowed', `rg -n source "${argSourceTs}"`],
+      ['git diff . (arg position) allowed', `git diff . "${tokenScript}"`],
+      ['git checkout . (arg position) allowed', `git checkout . "${tokenScript}"`],
+      ['echo source (arg position) allowed', `echo source "${dbScript}"`],
+      // P2: `cd` into the clean sub resolves the operand THERE — the
+      // sensitive root-level twin must not mis-block it.
+      ['cd into clean sub resolves the operand there', 'cd sub && bash evil.sh'],
+      // P2: an absolute `cd` stops the tracking; the operand is no longer
+      // attributed to any workspace-relative directory.
+      ['absolute cd stops operand tracking', `cd "${outsideDir}" && bash "${outsideScript}"`],
+      // P2: `-c` payload recursion is depth-capped (MAX_EVAL_PAYLOAD_DEPTH);
+      // four levels of nesting exceed it, so nothing is read.
+      ['bash -c payload beyond the depth cap', nestedPayload(4)],
+      // Real bash splits an unquoted space path into separate args: the first
+      // token is a DIFFERENT (truncated, missing) file — staying allowed here
+      // matches real shell semantics; quoted forms are the real spelling of
+      // space paths and are scanned as positives above.
+      ['unquoted space path splits like real bash', `bash ${spacesScript}`],
+    ];
+    if (symlinkCreated) {
+      negatives.push(['inside-root symlink to outside file not read', `bash "${linkedScript}"`]);
+    }
+    for (const [label, cmd] of negatives) {
+      const verdict = evaluateDshSensitiveAccess({
+        toolName: 'bash',
+        toolInput: { command: cmd },
+        cwd: dir,
+        userDataPath: userData,
+      });
+      assert.equal(verdict.blocked, false, `expected to stay allowed (${label}): ${cmd}`);
+    }
+    assert.ok(fs.statSync(bigScript).size > 256 * 1024, 'sanity: over-cap fixture really is over the cap');
+
+    // --- bash -c payload still judged by the command-text layer ---
+    assert.equal(
+      evaluateDshSensitiveAccess({
+        toolName: 'bash',
+        toolInput: { command: `bash -c 'cat "${userData}/idbots.sqlite"'` },
+        cwd: dir,
+        userDataPath: userData,
+      }).blocked,
+      true,
+      'expected bash -c payload with a sensitive name to be blocked by the command-text layer',
+    );
+
+    // Escaped-path fixture: resolving ../escaped.sh must land outside the root.
+    assert.equal(
+      path.resolve(dir, '../escaped.sh').startsWith(path.resolve(dir) + path.sep),
+      false,
+      'sanity: ../escape resolves outside the workspace root',
+    );
+  } finally {
+    removeDirTolerant(dir);
+    // Only this test's own outside-workspace fixture dir (created before the
+    // try block) — never sweep other tmpdir entries.
+    removeDirTolerant(outsideDir);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // 4. Mnemonic Storage (No OS Keychain Prompts) & Legacy v1.1.3 Migration
 // ---------------------------------------------------------------------------
 
