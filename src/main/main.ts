@@ -682,6 +682,12 @@ import { assignGroupChatTask, resolveMetabotIdByName, type AssignGroupChatTaskPa
 import { cancelActiveDownload, downloadUpdate, installUpdate, applyMacUpdateSilently, relaunchPendingMacUpdate, cleanupStaleDownloads, isTrustedUpdateInstallerPath, isUpdaterDrivenShutdown } from './libs/appUpdateInstaller';
 import { fetchFromLocalOrFallback, fetchJsonWithFallbackOnMiss, isEmptyListDataPayload } from './services/localIndexerProxy';
 import { HostLocationService, type SystemFix } from './services/hostLocationService';
+import {
+  MobileLocationService,
+  type MobileLocationResponseInput,
+  type MobileLocationUpdateInput,
+} from './services/mobileLocationService';
+import { setClientTimeZoneOverride } from './libs/dshKernel/clientTimeZone';
 import { freshGetUrlAndInit } from './services/freshFetch';
 import { resolveMetaidAvatarSource, resolvePinAssetSource } from './services/pinAssetService';
 import { buildMetafileUri } from './services/metaFileUploadShared';
@@ -8067,6 +8073,38 @@ const getHostLocationService = () => {
   return hostLocationService;
 };
 
+let mobileLocationService: MobileLocationService | null = null;
+const getMobileLocationService = (): MobileLocationService => {
+  if (!mobileLocationService) {
+    mobileLocationService = new MobileLocationService({
+      hostLocationService: getHostLocationService(),
+      readPersisted: () => {
+        try {
+          return getStore().get('mobile_user_location');
+        } catch {
+          return undefined;
+        }
+      },
+      writePersisted: (state) => {
+        try {
+          getStore().set('mobile_user_location', state);
+        } catch {
+          // Best-effort KV persistence.
+        }
+      },
+      broadcastLocationRequest: (request) => {
+        broadcastToRenderers('mobile:location:request', request);
+      },
+      onTimeZoneChange: (tz) => {
+        if (isServerMode()) {
+          setClientTimeZoneOverride(tz);
+        }
+      },
+    });
+  }
+  return mobileLocationService;
+};
+
 /** Hard cap for one precise-location attempt (fix + no endless wait). */
 const HOST_LOCATION_FIX_GUARD_TIMEOUT_MS = 20_000;
 
@@ -8782,8 +8820,16 @@ const getCoworkRunner = () => {
       // navigator.geolocation, reverse-geocoded by the same service. The
       // in-app consent gate lives in coworkRunner.
       locationHost: {
-        getCoarseLocation: () => getHostLocationService().getCoarseLocation(),
-        getPreciseLocation: async () => {
+        getCoarseLocation: (options) => {
+          if (isServerMode()) {
+            return getMobileLocationService().getLocationForAgent('coarse', options);
+          }
+          return getHostLocationService().getCoarseLocation();
+        },
+        getPreciseLocation: async (options) => {
+          if (isServerMode()) {
+            return getMobileLocationService().getLocationForAgent('precise', options);
+          }
           const fix = await requestSystemLocationFix();
           return getHostLocationService().reverseGeocode(fix);
         },
@@ -23516,6 +23562,42 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     createMobileBootstrapSnapshotHandler(invokeRegisteredHandler),
   );
 
+  // Mobile location reporting, status, and on-demand pull response channels.
+  registerIpcHandler('mobile:location:update', async (_event, input: MobileLocationUpdateInput) => {
+    try {
+      const status = await getMobileLocationService().applyClientUpdate(input ?? {});
+      return { success: true, status };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Failed to update mobile location',
+      };
+    }
+  });
+
+  registerIpcHandler('mobile:location:getStatus', async () => {
+    try {
+      return { success: true, status: getMobileLocationService().getPublicStatus() };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Failed to read mobile location status',
+      };
+    }
+  });
+
+  registerIpcHandler('mobile:location:respond', async (_event, input: MobileLocationResponseInput) => {
+    try {
+      const status = await getMobileLocationService().handleLiveResponse(input ?? { requestId: '', ok: false });
+      return { success: true, status };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Failed to record mobile location response',
+      };
+    }
+  });
+
   // Vision relay (describe_image backend): reuses the free-quota relay
   // credentials (metaid-free provider key, identity-signed bootstrap on
   // demand) and never touches the renderer.
@@ -25754,6 +25836,8 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // bootstrapping). Idempotent per step: an existing volume fast-paths
     // through steps already recorded done/skipped in SQLite.
     if (isServerMode()) {
+      // Restore persisted mobile location & IANA timezone before the first turn.
+      getMobileLocationService();
       serverBootstrapRun = startServerModeBootstrap();
       startupLog('server bootstrap started');
       // Plan B: the tenant discovers the control-plane credit grants recorded
@@ -25804,6 +25888,12 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
           getWorkspaceRoot: () => getCoworkStore().getConfig().workingDirectory,
           revealUserMnemonic: revealUserMnemonicCore,
           revealMetabotMnemonic: revealMetabotMnemonicCore,
+          onClientConnected: ({ clientId, clientIp }) => {
+            getMobileLocationService().recordClientConnect(clientId, clientIp);
+          },
+          onClientDisconnected: ({ clientId }) => {
+            getMobileLocationService().recordClientDisconnect(clientId);
+          },
         });
         const gatewayHost = isServerMode() ? '0.0.0.0' : '127.0.0.1';
         startupLog(`gateway listening on ${gatewayHost}:${gatewayHandle.port}`);

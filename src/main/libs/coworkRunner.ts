@@ -9245,6 +9245,13 @@ export class CoworkRunner extends EventEmitter {
     return 'denied';
   }
 
+  private isInteractiveLocationSession(sessionId: string): boolean {
+    const activeSession = this.activeSessions.get(sessionId);
+    if (!activeSession) return false;
+    const mode = activeSession.permissionMode ?? 'default';
+    return !(mode === 'acceptEdits' || mode === 'bypassPermissions' || activeSession.autoApprove === true);
+  }
+
   /**
    * Owner-approval gate for chain-write uploads (post_buzz / post_simplenote):
    * local files OUTSIDE the session workspace are confirmed with the owner
@@ -17308,6 +17315,8 @@ export class CoworkRunner extends EventEmitter {
           tool,
           locationHost: this.locationHost,
           requestPreciseConsent: () => this.requestPreciseLocationConsent(sessionId),
+          isMobileCloud: isServerMode(),
+          isInteractiveSession: () => this.isInteractiveLocationSession(sessionId),
         })
       );
     }

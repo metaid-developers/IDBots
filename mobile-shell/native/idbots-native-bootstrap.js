@@ -170,6 +170,7 @@
       updateChecks: hasNativeMethod('checkForUpdate'),
       pushNotifications: hasPush(),
       haptics: hasNativeMethod('haptic'),
+      location: hasNativeMethod('getCurrentLocation') && hasNativeMethod('getLocationPermission'),
     }),
     pickPhoto: async (source = 'photos') => {
       if (!hasNativeMethod('pickPhoto')) throw nativeFailure('Native photo selection is unavailable', 'UNAVAILABLE');
@@ -288,6 +289,37 @@
     openNotificationSettings: async () => {
       if (!hasNativeMethod('openNotificationSettings')) throw nativeFailure('System notification settings are unavailable', 'UNAVAILABLE');
       await nativeCapabilitiesPlugin().openNotificationSettings();
+    },
+    getLocationPermission: async () => {
+      if (!hasNativeMethod('getLocationPermission')) return 'unavailable';
+      const result = await nativeCapabilitiesPlugin().getLocationPermission();
+      const status = result?.status;
+      return status === 'granted' || status === 'denied' || status === 'prompt' ? status : 'unavailable';
+    },
+    getCurrentLocation: async (options = {}) => {
+      if (!hasNativeMethod('getCurrentLocation')) throw nativeFailure('Native geolocation is unavailable', 'UNAVAILABLE');
+      const precise = options?.precise === true;
+      const promptIfNeeded = options?.promptIfNeeded !== false;
+      const rawTimeout = Number(options?.timeoutMs);
+      const timeoutMs = Number.isFinite(rawTimeout) ? Math.max(3000, Math.min(30000, Math.round(rawTimeout))) : 15000;
+      const result = await nativeCapabilitiesPlugin().getCurrentLocation({ precise, promptIfNeeded, timeoutMs });
+      const latitude = Number(result?.latitude);
+      const longitude = Number(result?.longitude);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+        throw nativeFailure('Native geolocation returned invalid coordinates', 'NATIVE_FAILED');
+      }
+      const accuracyRaw = Number(result?.accuracyMeters);
+      const capturedRaw = Number(result?.capturedAt);
+      return {
+        latitude,
+        longitude,
+        ...(Number.isFinite(accuracyRaw) && accuracyRaw >= 0 ? { accuracyMeters: accuracyRaw } : {}),
+        capturedAt: Number.isFinite(capturedRaw) && capturedRaw > 0 ? Math.round(capturedRaw) : Date.now(),
+      };
+    },
+    openLocationSettings: async () => {
+      if (!hasNativeMethod('openLocationSettings')) throw nativeFailure('System location settings are unavailable', 'UNAVAILABLE');
+      await nativeCapabilitiesPlugin().openLocationSettings();
     },
     onAppStateChange: (callback) => addAppListener('appStateChange', (event) => {
       callback(event?.isActive === true);

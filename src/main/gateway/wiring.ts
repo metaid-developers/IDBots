@@ -55,6 +55,8 @@ export interface GatewayAppContext {
   getWorkspaceRoot: () => string;
   revealUserMnemonic: () => Promise<MnemonicRevealResult>;
   revealMetabotMnemonic: (metabotId: number) => Promise<MnemonicRevealResult>;
+  onClientConnected?: (info: { clientId: string; clientIp: string | null }) => void;
+  onClientDisconnected?: (info: { clientId: string }) => void;
 }
 
 let readinessProviderOverride: (() => ReadinessState) | null = null;
@@ -289,6 +291,8 @@ export async function startGatewayFromApp(context: GatewayAppContext): Promise<G
       }
       return result.mnemonic;
     },
+    onClientConnected: context.onClientConnected,
+    onClientDisconnected: context.onClientDisconnected,
     logger: makeGatewayLogger(serverMode, tenantId),
     // Conformance-only test channel (`__test:sleep`), opt-in via env. Never
     // enabled unless IDBOTS_GATEWAY_TEST_HOOKS=1 is set explicitly; it is not

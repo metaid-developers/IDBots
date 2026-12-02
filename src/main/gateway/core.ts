@@ -99,6 +99,9 @@ export interface GatewayCoreOptions {
   storeGet?: (key: string) => unknown;
   revealMnemonic: (target: { target: 'user' } | { target: 'metabot'; metabotId: number }) => Promise<string>;
   logger?: (level: 'info' | 'warn' | 'error', component: string, msg: string, extra?: Record<string, unknown>) => void;
+  /** Optional lifecycle hooks notified when a mobile client socket attaches or closes. */
+  onClientConnected?: (info: { clientId: string; clientIp: string | null }) => void;
+  onClientDisconnected?: (info: { clientId: string }) => void;
   /** Test hook: overrides the default 120 s invoke timeout for channels without an entry. */
   defaultTimeoutMs?: number;
   /** Conformance-only virtual `__test:sleep` channel. */
@@ -108,6 +111,8 @@ export interface GatewayCoreOptions {
 
 export interface GatewayClientTransport {
   clientId: string;
+  /** Public client IP extracted from X-Forwarded-For / socket, when available. */
+  clientIp?: string | null;
   sendText: (text: string) => void;
   close: (code: number, reason?: string) => void;
   /** Optional transport-level ping hook (used by ws sockets; tunnel streams use tunnel keepalive). */
@@ -324,6 +329,26 @@ export class GatewayCore {
       return null;
     }
 
+    let disconnectedNotified = false;
+    const notifyDisconnected = () => {
+      if (disconnectedNotified) return;
+      disconnectedNotified = true;
+      try {
+        this.options.onClientDisconnected?.({ clientId: state.clientId });
+      } catch {
+        // Ignore observer errors during disconnect cleanup.
+      }
+    };
+
+    try {
+      this.options.onClientConnected?.({
+        clientId: state.clientId,
+        clientIp: transport.clientIp ?? null,
+      });
+    } catch {
+      // Ignore observer errors during connect notification.
+    }
+
     if (transport.ping) {
       state.pingTimer = setInterval(() => {
         if (Date.now() - state.lastPongAt > PONG_TIMEOUT_MS) {
@@ -332,6 +357,7 @@ export class GatewayCore {
           });
           if (state.pingTimer) clearInterval(state.pingTimer);
           this.clients.delete(state);
+          notifyDisconnected();
           try {
             if (transport.terminate) transport.terminate();
             else transport.close(1001, 'pong timeout');
@@ -362,6 +388,7 @@ export class GatewayCore {
           state.pingTimer = null;
         }
         this.clients.delete(state);
+        notifyDisconnected();
       },
     };
   }

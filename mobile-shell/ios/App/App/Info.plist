@@ -72,5 +72,7 @@
 	<string>Choose photos to attach them to your conversation.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images and videos from your conversations to your photo library.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Share your current location with your IDBots assistant when you ask about local weather, nearby places, or location-based tasks.</string>
 </dict>
 </plist>

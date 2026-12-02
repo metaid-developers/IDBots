@@ -112,3 +112,11 @@ test('mobile mode prompt teaches mobile_show_media in both branches next to mobi
     assert.match(prompt, /Never build an HTML page just to display pictures, video or audio/);
   }
 });
+
+test('mobile mode prompt instructs calling get_host_location instead of guessing cloud server region', () => {
+  for (const prompt of [buildMobileModePrompt(), buildMobileModePrompt({ includeSharedOwnerRules: false })]) {
+    assert.match(prompt, /\*\*User location\.\*\*/);
+    assert.match(prompt, /get_host_location/);
+    assert.match(prompt, /guessing a city or assuming the cloud server's region/i);
+  }
+});

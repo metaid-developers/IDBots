@@ -1,6 +1,11 @@
+import { useEffect, useState } from 'react';
 import { t } from '../../../i18n';
 import type { MobileLanguage } from '../../../i18n';
 import { useSettings } from '../../hooks/useSettings';
+import {
+  getMobileLocationCoordinator,
+  type MobileLocationUiSnapshot,
+} from '../../services/mobileLocation';
 import { SecondaryPageShell } from './SecondaryPageShell';
 
 function Segmented<T extends string>(props: {
@@ -27,14 +32,64 @@ function Segmented<T extends string>(props: {
   );
 }
 
+function formatPlaceSummary(snapshot: MobileLocationUiSnapshot): string {
+  const place = snapshot.resolvedPlace;
+  if (snapshot.enabled && snapshot.hasDeviceFix && place) {
+    const parts = [place.region, place.city, place.district].filter(
+      (part, index, list): part is string => Boolean(part) && list.indexOf(part) === index,
+    );
+    const label = parts.length > 0 ? parts.join(' · ') : place.country;
+    if (label) {
+      const sourceKey =
+        snapshot.source === 'native'
+          ? 'mobile.me.locationSourceNative'
+          : 'mobile.me.locationSourceWeb';
+      return `${label} (${t(sourceKey)})`;
+    }
+  }
+  if (!snapshot.enabled) {
+    return snapshot.hasIpFallback
+      ? t('mobile.me.locationStatusDisabledWithIp')
+      : t('mobile.me.locationStatusDisabled');
+  }
+  if (snapshot.permission === 'denied') {
+    return snapshot.hasIpFallback
+      ? t('mobile.me.locationStatusDeniedWithIp')
+      : t('mobile.me.locationStatusDenied');
+  }
+  if (snapshot.hasIpFallback) {
+    return t('mobile.me.locationStatusIpFallback');
+  }
+  return t('mobile.me.locationStatusPending');
+}
+
 /**
- * general secondary page (IA-PLAN v1 §4.8): language + theme, ported
- * verbatim from the old flat SettingsSection (instant-save, three-state
- * save feedback). Desktop's chat-experience mode / auto-launch / sleep /
- * experimental switches stay out of the mobile scope (§3.2).
+ * general secondary page (IA-PLAN v1 §4.8): language + theme + mobile
+ * location access control.
  */
 export function GeneralPage(props: { onBack: () => void }): JSX.Element {
   const { language, theme, saveState, changeLanguage, changeTheme } = useSettings();
+  const [locationSnapshot, setLocationSnapshot] = useState<MobileLocationUiSnapshot>(() =>
+    getMobileLocationCoordinator().getSnapshot(),
+  );
+
+  useEffect(() => {
+    const coordinator = getMobileLocationCoordinator();
+    const unsub = coordinator.subscribe(setLocationSnapshot);
+    void coordinator.loadStatus();
+    return unsub;
+  }, []);
+
+  const locationSummary = formatPlaceSummary(locationSnapshot);
+  const errorKey =
+    locationSnapshot.errorCode === 'denied'
+      ? 'mobile.me.locationErrorDenied'
+      : locationSnapshot.errorCode === 'timeout'
+        ? 'mobile.me.locationErrorTimeout'
+        : locationSnapshot.errorCode === 'unavailable'
+          ? 'mobile.me.locationErrorUnavailable'
+          : null;
+
   return (
     <SecondaryPageShell title={t('mobile.me.entry.general')} onBack={props.onBack} testId="me-page-general">
       <div className="twin-panel twin-panel-padded">
@@ -69,6 +124,67 @@ export function GeneralPage(props: { onBack: () => void }): JSX.Element {
           </p>
         ) : null}
       </div>
+
+      <section className="twin-panel twin-panel-padded mt-3" data-testid="general-location-panel">
+        <p className="mb-1 text-xs font-medium uppercase text-[var(--text-secondary)]">
+          {t('mobile.me.locationLabel')}
+        </p>
+        <p className="mb-3 text-xs text-[var(--text-secondary)]">
+          {t('mobile.me.locationDescription')}
+        </p>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={locationSnapshot.enabled}
+          disabled={locationSnapshot.busy}
+          data-testid="location-enabled-switch"
+          className="twin-list-row"
+          onClick={() => void getMobileLocationCoordinator().setEnabled(!locationSnapshot.enabled)}
+        >
+          <span>{t('mobile.me.locationEnableToggle')}</span>
+          <span>{locationSnapshot.enabled ? '✓' : '—'}</span>
+        </button>
+        <p
+          className="mt-2 text-xs text-[var(--text-secondary)]"
+          data-testid="location-status-summary"
+        >
+          {locationSummary}
+        </p>
+        {locationSnapshot.enabled ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {locationSnapshot.permission === 'denied' && locationSnapshot.canOpenSettings ? (
+              <button
+                type="button"
+                disabled={locationSnapshot.busy}
+                data-testid="location-open-settings"
+                className="twin-button twin-button-secondary twin-button-full"
+                onClick={() => void getMobileLocationCoordinator().openSystemSettings()}
+              >
+                {t('mobile.me.locationOpenSettings')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={locationSnapshot.busy}
+                data-testid="location-refresh-button"
+                className="twin-button twin-button-secondary twin-button-full"
+                onClick={() => void getMobileLocationCoordinator().refreshNow()}
+              >
+                {locationSnapshot.busy
+                  ? t('mobile.me.locationUpdating')
+                  : locationSnapshot.permission === 'granted'
+                    ? t('mobile.me.locationRefresh')
+                    : t('mobile.me.locationAuthorize')}
+              </button>
+            )}
+          </div>
+        ) : null}
+        {errorKey ? (
+          <p role="alert" data-testid="location-error" className="mt-2 text-xs text-[var(--twin-danger)]">
+            {t(errorKey)}
+          </p>
+        ) : null}
+      </section>
     </SecondaryPageShell>
   );
 }

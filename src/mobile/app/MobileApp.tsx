@@ -29,6 +29,7 @@ import { useNativeBackHandler } from './hooks/useNativeBackHandler';
 import { isRechargeAllowed } from '../native/rechargePolicy';
 import { getNativeAdapter } from '../native/nativeAdapter';
 import { getPushNotificationCoordinator } from '../native/pushNotifications';
+import { getMobileLocationCoordinator } from './services/mobileLocation';
 import type { MobileNftMintRequest } from './me/nftMint';
 import type { MobileBrowserRequest } from './browser/MobileBrowserScreen';
 import {
@@ -229,6 +230,16 @@ export default function MobileApp(): JSX.Element {
       if (active) void coordinator.load();
     });
   }, []);
+
+  useEffect(() => {
+    if (activeNode.isDesktop) return undefined;
+    return getMobileLocationCoordinator().start();
+  }, [activeNode.isDesktop]);
+
+  useEffect(() => {
+    if (activeNode.isDesktop || resyncCounter === 0) return;
+    void getMobileLocationCoordinator().syncIfNeeded({ force: false });
+  }, [resyncCounter, activeNode.isDesktop]);
 
   useEffect(() => {
     if (activeNode.isDesktop) return;

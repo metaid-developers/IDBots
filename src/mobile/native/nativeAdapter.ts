@@ -1,4 +1,11 @@
-import type { IdbotsNativeBridge, MobileNativeCapabilities, MobileNativeHapticStyle } from './idbotsNative';
+import type {
+  IdbotsNativeBridge,
+  MobileNativeCapabilities,
+  MobileNativeHapticStyle,
+  MobileNativeLocationFix,
+  MobileNativeLocationOptions,
+  MobileNativeLocationPermission,
+} from './idbotsNative';
 
 const CAPABILITY_KEYS = [
   'camera',
@@ -13,6 +20,7 @@ const CAPABILITY_KEYS = [
   'pushNotifications',
   'haptics',
   'saveMedia',
+  'location',
 ] as const;
 
 const WEB_CAPABILITIES: Required<MobileNativeCapabilities> = Object.freeze({
@@ -28,6 +36,7 @@ const WEB_CAPABILITIES: Required<MobileNativeCapabilities> = Object.freeze({
   pushNotifications: false,
   haptics: false,
   saveMedia: false,
+  location: false,
 });
 
 export interface MobileNativeAdapter {
@@ -49,6 +58,9 @@ export interface MobileNativeAdapter {
   registerForPush(): Promise<string>;
   onPushNotificationOpen(callback: (eventId: string) => void): () => void;
   openNotificationSettings(): Promise<void>;
+  getLocationPermission(): Promise<MobileNativeLocationPermission>;
+  getCurrentLocation(options?: MobileNativeLocationOptions): Promise<MobileNativeLocationFix>;
+  openLocationSettings(): Promise<void>;
 }
 
 export type MobileNativeErrorCode = 'CANCELLED' | 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'TOO_LARGE' | 'NATIVE_FAILED';
@@ -285,6 +297,41 @@ export function createNativeAdapter(target: Window): MobileNativeAdapter {
         throw nativeError('UNAVAILABLE', 'System notification settings are unavailable');
       }
       await bridge.openNotificationSettings();
+    },
+    getLocationPermission: async () => {
+      if (!bridge || !hasCapability('location') || typeof bridge.getLocationPermission !== 'function') {
+        return 'unavailable';
+      }
+      try {
+        const status = await bridge.getLocationPermission();
+        return status === 'granted' || status === 'denied' || status === 'prompt' ? status : 'unavailable';
+      } catch (error) {
+        throw normalizeNativeError(error);
+      }
+    },
+    getCurrentLocation: async (options) => {
+      if (!bridge || !hasCapability('location') || typeof bridge.getCurrentLocation !== 'function') {
+        throw nativeError('UNAVAILABLE', 'Native geolocation is unavailable');
+      }
+      try {
+        const result = await bridge.getCurrentLocation(options);
+        if (!result || !Number.isFinite(result.latitude) || !Number.isFinite(result.longitude)) {
+          throw nativeError('NATIVE_FAILED', 'Native geolocation returned invalid coordinates');
+        }
+        return result;
+      } catch (error) {
+        throw normalizeNativeError(error);
+      }
+    },
+    openLocationSettings: async () => {
+      if (!bridge || !hasCapability('location') || typeof bridge.openLocationSettings !== 'function') {
+        throw nativeError('UNAVAILABLE', 'System location settings are unavailable');
+      }
+      try {
+        await bridge.openLocationSettings();
+      } catch (error) {
+        throw normalizeNativeError(error);
+      }
     },
   };
 }

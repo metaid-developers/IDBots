@@ -28,6 +28,7 @@ import {
 import { mimeForPath } from './fileSign';
 import { buildReadinessResponse } from './readiness';
 import { MOBILE_PAGE_ROUTE_PATH_PREFIX } from './mobilePages';
+import { extractPublicClientIp } from '../services/hostLocationService';
 
 /**
  * ws hard-closes a socket whose frame exceeds `maxPayload`, which conflicts
@@ -339,8 +340,12 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
   });
 
   wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
+    const clientIp =
+      extractPublicClientIp(req.headers['x-forwarded-for']) ??
+      extractPublicClientIp(req.socket?.remoteAddress);
     const handle = core.attachClient({
       clientId: clientIdOf(req),
+      clientIp,
       sendText: (text: string) => {
         ws.send(text);
       },

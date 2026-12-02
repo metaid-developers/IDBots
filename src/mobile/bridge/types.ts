@@ -167,12 +167,74 @@ export interface MobileBootstrapSnapshot {
   sessionOmitted?: boolean;
 }
 
+export interface MobileLocationResolvedPlace {
+  country: string;
+  region: string;
+  city: string;
+  district?: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+  provider: string;
+  accuracyMeters?: number;
+}
+
+export interface MobileLocationPublicStatus {
+  enabled: boolean;
+  permission: 'granted' | 'denied' | 'prompt' | 'unavailable';
+  source: 'native' | 'web' | 'ip' | 'none';
+  hasDeviceFix: boolean;
+  hasIpFallback: boolean;
+  resolvedPlace: MobileLocationResolvedPlace | null;
+  timeZone: string | null;
+  capturedAt: number | null;
+  updatedAt: number | null;
+}
+
+export interface MobileLocationUpdatePayload {
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number | null;
+  capturedAt?: number;
+  source?: 'native' | 'web' | 'none';
+  permission?: 'granted' | 'denied' | 'prompt' | 'unavailable';
+  enabled?: boolean;
+  timeZone?: string;
+}
+
+export interface MobileLocationRequestPayload {
+  requestId: string;
+  granularity: 'coarse' | 'precise';
+  reason?: string;
+}
+
+export interface MobileLocationResponsePayload {
+  requestId: string;
+  ok: boolean;
+  reason?: 'denied' | 'unavailable' | 'timeout' | 'disabled' | 'error';
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number | null;
+  capturedAt?: number;
+  source?: 'native' | 'web' | 'none';
+  permission?: 'granted' | 'denied' | 'prompt' | 'unavailable';
+  timeZone?: string;
+}
+
 export interface MobileChannelAPI {
   listPendingPermissions: () => Promise<PendingPermissionRequest[] | { success: false; error: string }>;
   getBootstrapStatus: () => Promise<Record<string, unknown> | { success: false; error: string }>;
   getBootstrapSnapshot?: (
     options?: MobileBootstrapSnapshotOptions,
   ) => Promise<MobileBootstrapSnapshot | { success: false; error: string }>;
+  updateLocation?: (
+    input: MobileLocationUpdatePayload,
+  ) => Promise<{ success: boolean; status?: MobileLocationPublicStatus; error?: string }>;
+  getLocationStatus?: () => Promise<{ success: boolean; status?: MobileLocationPublicStatus; error?: string }>;
+  respondLocationRequest?: (
+    input: MobileLocationResponsePayload,
+  ) => Promise<{ success: boolean; status?: MobileLocationPublicStatus; error?: string }>;
+  onLocationRequest?: (callback: (request: MobileLocationRequestPayload) => void) => () => void;
 }
 
 /**

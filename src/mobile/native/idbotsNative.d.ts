@@ -11,6 +11,22 @@ interface MobileNativeCapabilities {
   pushNotifications: boolean;
   haptics?: boolean;
   saveMedia?: boolean;
+  location?: boolean;
+}
+
+type MobileNativeLocationPermission = 'granted' | 'denied' | 'prompt' | 'unavailable';
+
+interface MobileNativeLocationFix {
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  capturedAt: number;
+}
+
+interface MobileNativeLocationOptions {
+  precise?: boolean;
+  promptIfNeeded?: boolean;
+  timeoutMs?: number;
 }
 
 interface IdbotsNativeListenerHandle {
@@ -53,6 +69,9 @@ interface IdbotsNativeBridge {
   registerForPush?(): Promise<string>;
   onPushNotificationOpen?(callback: (eventId: string) => void): () => void;
   openNotificationSettings?(): Promise<void>;
+  getLocationPermission?(): Promise<MobileNativeLocationPermission>;
+  getCurrentLocation?(options?: MobileNativeLocationOptions): Promise<MobileNativeLocationFix>;
+  openLocationSettings?(): Promise<void>;
 }
 
 interface IdbotsNativeProof {
@@ -84,5 +103,8 @@ export type {
   IdbotsNativeProof,
   MobileNativeCapabilities,
   MobileNativeHapticStyle,
+  MobileNativeLocationFix,
+  MobileNativeLocationOptions,
+  MobileNativeLocationPermission,
   MobileNativePhotoSource,
 };

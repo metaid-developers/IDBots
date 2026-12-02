@@ -17,6 +17,7 @@ function capabilities(overrides: Partial<MobileNativeCapabilities> = {}): Requir
     pushNotifications: false,
     haptics: false,
     saveMedia: false,
+    location: false,
     ...overrides,
   };
 }
@@ -351,4 +352,50 @@ test('saveMedia passes the input through and maps CANCELLED to cancelled', async
     failing.saveMedia({ url: 'u', filename: 'f', mime: 'image/png', kind: 'image' }),
     (error: unknown) => (error as { code?: string }).code === 'PERMISSION_DENIED',
   );
+});
+
+test('location methods stay behind the native capability and pass options through cleanly', async () => {
+  const web = createNativeAdapter(target().value);
+  assert.equal(web.getCapabilities().location, false);
+  assert.equal(await web.getLocationPermission(), 'unavailable');
+  await assert.rejects(
+    web.getCurrentLocation({ precise: true }),
+    (error: unknown) => (error as { code?: string }).code === 'UNAVAILABLE',
+  );
+  await assert.rejects(
+    web.openLocationSettings(),
+    (error: unknown) => (error as { code?: string }).code === 'UNAVAILABLE',
+  );
+
+  const seenOptions: Array<{ precise?: boolean; promptIfNeeded?: boolean; timeoutMs?: number } | undefined> = [];
+  let settingsOpened = 0;
+  const native = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ location: true }),
+    getLocationPermission: async () => 'granted',
+    getCurrentLocation: async (options) => {
+      seenOptions.push(options);
+      return {
+        latitude: 22.5431,
+        longitude: 114.0579,
+        accuracyMeters: 25,
+        capturedAt: 1700000000000,
+      };
+    },
+    openLocationSettings: async () => {
+      settingsOpened += 1;
+    },
+  })).value);
+
+  assert.equal(native.getCapabilities().location, true);
+  assert.equal(await native.getLocationPermission(), 'granted');
+  const fix = await native.getCurrentLocation({ precise: false, promptIfNeeded: true, timeoutMs: 10_000 });
+  assert.deepEqual(fix, {
+    latitude: 22.5431,
+    longitude: 114.0579,
+    accuracyMeters: 25,
+    capturedAt: 1700000000000,
+  });
+  assert.deepEqual(seenOptions, [{ precise: false, promptIfNeeded: true, timeoutMs: 10_000 }]);
+  await native.openLocationSettings();
+  assert.equal(settingsOpened, 1);
 });
