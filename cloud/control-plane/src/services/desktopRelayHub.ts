@@ -37,6 +37,8 @@ import {
 
 const INBOUND_C2_LIMIT = 1024 * 1024;
 const TICKET_TTL_MS = 60_000;
+const MAX_PENDING_TICKETS = 4096;
+const MAX_TICKETS_PER_NODE = 4;
 const HELLO_TIMEOUT_MS = 10_000;
 const DEFAULT_PING_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_TIMEOUT_MS = 60_000;
@@ -166,6 +168,21 @@ export class DesktopRelayHub {
 
   issueTicket(nodeId: string, userId: string, now = Date.now()): { ticket: string; expiresAt: number } {
     this.#sweepExpiredTickets(now);
+    const nodeTickets: string[] = [];
+    for (const [existingTicket, rec] of this.#tickets.entries()) {
+      if (rec.nodeId === nodeId) {
+        nodeTickets.push(existingTicket);
+      }
+    }
+    while (nodeTickets.length >= MAX_TICKETS_PER_NODE) {
+      const oldest = nodeTickets.shift();
+      if (oldest) this.#tickets.delete(oldest);
+    }
+    while (this.#tickets.size >= MAX_PENDING_TICKETS) {
+      const oldest = this.#tickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.#tickets.delete(oldest);
+    }
     const ticket = newTunnelTicket();
     const expiresAt = now + this.#ticketTtlMs;
     this.#tickets.set(ticket, { nodeId, userId, expiresAt });
@@ -665,6 +682,14 @@ export class DesktopRelayHub {
         reqEnded = true;
         flushUpload();
       });
+
+      const onClientDisconnect = (): void => {
+        if (stream.finished || reqCtx.res.writableEnded) return;
+        this.#sendText(tunnel, { v: 1, op: 'http_abort', reqId, reason: 'client disconnected' });
+        finish();
+      };
+      req.on('aborted', onClientDisconnect);
+      reqCtx.res.on('close', onClientDisconnect);
 
       req.on('error', () => {
         if (stream.finished) return;

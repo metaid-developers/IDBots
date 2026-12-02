@@ -26,6 +26,7 @@ import { MOBILE_PAGE_ROUTE_PATH_PREFIX } from './mobilePages';
 import {
   TUNNEL_HTTP_CHUNK_BYTES,
   TUNNEL_HTTP_INITIAL_CREDIT_BYTES,
+  TUNNEL_MAX_CONCURRENT_HTTP,
   decodeTunnelBinaryChunk,
   encodeTunnelBinaryChunk,
   encodeTunnelTextFrame,
@@ -64,7 +65,17 @@ interface InboundHttpUpload {
   session: GatewayUploadSession;
   aborted: boolean;
   pendingCredit: number;
+  drainRegistered: boolean;
 }
+
+interface InboundBufferedJsonReq {
+  chunks: Buffer[];
+  bytes: number;
+  aborted: boolean;
+  onComplete: (bodyText: string) => void;
+}
+
+const MAX_TUNNEL_SMALL_BODY_BYTES = 8 * 1024;
 
 function headerValue(headers: Record<string, string>, name: string): string | undefined {
   const lower = name.toLowerCase();
@@ -87,6 +98,7 @@ export function attachGatewayCoreToTunnelSocket(
   const wsStreams = new Map<string, GatewayClientHandle>();
   const outboundHttp = new Map<string, OutboundHttpStream>();
   const inboundUploads = new Map<string, InboundHttpUpload>();
+  const inboundSmallBodies = new Map<string, InboundBufferedJsonReq>();
   let closed = false;
 
   const notifyStreamCount = (): void => {
@@ -238,6 +250,20 @@ export function attachGatewayCoreToTunnelSocket(
   };
 
   const handleHttpReq = (frame: TunnelHttpReq): void => {
+    const activeHttpCount = outboundHttp.size + inboundUploads.size + inboundSmallBodies.size;
+    if (activeHttpCount >= TUNNEL_MAX_CONCURRENT_HTTP) {
+      sendJsonHttpResponse(frame.reqId, {
+        status: 503,
+        body: {
+          error: {
+            code: 'NODE_BUSY',
+            message: 'too many concurrent HTTP transfers',
+          },
+        },
+      });
+      return;
+    }
+
     let url: URL;
     try {
       url = new URL(frame.path, 'http://localhost');
@@ -272,6 +298,7 @@ export function attachGatewayCoreToTunnelSocket(
         session: started,
         aborted: false,
         pendingCredit: 0,
+        drainRegistered: false,
       };
       inboundUploads.set(frame.reqId, upload);
       started.done.then((res) => {
@@ -287,13 +314,23 @@ export function attachGatewayCoreToTunnelSocket(
     }
 
     if (frame.method === 'POST' && url.pathname === GATEWAY_SENSITIVE_REVEAL_MNEMONIC_PATH) {
-      void core
-        .handleRevealMnemonic(
-          headerValue(frame.headers, 'x-idbots-reverify') ?? '',
-          '{}',
-          headerValue(frame.headers, 'x-idbots-client-id') ?? 'unknown',
-        )
-        .then((res) => sendJsonHttpResponse(frame.reqId, res));
+      const reverify = headerValue(frame.headers, 'x-idbots-reverify') ?? '';
+      const clientId = headerValue(frame.headers, 'x-idbots-client-id') ?? 'unknown';
+      const dispatch = (bodyText: string): void => {
+        void core
+          .handleRevealMnemonic(reverify, bodyText, clientId)
+          .then((res) => sendJsonHttpResponse(frame.reqId, res));
+      };
+      if (!frame.hasBody) {
+        dispatch('{}');
+        return;
+      }
+      inboundSmallBodies.set(frame.reqId, {
+        chunks: [],
+        bytes: 0,
+        aborted: false,
+        onComplete: dispatch,
+      });
       return;
     }
 
@@ -322,6 +359,11 @@ export function attachGatewayCoreToTunnelSocket(
       up.session.abort();
     }
     inboundUploads.clear();
+    for (const req of [...inboundSmallBodies.values()]) {
+      req.aborted = true;
+      req.chunks.length = 0;
+    }
+    inboundSmallBodies.clear();
   };
 
   const sendHello = (): void => {
@@ -347,6 +389,20 @@ export function attachGatewayCoreToTunnelSocket(
     if (isBinary) {
       const chunk = decodeTunnelBinaryChunk(data);
       if (!chunk) return;
+      const smallBody = inboundSmallBodies.get(chunk.reqId);
+      if (smallBody && !smallBody.aborted) {
+        smallBody.bytes += chunk.payload.length;
+        if (smallBody.bytes > MAX_TUNNEL_SMALL_BODY_BYTES) {
+          smallBody.aborted = true;
+          smallBody.chunks.length = 0;
+          inboundSmallBodies.delete(chunk.reqId);
+          sendJsonHttpResponse(chunk.reqId, { status: 413 });
+          return;
+        }
+        smallBody.chunks.push(Buffer.from(chunk.payload));
+        sendText({ v: 1, op: 'http_credit', reqId: chunk.reqId, bytes: chunk.payload.length });
+        return;
+      }
       const upload = inboundUploads.get(chunk.reqId);
       if (!upload || upload.aborted) return;
       const ok = upload.session.write(chunk.payload);
@@ -354,14 +410,18 @@ export function attachGatewayCoreToTunnelSocket(
         sendText({ v: 1, op: 'http_credit', reqId: chunk.reqId, bytes: chunk.payload.length });
       } else {
         upload.pendingCredit += chunk.payload.length;
-        upload.session.onDrain(() => {
-          if (upload.aborted || closed) return;
-          const bytes = upload.pendingCredit;
-          upload.pendingCredit = 0;
-          if (bytes > 0) {
-            sendText({ v: 1, op: 'http_credit', reqId: chunk.reqId, bytes });
-          }
-        });
+        if (!upload.drainRegistered) {
+          upload.drainRegistered = true;
+          upload.session.onDrain(() => {
+            upload.drainRegistered = false;
+            if (upload.aborted || closed) return;
+            const bytes = upload.pendingCredit;
+            upload.pendingCredit = 0;
+            if (bytes > 0) {
+              sendText({ v: 1, op: 'http_credit', reqId: chunk.reqId, bytes });
+            }
+          });
+        }
       }
       return;
     }
@@ -422,6 +482,15 @@ export function attachGatewayCoreToTunnelSocket(
         break;
       }
       case 'http_end': {
+        const smallBody = inboundSmallBodies.get(frame.reqId);
+        if (smallBody) {
+          inboundSmallBodies.delete(frame.reqId);
+          if (!smallBody.aborted) {
+            const bodyText = Buffer.concat(smallBody.chunks).toString('utf8');
+            smallBody.chunks.length = 0;
+            smallBody.onComplete(bodyText);
+          }
+        }
         const upload = inboundUploads.get(frame.reqId);
         if (upload && !upload.aborted) {
           upload.session.end();
@@ -431,6 +500,12 @@ export function attachGatewayCoreToTunnelSocket(
       case 'http_abort': {
         const out = outboundHttp.get(frame.reqId);
         if (out) out.abort();
+        const smallBody = inboundSmallBodies.get(frame.reqId);
+        if (smallBody) {
+          smallBody.aborted = true;
+          smallBody.chunks.length = 0;
+          inboundSmallBodies.delete(frame.reqId);
+        }
         const upload = inboundUploads.get(frame.reqId);
         if (upload) {
           upload.aborted = true;

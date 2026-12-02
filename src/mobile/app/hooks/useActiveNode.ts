@@ -46,9 +46,10 @@ export function useActiveNode(resyncCounter = 0): ActiveNodeState {
       if (Array.isArray(me.nodes)) {
         setNodes(me.nodes);
       } else if (me.tenant) {
+        const fallbackCloudId = activeNodeId && activeNodeId.startsWith('t_') ? activeNodeId : '';
         setNodes([
           {
-            id: 'cloud',
+            id: fallbackCloudId,
             kind: 'cloud',
             name: 'Cloud Computer',
             online: me.tenant.status === 'ready' || me.tenant.status === 'degraded',
@@ -66,7 +67,7 @@ export function useActiveNode(resyncCounter = 0): ActiveNodeState {
     } finally {
       setLoadingNodes(false);
     }
-  }, []);
+  }, [activeNodeId]);
 
   useEffect(() => {
     void refreshNodes();

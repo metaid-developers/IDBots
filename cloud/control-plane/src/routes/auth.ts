@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { AppContext } from '../context.js';
 import {
   HttpError,
@@ -237,6 +238,33 @@ export async function issueSmsCode(
   return delivered;
 }
 
+const phoneVerifyQueues = new Map<string, Promise<void>>();
+
+async function withPhoneVerifyLock<T>(phone: string, fn: () => Promise<T>): Promise<T> {
+  const previous = phoneVerifyQueues.get(phone) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  phoneVerifyQueues.set(phone, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (phoneVerifyQueues.get(phone) === chained) {
+      phoneVerifyQueues.delete(phone);
+    }
+  }
+}
+
+function safeEqualHash(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, 'utf8');
+  const bBuf = Buffer.from(b, 'utf8');
+  return aBuf.length === bBuf.length && timingSafeEqual(aBuf, bBuf);
+}
+
 /** Validates a submitted SMS code (REQ-B-6/B-16 shared rules). */
 function verifySmsCode(
   app: AppContext,
@@ -266,11 +294,18 @@ function verifySmsCode(
   if (codeRow.expires_at <= now) {
     throw new HttpError(400, 'CODE_EXPIRED', 'the code has expired');
   }
-  if (hashSmsCode(phone, purpose, code) !== codeRow.code_hash) {
+  if (!safeEqualHash(hashSmsCode(phone, purpose, code), codeRow.code_hash)) {
     incrementCodeAttempts(app.db, codeRow.id);
     throw new HttpError(400, 'CODE_INVALID', 'wrong code');
   }
-  if (consume) app.db.prepare('UPDATE sms_codes SET consumed_at = ? WHERE id = ?').run(now, codeRow.id);
+  if (consume) {
+    const res = app.db
+      .prepare('UPDATE sms_codes SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL')
+      .run(now, codeRow.id);
+    if (res.changes !== 1) {
+      throw new HttpError(400, 'CODE_INVALID', 'no active code for this phone');
+    }
+  }
 }
 
 export function validateSmsCode(
@@ -445,6 +480,23 @@ async function smsVerify(app: AppContext, reqCtx: RequestCtx, body: unknown): Pr
       );
     }
   }
+  await withPhoneVerifyLock(phone, async () => {
+    await smsVerifyLocked(app, reqCtx, { phone, code, inviteCode, displayName, mode });
+  });
+}
+
+async function smsVerifyLocked(
+  app: AppContext,
+  reqCtx: RequestCtx,
+  params: {
+    phone: string;
+    code: string;
+    inviteCode: string | null;
+    displayName: string | null;
+    mode: 'cloud' | 'desktop';
+  },
+): Promise<void> {
+  const { phone, code, inviteCode, displayName, mode } = params;
   const now = Date.now();
 
   validateSmsCode(app, phone, LOGIN_PURPOSE, code);

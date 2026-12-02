@@ -306,4 +306,26 @@ describe('C3 auth endpoints (AC-B-2 error matrix)', () => {
     const me = await api(app.baseUrl, '/api/v1/me', { cookie });
     assert.equal(me.status, 401);
   });
+
+  test('concurrent sms/verify with the same OTP succeeds at most once', async () => {
+    const phone = '+8613900001099';
+    insertInvite(db, { code: 'RACE-1', maxUses: 5, now: Date.now() });
+    insertLoginCode(phone, '246810');
+
+    const [a, b] = await Promise.all([
+      api(app.baseUrl, '/api/v1/auth/sms/verify', {
+        method: 'POST',
+        body: { phone, code: '246810', inviteCode: 'RACE-1' },
+        origin: ORIGIN,
+      }),
+      api(app.baseUrl, '/api/v1/auth/sms/verify', {
+        method: 'POST',
+        body: { phone, code: '246810', inviteCode: 'RACE-1' },
+        origin: ORIGIN,
+      }),
+    ]);
+    const statuses = [a.status, b.status].sort((x, y) => x - y);
+    assert.equal(statuses[0], 200);
+    assert.notEqual(statuses[1], 200, 'second concurrent verify with same OTP must be rejected');
+  });
 });

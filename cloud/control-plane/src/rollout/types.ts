@@ -72,6 +72,7 @@ export interface RolloutStore {
   heartbeat(jobId: string, tenantId: string, workerId: string, leaseMs: number, now: number): Promise<void>;
   listPreflightHosts(jobId: string, wave: number): Promise<Array<{ hostId: string; status: string; error: string | null }>>;
   markPreflightHost(jobId: string, hostId: string, wave: number, status: 'ready' | 'failed', error: string | null, now: number): Promise<void>;
+  resetFailedPreflightHosts(jobId: string, now: number): Promise<number>;
   retryFailed(jobId: string): Promise<number>;
   hasRunningItem(tenantId: string): Promise<boolean>;
   requeueInFlight(now: number): Promise<number>;

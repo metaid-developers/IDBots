@@ -222,7 +222,7 @@ export class AssetBridgeService {
     const mrc20Assets = await (this.deps.listMrc20Assets ?? listMrc20Assets)(context.btcAddress).catch(() => []);
     const ftAssets = await (this.deps.listMvcFtAssets ?? listMvcFtAssets)(context.mvcAddress).catch(() => []);
     const mrc20Asset = mrc20Assets.find((asset) => asset.mrc20Id === resolved.pair.originTokenId);
-    const ftAsset = ftAssets.find((asset) => asset.genesis === resolved.pair.targetTokenGenesis || asset.codeHash === resolved.pair.targetTokenCodeHash);
+    const ftAsset = ftAssets.find((asset) => asset.genesis === resolved.pair.targetTokenGenesis && asset.codeHash === resolved.pair.targetTokenCodeHash);
 
     const isMint = resolved.direction === 'mint';
     const isBtcPair = resolved.network === 'BTC';
@@ -428,7 +428,18 @@ export class AssetBridgeService {
       metabotId: input.metabotId,
       sessionId: input.sessionId,
       originTokenId: resolved.pair.originTokenId,
-      quoteJson: { input, quote, pair: resolved.pair, amountBaseUnits, amountSats, precisionDecimals, publicKey: context.publicKey, publicKeySign: context.publicKeySign },
+      quoteJson: {
+        input,
+        quote,
+        pair: resolved.pair,
+        amountBaseUnits,
+        amountSats,
+        precisionDecimals,
+        publicKey: context.publicKey,
+        publicKeySign: context.publicKeySign,
+        mvcPublicKey: context.mvcPublicKey ?? context.publicKey,
+        mvcPublicKeySign: context.mvcPublicKeySign ?? context.publicKeySign,
+      },
       orderJson: null,
       signedJson: null,
       notifiedAt: null,
@@ -453,12 +464,18 @@ export class AssetBridgeService {
       const resolved = this.resolveScenario(assetList, input.asset, input.fromChain);
       // Rebuild into a fresh row shape, then preserve identity/state fields.
       const temp = await this.buildQuotePreviewOnly(input, assetList, resolved, jobId);
+      // Re-check persisted state after async network work so a concurrent
+      // confirm() or cancel() cannot be overwritten back to 'quote'.
+      const latest = this.applyLazyExpiry(this.store.get(jobId));
+      if (!latest || (latest.view.state !== 'quote' && latest.view.state !== 'expired')) {
+        throw new Error('Only quote or expired jobs can be refreshed');
+      }
       const { __quoteJson: refreshedQuoteJson, ...tempView } = temp as AssetBridgeJobView & { __quoteJson?: Record<string, unknown> };
-      record.view = { ...tempView, jobId, state: 'quote', updatedAt: this.now() };
-      record.quoteJson = { ...record.quoteJson, ...(refreshedQuoteJson ?? {}) };
-      this.store.update(jobId, { view: record.view, quoteJson: record.quoteJson });
-      this.emit(record.view);
-      return { ok: true, job: structuredClone(record.view) };
+      latest.view = { ...tempView, jobId, state: 'quote', updatedAt: this.now() };
+      latest.quoteJson = { ...latest.quoteJson, ...(refreshedQuoteJson ?? {}) };
+      this.store.update(jobId, { view: latest.view, quoteJson: latest.quoteJson });
+      this.emit(latest.view);
+      return { ok: true, job: structuredClone(latest.view) };
     } catch (error) {
       return { ok: false, error: errMsg(error) };
     }
@@ -496,14 +513,19 @@ export class AssetBridgeService {
       if ((resolved.direction === 'mint' && resolved.pair.isEnableMint === false) || (resolved.direction === 'redeem' && resolved.pair.isEnableRedeem === false) || (resolved.direction === 'mint' && assetList.mintPaused)) {
         throw new Error('This bridge direction is no longer enabled');
       }
+      const isMintScenario = record.view.scenario === 'btc_mint' || record.view.scenario === 'mrc20_mint';
+      const btcPublicKey = String(record.quoteJson.publicKey);
+      const btcPublicKeySign = String(record.quoteJson.publicKeySign);
+      const mvcPublicKey = String(record.quoteJson.mvcPublicKey || record.quoteJson.publicKey);
+      const mvcPublicKeySign = String(record.quoteJson.mvcPublicKeySign || record.quoteJson.publicKeySign);
       const order = await this.client.createPrepayOrder(record.view.scenario, {
         amount: record.view.scenario === 'btc_mint' ? String(Math.floor(num(record.quoteJson.amountSats))) : record.view.scenario === 'mrc20_mint' ? record.view.amountDisplay : String(record.quoteJson.amountBaseUnits),
         originTokenId: record.originTokenId,
         addressType: 'P2PKH',
-        publicKey: String(record.quoteJson.publicKey),
-        publicKeySign: String(record.quoteJson.publicKeySign),
-        publicKeyReceive: String(record.quoteJson.publicKey),
-        publicKeyReceiveSign: String(record.quoteJson.publicKeySign),
+        publicKey: isMintScenario ? btcPublicKey : mvcPublicKey,
+        publicKeySign: isMintScenario ? btcPublicKeySign : mvcPublicKeySign,
+        publicKeyReceive: isMintScenario ? mvcPublicKey : btcPublicKey,
+        publicKeyReceiveSign: isMintScenario ? mvcPublicKeySign : btcPublicKeySign,
         btcFeeRate: record.view.fees.btcFeeRate,
       });
       // Octopus btcFeeSats/mvcFeeSats are the total fee outputs: service fee
@@ -583,9 +605,9 @@ export class AssetBridgeService {
         context,
         order: {
           bridgeAddress: order.bridgeAddress,
-          btcFeeSats: num(order.btcFeeSats, num(order.btcServiceFeeSats)),
+          btcFeeSats: createdBtc,
           btcFeeAddress: String(order.btcFeeAddress || ''),
-          mvcFeeSats: num(order.mvcFeeSats, num(order.mvcServiceFeeSats)),
+          mvcFeeSats: createdMvc,
           mvcFeeAddress: String(order.mvcFeeAddress || ''),
           btcFeeRate: num(order.btcFeeRate, record.view.fees.btcFeeRate),
         },

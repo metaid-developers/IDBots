@@ -64,8 +64,14 @@ export function sanitizeUploadName(name: string): string {
 
 /** True when the name or MIME type is a blocked executable type (→ 415). */
 export function isBlockedUploadType(name: string, mime?: string | null): boolean {
-  const extension = path.extname(typeof name === 'string' ? name : '').toLowerCase();
-  if (BLOCKED_UPLOAD_EXTENSIONS.has(extension)) return true;
+  const rawName = typeof name === 'string' ? name : '';
+  const sanitizedName = sanitizeUploadName(rawName);
+  const strippedTrailing = sanitizedName.replace(/[. ]+$/, '');
+  const candidates = [rawName, sanitizedName, strippedTrailing];
+  for (const candidate of candidates) {
+    const extension = path.extname(candidate).toLowerCase();
+    if (BLOCKED_UPLOAD_EXTENSIONS.has(extension)) return true;
+  }
   if (typeof mime === 'string' && mime.trim().length > 0) {
     const normalized = mime.toLowerCase().split(';')[0].trim();
     if (BLOCKED_UPLOAD_MIMES.has(normalized)) return true;

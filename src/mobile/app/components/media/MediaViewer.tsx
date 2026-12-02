@@ -44,14 +44,22 @@ function ViewerImage({ item, transformStyle, animating, onTapBackdrop }: {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
   const [failed, setFailed] = useState(false);
   const retried = useRef(false);
+
+  useEffect(() => {
+    retried.current = false;
+    setFailed(false);
+  }, [item.path]);
+
+  const showError = failed || (error && !url);
+
   return (
     <>
-      {!url && !failed ? (
-        <div className="flex h-full w-full items-center justify-center">
+      {!url && !showError ? (
+        <div className="flex h-full w-full items-center justify-center" onClick={onTapBackdrop}>
           <div className="h-10 w-10 animate-pulse rounded-full bg-white/20" aria-hidden />
         </div>
       ) : null}
-      {failed ? (
+      {showError ? (
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-white/80">
           <span className="text-[13px]">{t('mobile.media.loadFailed')}</span>
           <button
@@ -59,6 +67,7 @@ function ViewerImage({ item, transformStyle, animating, onTapBackdrop }: {
             className="rounded-full border border-white/40 px-3 py-1 text-[13px] text-white"
             onClick={(event) => {
               event.stopPropagation();
+              retried.current = false;
               setFailed(false);
               retry();
             }}
@@ -67,7 +76,7 @@ function ViewerImage({ item, transformStyle, animating, onTapBackdrop }: {
           </button>
         </div>
       ) : null}
-      {url && !failed ? (
+      {url && !showError ? (
         <img
           src={url}
           alt={t('mobile.media.imageAlt', { name: item.name })}
@@ -89,11 +98,6 @@ function ViewerImage({ item, transformStyle, animating, onTapBackdrop }: {
           }}
           data-media-viewer-image="true"
         />
-      ) : null}
-      {error && !url && !failed ? (
-        <div className="flex h-full w-full items-center justify-center" onClick={onTapBackdrop}>
-          <div className="h-10 w-10 animate-pulse rounded-full bg-white/20" aria-hidden />
-        </div>
       ) : null}
     </>
   );

@@ -239,7 +239,13 @@ test('desktopPathPolicy allows valid project dirs and blocks sensitive paths, sy
   fs.mkdirSync(sshDir, { recursive: true });
   fs.mkdirSync(awsDir, { recursive: true });
   fs.writeFileSync(plainFile, 'hello');
-  fs.symlinkSync(sshDir, symlinkToSsh);
+  let symlinkCreated = false;
+  try {
+    fs.symlinkSync(sshDir, symlinkToSsh, process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkCreated = true;
+  } catch (err) {
+    if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+  }
 
   const opts = { homeDir: fakeHome, userDataPath: userData };
 
@@ -249,7 +255,9 @@ test('desktopPathPolicy allows valid project dirs and blocks sensitive paths, sy
   // Sensitive folders, symlinks to sensitive folders, home root, filesystem root, files, missing paths all fail.
   assert.equal(validateAllowedDirectoryCandidate(sshDir, opts).code, 'SENSITIVE_PATH');
   assert.equal(validateAllowedDirectoryCandidate(awsDir, opts).code, 'SENSITIVE_PATH');
-  assert.equal(validateAllowedDirectoryCandidate(symlinkToSsh, opts).code, 'SENSITIVE_PATH');
+  if (symlinkCreated) {
+    assert.equal(validateAllowedDirectoryCandidate(symlinkToSsh, opts).code, 'SENSITIVE_PATH');
+  }
   assert.equal(validateAllowedDirectoryCandidate(fakeHome, opts).code, 'TOO_BROAD');
   assert.equal(validateAllowedDirectoryCandidate(path.parse(base).root, opts).code, 'TOO_BROAD');
   assert.equal(validateAllowedDirectoryCandidate(plainFile, opts).code, 'NOT_DIRECTORY');
@@ -259,7 +267,7 @@ test('desktopPathPolicy allows valid project dirs and blocks sensitive paths, sy
   const paths = computeDesktopGatewayPaths({
     userDataPath: userData,
     defaultWorkspaceDir: defaultWs,
-    sessionCwds: [sessionDir, sshDir, symlinkToSsh, defaultWs],
+    sessionCwds: symlinkCreated ? [sessionDir, sshDir, symlinkToSsh, defaultWs] : [sessionDir, sshDir, defaultWs],
     userAllowedDirs: [extraDir, awsDir, extraDir],
     homeDir: fakeHome,
   });
@@ -589,4 +597,74 @@ test('DesktopRemoteService full lifecycle: bind, C5 tunnel, dynamic roots, sleep
   assert.equal(service.getStatus().state, 'unbound');
   assert.equal(service.getStatus().bound, false);
   assert.equal(kv.get(DESKTOP_REMOTE_CREDENTIALS_KEY), null);
+});
+
+// ---------------------------------------------------------------------------
+// 4. P1 hardening regressions (path policy, upload bypass, R-cwd, media paths, oversized RPC)
+// ---------------------------------------------------------------------------
+
+test('desktopPathPolicy blocks userData, home ancestors, and sensitive directory ancestors', (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'desk-path-hardening-')));
+  t.after(() => tolerantRm(base));
+
+  const fakeHome = path.join(base, 'users', 'alice');
+  const userData = path.join(base, 'appdata', 'IDBots');
+  const libraryDir = path.join(fakeHome, 'Library');
+  const configDir = path.join(fakeHome, '.config');
+  const nestedUserData = path.join(userData, 'nested');
+  fs.mkdirSync(libraryDir, { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.mkdirSync(nestedUserData, { recursive: true });
+
+  const opts = { homeDir: fakeHome, userDataPath: userData };
+  assert.equal(validateAllowedDirectoryCandidate(userData, opts).code, 'SENSITIVE_PATH');
+  assert.equal(validateAllowedDirectoryCandidate(nestedUserData, opts).code, 'SENSITIVE_PATH');
+  assert.equal(validateAllowedDirectoryCandidate(path.join(base, 'users'), opts).code, 'TOO_BROAD');
+  assert.equal(validateAllowedDirectoryCandidate(libraryDir, opts).code, 'SENSITIVE_PATH');
+  assert.equal(validateAllowedDirectoryCandidate(configDir, opts).code, 'SENSITIVE_PATH');
+  if (process.platform !== 'win32' && fs.existsSync('/etc')) {
+    assert.equal(validateAllowedDirectoryCandidate('/etc', opts).code, 'SENSITIVE_PATH');
+  }
+});
+
+test('gateway P1 guards: trailing-dot upload block, lastWorkspaceSelection cwd check, Windows media path, oversized RPC error frame', () => {
+  const { isBlockedUploadType } = require('../dist-electron/main/gateway/upload.js');
+  assert.equal(isBlockedUploadType('evil.sh ', 'text/plain'), true);
+  assert.equal(isBlockedUploadType('evil.sh.', 'text/plain'), true);
+  assert.equal(isBlockedUploadType('payload.exe . ', 'application/octet-stream'), true);
+  assert.equal(isBlockedUploadType('notes.txt', 'text/plain'), false);
+
+  const { parseMobileMediaCardFence } = require('../dist-electron/main/shared/mobileMediaCard.js');
+  assert.equal(
+    parseMobileMediaCardFence(JSON.stringify({ items: [{ kind: 'image', path: 'C:\\Users\\demo\\pic.png' }] }))?.items[0]?.name,
+    'pic.png',
+  );
+  assert.equal(
+    parseMobileMediaCardFence(JSON.stringify({ items: [{ kind: 'image', path: 'C:/Users/demo/pic.png' }] }))?.items[0]?.name,
+    'pic.png',
+  );
+  assert.equal(
+    parseMobileMediaCardFence(JSON.stringify({ items: [{ kind: 'image', path: 'C:\\Users\\demo\\..\\secret.png' }] })),
+    null,
+  );
+  assert.equal(
+    parseMobileMediaCardFence(JSON.stringify({ items: [{ kind: 'image', path: '/workspace/back\\slash.png' }] })),
+    null,
+  );
+
+  const { validateInvokeRestrictions } = require('../dist-electron/main/gateway/restrictions.js');
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gw-cwd-hardening-')));
+  try {
+    const ws = path.join(base, 'ws');
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const paths = { workspaceRoot: ws, workspaceRoots: [ws], dataRoot: base, dataRoots: [ws], uploadsRoot: path.join(ws, 'uploads') };
+    const entry = { channel: 'cowork:session:start', kind: 'invoke', tier: 'P0', restrictions: ['R-cwd'] };
+    assert.equal(validateInvokeRestrictions('cowork:session:start', [{ lastWorkspaceSelection: { cwd: ws } }], entry, paths), null);
+    assert.equal(validateInvokeRestrictions('cowork:session:start', [{ lastWorkspaceSelection: { cwd: outside } }], entry, paths)?.code, 'ARG_RESTRICTED');
+    assert.equal(validateInvokeRestrictions('cowork:session:start', [{ lastWorkspaceSelection: 'bad' }], entry, paths)?.code, 'ARG_RESTRICTED');
+  } finally {
+    tolerantRm(base);
+  }
 });

@@ -200,4 +200,26 @@ describe('persistent staged rollouts', () => {
       await run.stop();
     }
   });
+
+  test('failed preflight host resets on retry/startJob so rollout completes after image is seeded', async () => {
+    const image = 'tenant:rollout-preflight-recover';
+    const tenantId = await seedTenant();
+    const releaseId = register(image);
+    const run = manager();
+    const created = await run.create({ releaseId, operator: 'test', tenantIds: [tenantId], soakMs: 0 });
+    await run.start();
+    try {
+      await run.startJob(created.job.id);
+      await waitFor(async () => ((await run.requireJob(created.job.id)).job.status === 'paused' ? true : null), 5000);
+      assert.match((await run.requireJob(created.job.id)).job.stopReason ?? '', /preflight/);
+
+      // Remediate: make the target image available, then resume the job.
+      await seedImage(image);
+      await run.startJob(created.job.id);
+      await waitFor(async () => ((await run.requireJob(created.job.id)).job.status === 'completed' ? true : null), 15000);
+      assert.equal((await run.requireJob(created.job.id)).items[0].status, 'succeeded');
+    } finally {
+      await run.stop();
+    }
+  });
 });

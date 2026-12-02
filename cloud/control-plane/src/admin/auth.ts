@@ -16,7 +16,45 @@ export interface AdminPrincipal {
 const SESSION_TTL_MS = 30 * 60_000;
 const MFA_STEP_MS = 30_000;
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const MAX_FAILED_LOGIN_ENTRIES = 10_000;
+const MAX_USED_MFA_USERS = 10_000;
 const failedLogins = new Map<string, { count: number; resetAt: number }>();
+const usedMfaSteps = new Map<string, number>();
+
+function safeEqualUtf8(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, 'utf8');
+  const bBuf = Buffer.from(b, 'utf8');
+  return aBuf.length === bBuf.length && timingSafeEqual(aBuf, bBuf);
+}
+
+function recordFailedLogin(key: string, now: number): void {
+  const current = failedLogins.get(key);
+  if (current && current.resetAt > now) {
+    failedLogins.set(key, { count: current.count + 1, resetAt: current.resetAt });
+    return;
+  }
+  if (failedLogins.size >= MAX_FAILED_LOGIN_ENTRIES) {
+    for (const [k, v] of failedLogins.entries()) {
+      if (v.resetAt <= now) failedLogins.delete(k);
+    }
+    while (failedLogins.size >= MAX_FAILED_LOGIN_ENTRIES) {
+      const oldest = failedLogins.keys().next().value;
+      if (oldest === undefined) break;
+      failedLogins.delete(oldest);
+    }
+  }
+  failedLogins.set(key, { count: 1, resetAt: now + 5 * 60_000 });
+}
+
+function recordUsedMfaStep(userId: string, step: number): void {
+  usedMfaSteps.delete(userId);
+  while (usedMfaSteps.size >= MAX_USED_MFA_USERS) {
+    const oldest = usedMfaSteps.keys().next().value;
+    if (oldest === undefined) break;
+    usedMfaSteps.delete(oldest);
+  }
+  usedMfaSteps.set(userId, step);
+}
 
 function base32Encode(value: Buffer): string {
   let bits = '';
@@ -50,13 +88,17 @@ export function totp(secret: string, now = Date.now()): string {
   return String(value).padStart(6, '0');
 }
 
-function validMfa(secret: string, supplied: string, now: number): boolean {
-  if (!/^\d{6}$/.test(supplied)) return false;
-  return [now - MFA_STEP_MS, now, now + MFA_STEP_MS].some((time) => {
+function matchMfaStep(secret: string, supplied: string, now: number): number | null {
+  if (!/^\d{6}$/.test(supplied)) return null;
+  const actual = Buffer.from(supplied);
+  let matchedStep: number | null = null;
+  for (const time of [now - MFA_STEP_MS, now, now + MFA_STEP_MS]) {
     const expected = Buffer.from(totp(secret, time));
-    const actual = Buffer.from(supplied);
-    return timingSafeEqual(expected, actual);
-  });
+    if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
+      matchedStep = Math.floor(time / MFA_STEP_MS);
+    }
+  }
+  return matchedStep;
 }
 
 function audit(db: Database.Database, operator: string, action: string, target: string, detail: Record<string, unknown>): void {
@@ -132,14 +174,15 @@ export function loginAdmin(
   } catch {
     secret = null;
   }
-  if (!user || !secret || sha256Hex(input.token) !== user.token_hash || !validMfa(secret, input.mfaCode, now)) {
-    const current = failedLogins.get(key);
-    failedLogins.set(key, {
-      count: current && current.resetAt > now ? current.count + 1 : 1,
-      resetAt: current && current.resetAt > now ? current.resetAt : now + 5 * 60_000,
-    });
+  const tokenOk = Boolean(user && safeEqualUtf8(sha256Hex(input.token), user.token_hash));
+  const matchedStep = user && secret ? matchMfaStep(secret, input.mfaCode, now) : null;
+  const lastStep = user ? usedMfaSteps.get(user.id) : undefined;
+  const mfaOk = matchedStep !== null && (lastStep === undefined || matchedStep > lastStep);
+  if (!user || !secret || !tokenOk || !mfaOk) {
+    recordFailedLogin(key, now);
     throw new HttpError(401, 'ADMIN_UNAUTHORIZED', 'administrator credentials or MFA code are invalid');
   }
+  recordUsedMfaStep(user.id, matchedStep!);
   failedLogins.delete(key);
   const token = `ads_${randomBytes(32).toString('base64url')}`;
   const expiresAt = now + SESSION_TTL_MS;

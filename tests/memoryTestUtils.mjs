@@ -183,7 +183,18 @@ export async function createSqliteStore() {
     db,
     store,
     userDataPath,
-    cleanup: () => fs.rmSync(userDataPath, { recursive: true, force: true }),
+    cleanup: () => {
+      try {
+        db.close();
+      } catch {
+        // Ignore if caller already closed the database.
+      }
+      try {
+        fs.rmSync(userDataPath, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup for Windows CI file-handle / Defender tolerance.
+      }
+    },
   };
 }
 

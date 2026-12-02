@@ -197,6 +197,11 @@ export class SqliteRolloutStore implements RolloutStore {
       .run(status, error, now, jobId, hostId, wave);
   }
 
+  async resetFailedPreflightHosts(jobId: string, now: number): Promise<number> {
+    return this.db.prepare(`UPDATE rollout_hosts SET status = 'pending', error = NULL, updated_at = ?
+      WHERE job_id = ? AND status = 'failed'`).run(now, jobId).changes;
+  }
+
   async retryFailed(jobId: string): Promise<number> {
     return this.db.prepare(`UPDATE rollout_items SET status = 'pending', lease_owner = NULL,
       lease_expires_at = NULL, finished_at = NULL, outcome = NULL, error = NULL

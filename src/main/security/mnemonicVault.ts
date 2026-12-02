@@ -31,6 +31,13 @@ export interface MnemonicVaultBackend {
 
 let customBackendForTests: MnemonicVaultBackend | null = null;
 let cachedElectronSafeStorage: MnemonicVaultBackend | null | undefined = undefined;
+/**
+ * Process-local negative cache for legacy `enc:v1:` ciphertexts whose
+ * decryption failed during startup migration or best-effort background scans
+ * (e.g. outbound DLP). Prevents repeated `safeStorage.decryptString` calls
+ * from triggering recurring macOS Keychain prompts on every outbound check.
+ */
+const undecryptableLegacyCiphertexts = new Set<string>();
 
 function getElectronSafeStorage(): MnemonicVaultBackend | null {
   if (customBackendForTests) {
@@ -61,6 +68,7 @@ function getElectronSafeStorage(): MnemonicVaultBackend | null {
 /** Override safeStorage backend in unit tests; pass `null` to restore default. */
 export function setMnemonicVaultBackendForTests(backend: MnemonicVaultBackend | null): void {
   customBackendForTests = backend;
+  undecryptableLegacyCiphertexts.clear();
 }
 
 export function isEncryptedMnemonic(value: string | null | undefined): boolean {
@@ -120,7 +128,9 @@ export function decryptMnemonicAtRest(stored: string): string {
   const payload = value.slice(MNEMONIC_ENC_PREFIX.length);
   const buffer = Buffer.from(payload, 'base64');
   try {
-    return ss.decryptString(buffer);
+    const decrypted = ss.decryptString(buffer);
+    undecryptableLegacyCiphertexts.delete(value);
+    return decrypted;
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     if (/decryption is not available/i.test(msg)) {
@@ -133,14 +143,22 @@ export function decryptMnemonicAtRest(stored: string): string {
 /**
  * Best-effort variant for non-fatal background scanning (e.g. secret egress
  * fingerprint registration). Returns null if a row cannot be decrypted.
+ * Caches undecryptable legacy `enc:v1:` ciphertexts in-memory so subsequent
+ * background scans do not re-invoke OS `safeStorage` / Keychain prompts.
  */
 export function tryDecryptMnemonicAtRest(stored: string | null | undefined): string | null {
   const value = String(stored ?? '').trim();
   if (!value) return null;
+  if (isEncryptedMnemonic(value) && undecryptableLegacyCiphertexts.has(value)) {
+    return null;
+  }
   try {
     const plain = decryptMnemonicAtRest(value).trim();
     return plain || null;
   } catch {
+    if (isEncryptedMnemonic(value)) {
+      undecryptableLegacyCiphertexts.add(value);
+    }
     return null;
   }
 }
@@ -210,6 +228,12 @@ export function migrateEncryptedMnemonicsToPlaintext(
   }
 
   if (!isMnemonicEncryptionAvailable()) {
+    for (const item of encryptedWalletRows) {
+      undecryptableLegacyCiphertexts.add(item.raw.trim());
+    }
+    for (const item of encryptedIdentityRows) {
+      undecryptableLegacyCiphertexts.add(item.raw.trim());
+    }
     return {
       decryptedWallets: 0,
       decryptedUserIdentity: 0,
@@ -233,9 +257,11 @@ export function migrateEncryptedMnemonicsToPlaintext(
         if (plain && !isEncryptedMnemonic(plain)) {
           pendingWalletUpdates.push({ id: item.id, plain });
         } else {
+          undecryptableLegacyCiphertexts.add(item.raw.trim());
           failedWallets += 1;
         }
       } catch {
+        undecryptableLegacyCiphertexts.add(item.raw.trim());
         failedWallets += 1;
       }
     }
@@ -282,9 +308,11 @@ export function migrateEncryptedMnemonicsToPlaintext(
         db.run('UPDATE user_identity SET mnemonic = ? WHERE id = ?', [plain, item.id]);
         decryptedUserIdentity += 1;
       } else {
+        undecryptableLegacyCiphertexts.add(item.raw.trim());
         failedUserIdentity += 1;
       }
     } catch {
+      undecryptableLegacyCiphertexts.add(item.raw.trim());
       failedUserIdentity += 1;
     }
   }

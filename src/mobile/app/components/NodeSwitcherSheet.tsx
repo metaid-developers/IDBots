@@ -128,10 +128,11 @@ export function NodeSwitcherSheet(props: {
                 ? t('mobile.nodes.cloudLabel')
                 : [t('mobile.nodes.desktopLabel'), platformLabel(node.platform)].filter(Boolean).join(' · ');
 
+              const itemKey = node.id || node.kind;
               return (
                 <div
-                  key={node.id}
-                  data-testid={`node-switcher-item-${node.id}`}
+                  key={itemKey}
+                  data-testid={`node-switcher-item-${itemKey}`}
                   className={`rounded-xl border p-3 ${
                     isCurrent
                       ? 'border-[var(--accent-color,#D9A600)] bg-[var(--bg-secondary)]'
@@ -183,13 +184,13 @@ export function NodeSwitcherSheet(props: {
                       </span>
                       <button
                         type="button"
-                        data-testid={`node-switcher-select-${node.id}`}
+                        data-testid={`node-switcher-select-${itemKey}`}
                         onClick={() => {
                           if (isCurrent) {
                             props.onClose();
                             return;
                           }
-                          switchToNode(node.id);
+                          switchToNode(node.id || null);
                         }}
                         className="min-w-0 flex-1 text-left"
                       >

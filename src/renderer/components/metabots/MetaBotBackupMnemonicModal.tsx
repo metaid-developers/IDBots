@@ -40,6 +40,7 @@ export interface MetaBotBackupMnemonicModalProps {
 
 const MetaBotBackupMnemonicModal: React.FC<MetaBotBackupMnemonicModalProps> = ({ metabot, onClose }) => {
   const [mnemonic, setMnemonic] = useState<string>('');
+  const [walletPath, setWalletPath] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
   const [revealed, setRevealed] = useState<boolean>(false);
@@ -49,6 +50,7 @@ const MetaBotBackupMnemonicModal: React.FC<MetaBotBackupMnemonicModalProps> = ({
     let active = true;
     setLoading(true);
     setError('');
+    setWalletPath('');
     window.electron.idbots
       .getMetaBotMnemonic(metabot.id)
       .then((res) => {
@@ -58,6 +60,9 @@ const MetaBotBackupMnemonicModal: React.FC<MetaBotBackupMnemonicModalProps> = ({
           return;
         }
         setMnemonic(res.mnemonic);
+        if (typeof res.path === 'string' && res.path.trim()) {
+          setWalletPath(res.path.trim());
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -80,7 +85,7 @@ const MetaBotBackupMnemonicModal: React.FC<MetaBotBackupMnemonicModalProps> = ({
   }, [onClose]);
 
   const words = mnemonic.trim().split(/\s+/).filter(Boolean);
-  const derivationPath = (metabot as Metabot & { path?: string }).path || "m/44'/10001'/0'/0/0";
+  const derivationPath = walletPath || (metabot as Metabot & { path?: string }).path || "m/44'/10001'/0'/0/0";
 
   const handleCopy = () => {
     if (!mnemonic) return;

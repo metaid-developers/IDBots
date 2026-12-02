@@ -27,9 +27,13 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 final class AppUpdateManager {
     private static final String MANIFEST_URL = "https://idbots.ai/update.json";
@@ -40,15 +44,19 @@ final class AppUpdateManager {
     private static final String KEY_DISMISSED_AT = "dismissed_at";
     private static final long CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
     private static final long DISMISS_INTERVAL_MS = 24L * 60L * 60L * 1000L;
+    private static final long PROGRESS_POST_THROTTLE_MS = 200L;
     private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
 
     private final Activity activity;
     private final SharedPreferences preferences;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean progressPostScheduled = new AtomicBoolean(false);
+    private volatile long lastProgressPostAtMs;
     private final Runnable progressUpdater = new Runnable() {
         @Override
         public void run() {
+            progressPostScheduled.set(false);
             updateProgress();
         }
     };
@@ -61,14 +69,15 @@ final class AppUpdateManager {
 
     private AppUpdateManifest pendingManifest;
     private AlertDialog dialog;
-    private UpdateCheckListener updateCheckListener;
-    private boolean resumed;
+    private final List<UpdateCheckListener> updateCheckListeners = new ArrayList<>();
+    private volatile boolean resumed;
+    private volatile boolean destroyed;
     private boolean checkInFlight;
     private boolean awaitingInstallPermission;
     private boolean downloadInFlight;
-    private boolean downloadCancelled;
-    private long directReceived;
-    private String lastError;
+    private volatile boolean downloadCancelled;
+    private volatile long directReceived;
+    private volatile String lastError;
 
     AppUpdateManager(Activity activity) {
         this.activity = activity;
@@ -90,19 +99,34 @@ final class AppUpdateManager {
     void onPause() {
         resumed = false;
         handler.removeCallbacks(progressUpdater);
-
+        progressPostScheduled.set(false);
     }
 
     void onDestroy() {
+        destroyed = true;
         resumed = false;
         downloadCancelled = true;
         handler.removeCallbacks(progressUpdater);
+        progressPostScheduled.set(false);
+        notifyCheckFailed("Activity destroyed");
         dismissDialog();
         executor.shutdownNow();
     }
 
     void checkNow(UpdateCheckListener listener) {
-        updateCheckListener = listener;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            checkNowOnMain(listener);
+        } else {
+            handler.post(() -> checkNowOnMain(listener));
+        }
+    }
+
+    private void checkNowOnMain(UpdateCheckListener listener) {
+        if (destroyed) {
+            if (listener != null) listener.onCheckFailed("Activity destroyed");
+            return;
+        }
+        if (listener != null) updateCheckListeners.add(listener);
         preferences.edit().remove(KEY_LAST_CHECK).remove(KEY_DISMISSED_VERSION).remove(KEY_DISMISSED_AT).apply();
         if (pendingManifest != null || downloadInFlight) {
             notifyUpdateAvailable();
@@ -112,51 +136,70 @@ final class AppUpdateManager {
     }
 
     private void notifyUpdateAvailable() {
-        if (updateCheckListener != null) updateCheckListener.onUpdateAvailable();
-        updateCheckListener = null;
+        if (updateCheckListeners.isEmpty()) return;
+        List<UpdateCheckListener> listeners = new ArrayList<>(updateCheckListeners);
+        updateCheckListeners.clear();
+        for (UpdateCheckListener listener : listeners) listener.onUpdateAvailable();
     }
 
     private void notifyUpToDate() {
-        if (updateCheckListener != null) updateCheckListener.onUpToDate();
-        updateCheckListener = null;
+        if (updateCheckListeners.isEmpty()) return;
+        List<UpdateCheckListener> listeners = new ArrayList<>(updateCheckListeners);
+        updateCheckListeners.clear();
+        for (UpdateCheckListener listener : listeners) listener.onUpToDate();
     }
 
     private void notifyCheckFailed(String message) {
-        if (updateCheckListener != null) updateCheckListener.onCheckFailed(message);
-        updateCheckListener = null;
+        if (updateCheckListeners.isEmpty()) return;
+        List<UpdateCheckListener> listeners = new ArrayList<>(updateCheckListeners);
+        updateCheckListeners.clear();
+        for (UpdateCheckListener listener : listeners) listener.onCheckFailed(message);
     }
 
     private void maybeCheckForUpdate() {
+        if (destroyed) {
+            notifyCheckFailed("Activity destroyed");
+            return;
+        }
         if (checkInFlight || downloadInFlight || pendingManifest != null) return;
         long now = System.currentTimeMillis();
         if (now - preferences.getLong(KEY_LAST_CHECK, 0) < CHECK_INTERVAL_MS) return;
         checkInFlight = true;
         preferences.edit().putLong(KEY_LAST_CHECK, now).apply();
-        executor.execute(() -> {
-            try {
-                AppUpdateManifest manifest = AppUpdateManifest.parse(fetchManifest());
-                handler.post(() -> {
-                    checkInFlight = false;
-                    if (!resumed) return;
-                    if (manifest == null || !manifest.isNewerThan(BuildConfig.VERSION_CODE)) {
-                        notifyUpToDate();
-                        return;
-                    }
-                    notifyUpdateAvailable();
-                    boolean dismissed = preferences.getInt(KEY_DISMISSED_VERSION, 0) == manifest.versionCode
-                        && now - preferences.getLong(KEY_DISMISSED_AT, 0) < DISMISS_INTERVAL_MS;
-                    if (dismissed && !manifest.isRequiredFor(BuildConfig.VERSION_CODE)) return;
-                    pendingManifest = manifest;
-                    showAvailableDialog();
-                });
-            } catch (Exception error) {
-                if (BuildConfig.DEBUG) Log.i("AppUpdate", "Background update check failed", error);
-                handler.post(() -> {
-                    checkInFlight = false;
-                    notifyCheckFailed(error.getMessage());
-                });
-            }
-        });
+        try {
+            executor.execute(() -> {
+                try {
+                    AppUpdateManifest manifest = AppUpdateManifest.parse(fetchManifest());
+                    handler.post(() -> {
+                        checkInFlight = false;
+                        if (destroyed) {
+                            notifyCheckFailed("Activity destroyed");
+                            return;
+                        }
+                        if (manifest == null || !manifest.isNewerThan(BuildConfig.VERSION_CODE)) {
+                            notifyUpToDate();
+                            return;
+                        }
+                        notifyUpdateAvailable();
+                        if (!resumed) return;
+                        boolean dismissed = preferences.getInt(KEY_DISMISSED_VERSION, 0) == manifest.versionCode
+                            && now - preferences.getLong(KEY_DISMISSED_AT, 0) < DISMISS_INTERVAL_MS;
+                        if (dismissed && !manifest.isRequiredFor(BuildConfig.VERSION_CODE)) return;
+                        pendingManifest = manifest;
+                        showAvailableDialog();
+                    });
+                } catch (Exception error) {
+                    if (BuildConfig.DEBUG) Log.i("AppUpdate", "Background update check failed", error);
+                    handler.post(() -> {
+                        checkInFlight = false;
+                        notifyCheckFailed(error.getMessage());
+                    });
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            checkInFlight = false;
+            notifyCheckFailed("Update check cancelled");
+        }
     }
 
     private String fetchManifest() throws Exception {
@@ -227,25 +270,32 @@ final class AppUpdateManager {
     }
 
     private void startDownload() {
-        if (pendingManifest == null || downloadInFlight) return;
+        if (destroyed || pendingManifest == null || downloadInFlight) return;
+        final AppUpdateManifest manifest = pendingManifest;
         dismissDialog();
         downloadInFlight = true;
         downloadCancelled = false;
         directReceived = 0;
         lastError = null;
+        lastProgressPostAtMs = 0L;
         try {
-            File file = updateFile(pendingManifest);
+            File file = updateFile(manifest);
             File partial = new File(file.getPath() + ".download");
             if (file.exists() && !file.delete()) throw new IOException("Unable to replace the previous APK");
             if (partial.exists() && !partial.delete()) throw new IOException("Unable to replace the partial APK");
-            preferences.edit().putString(KEY_MANIFEST, pendingManifest.sourceJson).apply();
+            preferences.edit().putString(KEY_MANIFEST, manifest.sourceJson).apply();
             showProgressDialog();
             executor.execute(() -> {
                 try {
-                    AppUpdateDownloader.download(URI.create(pendingManifest.url), file, pendingManifest.size, downloaded -> {
+                    AppUpdateDownloader.download(URI.create(manifest.url), file, manifest.size, downloaded -> {
                         if (downloadCancelled) throw new IOException("Download cancelled");
                         directReceived = downloaded;
-                        handler.post(progressUpdater);
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgressPostAtMs >= PROGRESS_POST_THROTTLE_MS
+                            && progressPostScheduled.compareAndSet(false, true)) {
+                            lastProgressPostAtMs = now;
+                            handler.post(progressUpdater);
+                        }
                     });
                     handler.post(() -> onDownloadComplete(true));
                 } catch (Exception error) {
@@ -279,6 +329,7 @@ final class AppUpdateManager {
 
     private void startProgressUpdates() {
         handler.removeCallbacks(progressUpdater);
+        progressPostScheduled.set(true);
         handler.post(progressUpdater);
     }
 
@@ -297,6 +348,7 @@ final class AppUpdateManager {
                 ? getString(R.string.update_download_progress, progress / 10, size)
                 : getString(R.string.update_downloading_size, size));
         }
+        handler.removeCallbacks(progressUpdater);
         handler.postDelayed(progressUpdater, 750);
     }
 
@@ -329,30 +381,36 @@ final class AppUpdateManager {
         if (pendingManifest == null) return;
         downloadInFlight = false;
         handler.removeCallbacks(progressUpdater);
+        progressPostScheduled.set(false);
         verifyDownloadedApk(launchWhenReady);
     }
 
     private void verifyDownloadedApk(boolean launchWhenReady) {
         AppUpdateManifest manifest = pendingManifest;
-        executor.execute(() -> {
-            try {
-                AppUpdateVerifier.verifyPackage(activity, updateFile(manifest), manifest);
-                handler.post(() -> {
-                    if (!resumed || pendingManifest != manifest) return;
-                    if (launchWhenReady) launchInstall();
-                    else showReadyDialog();
-                });
-            } catch (Exception error) {
-                Log.w("AppUpdate", "Downloaded APK verification failed", error);
-                lastError = error.getMessage();
-                handler.post(() -> {
-                    if (pendingManifest != manifest) return;
-                    updateFile(manifest).delete();
-                    clearDownloadState();
-                    showDownloadError();
-                });
-            }
-        });
+        if (manifest == null || destroyed) return;
+        try {
+            executor.execute(() -> {
+                try {
+                    AppUpdateVerifier.verifyPackage(activity, updateFile(manifest), manifest);
+                    handler.post(() -> {
+                        if (!resumed || pendingManifest != manifest) return;
+                        if (launchWhenReady) launchInstall();
+                        else showReadyDialog();
+                    });
+                } catch (Exception error) {
+                    Log.w("AppUpdate", "Downloaded APK verification failed", error);
+                    lastError = error.getMessage();
+                    handler.post(() -> {
+                        if (pendingManifest != manifest) return;
+                        updateFile(manifest).delete();
+                        clearDownloadState();
+                        showDownloadError();
+                    });
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Activity destroyed while scheduling verification.
+        }
     }
 
     private void showReadyDialog() {

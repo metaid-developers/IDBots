@@ -120,6 +120,9 @@ export class RolloutManager {
   async startJob(id: string): Promise<void> {
     const view = await this.requireJob(id);
     if (view.job.status !== 'paused') throw new Error(`cannot start rollout in ${view.job.status}`);
+    // Clear failed host preflight rows so a resumed job re-checks hosts after
+    // operators remediate the image/agent issue instead of looping back to paused.
+    await this.store.resetFailedPreflightHosts(id, Date.now());
     await this.setStatus(id, 'running', null, 'rollout.start');
   }
 
@@ -138,9 +141,11 @@ export class RolloutManager {
   async retryFailed(id: string): Promise<number> {
     const view = await this.requireJob(id);
     if (view.job.status !== 'paused') throw new Error('pause the rollout before retrying failed items');
+    const now = Date.now();
+    await this.store.resetFailedPreflightHosts(id, now);
     const count = await this.store.retryFailed(id);
     this.app.db.prepare('INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)')
-      .run(Date.now(), `admin:${view.job.operator}`, 'rollout.retry', id, JSON.stringify({ count }));
+      .run(now, `admin:${view.job.operator}`, 'rollout.retry', id, JSON.stringify({ count }));
     return count;
   }
 
@@ -194,7 +199,7 @@ export class RolloutManager {
       if (host.status === 'ready') continue;
       if (host.status === 'failed') {
         await this.pause(jobId, `image preflight failed on ${host.hostId}: ${host.error ?? 'unknown error'}`);
-        continue;
+        return;
       }
       try {
         await this.preflightImage(host.hostId, release.tenant_image);
@@ -203,6 +208,7 @@ export class RolloutManager {
         const detail = err instanceof Error ? err.message : String(err);
         await this.store.markPreflightHost(jobId, host.hostId, view.job.currentWave, 'failed', detail, Date.now());
         await this.pause(jobId, `image preflight failed on ${host.hostId}: ${detail}`);
+        return;
       }
     }
   }

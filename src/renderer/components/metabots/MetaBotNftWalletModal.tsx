@@ -1190,16 +1190,19 @@ const NftTransferSubView: React.FC<{
   const [toAddress, setToAddress] = useState('');
   const [feeRate, setFeeRate] = useState<number>(1);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
   const [txId, setTxId] = useState('');
 
   const handleSubmit = async () => {
+    if (submittingRef.current) return;
     setError('');
     const check = validateNftTransferDraft({ toAddress });
     if (!check.valid) {
       setError(i18nService.t(check.errorKey));
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const payload = buildNftTransferPayload({
@@ -1224,6 +1227,7 @@ const NftTransferSubView: React.FC<{
     } catch (err) {
       setError(err instanceof Error ? err.message : i18nService.t('transferFailed'));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -1360,6 +1364,7 @@ const Mrc721SellSubView: React.FC<{
   const [buyerAddress, setBuyerAddress] = useState('');
   const [localBots, setLocalBots] = useState<Array<{ id: number; name: string; mvc_address: string }>>([]);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
   const [listingJson, setListingJson] = useState('');
 
@@ -1386,6 +1391,7 @@ const Mrc721SellSubView: React.FC<{
   }, [metabot.id]);
 
   const handleCreateListing = async () => {
+    if (submittingRef.current) return;
     setError('');
     const parsedPrice = Number(priceSats.trim());
     const check = validateMrc721SellDraft({ priceSats: parsedPrice, buyerAddress });
@@ -1393,6 +1399,7 @@ const Mrc721SellSubView: React.FC<{
       setError(i18nService.t(check.errorKey));
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await window.electron.idbots.sellMrc721Listing({
@@ -1409,6 +1416,7 @@ const Mrc721SellSubView: React.FC<{
     } catch (err) {
       setError(err instanceof Error ? err.message : i18nService.t('metabotNftSellFailed'));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -1572,6 +1580,7 @@ const Mrc721BuySubView: React.FC<{
   const [listingText, setListingText] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [buying, setBuying] = useState(false);
+  const buyingRef = useRef(false);
   const [error, setError] = useState('');
   const [verifiedListing, setVerifiedListing] = useState<Mrc721ListingSummary | null>(null);
   const [buyResult, setBuyResult] = useState<Mrc721BuyResult | null>(null);
@@ -1614,7 +1623,8 @@ const Mrc721BuySubView: React.FC<{
   };
 
   const handleBuy = async () => {
-    if (!verifiedListing || buyerMismatch) return;
+    if (buyingRef.current || !verifiedListing || buyerMismatch) return;
+    buyingRef.current = true;
     setError('');
     setBuying(true);
     try {
@@ -1630,6 +1640,7 @@ const Mrc721BuySubView: React.FC<{
     } catch (err) {
       setError(err instanceof Error ? err.message : i18nService.t('metabotNftBuyFailed'));
     } finally {
+      buyingRef.current = false;
       setBuying(false);
     }
   };

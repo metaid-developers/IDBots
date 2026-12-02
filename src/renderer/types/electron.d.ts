@@ -2431,7 +2431,7 @@ interface IElectronAPI {
       };
       error?: string;
     }>;
-    getMetaBotMnemonic: (metabotId: number) => Promise<{ success: boolean; mnemonic?: string; error?: string }>;
+    getMetaBotMnemonic: (metabotId: number) => Promise<{ success: boolean; mnemonic?: string; path?: string; error?: string }>;
     deleteMetaBot: (metabotId: number) => Promise<{ success: boolean; error?: string }>;
     syncMetaBot: (metabotId: number) => Promise<{
       success: boolean;

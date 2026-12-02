@@ -36,6 +36,11 @@ export function isDesktopNodeId(nodeId: string | null | undefined): boolean {
   return typeof nodeId === 'string' && nodeId.startsWith('d_');
 }
 
+/** Control plane accepts `t_` (cloud tenant) and `d_` (desktop) in `?node=`; omit for default cloud. */
+export function isRoutableNodeId(nodeId: string | null | undefined): nodeId is string {
+  return typeof nodeId === 'string' && (nodeId.startsWith('t_') || nodeId.startsWith('d_'));
+}
+
 /**
  * Appends `?node=<nodeId>` to an in-app route (e.g. `/app/`, `/app/notifications`)
  * without disturbing existing query parameters. When `nodeId` is null, returns
@@ -138,11 +143,12 @@ export function createNodeScopedStorage(
  * node.
  */
 export function switchToNode(
-  nodeId: string,
+  nodeId: string | null,
   options?: { navigate?: (url: string) => void; storage?: Storage | null },
 ): void {
-  writeLastSelectedNodeId(nodeId, options?.storage);
-  const targetUrl = buildNodeAppUrl(nodeId);
+  const routable = isRoutableNodeId(nodeId) ? nodeId : null;
+  writeLastSelectedNodeId(routable, options?.storage);
+  const targetUrl = buildNodeAppUrl(routable);
   if (options?.navigate) {
     options.navigate(targetUrl);
     return;

@@ -573,7 +573,7 @@ export class AgentGameRuntime extends EventEmitter {
       if (err instanceof AdapterError) {
         this.markStatus(sessionId, 'paused', mkError(err.code, err.message, this.now));
       } else {
-        this.markStatus(sessionId, 'error', mkError(err.code, errMsg(err), this.now));
+        this.markStatus(sessionId, 'error', mkError(errorCodeOf(err) ?? 'internal_error', errMsg(err), this.now));
       }
     } finally {
       this.busy.delete(sessionId);

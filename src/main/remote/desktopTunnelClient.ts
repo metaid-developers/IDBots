@@ -19,7 +19,10 @@ import {
   attachGatewayCoreToTunnelSocket,
   type DesktopTunnelSessionHandle,
 } from '../gateway/tunnelAdapter';
-import type { DesktopPlatform } from '../gateway/tunnelProtocol';
+import {
+  TUNNEL_MAX_TEXT_FRAME_BYTES,
+  type DesktopPlatform,
+} from '../gateway/tunnelProtocol';
 import type { GatewayCapabilities } from '../gateway/protocol';
 import type { GatewayPaths } from '../gateway/restrictions';
 import type { ReadinessState } from '../gateway/readiness';
@@ -68,12 +71,18 @@ export interface DesktopTunnelClientOptions {
   fetchImpl?: typeof fetch;
   /** Injectable WebSocket constructor (defaults to `ws`). */
   WebSocketCtor?: typeof WebSocket;
+  /** Override client-side keepalive ping interval (ms). Default 25_000. */
+  pingIntervalMs?: number;
+  /** Override client-side inactivity timeout (ms) before declaring tunnel dead. Default 75_000. */
+  inactivityTimeoutMs?: number;
   onSnapshotChange?: (snapshot: DesktopTunnelClientSnapshot) => void;
 }
 
 const DEFAULT_BACKOFF_SCHEDULE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 const TICKET_TIMEOUT_MS = 15_000;
 const WS_HANDSHAKE_TIMEOUT_MS = 15_000;
+const DEFAULT_CLIENT_PING_INTERVAL_MS = 25_000;
+const DEFAULT_CLIENT_INACTIVITY_TIMEOUT_MS = 75_000;
 
 interface TicketResponse {
   relayUrl: string;
@@ -93,11 +102,14 @@ export class DesktopTunnelClient {
   private readonly jitterFraction: number;
   private readonly fetchImpl: typeof fetch;
   private readonly WebSocketCtor: typeof WebSocket;
+  private readonly pingIntervalMs: number;
+  private readonly inactivityTimeoutMs: number;
 
   private core: GatewayCore | null = null;
   private ws: WebSocket | null = null;
   private session: DesktopTunnelSessionHandle | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private connectAbort: AbortController | null = null;
 
   private running = false;
@@ -123,6 +135,8 @@ export class DesktopTunnelClient {
     this.jitterFraction = options.jitterFraction ?? 0.15;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.WebSocketCtor = options.WebSocketCtor ?? WebSocket;
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_CLIENT_PING_INTERVAL_MS;
+    this.inactivityTimeoutMs = options.inactivityTimeoutMs ?? DEFAULT_CLIENT_INACTIVITY_TIMEOUT_MS;
   }
 
   getSnapshot(): DesktopTunnelClientSnapshot {
@@ -255,7 +269,15 @@ export class DesktopTunnelClient {
     this.stop(reason);
   }
 
+  private clearWatchdog(): void {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
   private teardownActiveSocket(reason?: string): void {
+    this.clearWatchdog();
     const sess = this.session;
     const sock = this.ws;
     this.session = null;
@@ -427,13 +449,23 @@ export class DesktopTunnelClient {
 
     const ws = new this.WebSocketCtor(wsUrl, {
       handshakeTimeout: WS_HANDSHAKE_TIMEOUT_MS,
+      maxPayload: TUNNEL_MAX_TEXT_FRAME_BYTES,
     });
     this.ws = ws;
+
+    let lastActivityAt = Date.now();
+    const markActivity = () => {
+      lastActivityAt = Date.now();
+    };
+    ws.on('message', markActivity);
+    ws.on('ping', markActivity);
+    ws.on('pong', markActivity);
 
     let handledClose = false;
     const onDisconnect = (code: number, reason: string) => {
       if (handledClose) return;
       handledClose = true;
+      this.clearWatchdog();
       if (this.ws === ws) this.ws = null;
       this.session = null;
 
@@ -504,9 +536,50 @@ export class DesktopTunnelClient {
       );
       this.session = session;
 
+      lastActivityAt = Date.now();
+      this.clearWatchdog();
+      const checkIntervalMs = Math.max(
+        25,
+        Math.min(this.pingIntervalMs, Math.floor(this.inactivityTimeoutMs / 2)),
+      );
+      this.watchdogTimer = setInterval(() => {
+        if (handledClose || !this.running || this.disposed || epoch !== this.connectEpoch || this.ws !== ws) {
+          this.clearWatchdog();
+          return;
+        }
+        const idleMs = Date.now() - lastActivityAt;
+        if (idleMs >= this.inactivityTimeoutMs) {
+          this.log('warn', 'tunnel inactivity timeout; terminating stale socket', {
+            nodeId: this.opts.nodeId,
+            idleMs,
+            timeoutMs: this.inactivityTimeoutMs,
+          });
+          try {
+            ws.terminate();
+          } catch {
+            try {
+              ws.close(1006, 'inactivity timeout');
+            } catch {
+              // Ignore.
+            }
+          }
+          onDisconnect(1006, 'Tunnel inactivity timeout');
+          return;
+        }
+        if (idleMs >= this.pingIntervalMs && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.ping();
+          } catch {
+            // Close/error event or next inactivity tick will trigger reconnect.
+          }
+        }
+      }, checkIntervalMs);
+      this.watchdogTimer.unref?.();
+
       session.ready
         .then(() => {
           if (!this.running || this.disposed || epoch !== this.connectEpoch) return;
+          lastActivityAt = Date.now();
           this.attempt = 0;
           this.log('info', 'desktop tunnel online', { nodeId: this.opts.nodeId });
           this.updateSnapshot({

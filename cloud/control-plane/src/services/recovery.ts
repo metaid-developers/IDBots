@@ -52,11 +52,21 @@ export async function recoverTenant(
   if (tenant.status === 'provisioning') {
     const existing = await findContainerId(app, tenant.container_name);
     if (existing) {
+      try {
+        // Ensure a created/exited container is actually started (304 = already running).
+        await app.docker.startContainer(existing);
+      } catch (err) {
+        const message = `recovery start failed: ${err instanceof Error ? err.message : String(err)}`;
+        markFailed(app, tenant.id, message);
+        auditSystem(app, 'tenant.recovery.failed', tenant.id, { detail: message });
+        await sendAlert(app.config, `tenant ${tenant.id}: ${message}`);
+        return 'failed';
+      }
       app.db
         .prepare("UPDATE tenants SET status = 'booting', updated_at = ? WHERE id = ?")
         .run(Date.now(), tenant.id);
       auditSystem(app, 'tenant.recovery.booting', tenant.id, {
-        reason: 'container exists; poller resumes readiness',
+        reason: 'container exists and started; poller resumes readiness',
       });
       return 'booting';
     }

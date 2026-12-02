@@ -275,11 +275,11 @@ export default function MobileApp(): JSX.Element {
   const openNotification = useCallback(async (item: AgentNotification): Promise<boolean> => {
     if (item.readAt === null) await getMobileElectron().notification.markRead([item.eventId]);
     setNotificationCenterOpen(false);
-    window.history.pushState({ mobileDeepLink: true }, '', notificationTargetPath(item.target));
+    window.history.pushState({ mobileDeepLink: true }, '', buildMobileAppPath(notificationTargetPath(item.target)));
     const opened = await openNotificationTarget(item.target);
     if (!opened) {
       setNotificationCenterOpen(true);
-      window.history.replaceState({ notificationCenter: true }, '', notificationCenterPath(item.eventId));
+      window.history.replaceState({ notificationCenter: true }, '', buildMobileAppPath(notificationCenterPath(item.eventId)));
     }
     return opened;
   }, [openNotificationTarget]);
@@ -324,7 +324,7 @@ export default function MobileApp(): JSX.Element {
   const pendingNativeEventRef = useRef<string | null>(null);
   useEffect(() => getNativeAdapter().onPushNotificationOpen((eventId) => {
     pendingNativeEventRef.current = eventId;
-    window.history.pushState({ notificationDeepLink: true }, '', notificationCenterPath(eventId));
+    window.history.pushState({ notificationDeepLink: true }, '', buildMobileAppPath(notificationCenterPath(eventId)));
     if (chat.isReady) {
       pendingNativeEventRef.current = null;
       void handleRoute({ kind: 'notification', eventId });
@@ -352,7 +352,7 @@ export default function MobileApp(): JSX.Element {
   }, [handleRoute]);
 
   const openNotificationCenter = useCallback(() => {
-    if (!notificationCenterOpen) window.history.pushState({ notificationCenter: true }, '', notificationCenterPath());
+    if (!notificationCenterOpen) window.history.pushState({ notificationCenter: true }, '', buildMobileAppPath(notificationCenterPath()));
     setNotificationCenterOpen(true);
   }, [notificationCenterOpen]);
   const closeNotificationCenter = useCallback(() => {
