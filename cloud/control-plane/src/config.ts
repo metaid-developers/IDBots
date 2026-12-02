@@ -165,15 +165,27 @@ export function parsePushConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig['pus
 
 const FAKE_SMS_ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-function defaultLoginBundleDir(): string {
-  const repoRootBundle = path.resolve(PACKAGE_ROOT, '..', '..', 'dist-mobile-login');
+export function resolveDefaultLoginBundleDir(packageRoot: string = PACKAGE_ROOT): string {
+  const packagedBundle = path.join(packageRoot, 'dist-mobile-login');
+  if (fs.existsSync(packagedBundle)) {
+    return packagedBundle;
+  }
+  const repoRootBundle = path.resolve(packageRoot, '..', '..', 'dist-mobile-login');
   if (fs.existsSync(repoRootBundle)) {
     return repoRootBundle;
   }
-  return path.join(PACKAGE_ROOT, 'static-login');
+  return path.join(packageRoot, 'static-login');
+}
+
+function defaultLoginBundleDir(): string {
+  return resolveDefaultLoginBundleDir(PACKAGE_ROOT);
 }
 
 function defaultMobileAppBundleDir(): string | null {
+  const packagedBundle = path.join(PACKAGE_ROOT, 'dist-mobile');
+  if (fs.existsSync(packagedBundle)) {
+    return packagedBundle;
+  }
   const repoRootBundle = path.resolve(PACKAGE_ROOT, '..', '..', 'dist-mobile');
   if (fs.existsSync(repoRootBundle)) {
     return repoRootBundle;

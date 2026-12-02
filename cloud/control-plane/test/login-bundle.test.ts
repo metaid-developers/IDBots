@@ -122,6 +122,22 @@ describe('login bundle (REQ-B-19)', () => {
     const icon = await fetch(`${cpBase}/icon-192.png`, { headers: { Cookie: cookie }, redirect: 'manual' });
     assert.equal(icon.status, 200);
     assert.equal(icon.headers.get('cache-control'), 'public, max-age=86400');
+
+    // HEAD support on /health, /favicon.ico, login assets, and /terms without Origin header.
+    const headHealth = await fetch(`${cpBase}/health`, { method: 'HEAD' });
+    assert.equal(headHealth.status, 200);
+    assert.equal(await headHealth.text(), '');
+
+    const headFav = await fetch(`${cpBase}/favicon.ico`, { method: 'HEAD', headers: { Cookie: cookie }, redirect: 'manual' });
+    assert.equal(headFav.status, 200);
+    assert.equal(headFav.headers.get('content-type'), 'image/png');
+    assert.equal(headFav.headers.get('content-length'), String('png-icon-bytes'.length));
+    assert.equal(await headFav.text(), '');
+
+    const headAsset = await fetch(`${cpBase}/assets/app.fake123.js`, { method: 'HEAD' });
+    assert.equal(headAsset.status, 200);
+    assert.equal(headAsset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.equal(await headAsset.text(), '');
   });
 
   test('a non-ready tenant still gets the bundle (the JS shows preparing)', async () => {

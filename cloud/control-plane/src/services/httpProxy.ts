@@ -81,6 +81,13 @@ async function streamToRes(
   headers: Record<string, string>,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (err !== undefined) reject(err);
+      else resolve();
+    };
     const upstreamReq = http.request(target, { method, headers }, (upstreamRes) => {
       const out: Record<string, string> = {};
       for (const name of PASS_HEADERS) {
@@ -90,17 +97,25 @@ async function streamToRes(
         }
       }
       reqCtx.res.writeHead(upstreamRes.statusCode ?? 502, out);
+      if (reqCtx.method === 'HEAD') {
+        reqCtx.res.end();
+        upstreamRes.resume();
+        upstreamRes.destroy();
+        finish();
+        return;
+      }
       upstreamRes.pipe(reqCtx.res);
-      upstreamRes.on('end', () => resolve());
-      upstreamRes.on('error', reject);
+      upstreamRes.on('end', () => finish());
+      upstreamRes.on('error', (err) => finish(err));
     });
     upstreamReq.on('error', (err) => {
+      if (settled) return;
       if (!reqCtx.res.headersSent) {
         writeError(reqCtx.res, 502, 'UPSTREAM_ERROR', 'tenant connection failed');
       } else {
         reqCtx.res.end();
       }
-      reject(err);
+      finish(err);
     });
     upstreamReq.end();
   });
@@ -215,6 +230,10 @@ function serveStaticMobileAppBundle(app: AppContext, reqCtx: RequestCtx, rest: s
     'Cache-Control': cacheControl,
     ETag: etag,
   });
+  if (reqCtx.method === 'HEAD') {
+    reqCtx.res.end();
+    return;
+  }
   fs.createReadStream(file).pipe(reqCtx.res);
 }
 
@@ -525,5 +544,6 @@ export const proxyRoutes: Route[] = [
   { method: 'GET', path: '/files/:token', auth: true, handler: proxyFile },
   { method: 'POST', path: '/upload', auth: true, raw: true, handler: proxyUpload },
   { method: 'GET', path: '/app/*', handler: proxyApp },
+  { method: 'HEAD', path: '/app/*', handler: proxyApp },
   { method: 'GET', path: '/pages/*', handler: proxyPages },
 ];

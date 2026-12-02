@@ -54,7 +54,7 @@ export type RouteHandler = (
 ) => Promise<void>;
 
 export interface Route {
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
   /** Requires a valid idb_session cookie; loads the user onto reqCtx state. */
   auth?: boolean;
