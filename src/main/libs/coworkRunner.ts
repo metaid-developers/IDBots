@@ -114,7 +114,7 @@ import {
   parseFollowUpDeclaration,
   resolveFollowUpAction,
 } from '../cerebellum/sessionFollowUpGate';
-import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
+import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
 // §9 session-level visibility for a fallback-brain turn (see the module doc):
 // the runner records WHICH rung is serving the turn and clears it at settle;
 // route selection itself is untouched.
@@ -10316,7 +10316,8 @@ export class CoworkRunner extends EventEmitter {
       autoApproveTools?: string[];
       /** Initial effort override from the persisted global default. */
       effortOverride?: string | null;
-    } = {}
+    } = {},
+    hooks?: { onTurnStarted?: () => void }
   ): Promise<void> {
     this.stoppedSessions.delete(sessionId);
     const session = this.store.getSession(sessionId);
@@ -10453,6 +10454,8 @@ export class CoworkRunner extends EventEmitter {
     };
     this.activeSessions.set(sessionId, activeSession);
     try {
+      this.markCrossSessionTurnRunning(sessionId);
+      hooks?.onTurnStarted?.();
       if (systemPromptChanged) {
         // Same attribution as continueSession's reset: the next turn's miss must
         // be labeled 'system_prompt_changed', not 'unknown'.
@@ -10540,7 +10543,12 @@ export class CoworkRunner extends EventEmitter {
     }
   }
 
-  async continueSession(sessionId: string, prompt: string, options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean } = {}): Promise<void> {
+  async continueSession(
+    sessionId: string,
+    prompt: string,
+    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean } = {},
+    hooks?: { onTurnStarted?: () => void }
+  ): Promise<void> {
     this.stoppedSessions.delete(sessionId);
 
     // Apply mid-session permission mode change if requested.
@@ -10568,7 +10576,7 @@ export class CoworkRunner extends EventEmitter {
         permissionMode: options.permissionMode,
         ...(options.imTrust ? { imTrust: options.imTrust } : {}),
         autoApproveTools: getPersistedAutoApproveTools(),
-      });
+      }, hooks);
       return;
     }
     // Per-turn owner flag: owner submissions mark it true; machine flows
@@ -10636,6 +10644,8 @@ export class CoworkRunner extends EventEmitter {
     }
 
     try {
+      this.markCrossSessionTurnRunning(sessionId);
+      hooks?.onTurnStarted?.();
       // Use provided systemPrompt (e.g. with updated skill routing) or fall back to session's stored one.
       // Always prepend workspace safety prompt so folder boundary rules are enforced at prompt level.
       const baseSystemPrompt = options.systemPrompt ?? persistedSystemPrompt;
@@ -11993,10 +12003,23 @@ export class CoworkRunner extends EventEmitter {
   // immediately.
 
   private static readonly PROVIDER_QUOTA_REPROBE_AFTER_MS = 10 * 60 * 1000;
+  private static readonly ROUTE_UPSTREAM_UNAVAILABLE_REPROBE_AFTER_MS = 5 * 60 * 1000;
 
   private readonly providerQuotaExhausted = new Map<string, { sinceMs: number; lastProbeAt: number }>();
   /** Sessions already notified about a given exhaustion period — one bypass notice per period per session. */
   private readonly quotaBypassNoticeBySession = new Map<string, { provider: string; sinceMs: number }>();
+  /**
+   * Short-lived outage memory for routes that failed the full step-level retry
+   * ladder with HTTP 503 `upstream_unavailable` ("no upstream provider available").
+   * Keyed by canonical `(provider, model)` so a dead model on a shared relay
+   * (e.g. deepseek-4.1-flash returning 503 while glm-5.3-flash on the same relay
+   * is healthy) is bypassed immediately for subsequent turns instead of stalling
+   * every message for minutes. Re-probes automatically after
+   * ROUTE_UPSTREAM_UNAVAILABLE_REPROBE_AFTER_MS, or clears immediately on any
+   * completed turn served by that route.
+   */
+  private readonly routeUpstreamUnavailable = new Map<string, { sinceMs: number; lastProbeAt: number }>();
+  private readonly upstreamUnavailableBypassNoticeBySession = new Map<string, { routeKey: string; sinceMs: number }>();
 
   /**
    * Live per-session "this turn is NOT on the primary brain" markers (§9
@@ -12100,6 +12123,71 @@ export class CoworkRunner extends EventEmitter {
     }
     const rescue = this.resolveCurrentDefaultDshRoute(sessionId, deadRoute);
     if (rescue.route && !this.isQuotaDeadAlternative(rescue.route)) {
+      return rescue.source === 'system-rescue'
+        ? { route: rescue.route, targetZh: '系统兜底模型', targetEn: 'the system rescue model', rung: 'system-rescue' }
+        : { route: rescue.route, targetZh: '当前默认模型', targetEn: 'the current default model', rung: 'current-default' };
+    }
+    return null;
+  }
+
+  private routeOutageKey(provider: string, model: string): string {
+    const canonicalProvider = isFreeQuotaProvider(provider) ? 'idbots' : provider.trim().toLowerCase();
+    return `${canonicalProvider}::${model.trim().toLowerCase()}`;
+  }
+
+  private upstreamUnavailableBypassEntry(
+    provider: string,
+    model: string,
+  ): { routeKey: string; sinceMs: number; lastProbeAt: number } | null {
+    const routeKey = this.routeOutageKey(provider, model);
+    const entry = this.routeUpstreamUnavailable.get(routeKey);
+    if (!entry) return null;
+    return Date.now() - entry.lastProbeAt < CoworkRunner.ROUTE_UPSTREAM_UNAVAILABLE_REPROBE_AFTER_MS
+      ? { routeKey, ...entry }
+      : null;
+  }
+
+  private isUpstreamUnavailableAlternative(route: DshProviderRouteInfo | null | undefined): boolean {
+    return route != null && this.upstreamUnavailableBypassEntry(route.provider, route.model) !== null;
+  }
+
+  private markRouteUpstreamUnavailable(provider: string, model: string): void {
+    const now = Date.now();
+    const routeKey = this.routeOutageKey(provider, model);
+    const entry = this.routeUpstreamUnavailable.get(routeKey);
+    if (entry) {
+      entry.lastProbeAt = now;
+    } else {
+      this.routeUpstreamUnavailable.set(routeKey, { sinceMs: now, lastProbeAt: now });
+    }
+  }
+
+  private clearRouteUpstreamUnavailable(provider: string, model: string): void {
+    const routeKey = this.routeOutageKey(provider, model);
+    this.routeUpstreamUnavailable.delete(routeKey);
+    for (const [sessionId, noticed] of this.upstreamUnavailableBypassNoticeBySession) {
+      if (noticed.routeKey === routeKey) this.upstreamUnavailableBypassNoticeBySession.delete(sessionId);
+    }
+  }
+
+  private resolveUpstreamUnavailableBypassDshRoute(
+    sessionId: string,
+    deadRoute: DshProviderRouteInfo,
+  ): { route: DshProviderRouteInfo; targetZh: string; targetEn: string; rung: FallbackBrainRung } | null {
+    const brainFallback = this.resolveSessionFallbackDshRoute(sessionId, deadRoute);
+    if (
+      brainFallback
+      && !this.isQuotaDeadAlternative(brainFallback)
+      && !this.isUpstreamUnavailableAlternative(brainFallback)
+    ) {
+      return { route: brainFallback, targetZh: '该 Bot 的备用模型', targetEn: "the bot's fallback model", rung: 'bot-fallback' };
+    }
+    const rescue = this.resolveCurrentDefaultDshRoute(sessionId, deadRoute);
+    if (
+      rescue.route
+      && !this.isQuotaDeadAlternative(rescue.route)
+      && !this.isUpstreamUnavailableAlternative(rescue.route)
+    ) {
       return rescue.source === 'system-rescue'
         ? { route: rescue.route, targetZh: '系统兜底模型', targetEn: 'the system rescue model', rung: 'system-rescue' }
         : { route: rescue.route, targetZh: '当前默认模型', targetEn: 'the current default model', rung: 'current-default' };
@@ -14401,6 +14489,60 @@ export class CoworkRunner extends EventEmitter {
           });
         }
       }
+      if (!quotaBypassRoute) {
+        const outageBypassEntry = this.upstreamUnavailableBypassEntry(route.provider, route.model);
+        if (outageBypassEntry) {
+          const bypass = this.resolveUpstreamUnavailableBypassDshRoute(sessionId, route);
+          if (bypass) {
+            quotaBypassRoute = bypass.route;
+            this.markFallbackBrainActive(sessionId, {
+              provider: bypass.route.provider,
+              model: bypass.route.model,
+              fromProvider: route.provider,
+              fromModel: route.model,
+              rung: bypass.rung,
+            });
+            const deadProviderLabel = isFreeQuotaProvider(route.provider) ? FREE_PROVIDER_DISPLAY_NAME : route.provider;
+            const altProviderLabel = isFreeQuotaProvider(bypass.route.provider) ? FREE_PROVIDER_DISPLAY_NAME : bypass.route.provider;
+            const noticed = this.upstreamUnavailableBypassNoticeBySession.get(sessionId);
+            if (!noticed || noticed.routeKey !== outageBypassEntry.routeKey || noticed.sinceMs !== outageBypassEntry.sinceMs) {
+              this.upstreamUnavailableBypassNoticeBySession.set(sessionId, {
+                routeKey: outageBypassEntry.routeKey,
+                sinceMs: outageBypassEntry.sinceMs,
+              });
+              if (this.upstreamUnavailableBypassNoticeBySession.size > 256) {
+                for (const [key, entry] of [...this.upstreamUnavailableBypassNoticeBySession]) {
+                  const cached = this.routeUpstreamUnavailable.get(entry.routeKey);
+                  if (!cached || Date.now() - cached.lastProbeAt >= CoworkRunner.ROUTE_UPSTREAM_UNAVAILABLE_REPROBE_AFTER_MS) {
+                    this.upstreamUnavailableBypassNoticeBySession.delete(key);
+                  }
+                }
+              }
+              this.addSystemMessage(
+                sessionId,
+                tApp(
+                  `主模型 ${route.model}（${deadProviderLabel}）上游暂时不可用，本轮起已自动改用${bypass.targetZh} ${bypass.route.model}（${altProviderLabel}）继续；恢复后会自动切回。`,
+                  `The primary model ${route.model} (${deadProviderLabel}) upstream is temporarily unavailable; turns now continue automatically on ${bypass.targetEn} ${bypass.route.model} (${altProviderLabel}) and will switch back once it recovers.`,
+                ),
+                {
+                  dshRouteFallback: true,
+                  upstreamUnavailableBypass: true,
+                  fromProvider: route.provider,
+                  fromModel: route.model,
+                  toProvider: bypass.route.provider,
+                  toModel: bypass.route.model,
+                },
+              );
+            }
+            coworkLog('INFO', 'runDshSessionLocal', 'Upstream-unavailable model route bypassed for this turn', {
+              sessionId,
+              deadRoute: { provider: route.provider, model: route.model },
+              bypassRoute: { provider: bypass.route.provider, model: bypass.route.model },
+              sinceMs: outageBypassEntry.sinceMs,
+            });
+          }
+        }
+      }
       const quotaBypassOverride = quotaBypassRoute ?? undefined;
 
       let outcome = await runGuardedTurn(effectiveDshPrompt, promptImages, quotaBypassOverride);
@@ -14512,8 +14654,23 @@ export class CoworkRunner extends EventEmitter {
       // fallback brain route after a provider-outage switch, or the quota
       // bypass route from the pre-gate above, not `route`.
       let lastAttemptRoute = quotaBypassRoute ?? route;
+      if (outcome.kind === 'error' && isUpstreamUnavailableDshTurnError(outcome)) {
+        this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
+      }
       for (let resumeAttempt = 1; resumeAttempt <= DSH_TRANSIENT_TURN_MAX_RESUMES; resumeAttempt += 1) {
         if (outcome.kind !== 'error' || activeSession.abortController.signal.aborted || !isTransientDshTurnError(outcome)) break;
+        if (
+          isUpstreamUnavailableDshTurnError(outcome)
+          && this.resolveUpstreamUnavailableBypassDshRoute(sessionId, lastAttemptRoute) !== null
+        ) {
+          coworkLog(
+            'WARN',
+            'runDshSessionLocal',
+            'Primary model route returned 503 upstream_unavailable across step retries — skipping same-route resumes to switch to fallback immediately',
+            { sessionId, provider: lastAttemptRoute.provider, model: lastAttemptRoute.model, message: outcome.error?.message }
+          );
+          break;
+        }
         coworkLog(
           'WARN',
           'runDshSessionLocal',
@@ -14521,6 +14678,9 @@ export class CoworkRunner extends EventEmitter {
           { sessionId, code: outcome.error?.code, message: outcome.error?.message, resumeAttempt, maxResumes: DSH_TRANSIENT_TURN_MAX_RESUMES }
         );
         outcome = await runGuardedTurn(TRANSIENT_TURN_RESUME_PROMPT, undefined, quotaBypassOverride);
+        if (outcome.kind === 'error' && isUpstreamUnavailableDshTurnError(outcome)) {
+          this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
+        }
       }
 
       // GT-02 provider-outage fallback: the primary route burned its whole
@@ -14596,11 +14756,22 @@ export class CoworkRunner extends EventEmitter {
           });
           fallbackRoute = null;
         }
+        const gateUpstreamUnavailable = isUpstreamUnavailableDshTurnError(outcome);
+        if (fallbackRoute && gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(fallbackRoute)) {
+          coworkLog('WARN', 'runDshSessionLocal', 'GT-02 gate declines an upstream-unavailable brain fallback', {
+            sessionId,
+            provider: fallbackRoute.provider,
+            model: fallbackRoute.model,
+          });
+          fallbackRoute = null;
+        }
         let fallbackIsCurrentDefault = false;
         let fallbackIsSystemRescue = false;
         if (!fallbackRoute && (gateQuota || gateTransient || gateConfigHard || gateRuntimeBoot)) {
           const rescue = this.resolveCurrentDefaultDshRoute(sessionId, gateSourceRoute);
-          fallbackRoute = rescue.route && gateQuota && this.isQuotaDeadAlternative(rescue.route)
+          fallbackRoute = rescue.route
+            && ((gateQuota && this.isQuotaDeadAlternative(rescue.route))
+              || (gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(rescue.route)))
             ? null
             : rescue.route;
           fallbackIsCurrentDefault = fallbackRoute != null && rescue.source === 'default';
@@ -14698,6 +14869,7 @@ export class CoworkRunner extends EventEmitter {
           }
           for (let fallbackAttempt = 1; fallbackAttempt <= DSH_FALLBACK_TURN_MAX_RESUMES; fallbackAttempt += 1) {
             if (outcome.kind !== 'error' || activeSession.abortController.signal.aborted || !isTransientDshTurnError(outcome)) break;
+            lastAttemptRoute = fallbackRoute;
             coworkLog(
               'WARN',
               'runDshSessionLocal',
@@ -14777,8 +14949,12 @@ export class CoworkRunner extends EventEmitter {
         if (isQuotaDshTurnError(outcome)) {
           this.markProviderQuotaExhausted(lastAttemptRoute.provider);
         }
+        if (isUpstreamUnavailableDshTurnError(outcome)) {
+          this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
+        }
       } else {
         this.clearProviderQuotaExhausted(lastAttemptRoute.provider);
+        this.clearRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
       }
 
       if (activeSession.abortController.signal.aborted) {

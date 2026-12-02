@@ -1035,3 +1035,87 @@ test('submissions without quoted messages persist no quotedMessageIds key', asyn
   const persisted = harness.store.getMessageById('session-1', UUID);
   assert.equal('quotedMessageIds' in persisted.metadata, false);
 });
+
+test('interactive continue resolves on onTurnStarted without waiting for the full turn, while waitForTurnCompletion still awaits it', async () => {
+  let finishTurn;
+  let rejectTurn;
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+
+  try {
+    const interactive = createHarness({
+      capability: 'inactive',
+      configureRunner: (runner) => {
+        runner.continueSession = async (sessionId, text, options, hooks) => {
+          runner.continueCalls.push({ sessionId, text, options });
+          hooks?.onTurnStarted?.();
+          await new Promise((resolve, reject) => {
+            finishTurn = resolve;
+            rejectTurn = reject;
+          });
+        };
+      },
+    });
+
+    const submitted = await Promise.race([
+      interactive.controller.submit(input()),
+      new Promise((resolve) => setTimeout(() => resolve('timed-out'), 100)),
+    ]);
+    assert.notEqual(submitted, 'timed-out', 'interactive submit must resolve on onTurnStarted');
+    assert.equal(submitted.success, true);
+    assert.equal(submitted.mode, 'continue');
+    assert.equal(interactive.store.getMessageById('session-1', UUID).metadata.submissionResult, 'completed');
+
+    // A later rejection after the turn already started must not surface as unhandledRejection.
+    rejectTurn(new Error('background model failure after turn started'));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+
+    // waitForTurnCompletion (used by scheduler bound-session fires) still awaits the full turn.
+    let finishScheduledTurn;
+    const scheduled = createHarness({
+      capability: 'inactive',
+      configureRunner: (runner) => {
+        runner.continueSession = async (sessionId, text, options, hooks) => {
+          runner.continueCalls.push({ sessionId, text, options });
+          hooks?.onTurnStarted?.();
+          await new Promise((resolve) => { finishScheduledTurn = resolve; });
+        };
+      },
+    });
+    let scheduledSettled = false;
+    const scheduledPending = scheduled.controller.submit(input(), { waitForTurnCompletion: true })
+      .then((res) => {
+        scheduledSettled = true;
+        return res;
+      });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(scheduledSettled, false, 'waitForTurnCompletion must keep awaiting until continueSession finishes');
+    finishScheduledTurn();
+    const scheduledResult = await scheduledPending;
+    assert.equal(scheduledResult.success, true);
+    assert.equal(scheduledResult.mode, 'continue');
+  } finally {
+    finishTurn?.();
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('pre-launch continue failure before onTurnStarted still returns delivery_failed and releases kernel interrupt gate', async () => {
+  const harness = createHarness({
+    capability: 'inactive',
+    configureRunner: (runner) => {
+      runner.interruptKernelTurn = true;
+      runner.continueSession = async () => {
+        throw new Error('pre-launch validation failed');
+      };
+    },
+  });
+
+  const result = await harness.controller.submit(input());
+  assert.equal(result.success, false);
+  assert.equal(result.code, 'delivery_failed');
+  assert.equal(result.error, 'pre-launch validation failed');
+  assert.deepEqual(harness.runner.releaseCalls, ['session-1']);
+});
