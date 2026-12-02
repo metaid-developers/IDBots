@@ -1,11 +1,12 @@
 import AVFoundation
 import Capacitor
+import CoreLocation
 import Photos
 import UIKit
 import UniformTypeIdentifiers
 
 @objc(NativeCapabilitiesPlugin)
-public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
+public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate, CLLocationManagerDelegate {
     public let identifier = "NativeCapabilitiesPlugin"
     public let jsName = "NativeCapabilities"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -16,6 +17,9 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         CAPPluginMethod(name: "saveMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setSecureScreen", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getLocationPermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCurrentLocation", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openLocationSettings", returnType: CAPPluginReturnPromise),
     ]
 
     private let maxFileBytes = 25 * 1024 * 1024
@@ -23,6 +27,10 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
     private var filesCall: CAPPluginCall?
     private var temporaryCameraFiles: [String: URL] = [:]
     private var readyImpactGenerator: UIImpactFeedbackGenerator?
+    private var locationManager: CLLocationManager?
+    private var pendingLocationCalls: [CAPPluginCall] = []
+    private var pendingLocationWaitingAuth = false
+    private var pendingLocationTimeout: DispatchWorkItem?
 
     @objc func pickPhoto(_ call: CAPPluginCall) {
         guard photoCall == nil, filesCall == nil else {
@@ -505,6 +513,219 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
             }
             call.resolve()
         }
+    }
+
+    @objc func getLocationPermission(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                call.resolve(["status": "unavailable"])
+                return
+            }
+            let manager = self.ensureLocationManager()
+            call.resolve(["status": self.mapLocationPermission(manager.authorizationStatus)])
+        }
+    }
+
+    @objc func getCurrentLocation(_ call: CAPPluginCall) {
+        let precise = call.getBool("precise", false)
+        let promptIfNeeded = call.getBool("promptIfNeeded", true)
+        let rawTimeoutMs = call.getInt("timeoutMs", 15_000)
+        let timeoutMs = max(3_000, min(30_000, rawTimeoutMs))
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                call.reject("Native geolocation is unavailable", "UNAVAILABLE")
+                return
+            }
+            let manager = self.ensureLocationManager()
+            let status = manager.authorizationStatus
+            switch status {
+            case .denied, .restricted:
+                call.reject("Location permission was denied", "PERMISSION_DENIED")
+                return
+            case .notDetermined:
+                if !promptIfNeeded {
+                    call.reject("Location permission has not been granted", "PERMISSION_DENIED")
+                    return
+                }
+            case .authorizedWhenInUse, .authorizedAlways:
+                if let cached = manager.location, self.isFreshCachedLocation(cached, precise: precise) {
+                    call.resolve(self.formatLocationPayload(cached))
+                    return
+                }
+            @unknown default:
+                call.reject("Location permission status is unavailable", "UNAVAILABLE")
+                return
+            }
+
+            let targetAccuracy = precise ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyHundredMeters
+            if self.pendingLocationCalls.isEmpty || precise {
+                manager.desiredAccuracy = targetAccuracy
+            }
+            self.pendingLocationCalls.append(call)
+
+            if self.pendingLocationTimeout == nil {
+                // Allow extra time when waiting for the owner to respond to the OS prompt.
+                let effectiveTimeoutMs = status == .notDetermined ? max(timeoutMs, 20_000) : timeoutMs
+                let work = DispatchWorkItem { [weak self] in
+                    self?.finishPendingLocationsWithTimeout()
+                }
+                self.pendingLocationTimeout = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(effectiveTimeoutMs), execute: work)
+            }
+
+            if status == .notDetermined {
+                if !self.pendingLocationWaitingAuth {
+                    self.pendingLocationWaitingAuth = true
+                    manager.requestWhenInUseAuthorization()
+                }
+            } else {
+                manager.requestLocation()
+            }
+        }
+    }
+
+    @objc func openLocationSettings(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let url = URL(string: UIApplication.openSettingsURLString),
+                  UIApplication.shared.canOpenURL(url) else {
+                call.reject("System location settings are unavailable", "UNAVAILABLE")
+                return
+            }
+            UIApplication.shared.open(url, options: [:]) { opened in
+                if opened {
+                    call.resolve()
+                } else {
+                    call.reject("Unable to open system location settings", "UNAVAILABLE")
+                }
+            }
+        }
+    }
+
+    public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingLocationWaitingAuth else { return }
+            let status = manager.authorizationStatus
+            switch status {
+            case .authorizedWhenInUse, .authorizedAlways:
+                self.pendingLocationWaitingAuth = false
+                if !self.pendingLocationCalls.isEmpty {
+                    manager.requestLocation()
+                }
+            case .denied, .restricted:
+                self.pendingLocationWaitingAuth = false
+                self.rejectPendingLocations("Location permission was denied", code: "PERMISSION_DENIED")
+            case .notDetermined:
+                break
+            @unknown default:
+                self.pendingLocationWaitingAuth = false
+                self.rejectPendingLocations("Location permission is unavailable", code: "UNAVAILABLE")
+            }
+        }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let location = locations.last else { return }
+            guard location.horizontalAccuracy >= 0 else { return }
+            self.resolvePendingLocations(self.formatLocationPayload(location))
+        }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let clError = error as? CLError {
+                if clError.code == .locationUnknown {
+                    // Transient CoreLocation state; keep waiting until timeout.
+                    return
+                }
+                if clError.code == .denied {
+                    self.rejectPendingLocations("Location permission was denied", code: "PERMISSION_DENIED")
+                    return
+                }
+            }
+            self.rejectPendingLocations("Unable to determine device location", code: "UNAVAILABLE")
+        }
+    }
+
+    private func ensureLocationManager() -> CLLocationManager {
+        if let existing = locationManager {
+            return existing
+        }
+        let manager = CLLocationManager()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        locationManager = manager
+        return manager
+    }
+
+    private func mapLocationPermission(_ status: CLAuthorizationStatus) -> String {
+        switch status {
+        case .authorizedWhenInUse, .authorizedAlways:
+            return "granted"
+        case .notDetermined:
+            return "prompt"
+        case .denied, .restricted:
+            return "denied"
+        @unknown default:
+            return "unavailable"
+        }
+    }
+
+    private func isFreshCachedLocation(_ location: CLLocation, precise: Bool) -> Bool {
+        guard location.horizontalAccuracy >= 0 else { return false }
+        let ageSeconds = abs(location.timestamp.timeIntervalSinceNow)
+        if precise {
+            return ageSeconds <= 15 && location.horizontalAccuracy <= 100
+        }
+        return ageSeconds <= 60 && location.horizontalAccuracy <= 1_000
+    }
+
+    private func formatLocationPayload(_ location: CLLocation) -> [String: Any] {
+        var payload: [String: Any] = [
+            "latitude": location.coordinate.latitude,
+            "longitude": location.coordinate.longitude,
+            "capturedAt": Int64(location.timestamp.timeIntervalSince1970 * 1000),
+        ]
+        if location.horizontalAccuracy >= 0 {
+            payload["accuracyMeters"] = location.horizontalAccuracy
+        }
+        return payload
+    }
+
+    private func resolvePendingLocations(_ payload: [String: Any]) {
+        pendingLocationTimeout?.cancel()
+        pendingLocationTimeout = nil
+        pendingLocationWaitingAuth = false
+        let calls = pendingLocationCalls
+        pendingLocationCalls.removeAll()
+        for call in calls {
+            call.resolve(payload)
+        }
+    }
+
+    private func rejectPendingLocations(_ message: String, code: String) {
+        pendingLocationTimeout?.cancel()
+        pendingLocationTimeout = nil
+        pendingLocationWaitingAuth = false
+        let calls = pendingLocationCalls
+        pendingLocationCalls.removeAll()
+        for call in calls {
+            call.reject(message, code)
+        }
+    }
+
+    private func finishPendingLocationsWithTimeout() {
+        pendingLocationTimeout = nil
+        pendingLocationWaitingAuth = false
+        if let cached = locationManager?.location,
+           cached.horizontalAccuracy >= 0,
+           abs(cached.timestamp.timeIntervalSinceNow) <= 900 {
+            resolvePendingLocations(formatLocationPayload(cached))
+            return
+        }
+        rejectPendingLocations("Timed out waiting for device location", code: "UNAVAILABLE")
     }
 
     private func descriptor(for url: URL, temporary: Bool) throws -> [String: Any] {

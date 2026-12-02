@@ -2477,6 +2477,41 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
           globalMetaId: 'mock-globalmetaid',
           twinMetabotId: 1,
         })),
+      updateLocation: (input) =>
+        guardOnline(async () => ({
+          success: true,
+          status: {
+            enabled: input?.enabled !== false,
+            permission: input?.permission ?? 'prompt',
+            source: typeof input?.latitude === 'number' ? (input.source === 'native' ? 'native' : 'web') : 'none',
+            hasDeviceFix: typeof input?.latitude === 'number' && input?.enabled !== false,
+            hasIpFallback: false,
+            resolvedPlace: null,
+            timeZone: input?.timeZone ?? null,
+            capturedAt: typeof input?.capturedAt === 'number' ? input.capturedAt : null,
+            updatedAt: Date.now(),
+          },
+        })),
+      getLocationStatus: () =>
+        guardOnline(async () => ({
+          success: true,
+          status: {
+            enabled: true,
+            permission: 'prompt' as const,
+            source: 'none' as const,
+            hasDeviceFix: false,
+            hasIpFallback: false,
+            resolvedPlace: null,
+            timeZone: null,
+            capturedAt: null,
+            updatedAt: null,
+          },
+        })),
+      respondLocationRequest: () =>
+        guardOnline(async () => ({
+          success: true,
+        })),
+      onLocationRequest: () => () => undefined,
       getBootstrapSnapshot: (snapshotOptions?: { openSessionId?: string | null; explicitNew?: boolean; messageLimit?: number }) =>
         guardOnline(async () => {
           const explicitNew = snapshotOptions?.explicitNew === true;

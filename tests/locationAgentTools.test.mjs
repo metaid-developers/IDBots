@@ -202,3 +202,78 @@ test('main.ts passes locationHost into the CoworkRunner options', () => {
   assert.match(mainSource, /getHostLocationService\(\)\.getCoarseLocation\(\)/);
   assert.match(mainSource, /getHostLocationService\(\)\.reverseGeocode\(fix\)/);
 });
+
+test('mobile cloud mode prefers phone location without desktop consent dialog and passes interactive flag', async () => {
+  const seen = [];
+  let consentCalls = 0;
+  const mobileFix = {
+    granularity: 'coarse',
+    source: 'system',
+    deviceSource: 'mobile-native',
+    provider: 'bigdatacloud',
+    country: '中国',
+    region: '上海市',
+    city: '上海市',
+    district: '徐汇区',
+    latitude: 31.188,
+    longitude: 121.436,
+    timezone: 'Asia/Shanghai',
+    accuracyMeters: 20,
+    accuracyNote: 'Reported by the user\'s mobile device (±20 m), reverse-geocoded by BigDataCloud.',
+    fetchedAt: '2026-09-28T00:00:00.000Z',
+  };
+  const tools = buildLocationAgentTools({
+    tool: (name, description, schema, handler) => ({ name, description, schema, handler }),
+    locationHost: {
+      getCoarseLocation: async (opts) => {
+        seen.push({ kind: 'coarse', opts });
+        return mobileFix;
+      },
+      getPreciseLocation: async (opts) => {
+        seen.push({ kind: 'precise', opts });
+        return { ...mobileFix, granularity: 'precise' };
+      },
+    },
+    requestPreciseConsent: async () => {
+      consentCalls += 1;
+      return 'denied';
+    },
+    isMobileCloud: true,
+    isInteractiveSession: () => true,
+  });
+  const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+  assert.match(byName.get_host_location.description, /mobile phone/i);
+  assert.match(byName.get_host_location.description, /cloud server/i);
+
+  const coarse = parseResult(await byName.get_host_location.handler({ granularity: 'coarse' }));
+  assert.equal(coarse.city, '上海市');
+  assert.equal(coarse.source, 'system');
+
+  const precise = parseResult(await byName.get_host_location.handler({ granularity: 'precise' }));
+  assert.equal(precise.granularity, 'precise');
+  assert.equal(consentCalls, 0, 'mobile cloud trusts OS/browser permission without a second in-app modal');
+  assert.deepEqual(seen, [
+    { kind: 'coarse', opts: { interactive: true } },
+    { kind: 'precise', opts: { interactive: true } },
+  ]);
+});
+
+test('mobile cloud mode guides user to Me -> General -> Location Access when unavailable', async () => {
+  const tools = buildLocationAgentTools({
+    tool: (name, description, schema, handler) => ({ name, description, schema, handler }),
+    locationHost: {
+      getCoarseLocation: async () => {
+        throw new Error('Mobile location is unavailable.');
+      },
+      getPreciseLocation: async () => {
+        throw new Error('Mobile location is unavailable.');
+      },
+    },
+    isMobileCloud: true,
+    isInteractiveSession: () => true,
+  });
+  const result = await tools[0].handler({ granularity: 'coarse' });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Me -> General -> Location Access/);
+  assert.doesNotMatch(result.content[0].text, /System Settings > Privacy/);
+});

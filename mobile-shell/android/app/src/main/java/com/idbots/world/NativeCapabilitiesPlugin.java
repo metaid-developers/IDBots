@@ -1,11 +1,20 @@
 package com.idbots.world;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -17,14 +26,18 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowManager;
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import android.content.ContentValues;
 import android.os.Environment;
 import android.webkit.CookieManager;
@@ -37,11 +50,25 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-@CapacitorPlugin(name = "NativeCapabilities")
+@CapacitorPlugin(
+    name = "NativeCapabilities",
+    permissions = {
+        @Permission(
+            alias = "location",
+            strings = {
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            }
+        )
+    }
+)
 public class NativeCapabilitiesPlugin extends Plugin {
     private static final long MAX_FILE_BYTES = 25L * 1024L * 1024L;
     private final Map<String, File> temporaryCameraFiles = new HashMap<>();
@@ -498,6 +525,272 @@ public class NativeCapabilitiesPlugin extends Plugin {
             }
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void getLocationPermission(PluginCall call) {
+        if (hasAnyLocationPermission()) {
+            call.resolve(new JSObject().put("status", "granted"));
+            return;
+        }
+        PermissionState state = getPermissionState("location");
+        if (state == PermissionState.DENIED) {
+            call.resolve(new JSObject().put("status", "denied"));
+            return;
+        }
+        call.resolve(new JSObject().put("status", "prompt"));
+    }
+
+    @PluginMethod
+    public void getCurrentLocation(PluginCall call) {
+        boolean promptIfNeeded = call.getBoolean("promptIfNeeded", true);
+        if (!hasAnyLocationPermission()) {
+            if (!promptIfNeeded) {
+                call.reject("Location permission has not been granted", "PERMISSION_DENIED");
+                return;
+            }
+            requestPermissionForAlias("location", call, "handleLocationPermissionResult");
+            return;
+        }
+        fetchAndroidLocation(call);
+    }
+
+    @PermissionCallback
+    private void handleLocationPermissionResult(PluginCall call) {
+        if (!hasAnyLocationPermission()) {
+            call.reject("Location permission was denied", "PERMISSION_DENIED");
+            return;
+        }
+        fetchAndroidLocation(call);
+    }
+
+    @PluginMethod
+    public void openLocationSettings(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context == null || getBridge() == null || getBridge().getActivity() == null) {
+                call.reject("System location settings are unavailable", "UNAVAILABLE");
+                return;
+            }
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", context.getPackageName(), null));
+            getBridge().getActivity().startActivity(intent);
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException error) {
+            call.reject("System location settings are unavailable", "UNAVAILABLE", error);
+        }
+    }
+
+    private boolean hasFineLocationPermission() {
+        Context context = getContext();
+        return context != null
+            && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasCoarseLocationPermission() {
+        Context context = getContext();
+        return context != null
+            && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasAnyLocationPermission() {
+        return hasFineLocationPermission() || hasCoarseLocationPermission();
+    }
+
+    @SuppressWarnings({"MissingPermission", "deprecation"})
+    private void fetchAndroidLocation(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Location service is unavailable", "UNAVAILABLE");
+            return;
+        }
+        LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        if (manager == null) {
+            call.reject("Location service is unavailable", "UNAVAILABLE");
+            return;
+        }
+
+        boolean precise = call.getBoolean("precise", false);
+        int rawTimeout = call.getInt("timeoutMs", 15_000);
+        int timeoutMs = Math.max(3_000, Math.min(30_000, rawTimeout));
+
+        // Fast path: return a fresh cached fix immediately.
+        long maxFreshAgeMs = precise ? 30_000L : 120_000L;
+        Location cachedFresh = bestLastKnownLocation(manager, maxFreshAgeMs, precise ? 100f : 1_500f);
+        if (cachedFresh != null) {
+            call.resolve(formatAndroidLocation(cachedFresh));
+            return;
+        }
+
+        List<String> providers = resolveCandidateLocationProviders(manager, precise);
+        if (providers.isEmpty()) {
+            Location stale = bestLastKnownLocation(manager, 15L * 60_000L, Float.MAX_VALUE);
+            if (stale != null) {
+                call.resolve(formatAndroidLocation(stale));
+                return;
+            }
+            call.reject("No enabled location provider is available", "UNAVAILABLE");
+            return;
+        }
+
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        AtomicBoolean settled = new AtomicBoolean(false);
+        List<CancellationSignal> signals = new ArrayList<>();
+        List<LocationListener> listeners = new ArrayList<>();
+
+        Runnable cleanup = () -> {
+            for (CancellationSignal signal : signals) {
+                try {
+                    signal.cancel();
+                } catch (Exception ignored) {
+                }
+            }
+            for (LocationListener listener : listeners) {
+                try {
+                    manager.removeUpdates(listener);
+                } catch (Exception ignored) {
+                }
+            }
+        };
+
+        Runnable onTimeout = () -> {
+            if (!settled.compareAndSet(false, true)) return;
+            cleanup.run();
+            Location fallback = bestLastKnownLocation(manager, 15L * 60_000L, Float.MAX_VALUE);
+            if (fallback != null) {
+                call.resolve(formatAndroidLocation(fallback));
+            } else {
+                call.reject("Timed out waiting for device location", "UNAVAILABLE");
+            }
+        };
+
+        mainHandler.postDelayed(onTimeout, timeoutMs);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            for (String provider : providers) {
+                CancellationSignal signal = new CancellationSignal();
+                signals.add(signal);
+                try {
+                    manager.getCurrentLocation(
+                        provider,
+                        signal,
+                        ContextCompat.getMainExecutor(context),
+                        location -> {
+                            if (location == null) return;
+                            if (!settled.compareAndSet(false, true)) return;
+                            mainHandler.removeCallbacks(onTimeout);
+                            cleanup.run();
+                            call.resolve(formatAndroidLocation(location));
+                        }
+                    );
+                } catch (Exception ignored) {
+                }
+            }
+        } else {
+            for (String provider : providers) {
+                LocationListener listener = new LocationListener() {
+                    @Override
+                    public void onLocationChanged(Location location) {
+                        if (location == null) return;
+                        if (!settled.compareAndSet(false, true)) return;
+                        mainHandler.removeCallbacks(onTimeout);
+                        cleanup.run();
+                        call.resolve(formatAndroidLocation(location));
+                    }
+
+                    @Override
+                    public void onStatusChanged(String p, int status, Bundle extras) {}
+
+                    @Override
+                    public void onProviderEnabled(String p) {}
+
+                    @Override
+                    public void onProviderDisabled(String p) {}
+                };
+                listeners.add(listener);
+                try {
+                    manager.requestSingleUpdate(provider, listener, Looper.getMainLooper());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private List<String> resolveCandidateLocationProviders(LocationManager manager, boolean precise) {
+        List<String> providers = new ArrayList<>();
+        boolean fine = hasFineLocationPermission();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                if (manager.hasProvider(LocationManager.FUSED_PROVIDER)
+                    && manager.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                    providers.add(LocationManager.FUSED_PROVIDER);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        // Race network (fast indoors on mainland China devices) alongside GPS when permitted.
+        if (!precise) {
+            addEnabledProvider(manager, LocationManager.NETWORK_PROVIDER, providers);
+            if (fine) addEnabledProvider(manager, LocationManager.GPS_PROVIDER, providers);
+        } else {
+            if (fine) addEnabledProvider(manager, LocationManager.GPS_PROVIDER, providers);
+            addEnabledProvider(manager, LocationManager.NETWORK_PROVIDER, providers);
+        }
+        return providers;
+    }
+
+    private void addEnabledProvider(LocationManager manager, String provider, List<String> target) {
+        try {
+            if (!target.contains(provider) && manager.isProviderEnabled(provider)) {
+                target.add(provider);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private Location bestLastKnownLocation(LocationManager manager, long maxAgeMs, float maxAccuracyMeters) {
+        long now = System.currentTimeMillis();
+        List<String> candidates = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            candidates.add(LocationManager.FUSED_PROVIDER);
+        }
+        if (hasFineLocationPermission()) {
+            candidates.add(LocationManager.GPS_PROVIDER);
+        }
+        candidates.add(LocationManager.NETWORK_PROVIDER);
+
+        Location best = null;
+        for (String provider : candidates) {
+            Location loc;
+            try {
+                loc = manager.getLastKnownLocation(provider);
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (loc == null) continue;
+            long ageMs = Math.max(0L, now - loc.getTime());
+            if (ageMs > maxAgeMs) continue;
+            if (loc.hasAccuracy() && loc.getAccuracy() > maxAccuracyMeters) continue;
+            if (best == null || loc.getTime() > best.getTime()) {
+                best = loc;
+            }
+        }
+        return best;
+    }
+
+    private JSObject formatAndroidLocation(Location location) {
+        JSObject payload = new JSObject();
+        payload.put("latitude", location.getLatitude());
+        payload.put("longitude", location.getLongitude());
+        if (location.hasAccuracy()) {
+            payload.put("accuracyMeters", (double) location.getAccuracy());
+        }
+        long capturedAt = location.getTime() > 0L ? location.getTime() : System.currentTimeMillis();
+        payload.put("capturedAt", capturedAt);
+        return payload;
     }
 
     @PluginMethod

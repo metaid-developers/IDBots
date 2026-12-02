@@ -3,10 +3,11 @@
  * fallback zone) and every prompt (`clientTimeZone` on the user message source,
  * which resolves the per-request browser-zone line for the model).
  *
- * IDBots is a desktop app, so "the client zone" is the host's system zone —
- * the same zone the user sees in their filesystem and on their clock. The
- * runtime is headless (no browser), and the upstream seam that carries a zone
- * is the user message source, so both places must agree on one value.
+ * On desktop, "the client zone" is the host's system zone — the same zone the
+ * user sees in their filesystem and on their clock. In mobile cloud / server
+ * mode, the container's OS zone may differ from the owner's phone, so the
+ * connected mobile client reports its canonical IANA zone via
+ * `setClientTimeZoneOverride`.
  *
  * Canonicalized the way the kernel demands: `UTC` or a canonical IANA
  * `Area/Location` name. Anything else (an abbreviation like `CST`, a stale
@@ -24,15 +25,46 @@
  * clock zone once its in-flight turns settle.
  */
 
-export function currentClientTimeZone(): string | undefined {
+let clientTimeZoneOverride: string | undefined;
+
+export function normalizeCanonicalTimeZone(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return undefined;
   try {
-    const zone = new Intl.DateTimeFormat('en-US').resolvedOptions().timeZone
-    if (typeof zone === 'string' && zone.length > 0) {
-      const canonical = new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone
-      if (canonical === zone) return zone
-    }
+    const canonical = new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).resolvedOptions().timeZone;
+    if (canonical === trimmed) return trimmed;
+  } catch {
+    // Invalid or non-canonical IANA zone; reject cleanly.
+  }
+  return undefined;
+}
+
+export function setClientTimeZoneOverride(zone: string | null | undefined): string | undefined {
+  if (zone == null || zone === '') {
+    clientTimeZoneOverride = undefined;
+    return undefined;
+  }
+  const canonical = normalizeCanonicalTimeZone(zone);
+  if (canonical) {
+    clientTimeZoneOverride = canonical;
+  }
+  return canonical;
+}
+
+export function getClientTimeZoneOverride(): string | undefined {
+  return clientTimeZoneOverride;
+}
+
+export function currentClientTimeZone(): string | undefined {
+  if (clientTimeZoneOverride) {
+    return clientTimeZoneOverride;
+  }
+  try {
+    const zone = new Intl.DateTimeFormat('en-US').resolvedOptions().timeZone;
+    return normalizeCanonicalTimeZone(zone);
   } catch {
     // fall through: unresolvable zone reads as "unavailable"
   }
-  return undefined
+  return undefined;
 }

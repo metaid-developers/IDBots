@@ -2843,10 +2843,37 @@
       "args": []
     },
     {
+      "path": "mobile.getLocationStatus",
+      "kind": "invoke",
+      "channel": "mobile:location:getStatus",
+      "args": []
+    },
+    {
       "path": "mobile.listPendingPermissions",
       "kind": "invoke",
       "channel": "mobile:permission:listPending",
       "args": []
+    },
+    {
+      "path": "mobile.onLocationRequest",
+      "kind": "on",
+      "channel": "mobile:location:request"
+    },
+    {
+      "path": "mobile.respondLocationRequest",
+      "kind": "invoke",
+      "channel": "mobile:location:respond",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "mobile.updateLocation",
+      "kind": "invoke",
+      "channel": "mobile:location:update",
+      "args": [
+        "input"
+      ]
     },
     {
       "path": "networkStatus.send",

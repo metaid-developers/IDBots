@@ -428,6 +428,8 @@ tests/*
 !tests/trafficPointsStrict.test.mjs
 !tests/surfaceModePersistence.test.ts
 !tests/studioComposerModelPersistence.test.ts
+!tests/mobileLocationService.test.mjs
+!tests/mobileLocationCoordinator.test.tsx
 
 # Local DB (never commit)
 *.sqlite

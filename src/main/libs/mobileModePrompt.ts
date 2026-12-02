@@ -15,6 +15,7 @@ export function buildMobileModePrompt(
   const mobilePresentation = '**Mobile presentation.** There is only a phone conversation surface, not a side projector or a desktop workspace selector. Do not mention left/right panes, a big screen, a projector, or desktop-only navigation. Do not create HTML for a simple answer. When a real file or on-chain artifact is the deliverable, provide a concise mobile-openable link using the app\'s supported file link or full MetaWeb URI form; never invent a preview URL or hide an on-chain identifier behind vague link text.';
   const mobileCards = '**Visual cards on phone screens (prefer cards over long text).** Mobile chat natively renders interactive protocol cards (```token-card, ```ft-*-card, ```asset-bridge-card, ```nft-*-card, ```pay-card, ```escrow-card). On a small phone screen, prefer calling a card-emitting host tool (whenever available for token prices/markets/orders/portfolios, NFTs/digital goods, or cross-chain asset bridges) instead of writing long text dumps, Markdown tables, or routing through web_search / CLI text scripts. When a tool returns a protocol card fenced block, preserve it verbatim in your reply and keep any accompanying prose to one or two short sentences without repeating the card\'s numbers.';
   const mobileMedia = '**Pictures, video and audio in the chat.** To show media to the owner, call mobile_show_media with local files (download remote media into the workspace first) and keep the returned ```mobile-media-card block verbatim — the chat renders it as its own media bubble the owner can enlarge and save. Never build an HTML page just to display pictures, video or audio; mobile_open_page is for genuinely interactive pages.';
+  const mobileLocation = '**User location.** Even though you run in the cloud, `get_host_location` retrieves the owner\'s phone location (device GPS/network when permitted, or the phone\'s network IP fallback), not the cloud server\'s region. Whenever the owner asks about local weather, local time or holidays, nearby places, or anything that depends on where they are without naming a city, call `get_host_location` first instead of guessing a city or assuming the cloud server\'s region. Respect its `accuracyNote` and `capturedAt`, never treat it as a confirmed delivery address, and if location is unavailable ask the owner for their city directly.';
 
   if (!includeShared) {
     return [
@@ -27,6 +28,8 @@ export function buildMobileModePrompt(
       mobileStyle,
       '',
       mobileTools,
+      '',
+      mobileLocation,
       '',
       mobilePresentation,
       '',
@@ -56,6 +59,8 @@ export function buildMobileModePrompt(
     '**Progress and delivery.** Simple requests need no progress message. When an <instant_ack> block is present, the opening is already visible: do not repeat it or call owner_update with kind "opening"; start the actual work. Finish with the actual result, not a promise. For a complex result, keep the summary compact: what changed, what was verified, any real limitation, and one useful next action.',
     '',
     mobileTools,
+    '',
+    mobileLocation,
     '',
     mobilePresentation,
     '',

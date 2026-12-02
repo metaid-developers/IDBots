@@ -938,6 +938,41 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('mobile:bootstrap:status') as Promise<Record<string, any> | { success: false; error: string }>,
     getBootstrapSnapshot: (options?: { openSessionId?: string | null; explicitNew?: boolean; messageLimit?: number }) =>
       ipcRenderer.invoke('mobile:bootstrap:snapshot', options) as Promise<Record<string, any> | { success: false; error: string }>,
+    updateLocation: (input: {
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number | null;
+      capturedAt?: number;
+      source?: 'native' | 'web' | 'none';
+      permission?: 'granted' | 'denied' | 'prompt' | 'unavailable';
+      enabled?: boolean;
+      timeZone?: string;
+    }) => ipcRenderer.invoke('mobile:location:update', input) as Promise<Record<string, any>>,
+    getLocationStatus: () =>
+      ipcRenderer.invoke('mobile:location:getStatus') as Promise<Record<string, any>>,
+    respondLocationRequest: (input: {
+      requestId: string;
+      ok: boolean;
+      reason?: 'denied' | 'unavailable' | 'timeout' | 'disabled' | 'error';
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number | null;
+      capturedAt?: number;
+      source?: 'native' | 'web' | 'none';
+      permission?: 'granted' | 'denied' | 'prompt' | 'unavailable';
+      timeZone?: string;
+    }) => ipcRenderer.invoke('mobile:location:respond', input) as Promise<Record<string, any>>,
+    onLocationRequest: (
+      callback: (request: { requestId: string; granularity: 'coarse' | 'precise'; reason?: string }) => void,
+    ) => {
+      const handler = (_event: Electron.IpcRendererEvent, request: { requestId: string; granularity: 'coarse' | 'precise'; reason?: string }) => {
+        callback(request);
+      };
+      ipcRenderer.on('mobile:location:request', handler);
+      return () => {
+        ipcRenderer.removeListener('mobile:location:request', handler);
+      };
+    },
   },
   bundle: {
     getPlans: () => ipcRenderer.invoke('bundle:getPlans'),

@@ -72,6 +72,7 @@ test('Android installs the versioned bridge at document start on the exact origi
     updateChecks: false,
     pushNotifications: false,
     haptics: false,
+    location: false,
   });
 });
 
@@ -237,6 +238,7 @@ test('NS2 capabilities convert native files in order and preserve share and secu
     updateChecks: false,
     pushNotifications: false,
     haptics: false,
+    location: false,
   });
   const files = await window.idbotsNative.pickFiles(true);
   assert.deepEqual(Array.from(files, (file) => file.name), ['first.txt', 'second.txt']);
@@ -398,4 +400,49 @@ test('saveMedia caps the filename at 120 chars and falls back to media', async (
   assert.equal(calls[1].filename, 'media');
   await window.idbotsNative.saveMedia({ ...base });
   assert.equal(calls[2].filename, 'media');
+});
+
+test('location capability proxies permission, fix coordinates, and settings when plugin methods exist', async () => {
+  const window = bootstrap('https://staging.idbots.world');
+  const calls = [];
+  window.Capacitor.Plugins.NativeCapabilities = {
+    async getLocationPermission() {
+      calls.push({ op: 'perm' });
+      return { status: 'granted' };
+    },
+    async getCurrentLocation(input) {
+      calls.push({ op: 'loc', input });
+      return {
+        latitude: 31.2304,
+        longitude: 121.4737,
+        accuracyMeters: 18,
+        capturedAt: 1700000000000,
+      };
+    },
+    async openLocationSettings() {
+      calls.push({ op: 'settings' });
+    },
+  };
+  assert.equal(window.idbotsNative.getCapabilities().location, true);
+  assert.equal(await window.idbotsNative.getLocationPermission(), 'granted');
+  const fix = await window.idbotsNative.getCurrentLocation({ precise: true, promptIfNeeded: true, timeoutMs: 12000 });
+  assert.deepEqual({ ...fix }, {
+    latitude: 31.2304,
+    longitude: 121.4737,
+    accuracyMeters: 18,
+    capturedAt: 1700000000000,
+  });
+  assert.deepEqual({ ...calls[1].input }, { precise: true, promptIfNeeded: true, timeoutMs: 12000 });
+  await window.idbotsNative.openLocationSettings();
+  assert.equal(calls[2].op, 'settings');
+
+  // Out-of-range coordinates are rejected as NATIVE_FAILED.
+  window.Capacitor.Plugins.NativeCapabilities.getCurrentLocation = async () => ({
+    latitude: 95,
+    longitude: 121,
+  });
+  await assert.rejects(
+    window.idbotsNative.getCurrentLocation(),
+    (error) => error.code === 'NATIVE_FAILED',
+  );
 });
