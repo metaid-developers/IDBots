@@ -31,9 +31,22 @@ import {
   filterRecoveredCandidatesByProvider,
 } from './mvcFundingRecoveryService';
 import { requestMvcGasSubsidy } from './mvcSubsidyService';
-import { broadcastBtcTx as broadcastBtcTxViaProvider, fetchBtcUtxos as fetchBtcUtxosViaProvider } from '../libs/btcApi';
+import {
+  broadcastBtcTx as broadcastBtcTxViaProvider,
+  fetchBtcTxHex as fetchBtcTxHexViaProvider,
+  fetchBtcUtxoInventory as fetchBtcUtxoInventoryViaProvider,
+  fetchBtcUtxos as fetchBtcUtxosViaProvider,
+  fetchProtectedMrc20Outpoints as fetchProtectedMrc20OutpointsViaProvider,
+} from '../libs/btcApi';
 import { BTC_MIN_SPENDABLE_SATS, isBtcSpendableSats } from './btcSpendPolicy';
 import { summarizeRawTx } from './btcMultisigScript';
+import {
+  calculateMaxTransferableBtc,
+  formatSatsToBtc,
+  planBtcTransfer,
+  signPlannedBtcTransfer,
+  type MaxBtcTransferEstimate,
+} from './btcTransferPlanner';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -202,14 +215,42 @@ export async function buildTransferPreview(
     if (amountSats < MIN_DOGE_TRANSFER_SATOSHIS) throw new Error('Minimum 0.01 DOGE');
   }
 
+  if (params.chain === 'btc') {
+    const btcWallet = getBtcWalletForTransfer(wallet.mnemonic, addressIndex);
+    const fromAddress = btcWallet.getAddress();
+    const protectedMrc20 = await fetchProtectedMrc20OutpointsViaProvider(fromAddress);
+    const inventory = await fetchBtcUtxoInventoryViaProvider(fromAddress, {
+      protectedOutpoints: protectedMrc20.outpoints,
+    });
+    const plan = planBtcTransfer({
+      spendableUtxos: inventory.spendableUtxos,
+      toAddress: params.toAddress,
+      changeAddress: fromAddress,
+      amountSats,
+      feeRate: params.feeRate,
+      inputScriptType: btcWallet.getScriptType(),
+      network: btcWallet.getNetwork(),
+    });
+    const totalSats = amountSats + plan.feeSats;
+    return {
+      fromAddress,
+      toAddress: params.toAddress.trim(),
+      amount: formatSatsToBtc(amountSats),
+      amountUnit: unit,
+      feeEstimated: formatSatsToBtc(plan.feeSats),
+      feeEstimatedUnit: unit,
+      total: formatSatsToBtc(totalSats),
+      totalUnit: unit,
+      feeRateSatPerVb: params.feeRate,
+    };
+  }
+
   const fromAddress =
     params.chain === 'mvc'
       ? (await getMvcWallet(wallet.mnemonic, addressIndex)).getAddress()
-      : params.chain === 'btc'
-      ? getBtcWalletForTransfer(wallet.mnemonic, addressIndex).getAddress()
       : (await getDogeWallet(wallet.mnemonic, addressIndex)).getAddress();
 
-  const feeEstimatedSats = params.chain === 'mvc' ? 200 * params.feeRate : params.chain === 'btc' ? 150 * params.feeRate : 300 * (params.feeRate / 1000);
+  const feeEstimatedSats = params.chain === 'mvc' ? 200 * params.feeRate : 300 * (params.feeRate / 1000);
   const totalSats = amountSats + Math.ceil(feeEstimatedSats);
   const feeValue = feeEstimatedSats / SATOSHI_PER_UNIT;
   const totalValue = totalSats / SATOSHI_PER_UNIT;
@@ -225,6 +266,43 @@ export async function buildTransferPreview(
     totalUnit: unit,
     feeRateSatPerVb: params.feeRate,
   };
+}
+
+/**
+ * Estimate the maximum safe transferable BTC for a MetaBot wallet at `feeRate`.
+ * Excludes all protected UTXOs (<1000 sat carriers, inline inscription/BRC20
+ * UTXOs, and explicitly indexed MRC20 UTXOs) and subtracts the exact estimated
+ * 1-output sweep miner fee for the selected fee rate.
+ */
+export async function estimateMaxBtcTransfer(
+  store: MetabotStore,
+  params: {
+    metabotId: number;
+    feeRate: number;
+    toAddress?: string;
+  },
+): Promise<MaxBtcTransferEstimate> {
+  const wallet = store.getMetabotWalletByMetabotId(params.metabotId);
+  if (!wallet?.mnemonic?.trim()) throw new Error('Wallet not found');
+  const addressIndex = parseAddressIndexFromPath(wallet.path ?? "m/44'/10001'/0'/0/0");
+  const btcWallet = getBtcWalletForTransfer(wallet.mnemonic, addressIndex);
+  const btcAddress = btcWallet.getAddress();
+
+  const protectedMrc20 = await fetchProtectedMrc20OutpointsViaProvider(btcAddress);
+  const inventory = await fetchBtcUtxoInventoryViaProvider(btcAddress, {
+    protectedOutpoints: protectedMrc20.outpoints,
+  });
+
+  return calculateMaxTransferableBtc({
+    address: btcAddress,
+    spendableUtxos: inventory.spendableUtxos,
+    protectedUtxos: inventory.protectedUtxos,
+    feeRate: params.feeRate,
+    toAddress: params.toAddress,
+    inputScriptType: btcWallet.getScriptType(),
+    mrc20ProtectionVerified: protectedMrc20.verified,
+    network: btcWallet.getNetwork(),
+  });
 }
 
 export interface ExecuteTransferResult {
@@ -865,18 +943,43 @@ export async function executeTransfer(
       console.log('[Transfer] BTC: signing', { amountSatoshis, feeRate: params.feeRate });
       const btcWallet = getBtcWalletForTransfer(wallet.mnemonic, addressIndex);
       const btcAddress = btcWallet.getAddress();
-      const utxos = await fetchBtcUtxosForTransfer(btcAddress);
-      if (utxos.length === 0) return { success: false, error: 'No BTC UTXOs available' };
-      const { rawTx: btcRawTx } = btcWallet.signTx(SignType.SEND, {
-        utxos: utxos as any,
-        outputs: [{ address: params.toAddress, satoshis: amountSatoshis }],
-        feeRate: params.feeRate,
-        changeAddress: btcAddress,
+      const protectedMrc20 = await fetchProtectedMrc20OutpointsViaProvider(btcAddress);
+      const inventory = await fetchBtcUtxoInventoryViaProvider(btcAddress, {
+        protectedOutpoints: protectedMrc20.outpoints,
       });
-      // Post-sign audit: the SDK folds change <546 sat into the fee but will
-      // happily create a 546..999 sat change output, which our own UTXO filter
-      // (and the carrier rule) would then never spend again. Refuse rather
-      // than strand funds.
+      if (inventory.spendableUtxos.length === 0) {
+        return { success: false, error: 'No BTC UTXOs available' };
+      }
+      const plan = planBtcTransfer({
+        spendableUtxos: inventory.spendableUtxos,
+        toAddress: params.toAddress,
+        changeAddress: btcAddress,
+        amountSats: amountSatoshis,
+        feeRate: params.feeRate,
+        inputScriptType: btcWallet.getScriptType(),
+        network: btcWallet.getNetwork(),
+      });
+
+      const rawTxByTxId = new Map<string, string>();
+      const selectedWithRawTx = [];
+      for (const utxo of plan.selectedUtxos) {
+        let rawTx = utxo.rawTx || rawTxByTxId.get(utxo.txId);
+        if (!rawTx) {
+          rawTx = await fetchBtcTxHexViaProvider(utxo.txId, {
+            preferMempool: inventory.preferMempool,
+          });
+          rawTxByTxId.set(utxo.txId, rawTx);
+        }
+        selectedWithRawTx.push({ ...utxo, rawTx });
+      }
+
+      const { rawTx: btcRawTx } = signPlannedBtcTransfer(btcWallet, {
+        ...plan,
+        selectedUtxos: selectedWithRawTx,
+      });
+
+      // Post-sign defense-in-depth audit: guarantee zero outputs below the
+      // 1000-sat inscription-carrier floor before broadcasting.
       const stranded = summarizeRawTx(btcRawTx).outputs.filter((output) => !isBtcSpendableSats(output.value));
       if (stranded.length > 0) {
         return {

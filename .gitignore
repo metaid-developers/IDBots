@@ -658,6 +658,7 @@ man_base_data_pebble/
 !tests/memoryHygieneService.test.mjs
 !tests/memoryLastUsedTouch.test.mjs
 !tests/llmFallback.test.mjs
+!tests/btcMaxTransfer.test.mjs
 !tests/llmSystemRescue.test.mjs
 !tests/brainFallbackBackfill.test.mjs
 !tests/quotaNudgeService.test.mjs

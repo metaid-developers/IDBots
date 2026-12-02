@@ -831,12 +831,74 @@ const InlineWalletTransferPanel: React.FC<{
   const [nativePreview, setNativePreview] = useState<NativeTransferPreview | null>(null);
   const [tokenPreview, setTokenPreview] = useState<TokenTransferPreview | null>(null);
   const [receipt, setReceipt] = useState<{ txId: string; commitTxId?: string; revealTxId?: string } | null>(null);
+  const [btcMaxLoading, setBtcMaxLoading] = useState(false);
+  const [btcMaxActive, setBtcMaxActive] = useState(false);
+  const [btcMaxEstimate, setBtcMaxEstimate] = useState<{
+    canSend: boolean;
+    maxTransferableSats: number;
+    maxTransferableBtc: string;
+    spendableBalanceBtc: string;
+    protectedBalanceBtc: string;
+    protectedUtxoCount: number;
+    estimatedFeeBtc: string;
+    feeRate: number;
+  } | null>(null);
+  const btcMaxReqIdRef = useRef(0);
 
   const isNative = target.mode === 'native';
+  const isBtcNative = isNative && target.chain === 'btc';
   const symbol = isNative ? target.symbol : target.asset.symbol;
   const maxBalance = isNative ? target.maxBalance : target.asset.balance.display;
   const fromAddress = isNative ? target.fromAddress : target.asset.address;
   const chainKey: NativeChainKey = isNative ? target.chain : target.asset.chain;
+
+  const requestMaxBtc = useCallback(
+    async (feeRateValue: number, receiverValue: string) => {
+      if (!isBtcNative || !Number.isFinite(feeRateValue) || feeRateValue <= 0) return;
+      const reqId = ++btcMaxReqIdRef.current;
+      setBtcMaxLoading(true);
+      setValidationError('');
+      try {
+        const res = await window.electron.idbots.estimateMaxBtcTransfer({
+          metabotId: metabot.id,
+          feeRate: feeRateValue,
+          toAddress: receiverValue.trim() || undefined,
+        });
+        if (reqId !== btcMaxReqIdRef.current) return;
+        if (!res.success || !res.estimate) {
+          setBtcMaxActive(false);
+          setValidationError(res.error || i18nService.t('transferFailed'));
+          return;
+        }
+        setBtcMaxEstimate(res.estimate);
+        if (res.estimate.canSend && res.estimate.maxTransferableSats > 0) {
+          setAmount(res.estimate.maxTransferableBtc);
+          setBtcMaxActive(true);
+        } else {
+          setAmount('');
+          setBtcMaxActive(false);
+          setValidationError(i18nService.t('btcMaxTransferInsufficient'));
+        }
+      } catch (err) {
+        if (reqId !== btcMaxReqIdRef.current) return;
+        setBtcMaxActive(false);
+        setValidationError(err instanceof Error ? err.message : i18nService.t('transferFailed'));
+      } finally {
+        if (reqId === btcMaxReqIdRef.current) {
+          setBtcMaxLoading(false);
+        }
+      }
+    },
+    [isBtcNative, metabot.id],
+  );
+
+  useEffect(() => {
+    if (!isBtcNative || !btcMaxActive || step !== 1 || selectedFeeRate <= 0) return;
+    const timer = window.setTimeout(() => {
+      void requestMaxBtc(selectedFeeRate, receiver);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [isBtcNative, btcMaxActive, step, selectedFeeRate, receiver, requestMaxBtc]);
 
   useEffect(() => {
     let cancelled = false;
@@ -896,11 +958,19 @@ const InlineWalletTransferPanel: React.FC<{
       }
       const amountNum = parseFloat(amount);
       const maxNum = parseFloat(maxBalance) || 0;
+      const liveBtcSpendable = isBtcNative
+        ? (parseFloat(btcMaxEstimate?.spendableBalanceBtc || '0') || 0)
+        : 0;
+      const effectiveMaxNum = Math.max(maxNum, liveBtcSpendable);
       if (!Number.isFinite(amountNum) || amountNum <= 0) {
         setValidationError(i18nService.t('transferAmountInvalid'));
         return;
       }
-      if (amountNum > maxNum) {
+      if (!isBtcNative && amountNum > effectiveMaxNum) {
+        setValidationError(i18nService.t('transferAmountExceedsBalance'));
+        return;
+      }
+      if (isBtcNative && effectiveMaxNum > 0 && amountNum > effectiveMaxNum + 1e-12) {
         setValidationError(i18nService.t('transferAmountExceedsBalance'));
         return;
       }
@@ -1116,29 +1186,73 @@ const InlineWalletTransferPanel: React.FC<{
                 <label className="text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
                   {i18nService.t('transferAmount')}
                 </label>
-                <button
-                  type="button"
-                  data-slot="metabot-wallet-transfer-max"
-                  onClick={() => setAmount(maxBalance)}
-                  className="rounded-[5px] border border-slate-900/[0.1] dark:border-white/[0.1] bg-[#eef1f5] dark:bg-white/[0.06] px-2 py-0.5 text-[11px] font-bold text-[#181d25] dark:text-[#f3f5f8] hover:bg-[#e2e8f0] dark:hover:bg-white/[0.12] transition-colors"
-                >
-                  {i18nService.t('metabotWalletMaxAction')} · {maxBalance}
-                </button>
+                {!isBtcNative && (
+                  <button
+                    type="button"
+                    data-slot="metabot-wallet-transfer-max"
+                    onClick={() => setAmount(maxBalance)}
+                    className="rounded-[5px] border border-slate-900/[0.1] dark:border-white/[0.1] bg-[#eef1f5] dark:bg-white/[0.06] px-2 py-0.5 text-[11px] font-bold text-[#181d25] dark:text-[#f3f5f8] hover:bg-[#e2e8f0] dark:hover:bg-white/[0.12] transition-colors"
+                  >
+                    {i18nService.t('metabotWalletMaxAction')} · {maxBalance}
+                  </button>
+                )}
               </div>
-              <div className="relative">
+              <div className="relative flex items-center">
                 <input
                   type="text"
                   inputMode="decimal"
                   data-slot="metabot-wallet-transfer-amount"
                   value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
+                  onChange={(event) => {
+                    setAmount(event.target.value);
+                    if (btcMaxActive) setBtcMaxActive(false);
+                  }}
                   placeholder="0.00000000"
-                  className={`${METABOT_CLEAN_INPUT_CLASS} font-mono tabular-nums py-2 pr-16`}
+                  className={`${METABOT_CLEAN_INPUT_CLASS} font-mono tabular-nums py-2 ${isBtcNative ? 'pr-32' : 'pr-16'}`}
                 />
-                <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[11.5px] font-bold text-[#5a6577] dark:text-[#94a3b8]">
-                  {symbol}
-                </span>
+                <div className="absolute inset-y-0 right-1.5 flex items-center gap-1.5">
+                  <span className="pointer-events-none px-1 text-[11.5px] font-bold text-[#5a6577] dark:text-[#94a3b8]">
+                    {symbol}
+                  </span>
+                  {isBtcNative && (
+                    <button
+                      type="button"
+                      data-slot="metabot-wallet-transfer-max"
+                      onClick={() => void requestMaxBtc(selectedFeeRate, receiver)}
+                      disabled={feeLoading || btcMaxLoading || selectedFeeRate <= 0}
+                      className={`rounded-[6px] border px-2.5 py-1 text-[11.5px] font-bold transition-colors disabled:opacity-50 ${
+                        btcMaxActive
+                          ? 'border-[#d4af1f] bg-[#FFDC51] text-[#24210c]'
+                          : 'border-slate-900/[0.12] dark:border-white/[0.14] bg-[#eef1f5] dark:bg-white/[0.08] text-[#181d25] dark:text-[#f3f5f8] hover:bg-[#FFDC51]/35 dark:hover:bg-[#FFDC51]/20'
+                      }`}
+                    >
+                      {btcMaxLoading
+                        ? i18nService.t('btcMaxTransferComputing')
+                        : i18nService.t('metabotWalletMaxAction')}
+                    </button>
+                  )}
+                </div>
               </div>
+              {isBtcNative && btcMaxEstimate && (
+                <div className="mt-1.5 space-y-0.5 text-[11px] text-[#5a6577] dark:text-[#94a3b8]" data-slot="metabot-wallet-btc-max-summary">
+                  {btcMaxEstimate.canSend && (
+                    <div>
+                      {i18nService
+                        .t('btcMaxTransferHint')
+                        .replace('{fee}', btcMaxEstimate.estimatedFeeBtc)
+                        .replace('{spendable}', btcMaxEstimate.spendableBalanceBtc)}
+                    </div>
+                  )}
+                  {btcMaxEstimate.protectedUtxoCount > 0 && (
+                    <div className="text-amber-700 dark:text-amber-400">
+                      {i18nService
+                        .t('btcProtectedUtxosExcluded')
+                        .replace('{count}', String(btcMaxEstimate.protectedUtxoCount))
+                        .replace('{amount}', btcMaxEstimate.protectedBalanceBtc)}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
@@ -1157,7 +1271,12 @@ const InlineWalletTransferPanel: React.FC<{
                       <button
                         key={`${opt.title}-${opt.feeRate}`}
                         type="button"
-                        onClick={() => setSelectedFeeRate(opt.feeRate)}
+                        onClick={() => {
+                          setSelectedFeeRate(opt.feeRate);
+                          if (isBtcNative && btcMaxActive) {
+                            void requestMaxBtc(opt.feeRate, receiver);
+                          }
+                        }}
                         className={`rounded-[8px] border px-2.5 py-2 text-left transition-colors ${
                           selected
                             ? 'border-[#d4af1f] bg-[#FFDC51]/20 dark:border-[#FFDC51]/65 dark:bg-[#FFDC51]/12'

@@ -241,6 +241,7 @@ import {
   getFeeSummary,
   getDefaultFeeRate,
   buildTransferPreview,
+  estimateMaxBtcTransfer,
   executeTransfer,
   type TransferChain,
 } from './services/transferService';
@@ -22659,6 +22660,25 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         return { success: true, preview };
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : 'Failed to build preview' };
+      }
+    }
+  );
+
+  registerIpcHandler(
+    'idbots:estimateMaxBtcTransfer',
+    async (
+      _event,
+      params: { metabotId: number; feeRate: number; toAddress?: string }
+    ) => {
+      try {
+        const store = getMetabotStore();
+        const estimate = await estimateMaxBtcTransfer(store, params);
+        return { success: true, estimate };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Failed to estimate max transferable BTC',
+        };
       }
     }
   );
