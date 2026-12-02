@@ -262,7 +262,10 @@ const SHELL_PREFIX_KEYWORDS = new Set([
   'builtin',
   'time',
   'nohup',
+  'if',
   'then',
+  'while',
+  'until',
   'do',
   'else',
   'elif',
@@ -282,22 +285,26 @@ function stripLeadingCommandSymbols(token: string): string | null {
  * Resolve the command word of one simple-command token list: the first token
  * that is not an environment assignment, not a shell prefix keyword, and not
  * pure grouping/negation punctuation. `word` is the symbol-stripped spelling
- * used for classification.
+ * used for classification; `openedSubshell` records whether a leading `(` was
+ * stripped so a trailing `)` attached to the operand (e.g. `(bash x.sh)`) can
+ * be trimmed without disturbing unrelated filenames.
  */
-function resolveCommandWord(tokens: string[]): { index: number; word: string } | null {
+function resolveCommandWord(tokens: string[]): { index: number; word: string; openedSubshell: boolean } | null {
   let i = 0;
+  let openedSubshell = false;
   while (i < tokens.length) {
     const t = tokens[i];
     if (isEnvAssignmentToken(t) || SHELL_PREFIX_KEYWORDS.has(t)) {
       i += 1;
       continue;
     }
+    if (t.startsWith('(')) openedSubshell = true;
     const stripped = stripLeadingCommandSymbols(t);
     if (stripped === null) {
       i += 1;
       continue;
     }
-    return { index: i, word: stripped };
+    return { index: i, word: stripped, openedSubshell };
   }
   return null;
 }
@@ -445,10 +452,11 @@ function extractScriptFileCandidates(
         break;
       }
       if (operand && effectiveDir !== null) {
-        candidates.push({ operand, baseDir: effectiveDir });
+        const cleanedOperand = cmdWord.openedSubshell ? operand.replace(/\)+$/, '') : operand;
+        if (cleanedOperand) candidates.push({ operand: cleanedOperand, baseDir: effectiveDir });
       }
       // Recursively scan shell `-c` payloads for nested script-file operands.
-      if (evalPayload && evalOptionIsDashC && effectiveDir !== null && depth < MAX_EVAL_PAYLOAD_DEPTH) {
+      if (family === 'shell' && evalPayload && evalOptionIsDashC && effectiveDir !== null && depth < MAX_EVAL_PAYLOAD_DEPTH) {
         candidates.push(...extractScriptFileCandidates(evalPayload, effectiveDir, depth + 1));
       }
       continue;
@@ -457,7 +465,8 @@ function extractScriptFileCandidates(
     if (cmdWord.word === 'source' || cmdWord.word === '.') {
       const next = tokens[cmdWord.index + 1];
       if (next && !next.startsWith('-') && effectiveDir !== null) {
-        candidates.push({ operand: next, baseDir: effectiveDir });
+        const cleanedNext = cmdWord.openedSubshell ? next.replace(/\)+$/, '') : next;
+        if (cleanedNext) candidates.push({ operand: cleanedNext, baseDir: effectiveDir });
       }
     }
   }
@@ -501,13 +510,23 @@ function detectSensitiveAccessInScriptContent(
 ): { matched: boolean; label?: string; scriptPath?: string } {
   if (!workspaceRoot || !String(workspaceRoot).trim()) return { matched: false };
   const rootNorm = normalizePathForCheck(workspaceRoot);
+  // Realpath the workspace root alongside the candidate so symlinked roots
+  // (e.g. macOS `/var` -> `/private/var` or `/tmp` -> `/private/tmp`) compare
+  // in the same canonical space while still rejecting inside-root symlinks
+  // whose targets escape outside the workspace.
+  let realRootNorm = rootNorm;
+  try {
+    realRootNorm = normalizePathForCheck(fs.realpathSync(workspaceRoot));
+  } catch {
+    // Workspace root does not exist or cannot be realpathed; fall back to lexical rootNorm.
+  }
   for (const { operand, baseDir } of extractScriptFileCandidates(command, workspaceRoot)) {
     // Resolve relative candidates against the cd-tracked effective directory,
     // then verify the result stays INSIDE the root (blocks `../` escapes and
     // any path pointing outside the workspace).
     const resolved = path.resolve(baseDir, operand);
     const resolvedNorm = normalizePathForCheck(resolved);
-    if (!isInsideDir(resolvedNorm, rootNorm)) continue;
+    if (!isInsideDir(resolvedNorm, rootNorm) && !isInsideDir(resolvedNorm, realRootNorm)) continue;
     // Dereference symlinks BEFORE the final inside-root decision and re-check:
     // a link sitting inside the workspace must never cause a file that lives
     // outside it to be read.
@@ -517,7 +536,7 @@ function detectSensitiveAccessInScriptContent(
     } catch {
       continue; // missing / unreadable → skip, never block on its behalf
     }
-    if (!isInsideDir(normalizePathForCheck(realPath), rootNorm)) continue;
+    if (!isInsideDir(normalizePathForCheck(realPath), realRootNorm)) continue;
     const content = readScriptFileCapped(realPath);
     if (content === null) continue;
     for (const { re, label } of SENSITIVE_COMMAND_PATTERNS) {
