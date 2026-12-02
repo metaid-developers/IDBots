@@ -48,6 +48,25 @@
 		header Cache-Control "public, max-age=31536000, immutable"
 	}
 
+	# Hashed mobile app chunks (/app/assets/*) are content-addressed and
+	# identical across tenants on the current release. Serve directly from the
+	# edge bundle mount when present (skipping control-plane + tenant hops) and
+	# fall back to the control-plane/tenant proxy on any miss (e.g. rolling
+	# upgrades or tenants still on an older release). /app/ index.html stays
+	# behind control-plane cookie auth and tenant routing.
+	@appHashedAsset {
+		path /app/assets/*
+		file {
+			root /srv/mobile-bundles/current
+			try_files {path}
+		}
+	}
+	handle @appHashedAsset {
+		root * /srv/mobile-bundles/current
+		file_server
+		header Cache-Control "public, max-age=31536000, immutable"
+	}
+
 	# Plan B tenant credit routes are server-to-server only and their responses
 	# carry single-use upstream redeem codes (a bearer value: first redeemer
 	# wins). They are reachable exclusively on the internal tenants network
