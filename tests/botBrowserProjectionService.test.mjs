@@ -73,6 +73,7 @@ test('projection routes stage and report through the same session binding with f
   assert.equal(report.announced, true);
   assert.equal(fixture.commands[1].sessionId, 'session-a');
   assert.equal(fixture.commands[1].role, 'showcase', 'reports land in the showcase role, never the stage tab');
+  assert.equal(fixture.commands[1].label, undefined, 'projections leave tab.label unset so HTML <title> / Live Report resolves dynamically');
   assert.equal(fixture.commands[1].activate, true);
   assert.equal(fixture.commands[1].background, true, 'a revealed report never switches the app surface');
   assert.deepEqual(fixture.records, [

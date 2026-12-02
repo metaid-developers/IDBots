@@ -1404,3 +1404,39 @@ test('Studio submit tab switch: preserveActiveInteractiveTab keeps an open MetaA
   }
 });
 
+test('Studio restore omits label on preview-metaapp showcase pages and ignores stale Local Preview titles', async () => {
+  const reportUri = 'preview-metaapp://localhost/Users/demo/reports/final.html';
+  const storage = installStageEntry(STAGE_ENTRY_URI, {
+    'idbots.botBrowser.viewState': JSON.stringify({
+      sessionId: 'session-a',
+      sessionPages: {
+        'session-a': { uri: reportUri, title: 'Local Preview' },
+      },
+    }),
+  });
+  try {
+    const bridge = createFakeTabBridge();
+    const fakeHost = createFakeHost(bridge);
+    fakeHost.sessions.set('session-a', {
+      ...sessionOf('session-a', reportUri),
+      browserTitle: 'Local Preview',
+    });
+    const binding = createSessionTabBinding();
+    binding.attach(fakeHost.host);
+
+    await binding.restoreLastSession();
+
+    const showcaseOpenCommand = bridge.commands.find(
+      (command) => command.action === 'open-tab' && command.uri === reportUri,
+    );
+    assert.ok(showcaseOpenCommand, 'showcase report tab is restored');
+    assert.equal(
+      showcaseOpenCommand?.label,
+      undefined,
+      'restored preview-metaapp tabs leave label unset so HTML <title> / Live Report resolves live',
+    );
+  } finally {
+    storage.restore();
+  }
+});
+
