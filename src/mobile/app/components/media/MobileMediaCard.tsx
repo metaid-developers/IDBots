@@ -79,19 +79,38 @@ function useAutoRetry(
   return { failed, onMediaError, manualRetry };
 }
 
-function SaveIconButton({ item, onSave, label }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void; label: string }): JSX.Element {
+function SaveIconButton({
+  item,
+  onSave,
+  label,
+  saving = false,
+  testAttr,
+}: {
+  item: MobileMediaItem;
+  onSave: (item: MobileMediaItem) => void;
+  label: string;
+  saving?: boolean;
+  testAttr?: 'card';
+}): JSX.Element {
   return (
     <button
       type="button"
-      aria-label={label}
-      title={label}
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] active:bg-[var(--bg-hover)]"
+      disabled={saving}
+      aria-busy={saving}
+      aria-label={saving ? t('mobile.media.saving') : label}
+      title={saving ? t('mobile.media.saving') : label}
+      data-media-card-save={testAttr === 'card' ? 'true' : undefined}
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] active:bg-[var(--bg-hover)] disabled:opacity-60"
       onClick={(event) => {
         event.stopPropagation();
         onSave(item);
       }}
     >
-      <ArrowDownTrayIcon className="h-[18px] w-[18px]" aria-hidden />
+      {saving ? (
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />
+      ) : (
+        <ArrowDownTrayIcon className="h-[18px] w-[18px]" aria-hidden />
+      )}
     </button>
   );
 }
@@ -100,11 +119,16 @@ function MediaImage({
   item,
   fill,
   onOpen,
+  onQuickSave,
+  saving = false,
 }: {
   item: MobileMediaItem;
   /** Grid tiles fill a square box; a single image shapes the box by aspect. */
   fill: boolean;
   onOpen: () => void;
+  /** Optional 1-tap save overlay for standalone single-image cards without a footer row. */
+  onQuickSave?: () => void;
+  saving?: boolean;
 }): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
   const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
@@ -141,11 +165,32 @@ function MediaImage({
           onClick={onOpen}
         />
       ) : null}
+      {onQuickSave && !failed ? (
+        <button
+          type="button"
+          disabled={saving}
+          aria-busy={saving}
+          aria-label={saving ? t('mobile.media.saving') : t('mobile.media.save')}
+          title={saving ? t('mobile.media.saving') : t('mobile.media.save')}
+          data-media-card-save="true"
+          className="absolute bottom-2 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/20 backdrop-blur-sm active:bg-black/75 disabled:opacity-75"
+          onClick={(event) => {
+            event.stopPropagation();
+            onQuickSave();
+          }}
+        >
+          {saving ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-hidden />
+          ) : (
+            <ArrowDownTrayIcon className="h-[18px] w-[18px]" aria-hidden />
+          )}
+        </button>
+      ) : null}
     </div>
   );
 }
 
-function MediaVideo({ item, onSave }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void }): JSX.Element {
+function MediaVideo({ item, onSave, saving }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void; saving: boolean }): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
   const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
   const resumeAt = useRef<{ time: number; paused: boolean } | null>(null);
@@ -210,7 +255,7 @@ function MediaVideo({ item, onSave }: { item: MobileMediaItem; onSave: (item: Mo
         >
           <ArrowsPointingOutIcon className="h-[18px] w-[18px]" aria-hidden />
         </button>
-        <SaveIconButton item={item} onSave={onSave} label={t('mobile.media.save')} />
+        <SaveIconButton item={item} onSave={onSave} label={t('mobile.media.save')} saving={saving} />
       </div>
     </div>
   );
@@ -224,7 +269,7 @@ function formatClock(seconds: number): string {
   return `${minutes}:${String(rest).padStart(2, '0')}`;
 }
 
-function MediaAudio({ item, onSave }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void }): JSX.Element {
+function MediaAudio({ item, onSave, saving }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void; saving: boolean }): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
   const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -313,7 +358,7 @@ function MediaAudio({ item, onSave }: { item: MobileMediaItem; onSave: (item: Mo
           </span>
         </div>
       </div>
-      <SaveIconButton item={item} onSave={onSave} label={t('mobile.media.save')} />
+      <SaveIconButton item={item} onSave={onSave} label={t('mobile.media.save')} saving={saving} />
     </div>
   );
 }
@@ -368,7 +413,7 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
   const blocks = useMemo(() => groupBlocks(data.items), [data.items]);
   const images = useMemo(() => data.items.filter((item) => item.kind === 'image'), [data.items]);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
-  const { feedback, runSave } = useMediaSaveFeedback();
+  const { feedback, saving, runSave } = useMediaSaveFeedback();
 
   const openViewer = useCallback((item: MobileMediaItem) => {
     const index = images.indexOf(item);
@@ -377,6 +422,8 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
 
   const singleItem = data.items.length === 1 ? data.items[0] : null;
   const footerText = data.title ?? (singleItem?.kind !== 'audio' && singleItem?.kind !== 'video' ? singleItem?.caption : undefined);
+  const singleImageFooterItem = singleItem?.kind === 'image' && footerText ? singleItem : null;
+  const cardStatus = saving && viewerIndex === null ? t('mobile.media.saving') : feedback;
 
   return (
     <div
@@ -387,9 +434,16 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
         if (block.type === 'images') {
           if (block.items.length === 1) {
             const item = block.items[0];
+            const showOverlaySave = singleImageFooterItem !== item;
             return (
               <div key={`img-${blockIndex}`}>
-                <MediaImage item={item} fill={false} onOpen={() => openViewer(item)} />
+                <MediaImage
+                  item={item}
+                  fill={false}
+                  onOpen={() => openViewer(item)}
+                  onQuickSave={showOverlaySave ? () => void runSave(item) : undefined}
+                  saving={saving}
+                />
               </div>
             );
           }
@@ -410,18 +464,29 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
           );
         }
         if (block.type === 'video') {
-          return <MediaVideo key={`vid-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} />;
+          return <MediaVideo key={`vid-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} saving={saving} />;
         }
-        return <MediaAudio key={`aud-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} />;
+        return <MediaAudio key={`aud-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} saving={saving} />;
       })}
       {footerText ? (
-        <div className="px-3 py-2 text-[13px] leading-[18px] text-[var(--text-secondary)] line-clamp-2" data-media-footer="true">
-          {footerText}
+        <div className="flex items-center gap-1 px-3 py-2" data-media-footer="true">
+          <div className="min-w-0 flex-1 text-[13px] leading-[18px] text-[var(--text-secondary)] line-clamp-2">
+            {footerText}
+          </div>
+          {singleImageFooterItem ? (
+            <SaveIconButton
+              item={singleImageFooterItem}
+              onSave={(item) => void runSave(item)}
+              label={t('mobile.media.save')}
+              saving={saving}
+              testAttr="card"
+            />
+          ) : null}
         </div>
       ) : null}
-      {feedback ? (
+      {cardStatus ? (
         <div className="px-3 pb-2 text-[12px] leading-[16px] text-[var(--text-secondary)]" role="status" data-media-save-feedback="true">
-          {feedback}
+          {cardStatus}
         </div>
       ) : null}
       {viewerIndex !== null ? (
@@ -431,6 +496,7 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
           onClose={() => setViewerIndex(null)}
           onSave={(item) => void runSave(item)}
           feedback={feedback}
+          saving={saving}
         />
       ) : null}
     </div>

@@ -1,11 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import MarkdownContent from '@/components/MarkdownContent';
 import { useLocalFileUrl } from '@/hooks/useLocalFileUrl';
 import { artifactFilename, artifactKind, shareArtifactUrl } from '../artifacts';
 import { useArtifactText } from '../hooks/useArtifactText';
 import { BottomSheet } from './BottomSheet';
+import { feedbackKeyForMediaSaveError } from './media/useMediaSaveFeedback';
 import { getNativeAdapter } from '../../native/nativeAdapter';
 import { t } from '../../i18n';
+
+function imageMimeForFilename(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  return 'image/png';
+}
 
 export default function MobileArtifactPreview({ path, onClose }: { path: string; onClose: () => void }): JSX.Element {
   const filename = artifactFilename(path);
@@ -15,8 +26,42 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
   const document = useArtifactText(kind, inline.url);
   const [imageFailed, setImageFailed] = useState(false);
   const [shareState, setShareState] = useState<'shared' | 'copied' | 'failed' | null>(null);
+  const [savingImage, setSavingImage] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const savingImageRef = useRef(false);
   useEffect(() => setImageFailed(false), [path, inline.url]);
   useEffect(() => setShareState(null), [path, download.url]);
+  useEffect(() => setSaveFeedback(null), [path, download.url]);
+
+  const canNativeSaveImage = kind === 'image'
+    && typeof window !== 'undefined'
+    && getNativeAdapter().getCapabilities().saveMedia === true;
+
+  const saveImageToPhone = async (): Promise<void> => {
+    if (!download.url || savingImageRef.current) return;
+    savingImageRef.current = true;
+    setSavingImage(true);
+    setSaveFeedback(null);
+    try {
+      const adapter = getNativeAdapter();
+      const absoluteUrl = new URL(download.url, window.location.origin).toString();
+      const outcome = await adapter.saveMedia({
+        url: absoluteUrl,
+        filename,
+        mime: imageMimeForFilename(filename),
+        kind: 'image',
+      });
+      if (outcome !== 'cancelled') {
+        adapter.triggerHaptic('light');
+        setSaveFeedback({ kind: 'ok', text: t(`mobile.media.save.${outcome}`) });
+      }
+    } catch (error) {
+      setSaveFeedback({ kind: 'err', text: t(feedbackKeyForMediaSaveError(error)) });
+    } finally {
+      savingImageRef.current = false;
+      setSavingImage(false);
+    }
+  };
 
   const share = async (): Promise<void> => {
     if (!download.url) return;
@@ -50,16 +95,29 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
     <BottomSheet title={filename} onClose={onClose}>
       <div data-testid="artifact-preview" data-artifact-kind={kind}>
         <div className="mb-3 flex flex-wrap gap-2">
-          <a
-            href={download.url ?? undefined}
-            download={filename}
-            onClick={(event) => { if (!download.url) event.preventDefault(); }}
-            aria-disabled={!download.url}
-            data-testid="artifact-download"
-            className={`twin-button twin-button-primary ${download.url ? '' : 'opacity-40'}`}
-          >
-            {t('mobile.artifact.download')}
-          </a>
+          {canNativeSaveImage ? (
+            <button
+              type="button"
+              onClick={() => void saveImageToPhone()}
+              disabled={!download.url || savingImage}
+              aria-busy={savingImage}
+              data-testid="artifact-download"
+              className={`twin-button twin-button-primary ${download.url ? '' : 'opacity-40'}`}
+            >
+              {savingImage ? t('mobile.media.saving') : t('mobile.media.save')}
+            </button>
+          ) : (
+            <a
+              href={download.url ?? undefined}
+              download={filename}
+              onClick={(event) => { if (!download.url) event.preventDefault(); }}
+              aria-disabled={!download.url}
+              data-testid="artifact-download"
+              className={`twin-button twin-button-primary ${download.url ? '' : 'opacity-40'}`}
+            >
+              {t('mobile.artifact.download')}
+            </a>
+          )}
           <button
             type="button"
             onClick={() => void share()}
@@ -83,6 +141,11 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
             </a>
           ) : null}
         </div>
+        {saveFeedback ? (
+          <p className={`mb-2 text-xs ${saveFeedback.kind === 'err' ? 'text-red-600' : 'text-[var(--text-secondary)]'}`} role="status" data-testid="artifact-save-feedback">
+            {saveFeedback.text}
+          </p>
+        ) : null}
         {shareState ? (
           <p className={`mb-2 text-xs ${shareState === 'failed' ? 'text-red-600' : 'text-[var(--text-secondary)]'}`} role="status">
             {t(`mobile.artifact.${shareState === 'failed' ? 'shareFailed' : shareState === 'shared' ? 'shareSucceeded' : 'linkCopied'}`)}

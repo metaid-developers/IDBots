@@ -6,7 +6,7 @@ import { createMediaSaveDeps, saveMediaItem, type MediaSaveError } from './media
 
 const FEEDBACK_VISIBLE_MS = 2_500;
 
-function feedbackKeyForError(error: unknown): string {
+export function feedbackKeyForMediaSaveError(error: unknown): string {
   const code = (error as MediaSaveError | null)?.code;
   if (code === 'PERMISSION_DENIED') return 'mobile.media.save.permissionDenied';
   if (code === 'UPDATE_REQUIRED' || code === 'UNAVAILABLE') return 'mobile.media.save.unsupported';
@@ -15,8 +15,9 @@ function feedbackKeyForError(error: unknown): string {
 
 /**
  * Shared save flow + transient feedback line for the media card and viewer.
- * `runSave(item)` resolves the outcome and pins a localized `role="status"`
- * line for 2.5 s; a cancel shows nothing.
+ * `runSave(item)` uses a synchronous ref guard so rapid taps never race,
+ * exposes `saving` for immediate button feedback, and pins a localized
+ * `role="status"` line for 2.5 s; a cancel shows nothing.
  */
 export function useMediaSaveFeedback(): {
   feedback: string | null;
@@ -25,6 +26,7 @@ export function useMediaSaveFeedback(): {
 } {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
@@ -38,8 +40,14 @@ export function useMediaSaveFeedback(): {
   }, []);
 
   const runSave = useCallback(async (item: MobileMediaItem) => {
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setFeedback(null);
     try {
       const adapter = getNativeAdapter();
       const outcome = await saveMediaItem(item, createMediaSaveDeps(adapter));
@@ -47,11 +55,12 @@ export function useMediaSaveFeedback(): {
       adapter.triggerHaptic('light');
       show(`mobile.media.save.${outcome}`);
     } catch (error) {
-      show(feedbackKeyForError(error));
+      show(feedbackKeyForMediaSaveError(error));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
-  }, [saving, show]);
+  }, [show]);
 
   return { feedback, saving, runSave };
 }

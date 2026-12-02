@@ -47,6 +47,11 @@ function resignPinnedUrl(path: string): Promise<string> {
   return signAndPin(path);
 }
 
+/** Read a previously pinned inline URL without triggering a new sign. */
+export function getPinnedMediaUrl(path: string): string | null {
+  return pinnedUrls.get(path) ?? null;
+}
+
 /** Test hook: drop every pinned URL. */
 export function clearPinnedMediaUrls(): void {
   pinnedUrls.clear();

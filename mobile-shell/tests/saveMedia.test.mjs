@@ -18,6 +18,7 @@ test('iOS registers saveMedia and declares the add-only photo usage description'
   assert.match(swift, /CAPPluginMethod\(name: "saveMedia", returnType: CAPPluginReturnPromise\)/);
   assert.match(swift, /@objc func saveMedia\(_ call: CAPPluginCall\)/);
   assert.match(swift, /authorizationStatus\(for: \.addOnly\)/);
+  assert.match(swift, /status == \.authorized \|\| status == \.limited/);
   assert.match(swift, /httpCookieStore\.getAllCookies/);
   assert.match(swift, /PHAssetCreationRequest\.forAsset/);
   assert.match(swift, /UIActivityViewController\(activityItems: \[file\]/);

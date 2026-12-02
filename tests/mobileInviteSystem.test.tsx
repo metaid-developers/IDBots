@@ -23,6 +23,11 @@ import {
   selectPrimaryInviteCode,
   sortInviteCodes,
 } from '../src/mobile/app/screens/me/InvitePage.tsx';
+import {
+  canvasToPngBlob,
+  feedbackKeyForInvitePosterError,
+  saveAndShareInvitePoster,
+} from '../src/mobile/app/screens/me/invitePosterSave.ts';
 import { UsageCreditsPage } from '../src/mobile/app/screens/me/UsageCreditsPage.tsx';
 import { WeeklyRefillSheet } from '../src/mobile/app/components/WeeklyRefillSheet.tsx';
 import { normalizeMeInviteStatus } from '../src/main/services/mePointsService.ts';
@@ -783,4 +788,245 @@ test('Trial-expired gate Variant A: ChatScreen, TasksScreen, and BotAutomationSe
     resetMeStoreForTests();
     mobileI18n.setLanguage(prevLang);
   }
+});
+
+test('saveAndShareInvitePoster: native shell with saveMedia publishes, signs, and saves directly to gallery', async () => {
+  const nativeSaves: Array<{ url: string; filename: string; mime: string; kind: string }> = [];
+  let publishedFilename = '';
+  let downloaded = false;
+  const outcome = await saveAndShareInvitePoster(
+    new Blob(['png'], { type: 'image/png' }),
+    { filename: 'idbots-invite-ABC.png', shareUrl: 'https://idbots.world/?invite=ABC' },
+    {
+      adapter: {
+        isNative: true,
+        getCapabilities: () => ({ saveMedia: true, share: true }),
+        saveMedia: async (input) => {
+          nativeSaves.push(input);
+          return 'saved';
+        },
+        shareArtifact: async () => 'shared',
+        triggerHaptic: () => undefined,
+      },
+      locationOrigin: 'https://m.idbots.world',
+      publishPosterFile: async (_blob, filename) => {
+        publishedFilename = filename;
+        return '/files/signed-poster-token';
+      },
+      canShare: () => false,
+      share: async () => undefined,
+      downloadBlob: () => {
+        downloaded = true;
+      },
+    },
+  );
+  assert.equal(outcome, 'saved');
+  assert.equal(publishedFilename, 'idbots-invite-ABC.png');
+  assert.deepEqual(nativeSaves, [{
+    url: 'https://m.idbots.world/files/signed-poster-token',
+    filename: 'idbots-invite-ABC.png',
+    mime: 'image/png',
+    kind: 'image',
+  }]);
+  assert.equal(downloaded, false);
+});
+
+test('saveAndShareInvitePoster: native saveMedia falls back to native link share only if upload/sign fails, and rethrows PERMISSION_DENIED', async () => {
+  const sharedLinks: string[] = [];
+  const fallbackOutcome = await saveAndShareInvitePoster(
+    new Blob(['png'], { type: 'image/png' }),
+    { filename: 'idbots-invite-ABC.png', shareUrl: 'https://idbots.world/?invite=ABC' },
+    {
+      adapter: {
+        isNative: true,
+        getCapabilities: () => ({ saveMedia: true, share: true }),
+        saveMedia: async () => 'saved',
+        shareArtifact: async (input) => {
+          sharedLinks.push(input.url);
+          return 'shared';
+        },
+        triggerHaptic: () => undefined,
+      },
+      locationOrigin: 'https://m.idbots.world',
+      publishPosterFile: async () => {
+        throw new Error('tenant offline');
+      },
+      canShare: () => false,
+      share: async () => undefined,
+      downloadBlob: () => undefined,
+    },
+  );
+  assert.equal(fallbackOutcome, 'link-shared');
+  assert.deepEqual(sharedLinks, ['https://idbots.world/?invite=ABC']);
+
+  await assert.rejects(
+    saveAndShareInvitePoster(
+      new Blob(['png'], { type: 'image/png' }),
+      { filename: 'idbots-invite-ABC.png', shareUrl: 'https://idbots.world/?invite=ABC' },
+      {
+        adapter: {
+          isNative: true,
+          getCapabilities: () => ({ saveMedia: true, share: true }),
+          saveMedia: async () => {
+            throw Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' });
+          },
+          shareArtifact: async () => 'shared',
+          triggerHaptic: () => undefined,
+        },
+        locationOrigin: 'https://m.idbots.world',
+        publishPosterFile: async () => '/files/signed-token',
+        canShare: () => false,
+        share: async () => undefined,
+        downloadBlob: () => undefined,
+      },
+    ),
+    (error: unknown) => (error as { code?: string }).code === 'PERMISSION_DENIED',
+  );
+});
+
+test('saveAndShareInvitePoster: web share supports file-only fallback, AbortError cancel, legacy native share, and browser download', async () => {
+  const sharePayloads: Array<{ files: File[]; title?: string; text?: string }> = [];
+  const fileOnlyOutcome = await saveAndShareInvitePoster(
+    new Blob(['png'], { type: 'image/png' }),
+    { filename: 'idbots-invite-WEB.png', shareUrl: 'https://idbots.world/?invite=WEB' },
+    {
+      adapter: {
+        isNative: false,
+        getCapabilities: () => ({ saveMedia: false, share: false }),
+        saveMedia: async () => 'saved',
+        shareArtifact: async () => 'shared',
+        triggerHaptic: () => undefined,
+      },
+      locationOrigin: 'https://m.idbots.world',
+      publishPosterFile: async () => '/files/unused',
+      canShare: (payload) => payload.text === undefined && payload.files.length === 1,
+      share: async (payload) => {
+        sharePayloads.push(payload);
+      },
+      downloadBlob: () => {
+        throw new Error('should not download when share succeeded');
+      },
+    },
+  );
+  assert.equal(fileOnlyOutcome, 'shared');
+  assert.equal(sharePayloads.length, 1);
+  assert.equal(sharePayloads[0].text, undefined);
+
+  // AbortError maps to cancelled without falling through to download
+  let abortDownloaded = false;
+  const abortOutcome = await saveAndShareInvitePoster(
+    new Blob(['png'], { type: 'image/png' }),
+    { filename: 'idbots-invite-WEB.png', shareUrl: 'https://idbots.world/?invite=WEB' },
+    {
+      adapter: {
+        isNative: false,
+        getCapabilities: () => ({ saveMedia: false, share: false }),
+        saveMedia: async () => 'saved',
+        shareArtifact: async () => 'shared',
+        triggerHaptic: () => undefined,
+      },
+      locationOrigin: 'https://m.idbots.world',
+      publishPosterFile: async () => '/files/unused',
+      canShare: () => true,
+      share: async () => {
+        throw Object.assign(new Error('dismissed'), { name: 'AbortError' });
+      },
+      downloadBlob: () => {
+        abortDownloaded = true;
+      },
+    },
+  );
+  assert.equal(abortOutcome, 'cancelled');
+  assert.equal(abortDownloaded, false);
+
+  // Legacy native shell without saveMedia uses shareArtifact instead of dead anchor download
+  const legacyShared: string[] = [];
+  const legacyOutcome = await saveAndShareInvitePoster(
+    new Blob(['png'], { type: 'image/png' }),
+    { filename: 'idbots-invite-OLD.png', shareUrl: 'https://idbots.world/?invite=OLD' },
+    {
+      adapter: {
+        isNative: true,
+        getCapabilities: () => ({ saveMedia: false, share: true }),
+        saveMedia: async () => 'saved',
+        shareArtifact: async (input) => {
+          legacyShared.push(input.url);
+          return 'shared';
+        },
+        triggerHaptic: () => undefined,
+      },
+      locationOrigin: 'https://m.idbots.world',
+      publishPosterFile: async () => '/files/unused',
+      canShare: () => false,
+      share: async () => undefined,
+      downloadBlob: () => {
+        throw new Error('legacy native must never click a data/blob download link');
+      },
+    },
+  );
+  assert.equal(legacyOutcome, 'link-shared');
+  assert.deepEqual(legacyShared, ['https://idbots.world/?invite=OLD']);
+
+  // Legacy native shell without saveMedia or share throws UPDATE_REQUIRED
+  await assert.rejects(
+    saveAndShareInvitePoster(
+      new Blob(['png'], { type: 'image/png' }),
+      { filename: 'idbots-invite-OLD.png', shareUrl: 'https://idbots.world/?invite=OLD' },
+      {
+        adapter: {
+          isNative: true,
+          getCapabilities: () => ({ saveMedia: false, share: false }),
+          saveMedia: async () => 'saved',
+          shareArtifact: async () => 'shared',
+          triggerHaptic: () => undefined,
+        },
+        locationOrigin: 'https://m.idbots.world',
+        publishPosterFile: async () => '/files/unused',
+        canShare: () => false,
+        share: async () => undefined,
+        downloadBlob: () => undefined,
+      },
+    ),
+    (error: unknown) => (error as { code?: string }).code === 'UPDATE_REQUIRED',
+  );
+
+  // Plain browser downloads via Object URL
+  const downloads: string[] = [];
+  const browserOutcome = await saveAndShareInvitePoster(
+    new Blob(['png'], { type: 'image/png' }),
+    { filename: 'idbots-invite-BROWSER.png', shareUrl: 'https://idbots.world/?invite=BROWSER' },
+    {
+      adapter: {
+        isNative: false,
+        getCapabilities: () => ({ saveMedia: false, share: false }),
+        saveMedia: async () => 'saved',
+        shareArtifact: async () => 'shared',
+        triggerHaptic: () => undefined,
+      },
+      locationOrigin: 'https://m.idbots.world',
+      publishPosterFile: async () => '/files/unused',
+      canShare: () => false,
+      share: async () => undefined,
+      downloadBlob: (_blob, filename) => {
+        downloads.push(filename);
+      },
+    },
+  );
+  assert.equal(browserOutcome, 'downloaded');
+  assert.deepEqual(downloads, ['idbots-invite-BROWSER.png']);
+});
+
+test('canvasToPngBlob falls back to toDataURL when toBlob returns null and feedbackKeyForInvitePosterError maps error codes', async () => {
+  const fakeCanvas = {
+    toBlob: (cb: (blob: Blob | null) => void) => cb(null),
+    toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=',
+  } as unknown as HTMLCanvasElement;
+  const blob = await canvasToPngBlob(fakeCanvas);
+  assert.ok(blob);
+  assert.equal(blob.type, 'image/png');
+  assert.ok(blob.size > 0);
+
+  assert.equal(feedbackKeyForInvitePosterError(Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' })), 'mobile.media.save.permissionDenied');
+  assert.equal(feedbackKeyForInvitePosterError(Object.assign(new Error('old'), { code: 'UPDATE_REQUIRED' })), 'mobile.media.save.unsupported');
+  assert.equal(feedbackKeyForInvitePosterError(new Error('network')), 'mobile.me.invite.posterSaveFailed');
 });

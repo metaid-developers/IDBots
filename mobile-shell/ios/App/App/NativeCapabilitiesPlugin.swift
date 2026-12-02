@@ -317,19 +317,19 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         if needsPhotos {
             // Permission is checked and requested BEFORE any byte is downloaded.
             switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
-            case .authorized:
+            case .authorized, .limited:
                 begin()
             case .notDetermined:
                 PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                     DispatchQueue.main.async {
-                        if status == .authorized {
+                        if status == .authorized || status == .limited {
                             begin()
                         } else {
                             call.reject("Photo library permission was denied", "PERMISSION_DENIED")
                         }
                     }
                 }
-            case .denied, .restricted, .limited:
+            case .denied, .restricted:
                 call.reject("Photo library permission was denied", "PERMISSION_DENIED")
             @unknown default:
                 call.reject("Photo library permission was denied", "PERMISSION_DENIED")
