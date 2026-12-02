@@ -190,3 +190,16 @@ test('A1 AvatarPickerModal renders fixed-width 3-source segmented picker and pre
   assert.match(markup, /data-slot="avatar-source-local"/);
   assert.match(markup, /data-slot="avatar-source-nft"/);
 });
+
+test('RemoteAccessSettings uses a defined zh/en i18n key for removing allowed dirs and TokenAvatar resets src index when icon changes', () => {
+  const remoteSettingsSource = readFileSync('src/renderer/components/settings/RemoteAccessSettings.tsx', 'utf8');
+  const i18nSource = readFileSync('src/renderer/services/i18n.ts', 'utf8');
+  assert.doesNotMatch(remoteSettingsSource, /i18nService\.t\('remove'\)/);
+  assert.match(remoteSettingsSource, /i18nService\.t\('remoteAccessRemoveDir'\)/);
+  const removeKeyMatches = i18nSource.match(/\bremoteAccessRemoveDir\s*:/g) ?? [];
+  assert.equal(removeKeyMatches.length, 2, 'remoteAccessRemoveDir must be defined in both zh and en locales');
+
+  const chainIconSource = readFileSync('src/renderer/components/metabots/ChainIcon.tsx', 'utf8');
+  assert.match(chainIconSource, /useEffect\(\(\)\s*=>\s*\{[\s\S]*setSrcState\(\{\s*icon,\s*index:\s*0\s*\}\);[\s\S]*\},\s*\[icon\]\)/);
+  assert.match(chainIconSource, /srcState\.icon === icon \? srcState\.index : 0/);
+});

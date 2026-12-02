@@ -189,7 +189,13 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
       return;
     }
     const routePath = url.pathname.slice(APP_BUNDLE_PATH_PREFIX.length);
-    const bundleRoot = fs.realpathSync(options.staticBundleDir);
+    let bundleRoot: string;
+    try {
+      bundleRoot = fs.realpathSync(options.staticBundleDir);
+    } catch {
+      sendEmpty(res, 404);
+      return;
+    }
     const decoded = decodePathSegment(routePath);
     if (decoded === null) {
       sendEmpty(res, 400);

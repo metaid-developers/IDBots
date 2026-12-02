@@ -197,13 +197,14 @@ async function createRollout(app: AppContext, reqCtx: RequestCtx, body: unknown)
 }
 
 async function rolloutAction(app: AppContext, reqCtx: RequestCtx, body: unknown, params: Record<string, string>): Promise<void> {
-  requireAdmin(app, reqCtx, 'rollout.write');
+  const administrator = requireAdmin(app, reqCtx, 'rollout.write');
   const action = requireStringField(objectBody(body), 'action');
   const manager = rolloutManager(app);
-  if (action === 'start' || action === 'resume') await manager.resume(params.id);
-  else if (action === 'pause') await manager.pause(params.id);
-  else if (action === 'retry') await manager.retryFailed(params.id);
-  else if (action === 'cancel') await manager.cancel(params.id);
+  const actor = `admin:${administrator.username}`;
+  if (action === 'start' || action === 'resume') await manager.resume(params.id, actor);
+  else if (action === 'pause') await manager.pause(params.id, undefined, actor);
+  else if (action === 'retry') await manager.retryFailed(params.id, actor);
+  else if (action === 'cancel') await manager.cancel(params.id, actor);
   else throw new HttpError(400, 'INVALID_BODY', 'unsupported rollout action');
   writeJson(reqCtx.res, 200, { ok: true });
 }

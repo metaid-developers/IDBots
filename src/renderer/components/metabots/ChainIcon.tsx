@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { metafileToSourceUrls } from './metabotNftPresentation.js';
 
 export type NativeChainKey = 'btc' | 'mvc' | 'doge';
@@ -101,7 +101,14 @@ export interface TokenAvatarProps {
 
 export const TokenAvatar: React.FC<TokenAvatarProps> = ({ symbol, icon, chain, size = 34 }) => {
   const candidates = resolveTokenIconCandidates(icon);
-  const [srcIndex, setSrcIndex] = useState(0);
+  const [srcState, setSrcState] = useState<{ icon: string | undefined; index: number }>({
+    icon,
+    index: 0,
+  });
+  useEffect(() => {
+    setSrcState({ icon, index: 0 });
+  }, [icon]);
+  const srcIndex = srcState.icon === icon ? srcState.index : 0;
   const activeSrc = candidates[srcIndex] ?? null;
   const monogram = (symbol || 'TK').trim().slice(0, 3).toUpperCase();
 
@@ -115,7 +122,12 @@ export const TokenAvatar: React.FC<TokenAvatarProps> = ({ symbol, icon, chain, s
           src={activeSrc}
           alt={symbol}
           className="h-full w-full rounded-full object-cover"
-          onError={() => setSrcIndex((idx) => idx + 1)}
+          onError={() =>
+            setSrcState((prev) => ({
+              icon,
+              index: prev.icon === icon ? prev.index + 1 : 1,
+            }))
+          }
         />
       ) : (
         <span>{monogram}</span>

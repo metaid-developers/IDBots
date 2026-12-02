@@ -28,6 +28,14 @@ const runtimeDir = path.resolve(here, '..', 'dsh-runtime')
 const runtimeReady = fs.existsSync(path.join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client'))
 const posixOnly = process.platform === 'win32' ? 'POSIX process semantics' : false
 
+function tolerantRm(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true })
+  } catch {
+    // Best-effort cleanup: lingering Windows file handles must never fail a test.
+  }
+}
+
 const reap = require('../dist-electron/main/libs/helperProcessReap.js')
 
 const entry = (pid, ppid, comm = 'bash') => ({ pid, ppid, comm, startTimeTicks: String(pid * 10) })
@@ -330,6 +338,6 @@ test('a plain background helper is already removed by the runtime itself when it
     await hub.close().catch(() => undefined)
     server.close()
     if (helperPid && isAlive(helperPid)) process.kill(helperPid, 'SIGKILL')
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })

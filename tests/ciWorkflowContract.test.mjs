@@ -279,7 +279,19 @@ test('package.json and electron-builder.json carry the matching wiring', () => {
     assert.equal(fs.existsSync(path.join(repoRoot, relative)), true, `${relative} is listed but missing`);
   }
   // The incremental state lives in the output directory, so it must not ship.
-  assert.equal(readJson('electron-builder.json').files.includes('!dist-electron/.tsbuildinfo*'), true);
+  const builder = readJson('electron-builder.json');
+  assert.equal(builder.files.includes('!dist-electron/.tsbuildinfo*'), true);
+  // Packaged Electron runtime must match the pinned devDependency so security
+  // upgrades in package.json are never silently reverted during packaging.
+  const declaredElectron = String(readJson('package.json').devDependencies?.electron ?? '').replace(/^[~^]/, '');
+  assert.equal(builder.electronVersion, declaredElectron, 'electron-builder.json electronVersion must match package.json');
+  // High-signal v1.1.4 remote-access, mobile-node, and wallet-security suites
+  // stay wired into build.yml so regressions fail before packaging.
+  const allBuildRuns = buildSteps.map((step) => String(step.run ?? '')).join('\n');
+  assert.match(allBuildRuns, /tests\/desktopRemoteAgent\.test\.mjs/);
+  assert.match(allBuildRuns, /tests\/mobileDesktopNodes\.test\.tsx/);
+  assert.match(allBuildRuns, /test:wallet-security/);
+  assert.match(scripts['test:wallet-security'], /tests\/walletSecurityBatch2\.test\.mjs/);
 });
 
 test('the signed PortableGit cache is reused before packaging and filled after it, best effort', () => {

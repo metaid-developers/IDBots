@@ -633,3 +633,28 @@ test('cowork cross-session accepts the asset-bridge pseudo source namespace', ()
   });
   assert.equal(result.ok, true);
 });
+
+test('stopPolling during an in-flight pollOnce prevents scheduling any further timer ticks', async () => {
+  let resolveStatus: ((value: unknown) => void) | null = null;
+  let statusCalls = 0;
+  const client = fakeClient({
+    getOrderStatus: async () => {
+      statusCalls += 1;
+      return await new Promise((resolve) => {
+        resolveStatus = resolve;
+      });
+    },
+  });
+  const { service } = await makeService(client);
+  const quote = await service.createQuote({ sessionId: 's-poll-stop', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  await service.confirm(quote.jobId);
+  // Wait for the initial setTimeout(tick, 0) to enter getOrderStatus inside pollOnce().
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(statusCalls, 1, 'initial tick should be in flight');
+  // Stop polling while pollOnce() is still awaiting getOrderStatus.
+  service.stopPolling();
+  resolveStatus?.({ kind: 'not_found' });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal((service as any).timer, null, 'stopped poller must not reschedule a timer after in-flight pollOnce resolves');
+  assert.equal(statusCalls, 1, 'no extra poll should occur after stopPolling');
+});

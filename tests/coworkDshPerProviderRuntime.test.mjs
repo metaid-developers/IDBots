@@ -20,6 +20,14 @@ const here = import.meta.dirname
 const runtimeDir = path.resolve(here, '..', 'dsh-runtime')
 const runtimeReady = fs.existsSync(path.join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client'))
 
+function tolerantRm(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true })
+  } catch {
+    // Best-effort cleanup: lingering Windows file handles must never fail a test.
+  }
+}
+
 function loadModules() {
   const originalLoad = Module._load
   Module._load = function patchedLoad(request, parent, isMain) {
@@ -114,7 +122,7 @@ test('a second provider boots its own runtime and does not kill an in-flight tur
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })
 
@@ -162,6 +170,6 @@ test('idle provider runtimes are reaped after the configured TTL', {
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    tolerantRm(sessionRoot)
   }
 })

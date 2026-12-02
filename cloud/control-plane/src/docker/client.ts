@@ -321,6 +321,29 @@ export class DockerClient {
     if (result.status >= 300) {
       throw new DockerError(`pull ${ref} failed with ${result.status}: ${result.body.toString('utf8').slice(0, 1000)}`, result.status);
     }
+    const lines = result.body.toString('utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let event: unknown;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (event && typeof event === 'object') {
+        const rec = event as { error?: unknown; errorDetail?: { message?: unknown } };
+        const detail =
+          typeof rec.error === 'string' && rec.error.trim()
+            ? rec.error.trim()
+            : typeof rec.errorDetail?.message === 'string' && rec.errorDetail.message.trim()
+              ? rec.errorDetail.message.trim()
+              : null;
+        if (detail) {
+          throw new DockerError(`pull ${ref} failed: ${detail.slice(0, 1000)}`, result.status);
+        }
+      }
+    }
   }
 
   async containerLogs(id: string, sinceSec?: number): Promise<string> {

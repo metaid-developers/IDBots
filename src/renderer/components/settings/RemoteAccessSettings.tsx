@@ -689,7 +689,7 @@ const RemoteAccessSettings: React.FC = () => {
                   type="button"
                   onClick={() => void handleRemoveAllowedDir(dir)}
                   className="shrink-0 rounded p-1 text-claude-textSecondary hover:bg-rose-500/10 hover:text-rose-600"
-                  title={i18nService.t('remove')}
+                  title={i18nService.t('remoteAccessRemoveDir')}
                 >
                   <TrashIcon className="h-4 w-4" />
                 </button>
