@@ -339,6 +339,7 @@ export interface ResolvedMobilePageAsset {
   filePath: string;
   mime: string;
   size: number;
+  mtimeMs: number;
 }
 
 /**
@@ -383,5 +384,5 @@ export function resolveMobilePageAsset(
     return null;
   }
   if (!stat.isFile() || stat.size > MOBILE_PAGE_MAX_FILE_BYTES) return null;
-  return { filePath: realPath, mime, size: stat.size };
+  return { filePath: realPath, mime, size: stat.size, mtimeMs: stat.mtimeMs };
 }

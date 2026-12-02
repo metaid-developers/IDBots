@@ -1155,7 +1155,14 @@ test('http: /app/* serves the bundle with index no-cache and hashed assets immut
   assert.equal(index.status, 200);
   assert.match(index.headers.get('content-type'), /text\/html/);
   assert.equal(index.headers.get('cache-control'), 'no-cache');
+  const indexEtag = index.headers.get('etag');
+  assert.ok(indexEtag, 'index.html should emit an ETag for 304 revalidation');
   assert.equal(await index.text(), '<html><body>mobile</body></html>');
+
+  const indexRevalidated = await httpRequest(handle.port, 'GET', '/app/', {
+    headers: { 'If-None-Match': indexEtag },
+  });
+  assert.equal(indexRevalidated.status, 304);
 
   const indexExplicit = await httpRequest(handle.port, 'GET', '/app/index.html');
   assert.equal(indexExplicit.status, 200);
@@ -1171,8 +1178,14 @@ test('http: /app/* serves the bundle with index no-cache and hashed assets immut
 
   const unhashed = await httpRequest(handle.port, 'GET', '/app/logo.png');
   assert.equal(unhashed.status, 200);
-  assert.equal(unhashed.headers.get('cache-control'), 'no-cache');
+  assert.equal(unhashed.headers.get('cache-control'), 'public, max-age=86400');
   assert.equal(unhashed.headers.get('content-type'), 'image/png');
+  const logoEtag = unhashed.headers.get('etag');
+  assert.ok(logoEtag);
+  const logo304 = await httpRequest(handle.port, 'GET', '/app/logo.png', {
+    headers: { 'If-None-Match': logoEtag },
+  });
+  assert.equal(logo304.status, 304);
 
   const traversal = await httpRequest(handle.port, 'GET', `/app/${encodeURIComponent('..')}/${encodeURIComponent('..')}/secret.txt`);
   assert.equal(traversal.status, 404);

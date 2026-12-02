@@ -57,47 +57,111 @@ async function serveLegalDocument(app: AppContext, reqCtx: RequestCtx): Promise<
   fs.createReadStream(file).pipe(reqCtx.res);
 }
 
+function weakEtag(size: number, mtimeMs: number): string {
+  return `W/"${size}-${Math.trunc(mtimeMs)}"`;
+}
+
+function ifNoneMatchMatches(header: string | string[] | undefined, etag: string): boolean {
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  if (!raw) return false;
+  const target = etag.replace(/^W\//, '');
+  return raw.split(',').some((part) => {
+    const token = part.trim();
+    return token === '*' || token.replace(/^W\//, '') === target;
+  });
+}
+
+function isImmutableLoginAsset(relPath: string, filePath: string): boolean {
+  return relPath.startsWith('assets/') || /[.-][0-9a-zA-Z_-]{8,}\.[a-z0-9]+$/i.test(path.basename(filePath));
+}
+
 async function serveLoginBundle(app: AppContext, reqCtx: RequestCtx): Promise<void> {
-  const session = resolveSession(app, reqCtx.cookieHeader);
-  if (session) {
-    const tenant = app.db
-      .prepare('SELECT status FROM tenants WHERE user_id = ?')
-      .get(session.user.id) as { status: string } | undefined;
-    if (tenant && (tenant.status === 'ready' || tenant.status === 'degraded')) {
-      reqCtx.res.writeHead(302, { Location: '/app/' });
-      reqCtx.res.end();
-      return;
-    }
-    if (!tenant && app.config.mobileAppBundleDir) {
-      const desktop = app.db
-        .prepare("SELECT id FROM desktop_nodes WHERE user_id = ? AND status = 'active' LIMIT 1")
-        .get(session.user.id) as { id: string } | undefined;
-      if (desktop) {
-        reqCtx.res.writeHead(302, { Location: `/app/?node=${encodeURIComponent(desktop.id)}` });
+  const isEntryRoute = reqCtx.path === '/' || reqCtx.path === '/login';
+  // Only redirect authenticated visitors on login entry routes (`/` and `/login`).
+  // Static files such as `/favicon.ico` and `/icon-192.png` must never 302 into
+  // `/app/` (which causes mobile WebViews to fetch HTML as a favicon on every
+  // history pushState/navigation event).
+  if (isEntryRoute) {
+    const session = resolveSession(app, reqCtx.cookieHeader);
+    if (session) {
+      const tenant = app.db
+        .prepare('SELECT status FROM tenants WHERE user_id = ?')
+        .get(session.user.id) as { status: string } | undefined;
+      if (tenant && (tenant.status === 'ready' || tenant.status === 'degraded')) {
+        reqCtx.res.writeHead(302, { Location: '/app/' });
         reqCtx.res.end();
         return;
+      }
+      if (!tenant && app.config.mobileAppBundleDir) {
+        const desktop = app.db
+          .prepare("SELECT id FROM desktop_nodes WHERE user_id = ? AND status = 'active' LIMIT 1")
+          .get(session.user.id) as { id: string } | undefined;
+        if (desktop) {
+          reqCtx.res.writeHead(302, { Location: `/app/?node=${encodeURIComponent(desktop.id)}` });
+          reqCtx.res.end();
+          return;
+        }
       }
     }
   }
 
   const base = path.resolve(app.config.loginBundleDir);
-  const rel =
-    reqCtx.path === '/' || reqCtx.path === '/login' ? 'index.html' : reqCtx.path.slice(1);
-  const file = path.normalize(path.join(base, rel));
+  const rel = isEntryRoute ? 'index.html' : reqCtx.path.slice(1);
+  let file = path.normalize(path.join(base, rel));
   if (!file.startsWith(base + path.sep)) {
     writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
     return;
   }
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  let stat: fs.Stats | null = null;
+  try {
+    const candidate = fs.statSync(file);
+    if (candidate.isFile()) stat = candidate;
+  } catch {
+    stat = null;
+  }
+  // Fallback `/favicon.ico` to `icon-192.png` when the bundle ships PNG icons
+  // without a separate .ico file so browsers and WebViews cache a valid icon.
+  if (!stat && reqCtx.path === '/favicon.ico') {
+    const fallbackIcon = path.normalize(path.join(base, 'icon-192.png'));
+    if (fallbackIcon.startsWith(base + path.sep)) {
+      try {
+        const candidate = fs.statSync(fallbackIcon);
+        if (candidate.isFile()) {
+          file = fallbackIcon;
+          stat = candidate;
+        }
+      } catch {
+        stat = null;
+      }
+    }
+  }
+  if (!stat) {
     writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
     return;
   }
 
   const ext = path.extname(file).toLowerCase();
   const isHtml = ext === '.html';
+  const cacheControl = isHtml
+    ? 'no-cache'
+    : isImmutableLoginAsset(rel, file)
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=86400';
+  const etag = weakEtag(stat.size, stat.mtimeMs);
+  if (ifNoneMatchMatches(reqCtx.req?.headers['if-none-match'], etag)) {
+    reqCtx.res.writeHead(304, {
+      'Cache-Control': cacheControl,
+      ETag: etag,
+    });
+    reqCtx.res.end();
+    return;
+  }
+
   reqCtx.res.writeHead(200, {
     'Content-Type': CONTENT_TYPES[ext] ?? 'application/octet-stream',
-    'Cache-Control': isHtml ? 'no-cache' : 'public, max-age=31536000, immutable',
+    'Content-Length': String(stat.size),
+    'Cache-Control': cacheControl,
+    ETag: etag,
   });
   fs.createReadStream(file).pipe(reqCtx.res);
 }

@@ -125,6 +125,37 @@ function resolveStaticMobileAppAssetPath(app: AppContext, rest: string): string 
   }
 }
 
+function weakEtag(size: number, mtimeMs: number): string {
+  return `W/"${size}-${Math.trunc(mtimeMs)}"`;
+}
+
+function ifNoneMatchMatches(header: string | string[] | undefined, etag: string): boolean {
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  if (!raw) return false;
+  const target = etag.replace(/^W\//, '');
+  return raw.split(',').some((part) => {
+    const token = part.trim();
+    return token === '*' || token.replace(/^W\//, '') === target;
+  });
+}
+
+function conditionalHeaders(reqCtx: RequestCtx): Record<string, string> {
+  const out: Record<string, string> = {};
+  const inm = reqCtx.req?.headers['if-none-match'];
+  if (typeof inm === 'string' && inm.length > 0) {
+    out['If-None-Match'] = inm;
+  }
+  const ims = reqCtx.req?.headers['if-modified-since'];
+  if (typeof ims === 'string' && ims.length > 0) {
+    out['If-Modified-Since'] = ims;
+  }
+  return out;
+}
+
+function isImmutableStaticAppAsset(relPath: string, filePath: string): boolean {
+  return relPath.startsWith('assets/') || /[.-][0-9a-zA-Z_-]{8,}\.[a-z0-9]+$/i.test(path.basename(filePath));
+}
+
 function serveStaticMobileAppBundle(app: AppContext, reqCtx: RequestCtx, rest: string): void {
   const bundleDir = app.config.mobileAppBundleDir;
   if (!bundleDir || !fs.existsSync(bundleDir)) {
@@ -139,21 +170,50 @@ function serveStaticMobileAppBundle(app: AppContext, reqCtx: RequestCtx, rest: s
     writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
     return;
   }
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  let stat: fs.Stats | null = null;
+  try {
+    const candidate = fs.statSync(file);
+    if (candidate.isFile()) stat = candidate;
+  } catch {
+    stat = null;
+  }
+  if (!stat) {
     // SPA fallback for extensionless routes inside /app/*
     if (!path.extname(candidateRel)) {
       file = path.join(base, 'index.html');
+      try {
+        const candidate = fs.statSync(file);
+        if (candidate.isFile()) stat = candidate;
+      } catch {
+        stat = null;
+      }
     }
-    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    if (!stat) {
       writeError(reqCtx.res, 404, 'NOT_FOUND', 'not found');
       return;
     }
   }
   const ext = path.extname(file).toLowerCase();
   const isHtml = ext === '.html';
+  const cacheControl = isHtml
+    ? 'no-cache'
+    : isImmutableStaticAppAsset(candidateRel, file)
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=86400';
+  const etag = weakEtag(stat.size, stat.mtimeMs);
+  if (ifNoneMatchMatches(reqCtx.req?.headers['if-none-match'], etag)) {
+    reqCtx.res.writeHead(304, {
+      'Cache-Control': cacheControl,
+      ETag: etag,
+    });
+    reqCtx.res.end();
+    return;
+  }
   reqCtx.res.writeHead(200, {
     'Content-Type': STATIC_APP_CONTENT_TYPES[ext] ?? 'application/octet-stream',
-    'Cache-Control': isHtml ? 'no-cache' : 'public, max-age=31536000, immutable',
+    'Content-Length': String(stat.size),
+    'Cache-Control': cacheControl,
+    ETag: etag,
   });
   fs.createReadStream(file).pipe(reqCtx.res);
 }
@@ -167,6 +227,7 @@ async function proxyFile(
   const rawToken = params.token;
   const targetNodeId = extractTokenTargetNodeId(rawToken);
   const range = reqCtx.req?.headers.range;
+  const cond = conditionalHeaders(reqCtx);
 
   if (targetNodeId && targetNodeId.startsWith('d_')) {
     const owned = findOwnedActiveDesktopNode(app, reqCtx.user!.id, targetNodeId);
@@ -182,7 +243,10 @@ async function proxyFile(
       owned.id,
       reqCtx,
       `/gateway/v1/files/${encodeURIComponent(rawToken)}`,
-      typeof range === 'string' ? { Range: range } : {},
+      {
+        ...cond,
+        ...(typeof range === 'string' ? { Range: range } : {}),
+      },
     );
     return;
   }
@@ -192,7 +256,10 @@ async function proxyFile(
     tenantNotReadyOrError(lookup, reqCtx);
     return;
   }
-  const headers: Record<string, string> = { 'X-IDBots-Gateway-Secret': lookup.resolved.secret };
+  const headers: Record<string, string> = {
+    'X-IDBots-Gateway-Secret': lookup.resolved.secret,
+    ...cond,
+  };
   if (typeof range === 'string') {
     headers.Range = range;
   }
@@ -389,6 +456,7 @@ async function proxyApp(
   const target = `${lookup.resolved.baseUrl}/app/${rest}${original.search}`;
   await streamToRes(reqCtx, target, 'GET', {
     'X-IDBots-Gateway-Secret': lookup.resolved.secret,
+    ...conditionalHeaders(reqCtx),
   });
 }
 
@@ -409,6 +477,7 @@ async function proxyPages(
   const rawToken = firstSlash === -1 ? rest : rest.slice(0, firstSlash);
   const targetNodeId = extractTokenTargetNodeId(rawToken);
   const range = reqCtx.req?.headers.range;
+  const cond = conditionalHeaders(reqCtx);
 
   if (targetNodeId && targetNodeId.startsWith('d_')) {
     const owned = findOwnedActiveDesktopNode(app, session.user.id, targetNodeId);
@@ -424,7 +493,10 @@ async function proxyPages(
       owned.id,
       reqCtx,
       `/gateway/v1/pages/${rest}${original.search}`,
-      typeof range === 'string' ? { Range: range } : {},
+      {
+        ...cond,
+        ...(typeof range === 'string' ? { Range: range } : {}),
+      },
     );
     return;
   }
@@ -434,7 +506,10 @@ async function proxyPages(
     tenantNotReadyOrError(lookup, reqCtx);
     return;
   }
-  const headers: Record<string, string> = { 'X-IDBots-Gateway-Secret': lookup.resolved.secret };
+  const headers: Record<string, string> = {
+    'X-IDBots-Gateway-Secret': lookup.resolved.secret,
+    ...cond,
+  };
   if (typeof range === 'string') {
     headers.Range = range;
   }

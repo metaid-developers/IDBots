@@ -45,6 +45,7 @@ describe('login bundle (REQ-B-19)', () => {
     await fake.listen(0);
     bundleDir = mkdtempSync(path.join(tmpdir(), 'cp-login-bundle-'));
     writeFileSync(path.join(bundleDir, 'index.html'), '<!doctype html><title>fixture login</title><h1>fixture login bundle</h1>');
+    writeFileSync(path.join(bundleDir, 'icon-192.png'), 'png-icon-bytes');
     mkdirSync(path.join(bundleDir, 'assets'));
     writeFileSync(path.join(bundleDir, 'assets', 'app.fake123.js'), 'console.log("fixture");');
 
@@ -100,6 +101,27 @@ describe('login bundle (REQ-B-19)', () => {
     const res = await fetch(`${cpBase}/`, { headers: { Cookie: cookie }, redirect: 'manual' });
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), '/app/');
+
+    // Static assets (especially /favicon.ico and /icon-192.png) must NOT 302
+    // into /app/ for signed-in users; /favicon.ico falls back to icon-192.png
+    // and supports conditional ETag/304 revalidation.
+    const fav = await fetch(`${cpBase}/favicon.ico`, { headers: { Cookie: cookie }, redirect: 'manual' });
+    assert.equal(fav.status, 200);
+    assert.equal(fav.headers.get('content-type'), 'image/png');
+    assert.equal(fav.headers.get('cache-control'), 'public, max-age=86400');
+    const etag = fav.headers.get('etag');
+    assert.ok(etag, 'favicon response must include ETag');
+    assert.equal(await fav.text(), 'png-icon-bytes');
+
+    const fav304 = await fetch(`${cpBase}/favicon.ico`, {
+      headers: { Cookie: cookie, 'If-None-Match': etag! },
+      redirect: 'manual',
+    });
+    assert.equal(fav304.status, 304);
+
+    const icon = await fetch(`${cpBase}/icon-192.png`, { headers: { Cookie: cookie }, redirect: 'manual' });
+    assert.equal(icon.status, 200);
+    assert.equal(icon.headers.get('cache-control'), 'public, max-age=86400');
   });
 
   test('a non-ready tenant still gets the bundle (the JS shows preparing)', async () => {

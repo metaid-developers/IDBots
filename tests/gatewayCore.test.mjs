@@ -536,6 +536,12 @@ test('GatewayCore.handleFileDownload sets nosniff and sandbox CSP for SVG/HTML',
   await drainStream(txtRes.stream);
   assert.equal(txtRes.status, 200);
   assert.equal(txtRes.headers['X-Content-Type-Options'], 'nosniff');
+  assert.equal(txtRes.headers['Cache-Control'], 'private, max-age=3600');
+  assert.ok(txtRes.headers.ETag);
+
+  const txt304 = core.handleFileDownload(txtTok, undefined, txtRes.headers.ETag);
+  assert.equal(txt304.status, 304);
+  assert.equal(txt304.stream, undefined);
 });
 
 test('tunnelProtocol: parseTunnelTextFrame rejects invalid http_res_head status and CRLF headers', () => {
