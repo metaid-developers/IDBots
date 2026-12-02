@@ -46,25 +46,39 @@ interface ScheduledTasksOptions {
   onOpenSession: OpenWorkSession;
   resyncCounter?: number;
   onChanged?: () => void;
+  /** Defer fetching global run history until the History view or a run deep link needs it. */
+  loadHistory?: boolean;
 }
+
+let cachedScheduledTasks: ScheduledTask[] = [];
+let hasLoadedScheduledTasks = false;
+let cachedAllScheduledRuns: ScheduledRunWithName[] = [];
+let hasLoadedAllScheduledRuns = false;
+let cachedRunsByTask: Record<string, ScheduledTaskRun[]> = {};
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter = 0, onChanged }: ScheduledTasksOptions) {
-  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
-  const [loading, setLoading] = useState(true);
+export function useScheduledTasks({
+  twinMetabotId,
+  onOpenSession,
+  resyncCounter = 0,
+  onChanged,
+  loadHistory = true,
+}: ScheduledTasksOptions) {
+  const [tasks, setTasks] = useState<ScheduledTask[]>(() => cachedScheduledTasks);
+  const [loading, setLoading] = useState(() => !hasLoadedScheduledTasks);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Record<string, TaskAction>>({});
-  const [runsByTask, setRunsByTask] = useState<Record<string, ScheduledTaskRun[]>>({});
-  const [allRuns, setAllRuns] = useState<ScheduledRunWithName[]>([]);
-  const [allRunsLoading, setAllRunsLoading] = useState(true);
+  const [runsByTask, setRunsByTask] = useState<Record<string, ScheduledTaskRun[]>>(() => cachedRunsByTask);
+  const [allRuns, setAllRuns] = useState<ScheduledRunWithName[]>(() => cachedAllScheduledRuns);
+  const [allRunsLoading, setAllRunsLoading] = useState(() => !hasLoadedAllScheduledRuns);
   const [allRunsError, setAllRunsError] = useState<string | null>(null);
   const [historyErrors, setHistoryErrors] = useState<Record<string, string>>({});
   const [historyLoading, setHistoryLoading] = useState<Record<string, boolean>>({});
-  const loadedRunsRef = useRef<Set<string>>(new Set());
+  const loadedRunsRef = useRef<Set<string>>(new Set(Object.keys(cachedRunsByTask)));
   const requestRef = useRef(0);
   const historyRequestsRef = useRef(new Map<string, number>());
   const allRunsRequestRef = useRef(0);
@@ -79,9 +93,10 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
         setLoadError(result?.error ?? t('mobile.tasks.loadFailed'));
         return false;
       }
+      cachedScheduledTasks = result.tasks;
+      hasLoadedScheduledTasks = true;
       setTasks(result.tasks);
       setLoadError(null);
-      onChanged?.();
       return true;
     } catch (error) {
       if (request === requestRef.current) {
@@ -91,7 +106,7 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, [onChanged]);
+  }, []);
 
   const loadRuns = useCallback(async (taskId: string): Promise<boolean> => {
     const request = (historyRequestsRef.current.get(taskId) ?? 0) + 1;
@@ -105,6 +120,7 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
         return false;
       }
       loadedRunsRef.current.add(taskId);
+      cachedRunsByTask = { ...cachedRunsByTask, [taskId]: result.runs };
       setRunsByTask((previous) => ({ ...previous, [taskId]: result.runs }));
       setHistoryErrors((previous) => {
         const next = { ...previous };
@@ -126,7 +142,7 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
 
   const loadAllRuns = useCallback(async (): Promise<boolean> => {
     const request = ++allRunsRequestRef.current;
-    setAllRunsLoading(true);
+    if (!hasLoadedAllScheduledRuns) setAllRunsLoading(true);
     try {
       const result = await getMobileElectron().scheduledTasks.listAllRuns(50, 0);
       if (request !== allRunsRequestRef.current) return false;
@@ -134,6 +150,8 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
         setAllRunsError(result?.error ?? t('mobile.tasks.historyFailed'));
         return false;
       }
+      cachedAllScheduledRuns = result.runs;
+      hasLoadedAllScheduledRuns = true;
       setAllRuns(result.runs);
       setAllRunsError(null);
       return true;
@@ -146,8 +164,9 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
   }, []);
 
   useEffect(() => {
+    if (!loadHistory) return;
     void loadAllRuns();
-  }, [loadAllRuns, resyncCounter]);
+  }, [loadAllRuns, loadHistory, resyncCounter]);
 
   useEffect(() => {
     void reload();
@@ -249,8 +268,9 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
     const created = await perform('create', 'save', () => api.scheduledTasks.create(createInput));
     if (!created?.task) return false;
     await reload();
+    onChanged?.();
     return true;
-  }, [perform, reload, twinMetabotId]);
+  }, [onChanged, perform, reload, twinMetabotId]);
 
   const updateTask = useCallback(async (id: string, input: ScheduledTaskDraft): Promise<boolean> => {
     const updated = await perform(id, 'save', () => getMobileElectron().scheduledTasks.update(id, {
@@ -259,6 +279,7 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
       schedule: input.schedule,
     }));
     if (!updated?.task) return false;
+    cachedScheduledTasks = cachedScheduledTasks.map((task) => (task.id === id ? updated.task! : task));
     setTasks((previous) => previous.map((task) => (task.id === id ? updated.task! : task)));
     onChanged?.();
     return true;
@@ -267,16 +288,19 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
   const toggleTask = useCallback(async (id: string, enabled: boolean): Promise<boolean> => {
     const updated = await perform(id, 'toggle', () => getMobileElectron().scheduledTasks.toggle(id, enabled));
     if (!updated?.task) return false;
+    cachedScheduledTasks = cachedScheduledTasks.map((task) => (task.id === id ? updated.task! : task));
     setTasks((previous) => previous.map((task) => (task.id === id ? updated.task! : task)));
+    onChanged?.();
     return true;
-  }, [perform]);
+  }, [onChanged, perform]);
 
   const runTask = useCallback(async (id: string): Promise<boolean> => {
     const started = await perform(id, 'run', () => getMobileElectron().scheduledTasks.runManually(id));
     if (!started) return false;
     await reload();
+    onChanged?.();
     return true;
-  }, [perform, reload]);
+  }, [onChanged, perform, reload]);
 
   const stopTask = useCallback(async (id: string): Promise<boolean> => {
     const stopped = await perform(id, 'stop', async () => {
@@ -288,8 +312,9 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
     });
     if (!stopped) return false;
     await Promise.all([reload(), loadedRunsRef.current.has(id) ? loadRuns(id) : Promise.resolve(false)]);
+    onChanged?.();
     return true;
-  }, [loadRuns, perform, reload]);
+  }, [loadRuns, onChanged, perform, reload]);
 
   const deleteTask = useCallback(async (id: string): Promise<boolean> => {
     const deleted = await perform(id, 'delete', async () => {
@@ -302,14 +327,18 @@ export function useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter 
     if (!deleted) return false;
     loadedRunsRef.current.delete(id);
     historyRequestsRef.current.delete(id);
+    const nextCachedRuns = { ...cachedRunsByTask };
+    delete nextCachedRuns[id];
+    cachedRunsByTask = nextCachedRuns;
     setRunsByTask((previous) => {
       const next = { ...previous };
       delete next[id];
       return next;
     });
     await reload();
+    onChanged?.();
     return true;
-  }, [perform, reload]);
+  }, [onChanged, perform, reload]);
 
   const openRun = useCallback(async (run: ScheduledTaskRun): Promise<boolean> => {
     try {

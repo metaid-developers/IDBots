@@ -88,6 +88,16 @@ export async function performResync(
   return { session, liveContent, pendingPermissions, ...(guard ? { guard } : {}) };
 }
 
+export const FOREGROUND_RESYNC_COOLDOWN_MS = 5_000;
+
+export function shouldSkipForegroundResync(
+  lastCompletedAt: number,
+  now = Date.now(),
+  cooldownMs = FOREGROUND_RESYNC_COOLDOWN_MS,
+): boolean {
+  return lastCompletedAt > 0 && now - lastCompletedAt < cooldownMs;
+}
+
 export function recoverNativeAppState(
   active: boolean,
   bridge: Pick<AppBridge, 'connection' | 'gateway'>,
@@ -118,22 +128,28 @@ export function useResync(
   onSnapshotRef.current = onSnapshot;
   const runningRef = useRef(false);
   const runAgainRef = useRef(false);
+  const lastCompletedAtRef = useRef(0);
 
   useEffect(() => {
     if (!hasAppBridge()) return undefined;
     const bridge = getAppBridge();
     let disposed = false;
 
-    const run = async (): Promise<void> => {
+    const run = async (options?: { force?: boolean }): Promise<void> => {
+      const force = options?.force === true;
       if (runningRef.current) {
-        // A resync is already in flight (reconnect storm): schedule one more.
-        runAgainRef.current = true;
+        // A resync is already in flight (reconnect storm): coalesce to one follow-up only for forced reconnects.
+        if (force) runAgainRef.current = true;
+        return;
+      }
+      if (!force && shouldSkipForegroundResync(lastCompletedAtRef.current)) {
         return;
       }
       runningRef.current = true;
       try {
         const snapshot = await performResync(getMobileElectron(), contextRef.current);
         if (disposed) return;
+        lastCompletedAtRef.current = Date.now();
         onSnapshotRef.current(snapshot);
         // Step 4: list refresh for the screens' hooks.
         setResyncCounter((counter) => counter + 1);
@@ -141,14 +157,14 @@ export function useResync(
         runningRef.current = false;
         if (runAgainRef.current && !disposed) {
           runAgainRef.current = false;
-          void run();
+          void run({ force: true });
         }
       }
     };
 
     let offReconnect: () => void;
     if (bridge.gateway) {
-      offReconnect = bridge.gateway.onReconnected(() => void run());
+      offReconnect = bridge.gateway.onReconnected(() => void run({ force: true }));
     } else {
       // Mock bridge: only a transition back to online from a non-online state
       // counts as a reconnect (the initial 'online' fires no event).
@@ -157,12 +173,12 @@ export function useResync(
         const wasNonOnline = previous !== 'online';
         previous = state;
         if (state === 'online' && wasNonOnline) {
-          void run();
+          void run({ force: true });
         }
       });
     }
     const offAppState = getNativeAdapter().onAppStateChange((active) => {
-      if (!disposed) recoverNativeAppState(active, bridge, () => void run());
+      if (!disposed) recoverNativeAppState(active, bridge, () => void run({ force: false }));
     });
     return () => {
       disposed = true;

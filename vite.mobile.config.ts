@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'path';
 import { getMockArtifact, getMockMediaFixture, mockArtifactFilename } from './src/mobile/bridge/mockArtifacts';
 
@@ -256,8 +256,11 @@ function mobileDevEntriesPlugin() {
           req.url = '/src/mobile/app/public/manifest.webmanifest';
         } else {
           const icon = url.match(/^\/(?:app\/)?(icon-192\.png|icon-512\.png|apple-touch-icon\.png)$/);
+          const builtinAvatar = url.match(/^\/(?:app\/)?builtin-avatars\/([A-Za-z0-9._-]+\.png)$/);
           if (icon) {
             req.url = `/src/mobile/app/public/${icon[1]}`;
+          } else if (builtinAvatar) {
+            req.url = `/public/builtin-avatars/${builtinAvatar[1]}`;
           }
         }
         next();
@@ -279,6 +282,22 @@ function mobileDevEntriesPlugin() {
   };
 }
 
+/** Copy shared builtin avatars into dist-mobile/builtin-avatars/ without duplicating PNGs in git. */
+function copyBuiltinAvatarsPlugin() {
+  return {
+    name: 'idbots-mobile-copy-builtin-avatars',
+    closeBundle() {
+      const srcDir = path.resolve(__dirname, 'public/builtin-avatars');
+      const dstDir = path.resolve(__dirname, 'dist-mobile/builtin-avatars');
+      mkdirSync(dstDir, { recursive: true });
+      for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.png')) continue;
+        copyFileSync(path.join(srcDir, entry.name), path.join(dstDir, entry.name));
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command }) => {
   // `vite preview` also runs with command === 'serve': it must NOT get the
   // dev-server root/base, otherwise dist-mobile is served at '/' and /app/
@@ -294,7 +313,11 @@ export default defineConfig(({ command }) => {
   // the mobile bundles. Dev keeps the repo root so both entries share one
   // server.
   root: isDevServer ? __dirname : path.resolve(__dirname, 'src/mobile', mobileBundle === 'app' ? 'app' : 'login'),
-  plugins: [react(), ...(isDevServer ? [mobileDevEntriesPlugin()] : [])],
+  plugins: [
+    react(),
+    ...(isDevServer ? [mobileDevEntriesPlugin()] : []),
+    ...(!isDevServer && mobileBundle === 'app' ? [copyBuiltinAvatarsPlugin()] : []),
+  ],
   base: isDevServer ? '/' : mobileBundle === 'app' ? '/app/' : '/',
   resolve: {
     alias: {

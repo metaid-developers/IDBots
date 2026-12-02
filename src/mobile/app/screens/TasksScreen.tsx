@@ -393,6 +393,7 @@ export default function TasksScreen({
   onOpenNotifications,
   requestedTaskId,
   requestedScheduledRun,
+  active = true,
 }: {
   resyncCounter?: number;
   twinMetabotId: number | null;
@@ -406,6 +407,7 @@ export default function TasksScreen({
   onOpenNotifications?: () => void;
   requestedTaskId?: string;
   requestedScheduledRun?: { taskId: string; runId: string };
+  active?: boolean;
 }): JSX.Element {
   const me = useMeStore();
   const trialExpired = isMeExpiredInviteTrial(me.subscription);
@@ -413,7 +415,14 @@ export default function TasksScreen({
   const [scheduledSubTab, setScheduledSubTab] = useState<'schedules' | 'history'>('schedules');
   const [activityRevision, setActivityRevision] = useState(0);
   const refreshActivity = useCallback(() => setActivityRevision((revision) => revision + 1), []);
-  const screen = useScheduledTasks({ twinMetabotId, onOpenSession, resyncCounter, onChanged: refreshActivity });
+  const needScheduledHistory = (primaryTab === 'scheduled' && scheduledSubTab === 'history') || Boolean(requestedScheduledRun);
+  const screen = useScheduledTasks({
+    twinMetabotId,
+    onOpenSession,
+    resyncCounter,
+    onChanged: refreshActivity,
+    loadHistory: needScheduledHistory,
+  });
   const unified = useUnifiedTasks({ resyncCounter: resyncCounter + activityRevision, onOpenSession });
   const [formOpen, setFormOpen] = useState(false);
   const [editTask, setEditTask] = useState<ScheduledTask | null>(null);
@@ -461,12 +470,14 @@ export default function TasksScreen({
     setFormOpen(true);
   };
 
-  if (primaryTab === 'tasks' && unified.selectedTaskId) {
-    return <UnifiedTaskDetail screen={unified} onOpenDraft={onOpenDraft} onOpenUri={onOpenUri} />;
-  }
+  const showingDetail = primaryTab === 'tasks' && Boolean(unified.selectedTaskId);
 
   return (
-    <div className="twin-page">
+    <>
+      {showingDetail ? (
+        <UnifiedTaskDetail screen={unified} onOpenDraft={onOpenDraft} onOpenUri={onOpenUri} active={active} />
+      ) : null}
+      <div className="twin-page" style={{ display: showingDetail ? 'none' : undefined }}>
       <div className="twin-topbar twin-topbar-simple">
         <div>
           <h1 className="twin-title">{t(primaryTab === 'tasks' ? 'mobile.taskCenter.title' : 'mobile.tasks.title')}</h1>
@@ -477,7 +488,7 @@ export default function TasksScreen({
           </p>
         </div>
         <div className="flex items-center">
-          {onOpenNotifications ? <NotificationBell count={notificationUnreadCount ?? 0} onClick={onOpenNotifications} /> : null}
+          {onOpenNotifications && !showingDetail ? <NotificationBell count={notificationUnreadCount ?? 0} onClick={onOpenNotifications} /> : null}
           <button
             type="button"
             disabled={trialExpired}
@@ -589,6 +600,7 @@ export default function TasksScreen({
           </div>
         </BottomSheet>
       ) : null}
-    </div>
+      </div>
+    </>
   );
 }

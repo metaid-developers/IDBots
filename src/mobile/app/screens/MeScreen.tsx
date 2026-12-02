@@ -66,6 +66,10 @@ import type { AgentNotification } from '@/types/notification';
 /** 'botEdit' is the only third-level entry, pushed only on top of 'bots'. */
 type MeStackEntry = MeRoute | 'botEdit';
 
+let cachedAppVersion: string | null = null;
+let lastMePointsVisibilityRefreshAt = 0;
+const ME_POINTS_VISIBILITY_COOLDOWN_MS = 15_000;
+
 function UserCard(props: {
   identity: ReturnType<typeof useIdentity>['identity'];
   onOpen: () => void;
@@ -151,15 +155,20 @@ export default function MeScreen(props: {
   const skills = useSkills();
   const metabots = useMetabots();
   const nativeApp = typeof window === 'undefined' ? null : getNativeAdapter().getAppVersion();
-  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(() => cachedAppVersion);
   useEffect(() => {
+    if (cachedAppVersion !== null) return;
     void getMobileElectron()
       .appInfo.getVersion()
-      .then((version) => setAppVersion(version))
+      .then((version) => {
+        cachedAppVersion = version;
+        setAppVersion(version);
+      })
       .catch(() => setAppVersion(null));
   }, []);
 
   const refreshPoints = useCallback(() => {
+    lastMePointsVisibilityRefreshAt = Date.now();
     void refreshMeBalance({ forceRefresh: true });
     void refreshMeSubscription();
     void refreshMeCatalog();
@@ -170,11 +179,17 @@ export default function MeScreen(props: {
     if (isDesktop) return undefined;
     ensureMeOverview();
     const onVisible = () => {
-      if (document.visibilityState === 'visible') refreshPoints();
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastMePointsVisibilityRefreshAt < ME_POINTS_VISIBILITY_COOLDOWN_MS) return;
+      lastMePointsVisibilityRefreshAt = now;
+      void refreshMeBalance({ forceRefresh: true });
+      void refreshMeSubscription();
+      void refreshMeInviteStatus();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refreshPoints, props.resyncCounter, isDesktop]);
+  }, [props.resyncCounter, isDesktop]);
 
   const subscribed = isMeSubscribed(me.subscription);
   const activePlanId = meActivePlanId(me.subscription);
@@ -340,7 +355,8 @@ export default function MeScreen(props: {
     props.onOpenPurchase('topup');
   }, [props]);
 
-  if (top) {
+  const renderSecondaryPage = (): JSX.Element | null => {
+    if (!top) return null;
     switch (top) {
       case 'notifications':
         return <NotificationsScreen resyncCounter={props.resyncCounter} onBack={requestBack} onOpenNotification={props.onOpenNotification} />;
@@ -436,10 +452,12 @@ export default function MeScreen(props: {
       case 'about':
         return <AboutPage onBack={requestBack} />;
     }
-  }
+  };
 
   return (
-    <div className="twin-page">
+    <>
+      {renderSecondaryPage()}
+      <div className="twin-page" style={{ display: top ? 'none' : undefined }}>
       <div className="twin-topbar twin-topbar-simple">
         <div>
           <h1 className="twin-title">{t('mobile.me.title')}</h1>
@@ -515,8 +533,9 @@ export default function MeScreen(props: {
           </div>
         ))}
       </div>
-      {iosOpen ? <IosGuidanceSheet onClose={() => setIosOpen(false)} /> : null}
-    </div>
+      {iosOpen && !top ? <IosGuidanceSheet onClose={() => setIosOpen(false)} /> : null}
+      </div>
+    </>
   );
 }
 

@@ -80,6 +80,7 @@ export default function MobileApp(): JSX.Element {
   } | null>(null);
   const [billingRevision, setBillingRevision] = useState(0);
   const [usageSignal, setUsageSignal] = useState(0);
+  const [chatVisited, setChatVisited] = useState(() => tab === 'chat');
   const [browserVisited, setBrowserVisited] = useState(() => tab === 'browser');
   const [browserRequest, setBrowserRequest] = useState<MobileBrowserRequest | null>(null);
   const [taskAttentionCount, setTaskAttentionCount] = useState(0);
@@ -160,6 +161,8 @@ export default function MobileApp(): JSX.Element {
   }, []);
 
   useEffect(() => {
+    if (tab === 'chat') setChatVisited(true);
+    if (tab === 'browser') setBrowserVisited(true);
     try {
       window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
     } catch {
@@ -168,9 +171,6 @@ export default function MobileApp(): JSX.Element {
   }, [tab]);
 
   const { bots, error: botsError, reload: reloadBots } = useMetabots();
-  useEffect(() => {
-    if (tab === 'chat') void reloadBots();
-  }, [tab, reloadBots]);
   const chat = useChat(bots);
   const twinMetabotId = resolveTwinMetabotId(bots);
   const twinName = bots.find((bot) => bot.id === twinMetabotId)?.name ?? 'Twin Bot';
@@ -186,14 +186,7 @@ export default function MobileApp(): JSX.Element {
     setTab('chat');
   }, [chat.setMetabotId, chat.newChat, chat.setDraft]);
   const openWorkSession = useCallback(async (sessionId: string): Promise<boolean> => {
-    try {
-      const result = await getMobileElectron().cowork.getSession(sessionId, { messageLimit: 1 });
-      if (!result?.success || !result.session) return false;
-    } catch {
-      return false;
-    }
-    const previousSessionId = chat.getOpenSessionId();
-    const opened = await chat.openSession(sessionId);
+    const opened = await chat.openVerifiedSession(sessionId);
     if (opened) {
       setAutomationRequest(null);
       if (parseMobileAppRoute(window.location.pathname, window.location.search).kind === 'bot_automation') {
@@ -202,11 +195,8 @@ export default function MobileApp(): JSX.Element {
       setTab('chat');
       return true;
     }
-    if (previousSessionId && previousSessionId !== sessionId) {
-      await chat.openSession(previousSessionId);
-    }
     return false;
-  }, [chat.getOpenSessionId, chat.openSession]);
+  }, [chat.openVerifiedSession]);
   const openTaskDraft = useCallback((draft: string) => {
     if (twinMetabotId !== null) chat.setMetabotId(twinMetabotId);
     chat.newChat();
@@ -229,6 +219,9 @@ export default function MobileApp(): JSX.Element {
     chat.applyResync,
   );
   const activeNode = useActiveNode(resyncCounter);
+  useEffect(() => {
+    if (resyncCounter > 0) void reloadBots();
+  }, [resyncCounter, reloadBots]);
   useEffect(() => {
     const coordinator = getPushNotificationCoordinator();
     void coordinator.load();
@@ -472,9 +465,13 @@ export default function MobileApp(): JSX.Element {
               onOpenNotification={openNotification}
             />
           </Suspense>
-        ) : (
-          <>
-            {tab === 'chat' ? (
+        ) : null}
+        <div
+          className="min-h-0 flex-1 flex-col"
+          style={{ display: notificationCenterOpen ? 'none' : 'flex' }}
+        >
+          {chatVisited ? (
+            <div className="min-h-0 flex-1 flex-col" style={{ display: tab === 'chat' ? 'flex' : 'none' }}>
               <Suspense fallback={<TabFallback />}>
                 <ChatScreen
                   chat={chat}
@@ -486,62 +483,63 @@ export default function MobileApp(): JSX.Element {
                   onOpenUri={openBrowser}
                   rechargeAllowed={purchaseAllowed}
                   notificationUnreadCount={notificationUnreadCount}
-                  onOpenNotifications={openNotificationCenter}
+                  onOpenNotifications={tab === 'chat' && !notificationCenterOpen ? openNotificationCenter : undefined}
                 />
               </Suspense>
-            ) : null}
-            {tab === 'tasks' ? (
+            </div>
+          ) : null}
+          {tab === 'tasks' ? (
+            <Suspense fallback={<TabFallback />}>
+              <TasksScreen
+                resyncCounter={resyncCounter}
+                twinMetabotId={twinMetabotId}
+                twinName={twinName}
+                onOpenSession={openWorkSession}
+                onOpenDraft={openTaskDraft}
+                onOpenUri={openBrowser}
+                onOpenSubscribe={openSubscribeGate}
+                onAttentionCount={setTaskAttentionCount}
+                notificationUnreadCount={notificationUnreadCount}
+                onOpenNotifications={!notificationCenterOpen ? openNotificationCenter : undefined}
+                requestedTaskId={taskDeepLink}
+                requestedScheduledRun={scheduledDeepLink}
+                active={!notificationCenterOpen}
+              />
+            </Suspense>
+          ) : null}
+          {tab === 'me' ? (
+            <Suspense fallback={<TabFallback />}>
+              <MeScreen
+                resyncCounter={resyncCounter + billingRevision}
+                canPurchase={purchaseAllowed && !activeNode.isDesktop}
+                onOpenPurchase={openPurchase}
+                onMintNft={openMintNft}
+                onOpenUri={openBrowser}
+                usageSignal={usageSignal}
+                notificationUnreadCount={notificationUnreadCount}
+                onOpenNotification={openNotification}
+                onOpenWorkSession={openWorkSession}
+                automationRequest={automationRequest}
+                onClearAutomationRequest={clearAutomationRequest}
+                isDesktopNode={activeNode.isDesktop}
+                canRevealMnemonic={activeNode.canRevealMnemonic}
+                activeNodeName={activeNode.currentNode?.name ?? null}
+                nodes={activeNode.nodes}
+                onOpenNodeSwitcher={() => {
+                  void activeNode.refreshNodes();
+                  setNodeSwitcherOpen(true);
+                }}
+              />
+            </Suspense>
+          ) : null}
+          {browserVisited ? (
+            <div className="min-h-0 flex-1" style={{ display: tab === 'browser' ? 'flex' : 'none', flexDirection: 'column' }}>
               <Suspense fallback={<TabFallback />}>
-                <TasksScreen
-                  resyncCounter={resyncCounter}
-                  twinMetabotId={twinMetabotId}
-                  twinName={twinName}
-                  onOpenSession={openWorkSession}
-                  onOpenDraft={openTaskDraft}
-                  onOpenUri={openBrowser}
-                  onOpenSubscribe={openSubscribeGate}
-                  onAttentionCount={setTaskAttentionCount}
-                  notificationUnreadCount={notificationUnreadCount}
-                  onOpenNotifications={openNotificationCenter}
-                  requestedTaskId={taskDeepLink}
-                  requestedScheduledRun={scheduledDeepLink}
-                />
+                <MobileBrowserScreen visible={tab === 'browser' && !notificationCenterOpen} request={browserRequest} />
               </Suspense>
-            ) : null}
-            {tab === 'me' ? (
-              <Suspense fallback={<TabFallback />}>
-                <MeScreen
-                  resyncCounter={resyncCounter + billingRevision}
-                  canPurchase={purchaseAllowed && !activeNode.isDesktop}
-                  onOpenPurchase={openPurchase}
-                  onMintNft={openMintNft}
-                  onOpenUri={openBrowser}
-                  usageSignal={usageSignal}
-                  notificationUnreadCount={notificationUnreadCount}
-                  onOpenNotification={openNotification}
-                  onOpenWorkSession={openWorkSession}
-                  automationRequest={automationRequest}
-                  onClearAutomationRequest={clearAutomationRequest}
-                  isDesktopNode={activeNode.isDesktop}
-                  canRevealMnemonic={activeNode.canRevealMnemonic}
-                  activeNodeName={activeNode.currentNode?.name ?? null}
-                  nodes={activeNode.nodes}
-                  onOpenNodeSwitcher={() => {
-                    void activeNode.refreshNodes();
-                    setNodeSwitcherOpen(true);
-                  }}
-                />
-              </Suspense>
-            ) : null}
-            {browserVisited ? (
-              <div className="min-h-0 flex-1" style={{ display: tab === 'browser' ? 'flex' : 'none', flexDirection: 'column' }}>
-                <Suspense fallback={<TabFallback />}>
-                  <MobileBrowserScreen visible={tab === 'browser'} request={browserRequest} />
-                </Suspense>
-              </div>
-            ) : null}
-          </>
-        )}
+            </div>
+          ) : null}
+        </div>
       </div>
       <TabBar active={tab} onSelect={selectTab} taskAttentionCount={taskAttentionCount} />
       {purchaseAllowed && purchase ? (

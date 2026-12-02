@@ -1,19 +1,51 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { AgentNotification, AgentNotificationCategory } from '@/types/notification';
-import { getMobileElectron } from '../appBridge';
+import { getMobileElectron, hasAppBridge } from '../appBridge';
 import { t } from '../../i18n';
 
 export type NotificationFilter = 'unread' | 'all' | AgentNotificationCategory;
 
+interface NotificationStoreSnapshot {
+  items: AgentNotification[];
+  unreadCount: number;
+  hasLoaded: boolean;
+}
+
+let notifSnapshot: NotificationStoreSnapshot = {
+  items: [],
+  unreadCount: 0,
+  hasLoaded: false,
+};
+const notifListeners = new Set<() => void>();
+
+function patchNotif(partial: Partial<NotificationStoreSnapshot>): void {
+  notifSnapshot = { ...notifSnapshot, ...partial };
+  for (const listener of notifListeners) listener();
+}
+
+function getNotifSnapshot(): NotificationStoreSnapshot {
+  return notifSnapshot;
+}
+
+function subscribeNotif(listener: () => void): () => void {
+  notifListeners.add(listener);
+  return () => {
+    notifListeners.delete(listener);
+  };
+}
+
 export function useNotifications(resyncCounter = 0) {
-  const [items, setItems] = useState<AgentNotification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const store = useSyncExternalStore(subscribeNotif, getNotifSnapshot, getNotifSnapshot);
   const [filter, setFilter] = useState<NotificationFilter>('unread');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !notifSnapshot.hasLoaded);
   const [error, setError] = useState<string | null>(null);
   const requestRef = useRef(0);
 
   const reload = useCallback(async () => {
+    if (!hasAppBridge()) {
+      setLoading(false);
+      return;
+    }
     const request = ++requestRef.current;
     setError(null);
     try {
@@ -25,8 +57,11 @@ export function useNotifications(resyncCounter = 0) {
       if (request !== requestRef.current) return;
       if (!listResult?.success || !Array.isArray(listResult.items)) throw new Error(listResult?.error ?? t('mobile.notifications.loadFailed'));
       if (!countResult?.success || typeof countResult.count !== 'number') throw new Error(countResult?.error ?? t('mobile.notifications.loadFailed'));
-      setItems(listResult.items);
-      setUnreadCount(countResult.count);
+      patchNotif({
+        items: listResult.items,
+        unreadCount: countResult.count,
+        hasLoaded: true,
+      });
     } catch (cause) {
       if (request === requestRef.current) setError(cause instanceof Error ? cause.message : t('mobile.notifications.loadFailed'));
     } finally {
@@ -36,6 +71,7 @@ export function useNotifications(resyncCounter = 0) {
 
   useEffect(() => {
     void reload();
+    if (!hasAppBridge()) return undefined;
     const off = getMobileElectron().notification.onChanged(() => void reload());
     return () => {
       requestRef.current += 1;
@@ -47,8 +83,10 @@ export function useNotifications(resyncCounter = 0) {
     const result = await getMobileElectron().notification.markRead([eventId]);
     if (!result?.success) return false;
     const readAt = Date.now();
-    setItems((current) => current.map((item) => item.eventId === eventId ? { ...item, readAt } : item));
-    setUnreadCount((current) => Math.max(0, current - 1));
+    patchNotif({
+      items: notifSnapshot.items.map((item) => item.eventId === eventId ? { ...item, readAt } : item),
+      unreadCount: Math.max(0, notifSnapshot.unreadCount - 1),
+    });
     return true;
   }, []);
 
@@ -60,16 +98,16 @@ export function useNotifications(resyncCounter = 0) {
     return true;
   }, [filter, reload]);
 
-  const visibleItems = useMemo(() => items.filter((item) => {
+  const visibleItems = useMemo(() => store.items.filter((item) => {
     if (filter === 'unread') return item.readAt === null;
     if (filter === 'all') return true;
     return item.category === filter;
-  }), [filter, items]);
+  }), [filter, store.items]);
 
   return {
-    items,
+    items: store.items,
     visibleItems,
-    unreadCount,
+    unreadCount: store.unreadCount,
     filter,
     setFilter,
     loading,
@@ -81,12 +119,15 @@ export function useNotifications(resyncCounter = 0) {
 }
 
 export function useNotificationUnreadCount(resyncCounter = 0): number {
-  const [count, setCount] = useState(0);
+  const store = useSyncExternalStore(subscribeNotif, getNotifSnapshot, getNotifSnapshot);
   useEffect(() => {
+    if (!hasAppBridge()) return undefined;
     let active = true;
     const reload = async () => {
       const result = await getMobileElectron().notification.getUnreadCount();
-      if (active && result?.success && typeof result.count === 'number') setCount(result.count);
+      if (active && result?.success && typeof result.count === 'number') {
+        patchNotif({ unreadCount: result.count });
+      }
     };
     void reload();
     const off = getMobileElectron().notification.onChanged(() => void reload());
@@ -95,12 +136,12 @@ export function useNotificationUnreadCount(resyncCounter = 0): number {
       off();
     };
   }, [resyncCounter]);
-  return count;
+  return store.unreadCount;
 }
 
 export function useNotificationReadThrough(sessionId: string | null, active: boolean): void {
   useEffect(() => {
-    if (!sessionId || !active) return undefined;
+    if (!sessionId || !active || !hasAppBridge()) return undefined;
     const reconcile = async () => {
       const result = await getMobileElectron().notification.list({ category: 'work', unreadOnly: true, limit: 100 });
       if (!result?.success || !Array.isArray(result.items)) return;

@@ -273,16 +273,17 @@ export function attachGatewayCoreToTunnelSocket(
     }
 
     const range = headerValue(frame.headers, 'range');
+    const ifNoneMatch = headerValue(frame.headers, 'if-none-match');
 
     if (frame.method === 'GET' && url.pathname.startsWith(`${GATEWAY_FILES_PATH_PREFIX}/`)) {
       const rawToken = url.pathname.slice(GATEWAY_FILES_PATH_PREFIX.length + 1);
-      pumpStreamResponse(frame.reqId, core.handleFileDownload(rawToken, range));
+      pumpStreamResponse(frame.reqId, core.handleFileDownload(rawToken, range, ifNoneMatch));
       return;
     }
 
     if (frame.method === 'GET' && url.pathname.startsWith(`${MOBILE_PAGE_ROUTE_PATH_PREFIX}/`)) {
       const rawRest = url.pathname.slice(MOBILE_PAGE_ROUTE_PATH_PREFIX.length + 1);
-      pumpStreamResponse(frame.reqId, core.handleMobilePage(rawRest, range));
+      pumpStreamResponse(frame.reqId, core.handleMobilePage(rawRest, range, ifNoneMatch));
       return;
     }
 

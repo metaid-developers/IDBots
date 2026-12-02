@@ -19,11 +19,14 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+let cachedUnifiedBoard: LongTermBoard | null = null;
+let cachedUnifiedDetails: Record<string, LongTermTaskDetail> = {};
+
 export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTasksOptions) {
-  const [board, setBoard] = useState<LongTermBoard | null>(null);
-  const [details, setDetails] = useState<Record<string, LongTermTaskDetail>>({});
+  const [board, setBoard] = useState<LongTermBoard | null>(() => cachedUnifiedBoard);
+  const [details, setDetails] = useState<Record<string, LongTermTaskDetail>>(() => cachedUnifiedDetails);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => cachedUnifiedBoard === null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,13 +34,15 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
   const boardRequestRef = useRef(0);
   const detailRequestsRef = useRef(new Map<string, number>());
   const selectedTaskRef = useRef<string | null>(null);
+  const detailsRef = useRef(details);
   const sequenceRef = useRef(0);
   selectedTaskRef.current = selectedTaskId;
+  detailsRef.current = details;
 
   const loadDetail = useCallback(async (taskId: string): Promise<LongTermTaskDetail | null> => {
     const request = (detailRequestsRef.current.get(taskId) ?? 0) + 1;
     detailRequestsRef.current.set(taskId, request);
-    setDetailLoading(true);
+    if (!detailsRef.current[taskId]) setDetailLoading(true);
     try {
       const result = await getMobileElectron().longtermTask.get({ taskId });
       if (detailRequestsRef.current.get(taskId) !== request) return null;
@@ -45,6 +50,7 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
         setActionError(result?.error ?? t('mobile.taskCenter.detailFailed'));
         return null;
       }
+      cachedUnifiedDetails = { ...cachedUnifiedDetails, [taskId]: result.detail };
       setDetails((previous) => ({ ...previous, [taskId]: result.detail! }));
       setActionError(null);
       return result.detail;
@@ -67,6 +73,7 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
         setError(result?.error ?? t('mobile.taskCenter.loadFailed'));
         return false;
       }
+      cachedUnifiedBoard = result.board;
       setBoard(result.board);
       setError(null);
       return true;
@@ -111,7 +118,8 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
     setPending(true);
     setActionError(null);
     try {
-      const detail = await loadDetail(taskId);
+      const cachedLive = selectedTaskRef.current === taskId ? detailsRef.current[taskId] ?? null : null;
+      const detail = cachedLive ?? await loadDetail(taskId);
       if (!detail) {
         setActionError(t('mobile.taskCenter.sessionUnavailable'));
         return false;

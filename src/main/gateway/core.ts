@@ -617,7 +617,11 @@ export class GatewayCore {
 
   // -- Reusable HTTP-equivalent resource handlers ----------------------------
 
-  handleFileDownload(rawTokenSegment: string, rangeHeader?: string): GatewayStreamResponse {
+  handleFileDownload(
+    rawTokenSegment: string,
+    rangeHeader?: string,
+    ifNoneMatchHeader?: string | string[],
+  ): GatewayStreamResponse {
     const rawToken = decodePathSegment(rawTokenSegment);
     if (rawToken === null) {
       return { status: 400, headers: {} };
@@ -637,9 +641,22 @@ export class GatewayCore {
     }
     const size = stat.size;
     const ext = path.extname(payload.p).toLowerCase();
+    const etag = makeWeakEtag(size, stat.mtimeMs);
+    const cacheControl = 'private, max-age=3600';
+    if (!rangeHeader && matchesIfNoneMatch(ifNoneMatchHeader, etag)) {
+      return {
+        status: 304,
+        headers: {
+          'Cache-Control': cacheControl,
+          ETag: etag,
+        },
+      };
+    }
     const headers: Record<string, string> = {
       'Content-Type': mimeForPath(payload.p, payload.d),
       'Content-Disposition': contentDisposition(payload.d, path.basename(payload.p)),
+      'Cache-Control': cacheControl,
+      ETag: etag,
       'Accept-Ranges': 'bytes',
       'Access-Control-Allow-Origin': '*',
       'X-Content-Type-Options': 'nosniff',
@@ -676,7 +693,11 @@ export class GatewayCore {
     };
   }
 
-  handleMobilePage(rawRest: string, rangeHeader?: string): GatewayStreamResponse {
+  handleMobilePage(
+    rawRest: string,
+    rangeHeader?: string,
+    ifNoneMatchHeader?: string | string[],
+  ): GatewayStreamResponse {
     const slash = rawRest.indexOf('/');
     const rawToken = slash === -1 ? rawRest : rawRest.slice(0, slash);
     const rawAsset = slash === -1 ? '' : rawRest.slice(slash + 1);
@@ -696,10 +717,23 @@ export class GatewayCore {
     if (!resolved) {
       return { status: 404, headers: {} };
     }
+    const isHtml = resolved.mime.startsWith('text/html');
+    const cacheControl = isHtml ? 'no-cache' : 'private, max-age=3600';
+    const etag = makeWeakEtag(resolved.size, resolved.mtimeMs);
+    if (!rangeHeader && matchesIfNoneMatch(ifNoneMatchHeader, etag)) {
+      return {
+        status: 304,
+        headers: {
+          'Cache-Control': cacheControl,
+          ETag: etag,
+        },
+      };
+    }
     const headers: Record<string, string> = {
       'Content-Type': resolved.mime,
       'Content-Length': String(resolved.size),
-      'Cache-Control': 'no-cache',
+      'Cache-Control': cacheControl,
+      ETag: etag,
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "frame-ancestors 'self'",
     };
@@ -894,4 +928,18 @@ export class GatewayCore {
       }
     }
   }
+}
+
+export function makeWeakEtag(size: number, mtimeMs: number): string {
+  return `W/"${size}-${Math.trunc(mtimeMs)}"`;
+}
+
+export function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  if (!raw) return false;
+  const target = etag.replace(/^W\//, '');
+  return raw.split(',').some((part) => {
+    const token = part.trim();
+    return token === '*' || token.replace(/^W\//, '') === target;
+  });
 }

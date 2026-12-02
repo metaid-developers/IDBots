@@ -21,6 +21,8 @@ import {
   CLOSE_SERVER_SHUTDOWN,
   GatewayCore,
   decodePathSegment,
+  makeWeakEtag,
+  matchesIfNoneMatch,
   type GatewayCoreOptions,
 } from './core';
 import { mimeForPath } from './fileSign';
@@ -183,7 +185,7 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
     });
   };
 
-  const handleStaticBundleRoute = (res: http.ServerResponse, url: URL): void => {
+  const handleStaticBundleRoute = (req: http.IncomingMessage, res: http.ServerResponse, url: URL): void => {
     if (!options.staticBundleDir) {
       sendEmpty(res, 404);
       return;
@@ -236,11 +238,22 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
       ? 'no-cache'
       : isHashedAsset(filePath)
         ? 'public, max-age=31536000, immutable'
-        : 'no-cache';
+        : isCacheableStaticMedia(filePath)
+          ? 'public, max-age=86400'
+          : 'no-cache';
+    const etag = makeWeakEtag(stat.size, stat.mtimeMs);
+    if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      sendEmpty(res, 304, {
+        'Cache-Control': cacheControl,
+        ETag: etag,
+      });
+      return;
+    }
     res.writeHead(200, {
       'Content-Type': bundleContentType(filePath),
       'Content-Length': stat.size,
       'Cache-Control': cacheControl,
+      ETag: etag,
     });
     fs.createReadStream(filePath).pipe(res);
   };
@@ -272,12 +285,12 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
     }
     if (method === 'GET' && url.pathname.startsWith(`${GATEWAY_FILES_PATH_PREFIX}/`)) {
       const rawToken = url.pathname.slice(GATEWAY_FILES_PATH_PREFIX.length + 1);
-      pipeStreamResponse(res, core.handleFileDownload(rawToken, req.headers.range));
+      pipeStreamResponse(res, core.handleFileDownload(rawToken, req.headers.range, req.headers['if-none-match']));
       return;
     }
     if (method === 'GET' && url.pathname.startsWith(`${MOBILE_PAGE_ROUTE_PATH_PREFIX}/`)) {
       const rawRest = url.pathname.slice(MOBILE_PAGE_ROUTE_PATH_PREFIX.length + 1);
-      pipeStreamResponse(res, core.handleMobilePage(rawRest, req.headers.range));
+      pipeStreamResponse(res, core.handleMobilePage(rawRest, req.headers.range, req.headers['if-none-match']));
       return;
     }
     if (method === 'POST' && url.pathname === GATEWAY_UPLOAD_PATH) {
@@ -289,7 +302,7 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
       return;
     }
     if (method === 'GET' && (url.pathname === APP_BUNDLE_PATH_PREFIX || url.pathname.startsWith(`${APP_BUNDLE_PATH_PREFIX}/`))) {
-      handleStaticBundleRoute(res, url);
+      handleStaticBundleRoute(req, res, url);
       return;
     }
     sendEmpty(res, 404);
@@ -407,6 +420,24 @@ function isInsideRoot(resolvedPath: string, root: string): boolean {
 function isHashedAsset(filePath: string): boolean {
   return /[.-][0-9a-zA-Z_-]{8,}\.[a-z0-9]+$/i.test(path.basename(filePath));
 }
+
+const CACHEABLE_STATIC_MEDIA_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.svg',
+  '.ico',
+  '.woff',
+  '.woff2',
+]);
+
+function isCacheableStaticMedia(filePath: string): boolean {
+  return CACHEABLE_STATIC_MEDIA_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
+
 
 const BUNDLE_CONTENT_TYPE_BY_EXTENSION: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
