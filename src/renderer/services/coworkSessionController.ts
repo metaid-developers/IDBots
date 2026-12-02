@@ -476,6 +476,37 @@ export class CoworkSessionController {
     return this.currentSessionId === sessionId && outcome !== 'failed';
   }
 
+  /**
+   * Verifies and hydrates `sessionId` in a single `getSession` round-trip
+   * before switching `currentSessionId`. Preserves the currently open session
+   * untouched if the target session is missing or fails to load.
+   */
+  async openVerifiedSession(sessionId: string): Promise<boolean> {
+    if (!sessionId) return false;
+    const request = (this.sessionRequests.get(sessionId) ?? 0) + 1;
+    this.sessionRequests.set(sessionId, request);
+    const epoch = this.epoch;
+    const baseMessageRevisions = { ...this.stateFor(sessionId).messageRevisions };
+    const [sessionRes, pendingRes] = await Promise.allSettled([
+      this.electron.cowork.getSession(sessionId, { messageLimit: 200 }),
+      this.electron.mobile.listPendingPermissions(),
+    ]);
+    if (this.destroyed || epoch !== this.epoch || this.sessionRequests.get(sessionId) !== request) {
+      return false;
+    }
+    if (sessionRes.status !== 'fulfilled' || !sessionRes.value?.success || !sessionRes.value.session) {
+      return false;
+    }
+    this.generation += 1;
+    this.currentSessionId = sessionId;
+    this.ingestSessionSnapshot(sessionRes.value.session, baseMessageRevisions);
+    if (pendingRes.status === 'fulfilled' && Array.isArray(pendingRes.value)) {
+      this.applyPendingPermissions(pendingRes.value as PendingPermissionEntry[]);
+    }
+    this.persistOpenSession();
+    return true;
+  }
+
   newChat(): void {
     this.generation += 1;
     this.draftStore.resetNew();
@@ -604,23 +635,26 @@ export class CoworkSessionController {
     void this.reloadSessions();
   }
 
+  private applyPendingPermissions(entries: PendingPermissionEntry[]): void {
+    const states = new Map(this.states);
+    for (const [sessionId, state] of states) {
+      states.set(sessionId, {
+        ...state,
+        pendingPermissions: entries
+          .filter((entry) => entry.sessionId === sessionId && entry.request.sessionId === sessionId)
+          .map((entry) => entry.request),
+      });
+    }
+    this.states = states;
+    this.publish();
+  }
+
   async refreshPendingPermissions(): Promise<boolean> {
     const epoch = this.epoch;
     try {
       const response = await this.electron.mobile.listPendingPermissions();
       if (this.destroyed || epoch !== this.epoch || !Array.isArray(response)) return false;
-      const entries = response as PendingPermissionEntry[];
-      const states = new Map(this.states);
-      for (const [sessionId, state] of states) {
-        states.set(sessionId, {
-          ...state,
-          pendingPermissions: entries
-            .filter((entry) => entry.sessionId === sessionId && entry.request.sessionId === sessionId)
-            .map((entry) => entry.request),
-        });
-      }
-      this.states = states;
-      this.publish();
+      this.applyPendingPermissions(response as PendingPermissionEntry[]);
       return true;
     } catch {
       return false;

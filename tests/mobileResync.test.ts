@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { performResync, recoverNativeAppState } from '../src/mobile/app/hooks/useResync.ts';
+import {
+  FOREGROUND_RESYNC_COOLDOWN_MS,
+  performResync,
+  recoverNativeAppState,
+  shouldSkipForegroundResync,
+} from '../src/mobile/app/hooks/useResync.ts';
 import { mergeCoworkSnapshotMessages } from '../src/renderer/services/coworkSessionState.ts';
 import type { CoworkMessage } from '../src/renderer/types/cowork.ts';
 
@@ -187,4 +192,11 @@ test('snapshot merge keeps unacked local sends without retaining stale non-local
   assert.deepEqual(ids, ['m-1', 'local-2']);
   assert.ok(!ids.includes('m-0'));
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test('shouldSkipForegroundResync throttles rapid foreground probes without blocking first or expired syncs', () => {
+  assert.equal(shouldSkipForegroundResync(0, 10_000), false);
+  assert.equal(shouldSkipForegroundResync(10_000, 10_000), true);
+  assert.equal(shouldSkipForegroundResync(10_000, 10_000 + FOREGROUND_RESYNC_COOLDOWN_MS - 1), true);
+  assert.equal(shouldSkipForegroundResync(10_000, 10_000 + FOREGROUND_RESYNC_COOLDOWN_MS), false);
 });

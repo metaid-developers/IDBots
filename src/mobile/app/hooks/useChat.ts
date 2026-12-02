@@ -286,6 +286,10 @@ export function useChat(bots: MockMetabot[] = []) {
     controller?.openSession(id) ?? false
   ), [controller]);
 
+  const openVerifiedSession = useCallback(async (id: string): Promise<boolean> => (
+    controller?.openVerifiedSession(id) ?? false
+  ), [controller]);
+
   // -------------------------------------------------------------------------
   // Session management (drawer rename/delete, 2026-11-02).
   //
@@ -404,6 +408,7 @@ export function useChat(bots: MockMetabot[] = []) {
     setDraft: (text: string) => controller?.setDraft(text),
     reloadSessions: async (): Promise<void> => { await controller?.reloadSessions(); },
     openSession,
+    openVerifiedSession,
     renameSession,
     archiveSession,
     unarchiveSession,

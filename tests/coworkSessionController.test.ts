@@ -717,4 +717,63 @@ describe('cowork session controller', () => {
     assert.equal(controller.getSnapshot().actionErrors.s1, undefined);
     assert.equal(controller.getSnapshot().attempts.length, 0);
   });
+
+  it('openVerifiedSession verifies and hydrates target session + pending permissions in a single getSession round-trip', async (t) => {
+    const { harness, electron } = makeHarness();
+    const s1 = session('s1', 'idle', [message('m1', 'user', 'first')]);
+    const s2 = session('s2', 'running', [message('m2', 'assistant', 'work result')]);
+    s2.title = 'Work result session';
+    let getSessionCalls = 0;
+    harness.session = s1;
+    harness.pending = [
+      {
+        sessionId: 's2',
+        request: {
+          sessionId: 's2',
+          toolName: 'bash',
+          toolInput: { command: 'ls' },
+          requestId: 'perm-s2',
+          toolUseId: null,
+        },
+        createdAt: 100,
+      },
+    ];
+    harness.getSessionHandler = async () => {
+      getSessionCalls += 1;
+      return { success: true, session: structuredClone(getSessionCalls === 1 ? s1 : s2) };
+    };
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+    await controller.openSession('s1');
+    assert.equal(getSessionCalls, 1);
+
+    const opened = await controller.openVerifiedSession('s2');
+    assert.equal(opened, true);
+    assert.equal(getSessionCalls, 2, 'openVerifiedSession must perform only one getSession call');
+    const snap = controller.getSnapshot();
+    assert.equal(snap.currentSessionId, 's2');
+    assert.equal(snap.states.get('s2')?.title, 'Work result session');
+    assert.deepEqual(snap.states.get('s2')?.pendingPermissions.map((p) => p.requestId), ['perm-s2']);
+  });
+
+  it('openVerifiedSession leaves the currently open session untouched when target session is missing', async (t) => {
+    const { harness, electron } = makeHarness();
+    const s1 = session('s1', 'idle', [message('m1', 'user', 'keep me')]);
+    harness.session = s1;
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+    await controller.openSession('s1');
+
+    let getSessionCalls = 0;
+    harness.getSessionHandler = async () => {
+      getSessionCalls += 1;
+      return { success: false, error: 'Not found' };
+    };
+
+    const opened = await controller.openVerifiedSession('missing-session');
+    assert.equal(opened, false);
+    assert.equal(getSessionCalls, 1);
+    assert.equal(controller.getSnapshot().currentSessionId, 's1');
+    assert.equal(controller.getSnapshot().states.get('s1')?.messages[0]?.content, 'keep me');
+  });
 });

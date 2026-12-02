@@ -26,10 +26,12 @@ export function UnifiedTaskDetail({
   screen,
   onOpenDraft,
   onOpenUri,
+  active = true,
 }: {
   screen: UnifiedTaskScreen;
   onOpenDraft: (draft: string) => void;
   onOpenUri: (uri: string) => void;
+  active?: boolean;
 }): JSX.Element {
   const detail = screen.detail;
   const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export function UnifiedTaskDetail({
   useNativeBackHandler(() => {
     screen.closeDetail();
     return true;
-  }, true, 20);
+  }, active, 20);
 
   useEffect(() => {
     setSelectedSubtaskId(detail?.currentSubtaskId ?? null);

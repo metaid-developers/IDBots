@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { MobileMetabot, MockSkill } from '../../bridge/types';
 import { getMobileElectron, hasAppBridge } from '../appBridge';
 import { getMetabotRoster, setMetabotRoster, subscribeMetabotRoster } from '../metabotRosterStore';
+import { getCachedSkills, loadSkillsCached, subscribeSkills } from './useSkills';
 import { t } from '../../i18n';
 import { buildModelGroupsFromConfig, type CatalogProviderGroup } from '../../../renderer/services/modelCatalog';
 import { resolveNewBotAvatar } from '../botAvatarSelection';
@@ -34,6 +35,98 @@ export interface BotOperationResult {
   message?: string;
 }
 
+const METABOTS_FRESH_MS = 10_000;
+
+interface MetabotMetaSnapshot {
+  modelGroups: CatalogProviderGroup[];
+  loading: boolean;
+  error: string | null;
+  catalogError: string | null;
+}
+
+let metaSnapshot: MetabotMetaSnapshot = {
+  modelGroups: [],
+  loading: true,
+  error: null,
+  catalogError: null,
+};
+let hasLoadedMetabots = false;
+let lastMetabotsFetchedAt = 0;
+let metabotsInFlight: Promise<void> | null = null;
+const metaListeners = new Set<() => void>();
+
+function patchMeta(partial: Partial<MetabotMetaSnapshot>): void {
+  metaSnapshot = { ...metaSnapshot, ...partial };
+  for (const listener of metaListeners) listener();
+}
+
+function getMetaSnapshot(): MetabotMetaSnapshot {
+  return metaSnapshot;
+}
+
+function subscribeMeta(listener: () => void): () => void {
+  metaListeners.add(listener);
+  return () => {
+    metaListeners.delete(listener);
+  };
+}
+
+async function fetchMetabotsState(options: { force?: boolean } = {}): Promise<void> {
+  if (!hasAppBridge()) {
+    patchMeta({
+      error: t('mobile.chat.rosterUnavailable'),
+      catalogError: t('mobile.me.botCatalogUnavailable'),
+      loading: false,
+    });
+    return;
+  }
+  if (!options.force && hasLoadedMetabots && Date.now() - lastMetabotsFetchedAt < METABOTS_FRESH_MS) {
+    return;
+  }
+  if (metabotsInFlight && !options.force) {
+    return metabotsInFlight;
+  }
+  if (!hasLoadedMetabots) {
+    patchMeta({ loading: true });
+  }
+  const run = (async () => {
+    const [rosterResult, , configResult] = await Promise.allSettled([
+      getMobileElectron().metabot.list(),
+      loadSkillsCached({ force: options.force }),
+      getMobileElectron().store.get('app_config'),
+    ]);
+    let nextError: string | null = metaSnapshot.error;
+    let nextModelGroups = metaSnapshot.modelGroups;
+    let nextCatalogError: string | null = metaSnapshot.catalogError;
+    if (rosterResult.status === 'fulfilled' && rosterResult.value?.success && Array.isArray(rosterResult.value.list)) {
+      setMetabotRoster(rosterResult.value.list);
+      nextError = null;
+      hasLoadedMetabots = true;
+      lastMetabotsFetchedAt = Date.now();
+    } else {
+      nextError = t('mobile.chat.rosterUnavailable');
+    }
+    if (configResult.status === 'fulfilled') {
+      nextModelGroups = buildModelGroupsFromConfig((configResult.value ?? {}) as Parameters<typeof buildModelGroupsFromConfig>[0]);
+      nextCatalogError = null;
+    } else {
+      nextCatalogError = t('mobile.me.botCatalogUnavailable');
+    }
+    patchMeta({
+      modelGroups: nextModelGroups,
+      error: nextError,
+      catalogError: nextCatalogError,
+      loading: false,
+    });
+  })();
+  metabotsInFlight = run;
+  try {
+    await run;
+  } finally {
+    if (metabotsInFlight === run) metabotsInFlight = null;
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
@@ -54,46 +147,17 @@ export function useMetabots(): {
   getBotBalance: (id: number) => Promise<{ success: boolean; value?: string; error?: string }>;
 } {
   const bots = useSyncExternalStore(subscribeMetabotRoster, getMetabotRoster, getMetabotRoster);
-  const [skills, setSkills] = useState<MockSkill[]>([]);
-  const [modelGroups, setModelGroups] = useState<CatalogProviderGroup[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const allSkills = useSyncExternalStore(subscribeSkills, getCachedSkills, getCachedSkills);
+  const meta = useSyncExternalStore(subscribeMeta, getMetaSnapshot, getMetaSnapshot);
+  const skills = useMemo(() => allSkills.filter((skill) => skill.enabled), [allSkills]);
 
   const reload = useCallback(async () => {
-    if (!hasAppBridge()) {
-      setError(t('mobile.chat.rosterUnavailable'));
-      setCatalogError(t('mobile.me.botCatalogUnavailable'));
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const [rosterResult, skillsResult, configResult] = await Promise.allSettled([
-      getMobileElectron().metabot.list(),
-      getMobileElectron().skills.list(),
-      getMobileElectron().store.get('app_config'),
-    ]);
-    if (rosterResult.status === 'fulfilled' && rosterResult.value?.success && Array.isArray(rosterResult.value.list)) {
-      setMetabotRoster(rosterResult.value.list);
-      setError(null);
-    } else {
-      setError(t('mobile.chat.rosterUnavailable'));
-    }
-    if (skillsResult.status === 'fulfilled' && skillsResult.value?.success && Array.isArray(skillsResult.value.skills)) {
-      setSkills(skillsResult.value.skills.filter((skill) => skill.enabled));
-    }
-    if (configResult.status === 'fulfilled') {
-      setModelGroups(buildModelGroupsFromConfig((configResult.value ?? {}) as Parameters<typeof buildModelGroupsFromConfig>[0]));
-      setCatalogError(null);
-    } else {
-      setCatalogError(t('mobile.me.botCatalogUnavailable'));
-    }
-    setLoading(false);
+    await fetchMetabotsState({ force: true });
   }, []);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    void fetchMetabotsState({ force: false });
+  }, []);
 
   const createBot = useCallback(async (input: MobileBotInput): Promise<BotOperationResult> => {
     try {
@@ -222,10 +286,10 @@ export function useMetabots(): {
   return {
     bots,
     skills,
-    modelGroups,
-    loading,
-    error,
-    catalogError,
+    modelGroups: meta.modelGroups,
+    loading: meta.loading,
+    error: meta.error,
+    catalogError: meta.catalogError,
     reload,
     createBot,
     updateBot,
