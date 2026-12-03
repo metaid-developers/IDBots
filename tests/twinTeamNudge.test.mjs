@@ -45,10 +45,16 @@ test('the first-run greeting prompt carries the first-Worker guidance', () => {
 });
 
 test('projector: complex explanations go to an explainer page on the right', () => {
+  // The when-to-project rule keeps exactly four cases with "explain" as
+  // case 4. Pins follow the wording compressed in 3bb75fdc9 (2026-11-19) and
+  // 55342e1cc (2026-11-22); re-pin here when an approved wording pass touches
+  // this paragraph again.
   const prompt = buildProjectorModePrompt();
-  assert.ok(/Exactly four cases deserve a page/.test(prompt) || /只有四种情况值得投影/.test(prompt));
+  assert.match(prompt, /Only four cases qualify:|仅四种情况投影：/);
+  assert.match(prompt, /\(4\) EXPLAIN something complex|④ 复杂内容讲解/);
+  // The prompt carries one language; pin case 4 in both source variants.
   const source = read('src/main/libs/assistantModePrompt.ts');
-  assert.ok(source.includes('(4) you need to EXPLAIN something complex to the owner'));
-  assert.ok(source.includes('④ 需要向主人讲清一件复杂的事'));
+  assert.ok(source.includes('④ 复杂内容讲解（'), 'zh: case 4 is the explainer page');
+  assert.ok(source.includes('(4) EXPLAIN something complex ('), 'en: case 4 is the explainer page');
   assert.ok(source.includes('"Explainer"') && source.includes('「讲解」'));
 });

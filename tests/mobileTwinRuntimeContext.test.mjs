@@ -20,6 +20,9 @@ const { resolveSessionWorkingDirectory } = require('../dist-electron/main/libs/b
 Module._load = originalLoad;
 
 function runtimeHarness(t, metabotId) {
+  // `.cowork-temp/` is a gitignored runtime dir: present once the app has run
+  // in a checkout, absent in a fresh worktree — create it before mkdtemp.
+  fs.mkdirSync(path.join(projectRoot, '.cowork-temp'), { recursive: true });
   const root = fs.mkdtempSync(path.join(projectRoot, '.cowork-temp', 'wp1-twin-runtime-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const start = buildCoworkSessionStartOptions({

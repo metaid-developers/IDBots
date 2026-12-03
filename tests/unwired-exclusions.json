@@ -187,11 +187,6 @@
       "since": "2026-11-19"
     },
     {
-      "file": "tests/studioTaskSessionDecouple.test.mjs",
-      "reason": "stale test (red on 2026-11-19 sweep, code moved on): Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/Users/tusm/Documents/MetaID_Projects/IDBots/IDBots/.worktre",
-      "since": "2026-11-19"
-    },
-    {
       "file": "tests/walletTransferExternalConfirmGate.test.mjs",
       "reason": "stale test (red on 2026-11-19 sweep, code moved on): the tool surface must not switch the gate off by construction",
       "since": "2026-11-19"
