@@ -1,6 +1,6 @@
 # CR-WSE-007 — Chain backup run status channel
 
-- **Status:** Proposed (2026-12-04). The channel shipped in PR #185 (`fix/chain-backup-background-resume`); owner approval is pending and covers the allowlist version bump below.
+- **Status:** Approved by the owner (2026-12-04). The channel shipped in PR #185 (`fix/chain-backup-background-resume`) and is recorded here per the `00` process.
 - **Date:** 2026-12-04
 - **Contract:** `02-ipc-allowlist-v1.md` (C2 gateway invoke allowlist); allowlist version 1.3.0 → 1.3.1 after CR-WSE-006 (`1.3.0`)
 - **Affected parties:** WS-A (gateway/allowlist), WS-E (mobile client), acceptance
@@ -14,7 +14,7 @@ CR-WSE-006 tiers the five `chainBackup:*` channels at `P1`: `chainBackup:getStat
 
 PR #185 moves ownership of a backup run out of the renderer and into a main-process runner: `chainBackup:backup` returns an accept receipt immediately instead of awaiting the finished result. A mobile client that comes back mid-run (page closed, app suspended, run auto-resumed at boot) therefore has no way to learn whether a run is active, and nothing keeps it from offering a second start. The finished result still travels on `chainBackup:progress`, but a client that missed that frame cannot recover it.
 
-## Proposed change
+## Approved change
 
 1. Add `chainBackup:status` at tier **P1**. It takes no arguments and returns `{ success, status }`, where `status` is a snapshot of the run owner: `running`, `source` (`manual` | `auto-resume` | `null`), `startedAt`, `lastProgress`, `lastResult`, `lastError`. It is read-only: it starts, cancels, and resumes nothing, and it exposes no mnemonic, private key, signing capability, or fund movement.
 2. Bump `ALLOWLIST_VERSION` from `1.3.0` to `1.3.1` and regenerate `src/mobile/generated/ipc-contract.json`.
