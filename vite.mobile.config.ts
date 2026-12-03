@@ -22,6 +22,13 @@ import { mobileRendererI18nTrimPlugin } from './scripts/mobile-renderer-i18n-plu
 // listens on the stale port and reloads forever.
 const cliPort = process.argv.join(' ').match(/(?:^|\s)--port[= ](\d+)/)?.[1];
 const devPort = Number(process.env.IDBOTS_MOBILE_VITE_DEV_PORT || cliPort || 5176);
+// Isolate the mobile dev server's optimizeDeps cache from the desktop dev
+// server (vite.config.ts) and parallel mobile e2e ports (5196 / 5197) so
+// running dev:mobile or mobile e2e suites never wipes a running desktop dev
+// server's pre-bundled dependencies.
+const mobileCacheDir = devPort === 5176
+  ? 'node_modules/.vite-mobile'
+  : `node_modules/.vite-mobile-${devPort}`;
 const mobileBundle = process.env.MOBILE_BUNDLE || 'app';
 const isProductionBuild = process.env.NODE_ENV === 'production';
 
@@ -313,6 +320,7 @@ export default defineConfig(({ command }) => {
   // stops the desktop public/ folder (IM icons etc.) from being copied into
   // the mobile bundles. Dev keeps the repo root so both entries share one
   // server.
+  cacheDir: mobileCacheDir,
   root: isDevServer ? __dirname : path.resolve(__dirname, 'src/mobile', mobileBundle === 'app' ? 'app' : 'login'),
   plugins: [
     mobileRendererI18nTrimPlugin(__dirname),

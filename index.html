@@ -16,7 +16,36 @@
         var reloadTimer = null;
         var pendingReload = false;
         var storageKey = 'idbots.devNetworkRecovery.lastReloadAt';
+        var attemptsStorageKey = 'idbots.devNetworkRecovery.attempts';
         var minReloadIntervalMs = 3000;
+        var reloadWindowMs = 60000;
+        var maxReloadsInWindow = 2;
+
+        function readRecentAttempts(now) {
+          try {
+            var raw = sessionStorage.getItem(attemptsStorageKey);
+            if (!raw) {
+              return [];
+            }
+            var parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) {
+              return [];
+            }
+            return parsed.filter(function(ts) {
+              return typeof ts === 'number' && isFinite(ts) && now - ts < reloadWindowMs && ts <= now + 5000;
+            });
+          } catch (error) {
+            return [];
+          }
+        }
+
+        function writeRecentAttempts(attempts) {
+          try {
+            sessionStorage.setItem(attemptsStorageKey, JSON.stringify(attempts));
+          } catch (error) {
+            // Session storage is best-effort; reload guard degrades cleanly.
+          }
+        }
 
         function stringify(value, seen) {
           if (!value || seen.indexOf(value) >= 0) {
@@ -54,6 +83,20 @@
           }
 
           var now = Date.now();
+          var recentAttempts = readRecentAttempts(now);
+          if (recentAttempts.length >= maxReloadsInWindow) {
+            pendingReload = false;
+            console.error(
+              '[IDBots] Suppressed dev renderer auto-reload after repeated module load failures (' +
+                recentAttempts.length +
+                ' reloads in ' +
+                Math.round(reloadWindowMs / 1000) +
+                's). Restart the Vite dev server if the error persists:',
+              reason
+            );
+            return;
+          }
+
           var lastReloadAt = 0;
           try {
             lastReloadAt = Number(sessionStorage.getItem(storageKey) || '0');
@@ -69,6 +112,8 @@
           }
 
           pendingReload = false;
+          recentAttempts.push(now);
+          writeRecentAttempts(recentAttempts);
           try {
             sessionStorage.setItem(storageKey, String(now));
           } catch (error) {

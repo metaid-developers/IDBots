@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { startTransition, useCallback, useRef, useState } from 'react';
 import type { Metabot } from '../../types/metabot';
 import type { MetaAppRecord } from '../../types/metaApp';
 import {
@@ -155,16 +155,20 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
   }, []);
 
   const openBrowserHome = useCallback(async () => {
-    setHasMountedBrowser(true);
-    setSurfaceMode('browser');
-    setInternetPane('browser');
-  }, []);
+    startTransition(() => {
+      setHasMountedBrowser(true);
+      setSurfaceMode('browser');
+      setInternetPane('browser');
+    });
+  }, [setSurfaceMode]);
 
   const selectInternetPane = useCallback((pane: BotInternetPane) => {
-    setHasMountedBrowser(true);
-    setSurfaceMode('browser');
-    setInternetPane(pane);
-  }, []);
+    startTransition(() => {
+      setHasMountedBrowser(true);
+      setSurfaceMode('browser');
+      setInternetPane(pane);
+    });
+  }, [setSurfaceMode]);
 
   const waitForBrowserSurface = useCallback(async (): Promise<BotBrowserSurfaceHandle> => {
     const deadline = Date.now() + 5_000;
@@ -266,8 +270,10 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
   }, [openUriWhenBrowserReady, showBrowser]);
 
   const switchToHome = useCallback(() => {
-    setSurfaceMode('home');
-  }, []);
+    startTransition(() => {
+      setSurfaceMode('home');
+    });
+  }, [setSurfaceMode]);
 
   return {
     browserRef,

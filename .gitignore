@@ -1239,3 +1239,6 @@ blob-report/
 
 # Windows desktop startup resilience (fix/windows-startup-resilience)
 !tests/windowsStartupResilience.test.mjs
+
+# Desktop dev module reload recovery & pane error boundary
+!tests/paneErrorBoundary.test.tsx
