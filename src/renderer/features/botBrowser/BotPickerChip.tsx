@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import TwinBadge from '../../components/metabots/TwinBadge';
+import NftAvatarFrame from '../../components/metabots/NftAvatarFrame';
+import { parseNftAvatarReference } from '../../components/metabots/nftAvatarPresentation.js';
 import { builtinAvatarSrc, getBuiltinAvatarByReference } from '../../assets/builtinAvatars';
 import { i18nService } from '../../services/i18n';
 import { bindSeatMenuOutsideDismiss } from './seatMenuDismiss';
@@ -46,7 +48,24 @@ const ChipIdentity: React.FC<{ metabot: BotPickerChipBot; compact: boolean }> = 
   const avatarSrc = resolvePickerAvatarSrc(metabot.avatar);
   return (
     <>
-      {avatarSrc ? (
+      {parseNftAvatarReference(metabot.avatar) ? (
+        <span
+          className={`flex shrink-0 items-center justify-center ${
+            compact ? 'h-5 w-5 rounded-md' : 'h-8 w-8 rounded-full'
+          }`}
+        >
+          <NftAvatarFrame
+            avatar={metabot.avatar}
+            frameClassName={compact ? 'h-5 w-5 rounded-md' : 'h-8 w-8 rounded-full'}
+            fallback={
+              <span className={`${compact ? 'text-[8px]' : 'text-[10px]'} font-semibold uppercase dark:text-claude-darkText text-claude-text`}>
+                {metabot.name.slice(0, 2) || '?'}
+              </span>
+            }
+            alt=""
+          />
+        </span>
+      ) : avatarSrc ? (
         <img
           src={avatarSrc}
           alt=""
@@ -93,7 +112,18 @@ export const BotPickerMenuRow: React.FC<BotPickerMenuRowProps> = ({
       }`}
     >
       <span className="h-5 w-5 shrink-0">
-        {avatarSrc ? (
+        {parseNftAvatarReference(metabot.avatar) ? (
+          <NftAvatarFrame
+            avatar={metabot.avatar}
+            frameClassName="h-5 w-5 rounded-md"
+            fallback={
+              <span className="text-[8px] font-semibold uppercase dark:text-claude-darkText text-claude-text">
+                {metabot.name.slice(0, 2) || '?'}
+              </span>
+            }
+            alt=""
+          />
+        ) : avatarSrc ? (
           <img src={avatarSrc} alt="" className="h-5 w-5 rounded-md object-cover" />
         ) : (
           <span className="flex h-5 w-5 items-center justify-center rounded-md dark:bg-claude-darkSurfaceHover bg-claude-surfaceHover">
