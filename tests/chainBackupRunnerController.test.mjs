@@ -40,6 +40,25 @@ function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+/**
+ * Close the store, then remove its temp dir best-effort. A lingering sql.js
+ * or Defender handle turns rmSync into EPERM on Windows CI while macOS POSIX
+ * semantics silently succeed, so cleanup must never fail a test: leftover
+ * temp dirs are harmless and the OS sweeps them.
+ */
+function disposeStore(sqliteStore, dir) {
+  try {
+    sqliteStore.close();
+  } catch {
+    // already closed
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // a lingering Windows handle must never fail the test during cleanup
+  }
+}
+
 const SUCCESS_RESULT = { success: true, bots: [], totalBytes: 0, totalCostSats: 0 };
 const PAUSED_RESULT = { success: false, resumable: true, bots: [], totalBytes: 0, totalCostSats: 0, error: 'BACKUP_NETWORK_PAUSED' };
 
@@ -83,8 +102,7 @@ test('run-store lifecycle: active → paused → resumed → complete', async ()
     assert.deepEqual(listActiveChainBackupRuns(db), []);
     assert.equal(getActiveChainBackupRun(db, 'gid-1', 'plan-a'), null);
   } finally {
-    sqliteStore.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    disposeStore(sqliteStore, dir);
   }
 });
 
@@ -124,12 +142,10 @@ test('run-store lifecycle: supersede keeps exactly one active run per bot', asyn
       ensureChainBackupRunSchema(sqliteStore2.getDatabase());
       assert.equal(hasResumableChainBackupRuns(sqliteStore2.getDatabase(), liveBotStore), false);
     } finally {
-      sqliteStore2.close();
-      fs.rmSync(db2Dir, { recursive: true, force: true });
+      disposeStore(sqliteStore2, db2Dir);
     }
   } finally {
-    sqliteStore.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    disposeStore(sqliteStore, dir);
   }
 });
 

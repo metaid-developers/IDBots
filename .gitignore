@@ -1243,3 +1243,6 @@ blob-report/
 
 # Desktop dev module reload recovery & pane error boundary
 !tests/paneErrorBoundary.test.tsx
+
+# Chain backup background runner (PR #185) and its follow-ups
+!tests/chainBackupRunnerController.test.mjs
