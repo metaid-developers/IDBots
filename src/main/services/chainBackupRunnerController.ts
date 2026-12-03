@@ -1,5 +1,6 @@
 import { runChainBackup } from './chainBackupService';
 import type { ChainBackupProgress, ChainBackupResult, RunChainBackupDeps } from './chainBackupService';
+import { isChainBackupNetworkError } from './chainBackupPublication';
 import { listActiveChainBackupRuns } from './chainBackupRunStore';
 import type { SqliteDatabase } from '../sqliteTypes';
 import type { MetabotStore } from '../metabotStore';
@@ -133,13 +134,34 @@ export function resetChainBackupRunnerControllerForTests(): void {
   defaultController = null;
 }
 
+/** `last_error` value `runChainBackup` records when a run gives up on network errors. */
+const NETWORK_PAUSED_ERROR = 'BACKUP_NETWORK_PAUSED';
+
+/**
+ * Whether an 'active' run row was left unfinished by something the boot hook
+ * may resume on its own: the process went away mid-run (`last_error` never
+ * set), the run paused on network errors, or it died while retrying one. A run
+ * that stopped on any other error (insufficient balance, missing identity, a
+ * rejected pin) is waiting on something only the user can clear, so it stays
+ * with the explicit click — as before the background runner existed — instead
+ * of being retried, and eventually paid for, at every launch.
+ */
+export function isInterruptedChainBackupRunError(lastError: string | null): boolean {
+  if (!lastError) return true;
+  if (lastError === NETWORK_PAUSED_ERROR) return true;
+  // The manifest step records each failed attempt's message before it retries,
+  // so a crash inside that retry window leaves a raw network error here.
+  return isChainBackupNetworkError(new Error(lastError));
+}
+
 /**
  * True when the run store still holds an 'active' run row for a bot that
- * still exists — the durable signal that a previous backup was interrupted
- * (app quit mid-run, network pause, crash). Drives the boot-time auto-resume;
- * with no such row the app never auto-starts a fresh backup. Stale rows of
- * deleted bots never count: resuming them would mean a brand-new backup for
- * unrelated bots, which the boot hook must not do.
+ * still exists AND that run was interrupted rather than failed — the durable
+ * signal that a previous backup was cut short (app quit mid-run, network
+ * pause, crash). Drives the boot-time auto-resume; with no such row the app
+ * never auto-starts a backup. Stale rows of deleted bots never count: resuming
+ * them would mean a brand-new backup for unrelated bots, which the boot hook
+ * must not do.
  */
 export function hasResumableChainBackupRuns(db: SqliteDatabase, metabotStore: MetabotStore): boolean {
   const liveGids = new Set(
@@ -149,5 +171,7 @@ export function hasResumableChainBackupRuns(db: SqliteDatabase, metabotStore: Me
       .map((bot) => (bot.globalmetaid ?? '').trim()),
   );
   if (liveGids.size === 0) return false;
-  return listActiveChainBackupRuns(db).some((run) => liveGids.has(run.bot_globalmetaid));
+  return listActiveChainBackupRuns(db).some(
+    (run) => liveGids.has(run.bot_globalmetaid) && isInterruptedChainBackupRunError(run.last_error),
+  );
 }
