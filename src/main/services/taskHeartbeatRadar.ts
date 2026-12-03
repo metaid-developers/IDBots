@@ -73,7 +73,7 @@ export function formatActiveTasksRadarPromptBlock(
     'Machine-wide active tasks shared across ALL sessions and channels (Sessions are interaction channels, Tasks are first-class):',
     ...lines,
     ...(omitted > 0 ? [`- (+${omitted} more open tasks; call task_list_active or task_search)`] : []),
-    'Routing rules: If the owner asks what is in flight, answer straight from this radar; if they reference an older/completed topic not listed here, call `task_search`; when spawning a rework, companion asset, or follow-up revision for an existing task above, pass `parentTaskId: "<existing taskId>"` to `task_create` / `local_worker_delegate` so it nests under that parent.',
+    'Routing rules: If the owner asks what is in flight, answer straight from this radar; if they reference an older/completed topic not listed here, call `task_search`; when spawning a rework, companion asset, or follow-up revision for an existing task above, pass `parentTaskId: "<existing taskId>"` to `task_create` / `local_worker_delegate` so it nests under that parent. Closure discipline: whenever a task above is genuinely finished, accepted by the owner, or abandoned/superseded, close it in the SAME turn (`task_subtask_accept`, `longterm_task_complete`, or `longterm_task_update(action="cancel")`) so it never hangs open on the Live Stage HUD.',
     '</active_tasks_radar>',
   ].join('\n');
 }

@@ -28,6 +28,16 @@ export interface TwinStampPublishItemInput {
   network?: 'mvc' | 'doge' | 'btc';
 }
 
+export interface StudioResolvedLinkedTaskSummary {
+  id: string;
+  title: string;
+  stage: string;
+  managedState: string | null;
+  openSubtaskCount: number;
+  openSubtaskIds: string[];
+  reminder?: string;
+}
+
 export interface StudioChiefOfStaffToolsControl {
   isTwinSession(sessionId: string): boolean;
   resolveTwinMetabotId(sessionId: string): number | null;
@@ -40,7 +50,7 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     queueItemId: string,
     resolutionNote: string,
-  ): { ok: true; item: StudioDecisionQueueItem } | { ok: false; error: string };
+  ): { ok: true; item: StudioDecisionQueueItem; linkedTask?: StudioResolvedLinkedTaskSummary | null } | { ok: false; error: string };
   deferDecision(
     sessionId: string,
     queueItemId?: string,
@@ -118,7 +128,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
       recommendation: z.string().min(1),
       nextStep: z.string().min(1),
       reportHtmlPath: z.string().optional(),
-      evidence: z.array(EVIDENCE_SCHEMA).optional(),
+      evidence: z.array(EVIDENCE_SCHEMA).optional().describe('All verified deliverable paths (especially generated images .png/.jpg/.webp, reports, drafts, and pin:// IDs) so the projector renders inline visual thumbnails and chat links them directly.'),
       orchestrationTaskId: z.string().optional(),
       longtermTaskId: z.string().optional(),
       longtermSubtaskId: z.string().optional(),
@@ -186,7 +196,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const resolveTool = tool(
     'studio_decision_resolve',
-    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle.',
+    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
     {
       queueItemId: z.string().min(1),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
@@ -199,6 +209,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
         id: res.item.id,
         status: res.item.status,
         resolutionNote: res.item.resolutionNote,
+        ...(res.linkedTask ? { linkedTask: res.linkedTask } : {}),
       }));
     },
   );

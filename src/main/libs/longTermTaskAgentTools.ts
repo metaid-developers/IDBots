@@ -256,6 +256,8 @@ export interface LongTermTaskAgentControl {
    * Phase 1 slice 3).
    */
   onTaskCompleted?: (sessionId: string, taskId: string) => void;
+  /** Broadcast task-stage / subtask closure immediately to the Task Board and Live Stage HUD. */
+  onTaskStageChanged?: (sessionId: string, taskId: string, reason: string) => void;
 }
 
 const CHANNEL_ENUM = ['delegate_bot', 'group_task', 'owner_external', 'owner_together'] as const;
@@ -416,16 +418,19 @@ export function buildLongTermTaskAgentTools(deps: {
         if (args.action === 'pause') {
           const paused = store().pauseTask(taskId, 'twin', args.note ?? '');
           if (!paused.ok) return textResult(`Refused (${paused.code}): ${paused.error}`, true);
+          try { control.onTaskStageChanged?.(mountedSessionId ?? '', paused.value.id, 'task_paused'); } catch { /* ignore */ }
           return jsonResult(toAgentTaskDetailView(paused.value));
         }
         if (args.action === 'resume') {
           const resumed = store().activateTask(taskId, 'twin');
           if (!resumed.ok) return textResult(`Refused (${resumed.code}): ${resumed.error}`, true);
+          try { control.onTaskStageChanged?.(mountedSessionId ?? '', resumed.value.id, 'task_resumed'); } catch { /* ignore */ }
           return jsonResult(withActivationNextAction(resumed.value));
         }
         if (args.action === 'cancel') {
           const cancelled = store().cancelTask(taskId, 'twin', args.note ?? '');
           if (!cancelled.ok) return textResult(`Refused (${cancelled.code}): ${cancelled.error}`, true);
+          try { control.onTaskStageChanged?.(mountedSessionId ?? '', taskId, 'task_cancelled'); } catch { /* ignore */ }
           return textResult('Cancelled.');
         }
         const result = store().updateTask(
@@ -456,6 +461,12 @@ export function buildLongTermTaskAgentTools(deps: {
           { note: String(args.summary ?? ''), evidence: (args.evidence ?? []) as never[] },
         );
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
+        try {
+          if (mountedSessionId) control.onTaskCompleted?.(mountedSessionId, result.value.id);
+          control.onTaskStageChanged?.(mountedSessionId ?? '', result.value.id, 'task_completed');
+        } catch {
+          // Never fail task completion because a UI/chapter hook threw.
+        }
         return jsonResult(toAgentTaskDetailView(result.value));
       } catch (error) {
         return textResult(`Failed to complete: ${error instanceof Error ? error.message : String(error)}`, true);
@@ -608,6 +619,15 @@ export function buildLongTermTaskAgentTools(deps: {
       try {
         const result = store().acceptSubtask(String(args.subtaskId ?? ''), 'twin', args.note ?? '');
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
+        try {
+          const detailAfter = store().getTask(result.value.taskId);
+          if (detailAfter?.stage === 'done' && mountedSessionId) {
+            control.onTaskCompleted?.(mountedSessionId, result.value.taskId);
+          }
+          control.onTaskStageChanged?.(mountedSessionId ?? '', result.value.taskId, detailAfter?.stage === 'done' ? 'task_completed' : 'subtask_accepted');
+        } catch {
+          // Never fail subtask accept because a UI/chapter hook threw.
+        }
         return jsonResult(toAgentSubtaskView(result.value));
       } catch (error) {
         return textResult(`Failed to accept: ${error instanceof Error ? error.message : String(error)}`, true);
@@ -1111,6 +1131,11 @@ export function buildLongTermTaskAgentTools(deps: {
           } catch {
             // Never fail the accept because a bookkeeping hook threw.
           }
+        }
+        try {
+          control.onTaskStageChanged?.(mountedSessionId ?? '', target.taskId, detailAfter?.stage === 'done' ? 'task_completed' : 'subtask_accepted');
+        } catch {
+          // Never fail the accept because a UI hook threw.
         }
         return jsonResult({
           subtask: toAgentSubtaskView(result.value),

@@ -6,6 +6,7 @@ import type { StudioContinuitySnapshot } from '../dreamStore';
 import type { OrchestrationAttempt, OrchestrationTask } from '../orchestrationStore';
 import type {
   EnqueueStudioDecisionInput,
+  StudioDecisionEvidence,
   StudioDecisionQueueItem,
   StudioDecisionQueueStore,
 } from '../studioDecisionQueueStore';
@@ -22,6 +23,7 @@ import type { TwinStampPublishItemInput } from '../libs/studioChiefOfStaffAgentT
 import { buildStudioDecisionReportHtml } from '../libs/studioDecisionReportHtml';
 import {
   localFilesystemPathFromArtifactRef,
+  previewFileUriForPath,
   previewMetaappUriForPath,
 } from '../libs/localPreviewUri';
 import { formatCompactTwinTodosPromptBlock } from '../libs/twinTodoAgentTools';
@@ -31,6 +33,13 @@ import { sanitizeTurnAckReplyForInput, type StudioWaitReassuranceInput } from '.
 
 export const STUDIO_CHIEF_OF_STAFF_INTERVAL_MS = 5_000;
 export const DEFAULT_SUPERVISION_COALESCE_MS = 1_200;
+/**
+ * When a lower-priority proactive follow-up has sat unanswered in `presenting`
+ * for at least this long (e.g. overnight while the owner was AFK) AND a
+ * higher-priority Studio Owner Decision is queued, auto-defer the follow-up to
+ * the back of its queue so the commissioned task's briefing is never starved.
+ */
+export const FOLLOWUP_YIELD_TO_DECISION_SILENCE_MS = 30 * 60_000;
 /**
  * Progressive waiting reassurance schedule (owner ruling 2026-11-16):
  * 1st notice after 5m of quiet waiting, then +10m (15m total), +15m (30m total),
@@ -274,7 +283,7 @@ export function buildDreamBriefTaskReconciliation(
   ].join('\n');
 }
 
-function buildSupervisionPrompt(params: {
+export function buildSupervisionPrompt(params: {
   originStudioSessionId: string;
   longtermTaskId: string | null;
   longtermSubtaskId: string | null;
@@ -335,10 +344,32 @@ function buildSupervisionPrompt(params: {
     '5. ENQUEUE FOR OWNER RULING / FINAL ACCEPTANCE: Only when (a) all parallel steps for this deliverable stage are verified and ready for owner acceptance / stamp sign-off, OR (b) a genuine product/scope ambiguity or irreversible authorization blocks progress:',
     '   - STRICT SCOPE DISCIPLINE: Respect the owner\'s exact stated scope. If the owner asked for research/drafts only ("先不要上链 / 暂不动代码"), enqueue an `acceptance` briefing of the verified drafts — do NOT invent unrequested code-change options that pressure the owner!',
     '   - DO NOT DOUBLE-ENQUEUE: Once you call `studio_decision_enqueue`, do NOT also call `longterm_subtask_wait(kind="owner")` for the same question.',
-    `   - First write ONE clean, self-contained visual HTML briefing page into "${reportsDir}/<descriptive-name>.html" (inline CSS, zero external assets, clear status badge at top, verified deliverables/metrics table, options + your recommendation, and next step; if any on-chain pin was published, show BOTH the publishing Bot account name/MetaID AND the full verbatim \`pin://...i0\` ID).`,
-    `   - Then call \`studio_decision_enqueue\` with \`originStudioSessionId: "${originStudioSessionId}"\`, \`reportHtmlPath\` set to that exact absolute HTML path, and all six decision-brief fields in ${language === 'zh' ? 'Chinese (中文)' : 'English'}.`,
+    `   - First write ONE clean, self-contained visual HTML briefing page into "${reportsDir}/<descriptive-name>.html" (inline CSS, zero external assets, clear status badge at top, verified deliverables/metrics table, options + your recommendation, and next step; whenever images/covers/icons/screenshots are part of the review or A/B choice, embed every candidate image inline as \`<img src="data:image/...;base64,...">\` preview cards with clear labels because \`read_image\` is model-internal only and invisible to the owner; if any on-chain pin was published, show BOTH the publishing Bot account name/MetaID AND the full verbatim \`pin://...i0\` ID).`,
+    `   - Then call \`studio_decision_enqueue\` with \`originStudioSessionId: "${originStudioSessionId}"\`, \`reportHtmlPath\` set to that exact absolute HTML path, \`evidence\` populated with EVERY verified deliverable path (especially generated images .png/.jpg/.webp, reports, drafts, and pin:// IDs), and all six decision-brief fields in ${language === 'zh' ? 'Chinese (中文)' : 'English'}.`,
     '</studio_back_office_supervision>',
   ].join('\n');
+}
+
+function formatEvidenceForBriefingPrompt(evidence: readonly StudioDecisionEvidence[]): string[] {
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const ev of evidence) {
+    if (lines.length >= 12) break;
+    const uri = String(ev.uri ?? '').trim();
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    const localPath = localFilesystemPathFromArtifactRef(uri);
+    if (localPath) {
+      const label = String(ev.note ?? '').trim() || path.basename(localPath) || localPath;
+      const previewUri = ev.kind === 'dir' || /\.html?$/i.test(localPath)
+        ? previewMetaappUriForPath(localPath)
+        : previewFileUriForPath(localPath);
+      lines.push(`- [${ev.kind}] [${label}](${previewUri}) (${localPath})`);
+    } else {
+      lines.push(`- [${ev.kind}] ${uri}${ev.note ? ` — ${ev.note}` : ''}`);
+    }
+  }
+  return lines;
 }
 
 export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, remainingQueuedCount: number, language: 'zh' | 'en'): string {
@@ -347,6 +378,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
         .map((opt, index) => `${index + 1}. ${opt.recommended ? '[Recommended] ' : ''}${opt.label}${opt.description ? ` — ${opt.description}` : ''}`)
         .join('\n')
     : '(free-text owner confirmation)';
+  const evidenceLines = formatEvidenceForBriefingPrompt(item.evidence);
 
   if (language === 'zh') {
     return [
@@ -365,6 +397,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
         const cleanReportPath = localFilesystemPathFromArtifactRef(item.reportHtmlPath);
         return cleanReportPath ? [`预备投影详情页路径: ${cleanReportPath}`] : [];
       })(),
+      ...(evidenceLines.length > 0 ? [`已核验产出物（务必将关键链接直接附在聊天回复中）:\n${evidenceLines.join('\n')}`] : []),
       '',
       '执行规则：',
       `1. **防重判据（严禁二次形式主义追问）**：先核对本会话上下文——如果主人在此前对话中**已经对这件事拍过板或选定了方案**（例如已选定某版设计稿、已明确后续发布方式、或已说「暂不动代码 / 只留文稿」），严禁为了走流程再让主人多回一次「验收」！请立即调用 \`studio_decision_resolve({ queueItemId: "${item.id}", resolutionNote: "..." })\` 静默收口，**不要调用任何投影工具，也不要再次向主人追问同一件事**（宿主看到已 resolve 就不会覆盖右侧投影屏）。`,
@@ -374,7 +407,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
           return cleanReportPath ? `，并附上 \`[查看核验详情页](${previewMetaappUriForPath(cleanReportPath)})\` 链接` : '';
         })()}，` +
         '然后**直接结束本轮回复**——宿主会自动将包含完整内容与选项的 HTML 页面投到右侧投影屏，主人看完右侧完整文稿/页面后直接在左侧输入框回复 A 或 B 即可！',
-      '3. **实物可见硬约束**：凡涉及让主人挑选、确认或验收文稿/方案/图片/设计稿/本地产物，**必须在右侧投影页完整呈现核心内容，并在左侧回复中逐项附上可点击的本地预览链接**（如 `[文稿全文](preview-file://localhost/绝对路径)` 或 `[方案A](preview-file://localhost/绝对路径)`）与一句区分说明，绝不允许不把实际内容呈现给主人看就让主人做 A/B/C 盲选！（若涉及已上链内容，务必同时明文写出**发布账号**和完整 `pin://...i0` ID）。',
+      '3. **实物可见硬约束（严禁把 `read_image` 当成已给主人看）**：`read_image` 仅模型内部可见，主人**完全看不到**其输出；绝不要说「上面这张图」。凡涉及让主人挑选、确认或验收文稿/方案/图片/设计稿/本地产物，**必须在右侧投影页完整呈现核心内容（含图片内嵌预览），并在左侧回复中逐项附上上方每一张图/产物的可点击预览链接**（如 `[文稿全文](preview-file://localhost/绝对路径)` 或 `[方案A](preview-file://localhost/绝对路径)`）与一句区分说明，绝不允许不把实际内容呈现给主人看就让主人做 A/B/C 盲选！（若涉及已上链内容，务必同时明文写出**发布账号**和完整 `pin://...i0` ID）。',
       '4. **禁止前台重复验工（秒级呈报纪律）**：后台 `[督办]` 会话在入队前**已经跑完了文件、字数与图片核验并生成了详情页**；本轮前台汇报严禁再次从头调 `bash` 跑校验脚本或重复调 `read_image` 拖慢响应——除非先做防重收口，否则直接基于上方已核验信息发出简报与链接并结束本轮！',
       '</studio_proactive_briefing>',
     ].join('\n');
@@ -396,6 +429,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
       const cleanReportPath = localFilesystemPathFromArtifactRef(item.reportHtmlPath);
       return cleanReportPath ? [`Prepared briefing HTML path: ${cleanReportPath}`] : [];
     })(),
+    ...(evidenceLines.length > 0 ? [`Verified deliverables (include clickable links directly in chat):\n${evidenceLines.join('\n')}`] : []),
     '',
     'Rules:',
     `1. **Deduplication check (no redundant ceremony)**: If the owner ALREADY ruled on this question or selected a candidate earlier in this conversation, NEVER re-ask them just for formal subtask sign-off — call \`studio_decision_resolve({ queueItemId: "${item.id}", resolutionNote: "..." })\` immediately and do NOT project or re-ask (the host will keep the existing projector page untouched once resolved).`,
@@ -404,7 +438,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
         const cleanReportPath = localFilesystemPathFromArtifactRef(item.reportHtmlPath);
         return cleanReportPath ? ` plus \`[Open full briefing](${previewMetaappUriForPath(cleanReportPath)})\`` : '';
       })()}, and **end your turn immediately** so the host projects the full HTML report/deliverable onto the right screen while the owner inspects it and types A or B in the left chat input.`,
-    '3. **Show full artifacts before asking**: Whenever asking the owner to review, pick, or accept articles, plans, images, designs, or files, ALWAYS present the full content on the right-hand projector and include clickable `[label](preview-file://localhost/abs/path)` links with one-line descriptions in your reply — never ask the owner to choose A/B/C over unseen artifacts! (If on-chain content was published, always state BOTH the publishing Bot identity and the verbatim `pin://...i0` ID.)',
+    '3. **Show full artifacts before asking (`read_image` is invisible to the owner)**: `read_image` is private model vision inspection ONLY — the owner CANNOT see its output; never refer to it as "the image above". Whenever asking the owner to review, pick, or accept articles, plans, images, designs, or files, ALWAYS present the full content on the right-hand projector (with inline `<img>` previews for images) AND include clickable `[label](preview-file://localhost/abs/path)` links from the deliverables list above with one-line descriptions in chat — never ask the owner to choose A/B/C over unseen artifacts! (If on-chain content was published, always state BOTH the publishing Bot identity and the verbatim `pin://...i0` ID.)',
     '4. **No redundant front-office re-verification**: Back-office supervision has ALREADY verified every artifact and built `reportHtmlPath` before enqueuing; do NOT re-run `bash` verification scripts or `read_image` checks during this front-office presentation turn — deliver the summary, clickable links, and A/B options straight away!',
     '</studio_proactive_briefing>',
   ].join('\n');
@@ -937,8 +971,8 @@ export class StudioChiefOfStaffService {
         `Planned next step: ${presenting.nextStep}`,
         `Queued items waiting behind this one: ${queuedCount}`,
         'Routing rule for THIS owner message:',
-        `- If the owner is answering, approving, critiquing, revising, or rejecting "${presenting.title}" (including asking for a modified v2/v3 or asking you to list/show the images first!): call \`studio_decision_resolve({ queueItemId: "${presenting.id}", resolutionNote: "..." })\` FIRST when they gave a clear decision or revision order (NEVER \`studio_decision_defer\` when they responded to this item!), then immediately trigger the requested revision/next step.`,
-        `- If the owner says they cannot decide yet because you did NOT show the images/files ("把图列出来再让我验收"), show every candidate/final image link clearly right now and keep waiting for their explicit pick/confirmation — DO NOT execute any on-chain minting/publishing yet!`,
+        `- If the owner is answering, approving, critiquing, revising, or rejecting "${presenting.title}" (including asking for a modified v2/v3 or asking you to list/show the images first!): call \`studio_decision_resolve({ queueItemId: "${presenting.id}", resolutionNote: "..." })\` FIRST when they gave a clear decision or revision order (NEVER \`studio_decision_defer\` when they responded to this item!), then immediately trigger the requested revision/next step. If \`studio_decision_resolve\` returns \`linkedTask.stage === "active"\` and no further Worker execution is needed after the owner's ruling, immediately close the task (\`task_subtask_accept\` / \`longterm_task_complete\` / \`longterm_task_update(action="cancel")\`) in this SAME turn so it clears from the Live Stage HUD.`,
+        `- Remember: \`read_image\` is invisible to the owner! If the owner says they cannot decide yet because they cannot see the images/files ("把图列出来再让我验收"), project an HTML page with inline \`<img>\` previews via \`bot_browser_preview_local\` AND list every clickable \`[label](preview-file://localhost/...)\` link in chat — DO NOT execute any on-chain minting/publishing yet!`,
         `- Irreversible on-chain guard: NEVER treat a bare continuation cue ("继续", "continue", "重试") as implicit approval to mint, upload, or spend on-chain unless the owner already explicitly authorized that exact on-chain execution.`,
         `- ONLY call \`studio_decision_defer({ queueItemId: "${presenting.id}" })\` when the owner completely ignores "${presenting.title}" to start an UNRELATED topic!`,
         '</active_studio_briefing>',
@@ -1220,6 +1254,25 @@ export class StudioChiefOfStaffService {
     return raw.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
   }
 
+  private countOwnerTurnsAfter(
+    session: (CoworkSession & { archivedAt?: number | null }) | null,
+    afterMs: number,
+  ): number {
+    if (!session || !Number.isFinite(afterMs)) return 0;
+    const messages = Array.isArray(session.messages) ? session.messages : [];
+    let count = 0;
+    for (const msg of messages) {
+      if (!msg || msg.type !== 'user') continue;
+      const meta = msg.metadata as Record<string, unknown> | undefined;
+      if (meta?.isDelegationInternal) continue;
+      const ts = typeof msg.timestamp === 'number' ? msg.timestamp : 0;
+      if (ts > afterMs) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   private reconcileStalePresentingItems(nowMs: number): void {
     const twinId = this.deps.resolveTwinMetabotId();
     if (twinId == null) return;
@@ -1228,8 +1281,10 @@ export class StudioChiefOfStaffService {
     const trackedSessionId = activeStudioSessionId ?? primaryTwinSessionId;
     const store = this.deps.coworkStore();
     const atIso = new Date(nowMs).toISOString();
+    const openDecisions = this.deps.decisionQueueStore().listOpen(twinId);
+    const queuedDecisionCount = openDecisions.filter((item) => item.status === 'queued').length;
 
-    const presentingDecision = this.deps.decisionQueueStore().getPresenting(twinId);
+    const presentingDecision = openDecisions.find((item) => item.status === 'presenting') ?? null;
     if (presentingDecision && !this.presenceTracker.isBriefingTurnRunning(presentingDecision.presentedSessionId)) {
       const presentedSid = (presentingDecision.presentedSessionId ?? '').trim();
       const presentedSession = presentedSid
@@ -1248,23 +1303,9 @@ export class StudioChiefOfStaffService {
         && presentedSid === activeStudioSessionId
         && !this.deps.coworkRunner().isSessionActive(presentedSid)
       ) {
-        const queuedCount = this.deps.decisionQueueStore()
-          .listOpen(twinId)
-          .filter((item) => item.status === 'queued')
-          .length;
         const presentedAtMs = Date.parse(presentingDecision.presentedAt ?? '');
-        if (queuedCount > 0 && Number.isFinite(presentedAtMs)) {
-          const messages = Array.isArray(presentedSession?.messages) ? presentedSession!.messages : [];
-          let ownerTurnsAfterPresent = 0;
-          for (const msg of messages) {
-            if (!msg || msg.type !== 'user') continue;
-            const meta = msg.metadata as Record<string, unknown> | undefined;
-            if (meta?.isDelegationInternal) continue;
-            const ts = typeof msg.timestamp === 'number' ? msg.timestamp : 0;
-            if (ts > presentedAtMs) {
-              ownerTurnsAfterPresent += 1;
-            }
-          }
+        if (queuedDecisionCount > 0 && Number.isFinite(presentedAtMs)) {
+          const ownerTurnsAfterPresent = this.countOwnerTurnsAfter(presentedSession, presentedAtMs);
           if (ownerTurnsAfterPresent >= 2) {
             sameSessionAbandoned = true;
           }
@@ -1272,7 +1313,13 @@ export class StudioChiefOfStaffService {
       }
 
       if (crossSessionStale || sessionGoneOrArchived || sameSessionAbandoned) {
-        this.deps.decisionQueueStore().deferPresenting(presentingDecision.id, atIso);
+        // Rotate abandoned items to the back so newer queued decisions are claimed
+        // next; keep cross-session/archived deferrals at the front for re-presentation.
+        this.deps.decisionQueueStore().deferPresenting(
+          presentingDecision.id,
+          atIso,
+          { toBack: sameSessionAbandoned && !crossSessionStale && !sessionGoneOrArchived },
+        );
         this.emitLog(
           `[StudioChiefOfStaff] Auto-deferred stale presenting decision ${presentingDecision.id} ` +
             `(presentedSession=${presentedSid || '(none)'}, activeStudio=${activeStudioSessionId || '(none)'}, ` +
@@ -1282,7 +1329,8 @@ export class StudioChiefOfStaffService {
     }
 
     const followUpStore = this.deps.followUpStore?.();
-    const presentingFollowUp = followUpStore?.getPresenting(twinId) ?? null;
+    const openFollowUps = followUpStore ? followUpStore.listOpen(twinId) : [];
+    const presentingFollowUp = openFollowUps.find((item) => item.status === 'presenting') ?? null;
     if (
       followUpStore
       && presentingFollowUp
@@ -1296,11 +1344,48 @@ export class StudioChiefOfStaffService {
       const crossSessionStale = Boolean(
         trackedSessionId && presentedSid && presentedSid !== trackedSessionId,
       );
-      if (crossSessionStale || sessionGoneOrArchived) {
-        followUpStore.deferPresenting(presentingFollowUp.id, atIso);
+
+      let sameSessionAbandoned = false;
+      let yieldReason = '';
+      if (
+        !crossSessionStale
+        && !sessionGoneOrArchived
+        && presentedSid
+        && presentedSid === trackedSessionId
+        && !this.deps.coworkRunner().isSessionActive(presentedSid)
+      ) {
+        const presentedAtMs = Date.parse(presentingFollowUp.presentedAt ?? '');
+        const queuedFollowUpCount = openFollowUps.filter(
+          (item) => item.status === 'queued' && item.reportingGranularity === 'immediate',
+        ).length;
+        if (Number.isFinite(presentedAtMs)) {
+          const ownerTurnsAfterPresent = this.countOwnerTurnsAfter(presentedSession, presentedAtMs);
+          if (queuedDecisionCount > 0 && ownerTurnsAfterPresent >= 1) {
+            sameSessionAbandoned = true;
+            yieldReason = 'owner_moved_on_with_queued_decision';
+          } else if (
+            queuedDecisionCount > 0
+            && nowMs - presentedAtMs >= FOLLOWUP_YIELD_TO_DECISION_SILENCE_MS
+          ) {
+            sameSessionAbandoned = true;
+            yieldReason = 'silence_yield_to_queued_decision';
+          } else if (queuedFollowUpCount > 0 && ownerTurnsAfterPresent >= 2) {
+            sameSessionAbandoned = true;
+            yieldReason = 'owner_moved_on_with_queued_followup';
+          }
+        }
+      }
+
+      if (crossSessionStale || sessionGoneOrArchived || sameSessionAbandoned) {
+        followUpStore.deferPresenting(
+          presentingFollowUp.id,
+          atIso,
+          { toBack: sameSessionAbandoned && !crossSessionStale && !sessionGoneOrArchived },
+        );
         this.emitLog(
           `[StudioChiefOfStaff] Auto-deferred stale presenting follow-up ${presentingFollowUp.id} ` +
-            `(presentedSession=${presentedSid || '(none)'}, trackedSession=${trackedSessionId || '(none)'})`,
+            `(presentedSession=${presentedSid || '(none)'}, trackedSession=${trackedSessionId || '(none)'}, ` +
+            `crossSession=${crossSessionStale}, archivedOrGone=${sessionGoneOrArchived}, abandoned=${sameSessionAbandoned}${yieldReason ? `, reason=${yieldReason}` : ''})`,
         );
       }
     }

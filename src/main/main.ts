@@ -9164,6 +9164,7 @@ const getCoworkRunner = () => {
         // Whole-task completion closes the owning conversation's chapter at
         // the next turn end (Phase 1 slice 3, 章节 = 任务).
         onTaskCompleted: (sid, taskId) => getCoworkRunner().noteStudioTaskBoundary(sid, taskId),
+        onTaskStageChanged: (_sid, taskId, reason) => broadcastLongTermTaskUpdate([taskId], reason),
         resolveSessionIdentity: (sid) => {
           const metabotId = getCoworkStore().getMetabotIdForSession(sid);
           const bot = metabotId != null ? getMetabotStore().getMetabotById(metabotId) : null;
@@ -9287,24 +9288,81 @@ const getCoworkRunner = () => {
             resolved.id,
             `superseded by resolution of ${resolved.id}`,
           );
+          let linkedTask: {
+            id: string;
+            title: string;
+            stage: string;
+            managedState: string | null;
+            openSubtaskCount: number;
+            openSubtaskIds: string[];
+            reminder?: string;
+          } | null = null;
           try {
-            if (resolved.longtermTaskId && resolved.longtermSubtaskId) {
-              const ltDetail = getLongTermTaskStore().getTask(resolved.longtermTaskId);
-              const ltSub = ltDetail?.subtasks.find((s) => s.id === resolved.longtermSubtaskId);
-              if (ltSub?.status === 'waiting_owner') {
+            if (resolved.longtermTaskId) {
+              const ltStore = getLongTermTaskStore();
+              const ltDetailBefore = ltStore.getTask(resolved.longtermTaskId);
+              if (ltDetailBefore) {
+                const waitingSubs = ltDetailBefore.subtasks.filter((s) => s.status === 'waiting_owner');
+                const targetSubId = resolved.longtermSubtaskId
+                  || ltDetailBefore.currentSubtaskId
+                  || (waitingSubs.length === 1 ? waitingSubs[0].id : null);
+                const ltSub = targetSubId
+                  ? ltDetailBefore.subtasks.find((s) => s.id === targetSubId) ?? null
+                  : null;
                 const noteText = String(resolutionNote ?? '').trim();
                 const isRejection = /不验收|退回|否掉|重做|重画|修改|reject|rework/i.test(noteText);
-                if (resolved.kind === 'acceptance' && !isRejection) {
-                  getLongTermTaskStore().acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
-                } else {
-                  getLongTermTaskStore().unblockSubtask(ltSub.id, 'owner', noteText || 'ruling received in Studio');
+                if (ltSub?.status === 'waiting_owner') {
+                  if (resolved.kind === 'acceptance' && !isRejection) {
+                    ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
+                  } else {
+                    ltStore.unblockSubtask(ltSub.id, 'owner', noteText || 'ruling received in Studio');
+                  }
+                } else if (
+                  ltSub?.status === 'in_progress'
+                  && resolved.kind === 'acceptance'
+                  && !isRejection
+                  && ltSub.submission?.outcome === 'ready_for_review'
+                ) {
+                  ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
                 }
+              }
+
+              const ltDetailAfter = ltStore.getTask(resolved.longtermTaskId);
+              if (ltDetailAfter) {
+                if (ltDetailAfter.stage === 'done' && sid) {
+                  try {
+                    getCoworkRunner().noteStudioTaskBoundary(sid, ltDetailAfter.id);
+                  } catch {
+                    // Best-effort chapter close.
+                  }
+                }
+                const openSubtasks = ltDetailAfter.subtasks.filter(
+                  (s) => s.status !== 'accepted' && s.status !== 'skipped',
+                );
+                linkedTask = {
+                  id: ltDetailAfter.id,
+                  title: ltDetailAfter.title,
+                  stage: ltDetailAfter.stage,
+                  managedState: ltDetailAfter.managedState ?? null,
+                  openSubtaskCount: openSubtasks.length,
+                  openSubtaskIds: openSubtasks.map((s) => s.id),
+                  ...(ltDetailAfter.stage === 'active'
+                    ? {
+                        reminder: `Linked Managed Task ${ltDetailAfter.id} ("${ltDetailAfter.title}") is STILL ACTIVE on the Live Stage HUD (${openSubtasks.length} open subtask(s): ${openSubtasks.map((s) => s.id).join(', ') || 'none'}). If the owner's ruling finishes, accepts, or cancels this task and no further Worker execution is needed, close it immediately in this SAME turn (` +
+                          `task_subtask_accept / longterm_task_complete / longterm_task_update(action="cancel")) so it clears from the Live Stage HUD.`,
+                      }
+                    : {}),
+                };
               }
             }
           } catch {
             // Best-effort task-tree convergence.
           }
-          return { ok: true, item: resolved };
+          broadcastLongTermTaskUpdate(
+            resolved.longtermTaskId ? [resolved.longtermTaskId] : [],
+            'studio_decision_resolved',
+          );
+          return { ok: true, item: resolved, ...(linkedTask ? { linkedTask } : {}) };
         },
         deferDecision: (_sid, queueItemId) => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
@@ -12263,6 +12321,26 @@ const getLongTermTaskStore = () => {
             const title = detail.title === subtask.title
               ? detail.title
               : `${detail.title} · ${subtask.title}`;
+            const allowedEvidenceKinds = new Set(['dir', 'file', 'metaapp', 'pin', 'url', 'other']);
+            const seenEvUris = new Set<string>();
+            const fallbackEvidence: Array<{ kind: 'dir' | 'file' | 'metaapp' | 'pin' | 'url' | 'other'; uri: string; note?: string }> = [];
+            const pushEvidence = (rawKind: unknown, rawUri: unknown, rawNote?: unknown) => {
+              const uri = typeof rawUri === 'string' ? rawUri.trim() : '';
+              if (!uri || seenEvUris.has(uri)) return;
+              seenEvUris.add(uri);
+              const kindStr = typeof rawKind === 'string' && allowedEvidenceKinds.has(rawKind) ? rawKind : 'file';
+              const noteStr = typeof rawNote === 'string' && rawNote.trim() ? rawNote.trim() : undefined;
+              fallbackEvidence.push({ kind: kindStr as 'dir' | 'file' | 'metaapp' | 'pin' | 'url' | 'other', uri, ...(noteStr ? { note: noteStr } : {}) });
+            };
+            for (const art of subtask.submission?.artifacts ?? []) {
+              pushEvidence(art.kind, art.uri, art.label);
+            }
+            for (const ev of subtask.submission?.evidence ?? []) {
+              pushEvidence(ev.kind, ev.uri, ev.note);
+            }
+            for (const ev of subtask.evidence ?? []) {
+              pushEvidence(ev.kind, ev.uri, ev.note);
+            }
             getStudioDecisionQueueStore().enqueue({
               dedupeKey: `ltt_wait_owner:${detail.id}:${subtask.id}:${change.reason}`,
               twinMetabotId: twin.id,
@@ -12277,6 +12355,7 @@ const getLongTermTaskStore = () => {
               recommendation: '',
               nextStep: '按你的拍板结论立即执行或归档结项',
               reportHtmlPath: localFilesystemPathFromArtifactRef(detail.planArtifactUri),
+              evidence: fallbackEvidence,
             });
           }
         } catch {
