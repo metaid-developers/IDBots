@@ -297,3 +297,34 @@ test('pollVault prefers the authoritative per-tx confirmation resolver over heig
     assert.equal(ledger.rowsByStates(['detected']).length, 0);
   });
 });
+
+test('pollVault falls back to block-height math when confirmationsResolver lags at 0 or throws', async () => {
+  await withTempLedger('resolver-height-crosscheck', async (ledger) => {
+    const { fetchImpl } = fakeApi([{ list: [albumRow(901, 'r2', 800_000)], nextFlag: undefined }]);
+    const lagResult = await pollVault({
+      ledger,
+      album: ALBUM,
+      vaultAddress: VAULT,
+      minConfirmations: 1,
+      chainTipHeight: 800_002,
+      fetchImpl,
+      confirmationsResolver: async () => 0,
+    });
+    assert.equal(lagResult.newDeposits.length, 1);
+    assert.equal(lagResult.unconfirmed.length, 0);
+
+    const { fetchImpl: fetchImpl2 } = fakeApi([{ list: [albumRow(902, 'r3', 800_000)], nextFlag: undefined }]);
+    const throwResult = await pollVault({
+      ledger,
+      album: ALBUM,
+      vaultAddress: VAULT,
+      minConfirmations: 1,
+      chainTipHeight: 800_002,
+      fetchImpl: fetchImpl2,
+      confirmationsResolver: async () => {
+        throw new Error('manapi 503');
+      },
+    });
+    assert.equal(throwResult.newDeposits.length, 1);
+  });
+});

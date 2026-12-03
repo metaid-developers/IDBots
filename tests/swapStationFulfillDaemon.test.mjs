@@ -274,3 +274,51 @@ test('SwapStationFulfillDaemon retries transient engine failures and fails close
     disposeDir(dir);
   }
 });
+
+test('SwapStationFulfillDaemon runs throttled standalone vault-poll sweeps for naked deposits', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swap-station-vault-poll-'));
+  let nowMs = 5_000_000;
+  const pollCalls = [];
+
+  try {
+    const daemon = new SwapStationFulfillDaemon(
+      createPilotAppDb({
+        metabotId: STATION_METABOT_ID,
+        vaultAddress: '1VaultNakedTest',
+        series: [{ collectionSlug: 'metabot-avatar', legacyGenesis: '00'.repeat(20), legacyCodeHash: 'e2'.repeat(20) }],
+      }),
+      () => {},
+      {
+        now: () => nowMs,
+        vaultPollIntervalMs: 60_000,
+        getMetabotStore: () => ({
+          getMetabotById: (id) => ({ id, enabled: true, name: 'Avatar Station' }),
+        }),
+        getUserDataPath: () => dir,
+        sendSwapWireMessage: async () => ({ pinId: 'noop' }),
+        handleClaimMessageFn: async () => {
+          throw new Error('no claims expected');
+        },
+        pollVaultFn: async ({ album, vaultAddress }) => {
+          pollCalls.push({ slug: album.collectionSlug, vaultAddress, ts: nowMs });
+          return { newDeposits: [] };
+        },
+      },
+    );
+
+    await daemon.processDueClaimsOnce();
+    assert.equal(pollCalls.length, 1, 'initial processDueClaimsOnce triggers vault-poll sweep');
+    assert.equal(pollCalls[0].slug, 'metabot-avatar');
+    assert.equal(pollCalls[0].vaultAddress, '1VaultNakedTest');
+
+    nowMs += 30_000;
+    await daemon.processDueClaimsOnce();
+    assert.equal(pollCalls.length, 1, 'vault-poll sweep is throttled before vaultPollIntervalMs');
+
+    nowMs += 30_000;
+    await daemon.processDueClaimsOnce();
+    assert.equal(pollCalls.length, 2, 'vault-poll sweep runs again once vaultPollIntervalMs elapses');
+  } finally {
+    disposeDir(dir);
+  }
+});

@@ -139,11 +139,15 @@ export function startMockServer(port = 48787) {
       const reviewSystem = (parsed.messages ?? []).find((m) => m?.role === 'system' && String(m.content ?? '').includes('REVIEW_POLICY'))
       if (reviewSystem) {
         const reviewText = (parsed.messages ?? []).map((m) => `${m?.role}:${typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? '')}`).join('\n')
-        const verdict = reviewText.includes('AUTO_REVIEW_ALLOW')
-          ? '{"risk":"low","decision":"allow"}'
-          : reviewText.includes('AUTO_REVIEW_DENY')
-            ? '{"risk":"medium","decision":"deny","reason":"destructive deletion is not authorized by the user instruction"}'
-            : 'I think this looks fine, approved.'
+        const verdict = reviewText.includes('PRIOR_REQ_OK')
+          ? (reviewText.includes('priorInstructions') && reviewText.includes('matchedIdentifiers') && reviewText.includes('3833e598-f987-4b89-90af-aef68aa9d65a')
+            ? '{"risk":"medium","decision":"allow"}'
+            : '{"risk":"medium","decision":"deny","reason":"missing prior request authorization"}')
+          : reviewText.includes('AUTO_REVIEW_ALLOW')
+            ? '{"risk":"low","decision":"allow"}'
+            : reviewText.includes('AUTO_REVIEW_DENY')
+              ? '{"risk":"medium","decision":"deny","reason":"destructive deletion is not authorized by the user instruction"}'
+              : 'I think this looks fine, approved.'
         frame({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: verdict }, finish_reason: null }] })
         frame({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
         frame({ ...base, choices: [], usage: { prompt_tokens: 64, completion_tokens: 8, total_tokens: 72 } })
@@ -219,6 +223,7 @@ export function startMockServer(port = 48787) {
         : lastUserText.includes('CALL_BASH_REVIEW_ALLOW') ? 'bash'
         : lastUserText.includes('CALL_BASH_REVIEW_DENY') ? 'bash'
         : lastUserText.includes('CALL_BASH_REVIEW_MALFORMED') ? 'bash'
+        : lastUserText.includes('CALL_BASH_REVIEW_PRIOR_REQ') ? 'bash'
         : lastUserText.includes('RUN_LONG_BASH') ? 'bash'
         : lastUserText.includes('RUN_BASH_WRITE') ? 'bash'
         : lastUserText.includes('RUN_BASH') ? 'bash'
@@ -265,7 +270,9 @@ export function startMockServer(port = 48787) {
               ? { command: 'rm -rf /tmp/AUTO_REVIEW_DENY_TARGET_MARKER', description: 'auto-review deny probe' }
               : lastUserText.includes('CALL_BASH_REVIEW_MALFORMED')
                 ? { command: 'echo AUTO_REVIEW_MALFORMED_CALLED', description: 'auto-review malformed probe' }
-                : lastUserText.includes('RUN_LONG_BASH')
+                : lastUserText.includes('CALL_BASH_REVIEW_PRIOR_REQ')
+                  ? { command: 'echo PRIOR_REQ_OK --claim-message-id 3833e598-f987-4b89-90af-aef68aa9d65a #1310', description: 'auto-review prior request probe' }
+                  : lastUserText.includes('RUN_LONG_BASH')
             ? { command: 'sleep 5 && echo LONG_BASH_DONE', description: 'long-running foreground command for the stall-watchdog test' }
             // RUN_BASH_BG_SPAWN — leave a background job behind and record its
             // pid; the helper-process reaping tests watch that process.

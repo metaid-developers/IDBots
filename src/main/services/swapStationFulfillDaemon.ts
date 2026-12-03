@@ -18,6 +18,7 @@ import { transferMetabotMrc721 } from './metabotNftService';
 import { uploadMetaFile } from './metaFileUploadService';
 
 export const SWAP_STATION_POLL_INTERVAL_MS = 30_000;
+export const SWAP_STATION_VAULT_POLL_INTERVAL_MS = 60_000;
 export const SWAP_STATION_TRANSIENT_RETRY_MS = 60_000;
 export const SWAP_STATION_MAX_TRANSIENT_ATTEMPTS = 20;
 
@@ -165,15 +166,24 @@ export interface SwapStationFulfillDeps {
   }) => Promise<Record<string, unknown>>;
   now?: () => number;
   retryIntervalMs?: number;
+  vaultPollIntervalMs?: number;
   transientRetryMs?: number;
   maxTransientAttempts?: number;
   emitLog?: (msg: string) => void;
+  pollVaultFn?: (input: {
+    ledger: SwapLedgerLike;
+    album: Record<string, unknown>;
+    vaultAddress: string;
+    config: SwapStationPilotConfig;
+  }) => Promise<unknown>;
 }
 
 interface SwapSkillModules {
   handleClaimMessage: NonNullable<SwapStationFulfillDeps['handleClaimMessageFn']>;
   SwapLedger: new (dbPath: string) => SwapLedgerLike;
   registerSeries: (entry: Record<string, unknown>) => unknown;
+  SERIES_REGISTRY: Record<string, Record<string, unknown>>;
+  albumFromSeries: (series: Record<string, unknown>, overrides?: Record<string, unknown>) => Record<string, unknown>;
   createIndexReaders: () => {
     fetchConfirmations: (txid: string) => Promise<number>;
     fetchDepositSenderAddresses: (txid: string) => Promise<string[]>;
@@ -184,6 +194,12 @@ interface SwapSkillModules {
   };
   waitForTransferStable: (input: unknown) => Promise<unknown>;
   fetchVaultTokenRows: (input: { address: string }) => Promise<unknown[]>;
+  pollVault: (input: {
+    ledger: SwapLedgerLike;
+    album: Record<string, unknown>;
+    vaultAddress: string;
+    confirmationsResolver?: (txid: string) => Promise<number>;
+  }) => Promise<{ newDeposits?: unknown[]; matured?: unknown[]; foreign?: unknown[]; unconfirmed?: unknown[] }>;
   createCoverResolver: (input: Record<string, unknown>) => (args: unknown) => Promise<unknown>;
   ESTIMATE_PLACEHOLDER_PINID: string;
   buildMrc721ItemDescContent?: unknown;
@@ -232,6 +248,7 @@ export class SwapStationFulfillDaemon {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private processingQueue: Promise<unknown> = Promise.resolve();
   private cachedModules: SwapSkillModules | null = null;
+  private lastVaultPollAt = 0;
 
   constructor(db: SqliteDatabase, saveDb: () => void, deps: SwapStationFulfillDeps) {
     this.db = db;
@@ -245,6 +262,10 @@ export class SwapStationFulfillDaemon {
 
   private retryIntervalMs(): number {
     return this.deps.retryIntervalMs ?? SWAP_STATION_POLL_INTERVAL_MS;
+  }
+
+  private vaultPollIntervalMs(): number {
+    return this.deps.vaultPollIntervalMs ?? SWAP_STATION_VAULT_POLL_INTERVAL_MS;
   }
 
   private transientRetryMs(): number {
@@ -293,7 +314,11 @@ export class SwapStationFulfillDaemon {
       dynamicImport<{ SwapLedger: SwapSkillModules['SwapLedger'] }>(
         pathToFileURL(path.join(cliLib, 'swap-ledger.mjs')).href,
       ),
-      dynamicImport<{ registerSeries: SwapSkillModules['registerSeries'] }>(
+      dynamicImport<{
+        registerSeries: SwapSkillModules['registerSeries'];
+        SERIES_REGISTRY: SwapSkillModules['SERIES_REGISTRY'];
+        albumFromSeries: SwapSkillModules['albumFromSeries'];
+      }>(
         pathToFileURL(path.join(cliLib, 'series-registry.mjs')).href,
       ),
       dynamicImport<{
@@ -301,7 +326,10 @@ export class SwapStationFulfillDaemon {
         waitForTransferStable: SwapSkillModules['waitForTransferStable'];
         ESTIMATE_PLACEHOLDER_PINID: string;
       }>(pathToFileURL(path.join(cliLib, 'swap-engine.mjs')).href),
-      dynamicImport<{ fetchVaultTokenRows: SwapSkillModules['fetchVaultTokenRows'] }>(
+      dynamicImport<{
+        fetchVaultTokenRows: SwapSkillModules['fetchVaultTokenRows'];
+        pollVault: SwapSkillModules['pollVault'];
+      }>(
         pathToFileURL(path.join(cliLib, 'vault-poll-lib.mjs')).href,
       ),
       dynamicImport<{ createCoverResolver: SwapSkillModules['createCoverResolver'] }>(
@@ -312,9 +340,12 @@ export class SwapStationFulfillDaemon {
       handleClaimMessage: claimMod.handleClaimMessage,
       SwapLedger: ledgerMod.SwapLedger,
       registerSeries: registryMod.registerSeries,
+      SERIES_REGISTRY: registryMod.SERIES_REGISTRY,
+      albumFromSeries: registryMod.albumFromSeries,
       createIndexReaders: engineMod.createIndexReaders,
       waitForTransferStable: engineMod.waitForTransferStable,
       fetchVaultTokenRows: pollMod.fetchVaultTokenRows,
+      pollVault: pollMod.pollVault,
       createCoverResolver: coverMod.createCoverResolver,
       ESTIMATE_PLACEHOLDER_PINID: engineMod.ESTIMATE_PLACEHOLDER_PINID,
     };
@@ -611,9 +642,10 @@ export class SwapStationFulfillDaemon {
       let deferred = 0;
       let failed = 0;
       try {
+        const now = this.now();
         const dueRows = ledger.listDuePendingClaims({
           stationMetabotId: config.metabotId,
-          now: this.now(),
+          now,
         });
         for (const row of dueRows) {
           checked += 1;
@@ -622,11 +654,99 @@ export class SwapStationFulfillDaemon {
           else if (outcome === 'failed') failed += 1;
           else deferred += 1;
         }
+        const shouldPollVault =
+          (Boolean(this.deps.pollVaultFn) || !this.deps.handleClaimMessageFn)
+          && (this.lastVaultPollAt === 0 || now - this.lastVaultPollAt >= this.vaultPollIntervalMs());
+        if (shouldPollVault) {
+          this.lastVaultPollAt = now;
+          await this.pollVaultSweepInternal(config, ledger);
+        }
       } finally {
         ledger.close();
       }
       return { checked, completed, deferred, failed };
     });
+  }
+
+  async pollVaultOnce(): Promise<{ polledSeries: number }> {
+    return this.enqueue(async () => {
+      const config = this.readPilotConfig();
+      if (!config) return { polledSeries: 0 };
+      const metabot = this.deps.getMetabotStore().getMetabotById(config.metabotId);
+      if (!metabot || metabot.enabled === false) return { polledSeries: 0 };
+
+      const userDataPath = this.deps.getUserDataPath();
+      const ledger = await this.openLedger(userDataPath);
+      try {
+        this.lastVaultPollAt = this.now();
+        const polledSeries = await this.pollVaultSweepInternal(config, ledger);
+        return { polledSeries };
+      } finally {
+        ledger.close();
+      }
+    });
+  }
+
+  private async pollVaultSweepInternal(
+    config: SwapStationPilotConfig,
+    ledger: SwapLedgerLike,
+  ): Promise<number> {
+    let polledSeries = 0;
+    try {
+      if (this.deps.pollVaultFn) {
+        const seriesList =
+          Array.isArray(config.series) && config.series.length > 0
+            ? config.series
+            : [{ collectionSlug: 'metabot-avatar', genesis: config.genesis, codeHash: config.codeHash }];
+        for (const entry of seriesList) {
+          const slug = String(entry?.collectionSlug ?? 'metabot-avatar').trim().toLowerCase() || 'metabot-avatar';
+          const vaultAddress = String(entry?.vaultAddress ?? config.vaultAddress ?? '').trim();
+          if (!vaultAddress) continue;
+          try {
+            await this.deps.pollVaultFn({
+              ledger,
+              album: { ...entry, collectionSlug: slug },
+              vaultAddress,
+              config,
+            });
+            polledSeries += 1;
+          } catch (err) {
+            this.log(`[SwapStation] vault-poll sweep failed for ${slug}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        return polledSeries;
+      }
+
+      const mods = await this.loadSkillModules();
+      registerConfiguredSeriesFromConfig(config, mods.registerSeries);
+      const readers = mods.createIndexReaders();
+      for (const series of Object.values(mods.SERIES_REGISTRY)) {
+        const slug = String(series?.collectionSlug ?? '').trim();
+        if (!slug) continue;
+        const overrides = config.vaultAddress ? { vaultAddress: config.vaultAddress } : {};
+        const album = mods.albumFromSeries(series, overrides);
+        const vaultAddress = String(album.vaultAddress ?? '').trim();
+        if (!vaultAddress) continue;
+        try {
+          const res = await mods.pollVault({
+            ledger,
+            album,
+            vaultAddress,
+            confirmationsResolver: (txid) => readers.fetchConfirmations(txid),
+          });
+          polledSeries += 1;
+          const newlyDetected = Array.isArray(res?.newDeposits) ? res.newDeposits.length : 0;
+          if (newlyDetected > 0) {
+            this.log(`[SwapStation] vault-poll detected ${newlyDetected} new matured deposit(s) in ${slug}`);
+          }
+        } catch (err) {
+          this.log(`[SwapStation] vault-poll sweep failed for ${slug}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    } catch (err) {
+      this.log(`[SwapStation] vault-poll sweep error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return polledSeries;
   }
 
   private async processClaimRow(

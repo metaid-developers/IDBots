@@ -315,3 +315,54 @@ test('verify with no expectation asks for one; unknown txid is NOT_FOUND', async
   });
   assert.equal(notFound.verdict, 'NOT_FOUND');
 });
+
+test('mvc status: non-standard contract NFT output is confirmed via contract nft utxo-list', async () => {
+  const { getWalletTxStatus } = loadWalletTxStatusService();
+  const status = await getWalletTxStatus({
+    ...deps({ mvcRaw: TX_TOKEN_ONLY_HEX, utxoRows: [] }),
+    fetchMvcNftUtxoList: async () => [{ txId: TXID, txIndex: 0, height: 199907 }],
+    fetchMvcTxStatus: async () => ({ found: true, confirmed: true, confirmations: 372, blockHeight: 199907 }),
+  }, { chain: 'mvc', txid: TXID, receiver: RECEIVER });
+  assert.equal(status.found, true);
+  assert.equal(status.confirmed, true);
+  assert.equal(status.blockHeight, 199907);
+  assert.equal(status.confirmations, 372);
+  assert.equal(status.evidence, 'receiver-utxo-list');
+  assert.match(status.note, /contract NFT output/);
+});
+
+test('mvc status: standard utxo-list miss falls back to tx/status block cross-check', async () => {
+  const { getWalletTxStatus } = loadWalletTxStatusService();
+  const status = await getWalletTxStatus({
+    ...deps({ mvcRaw: TX_TOKEN_ONLY_HEX, utxoRows: [] }),
+    fetchMvcNftUtxoList: async () => [],
+    fetchMvcTxStatus: async () => ({ found: true, confirmed: true, confirmations: 12, blockHeight: 199910 }),
+  }, { chain: 'mvc', txid: TXID, receiver: RECEIVER });
+  assert.equal(status.found, true);
+  assert.equal(status.confirmed, true);
+  assert.equal(status.blockHeight, 199910);
+  assert.equal(status.confirmations, 12);
+  assert.equal(status.evidence, 'block-source');
+});
+
+test('mvc status: without receiver uses tx/status block cross-check when available', async () => {
+  const { getWalletTxStatus } = loadWalletTxStatusService();
+  const confirmed = await getWalletTxStatus({
+    ...deps({}),
+    fetchMvcTxStatus: async () => ({ found: true, confirmed: true, confirmations: 5, blockHeight: 199920 }),
+  }, { chain: 'mvc', txid: TXID });
+  assert.equal(confirmed.found, true);
+  assert.equal(confirmed.confirmed, true);
+  assert.equal(confirmed.blockHeight, 199920);
+  assert.equal(confirmed.confirmations, 5);
+  assert.equal(confirmed.evidence, 'block-source');
+
+  const unconfirmed = await getWalletTxStatus({
+    ...deps({}),
+    fetchMvcTxStatus: async () => ({ found: true, confirmed: false, confirmations: 0 }),
+  }, { chain: 'mvc', txid: TXID });
+  assert.equal(unconfirmed.found, true);
+  assert.equal(unconfirmed.confirmed, false);
+  assert.equal(unconfirmed.confirmations, 0);
+  assert.equal(unconfirmed.evidence, 'block-source');
+});

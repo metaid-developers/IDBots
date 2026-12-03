@@ -489,7 +489,22 @@ export async function verifyDepositLive({ row, deps, minConfirmations = MVP_CONF
       live,
     };
   }
-  const confirmations = await deps.fetchConfirmations(row.deposit_txid);
+  let confirmations = 0;
+  let fetchError = null;
+  try {
+    const rawConfs = Number(await deps.fetchConfirmations(row.deposit_txid));
+    confirmations = Number.isFinite(rawConfs) ? Math.max(0, rawConfs) : 0;
+  } catch (err) {
+    fetchError = err;
+  }
+  if (confirmations === 0 && live.height > 0 && typeof deps.fetchChainTipHeight === 'function') {
+    const tip = await deps.fetchChainTipHeight().catch(() => null);
+    if (Number.isFinite(tip) && tip >= live.height) {
+      confirmations = Math.max(0, tip - live.height + 1);
+      fetchError = null;
+    }
+  }
+  if (fetchError) throw fetchError;
   if (confirmations < minConfirmations) {
     return {
       ok: false,
