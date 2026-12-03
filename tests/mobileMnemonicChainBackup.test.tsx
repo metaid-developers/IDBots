@@ -192,24 +192,67 @@ test('sensitiveApi (mock mode under VITE_MOBILE_MOCK=1): enforces single-use rev
 // 2. Mock bridge chainBackup implementation
 // ---------------------------------------------------------------------------
 
-test('mockBridge chainBackup supports getState, backup with progress, and restore with progress', async (t) => {
+interface ChainBackupProgressLike {
+  phase: string;
+  result?: { success: boolean; bots: Array<{ uploadedObjects: number }> };
+}
+
+test('mockBridge chainBackup mirrors the fire-and-forget runner: accept receipt, live status, terminal progress, restore', { timeout: 10_000 }, async (t) => {
   const bridge = createMobileMockBridge();
   t.after(() => bridge.destroy());
+
+  const idle = await bridge.electron.chainBackup.status();
+  assert.equal(idle.success, true);
+  assert.equal(idle.status?.running, false);
+  assert.equal(idle.status?.lastResult, null);
 
   const initialState = await bridge.electron.chainBackup.getState();
   assert.equal(initialState.success, true);
   assert.equal(initialState.states.length, 0);
 
-  const backupProgress: unknown[] = [];
+  const backupProgress: ChainBackupProgressLike[] = [];
   const unsubBackup = bridge.electron.chainBackup.onProgress((data) => backupProgress.push(data));
-  const backupRes = await bridge.electron.chainBackup.backup();
+
+  // backup() is an accept receipt from the main-process run owner, not the
+  // finished result the pre-background-runner handler used to resolve with.
+  const receipt = await bridge.electron.chainBackup.backup();
+  assert.equal(receipt.accepted, true);
+  assert.equal(receipt.reason ?? null, null);
+  assert.equal(receipt.status.running, true);
+  assert.equal(receipt.status.source, 'manual');
+
+  // A second start while the run is active is refused, never queued as a
+  // duplicate run.
+  const duplicate = await bridge.electron.chainBackup.backup();
+  assert.equal(duplicate.accepted, false);
+  assert.equal(duplicate.reason, 'already-running');
+
+  // A page opened mid-run adopts the live state through status().
+  const live = await bridge.electron.chainBackup.status();
+  assert.equal(live.status?.running, true);
+
+  // The finished result arrives as the terminal snapshot on chainBackup:progress.
+  const terminal = await new Promise<ChainBackupProgressLike>((resolve) => {
+    const stop = bridge.electron.chainBackup.onProgress((data) => {
+      if (data.result) {
+        stop();
+        resolve(data);
+      }
+    });
+  });
   unsubBackup();
 
-  assert.equal(backupRes.success, true);
-  assert.equal(backupRes.botsManifestSynced, true);
-  assert.ok(backupRes.bots.length >= 1);
-  assert.ok(backupRes.bots[0].uploadedObjects > 0);
-  assert.ok(backupProgress.length >= 1);
+  assert.equal(terminal.phase, 'done');
+  assert.equal(terminal.result?.success, true);
+  assert.deepEqual(backupProgress.map((entry) => entry.phase), ['uploading', 'done']);
+  assert.ok(terminal.result && terminal.result.bots.length >= 1);
+  assert.ok((terminal.result?.bots[0].uploadedObjects ?? 0) > 0);
+
+  const settled = await bridge.electron.chainBackup.status();
+  assert.equal(settled.status?.running, false);
+  assert.equal(settled.status?.source, null);
+  assert.equal(settled.status?.lastResult?.success, true);
+  assert.equal(settled.status?.lastError, null);
 
   const updatedState = await bridge.electron.chainBackup.getState();
   assert.equal(updatedState.success, true);
