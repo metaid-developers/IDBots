@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AssetBridgeJobView } from '../../renderer/components/chat/assetBridgeCardSyntax';
 import { buildAssetBridgeCardFence } from '../../renderer/components/chat/assetBridgeCardSyntax';
+import { ASSET_BRIDGE_ENABLED } from '../services/assetBridgeFeature';
 
 type SdkToolFactory = (
   name: string,
@@ -47,6 +48,9 @@ export function buildAssetBridgeAgentTools(deps: {
   sessionId: string;
   resolveMetabotId: (sessionId: string) => number | undefined;
 }): unknown[] {
+  // Kill switch: while the asset bridge is masked, MetaBot gets neither tool
+  // no matter which caller asks for them (see assetBridgeFeature.ts).
+  if (!ASSET_BRIDGE_ENABLED) return [];
   const { tool, control, sessionId, resolveMetabotId } = deps;
   return [
     tool(

@@ -5,6 +5,7 @@ import Decimal from 'decimal.js';
 import type { MetabotStore } from '../metabotStore';
 import { OctopusBridgeClient, type OctopusAssetListData, type OctopusAssetPair, type OctopusCreatedOrder, type OctopusOrderStatusView } from './octopusBridgeClient';
 import { AssetBridgeStore, type AssetBridgeJobRecord } from './assetBridgeStore';
+import { ASSET_BRIDGE_DISABLED_MESSAGE, ASSET_BRIDGE_ENABLED } from './assetBridgeFeature';
 import type { SqliteDatabase } from '../sqliteTypes';
 import {
   type AssetBridgeJobView,
@@ -98,6 +99,12 @@ export interface AssetBridgeServiceDeps {
   resolveNoticeSession?: (record: AssetBridgeJobRecord) => string;
   now?: () => number;
   saveDb?: () => void;
+  /**
+   * Test seam for the ASSET_BRIDGE_ENABLED kill switch. Production leaves it
+   * unset; tests pass `true` to exercise the quote/confirm lifecycle and
+   * `false` to exercise the masked behavior regardless of the flag.
+   */
+  enabled?: boolean;
 }
 
 export interface CreateAssetBridgeQuoteInput {
@@ -122,6 +129,7 @@ export class AssetBridgeService {
   private readonly client: OctopusBridgeClient;
   private readonly deps: AssetBridgeServiceDeps;
   private readonly now: () => number;
+  private readonly enabled: boolean;
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
   private pollingActive = false;
@@ -136,6 +144,17 @@ export class AssetBridgeService {
     this.client = deps.client ?? new OctopusBridgeClient();
     this.deps = deps;
     this.now = deps.now ?? nowMs;
+    this.enabled = deps.enabled ?? ASSET_BRIDGE_ENABLED;
+  }
+
+  /**
+   * Kill-switch check for the three entry points that can start or change a
+   * bridge (quote, refresh, confirm). Read-only lookups, cancel, and the
+   * tracking of already-broadcast jobs are not gated: an owner-confirmed
+   * transfer must keep being followed to arrival while the feature is masked.
+   */
+  private disabledResult(): { ok: false; error: string } | null {
+    return this.enabled ? null : { ok: false, error: ASSET_BRIDGE_DISABLED_MESSAGE };
   }
 
   private emit(view: AssetBridgeJobView): void {
@@ -199,6 +218,8 @@ export class AssetBridgeService {
   }
 
   async createQuote(input: CreateAssetBridgeQuoteInput): Promise<AssetBridgeJobView> {
+    const disabled = this.disabledResult();
+    if (disabled) throw new Error(disabled.error);
     if (!input.sessionId) throw new Error('sessionId is required');
     if (!Number.isInteger(input.metabotId) || input.metabotId <= 0) throw new Error('metabotId is required');
     if (!input.amount?.trim()) throw new Error('amount is required');
@@ -458,6 +479,8 @@ export class AssetBridgeService {
   }
 
   async refreshQuote(jobId: string): Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }> {
+    const disabled = this.disabledResult();
+    if (disabled) return disabled;
     try {
       const record = this.applyLazyExpiry(this.store.get(jobId));
       if (!record || (record.view.state !== 'quote' && record.view.state !== 'expired')) throw new Error('Only quote or expired jobs can be refreshed');
@@ -502,6 +525,8 @@ export class AssetBridgeService {
   }
 
   async confirm(jobId: string): Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }> {
+    const disabled = this.disabledResult();
+    if (disabled) return disabled;
     const record = this.applyLazyExpiry(this.store.get(jobId));
     if (!record) return { ok: false, error: 'job not found' };
     if (record.view.state !== 'quote') return { ok: false, error: 'Quote is no longer confirmable' };

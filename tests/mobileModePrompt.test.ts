@@ -20,6 +20,9 @@ const {
 const {
   buildOwnerInteractionPrompt,
 } = require('../src/main/libs/ownerInteractionPrompt.ts') as typeof import('../src/main/libs/ownerInteractionPrompt.ts');
+const {
+  ASSET_BRIDGE_ENABLED,
+} = require('../src/main/services/assetBridgeFeature.ts') as typeof import('../src/main/services/assetBridgeFeature.ts');
 Module._load = originalLoad;
 
 const runnerSource = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
@@ -71,7 +74,9 @@ test('mobile mode and owner-interaction prompts prioritize native visual cards o
   assert.match(prompt, /Visual cards on phone screens/);
   assert.match(prompt, /token-card/);
   assert.match(prompt, /ft-\*-card/);
-  assert.match(prompt, /asset-bridge-card/);
+  // The asset bridge is masked behind ASSET_BRIDGE_ENABLED: no prompt may
+  // advertise its card while the bridge is disabled.
+  assert.equal(/asset-bridge-card/.test(prompt), ASSET_BRIDGE_ENABLED);
   assert.match(prompt, /nft-\*-card/);
   assert.doesNotMatch(prompt, /projection_begin|bot_browser_preview_local|right projector|left chat|## Projector Mode|HTML visual reports|Embedded MetaApps/);
 
@@ -86,7 +91,7 @@ test('mobile mode and owner-interaction prompts prioritize native visual cards o
   });
   assert.match(expandedOwner, /with or without a leading `\$`/);
   assert.match(expandedOwner, /wallet_token_card/);
-  assert.match(expandedOwner, /asset_bridge_quote/);
+  assert.equal(/asset_bridge_quote/.test(expandedOwner), ASSET_BRIDGE_ENABLED);
   assert.match(expandedOwner, /goods_market_summary/);
   assert.match(expandedOwner, /goods_market_search/);
   assert.match(expandedOwner, /nft_swap_order_status/);

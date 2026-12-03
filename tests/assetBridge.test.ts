@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import initSqlJs from 'sql.js';
 import * as bitcoin from 'bitcoinjs-lib';
 import { BtcWallet, CoinType, AddressType } from '@metalet/utxo-wallet-service';
@@ -12,6 +13,11 @@ import { summarizeRawTx } from '../src/main/services/btcMultisigScript';
 import { CoworkCrossSessionService } from '../src/main/services/coworkCrossSession';
 import { extractEmittedNftCardFences, recordCapturedNftCardFences, selectMissingNftCardFences } from '../src/main/libs/nftCardTurnBackstop';
 import { formatAssetBridgeCardFence, parseAssetBridgeCardFence, parseAssetBridgeNoticeFence, formatAssetBridgeNoticeFence } from '../src/renderer/components/chat/assetBridgeCardSyntax';
+import { ASSET_BRIDGE_DISABLED_MESSAGE, ASSET_BRIDGE_ENABLED } from '../src/main/services/assetBridgeFeature';
+import { buildAssetBridgeAgentTools } from '../src/main/libs/assetBridgeAgentTools';
+import { buildOwnerInteractionPrompt } from '../src/main/libs/ownerInteractionPrompt';
+import { buildMobileModePrompt } from '../src/main/libs/mobileModePrompt';
+import { buildProjectorModePrompt } from '../src/main/libs/assistantModePrompt';
 
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const NETWORK = bitcoin.networks.bitcoin;
@@ -79,11 +85,8 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
   } as any;
   return client;
 }
-async function makeService(client = fakeClient(), extraDeps: Record<string, unknown> = {}) {
-  const db = await memoryDb();
-  ensureAssetBridgeSchema(db);
-  const events: any[] = [];
-  const service = new AssetBridgeService(metabotStore(), db, {
+function serviceDeps(client: any) {
+  return {
     client,
     deriveWalletContext: async () => context(),
     fetchBtcUtxos: async () => [{ txId: '11'.repeat(32), outputIndex: 0, satoshis: 100_000, address: '1TestBtc1111111111111111111111' }],
@@ -95,6 +98,17 @@ async function makeService(client = fakeClient(), extraDeps: Record<string, unkn
     ] as any,
     signBtc: async () => ({ txid: '22'.repeat(32), txHex: '', feeSats: 300, outputs: [], spentUtxos: [] }),
     signScenario: async () => ({ scenario: 'btc_mint', sourceTxid: '33'.repeat(32), txHex: 'aa', walletMinerBtcSats: 300, walletMinerMvcSats: 0 }),
+  };
+}
+async function makeService(client = fakeClient(), extraDeps: Record<string, unknown> = {}, existingDb?: any) {
+  const db = existingDb ?? await memoryDb();
+  ensureAssetBridgeSchema(db);
+  const events: any[] = [];
+  const service = new AssetBridgeService(metabotStore(), db, {
+    ...serviceDeps(client),
+    // The lifecycle tests exercise the bridge explicitly enabled, independently
+    // of the ASSET_BRIDGE_ENABLED kill switch.
+    enabled: true,
     emitJobUpdated: (view) => events.push(view),
     ...(extraDeps as any),
   } as any);
@@ -657,4 +671,131 @@ test('stopPolling during an in-flight pollOnce prevents scheduling any further t
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal((service as any).timer, null, 'stopped poller must not reschedule a timer after in-flight pollOnce resolves');
   assert.equal(statusCalls, 1, 'no extra poll should occur after stopPolling');
+});
+
+/** A bridge API client that fails loudly on any call: masked paths must never reach it. */
+function strictClient() {
+  const boom = async (name: string) => { throw new Error(`unexpected bridge API call: ${name}`); };
+  return fakeClient({
+    assetList: () => boom('assetList'),
+    feeQuote: () => boom('feeQuote'),
+    createPrepayOrder: () => boom('createPrepayOrder'),
+    submitPrepayOrder: () => boom('submitPrepayOrder'),
+    getOrderStatus: () => boom('getOrderStatus'),
+    queryTransactionsByAddress: () => boom('queryTransactionsByAddress'),
+  });
+}
+
+test('masked asset bridge mounts no agent tools', () => {
+  let built = 0;
+  const unreachable = (name: string) => () => { throw new Error(`${name} must not be reachable`); };
+  const tools = buildAssetBridgeAgentTools({
+    tool: () => { built += 1; return { name: 'tool' }; },
+    control: { createQuote: unreachable('createQuote'), getJob: unreachable('getJob'), listJobs: unreachable('listJobs') },
+    sessionId: 's-masked-tools',
+    resolveMetabotId: () => 1,
+  });
+  if (ASSET_BRIDGE_ENABLED) assert.equal(tools.length, 2, 'enabled bridge mounts quote + status');
+  else assert.deepEqual(tools, [], 'masked bridge mounts no tool at all');
+  assert.equal(built, ASSET_BRIDGE_ENABLED ? 2 : 0);
+  // The runner must keep mounting through the gated builder, so the gate above
+  // stays the single choke point for both tools.
+  const runnerSource = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
+  assert.match(runnerSource, /if \(this\.assetBridgeTools && mountFinancialTools\) \{\s*memoryTools\.push\(\s*\.\.\.buildAssetBridgeAgentTools\(/);
+  assert.doesNotMatch(runnerSource, /tool\(\s*['"`]asset_bridge_(?:quote|status)['"`]/, 'runner must not register asset bridge tools directly');
+});
+
+test('masked asset bridge refuses to quote, refresh, or confirm without touching the bridge API or the stored job', async () => {
+  const live = await makeService();
+  const quote = await live.service.createQuote({ sessionId: 's-masked', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  const { service: masked, events } = await makeService(strictClient(), { enabled: false }, live.db);
+  await assert.rejects(
+    masked.createQuote({ sessionId: 's-masked', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' }),
+    (error: Error) => error.message === ASSET_BRIDGE_DISABLED_MESSAGE,
+  );
+  assert.deepEqual(await masked.refreshQuote(quote.jobId), { ok: false, error: ASSET_BRIDGE_DISABLED_MESSAGE });
+  assert.deepEqual(await masked.confirm(quote.jobId), { ok: false, error: ASSET_BRIDGE_DISABLED_MESSAGE });
+  // The pending quote is left exactly as it was and nothing was emitted.
+  assert.equal(masked.get(quote.jobId)?.state, 'quote');
+  assert.equal(masked.store.listByMetabot(1).length, 1);
+  assert.deepEqual(events, []);
+});
+
+test('masked asset bridge keeps tracking an already-broadcast bridge to arrival', async () => {
+  const live = await makeService();
+  const quote = await live.service.createQuote({ sessionId: 's-inflight', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005', onComplete: 'then report it' });
+  assert.equal((await live.service.confirm(quote.jobId)).job?.state, 'bridging');
+  live.service.stopPolling();
+  const notices: string[] = [];
+  const wakes: string[] = [];
+  const { service: masked } = await makeService(
+    fakeClient({
+      getOrderStatus: async () => ({ kind: 'unsupported' }),
+      queryTransactionsByAddress: async () => [{ originTxid: '33'.repeat(32), status: 'success', targetTxid: '55'.repeat(32) }],
+    }),
+    {
+      enabled: false,
+      getWalletTxStatus: async () => ({ confirmations: 2 }),
+      notifyJob: (record: any, target: string) => { notices.push(`${record.view.jobId}:${target}`); },
+      wakeOnComplete: (record: any, target: string) => { wakes.push(`${record.view.jobId}:${target}`); },
+    },
+    live.db,
+  );
+  await masked.recoverStartup();
+  assert.equal((masked as any).pollingActive, true, 'startup recovery resumes polling for the in-flight job');
+  masked.stopPolling();
+  await masked.pollOnce();
+  const done = masked.get(quote.jobId);
+  assert.equal(done?.state, 'completed');
+  assert.equal(done?.targetTxid, '55'.repeat(32));
+  assert.deepEqual(notices, [`${quote.jobId}:s-inflight`]);
+  assert.deepEqual(wakes, [`${quote.jobId}:s-inflight`]);
+});
+
+test('the service kill switch defaults to ASSET_BRIDGE_ENABLED', async () => {
+  const db = await memoryDb();
+  ensureAssetBridgeSchema(db);
+  // No `enabled` dep: the service must fall back to the kill switch. Masked,
+  // the quote is refused before the bridge API is touched; enabled, it succeeds.
+  let clientCalls = 0;
+  const client = fakeClient({ assetList: async () => { clientCalls += 1; return assetList(); } });
+  const service = new AssetBridgeService(metabotStore(), db, serviceDeps(client) as any);
+  const attempt = service.createQuote({ sessionId: 's-default', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  if (ASSET_BRIDGE_ENABLED) assert.equal((await attempt).state, 'quote');
+  else {
+    await assert.rejects(attempt, (error: Error) => error.message === ASSET_BRIDGE_DISABLED_MESSAGE);
+    assert.equal(clientCalls, 0, 'a masked quote must be refused before the bridge API is called');
+  }
+});
+
+test('asset bridge prompt seams are well-formed in both kill-switch states', () => {
+  const mobileBase = { surface: 'mobile_cloud' as const, presentation: 'mobile_phone' as const, hasOwnerUpdate: true, hasProjector: false, hasDesktopBrowser: false, hasWebSearch: true };
+  const desktop = buildOwnerInteractionPrompt({ surface: 'desktop_studio', presentation: 'projector_right_pane', hasOwnerUpdate: true, hasProjector: true, hasDesktopBrowser: true, hasWebSearch: true });
+  const mobile = buildOwnerInteractionPrompt({ ...mobileBase, mobileExpansions: ['financial'] });
+  const mobileCore = buildOwnerInteractionPrompt(mobileBase);
+  const mobileMode = buildMobileModePrompt({ includeSharedOwnerRules: false });
+  const projector = buildProjectorModePrompt();
+  // While masked no prompt may name the bridge at all, and in neither state may
+  // a splice seam leak interpolation syntax.
+  const mentionsBridge = /asset_bridge|asset-bridge-card|Asset Bridge|asset bridge/i;
+  for (const [name, prompt] of Object.entries({ desktop, mobile, mobileCore, mobileMode, projector })) {
+    assert.equal(mentionsBridge.test(prompt), ASSET_BRIDGE_ENABLED, `${name} prompt bridge mention`);
+    assert.doesNotMatch(prompt, /\$\{ASSET_BRIDGE_PROMPT/, `${name} prompt has an unrendered seam`);
+  }
+  const seam = (prompt: string, enabledText: string, maskedText: string) =>
+    assert.ok(prompt.includes(ASSET_BRIDGE_ENABLED ? enabledText : maskedText), `prompt lacks its ${ASSET_BRIDGE_ENABLED ? 'enabled' : 'masked'} seam text`);
+  seam(desktop, '```ft-*-card, ```asset-bridge-card, and ```paybuzz-card render natively', '```ft-*-card, and ```paybuzz-card render natively');
+  seam(desktop, '**Token, FT & Asset Bridge card suite (`wallet_token_card`,', '**Token, FT card suite (`wallet_token_card`,');
+  seam(desktop, '`wallet_token_my_orders`, `asset_bridge_quote`, `asset_bridge_status`, `wallet_resolve_global_metaid`).**', '`wallet_token_my_orders`, `wallet_resolve_global_metaid`).**');
+  seam(desktop, 'cancel management; call `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge) and `asset_bridge_status` for bridge job status; use `wallet_resolve_global_metaid`', 'cancel management; use `wallet_resolve_global_metaid`');
+  seam(desktop, 'every host-emitted ```token-card, ```ft-*-card, and ```asset-bridge-card fenced block verbatim', 'every host-emitted ```token-card, ```ft-*-card fenced block verbatim');
+  seam(mobile, '(except token/FT, NFT/digital goods, and asset bridge queries when financial tools are active', '(except token/FT, NFT/digital goods queries when financial tools are active');
+  seam(mobileMode, '```ft-*-card, ```asset-bridge-card, ```nft-*-card', '```ft-*-card, ```nft-*-card');
+  seam(mobileMode, 'NFTs/digital goods, or cross-chain asset bridges)', 'NFTs/digital goods)');
+  assert.match(
+    projector,
+    ASSET_BRIDGE_ENABLED
+      ? /```ft-action-card、```asset-bridge-card、```paybuzz-card）|```ft-action-card, ```asset-bridge-card, ```paybuzz-card\)/
+      : /```ft-action-card、```paybuzz-card）|```ft-action-card, ```paybuzz-card\)/,
+  );
 });
