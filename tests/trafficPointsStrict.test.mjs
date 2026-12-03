@@ -48,6 +48,10 @@ const TEST_ADDRESS = deriveTestAddress();
 function buildDraftResult() {
   const network = mvc.Networks.livenet;
   const tx = new mvc.Transaction();
+  // Since 7ae283221 signMvcPreparedUserInputs refuses transactions below MVC
+  // version 10. A default-version draft is rejected while signing, so the
+  // sponsor matrix below never reaches the pre/commit stages it exercises.
+  tx.version = 10;
   tx.from({
     txId: '22'.repeat(32),
     outputIndex: 0,
