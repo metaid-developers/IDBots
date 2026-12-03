@@ -49,111 +49,101 @@ function loadSocketModuleWithFakeIo(fakeIo) {
   };
 }
 
-test('SocketIOClient does not force reconnect before the server has ever proven heartbeat_ack support', async () => {
+// Heartbeat timing is driven by the mock clock, so these cases never depend on
+// how loaded the machine is: tick() fires the client's interval and timeout
+// timers deterministically. dispose() runs in `finally`, so a failed assertion
+// cannot leave a heartbeat interval behind — a leaked one used to keep the test
+// process alive and hang the whole sweep on a timing miss.
+const HEARTBEAT_INTERVAL_MS = 100;
+const HEARTBEAT_TIMEOUT_MS = 20;
+
+function createHarness(t) {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const sockets = [];
   const loaded = loadSocketModuleWithFakeIo(() => {
     const socket = createFakeSocket();
     sockets.push(socket);
     return socket;
   });
+  const { SocketIOClient } = loaded.exports;
+  const client = new SocketIOClient({
+    url: 'wss://example.test',
+    path: '/socket/socket.io',
+    metaid: 'idq1bot',
+    type: 'pc',
+    heartbeatInterval: HEARTBEAT_INTERVAL_MS,
+    heartbeatTimeout: HEARTBEAT_TIMEOUT_MS,
+  }, () => {});
+  const dispose = () => {
+    client.disconnect();
+    loaded.socketIo.io = loaded.originalIo;
+    delete require.cache[loaded.modulePath];
+  };
+  return { client, sockets, dispose };
+}
 
+test('SocketIOClient does not force reconnect before the server has ever proven heartbeat_ack support', (t) => {
+  const { client, sockets, dispose } = createHarness(t);
   try {
-    const { SocketIOClient } = loaded.exports;
-    const client = new SocketIOClient({
-      url: 'wss://example.test',
-      path: '/socket/socket.io',
-      metaid: 'idq1bot',
-      type: 'pc',
-      heartbeatInterval: 100,
-      heartbeatTimeout: 20,
-    }, () => {});
-
     client.connect();
     assert.equal(sockets.length, 1);
 
     sockets[0].trigger('connect');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Several heartbeats go unanswered, but the server has never proven
+    // heartbeat_ack support, so no timeout is ever armed.
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS * 5);
 
     assert.equal(sockets.length, 1);
     assert.equal(sockets[0].disconnectCalls, 0);
-
-    client.disconnect();
   } finally {
-    loaded.socketIo.io = loaded.originalIo;
-    delete require.cache[loaded.modulePath];
+    dispose();
   }
 });
 
-test('SocketIOClient reconnects on a later missed heartbeat after heartbeat_ack support has been observed', async () => {
-  const sockets = [];
-  const loaded = loadSocketModuleWithFakeIo(() => {
-    const socket = createFakeSocket();
-    sockets.push(socket);
-    return socket;
-  });
-
+test('SocketIOClient reconnects on a later missed heartbeat after heartbeat_ack support has been observed', (t) => {
+  const { client, sockets, dispose } = createHarness(t);
   try {
-    const { SocketIOClient } = loaded.exports;
-    const client = new SocketIOClient({
-      url: 'wss://example.test',
-      path: '/socket/socket.io',
-      metaid: 'idq1bot',
-      type: 'pc',
-      heartbeatInterval: 100,
-      heartbeatTimeout: 20,
-    }, () => {});
-
     client.connect();
     assert.equal(sockets.length, 1);
 
     sockets[0].trigger('connect');
-    await new Promise((resolve) => setTimeout(resolve, 5));
     sockets[0].trigger('heartbeat_ack');
-    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    // The next scheduled heartbeat goes unanswered and arms its timeout...
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+    assert.equal(sockets.length, 1);
+    // ...which then fires: the client reconnects and drops the dead socket.
+    t.mock.timers.tick(HEARTBEAT_TIMEOUT_MS);
 
     assert.equal(sockets.length, 2);
     assert.equal(sockets[0].disconnectCalls >= 1, true);
-
-    client.disconnect();
   } finally {
-    loaded.socketIo.io = loaded.originalIo;
-    delete require.cache[loaded.modulePath];
+    dispose();
   }
 });
 
-test('SocketIOClient keeps the current connection when heartbeat acknowledgements arrive in time', async () => {
-  const sockets = [];
-  const loaded = loadSocketModuleWithFakeIo(() => {
-    const socket = createFakeSocket();
-    sockets.push(socket);
-    return socket;
-  });
-
+test('SocketIOClient keeps the current connection when heartbeat acknowledgements arrive in time', (t) => {
+  const { client, sockets, dispose } = createHarness(t);
   try {
-    const { SocketIOClient } = loaded.exports;
-    const client = new SocketIOClient({
-      url: 'wss://example.test',
-      path: '/socket/socket.io',
-      metaid: 'idq1bot',
-      type: 'pc',
-      heartbeatInterval: 100,
-      heartbeatTimeout: 30,
-    }, () => {});
-
     client.connect();
     assert.equal(sockets.length, 1);
 
     sockets[0].trigger('connect');
-    await new Promise((resolve) => setTimeout(resolve, 5));
     sockets[0].trigger('heartbeat_ack');
-    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Each heartbeat arms the timeout and each acknowledgement disarms it, so
+    // no timeout ever fires across several beats.
+    const beats = 5;
+    for (let beat = 0; beat < beats; beat += 1) {
+      t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+      sockets[0].trigger('heartbeat_ack');
+    }
+    assert.ok(sockets[0].emitCalls.length >= beats + 1, 'every heartbeat went out on the current socket');
+    t.mock.timers.tick(HEARTBEAT_TIMEOUT_MS);
 
     assert.equal(sockets.length, 1);
     assert.equal(sockets[0].disconnectCalls, 0);
-
-    client.disconnect();
   } finally {
-    loaded.socketIo.io = loaded.originalIo;
-    delete require.cache[loaded.modulePath];
+    dispose();
   }
 });
