@@ -232,6 +232,10 @@ import {
 } from './services/userIdentityService';
 import { signOwnerBinding } from './services/ownerBindingService';
 import { listChainBackupStates, runChainBackup } from './services/chainBackupService';
+import {
+  getChainBackupRunnerController,
+  hasResumableChainBackupRuns,
+} from './services/chainBackupRunnerController';
 import { probeChainBackupAvailability, runChainBackupRestore } from './services/chainBackupRestoreService';
 import { fetchMetaidInfoByAddress, fetchMetaidInfoByMetaid, fetchMetaidRestoreProfile, restoreMetabotFromMnemonicCore, type MetaidAddressInfo } from './services/metabotRestoreService';
 import { fetchDeepSeekBalance } from './services/deepseekBalanceService';
@@ -21255,33 +21259,70 @@ if (!gotTheLock) {
     broadcastToRenderers(channel, progress);
   };
 
-  registerIpcHandler('chainBackup:backup', async () => {
-    try {
-      // The backup publishes user-signed pins (bots manifest), so a silently
-      // provisioned identity must be funded first — awaited, unlike the other
-      // adoption signals, because the backup would otherwise fail on gas.
+  // The backup run is owned by this main-process controller, not by the
+  // renderer invoke that started it: `chainBackup:backup` returns as soon as
+  // the run is accepted, progress keeps flowing over `chainBackup:progress`,
+  // and `chainBackup:status` lets any (re)opened renderer page adopt the live
+  // state. Closing the settings page can no longer sever the run or erase its
+  // progress; a second start while one is active is refused instead of
+  // racing a duplicate run over the same segment uploads.
+  const chainBackupRunner = getChainBackupRunnerController({
+    getRunDeps: () => {
+      try {
+        return {
+          db: getStore().getDatabase(),
+          metabotStore: getMetabotStore(),
+          userStore: getUserIdentityStore(),
+          saveDb: getStore().getSaveFunction(),
+        };
+      } catch {
+        // Store not ready yet (boot race / shutdown) — refuse instead of throwing.
+        return null;
+      }
+    },
+    // The backup publishes user-signed pins (bots manifest), so a silently
+    // provisioned identity must be funded first — awaited inside the run,
+    // unlike the other adoption signals, because the backup would otherwise
+    // fail on gas. Same gate the pre-fix handler ran, now before runChainBackup
+    // instead of before the IPC reply.
+    beforeRun: async () => {
       await confirmDeferredUserIdentitySetup(getUserIdentityStore()).catch((error) => {
         console.warn('[ChainBackup] deferred identity setup before backup failed:', error instanceof Error ? error.message : String(error));
         return null;
       });
-      const result = await runChainBackup({
-        db: getStore().getDatabase(),
-        metabotStore: getMetabotStore(),
-        userStore: getUserIdentityStore(),
-        saveDb: getStore().getSaveFunction(),
-        onProgress: (progress) => broadcastChainBackupProgress('chainBackup:progress', progress),
-      });
-      console.log('[ChainBackup] backup result', {
-        success: result.success,
-        bots: result.bots.length,
-        totalBytes: result.totalBytes,
-        totalCostSats: result.totalCostSats,
-      });
-      return result;
+    },
+    runImpl: runChainBackup,
+    onProgress: (progress) => broadcastChainBackupProgress('chainBackup:progress', progress),
+    // Terminal snapshot rides the existing progress channel with a `result`
+    // field attached, so a renderer that survived the whole run can show the
+    // outcome without a follow-up status round-trip. Pages that missed it
+    // (closed during the run) recover the same result via chainBackup:status.
+    onSettled: (status) => {
+      if (status.lastResult) {
+        broadcastChainBackupProgress('chainBackup:progress', {
+          phase: status.lastResult.success ? 'done' : 'error',
+          result: status.lastResult,
+        });
+      }
+    },
+    log: (message) => console.log(message),
+  });
+
+  registerIpcHandler('chainBackup:backup', async () => {
+    const outcome = chainBackupRunner.start('manual');
+    return {
+      accepted: outcome.started,
+      reason: outcome.reason ?? null,
+      status: outcome.status,
+    };
+  });
+
+  registerIpcHandler('chainBackup:status', async () => {
+    try {
+      return { success: true, status: chainBackupRunner.getStatus() };
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
-      console.error('[ChainBackup] backup failed:', errMsg);
-      return { success: false, bots: [], totalBytes: 0, totalCostSats: 0, error: errMsg };
+      return { success: false, status: null, error: errMsg };
     }
   });
 
@@ -25829,6 +25870,34 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         console.warn('[Main] legacy data recovery guard failed (boot continues):', recoveryError);
       }
     }
+
+    // Boot-time auto-resume: when the run store still holds an unfinished
+    // ('active') backup run for a bot that still exists — the durable trace
+    // of an interrupted run (app quit mid-upload, network pause, crash) —
+    // continue it in the background through the same controller the IPC
+    // handler uses. Never starts a fresh backup: with no such row this hook
+    // is a no-op, so a first backup still requires an explicit user click.
+    // Fire-and-forget with a settle delay so a resumed run cannot race the
+    // rest of boot (server bootstrap, window creation) for the CPU/chain
+    // write path.
+    const CHAIN_BACKUP_AUTO_RESUME_DELAY_MS = 10_000;
+    void (async () => {
+      try {
+        // Let the rest of boot (window creation, server bootstrap) settle
+        // before a resumed run starts publishing segments.
+        await new Promise((resolve) => setTimeout(resolve, CHAIN_BACKUP_AUTO_RESUME_DELAY_MS));
+        const db = getStore().getDatabase();
+        const metabotStore = getMetabotStore();
+        if (!hasResumableChainBackupRuns(db, metabotStore)) return;
+        startupLog('chain backup auto-resume: unfinished run found, resuming in background');
+        const outcome = chainBackupRunner.start('auto-resume');
+        if (!outcome.started) {
+          startupLog(`chain backup auto-resume: not started (${outcome.reason ?? 'unknown'})`);
+        }
+      } catch (autoResumeError) {
+        console.warn('[ChainBackup] auto-resume probe failed (boot continues):', autoResumeError);
+      }
+    })();
 
     // REQ-A-8: start the tenant bootstrap state machine BEFORE the gateway so
     // the readiness provider is live from the gateway's first answer

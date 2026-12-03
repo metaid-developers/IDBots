@@ -2631,27 +2631,15 @@ interface IElectronAPI {
     }>;
   };
   chainBackup: {
+    /** Fire-and-forget: accepted means the main-process run owner took the job. */
     backup: () => Promise<{
+      accepted: boolean;
+      reason?: 'already-running' | 'no-deps' | null;
+      status: ChainBackupRunnerStatusView;
+    }>;
+    status: () => Promise<{
       success: boolean;
-      resumable?: boolean;
-      bots: Array<{
-        globalMetaId: string;
-        name: string;
-        uploadedObjects: number;
-        skippedObjects: number;
-        segments: number;
-        resumedSegments: number;
-        networkRetries: number;
-        bytes: number;
-        costSats: number;
-        manifestPinId?: string;
-        error?: string;
-      }>;
-      totalBytes: number;
-      totalCostSats: number;
-      discoveryNetworkRetries?: number;
-      botsManifestSynced?: boolean;
-      botsManifestError?: string;
+      status: ChainBackupRunnerStatusView | null;
       error?: string;
     }>;
     restore: () => Promise<{
@@ -2691,6 +2679,8 @@ interface IElectronAPI {
       retryAttempt?: number;
       retryDelayMs?: number;
       message?: string;
+      /** Present only on the terminal snapshot broadcast by the run owner. */
+      result?: ChainBackupResultView;
     }) => void) => () => void;
     onRestoreProgress: (callback: (data: {
       phase: string;
@@ -3582,6 +3572,56 @@ export interface DesktopRemoteStatus {
   retryInMs: number | null;
   encryptionAvailable: boolean;
   boundAt: number | null;
+}
+
+/** Mirror of the main-process chain backup run result (chainBackupService). */
+export interface ChainBackupResultView {
+  success: boolean;
+  resumable?: boolean;
+  bots: Array<{
+    globalMetaId: string;
+    name: string;
+    uploadedObjects: number;
+    skippedObjects: number;
+    segments: number;
+    resumedSegments: number;
+    networkRetries: number;
+    bytes: number;
+    costSats: number;
+    manifestPinId?: string;
+    error?: string;
+  }>;
+  totalBytes: number;
+  totalCostSats: number;
+  discoveryNetworkRetries?: number;
+  botsManifestSynced?: boolean;
+  botsManifestError?: string;
+  error?: string;
+}
+
+/**
+ * Live state of the main-process chain backup run owner
+ * (chainBackupRunnerController). Lets a (re)opened settings page adopt an
+ * in-flight run instead of showing an idle UI.
+ */
+export interface ChainBackupRunnerStatusView {
+  running: boolean;
+  source: 'manual' | 'auto-resume' | null;
+  startedAt: number | null;
+  lastProgress: {
+    phase: string;
+    botName?: string;
+    botIndex?: number;
+    botCount?: number;
+    segmentsDone?: number;
+    segmentsTotal?: number;
+    resumedSegments?: number;
+    retryAttempt?: number;
+    retryDelayMs?: number;
+    message?: string;
+  } | null;
+  lastResult: ChainBackupResultView | null;
+  lastError: string | null;
 }
 
 declare global {

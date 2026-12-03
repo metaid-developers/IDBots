@@ -113,6 +113,15 @@ export function listChainBackupRuns(db: SqliteDatabase, botGlobalMetaId: string)
   ) as unknown as ChainBackupRunRow[];
 }
 
+/** All runs whose status is still 'active' (never settled to complete/superseded). */
+export function listActiveChainBackupRuns(db: SqliteDatabase): ChainBackupRunRow[] {
+  return queryRows(
+    db,
+    "SELECT * FROM chain_backup_runs WHERE status = 'active' ORDER BY updated_at DESC",
+    [],
+  ) as unknown as ChainBackupRunRow[];
+}
+
 export function saveChainBackupRun(db: SqliteDatabase, run: ChainBackupRunRow): void {
   db.run(
     `INSERT INTO chain_backup_runs (

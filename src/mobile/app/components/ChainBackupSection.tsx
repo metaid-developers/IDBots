@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowPathIcon, ExclamationTriangleIcon, KeyIcon } from '@heroicons/react/24/outline';
 import { t } from '../../i18n';
 import { getMobileElectron } from '../appBridge';
@@ -6,7 +6,10 @@ import { formatDateTime } from '../format';
 import { BottomSheet } from './BottomSheet';
 
 type ChainBackupApi = Window['electron']['chainBackup'];
-type ChainBackupResult = Awaited<ReturnType<ChainBackupApi['backup']>>;
+/** Accept receipt: fire-and-forget start, not the finished run result. */
+type ChainBackupOutcome = Awaited<ReturnType<ChainBackupApi['backup']>>;
+type ChainBackupRunnerStatus = NonNullable<Awaited<ReturnType<ChainBackupApi['status']>>['status']>;
+type ChainBackupResult = NonNullable<ChainBackupRunnerStatus['lastResult']>;
 type ChainRestoreResult = Awaited<ReturnType<ChainBackupApi['restore']>>;
 
 interface ProgressPayload {
@@ -17,6 +20,8 @@ interface ProgressPayload {
   resumedSegments?: number;
   retryAttempt?: number;
   retryDelayMs?: number;
+  /** Present only on the terminal snapshot broadcast by the main-process run owner. */
+  result?: ChainBackupResult;
 }
 
 export function formatChainBackupProgress(p: ProgressPayload): string {
@@ -65,6 +70,35 @@ export function ChainBackupSection(props: {
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [mnemonicReminderOpen, setMnemonicReminderOpen] = useState(false);
+  // True while this card witnessed a run being accepted/adopted; gates the
+  // completion notice to runs the user actually saw on this device surface.
+  const backupObservedRef = useRef(false);
+
+  const applySettled = (result: ChainBackupResult, announce: boolean) => {
+    setBackupRunning(false);
+    setBackupResult(result);
+    setProgressText('');
+    if (result.success) {
+      setLastRun(Date.now());
+      if (!announce) return;
+      setStatusNotice({ ok: true, message: t('mobile.me.chainBackup.backupSuccess') });
+      const uploadedNow = result.bots.reduce((sum, bot) => sum + bot.uploadedObjects, 0);
+      const segmentsNow = result.bots.reduce((sum, bot) => sum + bot.segments, 0);
+      if (uploadedNow > 0 || segmentsNow > 0) {
+        setMnemonicReminderOpen(true);
+      }
+    } else if (!announce) {
+      return;
+    } else if (result.resumable) {
+      setStatusNotice({ ok: false, message: t('mobile.me.chainBackup.paused') });
+    } else {
+      const errText = result.error ?? result.bots.find((bot) => bot.error)?.error ?? '';
+      setStatusNotice({
+        ok: false,
+        message: errText ? `${t('mobile.me.chainBackup.backupFailed')}: ${errText}` : t('mobile.me.chainBackup.backupFailed'),
+      });
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -74,7 +108,13 @@ export function ChainBackupSection(props: {
       const chainBackup = getMobileElectron().chainBackup;
       if (chainBackup?.onProgress) {
         unsubBackup = chainBackup.onProgress((payload) => {
-          if (active) setProgressText(formatChainBackupProgress(payload));
+          if (!active) return;
+          if (payload && typeof payload === 'object' && 'result' in payload && payload.result) {
+            applySettled(payload.result, backupObservedRef.current);
+            backupObservedRef.current = false;
+            return;
+          }
+          setProgressText(formatChainBackupProgress(payload));
         });
       }
       if (chainBackup?.onRestoreProgress) {
@@ -92,6 +132,27 @@ export function ChainBackupSection(props: {
           })
           .catch(() => undefined);
       }
+      // Adopt the main-process run owner state: an in-flight run (started on
+      // desktop or auto-resumed at boot) keeps this card in the running state
+      // instead of offering a duplicate start; a result that landed while the
+      // card was closed renders inline.
+      if (chainBackup?.status) {
+        void chainBackup
+          .status()
+          .then((res) => {
+            if (!active || !res?.success || !res.status) return;
+            if (res.status.running) {
+              backupObservedRef.current = true;
+              setBackupRunning(true);
+              if (res.status.lastProgress) {
+                setProgressText(formatChainBackupProgress(res.status.lastProgress));
+              }
+            } else if (res.status.lastResult) {
+              applySettled(res.status.lastResult, false);
+            }
+          })
+          .catch(() => undefined);
+      }
     } catch {
       // Bridge unavailable during minimal test harnesses.
     }
@@ -104,28 +165,23 @@ export function ChainBackupSection(props: {
 
   const runBackup = async () => {
     if (backupRunning || restoreRunning) return;
-    setBackupRunning(true);
     setBackupResult(null);
     setStatusNotice(null);
     setProgressText('');
     try {
-      const result = await getMobileElectron().chainBackup.backup();
-      setBackupResult(result);
-      if (result.success) {
-        setLastRun(Date.now());
-        setStatusNotice({ ok: true, message: t('mobile.me.chainBackup.backupSuccess') });
-        const uploadedNow = result.bots.reduce((sum, bot) => sum + bot.uploadedObjects, 0);
-        const segmentsNow = result.bots.reduce((sum, bot) => sum + bot.segments, 0);
-        if (uploadedNow > 0 || segmentsNow > 0) {
-          setMnemonicReminderOpen(true);
-        }
-      } else if (result.resumable) {
-        setStatusNotice({ ok: false, message: t('mobile.me.chainBackup.paused') });
+      // Fire-and-forget: the main process owns the run from here on, so this
+      // card can close (or the app can be suspended) without affecting the
+      // backup. Progress and the final result arrive via chainBackup:progress.
+      const outcome: ChainBackupOutcome = await getMobileElectron().chainBackup.backup();
+      if (outcome.accepted || outcome.reason === 'already-running') {
+        backupObservedRef.current = true;
+        setBackupRunning(true);
       } else {
-        const errText = result.error ?? result.bots.find((bot) => bot.error)?.error ?? '';
         setStatusNotice({
           ok: false,
-          message: errText ? `${t('mobile.me.chainBackup.backupFailed')}: ${errText}` : t('mobile.me.chainBackup.backupFailed'),
+          message: outcome.reason === 'no-deps'
+            ? t('mobile.me.chainBackup.backupFailed')
+            : `${t('mobile.me.chainBackup.backupFailed')}: ${outcome.reason ?? ''}`,
         });
       }
     } catch (error) {
@@ -134,9 +190,6 @@ export function ChainBackupSection(props: {
         ok: false,
         message: errText ? `${t('mobile.me.chainBackup.backupFailed')}: ${errText}` : t('mobile.me.chainBackup.backupFailed'),
       });
-    } finally {
-      setBackupRunning(false);
-      setProgressText('');
     }
   };
 
