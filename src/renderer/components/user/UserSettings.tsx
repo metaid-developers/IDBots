@@ -35,6 +35,7 @@ import PaymentReceivingSettingsModal, {
 } from '../settings/PaymentReceivingSettings';
 import AvatarPickerModal, { type AvatarPickerNftItem } from '../avatar/AvatarPickerModal';
 import NftAvatarFrame from '../metabots/NftAvatarFrame';
+import type { ChainBackupResultView } from '../../types/electron';
 
 type ViewState = 'loading' | 'empty' | 'create' | 'backup' | 'import' | 'profile';
 
@@ -183,11 +184,14 @@ const UserSettings: React.FC = () => {
   const [retryingSync, setRetryingSync] = useState(false);
   const [chainBackupRunning, setChainBackupRunning] = useState(false);
   const [chainBackupRestoring, setChainBackupRestoring] = useState(false);
-  const [chainBackupResult, setChainBackupResult] = useState<Awaited<ReturnType<typeof window.electron.chainBackup.backup>> | null>(null);
+  const [chainBackupResult, setChainBackupResult] = useState<ChainBackupResultView | null>(null);
   const [chainRestoreResult, setChainRestoreResult] = useState<Awaited<ReturnType<typeof window.electron.chainBackup.restore>> | null>(null);
   const [chainRestorePrompt, setChainRestorePrompt] = useState<{ botCount: number; backupBotCount: number } | null>(null);
   const [chainBackupProgressText, setChainBackupProgressText] = useState('');
   const [chainBackupLastRun, setChainBackupLastRun] = useState<number | null>(null);
+  // True while this page witnessed a run being accepted/adopted; gates the
+  // completion toast + mnemonic reminder to runs the user actually saw.
+  const chainBackupObservedRef = useRef(false);
   const [subsidyRetrying, setSubsidyRetrying] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [dailyMessage, setDailyMessage] = useState('');
@@ -556,12 +560,62 @@ const UserSettings: React.FC = () => {
         : '';
       return p.botName ? `${p.phase}: ${p.botName}${seg}` : p.phase;
     };
-    const unsubBackup = window.electron.chainBackup.onProgress((p) => setChainBackupProgressText(formatProgress(p)));
+    // Terminal snapshot: the main-process run owner broadcasts the final
+    // result on the same progress channel. `announce` keeps toasts/reminder
+    // to runs this page actually witnessed; results from runs that finished
+    // while the page was closed render inline only.
+    const applySettled = (result: ChainBackupResultView, announce: boolean) => {
+      setChainBackupRunning(false);
+      setChainBackupResult(result);
+      setChainBackupProgressText('');
+      if (result.success) {
+        setChainBackupLastRun(Date.now());
+        if (!announce) return;
+        showToast(i18nService.t('userSettingsChainBackupSuccess'));
+        // The reminder matters the moment new data actually became recoverable
+        // on-chain: without the mnemonic no other device can decrypt it. A
+        // no-op incremental run (nothing new uploaded) does not re-prompt.
+        const uploadedNow = result.bots.reduce((n, bot) => n + bot.uploadedObjects, 0);
+        const segmentsNow = result.bots.reduce((n, bot) => n + bot.segments, 0);
+        if (uploadedNow > 0 || segmentsNow > 0) {
+          setMnemonicReminderOpen(true);
+        }
+      } else if (!announce) {
+        return;
+      } else if (result.resumable) {
+        showToast(i18nService.t('userSettingsChainBackupPaused'));
+      } else {
+        showToast(`${i18nService.t('userSettingsChainBackupFailed')}: ${result.error ?? ''}`);
+      }
+    };
+    const unsubBackup = window.electron.chainBackup.onProgress((p) => {
+      if (p && typeof p === 'object' && 'result' in p && p.result) {
+        applySettled(p.result as ChainBackupResultView, chainBackupObservedRef.current);
+        chainBackupObservedRef.current = false;
+        return;
+      }
+      setChainBackupProgressText(formatProgress(p as Parameters<typeof formatProgress>[0]));
+    });
     const unsubRestore = window.electron.chainBackup.onRestoreProgress((p) => setChainBackupProgressText(formatProgress(p)));
     void window.electron.chainBackup.getState().then((res) => {
       if (res?.success && res.states.length > 0) {
         const latest = res.states.reduce((acc, s) => Math.max(acc, s.last_backup_at ?? 0), 0);
         if (latest > 0) setChainBackupLastRun(latest);
+      }
+    }).catch(() => undefined);
+    // Adopt whatever the main-process run owner is doing right now: an
+    // in-flight run (manual or boot-time auto-resume) keeps this page in the
+    // running state with live progress, and a result that landed while the
+    // page was closed shows inline instead of pretending nothing happened.
+    void window.electron.chainBackup.status().then((res) => {
+      if (!res?.success || !res.status) return;
+      if (res.status.running) {
+        chainBackupObservedRef.current = true;
+        setChainBackupRunning(true);
+        const lp = res.status.lastProgress;
+        if (lp) setChainBackupProgressText(formatProgress(lp as Parameters<typeof formatProgress>[0]));
+      } else if (res.status.lastResult) {
+        applySettled(res.status.lastResult, false);
       }
     }).catch(() => undefined);
     return () => {
@@ -572,33 +626,23 @@ const UserSettings: React.FC = () => {
 
   const handleChainBackup = async () => {
     if (chainBackupRunning || chainBackupRestoring) return;
-    setChainBackupRunning(true);
     setChainBackupResult(null);
     setChainBackupProgressText('');
     try {
-      const result = await window.electron.chainBackup.backup();
-      setChainBackupResult(result);
-      if (result.success) {
-        setChainBackupLastRun(Date.now());
-        showToast(i18nService.t('userSettingsChainBackupSuccess'));
-        // The reminder matters the moment new data actually became recoverable
-        // on-chain: without the mnemonic no other device can decrypt it. A
-        // no-op incremental run (nothing new uploaded) does not re-prompt.
-        const uploadedNow = result.bots.reduce((n, bot) => n + bot.uploadedObjects, 0);
-        const segmentsNow = result.bots.reduce((n, bot) => n + bot.segments, 0);
-        if (uploadedNow > 0 || segmentsNow > 0) {
-          setMnemonicReminderOpen(true);
-        }
-      } else if (result.resumable) {
-        showToast(i18nService.t('userSettingsChainBackupPaused'));
+      // Fire-and-forget: the main process owns the run from here on, so this
+      // page can close (or the user can navigate away) without affecting the
+      // backup. Progress and the final result arrive via chainBackup:progress
+      // events; the already-running case adopts the live run instead of
+      // starting a duplicate one.
+      const outcome = await window.electron.chainBackup.backup();
+      if (outcome.accepted || outcome.reason === 'already-running') {
+        chainBackupObservedRef.current = true;
+        setChainBackupRunning(true);
       } else {
-        showToast(`${i18nService.t('userSettingsChainBackupFailed')}: ${result.error ?? ''}`);
+        showToast(`${i18nService.t('userSettingsChainBackupFailed')}: ${outcome.reason ?? ''}`);
       }
     } catch (error: any) {
       showToast(`${i18nService.t('userSettingsChainBackupFailed')}: ${error?.message || ''}`);
-    } finally {
-      setChainBackupRunning(false);
-      setChainBackupProgressText('');
     }
   };
 

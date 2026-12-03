@@ -450,6 +450,12 @@
       "args": []
     },
     {
+      "path": "chainBackup.status",
+      "kind": "invoke",
+      "channel": "chainBackup:status",
+      "args": []
+    },
+    {
       "path": "checkApiConfig",
       "kind": "invoke",
       "channel": "check-api-config",

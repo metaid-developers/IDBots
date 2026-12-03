@@ -1448,6 +1448,7 @@ contextBridge.exposeInMainWorld('electron', {
   },
   chainBackup: {
     backup: () => ipcRenderer.invoke('chainBackup:backup'),
+    status: () => ipcRenderer.invoke('chainBackup:status'),
     restore: () => ipcRenderer.invoke('chainBackup:restore'),
     getState: () => ipcRenderer.invoke('chainBackup:getState'),
     onProgress: (callback: (data: unknown) => void) => {
