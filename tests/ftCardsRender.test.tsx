@@ -382,6 +382,7 @@ import {
 } from '../src/main/libs/toolCapabilityRegistry';
 import { buildProjectorModePrompt } from '../src/main/libs/assistantModePrompt';
 import { buildOwnerInteractionPrompt } from '../src/main/libs/ownerInteractionPrompt';
+import { ASSET_BRIDGE_ENABLED } from '../src/main/services/assetBridgeFeature';
 
 test('Approved Suite Schemas & Labels: O1, P2, B1, M1/M2 round-trip cleanly and eliminate ME Instant Escrow jargon', () => {
   assert.equal(isFtMyOrdersCardFenceLanguage('ft-my-orders-card'), true);
@@ -865,8 +866,10 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
   });
   assert.ok(ownerPrompt.includes('wallet_token_portfolio'));
   assert.ok(ownerPrompt.includes('wallet_token_my_orders'));
-  assert.ok(ownerPrompt.includes('asset_bridge_quote'));
-  assert.ok(ownerPrompt.includes('asset_bridge_status'));
+  // The asset bridge is masked behind ASSET_BRIDGE_ENABLED: the owner prompt
+  // advertises its tools only while the bridge is enabled.
+  assert.equal(ownerPrompt.includes('asset_bridge_quote'), ASSET_BRIDGE_ENABLED);
+  assert.equal(ownerPrompt.includes('asset_bridge_status'), ASSET_BRIDGE_ENABLED);
 
   // 3. Execute built-in wallet tools and verify emitted fences + backstop capture
   const mockControl = {
