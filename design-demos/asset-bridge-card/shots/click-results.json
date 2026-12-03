@@ -1,0 +1,33 @@
+{
+  "clickResults": {
+    "a": "completed",
+    "b": "completed",
+    "c": "completed"
+  },
+  "feeDetailsTest": {
+    "found": true,
+    "opened": true,
+    "closed": true
+  },
+  "disabledHoldTest": {
+    "found": true,
+    "disabled": true,
+    "holding": false,
+    "state": "quote-insufficient",
+    "fillWidth": "0px"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "screenshots": [
+    "01-quote-S2-dark.png",
+    "02-bridging-S2-dark.png",
+    "03-slow-S2-dark.png",
+    "04-completed-S2-dark.png",
+    "05-quote-S1-light.png",
+    "06-insufficient-S3-dark.png",
+    "07-arrival-notice-dark.png",
+    "08-quote-S2-320px-dark.png",
+    "09-bridging-S2-320px-dark.png",
+    "10-insufficient-S3-light.png"
+  ]
+}
