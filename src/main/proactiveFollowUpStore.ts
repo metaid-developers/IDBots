@@ -733,19 +733,36 @@ export class ProactiveFollowUpStore {
   deferPresenting(
     idOrTwinMetabotId: string | number,
     atIso: string = nowIso(),
+    options?: { toBack?: boolean },
   ): ProactiveFollowUpItem | null {
     const target = typeof idOrTwinMetabotId === 'number'
       ? this.getPresenting(idOrTwinMetabotId)
       : this.getById(idOrTwinMetabotId);
     if (!target || target.status !== 'presenting') return null;
-    const frontPriority = Math.min(0, target.priority - 1);
+    let nextPriority: number;
+    if (options?.toBack) {
+      const maxRows = this.queryAll(
+        `SELECT MAX(priority) AS max_priority
+           FROM proactive_follow_ups
+          WHERE twin_metabot_id = ?
+            AND status = 'queued'`,
+        [target.twinMetabotId],
+      );
+      const rawMax = maxRows[0]?.max_priority;
+      const maxQueued = typeof rawMax === 'number' && Number.isFinite(rawMax)
+        ? rawMax
+        : target.priority;
+      nextPriority = Math.max(target.priority, maxQueued) + 1;
+    } else {
+      nextPriority = Math.min(0, target.priority - 1);
+    }
     this.db.run(
       `UPDATE proactive_follow_ups
           SET status = 'queued',
               priority = ?,
               updated_at = ?
         WHERE id = ? AND status = 'presenting'`,
-      [frontPriority, atIso, target.id],
+      [nextPriority, atIso, target.id],
     );
     this.saveDb();
     const updated = this.getById(target.id);

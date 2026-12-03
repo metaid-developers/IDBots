@@ -102,6 +102,16 @@ function asNullableString(value: unknown): string | null {
   return trimmed ? trimmed : null;
 }
 
+/**
+ * Auto-generated fallback decision cards emitted by long-term task status
+ * listeners (`lt_status:` / `ltt_wait_owner:`). Superseded automatically
+ * when a richer briefing card is enqueued or when a ruling resolves the task.
+ */
+export function isStudioDecisionAutoFallbackDedupeKey(dedupeKey: string | null | undefined): boolean {
+  const key = asString(dedupeKey);
+  return key.startsWith('lt_status:') || key.startsWith('ltt_wait_owner:');
+}
+
 function parseJsonArray<T>(raw: unknown): T[] {
   if (typeof raw !== 'string' || !raw.trim()) return [];
   try {
@@ -299,10 +309,11 @@ export class StudioDecisionQueueStore {
     const taskId = asString(longtermTaskId);
     if (!taskId) return 0;
     const resolvedItem = this.getById(exceptId);
-    // Only auto-cancel redundant status-listener fallback cards (`lt_status:...`)
-    // or identical-dedupeKey duplicates — NEVER wipe an independent sibling
-    // decision enqueued by back-office supervision on the same task (e.g. a
-    // security-review merge ruling queued behind a cover-image pick).
+    // Only auto-cancel redundant status-listener fallback cards (`lt_status:...`
+    // and `ltt_wait_owner:...`) or identical-dedupeKey duplicates — NEVER wipe
+    // an independent sibling decision enqueued by back-office supervision on
+    // the same task (e.g. a security-review merge ruling queued behind a
+    // cover-image pick).
     const siblings = this.queryAll(
       `SELECT id, dedupe_key FROM studio_decision_queue
         WHERE twin_metabot_id = ?
@@ -314,7 +325,7 @@ export class StudioDecisionQueueStore {
     let cancelled = 0;
     for (const row of siblings) {
       const siblingDedupe = asString(row.dedupe_key);
-      const isAutoFallback = siblingDedupe.startsWith('lt_status:');
+      const isAutoFallback = isStudioDecisionAutoFallbackDedupeKey(siblingDedupe);
       const isSameDedupe = Boolean(resolvedItem?.dedupeKey && siblingDedupe === resolvedItem.dedupeKey);
       if (!isAutoFallback && !isSameDedupe) continue;
       this.cancel(String(row.id ?? ''), reason, atIso);
@@ -380,6 +391,15 @@ export class StudioDecisionQueueStore {
       );
       this.saveDb();
       const updated = this.getById(existing.id) ?? existing;
+      if (!isStudioDecisionAutoFallbackDedupeKey(dedupeKey) && asString(input.longtermTaskId)) {
+        this.cancelQueuedAutoFallbacksForTask(
+          input.twinMetabotId,
+          asString(input.longtermTaskId),
+          updated.id,
+          'superseded by richer Studio decision briefing',
+          atIso,
+        );
+      }
       this.emitChange(input.twinMetabotId, 'updated', updated.id);
       return { item: updated, reused: true };
     }
@@ -418,8 +438,43 @@ export class StudioDecisionQueueStore {
     );
     this.saveDb();
     const created = this.getById(id)!;
+    if (!isStudioDecisionAutoFallbackDedupeKey(dedupeKey) && asString(input.longtermTaskId)) {
+      this.cancelQueuedAutoFallbacksForTask(
+        input.twinMetabotId,
+        asString(input.longtermTaskId),
+        created.id,
+        'superseded by richer Studio decision briefing',
+        atIso,
+      );
+    }
     this.emitChange(input.twinMetabotId, 'enqueued', created.id);
     return { item: created, reused: false };
+  }
+
+  private cancelQueuedAutoFallbacksForTask(
+    twinMetabotId: number,
+    longtermTaskId: string,
+    exceptId: string,
+    reason: string,
+    atIso: string,
+  ): number {
+    const taskId = asString(longtermTaskId);
+    if (!taskId) return 0;
+    const rows = this.queryAll(
+      `SELECT id, dedupe_key FROM studio_decision_queue
+        WHERE twin_metabot_id = ?
+          AND longterm_task_id = ?
+          AND id != ?
+          AND status = 'queued'`,
+      [twinMetabotId, taskId, asString(exceptId)],
+    );
+    let cancelled = 0;
+    for (const row of rows) {
+      if (!isStudioDecisionAutoFallbackDedupeKey(asString(row.dedupe_key))) continue;
+      this.cancel(String(row.id ?? ''), reason, atIso);
+      cancelled += 1;
+    }
+    return cancelled;
   }
 
   claimNextForPresentation(
@@ -476,25 +531,45 @@ export class StudioDecisionQueueStore {
   }
 
   /**
-   * Owner preemption: when the owner interrupts an active briefing with a new
-   * request/topic, return the presenting item to the front of the queue
-   * (priority = 0) so the Twin enters 'shaping' cleanly and re-presents later.
+   * Return a presenting item back to `queued`.
+   * - Default (`toBack: false` / owner preemption): boost priority to the front
+   *   (`MIN(priority, 0)`) so the Twin enters 'shaping' cleanly and re-presents first.
+   * - `toBack: true` (same-session abandonment): rotate behind any currently
+   *   queued items (`MAX(priority) + 1`) so newer decisions are never starved.
    */
   deferPresenting(
     idOrTwinMetabotId: string | number,
     atIso: string = nowIso(),
+    options?: { toBack?: boolean },
   ): StudioDecisionQueueItem | null {
     const target = typeof idOrTwinMetabotId === 'number'
       ? this.getPresenting(idOrTwinMetabotId)
       : this.getById(idOrTwinMetabotId);
     if (!target || target.status !== 'presenting') return null;
+    let nextPriority: number;
+    if (options?.toBack) {
+      const maxRows = this.queryAll(
+        `SELECT MAX(priority) AS max_priority
+           FROM studio_decision_queue
+          WHERE twin_metabot_id = ?
+            AND status = 'queued'`,
+        [target.twinMetabotId],
+      );
+      const rawMax = maxRows[0]?.max_priority;
+      const maxQueued = typeof rawMax === 'number' && Number.isFinite(rawMax)
+        ? rawMax
+        : target.priority;
+      nextPriority = Math.max(target.priority, maxQueued) + 1;
+    } else {
+      nextPriority = Math.min(target.priority, 0);
+    }
     this.db.run(
       `UPDATE studio_decision_queue
           SET status = 'queued',
-              priority = MIN(priority, 0),
+              priority = ?,
               updated_at = ?
         WHERE id = ?`,
-      [atIso, target.id],
+      [nextPriority, atIso, target.id],
     );
     this.saveDb();
     const deferred = this.getById(target.id);

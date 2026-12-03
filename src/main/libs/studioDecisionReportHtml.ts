@@ -1,5 +1,57 @@
-import type { StudioDecisionQueueItem } from '../studioDecisionQueueStore';
-import { normalizeLocalPreviewUri } from './localPreviewUri';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { StudioDecisionEvidence, StudioDecisionQueueItem } from '../studioDecisionQueueStore';
+import {
+  localFilesystemPathFromArtifactRef,
+  normalizeLocalPreviewUri,
+  previewFileUriForPath,
+  previewMetaappUriForPath,
+} from './localPreviewUri';
+
+const INLINE_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_INLINE_IMAGES = 6;
+
+interface InlineVisualPreview {
+  label: string;
+  note: string;
+  dataUri: string;
+  previewUri: string;
+}
+
+function collectInlineVisualPreviews(evidence: readonly StudioDecisionEvidence[]): InlineVisualPreview[] {
+  const seen = new Set<string>();
+  const visuals: InlineVisualPreview[] = [];
+  for (const ev of evidence) {
+    if (visuals.length >= MAX_INLINE_IMAGES) break;
+    const localPath = localFilesystemPathFromArtifactRef(ev.uri);
+    if (!localPath || seen.has(localPath)) continue;
+    const ext = path.extname(localPath).toLowerCase();
+    const mime = INLINE_IMAGE_MIME_BY_EXT[ext];
+    if (!mime) continue;
+    try {
+      const stat = fs.statSync(localPath);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_IMAGE_BYTES) continue;
+      const base64 = fs.readFileSync(localPath).toString('base64');
+      seen.add(localPath);
+      visuals.push({
+        label: path.basename(localPath),
+        note: String(ev.note ?? '').trim(),
+        dataUri: `data:${mime};base64,${base64}`,
+        previewUri: previewFileUriForPath(localPath),
+      });
+    } catch {
+      // Missing or unreadable image falls back cleanly to text evidence list.
+    }
+  }
+  return visuals;
+}
 
 function esc(raw: string): string {
   return String(raw ?? '')
@@ -117,15 +169,36 @@ export function buildStudioDecisionReportHtml(input: {
       `</div></div>`
     : '';
 
+  const visualPreviews = collectInlineVisualPreviews(item.evidence);
+  const visualGalleryHtml = visualPreviews.length > 0
+    ? `<div class="section"><h2>${lang === 'zh' ? '产出视觉预览' : 'Visual Deliverables Preview'}</h2><div class="gallery">` +
+      visualPreviews
+        .map((vis) =>
+          `<figure class="img-card">` +
+          `<a href="${esc(vis.previewUri)}"><img src="${vis.dataUri}" alt="${esc(vis.label)}" /></a>` +
+          `<figcaption><strong>${esc(vis.label)}</strong>${vis.note ? `<span>${esc(vis.note)}</span>` : ''}</figcaption>` +
+          `</figure>`,
+        )
+        .join('') +
+      `</div></div>`
+    : '';
+
   const evidenceHtml = item.evidence.length > 0
     ? `<div class="section"><h2>${lang === 'zh' ? '已核验交付物与链上凭证' : 'Verified Deliverables & On-Chain Receipts'}</h2><ul class="ev">` +
       item.evidence
         .map((ev) => {
           const uri = String(ev.uri ?? '').trim();
-          const linkable = /^(?:pin|metaapp|preview-file|preview-metaapp|file):\/\//i.test(uri);
-          const hrefUri = /^(?:preview-file|preview-metaapp|file):\/\//i.test(uri)
-            ? normalizeLocalPreviewUri(uri)
-            : uri;
+          const explicitLinkable = /^(?:pin|metaapp|preview-file|preview-metaapp|file):\/\//i.test(uri);
+          const localPath = !explicitLinkable ? localFilesystemPathFromArtifactRef(uri) : null;
+          let hrefUri = uri;
+          if (/^(?:preview-file|preview-metaapp|file):\/\//i.test(uri)) {
+            hrefUri = normalizeLocalPreviewUri(uri);
+          } else if (localPath) {
+            hrefUri = ev.kind === 'dir' || /\.html?$/i.test(localPath)
+              ? previewMetaappUriForPath(localPath)
+              : previewFileUriForPath(localPath);
+          }
+          const linkable = explicitLinkable || Boolean(localPath);
           const uriHtml = linkable
             ? `<a href="${esc(hrefUri)}"><code>${esc(uri)}</code></a>`
             : `<code>${esc(uri)}</code>`;
@@ -172,6 +245,13 @@ export function buildStudioDecisionReportHtml(input: {
   .opt-head{display:flex;align-items:center;gap:8px;font-size:13px;color:#0f172a}
   .rec-chip{font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px;background:#fef3c7;color:#b45309}
   .opt p{font-size:12px;color:#475569;margin-top:4px}
+  .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  .img-card{border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#f8fafc;display:flex;flex-direction:column}
+  .img-card a{display:block;background:#0f172a;text-align:center}
+  .img-card img{display:block;width:100%;max-height:240px;object-fit:contain;background:#0f172a}
+  .img-card figcaption{padding:8px 10px;display:flex;flex-direction:column;gap:2px;font-size:12px;color:#334155}
+  .img-card figcaption strong{color:#0f172a;word-break:break-all}
+  .img-card figcaption span{font-size:11px;color:#64748b}
   .ev{list-style:none;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#334155}
   .ev li{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;word-break:break-all}
   .ev-kind{display:inline-block;font-weight:700;text-transform:uppercase;font-size:10px;color:#0369a1;background:#e0f2fe;padding:1px 6px;border-radius:4px;margin-right:8px}
@@ -202,6 +282,7 @@ export function buildStudioDecisionReportHtml(input: {
       <p>${esc(item.question)}</p>
     </section>
     ${optionsHtml}
+    ${visualGalleryHtml}
     ${evidenceHtml}
     <div class="footer">
       <div class="box">
