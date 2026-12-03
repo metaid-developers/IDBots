@@ -4124,6 +4124,9 @@ const translations: Record<LanguageType, Record<string, string>> = {
     'preference.time.hoursMinutes': '{h} 小时 {m} 分',
     'preference.time.daysHours': '{d} 天 {h} 小时',
     'preference.error.generic': '出错了：{error}',
+    paneLoadFailedTitle: '页面加载失败',
+    paneLoadFailedDescription: '当前页面加载时出现异常，你可以重试或重新加载窗口。',
+    paneReloadWindow: '重新加载窗口',
   },
   en: {
     // Common
@@ -8230,6 +8233,9 @@ const translations: Record<LanguageType, Record<string, string>> = {
     'preference.time.hoursMinutes': '{h}h {m}m',
     'preference.time.daysHours': '{d}d {h}h',
     'preference.error.generic': 'Something went wrong: {error}',
+    paneLoadFailedTitle: 'Failed to load view',
+    paneLoadFailedDescription: 'This view encountered an error while loading. You can retry or reload the window.',
+    paneReloadWindow: 'Reload window',
   }
 };
 

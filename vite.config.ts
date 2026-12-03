@@ -15,6 +15,14 @@ import { createRequire } from 'node:module';
 // vite rejects by token and the client answers with an endless reload loop.
 const cliPort = process.argv.join(' ').match(/(?:^|\s)--port[= ](\d+)/)?.[1];
 const devPort = Number(process.env.IDBOTS_VITE_DEV_PORT || cliPort || 5175);
+// Isolate the desktop dev server's optimizeDeps cache from the mobile dev
+// server (vite.mobile.config.ts) and parallel desktop dev ports (e.g. 5185).
+// Sharing the default `node_modules/.vite` directory lets another Vite process
+// wipe `deps/` on disk while this server is still running, causing permanent
+// 504 "Outdated Optimize Dep" errors for lazy-loaded renderer modules.
+const desktopCacheDir = devPort === 5175
+  ? 'node_modules/.vite-desktop'
+  : `node_modules/.vite-desktop-${devPort}`;
 const isProductionBuild = process.env.NODE_ENV === 'production';
 const shouldUseVitePolling = process.env.IDBOTS_VITE_USE_POLLING === '1';
 
@@ -31,6 +39,7 @@ const { createDepsCacheBusterPlugin } = require('./scripts/vite-deps-cache-buste
 const electronMainExternal = createElectronMainExternalPredicate();
 
 export default defineConfig({
+  cacheDir: desktopCacheDir,
   plugins: [
     createDepsCacheBusterPlugin(),
     react(),

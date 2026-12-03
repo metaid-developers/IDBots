@@ -1,5 +1,7 @@
-import React, { Suspense, useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, startTransition, useState, useEffect, useRef, useCallback } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
+import PaneErrorBoundary from './components/common/PaneErrorBoundary';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import { RootState } from './store';
 import type { SettingsOpenOptions } from './components/Settings';
 import Sidebar from './components/Sidebar';
@@ -111,7 +113,7 @@ import {
   shouldShowNotification,
 } from './services/updateNotification';
 
-const UpdateNotificationModal = React.lazy(() => import('./components/UpdateNotificationModal'));
+const UpdateNotificationModal = lazyWithRetry(() => import('./components/UpdateNotificationModal'));
 
 /**
  * Everything the user cannot see on first paint is split into its own chunk:
@@ -122,23 +124,24 @@ const UpdateNotificationModal = React.lazy(() => import('./components/UpdateNoti
  *
  * Co-Work, the Sidebar and the shell stay in the startup chunk. Each lazy
  * binding keeps the identifier its import used to have, so every JSX call site
- * is unchanged.
+ * is unchanged. Wrapping with `lazyWithRetry` clears React.lazy's cached
+ * rejection on import failure so an ErrorBoundary retry can re-fetch cleanly.
  */
 const loadSettingsModule = () => import('./components/Settings');
-const Settings = React.lazy(loadSettingsModule);
-const MetaAppsView = React.lazy(() =>
+const Settings = lazyWithRetry(loadSettingsModule);
+const MetaAppsView = lazyWithRetry(() =>
   import('./components/metaapps').then((module) => ({ default: module.MetaAppsView })));
-const ScheduledTasksView = React.lazy(() =>
+const ScheduledTasksView = lazyWithRetry(() =>
   import('./components/scheduledTasks').then((module) => ({ default: module.ScheduledTasksView })));
-const LongTermTasksBoard = React.lazy(() => import('./components/longTermTasks/LongTermTasksBoard'));
-const GroupTasksView = React.lazy(() =>
+const LongTermTasksBoard = lazyWithRetry(() => import('./components/longTermTasks/LongTermTasksBoard'));
+const GroupTasksView = lazyWithRetry(() =>
   import('./components/groupTasks').then((module) => ({ default: module.GroupTasksView })));
-const NewGroupTaskModal = React.lazy(() =>
+const NewGroupTaskModal = lazyWithRetry(() =>
   import('./components/groupTasks').then((module) => ({ default: module.NewGroupTaskModal })));
-const MetabotsView = React.lazy(() => import('./components/metabots/MetabotsView'));
-const GigSquareView = React.lazy(() => import('./components/gigSquare/GigSquareView'));
-const WelcomeFlow = React.lazy(() => import('./components/onboarding/WelcomeFlow'));
-const BotBrowserSurface = React.lazy(() =>
+const MetabotsView = lazyWithRetry(() => import('./components/metabots/MetabotsView'));
+const GigSquareView = lazyWithRetry(() => import('./components/gigSquare/GigSquareView'));
+const WelcomeFlow = lazyWithRetry(() => import('./components/onboarding/WelcomeFlow'));
+const BotBrowserSurface = lazyWithRetry(() =>
   import('./features/botBrowser/BotBrowserSurface').then((module) => ({ default: module.BotBrowserSurface })));
 
 // Shared loading indicator: the startup screen and every lazy view fallback
@@ -817,15 +820,21 @@ const App: React.FC = () => {
   }, [handleShowSettings]);
 
   const handleShowCowork = useCallback(() => {
-    setMainView('cowork');
+    startTransition(() => {
+      setMainView('cowork');
+    });
   }, []);
 
   const handleShowScheduledTasks = useCallback(() => {
-    setMainView('scheduledTasks');
+    startTransition(() => {
+      setMainView('scheduledTasks');
+    });
   }, []);
 
   const handleShowGroupTasks = useCallback(() => {
-    setMainView('groupTasks');
+    startTransition(() => {
+      setMainView('groupTasks');
+    });
   }, []);
 
   const handleNewGroupTask = useCallback(() => {
@@ -1089,12 +1098,18 @@ const App: React.FC = () => {
   const handleSelectHomeSection = useCallback((section: BotHomeSection) => {
     botBrowserShell.switchToHome();
     if (section === 'longTerm') {
-      setMainView('scheduledTasks');
+      startTransition(() => {
+        setMainView('scheduledTasks');
+      });
     } else if (section === 'groupTasks') {
       dispatch(selectGroupTask(null));
-      setMainView('groupTasks');
+      startTransition(() => {
+        setMainView('groupTasks');
+      });
     } else {
-      setMainView('cowork');
+      startTransition(() => {
+        setMainView('cowork');
+      });
     }
   }, [botBrowserShell.switchToHome, dispatch]);
 
@@ -2420,9 +2435,11 @@ const App: React.FC = () => {
             className={`flex-1 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
           >
             <div className="h-full rounded-xl dark:bg-claude-darkBg bg-claude-bg overflow-hidden">
-              <Suspense fallback={<AppLoadingIndicator />}>
-                {showHomeSurface ? homeContent : internetCatalogContent}
-              </Suspense>
+              <PaneErrorBoundary resetKey={`${showHomeSurface ? 'home' : 'browser'}:${rightPaneKey}`}>
+                <Suspense fallback={<AppLoadingIndicator />}>
+                  {showHomeSurface ? homeContent : internetCatalogContent}
+                </Suspense>
+              </PaneErrorBoundary>
             </div>
           </div>
         ) : null}
@@ -2437,16 +2454,18 @@ const App: React.FC = () => {
               </div>
             ) : null}
             <div className="flex-1 min-h-0">
-              <Suspense fallback={<AppLoadingIndicator />}>
-                <BotBrowserSurface
-                  ref={botBrowserShell.browserRef}
-                  visible={botBrowserShell.isBrowserPaneVisible}
-                  onOpenConversation={handleBrowserOpenConversation}
-                  onError={showToast}
-                  onReady={botBrowserShell.onBrowserReady}
-                  onBrowserEvent={sessionTabBinding.handleBrowserEvent}
-                />
-              </Suspense>
+              <PaneErrorBoundary resetKey="botBrowserSurface">
+                <Suspense fallback={<AppLoadingIndicator />}>
+                  <BotBrowserSurface
+                    ref={botBrowserShell.browserRef}
+                    visible={botBrowserShell.isBrowserPaneVisible}
+                    onOpenConversation={handleBrowserOpenConversation}
+                    onError={showToast}
+                    onReady={botBrowserShell.onBrowserReady}
+                    onBrowserEvent={sessionTabBinding.handleBrowserEvent}
+                  />
+                </Suspense>
+              </PaneErrorBoundary>
             </div>
           </div>
         ) : null}
