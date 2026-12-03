@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import TwinBadge from '../../components/metabots/TwinBadge';
+import NftAvatarFrame from '../../components/metabots/NftAvatarFrame';
+import { parseNftAvatarReference } from '../../components/metabots/nftAvatarPresentation.js';
 import { isRenderableAvatarSource } from '../../utils/avatarSource';
 import { builtinAvatarSrc, getBuiltinAvatarByReference } from '../../assets/builtinAvatars';
 import { subscribeMetabotsChanged } from '../../services/metabotEvents';
@@ -22,7 +24,20 @@ export const SurfaceIdentityBadgeView: React.FC<{ identity: ResolvedSurfaceIdent
       tabIndex={0}
       className="flex h-9 min-w-0 max-w-full items-center justify-center gap-2 rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40"
     >
-      {avatarSrc ? (
+      {parseNftAvatarReference(identity.avatar) ? (
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+          <NftAvatarFrame
+            avatar={identity.avatar}
+            frameClassName="h-8 w-8 rounded-full"
+            fallback={
+              <span className="text-[10px] font-semibold uppercase leading-none dark:text-claude-darkText text-claude-text">
+                {identity.name.slice(0, 2) || '?'}
+              </span>
+            }
+            alt=""
+          />
+        </span>
+      ) : avatarSrc ? (
         <img
           src={avatarSrc}
           alt=""
