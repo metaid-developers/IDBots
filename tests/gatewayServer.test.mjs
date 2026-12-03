@@ -1320,3 +1320,23 @@ test('CR-WSE-006: chainBackup invoke + progress events are allowed at tier P1 wh
   const restoreEvent = await client.nextEvent((frame) => frame.type === 'event' && frame.channel === 'chainBackup:restoreProgress');
   assert.equal(restoreEvent.args[0].phase, 'restoring');
 });
+
+test('CR-WSE-007: chainBackup:status is allowed at tier P1 and the terminal progress snapshot reaches the WS client', async (t) => {
+  const { handle, calls, broadcast } = await startServer(t);
+  const client = await openClient(handle.port);
+  t.after(() => client.close());
+  await client.welcome();
+
+  // Since the background runner, chainBackup:backup only acknowledges the run;
+  // status is how a client that comes back mid-run adopts the live state.
+  const res = await client.invoke('chainBackup:status', []);
+  assert.equal(res.ok, true, 'chainBackup:status must be allowed at tier P1');
+  assert.deepEqual(calls.map((entry) => entry.channel), ['chainBackup:status']);
+
+  // The finished result rides the existing progress event with `result` attached.
+  const result = { success: true, resumable: false, bots: [], totalBytes: 0, totalCostSats: 0 };
+  broadcast('chainBackup:progress', [{ phase: 'done', result }]);
+  const event = await client.nextEvent((frame) => frame.type === 'event' && frame.channel === 'chainBackup:progress');
+  assert.equal(event.args[0].phase, 'done');
+  assert.deepEqual(event.args[0].result, result);
+});

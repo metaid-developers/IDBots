@@ -1604,6 +1604,21 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
   const FREE_GRANT_BYTES = 10 * 1_000_000; // desktop DEFAULT_FREE_GRANT_BYTES parity
   let freeGrantClaimed = false;
   let mockChainBackupLastRun: number | null = null;
+  // Mirrors the main-process chain-backup run owner: `backup()` only accepts
+  // the run, progress and the terminal snapshot travel on chainBackup:progress,
+  // and a start while a run is active is refused.
+  let mockChainBackupRunning = false;
+  let mockChainBackupStartedAt: number | null = null;
+  let mockChainBackupLastProgress: Record<string, unknown> | null = null;
+  let mockChainBackupLastResult: Record<string, unknown> | null = null;
+  const mockChainBackupStatus = () => ({
+    running: mockChainBackupRunning,
+    source: mockChainBackupRunning ? 'manual' : null,
+    startedAt: mockChainBackupStartedAt,
+    lastProgress: mockChainBackupLastProgress,
+    lastResult: mockChainBackupLastResult,
+    lastError: null,
+  });
   const ledgerPageBytes = (page: number): number[] =>
     Array.from({ length: page === 0 ? 20 : 6 }, (_, index) => (index + 1) * (1024 * 1024) + page);
   const makeLedgerEntries = (page: number, baseId: number) =>
@@ -3083,41 +3098,61 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
               ]
             : [],
         })),
+      // Fire-and-forget like the main-process runner: resolves to the accept
+      // receipt at once; live progress and the terminal snapshot (a
+      // chainBackup:progress payload carrying `result`) follow on the event.
       backup: () =>
         guardOnline(async () => {
+          if (mockChainBackupRunning) {
+            return { accepted: false, reason: 'already-running', status: mockChainBackupStatus() };
+          }
           const twinName = metabotFixtures[0]?.name ?? 'Twin';
           const twinGlobalId = metabotFixtures[0]?.globalmetaid ?? 'mock-twin-globalmetaid';
-          emitter.emit('chainBackup:progress', {
-            phase: 'uploading',
-            botName: twinName,
-            botIndex: 1,
-            botCount: 1,
-            segmentsDone: 1,
-            segmentsTotal: 1,
-          });
-          await new Promise<void>((resolve) => setTimeout(resolve, 180));
-          mockChainBackupLastRun = now();
-          return {
-            success: true,
-            bots: [
-              {
-                globalMetaId: twinGlobalId,
-                name: twinName,
-                uploadedObjects: 4,
-                skippedObjects: 1,
-                segments: 1,
-                resumedSegments: 0,
-                networkRetries: 0,
-                bytes: 2048,
-                costSats: 1200,
-                manifestPinId: 'mock-manifest-pin-1',
-              },
-            ],
-            totalBytes: 2048,
-            totalCostSats: 1200,
-            botsManifestSynced: true,
-          };
+          mockChainBackupRunning = true;
+          mockChainBackupStartedAt = now();
+          later(() => {
+            mockChainBackupLastProgress = {
+              phase: 'uploading',
+              botName: twinName,
+              botIndex: 1,
+              botCount: 1,
+              segmentsDone: 1,
+              segmentsTotal: 1,
+            };
+            emitter.emit('chainBackup:progress', mockChainBackupLastProgress);
+          }, 0);
+          later(() => {
+            const result = {
+              success: true,
+              resumable: false,
+              discoveryNetworkRetries: 0,
+              bots: [
+                {
+                  globalMetaId: twinGlobalId,
+                  name: twinName,
+                  uploadedObjects: 4,
+                  skippedObjects: 1,
+                  segments: 1,
+                  resumedSegments: 0,
+                  networkRetries: 0,
+                  bytes: 2048,
+                  costSats: 1200,
+                  manifestPinId: 'mock-manifest-pin-1',
+                },
+              ],
+              totalBytes: 2048,
+              totalCostSats: 1200,
+              botsManifestSynced: true,
+            };
+            mockChainBackupLastRun = now();
+            mockChainBackupLastResult = result;
+            mockChainBackupRunning = false;
+            mockChainBackupStartedAt = null;
+            emitter.emit('chainBackup:progress', { phase: 'done', result });
+          }, 180);
+          return { accepted: true, reason: null, status: mockChainBackupStatus() };
         }),
+      status: () => guardOnline(async () => ({ success: true, status: mockChainBackupStatus() })),
       restore: () =>
         guardOnline(async () => {
           const twinName = metabotFixtures[0]?.name ?? 'Twin';

@@ -26,6 +26,7 @@ const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const {
   createChainBackupRunnerController,
   hasResumableChainBackupRuns,
+  isInterruptedChainBackupRunError,
   resetChainBackupRunnerControllerForTests,
 } = require('../dist-electron/main/services/chainBackupRunnerController.js');
 const {
@@ -38,6 +39,25 @@ const {
 
 function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Close the store, then remove its temp dir best-effort. A lingering sql.js
+ * or Defender handle turns rmSync into EPERM on Windows CI while macOS POSIX
+ * semantics silently succeed, so cleanup must never fail a test: leftover
+ * temp dirs are harmless and the OS sweeps them.
+ */
+function disposeStore(sqliteStore, dir) {
+  try {
+    sqliteStore.close();
+  } catch {
+    // already closed
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // a lingering Windows handle must never fail the test during cleanup
+  }
 }
 
 const SUCCESS_RESULT = { success: true, bots: [], totalBytes: 0, totalCostSats: 0 };
@@ -83,8 +103,7 @@ test('run-store lifecycle: active → paused → resumed → complete', async ()
     assert.deepEqual(listActiveChainBackupRuns(db), []);
     assert.equal(getActiveChainBackupRun(db, 'gid-1', 'plan-a'), null);
   } finally {
-    sqliteStore.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    disposeStore(sqliteStore, dir);
   }
 });
 
@@ -124,12 +143,83 @@ test('run-store lifecycle: supersede keeps exactly one active run per bot', asyn
       ensureChainBackupRunSchema(sqliteStore2.getDatabase());
       assert.equal(hasResumableChainBackupRuns(sqliteStore2.getDatabase(), liveBotStore), false);
     } finally {
-      sqliteStore2.close();
-      fs.rmSync(db2Dir, { recursive: true, force: true });
+      disposeStore(sqliteStore2, db2Dir);
     }
   } finally {
-    sqliteStore.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    disposeStore(sqliteStore, dir);
+  }
+});
+
+test('auto-resume gate: interrupted and network-paused runs count, failed runs wait for a click', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chain-backup-runner-gate-'));
+  const sqliteStore = await SqliteStore.create(dir);
+  try {
+    const db = sqliteStore.getDatabase();
+    ensureChainBackupRunSchema(db);
+
+    // runChainBackup leaves the row 'active' on EVERY failure, so last_error is
+    // the only thing telling an interrupted run from a failed one.
+    const roster = {
+      'gid-interrupted': null,                  // quit/crash mid-run: last_error never set
+      'gid-paused': 'BACKUP_NETWORK_PAUSED',    // gave up on network errors
+      'gid-net-retry': 'fetch failed',          // died inside a manifest-step network retry
+      'gid-insufficient': 'insufficient balance: need 2000 sat, have 0',
+      'gid-identity': 'USER_IDENTITY_MISSING',
+      'gid-rejected': 'pin rejected: invalid payload',
+    };
+    const liveBotStore = {
+      listMetabots: () => Object.keys(roster).map((gid) => ({ metabot_type: 'worker', globalmetaid: gid })),
+    };
+    for (const [gid, lastError] of Object.entries(roster)) {
+      const run = createChainBackupRun(db, { botGlobalMetaId: gid, planHash: `plan-${gid}`, totalSegments: 1 });
+      run.last_error = lastError;
+      saveChainBackupRun(db, run);
+    }
+    assert.equal(listActiveChainBackupRuns(db).length, Object.keys(roster).length);
+
+    assert.equal(hasResumableChainBackupRuns(db, liveBotStore), true);
+
+    // Settle the three interrupted runs; only failed rows stay active.
+    for (const gid of ['gid-interrupted', 'gid-paused', 'gid-net-retry']) {
+      const run = getActiveChainBackupRun(db, gid, `plan-${gid}`);
+      run.status = 'complete';
+      saveChainBackupRun(db, run);
+    }
+    assert.equal(listActiveChainBackupRuns(db).length, 3);
+    assert.equal(
+      hasResumableChainBackupRuns(db, liveBotStore),
+      false,
+      'a run that failed for a user-clearable reason must not be retried at boot',
+    );
+  } finally {
+    disposeStore(sqliteStore, dir);
+  }
+});
+
+test('auto-resume gate: classifies last_error with the same rule the service uses to pause', () => {
+  const interrupted = [
+    null,
+    'BACKUP_NETWORK_PAUSED',
+    'fetch failed',
+    'indexer error 500: upstream unavailable',
+    'timeout of 30000ms exceeded',
+  ];
+  const failed = [
+    'insufficient balance: need 2000 sat, have 0',
+    'USER_IDENTITY_MISSING',
+    'mnemonic required',
+    'invalid payload',
+    'permission denied',
+    'bot_identity missing',
+    'operation not supported',
+    'METAFILE_UPLOAD_NO_PIN',
+    'boom',
+  ];
+  for (const lastError of interrupted) {
+    assert.equal(isInterruptedChainBackupRunError(lastError), true, `${lastError} must count as interrupted`);
+  }
+  for (const lastError of failed) {
+    assert.equal(isInterruptedChainBackupRunError(lastError), false, `${lastError} must count as failed`);
   }
 });
 

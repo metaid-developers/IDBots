@@ -32,8 +32,8 @@ export interface AllowlistEntry {
   note?: string;
 }
 
-/** Allowlist version after approved CR-WSE-006 mobile chain backup & restore promotion. */
-export const ALLOWLIST_VERSION = '1.3.0';
+/** Allowlist version after CR-WSE-006 (mobile chain backup & restore) and the CR-WSE-007 chainBackup:status addition. */
+export const ALLOWLIST_VERSION = '1.3.1';
 
 /** C2 Limits: default invoke timeout. Channel-specific overrides live on entries. */
 export const DEFAULT_INVOKE_TIMEOUT_MS = 120_000;
@@ -317,8 +317,8 @@ const FEATURES_UTIL_INVOKE: Record<string, AllowlistEntry> = {
   'im:qq:groups:candidates:restore': { tier: 'P2', note: 'undoes an ignore; never grants access.' },
   'im:qq:groups:candidates:name': { tier: 'P2', note: 'optional platform name lookup; returns nameStatus, never invents a name.' },
   'chainBackup:getState': { tier: 'P1', note: 'CR-WSE-006: mobile chain backup status.' },
-  'chainBackup:backup': { tier: 'P1', timeoutMs: 900_000, note: 'CR-WSE-006 / C2 Limits: timeout 900 s. Fire-and-forget since the background-resume fix: accepts the run and returns immediately.' },
-  'chainBackup:status': { tier: 'P1', note: 'Background-resume fix: read-only snapshot of the main-process backup run owner (running/source/lastProgress/lastResult).' },
+  'chainBackup:backup': { tier: 'P1', timeoutMs: 900_000, note: 'CR-WSE-006 / C2 Limits: timeout 900 s. Fire-and-forget since CR-WSE-007: accepts the run and returns immediately.' },
+  'chainBackup:status': { tier: 'P1', note: 'CR-WSE-007: read-only snapshot of the main-process backup run owner (running/source/lastProgress/lastResult/lastError).' },
   'chainBackup:restore': { tier: 'P1', timeoutMs: 900_000, note: 'CR-WSE-006 / C2 Limits: timeout 900 s.' },
   'gigSquare:sendOrder': { tier: 'P2', timeoutMs: 300_000, note: '`02`/C2 Limits: timeout 300 s; exact entry so the timeout rides the channel.' },
   'app:getVersion': { tier: 'P1' },

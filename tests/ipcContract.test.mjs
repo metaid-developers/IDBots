@@ -42,7 +42,7 @@ test('generated IPC contract is fresh (generate-ipc-contract.mjs --check)', () =
 test('contract shape: versions, sorted unique method paths', () => {
   assert.equal(contract.contractVersion, '1.0.0');
   assert.equal(contract.allowlistVersion, allowlist.ALLOWLIST_VERSION);
-  assert.equal(allowlist.ALLOWLIST_VERSION, '1.3.0');
+  assert.equal(allowlist.ALLOWLIST_VERSION, '1.3.1');
   assert.equal(contract.source, 'src/main/preload.ts');
   assert.ok(Array.isArray(contract.methods) && contract.methods.length > 0);
 
@@ -152,6 +152,10 @@ test('spot checks from `02`: tiers, restrictions, timeouts', () => {
   assert.equal(invoke('chainBackup:getState').tier, 'P1');
   assert.equal(invoke('chainBackup:backup').timeoutMs, 900_000);
   assert.equal(invoke('chainBackup:backup').tier, 'P1');
+  // CR-WSE-007: read-only run snapshot, no timeout override, cited by its CR.
+  assert.equal(invoke('chainBackup:status').tier, 'P1');
+  assert.equal(invoke('chainBackup:status').timeoutMs, undefined);
+  assert.match(invoke('chainBackup:status').note, /CR-WSE-007/);
   assert.equal(invoke('chainBackup:restore').timeoutMs, 900_000);
   assert.equal(invoke('chainBackup:restore').tier, 'P1');
   assert.equal(invoke('gigSquare:sendOrder').timeoutMs, 300_000);
