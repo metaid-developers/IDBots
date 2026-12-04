@@ -644,6 +644,11 @@ test('dshSensitiveAccessGuard scans executed script content for sensitive names 
       // target directory, not the workspace root.
       ['cd into tracked relative dir', 'cd scripts && bash deploy.sh'],
       ['chained cd back to root', 'cd sub && cd .. && bash evil.sh'],
+      // Round 1b: a FAILED relative `cd` (target directory does not exist)
+      // leaves the shell in the current directory, so the following segment
+      // still resolves there — the sensitive root-level script stays blocked.
+      ['failed cd keeps the effective directory (OR-segment)', 'cd does-not-exist || bash evil.sh'],
+      ['failed cd keeps the effective directory (SEMI-segment)', 'cd does-not-exist ; bash evil.sh'],
       // P2: shell `-c` payloads are re-scanned recursively (depth-capped at
       // MAX_EVAL_PAYLOAD_DEPTH = 3), so nested operands are still recovered.
       ['bash -c payload (depth 1)', "bash -c 'bash evil.sh'"],
@@ -730,6 +735,11 @@ test('dshSensitiveAccessGuard scans executed script content for sensitive names 
       // P2: an absolute `cd` stops the tracking; the operand is no longer
       // attributed to any workspace-relative directory.
       ['absolute cd stops operand tracking', `cd "${outsideDir}" && bash "${outsideScript}"`],
+      // Round 1b: the other unresolvable `cd` forms keep stopping the
+      // tracking (bare `cd`, `cd -`, flag forms).
+      ['bare cd stops operand tracking', 'cd && bash evil.sh'],
+      ['cd - stops operand tracking', 'cd - && bash evil.sh'],
+      ['flagged cd stops operand tracking', 'cd -P && bash evil.sh'],
       // P2: `-c` payload recursion is depth-capped (MAX_EVAL_PAYLOAD_DEPTH);
       // four levels of nesting exceed it, so nothing is read.
       ['bash -c payload beyond the depth cap', nestedPayload(4)],

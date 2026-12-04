@@ -180,8 +180,9 @@ const A2A_ENV_DUMP_PATTERNS: Array<{ re: RegExp; label: string }> = [
 //   assignments and shell prefix keywords are skipped), so `rg -n source
 //   x.ts` is not misread as the source builtin.
 // - Relative operands resolve against a tracked effective directory: a
-//   `cd <relative>` shifts it for the following segments; a `cd <absolute>`
-//   (or any unresolvable `cd` form) stops the tracking.
+//   `cd <relative>` shifts it for the following segments (only when the
+//   target directory exists — a failed `cd` leaves the shell in place); a
+//   `cd <absolute>` (or any unresolvable `cd` form) stops the tracking.
 // - Eval-style options are interpreter-family-specific (`-c` for shells and
 //   python; `-e`/`--eval`/`-p` for the node family; `-m`/`--module` for
 //   python), so `bash -e evil.sh` still scans `evil.sh` as a script file.
@@ -394,8 +395,9 @@ interface ScriptFileCandidate {
  * - the operand of a `source X` / `. X` builtin, but ONLY at the command
  *   word position (`rg -n source x.ts` is not a source builtin),
  * - relative operands resolve against a `cd`-tracked effective directory;
- *   a `cd <absolute>` stops the tracking, and operands after it contribute
- *   nothing,
+ *   a `cd <absolute>` stops the tracking (operands after it contribute
+ *   nothing), and a `cd <relative>` whose target directory does not exist
+ *   is not followed (the shell stays in the current directory),
  * - shell `-c` payloads are re-scanned recursively (depth-capped), so a
  *   nested `bash evil.sh` inside a payload is still recovered.
  * Unresolvable shapes simply contribute nothing.
@@ -415,11 +417,20 @@ function extractScriptFileCandidates(
     if (cmdWord.word === 'cd') {
       // Track `cd <relative>` across segments; an absolute target (or an
       // unresolvable form: missing / flag / `cd -`) stops the tracking.
+      // A relative target is followed only when the directory exists —
+      // a failed `cd` leaves the shell in the current directory, so the
+      // effective directory stays unchanged (never nulled) and the next
+      // segment still resolves against where the shell actually is.
       const target = tokens[cmdWord.index + 1];
-      if (effectiveDir !== null && target && !target.startsWith('-') && !path.isAbsolute(target)) {
-        effectiveDir = path.resolve(effectiveDir, target);
-      } else {
+      if (effectiveDir === null || !target || target.startsWith('-') || path.isAbsolute(target)) {
         effectiveDir = null;
+        continue;
+      }
+      const nextDir = path.resolve(effectiveDir, target);
+      try {
+        if (fs.statSync(nextDir).isDirectory()) effectiveDir = nextDir;
+      } catch {
+        // Target missing/unreadable: keep the current effective directory.
       }
       continue;
     }
