@@ -27,6 +27,12 @@ import type { MetabotStore } from './metabotStore';
 import { buildImageSkillEnvOverrides } from './libs/skillImageProviderEnv';
 import { getMetaidRpcBase, getMetaidRpcToken, issueScopedMetaidRpcToken } from './services/metaidRpcEndpoint';
 import { broadcastToRenderers } from './ipc/broadcast';
+import {
+  buildSkillMountedMcpHint,
+  loadSkillDeclaredMcpServers,
+  mergeMcpServerDefinitions,
+} from './libs/skillMcpServers';
+import type { DshMcpServerDefinition } from './libs/dshKernel/types';
 
 export type SkillRecord = {
   id: string;
@@ -1479,7 +1485,7 @@ export class SkillManager {
           '- Select the one clearly-applicable skill (the most specific if several), load it with skill_tool (action read_skill), and follow it; if none clearly applies, do not load any skill.',
           '- If no <available_skills> catalog is visible in the conversation (e.g. after context compaction), call skill_tool with action list_installed_skills to rediscover the available skills.',
         ]),
-      '- Execute skills only via the file-read and shell tools as documented in each SKILL.md; never call a "Skill" tool — it is not wired to this registry.',
+      '- Execute skills via their mounted MCP tools (mcp__<server>__*) when available, or via the file-read and shell tools as documented in each SKILL.md; never call a "Skill" tool — it is not wired to this registry. When a skill mounts native MCP tools, prefer them directly instead of reading credential files or calling curl via bash.',
       '- A skill command that exits with code 0 is successful: do not bypass it with ad-hoc fallback logic. If it fails, diagnose and retry within the same skill workflow before considering alternatives.',
       '- Resolve relative paths in a SKILL.md against that skill\'s own directory (the <location> dirname, or the directory returned by read_skill), not the workspace root; prefer precompiled JavaScript entrypoints (scripts/*.js or scripts/dist/*.js) over npx ts-node unless absolutely required.',
       '- Never read more than one skill up front; read another only if the first one explicitly references it.',
@@ -1645,13 +1651,34 @@ export class SkillManager {
     } catch {
       return null;
     }
+    const mountedMcpHint = buildSkillMountedMcpHint(loadSkillDeclaredMcpServers(match.skillPath));
     return {
       id: match.id,
       name: match.name,
       directory: path.dirname(match.skillPath),
       skillPath: match.skillPath,
-      content,
+      content: mountedMcpHint ? `${content}${mountedMcpHint}` : content,
     };
+  }
+
+  /**
+   * Discover MCP servers declared by skills visible to this bot (`mcp.json`
+   * sidecar or `SKILL.md` frontmatter `mcpServers`), resolving `${file:...}`
+   * secret placeholders host-side. Scoped strictly to `listSkillsForMetabot`
+   * so an assigned external skill's MCP server never mounts for other bots.
+   */
+  listSkillMcpServersForMetabot(metabotId: number | null): DshMcpServerDefinition[] {
+    const visibleSkills = this.listSkillsForMetabot(metabotId);
+    let collected: DshMcpServerDefinition[] = [];
+    for (const skill of visibleSkills) {
+      const declared = loadSkillDeclaredMcpServers(skill.skillPath, {
+        onWarning: (message) => console.warn(message),
+      });
+      if (declared.length > 0) {
+        collected = mergeMcpServerDefinitions(collected, declared);
+      }
+    }
+    return collected;
   }
 
   buildRemoteServicesPrompt(availableServices: any[]): string | null {

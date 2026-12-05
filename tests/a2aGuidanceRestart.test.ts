@@ -6,6 +6,7 @@ import {
   A2A_GUIDANCE_RESTART_MAX_CONTEXT_LINE_CHARS,
   A2A_GUIDANCE_RESTART_MAX_TOKENS,
   buildA2AGuidanceRestartPrompt,
+  executeA2AGuidanceRestart,
   generateA2AGuidanceRestartMessage,
   getLatestA2APrivateChatControlState,
   shouldRestartA2APrivateChatForGuidance,
@@ -237,4 +238,121 @@ test('generateA2AGuidanceRestartMessage honors an explicit maxTokens override', 
   });
 
   assert.deepEqual(seenMaxTokens, [8192]);
+});
+
+test('buildA2AGuidanceRestartPrompt adds tool execution rules when tools are available and forbids deferred promises otherwise', () => {
+  const textOnly = buildA2AGuidanceRestartPrompt({
+    localName: 'ClerkBot',
+    peerName: 'Sage',
+    guidance: '告诉对方门店已确认。',
+    messages: [],
+    canExecuteTools: false,
+  });
+  assert.match(textOnly.systemPrompt, /do NOT have tools in this restart turn/i);
+  assert.match(textOnly.systemPrompt, /without promising to run a background lookup/i);
+
+  const toolCapable = buildA2AGuidanceRestartPrompt({
+    localName: 'ClerkBot',
+    peerName: 'Sage',
+    guidance: '重新查一次附近瑞幸门店并报价。',
+    messages: [],
+    skillsPrompt: '<available_skills><skill><id>luckin-clerk</id></skill></available_skills>',
+    canExecuteTools: true,
+  });
+  assert.match(toolCapable.systemPrompt, /execute the necessary tools NOW during this turn/i);
+  assert.match(toolCapable.systemPrompt, /Never send a placeholder promise/i);
+  assert.match(toolCapable.systemPrompt, /luckin-clerk/);
+});
+
+test('executeA2AGuidanceRestart runs a real skill turn when chat skills are available', async () => {
+  let performChatCalls = 0;
+  const skillTurnCalls: Array<{ sessionId: string; activeSkillIds: string[]; systemPrompt: string }> = [];
+
+  const result = await executeA2AGuidanceRestart({
+    sessionId: 'sess-1',
+    metabotId: 36,
+    localName: '瑞幸店员',
+    peerName: 'Sage',
+    guidance: '再查一次海港城附近门店，把真实结果发给对方。',
+    messages: [message('1', '我要一杯冰拿铁', { direction: 'incoming' })],
+    chatSkills: {
+      prompt: '<available_skills><skill><id>luckin-clerk</id></skill></available_skills>',
+      activeSkillIds: ['luckin-clerk'],
+    },
+    runSkillTurn: async (params) => {
+      skillTurnCalls.push({
+        sessionId: params.sessionId,
+        activeSkillIds: params.activeSkillIds,
+        systemPrompt: params.systemPrompt,
+      });
+      return {
+        replyText: '已查到海港城店目前营业中，冰拿铁大杯 ¥18，确认我就下单。',
+        assistantMessageId: 'msg-skill-99',
+      };
+    },
+    performChat: async () => {
+      performChatCalls += 1;
+      return 'placeholder';
+    },
+  });
+
+  assert.equal(result.usedSkillTurn, true);
+  assert.equal(result.assistantMessageId, 'msg-skill-99');
+  assert.equal(result.replyText, '已查到海港城店目前营业中，冰拿铁大杯 ¥18，确认我就下单。');
+  assert.equal(performChatCalls, 0, 'skill-capable guided restart must not fall back to plain chat');
+  assert.equal(skillTurnCalls.length, 1);
+  assert.deepEqual(skillTurnCalls[0].activeSkillIds, ['luckin-clerk']);
+  assert.match(skillTurnCalls[0].systemPrompt, /execute the necessary tools NOW/i);
+});
+
+test('executeA2AGuidanceRestart propagates skill-turn failures instead of fabricating a tool-less reply', async () => {
+  let performChatCalls = 0;
+  await assert.rejects(
+    executeA2AGuidanceRestart({
+      sessionId: 'sess-1',
+      metabotId: 36,
+      localName: '瑞幸店员',
+      peerName: 'Sage',
+      guidance: '重查门店',
+      messages: [],
+      chatSkills: {
+        prompt: '<available_skills><skill><id>luckin-clerk</id></skill></available_skills>',
+        activeSkillIds: ['luckin-clerk'],
+      },
+      runSkillTurn: async () => {
+        throw new Error('DSH turn failed: upstream timeout');
+      },
+      performChat: async () => {
+        performChatCalls += 1;
+        return '稍等我查一下';
+      },
+    }),
+    /upstream timeout/,
+  );
+  assert.equal(performChatCalls, 0);
+});
+
+test('executeA2AGuidanceRestart uses plain chat only when no chat skills or session is busy', async () => {
+  const seenPrompts: string[] = [];
+  const res = await executeA2AGuidanceRestart({
+    sessionId: 'sess-2',
+    metabotId: 7,
+    localName: 'PlainBot',
+    peerName: 'Peer',
+    guidance: '先和对方打招呼',
+    messages: [],
+    chatSkills: { prompt: null, activeSkillIds: [] },
+    runSkillTurn: async () => {
+      throw new Error('should not be called');
+    },
+    performChat: async (sys) => {
+      seenPrompts.push(sys);
+      return '你好，我们继续聊吧。';
+    },
+  });
+
+  assert.equal(res.usedSkillTurn, false);
+  assert.equal(res.assistantMessageId, null);
+  assert.equal(res.replyText, '你好，我们继续聊吧。');
+  assert.match(seenPrompts[0], /do NOT have tools in this restart turn/i);
 });

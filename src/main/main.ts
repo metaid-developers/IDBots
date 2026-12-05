@@ -568,11 +568,14 @@ import { A2A_GUIDANCE_MAX_LENGTH, a2aGuidanceQueue, normalizeA2AGuidanceText } f
 import { coworkLog } from './libs/coworkLogger';
 import { HelperProcessReaper, createProcfsHelperProcessDeps } from './libs/helperProcessReap';
 import {
-  buildA2AGuidanceRestartPrompt,
   composeA2AGuidanceRestartDelivery,
-  generateA2AGuidanceRestartMessage,
+  executeA2AGuidanceRestart,
   shouldRestartA2APrivateChatForGuidance,
 } from './services/a2aGuidanceRestart';
+import {
+  mergeMcpServerDefinitions,
+  resolveMcpServerDefinitionsSecrets,
+} from './libs/skillMcpServers';
 import { sendEncryptedSimplemsg } from './services/encryptedSimplemsg';
 import { describeA2APrivateChatSendBlock } from './services/a2aChatLimits';
 import {
@@ -8431,8 +8434,13 @@ const getCoworkRunner = () => {
         // REQ-A-5: local MCP servers are disabled in server mode.
         if (isServerMode()) return [];
         const metabotId = getCoworkStore().getSessionMetabotId(coworkSessionId);
-        if (!isCoworkMcpMountEnabled(getMetabotStore(), metabotId)) return [];
-        return getMcpStore().getEnabledServers();
+        const userServers = isCoworkMcpMountEnabled(getMetabotStore(), metabotId)
+          ? resolveMcpServerDefinitionsSecrets(getMcpStore().getEnabledServers(), {
+              onWarning: (message) => console.warn(message),
+            })
+          : [];
+        const skillServers = getSkillManager().listSkillMcpServersForMetabot(metabotId ?? null);
+        return mergeMcpServerDefinitions(userServers, skillServers);
       },
       // Per-bot switch (default OFF since 2026-11-12, explicit '1' opts in;
       // pre-existing bots carry a pinned '1' from the legacy migration)
@@ -8477,8 +8485,13 @@ const getCoworkRunner = () => {
       mcpServersForMetabot: (metabotId: number | null) => {
         // REQ-A-5: local MCP servers are disabled in server mode.
         if (isServerMode()) return [];
-        if (!isCoworkMcpMountEnabled(getMetabotStore(), metabotId)) return [];
-        return getMcpStore().getEnabledServers();
+        const userServers = isCoworkMcpMountEnabled(getMetabotStore(), metabotId)
+          ? resolveMcpServerDefinitionsSecrets(getMcpStore().getEnabledServers(), {
+              onWarning: (message) => console.warn(message),
+            })
+          : [];
+        const skillServers = getSkillManager().listSkillMcpServersForMetabot(metabotId);
+        return mergeMcpServerDefinitions(userServers, skillServers);
       },
       // Skill prompt parts are composed main-side: rules join the system
       // prompt's SKILLS section, the live catalog rides the volatile tail,
@@ -12880,17 +12893,44 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
   }
   if (!chatPubkey) throw new Error('Peer chat public key is unavailable');
 
-  const prompts = buildA2AGuidanceRestartPrompt({
-    localName: metabot.name || session.metabotName || 'Local Bot',
-    peerName: session.peerName || 'Remote Bot',
-    guidance,
-    messages: session.messages,
-  });
+  const skillMgr = getSkillManager();
+  let chatSkillsRouting: { prompt: string | null; activeSkillIds: string[] } = {
+    prompt: null,
+    activeSkillIds: [],
+  };
   try {
-    const replyText = await generateA2AGuidanceRestartMessage({
-      systemPrompt: prompts.systemPrompt,
-      userPrompt: prompts.userPrompt,
+    chatSkillsRouting = skillMgr.buildChatSkillsRoutingPrompt({
+      metabotId: session.metabotId,
+      widened: false,
+    });
+  } catch (skillErr) {
+    console.warn('[A2A Guidance] Failed to resolve chat skills for guided restart:', skillErr);
+  }
+
+  try {
+    const restartExecution = await executeA2AGuidanceRestart({
+      sessionId,
+      metabotId: session.metabotId,
+      localName: metabot.name || session.metabotName || 'Local Bot',
+      peerName: session.peerName || 'Remote Bot',
+      guidance,
+      messages: session.messages,
       llmId: metabot.llm_id ?? undefined,
+      chatSkills: chatSkillsRouting,
+      isSessionActive: getCoworkRunner().isSessionActive(sessionId),
+      runSkillTurn: async (params) => {
+        const sessionCwd = (coworkStoreInst.getSessionWithoutMessages(params.sessionId)?.cwd ?? '').trim();
+        const roots = skillMgr.getAllSkillRoots();
+        const cwd = sessionCwd || (roots.length > 0 ? roots[roots.length - 1]! : skillMgr.getSkillsRoot());
+        return runSkillTurnInExistingSession(getCoworkRunner(), coworkStoreInst, {
+          sessionId: params.sessionId,
+          systemPrompt: params.systemPrompt,
+          userMessage: params.userMessage,
+          cwd,
+          activeSkillIds: params.activeSkillIds,
+          skillTurnTimeoutMs: 30 * 60_000,
+        });
+      },
       performChat: async (systemPrompt, userMessage, llmId, options) => {
         const brain = metabotBrainOptions(metabot);
         return performChatCompletionForOrchestrator(systemPrompt, userMessage, llmId, {
@@ -12904,6 +12944,7 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
         });
       },
     });
+    const replyText = restartExecution.replyText;
     if (!replyText) throw new Error('Local MetaBot did not generate a restart message');
 
     const restartDelivery = composeA2AGuidanceRestartDelivery(replyText);
@@ -12959,32 +13000,57 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
       },
     );
 
-    const message = coworkStoreInst.addMessage(sessionId, {
-      type: 'assistant',
-      content: replyText,
-      metadata: {
-        sourceChannel: 'metaweb_private',
-        externalConversationId: sourceContext.externalConversationId,
-        direction: 'outgoing',
-        a2aConversationRestarted: true,
-        suppressRunningStatus: true,
-        ...buildA2AChainMetadata({
-          txids: sent.txids,
-          pinId: sent.pinId,
-        }),
-      },
-    });
-    emitCoworkStreamMessage(sessionId, message);
+    const restartMetadata = {
+      sourceChannel: 'metaweb_private',
+      externalConversationId: sourceContext.externalConversationId,
+      direction: 'outgoing',
+      a2aConversationRestarted: true,
+      suppressRunningStatus: true,
+      ...buildA2AChainMetadata({
+        txids: sent.txids,
+        pinId: sent.pinId,
+      }),
+    };
+    const existingAssistantMessage = restartExecution.assistantMessageId
+      ? coworkStoreInst.getMessageById(sessionId, restartExecution.assistantMessageId)
+      : null;
+    let messageId: string;
+    if (existingAssistantMessage?.type === 'assistant') {
+      const mergedMetadata = {
+        ...(existingAssistantMessage.metadata ?? {}),
+        ...restartMetadata,
+      };
+      coworkStoreInst.updateMessage(sessionId, existingAssistantMessage.id, {
+        content: replyText,
+        metadata: mergedMetadata,
+      });
+      broadcastToRenderers('cowork:stream:messageUpdate', {
+        sessionId,
+        messageId: existingAssistantMessage.id,
+        content: replyText,
+        metadata: mergedMetadata,
+      });
+      messageId = existingAssistantMessage.id;
+    } else {
+      const message = coworkStoreInst.addMessage(sessionId, {
+        type: 'assistant',
+        content: replyText,
+        metadata: restartMetadata,
+      });
+      emitCoworkStreamMessage(sessionId, message);
+      messageId = message.id;
+    }
     coworkStoreInst.updateSession(sessionId, { status: 'completed' });
     a2aGuidanceQueue.clear(sessionId, session.metabotId);
     coworkLog('INFO', 'A2A Guidance', 'Guided restart delivered', {
       sessionId,
       metabotId: session.metabotId,
-      messageId: message.id,
+      messageId,
       pinId: sent.pinId,
+      usedSkillTurn: restartExecution.usedSkillTurn,
     });
 
-    return { mode: 'restart_started' as const, messageId: message.id };
+    return { mode: 'restart_started' as const, messageId };
   } catch (restartError) {
     try {
       a2aGuidanceQueue.queue({ sessionId, metabotId: session.metabotId, guidance });

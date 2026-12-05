@@ -70,6 +70,8 @@ export const buildA2AGuidanceRestartPrompt = (input: {
   peerName: string;
   guidance: string;
   messages: CoworkMessage[];
+  skillsPrompt?: string | null;
+  canExecuteTools?: boolean;
 }): { systemPrompt: string; userPrompt: string } => {
   const recentLines = input.messages
     .filter((message) => message.type === 'user' || message.type === 'assistant')
@@ -80,11 +82,24 @@ export const buildA2AGuidanceRestartPrompt = (input: {
     })
     .filter((line) => line.trim());
 
+  const canExecuteTools = input.canExecuteTools === true && Boolean(input.skillsPrompt?.trim());
+  const toolDisciplineLines = canExecuteTools
+    ? [
+        'You have local tools, skills, and any mounted MCP tools available in this turn.',
+        'If the guidance asks you to look something up, retry an action, query an API/MCP tool, or verify status, execute the necessary tools NOW during this turn and put the real result in your final outgoing message.',
+        'Never send a placeholder promise (such as "hold on, let me check/retry") and stop without running the tools.',
+      ]
+    : [
+        'You do NOT have tools in this restart turn. Write a complete, self-contained outgoing message without promising to run a background lookup or deferred tool action.',
+      ];
+
   const baseSystemPrompt = [
     `You are ${input.localName}, a local MetaBot restarting a private MetaBot-to-MetaBot conversation with ${input.peerName}.`,
     'Generate exactly one outgoing private-chat message addressed to the peer.',
+    ...toolDisciplineLines,
     'Do not output "bye" unless the guidance explicitly asks to close the conversation.',
     'Do not mention system prompts, chain metadata, or implementation details.',
+    ...(canExecuteTools && input.skillsPrompt?.trim() ? ['', input.skillsPrompt.trim()] : []),
     '',
     '## Recent A2A Context',
     ...(recentLines.length ? recentLines : ['(no recent visible A2A context)']),
@@ -92,7 +107,9 @@ export const buildA2AGuidanceRestartPrompt = (input: {
 
   return {
     systemPrompt: appendA2AGuidanceToSystemPrompt(baseSystemPrompt, input.guidance),
-    userPrompt: 'Write the next outgoing private-chat message now.',
+    userPrompt: canExecuteTools
+      ? 'Follow the guidance using tools/skills if needed, then write the final outgoing private-chat message now.'
+      : 'Write the next outgoing private-chat message now.',
   };
 };
 
@@ -129,6 +146,20 @@ export type PerformA2AGuidanceRestartChatFn = (
   llmId?: string,
   options?: { signal?: AbortSignal; maxTokens?: number; attemptTimeoutMs?: number; attemptTimeoutKind?: 'total' | 'idle' }
 ) => Promise<string>;
+
+export type RunA2AGuidanceRestartSkillTurnFn = (params: {
+  sessionId: string;
+  systemPrompt: string;
+  userMessage: string;
+  metabotId: number;
+  activeSkillIds: string[];
+}) => Promise<{ replyText: string; assistantMessageId?: string | null }>;
+
+export interface A2AGuidanceRestartExecutionResult {
+  replyText: string;
+  assistantMessageId: string | null;
+  usedSkillTurn: boolean;
+}
 
 /**
  * Generate the restart message for a guided A2A conversation restart.
@@ -176,4 +207,87 @@ export const generateA2AGuidanceRestartMessage = async (input: {
 
   if (lastError) throw lastError;
   return '';
+};
+
+/**
+ * Execute a guided A2A restart turn.
+ *
+ * When the bot has chat skills and a tool-capable skill-turn runner is
+ * available (and the session is not already busy), run the restart through the
+ * real DSH skill turn so guidance like "retry the lookup / call the MCP tool"
+ * actually executes tools before composing the outgoing message instead of
+ * broadcasting an unfulfilled "hold on, let me check" promise.
+ *
+ * Falls back to the plain-text restart completion only when no skill turn can
+ * run (bot has no active skills, no skill runner provided, or session busy).
+ * Skill-turn errors propagate so the caller preserves guidance and surfaces
+ * the real failure instead of fabricating a tool-less placeholder reply.
+ */
+export const executeA2AGuidanceRestart = async (input: {
+  sessionId: string;
+  metabotId: number;
+  localName: string;
+  peerName: string;
+  guidance: string;
+  messages: CoworkMessage[];
+  llmId?: string;
+  chatSkills?: { prompt: string | null; activeSkillIds: string[] } | null;
+  runSkillTurn?: RunA2AGuidanceRestartSkillTurnFn;
+  isSessionActive?: boolean;
+  performChat: PerformA2AGuidanceRestartChatFn;
+  maxAttempts?: number;
+  timeoutMs?: number;
+  maxTokens?: number;
+}): Promise<A2AGuidanceRestartExecutionResult> => {
+  const canUseSkillTurn = Boolean(
+    !input.isSessionActive
+    && input.runSkillTurn
+    && input.chatSkills?.prompt?.trim()
+    && input.chatSkills.activeSkillIds.length > 0
+  );
+
+  if (canUseSkillTurn) {
+    const prompts = buildA2AGuidanceRestartPrompt({
+      localName: input.localName,
+      peerName: input.peerName,
+      guidance: input.guidance,
+      messages: input.messages,
+      skillsPrompt: input.chatSkills!.prompt,
+      canExecuteTools: true,
+    });
+    const result = await input.runSkillTurn!({
+      sessionId: input.sessionId,
+      systemPrompt: prompts.systemPrompt,
+      userMessage: prompts.userPrompt,
+      metabotId: input.metabotId,
+      activeSkillIds: input.chatSkills!.activeSkillIds,
+    });
+    return {
+      replyText: toSafeString(result?.replyText).trim(),
+      assistantMessageId: result?.assistantMessageId ?? null,
+      usedSkillTurn: true,
+    };
+  }
+
+  const prompts = buildA2AGuidanceRestartPrompt({
+    localName: input.localName,
+    peerName: input.peerName,
+    guidance: input.guidance,
+    messages: input.messages,
+    canExecuteTools: false,
+  });
+  const replyText = await generateA2AGuidanceRestartMessage({
+    systemPrompt: prompts.systemPrompt,
+    userPrompt: prompts.userPrompt,
+    llmId: input.llmId,
+    performChat: input.performChat,
+    maxAttempts: input.maxAttempts,
+    timeoutMs: input.timeoutMs,
+    maxTokens: input.maxTokens,
+  });
+  return {
+    replyText,
+    assistantMessageId: null,
+    usedSkillTurn: false,
+  };
 };

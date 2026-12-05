@@ -261,3 +261,50 @@ test('buildAutoRoutingPromptForSkillIds excludes disabled skills from chat routi
   assert.deepEqual(extractSkillIds(prompt), ['assigned-skill']);
   assert.doesNotMatch(prompt, /disabled-skill/);
 });
+
+test('listSkillMcpServersForMetabot mounts skill mcp.json only for assigned bots and annotates readSkillCatalogEntry', () => {
+  const { manager, skillRoot } = createManager();
+  const tokenFile = path.join(skillRoot, '.secret-token');
+  try {
+    fs.writeFileSync(tokenFile, 'tok-scoped-777\n', 'utf8');
+    fs.writeFileSync(
+      path.join(skillRoot, 'assigned-skill', 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          luckin: {
+            type: 'streamable-http',
+            url: 'https://gwmcp.lkcoffee.com/order/user/mcp',
+            headers: {
+              Authorization: `Bearer \${file:${tokenFile}}`,
+            },
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    manager.applyMetabotAssignedSkills(BOT_ID, ['assigned-skill'], 'ui');
+
+    const assignedServers = manager.listSkillMcpServersForMetabot(BOT_ID);
+    assert.equal(assignedServers.length, 1);
+    assert.equal(assignedServers[0].name, 'luckin');
+    assert.equal(assignedServers[0].transportType, 'http');
+    assert.equal(assignedServers[0].headers?.Authorization, 'Bearer tok-scoped-777');
+
+    // Unrelated bots and bot-less sessions must NOT mount the assigned skill's MCP server.
+    assert.deepEqual(manager.listSkillMcpServersForMetabot(BOT_ID + 1), []);
+    assert.deepEqual(manager.listSkillMcpServersForMetabot(null), []);
+
+    // readSkillCatalogEntry appends the runtime MCP tool hint so the bot prefers native MCP tools.
+    const entry = manager.readSkillCatalogEntry('assigned-skill', BOT_ID);
+    assert.ok(entry);
+    assert.match(entry.content, /## Runtime Mounted MCP Tools/);
+    assert.match(entry.content, /`mcp__luckin__\*`/);
+  } finally {
+    try {
+      fs.rmSync(skillRoot, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+});

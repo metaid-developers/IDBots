@@ -7181,7 +7181,11 @@ async function processOne(
       ? hasSentPrivateChatSkillWaitNotice(coworkStore, sessionId, waitNoticeKey)
       : false;
     const sendSkillWaitNoticeBeforeExecution = async (controls?: { readonly cancelRequested: boolean }): Promise<void> => {
-      if (!canRunChatSkills || skillWaitNoticeAlreadySent) return;
+      // Never manufacture a brand-new "hold on, I'm checking" notice during a
+      // silent background wake check (no new peer message arrived; if the wake
+      // settles as [NO_REPLY] the notice would spam the peer and record a
+      // spurious owed-reply promise). Also bail early if already cancelled.
+      if (!canRunChatSkills || skillWaitNoticeAlreadySent || isWakeTurn || controls?.cancelRequested) return;
       skillWaitNoticeAlreadySent = hasSentPrivateChatSkillWaitNotice(coworkStore, sessionId, waitNoticeKey);
       if (skillWaitNoticeAlreadySent) return;
 
@@ -7513,7 +7517,7 @@ async function processOne(
             userMessage: turnUserMessage,
             metabotId: metabot.id,
             activeSkillIds: chatSkillsRouting.activeSkillIds,
-            onSkillExecutionStart: sendSkillWaitNoticeBeforeExecution,
+            onSkillExecutionStart: isWakeTurn ? undefined : sendSkillWaitNoticeBeforeExecution,
           });
           reply = skillTurnResult.replyText;
           skillAssistantMessageId = skillTurnResult.assistantMessageId ?? null;
