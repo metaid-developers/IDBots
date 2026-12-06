@@ -132,16 +132,20 @@ test('low-risk marked questions auto-answer with their first option', async (t) 
   assert.equal(tryAutoAnswerLowRiskQuestion('nope'), null);
 });
 
-test('non-destructive safety gates default an unanswered prompt to allow (owner ruling 2026-11-13)', () => {
+test('operational safety gates default an unanswered prompt to allow (owner rulings 2026-11-13 / 2026-12-06)', () => {
   // 2026-11-13 session aaee4df7: the chain-upload gate rendered with the
   // delete-class chrome ("此操作将删除文件" / red "允许删除") and its countdown
   // defaulted to deny, so the owner declined a plain upload. Ruling: every
   // non-delete safety gate (upload / transfer / install / location) stamps
-  // timeoutDefault 'allow'; only delete-class keeps fail-closed deny.
+  // timeoutDefault 'allow'.
   // SUPERSEDED for wallet_transfer (transfer-approval hardening, 437368322
   // 2026-11-24): an EXTERNAL-address transfer is irreversible money movement,
   // so its gate stamps fail-closed 'deny' + ownerOnly — an away-from-keyboard
   // owner must NOT have an unanswered external transfer auto-proceed.
+  // 2026-12-06: the delete gate moved to 'allow' as well. Full trust is the
+  // out-of-box mode now, it keeps the delete confirmation as its one dialog,
+  // and an unanswered one proceeds — a phone or cloud client has nobody at the
+  // keyboard, and deny-on-timeout turned unattended cleanup into dead turns.
   // The deadline stamp and the watchdog follow the same per-call default…
   assert.match(runnerSource, /stampPermissionDeadline\(request, timeoutDefault\)/);
   assert.match(runnerSource, /timeoutBehavior: timeoutDefault/);
@@ -165,11 +169,11 @@ test('non-destructive safety gates default an unanswered prompt to allow (owner 
   const transferCallBody = runnerSource.slice(transferCallStart, transferCallStart + 500);
   assert.match(transferCallBody, /'deny'/, 'external wallet_transfer gate must stamp fail-closed deny (437368322)');
   assert.match(transferCallBody, /\{\s*ownerOnly:\s*true\s*\}/, 'external wallet_transfer gate must be ownerOnly');
-  // The delete-class gate keeps the deny default — no 'allow' argument.
-  const deleteCallStart = runnerSource.indexOf('deleteQuestion,');
+  // The delete-class gate stamps allow explicitly (2026-12-06).
+  const deleteCallStart = runnerSource.indexOf('this.deleteConfirmationQuestion(toolName, toolInput),');
   assert.notEqual(deleteCallStart, -1, 'delete gate call must exist');
   const deleteCallBody = runnerSource.slice(deleteCallStart, runnerSource.indexOf(');', deleteCallStart));
-  assert.doesNotMatch(deleteCallBody, /'allow'/, 'delete gate must keep the fail-closed deny default');
+  assert.match(deleteCallBody, /'allow'\s*$/, 'delete gate stamps timeoutDefault allow');
 });
 
 test('pickRecommendedOptionLabel prefers the explicit marker, then the first option', async (t) => {

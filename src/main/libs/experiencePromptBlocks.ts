@@ -11,6 +11,7 @@ import {
   WEIXIN_INBOUND_VOICE_AUDIO_SUPPORTED,
 } from '../im/weixinProtocol';
 import { describeImPermissionMode } from '../im/imPermissionPolicy';
+import { DEFAULT_COWORK_PERMISSION_MODE } from './coworkPermissionMode';
 
 /**
  * Experience prompt blocks — the hot layer of the tiered experience system.
@@ -322,8 +323,8 @@ const formatExtensionList = (extensions: string[]): string =>
 export interface ChannelCapabilityBlockOptions {
   /**
    * The cowork permission mode this turn actually runs under (read from the
-   * live session, so it is the same value the runner enforces). Defaults to
-   * 'default' when unknown.
+   * live session, so it is the same value the runner enforces). Absent reads
+   * as the out-of-box mode (full trust).
    */
   permissionMode?: 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions';
   /**
@@ -446,7 +447,7 @@ export function buildChannelCapabilitiesBlock(
   const inboundVoiceRule = WEIXIN_INBOUND_VOICE_AUDIO_SUPPORTED
     ? '入站语音会下载音频。'
     : '入站语音不下载音频，只使用服务端转写文字（voice_item.text）。';
-  const permissionLine = `- 权限模式：${describeImPermissionMode(options.permissionMode ?? 'default')}`;
+  const permissionLine = `- 权限模式：${describeImPermissionMode(options.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE)}`;
   return [
     `<channel_capabilities channel="${escapeXml(normalized)}" source="weixinMedia.ts">`,
     '当前是微信私聊通道。把本地绝对路径写进回复正文即可发送附件（系统自动识别并转成对应消息类型）；只接受本地绝对路径，不接受公网 URL。',

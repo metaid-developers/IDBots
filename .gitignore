@@ -260,6 +260,7 @@ tests/*
 !tests/coworkDshStallWatchdog.test.mjs
 !tests/coworkDshIdleStreamFallback.test.mjs
 !tests/coworkDshDeletePolicy.test.mjs
+!tests/coworkPermissionModeDefault.test.mjs
 !tests/coworkDshWebSearch.test.mjs
 !tests/coworkDshWebSearchRelayFallback.test.mjs
 !tests/dshWebToolsProxy.test.mjs

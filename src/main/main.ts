@@ -16687,7 +16687,10 @@ if (!gotTheLock) {
         null,
         null,
         null,
-        sessionType === 'browser' ? 'bypassPermissions' : (options.permissionMode ?? 'default'),
+        // Omitted = the user's global conversation permission mode (the store
+        // resolves it), so this surface and every machine entry point share one
+        // default instead of a hardcoded one.
+        sessionType === 'browser' ? 'bypassPermissions' : options.permissionMode,
         options.model?.trim() || null,
         // undefined effort keeps the tiered defaults (bot brain → global); an
         // explicit pick persists as sent — the 'default' sentinel records an
@@ -16892,7 +16895,10 @@ if (!gotTheLock) {
           null,
           null,
           null,
-          studio ? 'bypassPermissions' : 'default',
+          // Non-Studio rows inherit the user's global conversation permission
+          // mode (createSession resolves it) — the same value the greeting
+          // turn below boots with, so the row and the turn always agree.
+          studio ? 'bypassPermissions' : undefined,
           null,
           null,
           null,

@@ -26,9 +26,12 @@ const rendererServiceSource = read('src/renderer/services/browserCowork.ts');
 test('cowork:session:start forces browser sessions to full trust in the session row and the booted turn', () => {
   // The row records bypassPermissions so displays and restarts agree with the
   // turns that actually ran.
+  // Non-browser sessions pass the renderer pick through untouched (possibly
+  // undefined): createSession then resolves the user's global mode — full
+  // trust out of the box since the 2026-12-06 ruling — instead of a literal.
   assert.match(
     mainSource,
-    /sessionType === 'browser' \? 'bypassPermissions' : \(options\.permissionMode \?\? 'default'\)/,
+    /sessionType === 'browser' \? 'bypassPermissions' : options\.permissionMode,/,
   );
   assert.match(
     mainSource,

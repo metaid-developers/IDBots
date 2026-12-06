@@ -1,9 +1,11 @@
-// DSH host tool policy — delete-class confirmation matrix (Task 2 of the DSH
-// integration fix list): the delete ask must fire ONLY under 'default'
-// permission mode, matching the Claude path's canUseTool (acceptEdits and
-// bypassPermissions skip the delete-safety question). Unconditional asking
-// hung unattended worker sessions (acceptEdits) forever on `rm -rf` cleanup
-// steps, because no human watches a background session to answer the dialog.
+// DSH host tool policy — delete-class confirmation matrix: the delete ask
+// fires under 'default' AND full trust (bypassPermissions) — file deletion is
+// the one authorization dialog full trust keeps (owner ruling 2026-12-06) —
+// while acceptEdits skips it, matching the Claude path's canUseTool.
+// Unconditional asking once hung unattended worker sessions (acceptEdits)
+// forever on `rm -rf` cleanup steps; that cannot recur: an unattended
+// (autoApprove) session never prompts at all, and an unanswered confirmation
+// resolves as allow.
 //
 // Requires: npm run compile:electron.
 
@@ -46,7 +48,7 @@ const DELETE_COMMANDS = [
 ]
 const SAFE_COMMAND = 'ls -la'
 
-test('evaluateDshToolPolicy asks for deletes only under default permission mode', async () => {
+test('evaluateDshToolPolicy asks for deletes under default and full trust, never under acceptEdits', async () => {
   const { CoworkRunner } = loadRunner()
   const runner = new CoworkRunner(new MinimalStore(), { localTurnStallTimeoutMs: 0 })
   const policy = async (toolName, toolInput, permissionMode) => {
@@ -61,10 +63,16 @@ test('evaluateDshToolPolicy asks for deletes only under default permission mode'
   for (const command of DELETE_COMMANDS) {
     // 'default' keeps the human confirmation (foreground interactive use).
     assert.equal((await policy('bash', { command }, 'default')).decision, 'ask', `default asks for: ${command}`)
-    // Worker/unattended modes skip it, exactly like the Claude path — this
-    // was the permanent-hang regression after the DSH kernel switch.
+    // A live full-trust session with no turn signal cannot run the delete
+    // confirmation itself, so it fails closed: an `ask` would come back through
+    // the kernel's approval round-trip, where full trust auto-allows. (These
+    // fixture sessions carry no abortController; the real dialog path — the
+    // owner's one carved-out dialog under full trust, 2026-12-06 — is driven in
+    // the test below.)
+    assert.equal((await policy('bash', { command }, 'bypassPermissions')).decision, 'deny', `full trust fails closed without a turn signal: ${command}`)
+    // acceptEdits skips it, exactly like the Claude path — unconditional
+    // asking was the permanent-hang regression after the DSH kernel switch.
     assert.equal((await policy('bash', { command }, 'acceptEdits')).decision, 'allow', `acceptEdits allows: ${command}`)
-    assert.equal((await policy('bash', { command }, 'bypassPermissions')).decision, 'allow', `bypassPermissions allows: ${command}`)
     // No active session (orphan policy request): fail closed to ask.
     assert.equal((await policy('bash', { command }, null)).decision, 'ask', `no-session asks for: ${command}`)
   }
@@ -76,9 +84,94 @@ test('evaluateDshToolPolicy asks for deletes only under default permission mode'
 
   // Plan mode still denies mutating tools ahead of the delete check.
   assert.equal((await policy('bash', { command: SAFE_COMMAND }, 'plan')).decision, 'deny', 'plan denies non-read-only bash')
-  // Direct delete-named tools ask under default too.
+  // Direct delete-named tools ask under default and full trust too.
   assert.equal((await policy('delete', { path: '/tmp/x' }, 'default')).decision, 'ask', 'delete tool asks under default')
+  assert.equal((await policy('delete', { path: '/tmp/x' }, 'bypassPermissions')).decision, 'deny', 'delete tool fails closed without a turn signal')
   assert.equal((await policy('delete', { path: '/tmp/x' }, 'acceptEdits')).decision, 'allow', 'delete tool allowed under acceptEdits')
+})
+
+// The real full-trust path: a live session (turn signal present) runs the
+// delete confirmation dialog itself. An approved dialog proceeds — and so does
+// an unanswered one, because the dialog is stamped allow-on-timeout (owner
+// ruling 2026-12-06) — while a refused one denies. Nothing else opens a dialog.
+test('full trust confirms file deletion through the safety dialog and lets an unanswered one proceed', async () => {
+  const { CoworkRunner } = loadRunner()
+  const runner = new CoworkRunner(new MinimalStore(), { localTurnStallTimeoutMs: 0 })
+  runner.activeSessions.set('s1', {
+    sessionId: 's1',
+    permissionMode: 'bypassPermissions',
+    abortController: new AbortController(),
+    workspaceRoot: '/workspace',
+  })
+  const policy = (toolName, toolInput) => runner.evaluateDshToolPolicy('s1', toolName, toolInput)
+
+  const dialogAsks = []
+  let dialogOutcome = 'approved'
+  runner.requestSafetyApproval = async (...args) => {
+    dialogAsks.push(args)
+    return dialogOutcome
+  }
+
+  const rm = ['bash', { command: 'rm -rf ./cache' }]
+  assert.equal((await policy(...rm)).decision, 'allow', 'an approved delete proceeds')
+  assert.equal(dialogAsks.length, 1, 'the delete opened exactly one dialog')
+  // requestSafetyApproval(sessionId, signal, activeSession, question, toolName, toolInput, timeoutDefault)
+  assert.equal(dialogAsks[0][6], 'allow', 'the dialog is stamped allow-on-timeout')
+  assert.match(dialogAsks[0][3], /删除|delete/i, 'the dialog names the deletion')
+  assert.match(dialogAsks[0][3], /60/, 'the dialog states what an unanswered one resolves to')
+
+  dialogOutcome = 'denied'
+  const refused = await policy(...rm)
+  assert.equal(refused.decision, 'deny', 'a refused delete is denied')
+  assert.match(refused.reason ?? '', /denied by user/)
+
+  // Everything that is not a deletion runs with no dialog at all.
+  dialogAsks.length = 0
+  dialogOutcome = 'approved'
+  for (const [toolName, toolInput] of [
+    ['bash', { command: 'ls -la' }],
+    ['bash', { command: 'pnpm install' }],
+    ['bash', { command: 'git commit -m "ship"' }],
+    ['write', { file_path: 'notes.md', content: 'x' }],
+    ['edit', { file_path: 'notes.md', old_string: 'x', new_string: 'y' }],
+  ]) {
+    assert.equal((await policy(toolName, toolInput)).decision, 'allow', `${toolName} ${JSON.stringify(toolInput)} needs no dialog`)
+  }
+  assert.equal(dialogAsks.length, 0, 'full trust shows no authorization dialog for non-delete work')
+})
+
+// Full trust is the out-of-box mode, so the unattended posture must follow it:
+// an autoApprove session under full trust handles deletes exactly like the
+// default-mode one above — workspace-scoped auto decision, never a prompt.
+test('full-trust autoApprove sessions auto-decide deletes by workspace scope (never ask)', async () => {
+  const { CoworkRunner } = loadRunner()
+  const runner = new CoworkRunner(new MinimalStore(), { localTurnStallTimeoutMs: 0 })
+  runner.activeSessions.set('s1', {
+    sessionId: 's1',
+    permissionMode: 'bypassPermissions',
+    autoApprove: true,
+    workspaceRoot: '/workspace',
+  })
+  const policy = (toolName, toolInput) => runner.evaluateDshToolPolicy('s1', toolName, toolInput)
+  for (const [toolName, toolInput] of [
+    ['bash', { command: 'rm -rf ./dist' }],
+    ['delete', { path: 'sub/file.txt' }],
+  ]) {
+    const result = await policy(toolName, toolInput)
+    assert.equal(result.decision, 'review', `in-workspace delete goes to the auto reviewer: ${JSON.stringify(toolInput)}`)
+  }
+  for (const [toolName, toolInput] of [
+    ['bash', { command: 'rm -rf /tmp/some-dir' }],
+    ['bash', { command: 'rm -rf ~/some-dir' }],
+    ['delete', { path: '/tmp/x' }],
+  ]) {
+    const result = await policy(toolName, toolInput)
+    assert.equal(result.decision, 'deny', `outside/unverifiable delete is denied: ${JSON.stringify(toolInput)}`)
+    assert.match(result.reason ?? '', /workspace|工作区/i, 'deny reason explains the workspace boundary')
+  }
+  // Non-delete work is untouched by the delete policy.
+  assert.equal((await policy('bash', { command: 'ls -la' })).decision, 'review')
+  assert.equal((await policy('write', { file_path: 'notes.md', content: 'x' })).decision, 'review')
 })
 
 // autoApprove (unattended: A2A conversations, orchestrator/worker turns) must

@@ -17,6 +17,7 @@ import type {
   CoworkPermissionResult,
   CoworkQuotedSelectionRole,
 } from '../../types/cowork';
+import { DEFAULT_COWORK_PERMISSION_MODE } from '../../types/cowork';
 import type { Skill } from '../../types/skill';
 import type { SettingsOpenOptions } from '../Settings';
 import CoworkPromptInput, { type CoworkPromptInputRef } from './CoworkPromptInput';
@@ -5340,7 +5341,7 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
                   one source of truth. */}
               <PermissionModeSelector
                 sessionId={currentSession.id}
-                currentMode={currentSession.permissionMode ?? 'default'}
+                currentMode={currentSession.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE}
                 onModeChange={(mode) => {
                   void coworkService.setPermissionMode(currentSession.id, mode);
                 }}

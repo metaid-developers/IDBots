@@ -11,6 +11,7 @@ import { normalizeProviderApiFormat, buildOpenAIChatCompletionsURL, type Anthrop
 import { buildOpenAIResponsesURL } from './coworkOpenAICompatProxy';
 import { resolveCoworkModelLimits, type CoworkModelLimits } from './coworkModelLimits';
 import { toLlmEffortLevel } from './llmEffort';
+import { resolveCoworkPermissionMode } from './coworkPermissionMode';
 
 type ProviderModel = {
   id: string;
@@ -771,16 +772,18 @@ export function getPersistedAutoApproveTools(): string[] {
 }
 
 /**
- * Global default permission mode for cowork sessions, persisted in app_config.
- * The user's latest selection is inherited by every new session/Bot.
+ * Global default permission mode for cowork sessions, persisted in app_config
+ * (Settings > General > Conversation permission mode).
+ * The user's latest selection is inherited by every new session/Bot — UI
+ * starts, scheduled tasks, orchestrator turns and IM all fall back here.
+ * An unset or unreadable value reads as full trust (owner ruling 2026-12-06,
+ * see libs/coworkPermissionMode.ts); the one-time upgrade migration writes the
+ * value explicitly for upgraded installs.
  */
 export function getPersistedCoworkPermissionMode(): CoworkPermissionMode {
   const sqliteStore = getStore();
   const appConfig = sqliteStore?.get<{ coworkPermissionMode?: unknown }>('app_config');
-  const mode = appConfig?.coworkPermissionMode;
-  return (mode === 'default' || mode === 'plan' || mode === 'acceptEdits' || mode === 'bypassPermissions')
-    ? mode
-    : 'default';
+  return resolveCoworkPermissionMode(appConfig?.coworkPermissionMode);
 }
 
 /**

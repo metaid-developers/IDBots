@@ -31,6 +31,7 @@ import type {
   CoworkQuotedSelection,
   CoworkWorkspaceSelection,
 } from '../../types/cowork';
+import { DEFAULT_COWORK_PERMISSION_MODE } from '../../types/cowork';
 import CoworkQuotedSelectionTiles from './CoworkQuotedSelectionTiles';
 import {
   QUOTED_SELECTION_SOURCE_KEYS,
@@ -1862,7 +1863,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           )}
           {showPermissionModeSelector && onPermissionModeChange && (
             <PermissionModeSelector
-              currentMode={permissionMode ?? 'default'}
+              currentMode={permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE}
               onModeChange={onPermissionModeChange}
               disabled={disabled || isStreaming}
               chevron

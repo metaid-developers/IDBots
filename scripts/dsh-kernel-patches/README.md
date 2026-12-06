@@ -194,10 +194,14 @@ any `mcp__<server>__*` call outside the observation set (`browser_snapshot`,
 `approval.request(...)` and proceeds only on `allowed-once`; a missing
 approval service, rejection, cancellation, or unavailable answerer throws
 (fail-closed). In IDBots the ask round-trips through idbots-sdk-server's
-global answerer into the renderer permission dialog (60s auto-reject),
-and session `autoApproveTools` / permission modes short-circuit repeats —
-identical semantics to the bash tool. Regression test:
-`dsh-runtime/test/automation-approval.test.mjs`.
+global answerer into the renderer permission dialog (60s auto-ALLOW since the
+owner ruling of 2026-12-06 — it used to auto-reject, which turned every
+unattended browser action into a dead turn), and session `autoApproveTools` /
+permission modes short-circuit repeats — identical semantics to the bash
+tool. The gate stays fail-closed in the kernel (a missing approval service or
+a non-grant still throws); whether a prompt exists at all is the host's
+decision, and full trust — the out-of-box mode — answers it without asking.
+Regression test: `dsh-runtime/test/automation-approval.test.mjs`.
 
 The same file carries a second, independent fix (2026-10-16,
 **lazy-browser-mount**): upstream `agent/created` awaits

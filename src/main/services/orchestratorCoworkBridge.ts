@@ -101,6 +101,11 @@ export interface RunOrchestratorSkillTurnParams {
    * so the per-session title LLM call is pure token waste.
    */
   sessionTitle?: string;
+  /**
+   * Omitted = the user's global conversation permission mode (the session row
+   * already carries it, so startSession falls through to that). Only callers
+   * with a surface-specific reason pass a mode (study/surf 'acceptEdits').
+   */
   permissionMode?: 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions';
   /** Overrides the skill-turn watchdog timeout (ms). Defaults to 300s. */
   skillTurnTimeoutMs?: number;
@@ -313,7 +318,7 @@ export async function runOrchestratorSkillTurn(
     onSessionCreated,
     autoApprove = true,
     disableMemoryUpdates = true,
-    permissionMode = 'default',
+    permissionMode,
     metawebStudySession,
     metawebSurfSession,
     practiceSession,

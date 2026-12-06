@@ -107,6 +107,13 @@ import {
   type A2AHideContext,
 } from './shared/a2aInternalMessageFilter';
 import { getActiveDefaultWorkspaceDir } from './libs/startupResilience';
+import {
+  DEFAULT_COWORK_PERMISSION_MODE,
+  PERMISSION_MODE_FULL_TRUST_MIGRATION_KEY,
+  planPermissionModeDefaultMigration,
+  resolveCoworkPermissionMode,
+  type CoworkPermissionMode,
+} from './libs/coworkPermissionMode';
 
 // Default working directory for new users
 const getDefaultWorkingDirectory = (): string => {
@@ -664,7 +671,9 @@ export type CoworkSessionFoldOverride = 'in' | 'out';
  * them). NULL = the session is not pending human follow-up.
  */
 export type CoworkSessionFollowUpSource = 'cerebellum' | 'ask_user' | 'manual';
-export type CoworkPermissionMode = 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions';
+// The mode union and its default live in libs/coworkPermissionMode (re-exported
+// here for the many `import type ... from './coworkStore'` consumers).
+export type { CoworkPermissionMode } from './libs/coworkPermissionMode';
 export type CoworkSteerStatus = 'queued' | 'delivered' | 'settled' | 'failed' | 'cancelled';
 const SERVICE_ORDER_RATING_SESSION_HOLD_MS = 24 * 60 * 60 * 1000;
 
@@ -890,7 +899,7 @@ export interface CoworkSession {
   metabotName?: string | null;
   /** Local MetaBot's avatar data URL (populated from metabots table) */
   metabotAvatar?: string | null;
-  /** Permission mode for tool gating. Defaults to 'default'. Can change mid-session. */
+  /** Permission mode for tool gating. Defaults to the user's global mode (full trust out of the box). Can change mid-session. */
   permissionMode?: CoworkPermissionMode;
   /** Per-session model override (null = inherit the global default model). */
   model?: string | null;
@@ -2164,6 +2173,94 @@ export class CoworkStore implements MemoryBackend {
     }
   }
 
+  /**
+   * The user's global conversation permission mode (app_config), read straight
+   * off the kv row like getAppLanguage — the mode of every session whose entry
+   * point does not pick one (scheduled tasks, orchestrator turns, long-term
+   * tasks, A2A/group sessions). An unreadable row reads as the out-of-box
+   * default; coworkStore must not depend on the settings module for this.
+   */
+  getDefaultPermissionMode(): CoworkPermissionMode {
+    try {
+      const row = this.getOne<{ value: string }>('SELECT value FROM kv WHERE key = ?', ['app_config']);
+      if (!row?.value) {
+        return DEFAULT_COWORK_PERMISSION_MODE;
+      }
+      const config = JSON.parse(row.value) as { coworkPermissionMode?: unknown } | null;
+      return resolveCoworkPermissionMode(config?.coworkPermissionMode);
+    } catch {
+      return DEFAULT_COWORK_PERMISSION_MODE;
+    }
+  }
+
+  /**
+   * One-time upgrade migration (owner ruling 2026-12-06): full trust becomes
+   * the out-of-box conversation permission mode for upgraded installs too, so
+   * the standing conversations of scheduled tasks and orchestrated turns stop
+   * popping approvals nobody attends.
+   *
+   * 1. app_config.coworkPermissionMode — unset or the retired 'default' moves to
+   *    full trust; 'plan' / 'acceptEdits' are deliberate picks and stay. The row
+   *    is only rewritten when it exists and parses: writing a partial object
+   *    over an unreadable app_config is the config-destroying incident class
+   *    setPersistedCoworkPreference guards against, and an absent row already
+   *    reads as the default through every getter.
+   * 2. cowork_sessions.permission_mode — rows still on the old out-of-box
+   *    value follow the global mode this install ends up with; every other row
+   *    is untouched.
+   *
+   * Guarded by a kv marker so it runs once per install: a user who later picks
+   * another mode on purpose is never re-flipped on the next launch. A failure
+   * leaves the stored data as it is and only logs.
+   */
+  private ensurePermissionModeDefault(): void {
+    if (this.getKvValue(PERMISSION_MODE_FULL_TRUST_MIGRATION_KEY) === '1') {
+      return;
+    }
+    try {
+      let storedConfig: Record<string, unknown> | null = null;
+      const row = this.getOne<{ value: string }>('SELECT value FROM kv WHERE key = ?', ['app_config']);
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            storedConfig = parsed as Record<string, unknown>;
+          }
+        } catch {
+          storedConfig = null;
+        }
+      }
+      const plan = planPermissionModeDefaultMigration(storedConfig?.coworkPermissionMode);
+      if (plan.writeGlobal && storedConfig) {
+        storedConfig.coworkPermissionMode = plan.writeGlobal;
+        this.db.run(
+          `
+            INSERT INTO kv (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+              value = excluded.value,
+              updated_at = excluded.updated_at
+          `,
+          ['app_config', JSON.stringify(storedConfig), Date.now()],
+        );
+      }
+      this.db.run(
+        `UPDATE cowork_sessions SET permission_mode = ? WHERE permission_mode IS NULL OR TRIM(permission_mode) = '' OR permission_mode = 'default'`,
+        [plan.sessionRowsTarget],
+      );
+      const sessionRowsMoved = this.db.getRowsModified?.() ?? 0;
+      console.log('[CoworkStore] Permission mode default migration complete', {
+        globalMode: plan.sessionRowsTarget,
+        globalRewritten: Boolean(plan.writeGlobal && storedConfig),
+        sessionRowsMoved,
+      });
+      this.setKvValue(PERMISSION_MODE_FULL_TRUST_MIGRATION_KEY, '1');
+      this.saveDb();
+    } catch (error) {
+      console.warn('[CoworkStore] Permission mode default migration skipped:', error);
+    }
+  }
+
   private ensureMemorySchemaCompatibility(): void {
     let changed = false;
     try {
@@ -2241,7 +2338,10 @@ export class CoworkStore implements MemoryBackend {
         changed = true;
       }
       if (!sessionColumns.includes('permission_mode')) {
-        this.db.run("ALTER TABLE cowork_sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'default';");
+        // Column default = the out-of-box conversation permission mode (owner
+        // ruling 2026-12-06: full trust). createSession always writes the
+        // column explicitly; the default only covers rows inserted without it.
+        this.db.run("ALTER TABLE cowork_sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'bypassPermissions';");
         changed = true;
       }
       if (!sessionColumns.includes('parent_session_id')) {
@@ -2308,6 +2408,10 @@ export class CoworkStore implements MemoryBackend {
       } catch (migErr) {
         console.warn('[CoworkStore] Studio session unarchive recovery skipped:', migErr);
       }
+
+      // Runs after the permission_mode column exists. Own try/catch, own kv
+      // marker; never blocks the rest of the startup path.
+      this.ensurePermissionModeDefault();
 
       // Ensure partial session indexes before running the startup sweeps so
       // multi-GB databases with large system_prompt overflow chains seek only
@@ -4275,7 +4379,14 @@ export class CoworkStore implements MemoryBackend {
     peerGlobalMetaId: string | null = null,
     peerName: string | null = null,
     peerAvatar: string | null = null,
-    permissionMode: CoworkPermissionMode = 'default',
+    /**
+     * Omitted = the user's global conversation permission mode
+     * (app_config, Settings > General). Every entry point that has no reason to
+     * pick a mode — scheduled tasks, orchestrator turns, long-term tasks,
+     * A2A/group sessions — inherits it this way, so the global setting really
+     * governs every conversation.
+     */
+    permissionMode: CoworkPermissionMode | undefined = undefined,
     model: string | null = null,
     effort: string | null = null,
     modelProvider: string | null = null,
@@ -4286,11 +4397,12 @@ export class CoworkStore implements MemoryBackend {
   ): CoworkSession {
     const id = uuidv4();
     const now = Date.now();
+    const resolvedPermissionMode = permissionMode ?? this.getDefaultPermissionMode();
 
     this.db.run(`
       INSERT INTO cowork_sessions (id, title, claude_session_id, status, cwd, system_prompt, execution_mode, active_skill_ids, metabot_id, pinned, session_type, peer_global_metaid, peer_name, peer_avatar, permission_mode, model, effort, model_provider, project_id, goal, parent_session_id, assistant_mode, created_at, updated_at)
       VALUES (?, ?, NULL, 'idle', ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [id, title, cwd, resolveCoworkExecutionMode(executionMode), JSON.stringify(activeSkillIds), metabotId, sessionType, peerGlobalMetaId, peerName, peerAvatar, permissionMode, model, effort, modelProvider, projectId, goal ? serializeSessionGoal(goal) : null, parentSessionId, assistantMode ? 1 : 0, now, now]);
+    `, [id, title, cwd, resolveCoworkExecutionMode(executionMode), JSON.stringify(activeSkillIds), metabotId, sessionType, peerGlobalMetaId, peerName, peerAvatar, resolvedPermissionMode, model, effort, modelProvider, projectId, goal ? serializeSessionGoal(goal) : null, parentSessionId, assistantMode ? 1 : 0, now, now]);
 
     if (systemPrompt && this.tableExists('cowork_session_prompts')) {
       this.db.run(`
@@ -4339,7 +4451,7 @@ export class CoworkStore implements MemoryBackend {
       followUpState: null,
       followUpSource: null,
       followUpAt: null,
-      permissionMode,
+      permissionMode: resolvedPermissionMode,
       model,
       effort,
       modelProvider,
@@ -4564,7 +4676,7 @@ export class CoworkStore implements MemoryBackend {
       browserUri: row.browser_uri ?? null,
       browserTitle: row.browser_title ?? null,
       assistantMode: Boolean(row.assistant_mode),
-      permissionMode: (row.permission_mode as CoworkPermissionMode) || 'default',
+      permissionMode: resolveCoworkPermissionMode(row.permission_mode),
       parentSessionId: row.parent_session_id ?? null,
       forkPointMessageId: row.fork_point_message_id ?? null,
       model: row.model ?? null,
@@ -7515,7 +7627,7 @@ export class CoworkStore implements MemoryBackend {
       source.peerGlobalMetaId ?? null,
       source.peerName ?? null,
       source.peerAvatar ?? null,
-      source.permissionMode ?? 'default',
+      source.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE,
       source.model ?? null,
       source.effort ?? null,
       source.modelProvider ?? null,

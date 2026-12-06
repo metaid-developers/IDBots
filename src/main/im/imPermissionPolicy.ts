@@ -25,6 +25,7 @@
  */
 
 import path from 'path';
+import { resolveCoworkPermissionMode } from '../libs/coworkPermissionMode';
 
 // ---------------------------------------------------------------------------
 // Reply classification
@@ -186,7 +187,9 @@ export function resolveSessionDisplayPermissionMode(input: {
 }): ImPermissionMode {
   const platform = imPlatformFromSessionChannel(input.imChannel);
   if (!platform) {
-    return isImPermissionMode(input.sessionPermissionMode) ? input.sessionPermissionMode : 'default';
+    // A desktop session with an unusable row reads as the out-of-box mode,
+    // like every other permission-mode read.
+    return resolveCoworkPermissionMode(input.sessionPermissionMode);
   }
   return resolveImPermissionMode(input.channelOverride, input.globalMode);
 }
@@ -245,20 +248,27 @@ export function describeOutsideWorkspaceTarget(
   return target;
 }
 
-/** One prompt-facing sentence describing what the current mode means. */
+/** One prompt-facing sentence describing what the current mode means.
+ *
+ * The model reads this line as fact, so every claim has to match the code:
+ * full trust confirms file deletion (the one dialog it keeps) and resolves an
+ * unanswered request as allow (owner ruling 2026-12-06), and the money gates
+ * are mode-independent — they always need the owner's explicit answer and
+ * time out to deny.
+ */
 export function describeImPermissionMode(mode: ImPermissionMode): string {
+  const moneyClause = '转账、扣款等资金操作不受模式影响，始终需要你本人明确同意，60 秒不答视为拒绝';
   switch (mode) {
     case 'bypassPermissions':
-      return '完全信任（零弹窗）：工具调用不再逐次询问，资金、删除、发布上链、对外发消息也按该模式放行；边界由用户指令决定，不得自行扩大范围';
+      return `完全信任：工具调用不再逐次询问，发布上链、对外发消息等按该模式放行，边界由用户指令决定，不得自行扩大范围；只有删除文件会再确认一次（60 秒不答自动允许）。${moneyClause}`;
     case 'acceptEdits':
       // The old sentence ("其它工具仍会在这里问") was false: the approval
       // predicate skips acceptEdits for EVERY tool (toolApprovalPolicy.ts:35)
-      // and the DSH policy only ever asks in `default`. The model reads this
-      // line as fact, so it has to describe what the code actually does.
-      return '自动接受编辑（acceptEdits）：文件编辑不再询问；删除、外部命令、对外发送等同样自动放行（与电脑端一致）';
+      // and the DSH policy only ever asks in `default` / full-trust deletes.
+      return `自动接受编辑（acceptEdits）：文件编辑不再询问；删除、外部命令、对外发送等同样自动放行（与电脑端一致）。${moneyClause}`;
     case 'plan':
       return '计划模式（plan）：只读，不执行改动；需要实际动手时说明并请用户切换模式';
     default:
-      return '需人工批准（default）：每次权限请求都在这个会话里问「允许/拒绝」，60 秒不答即拒绝';
+      return `需人工批准（default）：每次权限请求都在这个会话里问「允许/拒绝」，60 秒不答即允许。${moneyClause}`;
   }
 }

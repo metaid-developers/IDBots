@@ -25,12 +25,15 @@ test('a single card taller than the viewport still gets its own column', () => {
   assert.equal(columns[0]?.[0]?.requestId, 'tall');
 });
 
-test('every unanswered tool approval resolves deny after the window (fail-closed)', () => {
-  assert.equal(timeoutDefaultForToolApproval('Bash needs approval'), 'deny');
-  assert.equal(timeoutDefaultForToolApproval(''), 'deny');
-  assert.equal(timeoutDefaultForToolApproval(null), 'deny');
-  assert.equal(timeoutDefaultForToolApproval('工具 "bash" 将启动外部 Agent CLI "cursor-agent"。'), 'deny');
-  assert.equal(timeoutDefaultForToolApproval('Tool "bash" will delete files. Safety policy requires a human confirmation.'), 'deny');
+test('every unanswered tool approval resolves allow after the window (owner ruling 2026-12-06)', () => {
+  assert.equal(timeoutDefaultForToolApproval('Bash needs approval'), 'allow');
+  assert.equal(timeoutDefaultForToolApproval(''), 'allow');
+  assert.equal(timeoutDefaultForToolApproval(null), 'allow');
+  assert.equal(timeoutDefaultForToolApproval('Browser automation action: browser_evaluate'), 'allow',
+    'the scheduled-task prompt that used to auto-deny (session b37add09)');
+  assert.equal(timeoutDefaultForToolApproval('Browser automation action: browser_resize'), 'allow');
+  assert.equal(timeoutDefaultForToolApproval('工具 "bash" 将启动外部 Agent CLI "cursor-agent"。'), 'allow');
+  assert.equal(timeoutDefaultForToolApproval('Tool "bash" will delete files. Allow this deletion? Unanswered after 60s, it is allowed automatically.'), 'allow');
 });
 
 

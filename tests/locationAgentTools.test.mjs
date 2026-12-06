@@ -175,15 +175,27 @@ test('CoworkRunner assigns options.locationHost and registers the tool next to t
   assert.match(coworkRunnerSource, /requestPreciseConsent: \(\) => this\.requestPreciseLocationConsent\(sessionId\)/);
 });
 
-test('the consent gate fails closed for unattended permission modes (skill-install posture)', () => {
+test('the consent gate keeps bot-run sessions off precise location and treats full trust as the standing yes', () => {
   assert.match(coworkRunnerSource, /preciseLocationConsentedSessions/);
   const gate = coworkRunnerSource.slice(
     coworkRunnerSource.indexOf('private async requestPreciseLocationConsent'),
+    coworkRunnerSource.indexOf('private isInteractiveLocationSession'),
   );
   assert.match(gate, /mode === 'acceptEdits'/);
-  assert.match(gate, /mode === 'bypassPermissions'/);
   assert.match(gate, /activeSession\.autoApprove === true/);
   assert.match(gate, /'get_host_location'/);
+  // Full trust (the out-of-box mode since 2026-12-06) is granted — but only
+  // AFTER the bot-run check, so an autoApprove session never reaches it.
+  const unattendedCheck = gate.indexOf("if (mode === 'acceptEdits' || activeSession.autoApprove === true)");
+  const fullTrustGrant = gate.indexOf("if (mode === 'bypassPermissions')");
+  assert.ok(unattendedCheck !== -1, 'bot-run sessions fail closed to coarse');
+  assert.ok(fullTrustGrant > unattendedCheck, 'the bot-run check precedes the full-trust grant');
+  assert.match(gate.slice(fullTrustGrant), /return 'granted'/);
+  // The phone may be asked in owner-facing sessions regardless of mode.
+  assert.match(
+    coworkRunnerSource.slice(coworkRunnerSource.indexOf('private isInteractiveLocationSession')),
+    /return !\(mode === 'acceptEdits' \|\| activeSession\.autoApprove === true\);/,
+  );
 });
 
 test('runtime: a runner built with options.locationHost actually carries the host', async () => {

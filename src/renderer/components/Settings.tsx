@@ -24,10 +24,12 @@ import SecretInput from './ui/SecretInput';
 import { useTextInputContextMenu } from './ui/useTextInputContextMenu';
 import type {
   CoworkExecutionMode,
+  CoworkPermissionMode,
   CoworkSandboxProgress,
   CoworkSandboxStatus,
   CoworkSessionSummary,
 } from '../types/cowork';
+import { useConversationPermissionMode } from '../hooks/useConversationPermissionMode';
 import type { GroupTaskSummary } from '../types/groupTask';
 import { groupTaskService } from '../services/groupTaskService';
 import { effectiveMaxOutputForWindow, formatContextWindowSize, NEW_MODEL_DEFAULT_MAX_OUTPUT_TOKENS, parseContextWindowSizeInput } from '../utils/contextWindowSize';
@@ -432,6 +434,9 @@ const contextWindowClampHint = (raw: string): string | null => {
   return i18nService.t('contextWindowOutputClampHint').replace('{value}', formatContextWindowSize(effective));
 };
 
+/** Option order of the Settings > General permission-mode select (same as the composer chip). */
+const CONVERSATION_PERMISSION_MODES: CoworkPermissionMode[] = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
+
 const Settings: React.FC<SettingsProps> = ({
   onClose,
   initialTab,
@@ -447,6 +452,9 @@ const Settings: React.FC<SettingsProps> = ({
   const [language, setLanguage] = useState<LanguageType>(i18nService.getLanguage());
   const [autoLaunch, setAutoLaunchState] = useState(false);
   const [isUpdatingAutoLaunch, setIsUpdatingAutoLaunch] = useState(false);
+  // Global conversation permission mode: the same app_config value the home
+  // composer chip edits; the hook keeps both surfaces in step.
+  const [conversationPermissionMode, persistConversationPermissionMode] = useConversationPermissionMode();
   const [experimentalAutomation, setExperimentalAutomationState] = useState(true);
   const [isUpdatingExperimentalAutomation, setIsUpdatingExperimentalAutomation] = useState(false);
   const [liveStageEnabled, setLiveStageEnabled] = useState(false);
@@ -2375,6 +2383,49 @@ const Settings: React.FC<SettingsProps> = ({
                   ]}
                 />
               </div>
+            </div>
+
+            {/* Conversation permission mode — the global default every new
+                conversation starts with, scheduled tasks and bot-orchestrated
+                turns included (owner ruling 2026-12-06: full trust out of the
+                box, so an unattended task is never blocked on a dialog nobody
+                answers). */}
+            <div data-settings-permission-mode={conversationPermissionMode}>
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text">
+                    {i18nService.t('settingsConversationPermissionTitle')}
+                  </h4>
+                  <p className="mt-1 text-xs dark:text-claude-darkSecondaryText text-claude-secondaryText">
+                    {i18nService.t('settingsConversationPermissionDesc')}
+                  </p>
+                </div>
+                <div className="w-[180px] shrink-0">
+                  <ThemedSelect
+                    id="conversation-permission-mode"
+                    value={conversationPermissionMode}
+                    onChange={(value) => {
+                      const nextMode = value as CoworkPermissionMode;
+                      if (nextMode === conversationPermissionMode) return;
+                      persistConversationPermissionMode(nextMode)
+                        .then((persisted) => {
+                          if (!persisted) setError(i18nService.t('settingsConversationPermissionSaveFailed'));
+                        })
+                        .catch((err) => {
+                          console.error('Failed to update conversation permission mode:', err);
+                          setError(i18nService.t('settingsConversationPermissionSaveFailed'));
+                        });
+                    }}
+                    options={CONVERSATION_PERMISSION_MODES.map((mode) => ({
+                      value: mode,
+                      label: i18nService.t(`coworkPermissionMode_${mode}`),
+                    }))}
+                  />
+                </div>
+              </div>
+              <p className="mt-2 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
+                {i18nService.t(`coworkPermissionMode_${conversationPermissionMode}_desc`)}
+              </p>
             </div>
 
             {/* Auto-launch Section */}

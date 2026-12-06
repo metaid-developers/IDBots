@@ -79,6 +79,15 @@ Rules that follow from this:
 - Windows NSIS uninstall policy is to preserve user data (`electron-builder.json` -> `nsis.deleteAppDataOnUninstall=false`); do not flip this unless a release explicitly requires destructive uninstall behavior.
 - The team preference is `main` as the only long-lived shared branch. Temporary branches should be short-lived and deleted after merge.
 
+## Conversation Permission Mode (owner ruling 2026-12-06)
+
+- Full trust (`bypassPermissions`, 完全信任) is the out-of-box conversation permission mode — for new installs and for upgraded ones (the one-shot, kv-guarded `coworkStore.ensurePermissionModeDefault` migration moves the retired `'default'` value and the old-default session rows onto it; `'plan'` / `'acceptEdits'` can only be deliberate picks and are never overridden).
+- The single source of truth is `src/main/libs/coworkPermissionMode.ts` (`DEFAULT_COWORK_PERMISSION_MODE`); the renderer mirrors the constant in `src/renderer/types/cowork.ts` and a test pins the agreement. Never reintroduce a literal `'default'` fallback for a permission mode.
+- Every entry point that has no surface-specific reason to pick a mode must omit it: `coworkStore.createSession` resolves an omitted mode to the user's global setting (Settings > General > Conversation permission mode, `app_config.coworkPermissionMode`), so scheduled tasks, orchestrator turns, long-term tasks, A2A/group sessions and IM all follow one switch. Hardcoded modes exist only where a surface decided on purpose (Studio = full trust, study/surf = `acceptEdits`).
+- Under full trust, file deletion is the only authorization dialog, and it resolves as allow when nobody answers within 60s. Every other operational approval (browser/desktop automation, skill install, chain upload, precise location) is answered without a human, and `timeoutDefaultForToolApproval` is `'allow'` for every tool approval.
+- The value-movement gates (external transfer, asset actions, ME charge, payment card, goods/FT swaps and purchases, multisig signing) are NOT covered by that ruling: they keep `'deny'` on timeout plus `ownerOnly`. Do not relax them without an explicit owner ruling.
+- A structurally unattended session (`autoApprove`) never prompts: deletes are auto-decided by workspace scope, and external agent CLIs stay auto-denied in every mode.
+
 ## DSH Runtime Dependencies
 
 - `dsh-runtime/` is a nested pnpm package with its own `package.json` / `pnpm-lock.yaml` / `node_modules`; the root `pnpm install` only reinstalls it via `postinstall`, and a plain `git pull` or merge does NOT reinstall it.

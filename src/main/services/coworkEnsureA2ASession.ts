@@ -188,7 +188,9 @@ export function ensureCoworkA2ASession(
     normalized.peerGlobalMetaId,
     normalized.peerName,
     normalized.peerAvatar,
-    'default',
+    // No mode picked: the session inherits the user's global conversation
+    // permission mode (createSession resolves it).
+    undefined,
     null,
     null,
     null,

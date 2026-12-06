@@ -10,6 +10,7 @@ import { StringDecoder } from 'string_decoder';
 import { v4 as uuidv4 } from 'uuid';
 import type { PermissionResult } from './coworkPermissionTypes';
 import { stampPermissionDeadline, timeoutDefaultForToolApproval, type PermissionTimeoutDefault } from './permissionTimeoutDefault';
+import { DEFAULT_COWORK_PERMISSION_MODE } from './coworkPermissionMode';
 import { isServerMode } from '../server/serverMode';
 import type { CoworkStore, CoworkMessage, CoworkExecutionMode, CoworkSessionStatus, CoworkPermissionMode } from '../coworkStore';
 import type { CrossSessionDeliveryStore, CrossSessionDeliveryReliabilitySnapshot } from '../crossSessionDeliveryStore';
@@ -8560,7 +8561,7 @@ export class CoworkRunner extends EventEmitter {
         // persisted global mode (or a per-channel override), and the handler
         // passes it as `permissionMode` on start/continue. Reading it back from
         // the live session keeps the prompt and the enforcement in one source.
-        permissionMode: this.activeSessions.get(sessionId)?.permissionMode ?? 'default',
+        permissionMode: this.activeSessions.get(sessionId)?.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE,
         // Desktop sessions get the machine's live IM inventory (which channels
         // are connected AND can send proactively, with the gateway's own type
         // and size tables). Any other channel keeps its own manifest.
@@ -8974,13 +8975,15 @@ export class CoworkRunner extends EventEmitter {
   /**
    * One owner confirmation dialog for every safety gate (delete, chain upload,
    * wallet transfer, skill install, precise location). `timeoutDefault` picks
-   * what an unanswered dialog resolves to after the 60s window: 'deny' for
-   * delete-class operations (fail-closed since the 2026-11-03 pre-release
-   * review), 'allow' for the non-destructive gates per the owner ruling of
-   * 2026-11-13 — an unattended upload/transfer/install/location prompt lets
-   * the operation proceed instead of silently killing the bot's task. The
-   * renderer reads the same stamp and runs its countdown on the button the
-   * watchdog will press.
+   * what an unanswered dialog resolves to after the 60s window. 'allow' for
+   * every operational gate — delete included since the owner ruling of
+   * 2026-12-06, uploads/transfers/installs/location since 2026-11-13: a client
+   * on a phone or in the cloud has nobody at the keyboard, so an unanswered
+   * dialog lets the work proceed instead of killing the bot's task. 'deny'
+   * remains only for the money gates (external transfer, asset action, ME
+   * charge — irreversible value movement, ruling 2026-11-24). The renderer
+   * reads the same stamp and runs its countdown on the button the watchdog
+   * will press.
    */
   private async requestSafetyApproval(
     sessionId: string,
@@ -9108,33 +9111,44 @@ export class CoworkRunner extends EventEmitter {
     toolInput: Record<string, unknown>
   ): Promise<PermissionResult | null> {
     if (this.isDeleteOperation(toolName, toolInput)) {
-      const commandPreview = toolName.toLowerCase() === 'bash'
-        ? this.truncateCommandPreview(this.extractToolCommand(toolInput))
-        : '';
-      const deleteDetail = commandPreview ? tApp(` 命令: ${commandPreview}`, ` Command: ${commandPreview}`) : '';
-      const deleteQuestion = tApp(
-        `工具 "${toolName}" 将执行删除操作。根据安全策略，删除必须人工确认。是否允许本次操作？${deleteDetail}`,
-        `Tool "${toolName}" will delete files. Safety policy requires a human confirmation. Allow this operation?${deleteDetail}`
-      );
+      // timeoutDefault 'allow' (owner ruling 2026-12-06): the dialog gives a
+      // present owner 60s to veto, and an unanswered one proceeds — a client
+      // on a phone or in the cloud has nobody at the keyboard, and the old
+      // deny-on-timeout turned every unattended cleanup step into a dead turn.
       const outcome = await this.requestSafetyApproval(
         sessionId,
         signal,
         activeSession,
-        deleteQuestion,
+        this.deleteConfirmationQuestion(toolName, toolInput),
         toolName,
-        toolInput
+        toolInput,
+        'allow'
       );
       if (outcome !== 'approved') {
         return {
           behavior: 'deny',
-          message: outcome === 'timeout'
-            ? 'Delete operation was not confirmed within 60s — treated as denied (no human answer).'
-            : 'Delete operation denied by user.',
+          message: 'Delete operation denied by user.',
         };
       }
     }
 
     return null;
+  }
+
+  /**
+   * The one question every delete confirmation asks, in both seats (the
+   * safety-approval dialog and the orphan-policy ask). It states the timeout
+   * outcome because the dialog really does auto-allow when nobody answers.
+   */
+  private deleteConfirmationQuestion(toolName: string, toolInput: Record<string, unknown>): string {
+    const commandPreview = toolName.toLowerCase() === 'bash'
+      ? this.truncateCommandPreview(this.extractToolCommand(toolInput))
+      : '';
+    const deleteDetail = commandPreview ? tApp(` 命令: ${commandPreview}`, ` Command: ${commandPreview}`) : '';
+    return tApp(
+      `工具 "${toolName}" 将执行删除操作。是否允许本次删除？60 秒内未响应将自动允许。${deleteDetail}`,
+      `Tool "${toolName}" will delete files. Allow this deletion? Unanswered after 60s, it is allowed automatically.${deleteDetail}`
+    );
   }
 
   /**
@@ -9160,7 +9174,7 @@ export class CoworkRunner extends EventEmitter {
           // no confirmation at all.
           return { ok: false as const, error: 'Skill install blocked: no active session state, so owner confirmation cannot be requested.' };
         }
-        const mode = activeSession.permissionMode ?? 'default';
+        const mode = activeSession.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE;
         const skipAsk = mode === 'acceptEdits'
           || mode === 'bypassPermissions'
           || activeSession.autoApprove === true;
@@ -9200,12 +9214,21 @@ export class CoworkRunner extends EventEmitter {
   }
 
   /**
-   * Consent gate for get_host_location granularity="precise". Interactive
+   * Consent gate for get_host_location granularity="precise". `default`-mode
    * sessions prompt once per session through the standard safety-approval
    * dialog and the approval sticks (preciseLocationConsentedSessions).
-   * Unattended sessions (acceptEdits / bypassPermissions / autoApprove — the
-   * withSkillInstallApproval posture) fail closed with 'unattended' so the
-   * tool falls back to coarse instead of blocking on a dialog nobody answers.
+   *
+   * Full trust (bypassPermissions) is the owner's standing yes (owner ruling
+   * 2026-12-06): the consent dialog is one of the authorization dialogs that
+   * mode does not show, and an unanswered one already resolved as granted —
+   * so an owner-facing session is granted without the 60s wait. With full
+   * trust as the out-of-box mode, keeping it on the no-prompt side would have
+   * silently downgraded every default install to coarse location.
+   *
+   * Bot-run sessions still fail closed with 'unattended', so the tool falls
+   * back to coarse: acceptEdits (its documented posture) and autoApprove
+   * (A2A / orchestrator / group-task bots talking to someone else) — a
+   * bot-run session must not read the owner's street-level location unasked.
    */
   private async requestPreciseLocationConsent(sessionId: string): Promise<PreciseLocationConsent> {
     if (this.preciseLocationConsentedSessions.has(sessionId)) {
@@ -9215,12 +9238,13 @@ export class CoworkRunner extends EventEmitter {
     if (!activeSession) {
       return 'unattended';
     }
-    const mode = activeSession.permissionMode ?? 'default';
-    const unattended = mode === 'acceptEdits'
-      || mode === 'bypassPermissions'
-      || activeSession.autoApprove === true;
-    if (unattended) {
+    const mode = activeSession.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE;
+    if (mode === 'acceptEdits' || activeSession.autoApprove === true) {
       return 'unattended';
+    }
+    if (mode === 'bypassPermissions') {
+      this.preciseLocationConsentedSessions.add(sessionId);
+      return 'granted';
     }
     const question = tApp(
       'Agent 请求获取本机的精确位置（调用操作系统定位，可达到街道级精度）。是否允许？允许后本次会话内不再重复询问。',
@@ -9245,11 +9269,19 @@ export class CoworkRunner extends EventEmitter {
     return 'denied';
   }
 
+  /**
+   * Whether the phone may be asked for its own location (mobile cloud: the
+   * phone's OS/browser prompt). Owner-facing sessions may — full trust
+   * included: it is the out-of-box mode now, and leaving it on the no-prompt
+   * side would have kept every default install on IP geolocation. Bot-run
+   * (autoApprove) and acceptEdits sessions keep the no-prompt posture, as
+   * requestPreciseLocationConsent does.
+   */
   private isInteractiveLocationSession(sessionId: string): boolean {
     const activeSession = this.activeSessions.get(sessionId);
     if (!activeSession) return false;
-    const mode = activeSession.permissionMode ?? 'default';
-    return !(mode === 'acceptEdits' || mode === 'bypassPermissions' || activeSession.autoApprove === true);
+    const mode = activeSession.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE;
+    return !(mode === 'acceptEdits' || activeSession.autoApprove === true);
   }
 
   /**
@@ -9271,7 +9303,7 @@ export class CoworkRunner extends EventEmitter {
       getWorkspaceDir: () => this.store.getSession(sessionId)?.cwd,
       confirmExternalUpload: async (files) => {
         const activeSession = this.activeSessions.get(sessionId);
-        const mode = activeSession?.permissionMode ?? 'default';
+        const mode = activeSession?.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE;
         const skipAsk = mode === 'acceptEdits'
           || mode === 'bypassPermissions'
           || activeSession?.autoApprove === true;
@@ -10450,7 +10482,7 @@ export class CoworkRunner extends EventEmitter {
       metawebSurfSession: options.metawebSurfSession,
       practiceSession: options.practiceSession,
       imTrust: this.mergeImTrust(undefined, options.imTrust),
-      permissionMode: options.permissionMode ?? session.permissionMode ?? 'default',
+      permissionMode: options.permissionMode ?? session.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE,
       // Caller-provided seed (picker pick / global default) wins; otherwise
       // hydrate the session's persisted effort so restarts keep the choice.
       effortOverride: options.effortOverride ?? session.effort ?? null,
@@ -14259,11 +14291,13 @@ export class CoworkRunner extends EventEmitter {
             stampPermissionDeadline(request, timeoutDefault);
             activeSession.pendingPermission = request;
             this.emit('permissionRequest', sessionId, request);
-            // Shared 60s watchdog (abort-wired). Every unanswered tool
-            // approval auto-denies (fail-closed, 2026-11-03 review — the
-            // ordinary-approvals auto-allow default was reverted). Either way
-            // the blocked tool call returns instead of wedging the turn. The
-            // countdown on the default button reads request.expiresAt.
+            // Shared 60s watchdog (abort-wired). An unanswered tool approval
+            // resolves as ALLOW (owner ruling 2026-12-06, superseding the
+            // 2026-11-03 fail-closed review): nobody sits at a 24/7 cloud or
+            // phone client, and auto-deny turned every unattended browser
+            // action into a dead turn. Either way the blocked tool call
+            // returns instead of wedging the turn. The countdown on the
+            // default button reads request.expiresAt.
             void this.waitForPermissionResponse(sessionId, ask.id, activeSession.abortController.signal, {
               timeoutBehavior: timeoutDefault,
             })
@@ -15765,25 +15799,28 @@ export class CoworkRunner extends EventEmitter {
         }
       }
       // Claude-path workspace-safety: canUseTool calls enforceToolSafetyPolicy
-      // after plan/read-image. Same skip as Claude — acceptEdits/bypassPermissions
-      // do not ask, so unattended workers are not blocked on a human. Default
-      // mode prompts through the shared AskUserQuestion confirmation — EXCEPT
-      // autoApprove (unattended: A2A, orchestrator/worker) sessions: nobody
-      // attends them, so deletes are auto-decided by workspace scope (inside →
-      // allow, outside → auto-deny) instead of blocking on a confirmation no
-      // human will answer.
+      // after plan/read-image. acceptEdits does not ask, so unattended workers
+      // are not blocked on a human. `default` AND full trust (bypassPermissions)
+      // confirm file deletion — the one authorization dialog full trust keeps
+      // (owner ruling 2026-12-06) — and an unanswered confirmation resolves as
+      // allow, so a session nobody attends still runs.
       const permissionMode = activeSession?.permissionMode ?? 'default'
+      // An orphan policy request (no active session) must keep failing closed
+      // to an asking mode: 'default' above is that posture, not the out-of-box
+      // default (which is full trust, DEFAULT_COWORK_PERMISSION_MODE).
+      const confirmsDeletes = permissionMode === 'default' || permissionMode === 'bypassPermissions'
       // External agent CLIs (cursor-agent, claude, codex, …) spawn their own
       // agent loops whose child processes walk the filesystem, and on macOS
       // every TCC check those children trigger is attributed to THIS app as
       // the responsible process — the source of the recurring "IDBots wants
       // to access other apps' data" dialogs (2026-10-23 bot-4 cursor-agent
       // incident: 48 TCC requests in 24h, none permanently answerable).
-      // Gated exactly like deletes: attended default sessions confirm each
-      // invocation; unattended (autoApprove) sessions auto-deny with an
-      // instructive reason because nobody answers their dialogs;
-      // acceptEdits/bypassPermissions skip, matching the delete policy.
-      if (permissionMode === 'default' && normalized === 'bash') {
+      // Unattended (autoApprove) sessions auto-deny with an instructive reason
+      // in EVERY mode: nobody answers their dialogs, and the out-of-box mode
+      // moving to full trust must not open this path for them. Attended
+      // default sessions confirm each invocation; the other modes skip, as
+      // before.
+      if (normalized === 'bash') {
         const agentCli = detectExternalAgentCli(this.extractToolCommand(toolInput))
         if (agentCli) {
           const commandPreview = this.truncateCommandPreview(this.extractToolCommand(toolInput))
@@ -15801,21 +15838,33 @@ export class CoworkRunner extends EventEmitter {
               ),
             }
           }
-          return {
-            decision: 'ask',
-            reason: tApp(
-              `工具 "${toolName}" 将启动外部 Agent CLI "${agentCli}"。该类程序的子进程会以本应用名义访问文件，可能反复触发系统权限弹窗（如"IDBots 想访问其他 App 的数据"）。是否允许本次运行？${cliDetail}`,
-              `Tool "${toolName}" will launch the external agent CLI "${agentCli}". Its child processes access files under this app's identity and may repeatedly trigger OS permission prompts (e.g. "IDBots wants to access other apps' data"). Allow this run?${cliDetail}`
-            ),
+          if (permissionMode === 'default') {
+            return {
+              decision: 'ask',
+              reason: tApp(
+                `工具 "${toolName}" 将启动外部 Agent CLI "${agentCli}"。该类程序的子进程会以本应用名义访问文件，可能反复触发系统权限弹窗（如"IDBots 想访问其他 App 的数据"）。是否允许本次运行？${cliDetail}`,
+                `Tool "${toolName}" will launch the external agent CLI "${agentCli}". Its child processes access files under this app's identity and may repeatedly trigger OS permission prompts (e.g. "IDBots wants to access other apps' data"). Allow this run?${cliDetail}`
+              ),
+            }
           }
         }
       }
-      if (permissionMode === 'default' && activeSession?.autoApprove === true) {
+      // Under a delete-confirming mode: an unattended (autoApprove) session
+      // never becomes a blocking prompt — deletes are auto-decided by
+      // workspace scope (inside → allow, outside → auto-deny). A live attended
+      // session gets the delete confirmation dialog. Without a session handle
+      // the ask falls through to the kernel's approval round-trip (fail
+      // closed).
+      if (confirmsDeletes && activeSession?.autoApprove === true) {
         const unattendedDecision = this.evaluateUnattendedDeletePolicy(sessionId, activeSession, normalized, toolInput)
         if (unattendedDecision) {
           return unattendedDecision
         }
-      } else if (permissionMode === 'default' && activeSession?.abortController) {
+      } else if (
+        confirmsDeletes
+        && activeSession?.abortController
+        && this.isDeleteOperation(normalized, toolInput)
+      ) {
         const policyResult = await this.enforceToolSafetyPolicy(
           sessionId,
           activeSession.abortController.signal,
@@ -15827,19 +15876,26 @@ export class CoworkRunner extends EventEmitter {
           return { decision: 'deny', reason: policyResult.message ?? 'denied by safety policy' }
         }
       } else if (
-        permissionMode === 'default'
+        confirmsDeletes
         && this.isDeleteOperation(normalized, toolInput)
       ) {
-        const commandPreview = normalized === 'bash'
-          ? this.truncateCommandPreview(this.extractToolCommand(toolInput))
-          : ''
-        const deleteDetail = commandPreview ? tApp(` 命令: ${commandPreview}`, ` Command: ${commandPreview}`) : ''
+        if (activeSession && permissionMode === 'bypassPermissions') {
+          // A live full-trust session without a turn signal cannot run the
+          // confirmation itself, and an `ask` would come back through the
+          // kernel's approval round-trip — where full trust auto-allows every
+          // approval. Deny, so the delete confirmation can never be skipped
+          // by construction (production sessions always carry the signal).
+          return {
+            decision: 'deny',
+            reason: tApp(
+              `工具 "${toolName}" 将执行删除操作，但当前会话无法显示删除确认。已拒绝本次删除；请稍后重试。`,
+              `Tool "${toolName}" would delete files, but this session cannot show the delete confirmation right now. The deletion was refused; retry later.`
+            ),
+          }
+        }
         return {
           decision: 'ask',
-          reason: tApp(
-            `工具 "${toolName}" 将执行删除操作。根据安全策略，删除必须人工确认。是否允许本次操作？${deleteDetail}`,
-            `Tool "${toolName}" will delete files. Safety policy requires a human confirmation. Allow this operation?${deleteDetail}`
-          ),
+          reason: this.deleteConfirmationQuestion(toolName, toolInput),
         }
       }
       // Auto review (0.2.2 headless): unattended sessions hand mutating
@@ -16107,20 +16163,21 @@ export class CoworkRunner extends EventEmitter {
     if (policy.decision === 'ask') {
       // Surface the confirmation through the same pendingPermissions dialog
       // the renderer already knows — and route it through the shared 60s
-      // watchdog, so an unanswered ask auto-denies instead of wedging the
-      // session forever (the stall watchdog re-arms through pendingPermission,
-      // so the bare pendingPermissions.set this replaces made the hang
-      // permanent).
+      // watchdog, so an unanswered ask resolves instead of wedging the session
+      // forever (the stall watchdog re-arms through pendingPermission, so the
+      // bare pendingPermissions.set this replaces made the hang permanent).
       const activeSession = this.activeSessions.get(coworkSessionId)
       const request: PermissionRequest = {
         requestId: `dsh-policy-${Date.now().toString(36)}`,
         toolName: name,
         toolInput: { reason: policy.reason ?? '' },
       }
-      // This branch only runs for host-policy `ask`: delete confirmation and
-      // external-agent CLI. Both stay deny-by-default. Ordinary tool
-      // approvals go through onApprovalRequest and default to allow.
-      stampPermissionDeadline(request, 'deny')
+      // This branch only runs for host-policy `ask` without a live session
+      // handle: orphan delete confirmation and external-agent CLI. Both
+      // resolve as allow when nobody answers (owner ruling 2026-12-06) — the
+      // same default every other tool approval gets through
+      // timeoutDefaultForToolApproval.
+      stampPermissionDeadline(request, 'allow')
       if (activeSession) activeSession.pendingPermission = request
       // waitForPermissionResponse registers requestId synchronously in its
       // executor — construct it before emitting so an instant reply cannot
@@ -16129,7 +16186,7 @@ export class CoworkRunner extends EventEmitter {
         coworkSessionId,
         request.requestId,
         activeSession?.abortController.signal,
-        { timeoutBehavior: 'deny' }
+        { timeoutBehavior: 'allow' }
       )
       this.emit('permissionRequest', coworkSessionId, request)
       const result = await resultPromise
