@@ -484,3 +484,33 @@ test('A2A display window skips a hidden error flood and keeps visible conversati
     cleanup();
   }
 });
+
+test('A2A display window keeps at most one trailing [NO_REPLY] sentinel for the footer notice', async () => {
+  const { db, cleanup } = await createSqliteStore();
+  try {
+    const store = createCoworkStore(db);
+    const session = store.createSession('silent tail A2A', '/tmp/a2a', '', 'local', [], 1, 'a2a');
+    store.addMessage(session.id, {
+      type: 'user',
+      content: 'closing reconciliation summary',
+      metadata: { sourceChannel: 'metaweb_private', direction: 'incoming', txid: '1'.repeat(64) },
+    });
+    store.addMessage(session.id, {
+      type: 'assistant',
+      content: '[NO_REPLY]',
+      metadata: { sourceChannel: 'metaweb_private', privateChatNoReply: true },
+    });
+    store.addMessage(session.id, {
+      type: 'assistant',
+      content: '[NO_REPLY]',
+      metadata: { sourceChannel: 'metaweb_private', privateChatNoReply: true },
+    });
+
+    const view = store.getSessionView(session.id, 20);
+    const contents = view?.messages.map((message) => message.content) ?? [];
+    assert.equal(contents.includes('closing reconciliation summary'), true);
+    assert.equal(contents.filter((content) => content === '[NO_REPLY]').length, 1);
+  } finally {
+    cleanup();
+  }
+});

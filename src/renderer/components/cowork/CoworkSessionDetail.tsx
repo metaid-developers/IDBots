@@ -66,6 +66,7 @@ import {
 } from '../chat/tokenCardSyntax';
 import { drawTurnAckPhrase, findTailTurnAck } from './turnAckPhrases';
 import { shouldHideA2AInternalMessage, lastA2AErrorDetail } from './a2aInternalMessageFilter';
+import { hasTrailingA2ANoReply } from './a2aInternalMessageFilter';
 import { anchorPrivateChatWaitNoticesBeforeReplies } from '../../utils/privateChatWaitNoticeOrder';
 import {
   getTodoListSummaryText,
@@ -2886,6 +2887,11 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
   const a2aSessionErrorDetail = useMemo(() => (
     isA2ASession ? lastA2AErrorDetail(currentSession?.messages ?? []) : null
   ), [isA2ASession, currentSession?.messages]);
+  const a2aTrailingNoReply = useMemo(() => (
+    isPrivateA2ASession
+      ? hasTrailingA2ANoReply(currentSession?.messages ?? [], { chainBackedConversation: true })
+      : false
+  ), [isPrivateA2ASession, currentSession?.messages]);
   const [isClearingA2AError, setIsClearingA2AError] = useState(false);
   const handleDismissA2AErrorBanner = useCallback(async () => {
     if (!currentSession || isClearingA2AError) return;
@@ -5275,6 +5281,25 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
               <InformationCircleIcon className="h-4 w-4 mt-0.5 text-amber-500 shrink-0" />
               <span className="text-xs leading-4 text-amber-700 dark:text-amber-300">
                 {i18nService.t('coworkA2AAutoReplySuppressedBanner')}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isPrivateA2ASession
+        && !a2aAutoReplySuppressed
+        && !isA2AConversationEnded
+        && currentSession.status !== 'error'
+        && currentSession.status !== 'running'
+        && !isStreaming
+        && a2aTrailingNoReply && (
+        <div className="px-4 pb-2 shrink-0">
+          <div className="max-w-[clamp(680px,64%,920px)] mx-auto">
+            <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800">
+              <InformationCircleIcon className="h-4 w-4 mt-0.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              <span className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+                {i18nService.t('coworkA2ATrailingNoReplyBanner')}
               </span>
             </div>
           </div>

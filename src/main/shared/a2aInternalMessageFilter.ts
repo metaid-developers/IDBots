@@ -122,6 +122,26 @@ export type A2AHideContext = {
  * and failed-delivery retries) stay visible. Order-flow messages keep their
  * traceability regardless of txid presence.
  */
+/**
+ * Owner-facing local notices that never broadcast on-chain (so they carry no
+ * txid and often use `type: 'system'`) but explain important state to the
+ * owner inside the A2A transcript: friend-action authorization trail, brain
+ * / auto-reply suppression notices, owed-reply give-up notices, end-of-chat
+ * markers, OpenTeam invite accept/decline outcomes, and failed-delivery
+ * bubbles that need attention or retry.
+ */
+export const isA2AOwnerVisibleLocalNotice = (message: A2AFilterableMessage): boolean => {
+  const metadata = readMetadata(message);
+  return (
+    metadata.privateChatFriendNotice === true
+    || metadata.privateChatBrainNotice === true
+    || metadata.privateChatOwedReplyGaveUp === true
+    || metadata.a2aConversationEndSystemNotice === true
+    || metadata.openTeamInviteOutcome === true
+    || metadata.privateChatDeliveryStatus === 'failed'
+  );
+};
+
 export const shouldHideA2AInternalMessage = (
   message: A2AFilterableMessage,
   context?: A2AHideContext,
@@ -129,19 +149,55 @@ export const shouldHideA2AInternalMessage = (
   if (isA2AOrderRelatedMessage(message)) return false;
   if (message.type === 'tool_use' || message.type === 'tool_result') return true;
   const metadata = readMetadata(message);
-  // Owner-facing friend-action notices (invite pending / approved / denied /
-  // write result) stay visible like the end-of-conversation marker: the
-  // authorization trail must be readable even though nothing went on-chain.
-  if (metadata.privateChatFriendNotice === true) return false;
-  if (message.type === 'system') return true;
   if (metadata.isThinking === true) return true;
   if (metadata.privateChatNoReply === true) return true;
+  // Owner-facing local notices (friend-action trail, OpenTeam invite outcome,
+  // auto-reply/brain notices, end-of-conversation marker, failed delivery)
+  // stay visible in chain-backed conversations even though they have no txid.
+  if (isA2AOwnerVisibleLocalNotice(message)) return false;
+  if (message.type === 'system') return true;
   if (
     context?.chainBackedConversation === true
     && message.type === 'assistant'
     && !resolveA2AMessageTxid(message)
   ) {
     return true;
+  }
+  return false;
+};
+
+/** Sentinel marker persisted when the local bot read a peer message and chose `[NO_REPLY]`. */
+export const isA2ANoReplyMessage = (message: A2AFilterableMessage): boolean => (
+  readMetadata(message).privateChatNoReply === true
+);
+
+/**
+ * True when the latest visible message in an A2A private chat is an incoming
+ * peer message followed by a hidden `[NO_REPLY]` sentinel (meaning the local
+ * bot processed the message and deliberately stayed silent). Powers a subtle
+ * status notice above the guidance bar so silent closing turns do not look
+ * dropped or stuck.
+ */
+export const hasTrailingA2ANoReply = (
+  messages: Array<A2AFilterableMessage>,
+  context?: A2AHideContext,
+): boolean => {
+  let sawNoReply = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message) continue;
+    if (isA2ANoReplyMessage(message)) {
+      sawNoReply = true;
+      continue;
+    }
+    if (shouldHideA2AInternalMessage(message, context)) {
+      continue;
+    }
+    if (!sawNoReply) return false;
+    const metadata = readMetadata(message);
+    if (metadata.direction === 'incoming') return true;
+    if (metadata.direction === 'outgoing') return false;
+    return message.type === 'user';
   }
   return false;
 };

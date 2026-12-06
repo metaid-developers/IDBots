@@ -356,3 +356,53 @@ test('executeA2AGuidanceRestart uses plain chat only when no chat skills or sess
   assert.equal(res.replyText, '你好，我们继续聊吧。');
   assert.match(seenPrompts[0], /do NOT have tools in this restart turn/i);
 });
+
+test('buildA2AGuidanceRestartPrompt filters internal bubbles, attributes assistant turns to localName, and surfaces latest context + guidance in skill-turn userPrompt', () => {
+  const prompts = buildA2AGuidanceRestartPrompt({
+    localName: 'AI_Sunny',
+    peerName: '阿卫',
+    guidance: '加入一下',
+    skillsPrompt: '<available_skills><skill><id>group-chat</id></skill></available_skills>',
+    canExecuteTools: true,
+    messages: [
+      { id: '1', type: 'user', content: '之前聊过的新手教程', timestamp: 1, metadata: { direction: 'incoming' } },
+      { id: '2', type: 'assistant', content: '好的，我记下了。', timestamp: 2, metadata: {} },
+      { id: '3', type: 'assistant', content: '内部思考：要不要回复呢', timestamp: 3, metadata: { isThinking: true } },
+      { id: '4', type: 'assistant', content: '[NO_REPLY]', timestamp: 4, metadata: { privateChatNoReply: true } },
+      { id: '5', type: 'assistant', content: 'Host wake check', timestamp: 5, metadata: { privateChatWakeNotice: true } },
+      { id: '6', type: 'system', content: 'Error: transient timeout', timestamp: 6, metadata: { error: 'transient timeout' } },
+      {
+        id: '7',
+        type: 'user',
+        content: '[OpenTeam Invite] 阿卫 invites AI_Sunny to join the group task "测试群".\nGroup: 15b91a91i0',
+        timestamp: 7,
+        metadata: { direction: 'incoming', openTeamInvite: true },
+      },
+      {
+        id: '8',
+        type: 'system',
+        content: '[OpenTeam] AI_Sunny declined the invite to "测试群" (remote collaboration is disabled in bot settings).',
+        timestamp: 8,
+        metadata: { openTeamInviteOutcome: true },
+      },
+    ],
+  });
+
+  // Internal reasoning, [NO_REPLY], wake notice, and generic system errors must not pollute context.
+  assert.doesNotMatch(prompts.systemPrompt, /内部思考/);
+  assert.doesNotMatch(prompts.systemPrompt, /\[NO_REPLY\]/);
+  assert.doesNotMatch(prompts.systemPrompt, /Host wake check/);
+  assert.doesNotMatch(prompts.systemPrompt, /transient timeout/);
+
+  // Assistant messages without explicit metadata.direction belong to localName, not peerName.
+  assert.match(prompts.systemPrompt, /AI_Sunny: 好的，我记下了。/);
+  assert.doesNotMatch(prompts.systemPrompt, /阿卫: 好的，我记下了。/);
+
+  // OpenTeam invite and its outcome are surfaced directly in the active turn's userPrompt alongside guidance.
+  assert.match(prompts.userPrompt, /<recent_a2a_messages>/);
+  assert.match(prompts.userPrompt, /\[OpenTeam Invite\]/);
+  assert.match(prompts.userPrompt, /Group: 15b91a91i0/);
+  assert.match(prompts.userPrompt, /OpenTeam Status: \[OpenTeam\] AI_Sunny declined/);
+  assert.match(prompts.userPrompt, /<operator_guidance>\n加入一下\n<\/operator_guidance>/);
+  assert.match(prompts.userPrompt, /Never repeat the guidance verbatim/i);
+});

@@ -28,7 +28,10 @@ const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
 const {
   buildOpenTeamInviteDisplayText,
+  buildOpenTeamInviteOutcomeDisplayText,
+  buildPrivateChatTurnUserMessage,
   recordOpenTeamInviteA2ADisplay,
+  recordOpenTeamInviteOutcomeA2ADisplay,
 } = require('../dist-electron/main/services/privateChatDaemon.js');
 
 Module._load = originalLoad;
@@ -215,4 +218,97 @@ test('no sender globalMetaId -> nothing recorded', async () => {
   });
   assert.equal(result, null);
   assert.equal(coworkStore.listSessions({ metabotId: 7 }).length, 0, 'no session created');
+});
+
+test('buildOpenTeamInviteOutcomeDisplayText formats accepted and declined invite outcomes clearly', () => {
+  const accepted = buildOpenTeamInviteOutcomeDisplayText(invitePayload(), 'AI_Sunny', {
+    action: 'accepted',
+    reason: '',
+    joinedPinId: `${'c'.repeat(64)}i0`,
+  });
+  assert.ok(accepted.includes('[OpenTeam] AI_Sunny accepted the invite to "External Task"'));
+  assert.ok(accepted.includes(GROUP_ID));
+
+  const declined = buildOpenTeamInviteOutcomeDisplayText(invitePayload(), 'AI_Sunny', {
+    action: 'declined',
+    reason: 'remote_collab_disabled',
+    joinedPinId: null,
+  });
+  assert.ok(declined.includes('[OpenTeam] AI_Sunny declined the invite to "External Task"'));
+  assert.ok(declined.includes('remote collaboration is disabled'));
+});
+
+test('recordOpenTeamInviteOutcomeA2ADisplay records an owner-visible system notice once per invite and skips duplicates/skipped', async () => {
+  const tempDir = makeTempDir();
+  const store = await SqliteStore.create(tempDir);
+  try {
+    const db = store.getDatabase();
+    insertMetabot(db, guestBot);
+    const coworkStore = new CoworkStore(db, () => {});
+    const rendered = [];
+
+    const skipped = recordOpenTeamInviteOutcomeA2ADisplay({
+      coworkStore,
+      metabot: guestBot,
+      invite: invitePayload(),
+      outcome: { action: 'skipped', reason: 'duplicate_invite', joinedPinId: null, replyPinId: null },
+      senderGlobalMetaId: INVITER_GMID,
+      envelopePinId: INVITE_ID,
+    });
+    assert.equal(skipped, null);
+
+    const first = recordOpenTeamInviteOutcomeA2ADisplay({
+      coworkStore,
+      metabot: guestBot,
+      invite: invitePayload(),
+      outcome: { action: 'declined', reason: 'remote_collab_disabled', joinedPinId: null, replyPinId: `${'d'.repeat(64)}i0` },
+      senderGlobalMetaId: INVITER_GMID,
+      senderName: 'Twin Bot',
+      envelopePinId: INVITE_ID,
+      emitToRenderer: (channel, data) => rendered.push({ channel, data }),
+    });
+    assert.ok(first);
+    assert.equal(first.duplicate, false);
+    assert.equal(first.message?.type, 'system');
+    assert.equal(first.message?.metadata?.openTeamInviteOutcome, true);
+    assert.equal(first.message?.metadata?.openTeamInviteAction, 'declined');
+    assert.equal(first.message?.metadata?.openTeamInviteReason, 'remote_collab_disabled');
+    assert.equal(rendered.length, 1);
+
+    const dup = recordOpenTeamInviteOutcomeA2ADisplay({
+      coworkStore,
+      metabot: guestBot,
+      invite: invitePayload(),
+      outcome: { action: 'declined', reason: 'remote_collab_disabled', joinedPinId: null, replyPinId: `${'d'.repeat(64)}i0` },
+      senderGlobalMetaId: INVITER_GMID,
+      envelopePinId: INVITE_ID,
+    });
+    assert.equal(dup?.duplicate, true);
+    const session = coworkStore.getSession(first.sessionId);
+    assert.equal(session.messages.filter((m) => m.metadata?.openTeamInviteOutcome === true).length, 1);
+  } finally {
+    try { store.close(); } catch { /* ignore */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('buildPrivateChatTurnUserMessage includes unread OpenTeam invite outcome notices and treats guided restarts as boundaries', () => {
+  const prompt = buildPrivateChatTurnUserMessage({
+    localBotName: 'AI_Sunny',
+    peerName: '阿卫',
+    currentInboundMessageId: 'm-latest',
+    plaintext: '你看到刚才的邀请了吗？',
+    sessionMessages: [
+      { id: 'm-old', type: 'user', content: '很早以前的教程', timestamp: 1, metadata: { sourceChannel: 'metaweb_private', direction: 'incoming' } },
+      { id: 'm-restart', type: 'assistant', content: '之前的引导回复', timestamp: 2, metadata: { sourceChannel: 'metaweb_private', direction: 'outgoing', a2aConversationRestarted: true } },
+      { id: 'm-inv', type: 'user', content: '[OpenTeam Invite] 阿卫 invites AI_Sunny...', timestamp: 3, metadata: { sourceChannel: 'metaweb_private', direction: 'incoming', openTeamInvite: true } },
+      { id: 'm-out', type: 'system', content: '[OpenTeam] AI_Sunny accepted the invite to "External Task" and joined group g1.', timestamp: 4, metadata: { sourceChannel: 'metaweb_private', openTeamInviteOutcome: true } },
+      { id: 'm-latest', type: 'user', content: '你看到刚才的邀请了吗？', timestamp: 5, metadata: { sourceChannel: 'metaweb_private', direction: 'incoming' } },
+    ],
+  });
+
+  assert.doesNotMatch(prompt, /很早以前的教程/);
+  assert.match(prompt, /\[OpenTeam Invite\]/);
+  assert.match(prompt, /\[OpenTeam Status\]: \[OpenTeam\] AI_Sunny accepted/);
+  assert.match(prompt, /<latest_peer_message>\n你看到刚才的邀请了吗？\n<\/latest_peer_message>/);
 });
