@@ -10,6 +10,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     static volatile AppUpdateManager appUpdateManager;
+    private NativeFullscreenHost fullscreenHost;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -46,6 +47,15 @@ public class MainActivity extends BridgeActivity {
     protected void load() {
         super.load();
         installNativeWebViewClient(bridge);
+        if (fullscreenHost == null) {
+            fullscreenHost = new NativeFullscreenHost(this);
+            fullscreenHost.install();
+        }
+        installNativeWebChromeClient(bridge, fullscreenHost);
+    }
+
+    NativeFullscreenHost getFullscreenHost() {
+        return fullscreenHost;
     }
 
     private void createNotificationChannels() {
@@ -64,5 +74,11 @@ public class MainActivity extends BridgeActivity {
     static void installNativeWebViewClient(Bridge bridge) {
         if (bridge == null) return;
         bridge.setWebViewClient(new NativeShellWebViewClient(bridge));
+    }
+
+    /** Capacitor's stock chrome client refuses every fullscreen view; swap in the one that shows it. */
+    static void installNativeWebChromeClient(Bridge bridge, NativeFullscreenHost host) {
+        if (bridge == null || host == null) return;
+        bridge.getWebView().setWebChromeClient(new NativeShellWebChromeClient(bridge, host));
     }
 }

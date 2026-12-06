@@ -73,6 +73,7 @@ test('Android installs the versioned bridge at document start on the exact origi
     pushNotifications: false,
     haptics: false,
     location: false,
+    videoFullscreen: false,
   });
 });
 
@@ -99,11 +100,35 @@ test('push registration returns only the token and taps expose only a bounded ev
   assert.equal(window.location.href, undefined);
 });
 
-test('iOS reports its own platform and no Android back capability', () => {
+test('iOS reports its own platform and no Android back capability', async () => {
   const window = bootstrap('https://app.idbots.world', 'ios', 'https://app.idbots.world');
   assert.equal(window.idbotsNative.bootstrap.platform, 'ios');
   assert.equal(window.idbotsNative.getCapabilities().backButton, false);
   assert.equal(window.idbotsNative.getCapabilities().externalUrls, true);
+  // WKWebView presents video fullscreen itself: no shell method is needed.
+  assert.equal(window.idbotsNative.getCapabilities().videoFullscreen, true);
+  assert.equal(await window.idbotsNative.prepareVideoFullscreen('landscape'), false);
+});
+
+test('video fullscreen capability needs the shell host, and the orientation hint is normalized', async () => {
+  const window = bootstrap('https://staging.idbots.world');
+  // An Android shell predating the fullscreen build: no capability, hint reports "not handed over".
+  assert.equal(window.idbotsNative.getCapabilities().videoFullscreen, false);
+  assert.equal(await window.idbotsNative.prepareVideoFullscreen('landscape'), false);
+
+  const hints = [];
+  window.Capacitor.Plugins.NativeCapabilities = {
+    async prepareVideoFullscreen({ orientation }) {
+      hints.push(orientation);
+      return { prepared: orientation !== 'portrait' };
+    },
+  };
+  assert.equal(window.idbotsNative.getCapabilities().videoFullscreen, true);
+  assert.equal(await window.idbotsNative.prepareVideoFullscreen('landscape'), true);
+  assert.equal(await window.idbotsNative.prepareVideoFullscreen('portrait'), false, 'the bridge reports the native answer');
+  // Anything but landscape/portrait is handed over as auto: keep the current orientation.
+  assert.equal(await window.idbotsNative.prepareVideoFullscreen('upside-down'), true);
+  assert.deepEqual(hints, ['landscape', 'portrait', 'auto']);
 });
 
 test('an external page never receives the privileged native surface', () => {
@@ -239,6 +264,7 @@ test('NS2 capabilities convert native files in order and preserve share and secu
     pushNotifications: false,
     haptics: false,
     location: false,
+    videoFullscreen: false,
   });
   const files = await window.idbotsNative.pickFiles(true);
   assert.deepEqual(Array.from(files, (file) => file.name), ['first.txt', 'second.txt']);

@@ -527,6 +527,26 @@ public class NativeCapabilitiesPlugin extends Plugin {
         });
     }
 
+    /**
+     * Orientation hint for the fullscreen the page is about to request. Only
+     * writes two volatile fields, so it is safe off the main thread and never
+     * blocks the page's user-activation window. {@code prepared} is false when
+     * this build has no fullscreen host to apply the hint to.
+     */
+    @PluginMethod
+    public void prepareVideoFullscreen(PluginCall call) {
+        String orientation = call.getString("orientation", "auto");
+        boolean prepared = false;
+        if (getActivity() instanceof MainActivity) {
+            NativeFullscreenHost host = ((MainActivity) getActivity()).getFullscreenHost();
+            if (host != null) {
+                host.prepare(orientation);
+                prepared = true;
+            }
+        }
+        call.resolve((JSObject) new JSObject().put("prepared", prepared));
+    }
+
     @PluginMethod
     public void getLocationPermission(PluginCall call) {
         if (hasAnyLocationPermission()) {
