@@ -117,13 +117,15 @@ function buildHarness({
       release: record('release'),
       pay: record('pay'),
       listFreezes: record('listFreezes'),
+      setPricing: record('setPricing'),
+      getPricing: record('getPricing'),
       ...controlOverrides.control,
     },
     sessionId: 's-gate',
     resolveMetabotId: () => 15,
     ...(confirmationDeps ? { confirmation: confirmationDeps } : {}),
   });
-  assert.equal(tools.length, 1);
+  assert.equal(tools.length, 2, 'me_charge + me_set_pricing (S8) ride the same module');
   return {
     invoke: handlers.get('me_charge'),
     calls,

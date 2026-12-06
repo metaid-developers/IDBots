@@ -68,6 +68,9 @@ export type MeApiStage =
   | 'release'
   | 'pay'
   | 'freezes'
+  // S8 supplier pricing (meChargeService): read / publish one service price.
+  | 'get_pricing'
+  | 'set_pricing'
   // mobile invite center, bootstrap trial claim, and weekly quota refill.
   | 'invite_status'
   | 'invite_generate'

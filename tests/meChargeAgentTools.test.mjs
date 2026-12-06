@@ -41,6 +41,8 @@ function buildHarness(controlOverrides = {}) {
     release: record('release'),
     pay: record('pay'),
     listFreezes: record('listFreezes'),
+    setPricing: record('setPricing'),
+    getPricing: record('getPricing'),
     ...(controlOverrides.fetchItemInfo ? { fetchItemInfo: controlOverrides.fetchItemInfo } : {}),
     ...(controlOverrides.listFreezes ? { listFreezes: controlOverrides.listFreezes } : {}),
     ...(controlOverrides.balance ? { balance: controlOverrides.balance } : {}),
@@ -56,7 +58,7 @@ function buildHarness(controlOverrides = {}) {
     // covered by tests/meChargeConfirmationGate.test.mjs.
     confirmation: { isRequired: () => false, confirm: async () => true },
   });
-  assert.equal(tools.length, 1);
+  assert.equal(tools.length, 2, 'me_charge + me_set_pricing (S8 supplier pricing) ride the same module');
   return { handlers, calls, invoke: handlers.get('me_charge') };
 }
 
@@ -282,7 +284,7 @@ test('a session without a resolvable MetaBot gets a clear refusal', async () => 
     sessionId: 's-missing',
     resolveMetabotId: () => undefined,
   });
-  assert.equal(tools.length, 1);
+  assert.equal(tools.length, 2, 'me_charge + me_set_pricing (S8 supplier pricing) ride the same module');
   const result = await handler({ action: 'status' });
   assert.equal(result.isError, true);
   assert.match(textOf(result), /could not determine which MetaBot owns this session/);
@@ -307,4 +309,71 @@ test('pay sends the atomic leg with order_id as the idempotency key', async () =
     reason: 'paid consultation',
   });
   assert.match(textOf(result), /entryId entry-pay/);
+});
+
+// ---------------------------------------------------------------------------
+// me_set_pricing (S8 supplier pricing)
+// ---------------------------------------------------------------------------
+
+test('me_set_pricing set publishes service_key/price_me as integer milliME', async () => {
+  const { handlers, calls } = buildHarness({
+    setPricing: async () => ({ identityAddress: OWN, serviceKey: 'paid_chat', priceMilli: 2500, currencyNote: 'ME', updateTime: 1765000000000 }),
+  });
+  const invoke = handlers.get('me_set_pricing');
+  const result = await invoke({ action: 'set', service_key: 'paid_chat', price_me: 2.5 });
+  assert.equal(result.isError, undefined);
+  const call = calls.find((c) => c.name === 'setPricing');
+  assert.deepEqual(call.input, { metabotId: 15, serviceKey: 'paid_chat', priceMilli: 2500 });
+  assert.match(textOf(result), /2\.5 ME/);
+  assert.match(textOf(result), /priceMilli 2500/);
+});
+
+test('me_set_pricing set with price_me=0 answers the delist-unsupported notice and never calls the control', async () => {
+  const { handlers, calls } = buildHarness();
+  const invoke = handlers.get('me_set_pricing');
+  const result = await invoke({ action: 'set', service_key: 'paid_chat', price_me: 0 });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /no delist operation/);
+  assert.match(textOf(result), /INVALID_AMOUNT/);
+  assert.equal(calls.filter((c) => c.name === 'setPricing').length, 0, 'price 0 is never sent to the server');
+});
+
+test('me_set_pricing set refuses a fractional sub-milli price and a missing service key', async () => {
+  const { handlers, calls } = buildHarness();
+  const invoke = handlers.get('me_set_pricing');
+  const fractional = await invoke({ action: 'set', service_key: 'paid_chat', price_me: 1.0001 });
+  assert.equal(fractional.isError, true);
+  assert.match(textOf(fractional), /3 decimals/);
+  const noKey = await invoke({ action: 'set', price_me: 1 });
+  assert.equal(noKey.isError, true);
+  assert.match(textOf(noKey), /service_key is required/);
+  const noPrice = await invoke({ action: 'set', service_key: 'paid_chat' });
+  assert.equal(noPrice.isError, true);
+  assert.match(textOf(noPrice), /price_me is required/);
+  assert.equal(calls.filter((c) => c.name === 'setPricing').length, 0);
+});
+
+test('me_set_pricing get reads a provider row by MVC address', async () => {
+  const { handlers, calls } = buildHarness({
+    getPricing: async () => ({ identityAddress: PAYEE, serviceKey: 'paid_chat', priceMilli: 3000, currencyNote: 'ME', updateTime: 1765000000000 }),
+  });
+  const invoke = handlers.get('me_set_pricing');
+  const result = await invoke({ action: 'get', service_key: 'paid_chat', identity_address: PAYEE });
+  assert.equal(result.isError, undefined);
+  const call = calls.find((c) => c.name === 'getPricing');
+  assert.deepEqual(call.input, { metabotId: 15, providerAddress: PAYEE, serviceKey: 'paid_chat' });
+  assert.match(textOf(result), /3 ME/);
+  assert.match(textOf(result), /freeze this amount/);
+});
+
+test('me_set_pricing get refuses a missing provider address and a missing service key', async () => {
+  const { handlers, calls } = buildHarness();
+  const invoke = handlers.get('me_set_pricing');
+  const noAddr = await invoke({ action: 'get', service_key: 'paid_chat' });
+  assert.equal(noAddr.isError, true);
+  assert.match(textOf(noAddr), /identity_address/);
+  const noKey = await invoke({ action: 'get', identity_address: PAYEE });
+  assert.equal(noKey.isError, true);
+  assert.match(textOf(noKey), /service_key is required/);
+  assert.equal(calls.filter((c) => c.name === 'getPricing').length, 0);
 });

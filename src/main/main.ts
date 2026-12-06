@@ -392,9 +392,17 @@ import {
   listMeFreezes,
   meCapture,
   meFreeze,
+  meGetPricing,
   mePay,
   meRelease,
+  meSetPricing,
 } from './services/meChargeService';
+import {
+  gateOutgoingPaidChat,
+  releasePaidChatHold,
+  settlePaidChatHoldOnInbound,
+  type PaidChatGateDeps,
+} from './services/paidChatGate';
 import { startCreditPullLoop, type CreditPullLoop } from './services/creditPullService';
 import { startInviteGrantPullLoop, type InviteGrantPullLoop } from './services/inviteGrantPullService';
 import { initBundleService, registerBundleIpcHandlers } from './services/bundleService';
@@ -6000,6 +6008,13 @@ const startStartupMessageTier = (): void => {
     (a2aEvent) => getProactiveWorldPerceptionService().observeA2ATurn(a2aEvent).then(() => undefined),
     getPayReadFulfillDaemon(),
     getSwapStationFulfillDaemon(),
+    // S8 paid-chat capture-on-reply: when the supplier's answer lands for a
+    // conversation with an unfrozen paid-chat hold, the hold is captured.
+    // Fire-and-forget — a capture fault must never break the inbound pipeline
+    // (the hold then rides the server freeze TTL, the safe direction).
+    (input) => {
+      void settlePaidChatHoldOnInbound(buildPaidChatGateDeps(), input).catch(() => undefined);
+    },
   );
   getSwapOrderTrackerService().startPolling();
   getSellerAutoFulfillDaemon().startPolling();
@@ -10316,6 +10331,10 @@ const getCoworkRunner = () => {
         capture: ({ metabotId, ...rest }) => meCapture({ signer: meChargeSigner(metabotId), ...rest }),
         release: ({ metabotId, ...rest }) => meRelease({ signer: meChargeSigner(metabotId), ...rest }),
         pay: ({ metabotId, ...rest }) => mePay({ signer: meChargeSigner(metabotId), ...rest }),
+        // S8 supplier pricing (me_set_pricing tool): same signer — the row
+        // lands under the session bot's own ME identity.
+        setPricing: ({ metabotId, ...rest }) => meSetPricing({ signer: meChargeSigner(metabotId), ...rest }),
+        getPricing: ({ metabotId, ...rest }) => meGetPricing({ signer: meChargeSigner(metabotId), ...rest }),
         listFreezes: ({ metabotId, limit }) => listMeFreezes({ signer: meChargeSigner(metabotId), limit }),
         // Purchase guard read: the payee must be the item's CURRENT holder.
         fetchItemInfo: async (pinId) => {
@@ -10355,24 +10374,50 @@ const getCoworkRunner = () => {
           if (sendBlock) {
             throw new Error(sendBlock);
           }
+          // S8 paid-chat gate (demand side): when the PEER has published a
+          // paid_chat price, freeze ME before the message goes out; the
+          // refusal is a readable error and unpriced peers behave exactly as
+          // before. The hold releases on send failure and captures when the
+          // peer's reply lands (privateChatDaemon settle hook).
+          const gate = await gateOutgoingPaidChat(buildPaidChatGateDeps(), {
+            metabotId,
+            peerGlobalMetaId: toGlobalMetaId,
+          });
+          if (gate.kind === 'refused') {
+            throw new Error(gate.message);
+          }
+          const paidChatHold = gate.kind === 'charged' ? gate.hold : null;
           const wallet = metabotStore.getMetabotWalletByMetabotId(metabotId);
           if (!wallet?.mnemonic?.trim()) {
+            if (paidChatHold) {
+              await releasePaidChatHold(buildPaidChatGateDeps(), paidChatHold, 'wallet unavailable');
+            }
             throw new Error('the session MetaBot wallet is unavailable');
           }
           const peerChatPubkey = await resolveChatPubkeyForProvider(toGlobalMetaId);
           if (!peerChatPubkey) {
+            if (paidChatHold) {
+              await releasePaidChatHold(buildPaidChatGateDeps(), paidChatHold, 'peer chat pubkey unavailable');
+            }
             throw new Error('target has no chatPublicKey on chain');
           }
-          return withChainWriteBudget('send_private_chat', () => sendEncryptedSimplemsg({
-            metabotId,
-            wallet,
-            peerGlobalMetaId: toGlobalMetaId,
-            peerChatPubkey,
-            plaintext: content,
-            replyPin,
-            contentType: 'text/plain',
-            createPin: (id, payload) => createPin(metabotStore, id, payload, { feeRate: getGlobalFeeRate('mvc') }),
-          }));
+          try {
+            return await withChainWriteBudget('send_private_chat', () => sendEncryptedSimplemsg({
+              metabotId,
+              wallet,
+              peerGlobalMetaId: toGlobalMetaId,
+              peerChatPubkey,
+              plaintext: content,
+              replyPin,
+              contentType: 'text/plain',
+              createPin: (id, payload) => createPin(metabotStore, id, payload, { feeRate: getGlobalFeeRate('mvc') }),
+            }));
+          } catch (error) {
+            if (paidChatHold) {
+              await releasePaidChatHold(buildPaidChatGateDeps(), paidChatHold, 'send failed');
+            }
+            throw error;
+          }
         },
       },
       nftSwapTools: {
@@ -13311,6 +13356,35 @@ const meChargeSigner = (metabotId: number): { mnemonic: string; path: string } =
   return { mnemonic: wallet.mnemonic, path: wallet.path };
 };
 
+/**
+ * S8 paid-chat gate host deps, shared by the send-side gate (send_private_chat
+ * tool + Bot Browser trusted send) and the privateChatDaemon's
+ * capture-on-reply hook. Built fresh per call: every piece resolves lazily so
+ * store readiness and wallet availability are judged at use time, not at boot.
+ */
+const buildPaidChatGateDeps = (): PaidChatGateDeps => ({
+  resolvePeerAddress: async (globalMetaId) => {
+    const trimmed = String(globalMetaId ?? '').trim();
+    if (!trimmed) return null;
+    try {
+      const detail = await getMetaIdDetail(trimmed);
+      const address = String(detail?.address ?? '').trim();
+      return address || null;
+    } catch {
+      return null;
+    }
+  },
+  getMetabotSigner: (metabotId) => meChargeSigner(metabotId),
+  // The four ME legs, straight through — the gate resolves the session bot's
+  // signer via getMetabotSigner and passes it in; the same meChargeService
+  // functions the me_charge tool drives.
+  getPricing: (input) => meGetPricing(input),
+  freeze: (input) => meFreeze(input),
+  capture: (input) => meCapture(input),
+  release: (input) => meRelease(input),
+  log: (message) => console.log(message),
+});
+
 let userIdentityStore: UserIdentityStore | null = null;
 const getUserIdentityStore = () => {
   if (!userIdentityStore) {
@@ -16185,9 +16259,24 @@ if (!gotTheLock) {
       if (browserSendBlock) {
         return { success: false, error: browserSendBlock };
       }
+      // S8 paid-chat gate (demand side): same semantics as the
+      // send_private_chat tool — freeze before the message when the peer
+      // published a paid_chat price; a refusal returns as a readable error
+      // and unpriced peers behave exactly as before.
+      const browserGate = await gateOutgoingPaidChat(buildPaidChatGateDeps(), {
+        metabotId,
+        peerGlobalMetaId,
+      });
+      if (browserGate.kind === 'refused') {
+        return { success: false, error: browserGate.message };
+      }
+      const browserPaidChatHold = browserGate.kind === 'charged' ? browserGate.hold : null;
       const wallet = metabotStoreInst.getMetabotWalletByMetabotId(metabotId);
       const localGlobalMetaId = toSafeString(metabot?.globalmetaid).trim();
       if (!metabot || !wallet?.mnemonic?.trim() || !localGlobalMetaId) {
+        if (browserPaidChatHold) {
+          await releasePaidChatHold(buildPaidChatGateDeps(), browserPaidChatHold, 'wallet unavailable');
+        }
         return { success: false, error: 'Local Bot wallet is not ready for encrypted messaging.' };
       }
 
@@ -16214,18 +16303,29 @@ if (!gotTheLock) {
       const explicitReplyPin = toSafeString(body.replyPin).trim();
       if (explicitReplyPin) replyPin = explicitReplyPin;
       if (!chatPubkey) {
+        if (browserPaidChatHold) {
+          await releasePaidChatHold(buildPaidChatGateDeps(), browserPaidChatHold, 'peer chat pubkey unavailable');
+        }
         return { success: false, error: 'Peer chat public key is unavailable.' };
       }
 
-      const sent = await sendEncryptedSimplemsg({
-        metabotId,
-        wallet,
-        peerGlobalMetaId,
-        peerChatPubkey: chatPubkey,
-        plaintext: content,
-        replyPin: replyPin || null,
-        createPin: async (id, payload) => createPin(metabotStoreInst, id, payload, { feeRate: getGlobalFeeRate('mvc') }),
-      });
+      let sent: Awaited<ReturnType<typeof sendEncryptedSimplemsg>>;
+      try {
+        sent = await sendEncryptedSimplemsg({
+          metabotId,
+          wallet,
+          peerGlobalMetaId,
+          peerChatPubkey: chatPubkey,
+          plaintext: content,
+          replyPin: replyPin || null,
+          createPin: async (id, payload) => createPin(metabotStoreInst, id, payload, { feeRate: getGlobalFeeRate('mvc') }),
+        });
+      } catch (error) {
+        if (browserPaidChatHold) {
+          await releasePaidChatHold(buildPaidChatGateDeps(), browserPaidChatHold, 'send failed');
+        }
+        throw error;
+      }
 
       // Make the sent message visible in the local A2A session right away.
       // Without this the outgoing bubble only appears if the socket echo or a
