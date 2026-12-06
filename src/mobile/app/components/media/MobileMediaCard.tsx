@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownTrayIcon,
   ArrowsPointingOutIcon,
@@ -8,9 +8,12 @@ import {
 } from '@heroicons/react/24/outline';
 import { t } from '../../../i18n';
 import type { MobileMediaCardData, MobileMediaItem } from '../../../../main/shared/mobileMediaCard';
+import { MobileVideoPlayer, VIDEO_RESUME_MIN_SECONDS, type MobileVideoPlayerResult } from './MobileVideoPlayer';
+import { useAutoRetry } from './useAutoRetry';
 import { usePinnedMediaUrl } from './usePinnedMediaUrl';
 import { useMediaSaveFeedback } from './useMediaSaveFeedback';
 import { MediaViewer } from './MediaViewer';
+import { videoOrientationOf, type VideoOrientation } from './videoFullscreen';
 
 /** Aspect box clamp: portrait never taller than 4:3-ish, landscape never wider than 16:9-ish. */
 function clampAspect(width: number, height: number): number {
@@ -42,41 +45,6 @@ function ErrorTile({ onRetry, compact }: { onRetry: () => void; compact?: boolea
       </button>
     </div>
   );
-}
-
-/**
- * Auto-retry-once wrapper state shared by image/video/audio tiles: the first
- * element error re-signs the URL (a rotated/expired token is the common
- * failure); only the second failure shows the error tile.
- */
-function useAutoRetry(
-  retry: () => void,
-  resetKey: string,
-): { failed: boolean; onMediaError: () => void; manualRetry: () => void } {
-  const retried = useRef(false);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    retried.current = false;
-    setFailed(false);
-  }, [resetKey]);
-
-  const onMediaError = useCallback(() => {
-    if (!retried.current) {
-      retried.current = true;
-      retry();
-      return;
-    }
-    setFailed(true);
-  }, [retry]);
-
-  const manualRetry = useCallback(() => {
-    retried.current = false;
-    setFailed(false);
-    retry();
-  }, [retry]);
-
-  return { failed, onMediaError, manualRetry };
 }
 
 function SaveIconButton({
@@ -190,58 +158,66 @@ function MediaImage({
   );
 }
 
-function MediaVideo({ item, onSave, saving }: { item: MobileMediaItem; onSave: (item: MobileMediaItem) => void; saving: boolean }): JSX.Element {
+function MediaVideo({ item, onSave, saving, onPlay }: {
+  item: MobileMediaItem;
+  onSave: (item: MobileMediaItem) => void;
+  saving: boolean;
+  onPlay: (item: MobileMediaItem, orientation: VideoOrientation) => void;
+}): JSX.Element {
   const { url, error, retry } = usePinnedMediaUrl(item.path);
   const { failed, onMediaError, manualRetry } = useAutoRetry(retry, item.path);
-  const resumeAt = useRef<{ time: number; paused: boolean } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const aspect = item.width && item.height ? clampAspect(item.width, item.height) : 16 / 9;
 
-  const expand = useCallback(() => {
+  // Playback opens in the player, fullscreen by default, so the tile is only
+  // a first-frame poster and carries no inline controls.
+  const open = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
-    if (video.requestFullscreen) {
-      void video.requestFullscreen().catch(() => undefined);
-      return;
-    }
-    const webkit = video as HTMLVideoElement & { webkitEnterFullscreen?: () => void };
-    webkit.webkitEnterFullscreen?.();
-  }, []);
+    onPlay(item, videoOrientationOf(video?.videoWidth || item.width, video?.videoHeight || item.height));
+  }, [item, onPlay]);
 
   return (
     <div data-media-video="true">
-      <div className="relative w-full overflow-hidden bg-black" style={{ aspectRatio: String(aspect) }}>
-        {!url && !error && !failed ? <Skeleton className="absolute inset-0" /> : null}
-        {failed || (error && !url) ? (
-          <div className="absolute inset-0">
-            <ErrorTile onRetry={manualRetry} />
-          </div>
-        ) : null}
-        {url && !failed ? (
+      {url && !failed ? (
+        <button
+          type="button"
+          aria-label={t('mobile.media.play')}
+          className="relative block w-full overflow-hidden bg-black"
+          style={{ aspectRatio: String(aspect) }}
+          onClick={open}
+          data-media-video-open="true"
+        >
           <video
             ref={videoRef}
             src={`${url}#t=0.001`}
-            controls
             playsInline
             preload="metadata"
-            className="h-full w-full bg-black object-contain"
-            aria-label={t('mobile.media.videoLabel', { name: item.name })}
-            onError={() => {
-              const video = videoRef.current;
-              if (video) resumeAt.current = { time: video.currentTime, paused: video.paused };
-              onMediaError();
-            }}
-            onLoadedMetadata={() => {
-              const video = videoRef.current;
-              if (video && resumeAt.current && resumeAt.current.time > 0) {
-                video.currentTime = resumeAt.current.time;
-                if (!resumeAt.current.paused) void video.play().catch(() => undefined);
-                resumeAt.current = null;
-              }
-            }}
+            className="absolute inset-0 h-full w-full bg-black object-contain"
+            aria-hidden="true"
+            tabIndex={-1}
+            onError={onMediaError}
           />
-        ) : null}
-      </div>
+          <span
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            data-media-video-play="true"
+            aria-hidden="true"
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-black/55 ring-1 ring-white/20">
+              <PlayIcon className="h-6 w-6 translate-x-[1px] text-white" aria-hidden />
+            </span>
+          </span>
+        </button>
+      ) : (
+        <div className="relative w-full overflow-hidden bg-black" style={{ aspectRatio: String(aspect) }}>
+          {failed || (error && !url) ? (
+            <div className="absolute inset-0">
+              <ErrorTile onRetry={manualRetry} />
+            </div>
+          ) : (
+            <Skeleton className="absolute inset-0" />
+          )}
+        </div>
+      )}
       <div className="flex items-center gap-1 px-2 py-1.5">
         <div className="min-w-0 flex-1 text-[12px] leading-[16px] text-[var(--text-secondary)] line-clamp-2">
           {item.caption ?? item.name}
@@ -251,7 +227,7 @@ function MediaVideo({ item, onSave, saving }: { item: MobileMediaItem; onSave: (
           aria-label={t('mobile.media.expand')}
           title={t('mobile.media.expand')}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] active:bg-[var(--bg-hover)]"
-          onClick={expand}
+          onClick={open}
         >
           <ArrowsPointingOutIcon className="h-[18px] w-[18px]" aria-hidden />
         </button>
@@ -409,16 +385,71 @@ function imageGridColumns(count: number): number {
   return 3;
 }
 
+function newResumePositions(): Map<string, number> {
+  return new Map();
+}
+
+function newRetiringPlayers(): VideoPlayback[] {
+  return [];
+}
+
+/** One open video player; a fresh identity per open, so the same clip reopened is a new instance. */
+interface VideoPlayback {
+  id: number;
+  item: MobileMediaItem;
+  orientation: VideoOrientation;
+  /** Resume position from an earlier viewing, in seconds. */
+  initialTime: number;
+}
+
+let nextPlaybackId = 0;
+
 export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.Element {
   const blocks = useMemo(() => groupBlocks(data.items), [data.items]);
   const images = useMemo(() => data.items.filter((item) => item.kind === 'image'), [data.items]);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [playing, setPlaying] = useState<VideoPlayback | null>(null);
+  /** Players the owner closed that are still mounted, outliving the native fullscreen they left. */
+  const [retiring, setRetiring] = useState(newRetiringPlayers());
+  /** path → seconds where the owner stopped watching, resumed on the next open. */
+  const resumeAt = useRef(newResumePositions());
   const { feedback, saving, runSave } = useMediaSaveFeedback();
 
   const openViewer = useCallback((item: MobileMediaItem) => {
     const index = images.indexOf(item);
     if (index >= 0) setViewerIndex(index);
   }, [images]);
+
+  const openPlayer = useCallback((item: MobileMediaItem, orientation: VideoOrientation) => {
+    setPlaying({ id: (nextPlaybackId += 1), item, orientation, initialTime: resumeAt.current.get(item.path) ?? 0 });
+  }, []);
+
+  // A closed player stays mounted a moment longer (see videoFullscreen.ts), so it is kept
+  // apart from `playing`: a video opened in the meantime must not unmount it.
+  const retirePlayer = useCallback((playback: VideoPlayback, result: MobileVideoPlayerResult) => {
+    if (!result.ended && result.time >= VIDEO_RESUME_MIN_SECONDS) resumeAt.current.set(playback.item.path, result.time);
+    else resumeAt.current.delete(playback.item.path);
+    setPlaying((current) => (current?.id === playback.id ? null : current));
+    setRetiring((all) => (all.some((entry) => entry.id === playback.id) ? all : [...all, playback]));
+  }, []);
+
+  const releasePlayer = useCallback((playback: VideoPlayback) => {
+    setRetiring((all) => all.filter((entry) => entry.id !== playback.id));
+  }, []);
+
+  const renderPlayer = (playback: VideoPlayback) => (
+    <MobileVideoPlayer
+      key={playback.id}
+      item={playback.item}
+      orientation={playback.orientation}
+      initialTime={playback.initialTime}
+      onClosing={(result) => retirePlayer(playback, result)}
+      onClose={() => releasePlayer(playback)}
+      onSave={(item) => void runSave(item)}
+      feedback={feedback}
+      saving={saving}
+    />
+  );
 
   const singleItem = data.items.length === 1 ? data.items[0] : null;
   const footerText = data.title ?? (singleItem?.kind !== 'audio' && singleItem?.kind !== 'video' ? singleItem?.caption : undefined);
@@ -464,7 +495,7 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
           );
         }
         if (block.type === 'video') {
-          return <MediaVideo key={`vid-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} saving={saving} />;
+          return <MediaVideo key={`vid-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} saving={saving} onPlay={openPlayer} />;
         }
         return <MediaAudio key={`aud-${blockIndex}`} item={block.item} onSave={(item) => void runSave(item)} saving={saving} />;
       })}
@@ -499,6 +530,8 @@ export function MobileMediaCard({ data }: { data: MobileMediaCardData }): JSX.El
           saving={saving}
         />
       ) : null}
+      {/* One keyed list: closing moves a player from the front to the back without remounting it. */}
+      {[...(playing ? [playing] : []), ...retiring].map(renderPlayer)}
     </div>
   );
 }

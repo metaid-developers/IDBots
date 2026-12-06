@@ -243,6 +243,59 @@ test('NS2 native capabilities are registered with privacy and size boundaries', 
   assert.match(plist, /NSPhotoLibraryUsageDescription/);
 });
 
+test('the Android shell hosts WebView fullscreen instead of dismissing it', () => {
+  // Why the override exists: Capacitor's stock chrome client revokes every custom view on arrival.
+  const stock = read('../node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/BridgeWebChromeClient.java');
+  assert.match(stock, /void onShowCustomView\(View view, CustomViewCallback callback\)\s*\{\s*callback\.onCustomViewHidden\(\);/);
+
+  const activity = read('../android/app/src/main/java/com/idbots/world/MainActivity.java');
+  assert.match(activity, /new NativeFullscreenHost\(this\)/);
+  assert.match(activity, /installNativeWebChromeClient\(bridge, fullscreenHost\)/);
+  assert.match(activity, /bridge\.getWebView\(\)\.setWebChromeClient\(new NativeShellWebChromeClient\(bridge, host\)\)/);
+
+  const chrome = read('../android/app/src/main/java/com/idbots/world/NativeShellWebChromeClient.java');
+  // Dialogs, file chooser and permission prompts must keep coming from Capacitor's implementation.
+  assert.match(chrome, /extends BridgeWebChromeClient/);
+  assert.match(chrome, /void onShowCustomView\(View view, CustomViewCallback callback\)\s*\{\s*fullscreen\.show\(view, callback\);/);
+  assert.match(chrome, /void onHideCustomView\(\)\s*\{\s*fullscreen\.hide\(\);/);
+
+  const host = read('../android/app/src/main/java/com/idbots/world/NativeFullscreenHost.java');
+  // Immersive, orientation-aware, and the back key leaves it (never trapped in fullscreen).
+  assert.match(host, /controller\.hide\(WindowInsetsCompat\.Type\.systemBars\(\)\)/);
+  assert.match(host, /addCallback\(activity, backCallback\)/);
+  assert.match(host, /callback\.onCustomViewHidden\(\);/);
+  // Whole-window, black holder. Capacitor's SystemBars pads the decor by the system bars and
+  // the display cutout on every insets dispatch and repaints the decor in the theme's window
+  // background on each configuration change, so the holder reaches past that padding with
+  // negative margins and carries its own background instead of relying on the decor's.
+  const systemBars = read('../node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java');
+  assert.match(systemBars, /ViewCompat\.setOnApplyWindowInsetsListener\(view, \(v, insets\) -> \{/);
+  assert.match(systemBars, /getActivity\(\)\.getWindow\(\)\.getDecorView\(\)\.setBackgroundColor\(getThemeColor\(getContext\(\), android\.R\.attr\.windowBackground\)\)/);
+  assert.match(host, /decor\.setClipToPadding\(false\)/);
+  assert.match(host, /decor\.setClipToPadding\(decorClipToPadding\)/);
+  assert.match(host, /decor\.addView\(holder, layoutSpanningPadding\(decor\)\)/);
+  assert.match(host, /-decor\.getPaddingLeft\(\), -decor\.getPaddingTop\(\), -decor\.getPaddingRight\(\), -decor\.getPaddingBottom\(\)/);
+  assert.match(host, /holder\.setBackgroundColor\(Color\.BLACK\)/);
+  // The custom view stays inside the cutout-safe area (the rotation moves the cutout to another
+  // edge), and the page must not inset its fullscreen content a second time.
+  assert.match(host, /holder\.setOnApplyWindowInsetsListener\(this::fullscreenInsets\)/);
+  assert.match(host, /applySafeAreaMargin\(ViewCompat\.getRootWindowInsets\(view\)\)/);
+  assert.match(host, /rootInsets\.getInsets\(SYSTEM_BARS_OR_CUTOUT\)/);
+  assert.match(host, /\.setInsets\(SYSTEM_BARS_OR_CUTOUT, Insets\.NONE\)/);
+  assert.match(host, /LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS/);
+  // The window changes shape only after the fullscreen swap has been drawn, never in the same frame.
+  assert.match(host, /afterNextDraw\(this::enterImmersiveMode\)/);
+  assert.match(host, /afterNextDraw\(this::leaveImmersiveMode\)/);
+  assert.doesNotMatch(host, /console\.|System\.out|Log\./);
+
+  const plugin = read('../android/app/src/main/java/com/idbots/world/NativeCapabilitiesPlugin.java');
+  assert.match(plugin, /void prepareVideoFullscreen\(PluginCall call\)/);
+  assert.match(plugin, /host\.prepare\(orientation\);/);
+  // iOS needs no shell part: WKWebView presents video fullscreen by itself.
+  const bootstrap = read('../native/idbots-native-bootstrap.js');
+  assert.match(bootstrap, /videoFullscreen: platform === 'ios' \|\| hasNativeMethod\('prepareVideoFullscreen'\)/);
+});
+
 test('root package guidance remains synchronized', () => {
   const agents = read('../../AGENTS.md');
   const claude = read('../../CLAUDE.md');

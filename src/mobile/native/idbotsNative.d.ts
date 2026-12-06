@@ -12,6 +12,7 @@ interface MobileNativeCapabilities {
   haptics?: boolean;
   saveMedia?: boolean;
   location?: boolean;
+  videoFullscreen?: boolean;
 }
 
 type MobileNativeLocationPermission = 'granted' | 'denied' | 'prompt' | 'unavailable';
@@ -43,6 +44,7 @@ interface IdbotsNativeAppPlugin {
 
 type MobileNativePhotoSource = 'camera' | 'photos';
 type MobileNativeHapticStyle = 'prepare' | 'ready' | 'light' | 'medium' | 'heavy';
+type MobileNativeVideoOrientation = 'landscape' | 'portrait' | 'auto';
 
 interface IdbotsNativeBridge {
   readonly nativeBridgeVersion: 1;
@@ -72,6 +74,7 @@ interface IdbotsNativeBridge {
   getLocationPermission?(): Promise<MobileNativeLocationPermission>;
   getCurrentLocation?(options?: MobileNativeLocationOptions): Promise<MobileNativeLocationFix>;
   openLocationSettings?(): Promise<void>;
+  prepareVideoFullscreen?(orientation: MobileNativeVideoOrientation): Promise<boolean>;
 }
 
 interface IdbotsNativeProof {
@@ -107,4 +110,5 @@ export type {
   MobileNativeLocationOptions,
   MobileNativeLocationPermission,
   MobileNativePhotoSource,
+  MobileNativeVideoOrientation,
 };

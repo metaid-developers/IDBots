@@ -171,6 +171,8 @@
       pushNotifications: hasPush(),
       haptics: hasNativeMethod('haptic'),
       location: hasNativeMethod('getCurrentLocation') && hasNativeMethod('getLocationPermission'),
+      // WKWebView presents video fullscreen itself; Android needs the shell's fullscreen host.
+      videoFullscreen: platform === 'ios' || hasNativeMethod('prepareVideoFullscreen'),
     }),
     pickPhoto: async (source = 'photos') => {
       if (!hasNativeMethod('pickPhoto')) throw nativeFailure('Native photo selection is unavailable', 'UNAVAILABLE');
@@ -320,6 +322,13 @@
     openLocationSettings: async () => {
       if (!hasNativeMethod('openLocationSettings')) throw nativeFailure('System location settings are unavailable', 'UNAVAILABLE');
       await nativeCapabilitiesPlugin().openLocationSettings();
+    },
+    // Orientation hint for the next video fullscreen; iOS presents fullscreen itself.
+    prepareVideoFullscreen: async (orientation) => {
+      if (!hasNativeMethod('prepareVideoFullscreen')) return false;
+      const normalized = orientation === 'landscape' || orientation === 'portrait' ? orientation : 'auto';
+      const result = await nativeCapabilitiesPlugin().prepareVideoFullscreen({ orientation: normalized });
+      return result?.prepared === true;
     },
     onAppStateChange: (callback) => addAppListener('appStateChange', (event) => {
       callback(event?.isActive === true);

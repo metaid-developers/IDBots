@@ -14,6 +14,19 @@ import { saveMediaItem, MEDIA_SAVE_SHARE_MAX_BYTES, type MediaSaveDeps } from '.
 import { feedbackKeyForMediaSaveError } from '../src/mobile/app/components/media/useMediaSaveFeedback';
 import { MediaViewer } from '../src/mobile/app/components/media/MediaViewer';
 import { MobileMediaCard, MediaCardStreamingPlaceholder } from '../src/mobile/app/components/media/MobileMediaCard';
+import { MobileVideoPlayer } from '../src/mobile/app/components/media/MobileVideoPlayer';
+import { clearPinnedMediaUrls, pinMediaUrlForTests } from '../src/mobile/app/components/media/usePinnedMediaUrl';
+import {
+  allowNativeVideoFullscreen,
+  exitFullscreen,
+  readFullscreenElement,
+  NATIVE_FULLSCREEN_DISMISSED_OPACITY,
+  NATIVE_FULLSCREEN_RELEASE_MS,
+  releaseWaitsForEmbedder,
+  videoChromeInsets,
+  requestVideoFullscreen,
+  videoOrientationOf,
+} from '../src/mobile/app/components/media/videoFullscreen';
 import { mobileI18n } from '../src/mobile/i18n';
 
 /**
@@ -27,7 +40,9 @@ import { mobileI18n } from '../src/mobile/i18n';
  *     stay markdown, an unclosed trailing fence while streaming becomes the
  *     placeholder, nested 4-backtick examples stay untouched;
  *  3. saveMediaItem's five branches with injected fakes;
- *  4. SSR structure of the card: single image, image grid, video, audio.
+ *  4. SSR structure of the card: single image, image grid, video, audio;
+ *  5. the video player's fullscreen chain: stage → iPhone video → standard
+ *     video, with the viewport player as the fallback.
  */
 
 function imageItem(overrides: Partial<MobileMediaItem> = {}): MobileMediaItem {
@@ -359,7 +374,7 @@ test('SSR: a 4-image group renders the 2-column grid; 6 images the 3-column grid
   assert.match(six, /repeat\(3, minmax/);
 });
 
-test('SSR: video card carries controls markup contract, expand and save buttons', () => {
+test('SSR: video card keeps its caption while the URL is unresolved', () => {
   const html = renderToStaticMarkup(
     <MobileMediaCard data={{ v: 1, items: [{ kind: 'video', path: '/data/workspace/clip.mp4', name: 'clip.mp4', mime: 'video/mp4', width: 480, height: 270, caption: 'a clip' }] }} />,
   );
@@ -443,4 +458,231 @@ test('SSR: MediaViewer reflects saving state and feedback pill', () => {
   } finally {
     mobileI18n.setLanguage(prevLang);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 5. Video fullscreen
+// ---------------------------------------------------------------------------
+
+const CLIP_PATH = '/data/workspace/clip.mp4';
+
+function clipItem(): MobileMediaItem {
+  return { kind: 'video', path: CLIP_PATH, name: 'clip.mp4', mime: 'video/mp4', width: 480, height: 270, caption: 'a clip' };
+}
+
+test('videoOrientationOf maps the clip aspect to the shell orientation hint', () => {
+  assert.equal(videoOrientationOf(1920, 1080), 'landscape');
+  assert.equal(videoOrientationOf(1080, 1920), 'portrait');
+  assert.equal(videoOrientationOf(1080, 1080), 'auto');
+  assert.equal(videoOrientationOf(1000, 950), 'auto', 'near-square clips keep the current orientation');
+  assert.equal(videoOrientationOf(undefined, 100), 'auto');
+  assert.equal(videoOrientationOf(0, 0), 'auto');
+});
+
+test('native fullscreen is skipped only on Android shells without the fullscreen host', () => {
+  assert.equal(allowNativeVideoFullscreen({ isNative: false, platform: null, videoFullscreen: false }), true, 'browsers and PWA');
+  assert.equal(allowNativeVideoFullscreen({ isNative: true, platform: 'ios', videoFullscreen: false }), true, 'older iOS shells: WKWebView handles it');
+  assert.equal(allowNativeVideoFullscreen({ isNative: true, platform: 'android', videoFullscreen: true }), true);
+  assert.equal(allowNativeVideoFullscreen({ isNative: true, platform: 'android', videoFullscreen: false }), false, 'the shell revokes every custom view');
+});
+
+test('requestVideoFullscreen prefers the stage, then the iPhone video, then standard video', async () => {
+  const calls: string[] = [];
+  assert.equal(await requestVideoFullscreen({ root: { requestFullscreen: async () => { calls.push('root'); } }, video: null }, { allowStandard: true, timeoutMs: 50 }), 'root');
+  assert.deepEqual(calls, ['root']);
+
+  // iPhone: only a video may go fullscreen, and there is no document-level API.
+  const waited: string[] = [];
+  calls.length = 0;
+  assert.equal(await requestVideoFullscreen({
+    root: { requestFullscreen: async () => { throw new TypeError('fullscreen not allowed'); } },
+    video: { webkitEnterFullscreen: () => { calls.push('webkit'); } },
+  }, {
+    allowStandard: true,
+    timeoutMs: 50,
+    waitForVideoMetadata: async () => { waited.push('metadata'); },
+  }), 'video-webkit');
+  assert.deepEqual(calls, ['webkit']);
+  assert.deepEqual(waited, ['metadata'], 'webkitEnterFullscreen waits for metadata');
+
+  // Newer iOS grants the standard method to the video element only.
+  calls.length = 0;
+  assert.equal(await requestVideoFullscreen({
+    root: { requestFullscreen: () => Promise.reject(new TypeError('not allowed')) },
+    video: { requestFullscreen: async () => { calls.push('video'); } },
+  }, { allowStandard: true, timeoutMs: 50 }), 'video');
+  assert.deepEqual(calls, ['video']);
+});
+
+test('old Android shells never touch the Fullscreen API, and a refused request yields null', async () => {
+  const calls: string[] = [];
+  const greedy = {
+    requestFullscreen: async () => { calls.push('standard'); },
+    webkitRequestFullscreen: () => { calls.push('prefixed'); },
+  };
+  assert.equal(await requestVideoFullscreen({ root: greedy, video: greedy }, { allowStandard: false, timeoutMs: 50 }), null);
+  assert.deepEqual(calls, [], 'no request that the shell would grant and revoke in the same breath');
+
+  assert.equal(await requestVideoFullscreen({ root: null, video: null }, { allowStandard: true, timeoutMs: 50 }), null);
+  const denied = { requestFullscreen: () => Promise.reject(new Error('denied')) };
+  assert.equal(await requestVideoFullscreen({ root: denied, video: denied }, { allowStandard: true, timeoutMs: 50 }), null);
+});
+
+test('a hanging fullscreen request is abandoned, and a prefixed fallback is honored', async () => {
+  assert.equal(await requestVideoFullscreen({
+    root: { requestFullscreen: () => new Promise<void>(() => undefined) },
+    video: null,
+  }, { allowStandard: true, timeoutMs: 20 }), null);
+
+  const prefixed: string[] = [];
+  assert.equal(await requestVideoFullscreen({
+    root: { webkitRequestFullscreen: () => { prefixed.push('root'); } },
+    video: null,
+  }, { allowStandard: true, timeoutMs: 20 }), 'root');
+  assert.deepEqual(prefixed, ['root']);
+});
+
+test('webkitEnterFullscreen throwing falls through to the standard video method', async () => {
+  const calls: string[] = [];
+  assert.equal(await requestVideoFullscreen({
+    root: null,
+    video: {
+      webkitEnterFullscreen: () => {
+        calls.push('webkit');
+        throw new DOMException('not ready', 'InvalidStateError');
+      },
+      requestFullscreen: async () => { calls.push('video'); },
+    },
+  }, { allowStandard: true, timeoutMs: 50 }), 'video');
+  assert.deepEqual(calls, ['webkit', 'video']);
+});
+
+test('readFullscreenElement and exitFullscreen tolerate prefixed WebKit', () => {
+  const exit: string[] = [];
+  const standard = { fullscreenElement: null, exitFullscreen: () => { exit.push('standard'); return Promise.resolve(); } } as unknown as Document;
+  exitFullscreen(standard);
+  assert.deepEqual(exit, [], 'nothing fullscreen, nothing to exit');
+  (standard as unknown as { fullscreenElement: Element }).fullscreenElement = {} as Element;
+  assert.equal(readFullscreenElement(standard), (standard as unknown as { fullscreenElement: Element }).fullscreenElement);
+  exitFullscreen(standard);
+  assert.deepEqual(exit, ['standard']);
+
+  const prefixedDoc = {
+    fullscreenElement: null,
+    webkitFullscreenElement: {} as Element,
+    webkitExitFullscreen: () => { exit.push('prefixed'); },
+  } as unknown as Document;
+  assert.equal(readFullscreenElement(prefixedDoc), (prefixedDoc as unknown as { webkitFullscreenElement: Element }).webkitFullscreenElement);
+  exitFullscreen(prefixedDoc);
+  assert.deepEqual(exit, ['standard', 'prefixed']);
+});
+
+test('SSR: the video card is a tap-to-play poster without inline controls', () => {
+  clearPinnedMediaUrls();
+  pinMediaUrlForTests(CLIP_PATH, '/files/signed-clip');
+  const prevLang = mobileI18n.getLanguage();
+  try {
+    mobileI18n.setLanguage('en');
+    const html = renderToStaticMarkup(<MobileMediaCard data={{ v: 1, items: [clipItem()] }} />);
+    assert.match(html, /data-media-video="true"/);
+    assert.match(html, /data-media-video-open="true"/);
+    assert.match(html, /data-media-video-play="true"/);
+    assert.match(html, /aria-label="Play"/);
+    assert.match(html, /<video[^>]*src="\/files\/signed-clip#t=0\.001"/);
+    assert.doesNotMatch(html, /<video[^>]*controls/, 'inline playback gives way to the fullscreen player');
+    // The footer keeps the second entry point and Save.
+    assert.match(html, /aria-label="View fullscreen"/);
+    assert.match(html, /aria-label="Save to phone"/);
+    assert.match(html, /a clip/);
+    assert.doesNotMatch(html, /data-media-video-player="true"/, 'the player is closed until a tap');
+  } finally {
+    mobileI18n.setLanguage(prevLang);
+    clearPinnedMediaUrls();
+  }
+});
+
+test('SSR: the player stage carries controls and close/save chrome, and claims nothing native yet', () => {
+  clearPinnedMediaUrls();
+  pinMediaUrlForTests(CLIP_PATH, '/files/signed-clip');
+  const prevLang = mobileI18n.getLanguage();
+  try {
+    mobileI18n.setLanguage('en');
+    const html = renderToStaticMarkup(
+      <MobileVideoPlayer
+        item={clipItem()}
+        initialTime={12}
+        onClosing={() => undefined}
+        onClose={() => undefined}
+        onSave={() => undefined}
+        feedback={null}
+        saving
+      />,
+    );
+    assert.match(html, /data-media-video-player="true"/);
+    assert.match(html, /data-media-video-stage="true"/);
+    assert.match(html, /data-native-fullscreen="false"/, 'native is only claimed once the platform accepted');
+    assert.match(html, /<video[^>]*src="\/files\/signed-clip#t=0\.001"[^>]*controls=""[^>]*playsinline=""[^>]*autoplay=""/);
+    assert.match(html, /aria-label="Close"/);
+    assert.match(html, /data-media-player-close="true"/);
+    assert.match(html, /data-media-player-save="true"/);
+    assert.match(html, /aria-busy="true"/);
+    assert.match(html, /disabled=""/);
+    assert.match(html, /a clip/);
+    assert.doesNotMatch(html, /data-media-video-rotate-hint/, 'the rotate hint needs a portrait viewport');
+  } finally {
+    mobileI18n.setLanguage(prevLang);
+    clearPinnedMediaUrls();
+  }
+});
+
+test('chrome insets: the Android shell owns the cutout-safe area, everyone else reads the environment', () => {
+  const shell = videoChromeInsets(true);
+  assert.deepEqual(shell, { top: '8px', left: '8px', right: '8px', feedbackTop: '60px' });
+  // Older Android WebViews report the cutout on a fixed edge whatever the rotation; the
+  // shell has already inset the fullscreen view, so the chrome must not add anything.
+  assert.doesNotMatch(Object.values(shell).join(' '), /env\(/);
+
+  const own = videoChromeInsets(false);
+  assert.deepEqual(own, {
+    top: 'calc(env(safe-area-inset-top) + 8px)',
+    left: 'calc(env(safe-area-inset-left) + 8px)',
+    right: 'calc(env(safe-area-inset-right) + 8px)',
+    feedbackTop: 'calc(env(safe-area-inset-top) + 60px)',
+  });
+});
+
+test('SSR: the player chrome keeps its own distance from cutouts until a shell hosts it', () => {
+  clearPinnedMediaUrls();
+  pinMediaUrlForTests(CLIP_PATH, '/files/signed-clip');
+  try {
+    const html = renderToStaticMarkup(
+      <MobileVideoPlayer
+        item={clipItem()}
+        onClosing={() => undefined}
+        onClose={() => undefined}
+        onSave={() => undefined}
+        feedback="Saved"
+      />,
+    );
+    assert.match(html, /padding-top:calc\(env\(safe-area-inset-top\) \+ 8px\)/);
+    assert.match(html, /padding-left:calc\(env\(safe-area-inset-left\) \+ 8px\)/);
+    assert.match(html, /padding-right:calc\(env\(safe-area-inset-right\) \+ 8px\)/);
+    assert.match(html, /top:calc\(env\(safe-area-inset-top\) \+ 60px\)/);
+  } finally {
+    clearPinnedMediaUrls();
+  }
+});
+
+test('the video outlives native fullscreen: only the viewport player unmounts at once', () => {
+  // The WebView crashed when the <video> was taken away or hidden while it was rebuilding its
+  // drawing path after the exit, so every native attempt waits; `none` never reached the shell.
+  assert.equal(NATIVE_FULLSCREEN_RELEASE_MS, 1500);
+  assert.equal(releaseWaitsForEmbedder('none'), false);
+  for (const state of ['idle', 'requesting', 'pending', 'active'] as const) {
+    assert.equal(releaseWaitsForEmbedder(state), true, state);
+  }
+  // The dismissed stage must stay painted, which rules out both 0 and visibility:hidden.
+  assert.ok(NATIVE_FULLSCREEN_DISMISSED_OPACITY > 0, 'opacity 0 un-paints the video');
+  // Below one 8-bit step per channel it does not change what is shown behind it.
+  assert.ok(NATIVE_FULLSCREEN_DISMISSED_OPACITY * 255 < 0.5);
 });

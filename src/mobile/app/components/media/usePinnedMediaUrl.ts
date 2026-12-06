@@ -57,6 +57,11 @@ export function clearPinnedMediaUrls(): void {
   pinnedUrls.clear();
 }
 
+/** Test hook: seed a pinned URL so structure tests reach the loaded markup. */
+export function pinMediaUrlForTests(path: string, url: string): void {
+  pinnedUrls.set(path, url);
+}
+
 export function usePinnedMediaUrl(path: string): {
   url: string | null;
   error: boolean;
