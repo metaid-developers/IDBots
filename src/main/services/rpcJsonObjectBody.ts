@@ -123,6 +123,11 @@ export const RPC_POST_BODY_CONTRACTS: Record<string, Record<string, string>> = {
     message: 'non-empty string (required)',
     encoding: 'BufferEncoding (optional; passed through to signMessage)',
   },
+  '/api/idbots/wallet/mvc/sign-inputs': {
+    metabot_id: 'positive integer (required)',
+    sign_requests: 'non-empty array of { txIndex?, inputIndex, txHex, scriptHex, satoshis, sigtype?, address?, kind? } (required)',
+    address: 'MVC address string (optional; if provided, must match the metabot MVC address)',
+  },
   '/api/idbots/wallet/mrc20/transfer': {
     metabot_id: 'positive integer (required)',
     mrc20_id: 'string (required)',

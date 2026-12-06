@@ -137,6 +137,7 @@ import {
 import { sendBotBrowserOpenUri } from './botBrowserOpenUriService';
 import { uploadMetaFile } from './metaFileUploadService';
 import { buildMvc721SellPartialTx, buildMvcFtTransferRawTx, buildMvcOrderedRawTxBundle, buildMvcTransferRawTx, completeMvc721BuyTx, type BuildMvcTransferRawTxParams } from './walletRawTxService';
+import { signMetabotMvcInputs } from './mvcInputSigner';
 import { getMvcSpendSessionSnapshot } from './mvcSpendSessionState';
 import {
   buyMrc721Listing,
@@ -186,6 +187,7 @@ const BUILD_MVC_RAW_TX_BUNDLE_PATH = '/api/idbots/wallet/mvc/build-rawtx-bundle'
 const EXECUTE_MRC20_TRANSFER_PATH = '/api/idbots/wallet/mrc20/transfer';
 const SIGN_BTC_MESSAGE_PATH = '/api/idbots/wallet/btc/sign-message';
 const SIGN_BTC_PSBT_PATH = '/api/idbots/wallet/btc/sign-psbt';
+const SIGN_MVC_INPUTS_PATH = '/api/idbots/wallet/mvc/sign-inputs';
 const UPLOAD_LARGEFILE_PATH = '/api/idbots/files/upload-largefile';
 const EXECUTE_TRANSFER_PATH = '/api/idbots/wallet/transfer';
 const WALLET_BALANCE_PATH = '/api/idbots/wallet/balance';
@@ -238,6 +240,7 @@ const A2A_FORBIDDEN_RPC_POST_PATHS = new Set<string>([
   EXECUTE_MRC20_TRANSFER_PATH,
   SIGN_BTC_MESSAGE_PATH,
   SIGN_BTC_PSBT_PATH,
+  SIGN_MVC_INPUTS_PATH,
   BUILD_MVC_TRANSFER_RAW_TX_PATH,
   BUILD_MVC_FT_TRANSFER_RAW_TX_PATH,
   BUILD_MVC_RAW_TX_BUNDLE_PATH,
@@ -1004,6 +1007,58 @@ export function startMetaidRpcServer(
           fee: result.fee,
           tx_inputs: result.txInputs,
           tx_outputs: result.txOutputs,
+        }));
+      } catch (err) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: String((err as Error)?.message || err) }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === SIGN_MVC_INPUTS_PATH) {
+      const body = await readRpcJsonObjectBody(req, res, pathname);
+      if (body === null) {
+        return;
+      }
+
+      let parsed: {
+        metabot_id?: unknown;
+        sign_requests?: unknown;
+        address?: unknown;
+      };
+      try {
+        parsed = JSON.parse(body) as {
+          metabot_id?: unknown;
+          sign_requests?: unknown;
+          address?: unknown;
+        };
+      } catch {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Invalid JSON body' }));
+        return;
+      }
+
+      const requestedMetabotId =
+        parsed.metabot_id != null && typeof parsed.metabot_id !== 'boolean'
+          ? Number(parsed.metabot_id)
+          : undefined;
+      if (!assertScopedMetabotIdAllowed(rpcAuth, requestedMetabotId, res)) {
+        return;
+      }
+
+      try {
+        const result = await signMetabotMvcInputs(getMetabotStore(), {
+          metabotId: parsed.metabot_id,
+          signRequests: parsed.sign_requests,
+          address: parsed.address,
+        });
+
+        res.writeHead(200);
+        res.end(JSON.stringify({
+          success: true,
+          address: result.address,
+          publicKey: result.publicKey,
+          signatures: result.signatures,
         }));
       } catch (err) {
         res.writeHead(400);

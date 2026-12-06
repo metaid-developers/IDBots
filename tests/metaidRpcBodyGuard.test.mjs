@@ -46,6 +46,7 @@ const EXPECTED_FIELD_CONTRACTS = {
   '/api/idbots/wallet/balance': ['address', 'chain', 'metabot_id', 'metabot_ids'],
   '/api/idbots/wallet/transfer/records': ['limit', 'metabot_id'],
   '/api/idbots/wallet/btc/sign-message': ['encoding', 'message', 'metabot_id'],
+  '/api/idbots/wallet/mvc/sign-inputs': ['address', 'metabot_id', 'sign_requests'],
   '/api/idbots/wallet/mrc20/transfer': [
     'amount',
     'decimal',
