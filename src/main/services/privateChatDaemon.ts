@@ -5402,6 +5402,8 @@ async function processOne(
   sellerAutoFulfillDaemon?: SellerAutoFulfillDaemon,
   payReadFulfillDaemon?: PayReadFulfillDaemon,
   swapStationFulfillDaemon?: SwapStationFulfillDaemon,
+  /** S8 paid-chat capture-on-reply; see startPrivateChatDaemon. Optional. */
+  paidChatGateSettleInbound?: (input: { metabotId: number; peerGlobalMetaId: string }) => void | Promise<void>,
 ): Promise<void> {
   const taskKey = row.pin_id;
   if (thinkingTasks.has(taskKey)) return;
@@ -5603,6 +5605,27 @@ async function processOne(
         emitLog,
       });
       plaintext = resolvedNoWallet.plaintext;
+    }
+
+    // S8 paid-chat capture-on-reply (demand side): a plaintext message FROM a
+    // peer this bot owes a paid-chat hold to counts as the supplier's
+    // delivery — capture the oldest hold before any protocol interception
+    // routes the row elsewhere (ping/pong handshake words are excluded: they
+    // are protocol noise, not the answer being paid for). Fire-and-forget:
+    // gate faults never enter the row pipeline; a failed capture leaves the
+    // hold to the server freeze TTL, which is the safe direction.
+    if (
+      plaintext.trim()
+      && fromGlobalMetaId
+      && typeof metabot?.id === 'number'
+      && !isPrivateChatHandshakePlaintext(plaintext.trim())
+      && paidChatGateSettleInbound
+    ) {
+      try {
+        void paidChatGateSettleInbound({ metabotId: metabot.id, peerGlobalMetaId: fromGlobalMetaId });
+      } catch {
+        // the settle hook itself must never break row processing
+      }
     }
 
     // OpenTeam protocol envelopes (invite/accept/decline/kick) are handled by the
@@ -8285,6 +8308,14 @@ export function startPrivateChatDaemon(
   onA2ATurnSettled?: (event: WorldPerceptionA2ATurnEvent) => void | Promise<void>,
   payReadFulfillDaemon?: PayReadFulfillDaemon,
   swapStationFulfillDaemon?: SwapStationFulfillDaemon,
+  /**
+   * S8 paid-chat capture-on-reply (demand side): invoked once an inbound
+   * message's plaintext is resolved. When this local bot holds a paid-chat
+   * freeze against the SENDING peer (the supplier answered), the gate
+   * captures the oldest hold. Optional so older harnesses keep working;
+   * faults are contained inside the gate (never thrown into the pipeline).
+   */
+  paidChatGateSettleInbound?: (input: { metabotId: number; peerGlobalMetaId: string }) => void | Promise<void>,
 ): void {
   void stopPrivateChatDaemon();
   const daemonGeneration = ++privateChatDaemonGeneration;
@@ -8399,6 +8430,7 @@ export function startPrivateChatDaemon(
               sellerAutoFulfillDaemon,
               payReadFulfillDaemon,
               swapStationFulfillDaemon,
+              paidChatGateSettleInbound,
             );
           })();
           trackPrivateChatDetachedWork(work);

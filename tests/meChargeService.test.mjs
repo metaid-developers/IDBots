@@ -10,6 +10,8 @@ const {
   meFreeze,
   mePay,
   meRelease,
+  meGetPricing,
+  meSetPricing,
   listMeFreezes,
   getMeChargeBalance,
   normalizeOrderId,
@@ -367,4 +369,90 @@ test('listMeFreezes accepts both a bare array and a {rows} envelope', async () =
   const fromRows = await listMeFreezes({ signer: SIGNER });
   assert.equal(fromRows.length, 1);
   assert.equal(fromRows[0].refType, 'mrc721_purchase');
+});
+
+// ---------------------------------------------------------------------------
+// S8 supplier pricing (me_set_pricing / me_get_pricing transport)
+// ---------------------------------------------------------------------------
+
+test('meSetPricing posts serviceKey/priceMilli signed as set_pricing and normalizes the row', async () => {
+  const { calls } = stubFetch({
+    'POST /v1/me/pricing': ok({
+      identityAddress: PAYER,
+      serviceKey: 'paid_chat',
+      priceMilli: 5000,
+      currencyNote: 'ME',
+      updateTime: 1765000000000,
+    }),
+  });
+  const view = await meSetPricing({ signer: SIGNER, serviceKey: 'paid_chat', priceMilli: 5000 });
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.equal(call.key, 'POST /v1/me/pricing');
+  assert.deepEqual(call.body, { serviceKey: 'paid_chat', priceMilli: 5000 });
+  verifySigned(call, 'set_pricing');
+  assert.equal(view.identityAddress, PAYER);
+  assert.equal(view.serviceKey, 'paid_chat');
+  assert.equal(view.priceMilli, 5000);
+  assert.equal(view.currencyNote, 'ME');
+});
+
+test('meSetPricing refuses non-positive / non-integer milliME client-side (no delist value on the wire)', async () => {
+  const { calls } = stubFetch({});
+  for (const priceMilli of [0, -1, 2.5, Number.NaN]) {
+    await assert.rejects(
+      () => meSetPricing({ signer: SIGNER, serviceKey: 'paid_chat', priceMilli }),
+      /positive integer of milliME/,
+    );
+  }
+  assert.equal(calls.length, 0, 'a zero/invalid price must never reach the server (the ME service has no delist operation)');
+});
+
+test('meGetPricing reads /v1/me/pricing/{addr}?serviceKey signed as get_pricing', async () => {
+  const { calls } = stubFetch({
+    'GET /v1/me/pricing/1LtJF6QZhpPzsfXS3qnYLXyKX5qjgqscFp': ok({
+      identityAddress: PAYEE,
+      serviceKey: 'paid_chat',
+      priceMilli: 3000,
+      currencyNote: 'ME',
+      updateTime: 1765000000000,
+    }),
+  });
+  const view = await meGetPricing({ signer: SIGNER, providerAddress: PAYEE, serviceKey: 'paid_chat' });
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.equal(call.key, 'GET /v1/me/pricing/1LtJF6QZhpPzsfXS3qnYLXyKX5qjgqscFp');
+  assert.match(call.search, /serviceKey=paid_chat/);
+  verifySigned(call, 'get_pricing');
+  assert.equal(view.identityAddress, PAYEE);
+  assert.equal(view.priceMilli, 3000);
+});
+
+test('meGetPricing allows querying the signer own row (read leg, format check only)', async () => {
+  const { calls } = stubFetch({
+    [`GET /v1/me/pricing/${PAYER}`]: ok({
+      identityAddress: PAYER,
+      serviceKey: 'paid_chat',
+      priceMilli: 1000,
+      currencyNote: 'ME',
+      updateTime: 1765000000000,
+    }),
+  });
+  const view = await meGetPricing({ signer: SIGNER, providerAddress: PAYER, serviceKey: 'paid_chat' });
+  assert.equal(calls.length, 1, 'a self-query is a legitimate read and must not be refused by the not-yourself spend guard');
+  assert.equal(view.identityAddress, PAYER);
+  assert.equal(view.priceMilli, 1000);
+});
+
+test('meGetPricing refuses a missing provider address / serviceKey client-side', async () => {
+  const { calls } = stubFetch({});
+  await assert.rejects(
+    () => meGetPricing({ signer: SIGNER, providerAddress: '', serviceKey: 'paid_chat' }),
+    /payee is required/,
+  );
+  await assert.rejects(
+    () => meGetPricing({ signer: SIGNER, providerAddress: PAYEE, serviceKey: '' }),
+    /serviceKey is required/,
+  );
+  assert.equal(calls.length, 0);
 });

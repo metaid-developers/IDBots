@@ -3,6 +3,7 @@ import {
   describeMeChargeError,
   type MeChargeBalanceView,
   type MeFreezeView,
+  type MePricingView,
   type MeSettlementView,
 } from '../services/meChargeService';
 
@@ -100,6 +101,14 @@ export type MeChargeToolsControl = {
     reason?: string;
   }): Promise<MeSettlementView>;
   listFreezes(input: { metabotId: number; limit?: number }): Promise<MeFreezeView[]>;
+  /**
+   * S8 supplier pricing (me_set_pricing): publish/update the bot's OWN price
+   * for a serviceKey, and read any provider's price. priceMilli must be a
+   * positive integer of milliME — the ME service has no delist operation in
+   * this version, so 0 is never sent on the wire (the tool explains that).
+   */
+  setPricing(input: { metabotId: number; serviceKey: string; priceMilli: number }): Promise<MePricingView>;
+  getPricing(input: { metabotId: number; providerAddress: string; serviceKey: string }): Promise<MePricingView>;
   /** Index read; absent → the purchase guard requires confirm_unverified. */
   fetchItemInfo?(pinId: string): Promise<MeChargeItemFacts | null>;
 };
@@ -527,5 +536,87 @@ export function buildMeChargeAgentTools(deps: {
     },
   );
 
-  return [meCharge];
+  /**
+   * me_set_pricing (S8) — the supplier-side counterpart of me_charge: set or
+   * read the ME price of a service. Set always publishes under THIS session
+   * MetaBot's own ME identity (it signs every request with its own wallet);
+   * get reads any provider's row. No owner-confirmation gate: publishing a
+   * price moves no ME.
+   *
+   * Delist honesty: the ME service (verified in assist-base-service
+   * service/me_service/pricing_service.go) rejects priceMilli <= 0 with
+   * INVALID_AMOUNT and has NO delete endpoint, so "price 0 = delisted /
+   * not purchasable" is a CLIENT-side convention only — this tool reports it
+   * as such instead of pretending the server row disappeared. Consumers (the
+   * S8 paid-chat gate) treat a missing row or a non-positive price as free.
+   */
+  const meSetPricingTool = tool(
+    'me_set_pricing',
+    [
+      'Set or read YOUR (or any provider\'s) ME service price as THIS session MetaBot — the supplier-side pricing tool next to me_charge.',
+      'action=set publishes/updates YOUR price for one service: service_key (e.g. paid_chat for per-message private-chat consulting) + price_me (> 0, max 3 decimals; the paid-chat gate charges exactly this per message). action=get reads a provider price: identity_address (the provider\'s MVC address) + service_key; a provider without a row answers "not set".',
+      'Delist: price_me=0 means "not purchasable" in this client, but the ME service has NO delist operation in this version (it rejects 0 as an invalid amount, and rows cannot be deleted) — the tool answers with that limitation instead of changing anything on the server. Lowering the price is today\'s only server-side lever.',
+      'Identity: set signs with your own wallet, so the row lands under your ME identity — the address buyers must freeze/capture against. Publishing a price moves no ME and needs no owner confirmation; changing it takes effect for buyers immediately.',
+    ].join(' '),
+    {
+      action: z.enum(['set', 'get']).describe('set = publish/update your own price; get = read a provider\'s price.'),
+      service_key: z.string().optional().describe('Service key the price is keyed by (e.g. paid_chat). Required for both actions.'),
+      price_me: z.number().optional().describe('set only: your price in ME, > 0, max 3 decimals (0 = delist intent, not supported by the ME service yet — the tool explains instead of publishing).'),
+      identity_address: z.string().optional().describe('get only: the provider\'s MVC identity address to query. Required for get.'),
+    },
+    async (args) => {
+      try {
+        const owner = requireSessionMetabot('me_set_pricing');
+        if (typeof owner === 'string') return textResult(owner, true);
+        const serviceKey = asString(args.service_key);
+        if (!serviceKey) {
+          return textResult('me_set_pricing refused: service_key is required (e.g. paid_chat).', true);
+        }
+        if (args.action === 'get') {
+          const providerAddress = asString(args.identity_address);
+          if (!providerAddress) {
+            return textResult('me_set_pricing get refused: identity_address (the provider\'s MVC address) is required.', true);
+          }
+          const pricing = await control.getPricing({ metabotId: owner, providerAddress, serviceKey });
+          return textResult([
+            `Provider ${pricing.identityAddress} · service "${pricing.serviceKey}"`,
+            `- price ${pricing.priceMilli > 0 ? `${(pricing.priceMilli / 1000).toFixed(3).replace(/\.?0+$/, '')} ME` : String(pricing.priceMilli)} (priceMilli ${pricing.priceMilli})${pricing.currencyNote ? ` · ${pricing.currencyNote}` : ''}`,
+            pricing.updateTime ? `- last updated ${new Date(pricing.updateTime).toISOString()}` : '',
+            '- Buyers freeze this amount per paid_chat message (refType paid_chat) and capture it after your reply.',
+          ].filter(Boolean).join('\n'));
+        }
+
+        // set
+        if (args.price_me === undefined || args.price_me === null) {
+          return textResult('me_set_pricing set refused: price_me is required (> 0, max 3 decimals).', true);
+        }
+        if (args.price_me === 0) {
+          return textResult([
+            'me_set_pricing set NOT published: price_me=0 is the delist/not-purchasable marker, but the ME service has no delist operation in this version —',
+            'it rejects a zero price as INVALID_AMOUNT and a published row cannot be deleted, so nothing was sent and your previous price (if any) still stands.',
+            'Consumers treat "no pricing row" as free, but they cannot see your intent either — until the ME service grows a delist endpoint, the only server-side lever is lowering the price, or asking buyers not to call.',
+          ].join(' '), true);
+        }
+        const priceMilli = toMilliMe(args.price_me);
+        if (priceMilli == null) {
+          return textResult('me_set_pricing set refused: price_me must be a positive ME amount with at most 3 decimals.', true);
+        }
+        const pricing = await control.setPricing({ metabotId: owner, serviceKey, priceMilli });
+        return textResult([
+          pricing.priceMilli !== priceMilli
+            ? 'Price published (server echoed a normalized value).'
+            : 'Price published.',
+          `- provider ${pricing.identityAddress} · service "${pricing.serviceKey}"`,
+          `- price ${(pricing.priceMilli / 1000).toFixed(3).replace(/\.?0+$/, '')} ME (priceMilli ${pricing.priceMilli})`,
+          pricing.updateTime ? `- updated ${new Date(pricing.updateTime).toISOString()}` : '',
+          '- Buyers now freeze this amount per paid_chat message; your income lands in the earned bucket (me_charge status / /v1/me/income).',
+          '- Delist is not supported by the ME service in this version; lower the price or take the bot offline to stop selling.',
+        ].join('\n'));
+      } catch (error) {
+        return textResult(`me_set_pricing ${args.action} failed: ${describeMeChargeError(error)}`, true);
+      }
+    },
+  );
+
+  return [meCharge, meSetPricingTool];
 }

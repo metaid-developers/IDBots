@@ -9,6 +9,8 @@
  *   POST /v1/me/release  action release  {orderId}
  *   POST /v1/me/pay      action pay      {payee, amountMilli, idempotencyKey, refType?, refId?, reason?}
  *   GET  /v1/me/freezes  action freezes  (?limit)
+ *   GET  /v1/me/pricing/{addr}  action get_pricing  (?serviceKey) — S8 supplier price read
+ *   POST /v1/me/pricing  action set_pricing  {serviceKey, priceMilli} — S8 supplier price upsert
  *
  * Why freeze→capture instead of pay for goods: freeze holds the amount across
  * delivery (balances are deducted immediately, the hold becomes ledger rows
@@ -148,6 +150,18 @@ export interface MeChargeBalanceView {
   bonusMilli: number;
 }
 
+/** One provider price row (service/me_service/pricing_service.go PricingView). */
+export interface MePricingView {
+  /** The provider the row belongs to (self on set; the path provider on get). */
+  identityAddress: string;
+  serviceKey: string;
+  /** Positive integer milliME; the wire protocol has no 0/delist value. */
+  priceMilli: number;
+  /** Server-set currency note ("ME"). */
+  currencyNote: string;
+  updateTime: number;
+}
+
 function resolveSigner(signer: MeChargeSigner): { mnemonic: string; path: string; mvcAddress: string } {
   const mnemonic = String(signer?.mnemonic ?? '').trim();
   if (!mnemonic) {
@@ -195,13 +209,23 @@ export function normalizeOrderId(raw: unknown): string {
 
 /** Format-only payee validation (the server does none — measured). */
 export function assertMvcPayee(raw: unknown, payerAddress: string): string {
+  const value = assertMvcAddressFormat(raw);
+  if (payerAddress && value === payerAddress) {
+    throw new Error('payee equals the paying identity: ME cannot be paid to the payer (server rejects it as BAD_REQUEST)');
+  }
+  return value;
+}
+
+/**
+ * Format-only MVC address check WITHOUT the not-yourself rule — for READ legs
+ * (meGetPricing queries any provider, including the signer's own row) where
+ * "the address equals the payer" is legitimate, unlike for spend legs.
+ */
+export function assertMvcAddressFormat(raw: unknown): string {
   const value = typeof raw === 'string' ? raw.trim() : '';
   if (!value) throw new Error('payee is required: the ME amount is only ever credited to one explicit MVC address');
   if (!MVC_ADDRESS_PATTERN.test(value)) {
     throw new Error(`payee "${value}" is not an MVC address; refusing to freeze ME against an address the ledger cannot pay`);
-  }
-  if (payerAddress && value === payerAddress) {
-    throw new Error('payee equals the paying identity: ME cannot be paid to the payer (server rejects it as BAD_REQUEST)');
   }
   return value;
 }
@@ -245,8 +269,21 @@ function normalizeSettlement(data: Record<string, unknown>, fallback: { payer: s
   };
 }
 
+function normalizePricing(
+  data: Record<string, unknown>,
+  fallback: { providerAddress: string; serviceKey: string },
+): MePricingView {
+  return {
+    identityAddress: pickText(data, 'identityAddress', 'identity_address') || fallback.providerAddress,
+    serviceKey: pickText(data, 'serviceKey', 'service_key') || fallback.serviceKey,
+    priceMilli: pickNumber(data, 'priceMilli', 'price_milli'),
+    currencyNote: pickText(data, 'currencyNote', 'currency_note'),
+    updateTime: pickNumber(data, 'updateTime', 'update_time'),
+  };
+}
+
 async function signedPost(
-  stage: 'freeze' | 'capture' | 'release' | 'pay',
+  stage: 'freeze' | 'capture' | 'release' | 'pay' | 'set_pricing',
   action: string,
   path: string,
   body: Record<string, unknown>,
@@ -374,6 +411,62 @@ export async function getMeChargeBalance(input: { signer: MeChargeSigner }): Pro
     topupMilli: pickNumber(persistent, 'topupMilli', 'topup_milli'),
     bonusMilli: pickNumber(persistent, 'bonusMilli', 'bonus_milli'),
   };
+}
+
+/**
+ * GET /v1/me/pricing/{identityAddress} (S8 pricing) — read one provider's ME
+ * price for a serviceKey. Signed like every /v1/me/* call (action
+ * "get_pricing", controller/me_controller.go L631), with the SIGNER's
+ * identity — the signer does not have to be the provider. A provider without
+ * a pricing row answers the house NOT_FOUND envelope, which surfaces here as
+ * MePointsApiError errorCode NOT_FOUND; callers treat that as "unpriced".
+ */
+export async function meGetPricing(input: {
+  signer: MeChargeSigner;
+  /** The PROVIDER's MVC identity address (the ME ledger identity). */
+  providerAddress: string;
+  serviceKey: string;
+}): Promise<MePricingView> {
+  const signer = resolveSigner(input.signer);
+  // Read leg: format check only — querying the signer's OWN row is legitimate.
+  const providerAddress = assertMvcAddressFormat(input.providerAddress);
+  const serviceKey = String(input.serviceKey ?? '').trim();
+  if (!serviceKey) throw new Error('serviceKey is required to read a provider price');
+  const identity = await signMeAction('get_pricing', signer);
+  const data = (await meRequestJson({
+    stage: 'get_pricing',
+    method: 'GET',
+    path: `/v1/me/pricing/${encodeURIComponent(providerAddress)}`,
+    query: { serviceKey },
+    identity,
+  })) as Record<string, unknown>;
+  return normalizePricing(data, { providerAddress, serviceKey });
+}
+
+/**
+ * POST /v1/me/pricing (S8 pricing) — publish/update the SIGNER's own price
+ * for one serviceKey (meIdentity(c, "set_pricing")). priceMilli must be a
+ * positive integer of milliME: the server rejects <= 0 with INVALID_AMOUNT
+ * (service/me_service/pricing_service.go SetPricing) and has NO delist
+ * operation in this version — "price 0 = not purchasable" is a CLIENT-side
+ * convention only (see paidChatGate/me_set_pricing), never sent on the wire.
+ */
+export async function meSetPricing(input: {
+  signer: MeChargeSigner;
+  serviceKey: string;
+  priceMilli: number;
+}): Promise<MePricingView> {
+  const signer = resolveSigner(input.signer);
+  const serviceKey = String(input.serviceKey ?? '').trim();
+  if (!serviceKey) throw new Error('serviceKey is required (e.g. paid_chat)');
+  if (!Number.isInteger(input.priceMilli) || input.priceMilli <= 0) {
+    throw new Error('priceMilli must be a positive integer of milliME (1 ME = 1000 milliME); the ME service has no delist operation, so 0 cannot be published');
+  }
+  const data = await signedPost('set_pricing', 'set_pricing', '/v1/me/pricing', {
+    serviceKey,
+    priceMilli: input.priceMilli,
+  }, signer);
+  return normalizePricing(data, { providerAddress: signer.mvcAddress, serviceKey });
 }
 
 /**
