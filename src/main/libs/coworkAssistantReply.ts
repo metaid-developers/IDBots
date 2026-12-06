@@ -184,11 +184,14 @@ export function isUpstreamUnavailableDshTurnError(outcome: { kind?: string; erro
 }
 
 /**
- * Upstream "account has no spendable credit left" fingerprints mirrored from
- * provider error bodies (OpenAI-compat relays, DeepSeek, aggregator gateways).
- * ASCII upstream error fingerprints only — never natural-language intent.
+ * Upstream "account has no spendable credit left" or "upstream subscription /
+ * plan missing or expired" fingerprints mirrored from provider error bodies
+ * (OpenAI-compat relays, DeepSeek, Volcengine Ark CodingPlan, Anthropic,
+ * aggregator gateways). Upstream error-body fingerprints only — never
+ * natural-language intent.
  */
-const QUOTA_ERROR_MESSAGE_FINGERPRINT = /insufficient[ _-]?(credits?|quota|balance|funds|me)|me_insufficient|me_daily_limit|quota[ _-]?exceeded|billing[ _-]?limit/i;
+const QUOTA_ERROR_MESSAGE_FINGERPRINT =
+  /insufficient[ _-]?(credits?|quota|balance|funds|me)|me_insufficient|me_daily_limit|quota[ _-]?exceeded|quota has been exceeded|exhausted (?:your )?(?:quota|credits?)|billing[ _-]?limit|credit balance is too low|out of credits?|does not have (?:a |an )?(?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|no (?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|(?:subscription|plan)(?: has)? expired|expired (?:subscription|plan)|订阅已过期|套餐已过期|余额不足|额度不足|配额不足/i;
 
 /** True when a DSH turn outcome failed because the provider account ran out
  *  of spendable credit/balance — the kernel-normalized `QUOTA` code, or an

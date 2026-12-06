@@ -1045,3 +1045,150 @@ test('a failed turn that never reached an alternative leaves no stale marker', a
     'a route with no alternative never claims a fallback brain',
   )
 })
+
+// ---------------------------------------------------------------------------
+// 2026-04 incident: upstream subscription-expired 400 (`upstream_bad_request`
+// CodingPlan expired on ABS relay) + session-level model override (`idbots`)
+// when the bot has healthy primary (`zhipu`) and fallback (`deepseek`) brains.
+// ---------------------------------------------------------------------------
+
+const ARK_SUBSCRIPTION_EXPIRED_400 = () => ({
+  kind: 'error',
+  error: {
+    code: 'INVALID_REQUEST',
+    message: '400: {"code":"upstream_bad_request","message":"Your account (2120505076) does not have a valid CodingPlan subscription, or your subscription has expired. Please visit https://console.volcengine.com/ark/region:ark+cn-beijing/openManagement?OpenModelVisible=false&tab=CodingPlan to review your subscription status or complete the subscription or renewal process.","type":"invalid_request_error"}',
+  },
+})
+
+const TWIN_OVERRIDE_PROVIDERS = {
+  idbots: {
+    enabled: true,
+    apiKey: 'sk-idbots',
+    baseUrl: 'https://relay.example/v1',
+    apiFormat: 'openai',
+    models: [{ id: 'glm-5.3-flash', name: 'glm-5.3-flash', contextWindow: 128000, maxOutputTokens: 8192 }],
+  },
+  zhipu: {
+    enabled: true,
+    apiKey: 'sk-zhipu',
+    baseUrl: 'https://zhipu.example/v1',
+    apiFormat: 'openai',
+    models: [{ id: 'glm-5.3-flash', name: 'glm-5.3-flash', contextWindow: 128000, maxOutputTokens: 8192 }],
+  },
+  deepseek: {
+    enabled: true,
+    apiKey: 'sk-deepseek',
+    baseUrl: 'https://deepseek.example/v1',
+    apiFormat: 'openai',
+    models: [{ id: 'deepseek-flash', name: 'deepseek-flash', contextWindow: 128000, maxOutputTokens: 8192 }],
+  },
+}
+
+const TWIN_BOT = {
+  id: 1,
+  name: 'AI_Sunny',
+  llm_id: 'glm-5.3-flash',
+  llm_provider: 'zhipu',
+  fallback_llm_id: 'deepseek-flash',
+  fallback_llm_provider: 'deepseek',
+}
+
+test('session override failing with upstream subscription-expired 400 falls back to the bot primary brain first', async () => {
+  const result = await driveTurn({
+    sessionId: 'gt02-override-ark-400-primary',
+    metabot: TWIN_BOT,
+    sessionRow: { model: 'glm-5.3-flash', modelProvider: 'idbots' },
+    configOverrides: {
+      defaultModel: 'glm-5.3-flash',
+      defaultProvider: 'zhipu',
+      providers: TWIN_OVERRIDE_PROVIDERS,
+    },
+    script: (_input, callNo) => (callNo === 1 ? ARK_SUBSCRIPTION_EXPIRED_400() : { kind: 'completed' }),
+  })
+
+  assert.equal(result.runTurnCalls.length, 2, '1 failed session-override attempt + 1 bot-primary attempt')
+  assert.equal(result.runTurnCalls[0].provider.baseUrl, 'https://relay.example/v1')
+  assert.equal(result.runTurnCalls[1].provider.baseUrl, 'https://zhipu.example/v1')
+  assert.equal(result.runTurnCalls[1].provider.model, 'glm-5.3-flash')
+  assert.equal(result.sessionRow?.status, 'completed')
+  assert.equal(result.errors.length, 0)
+
+  const fallbackNotices = result.store.messages.filter((m) => m.metadata?.dshRouteFallback)
+  assert.equal(fallbackNotices.length, 1)
+  assert.equal(fallbackNotices[0].metadata.fromProvider, 'idbots')
+  assert.equal(fallbackNotices[0].metadata.toProvider, 'zhipu')
+  assert.equal(fallbackNotices[0].metadata.toModel, 'glm-5.3-flash')
+})
+
+test('session override failing -> bot primary also failing cascades to the bot fallback brain on the same turn', async () => {
+  const result = await driveTurn({
+    sessionId: 'gt02-override-cascade-to-fallback',
+    metabot: TWIN_BOT,
+    sessionRow: { model: 'glm-5.3-flash', modelProvider: 'idbots' },
+    configOverrides: {
+      defaultModel: 'glm-5.3-flash',
+      defaultProvider: 'zhipu',
+      providers: TWIN_OVERRIDE_PROVIDERS,
+    },
+    script: (_input, callNo) => {
+      if (callNo === 1) return ARK_SUBSCRIPTION_EXPIRED_400()
+      if (callNo === 2) return quotaError()
+      return { kind: 'completed' }
+    },
+  })
+
+  assert.equal(result.runTurnCalls.length, 3, 'session override -> bot primary -> bot fallback')
+  assert.equal(result.runTurnCalls[0].provider.baseUrl, 'https://relay.example/v1')
+  assert.equal(result.runTurnCalls[1].provider.baseUrl, 'https://zhipu.example/v1')
+  assert.equal(result.runTurnCalls[2].provider.baseUrl, 'https://deepseek.example/v1')
+  assert.equal(result.runTurnCalls[2].provider.model, 'deepseek-flash')
+  assert.equal(result.sessionRow?.status, 'completed')
+  assert.equal(result.errors.length, 0)
+})
+
+test('non-ME relay upstream 400 parks only that relay route so turn 2 bypasses directly to bot primary without false ME notice', async () => {
+  const result = await driveTurn({
+    sessionId: 'gt02-override-turn2-bypass',
+    metabot: TWIN_BOT,
+    sessionRow: { model: 'glm-5.3-flash', modelProvider: 'idbots' },
+    configOverrides: {
+      defaultModel: 'glm-5.3-flash',
+      defaultProvider: 'zhipu',
+      providers: TWIN_OVERRIDE_PROVIDERS,
+    },
+    script: (_input, callNo) => (callNo === 1 ? ARK_SUBSCRIPTION_EXPIRED_400() : { kind: 'completed' }),
+  })
+
+  assert.equal(result.runTurnCalls.length, 2)
+  assert.equal(result.sessionRow?.status, 'completed')
+
+  // Run Turn 2 on the same runner + session: idbots/glm-5.3-flash must be
+  // bypassed immediately at the pre-gate straight to zhipu/glm-5.3-flash.
+  const turn2Session = {
+    sessionId: 'gt02-override-turn2-bypass',
+    claudeSessionId: null,
+    workspaceRoot: process.cwd(),
+    confirmationMode: 'modal',
+    pendingPermission: null,
+    abortController: new AbortController(),
+    executionMode: 'local',
+    localTurnState: 'none',
+    permissionMode: 'default',
+    readFiles: new Map(),
+  }
+  result.runner.activeSessions.set('gt02-override-turn2-bypass', turn2Session)
+  await result.runner.runDshSessionLocal(turn2Session, 'GT02_TURN2 follow up', process.cwd(), 'You are Alice.')
+
+  assert.equal(result.runTurnCalls.length, 3, 'turn 2 skips idbots and runs directly on bot primary in 1 call')
+  assert.equal(result.runTurnCalls[2].provider.baseUrl, 'https://zhipu.example/v1')
+  assert.equal(result.runTurnCalls[2].provider.model, 'glm-5.3-flash')
+
+  const bypassNotice = result.store.messages.find((m) => m.metadata?.upstreamUnavailableBypass)
+  assert.ok(bypassNotice, 'turn 2 records an upstream-unavailable bypass notice, not a false ME-credit notice')
+  assert.equal(bypassNotice.metadata.toProvider, 'zhipu')
+  assert.equal(
+    result.store.messages.some((m) => m.metadata?.quotaBypass),
+    false,
+    'non-ME upstream 400 must not emit a false ME-credit quotaBypass notice',
+  )
+})

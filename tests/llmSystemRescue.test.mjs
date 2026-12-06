@@ -21,6 +21,29 @@ test('terminal classifier: relay quota machine codes classify as quota', () => {
   );
   assert.equal(classifyOneShotLlmTerminalError('LLM request failed: 402 insufficient balance'), 'quota');
   assert.equal(classifyOneShotLlmTerminalError(new Error('Insufficient Credits')), 'quota');
+  assert.equal(
+    classifyOneShotLlmTerminalError(
+      new Error('LLM request failed: 400 {"code":"upstream_bad_request","message":"Your account (2120505076) does not have a valid CodingPlan subscription, or your subscription has expired.","type":"invalid_request_error"}'),
+    ),
+    'quota',
+  );
+  assert.equal(
+    classifyOneShotLlmTerminalError(new Error('400 Your credit balance is too low to access the API.')),
+    'quota',
+  );
+  assert.equal(
+    classifyOneShotLlmTerminalError(new Error('400 当前账号套餐已过期，请续费')),
+    'quota',
+  );
+  // Genuine 400 bad requests mentioning "subscription" or "expired" do not classify as quota.
+  assert.equal(
+    classifyOneShotLlmTerminalError(new Error('400 invalid parameter: subscription_id must be a string')),
+    null,
+  );
+  assert.equal(
+    classifyOneShotLlmTerminalError(new Error('400 image_url has expired; please re-upload')),
+    null,
+  );
 });
 
 test('terminal classifier: credential rejections classify as auth', () => {

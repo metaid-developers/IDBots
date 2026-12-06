@@ -56,7 +56,62 @@ test('isQuotaDshTurnError matches the kernel QUOTA code and upstream credit fing
     isQuotaDshTurnError({ kind: 'error', error: { message: 'This request exceeds your billing limit.' } }),
     true,
   );
-  // Non-quota failures must not classify.
+  // Upstream subscription/plan expiry relayed as HTTP 400 INVALID_REQUEST
+  // (e.g. Volcengine Ark CodingPlan via ABS `upstream_bad_request`).
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: {
+        code: 'INVALID_REQUEST',
+        message: '400: {"code":"upstream_bad_request","message":"Your account (2120505076) does not have a valid CodingPlan subscription, or your subscription has expired. Please visit https://console.volcengine.com/ark/region:ark+cn-beijing/openManagement?OpenModelVisible=false&tab=CodingPlan to review your subscription status or complete the subscription or renewal process.","type":"invalid_request_error"}',
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: { code: 'INVALID_REQUEST', message: 'Your account does not have a valid CodingPlan subscription.' },
+    }),
+    true,
+  );
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: { code: 'BAD_REQUEST', message: 'Your credit balance is too low to access the API.' },
+    }),
+    true,
+  );
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: { code: 'INVALID_REQUEST', message: '当前账号套餐已过期，请续费后重试' },
+    }),
+    true,
+  );
+  // Non-quota failures (including 400 bad requests mentioning "subscription" or
+  // "expired" in unrelated contexts) must not classify.
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: { code: 'INVALID_REQUEST', message: '400: invalid parameter: subscription_id must be a string' },
+    }),
+    false,
+  );
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: { code: 'INVALID_REQUEST', message: '400: image_url has expired; please re-upload' },
+    }),
+    false,
+  );
+  assert.equal(
+    isQuotaDshTurnError({
+      kind: 'error',
+      error: { code: 'INVALID_REQUEST', message: '400: token has expired' },
+    }),
+    false,
+  );
   assert.equal(
     isQuotaDshTurnError({ kind: 'error', error: { code: 'SERVER', message: 'OpenAI API error (500)' } }),
     false,
