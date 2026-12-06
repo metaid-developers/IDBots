@@ -11970,27 +11970,72 @@ export class CoworkRunner extends EventEmitter {
    * upstream route that is already failing (switching would just re-hit the
    * dead path).
    */
-  private resolveSessionFallbackDshRoute(
+  private isSameDshRoute(a: DshProviderRouteInfo, b: DshProviderRouteInfo): boolean {
+    return a.provider === b.provider && a.baseUrl === b.baseUrl && a.model === b.model;
+  }
+
+  /**
+   * Ordered bot-configured brain candidates distinct from `excludeRoutes`:
+   * 1. Bot's primary brain (`llm_id` / `llm_provider`) — only distinct when
+   *    the failing turn was running on a session-level model override (e.g.
+   *    `idbots` relay) rather than the bot's own configured primary brain.
+   * 2. Bot's fallback brain (`fallback_llm_id` / `fallback_llm_provider`).
+   */
+  private resolveSessionBrainCandidateRoutes(
     sessionId: string,
-    failedRoute: DshProviderRouteInfo,
-  ): DshProviderRouteInfo | null {
-    const brain = this.getSessionAutomationBrain(sessionId)
-    if (!brain?.fallbackModelId) return null
+    excludeRoutes: readonly DshProviderRouteInfo[],
+  ): Array<{ route: DshProviderRouteInfo; kind: 'bot-primary' | 'bot-fallback' }> {
+    const brain = this.getSessionAutomationBrain(sessionId);
+    if (!brain) return [];
     const brainContext = {
       botId: brain.metabotId,
       botName: brain.botName,
       requireProviderDisambiguation: true,
+    };
+    const specs: Array<{ modelId: string | null; providerKey: string | null; kind: 'bot-primary' | 'bot-fallback' }> = [
+      { modelId: brain.modelId, providerKey: brain.providerKey, kind: 'bot-primary' },
+      { modelId: brain.fallbackModelId, providerKey: brain.fallbackProviderKey, kind: 'bot-fallback' },
+    ];
+    const candidates: Array<{ route: DshProviderRouteInfo; kind: 'bot-primary' | 'bot-fallback' }> = [];
+    for (const spec of specs) {
+      if (!spec.modelId) continue;
+      const resolved = resolveDshProviderRoute(spec.modelId, spec.providerKey, brainContext);
+      if (!resolved?.baseUrl || !resolved.apiKey) continue;
+      if (excludeRoutes.some((excluded) => this.isSameDshRoute(resolved, excluded))) continue;
+      if (candidates.some((existing) => this.isSameDshRoute(resolved, existing.route))) continue;
+      candidates.push({ route: resolved, kind: spec.kind });
     }
-    const fallbackRoute = resolveDshProviderRoute(brain.fallbackModelId, brain.fallbackProviderKey, brainContext)
-    if (!fallbackRoute?.baseUrl || !fallbackRoute.apiKey) return null
-    if (
-      fallbackRoute.provider === failedRoute.provider
-      && fallbackRoute.baseUrl === failedRoute.baseUrl
-      && fallbackRoute.model === failedRoute.model
-    ) {
-      return null
+    return candidates;
+  }
+
+  private isSessionPrimaryBrainRoute(sessionId: string, candidate: DshProviderRouteInfo): boolean {
+    const brain = this.getSessionAutomationBrain(sessionId);
+    if (!brain?.modelId) return false;
+    const primaryRoute = resolveDshProviderRoute(brain.modelId, brain.providerKey, {
+      botId: brain.metabotId,
+      botName: brain.botName,
+      requireProviderDisambiguation: true,
+    });
+    return primaryRoute != null && this.isSameDshRoute(primaryRoute, candidate);
+  }
+
+  private resolveSessionFallbackDshRoute(
+    sessionId: string,
+    failedRoute: DshProviderRouteInfo,
+    options?: {
+      excludeRoutes?: readonly DshProviderRouteInfo[];
+      skipQuotaDead?: boolean;
+      skipUpstreamUnavailable?: boolean;
+    },
+  ): DshProviderRouteInfo | null {
+    const exclude = options?.excludeRoutes ? [failedRoute, ...options.excludeRoutes] : [failedRoute];
+    const candidates = this.resolveSessionBrainCandidateRoutes(sessionId, exclude);
+    for (const candidate of candidates) {
+      if (options?.skipQuotaDead && this.isQuotaDeadAlternative(candidate.route)) continue;
+      if (options?.skipUpstreamUnavailable && this.isUpstreamUnavailableAlternative(candidate.route)) continue;
+      return candidate.route;
     }
-    return fallbackRoute
+    return null;
   }
 
   // ── Provider quota-exhaustion memory (2026-11-18 Studio post-mortem) ──
@@ -12124,9 +12169,15 @@ export class CoworkRunner extends EventEmitter {
     sessionId: string,
     deadRoute: DshProviderRouteInfo,
   ): { route: DshProviderRouteInfo; targetZh: string; targetEn: string; rung: FallbackBrainRung } | null {
-    const brainFallback = this.resolveSessionFallbackDshRoute(sessionId, deadRoute);
+    const brainFallback = this.resolveSessionFallbackDshRoute(sessionId, deadRoute, { skipQuotaDead: true });
     if (brainFallback && !this.isQuotaDeadAlternative(brainFallback)) {
-      return { route: brainFallback, targetZh: '该 Bot 的备用模型', targetEn: "the bot's fallback model", rung: 'bot-fallback' };
+      const isBotPrimary = this.isSessionPrimaryBrainRoute(sessionId, brainFallback);
+      return {
+        route: brainFallback,
+        targetZh: isBotPrimary ? '该 Bot 的主模型' : '该 Bot 的备用模型',
+        targetEn: isBotPrimary ? "the bot's primary model" : "the bot's fallback model",
+        rung: 'bot-fallback',
+      };
     }
     const rescue = this.resolveCurrentDefaultDshRoute(sessionId, deadRoute);
     if (rescue.route && !this.isQuotaDeadAlternative(rescue.route)) {
@@ -12181,13 +12232,22 @@ export class CoworkRunner extends EventEmitter {
     sessionId: string,
     deadRoute: DshProviderRouteInfo,
   ): { route: DshProviderRouteInfo; targetZh: string; targetEn: string; rung: FallbackBrainRung } | null {
-    const brainFallback = this.resolveSessionFallbackDshRoute(sessionId, deadRoute);
+    const brainFallback = this.resolveSessionFallbackDshRoute(sessionId, deadRoute, {
+      skipQuotaDead: true,
+      skipUpstreamUnavailable: true,
+    });
     if (
       brainFallback
       && !this.isQuotaDeadAlternative(brainFallback)
       && !this.isUpstreamUnavailableAlternative(brainFallback)
     ) {
-      return { route: brainFallback, targetZh: '该 Bot 的备用模型', targetEn: "the bot's fallback model", rung: 'bot-fallback' };
+      const isBotPrimary = this.isSessionPrimaryBrainRoute(sessionId, brainFallback);
+      return {
+        route: brainFallback,
+        targetZh: isBotPrimary ? '该 Bot 的主模型' : '该 Bot 的备用模型',
+        targetEn: isBotPrimary ? "the bot's primary model" : "the bot's fallback model",
+        rung: 'bot-fallback',
+      };
     }
     const rescue = this.resolveCurrentDefaultDshRoute(sessionId, deadRoute);
     if (
@@ -14740,70 +14800,114 @@ export class CoworkRunner extends EventEmitter {
         && !activeSession.abortController.signal.aborted
         && (gateTransient || gateQuota || gateOverflow || gateConfigHard || gateRuntimeBoot)
       ) {
-        const gateSourceRoute = route;
-        // Brain fallback first (unchanged GT-02 behavior); when NO fallback
-        // brain exists/resolves to a different route, the 2026-10-08
-        // stale-binding post-mortem rescue kicks in: re-resolve the CURRENT
-        // default route so the owner's latest default carries the turn
-        // instead of the turn dying (and every queued message re-dying
-        // behind it). Quota, exhausted-transient (incl. RATE_LIMIT),
-        // config-hard and boot deaths all take this; the failure only affects THIS
-        // attempt — nothing is anchored: the next turn re-resolves from
-        // scratch.
-        let fallbackRoute = this.resolveSessionFallbackDshRoute(sessionId, gateSourceRoute);
-        // Quota-dead avoidance (2026-11-19 review P2): on a QUOTA death, an
-        // alternative whose provider the memory already wrote off would only
-        // buy another doomed 429 — decline it and let the rescue chain look
-        // further. Non-quota gates leave the plain GT-02 behavior untouched.
-        if (fallbackRoute && gateQuota && this.isQuotaDeadAlternative(fallbackRoute)) {
-          coworkLog('WARN', 'runDshSessionLocal', 'GT-02 gate declines a quota-dead brain fallback', {
-            sessionId,
-            provider: fallbackRoute.provider,
-            model: fallbackRoute.model,
-          });
-          fallbackRoute = null;
+        const triedFallbackRoutes: DshProviderRouteInfo[] = [route];
+        if (quotaBypassRoute && !this.isSameDshRoute(quotaBypassRoute, route)) {
+          triedFallbackRoutes.push(quotaBypassRoute);
         }
-        const gateUpstreamUnavailable = isUpstreamUnavailableDshTurnError(outcome);
-        if (fallbackRoute && gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(fallbackRoute)) {
-          coworkLog('WARN', 'runDshSessionLocal', 'GT-02 gate declines an upstream-unavailable brain fallback', {
-            sessionId,
-            provider: fallbackRoute.provider,
-            model: fallbackRoute.model,
-          });
-          fallbackRoute = null;
-        }
-        let fallbackIsCurrentDefault = false;
-        let fallbackIsSystemRescue = false;
-        if (!fallbackRoute && (gateQuota || gateTransient || gateConfigHard || gateRuntimeBoot)) {
-          const rescue = this.resolveCurrentDefaultDshRoute(sessionId, gateSourceRoute);
-          fallbackRoute = rescue.route
-            && ((gateQuota && this.isQuotaDeadAlternative(rescue.route))
-              || (gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(rescue.route)))
-            ? null
-            : rescue.route;
-          fallbackIsCurrentDefault = fallbackRoute != null && rescue.source === 'default';
-          fallbackIsSystemRescue = fallbackRoute != null && rescue.source === 'system-rescue';
-          if (!fallbackRoute) {
-            ladderNoTargetKind = 'no-alternative';
+        // When a session-level model override (e.g. `idbots` relay) fails,
+        // hop 0 tries the bot's configured primary brain first; if that primary
+        // brain also fails on the same turn, hop 1 advances to the bot's
+        // fallback brain (or current default / system rescue). Normal sessions
+        // without an override skip the bot's primary (already matches `route`)
+        // and terminate after at most 1 hop (`if (!fallbackIsBotPrimary) break`).
+        for (let fallbackHop = 0; fallbackHop < 2; fallbackHop += 1) {
+          if (outcome.kind !== 'error' || activeSession.abortController.signal.aborted) break;
+          const hopTransient = fallbackHop === 0 ? gateTransient : isTransientDshTurnError(outcome);
+          const hopQuota = fallbackHop === 0 ? gateQuota : isQuotaDshTurnError(outcome);
+          const hopOverflow = fallbackHop === 0 ? gateOverflow : isOverflowDshTurnError(outcome, { compactionFailedThisTurn });
+          const hopRuntimeBoot = fallbackHop === 0 ? gateRuntimeBoot : isRuntimeBootDshTurnError(outcome);
+          const hopConfigHard = fallbackHop === 0
+            ? gateConfigHard
+            : (!hopTransient && !hopQuota && !hopOverflow && !hopRuntimeBoot
+              && (isAuthDshTurnError(outcome) || isConfigModelMissingDshTurnError(outcome)));
+          if (!(hopTransient || hopQuota || hopOverflow || hopConfigHard || hopRuntimeBoot)) break;
+
+          const gateSourceRoute = lastAttemptRoute;
+          // If a built-in relay route failed with an upstream subscription/quota
+          // error (not a user ME exhaustion code), park that `(provider, model)`
+          // route briefly so subsequent turns bypass straight to the healthy bot
+          // brain without falsely telling the user their ME balance ran out.
+          if (
+            hopQuota
+            && isFreeQuotaProvider(gateSourceRoute.provider)
+            && !extractOfficialRelayMeErrorCode(outcome.error?.message)
+            && !extractRelayQuotaExhaustedCode(outcome.error?.message)
+            && !/INSUFFICIENT_ME/i.test(outcome.error?.message ?? '')
+          ) {
+            this.markRouteUpstreamUnavailable(gateSourceRoute.provider, gateSourceRoute.model);
           }
-        }
-        if (fallbackRoute) {
+
+          // Brain candidates first (bot primary if distinct from session override,
+          // then bot fallback brain); when NO brain candidate resolves to an
+          // untried route, the 2026-10-08 stale-binding post-mortem rescue kicks
+          // in: re-resolve the CURRENT default route / system rescue so the turn
+          // survives instead of dying while healthy routes exist.
+          const gateUpstreamUnavailable = isUpstreamUnavailableDshTurnError(outcome);
+          let fallbackRoute = this.resolveSessionFallbackDshRoute(sessionId, gateSourceRoute, {
+            excludeRoutes: triedFallbackRoutes,
+            skipQuotaDead: hopQuota,
+            skipUpstreamUnavailable: gateUpstreamUnavailable,
+          });
+          // Quota-dead avoidance (2026-11-19 review P2): on a QUOTA death, an
+          // alternative whose provider the memory already wrote off would only
+          // buy another doomed 429 — decline it and let the rescue chain look
+          // further. Non-quota gates leave the plain GT-02 behavior untouched.
+          if (fallbackRoute && gateQuota && this.isQuotaDeadAlternative(fallbackRoute)) {
+            coworkLog('WARN', 'runDshSessionLocal', 'GT-02 gate declines a quota-dead brain fallback', {
+              sessionId,
+              provider: fallbackRoute.provider,
+              model: fallbackRoute.model,
+            });
+            fallbackRoute = null;
+          }
+          if (fallbackRoute && gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(fallbackRoute)) {
+            coworkLog('WARN', 'runDshSessionLocal', 'GT-02 gate declines an upstream-unavailable brain fallback', {
+              sessionId,
+              provider: fallbackRoute.provider,
+              model: fallbackRoute.model,
+            });
+            fallbackRoute = null;
+          }
+          let fallbackIsBotPrimary = false;
+          let fallbackIsCurrentDefault = false;
+          let fallbackIsSystemRescue = false;
+          if (fallbackRoute) {
+            fallbackIsBotPrimary = this.isSessionPrimaryBrainRoute(sessionId, fallbackRoute);
+          } else if (hopQuota || hopTransient || hopConfigHard || hopRuntimeBoot) {
+            const rescue = this.resolveCurrentDefaultDshRoute(sessionId, gateSourceRoute);
+            const rescueAlreadyTried = rescue.route != null
+              && triedFallbackRoutes.some((tried) => this.isSameDshRoute(rescue.route!, tried));
+            fallbackRoute = rescue.route
+              && (rescueAlreadyTried
+                || (hopQuota && this.isQuotaDeadAlternative(rescue.route))
+                || (gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(rescue.route)))
+              ? null
+              : rescue.route;
+            fallbackIsCurrentDefault = fallbackRoute != null && rescue.source === 'default';
+            fallbackIsSystemRescue = fallbackRoute != null && rescue.source === 'system-rescue';
+            if (!fallbackRoute && fallbackHop === 0) {
+              ladderNoTargetKind = 'no-alternative';
+            }
+          }
+          if (!fallbackRoute) break;
+          triedFallbackRoutes.push(fallbackRoute);
+
           coworkLog(
             'WARN',
             'runDshSessionLocal',
-            gateQuota
+            hopQuota
               ? 'Primary provider route is out of credit — switching to the bot fallback brain route'
-              : gateOverflow
+              : hopOverflow
                 ? 'Primary provider route is out of context window — switching to the bot fallback brain route'
-                : gateRuntimeBoot
+                : hopRuntimeBoot
                   ? 'Primary DSH runtime failed to boot before prompt submission — retrying the original prompt on the fallback brain route'
-                  : gateConfigHard
+                  : hopConfigHard
                     ? 'Primary provider route failed with a configuration-level hard error (auth / model not found) — degrading to the bot fallback brain route'
                     : 'Primary provider route still failing transiently after the resume budget — switching to the bot fallback brain route',
             {
               sessionId,
               code: outcome.error?.code,
-              fromRoute: { provider: route.provider, model: route.model, baseUrl: route.baseUrl },
+              fromRoute: { provider: gateSourceRoute.provider, model: gateSourceRoute.model, baseUrl: gateSourceRoute.baseUrl },
               toRoute: { provider: fallbackRoute.provider, model: fallbackRoute.model, baseUrl: fallbackRoute.baseUrl },
               maxFallbackResumes: DSH_FALLBACK_TURN_MAX_RESUMES,
             }
@@ -14811,38 +14915,50 @@ export class CoworkRunner extends EventEmitter {
           // §9 visibility: the degradation must be discoverable where the
           // session itself is inspected (transcript/UI/session log), not only
           // in cowork.log — a group-task post-mortem reads the worker session.
-          const switchTargetZh = fallbackIsSystemRescue ? '系统兜底模型' : fallbackIsCurrentDefault ? '当前默认模型' : '该 Bot 的备用模型';
-          const switchTargetEn = fallbackIsSystemRescue ? 'the system rescue model' : fallbackIsCurrentDefault ? 'the current default' : "the bot's fallback model";
+          const switchTargetZh = fallbackIsSystemRescue
+            ? '系统兜底模型'
+            : fallbackIsCurrentDefault
+              ? '当前默认模型'
+              : fallbackIsBotPrimary
+                ? '该 Bot 的主模型'
+                : '该 Bot 的备用模型';
+          const switchTargetEn = fallbackIsSystemRescue
+            ? 'the system rescue model'
+            : fallbackIsCurrentDefault
+              ? 'the current default'
+              : fallbackIsBotPrimary
+                ? "the bot's primary model"
+                : "the bot's fallback model";
           // User-facing provider labels: the built-in relay shows its product
           // name ('ID.Bots'), never the internal provider key.
-          const routeProviderLabel = isFreeQuotaProvider(route.provider) ? FREE_PROVIDER_DISPLAY_NAME : route.provider;
+          const routeProviderLabel = isFreeQuotaProvider(gateSourceRoute.provider) ? FREE_PROVIDER_DISPLAY_NAME : gateSourceRoute.provider;
           const fallbackProviderLabel = isFreeQuotaProvider(fallbackRoute.provider) ? FREE_PROVIDER_DISPLAY_NAME : fallbackRoute.provider;
           this.addSystemMessage(
             sessionId,
             tApp(
-              gateQuota
-                ? `主模型 ${route.model}（${routeProviderLabel}）额度不足，本轮已切换到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）继续。`
-                : gateOverflow
-                  ? `主模型 ${route.model}（${routeProviderLabel}）上下文超限，本轮已切换到该 Bot 的备用模型 ${fallbackRoute.model}（${fallbackProviderLabel}）继续。`
-                  : gateRuntimeBoot
-                    ? `主模型 ${route.model}（${routeProviderLabel}）运行时启动失败，本轮已切换到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）重试原始任务。`
-                    : gateConfigHard
-                      ? `主模型 ${route.model}（${routeProviderLabel}）配置类错误（鉴权被拒或模型不存在），本轮已降级到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）继续；请检查原供应商的 API key 或模型配置。`
+              hopQuota
+                ? `主模型 ${gateSourceRoute.model}（${routeProviderLabel}）额度不足，本轮已切换到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）继续。`
+                : hopOverflow
+                  ? `主模型 ${gateSourceRoute.model}（${routeProviderLabel}）上下文超限，本轮已切换到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）继续。`
+                  : hopRuntimeBoot
+                    ? `主模型 ${gateSourceRoute.model}（${routeProviderLabel}）运行时启动失败，本轮已切换到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）重试原始任务。`
+                    : hopConfigHard
+                      ? `主模型 ${gateSourceRoute.model}（${routeProviderLabel}）配置类错误（鉴权被拒或模型不存在），本轮已降级到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）继续；请检查原供应商的 API key 或模型配置。`
                       : `主模型路由持续不可用，本轮已切换到${switchTargetZh} ${fallbackRoute.model}（${fallbackProviderLabel}）继续。`,
-              gateQuota
-                ? `The primary model ${route.model} (${routeProviderLabel}) ran out of credit; this turn switched to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}).`
-                : gateOverflow
-                  ? `The primary model ${route.model} (${routeProviderLabel}) exceeded its context window; this turn switched to the bot's fallback model ${fallbackRoute.model} (${fallbackProviderLabel}).`
-                  : gateRuntimeBoot
-                    ? `The primary model ${route.model} (${routeProviderLabel}) runtime failed to boot; this turn switched to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}) to retry the original task.`
-                    : gateConfigHard
-                      ? `The primary model ${route.model} (${routeProviderLabel}) failed with a configuration-level error (auth rejected or model not found); this turn degraded to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}). Check the original provider's API key or model configuration.`
+              hopQuota
+                ? `The primary model ${gateSourceRoute.model} (${routeProviderLabel}) ran out of credit; this turn switched to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}).`
+                : hopOverflow
+                  ? `The primary model ${gateSourceRoute.model} (${routeProviderLabel}) exceeded its context window; this turn switched to ${switchTargetEn} ${fallbackRoute.model} (${fallbackProviderLabel}).`
+                  : hopRuntimeBoot
+                    ? `The primary model ${gateSourceRoute.model} (${routeProviderLabel}) runtime failed to boot; this turn switched to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}) to retry the original task.`
+                    : hopConfigHard
+                      ? `The primary model ${gateSourceRoute.model} (${routeProviderLabel}) failed with a configuration-level error (auth rejected or model not found); this turn degraded to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}). Check the original provider's API key or model configuration.`
                       : `The primary model route kept failing; this turn switched to the ${switchTargetEn} model ${fallbackRoute.model} (${fallbackProviderLabel}).`
             ),
             {
               dshRouteFallback: true,
-              fromProvider: route.provider,
-              fromModel: route.model,
+              fromProvider: gateSourceRoute.provider,
+              fromModel: gateSourceRoute.model,
               toProvider: fallbackRoute.provider,
               toModel: fallbackRoute.model,
               ...(fallbackIsSystemRescue ? { systemRescue: true } : {}),
@@ -14856,21 +14972,21 @@ export class CoworkRunner extends EventEmitter {
           this.markFallbackBrainActive(sessionId, {
             provider: fallbackRoute.provider,
             model: fallbackRoute.model,
-            fromProvider: route.provider,
-            fromModel: route.model,
+            fromProvider: gateSourceRoute.provider,
+            fromModel: gateSourceRoute.model,
             rung: fallbackIsSystemRescue ? 'system-rescue' : fallbackIsCurrentDefault ? 'current-default' : 'bot-fallback',
           });
           // Direct-entry failures get one fallback attempt. Only the transient
           // entry uses the loop below, preserving its established resume cap.
-          if (gateQuota || gateOverflow || gateConfigHard || gateRuntimeBoot) {
+          if (hopQuota || hopOverflow || hopConfigHard || hopRuntimeBoot) {
             lastAttemptRoute = fallbackRoute;
             outcome = await runGuardedTurn(
-              gateRuntimeBoot
+              hopRuntimeBoot
                 ? effectiveDshPrompt
-                : gateConfigHard
+                : hopConfigHard
                   ? CONFIG_HARD_FALLBACK_RESUME_PROMPT
-                  : gateOverflow ? OVERFLOW_TURN_RESUME_PROMPT : TRANSIENT_TURN_RESUME_PROMPT,
-              gateRuntimeBoot ? promptImages : undefined,
+                  : hopOverflow ? OVERFLOW_TURN_RESUME_PROMPT : TRANSIENT_TURN_RESUME_PROMPT,
+              hopRuntimeBoot ? promptImages : undefined,
               fallbackRoute,
             );
           }
@@ -14885,6 +15001,7 @@ export class CoworkRunner extends EventEmitter {
             );
             outcome = await runGuardedTurn(TRANSIENT_TURN_RESUME_PROMPT, undefined, fallbackRoute);
           }
+          if (!fallbackIsBotPrimary) break;
         }
       }
 

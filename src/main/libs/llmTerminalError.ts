@@ -27,7 +27,8 @@ const toErrorText = (error: unknown): string => {
 
 /** Relay quota machine codes + upstream "account has no spendable credit" bodies. */
 const QUOTA_MACHINE_CODE = /free_quota_exhausted|quota_exhausted|insufficient_quota|insufficient_me|me_insufficient|me_daily_limit/i;
-const QUOTA_FINGERPRINT = /insufficient[ _-]?(credits?|quota|balance|funds)|quota[ _-]?exceeded|billing[ _-]?limit/i;
+const QUOTA_FINGERPRINT =
+  /insufficient[ _-]?(credits?|quota|balance|funds)|quota[ _-]?exceeded|quota has been exceeded|exhausted (?:your )?(?:quota|credits?)|billing[ _-]?limit|credit balance is too low|out of credits?|does not have (?:a |an )?(?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|no (?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|(?:subscription|plan)(?: has)? expired|expired (?:subscription|plan)|订阅已过期|套餐已过期|余额不足|额度不足|配额不足/i;
 const QUOTA_JSON_CODE = /["']code["']\s*:\s*["']quota["']/i;
 
 /** Upstream credential-rejection bodies; a bare 401/403 status also classifies. */
