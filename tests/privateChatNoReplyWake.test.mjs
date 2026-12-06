@@ -820,3 +820,50 @@ test('boot restore retires promises older than the TTL without arming a wake', a
   );
   assert.equal(harness.row.is_processed, 1, 'the row stays processed — no silent re-drive');
 });
+
+// 2026-11-23 Luckin A2A incident (seq=74..81): a silent background wake check
+// re-drove a row that had no prior wait notice, ran a tool, and settled as
+// [NO_REPLY] 3s later — yet onSkillExecutionStart still fired during the wake
+// turn and broadcast a brand-new wait notice to the peer. Wake turns must
+// never broadcast a skill wait notice or record a new owed-reply promise.
+test('wake turns never emit a skill wait notice even when tools execute before [NO_REPLY]', async () => {
+  setPrivateChatA2AWakeDelaysForTests([300]);
+  const harness = createWakeDaemonHarness();
+  const logs = [];
+  const wakeHadWaitNoticeCallback = [];
+  const handle = startWakeHarnessDaemon(harness, logs, async (params, call, coworkStore) => {
+    if (call > 1) {
+      wakeHadWaitNoticeCallback.push(typeof params.onSkillExecutionStart === 'function');
+      // Even if a harness caller tried to invoke the callback, it must be absent.
+      await params.onSkillExecutionStart?.();
+    }
+    const persisted = coworkStore.addMessage(params.sessionId, {
+      type: 'assistant',
+      content: '[NO_REPLY]',
+      metadata: { isStreaming: false, isFinal: true },
+    });
+    return { replyText: '[NO_REPLY]', assistantMessageId: persisted.id };
+  });
+
+  try {
+    await waitFor(() => logs.some((message) => message.includes('Wake budget exhausted')), 25_000);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  } finally {
+    await stopPrivateChatDaemon({ waitForTick: true });
+    setPrivateChatA2AWakeDelaysForTests(PRIVATE_CHAT_A2A_DEFAULT_WAKE_DELAYS_MS);
+  }
+
+  assert.equal(handle.skillTurnCalls.length, 2, 'original turn + 1 wake check');
+  assert.deepEqual(wakeHadWaitNoticeCallback, [false], 'wake turn must not receive onSkillExecutionStart');
+  assert.equal(handle.createPinCount, 0, 'silent wake turn must broadcast zero pins');
+  assert.equal(
+    harness.session.messages.some((message) => message.metadata?.privateChatSkillWaitNotice === true),
+    false,
+    'wake turn must never create a skill wait notice bubble',
+  );
+  assert.equal(
+    harness.coworkStore.kvData.has(`privateChatOwedReply/${harness.row.pin_id}`),
+    false,
+    'wake turn must never record an owed-reply promise',
+  );
+});

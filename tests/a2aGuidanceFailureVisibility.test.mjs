@@ -100,3 +100,14 @@ test('the quota notice names the route that actually ran the last attempt', () =
   assert.ok(fallbackSwitch !== -1, 'fallback-route resumes must update the notice route');
   assert.ok(fallbackSwitch > fallbackLoop);
 });
+
+test('guided restart routes tool-capable bots through executeA2AGuidanceRestart + runSkillTurnInExistingSession', () => {
+  const fnStart = mainSource.indexOf('const dispatchA2AGuidanceInMain =');
+  assert.ok(fnStart !== -1, 'dispatchA2AGuidanceInMain must exist');
+  const catchStart = mainSource.indexOf('catch (restartError)', fnStart);
+  assert.ok(catchStart > fnStart, 'dispatchA2AGuidanceInMain catch block must follow function start');
+  const fnSlice = mainSource.slice(fnStart, catchStart);
+  assert.match(fnSlice, /executeA2AGuidanceRestart\(/);
+  assert.match(fnSlice, /runSkillTurnInExistingSession\(/);
+  assert.match(fnSlice, /existingAssistantMessage\?\.type === 'assistant'/);
+});

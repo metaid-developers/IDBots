@@ -279,7 +279,7 @@ export class DshKernel {
     // a second slot booting over the same runtime id) would leave an
     // unparseable config behind and wedge the next boot. Never truncate the
     // live file in place.
-    writeFileAtomicSync(configPath, Buffer.from(JSON.stringify(generateRuntimeConfig(config), null, 2), 'utf8'))
+    writeFileAtomicSync(configPath, Buffer.from(JSON.stringify(generateRuntimeConfig(config), null, 2), 'utf8'), { mode: 0o600 })
     this.runtimeConfig = config
 
     const clientUrl = pathToFileURL(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client', 'lib', 'index.js')).href

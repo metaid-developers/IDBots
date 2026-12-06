@@ -715,6 +715,7 @@ man_base_data_pebble/
 !tests/paybuzzCardRender.test.tsx
 !tests/mvcFtIssuance.test.ts
 !tests/studioModeOptimization.test.mjs
+!tests/skillMcpServers.test.mjs
 
 # dev-only isolated user-data dirs for "npm run electron:dev:fresh" (new-user simulation)
 .dev-userdata-fresh/
