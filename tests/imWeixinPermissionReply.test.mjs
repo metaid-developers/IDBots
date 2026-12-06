@@ -334,9 +334,19 @@ test('permission mode: inherit by default, override wins, unknown falls back to 
   assert.equal(resolveImPermissionMode(undefined, 'whatever'), 'default');
 
   // The prompt-facing description names the mode the turn really runs under.
-  assert.match(describeImPermissionMode('bypassPermissions'), /零弹窗/);
-  assert.match(describeImPermissionMode('bypassPermissions'), /完全信任/);
+  // Full trust is NOT zero-popup any more (owner ruling 2026-12-06): file
+  // deletion is the one confirmation it keeps, an unanswered request resolves
+  // as allow, and the money gates stay owner-approved in every mode.
+  const bypassText = describeImPermissionMode('bypassPermissions');
+  assert.match(bypassText, /完全信任/);
+  assert.match(bypassText, /删除文件会再确认一次/, 'full trust still confirms file deletion');
+  assert.match(bypassText, /60 秒不答自动允许/, 'an unanswered request resolves as allow');
+  assert.doesNotMatch(bypassText, /零弹窗/, 'full trust must not be described as zero-popup');
   assert.match(describeImPermissionMode('default'), /需人工批准/);
+  assert.match(describeImPermissionMode('default'), /60 秒不答即允许/, 'default mode also resolves unanswered requests as allow');
+  for (const mode of ['default', 'acceptEdits', 'bypassPermissions']) {
+    assert.match(describeImPermissionMode(mode), /资金操作不受模式影响/, `${mode}: money gates stay owner-approved`);
+  }
   assert.match(describeImPermissionMode('plan'), /只读/);
 
   // acceptEdits is NOT edit-only. The predicate skips approval for every tool
@@ -390,12 +400,14 @@ test('session display: an IM row frozen at default shows the channel/global mode
     channelOverride: 'bypassPermissions',
     globalMode: 'bypassPermissions',
   }), 'plan');
+  // An unusable desktop row displays the out-of-box mode, like every other
+  // permission-mode read (full trust since the 2026-12-06 ruling).
   assert.equal(resolveSessionDisplayPermissionMode({
     imChannel: null,
     sessionPermissionMode: 'nonsense',
     channelOverride: 'inherit',
     globalMode: 'default',
-  }), 'default');
+  }), 'bypassPermissions');
 });
 
 test('pending → 「我允许了」approves the tool, acks the chat, and the turn continues', withHarness(async ({
@@ -809,7 +821,7 @@ test('the confirmation prompt discloses a write target outside the workspace', w
 
 test('<channel_capabilities> states the permission mode actually in force', () => {
   const bypass = buildChannelCapabilitiesBlock('im:weixin:direct', { permissionMode: 'bypassPermissions' });
-  assert.match(bypass, /- 权限模式：完全信任（零弹窗）/);
+  assert.match(bypass, /- 权限模式：完全信任/);
 
   const manual = buildChannelCapabilitiesBlock('im:weixin:direct', { permissionMode: 'default' });
   assert.match(manual, /- 权限模式：需人工批准/);
@@ -820,8 +832,10 @@ test('<channel_capabilities> states the permission mode actually in force', () =
   const plan = buildChannelCapabilitiesBlock('im:weixin:direct', { permissionMode: 'plan' });
   assert.match(plan, /- 权限模式：计划模式/);
 
+  // Absent options read as the out-of-box mode, which is full trust since the
+  // 2026-12-06 ruling — the same default every entry point falls back to.
   const defaulted = buildChannelCapabilitiesBlock('im:weixin:direct');
-  assert.match(defaulted, /- 权限模式：需人工批准/, 'absent options read as default');
+  assert.match(defaulted, /- 权限模式：完全信任/, 'absent options read as the out-of-box default');
 
   // cowork_ui no longer returns '' — the desktop manifest is mandatory and
   // states "当前没有可用通道" when no IM inventory is supplied.

@@ -8,6 +8,7 @@ import { setActions, selectAction, clearSelection } from '../../store/slices/qui
 import { coworkService } from '../../services/cowork';
 import { resolveDefaultMetabotId } from '../../services/coworkSessionStart';
 import { configService } from '../../services/config';
+import { useConversationPermissionMode } from '../../hooks/useConversationPermissionMode';
 import { useChatExperienceMode } from '../../hooks/useChatExperienceMode';
 import { projectsService } from '../../services/projects';
 import { metaAppService } from '../../services/metaApp';
@@ -115,10 +116,9 @@ const CoworkView: React.FC<CoworkViewProps> = ({
   const chatExperienceMode = useChatExperienceMode();
   const isAssistantMode = chatExperienceMode === 'assistant';
   // Permission mode is a global preference persisted in app_config; the new
-  // task composer shows and updates the same value every session/Bot uses.
-  const [permissionMode, setPermissionModeState] = useState<CoworkPermissionMode>(
-    configService.getConfig().coworkPermissionMode ?? 'default'
-  );
+  // task composer shows and updates the same value every session/Bot uses
+  // (Settings > General edits it too — the hook keeps both surfaces in step).
+  const [permissionMode, persistPermissionMode] = useConversationPermissionMode();
   // The New Task composer's workspace choice: a project, an explicit folder, or
   // the default bot workspace. Seeded from the persisted last selection and
   // persisted back whenever the user changes it.
@@ -147,9 +147,8 @@ const CoworkView: React.FC<CoworkViewProps> = ({
     void coworkService.updateConfig({ lastWorkspaceSelection: selection });
   }, []);
   const setPermissionMode = useCallback((mode: CoworkPermissionMode) => {
-    setPermissionModeState(mode);
-    void configService.updateConfig({ coworkPermissionMode: mode });
-  }, []);
+    void persistPermissionMode(mode);
+  }, [persistPermissionMode]);
   // Slash-command catalog for the new-task composer. Rebuilt every render so
   // command copy follows language switches without extra subscriptions.
   // pendingGoal is the /goal objective attached to the next started session.

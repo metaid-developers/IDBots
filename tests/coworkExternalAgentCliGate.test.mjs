@@ -3,8 +3,9 @@
 // whose TCC prompts macOS attributes to THIS app, producing unanswerable
 // "wants to access other apps' data" dialogs. The gate asks once per
 // invocation in attended default sessions, auto-denies in unattended
-// (autoApprove) sessions, and skips acceptEdits/bypassPermissions exactly
-// like the delete policy.
+// (autoApprove) sessions in EVERY mode (full trust is the out-of-box mode
+// since 2026-12-06 and must not open this path for them), and skips
+// acceptEdits/bypassPermissions for attended sessions.
 //
 // Requires: pnpm run compile:electron.
 
@@ -103,15 +104,29 @@ test('evaluateDshToolPolicy gates external agent CLIs like deletes', async () =>
   const denied = await policy('bash', { command }, { permissionMode: 'default', autoApprove: true })
   assert.equal(denied.decision, 'deny', 'autoApprove denies cursor-agent')
   assert.match(denied.reason, /unattended/, 'deny reason explains unattended')
-  // Full-trust modes skip the gate exactly like the delete policy.
+  // Attended full-trust modes skip the gate (no authorization dialog).
   assert.equal((await policy('bash', { command }, { permissionMode: 'acceptEdits' })).decision, 'allow')
   assert.equal((await policy('bash', { command }, { permissionMode: 'bypassPermissions' })).decision, 'allow')
+  // Unattended sessions stay auto-denied whatever their mode — the TCC
+  // protection must follow the out-of-box mode.
+  for (const permissionMode of ['bypassPermissions', 'acceptEdits']) {
+    const unattended = await policy('bash', { command }, { permissionMode, autoApprove: true })
+    assert.equal(unattended.decision, 'deny', `${permissionMode} + autoApprove denies cursor-agent`)
+    assert.match(unattended.reason, /unattended/, 'deny reason explains unattended')
+  }
   // Plan mode still denies non-read-only bash ahead of the gate.
   assert.equal((await policy('bash', { command }, { permissionMode: 'plan' })).decision, 'deny')
 
-  // Ordinary bash stays allowed in every mode; non-bash tools are untouched.
-  for (const session of [{ permissionMode: 'default' }, { permissionMode: 'default', autoApprove: true }, null]) {
-    assert.equal((await policy('bash', { command: 'ls -la' }, session)).decision, 'allow', 'plain bash allowed')
-  }
+  // Ordinary bash is not gated by this policy in any mode. Since the 0.2.2
+  // headless auto-review integration an unattended (autoApprove) session hands
+  // bash to the session's own model instead of a blind allow (decision
+  // 'review'); every other seat allows it outright.
+  assert.equal((await policy('bash', { command: 'ls -la' }, { permissionMode: 'default' })).decision, 'allow')
+  assert.equal((await policy('bash', { command: 'ls -la' }, null)).decision, 'allow')
+  assert.equal(
+    (await policy('bash', { command: 'ls -la' }, { permissionMode: 'default', autoApprove: true })).decision,
+    'review',
+    'autoApprove goes to the auto reviewer, never to this gate',
+  )
   assert.equal((await policy('write', { file_path: 'cursor-agent', content: 'x' }, { permissionMode: 'default' })).decision, 'allow')
 })

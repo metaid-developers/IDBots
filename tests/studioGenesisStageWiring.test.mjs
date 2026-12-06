@@ -33,7 +33,10 @@ test('the Studio greeting is a projector session claimed before its first turn',
   assert.match(handler, /surface\?: 'studio';/);
   assert.match(handler, /const studio = options\.surface === 'studio';/);
   assert.match(handler, /studio \? 'browser' : 'standard'/);
-  assert.match(handler, /studio \? 'bypassPermissions' : 'default'/);
+  // A non-Studio greeting row carries no literal mode: createSession resolves
+  // the user's global one (full trust out of the box since 2026-12-06), which
+  // is also what the greeting turn below boots with.
+  assert.match(handler, /studio \? 'bypassPermissions' : undefined/);
   const claim = handler.indexOf('getStudioGenesisStageService().claimGreeting(session.id)');
   const run = handler.indexOf('runner.startSession(session.id, greetingPrompt');
   assert.ok(claim > 0 && run > claim, 'claimed before the greeting turn starts');

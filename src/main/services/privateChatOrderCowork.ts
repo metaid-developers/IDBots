@@ -318,7 +318,9 @@ export class PrivateChatOrderCowork extends EventEmitter {
       request.peerGlobalMetaId ?? null,
       request.peerName ?? null,
       request.peerAvatar ?? null,
-      'default',
+      // No mode picked: the session inherits the user's global conversation
+      // permission mode (createSession resolves it).
+      undefined,
       null,
       null,
       null,
@@ -367,7 +369,9 @@ export class PrivateChatOrderCowork extends EventEmitter {
       request.peerGlobalMetaId ?? null,
       request.peerName ?? null,
       request.peerAvatar ?? null,
-      'default',
+      // No mode picked: the session inherits the user's global conversation
+      // permission mode (createSession resolves it).
+      undefined,
       null,
       null,
       null,

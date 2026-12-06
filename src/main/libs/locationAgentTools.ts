@@ -41,9 +41,11 @@ export type LocationHost = {
 
 /**
  * Outcome of the per-session precise-location consent gate (implemented in
- * coworkRunner). 'unattended' means the session cannot show a prompt at all
- * (autoApprove / acceptEdits / bypassPermissions / A2A service orders) — the
- * tool must fall back to coarse instead of blocking on a dialog nobody answers.
+ * coworkRunner). 'unattended' means the session is bot-run or on a no-prompt
+ * posture (autoApprove / acceptEdits / A2A service orders) — the tool must
+ * fall back to coarse instead of blocking on a dialog nobody answers. An
+ * owner-facing session on full trust (bypassPermissions, the out-of-box mode)
+ * is granted without the prompt.
  */
 export type PreciseLocationConsent = 'granted' | 'denied' | 'unattended';
 
@@ -57,7 +59,7 @@ const PRECISE_REMEDIATION_HINT =
 const DESKTOP_DESCRIPTION = [
   'Report the host machine\'s geographic location for "where am I", timezone, weather, and nearby-services queries.',
   'granularity="coarse" (default) uses IP-based geolocation: city-level (sometimes district-level) accuracy, no permission or prompt needed — the right choice for almost every "where am I / what\'s nearby" question.',
-  'granularity="precise" uses the OS geolocation service (macOS CoreLocation / Windows Location) reverse-geocoded to a street-level address. It requires the OS location permission AND one-time in-app user consent per session (the user sees a prompt), so only request it when street-level accuracy is genuinely needed; unattended sessions cannot consent and automatically fall back to coarse, as do OS failures.',
+  'granularity="precise" uses the OS geolocation service (macOS CoreLocation / Windows Location) reverse-geocoded to a street-level address. It requires the OS location permission; in the default permission mode it also asks for one-time in-app user consent per session (the user sees a prompt), so only request it when street-level accuracy is genuinely needed. Full-trust sessions skip the in-app prompt; unattended sessions (bot-run, e.g. A2A or orchestrated turns) cannot consent and automatically fall back to coarse, as do OS failures.',
   'The result JSON carries source ("ip" or "system"), provider, country/region/city(/district), latitude/longitude, timezone when known, accuracyNote, and fetchedAt — always relay the accuracy when you use the result.',
   'NEITHER granularity is a delivery address: never present an IP-based city or even the precise reverse-geocoded address as the user\'s shipping/delivery address — ask the user to confirm or dictate the full address first.',
 ].join(' ');

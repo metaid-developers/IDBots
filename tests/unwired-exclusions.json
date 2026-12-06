@@ -77,11 +77,6 @@
       "since": "2026-11-19"
     },
     {
-      "file": "tests/coworkExternalAgentCliGate.test.mjs",
-      "reason": "stale test (red on 2026-11-19 sweep, code moved on): plain bash allowed",
-      "since": "2026-11-19"
-    },
-    {
       "file": "tests/coworkManualCompactionQueue.test.mjs",
       "reason": "stale test (red on 2026-11-19 sweep, code moved on): this.dshTurnHub?.isKernelSessionBusy is not a function",
       "since": "2026-11-19"

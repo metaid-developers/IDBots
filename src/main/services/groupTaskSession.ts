@@ -134,7 +134,9 @@ export function ensureGroupTaskSession(
     null,
     null,
     null,
-    'default',
+    // No mode picked: the session inherits the user's global conversation
+    // permission mode (createSession resolves it).
+    undefined,
     null,
     null,
     null,
@@ -434,7 +436,9 @@ export function rebuildGroupTaskSession(input: {
     null,
     null,
     null,
-    'default',
+    // No mode picked: the session inherits the user's global conversation
+    // permission mode (createSession resolves it).
+    undefined,
     null,
     null,
     null,

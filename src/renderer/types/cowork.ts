@@ -7,12 +7,23 @@ export type CoworkSessionStatus = 'idle' | 'running' | 'completed' | 'error' | '
 
 /**
  * Permission mode controls how tool calls are gated in the cowork session.
- * - 'default': auto-allow edits; prompt for delete operations and AskUserQuestion.
+ * - 'default': auto-allow edits; confirm deletes, browser/desktop automation
+ *   and questions (an unanswered confirmation resolves as allow).
  * - 'plan': read-only — deny all mutating tools (Write/Edit/Bash/...), allow only read tools.
  * - 'acceptEdits': auto-allow everything including deletes; keep AskUserQuestion prompts.
- * - 'bypassPermissions': auto-allow everything (full trust, no prompts at all).
+ * - 'bypassPermissions' (完全信任): auto-allow everything; file deletion is the
+ *   one confirmation it keeps, and low-risk questions answer themselves.
  */
 export type CoworkPermissionMode = 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions';
+
+/**
+ * The out-of-box conversation permission mode (owner ruling 2026-12-06: full
+ * trust — see src/main/libs/coworkPermissionMode.ts for the rationale). Every
+ * renderer read of an unset mode falls back to it; the main-process constant
+ * is the one in force, and tests/coworkPermissionModeDefault.test.mjs pins
+ * that the two agree.
+ */
+export const DEFAULT_COWORK_PERMISSION_MODE: CoworkPermissionMode = 'bypassPermissions';
 
 // Cowork message types
 export type CoworkMessageType = 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'system';
