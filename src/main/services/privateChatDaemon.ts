@@ -97,6 +97,7 @@ import {
   handleIncomingOpenTeamInvite,
   handleIncomingOpenTeamKick,
   handleIncomingOpenTeamResponse,
+  type OpenTeamGuestResult,
 } from './openTeamGuestService';
 import {
   buildExperiencePromptBlocksXml as composeExperiencePromptBlocks,
@@ -684,12 +685,6 @@ export function buildAutoReplySuppressedNotice(
     return tApp(
       `（系统提示：已收下对方这条消息；当前设置不响应陌生人私信，因此未自动回复。该 Bot 自己发起或回复过的会话不受影响。）`,
       ` (System notice: this peer message was received and stored; the current settings do not respond to stranger private messages, so no auto-reply was sent. Conversations this bot initiated or already replied to are unaffected.)`,
-    );
-  }
-  if (reason === 'twin_stranger_blocked') {
-    return tApp(
-      `（系统提示：已收下对方这条消息；出于钱包与账号安全考虑，Twin Bot 默认不会自动回复未曾主动联系过的外部陌生人私信。你可以查看内容后手动决定是否回复。）`,
-      ` (System notice: this peer message was received and stored; for wallet and account security, Twin Bot does not auto-reply to unsolicited private messages from external strangers by default. You can review the message and reply manually if desired.)`,
     );
   }
   return tApp(
@@ -2400,6 +2395,7 @@ export function buildPrivateChatTurnUserMessage(params: {
       Boolean(meta.privateChatReplyForPinId)
       || Boolean(meta.privateChatReplyForTxid)
       || meta.privateChatNoReply === true
+      || meta.a2aConversationRestarted === true
     ) {
       boundaryIndex = i;
       break;
@@ -2412,7 +2408,15 @@ export function buildPrivateChatTurnUserMessage(params: {
 
   for (let i = boundaryIndex + 1; i < endIndex; i += 1) {
     const msg = sessionMessages[i];
-    if (!msg || !isPrivateA2AMessage(msg)) continue;
+    if (!msg) continue;
+    if (msg.type === 'system' && msg.metadata?.openTeamInviteOutcome === true) {
+      const outcomeText = String(msg.content ?? '').trim();
+      if (outcomeText) {
+        unreadLines.push(`- [OpenTeam Status]: ${outcomeText}`);
+      }
+      continue;
+    }
+    if (!isPrivateA2AMessage(msg)) continue;
     const meta = msg.metadata ?? {};
     if (meta.privateChatSkillWaitNotice === true) continue;
     if (meta.privateChatNoReply === true) continue;
@@ -3059,8 +3063,7 @@ export type PrivateChatAutoReplyPolicyReason =
   | 'local_bot'
   | 'respond_to_strangers_enabled'
   | 'prior_local_outbound'
-  | 'stranger_blocked'
-  | 'twin_stranger_blocked';
+  | 'stranger_blocked';
 
 export function isPrivateChatFromMetabotOwner(params: {
   metabot: {
@@ -3140,13 +3143,6 @@ export function evaluatePrivateChatAutoReplyPolicy(params: {
 
   if (params.hasPriorLocalOutbound) {
     return { shouldReply: true, reason: 'prior_local_outbound' };
-  }
-
-  // Twin Bot holds elevated orchestration & management authority: never
-  // auto-reply to unsolicited external strangers by default. Inbound messages
-  // are still stored and displayed to the owner for manual review.
-  if (params.metabot.metabot_type === 'twin') {
-    return { shouldReply: false, reason: 'twin_stranger_blocked' };
   }
 
   if (params.listenerConfig?.respondToStrangerPrivateChats !== false) {
@@ -5204,6 +5200,120 @@ export function recordOpenTeamInviteA2ADisplay(params: {
   return { sessionId: ensured.session.id, message, duplicate: false };
 }
 
+const OPENTEAM_DECLINE_REASON_LABELS: Record<string, string> = {
+  remote_collab_disabled: 'remote collaboration is disabled in bot settings',
+  bot_disabled: 'bot is disabled',
+  target_mismatch: 'invite target does not match this bot',
+  sender_mismatch: 'invite sender does not match the envelope inviter',
+  rate_limited: 'rate limited — retry later',
+  already_member: 'bot is already an active member of this group',
+  invite_expired: 'invite expired',
+  group_verify_failed: 'could not verify the invited group on-chain',
+  invalid_group: 'invited group does not exist on-chain',
+  inviter_not_chair: 'only the group creator can invite members',
+  join_failed: 'failed to join group on-chain',
+};
+
+/**
+ * Format the local accept/decline outcome of an incoming [OPENTEAM_INVITE] so
+ * the owner sees immediately in the A2A private-chat transcript whether the
+ * bot joined the group or why it declined, instead of seeing a bare invite
+ * bubble with no follow-up.
+ */
+export function buildOpenTeamInviteOutcomeDisplayText(
+  invite: OpenTeamInvitePayload,
+  botName: string,
+  outcome: Pick<OpenTeamGuestResult, 'action' | 'reason' | 'joinedPinId'>,
+): string {
+  const task = invite.taskTitle?.trim() || `group task ${invite.groupId}`;
+  if (outcome.action === 'accepted') {
+    return `[OpenTeam] ${botName} accepted the invite to "${task}" and joined group ${invite.groupId}.`;
+  }
+  const reasonCode = (outcome.reason ?? '').trim();
+  const reasonLabel = OPENTEAM_DECLINE_REASON_LABELS[reasonCode] || reasonCode || 'unknown reason';
+  return `[OpenTeam] ${botName} declined the invite to "${task}" (${reasonLabel}).`;
+}
+
+/**
+ * Append a local owner-visible system notice recording the accept/decline
+ * outcome of an incoming OpenTeam invite. Skips duplicate deliveries and
+ * `skipped` outcomes.
+ */
+export function recordOpenTeamInviteOutcomeA2ADisplay(params: {
+  coworkStore: CoworkStore;
+  metabot: Pick<Metabot, 'id' | 'name' | 'globalmetaid'>;
+  invite: OpenTeamInvitePayload;
+  outcome: Pick<OpenTeamGuestResult, 'action' | 'reason' | 'joinedPinId' | 'replyPinId'>;
+  senderGlobalMetaId: string;
+  senderName?: string | null;
+  senderAvatar?: string | null;
+  envelopePinId?: string;
+  emitToRenderer?: RendererEmitter;
+}): { sessionId: string; message: CoworkMessage | null; duplicate: boolean } | null {
+  if (!params.outcome || params.outcome.action === 'skipped') return null;
+  const peerGlobalMetaId = String(params.senderGlobalMetaId ?? '').trim();
+  if (!peerGlobalMetaId) return null;
+  const botName = params.metabot.name?.trim() || `bot-${params.metabot.id}`;
+
+  const ensured = ensureCoworkA2ASession({
+    coworkStore: params.coworkStore,
+    getMetabotById: () => ({
+      id: params.metabot.id,
+      name: params.metabot.name,
+      globalmetaid: params.metabot.globalmetaid,
+    }),
+    input: {
+      localMetabotId: params.metabot.id,
+      peerGlobalMetaId,
+      peerName: params.senderName,
+      peerAvatar: params.senderAvatar,
+    },
+  });
+
+  const chainPinId = normalizePrivateChatPinId(params.envelopePinId)
+    || normalizePrivateChatPinId(params.invite.inviteId);
+  if (chainPinId) {
+    const alreadyTracked = params.coworkStore.getSessionMessagesMatchingMetadataValues(
+      ensured.session.id,
+      [chainPinId],
+    ).some((message) => (
+      message.type === 'system'
+      && message.metadata?.openTeamInviteOutcome === true
+      && message.metadata?.openTeamInvitePinId === chainPinId
+    ));
+    if (alreadyTracked) {
+      return { sessionId: ensured.session.id, message: null, duplicate: true };
+    }
+  }
+
+  const message = params.coworkStore.addMessage(ensured.session.id, {
+    type: 'system',
+    content: buildOpenTeamInviteOutcomeDisplayText(params.invite, botName, params.outcome),
+    metadata: {
+      sourceChannel: 'metaweb_private',
+      externalConversationId: ensured.externalConversationId,
+      openTeamInviteOutcome: true,
+      openTeamInviteAction: params.outcome.action,
+      openTeamInviteReason: params.outcome.reason || null,
+      openTeamInvitePinId: chainPinId || null,
+      openTeamGroupId: params.invite.groupId,
+      ...(params.outcome.joinedPinId ? { joinedPinId: params.outcome.joinedPinId } : {}),
+      ...(params.outcome.replyPinId ? { replyPinId: params.outcome.replyPinId } : {}),
+      suppressRunningStatus: true,
+    },
+  });
+  params.emitToRenderer?.('cowork:stream:message', {
+    sessionId: ensured.session.id,
+    message,
+  });
+  params.coworkStore.touchConversationMapping(
+    'metaweb_private',
+    ensured.externalConversationId,
+    params.metabot.id,
+  );
+  return { sessionId: ensured.session.id, message, duplicate: false };
+}
+
 /** Injectable seams for interceptOpenTeamEnvelope (tests stub the handlers/schedule). */
 export interface PrivateChatOpenTeamInterceptionDeps {
   handleInvite: typeof handleIncomingOpenTeamInvite;
@@ -5213,6 +5323,8 @@ export interface PrivateChatOpenTeamInterceptionDeps {
   schedule: (task: () => void) => void;
   /** 改进清单 #15: surface an incoming invite in the invitee's A2A stream. */
   recordInviteDisplay?: typeof recordOpenTeamInviteA2ADisplay;
+  /** Surface the accept/decline outcome right after handleInvite settles. */
+  recordInviteOutcomeDisplay?: typeof recordOpenTeamInviteOutcomeA2ADisplay;
   /** R4: surface an incoming kick in the kicked bot's A2A stream. */
   recordKickDisplay?: typeof recordOpenTeamKickA2ADisplay;
 }
@@ -5223,6 +5335,7 @@ const defaultOpenTeamInterceptionDeps: PrivateChatOpenTeamInterceptionDeps = {
   handleKick: (input) => handleIncomingOpenTeamKick(input),
   schedule: (task) => setImmediate(task),
   recordInviteDisplay: (input) => recordOpenTeamInviteA2ADisplay(input),
+  recordInviteOutcomeDisplay: (input) => recordOpenTeamInviteOutcomeA2ADisplay(input),
   recordKickDisplay: (input) => recordOpenTeamKickA2ADisplay(input),
 };
 
@@ -5301,7 +5414,7 @@ export function interceptOpenTeamEnvelope(params: {
           );
         }
       }
-      await handlers.handleInvite({
+      const inviteOutcome = await handlers.handleInvite({
         metabot: params.metabot,
         invite: envelope.invite,
         senderGlobalMetaId: params.fromGlobalMetaId,
@@ -5311,6 +5424,32 @@ export function interceptOpenTeamEnvelope(params: {
           invitePinId: envelope.invite.inviteId,
         },
       });
+      if (
+        inviteOutcome
+        && inviteOutcome.action !== 'skipped'
+        && params.coworkStore
+        && params.fromGlobalMetaId
+        && handlers.recordInviteOutcomeDisplay
+      ) {
+        try {
+          handlers.recordInviteOutcomeDisplay({
+            coworkStore: params.coworkStore,
+            metabot: params.metabot,
+            invite: envelope.invite,
+            outcome: inviteOutcome,
+            senderGlobalMetaId: params.fromGlobalMetaId,
+            senderName: params.senderName,
+            senderAvatar: params.senderAvatar,
+            envelopePinId: params.rowPinId,
+            emitToRenderer: params.emitToRenderer,
+          });
+        } catch (error) {
+          emitLog(
+            `[OpenTeam] Invite outcome A2A display failed for message ${params.messageId}: ` +
+            `${error instanceof Error ? error.message : error}`,
+          );
+        }
+      }
     } else if (envelope.kind === 'kick') {
       // R4: surface the kick in the kicked bot's A2A stream BEFORE the
       // membership flip — the Boss must see "my bot was removed", not just a

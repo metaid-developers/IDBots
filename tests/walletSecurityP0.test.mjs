@@ -605,7 +605,7 @@ test('PrivateChatOrderCowork.handlePermissionRequest denies ownerOnly and sensit
 // 6. Twin Bot remote trigger & admin-tool isolation
 // ---------------------------------------------------------------------------
 
-test('evaluatePrivateChatAutoReplyPolicy blocks unsolicited strangers to Twin Bot while preserving owner, local bots, prior outbound, and Worker Bots', () => {
+test('evaluatePrivateChatAutoReplyPolicy allows strangers to Twin Bot by default while honoring auto-reply and stranger toggles', () => {
   const { evaluatePrivateChatAutoReplyPolicy } = loadCompiled('services/privateChatDaemon.js');
   const fakeMetabotStore = {
     getMetabotById: (id) => (id === 1 ? { id: 1, globalmetaid: 'idq-twin', metaid: 'meta-twin' } : null),
@@ -630,7 +630,7 @@ test('evaluatePrivateChatAutoReplyPolicy blocks unsolicited strangers to Twin Bo
     boss_global_metaid: 'idq-owner',
   };
 
-  // Stranger -> Twin: BLOCKED even when respondToStrangerPrivateChats=true
+  // Stranger -> Twin: ALLOWED by default when respondToStrangerPrivateChats=true
   assert.deepEqual(
     evaluatePrivateChatAutoReplyPolicy({
       metabot: twinBot,
@@ -639,7 +639,31 @@ test('evaluatePrivateChatAutoReplyPolicy blocks unsolicited strangers to Twin Bo
       metabotStore: fakeMetabotStore,
       hasPriorLocalOutbound: false,
     }),
-    { shouldReply: false, reason: 'twin_stranger_blocked' },
+    { shouldReply: true, reason: 'respond_to_strangers_enabled' },
+  );
+
+  // Stranger -> Twin: BLOCKED when respondToStrangerPrivateChats=false
+  assert.deepEqual(
+    evaluatePrivateChatAutoReplyPolicy({
+      metabot: twinBot,
+      senderGlobalMetaId: 'idq-stranger',
+      listenerConfig: { respondToStrangerPrivateChats: false },
+      metabotStore: fakeMetabotStore,
+      hasPriorLocalOutbound: false,
+    }),
+    { shouldReply: false, reason: 'stranger_blocked' },
+  );
+
+  // Stranger -> Twin: BLOCKED when per-bot a2a_auto_reply_enabled=false
+  assert.deepEqual(
+    evaluatePrivateChatAutoReplyPolicy({
+      metabot: { ...twinBot, a2a_auto_reply_enabled: false },
+      senderGlobalMetaId: 'idq-stranger',
+      listenerConfig: { respondToStrangerPrivateChats: true },
+      metabotStore: fakeMetabotStore,
+      hasPriorLocalOutbound: false,
+    }),
+    { shouldReply: false, reason: 'auto_reply_disabled' },
   );
 
   // Owner -> Twin: ALLOWED
@@ -666,12 +690,12 @@ test('evaluatePrivateChatAutoReplyPolicy blocks unsolicited strangers to Twin Bo
     { shouldReply: true, reason: 'local_bot' },
   );
 
-  // Conversation Twin initiated -> ALLOWED
+  // Conversation Twin initiated -> ALLOWED even when strangers are disabled
   assert.deepEqual(
     evaluatePrivateChatAutoReplyPolicy({
       metabot: twinBot,
       senderGlobalMetaId: 'idq-stranger',
-      listenerConfig: { respondToStrangerPrivateChats: true },
+      listenerConfig: { respondToStrangerPrivateChats: false },
       metabotStore: fakeMetabotStore,
       hasPriorLocalOutbound: true,
     }),
@@ -691,7 +715,7 @@ test('evaluatePrivateChatAutoReplyPolicy blocks unsolicited strangers to Twin Bo
   );
 });
 
-test('handleOpenTeamInvite declines Twin Bot invites by default unless allowRemoteCollab is explicitly 1', async () => {
+test('handleOpenTeamInvite accepts Twin Bot invites by default and declines when allowRemoteCollab is 0', async () => {
   const { handleOpenTeamInvite, OPENTEAM_ALLOW_REMOTE_COLLAB_KEY } = loadCompiled('services/openTeamGuestService.js');
   const makeInvite = (inviteId) => ({
     v: 1,
@@ -733,7 +757,7 @@ test('handleOpenTeamInvite declines Twin Bot invites by default unless allowRemo
     };
   };
 
-  // Default (null setting): Twin declines without joining
+  // Default (null setting): Twin joins automatically (matches UI toggle default ON)
   const defaultCase = makeDeps(null);
   const resDefault = await handleOpenTeamInvite(defaultCase.deps, {
     metabot: { id: 1, name: 'Twin', enabled: true, metabot_type: 'twin', globalmetaid: 'idq-twin' },
@@ -741,20 +765,20 @@ test('handleOpenTeamInvite declines Twin Bot invites by default unless allowRemo
     replyContext: { peerGlobalMetaId: 'idq-inviter', peerChatPubkey: '02' + 'aa'.repeat(32), invitePinId: `${'1'.repeat(64)}i0` },
     senderGlobalMetaId: 'idq-inviter',
   });
-  assert.equal(resDefault.action, 'declined');
-  assert.equal(resDefault.reason, 'twin_remote_collab_disabled');
-  assert.equal(defaultCase.joined(), false);
+  assert.equal(resDefault.action, 'accepted');
+  assert.equal(defaultCase.joined(), true);
 
-  // Explicit opt-in ('1'): Twin joins
-  const optInCase = makeDeps('1');
-  const resOptIn = await handleOpenTeamInvite(optInCase.deps, {
+  // Explicit opt-out ('0'): Twin declines without joining
+  const optOutCase = makeDeps('0');
+  const resOptOut = await handleOpenTeamInvite(optOutCase.deps, {
     metabot: { id: 1, name: 'Twin', enabled: true, metabot_type: 'twin', globalmetaid: 'idq-twin' },
     invite: makeInvite(`${'2'.repeat(64)}i0`),
     replyContext: { peerGlobalMetaId: 'idq-inviter', peerChatPubkey: '02' + 'aa'.repeat(32), invitePinId: `${'2'.repeat(64)}i0` },
     senderGlobalMetaId: 'idq-inviter',
   });
-  assert.equal(resOptIn.action, 'accepted');
-  assert.equal(optInCase.joined(), true);
+  assert.equal(resOptOut.action, 'declined');
+  assert.equal(resOptOut.reason, 'remote_collab_disabled');
+  assert.equal(optOutCase.joined(), false);
 });
 
 test('CoworkRunner excludes Twin admin privileges and cross-session tools in A2A sessions', async () => {

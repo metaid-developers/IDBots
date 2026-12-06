@@ -430,3 +430,54 @@ test('invite interception without a coworkStore does not call recordInviteDispla
   await flushMicrotasks();
   assert.equal(displays.length, 0, 'no cowork store -> no A2A display');
 });
+
+test('invite interception records accept/decline outcome via recordInviteOutcomeDisplay and skips skipped outcomes', async () => {
+  const outcomes = [];
+  let scheduled = null;
+  interceptOpenTeamEnvelope({
+    plaintext: invitePlaintext,
+    metabot,
+    fromGlobalMetaId: 'gmid-inviter',
+    fromChatPubkey: CHAT_PUBKEY,
+    messageId: 51,
+    emitLog: () => {},
+    coworkStore: {},
+    senderName: 'Twin Bot',
+    rowPinId: INVITE_ID,
+    deps: {
+      handleInvite: async () => ({ action: 'accepted', reason: '', joinedPinId: JOINED_PIN_ID, replyPinId: null }),
+      handleResponse: () => {},
+      schedule: (task) => { scheduled = task; },
+      recordInviteDisplay: () => {},
+      recordInviteOutcomeDisplay: (input) => { outcomes.push(input); },
+    },
+  });
+  scheduled();
+  await flushMicrotasks();
+  assert.equal(outcomes.length, 1);
+  assert.equal(outcomes[0].outcome.action, 'accepted');
+  assert.equal(outcomes[0].outcome.joinedPinId, JOINED_PIN_ID);
+
+  // Skipped duplicate invites do not emit an outcome notice.
+  scheduled = null;
+  interceptOpenTeamEnvelope({
+    plaintext: invitePlaintext,
+    metabot,
+    fromGlobalMetaId: 'gmid-inviter',
+    fromChatPubkey: CHAT_PUBKEY,
+    messageId: 52,
+    emitLog: () => {},
+    coworkStore: {},
+    rowPinId: INVITE_ID,
+    deps: {
+      handleInvite: async () => ({ action: 'skipped', reason: 'duplicate_invite', joinedPinId: null, replyPinId: null }),
+      handleResponse: () => {},
+      schedule: (task) => { scheduled = task; },
+      recordInviteDisplay: () => {},
+      recordInviteOutcomeDisplay: (input) => { outcomes.push(input); },
+    },
+  });
+  scheduled();
+  await flushMicrotasks();
+  assert.equal(outcomes.length, 1);
+});

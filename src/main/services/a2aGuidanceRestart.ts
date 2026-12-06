@@ -65,6 +65,43 @@ const truncateContextLine = (line: string): string => {
   return `${truncateUtf16Units(clean, A2A_GUIDANCE_RESTART_MAX_CONTEXT_LINE_CHARS)}…`;
 };
 
+const NO_REPLY_SENTINEL_RE = /^\s*\[NO_REPLY\]\s*$/i;
+
+const isInternalA2AGuidanceContextMessage = (message: CoworkMessage): boolean => {
+  if (message.type === 'tool_use' || message.type === 'tool_result') return true;
+  const meta = message.metadata ?? {};
+  if (message.type === 'system') {
+    return meta.openTeamInviteOutcome !== true;
+  }
+  if (message.type !== 'user' && message.type !== 'assistant') return true;
+  if (
+    meta.isThinking === true
+    || meta.privateChatNoReply === true
+    || meta.privateChatNoReplyText === true
+    || meta.privateChatWakeNotice === true
+    || meta.privateChatSkillWaitNotice === true
+    || meta.orderExecutionTrace === true
+    || meta.privateChatRepeatAbsorbed === true
+  ) {
+    return true;
+  }
+  const trimmed = toSafeString(message.content).trim();
+  return !trimmed || NO_REPLY_SENTINEL_RE.test(trimmed);
+};
+
+const resolveGuidanceContextSpeaker = (
+  message: CoworkMessage,
+  localName: string,
+  peerName: string,
+): string => {
+  if (message.type === 'system' && message.metadata?.openTeamInviteOutcome === true) {
+    return 'OpenTeam Status';
+  }
+  if (message.metadata?.direction === 'outgoing') return localName;
+  if (message.metadata?.direction === 'incoming') return peerName;
+  return message.type === 'assistant' ? localName : peerName;
+};
+
 export const buildA2AGuidanceRestartPrompt = (input: {
   localName: string;
   peerName: string;
@@ -74,11 +111,11 @@ export const buildA2AGuidanceRestartPrompt = (input: {
   canExecuteTools?: boolean;
 }): { systemPrompt: string; userPrompt: string } => {
   const recentLines = input.messages
-    .filter((message) => message.type === 'user' || message.type === 'assistant')
+    .filter((message) => !isInternalA2AGuidanceContextMessage(message))
     .slice(-20)
     .map((message) => {
-      const direction = message.metadata?.direction === 'outgoing' ? input.localName : input.peerName;
-      return truncateContextLine(`${direction}: ${toSafeString(message.content).trim()}`);
+      const speaker = resolveGuidanceContextSpeaker(message, input.localName, input.peerName);
+      return truncateContextLine(`${speaker}: ${toSafeString(message.content).trim()}`);
     })
     .filter((line) => line.trim());
 
@@ -105,11 +142,43 @@ export const buildA2AGuidanceRestartPrompt = (input: {
     ...(recentLines.length ? recentLines : ['(no recent visible A2A context)']),
   ].join('\n');
 
+  let userPrompt = 'Write the next outgoing private-chat message now.';
+  if (canExecuteTools) {
+    // Resumed DSH sessions can already carry dozens of prior turns while the
+    // system prompt is tens of kilobytes (skills catalog + context). Putting
+    // the latest visible A2A tail (including system-intercepted invites) and
+    // the operator guidance right at the active turn boundary ensures the
+    // model acts on the actual latest peer message and guidance instead of
+    // replying to stale earlier turns. `runSkillTurnInExistingSession` runs
+    // with `skipInitialUserMessage: true`, so this prompt is never rendered as
+    // a visible chat bubble or sent to the peer.
+    const activeTailLines = recentLines.slice(-8);
+    const trimmedGuidance = stripLoneSurrogates(toSafeString(input.guidance)).trim();
+    userPrompt = [
+      ...(activeTailLines.length > 0
+        ? [
+            '<recent_a2a_messages>',
+            'Latest visible messages in this private chat (including any system-intercepted invites or OpenTeam status updates since your previous turn):',
+            ...activeTailLines,
+            '</recent_a2a_messages>',
+            '',
+          ]
+        : []),
+      ...(trimmedGuidance
+        ? [
+            '<operator_guidance>',
+            trimmedGuidance,
+            '</operator_guidance>',
+            '',
+          ]
+        : []),
+      `Follow the private human-operator guidance above using tools/skills if needed, then write the final outgoing private-chat message addressed to ${input.peerName} now. Never repeat the guidance verbatim or mention the human operator.`,
+    ].join('\n');
+  }
+
   return {
     systemPrompt: appendA2AGuidanceToSystemPrompt(baseSystemPrompt, input.guidance),
-    userPrompt: canExecuteTools
-      ? 'Follow the guidance using tools/skills if needed, then write the final outgoing private-chat message now.'
-      : 'Write the next outgoing private-chat message now.',
+    userPrompt,
   };
 };
 

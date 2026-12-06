@@ -102,6 +102,7 @@ import {
 } from './services/simplemsgPeerConversation';
 import {
   isA2ALiveWorkMessage,
+  isA2ANoReplyMessage,
   isA2ASystemErrorMessage,
   shouldHideA2AInternalMessage,
   type A2AHideContext,
@@ -6658,6 +6659,7 @@ export class CoworkStore implements MemoryBackend {
     const selected: Array<{ message: CoworkMessage; sequence: number }> = [];
     let visibleCount = 0;
     let latestErrorKept = false;
+    let latestNoReplyKept = false;
     let cursor = options.beforeSequence;
     let inTrailingHidden = true;
 
@@ -6685,6 +6687,13 @@ export class CoworkStore implements MemoryBackend {
         ) {
           selected.push({ message, sequence: normalizedSequence });
           latestErrorKept = true;
+        } else if (
+          inTrailingHidden
+          && isA2ANoReplyMessage(message)
+          && !latestNoReplyKept
+        ) {
+          selected.push({ message, sequence: normalizedSequence });
+          latestNoReplyKept = true;
         }
         if (visibleCount >= options.limit) break;
       }

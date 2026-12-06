@@ -42,9 +42,11 @@ test('a2aInternalMessageFilter keeps order flows while hiding tool calls and rea
   assert.match(filterSource, /serviceOrderEvent/);
 });
 
-test('CoworkSessionDetail keeps A2A conversation readable during local work and errors', () => {
+test('CoworkSessionDetail keeps A2A conversation readable during local work, errors, and deliberate no-reply', () => {
   const source = fs.readFileSync(sourcePath, 'utf8');
   assert.match(source, /coworkA2ABackgroundWorking/);
   assert.match(source, /coworkA2ASessionErrorBanner/);
+  assert.match(source, /coworkA2ATrailingNoReplyBanner/);
+  assert.match(source, /hasTrailingA2ANoReply/);
   assert.match(source, /isStreaming \|\| currentSession\.status === 'running'/);
 });
