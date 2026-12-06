@@ -5,6 +5,7 @@ import type {
   MobileNativeLocationFix,
   MobileNativeLocationOptions,
   MobileNativeLocationPermission,
+  MobileNativeVideoOrientation,
 } from './idbotsNative';
 
 const CAPABILITY_KEYS = [
@@ -21,6 +22,7 @@ const CAPABILITY_KEYS = [
   'haptics',
   'saveMedia',
   'location',
+  'videoFullscreen',
 ] as const;
 
 const WEB_CAPABILITIES: Required<MobileNativeCapabilities> = Object.freeze({
@@ -37,11 +39,14 @@ const WEB_CAPABILITIES: Required<MobileNativeCapabilities> = Object.freeze({
   haptics: false,
   saveMedia: false,
   location: false,
+  videoFullscreen: false,
 });
 
 export interface MobileNativeAdapter {
   readonly isNative: boolean;
   getCapabilities(): Required<MobileNativeCapabilities>;
+  /** Native shell platform, or null in a browser/PWA. */
+  getPlatform(): 'android' | 'ios' | null;
   getAppVersion(): { versionName: string; versionCode: number } | null;
   pickPhoto(source: 'camera' | 'photos'): Promise<File | null>;
   pickFiles(multi: boolean): Promise<File[]>;
@@ -61,6 +66,7 @@ export interface MobileNativeAdapter {
   getLocationPermission(): Promise<MobileNativeLocationPermission>;
   getCurrentLocation(options?: MobileNativeLocationOptions): Promise<MobileNativeLocationFix>;
   openLocationSettings(): Promise<void>;
+  prepareVideoFullscreen(orientation: MobileNativeVideoOrientation): Promise<boolean>;
 }
 
 export type MobileNativeErrorCode = 'CANCELLED' | 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'TOO_LARGE' | 'NATIVE_FAILED';
@@ -145,6 +151,7 @@ export function createNativeAdapter(target: Window): MobileNativeAdapter {
   return {
     isNative: bridge !== null,
     getCapabilities: () => readCapabilities(bridge),
+    getPlatform: () => bridge?.bootstrap.platform ?? null,
     getAppVersion: () => {
       const versionName = bridge?.appVersion;
       const versionCode = bridge?.appVersionCode;
@@ -331,6 +338,16 @@ export function createNativeAdapter(target: Window): MobileNativeAdapter {
         await bridge.openLocationSettings();
       } catch (error) {
         throw normalizeNativeError(error);
+      }
+    },
+    prepareVideoFullscreen: async (orientation) => {
+      // A best-effort hint for the shell's orientation choice, not a user-facing
+      // operation: shells without it (every iOS build) simply report false.
+      if (!bridge || !hasCapability('videoFullscreen') || typeof bridge.prepareVideoFullscreen !== 'function') return false;
+      try {
+        return await bridge.prepareVideoFullscreen(orientation) === true;
+      } catch {
+        return false;
       }
     },
   };

@@ -18,6 +18,7 @@ function capabilities(overrides: Partial<MobileNativeCapabilities> = {}): Requir
     haptics: false,
     saveMedia: false,
     location: false,
+    videoFullscreen: false,
     ...overrides,
   };
 }
@@ -72,6 +73,42 @@ test('native app version is exposed only when the shell provides valid package f
   assert.equal(createNativeAdapter(target(nativeBridge()).value).getAppVersion(), null);
   assert.equal(createNativeAdapter(target(nativeBridge({ appVersion: '', appVersionCode: 7 })).value).getAppVersion(), null);
   assert.equal(createNativeAdapter(target(nativeBridge({ appVersion: '0.1.5', appVersionCode: 0 })).value).getAppVersion(), null);
+});
+
+test('the native platform and the video fullscreen hint follow the bridge contract', async () => {
+  assert.equal(createNativeAdapter(target().value).getPlatform(), null);
+
+  const hints: string[] = [];
+  const android = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ videoFullscreen: true }),
+    prepareVideoFullscreen: async (orientation) => {
+      hints.push(orientation);
+      return true;
+    },
+  })).value);
+  assert.equal(android.getPlatform(), 'android');
+  assert.equal(android.getCapabilities().videoFullscreen, true);
+  assert.equal(await android.prepareVideoFullscreen('landscape'), true);
+  assert.deepEqual(hints, ['landscape']);
+
+  // A shell without the capability or method reports "not handed over" instead of throwing.
+  const bare = createNativeAdapter(target(nativeBridge()).value);
+  assert.equal(await bare.prepareVideoFullscreen('landscape'), false);
+
+  const broken = createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ videoFullscreen: true }),
+    prepareVideoFullscreen: async () => {
+      throw new Error('bridge gone');
+    },
+  })).value);
+  assert.equal(await broken.prepareVideoFullscreen('portrait'), false);
+
+  const ios = createNativeAdapter(target(nativeBridge({
+    bootstrap: { phase: 'document-start', origin: 'https://app.idbots.world', platform: 'ios' },
+    getCapabilities: () => capabilities({ videoFullscreen: true }),
+  })).value);
+  assert.equal(ios.getPlatform(), 'ios');
+  assert.equal(await ios.prepareVideoFullscreen('auto'), false);
 });
 
 test('an absent or mismatched native version cannot capture web fallback behavior', async () => {
