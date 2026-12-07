@@ -12,6 +12,8 @@ import {
   buildTurnStatusGoalMessages,
   containsCjk,
   describeOwnerWaitActivity,
+  isGenericGreetingAckReply,
+  isGreetingUserInput,
   resolveTurnAckActivity,
   remainingTurnAckBudgetMs,
   looksLikeLeakedReasoning,
@@ -814,4 +816,84 @@ test('sanitizeTurnStatusGoalForInput: 2026-11-28 inline-reasoning leak fixtures'
     '正在为助手改名',
   );
   assert.equal(sanitizeTurnStatusGoalForInput('We need answer only status line in Chinese', user), '');
+});
+
+// ---------------------------------------------------------------------------
+// 2026-12-08 Studio audit (session 696cd3f8): user replied "关" to a closing
+// ruling and received two unrelated bubbles before the real reply:
+//   1) turnAckReply: "你好，有什么需要帮忙的吗？" (contextless ack hallucinated greeting)
+//   2) narration:waiting: "我正在梳理 IDBots 1.1.3 里 FT 和 NFT 新功能的教程结构..."
+//      (emitOwnerWaitHeartbeat omitted the stale-Studio-title guard!)
+// ---------------------------------------------------------------------------
+
+test('isGreetingUserInput & isGenericGreetingAckReply: reject generic greetings on non-greeting prompts', () => {
+  assert.equal(isGreetingUserInput('你好'), true);
+  assert.equal(isGreetingUserInput('在吗？'), true);
+  assert.equal(isGreetingUserInput('hi!'), true);
+  assert.equal(isGreetingUserInput('关'), false);
+  assert.equal(isGreetingUserInput('留'), false);
+  assert.equal(isGreetingUserInput('好了吗'), false);
+
+  assert.equal(isGenericGreetingAckReply('你好，有什么需要帮忙的吗？'), true);
+  assert.equal(isGenericGreetingAckReply('您好，请问有什么可以帮您？'), true);
+  assert.equal(isGenericGreetingAckReply('Hi, how can I help you?'), true);
+  assert.equal(isGenericGreetingAckReply('收到，我马上按你的决定收口这张卡。'), false);
+
+  // Non-greeting prompt + generic greeting ack -> rejected (empty, no bogus bubble)
+  assert.equal(sanitizeTurnAckReplyForInput('你好，有什么需要帮忙的吗？', '关'), '');
+  assert.equal(sanitizeTurnAckReplyForInput('Hi, how can I help you?', 'close'), '');
+  // Genuine greeting + greeting ack -> allowed
+  assert.equal(
+    sanitizeTurnAckReplyForInput('你好，有什么需要帮忙的吗？', '你好'),
+    '你好，有什么需要帮忙的吗？',
+  );
+});
+
+test('describeOwnerWaitActivity & buildOwnerWaitUpdateMessages: Studio tools + recentAssistantContext + anti-hallucination rule', () => {
+  assert.equal(describeOwnerWaitActivity('longterm_subtask_accept', {}), 'checking or updating the task ledger');
+  assert.equal(describeOwnerWaitActivity('task_subtask_accept', {}), 'checking or updating the task ledger');
+  assert.equal(describeOwnerWaitActivity('studio_decision_resolve', {}), 'updating the Studio briefing queue');
+  assert.equal(describeOwnerWaitActivity('followup_resolve', {}), 'checking or updating proactive follow-ups');
+  assert.equal(describeOwnerWaitActivity('twin_task_accept', {}), 'coordinating with worker bots');
+  assert.equal(describeOwnerWaitActivity('twin_stamp_publish', {}), 'publishing verified deliverables on-chain');
+  assert.equal(describeOwnerWaitActivity('a2a_send_guidance', {}), 'coordinating across Bot sessions');
+  assert.equal(describeOwnerWaitActivity('memory_search', {}), 'checking saved memory');
+
+  const messages = buildOwnerWaitUpdateMessages({
+    userText: '关',
+    sessionTitle: null,
+    recentAssistantContext: '元应用封面补全那张卡还在等你「关 / 留」一句话。',
+    waitedMs: 65_000,
+    waitingForTool: false,
+    priorCount: 0,
+  });
+  assert.ok(!messages[1].content.includes('Session title:'), 'stale Studio Turn-1 title is omitted');
+  assert.ok(
+    messages[1].content.includes('Recent assistant message: 元应用封面补全那张卡还在等你「关 / 留」一句话。'),
+    'recent assistant context grounds terse Studio follow-ups',
+  );
+  assert.ok(
+    messages[0].content.includes('Never invent, guess, or refer to an unrelated topic or earlier task'),
+    'anti-hallucination rule is pinned in wait update system prompt',
+  );
+});
+
+test('runner: emitOwnerWaitHeartbeat omits stale Studio title, passes recentAssistantContext, and terse rulings skip ack', () => {
+  const source = read('src/main/libs/coworkRunner.ts');
+  const emitter = source.indexOf('private async emitOwnerWaitHeartbeat(');
+  assert.ok(emitter > 0);
+  const emitterBody = source.slice(emitter, source.indexOf('  private emitAssistantOwnerUpdate(', emitter));
+  assert.ok(emitterBody.includes('resolveOwnerWaitHeartbeatContext'), 'emitOwnerWaitHeartbeat resolves wait context through the stale-title guard');
+  assert.ok(emitterBody.includes('recentAssistantContext'), 'emitOwnerWaitHeartbeat passes recentAssistantContext');
+  const helperStart = source.indexOf('private resolveOwnerWaitHeartbeatContext(');
+  assert.ok(helperStart > 0);
+  const helperBody = source.slice(helperStart, source.indexOf('  private extractRecentAssistantWaitContext(', helperStart));
+  assert.ok(helperBody.includes('omitStaleStudioTitle'), 'wait heartbeat helper omits stale Turn-1 Studio session title');
+  assert.ok(helperBody.includes('return null'), 'terse turn without grounded wait context suppresses wait heartbeat');
+
+  const rulingStart = source.indexOf('private isTerseFollowUpRulingPrompt(');
+  const rulingBody = source.slice(rulingStart, source.indexOf('  private async emitTurnAckReplyBubble(', rulingStart));
+  for (const token of ['关', '留', '取消', '结项', '好了吗', 'close', 'keep']) {
+    assert.ok(rulingBody.includes(token), `isTerseFollowUpRulingPrompt covers terse follow-up "${token}"`);
+  }
 });
