@@ -220,6 +220,11 @@ test('native external opening uses main-frame navigation only for approved URLs'
   await assert.rejects(async () => window.idbotsNative.openExternal('javascript:alert(1)'));
   await assert.rejects(async () => window.idbotsNative.openExternal('https://user@example.com/'));
   assert.equal(window.assigned.length, 2);
+
+  const iosWindow = bootstrap('https://app.idbots.world', 'ios', 'https://app.idbots.world');
+  await iosWindow.idbotsNative.openExternal('https://example.com/support');
+  await assert.rejects(async () => iosWindow.idbotsNative.openExternal('alipays://platformapi/startapp?saId=10000007'));
+  assert.deepEqual(iosWindow.assigned, ['https://example.com/support']);
 });
 
 test('NS2 capabilities convert native files in order and preserve share and secure-screen behavior', async () => {

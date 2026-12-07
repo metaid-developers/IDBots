@@ -67,6 +67,12 @@ test('production startup uses declarative config, safe lifecycle, version 0.1.10
   assert.equal(iosProject.match(/public in Resources/g)?.length, 2);
   assert.equal(iosProject.match(/capacitor\.config\.json in Resources/g)?.length, 2);
   assert.equal(iosProject.match(/config\.xml in Resources/g)?.length, 2);
+  assert.equal(iosProject.match(/TARGETED_DEVICE_FAMILY = 1;/g)?.length, 2);
+  assert.doesNotMatch(iosProject, /TARGETED_DEVICE_FAMILY = "1,2";/);
+  const iosPlist = read('../ios/App/App/Info.plist');
+  assert.match(iosPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+  const iosShellConfig = read('../ios/App/App/NativeShellConfiguration.swift');
+  assert.doesNotMatch(iosShellConfig, /alipays/);
   const bootstrap = read('../android/app/src/main/java/com/idbots/world/NativeBootstrap.java');
   assert.match(bootstrap, /BuildConfig\.VERSION_NAME/);
   assert.match(bootstrap, /BuildConfig\.VERSION_CODE/);

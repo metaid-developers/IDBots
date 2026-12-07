@@ -73,7 +73,7 @@ enum NativeOriginPolicy {
     static func isApprovedExternal(_ url: URL) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false), let scheme = components.scheme?.lowercased() else { return false }
         guard components.host != nil, components.user == nil, components.password == nil else { return false }
-        return scheme == "https" || scheme == "http" || scheme == "alipays"
+        return scheme == "https" || scheme == "http"
     }
 
     private static func isHttpsOrigin(_ components: URLComponents) -> Bool {
