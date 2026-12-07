@@ -173,8 +173,7 @@ const RemoteAccessSettings: React.FC = () => {
     }
   };
 
-  const handleVerifyBind = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleVerifyBind = async () => {
     if (!phone.trim() || !smsCode.trim() || verifyingSms) return;
     setErrorMessage(null);
     setNoticeMessage(null);
@@ -407,8 +406,16 @@ const RemoteAccessSettings: React.FC = () => {
           </div>
         )}
         {noticeMessage && (
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-200">
-            {noticeMessage}
+          <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-200">
+            <span>{noticeMessage}</span>
+            <button
+              type="button"
+              onClick={() => setNoticeMessage(null)}
+              className="shrink-0 opacity-70 hover:opacity-100"
+              aria-label="Dismiss"
+            >
+              <XMarkIcon className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -450,8 +457,15 @@ const RemoteAccessSettings: React.FC = () => {
                       maxLength={64}
                       onChange={(e) => setNameDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') void handleSaveDeviceName();
-                        if (e.key === 'Escape') setEditingName(false);
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleSaveDeviceName();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEditingName(false);
+                        }
                       }}
                       className="w-full rounded-md border border-claude-border dark:border-claude-darkBorder bg-claude-surface dark:bg-claude-darkSurface px-2 py-1 text-xs text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-1 focus:ring-claude-accent"
                     />
@@ -551,12 +565,12 @@ const RemoteAccessSettings: React.FC = () => {
           </div>
         )}
 
-        {/* SMS Binding Form (unbound or revoked) */}
+        {/* SMS Binding Section (unbound or revoked).
+            NOTE: Settings.tsx wraps all tab content in an outer <form onSubmit={handleSubmit}>
+            whose submit handler saves and closes the entire Settings modal. Never nest a
+            <form> or use type="submit" here, and always preventDefault on Enter in inputs. */}
         {showBindForm && (
-          <form
-            onSubmit={(e) => void handleVerifyBind(e)}
-            className="space-y-3 pt-3 border-t border-claude-border/60 dark:border-claude-darkBorder/60"
-          >
+          <div className="space-y-3 pt-3 border-t border-claude-border/60 dark:border-claude-darkBorder/60">
             <p className="text-xs text-claude-textSecondary dark:text-claude-darkTextSecondary">
               {i18nService.t('remoteAccessBindHint')}
             </p>
@@ -571,7 +585,18 @@ const RemoteAccessSettings: React.FC = () => {
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+8613800138000"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (smsCode.trim()) {
+                          void handleVerifyBind();
+                        } else {
+                          void handleSendSms();
+                        }
+                      }
+                    }}
+                    placeholder="13800138000 / +8613800138000"
                     disabled={!status.encryptionAvailable}
                     className="w-full rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-bg dark:bg-claude-darkBg px-3 py-2 text-sm text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-1 focus:ring-claude-accent disabled:opacity-50"
                   />
@@ -599,6 +624,13 @@ const RemoteAccessSettings: React.FC = () => {
                   inputMode="numeric"
                   value={smsCode}
                   onChange={(e) => setSmsCode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleVerifyBind();
+                    }
+                  }}
                   placeholder="6-digit code"
                   disabled={!status.encryptionAvailable}
                   className="w-full rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-bg dark:bg-claude-darkBg px-3 py-2 text-sm text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-1 focus:ring-claude-accent disabled:opacity-50"
@@ -616,6 +648,13 @@ const RemoteAccessSettings: React.FC = () => {
                   maxLength={64}
                   value={bindDeviceName}
                   onChange={(e) => setBindDeviceName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleVerifyBind();
+                    }
+                  }}
                   placeholder={status.deviceName}
                   disabled={!status.encryptionAvailable}
                   className="w-full rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-bg dark:bg-claude-darkBg px-3 py-2 text-sm text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-1 focus:ring-claude-accent disabled:opacity-50"
@@ -623,8 +662,9 @@ const RemoteAccessSettings: React.FC = () => {
               </div>
 
               <button
-                type="submit"
+                type="button"
                 disabled={!status.encryptionAvailable || !phone.trim() || !smsCode.trim() || verifyingSms}
+                onClick={() => void handleVerifyBind()}
                 className="rounded-lg bg-claude-accent px-4 py-2 text-sm font-medium text-claude-accentInk hover:opacity-95 disabled:opacity-50"
               >
                 {verifyingSms
@@ -632,7 +672,7 @@ const RemoteAccessSettings: React.FC = () => {
                   : i18nService.t('remoteAccessBindButton')}
               </button>
             </div>
-          </form>
+          </div>
         )}
       </div>
 
@@ -756,6 +796,13 @@ const RemoteAccessSettings: React.FC = () => {
                   type="url"
                   value={originDraft}
                   onChange={(e) => setOriginDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleSaveOrigin();
+                    }
+                  }}
                   placeholder="https://app.idbots.world"
                   className="flex-1 rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-bg dark:bg-claude-darkBg px-3 py-1.5 text-xs font-mono text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-1 focus:ring-claude-accent"
                 />

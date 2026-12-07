@@ -104,8 +104,8 @@ export const loginZhTranslations: MobileDictionary = {
   'mobile.login.tabDesktop': '连接电脑',
   'mobile.login.subtitleDesktop': '连接已绑定手机号的电脑端 IDBots（免邀请码）',
   'mobile.login.submitDesktop': '连接我的电脑',
-  'mobile.login.desktopHint': '请先在电脑端 IDBots「设置 → 远程访问」中绑定此手机号，无需邀请码。',
-  'mobile.login.noDesktopBound': '该手机号尚未绑定任何电脑端 IDBots。请先在电脑端「设置 → 远程访问」绑定此手机号。',
+  'mobile.login.desktopHint': '请先在电脑端 IDBots「设置 → 手机远程访问」中绑定此手机号，无需邀请码。',
+  'mobile.login.noDesktopBound': '该手机号尚未绑定任何电脑端 IDBots。请先在电脑端「设置 → 手机远程访问」绑定此手机号。',
   'mobile.login.switchToCloud': '改为使用云端电脑',
   'mobile.login.pickerTitle': '选择要连接的设备',
   'mobile.login.pickerSubtitle': '云端电脑与电脑端数据彼此独立，互不同步。',
@@ -115,7 +115,7 @@ export const loginZhTranslations: MobileDictionary = {
   'mobile.login.pickerOffline': '离线',
   'mobile.login.pickerRefresh': '刷新设备状态',
   'mobile.login.pickerRefreshing': '刷新中…',
-  'mobile.login.pickerEmpty': '当前账号暂无可用设备。请在电脑端 IDBots「设置 → 远程访问」绑定手机号，或开通云端电脑。',
+  'mobile.login.pickerEmpty': '当前账号暂无可用设备。请在电脑端 IDBots「设置 → 手机远程访问」绑定手机号，或开通云端电脑。',
   'mobile.login.pickerActivateCloud': '凭邀请码开通云端电脑',
 };
 
