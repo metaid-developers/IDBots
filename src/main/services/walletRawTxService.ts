@@ -6,7 +6,8 @@ import type { MetabotStore } from '../metabotStore';
 import { resolveElectronExecutablePath } from '../libs/runtimePaths';
 import { getMvcSpendSessionSnapshot } from './mvcSpendSessionState';
 import { getMainWorkerCandidatePaths, resolveMainWorkerPath } from './workerPathResolver';
-import { parseWorkerProcessOutput, stripWorkerAnsiCodes } from '../libs/mvcNftWorkerApi';
+import { MVC_OPEN_API_HOST, parseWorkerProcessOutput, stripWorkerAnsiCodes } from '../libs/mvcNftWorkerApi';
+import { resolveSystemProxyUrl } from '../libs/systemProxy';
 
 export { parseWorkerProcessOutput, stripWorkerAnsiCodes };
 
@@ -508,6 +509,38 @@ export function summarizeMvcTransferTx(params: {
   };
 }
 
+export function buildWalletWorkerEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  extraEnv: NodeJS.ProcessEnv,
+  resolvedProxyUrl?: string | null,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...baseEnv };
+  delete merged.ELECTRON_NO_ATTACH_CONSOLE;
+  delete merged.NODE_PATH;
+
+  const hasExistingProxy = Boolean(
+    merged.http_proxy || merged.HTTP_PROXY || merged.https_proxy || merged.HTTPS_PROXY,
+  );
+  const normalizedProxy = typeof resolvedProxyUrl === 'string' ? resolvedProxyUrl.trim() : '';
+  if (!hasExistingProxy && normalizedProxy) {
+    merged.http_proxy = normalizedProxy;
+    merged.https_proxy = normalizedProxy;
+    merged.HTTP_PROXY = normalizedProxy;
+    merged.HTTPS_PROXY = normalizedProxy;
+  }
+
+  const hasAnyProxy = Boolean(
+    merged.http_proxy || merged.HTTP_PROXY || merged.https_proxy || merged.HTTPS_PROXY,
+  );
+
+  return {
+    ...merged,
+    ...extraEnv,
+    ELECTRON_RUN_AS_NODE: '1',
+    ...(hasAnyProxy && !merged.NODE_USE_ENV_PROXY ? { NODE_USE_ENV_PROXY: '1' } : {}),
+  };
+}
+
 async function runWorker<T extends WorkerTransferResult = WorkerTransferResult>(
   workerBasename: string,
   payload: unknown,
@@ -535,18 +568,27 @@ async function runWorker<T extends WorkerTransferResult = WorkerTransferResult>(
     throw new Error('Electron executable not found');
   }
 
-  const baseEnv = { ...process.env };
-  delete baseEnv.ELECTRON_NO_ATTACH_CONSOLE;
-  delete baseEnv.NODE_PATH;
+  let resolvedProxyUrl: string | null = null;
+  const hasExistingProxy = Boolean(
+    process.env.http_proxy
+    || process.env.HTTP_PROXY
+    || process.env.https_proxy
+    || process.env.HTTPS_PROXY,
+  );
+  if (!hasExistingProxy && app?.isReady?.()) {
+    try {
+      resolvedProxyUrl = await resolveSystemProxyUrl(MVC_OPEN_API_HOST);
+    } catch {
+      resolvedProxyUrl = null;
+    }
+  }
+
+  const workerEnv = buildWalletWorkerEnv(process.env, env, resolvedProxyUrl);
 
   return await new Promise<T>((resolve, reject) => {
     const child = spawn(electronExe, [workerPath], {
       cwd: app?.getPath?.('userData') ?? process.cwd(),
-      env: {
-        ...baseEnv,
-        ...env,
-        ELECTRON_RUN_AS_NODE: '1',
-      },
+      env: workerEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

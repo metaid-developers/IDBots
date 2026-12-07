@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const ftWorkerApi = require('../dist-electron/main/libs/mvcFtWorkerApi.js');
 const nftWorkerApi = require('../dist-electron/main/libs/mvcNftWorkerApi.js');
 const mvcFtService = require('../dist-electron/main/services/mvcFtService.js');
+const walletRawTxService = require('../dist-electron/main/services/walletRawTxService.js');
 
 const CODEHASH = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7';
 const GENESIS = '713c3aee57d846c26f16a76f8f671487b8356445';
@@ -341,4 +342,41 @@ test('buildMvcFtTransferRawTxWorker wires attachResilientMvcFtApi, shared fetchM
   assert.match(workerSource, /fetchMvcFundingUtxos\(senderAddress,\s*\{\s*logStep\s*\}\)/);
   assert.doesNotMatch(workerSource, /\bawait\s+fetch\(/, 'worker must not call unguarded global fetch directly');
   assert.match(workerSource, /console\.log\(errorPayload\);[\s\S]*console\.error\(errorPayload\);/);
+});
+
+test('buildWalletWorkerEnv propagates resolved OS proxy and enables NODE_USE_ENV_PROXY for ELECTRON_RUN_AS_NODE workers', () => {
+  assert.equal(typeof walletRawTxService?.buildWalletWorkerEnv, 'function');
+
+  // Direct network (no proxy): does not inject proxy vars or NODE_USE_ENV_PROXY.
+  const directEnv = walletRawTxService.buildWalletWorkerEnv(
+    { PATH: '/usr/bin', NODE_PATH: '/stale', ELECTRON_NO_ATTACH_CONSOLE: '1' },
+    { IDBOTS_METABOT_PATH: "m/44'/10001'/0'/0/0" },
+    null,
+  );
+  assert.equal(directEnv.ELECTRON_RUN_AS_NODE, '1');
+  assert.equal(directEnv.NODE_PATH, undefined);
+  assert.equal(directEnv.ELECTRON_NO_ATTACH_CONSOLE, undefined);
+  assert.equal(directEnv.HTTPS_PROXY, undefined);
+  assert.equal(directEnv.NODE_USE_ENV_PROXY, undefined);
+
+  // Resolved Electron system proxy: injects HTTP(S)_PROXY and turns on NODE_USE_ENV_PROXY=1.
+  const systemProxyEnv = walletRawTxService.buildWalletWorkerEnv(
+    { PATH: '/usr/bin' },
+    { IDBOTS_METABOT_PATH: "m/44'/10001'/0'/0/0" },
+    'http://127.0.0.1:7890',
+  );
+  assert.equal(systemProxyEnv.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(systemProxyEnv.https_proxy, 'http://127.0.0.1:7890');
+  assert.equal(systemProxyEnv.HTTP_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(systemProxyEnv.http_proxy, 'http://127.0.0.1:7890');
+  assert.equal(systemProxyEnv.NODE_USE_ENV_PROXY, '1');
+
+  // Existing user proxy env: preserves it and enables NODE_USE_ENV_PROXY=1.
+  const existingProxyEnv = walletRawTxService.buildWalletWorkerEnv(
+    { HTTPS_PROXY: 'socks5://127.0.0.1:1080' },
+    {},
+    'http://127.0.0.1:7890',
+  );
+  assert.equal(existingProxyEnv.HTTPS_PROXY, 'socks5://127.0.0.1:1080');
+  assert.equal(existingProxyEnv.NODE_USE_ENV_PROXY, '1');
 });
