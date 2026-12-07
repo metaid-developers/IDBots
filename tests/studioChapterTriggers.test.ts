@@ -152,3 +152,30 @@ test('a whole-task completion reaches the chapter trigger through the accept too
     'main.ts wires the hook to the runner boundary setter',
   );
 });
+
+test('DSH turn settlement and kernel idle edges re-evaluate Studio auto-chaptering once locks clear', () => {
+  const settledStart = runnerSource.indexOf('private markCrossSessionTurnSettled(');
+  assert.ok(settledStart > 0, 'markCrossSessionTurnSettled exists');
+  const settledBody = runnerSource.slice(settledStart, runnerSource.indexOf('\n  }\n', settledStart));
+  assert.ok(
+    settledBody.includes('this.crossSessionRunningTurns.delete(sessionId);'),
+    'cross-session lock is cleared first',
+  );
+  assert.ok(
+    settledBody.indexOf('this.crossSessionRunningTurns.delete(sessionId);')
+      < settledBody.indexOf('this.maybeAutoCloseStudioChapter(sessionId);'),
+    'maybeAutoCloseStudioChapter runs AFTER crossSessionRunningTurns is cleared (not only during busy settleDshUsageStats)',
+  );
+  assert.ok(
+    settledBody.includes('!this.hasQueuedCrossSessionWork(sessionId)'),
+    'auto-chaptering yields when a cross-session continuation is already queued',
+  );
+
+  const idleStart = runnerSource.indexOf('onSessionStatusChange: (coworkSessionId, status) => {');
+  assert.ok(idleStart > 0, 'DSH kernel onSessionStatusChange callback exists');
+  const idleBody = runnerSource.slice(idleStart, idleStart + 900);
+  assert.ok(
+    idleBody.includes('this.maybeAutoCloseStudioChapter(coworkSessionId);'),
+    'DSH kernel idle transition also triggers maybeAutoCloseStudioChapter when idle',
+  );
+});

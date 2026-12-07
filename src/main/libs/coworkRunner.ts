@@ -9879,9 +9879,28 @@ export class CoworkRunner extends EventEmitter {
     this.crossSessionRunningTurns.add(sessionId);
   }
 
+  private hasQueuedCrossSessionWork(sessionId: string): boolean {
+    if (this.crossSessionContinuationDraining.has(sessionId)) return true;
+    const inMemoryQueue = this.crossSessionContinuationQueues.get(sessionId);
+    if (inMemoryQueue && inMemoryQueue.length > 0) return true;
+    try {
+      if (this.crossSessionDeliveryStore?.nextPending(sessionId)) return true;
+    } catch {
+      // Best-effort pending check.
+    }
+    return false;
+  }
+
   private markCrossSessionTurnSettled(sessionId: string): void {
     this.crossSessionRunningTurns.delete(sessionId);
     this.scheduleCrossSessionContinuationDrain(sessionId);
+    // DSH turns call settleDshUsageStats BEFORE removeActiveSession and
+    // markCrossSessionTurnSettled, so maybeAutoCloseStudioChapter saw the turn
+    // as busy during settleDshUsageStats. Evaluate again on the real idle edge
+    // when no queued cross-session continuation is about to start.
+    if (!this.hasQueuedCrossSessionWork(sessionId)) {
+      this.maybeAutoCloseStudioChapter(sessionId);
+    }
   }
 
   private isCrossSessionTurnRunning(sessionId: string): boolean {
@@ -12964,7 +12983,15 @@ export class CoworkRunner extends EventEmitter {
           // re-checks isCrossSessionTurnRunning, so an idle edge that races a
           // host turn's finally simply no-ops and leaves the scheduling to
           // that finally's markCrossSessionTurnSettled.
-          if (status === 'idle') this.scheduleCrossSessionContinuationDrain(coworkSessionId);
+          if (status === 'idle') {
+            this.scheduleCrossSessionContinuationDrain(coworkSessionId);
+            // If markCrossSessionTurnSettled fired a few ms before the kernel
+            // emitted idle (so isKernelSessionBusy was still true), evaluate
+            // Studio auto-chaptering on the kernel idle edge as well.
+            if (!this.hasQueuedCrossSessionWork(coworkSessionId)) {
+              this.maybeAutoCloseStudioChapter(coworkSessionId);
+            }
+          }
         },
         // The assistant stream hold is an owner-chat experience decision,
         // mirroring the prompt and effort gates: background sessions (group
