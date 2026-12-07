@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const { OrchestrationStore } = require('../dist-electron/main/orchestrationStore.js');
+const { LongTermTaskStore } = require('../dist-electron/main/longTermTaskStore.js');
 const { TwinOrchestrationService } = require('../dist-electron/main/services/twinOrchestrationService.js');
 const { CoworkCrossSessionService } = require('../dist-electron/main/services/coworkCrossSession.js');
 
@@ -99,6 +100,9 @@ function makeRecordingRunner() {
 async function makeService(runWorkerTurn, overrides = {}) {
   const sqliteStore = await SqliteStore.create(makeTempDir());
   const orchestrationStore = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
+  const longTermTaskStore = overrides.withLongTermTaskStore
+    ? new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction())
+    : null;
   const bots = makeBots();
   const directory = {
     getSession: (id) => id === 'twin-session' ? { id, metabotId: 1 } : id === 'worker-session' ? { id, metabotId: 2 } : null,
@@ -121,8 +125,9 @@ async function makeService(runWorkerTurn, overrides = {}) {
       ? { insertCrossSessionUserMessage: overrides.insertCrossSessionUserMessage }
       : {}),
     ...(overrides.kv ? { kv: overrides.kv } : {}),
+    ...(overrides.withLongTermTaskStore ? { longTermTaskStore: () => longTermTaskStore } : {}),
   });
-  return { sqliteStore, orchestrationStore, service, defaultRunnerCalls: defaultRunner.calls };
+  return { sqliteStore, orchestrationStore, longTermTaskStore, service, defaultRunnerCalls: defaultRunner.calls };
 }
 
 async function waitFor(assertion, timeoutMs = 500) {
@@ -1154,6 +1159,130 @@ test('delegation passes an explicit 30-minute skill-turn budget to the worker tu
     await waitFor(() => assert.equal(orchestrationStore.getAttempt(result.attempt.id).status, 'completed'));
     assert.equal(calls.length, 1);
     assert.equal(calls[0].skillTurnTimeoutMs, 30 * 60 * 1000);
+  } finally {
+    sqliteStore.close();
+  }
+});
+
+test('delegation propagates longterm_task_id and longterm_subtask_id into the worker prompt', async () => {
+  const calls = [];
+  const { sqliteStore, orchestrationStore, longTermTaskStore, service } = await makeService(async (params) => {
+    calls.push(params);
+    await params.onSessionCreated('worker-session-lt-ids');
+    return 'Handoff: done.';
+  }, { withLongTermTaskStore: true });
+  try {
+    const created = longTermTaskStore.createTask({
+      title: 'MetaApp cover pilot',
+      goal: 'Produce and upload cover',
+      definitionSessionId: 'twin-session',
+      subtasks: [{ title: 'Generate cover' }],
+    }, 'twin');
+    assert.equal(created.ok, true);
+    longTermTaskStore.activateTask(created.value.id, 'twin');
+    const ltTaskId = created.value.id;
+    const ltSubId = created.value.subtasks[0].id;
+
+    const result = await service.delegateLocalWorker('twin-session', {
+      workerMetabotId: 2,
+      objective: 'Upload MetaApp cover for pilot',
+      idempotencyKey: 'lt-ids-key-1',
+      longtermTaskId: ltTaskId,
+      longtermSubtaskId: ltSubId,
+    });
+    await waitFor(() => assert.equal(orchestrationStore.getAttempt(result.attempt.id).status, 'completed'));
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].userMessage.includes(`<longterm_task_id>${ltTaskId}</longterm_task_id>`));
+    assert.ok(calls[0].userMessage.includes(`<longterm_subtask_id>${ltSubId}</longterm_subtask_id>`));
+    assert.match(calls[0].userMessage, /ALWAYS pass <longterm_subtask_id> as subtaskId — never <step_id>/);
+  } finally {
+    sqliteStore.close();
+  }
+});
+
+test('acceptStep transitions waiting_input step to completed and auto-completes twin_delegate task', async () => {
+  const { sqliteStore, orchestrationStore, service } = await makeService(async (params) => {
+    await params.onSessionCreated('worker-session-waiting-input');
+    return [
+      'Cover generated and verified.',
+      '<worker_handoff>',
+      JSON.stringify({
+        state: 'ready',
+        summary: 'Generated cover image',
+        deliverables: ['/tmp/cover.png'],
+        verificationEvidence: ['png verified'],
+        blockers: [],
+        humanAction: 'Please confirm whether to close this pilot card',
+      }),
+      '</worker_handoff>',
+    ].join('\n');
+  });
+  try {
+    const delegated = await service.delegateLocalWorker('twin-session', {
+      workerMetabotId: 2,
+      objective: 'Produce cover and ask for confirmation',
+      idempotencyKey: 'waiting-input-accept-1',
+    });
+    await waitFor(() => assert.equal(orchestrationStore.getTask(delegated.task.id).status, 'review'));
+    assert.equal(orchestrationStore.getStep(delegated.step.id).status, 'waiting_input');
+
+    const accepted = service.acceptStep('twin-session', {
+      stepId: delegated.step.id,
+      taskId: delegated.task.id,
+      evidence: [{ kind: 'file', uri: '/tmp/cover.png', note: 'Verified cover' }],
+      note: 'Verified and accepted by Twin',
+    });
+    assert.equal(accepted.step.status, 'completed', 'waiting_input step transitions to completed on acceptance');
+    assert.equal(accepted.task.status, 'completed', 'twin_delegate card auto-completes out of review');
+    assert.equal(accepted.taskAutoCompleted, true);
+  } finally {
+    sqliteStore.close();
+  }
+});
+
+test('closeLinkedReviewDelegationsForSubtask closes lingering review cards for an accepted subtask', async () => {
+  const { sqliteStore, orchestrationStore, longTermTaskStore, service } = await makeService(async (params) => {
+    await params.onSessionCreated('worker-session-lingering');
+    return [
+      'Done.',
+      '<worker_handoff>',
+      JSON.stringify({
+        state: 'blocked',
+        summary: 'Awaiting owner close confirmation',
+        deliverables: [],
+        verificationEvidence: [],
+        blockers: ['waiting owner ruling'],
+        humanAction: 'Close or keep?',
+      }),
+      '</worker_handoff>',
+    ].join('\n');
+  }, { withLongTermTaskStore: true });
+  try {
+    const created = longTermTaskStore.createTask({
+      title: 'MetaApp cover pilot',
+      goal: 'Deliver cover',
+      definitionSessionId: 'twin-session',
+      subtasks: [{ title: 'Cover step' }],
+    }, 'twin');
+    assert.equal(created.ok, true);
+    longTermTaskStore.activateTask(created.value.id, 'twin');
+    const ltTaskId = created.value.id;
+    const ltSubId = created.value.subtasks[0].id;
+
+    const delegated = await service.delegateLocalWorker('twin-session', {
+      workerMetabotId: 2,
+      objective: 'Pilot cover check',
+      idempotencyKey: 'close-linked-review-1',
+      longtermTaskId: ltTaskId,
+      longtermSubtaskId: ltSubId,
+    });
+    await waitFor(() => assert.equal(orchestrationStore.getTask(delegated.task.id).status, 'review'));
+    assert.equal(orchestrationStore.getStep(delegated.step.id).status, 'waiting_input');
+
+    const closed = service.closeLinkedReviewDelegationsForSubtask(ltTaskId, ltSubId, 'owner');
+    assert.equal(closed, 1);
+    assert.equal(orchestrationStore.getStep(delegated.step.id).status, 'completed');
+    assert.equal(orchestrationStore.getTask(delegated.task.id).status, 'completed');
   } finally {
     sqliteStore.close();
   }

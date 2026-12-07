@@ -1823,3 +1823,48 @@ test('the begin-venue rule does not hijack rotation: an over-budget heartbeat se
   assert.equal(cowork.calls.create.length, 1);
   assert.match(runner.starts[0].prompt, /SESSION ROTATION/);
 });
+
+test('Studio owner venue stamps owner-attention as resolved on first park so stale attention never re-parks every 5 minutes', async () => {
+  const { store, cowork, runner, deps } = await openWorld();
+  cowork.registerSession('studio-owner', 7);
+  const taskId = await createActiveIn(store, 'studio-owner');
+  const subtask = store.getTask(taskId).subtasks[0];
+  assert.ok(store.beginSubtask(subtask.id, 'twin').ok);
+
+  const staleAttention = [{
+    orchestrationTaskId: 'ot-stale-review',
+    stepId: 'step-stale-1',
+    attemptId: 'att-stale-1',
+    attention: {
+      waitingOn: 'owner',
+      reason: 'worker requested owner ruling',
+      humanAction: 'Confirm closing MetaApp cover pilot card',
+    },
+  }];
+  const advance = new LongTermAdvanceService({
+    ...deps,
+    isStudioOwnerSession: (sid) => sid === 'studio-owner',
+    listOrchestrationAttention: () => staleAttention,
+  });
+
+  const now = Date.now();
+  // First sweep: parks into waiting_owner ONCE, stamps lastAttentionResolution='resolved',
+  // and skips running a LongTermAdvance turn inside the Studio owner session.
+  const first = await advance.run(now);
+  assert.equal(first.escalated.length, 0, JSON.stringify(first));
+  assert.equal(runner.starts.length, 0);
+  assert.equal(store.getTask(taskId).subtasks[0].status, 'waiting_owner');
+  const superviseAfterFirst = store.getSuperviseState(taskId);
+  assert.equal(superviseAfterFirst?.lastAttentionResolution, 'resolved');
+  assert.ok(superviseAfterFirst?.lastAttentionKey, 'attention key persisted on Studio skip');
+
+  // Twin/Owner subsequently unblocks the subtask back to in_progress while the same
+  // orchestration attention key is still present: the next 5-minute sweep MUST NOT
+  // re-park it back into waiting_owner!
+  assert.ok(store.unblockSubtask(subtask.id, 'owner', 'continue working').ok);
+  assert.equal(store.getTask(taskId).subtasks[0].status, 'in_progress');
+
+  const second = await advance.run(now + 5 * 60_000);
+  assert.equal(store.getTask(taskId).subtasks[0].status, 'in_progress', 'stale attention key must not re-park subtask into waiting_owner');
+  assert.equal(second.escalated.length, 0, JSON.stringify(second));
+});

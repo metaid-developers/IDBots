@@ -35,6 +35,38 @@ export function containsCjk(text: string): boolean {
 }
 
 /**
+ * Pure greeting / check-in detector for the user's message. Only a genuine
+ * greeting or check-in should ever receive a generic greeting ack back;
+ * everything else (especially terse 1-2 char follow-up rulings like "关" or
+ * "留") must never be answered with "你好，有什么需要帮忙的吗？".
+ */
+const PURE_GREETING_USER_RE =
+  /^(?:你好|您好|嗨|哈喽|哈罗|在吗|在不在|早|早安|早上好|上午好|中午好|下午好|晚上好|晚安|hi+|hello+|hey+|yo|morning|good\s+(?:morning|afternoon|evening)|how\s+are\s+you)(?:[\s,，.。!！?？~～呀啊哦啦呢嘛]*)$/i;
+
+/**
+ * Detects generic greeting / "how can I help" boilerplate produced when a
+ * contextless ack model misreads a terse non-greeting turn (e.g. user says
+ * "关" and the ack model outputs "你好，有什么需要帮忙的吗？").
+ */
+const GENERIC_GREETING_ACK_RE =
+  /^(?:(?:你好|您好|嗨|哈喽|在的|我在|hi+|hello+|hey+)[,，!！.。\s]*)?(?:请问)?(?:有什么(?:可以|能)?(?:帮(?:您|你|忙)|效劳|需要(?:我)?(?:帮忙|协助|处理))|需要我帮你(?:做什么|什么)|可以帮你做什么|how\s+can\s+i\s+help(?:\s+you)?|what\s+can\s+i\s+(?:do\s+for|help)\s+you(?:\s+with)?|how\s+may\s+i\s+assist(?:\s+you)?)/i;
+
+const BARE_GREETING_ONLY_ACK_RE =
+  /^(?:你好|您好|嗨|哈喽|hi|hello|hey)(?:[\s,，.。!！?？~～]*)$/i;
+
+export function isGreetingUserInput(userText: string): boolean {
+  const normalized = (userText ?? '').replace(/\s+/g, ' ').trim();
+  if (!normalized || normalized.length > 32) return false;
+  return PURE_GREETING_USER_RE.test(normalized);
+}
+
+export function isGenericGreetingAckReply(reply: string): boolean {
+  const normalized = (reply ?? '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return false;
+  return GENERIC_GREETING_ACK_RE.test(normalized) || BARE_GREETING_ONLY_ACK_RE.test(normalized);
+}
+
+/**
  * Meta-analysis markers betraying reasoning-style output ABOUT the message
  * instead of an acknowledgment addressed to the user. On 2026-10-23 an
  * always-thinking GLM-5.3 ack burned its budget on hidden reasoning; the
@@ -259,7 +291,15 @@ export interface OwnerWaitUpdateInput {
    * Absent when no tool has run yet or nothing honest can be named.
    */
   currentActivity?: string;
+  /**
+   * Short snippet of the immediately preceding visible assistant turn when
+   * `sessionTitle` is omitted in long persistent Studio conversations, so a
+   * terse follow-up ("关", "好了吗") stays grounded in the real active topic.
+   */
+  recentAssistantContext?: string | null;
 }
+
+const OWNER_WAIT_RECENT_CONTEXT_MAX_CHARS = 240;
 
 const OWNER_WAIT_ACTIVITY_DESCRIPTION_MAX_CHARS = 80;
 
@@ -303,6 +343,13 @@ export function describeOwnerWaitActivity(
   }
   if (name === 'upload_file') return 'uploading a file';
   if (name.startsWith('bot_browser_')) return 'working in the browser on the right-hand screen';
+  if (name.startsWith('longterm_') || name.startsWith('task_')) return 'checking or updating the task ledger';
+  if (name.startsWith('studio_decision_')) return 'updating the Studio briefing queue';
+  if (name.startsWith('followup_')) return 'checking or updating proactive follow-ups';
+  if (name === 'twin_stamp_publish') return 'publishing verified deliverables on-chain';
+  if (name.startsWith('twin_task_')) return 'coordinating with worker bots';
+  if (name === 'a2a_send_guidance' || name.startsWith('idbots_session_')) return 'coordinating across Bot sessions';
+  if (name.startsWith('memory_')) return 'checking saved memory';
   // Unknown tools (and owner_update, which is just the last progress note)
   // name nothing honest: '' falls back to the generic activity lines rather
   // than leaking a raw tool id the model might echo to the owner.
@@ -323,8 +370,12 @@ export function buildOwnerWaitUpdateMessages(
 ): Array<{ role: 'system' | 'user'; content: string }> {
   const userText = (input.userText ?? '').trim();
   const title = (input.sessionTitle ?? '').trim();
+  const recentContext = (input.recentAssistantContext ?? '').replace(/\s+/g, ' ').trim();
   const waitedMinutes = Math.max(1, Math.round(input.waitedMs / 60_000));
   const titleLine = title ? `Session title: ${truncateUtf16UnitsSafe(title, OWNER_WAIT_TITLE_MAX_CHARS)}\n` : '';
+  const recentContextLine = recentContext
+    ? `Recent assistant message: ${truncateUtf16UnitsSafe(recentContext, OWNER_WAIT_RECENT_CONTEXT_MAX_CHARS)}`
+    : '';
   const activityLine = input.currentActivity
     ? `Current activity: ${input.currentActivity}.`
     : input.waitingForTool
@@ -341,6 +392,7 @@ export function buildOwnerWaitUpdateMessages(
         'This line must sound like a real person replying in chat, never a canned status template. Vary your wording naturally; never produce stock phrases like "仍在处理中" or "still processing" unless that is genuinely what you mean in your own voice.',
         '- If a step is still executing, say so plainly; otherwise say you are still thinking or organizing.',
         '- Say what is actually happening right now, using the current activity when it is given; if you are waiting on another bot, name that bot.',
+        '- Never invent, guess, or refer to an unrelated topic or earlier task that is not grounded in the user message, recent assistant message, or current activity.',
         '- A brief natural acknowledgment of the wait is fine when it is genuinely meant; no apologies theater.',
         'Rules: 1 sentence, under 30 words. Same language as the user message. No markdown, lists, quotes, or emoji. No promises, no ETAs, no deadlines, and never imply you are almost done — no words like "soon", "shortly", "almost", "right away", "马上", "很快", "快好了", "稍等就好". Output only the finished text — never your thinking or reasoning about these rules.',
         "Never describe, analyze, translate, or quote the user's message; never mention what language it is in.",
@@ -350,6 +402,7 @@ export function buildOwnerWaitUpdateMessages(
       role: 'user',
       content: [
         titleLine,
+        recentContextLine,
         `Minutes waited: ${waitedMinutes}`,
         activityLine,
         repeatLine,
@@ -413,7 +466,9 @@ export function sanitizeTurnAckReplyForInput(raw: string, userText: string): str
   if (!probe) return '';
   if (looksLikeLeakedReasoning(text)) return '';
   const out = sanitizeTurnAckReply(text);
+  if (!out) return '';
   if (userIsCjk && !containsCjk(out)) return '';
+  if (!isGreetingUserInput(userText ?? '') && isGenericGreetingAckReply(out)) return '';
   return out;
 }
 

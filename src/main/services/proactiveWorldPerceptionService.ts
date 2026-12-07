@@ -44,6 +44,12 @@ export interface WorldPerceptionDeps {
   getSession: (sessionId: string) => CoworkSession | null;
   getLatestWorkerAssistantText?: (workerSessionId: string) => string | null;
   hasActiveWorkerDelegationForSourceSession?: (sourceSessionId: string) => boolean;
+  /**
+   * Returns true when `peerGlobalMetaId` belongs to another local MetaBot on
+   * this same device. Local-to-local bot A2A chatter must not echo routine
+   * `inform` follow-ups onto the owner's Twin stream.
+   */
+  isLocalPeerGlobalMetaId?: (peerGlobalMetaId: string) => boolean;
   resolveCerebellum?: () =>
     | {
         config: ResolvedCerebellumConfig;
@@ -150,6 +156,22 @@ export class ProactiveWorldPerceptionService {
       || collapseWhitespace(event.replyPinId)
       || null;
 
+    const peerGlobalMetaId = collapseWhitespace(event.peerGlobalMetaId);
+    const isLocalPeer = Boolean(
+      peerGlobalMetaId && this.deps.isLocalPeerGlobalMetaId?.(peerGlobalMetaId),
+    );
+    if (isLocalPeer) {
+      const combinedText = `${event.peerMessageText ?? ''}\n${event.localReplyText ?? ''}`;
+      const hasExplicitOwnerAsk =
+        hasForceFollowUpSignal(combinedText) || hasOwnerEscalationSignal(combinedText);
+      if (!hasExplicitOwnerAsk) {
+        this.emitLog(
+          `[WorldPerception] Suppressed local-to-local A2A echo (${event.localMetabotName} <-> ${event.peerName || peerGlobalMetaId}, session ${sessionId})`,
+        );
+        return null;
+      }
+    }
+
     const store = this.deps.followUpStore();
     if (
       store.isBlockedBySettlePoint({
@@ -185,6 +207,12 @@ export class ProactiveWorldPerceptionService {
     });
 
     if (verdict.action === 'silent') {
+      return null;
+    }
+    if (isLocalPeer && verdict.tier === 'inform') {
+      this.emitLog(
+        `[WorldPerception] Suppressed local-to-local inform follow-up (${event.localMetabotName} <-> ${event.peerName || peerGlobalMetaId}, session ${sessionId})`,
+      );
       return null;
     }
 

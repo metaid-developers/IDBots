@@ -108,7 +108,7 @@ import {
 } from './coworkSteerChannel';
 import { getEnhancedEnv, getSkillHostEnv, getSkillsRoot, ensureCoworkTempDir, generateSessionTitle, generateTurnAckReply, generateOwnerWaitUpdate, generateTurnStatusGoal } from './coworkUtil';
 import type { OwnerWaitUpdateInput } from './turnAckReply';
-import { buildDeterministicTurnAckOpening, describeOwnerWaitActivity, remainingTurnAckBudgetMs, resolveTurnAckActivity, TURN_ACK_TOTAL_BUDGET_MS } from './turnAckReply';
+import { buildDeterministicTurnAckOpening, describeOwnerWaitActivity, isGreetingUserInput, remainingTurnAckBudgetMs, resolveTurnAckActivity, TURN_ACK_TOTAL_BUDGET_MS } from './turnAckReply';
 import { rewriteWin32McpStdioServer } from './win32StdioCommand';
 import { ensurePythonRuntimeReady } from './pythonRuntime';
 import { resolveBundledSkillsRoot } from './skillRoots';
@@ -9879,9 +9879,28 @@ export class CoworkRunner extends EventEmitter {
     this.crossSessionRunningTurns.add(sessionId);
   }
 
+  private hasQueuedCrossSessionWork(sessionId: string): boolean {
+    if (this.crossSessionContinuationDraining.has(sessionId)) return true;
+    const inMemoryQueue = this.crossSessionContinuationQueues.get(sessionId);
+    if (inMemoryQueue && inMemoryQueue.length > 0) return true;
+    try {
+      if (this.crossSessionDeliveryStore?.nextPending(sessionId)) return true;
+    } catch {
+      // Best-effort pending check.
+    }
+    return false;
+  }
+
   private markCrossSessionTurnSettled(sessionId: string): void {
     this.crossSessionRunningTurns.delete(sessionId);
     this.scheduleCrossSessionContinuationDrain(sessionId);
+    // DSH turns call settleDshUsageStats BEFORE removeActiveSession and
+    // markCrossSessionTurnSettled, so maybeAutoCloseStudioChapter saw the turn
+    // as busy during settleDshUsageStats. Evaluate again on the real idle edge
+    // when no queued cross-session continuation is about to start.
+    if (!this.hasQueuedCrossSessionWork(sessionId)) {
+      this.maybeAutoCloseStudioChapter(sessionId);
+    }
   }
 
   private isCrossSessionTurnRunning(sessionId: string): boolean {
@@ -12964,7 +12983,15 @@ export class CoworkRunner extends EventEmitter {
           // re-checks isCrossSessionTurnRunning, so an idle edge that races a
           // host turn's finally simply no-ops and leaves the scheduling to
           // that finally's markCrossSessionTurnSettled.
-          if (status === 'idle') this.scheduleCrossSessionContinuationDrain(coworkSessionId);
+          if (status === 'idle') {
+            this.scheduleCrossSessionContinuationDrain(coworkSessionId);
+            // If markCrossSessionTurnSettled fired a few ms before the kernel
+            // emitted idle (so isKernelSessionBusy was still true), evaluate
+            // Studio auto-chaptering on the kernel idle edge as well.
+            if (!this.hasQueuedCrossSessionWork(coworkSessionId)) {
+              this.maybeAutoCloseStudioChapter(coworkSessionId);
+            }
+          }
         },
         // The assistant stream hold is an owner-chat experience decision,
         // mirroring the prompt and effort gates: background sessions (group
@@ -16135,14 +16162,18 @@ export class CoworkRunner extends EventEmitter {
           : undefined
         currentActivity = describeOwnerWaitActivity(currentTool.name, currentTool.input, workerName) || undefined
       }
-      const text = await generator({
-        userText: activeSession.assistantOwnerTurnUserText ?? '',
-        sessionTitle: this.store.getSession(sessionId)?.title ?? null,
-        waitedMs,
-        waitingForTool: activeSession.assistantOwnerWaitingForTool === true,
-        priorCount: activeSession.assistantOwnerHeartbeatCount ?? 0,
-        currentActivity,
-      }).catch(() => '')
+      const waitContext = this.resolveOwnerWaitHeartbeatContext(sessionId, activeSession, currentActivity)
+      const text = waitContext
+        ? await generator({
+            userText: waitContext.userText,
+            sessionTitle: waitContext.sessionTitle,
+            waitedMs,
+            waitingForTool: activeSession.assistantOwnerWaitingForTool === true,
+            priorCount: activeSession.assistantOwnerHeartbeatCount ?? 0,
+            currentActivity,
+            recentAssistantContext: waitContext.recentAssistantContext,
+          }).catch(() => '')
+        : ''
       if (!text) {
         coworkLog('DEBUG', 'turn:ack', 'owner wait heartbeat suppressed', { sessionId, reason: 'generator returned empty' })
         activeSession.assistantOwnerHeartbeatCount = (activeSession.assistantOwnerHeartbeatCount ?? 0) + 1
@@ -20626,14 +20657,65 @@ export class CoworkRunner extends EventEmitter {
    * started, or the output was unusable — no bubble beats a canned or wrong
    * one.
    */
+  private resolveOwnerWaitHeartbeatContext(
+    sessionId: string,
+    activeSession: ActiveSession,
+    currentActivity: string | undefined,
+  ): { userText: string; sessionTitle: string | null; recentAssistantContext: string | null } | null {
+    const persistedSession = this.store.getSession(sessionId);
+    const omitStaleStudioTitle =
+      this.isAssistantModeOwnerChatSession(sessionId)
+      && (persistedSession?.messages?.length ?? 0) >= 6;
+    const sessionTitle = omitStaleStudioTitle ? null : (persistedSession?.title ?? null);
+    const userText = activeSession.assistantOwnerTurnUserText ?? '';
+    const recentAssistantContext = omitStaleStudioTitle || userText.trim().length <= 24
+      ? this.extractRecentAssistantWaitContext(persistedSession?.messages)
+      : null;
+    if (!sessionTitle && !currentActivity && !recentAssistantContext && userText.trim().length <= 8) {
+      return null;
+    }
+    return { userText, sessionTitle, recentAssistantContext };
+  }
+
+  private extractRecentAssistantWaitContext(messages: CoworkMessage[] | undefined): string | null {
+    if (!Array.isArray(messages) || messages.length === 0) return null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg || msg.type !== 'assistant') continue;
+      if (msg.metadata?.isThinking || msg.metadata?.turnAckReply) continue;
+      if (msg.metadata?.narration === true && msg.metadata?.narrationKind === 'waiting') continue;
+      const cleaned = String(msg.content ?? '').replace(/\s+/g, ' ').trim();
+      if (!cleaned) continue;
+      return cleaned.slice(0, 240);
+    }
+    return null;
+  }
+
   private isTerseFollowUpRulingPrompt(sessionId: string, userPrompt: string): boolean {
     const trimmed = this.unwrapOwnerTurnEnvelope(userPrompt);
     if (!trimmed || trimmed.length > 24) return false;
-    if (!/^(?:[A-Da-d1-9](?:$|[\s,，.。、:：)）·—-][\s\S]{0,20})|继续|continue|重试|过|好|好的|可以|行|同意|确认|验收)$/i.test(trimmed)) {
-      return false;
-    }
     const msgs = this.store.getSession(sessionId)?.messages ?? [];
-    return msgs.some((m) => m.type === 'assistant' && !m.metadata?.isThinking && (m.content ?? '').trim().length > 0);
+    const hasAssistantHistory = msgs.some(
+      (m) => m.type === 'assistant' && !m.metadata?.isThinking && (m.content ?? '').trim().length > 0,
+    );
+    if (!hasAssistantHistory) return false;
+    // Strip optional trailing punctuation/particles so short replies like "关。" or "留吧" match cleanly.
+    const core = trimmed.replace(/[\s,，.。!！?？~～吧呀啊哦啦呢嘛]+$/g, '');
+    if (!core) return false;
+    if (/^(?:[A-Da-d1-9](?:$|[\s,，.。、:：)）·—-][\s\S]{0,20})|继续|continue|重试|过|好|好的|可以|行|同意|确认|验收|是|对|嗯|嗯嗯|关|关闭|关掉|留|保留|退|退回|停|停止|取消|算了|不用|不用了|不做了|不要|否|不|不对|不是|跳过|收尾|结项|删|删除|忽略|暂缓|晚点|先放着|好了吗|好了没|完成没|完成了吗|做完了吗|搞定没|怎么样了|进度|结果呢|ok|okay|yes|yep|sure|no|nope|close|keep|stop|cancel|skip|drop|defer|ignore|pass|wait|done|approve|approved|lgtm|go|go ahead|proceed|status|ready)$/i.test(core)) {
+      return true;
+    }
+    // In an ongoing Studio owner conversation, an ultra-terse 1-2 CJK char reply
+    // that is not a greeting ("关", "留", "发", "改", "撤") always depends on the
+    // immediately preceding assistant turn that the contextless ack LLM cannot see.
+    if (
+      this.isAssistantModeOwnerChatSession(sessionId)
+      && !isGreetingUserInput(trimmed)
+      && /^[\u3400-\u9fff]{1,2}$/.test(core)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private async emitTurnAckReplyBubble(
