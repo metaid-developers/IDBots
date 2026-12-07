@@ -58,7 +58,7 @@ test('production startup uses declarative config, safe lifecycle, version 0.1.10
   const iosProject = read('../ios/App/App.xcodeproj/project.pbxproj');
   assert.equal(iosProject.match(/CURRENT_PROJECT_VERSION = 12;/g)?.length, 2);
   assert.equal(iosProject.match(/MARKETING_VERSION = 0\.1\.10;/g)?.length, 2);
-  assert.equal(iosProject.match(/CODE_SIGN_IDENTITY = "iPhone Distribution: SHOWPAY LIMITED \(48AW2FB7Y2\)";/g)?.length, 2);
+  assert.equal(iosProject.match(/CODE_SIGN_IDENTITY = "Apple Distribution: SHOWPAY LIMITED \(48AW2FB7Y2\)";/g)?.length, 2);
   // The Capacitor sync generates ios/App/App/{public,capacitor.config.json,config.xml}
   // right before archiving, so the project MUST reference them as resources or the
   // archived .ipa boots with no web assets and no config (the cause of the 11-03
@@ -67,6 +67,12 @@ test('production startup uses declarative config, safe lifecycle, version 0.1.10
   assert.equal(iosProject.match(/public in Resources/g)?.length, 2);
   assert.equal(iosProject.match(/capacitor\.config\.json in Resources/g)?.length, 2);
   assert.equal(iosProject.match(/config\.xml in Resources/g)?.length, 2);
+  assert.equal(iosProject.match(/TARGETED_DEVICE_FAMILY = 1;/g)?.length, 2);
+  assert.doesNotMatch(iosProject, /TARGETED_DEVICE_FAMILY = "1,2";/);
+  const iosPlist = read('../ios/App/App/Info.plist');
+  assert.match(iosPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+  const iosShellConfig = read('../ios/App/App/NativeShellConfiguration.swift');
+  assert.doesNotMatch(iosShellConfig, /alipays/);
   const bootstrap = read('../android/app/src/main/java/com/idbots/world/NativeBootstrap.java');
   assert.match(bootstrap, /BuildConfig\.VERSION_NAME/);
   assert.match(bootstrap, /BuildConfig\.VERSION_CODE/);

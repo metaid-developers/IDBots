@@ -147,7 +147,7 @@
   }
   const approvedExternalUrl = (value) => {
     const parsed = new URL(value.trim());
-    const allowed = parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'alipays:';
+    const allowed = parsed.protocol === 'http:' || parsed.protocol === 'https:' || (platform !== 'ios' && parsed.protocol === 'alipays:');
     if (!allowed || !parsed.host || parsed.username || parsed.password) throw new Error('External URL is not allowed');
     return value.trim();
   };
