@@ -444,6 +444,41 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
   ].join('\n');
 }
 
+export type StudioDecisionResolutionIntent = 'accept' | 'cancel' | 'reject' | 'unblock';
+
+/**
+ * Classifies how resolving a Studio Owner Decision Queue item should converge
+ * the linked Managed Task / subtask ledger.
+ *
+ * - Explicit rejection / rework wording keeps the subtask open (`reject` -> unblock).
+ * - Explicit cancellation wording closes the task as `cancelled`.
+ * - Resolving an `acceptance` card (without rejection/cancellation) accepts the
+ *   subtask regardless of whether the worker submitted via `task_subtask_submit`
+ *   or only via `<worker_handoff>`.
+ * - Resolving a `decision` card with explicit final acceptance/closure wording
+ *   (e.g. "主人确认关闭 / 结项 / 验收通过") also accepts the subtask so finished
+ *   tasks clear off the Live Stage HUD immediately.
+ */
+export function classifyStudioDecisionResolutionIntent(
+  kind: string,
+  resolutionNote: string,
+): StudioDecisionResolutionIntent {
+  const note = String(resolutionNote ?? '').trim();
+  if (/不验收|退回|否掉|重做|重画|修改|打回|暂不通过|先不验收|reject|rework/i.test(note)) {
+    return 'reject';
+  }
+  if (/(?:取消|作废|放弃|终止|撤掉)(?:该|此|这个)?(?:任务|事项|单子|卡片)|不再(?:推进|继续|执行)|主人(?:要求|决定|明确|确认)?(?:直接)?(?:取消|放弃|不做了)|cancel(?:led|ed)?\s+(?:this\s+)?task/i.test(note)) {
+    return 'cancel';
+  }
+  if (kind === 'acceptance') {
+    return 'accept';
+  }
+  if (/(?:已验收|验收通过|确认验收|准予结项|同意结项|确认结项|结项归档|已结项|关闭(?:该|此|这个)?(?:任务|卡片|卡)|关掉(?:该|此|这个)?(?:任务|卡片|卡)|主人(?:确认|回复|决定)?(?:直接)?(?:关|关闭|关掉|结项)|已完成并关闭|approved?\s+and\s+closed?|accepted?\s+and\s+closed?|close\s+(?:the\s+|this\s+)?(?:task|card))/i.test(note)) {
+    return 'accept';
+  }
+  return 'unblock';
+}
+
 export function buildProactiveFollowUpBriefingPrompt(
   item: ProactiveFollowUpItem,
   remainingQueuedCount: number,

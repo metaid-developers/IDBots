@@ -266,6 +266,8 @@ function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationT
     '<twin_delegation>',
     `  <task_id>${task.id}</task_id>`,
     `  <step_id>${step.id}</step_id>`,
+    task.longtermTaskId ? `  <longterm_task_id>${task.longtermTaskId}</longterm_task_id>` : null,
+    task.longtermSubtaskId ? `  <longterm_subtask_id>${task.longtermSubtaskId}</longterm_subtask_id>` : null,
     '  <objective>',
     input.objective.trim(),
     '  </objective>',
@@ -278,6 +280,9 @@ function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationT
     '  </permission_scope>',
     '  <handoff_contract>',
     'Return a concise structured handoff with summary, deliverables, verification evidence, and blockers. Do not claim an external action succeeded without evidence.',
+    task.longtermSubtaskId
+      ? 'When calling task_subtask_* or longterm_subtask_* tools (such as task_subtask_submit or task_subtask_progress), ALWAYS pass <longterm_subtask_id> as subtaskId — never <step_id> (which is the orchestration step ID).'
+      : null,
     'Close with exactly one <worker_handoff> JSON block after a short plain-text summary. Schema: {"state":"ready|progress|blocked|waiting_external|failed|dropped","summary":"...","deliverables":[],"verificationEvidence":[],"blockers":[],"humanAction":null}. Use humanAction only for one concrete decision the owner must make; otherwise keep it null. Use waiting_external only when an external event or condition is the actual blocker.',
     'Even when a step failed or the last tool call errored, return state=failed with what was done, evidence, and blockers in that JSON block. Never end with an empty reply, a bare tool error, a reasoning placeholder, or an unclosed worker_handoff tag.',
     '  </handoff_contract>',
@@ -1401,6 +1406,21 @@ export class TwinOrchestrationService {
       evidence: input.evidence,
       note: input.note ?? null,
     });
+    // A step whose worker set humanAction/blocked/waiting_external landed in
+    // 'waiting_input' (or 'failed'). Once the Twin explicitly accepts the step
+    // with verified evidence, transition it to 'completed' so the parent
+    // twin_delegate card can close instead of staying permanently stuck in
+    // 'review'.
+    if (step.status === 'waiting_input' || step.status === 'failed') {
+      try {
+        this.deps.orchestrationStore.updateStepStatus(step.id, 'completed', { activeAttemptId: null });
+      } catch (error) {
+        console.warn(
+          `[TwinOrchestration] Step status transition to completed on acceptance failed (step ${step.id}): ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     // v1.5 completion (owner ruling 「谁发起，谁验收」): a Twin-delegated card
     // whose LAST step just got accepted is done — close it right here. The
     // design made these cards twin-closable (origin='twin_delegate', never
@@ -1456,6 +1476,55 @@ export class TwinOrchestrationService {
       `[TwinOrchestration] Task ${taskId} auto-completed: every step accepted by the Twin (谁发起，谁验收).`,
     );
     return true;
+  }
+
+  /**
+   * Close lingering open 'review' twin_delegate orchestration cards linked to a
+   * long-term subtask that has already been accepted or closed, provided no
+   * worker attempt is currently active. Prevents stale 'review' orchestration
+   * cards from keeping attention alive or re-parking a finished Studio task.
+   */
+  closeLinkedReviewDelegationsForSubtask(
+    longtermTaskId: string,
+    longtermSubtaskId: string,
+    by: 'twin' | 'owner' = 'twin',
+  ): number {
+    const ltTaskId = String(longtermTaskId ?? '').trim();
+    const ltSubtaskId = String(longtermSubtaskId ?? '').trim();
+    if (!ltTaskId || !ltSubtaskId) return 0;
+    const linkedTasks = this.deps.orchestrationStore.listTasksForLongTermSubtask(ltTaskId, ltSubtaskId);
+    let closedCount = 0;
+    for (const task of linkedTasks) {
+      if (task.origin !== 'twin_delegate' || task.status !== 'review') continue;
+      const steps = this.deps.orchestrationStore.listSteps(task.id);
+      const hasLiveAttempt = steps.some((step) =>
+        this.deps.orchestrationStore.listAttempts(step.id).some((attempt) =>
+          ['queued', 'running', 'timed_out'].includes(attempt.status),
+        ),
+      );
+      if (hasLiveAttempt) continue;
+      for (const step of steps) {
+        if (step.status === 'waiting_input' || step.status === 'failed') {
+          try {
+            this.deps.orchestrationStore.updateStepStatus(step.id, 'completed', { activeAttemptId: null });
+          } catch {
+            // Best-effort step convergence.
+          }
+        }
+      }
+      try {
+        this.deps.orchestrationStore.updateTaskStatus(task.id, 'completed');
+        this.deps.orchestrationStore.recordClosure(task.id, {
+          conclusion: null,
+          by,
+          selfProcessed: { by: 'twin', hash: null },
+        });
+        closedCount += 1;
+      } catch {
+        // Best-effort task closure.
+      }
+    }
+    return closedCount;
   }
 
   cancelTask(sourceSessionId: string, taskId: string): OrchestrationTask {

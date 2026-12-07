@@ -173,6 +173,7 @@ import { inferProjectKeyFromWorkspace } from './libs/twinTodoAgentTools';
 import {
   StudioChiefOfStaffService,
   STUDIO_CHIEF_OF_STAFF_INTERVAL_MS,
+  classifyStudioDecisionResolutionIntent,
 } from './services/studioChiefOfStaffService';
 import { MetabotStore } from './metabotStore';
 import { ServiceOrderStore, type ServiceOrderRecord } from './serviceOrderStore';
@@ -9414,20 +9415,41 @@ const getCoworkRunner = () => {
                   ? ltDetailBefore.subtasks.find((s) => s.id === targetSubId) ?? null
                   : null;
                 const noteText = String(resolutionNote ?? '').trim();
-                const isRejection = /不验收|退回|否掉|重做|重画|修改|reject|rework/i.test(noteText);
-                if (ltSub?.status === 'waiting_owner') {
-                  if (resolved.kind === 'acceptance' && !isRejection) {
+                const openSubsBefore = ltDetailBefore.subtasks.filter(
+                  (s) => s.status !== 'accepted' && s.status !== 'skipped',
+                );
+                const intent = classifyStudioDecisionResolutionIntent(resolved.kind, noteText);
+                if (intent === 'cancel') {
+                  ltStore.cancelTask(ltDetailBefore.id, 'owner', noteText || 'cancelled via Studio ruling');
+                  if (ltSub) {
+                    getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
+                      ltDetailBefore.id,
+                      ltSub.id,
+                      'owner',
+                    );
+                  }
+                } else if (ltSub?.status === 'waiting_owner') {
+                  if (intent === 'accept') {
                     ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
+                    getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
+                      ltDetailBefore.id,
+                      ltSub.id,
+                      'owner',
+                    );
                   } else {
                     ltStore.unblockSubtask(ltSub.id, 'owner', noteText || 'ruling received in Studio');
                   }
                 } else if (
                   ltSub?.status === 'in_progress'
-                  && resolved.kind === 'acceptance'
-                  && !isRejection
-                  && ltSub.submission?.outcome === 'ready_for_review'
+                  && intent === 'accept'
+                  && (resolved.kind === 'acceptance' || openSubsBefore.length === 1)
                 ) {
                   ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
+                  getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
+                    ltDetailBefore.id,
+                    ltSub.id,
+                    'owner',
+                  );
                 }
               }
 
@@ -12432,6 +12454,17 @@ const getLongTermTaskStore = () => {
           );
         } catch (error) {
           console.warn('[Notification] Failed to record long-term task transition:', error);
+        }
+      }
+      if (change.status === 'accepted') {
+        try {
+          getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
+            change.taskId,
+            change.subtaskId,
+            'twin',
+          );
+        } catch {
+          // Best-effort cleanup of linked review delegations.
         }
       }
       if (change.status === 'waiting_owner') {

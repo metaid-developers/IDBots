@@ -782,6 +782,7 @@ export class LongTermAdvanceService {
         continue;
       }
 
+      const studioOwnerVenue = Boolean(waitingVenueId && this.deps.isStudioOwnerSession?.(waitingVenueId));
       const reasons = this.collectReasons(detail, current, nowMs, nudgeState?.lastEventId ?? 0, supervision, engagement.lastOwnerAtMs);
       const attentionForTurn: LongTermAttentionSelection | null = attentionEscalationDue && attention
         ? {
@@ -804,6 +805,21 @@ export class LongTermAdvanceService {
             continue;
           }
           current = parked.value;
+        }
+        // On Studio owner sessions, LongTermAdvanceService intentionally defers
+        // owner-facing presentation to StudioChiefOfStaffService (below). Stamp
+        // this owner-attention key as recorded right away so a lingering review
+        // orchestration card cannot re-park the subtask into waiting_owner every
+        // 5-minute sweep after Twin resumes or settles it.
+        if (studioOwnerVenue && attentionForTurn.attention.waitingOn === 'owner' && attentionKey) {
+          store.setSuperviseState(card.id, {
+            lastSuperviseAtMs: previousAttentionState?.lastSuperviseAtMs ?? 0,
+            lastAttentionKey: attentionKey,
+            lastAttentionResolution: 'resolved',
+            lastAttentionActionAtMs: nowMs,
+            nextAttentionRetryAtMs: 0,
+            attentionActionCount: 0,
+          });
         }
         reasons.unshift(`attention: ${attentionForTurn.attention.waitingOn} — ${attentionForTurn.attention.humanAction || attentionForTurn.attention.reason}`);
       }
@@ -842,7 +858,6 @@ export class LongTermAdvanceService {
         continue;
       }
       const ownerFacing = this.isOwnerFacing(reasons);
-      const studioOwnerVenue = Boolean(waitingVenueId && this.deps.isStudioOwnerSession?.(waitingVenueId));
       if (studioOwnerVenue && this.isOwnerFacingTurn(reasons, current)) {
         report.skipped.push({ taskId: card.id, reason: 'studio owner session decisions are presented by StudioChiefOfStaffService' });
         continue;

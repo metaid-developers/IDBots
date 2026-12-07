@@ -43,6 +43,7 @@ const {
   FOLLOWUP_YIELD_TO_DECISION_SILENCE_MS,
   buildProactiveBriefingPrompt,
   buildSupervisionPrompt,
+  classifyStudioDecisionResolutionIntent,
 } = loadModuleWithMockedElectron('../dist-electron/main/services/studioChiefOfStaffService.js');
 const { buildStudioDecisionReportHtml } = loadModuleWithMockedElectron('../dist-electron/main/libs/studioDecisionReportHtml.js');
 const { buildStudioChiefOfStaffAgentTools } = loadModuleWithMockedElectron('../dist-electron/main/libs/studioChiefOfStaffAgentTools.js');
@@ -657,4 +658,14 @@ test('Root Cause D: studio_decision_resolve returns linkedTask closure reminder,
   } finally {
     disposeTempStore(sqliteStore, dir);
   }
+});
+
+test('classifyStudioDecisionResolutionIntent converges acceptance, explicit decision closure, rejection, and cancellation cleanly', () => {
+  assert.equal(classifyStudioDecisionResolutionIntent('acceptance', '主人验收通过'), 'accept');
+  assert.equal(classifyStudioDecisionResolutionIntent('acceptance', 'OK looks good'), 'accept');
+  assert.equal(classifyStudioDecisionResolutionIntent('acceptance', '退回重画，底色太暗'), 'reject');
+  assert.equal(classifyStudioDecisionResolutionIntent('decision', '主人回复关，确认关闭该卡并结项'), 'accept');
+  assert.equal(classifyStudioDecisionResolutionIntent('decision', 'Owner approved and closed this task'), 'accept');
+  assert.equal(classifyStudioDecisionResolutionIntent('decision', '主人决定取消该任务，不再推进'), 'cancel');
+  assert.equal(classifyStudioDecisionResolutionIntent('decision', '选方案 A，继续推进下一步'), 'unblock');
 });
