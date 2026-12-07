@@ -4,10 +4,12 @@ import {
   attachMvcFundingSignatureContext,
   selectMvcFundingUtxos,
 } from '../services/tokenTransferAdapters';
+import {
+  attachResilientMvcFtApi,
+  fetchMvcFundingUtxos,
+} from './mvcFtWorkerApi';
 
 const DEFAULT_PATH = "m/44'/10001'/0'/0/0";
-const METALET_HOST = 'https://www.metalet.space';
-const NET = 'livenet';
 
 function logStep(message: string, details?: Record<string, unknown>): void {
   try {
@@ -20,7 +22,11 @@ function logStep(message: string, details?: Record<string, unknown>): void {
 
 function getMessage(err: unknown): string {
   if (err != null && typeof err === 'object' && 'message' in err && typeof (err as Error).message === 'string') {
-    return (err as Error).message;
+    const base = (err as Error).message;
+    const cause = 'cause' in err && (err as { cause?: unknown }).cause
+      ? ` (${getMessage((err as { cause?: unknown }).cause)})`
+      : '';
+    return `${base}${cause}`;
   }
   return String(err);
 }
@@ -41,22 +47,6 @@ function normalizeExcludeOutpoints(input: unknown): Set<string> {
 
 function resolveTokenGenesis(token: { tokenID?: string; genesisHash?: string }): string {
   return String(token?.tokenID || token?.genesisHash || '').trim();
-}
-
-async function fetchMvcFundingUtxos(address: string): Promise<Array<{ txid: string; outIndex: number; value: number; height: number }>> {
-  const all: Array<{ txid: string; outIndex: number; value: number; height: number }> = [];
-  let flag: string | undefined;
-  while (true) {
-    const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const res = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
-    const json = (await res.json()) as { data?: { list?: Array<{ txid: string; outIndex: number; value: number; height: number; flag?: string }> } };
-    const list = json?.data?.list ?? [];
-    if (!list.length) break;
-    all.push(...list.filter((u) => u.value >= 600));
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
-  }
-  return all;
 }
 
 async function main(): Promise<void> {
@@ -106,6 +96,7 @@ async function main(): Promise<void> {
     purse: senderWif,
     feeb: feeRate,
   });
+  attachResilientMvcFtApi(ftManager, { logStep });
 
   const excludeOutpoints = normalizeExcludeOutpoints(payload.excludeOutpoints);
   const fundingRawTx = String(payload.fundingRawTx || '').trim();
@@ -144,7 +135,7 @@ async function main(): Promise<void> {
       fundingOutpoint,
     });
   } else {
-    const allUtxos = await fetchMvcFundingUtxos(senderAddress);
+    const allUtxos = await fetchMvcFundingUtxos(senderAddress, { logStep });
     utxos = allUtxos
       .map((utxo) => ({
         txId: String(utxo.txid || '').trim(),
@@ -231,7 +222,9 @@ async function main(): Promise<void> {
 
 if (require.main === module) {
   main().catch((err: unknown) => {
-    console.error(JSON.stringify({ success: false, error: getMessage(err) }));
+    const errorPayload = JSON.stringify({ success: false, error: getMessage(err) });
+    console.log(errorPayload);
+    console.error(errorPayload);
     process.exit(1);
   });
 }

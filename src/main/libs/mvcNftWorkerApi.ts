@@ -108,6 +108,7 @@ export function isRetryableMvcUpstreamError(errorOrMessage: unknown): boolean {
   if (
     normalized.includes('insufficient balance')
     || normalized.includes('not enough balance')
+    || normalized.includes('insufficient token')
     || normalized.includes('invalid payload')
     || normalized.includes('should be the nft owner')
     || normalized.includes('not for sale')
@@ -122,6 +123,7 @@ export function isRetryableMvcUpstreamError(errorOrMessage: unknown): boolean {
     || normalized.includes('abort')
     || normalized.includes('etimedout')
     || normalized.includes('econnreset')
+    || normalized.includes('econnaborted')
     || normalized.includes('econnrefused')
     || normalized.includes('eai_again')
     || normalized.includes('enotfound')
@@ -132,6 +134,11 @@ export function isRetryableMvcUpstreamError(errorOrMessage: unknown): boolean {
     || normalized.includes('network error')
     || normalized.includes('networkerror')
     || normalized.includes('socket hang up')
+    || normalized.includes('other side closed')
+    || normalized.includes('und_err_socket')
+    || normalized.includes('connection reset')
+    || normalized.includes('socket disconnected')
+    || normalized.includes('unexpected eof')
     || normalized.includes('bad gateway')
     || normalized.includes('service unavailable')
     || normalized.includes('gateway timeout')
@@ -185,7 +192,57 @@ export async function fetchWithTimeoutAndRetry(
           maxAttempts,
           error: message,
         });
-        await sleep(retryDelayMs);
+        await sleep(retryDelayMs * attempt);
+        continue;
+      }
+      throw new Error(`MVC upstream request failed (${url}): ${message}`);
+    }
+  }
+
+  throw new Error(`MVC upstream request failed (${url}): ${getErrorMessage(lastError)}`);
+}
+
+/**
+ * Fetch and fully consume the response text inside the timeout+retry loop so
+ * transient mid-body socket resets (e.g. `read ECONNRESET` or `UND_ERR_SOCKET`
+ * after HTTP 200 headers arrive) are retried just like connection failures.
+ */
+export async function fetchTextWithTimeoutAndRetry(
+  url: string,
+  init: RequestInit | undefined,
+  options: MvcNftUpstreamOptions = {},
+): Promise<string> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_UPSTREAM_MAX_ATTEMPTS);
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_UPSTREAM_RETRY_DELAY_MS;
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, {
+        ...init,
+        headers: {
+          Accept: 'application/json',
+          ...(init?.headers ?? {}),
+        },
+        signal: buildTimeoutSignal(timeoutMs, init?.signal),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} ${response.statusText || ''}`.trim() + ` from ${url}`);
+      }
+      return await response.text();
+    } catch (err) {
+      lastError = err;
+      const message = getErrorMessage(err);
+      if (attempt < maxAttempts && isRetryableMvcUpstreamError(message)) {
+        options.logStep?.('Retrying transient MVC upstream request', {
+          url,
+          attempt,
+          maxAttempts,
+          error: message,
+        });
+        await sleep(retryDelayMs * attempt);
         continue;
       }
       throw new Error(`MVC upstream request failed (${url}): ${message}`);
@@ -210,8 +267,8 @@ export async function fetchMvcFundingUtxos(
     if (flag) params.set('flag', flag);
     const previousFlag = flag;
     const url = `${metaletHost}/wallet-api/v4/mvc/address/utxo-list?${params}`;
-    const res = await fetchWithTimeoutAndRetry(url, undefined, options);
-    const json = (await res.json()) as {
+    const bodyText = await fetchTextWithTimeoutAndRetry(url, undefined, options);
+    const json = JSON.parse(bodyText) as {
       code?: number;
       message?: string;
       data?: {
@@ -395,8 +452,8 @@ export async function fetchMvcRawTxHex(
   let metaletError: unknown = null;
   try {
     const metaletUrl = `${metaletHost}/wallet-api/v4/mvc/tx/raw?net=${encodeURIComponent(net)}&txId=${encodeURIComponent(cleanTxid)}`;
-    const res = await fetchWithTimeoutAndRetry(metaletUrl, undefined, options);
-    const json = (await res.json()) as {
+    const bodyText = await fetchTextWithTimeoutAndRetry(metaletUrl, undefined, options);
+    const json = JSON.parse(bodyText) as {
       code?: number;
       message?: string;
       data?: string | { hex?: string };
@@ -425,8 +482,7 @@ export async function fetchMvcRawTxHex(
 
   try {
     const openApiUrl = `${openApiHost}/tx/${encodeURIComponent(cleanTxid)}/raw`;
-    const res = await fetchWithTimeoutAndRetry(openApiUrl, undefined, options);
-    const bodyText = (await res.text()).trim();
+    const bodyText = (await fetchTextWithTimeoutAndRetry(openApiUrl, undefined, options)).trim();
     let hex = normalizeRawTxHex(bodyText);
     if (!hex && bodyText.startsWith('{')) {
       const parsed = JSON.parse(bodyText) as { hex?: string; data?: string | { hex?: string } };

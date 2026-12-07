@@ -1200,6 +1200,7 @@ blob-report/
 !tests/nftCardCommerceRender.test.tsx
 !tests/nftCardTurnBackstop.test.tsx
 !tests/mvcNftWorkerResilience.test.mjs
+!tests/mvcFtWorkerResilience.test.mjs
 
 # P1 ConversationProfile, ToolCapabilityRegistry & idbots:owner-interaction governance
 !tests/p1ConversationProfileGovernance.test.mjs
