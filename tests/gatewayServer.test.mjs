@@ -90,9 +90,9 @@ async function startServer(t, overrides = {}) {
     paths,
     readiness: () => readyState(overrides.readinessOverrides),
     invokeHandler: overrides.invokeHandler
-      ? async (channel, clientId, args) => overrides.invokeHandler(channel, clientId, args)
-      : async (channel, clientId, args) => {
-          calls.push({ channel, clientId, args });
+      ? async (channel, clientId, args, client) => overrides.invokeHandler(channel, clientId, args, client)
+      : async (channel, clientId, args, client) => {
+          calls.push({ channel, clientId, args, ...(client ? { client } : {}) });
           // The real store:get handler returns the stored row; mirror that so
           // R-store redaction/merge are exercised end-to-end.
           if (channel === 'store:get') return storedAppConfig;
@@ -192,9 +192,10 @@ function openClient(port, { clientId = 'client-1', secret = SECRET } = {}) {
         ws,
         events,
         welcome: () => (welcome ? Promise.resolve(welcome) : new Promise((r) => welcomeWaiters.push(r))),
-        invoke(channel, args = []) {
+        // `client` is the CR-WSA-007 platform declaration; omitted by pre-CR clients.
+        invoke(channel, args = [], client = undefined) {
           const id = `inv-${++invokeCounter}`;
-          ws.send(JSON.stringify({ v: 1, type: 'invoke', id, channel, args }));
+          ws.send(JSON.stringify({ v: 1, type: 'invoke', id, channel, args, ...(client ? { client } : {}) }));
           return new Promise((resolveInvoke, rejectInvoke) => {
             const timer = setTimeout(() => {
               pending.delete(id);
@@ -405,6 +406,157 @@ test('ws: P2 channels denied at tier P1 and allowed at tier P2', async (t) => {
   // N families stay denied even at tier P2.
   const stillDenied = await p2Client.invoke('api:fetch', []);
   assert.equal(stillDenied.error.code, 'CHANNEL_NOT_ALLOWED');
+});
+
+// ---------------------------------------------------------------------------
+// CR-WSA-007 — App Store client profile (cross-user channels denied)
+// ---------------------------------------------------------------------------
+
+const APP_STORE_CLIENT = { shell: 'capacitor', os: 'ios' };
+
+test('ws: CR-WSA-007 the App Store client is denied every cross-user channel at tier P2', async (t) => {
+  const { handle, calls } = await startServer(t, { gateway: { tier: 'P2' } });
+  const client = await openClient(handle.port, { clientId: 'client-ios' });
+  t.after(() => client.close());
+  await client.welcome();
+  for (const channel of [
+    'cowork:session:ensureA2A',
+    'cowork:session:sendOwnerA2AMessage',
+    'cowork:session:queueA2AGuidance',
+    'cowork:session:endA2APrivateChat',
+    'cowork:session:getA2AEpisodes',
+    'cowork:session:processServiceRefund',
+    'gigSquare:sendOrder',
+    'gigSquare:fetchServices',
+    'gigSquare:publishService',
+    'groupTask:create',
+    'groupTask:list',
+    'groupTask:sendUserMessage',
+    'providerDiscovery:getOnlineBots',
+    'openTeamCollab:list',
+    'idbots:assignGroupChatTask',
+    'metaid:contacts:list',
+    'metaid:contacts:detail',
+    'metatask:board',
+    'idbots:startMetaWebListener',
+  ]) {
+    const result = await client.invoke(channel, [], APP_STORE_CLIENT);
+    assert.equal(result.ok, false, channel);
+    assert.equal(result.error.code, 'CHANNEL_NOT_ALLOWED', channel);
+    assert.equal(result.error.retryable, false, channel);
+    assert.match(result.error.message, /iOS app/, channel);
+  }
+  assert.equal(calls.length, 0, 'no cross-user invoke reaches the handler');
+});
+
+test('ws: CR-WSA-007 the App Store client keeps ordinary channels and the handler sees the declared facts', async (t) => {
+  const { handle, calls } = await startServer(t, { gateway: { tier: 'P2' } });
+  const client = await openClient(handle.port, { clientId: 'client-ios' });
+  t.after(() => client.close());
+  await client.welcome();
+  for (const channel of ['cowork:session:list', 'cowork:session:getMessagesPage', 'scheduledTask:list', 'metabot:list', 'dream:getStatus']) {
+    const result = await client.invoke(channel, [{ limit: 5 }], APP_STORE_CLIENT);
+    assert.equal(result.ok, true, channel);
+  }
+  assert.deepEqual(calls[0], {
+    channel: 'cowork:session:list',
+    clientId: 'client-ios',
+    args: [{ limit: 5 }],
+    client: APP_STORE_CLIENT,
+  });
+});
+
+test('ws: CR-WSA-007 every other client keeps the tier decision it had before the CR', async (t) => {
+  const { handle, calls } = await startServer(t, { gateway: { tier: 'P2' } });
+  const clients = [
+    ['client-android', { shell: 'capacitor', os: 'android' }],
+    ['client-pwa-ios', { shell: 'pwa', os: 'ios' }],
+    ['client-browser', { shell: 'browser', os: 'web' }],
+    ['client-legacy', undefined],
+  ];
+  for (const [clientId, client] of clients) {
+    const socket = await openClient(handle.port, { clientId });
+    await socket.welcome();
+    const crossUser = await socket.invoke('gigSquare:fetchServices', [], client);
+    assert.equal(crossUser.ok, true, `${clientId}: cross-user channel still allowed`);
+    await socket.close();
+  }
+  assert.deepEqual(
+    calls.map((call) => call.client),
+    [{ shell: 'capacitor', os: 'android' }, { shell: 'pwa', os: 'ios' }, { shell: 'browser', os: 'web' }, undefined],
+  );
+});
+
+test('ws: CR-WSA-007 the declared profile is sticky for the socket', async (t) => {
+  const { handle } = await startServer(t, { gateway: { tier: 'P2' } });
+  const client = await openClient(handle.port, { clientId: 'client-ios' });
+  t.after(() => client.close());
+  await client.welcome();
+  const declared = await client.invoke('groupTask:list', [], APP_STORE_CLIENT);
+  assert.equal(declared.error.code, 'CHANNEL_NOT_ALLOWED');
+  // A later frame that omits `client` must not fall back to the open profile.
+  const omitted = await client.invoke('groupTask:list', []);
+  assert.equal(omitted.ok, false);
+  assert.equal(omitted.error.code, 'CHANNEL_NOT_ALLOWED');
+});
+
+test('ws: CR-WSA-007 cross-user events are withheld from the App Store client only', async (t) => {
+  const { handle, broadcast } = await startServer(t, { gateway: { tier: 'P2' } });
+  const ios = await openClient(handle.port, { clientId: 'client-ios' });
+  t.after(() => ios.close());
+  await ios.welcome();
+  await ios.invoke('cowork:session:list', [], APP_STORE_CLIENT);
+  const android = await openClient(handle.port, { clientId: 'client-android' });
+  t.after(() => android.close());
+  await android.welcome();
+
+  broadcast('groupTask:statusChanged', [{ id: 'g1', status: 'active' }]);
+  broadcast('cowork:stream:sessionTitle', [{ sessionId: 's1', title: 'personal' }]);
+  await android.nextEvent((frame) => frame.channel === 'groupTask:statusChanged');
+  await android.nextEvent((frame) => frame.channel === 'cowork:stream:sessionTitle');
+  await ios.nextEvent((frame) => frame.channel === 'cowork:stream:sessionTitle');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(ios.events.filter((frame) => frame.channel === 'groupTask:statusChanged').length, 0);
+});
+
+test('ws: CR-WSA-007 a cowork event that carries a cross-user session is withheld from the App Store client only', async (t) => {
+  const classified = [];
+  const { handle, broadcast } = await startServer(t, {
+    gateway: {
+      tier: 'P1',
+      isCrossUserSessionId: (sessionId) => {
+        classified.push(sessionId);
+        return sessionId === 's-a2a';
+      },
+    },
+  });
+  const ios = await openClient(handle.port, { clientId: 'client-ios' });
+  t.after(() => ios.close());
+  await ios.welcome();
+  await ios.invoke('cowork:session:list', [], APP_STORE_CLIENT);
+  const android = await openClient(handle.port, { clientId: 'client-android' });
+  t.after(() => android.close());
+  await android.welcome();
+
+  const streamOf = (sessionId) => (frame) => frame.channel === 'cowork:stream:message' && frame.args[0].sessionId === sessionId;
+  // Two deltas of the cross-user session, then one of the owner's own session.
+  broadcast('cowork:stream:message', [{ sessionId: 's-a2a', message: { id: 'm1', content: 'peer: hello' } }]);
+  broadcast('cowork:stream:message', [{ sessionId: 's-a2a', message: { id: 'm1', content: 'peer: hello again' } }]);
+  broadcast('cowork:stream:message', [{ sessionId: 's-mine', message: { id: 'm2', content: 'mine' } }]);
+  await android.nextEvent(streamOf('s-a2a'));
+  await android.nextEvent(streamOf('s-a2a'));
+  await android.nextEvent(streamOf('s-mine'));
+  await ios.nextEvent(streamOf('s-mine'));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  assert.deepEqual(
+    ios.events.filter((frame) => frame.channel === 'cowork:stream:message').map((frame) => frame.args[0].sessionId),
+    [],
+    'the App Store socket never receives the cross-user session deltas',
+  );
+  // A session is classified once, however many deltas stream for it.
+  assert.equal(classified.filter((sessionId) => sessionId === 's-a2a').length, 1);
+  assert.equal(classified.filter((sessionId) => sessionId === 's-mine').length, 1);
 });
 
 test('ws: ME settings and traffic capability channels are allowed at P1', async (t) => {

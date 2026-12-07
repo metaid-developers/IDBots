@@ -21,8 +21,17 @@ import {
   DEFAULT_INVOKE_TIMEOUT_MS,
   lookupEventChannel,
   lookupInvokeChannel,
+  isCrossUserEventChannel,
+  isCrossUserInvokeChannel,
   type AllowlistEntry,
 } from './allowlist';
+import {
+  APPSTORE_PROFILE_REASON,
+  isAppStoreProfile,
+  resolveClientProfile,
+  type ClientProfile,
+  type GatewayClientFacts,
+} from './clientProfile';
 import {
   INBOUND_FRAME_MAX_BYTES,
   INVOKE_RATE_BURST,
@@ -62,6 +71,8 @@ export const PING_INTERVAL_MS = 25_000;
 export const PONG_TIMEOUT_MS = 60_000;
 export const CLOSE_SERVER_SHUTDOWN = 4012;
 export const CLOSE_TOO_MANY_CLIENTS = 4009;
+/** Upper bound on cached CR-WSA-007 session classifications (one cowork stream can emit thousands of deltas). */
+const MAX_CACHED_SESSION_CLASSES = 512;
 
 /** Phases in which only the bootstrap-whitelisted channels may run (C2). */
 const NOT_READY_PHASES = new Set(['starting', 'migrating', 'bootstrapping']);
@@ -92,11 +103,23 @@ export interface GatewayCoreOptions {
    */
   allowRemoteMnemonic?: boolean;
   readiness: () => ReadinessState;
-  invokeHandler: (channel: string, clientId: string, args: unknown[]) => Promise<unknown>;
+  invokeHandler: (
+    channel: string,
+    clientId: string,
+    args: unknown[],
+    client?: GatewayClientFacts,
+  ) => Promise<unknown>;
   hasHandler: (channel: string) => boolean;
   addBroadcastListener: (listener: (channel: string, args: unknown[]) => void) => () => void;
   /** store:get accessor for the R-store set-merge; without it store:set is dispatched unmerged. */
   storeGet?: (key: string) => unknown;
+  /**
+   * CR-WSA-007: classifies a cowork session as cross-user (Bot private chat,
+   * group task). When provided, a cowork event that carries such a session is
+   * not written to an App Store socket. A session's type never changes, so the
+   * answer is cached per session id.
+   */
+  isCrossUserSessionId?: (sessionId: string) => boolean;
   revealMnemonic: (target: { target: 'user' } | { target: 'metabot'; metabotId: number }) => Promise<string>;
   logger?: (level: 'info' | 'warn' | 'error', component: string, msg: string, extra?: Record<string, unknown>) => void;
   /** Optional lifecycle hooks notified when a mobile client socket attaches or closes. */
@@ -150,6 +173,12 @@ export interface GatewayUploadSession {
 interface ClientState {
   transport: GatewayClientTransport;
   clientId: string;
+  /**
+   * Platform facts declared by the client on its invoke frames (CR-WSA-007).
+   * Sticky for the socket: once a client has declared itself, a later frame
+   * that omits `client` keeps the declared profile.
+   */
+  client?: GatewayClientFacts;
   inFlight: number;
   bucketTokens: number;
   bucketRefillAt: number;
@@ -251,6 +280,7 @@ export class GatewayCore {
   private readonly nonceStore = new NonceStore();
   private readonly clients = new Set<ClientState>();
   private readonly unsubscribeBroadcast: () => void;
+  private readonly crossUserSessionClass = new Map<string, boolean>();
   private storeSetQueue: Promise<void> = Promise.resolve();
   private closing = false;
 
@@ -277,6 +307,52 @@ export class GatewayCore {
 
   private isTierAllowed(entry: AllowlistEntry): boolean {
     return entry.tier === 'P1' || (entry.tier === 'P2' && this.options.tier === 'P2');
+  }
+
+  /** CR-WSA-007 client profile of a socket, from the facts its client has declared. */
+  private profileOf(state: ClientState): ClientProfile {
+    return resolveClientProfile(state.client);
+  }
+
+  /**
+   * A socket on the App Store client profile never learns about cross-user
+   * activity, so cross-user events are not written to it (CR-WSA-007).
+   */
+  private receivesEvent(state: ClientState, channel: string): boolean {
+    if (!isCrossUserEventChannel(channel)) return true;
+    return !isAppStoreProfile(this.profileOf(state));
+  }
+
+  /**
+   * CR-WSA-007: a cowork event about a cross-user session (stream deltas,
+   * titles, profile refreshes) is cross-user traffic too. Cowork events carry
+   * `{ sessionId, ... }` as their first argument.
+   */
+  private isCrossUserSessionEvent(channel: string, args: unknown[]): boolean {
+    const classify = this.options.isCrossUserSessionId;
+    if (!classify || !channel.startsWith('cowork:')) return false;
+    const first = args[0];
+    let sessionId = '';
+    if (typeof first === 'string') {
+      sessionId = first;
+    } else if (first && typeof first === 'object' && typeof (first as { sessionId?: unknown }).sessionId === 'string') {
+      sessionId = (first as { sessionId: string }).sessionId;
+    }
+    if (!sessionId) return false;
+    const cached = this.crossUserSessionClass.get(sessionId);
+    if (cached !== undefined) return cached;
+    let crossUser = false;
+    try {
+      crossUser = classify(sessionId) === true;
+    } catch {
+      // An unreadable session is not classified; the channel gate still applies.
+    }
+    this.crossUserSessionClass.set(sessionId, crossUser);
+    if (this.crossUserSessionClass.size > MAX_CACHED_SESSION_CLASSES) {
+      const oldest = this.crossUserSessionClass.keys().next().value;
+      if (oldest !== undefined) this.crossUserSessionClass.delete(oldest);
+    }
+    return crossUser;
   }
 
   private buildWelcome(): Welcome {
@@ -465,6 +541,7 @@ export class GatewayCore {
       }
       return;
     }
+    if (frame.client) state.client = frame.client;
     this.onInvoke(state, frame.id, frame.channel, frame.args);
   }
 
@@ -509,6 +586,20 @@ export class GatewayCore {
         makeResultError(
           id,
           makeError('CHANNEL_NOT_ALLOWED', `channel '${channel}' is not allowed at tier ${this.options.tier}`),
+        ),
+      );
+      return;
+    }
+
+    // CR-WSA-007: the App Store client profile is denied cross-user channels
+    // at every tier. Checked after the tier gate so non-App Store clients see
+    // exactly the tier decision they saw before.
+    if (!isTestSleep && isAppStoreProfile(this.profileOf(state)) && isCrossUserInvokeChannel(channel)) {
+      this.sendResult(
+        state,
+        makeResultError(
+          id,
+          makeError('CHANNEL_NOT_ALLOWED', `channel '${channel}' is ${APPSTORE_PROFILE_REASON}`),
         ),
       );
       return;
@@ -576,7 +667,7 @@ export class GatewayCore {
     } else if (channel === 'store:set' && this.options.storeGet) {
       invokePromise = this.enqueueStoreSet(state.clientId, args[1]);
     } else {
-      invokePromise = this.options.invokeHandler(channel, state.clientId, args);
+      invokePromise = this.options.invokeHandler(channel, state.clientId, args, state.client);
     }
 
     invokePromise
@@ -645,7 +736,10 @@ export class GatewayCore {
       });
       return;
     }
+    const crossUserSession = this.isCrossUserSessionEvent(channel, outArgs);
     for (const state of this.clients) {
+      if (!this.receivesEvent(state, channel)) continue;
+      if (crossUserSession && isAppStoreProfile(this.profileOf(state))) continue;
       try {
         state.transport.sendText(frameText);
       } catch {

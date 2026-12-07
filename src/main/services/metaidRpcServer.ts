@@ -291,6 +291,40 @@ function isA2aForbiddenRpcRoute(method: string | undefined, pathname: string): b
   return false;
 }
 
+/**
+ * CR-WSA-007: the local RPC routes that exist only to reach other accounts —
+ * Bot private chat and group tasks (the bundled group-task skill calls them
+ * from a shell). Blocked for a session whose current turn is cross-user
+ * locked; every other session keeps the routes.
+ */
+export const CROSS_USER_LOCKED_RPC_PATHS = new Set<string>([
+  PRIVATE_SEND_PATH,
+  PRIVATE_HISTORY_PATH,
+  GROUP_HISTORY_PATH,
+  ASSIGN_GROUP_CHAT_TASK_PATH,
+  GROUP_TASK_CREATE_PATH,
+  GROUP_TASK_PROPOSE_STAFFING_PATH,
+  GROUP_TASK_LIST_PATH,
+  GROUP_TASK_SHOW_PATH,
+  GROUP_TASK_SEND_PATH,
+  GROUP_TASK_INVITE_PATH,
+  GROUP_TASK_INVITE_REMOTE_PATH,
+  GROUP_TASK_KICK_MEMBER_PATH,
+  GROUP_TASK_CLOSE_PATH,
+  GROUP_TASK_MEMBER_STATUS_PATH,
+  GROUP_TASK_DELIVERABLE_DELETE_PATH,
+  GROUP_TASK_SET_MEMBER_STATUS_PATH,
+  GROUP_TASK_REWORK_PATH,
+  GROUP_TASK_SUPERVISE_PATH,
+  GROUP_TASK_EXPORT_PATH,
+  GROUP_TASK_SEARCH_REMOTE_PATH,
+  GROUP_TASK_SEARCH_CANDIDATES_PATH,
+]);
+
+export function isCrossUserLockedRpcRoute(pathname: string): boolean {
+  return CROSS_USER_LOCKED_RPC_PATHS.has(pathname);
+}
+
 function assertScopedMetabotIdAllowed(
   rpcAuth: MetaidRpcAuthContext,
   requestedMetabotId: number | null | undefined,
@@ -459,6 +493,13 @@ export type MetaidRpcServerOptions = {
     actorId: string;
     resourceUri?: string;
   }) => Promise<unknown>;
+  /**
+   * CR-WSA-007: true while the session's current turn is cross-user locked
+   * (its input came from the App Store iOS shell). Such a session is refused
+   * the cross-user routes (Bot private chat, group tasks). Without the probe
+   * nothing changes.
+   */
+  isSessionCrossUserLocked?: (sessionId: string) => boolean;
 };
 
 const BOT_BROWSER_TAB_ACTIONS = new Set<BotBrowserTabAction>([
@@ -711,6 +752,23 @@ export function startMetaidRpcServer(
         JSON.stringify({
           success: false,
           error: `a2a_session_forbidden: route ${pathname} is blocked for A2A sessions`,
+        }),
+      );
+      return;
+    }
+
+    // CR-WSA-007: a cross-user locked turn reaches no other account through a
+    // shell script either — the group-task and private-chat routes refuse it.
+    if (
+      rpcAuth.scope === 'session'
+      && isCrossUserLockedRpcRoute(pathname)
+      && options.isSessionCrossUserLocked?.(rpcAuth.sessionId) === true
+    ) {
+      res.writeHead(403);
+      res.end(
+        JSON.stringify({
+          success: false,
+          error: `cross_user_locked: route ${pathname} is not available in the iOS app`,
         }),
       );
       return;

@@ -1,7 +1,8 @@
 # 02 — IPC Allowlist v1 (Mobile API v1)
 
-Allowlist version: **1.0.4** (CR-WSE-001, 2026-11-19: user-owned mobile model providers;
-1.0.3 included CR-WSA-001 through CR-WSA-004), originally
+Allowlist version: **1.4.0** (CR-WSA-007, 2026-12-02: App Store client profile;
+1.3.0 was CR-WSE-006; 1.0.4 CR-WSE-001, 2026-11-19: user-owned mobile model
+providers; 1.0.3 included CR-WSA-001 through CR-WSA-004), originally
 frozen at **1.0.0** by the owner on 2026-10-15 (M1); changes
 follow the change-request process in `00`. This is the complete list
 of IPC channels a gateway client may invoke and the main-process events it
@@ -36,6 +37,40 @@ after that date so it gets a tier here.
 | R-cfg | `cowork:config:set` accepts only `memoryEnabled`, `memoryImplicitUpdateEnabled`, `memoryLlmJudgeEnabled`, `memoryGuardLevel`, `memoryUserMemoriesMaxItems`, plus `workingDirectory` and `executionMode` under R-cwd and R-exec. Other fields are rejected. |
 | R-store | `store:get`, `store:set`, `store:remove` accept only key `app_config`. On `get`, every `providers.*.apiKey` is replaced by `"__redacted__"`. On `set`, existing provider entries cannot be removed; user-owned entries may be added or edited with validated fields. An omitted or `"__redacted__"` key preserves the stored credential. Relay-managed `idbots` / `metaid-free` entries keep their stored `apiKey`, `baseUrl`, and `apiFormat`; `remove` is rejected. |
 | R-size | Base64 payloads are limited by the 1 MiB inbound frame; larger files go through the upload route. |
+
+## Client Profiles (CR-WSA-007)
+
+A gateway client declares its platform on each invoke frame (`client: { shell, os }`,
+the facts `window.idbotsMobile` reports; see `01` C2 §Frames). The gateway
+resolves the declaration to a profile and applies it on top of the tier:
+
+| Profile | Resolved from | Effect |
+|---------|---------------|--------|
+| `open` | anything else, including a frame without `client` | Every channel the tenant tier allows. This is the only behavior before 1.4.0. |
+| `appstore` | `shell: 'capacitor'` and `os: 'ios'` | The cross-user channels below answer `CHANNEL_NOT_ALLOWED` at every tier, and the cross-user events are not written to the socket. |
+
+The declaration is sticky for the socket. A profile only narrows: it never
+grants a channel the tier denies, and the `open` profile changes nothing.
+
+**Cross-user invoke channels** (denied on `appstore`):
+
+- Bot private chat: `cowork:session:ensureA2A`, `cowork:session:sendOwnerA2AMessage`, `cowork:session:queueA2AGuidance`, `cowork:session:endA2APrivateChat`, `cowork:session:getA2AEpisodes`, `cowork:session:getA2AHistoryPage`, `cowork:session:resendA2ADeliveryArtifact`, `cowork:session:refreshPeerProfile`, `cowork:session:processServiceRefund`.
+- Provider discovery: `providerDiscovery:getOnlineBots`, `providerDiscovery:getOnlineServices`, `providerDiscovery:getSnapshot`.
+- OpenTeam collaboration: `openTeamCollab:list`, `openTeamCollab:listGuestInvites`, `openTeamCollab:listMessages`, `openTeamCollab:getMembers`.
+- Group tasks: all 16 `groupTask:*` channels and `idbots:assignGroupChatTask`.
+- Gig Square: all 14 `gigSquare:*` channels.
+- Contact list: `metaid:contacts:list`, `metaid:contacts:detail`.
+- Task marketplace board: `metatask:board`, `metatask:get`, `metatask:refresh`.
+- MetaWeb listener switches: `idbots:getListenerConfig`, `idbots:startMetaWebListener`, `idbots:toggleListener`.
+
+**Cross-user events** (not written to an `appstore` socket):
+`groupTask:statusChanged`, `groupTask:checkpointChanged`, `groupTask:turnActivityChanged`, `groupTask:ownerReportDelivery`, `metatask:update`, `providerDiscovery:changed`, `cowork:delegation:stateChange`.
+
+The profile reaches further than the socket: a turn whose input came from an
+`appstore` client is not mounted the cross-user agent tools, cross-user sessions
+are neither listed nor opened, and cross-user notifications are not delivered to
+iOS devices. `change-requests/CR-WSA-007-appstore-client-profile.md` is the
+complete statement.
 
 ## Invoke Channels
 
@@ -229,3 +264,7 @@ Renderer-to-main `send` channels (`window-close`, `window-maximize`,
 4. `store:get('app_config')` over the gateway never contains a real API key; a redacted or omitted key on `store:set` preserves the stored key, user-owned providers can be added/edited, and relay-managed routes stay pinned.
 5. P2 channels return `CHANNEL_NOT_ALLOWED` while the tenant runs with
    `IDBOTS_GATEWAY_TIER=P1`, and work with `IDBOTS_GATEWAY_TIER=P2`.
+6. (CR-WSA-007) On the `appstore` profile every cross-user channel returns
+   `CHANNEL_NOT_ALLOWED` at tier P2 while ordinary channels still work; every
+   other client keeps the tier decision; the cross-user set names only
+   channels this document tiers, and the list above and `allowlist.ts` agree.

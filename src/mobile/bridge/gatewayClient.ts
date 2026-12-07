@@ -622,6 +622,21 @@ export class GatewayClient {
     }
   }
 
+  /**
+   * CR-WSA-007: platform facts declared on every invoke frame so the gateway
+   * applies the right client profile. Same source as the shell policy in
+   * `native/rechargePolicy` (`window.idbotsMobile`); undefined when the page
+   * reports none, which keeps the frame byte-identical to pre-CR clients.
+   */
+  private clientFacts(): { shell?: string; os?: string } | undefined {
+    const g = globalThis as { window?: { idbotsMobile?: { shell?: unknown; os?: unknown } } };
+    const facts = g.window?.idbotsMobile;
+    const shell = typeof facts?.shell === 'string' ? facts.shell : undefined;
+    const os = typeof facts?.os === 'string' ? facts.os : undefined;
+    if (!shell && !os) return undefined;
+    return { ...(shell ? { shell } : {}), ...(os ? { os } : {}) };
+  }
+
   private sendPending(pending: PendingInvoke): boolean {
     const ws = this.ws;
     if (!ws || ws.readyState !== WS_OPEN) {
@@ -632,7 +647,15 @@ export class GatewayClient {
     }
     let payload: string;
     try {
-      payload = JSON.stringify({ v: 1, type: 'invoke', id: pending.id, channel: pending.channel, args: pending.args });
+      const client = this.clientFacts();
+      payload = JSON.stringify({
+        v: 1,
+        type: 'invoke',
+        id: pending.id,
+        channel: pending.channel,
+        args: pending.args,
+        ...(client ? { client } : {}),
+      });
     } catch (err) {
       pending.reject(new Error(`invoke "${pending.channel}" args are not JSON-serializable: ${String(err)}`));
       return true;

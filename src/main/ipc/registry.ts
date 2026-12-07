@@ -1,13 +1,22 @@
 import { ipcMain } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import {
+  isAppStoreProfile,
+  resolveClientProfile,
+  type ClientProfile,
+  type GatewayClientFacts,
+} from '../gateway/clientProfile';
 
 /**
  * Synthetic event passed to handlers when an invoke arrives over the mobile
  * gateway instead of a renderer. Shape is frozen by REQ-A-13: handlers may
  * rely on `sender`/`senderFrame` being null and on `gateway.clientId`.
+ * `client` is the additive CR-WSA-007 field: the platform facts the gateway
+ * client declared on its invoke frame (absent for clients built before the CR).
  */
 export interface GatewayInvokeContext {
   clientId: string;
+  client?: GatewayClientFacts;
 }
 
 export interface SyntheticGatewayInvokeEvent {
@@ -35,6 +44,24 @@ export function isGatewayInvokeEvent(
 ): event is SyntheticGatewayInvokeEvent {
   const candidate = event as Partial<SyntheticGatewayInvokeEvent>;
   return typeof candidate.gateway?.clientId === 'string';
+}
+
+/**
+ * CR-WSA-007 client profile of an invoke. A renderer invoke is always `open`;
+ * a gateway invoke resolves the facts its client declared.
+ */
+export function gatewayClientProfileOf(
+  event: IpcMainInvokeEvent | SyntheticGatewayInvokeEvent | null | undefined,
+): ClientProfile {
+  if (!event || !isGatewayInvokeEvent(event)) return 'open';
+  return resolveClientProfile(event.gateway.client);
+}
+
+/** True when the invoke reached the main process from the App Store iOS native shell. */
+export function isAppStoreInvoke(
+  event: IpcMainInvokeEvent | SyntheticGatewayInvokeEvent | null | undefined,
+): boolean {
+  return isAppStoreProfile(gatewayClientProfileOf(event));
 }
 
 const handlers = new Map<string, RegisteredIpcHandler>();
@@ -71,6 +98,7 @@ export async function invokeRegisteredHandler(
   channel: string,
   clientId: string,
   args: unknown[],
+  client?: GatewayClientFacts,
 ): Promise<unknown> {
   const handler = handlers.get(channel);
   if (!handler) {
@@ -79,7 +107,7 @@ export async function invokeRegisteredHandler(
   const event: SyntheticGatewayInvokeEvent = {
     sender: null,
     senderFrame: null,
-    gateway: { clientId },
+    gateway: { clientId, ...(client ? { client } : {}) },
   };
   return handler(event, ...args);
 }

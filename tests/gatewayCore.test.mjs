@@ -88,6 +88,143 @@ test('protocol: id of exactly 64 chars is accepted', () => {
   assert.equal(parsed.ok, true);
 });
 
+// ---------------------------------------------------------------------------
+// protocol.ts / allowlist.ts / clientProfile.ts — CR-WSA-007 client declaration
+// ---------------------------------------------------------------------------
+
+test('protocol: CR-WSA-007 invoke frame carries optional client facts; an absent declaration stays absent', () => {
+  const parse = (client) =>
+    protocol.parseInboundFrame(JSON.stringify({ v: 1, type: 'invoke', id: 'x', channel: 'cowork:session:list', args: [], ...(client === undefined ? {} : { client }) }));
+  const appStore = parse({ shell: 'capacitor', os: 'ios' });
+  assert.equal(appStore.ok, true);
+  assert.deepEqual(appStore.frame.client, { shell: 'capacitor', os: 'ios' });
+  assert.deepEqual(parse({ os: 'android' }).frame.client, { os: 'android' });
+  assert.deepEqual(parse({}).frame.client, {});
+  const legacy = parse(undefined);
+  assert.equal(legacy.ok, true);
+  assert.equal('client' in legacy.frame, false, 'a pre-CR frame must not gain a client field');
+});
+
+test('protocol: CR-WSA-007 a malformed client declaration is an INVALID_FRAME (never silently ignored)', () => {
+  const bad = (client) => {
+    const parsed = protocol.parseInboundFrame(JSON.stringify({ v: 1, type: 'invoke', id: 'x', channel: 'c', args: [], client }));
+    assert.equal(parsed.ok, false, `expected failure for client: ${JSON.stringify(client)}`);
+    assert.equal(parsed.error.code, 'INVALID_FRAME');
+  };
+  bad('capacitor');
+  bad([]);
+  bad(null);
+  bad(42);
+  bad({ shell: 42 });
+  bad({ shell: '' });
+  bad({ shell: 'x'.repeat(33) });
+  bad({ shell: 'Capacitor iOS!' });
+  bad({ os: true });
+});
+
+test('clientProfile: only the Capacitor iOS shell resolves to the App Store profile', () => {
+  const { resolveClientProfile, isAppStoreProfile } = require('../dist-electron/main/gateway/clientProfile.js');
+  assert.equal(resolveClientProfile({ shell: 'capacitor', os: 'ios' }), 'appstore');
+  assert.equal(isAppStoreProfile('appstore'), true);
+  for (const facts of [
+    undefined,
+    null,
+    {},
+    { shell: 'capacitor' },
+    { os: 'ios' },
+    { shell: 'capacitor', os: 'android' },
+    { shell: 'pwa', os: 'ios' },
+    { shell: 'browser', os: 'ios' },
+    { shell: 'Capacitor', os: 'ios' },
+  ]) {
+    assert.equal(resolveClientProfile(facts), 'open', JSON.stringify(facts));
+  }
+  assert.equal(isAppStoreProfile('open'), false);
+});
+
+test('allowlist: CR-WSA-007 cross-user set names real allowlisted channels and leaves personal channels alone', () => {
+  const allowlist = require('../dist-electron/main/gateway/allowlist.js');
+  assert.equal(allowlist.ALLOWLIST_VERSION, '1.4.0');
+  // The exact set is the contract ("Client Profiles" in `02`); keep it explicit so a stray edit fails here.
+  assert.deepEqual(
+    [...allowlist.CROSS_USER_INVOKE_CHANNELS].sort(),
+    [
+      'cowork:session:ensureA2A',
+      'cowork:session:endA2APrivateChat',
+      'cowork:session:getA2AEpisodes',
+      'cowork:session:getA2AHistoryPage',
+      'cowork:session:queueA2AGuidance',
+      'cowork:session:refreshPeerProfile',
+      'cowork:session:resendA2ADeliveryArtifact',
+      'cowork:session:sendOwnerA2AMessage',
+      'cowork:session:processServiceRefund',
+      'providerDiscovery:getOnlineBots',
+      'providerDiscovery:getOnlineServices',
+      'providerDiscovery:getSnapshot',
+      'openTeamCollab:getMembers',
+      'openTeamCollab:list',
+      'openTeamCollab:listGuestInvites',
+      'openTeamCollab:listMessages',
+      'idbots:assignGroupChatTask',
+      'idbots:getListenerConfig',
+      'idbots:startMetaWebListener',
+      'idbots:toggleListener',
+      'metaid:contacts:detail',
+      'metaid:contacts:list',
+      'metatask:board',
+      'metatask:get',
+      'metatask:refresh',
+    ].sort(),
+  );
+  for (const channel of allowlist.CROSS_USER_INVOKE_CHANNELS) {
+    const lookup = allowlist.lookupInvokeChannelWithSource(channel);
+    assert.equal(lookup.matched, 'exact', `${channel} must be an exact allowlist entry`);
+    assert.notEqual(lookup.entry.tier, 'N', `${channel} must be a tier the gate narrows (N would be a no-op)`);
+    assert.equal(allowlist.isCrossUserInvokeChannel(channel), true);
+  }
+  assert.deepEqual([...allowlist.CROSS_USER_INVOKE_PREFIXES].sort(), ['gigSquare:', 'groupTask:']);
+  // Prefix families: the generated IPC contract enumerates their members.
+  const contractChannels = JSON.parse(
+    fs.readFileSync(new URL('../src/mobile/generated/ipc-contract.json', import.meta.url), 'utf8'),
+  ).methods.map((method) => method.channel).filter((channel) => typeof channel === 'string');
+  const allowlistPrefixes = allowlist.INVOKE_ALLOWLIST_PREFIXES.map((candidate) => candidate.prefix);
+  for (const prefix of allowlist.CROSS_USER_INVOKE_PREFIXES) {
+    assert.ok(allowlistPrefixes.includes(prefix), `${prefix} must be an allowlist prefix family`);
+    const members = [...new Set(contractChannels.filter((channel) => channel.startsWith(prefix)))];
+    assert.ok(members.length > 0, `${prefix} must cover contract channels`);
+    for (const channel of members) {
+      // Covered either by the family prefix or by an exact entry that rides the family (gigSquare:sendOrder).
+      assert.notEqual(allowlist.lookupInvokeChannelWithSource(channel).matched, 'default', channel);
+      assert.equal(allowlist.isCrossUserInvokeChannel(channel), true, channel);
+    }
+  }
+  // An exact entry under a cross-user prefix is covered too (gigSquare:sendOrder carries its own timeout).
+  assert.equal(allowlist.lookupInvokeChannelWithSource('gigSquare:sendOrder').matched, 'exact');
+  assert.equal(allowlist.isCrossUserInvokeChannel('gigSquare:sendOrder'), true);
+  for (const channel of [
+    'cowork:session:list',
+    'cowork:session:start',
+    'cowork:session:continue',
+    'cowork:session:submitInput',
+    'cowork:session:getMessagesPage',
+    'scheduledTask:list',
+    'longtermTask:board',
+    'metabot:list',
+    'im:config:get',
+    'metaid:getUserInfo',
+    'store:get',
+  ]) {
+    assert.equal(allowlist.isCrossUserInvokeChannel(channel), false, channel);
+  }
+  for (const channel of allowlist.CROSS_USER_EVENT_CHANNELS) {
+    assert.equal(allowlist.lookupEventChannelWithSource(channel).matched, 'exact', channel);
+  }
+  assert.equal(allowlist.isCrossUserEventChannel('groupTask:statusChanged'), true);
+  assert.equal(allowlist.isCrossUserEventChannel('groupTask:ownerReportDelivery'), true);
+  assert.equal(allowlist.isCrossUserEventChannel('cowork:stream:message'), false);
+  assert.equal(allowlist.isCrossUserEventChannel('scheduledTask:runUpdate'), false);
+});
+
 test('protocol: every ErrorCode constructs with the C2 retryable default', () => {
   const expected = {
     CHANNEL_NOT_ALLOWED: false,

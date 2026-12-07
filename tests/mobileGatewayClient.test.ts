@@ -950,3 +950,58 @@ test('an unsubscribed onReconnected listener no longer fires', (t) => {
   connect();
   assert.equal(count, 0);
 });
+
+// ---------------------------------------------------------------------------
+// CR-WSA-007: invoke frames declare the client's platform facts
+// ---------------------------------------------------------------------------
+
+test('CR-WSA-007 invoke frames carry the window.idbotsMobile facts, and none when the page reports none', (t) => {
+  const g = globalThis as { window?: { idbotsMobile?: unknown } };
+  const previousWindow = g.window;
+  t.after(() => {
+    if (previousWindow === undefined) {
+      delete g.window;
+    } else {
+      g.window = previousWindow;
+    }
+  });
+
+  const shape = (frame: Record<string, unknown>) => {
+    const { id: _id, ...rest } = frame;
+    return rest;
+  };
+
+  const ios = setup();
+  t.after(() => ios.client.close());
+  ios.connect();
+  g.window = { idbotsMobile: { isMobile: true, os: 'ios', shell: 'capacitor' } };
+  ios.client.invoke('cowork:session:list').catch(() => {});
+  assert.deepEqual(shape(ios.socket().lastInvokeFrame()), {
+    v: 1,
+    type: 'invoke',
+    channel: 'cowork:session:list',
+    args: [],
+    client: { shell: 'capacitor', os: 'ios' },
+  });
+
+  const android = setup();
+  t.after(() => android.client.close());
+  android.connect();
+  g.window = { idbotsMobile: { isMobile: true, os: 'android', shell: 'capacitor' } };
+  android.client.invoke('gigSquare:sendOrder', { orderId: 'o_1' }).catch(() => {});
+  assert.deepEqual(shape(android.socket().lastInvokeFrame()), {
+    v: 1,
+    type: 'invoke',
+    channel: 'gigSquare:sendOrder',
+    args: [{ orderId: 'o_1' }],
+    client: { shell: 'capacitor', os: 'android' },
+  });
+
+  // No facts on the page (desktop preview, older shim): the frame is byte-identical to a pre-CR frame.
+  delete g.window;
+  const plain = setup();
+  t.after(() => plain.client.close());
+  plain.connect();
+  plain.client.invoke('cowork:session:list').catch(() => {});
+  assert.deepEqual(shape(plain.socket().lastInvokeFrame()), { v: 1, type: 'invoke', channel: 'cowork:session:list', args: [] });
+});

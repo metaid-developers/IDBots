@@ -30,7 +30,7 @@ import {
   registerLocalSecretProvider,
   registerSensitiveUserDataPath,
 } from './security/secretEgressGuard';
-import { hasRegisteredIpcHandler, invokeRegisteredHandler, isGatewayInvokeEvent, registerIpcHandler } from './ipc/registry';
+import { hasRegisteredIpcHandler, invokeRegisteredHandler, isAppStoreInvoke, isGatewayInvokeEvent, registerIpcHandler } from './ipc/registry';
 import { addBroadcastListener, broadcastToRenderers } from './ipc/broadcast';
 import {
   listPendingPermissions,
@@ -621,7 +621,7 @@ import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
 import { NotificationStore } from './notificationStore';
-import { NotificationService } from './services/notificationService';
+import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
   buildDecisionEnqueuedCopy,
   buildLongTermTaskCopy,
@@ -676,6 +676,7 @@ import {
   removeMetaApp,
 } from './services/metaAppOwnerService';
 import { shouldForwardCoworkStreamEvent } from './services/coworkStreamForwarding';
+import { CROSS_USER_SESSION_MESSAGE, isCrossUserSession } from './services/crossUserSession';
 import type { DiscoverySnapshot } from './services/providerDiscoveryService';
 import { ProviderDiscoveryService } from './services/providerDiscoveryService';
 import { IdchatPresenceService } from './services/idchatPresenceService';
@@ -7323,6 +7324,22 @@ const getDreamStore = (): DreamStore => {
   return dreamStore;
 };
 
+/**
+ * CR-WSA-007: cross-user classification of a cowork session, decided on the
+ * full row — an IM session is stored as 'a2a' but carries its channel and is
+ * the owner's own Bot. Shared by the gateway event filter and notifications.
+ */
+const isCrossUserSessionId = (sessionId: string): boolean => {
+  const coworkStoreInstance = getCoworkStore();
+  return isCrossUserSession(
+    coworkStoreInstance.getSessionWithoutMessages(sessionId) ?? coworkStoreInstance.getSessionMetadata(sessionId),
+  );
+};
+
+// A notification about a cross-user conversation is flagged on its target so
+// the control plane keeps the push off iOS devices.
+setCrossUserSessionClassifier(isCrossUserSessionId);
+
 const getNotificationService = (): NotificationService => {
   if (!notificationService) {
     const sqliteStore = getStore();
@@ -8513,7 +8530,7 @@ const getCoworkRunner = () => {
       // and sandbox sessions get the legacy inline-catalog section for
       // guest-path rewriting. The renderer no longer bakes the catalog into
       // the stored session prompt.
-      coworkSkillPromptsProvider: (metabotId) => getSkillManager().buildCoworkSkillPromptParts(metabotId),
+      coworkSkillPromptsProvider: (metabotId, options) => getSkillManager().buildCoworkSkillPromptParts(metabotId, options),
       // User-managed DSH plugin directory (userData/dsh-plugins): entries are
       // re-resolved every turn, so an install applies on the next turn and a
       // config change restarts the runtime only after in-flight turns settle.
@@ -16740,7 +16757,7 @@ if (!gotTheLock) {
   });
 
   // Cowork IPC handlers
-  registerIpcHandler('cowork:session:start', async (_event, options: {
+  registerIpcHandler('cowork:session:start', async (event, options: {
     prompt: string;
     cwd?: string;
     systemPrompt?: string;
@@ -16772,6 +16789,12 @@ if (!gotTheLock) {
     // A session is starting: engage the sleep guard immediately so the device
     // does not sleep while the harness is working.
     recomputeSleepGuard();
+    // CR-WSA-007: the App Store iOS shell starts no online (A2A) chat, and the
+    // turn it starts here is cross-user locked wherever the prompt goes.
+    const crossUserLocked = isAppStoreInvoke(event);
+    if (crossUserLocked && options?.sessionType === 'a2a') {
+      return { success: false, error: 'Online Bot chat is not available in the iOS app.' };
+    }
     return withSqliteRecovery('cowork:session:start', async () => {
     try {
       const coworkStoreInstance = getCoworkStore();
@@ -16922,6 +16945,7 @@ if (!gotTheLock) {
         effortOverride: options.effort !== undefined
           ? (options.effort?.trim() || null)
           : undefined,
+        ...(crossUserLocked ? { crossUserLocked: true } : {}),
       }).catch(error => {
         console.error('Cowork session error:', error);
       });
@@ -17173,17 +17197,22 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:continue', async (_event, options: {
+  registerIpcHandler('cowork:session:continue', async (event, options: {
     sessionId: string;
     prompt: string;
     systemPrompt?: string;
     activeSkillIds?: string[];
     permissionMode?: 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions';
   }) => {
+    const crossUserLocked = isAppStoreInvoke(event);
     return withSqliteRecovery('cowork:session:continue', async () => {
     try {
       const runner = getCoworkRunner();
       const session = getCoworkStore().getSession(options.sessionId);
+      // CR-WSA-007: the App Store iOS shell cannot continue a cross-user conversation.
+      if (crossUserLocked && isCrossUserSession(session)) {
+        return { success: false, error: CROSS_USER_SESSION_MESSAGE };
+      }
       // Pinned-skill backstop: scope renderer-supplied ids to the session
       // bot's visible set; undefined stays undefined ("no pins this turn").
       const sanitizedSkillIds = sanitizePinnedSkillIds(
@@ -17197,7 +17226,9 @@ if (!gotTheLock) {
         activeSkillIds: sanitizedSkillIds,
         persistedActiveSkillIds: session?.activeSkillIds,
       });
-      runner.continueSession(options.sessionId, options.prompt, { systemPrompt, skillIds: sanitizedSkillIds, permissionMode: options.permissionMode }).catch(error => {
+      // CR-WSA-007: a turn continued from the App Store iOS shell is cross-user locked;
+      // every other client calls the runner exactly as before.
+      runner.continueSession(options.sessionId, options.prompt, { systemPrompt, skillIds: sanitizedSkillIds, permissionMode: options.permissionMode, ...(crossUserLocked ? { crossUserLocked: true } : {}) }).catch(error => {
         console.error('Cowork continue error:', error);
       });
 
@@ -17212,9 +17243,10 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:submitInput', async (_event, input: CoworkSubmitInput) =>
+  registerIpcHandler('cowork:session:submitInput', async (event, input: CoworkSubmitInput) =>
     withSqliteRecovery('cowork:session:submitInput', async () =>
-      getCoworkTurnSubmissionController().submit(input)
+      // CR-WSA-007: the cross-user lock is decided by the calling client, never by the payload.
+      getCoworkTurnSubmissionController().submit({ ...input, crossUserLocked: isAppStoreInvoke(event) })
     )
   );
 
@@ -18094,7 +18126,7 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:listArchived', async (_event, options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => {
+  registerIpcHandler('cowork:session:listArchived', async (event, options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => {
     return withSqliteRecovery('cowork:session:listArchived', async () => {
       try {
         const coworkStoreInstance = getCoworkStore();
@@ -18102,7 +18134,12 @@ if (!gotTheLock) {
           options,
           getStore().getReadWorker(),
         );
-        return { success: true, sessions, total };
+        // CR-WSA-007: cross-user conversations stay out of the App Store iOS shell's archive.
+        const hideCrossUser = isAppStoreInvoke(event);
+        const visible = hideCrossUser
+          ? sessions.filter((session) => !isCrossUserSession(session))
+          : sessions;
+        return { success: true, sessions: visible, total: hideCrossUser ? visible.length : total };
       } catch (error) {
         if (isSqliteWasmBoundsError(error)) throw error;
         return {
@@ -18275,13 +18312,17 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:get', async (_event, payload: string | { sessionId?: unknown; messageLimit?: unknown }, options?: { messageLimit?: unknown }) => {
+  registerIpcHandler('cowork:session:get', async (event, payload: string | { sessionId?: unknown; messageLimit?: unknown }, options?: { messageLimit?: unknown }) => {
     return withSqliteRecovery('cowork:session:get', async () => {
       try {
         repairSelfDirectedServiceOrders();
         const session = enrichCoworkSessionWithServiceOrderSummary(
-          readCoworkSessionViewForTransport(_event, payload, options, getCoworkStore())
+          readCoworkSessionViewForTransport(event, payload, options, getCoworkStore())
         );
+        // CR-WSA-007: the App Store iOS shell opens no cross-user conversation, by list or by id.
+        if (session && isAppStoreInvoke(event) && isCrossUserSession(session)) {
+          return { success: false, error: CROSS_USER_SESSION_MESSAGE };
+        }
         const sessionId = session?.id ?? '';
         if (session?.sessionType === 'a2a') {
           scheduleA2APeerProfileRefresh(session.id);
@@ -18402,7 +18443,7 @@ if (!gotTheLock) {
     return { success: true, changed: result.changed };
   });
 
-  registerIpcHandler('cowork:session:getMessagesPage', async (_event, input: {
+  registerIpcHandler('cowork:session:getMessagesPage', async (event, input: {
     sessionId?: unknown;
     beforeSequence?: unknown;
     beforeTranscriptCursor?: unknown;
@@ -18415,7 +18456,17 @@ if (!gotTheLock) {
         if (!sessionId || !metadata) {
           return { success: false, error: 'Session not found' };
         }
-        const page = readCoworkSessionMessagesPageForTransport(_event, {
+        // CR-WSA-007: no page of a cross-user conversation reaches the App Store
+        // iOS shell. The metadata row may omit the IM channel, so decide on the
+        // full row (an IM session is stored as 'a2a' but is the owner's own Bot).
+        if (
+          isCrossUserSession(metadata)
+          && isAppStoreInvoke(event)
+          && isCrossUserSession(getCoworkStore().getSessionWithoutMessages(sessionId) ?? metadata)
+        ) {
+          return { success: false, error: CROSS_USER_SESSION_MESSAGE };
+        }
+        const page = readCoworkSessionMessagesPageForTransport(event, {
           ...input,
           displayWindow: metadata.sessionType === 'a2a',
         }, getCoworkStore());
@@ -18563,6 +18614,8 @@ if (!gotTheLock) {
       try {
         repairSelfDirectedServiceOrders();
         const isDesktopRenderer = event.sender !== null;
+        // CR-WSA-007: the App Store iOS shell does not see cross-user conversations.
+        const hideCrossUser = isAppStoreInvoke(event);
         // §9 visibility: the live fallback-brain marker rides every summary
         // (no DB column — see decorateWithFallbackBrain).
         const sessions = decorateWithFallbackBrain(
@@ -18572,7 +18625,7 @@ if (!gotTheLock) {
               omitInlinePeerDataAvatar: options?.omitInlinePeerDataAvatar ?? isDesktopRenderer,
             })
           )
-        );
+        ).filter((session) => !(hideCrossUser && isCrossUserSession(session)));
         return { success: true, sessions };
       } catch (error) {
         if (isSqliteWasmBoundsError(error)) throw error;
@@ -26214,6 +26267,8 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
           onClientDisconnected: ({ clientId }) => {
             getMobileLocationService().recordClientDisconnect(clientId);
           },
+          // CR-WSA-007: a cowork event about a cross-user session never reaches an App Store socket.
+          isCrossUserSessionId,
         });
         const gatewayHost = isServerMode() ? '0.0.0.0' : '127.0.0.1';
         startupLog(`gateway listening on ${gatewayHost}:${gatewayHandle.port}`);
@@ -26329,6 +26384,9 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         }
         return host.handleSessionMethod(input.method, input.payload, input.actorId, { resourceUri: input.resourceUri });
       },
+      // CR-WSA-007: a cross-user locked turn is refused the private-chat and
+      // group-task routes, same as it is refused the tools and the channels.
+      isSessionCrossUserLocked: (sessionId) => getCoworkRunner().isSessionCrossUserLocked(sessionId),
     });
     startupLog('metaid rpc server started');
 

@@ -6,6 +6,7 @@ import type {
 } from '../coworkStore';
 import { CoworkDshSteerWindowClosedError } from '../libs/coworkSteerChannel';
 import { buildOwnerTurnInputPrompt, resolveContinueSystemPrompt } from '../libs/coworkPromptStrategy';
+import { CROSS_USER_SESSION_MESSAGE, isCrossUserSession } from './crossUserSession';
 
 export type CoworkSubmitInput = {
   sessionId: string;
@@ -30,6 +31,12 @@ export type CoworkSubmitInput = {
    * copy that shifts when older history pages in.
    */
   quotedMessageIds?: string[];
+  /**
+   * CR-WSA-007: set by the IPC boundary from the calling gateway client, never
+   * by the payload — true when the submission came from the App Store iOS shell.
+   * Latches the cross-user lock on the turn it steers or continues.
+   */
+  crossUserLocked?: boolean;
 };
 
 export type CoworkSubmitOptions = {
@@ -89,7 +96,8 @@ interface SubmissionRunner {
   trySubmitSteer(
     sessionId: string,
     submissionId: string,
-    text: string
+    text: string,
+    options?: { crossUserLocked?: boolean }
   ):
     | { accepted: true; delivered: Promise<void> }
     | { accepted: false; reason: 'inactive' | 'closing' | 'sandbox' };
@@ -101,7 +109,7 @@ interface SubmissionRunner {
   continueSession(
     sessionId: string,
     text: string,
-    options?: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; acknowledgeOwner?: boolean },
+    options?: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; acknowledgeOwner?: boolean; crossUserLocked?: boolean },
     hooks?: { onTurnStarted?: () => void }
   ): Promise<void>;
   on?: {
@@ -141,7 +149,10 @@ function errorResult(code: CoworkSubmitInputErrorCode, error: string): CoworkSub
   return { success: false, code, error };
 }
 
-function validateStandardSession(session: CoworkSession | null): CoworkSubmitInputFailure | null {
+function validateStandardSession(
+  session: CoworkSession | null,
+  crossUserLocked = false,
+): CoworkSubmitInputFailure | null {
   if (!session) {
     return errorResult('session_not_found', 'Cowork session not found');
   }
@@ -150,6 +161,10 @@ function validateStandardSession(session: CoworkSession | null): CoworkSubmitInp
       'unsupported_session',
       'Runtime input submission is not supported for A2A sessions'
     );
+  }
+  // CR-WSA-007: the App Store iOS shell submits no input to a cross-user conversation.
+  if (crossUserLocked && isCrossUserSession(session)) {
+    return errorResult('unsupported_session', CROSS_USER_SESSION_MESSAGE);
   }
   return null;
 }
@@ -349,7 +364,7 @@ export class CoworkTurnSubmissionController {
     }
 
     const initialSession = this.store.getSession(sessionId);
-    const sessionError = validateStandardSession(initialSession);
+    const sessionError = validateStandardSession(initialSession, input.crossUserLocked === true);
     if (sessionError) return sessionError;
 
     // This synchronous capability -> persistence -> admission segment is the
@@ -417,7 +432,9 @@ export class CoworkTurnSubmissionController {
     // failed Continue must release it.
     let interruptedKernelTurn = false;
     if (steerAdmission) {
-      const admission = this.runner.trySubmitSteer(sessionId, submissionId, text);
+      // CR-WSA-007: the lock option only rides along when it is set, so an
+      // ordinary submission calls the runner exactly as it did before the CR.
+      const admission = this.runner.trySubmitSteer(sessionId, submissionId, text, ...(input.crossUserLocked === true ? [{ crossUserLocked: true }] : []));
       if (admission.accepted) {
         let degradedToContinue = false;
         try {
@@ -517,7 +534,7 @@ export class CoworkTurnSubmissionController {
     }
 
     const currentSession = this.store.getSession(sessionId);
-    const currentSessionError = validateStandardSession(currentSession);
+    const currentSessionError = validateStandardSession(currentSession, input.crossUserLocked === true);
     if (currentSessionError) {
       this.markSubmissionFailed(sessionId, message, currentSessionError.code, currentSessionError.error);
       return currentSessionError;
@@ -565,6 +582,7 @@ export class CoworkTurnSubmissionController {
         // so the assistant-mode first-sentence bubble fires on follow-ups too
         // (the message is already persisted above, hence skipUserMessage).
         acknowledgeOwner: true,
+        ...(input.crossUserLocked === true ? { crossUserLocked: true } : {}),
         systemPrompt: resolvedSystemPrompt,
         skillIds: requestedSkillIds,
       };

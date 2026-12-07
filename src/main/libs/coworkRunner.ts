@@ -31,6 +31,10 @@ import {
 import { resolveConversationProfile, type ConversationProfile, type ExecutionRole } from './conversationProfile';
 import {
   applyMobileToolExpansionVerdict,
+  CROSS_USER_LOCKED_REASON,
+  CROSS_USER_SKILL_IDS,
+  excludeCrossUserExpansions,
+  isCrossUserTool,
   isMobileToolVisible,
   resolveMobileToolExpansions,
   resolveReadOnlyToolMountPolicy,
@@ -1891,6 +1895,14 @@ interface ActiveSession {
   resolveTurnSettled: () => void;
   turnSettlementResolved: boolean;
   disableRemoteServicesPrompt: boolean;
+  /**
+   * CR-WSA-007: some input of the CURRENT turn came from the App Store iOS
+   * shell. Per turn (reset by `continueSession` like `acknowledgeOwner`), and
+   * latched on by a steer: once locked, the turn stays locked. A locked turn
+   * mounts no cross-user tool, gets no cross-user expansion, never sees the
+   * remote-services directory, and emits no remote-service delegation.
+   */
+  crossUserLocked: boolean;
   sandboxProcess?: ChildProcessByStdio<null, Readable, Readable>;
   sandboxIpcDir?: string;
   ipcBridge?: VirtioSerialBridge;
@@ -2508,7 +2520,7 @@ export interface CoworkRunnerOptions {
    * argument scopes the catalog to the session's bot (null = bot-less user
    * session: bundled + global skills only).
    */
-  coworkSkillPromptsProvider?: (metabotId: number | null) => {
+  coworkSkillPromptsProvider?: (metabotId: number | null, options?: { excludeSkillIds?: readonly string[] }) => {
     rules: string | null;
     catalog: string | null;
     sandboxSection: string | null;
@@ -3139,7 +3151,7 @@ export class CoworkRunner extends EventEmitter {
   private browserAutomationForMetabot?: (metabotId: number | null) => DshRuntimeConfigInput['browserUse'] | undefined;
   private computerUseForMetabot?: (metabotId: number | null) => boolean;
   private mcpServersForMetabot?: (metabotId: number | null) => UserConfiguredMcpServerDefinition[];
-  private coworkSkillPromptsProvider?: (metabotId: number | null) => {
+  private coworkSkillPromptsProvider?: (metabotId: number | null, options?: { excludeSkillIds?: readonly string[] }) => {
     rules: string | null;
     catalog: string | null;
     sandboxSection: string | null;
@@ -3709,6 +3721,25 @@ export class CoworkRunner extends EventEmitter {
   }
 
   trySubmitSteer(
+    sessionId: string,
+    submissionId: string,
+    text: string,
+    options: { crossUserLocked?: boolean } = {},
+  ):
+    | { accepted: true; delivered: Promise<void> }
+    | { accepted: false; reason: 'inactive' | 'closing' | 'sandbox' } {
+    const admission = this.trySubmitSteerInner(sessionId, submissionId, text);
+    // CR-WSA-007: a steer submitted from the App Store iOS shell latches the
+    // lock onto the running turn; tools mounted before it are caught by the
+    // tool-policy backstop.
+    if (admission.accepted && options.crossUserLocked === true) {
+      const activeSession = this.activeSessions.get(sessionId);
+      if (activeSession) activeSession.crossUserLocked = true;
+    }
+    return admission;
+  }
+
+  private trySubmitSteerInner(
     sessionId: string,
     submissionId: string,
     text: string
@@ -7159,6 +7190,14 @@ export class CoworkRunner extends EventEmitter {
     return this.isAssistantModeOwnerChatSession(sessionId) || this.isMobileOwnerChatSession(sessionId);
   }
 
+  /**
+   * CR-WSA-007: the remote-services directory (Gig Square) never rides a turn
+   * whose input came from the App Store iOS shell, on top of the session flag.
+   */
+  private isRemoteServicesEnabled(activeSession: ActiveSession): boolean {
+    return !activeSession.disableRemoteServicesPrompt && !activeSession.crossUserLocked;
+  }
+
   private async prepareMobileTurnDecisions(
     sessionId: string,
     activeSession: ActiveSession,
@@ -7168,7 +7207,12 @@ export class CoworkRunner extends EventEmitter {
     activeSession.pendingTurnDecisions = null;
     if (!this.isMobileOwnerChatSession(sessionId)) return [];
 
-    const previous = this.mobileToolExpansions.get(sessionId);
+    // A cross-user locked turn starts from the session's expansions minus the
+    // cross-user ones, and never adds them back (CR-WSA-007).
+    const crossUserLocked = activeSession.crossUserLocked === true;
+    const previous = crossUserLocked
+      ? excludeCrossUserExpansions(this.mobileToolExpansions.get(sessionId) ?? [])
+      : this.mobileToolExpansions.get(sessionId);
     let cerebellumExpanded: MobileToolExpansion[] | null = null;
     let source: 'cerebellum' | 'regex' = 'regex';
 
@@ -7205,7 +7249,7 @@ export class CoworkRunner extends EventEmitter {
         currentUserText: prompt,
         metabotId: this.store.getMetabotIdForSession(sessionId),
         skillsCatalogVolatile: activeSession.skillsCatalogMode === 'volatile',
-        remoteServicesEnabled: !activeSession.disableRemoteServicesPrompt,
+        remoteServicesEnabled: this.isRemoteServicesEnabled(activeSession),
         memories: memoryContext?.pooledCandidates ?? [],
         knowledge: (knowledgeEntries ?? []).map((entry) => ({
           id: entry.id,
@@ -7239,7 +7283,9 @@ export class CoworkRunner extends EventEmitter {
       }
     }
 
-    const expansions = applyMobileToolExpansionVerdict(previous, prompt, cerebellumExpanded);
+    const expansions = crossUserLocked
+      ? excludeCrossUserExpansions(applyMobileToolExpansionVerdict(previous, prompt, cerebellumExpanded))
+      : applyMobileToolExpansionVerdict(previous, prompt, cerebellumExpanded);
     this.mobileToolExpansions.delete(sessionId);
     this.mobileToolExpansions.set(sessionId, expansions);
     if (this.mobileToolExpansions.size > 128) {
@@ -7254,17 +7300,25 @@ export class CoworkRunner extends EventEmitter {
       sessionId,
       source,
       expansions,
+      ...(crossUserLocked ? { crossUserLocked: true } : {}),
     });
     return expansions;
   }
 
-  private updateMobileToolExpansions(sessionId: string, currentUserText: string): MobileToolExpansion[] {
+  private updateMobileToolExpansions(sessionId: string, currentUserText: string, crossUserLocked = false): MobileToolExpansion[] {
     if (!this.isMobileOwnerChatSession(sessionId)) return [];
     const settled = this.settledMobileExpansionBySession.get(sessionId);
     if (settled && settled.prompt === currentUserText) {
       return settled.expansions;
     }
-    const expansions = resolveMobileToolExpansions(this.mobileToolExpansions.get(sessionId), currentUserText);
+    // CR-WSA-007: a locked turn neither keeps nor gains a cross-user expansion.
+    const previous = crossUserLocked
+      ? excludeCrossUserExpansions(this.mobileToolExpansions.get(sessionId) ?? [])
+      : this.mobileToolExpansions.get(sessionId);
+    let expansions = resolveMobileToolExpansions(previous, currentUserText);
+    if (crossUserLocked) {
+      expansions = excludeCrossUserExpansions(expansions);
+    }
     this.mobileToolExpansions.delete(sessionId);
     this.mobileToolExpansions.set(sessionId, expansions);
     if (this.mobileToolExpansions.size > 128) {
@@ -7275,6 +7329,15 @@ export class CoworkRunner extends EventEmitter {
       }
     }
     return expansions;
+  }
+
+  /**
+   * CR-WSA-007: true while the session's current turn is cross-user locked.
+   * Read by the local RPC server to refuse the cross-user routes to a shell
+   * script the turn runs.
+   */
+  isSessionCrossUserLocked(sessionId: string): boolean {
+    return this.activeSessions.get(sessionId)?.crossUserLocked === true;
   }
 
   mobileBrowserAutomationAllowed(sessionId: string): boolean {
@@ -8018,6 +8081,14 @@ export class CoworkRunner extends EventEmitter {
    *   catalog rides the per-turn user-message tail via
    *   buildVolatileContextPrompt.
    */
+  /**
+   * CR-WSA-007: skill ids a cross-user locked turn must not see in its
+   * catalog; empty for every other turn.
+   */
+  private crossUserSkillExclusionFor(sessionId: string): { excludeSkillIds?: readonly string[] } {
+    return this.activeSessions.get(sessionId)?.crossUserLocked ? { excludeSkillIds: [...CROSS_USER_SKILL_IDS] } : {};
+  }
+
   private resolveSkillsPromptForTurn(
     sessionId: string,
     activeSession: ActiveSession,
@@ -8041,7 +8112,7 @@ export class CoworkRunner extends EventEmitter {
     }
     // The session's REAL metabot binding (no twin fallback): bot-less user
     // sessions see bundled + global only, bot sessions see that bot's set.
-    const parts = this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId)) ?? null;
+    const parts = this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId), this.crossUserSkillExclusionFor(sessionId)) ?? null;
     const config = this.store.getConfig();
     const plannedMode: CoworkExecutionMode = this.store.getSession(sessionId)?.executionMode
       || config.executionMode
@@ -8523,7 +8594,7 @@ export class CoworkRunner extends EventEmitter {
     if (this.activeSessions.get(sessionId)?.skillsCatalogMode === 'volatile' && !trustSuppressed && !isProactiveStudioBriefingTurn) {
       sections.push({
         key: 'skills-catalog',
-        text: this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId))?.catalog ?? '',
+        text: this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId), this.crossUserSkillExclusionFor(sessionId))?.catalog ?? '',
       });
       // Cerebellum shortlist rides next to the untouched catalog: top-3
       // re-read + a one-line suggestion. The catalog block itself stays
@@ -10348,6 +10419,8 @@ export class CoworkRunner extends EventEmitter {
       /** IM entry-point trust decision (see ActiveSession.imTrust). */
       imTrust?: IMTrustContext;
       disableRemoteServicesPrompt?: boolean;
+      /** CR-WSA-007: the prompt that starts this turn came from the App Store iOS shell. */
+      crossUserLocked?: boolean;
       workspaceRoot?: string;
       confirmationMode?: 'modal' | 'text';
       permissionMode?: CoworkPermissionMode;
@@ -10473,6 +10546,7 @@ export class CoworkRunner extends EventEmitter {
       resolveTurnSettled,
       turnSettlementResolved: false,
       disableRemoteServicesPrompt: Boolean(options.disableRemoteServicesPrompt),
+      crossUserLocked: options.crossUserLocked === true,
       skipInitialUserMessage: Boolean(options.skipInitialUserMessage),
       acknowledgeOwner: options.acknowledgeOwner === true,
       autoApprove: options.autoApprove ?? false,
@@ -10585,7 +10659,7 @@ export class CoworkRunner extends EventEmitter {
   async continueSession(
     sessionId: string,
     prompt: string,
-    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean } = {},
+    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean; crossUserLocked?: boolean } = {},
     hooks?: { onTurnStarted?: () => void }
   ): Promise<void> {
     this.stoppedSessions.delete(sessionId);
@@ -10615,6 +10689,7 @@ export class CoworkRunner extends EventEmitter {
         permissionMode: options.permissionMode,
         ...(options.imTrust ? { imTrust: options.imTrust } : {}),
         autoApproveTools: getPersistedAutoApproveTools(),
+        crossUserLocked: options.crossUserLocked === true,
       }, hooks);
       return;
     }
@@ -10622,6 +10697,8 @@ export class CoworkRunner extends EventEmitter {
     // (scheduler, IM relay, cross-session) leave it false so a live session
     // object never inherits the previous turn's owner acknowledgment.
     activeSession.acknowledgeOwner = options.acknowledgeOwner === true;
+    // Per-turn CR-WSA-007 lock: only the client that submitted this turn decides it.
+    activeSession.crossUserLocked = options.crossUserLocked === true;
     // Trust can only be NARROWED across turns, never widened (a group turn
     // must not inherit a better grant from an earlier turn of the same id).
     activeSession.imTrust = this.mergeImTrust(activeSession.imTrust, options.imTrust);
@@ -13274,7 +13351,7 @@ export class CoworkRunner extends EventEmitter {
       }
     }
     const dshSessionId = dshSessionIdOf(activeSession.claudeSessionId) ?? `cw-${sessionId}`;
-    this.updateMobileToolExpansions(sessionId, prompt);
+    this.updateMobileToolExpansions(sessionId, prompt, activeSession.crossUserLocked);
     const hub = this.ensureDshTurnHub();
     // Kick the runtime-slot ensure NOW, fire-and-forget: a cold slot's boot
     // (process spawn + plugin load, ~11s measured on automation slots) then
@@ -13511,7 +13588,7 @@ export class CoworkRunner extends EventEmitter {
         prompt,
         this.isSessionMemoryReadEnabled(sessionId, activeSession),
         systemPromptProfile,
-        activeSession.disableRemoteServicesPrompt
+        !this.isRemoteServicesEnabled(activeSession)
       );
       volatileContextPromise.catch(() => undefined);
       const promptImagesPromise = this.collectDshPromptImages(prompt, cwd, modelLimits?.supportsVision === true);
@@ -13523,7 +13600,7 @@ export class CoworkRunner extends EventEmitter {
         ? hostToolsBuilt.filter((tool) => isMobileToolVisible(
             tool.name,
             this.mobileToolExpansions.get(sessionId) ?? [],
-            { executionRole: conversationProfile.executionRole },
+            { executionRole: conversationProfile.executionRole, crossUserLocked: activeSession.crossUserLocked },
           ))
         : hostToolsBuilt
       // Hand-off boundary #1 (registry + pre-warm): a single tool whose
@@ -15574,6 +15651,12 @@ export class CoworkRunner extends EventEmitter {
         },
       ))
     }
+    // CR-WSA-007: a cross-user locked turn never offers a cross-user tool,
+    // whatever surface profile the session has (the fail-closed mobile gate
+    // below already hides them for mobile owner chats; this covers the rest).
+    if (activeSession?.crossUserLocked) {
+      return tools.filter((tool) => !isCrossUserTool(String(tool?.name ?? '')));
+    }
     return tools
   }
 
@@ -15596,6 +15679,12 @@ export class CoworkRunner extends EventEmitter {
     const normalized = String(toolName ?? '').toLowerCase()
     if (activeSession?.finalizingTurn) {
       return { decision: 'deny', reason: 'The final response stage does not allow tool calls.' }
+    }
+    // CR-WSA-007 backstop: a cross-user locked turn never runs a cross-user
+    // tool, including one mounted before the lock (a steer submitted from the
+    // App Store iOS shell into a turn that started elsewhere).
+    if (activeSession?.crossUserLocked && isCrossUserTool(normalized)) {
+      return { decision: 'deny', reason: CROSS_USER_LOCKED_REASON }
     }
     try {
       // IM trust gate, FIRST and unconditional: when the entry point decided
@@ -16251,7 +16340,8 @@ export class CoworkRunner extends EventEmitter {
     const conversationProfile = this.resolveConversationProfile(sessionId);
     const isStudioOwnerChat = conversationProfile.isStudioOwnerChat;
     const isMobileOwnerChat = conversationProfile.isMobileOwnerChat;
-    const mobileExpansions = this.updateMobileToolExpansions(sessionId, currentUserText);
+    const crossUserLocked = (activeSession ?? this.activeSessions.get(sessionId))?.crossUserLocked === true;
+    const mobileExpansions = this.updateMobileToolExpansions(sessionId, currentUserText, crossUserLocked);
     const {
       workerEconomy: mountWorkerEconomyTools,
       financial: mountFinancialTools,
@@ -16928,6 +17018,8 @@ export class CoworkRunner extends EventEmitter {
           // The session's REAL metabot binding (no twin fallback): installs
           // auto-assign to this bot; list/read stay scoped to its skills.
           getMetabotId: () => this.store.getMetabotIdForSession(sessionId),
+          // CR-WSA-007: a cross-user locked turn lists and loads no cross-user skill.
+          isCrossUserLocked: () => crossUserLocked,
         })
       );
     }
@@ -17937,7 +18029,7 @@ export class CoworkRunner extends EventEmitter {
       ? memoryTools.filter((item) => isMobileToolVisible(
           String(item?.name ?? ''),
           mobileExpansions,
-          { executionRole: conversationProfile.executionRole },
+          { executionRole: conversationProfile.executionRole, crossUserLocked },
         ))
       : memoryTools;
     return filterServerModeAgentTools(visibleMemoryTools);
@@ -18134,7 +18226,7 @@ export class CoworkRunner extends EventEmitter {
       prompt,
       this.isSessionMemoryReadEnabled(sessionId, activeSession),
       systemPromptProfile,
-      activeSession.disableRemoteServicesPrompt
+      !this.isRemoteServicesEnabled(activeSession)
     );
     const volatileHead = [localTimePrompt, volatileBlocks]
       .filter((section) => section?.trim())
@@ -20125,6 +20217,11 @@ export class CoworkRunner extends EventEmitter {
     const delegation = parseDelegationMessage(content);
     if (!delegation) {
       return false;
+    }
+    // CR-WSA-007: a cross-user locked turn hires no remote service, so its
+    // delegation text never becomes a request.
+    if (activeSession.crossUserLocked) {
+      return true;
     }
     if (!activeSession.delegationRequestEmitted) {
       activeSession.delegationRequestEmitted = true;

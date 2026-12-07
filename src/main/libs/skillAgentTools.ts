@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCrossUserSkill } from './toolCapabilityRegistry';
 import type {
   ExtractMetaAppResult,
   InstallSkillResult,
@@ -94,9 +95,15 @@ export function buildSkillAgentTools(deps: {
   getWorkspaceDir: () => string;
   /** The calling session's REAL metabot binding (no twin fallback). */
   getMetabotId: () => number | null;
+  /**
+   * CR-WSA-007: true while the current turn is cross-user locked. The skill
+   * tool then neither lists nor loads a cross-user skill.
+   */
+  isCrossUserLocked?: () => boolean;
 }): unknown[] {
   const { tool, control, getWorkspaceDir, getMetabotId } = deps;
   const perspective = (): SkillToolPerspective => ({ metabotId: getMetabotId() });
+  const crossUserLocked = (): boolean => deps.isCrossUserLocked?.() === true;
 
   return [
     tool(
@@ -130,7 +137,10 @@ export function buildSkillAgentTools(deps: {
         share?: 'bot' | 'global';
       }) => {
         if (args.action === 'list_installed_skills') {
-          const skills = control.listInstalledSkills(perspective());
+          // CR-WSA-007: a cross-user locked turn is not offered cross-user skills.
+          const skills = control.listInstalledSkills(perspective()).filter(
+            (skill) => !(crossUserLocked() && isCrossUserSkill(skill.id)) && !(crossUserLocked() && isCrossUserSkill(skill.name)),
+          );
           if (skills.length === 0) {
             return textResult('No skills available for this session.');
           }
@@ -157,7 +167,16 @@ export function buildSkillAgentTools(deps: {
           if (!name) {
             return textResult('skill_tool read_skill requires name (skill id or name).', true);
           }
+          // CR-WSA-007: a cross-user locked turn loads no cross-user skill. The
+          // request may come by display name, so decide on the resolved entry's
+          // id as well; the lookup only reads SKILL.md and returns nothing here.
           const entry = control.readSkill(name, perspective());
+          if (crossUserLocked() && (isCrossUserSkill(name) || (entry && isCrossUserSkill(entry.id)))) {
+            return textResult(
+              `Skill "${name}" is not available in the iOS app: cross-user features are not offered there.`,
+              true,
+            );
+          }
           if (!entry) {
             return textResult(
               `Skill "${name}" not found or not enabled. Use action list_installed_skills to see what is installed.`,

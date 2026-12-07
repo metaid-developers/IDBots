@@ -57,6 +57,13 @@ export interface GatewayAppContext {
   revealMetabotMnemonic: (metabotId: number) => Promise<MnemonicRevealResult>;
   onClientConnected?: (info: { clientId: string; clientIp: string | null }) => void;
   onClientDisconnected?: (info: { clientId: string }) => void;
+  /**
+   * CR-WSA-007: true for a cowork session that belongs to a cross-user
+   * capability (Bot private chat, group task). Optional: without it the
+   * gateway still applies the channel and event gates, it only cannot classify
+   * cowork events by the session they carry.
+   */
+  isCrossUserSessionId?: (sessionId: string) => boolean;
 }
 
 let readinessProviderOverride: (() => ReadinessState) | null = null;
@@ -282,6 +289,7 @@ export async function startGatewayFromApp(context: GatewayAppContext): Promise<G
     hasHandler: hasRegisteredIpcHandler,
     addBroadcastListener,
     storeGet: context.storeGet,
+    ...(context.isCrossUserSessionId ? { isCrossUserSessionId: context.isCrossUserSessionId } : {}),
     revealMnemonic: async (target) => {
       const result = target.target === 'user'
         ? await context.revealUserMnemonic()

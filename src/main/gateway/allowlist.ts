@@ -32,8 +32,8 @@ export interface AllowlistEntry {
   note?: string;
 }
 
-/** Allowlist version after CR-WSE-006 (mobile chain backup & restore) and the CR-WSE-007 chainBackup:status addition. */
-export const ALLOWLIST_VERSION = '1.3.1';
+/** Allowlist version after CR-WSE-006, CR-WSE-007 (chainBackup:status), and CR-WSA-007 (App Store client profile). */
+export const ALLOWLIST_VERSION = '1.4.0';
 
 /** C2 Limits: default invoke timeout. Channel-specific overrides live on entries. */
 export const DEFAULT_INVOKE_TIMEOUT_MS = 120_000;
@@ -487,6 +487,76 @@ export const INVOKE_ALLOWLIST_PREFIXES: Array<{ prefix: string; entry: Allowlist
   { prefix: 'log:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
   { prefix: 'git:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
 ];
+
+// ---------------------------------------------------------------------------
+// Cross-user channels (CR-WSA-007) — "Client Profiles" in `02`. These are the
+// channels through which one account reaches another account's Bot or wallet:
+// Bot private chat (A2A), Gig Square and provider discovery, group tasks and
+// OpenTeam, the contact list, the task marketplace board, and the listener
+// switches that opt a Bot into private/group chats. The App Store client
+// profile is denied all of them with CHANNEL_NOT_ALLOWED, whatever the tenant
+// tier; every other client keeps the tier decision unchanged. This list only
+// narrows — it never grants a channel the tier above denies.
+// ---------------------------------------------------------------------------
+
+export const CROSS_USER_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
+  // Bot private chat (A2A).
+  'cowork:session:ensureA2A',
+  'cowork:session:sendOwnerA2AMessage',
+  'cowork:session:queueA2AGuidance',
+  'cowork:session:endA2APrivateChat',
+  'cowork:session:getA2AEpisodes',
+  'cowork:session:getA2AHistoryPage',
+  'cowork:session:resendA2ADeliveryArtifact',
+  'cowork:session:refreshPeerProfile',
+  'cowork:session:processServiceRefund',
+  // Provider discovery (the Gig Square / online Bot directory).
+  'providerDiscovery:getOnlineBots',
+  'providerDiscovery:getOnlineServices',
+  'providerDiscovery:getSnapshot',
+  // OpenTeam collaboration.
+  'openTeamCollab:list',
+  'openTeamCollab:listGuestInvites',
+  'openTeamCollab:listMessages',
+  'openTeamCollab:getMembers',
+  // Group tasks entry point (the groupTask:* family is a prefix below).
+  'idbots:assignGroupChatTask',
+  // Contact list (the account's social graph).
+  'metaid:contacts:list',
+  'metaid:contacts:detail',
+  // Task marketplace board.
+  'metatask:board',
+  'metatask:get',
+  'metatask:refresh',
+  // MetaWeb listener switches: opt a Bot into private/group chats and service requests.
+  'idbots:getListenerConfig',
+  'idbots:startMetaWebListener',
+  'idbots:toggleListener',
+]);
+
+export const CROSS_USER_INVOKE_PREFIXES: readonly string[] = [
+  'gigSquare:',
+  'groupTask:',
+];
+
+export function isCrossUserInvokeChannel(channel: string): boolean {
+  return CROSS_USER_INVOKE_CHANNELS.has(channel)
+    || CROSS_USER_INVOKE_PREFIXES.some((prefix) => channel.startsWith(prefix));
+}
+
+/** Events whose payload is cross-user activity; not delivered to the App Store client profile. */
+export const CROSS_USER_EVENT_CHANNELS: ReadonlySet<string> = new Set([
+  'cowork:delegation:stateChange',
+  'metatask:update',
+  'providerDiscovery:changed',
+]);
+
+export const CROSS_USER_EVENT_PREFIXES: readonly string[] = ['groupTask:'];
+
+export function isCrossUserEventChannel(channel: string): boolean {
+  return CROSS_USER_EVENT_CHANNELS.has(channel)
+    || CROSS_USER_EVENT_PREFIXES.some((prefix) => channel.startsWith(prefix));
+}
 
 // ---------------------------------------------------------------------------
 // Event channels — the Events table of `02`.

@@ -10,6 +10,7 @@ Amendments since the freeze:
 | Date | Contract § | Change | CR | Compatibility |
 |------|------------|--------|----|---------------|
 | 2026-11-28 | C1 §Resources | A tenant may use up to 2304 MB of host swap next to its 2304 MB of RAM; the host backs that swap with zram. Was "no swap". | `change-requests/CR-WSA-006-tenant-swap-zram-pilot.md` | Backward compatible; nothing on the wire changes, so `contractVersion` stays 1.0.0 |
+| 2026-12-02 | C2 §Frames | `Invoke` gains an optional `client: { shell?, os? }` field. The gateway resolves it to a client profile; the `appstore` profile (Capacitor iOS shell) is denied the cross-user channels of `02`. | `change-requests/CR-WSA-007-appstore-client-profile.md` | Backward compatible; additive optional field, frames without it are unchanged, `contractVersion` stays 1.0.0 |
 
 | Contract | Provider | Consumers |
 |----------|----------|-----------|
@@ -215,6 +216,10 @@ type Invoke = {
   id: string;                   // client-chosen, unique per socket, ≤ 64 chars
   channel: string;              // an allowlisted IPC channel, e.g. 'cowork:session:start'
   args: unknown[];              // positional arguments, exactly as the preload passes them
+  // CR-WSA-007 (optional): the client's platform facts, as window.idbotsMobile reports them.
+  // Each value is a 1..32 char [a-z0-9_-] string. Present but malformed → INVALID_FRAME.
+  // Absent on clients built before the CR; the declaration is sticky for the socket.
+  client?: { shell?: string; os?: string };
 };
 
 // Server → client, exactly one per Invoke.

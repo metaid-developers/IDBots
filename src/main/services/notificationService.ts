@@ -5,6 +5,7 @@ import type {
   AgentNotificationCategory,
   AgentNotificationChangedEvent,
   AgentNotificationListOptions,
+  AgentNotificationTarget,
 } from '../../renderer/types/notification';
 
 type Language = 'zh' | 'en';
@@ -73,6 +74,32 @@ function language(value: string | undefined): Language {
 function text(value: string, maxLength: number): string {
   const normalized = value.trim().replace(/\s+/g, ' ');
   return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 1)}…`;
+}
+
+/**
+ * CR-WSA-007: classifies a cowork session as a cross-user conversation (Bot
+ * private chat, group task). main.ts sets it once. A session-targeted
+ * notification about such a session carries `crossUser: true` on its target,
+ * and the control plane keeps that push off iOS devices. The flag rides the
+ * existing target JSON, so no schema change is involved.
+ */
+let crossUserSessionClassifier: ((sessionId: string) => boolean) | null = null;
+
+export function setCrossUserSessionClassifier(
+  classifier: ((sessionId: string) => boolean) | null,
+): void {
+  crossUserSessionClassifier = classifier;
+}
+
+/** Navigation target for a session notification, flagged when the session is cross-user. */
+function sessionTarget(sessionId: string): AgentNotificationTarget {
+  let crossUser = false;
+  try {
+    crossUser = sessionId ? crossUserSessionClassifier?.(sessionId) === true : false;
+  } catch {
+    // A failed lookup never blocks the notification; it is simply not flagged.
+  }
+  return crossUser ? { kind: 'session', sessionId, crossUser: true } : { kind: 'session', sessionId };
 }
 
 export function buildCoworkNotificationEventId(sessionId: string, outcome: 'completed' | 'failed', terminalMarker: string | number): string {
@@ -195,7 +222,7 @@ export class NotificationService {
       title: input.outcome === 'completed' ? copy.workCompleted : copy.workFailed,
       body: copy.openResult(text(input.title, 160)),
       priority: input.outcome === 'completed' ? 'normal' : 'high',
-      target: { kind: 'session', sessionId: input.sessionId },
+      target: sessionTarget(input.sessionId),
     });
   }
 
@@ -219,7 +246,12 @@ export class NotificationService {
     });
   }
 
-  recordPermissionRequired(input: { sessionId: string; requestId: string; metabotId: number | null; language?: string }): boolean {
+  recordPermissionRequired(input: {
+    sessionId: string;
+    requestId: string;
+    metabotId: number | null;
+    language?: string;
+  }): boolean {
     if (!input.requestId.trim()) return false;
     const copy = COPY[language(input.language)];
     return this.record({
@@ -233,7 +265,7 @@ export class NotificationService {
       title: copy.permission,
       body: copy.permissionBody,
       priority: 'high',
-      target: { kind: 'session', sessionId: input.sessionId },
+      target: sessionTarget(input.sessionId),
     });
   }
 
@@ -252,7 +284,7 @@ export class NotificationService {
       body: completed ? copy.dailyBody : copy.dailyFailedBody,
       priority: completed ? 'normal' : 'high',
       target: completed && input.sessionId
-        ? { kind: 'session', sessionId: input.sessionId }
+        ? sessionTarget(input.sessionId)
         : { kind: 'bot_automation', metabotId: input.metabotId, section: 'daily_report', runId: input.runId },
     });
   }
@@ -337,7 +369,7 @@ export class NotificationService {
       priority: 'high',
       target: input.longtermTaskId
         ? { kind: 'task', taskId: input.longtermTaskId }
-        : { kind: 'session', sessionId: input.originStudioSessionId ?? '' },
+        : sessionTarget(input.originStudioSessionId ?? ''),
     });
   }
 
@@ -371,7 +403,7 @@ export class NotificationService {
       body: copy.body,
       priority: input.outcome === 'completed' ? 'normal' : 'high',
       target: input.sessionId
-        ? { kind: 'session', sessionId: input.sessionId }
+        ? sessionTarget(input.sessionId)
         : { kind: 'task', taskId: input.taskId },
     });
   }
@@ -404,7 +436,7 @@ export class NotificationService {
       title: text(input.title || header, 180),
       body: text(input.body || header, 360),
       priority: needsDecision ? 'high' : 'normal',
-      target: { kind: 'session', sessionId: input.sessionId },
+      target: sessionTarget(input.sessionId),
     });
   }
 

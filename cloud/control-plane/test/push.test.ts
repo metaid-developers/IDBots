@@ -141,3 +141,36 @@ test('FCM adapter exchanges a scoped service-account JWT and recognizes revoked 
   assert.equal(message.android.notification.channel_id, 'work');
   assert.equal(message.android.notification.tag, 'event-1');
 });
+
+test('CR-WSA-007 a notification about a cross-user conversation is not delivered to iOS devices', async (t) => {
+  const { db, runtime, register, ingest } = await setup(t);
+  const ok = (status: number) => status >= 200 && status < 300;
+  assert.ok(ok((await register('device-android')).status));
+  const registerIos = await api(runtime.baseUrl, '/api/v1/devices/register', {
+    method: 'POST', cookie: 'idb_session=session-token',
+    body: { deviceId: 'device-ios', installationId: 'installation-device-ios', platform: 'ios', provider: 'fake', token: 'provider-token-device-ios', appVersion: '1.2.0', shellVersion: '1.2.0' },
+  });
+  assert.ok(ok(registerIos.status));
+  const delivered = (eventId: string) =>
+    (db.prepare('SELECT device_id FROM push_deliveries WHERE event_id = ?').all(eventId) as Array<{ device_id: string }>)
+      .map((row) => row.device_id).sort();
+  const push = (eventId: string, target: Record<string, unknown>) => api(runtime.baseUrl, '/internal/v1/tenants/tenant-1/notifications', {
+    method: 'POST', origin: null,
+    headers: { authorization: 'Bearer tenant-secret', 'x-tenant-id': 'tenant-1' },
+    body: { eventId, type: 'work.completed', category: 'work', title: 'Task completed', body: 'Open the result.', priority: 'normal', target },
+  });
+
+  // The tenant flags a cross-user conversation on its navigation target.
+  const crossUser = await push('event-a2a', { kind: 'session', sessionId: 's-a2a', crossUser: true });
+  assert.equal(crossUser.status, 202);
+  assert.deepEqual(delivered('event-a2a'), ['device-android'], 'the iOS device gets no delivery row');
+
+  // An unflagged notification reaches both devices exactly as before.
+  assert.equal((await ingest('event-plain')).status, 202);
+  assert.deepEqual(delivered('event-plain'), ['device-android', 'device-ios']);
+
+  // Only the boolean true flags; a look-alike value does not.
+  const lookAlike = await push('event-lookalike', { kind: 'session', sessionId: 's-1', crossUser: 'true' });
+  assert.equal(lookAlike.status, 202);
+  assert.deepEqual(delivered('event-lookalike'), ['device-android', 'device-ios']);
+});
