@@ -6,6 +6,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = require('ws');
@@ -22,7 +23,10 @@ const {
   computeDesktopGatewayPaths,
 } = require('../dist-electron/main/remote/desktopPathPolicy.js');
 
-const { DesktopRemoteService } = require('../dist-electron/main/remote/desktopRemoteService.js');
+const {
+  DesktopRemoteService,
+  normalizeDesktopBindPhone,
+} = require('../dist-electron/main/remote/desktopRemoteService.js');
 const {
   parseTunnelTextFrame,
   encodeTunnelTextFrame,
@@ -666,5 +670,108 @@ test('gateway P1 guards: trailing-dot upload block, lastWorkspaceSelection cwd c
     assert.equal(validateInvokeRestrictions('cowork:session:start', [{ lastWorkspaceSelection: 'bad' }], entry, paths)?.code, 'ARG_RESTRICTED');
   } finally {
     tolerantRm(base);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5. Desktop bind UX & nested-form regressions (CR-DESK-001)
+// ---------------------------------------------------------------------------
+
+test('normalizeDesktopBindPhone normalizes mainland China phone formats and sends E.164 to control plane', async () => {
+  assert.equal(normalizeDesktopBindPhone('13800138000'), '+8613800138000');
+  assert.equal(normalizeDesktopBindPhone('138 0013-8000'), '+8613800138000');
+  assert.equal(normalizeDesktopBindPhone('8613800138000'), '+8613800138000');
+  assert.equal(normalizeDesktopBindPhone('+86 138-0013-8000'), '+8613800138000');
+  assert.equal(normalizeDesktopBindPhone('+1 415-555-0100'), '+14155550100');
+  assert.equal(normalizeDesktopBindPhone('   '), '');
+
+  const sentBodies = [];
+  const fetchImpl = async (url, init) => {
+    const pathname = new URL(String(url)).pathname;
+    sentBodies.push({ pathname, body: JSON.parse(String(init?.body ?? '{}')) });
+    if (pathname === '/api/v1/desktop/bind/sms/send') {
+      return new Response(JSON.stringify({ resendAfterSec: 60 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: { code: 'INVALID_CODE', message: 'Invalid code' } }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const service = new DesktopRemoteService({
+    kv: makeMemoryKv(),
+    userDataPath: os.tmpdir(),
+    appVersion: '1.1.4-test',
+    getDefaultWorkspaceDir: () => os.tmpdir(),
+    getSessionCwds: () => [],
+    invokeHandler: async () => null,
+    hasHandler: () => false,
+    addBroadcastListener: () => () => {},
+    storeGet: () => undefined,
+    safeStorage: makeMockSafeStorage(true),
+    fetchImpl,
+  });
+
+  const sendRes = await service.sendBindSms('138 0013 8000');
+  assert.equal(sendRes.success, true);
+
+  const verifyRes = await service.verifyBindSms({ phone: '138-0013-8000', code: '000000' });
+  assert.equal(verifyRes.success, false);
+  assert.equal(verifyRes.code, 'INVALID_CODE');
+
+  assert.equal(sentBodies.length, 2);
+  assert.equal(sentBodies[0].pathname, '/api/v1/desktop/bind/sms/send');
+  assert.equal(sentBodies[0].body.phone, '+8613800138000');
+  assert.equal(sentBodies[1].pathname, '/api/v1/desktop/bind/sms/verify');
+  assert.equal(sentBodies[1].body.phone, '+8613800138000');
+});
+
+test('RemoteAccessSettings never nests a <form> or submit button inside Settings.tsx outer form', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const settingsSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/renderer/components/Settings.tsx'),
+    'utf8',
+  );
+  const remoteUiSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/renderer/components/settings/RemoteAccessSettings.tsx'),
+    'utf8',
+  );
+
+  // Settings.tsx renders all tabs inside an outer <form onSubmit={handleSubmit}> whose
+  // submit closes the Settings modal. Confirm that assumption still holds.
+  assert.match(settingsSrc, /<form\s+onSubmit=\{handleSubmit\}/);
+
+  // Strip block and line comments before checking JSX tags in RemoteAccessSettings.tsx.
+  const jsxWithoutComments = remoteUiSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  assert.equal(
+    /<\/?form\b/i.test(jsxWithoutComments),
+    false,
+    'RemoteAccessSettings must not nest a <form> inside Settings.tsx',
+  );
+  assert.equal(
+    /\btype="submit"/i.test(jsxWithoutComments),
+    false,
+    'RemoteAccessSettings must not render a type="submit" button that submits Settings.tsx',
+  );
+
+  // Every <button> must explicitly declare type="button" (HTML default is submit).
+  const buttons = [...jsxWithoutComments.matchAll(/<button\b[\s\S]*?>/g)].map((m) => m[0]);
+  assert.ok(buttons.length > 0, 'expected buttons in RemoteAccessSettings');
+  for (const tag of buttons) {
+    assert.match(tag, /\btype="button"/, `button missing explicit type="button": ${tag}`);
+  }
+
+  // Every <input> must intercept Enter to avoid implicitly submitting the outer Settings form.
+  const inputs = [...jsxWithoutComments.matchAll(/<input\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.ok(inputs.length >= 5, 'expected all remote access inputs to be checked');
+  for (const tag of inputs) {
+    assert.match(tag, /\bonKeyDown=/, `input missing onKeyDown Enter guard: ${tag}`);
+    assert.match(tag, /e\.preventDefault\(\)/, `input onKeyDown missing e.preventDefault(): ${tag}`);
   }
 });

@@ -130,6 +130,22 @@ function defaultDesktopReadiness(appVersion: string, commit: string): ReadinessS
   };
 }
 
+/**
+ * Normalize a user-entered phone number before calling the control plane.
+ * Matches the mobile login form: strips spaces/hyphens and prepends `+86` for
+ * bare 11-digit mainland China mobile numbers (or `+` for `861xxxxxxxxxx`).
+ */
+export function normalizeDesktopBindPhone(raw: string): string {
+  const compact = String(raw ?? '').trim().replace(/[\s-]+/g, '');
+  if (/^1\d{10}$/.test(compact)) {
+    return `+86${compact}`;
+  }
+  if (/^86(1\d{10})$/.test(compact)) {
+    return `+${compact}`;
+  }
+  return compact;
+}
+
 function parseControlPlaneError(
   status: number,
   body: unknown,
@@ -413,7 +429,7 @@ export class DesktopRemoteService {
   }
 
   async sendBindSms(phone: string): Promise<SendBindSmsResult> {
-    const trimmedPhone = String(phone ?? '').trim();
+    const trimmedPhone = normalizeDesktopBindPhone(phone);
     if (!trimmedPhone) {
       return { success: false, code: 'INVALID_PHONE', error: 'Phone number is required.' };
     }
@@ -451,7 +467,7 @@ export class DesktopRemoteService {
   }
 
   async verifyBindSms(input: VerifyBindSmsInput): Promise<RemoteActionResult> {
-    const phone = String(input.phone ?? '').trim();
+    const phone = normalizeDesktopBindPhone(input.phone);
     const code = String(input.code ?? '').trim();
     if (!phone || !code) {
       return { success: false, code: 'INVALID_ARGS', error: 'Phone number and verification code are required.' };
