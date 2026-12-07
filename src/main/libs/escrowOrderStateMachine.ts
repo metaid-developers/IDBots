@@ -239,6 +239,8 @@ export interface EscrowTimelineEntry {
   at: number;
   /** reminder 条目不改状态（分支一）。 */
   reminder?: boolean;
+  /** G2 A2A 同步溯源：本条目来源的跨机报文 eventId（本机动作落库后由同步层补盖）。 */
+  eventId?: string;
 }
 
 export interface EscrowTimers {

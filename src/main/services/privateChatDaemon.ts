@@ -46,6 +46,7 @@ import type { SwapOrderTrackerService } from './swapOrderTrackerService';
 import type { SwapStationFulfillDaemon } from './swapStationFulfillDaemon';
 import type { SellerAutoFulfillDaemon } from './sellerAutoFulfillDaemon';
 import type { PayReadFulfillDaemon } from './payReadFulfillDaemon';
+import type { EscrowA2ASyncService } from './escrowA2ASyncService';
 import { buildOrderPrompts } from './orderPromptBuilder';
 import { buildMetabotPersonaPrompt } from '../libs/metabotPersonaPrompt';
 import {
@@ -5543,6 +5544,8 @@ async function processOne(
   swapStationFulfillDaemon?: SwapStationFulfillDaemon,
   /** S8 paid-chat capture-on-reply; see startPrivateChatDaemon. Optional. */
   paidChatGateSettleInbound?: (input: { metabotId: number; peerGlobalMetaId: string }) => void | Promise<void>,
+  /** G2 cross-machine escrow sync (ESCROW_* wire over simplemsg). Optional. */
+  escrowA2ASync?: EscrowA2ASyncService,
 ): Promise<void> {
   const taskKey = row.pin_id;
   if (thinkingTasks.has(taskKey)) return;
@@ -5853,6 +5856,26 @@ async function processOne(
       if (payReadHandled.handled) {
         emitLog(
           `[PrivateChat] Handled ${payReadHandled.type || 'payread'} message ${row.id} (pinId=${payReadHandled.paybuzzPinId ?? 'unknown'}, outcome=${payReadHandled.outcome ?? 'ok'})`,
+        );
+        markProcessed(db, row.id, saveDb);
+        return;
+      }
+    }
+
+    // G2 cross-machine escrow sync: ESCROW_EVENT_V1 / ESCROW_ACK_V1 /
+    // ESCROW_SNAPSHOT_V1 ride the encrypted simplemsg channel and are protocol
+    // consumes — they update the local escrow_orders projection (and ack the
+    // sender) and must NEVER reach the LLM reply path. Same interception
+    // pattern as the swap/claim/trade daemons above.
+    if (plaintext.trim() && escrowA2ASync) {
+      const escrowHandled = await escrowA2ASync.handleIncomingWireMessage({
+        metabotId: metabot.id,
+        fromGlobalMetaId,
+        plaintext,
+      });
+      if (escrowHandled.handled) {
+        emitLog(
+          `[PrivateChat] Handled ${escrowHandled.type || 'escrow'} message ${row.id} (order=${escrowHandled.orderId ?? 'unknown'}, outcome=${escrowHandled.outcome ?? 'ok'})`,
         );
         markProcessed(db, row.id, saveDb);
         return;
@@ -8455,6 +8478,8 @@ export function startPrivateChatDaemon(
    * faults are contained inside the gate (never thrown into the pipeline).
    */
   paidChatGateSettleInbound?: (input: { metabotId: number; peerGlobalMetaId: string }) => void | Promise<void>,
+  /** G2 cross-machine escrow sync (ESCROW_* wire over simplemsg). Optional. */
+  escrowA2ASync?: EscrowA2ASyncService,
 ): void {
   void stopPrivateChatDaemon();
   const daemonGeneration = ++privateChatDaemonGeneration;
@@ -8570,6 +8595,7 @@ export function startPrivateChatDaemon(
               payReadFulfillDaemon,
               swapStationFulfillDaemon,
               paidChatGateSettleInbound,
+              escrowA2ASync,
             );
           })();
           trackPrivateChatDetachedWork(work);

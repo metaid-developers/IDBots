@@ -91,6 +91,14 @@ export type EscrowAgentToolsControl = {
   verifyOnChainCustodyTx?: (
     input: VerifyEscrowOnChainCustodyTxInput,
   ) => Promise<VerifyEscrowOnChainCustodyTxResult>;
+  /**
+   * G2 A2A sync: fire-and-forget announcement of a just-persisted LOCAL
+   * transition to the counterparties (wired in main.ts to
+   * escrowA2ASyncService.notifyLocalTransition over /protocols/simplemsg).
+   * Sync faults are swallowed by the hook contract — they never surface as
+   * tool errors and never block the state move itself.
+   */
+  escrowA2ANotify?: (input: { doc: EscrowOrderDocument; metabotId: number }) => void | Promise<void>;
 };
 
 /** One resolved escrow party: canonical identity = MVC address. */
@@ -443,6 +451,20 @@ export function buildEscrowAgentTools(deps: {
     return verdict === true ? null : `⚠ escrow invariant audit: ${verdict}`;
   };
 
+  /** G2 A2A sync hook: announce a just-persisted local transition. The hook
+   *  contract swallows its own faults; a synchronous throw here must not
+   *  reject the tool handler either. */
+  const notifyA2a = (doc: EscrowOrder, metabotId: number): void => {
+    if (!control.escrowA2ANotify) return;
+    try {
+      void Promise.resolve(control.escrowA2ANotify({ doc: doc as EscrowOrderDocument, metabotId })).catch(() => {
+        // sync faults never surface as tool errors
+      });
+    } catch {
+      // sync faults never surface as tool errors
+    }
+  };
+
   // -------------------------------------------------------------------------
   // escrow_order_create
   // -------------------------------------------------------------------------
@@ -548,6 +570,7 @@ export function buildEscrowAgentTools(deps: {
 
       const row = orders.create(doc, bot.metabotId);
       const stored = row.payload as EscrowOrderDocument;
+      notifyA2a(stored, bot.metabotId);
       const lines = [
         `Escrow order ${stored.orderId} created (you are the ${ROLE_ACTOR[creatorRole]}).`,
         `- goods: ${stored.goodsKind}${stored.itemPinId ? ` · item pinId ${stored.itemPinId}` : ''}${stored.title ? ` · "${stored.title}"` : ''}`,
@@ -690,6 +713,7 @@ export function buildEscrowAgentTools(deps: {
       const stored = persist(result.order);
       const entry = stored.timeline[stored.timeline.length - 1];
       const moved = entry && entry.from !== entry.to;
+      notifyA2a(stored, bot.metabotId);
       const audit = invariantAuditLine(stored);
       const lines = [
         `Escrow order ${stored.orderId}: ${args.action} ${moved ? `applied — state ${entry.from} → ${entry.to}` : 'recorded (no state move)'}.`,
@@ -860,6 +884,7 @@ export function buildEscrowAgentTools(deps: {
           } else {
             const stored = persist(applied.order);
             const entry = stored.timeline[stored.timeline.length - 1];
+            notifyA2a(stored, bot.metabotId);
             lines.push(`  - TIMEOUT APPLIED: ${due.dueAction} — state ${entry.from} → ${entry.to} (system actor).`);
             lines.push(`  - ${timerLine(stored)}`);
           }

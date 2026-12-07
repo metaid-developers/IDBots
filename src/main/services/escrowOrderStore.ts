@@ -25,6 +25,7 @@ import type {
   EscrowOrder,
   EscrowState,
 } from '../libs/escrowOrderStateMachine';
+import { escrowOrderJsonHashOf, escrowStateVersionOf } from './escrowA2ASyncService';
 
 /** One escrow_orders row (payload parsed back into the order document). */
 export interface EscrowOrderRow {
@@ -219,5 +220,37 @@ export class EscrowOrderStore {
     );
     this.saveDb();
     return this.getOrThrow(order.orderId);
+  }
+
+  /**
+   * G2 cross-machine sync write path (unlike update(), this never throws on a
+   * missing row — an order first seen via a wire bootstrap is INSERTed):
+   *   - unknown orderId → INSERT (the adopting machine owns the projection);
+   *   - incoming version >  stored version → UPDATE (normal forward sync);
+   *   - incoming version == stored version → UPDATE only when the canonical
+   *     hashes agree (idempotent rewrite); a mismatch is a real fork and is
+   *     REFUSED here — the sync service records it and drives dispute_open;
+   *   - incoming version <  stored version → REFUSED (a stale wire document
+   *     must never overwrite a newer local projection).
+   * Version = escrowStateVersionOf (non-reminder timeline length), derived —
+   * never stored — so both machines compute it identically.
+   */
+  upsertProjection(
+    order: EscrowOrder,
+    metabotId: number,
+  ): { ok: true; row: EscrowOrderRow } | { ok: false; reason: 'stale_version' | 'version_hash_fork'; existingVersion: number; incomingVersion: number } {
+    const existing = this.get(order.orderId);
+    if (!existing) {
+      return { ok: true, row: this.create(order, metabotId) };
+    }
+    const existingVersion = escrowStateVersionOf(existing.payload);
+    const incomingVersion = escrowStateVersionOf(order);
+    if (incomingVersion < existingVersion) {
+      return { ok: false, reason: 'stale_version', existingVersion, incomingVersion };
+    }
+    if (incomingVersion === existingVersion && escrowOrderJsonHashOf(existing.payload) !== escrowOrderJsonHashOf(order)) {
+      return { ok: false, reason: 'version_hash_fork', existingVersion, incomingVersion };
+    }
+    return { ok: true, row: this.update(order) };
   }
 }

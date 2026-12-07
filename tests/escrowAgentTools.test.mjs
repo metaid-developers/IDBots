@@ -29,6 +29,11 @@ const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const { EscrowOrderStore } = require('../dist-electron/main/services/escrowOrderStore.js');
 const { createEscrowOrder } = require('../dist-electron/main/libs/escrowOrderStateMachine.js');
 const { buildEscrowAgentTools } = require('../dist-electron/main/libs/escrowAgentTools.js');
+const {
+  EscrowA2ASyncService,
+  escrowOrderJsonHashOf,
+  escrowStateVersionOf,
+} = require('../dist-electron/main/services/escrowA2ASyncService.js');
 
 // ---------------------------------------------------------------------------
 // Fixture bots (base58-safe addresses: no 0 O I l)
@@ -503,5 +508,162 @@ test('EscrowOrderStore roundtrip: create/get/update/listByCreator/listByParticip
     assert.throws(() => orders.update({ ...doc, orderId: 'esc-missing' }), /does not exist/);
   } finally {
     disposeStore(sqliteStore, dir);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// G2 cross-machine A2A sync (compiled contract): two EscrowA2ASyncService
+// instances over two REAL SQLite stores, the escrow tools' escrowA2ANotify
+// hook as the send side, and a TEST-ONLY loopback transport standing in for
+// the /protocols/simplemsg channel (the real channel is exercised by the
+// two-instance drill, not here). Pins:
+//   1. a state move on machine A converges machine B's projection (hash equal),
+//   2. B's own local act syncs back to A the same way,
+//   3. a stale projection is refused by upsertProjection (防旧覆盖新),
+//   4. a duplicate wire replay is an idempotent no-op,
+//   5. a version-equal hash fork routes the machine's own dispute_open on
+//      both machines with matching dispute counters.
+// ---------------------------------------------------------------------------
+
+test('G2 A2A sync: tool hook → wire → peer projection converges, stale refused, fork disputes', async () => {
+  const a = await openStore('esc-a2a-a-');
+  const b = await openStore('esc-a2a-b-');
+  const GLOBAL_IDS = { 1: 'idq1-agent-g2', 2: 'idq1-seller-g2', 3: 'idq1-buyer-g2' };
+  const wireAtoB = [];
+  const wireBtoA = [];
+  const svcA = new EscrowA2ASyncService({
+    orders: { get: (id) => a.orders.get(id), upsertProjection: (order, metabotId) => a.orders.upsertProjection(order, metabotId) },
+    sendWireMessage: async (input) => { wireAtoB.push({ ...input }); return { txid: 'a'.repeat(64) }; },
+    resolveMetabotGlobalMetaId: (id) => GLOBAL_IDS[id] ?? null,
+  });
+  const svcB = new EscrowA2ASyncService({
+    orders: { get: (id) => b.orders.get(id), upsertProjection: (order, metabotId) => b.orders.upsertProjection(order, metabotId) },
+    sendWireMessage: async (input) => { wireBtoA.push({ ...input }); return { txid: 'b'.repeat(64) }; },
+    resolveMetabotGlobalMetaId: (id) => GLOBAL_IDS[id] ?? null,
+  });
+
+  /** Same builder as buildToolsForBot, plus a per-machine control. */
+  const buildToolsForBotWithControl = (store, sessionBotId, machineControl) => {
+    const handlers = {};
+    const tool = (name, _description, _schema, handler) => {
+      handlers[name] = handler;
+      return { name };
+    };
+    buildEscrowAgentTools({
+      tool,
+      control: machineControl,
+      orders: store,
+      sessionId: `sess-a2a-bot-${sessionBotId}`,
+      resolveMetabotId: () => sessionBotId,
+    });
+    return handlers;
+  };
+
+  const toolsA = buildToolsForBotWithControl(a.orders, 2, {
+    ...control,
+    getMetabotGlobalMetaId: (id) => GLOBAL_IDS[id] ?? null,
+    escrowA2ANotify: ({ doc, metabotId }) => svcA.notifyLocalTransition(doc, metabotId),
+  });
+  const toolsB = buildToolsForBotWithControl(b.orders, 3, {
+    ...control,
+    getMetabotGlobalMetaId: (id) => GLOBAL_IDS[id] ?? null,
+    escrowA2ANotify: ({ doc, metabotId }) => svcB.notifyLocalTransition(doc, metabotId),
+  });
+
+  /** TEST-ONLY loopback: drain the in-memory wires into the peer handler. */
+  const pump = async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const toB = wireAtoB.splice(0);
+      for (const message of toB) {
+        await svcB.handleIncomingWireMessage({ metabotId: 3, fromGlobalMetaId: GLOBAL_IDS[2], plaintext: message.content });
+      }
+      const toA = wireBtoA.splice(0);
+      for (const message of toA) {
+        await svcA.handleIncomingWireMessage({ metabotId: 2, fromGlobalMetaId: GLOBAL_IDS[3], plaintext: message.content });
+      }
+      if (!wireAtoB.length && !wireBtoA.length) return;
+    }
+    throw new Error('loopback pump did not settle — messages kept generating messages');
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  try {
+    // A (seller) creates the order. The create itself announces nothing (an
+    // empty timeline has no event) — the FIRST state move introduces the
+    // order to the counterparties via its bootstrap.
+    const created = await toolsA.escrow_order_create({
+      kind: 'digital', title: 'G2 drill', amount_cents: 100,
+      seller: 'sellerBot', buyer: 'buyerBot', agent: 'agentBot', terms: 'mock digital deliverable',
+    });
+    assert.ok(!created.isError, textOf(created));
+    const orderId = /Escrow order (esc-[^\s]+) created/.exec(textOf(created))[1];
+    await settle();
+    await pump();
+    assert.equal(a.orders.get(orderId).payload.state, 'CREATED');
+    assert.equal(b.orders.get(orderId), null, 'no event → no projection yet on machine B');
+
+    // A pushes escrow_goods (hash proof — digital kind, mock goods leg).
+    const goods = await toolsA.escrow_order_act({ order_id: orderId, action: 'escrow_goods', proof: hex64() });
+    assert.ok(!goods.isError, textOf(goods));
+    await settle();
+    await pump();
+    const docA = a.orders.get(orderId).payload;
+    const docB = b.orders.get(orderId).payload;
+    assert.equal(docB.state, 'ITEM_ESCROWED', 'B adopted the projection');
+    assert.equal(escrowStateVersionOf(docB), escrowStateVersionOf(docA));
+    assert.equal(escrowOrderJsonHashOf(docB), escrowOrderJsonHashOf(docA), 'canonical hashes agree across machines');
+    assert.ok(docB.timeline[docB.timeline.length - 1].eventId, 'B received the wire eventId');
+
+    // B (buyer) pushes its own local act — the reverse direction.
+    const paid = await toolsB.escrow_order_act({ order_id: orderId, action: 'upload_payment_evidence', proof: 'receipt://mock-1', basis_memo: `memo ${orderId}` });
+    assert.ok(!paid.isError, textOf(paid));
+    await settle();
+    await pump();
+    assert.equal(a.orders.get(orderId).payload.state, 'PAID_EVIDENCE_UPLOADED', 'A converged from B\'s event');
+    assert.equal(escrowOrderJsonHashOf(a.orders.get(orderId).payload), escrowOrderJsonHashOf(b.orders.get(orderId).payload));
+
+    // Stale projection refused: a v1 document (B is at v2) can never overwrite.
+    const staleDoc = JSON.parse(JSON.stringify(b.orders.get(orderId).payload));
+    staleDoc.timeline = staleDoc.timeline.slice(0, 1);
+    staleDoc.state = 'ITEM_ESCROWED';
+    const staleVerdict = b.orders.upsertProjection(staleDoc, 3);
+    assert.equal(staleVerdict.ok, false);
+    assert.equal(staleVerdict.reason, 'stale_version');
+
+    // Duplicate replay of the goods event (rebuilt WITHOUT bootstrap — the
+    // pump already drained the queue): idempotent via the stamped eventId.
+    const eventIdOnB = b.orders.get(orderId).payload.timeline[0].eventId;
+    const replayWire = JSON.stringify({
+      type: 'ESCROW_EVENT_V1', orderId, eventId: eventIdOnB, actor: 'seller', action: 'escrow_goods',
+      prevState: 'CREATED', nextState: 'ITEM_ESCROWED', stateVersion: 1, at: b.orders.get(orderId).payload.timeline[0].at,
+      proof: b.orders.get(orderId).payload.timeline[0].proof,
+    });
+    const timelineBefore = b.orders.get(orderId).payload.timeline.length;
+    const replayHandled = await svcB.handleIncomingWireMessage({ metabotId: 3, fromGlobalMetaId: GLOBAL_IDS[2], plaintext: replayWire });
+    assert.equal(replayHandled.outcome, 'duplicate', 'replay without bootstrap dedups via the stamped eventId');
+    assert.equal(b.orders.get(orderId).payload.timeline.length, timelineBefore);
+
+    // Snapshot fork on A (equal version, wrong hash) → machine dispute_open.
+    const forkWire = JSON.stringify({
+      type: 'ESCROW_SNAPSHOT_V1', orderId,
+      stateVersion: escrowStateVersionOf(a.orders.get(orderId).payload),
+      orderJsonHash: 'e'.repeat(64), at: Date.now(),
+    });
+    const forkHandled = await svcA.handleIncomingWireMessage({ metabotId: 2, fromGlobalMetaId: GLOBAL_IDS[3], plaintext: forkWire });
+    assert.equal(forkHandled.outcome, 'fork_disputed');
+    assert.equal(a.orders.get(orderId).payload.state, 'DISPUTED');
+    await settle();
+    await pump();
+    const afterA = a.orders.get(orderId).payload;
+    const afterB = b.orders.get(orderId).payload;
+    assert.equal(afterB.state, 'DISPUTED', 'the dispute move synced to B');
+    assert.equal(afterB.disputesByParty.seller, afterA.disputesByParty.seller, 'dispute counters agree');
+    assert.equal(escrowOrderJsonHashOf(afterB), escrowOrderJsonHashOf(afterA), 'hashes converge again after the dispute sync');
+    const acks = svcB.drainRecentAcks();
+    assert.ok(acks.length >= 2, 'B acked the A-side events');
+    assert.ok(acks.every((ack) => ack.applied), 'every synced event applied on B');
+  } finally {
+    disposeStore(a.sqliteStore, a.dir);
+    disposeStore(b.sqliteStore, b.dir);
   }
 });

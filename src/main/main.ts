@@ -366,6 +366,7 @@ import {
 import { buildMvc721OpenOfferTx, buildMvc721SellPartialTx, buildMvcFtTransferRawTx, buildMvcTransferRawTx, completeMvc721BuyTx, completeMvc721OpenOfferTx, type MvcTokenSellListingRef } from './services/walletRawTxService';
 import { BotWalletTransferStore } from './services/botWalletTransferStore';
 import { EscrowOrderStore } from './services/escrowOrderStore';
+import { EscrowA2ASyncService } from './services/escrowA2ASyncService';
 import {
   buildTokenTransferPreview as buildTokenTransferPreviewService,
   executeTokenTransfer as executeTokenTransferService,
@@ -5256,6 +5257,57 @@ function getSwapStationFulfillDaemon(): SwapStationFulfillDaemon {
   return swapStationFulfillDaemon;
 }
 
+/**
+ * G2 cross-machine escrow sync (WS-F Phase 2 REQ-F-01 minimal slice): every
+ * persisted local escrow transition is announced to the counterparties over
+ * the EXISTING encrypted simplemsg channel, and inbound ESCROW_* wire messages
+ * (intercepted by privateChatDaemon) update this machine's escrow_orders
+ * projection. Zero funds flow preserved — only state-machine events ride the
+ * wire; the simplemsg pins themselves are chain writes and therefore gated by
+ * the host chain-write budget like every other A2A DM.
+ */
+let escrowA2ASyncService: EscrowA2ASyncService | null = null;
+function getEscrowA2ASyncService(): EscrowA2ASyncService {
+  if (!escrowA2ASyncService) {
+    escrowA2ASyncService = new EscrowA2ASyncService({
+      orders: {
+        get: (id) => getEscrowOrderStore().get(id),
+        upsertProjection: (order, metabotId) => getEscrowOrderStore().upsertProjection(order, metabotId),
+      },
+      sendWireMessage: async ({ metabotId, toGlobalMetaId, content }) => {
+        const mStore = getMetabotStore();
+        const wallet = mStore.getMetabotWalletByMetabotId(metabotId);
+        if (!wallet?.mnemonic?.trim()) {
+          throw new Error(`MetaBot ${metabotId} wallet is unavailable`);
+        }
+        const peerChatPubkey = await resolveChatPubkeyForProvider(toGlobalMetaId);
+        if (!peerChatPubkey) {
+          throw new Error(`peer ${toGlobalMetaId} has no chatPublicKey on chain`);
+        }
+        return withChainWriteBudget('escrow_a2a_sync', () =>
+          sendEncryptedSimplemsg({
+            metabotId,
+            wallet,
+            peerGlobalMetaId: toGlobalMetaId,
+            peerChatPubkey,
+            plaintext: content,
+            contentType: 'text/plain',
+            createPin: (id, payload) => createPin(mStore, id, payload, { feeRate: getGlobalFeeRate('mvc') }),
+          }),
+        );
+      },
+      resolveMetabotGlobalMetaId: (metabotId) =>
+        getMetabotStore().getMetabotById(metabotId)?.globalmetaid?.trim() || null,
+      resolveLocalMetabotIdByAddress: (address) => {
+        const found = getMetabotStore().listMetabots().find((metabot) => (metabot.mvc_address ?? '') === address);
+        return found?.id ?? null;
+      },
+      log: (line) => console.log(line),
+    });
+  }
+  return escrowA2ASyncService;
+}
+
 interface SqliteBackedRestartState {
   restartScheduler: boolean;
   restartListener: boolean;
@@ -6019,6 +6071,9 @@ const startStartupMessageTier = (): void => {
     (input) => {
       void settlePaidChatHoldOnInbound(buildPaidChatGateDeps(), input).catch(() => undefined);
     },
+    // G2 cross-machine escrow sync: ESCROW_* wire messages intercepted before
+    // the reply pipeline (protocol consume, never an LLM turn).
+    getEscrowA2ASyncService(),
   );
   getSwapOrderTrackerService().startPolling();
   getSellerAutoFulfillDaemon().startPolling();
@@ -10339,6 +10394,9 @@ const getCoworkRunner = () => {
             getMetabotStore().getMetabotById(metabotId)?.globalmetaid?.trim() || null,
           verifyEscrowGuarantor: (input) => verifyOfficialEscrowGuarantor(input),
           verifyOnChainCustodyTx: (input) => verifyEscrowOnChainCustodyTx(input),
+          // G2 A2A sync: announce each persisted local transition to the
+          // counterparties (fire-and-forget; sync faults never surface here).
+          escrowA2ANotify: ({ doc, metabotId }) => getEscrowA2ASyncService().notifyLocalTransition(doc, metabotId),
         },
         orders: getEscrowOrderStore(),
       },
