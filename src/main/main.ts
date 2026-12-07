@@ -13269,6 +13269,13 @@ const getProactiveWorldPerceptionService = () => {
       },
       hasActiveWorkerDelegationForSourceSession: (sourceSid) =>
         listRawOpenStudioDelegations(sourceSid).length > 0,
+      isLocalPeerGlobalMetaId: (peerGlobalMetaId) => {
+        const normalized = peerGlobalMetaId.trim().toLowerCase();
+        if (!normalized) return false;
+        return getMetabotStore()
+          .listMetabots()
+          .some((bot) => (bot.globalmetaid ?? '').trim().toLowerCase() === normalized);
+      },
       resolveCerebellum: () => resolveCerebellumCallContext(),
       autoSteerCleanA2AWorkerCompletion: async ({ a2aSessionId, workerName, summaryText }) => {
         const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);

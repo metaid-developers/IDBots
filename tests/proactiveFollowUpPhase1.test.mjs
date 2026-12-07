@@ -986,3 +986,162 @@ test('CoworkRunner DSH tool policy hard-denies ask_user_question during proactiv
     'coworkRunner mounts buildProactiveFollowUpAgentTools for TwinBot',
   );
 });
+
+test('ProactiveWorldPerceptionService suppresses local-to-local bot A2A echoes while preserving explicit owner escalations', async () => {
+  const { dir, sqliteStore, db, saveDb } = await createSqliteHarness();
+  try {
+    const followUpStore = new ProactiveFollowUpStore(db, saveDb);
+    const localPeers = new Set(['idq1localxiaokun', 'idq1localaisunny']);
+    let cerebellumCalls = 0;
+
+    const perception = new ProactiveWorldPerceptionService({
+      followUpStore: () => followUpStore,
+      resolveTwinMetabotId: () => 1,
+      getSession: () => null,
+      isLocalPeerGlobalMetaId: (gmid) => localPeers.has(gmid.trim().toLowerCase()),
+      resolveCerebellum: () => {
+        cerebellumCalls += 1;
+        return null;
+      },
+    });
+
+    // 1. Routine local-to-local bot chatter (Eleven <-> 小昆) is suppressed BEFORE calling Cerebellum.
+    const suppressedEcho = await perception.observeA2ATurn({
+      sessionId: 'a2a-local-1',
+      localMetabotId: 22,
+      localMetabotName: 'Eleven',
+      localMetabotType: 'worker',
+      peerGlobalMetaId: 'idq1localxiaokun',
+      peerName: '小昆',
+      peerMessageText: '刚把封面文件传到共享目录了，确认收到。',
+      localReplyText: '收到，已经记账完毕，无需进一步动作。',
+      sourcePinId: 'pin-local-1',
+    });
+    assert.equal(suppressedEcho, null, 'routine local-to-local bot A2A chatter must be suppressed');
+    assert.equal(cerebellumCalls, 0, 'suppressed local-to-local echo skips Cerebellum entirely');
+
+    // 2. Local-to-local turn that contains an explicit owner ruling ask still surfaces as light_decision (never inform).
+    const escalated = await perception.observeA2ATurn({
+      sessionId: 'a2a-local-2',
+      localMetabotId: 22,
+      localMetabotName: 'Eleven',
+      localMetabotType: 'worker',
+      peerGlobalMetaId: 'idq1localaisunny',
+      peerName: 'AI_Sunny',
+      peerMessageText: '检测到权限冲突，请主人拍板是否继续执行这次外部转账？',
+      localReplyText: '已暂挂，等待主人确认后执行。',
+      sourcePinId: 'pin-local-2',
+    });
+    assert.ok(escalated, 'explicit owner escalation from a local peer still surfaces');
+    assert.notEqual(escalated.tier, 'inform');
+
+    // 3. Verify main.ts wires isLocalPeerGlobalMetaId against metabotStore.
+    const mainSource = fs.readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
+    assert.ok(
+      mainSource.includes('isLocalPeerGlobalMetaId:'),
+      'main.ts wires isLocalPeerGlobalMetaId into ProactiveWorldPerceptionService',
+    );
+  } finally {
+    disposeTempStore(sqliteStore, dir);
+  }
+});
+
+test('StudioChiefOfStaffService batches multiple queued inform follow-ups into one briefing turn and enforces inform cooldown without delaying light_decision', async () => {
+  const { dir, sqliteStore, db, saveDb } = await createSqliteHarness();
+  try {
+    const coworkStore = new CoworkStore(db, saveDb);
+    const decisionQueueStore = new StudioDecisionQueueStore(db, saveDb);
+    const followUpStore = new ProactiveFollowUpStore(db, saveDb);
+    const studioSession = coworkStore.createSession('Twin Studio', dir, '', 'local', [], 1, 'browser', null, null, null, 'bypassPermissions', null, null, null, null, null, null, true);
+
+    let clockMs = Date.now() + 60_000;
+    const startedPrompts = [];
+    const deliveredIds = [];
+
+    const cos = new StudioChiefOfStaffService({
+      idleDebounceMs: 0,
+      decisionQueueStore: () => decisionQueueStore,
+      followUpStore: () => followUpStore,
+      coworkStore: () => coworkStore,
+      coworkRunner: () => ({
+        isSessionActive: () => false,
+        startSession: async (_sid, prompt) => {
+          startedPrompts.push(prompt);
+        },
+      }),
+      resolveTwinMetabotId: () => 1,
+      resolveTwinWorkspace: () => dir,
+      getPreferredStudioSessionId: () => studioSession.id,
+      informBriefingCooldownMs: 120_000,
+      onProactiveFollowUpDeliveredToSession: ({ item }) => deliveredIds.push(item.id),
+      now: () => clockMs,
+    });
+
+    // Enqueue 3 queued `inform` notices at once (simulating an A2A burst).
+    for (let i = 1; i <= 3; i += 1) {
+      followUpStore.enqueue({
+        canonicalKey: `a2a_session:burst-${i}`,
+        twinMetabotId: 1,
+        tier: 'inform',
+        informOutcome: 'handled',
+        sourceDomain: 'a2a_chat',
+        localMetabotName: '阿码',
+        peerName: `Peer-${i}`,
+        title: `Burst notice #${i}`,
+        summary: `Handled peer request #${i} cleanly.`,
+      }, { nowMs: clockMs + i });
+    }
+
+    // Tick 1: all 3 inform items coalesce into ONE briefing turn and all 3 are marked delivered together!
+    const tick1 = await cos.runHeartbeatTick(clockMs + 10_000);
+    assert.ok(tick1.presentedFollowUpId);
+    assert.equal(startedPrompts.length, 1, '3 queued inform notices fire only 1 briefing turn');
+    assert.match(startedPrompts[0], /Burst notice #1/);
+    assert.match(startedPrompts[0], /Burst notice #2/);
+    assert.match(startedPrompts[0], /Burst notice #3/);
+    assert.equal(followUpStore.listOpen(1).length, 0, 'all 3 batched inform notices marked delivered');
+    assert.equal(deliveredIds.length, 3);
+
+    // Enqueue a 4th inform notice 30s later (inside the 120s cooldown): must WAIT!
+    clockMs += 40_000;
+    followUpStore.enqueue({
+      canonicalKey: 'a2a_session:burst-4',
+      twinMetabotId: 1,
+      tier: 'inform',
+      informOutcome: 'handled',
+      sourceDomain: 'a2a_chat',
+      title: 'Burst notice #4',
+      summary: 'Another FYI shortly after the previous one.',
+    }, { nowMs: clockMs });
+
+    const cooldownTick = await cos.runHeartbeatTick(clockMs);
+    assert.equal(cooldownTick.presentedFollowUpId ?? null, null, 'subsequent inform waits during informBriefingCooldownMs');
+    assert.equal(startedPrompts.length, 1);
+
+    // Enqueue a higher-priority light_decision during the inform cooldown: MUST bypass cooldown immediately!
+    followUpStore.enqueue({
+      canonicalKey: 'a2a_session:urgent-decision',
+      twinMetabotId: 1,
+      tier: 'light_decision',
+      sourceDomain: 'a2a_chat',
+      title: 'Urgent partner question',
+      summary: 'Needs owner ruling now.',
+      question: 'Approve sharing staging URL?',
+    }, { nowMs: clockMs + 1_000 });
+
+    const urgentTick = await cos.runHeartbeatTick(clockMs + 2_000);
+    assert.ok(urgentTick.presentedFollowUpId, 'light_decision bypasses inform cooldown immediately');
+    assert.equal(startedPrompts.length, 2);
+    assert.match(startedPrompts[1], /Urgent partner question/);
+
+    // Resolve the light_decision, advance past inform cooldown, and confirm #4 is now delivered!
+    followUpStore.resolve(urgentTick.presentedFollowUpId, 'Owner approved');
+    clockMs += 130_000;
+    const afterCooldownTick = await cos.runHeartbeatTick(clockMs);
+    assert.ok(afterCooldownTick.presentedFollowUpId, 'inform #4 delivers once cooldown elapses');
+    assert.equal(startedPrompts.length, 3);
+    assert.match(startedPrompts[2], /Burst notice #4/);
+  } finally {
+    disposeTempStore(sqliteStore, dir);
+  }
+});

@@ -41,6 +41,15 @@ export const DEFAULT_SUPERVISION_COALESCE_MS = 1_200;
  */
 export const FOLLOWUP_YIELD_TO_DECISION_SILENCE_MS = 30 * 60_000;
 /**
+ * Minimum spacing between consecutive zero-turn `inform` follow-up briefing
+ * turns so bursts of low-urgency A2A notices never flood the Studio chat
+ * back-to-back. Higher-priority `light_decision` / `task_proposal` items are
+ * never delayed by this cooldown.
+ */
+export const DEFAULT_INFORM_BRIEFING_COOLDOWN_MS = 2 * 60_000;
+/** Maximum queued immediate `inform` follow-ups coalesced into one briefing turn. */
+export const MAX_BATCHED_INFORM_FOLLOWUPS = 5;
+/**
  * Progressive waiting reassurance schedule (owner ruling 2026-11-16):
  * 1st notice after 5m of quiet waiting, then +10m (15m total), +15m (30m total),
  * +20m (50m total, and every +20m thereafter). Never fixed 5-minute spam.
@@ -177,6 +186,8 @@ export interface StudioChiefOfStaffDeps {
   supervisionCoalesceMs?: number;
   idleDebounceMs?: number;
   waitingReassuranceIntervalsMs?: readonly number[];
+  /** Cooldown between consecutive `inform` follow-up briefing turns (default 2 min). */
+  informBriefingCooldownMs?: number;
   /** Cheap local SQLite watermark of active tasks to broadcast live Worker DB updates on each 5s tick. */
   getTaskWatermark?: () => string;
   /** Live Worker progress checkpoint recorded on a Managed Task (`progress_note`). */
@@ -483,6 +494,7 @@ export function buildProactiveFollowUpBriefingPrompt(
   item: ProactiveFollowUpItem,
   remainingQueuedCount: number,
   language: 'zh' | 'en',
+  batchedInformItems: ProactiveFollowUpItem[] = [],
 ): string {
   const optionsText = item.options.length > 0
     ? item.options
@@ -526,6 +538,18 @@ export function buildProactiveFollowUpBriefingPrompt(
               `3. **一轮轻拍板自然请示**：用 3–5 句自然简练的话把背景、Worker 排查结论或对方诉求说清楚，给出你的明确建议或清晰可选项，让主人在聊天框一句话拍板即可，然后**直接结束本轮等待主人回复**（保持 presenting 状态，本轮不要提前调 followup_resolve）。主人回复后下一轮用 \`followup_reply_a2a\`（及必要的 Worker 授权）一步落实。`,
             ];
 
+    const batchedLinesZh =
+      item.tier === 'inform' && batchedInformItems.length > 0
+        ? [
+            '',
+            `一并同步的同批告知事项（共额外 ${batchedInformItems.length} 条，请自然合并在同一段简明汇报里一次说完，不要拆成多轮，结束后宿主会一并标为已送达）：`,
+            ...batchedInformItems.map((extra, idx) => {
+              const actor = [extra.localMetabotName, extra.peerName || extra.peerGlobalMetaId].filter(Boolean).join(' <-> ');
+              return `${idx + 2}. [${extra.informOutcome ?? 'handled'}] ${extra.title}${actor ? ` (${actor})` : ''} — ${extra.summary}`;
+            }),
+          ]
+        : [];
+
     return [
       '<studio_proactive_briefing>',
       '你现在作为主人的唯一数字分身（TwinBot），趁当前会话空闲，主动向主人同步一条来自 AI 网络 / 团队协作的跟进事项。',
@@ -538,6 +562,7 @@ export function buildProactiveFollowUpBriefingPrompt(
       ...(optionsText ? [`可选方向:\n${optionsText}`] : []),
       ...(item.recommendation ? [`建议口径: ${item.recommendation}`] : []),
       ...(item.nextStep ? [`拍板后动作: ${item.nextStep}`] : []),
+      ...batchedLinesZh,
       '',
       '硬性交互铁律：',
       `1. **防重收口**：如果主人在此前几轮对话里已经明确对这件事表过态，立即调用 \`followup_resolve({ followUpId: "${item.id}", resolutionNote: "..." })\` 静默收口，严禁重复打扰。`,
@@ -554,6 +579,18 @@ export function buildProactiveFollowUpBriefingPrompt(
         ? '3. **Conversational task proposal**: In 3–5 natural sentences, explain who reached out and why this spans multiple steps/bots, share your recommendation, and ask naturally in chat whether to take it on as a formal Task (or decline). Keep the item in `presenting` and end your turn cleanly.'
         : '3. **One-turn light decision**: In 3–5 natural sentences, state the situation, verified Worker/A2A context, and your concrete recommendation so the owner can rule in a single chat reply. Keep the item in `presenting` and end your turn cleanly.';
 
+  const batchedLinesEn =
+    item.tier === 'inform' && batchedInformItems.length > 0
+      ? [
+          '',
+          `Additional FYI items batched into this single update (${batchedInformItems.length} more — weave them cleanly into this one concise message; the host will mark all of them delivered together when this turn ends):`,
+          ...batchedInformItems.map((extra, idx) => {
+            const actor = [extra.localMetabotName, extra.peerName || extra.peerGlobalMetaId].filter(Boolean).join(' <-> ');
+            return `${idx + 2}. [${extra.informOutcome ?? 'handled'}] ${extra.title}${actor ? ` (${actor})` : ''} — ${extra.summary}`;
+          }),
+        ]
+      : [];
+
   return [
     '<studio_proactive_briefing>',
     'You are speaking proactively as the owner\'s single TwinBot funnel while the primary conversation is idle.',
@@ -566,6 +603,7 @@ export function buildProactiveFollowUpBriefingPrompt(
     ...(optionsText ? [`Options:\n${optionsText}`] : []),
     ...(item.recommendation ? [`Recommendation: ${item.recommendation}`] : []),
     ...(item.nextStep ? [`Next step: ${item.nextStep}`] : []),
+    ...batchedLinesEn,
     '',
     'Hard UX rules:',
     `1. **Deduplication**: If the owner already ruled on this in recent turns, call \`followup_resolve({ followUpId: "${item.id}", resolutionNote: "..." })\` immediately and do not re-ask.`,
@@ -602,6 +640,8 @@ export class StudioChiefOfStaffService {
   private readonly emitLog: (line: string) => void;
   private readonly coalesceMs: number;
   private readonly reassuranceIntervalsMs: readonly number[];
+  private readonly informBriefingCooldownMs: number;
+  private lastInformFollowUpDeliveredAtMs = 0;
 
   constructor(private readonly deps: StudioChiefOfStaffDeps) {
     this.now = deps.now ?? Date.now;
@@ -610,6 +650,10 @@ export class StudioChiefOfStaffService {
     this.reassuranceIntervalsMs = deps.waitingReassuranceIntervalsMs?.length
       ? deps.waitingReassuranceIntervalsMs
       : DEFAULT_WAITING_REASSURANCE_INTERVALS_MS;
+    this.informBriefingCooldownMs = Math.max(
+      0,
+      deps.informBriefingCooldownMs ?? DEFAULT_INFORM_BRIEFING_COOLDOWN_MS,
+    );
   }
 
   getActiveSupervisionForSession(sessionId: string | null | undefined): ActiveStudioSupervisionEntry | null {
@@ -1868,6 +1912,26 @@ export class StudioChiefOfStaffService {
       };
     }
 
+    // Pace consecutive zero-turn `inform` follow-ups so a burst of low-urgency
+    // notices never fires 5-7 back-to-back briefing turns. Higher-priority
+    // `task_proposal` / `light_decision` items are never delayed.
+    const openQueuedImmediate = followUpStore
+      .listOpen(twinId)
+      .filter((item) => item.status === 'queued' && item.reportingGranularity === 'immediate');
+    const nextCandidate = openQueuedImmediate[0] ?? null;
+    if (
+      nextCandidate?.tier === 'inform'
+      && this.informBriefingCooldownMs > 0
+      && this.lastInformFollowUpDeliveredAtMs > 0
+      && nowMs - this.lastInformFollowUpDeliveredAtMs < this.informBriefingCooldownMs
+    ) {
+      return {
+        presentedItemId: null,
+        ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
+        presence: this.getPresenceSnapshot(nowMs),
+      };
+    }
+
     const claimed = followUpStore.claimNextForPresentation(
       twinId,
       targetSessionId,
@@ -1881,6 +1945,24 @@ export class StudioChiefOfStaffService {
       };
     }
 
+    // When presenting an `inform` notice and additional `inform` items are
+    // already waiting in queue, coalesce up to MAX_BATCHED_INFORM_FOLLOWUPS
+    // into this single natural briefing turn instead of flooding the owner.
+    const batchedInformItems: ProactiveFollowUpItem[] =
+      claimed.tier === 'inform'
+        ? followUpStore
+            .listOpen(twinId)
+            .filter(
+              (item) =>
+                item.id !== claimed.id
+                && item.status === 'queued'
+                && item.reportingGranularity === 'immediate'
+                && item.tier === 'inform',
+            )
+            .slice(0, Math.max(0, MAX_BATCHED_INFORM_FOLLOWUPS - 1))
+        : [];
+    const batchedIds = new Set(batchedInformItems.map((item) => item.id));
+
     this.heartbeatInFlight = true;
     this.presenceTracker.setBriefingTurnRunning(targetSessionId, true);
     this.deps.onStateChanged?.('followup_briefing_started');
@@ -1889,9 +1971,19 @@ export class StudioChiefOfStaffService {
       const turnStartedMs = this.now();
       const remainingQueued = followUpStore
         .listOpen(twinId)
-        .filter((item) => item.status === 'queued' && item.reportingGranularity === 'immediate').length;
+        .filter(
+          (item) =>
+            item.status === 'queued'
+            && item.reportingGranularity === 'immediate'
+            && !batchedIds.has(item.id),
+        ).length;
       const language = this.deps.getAppLanguage?.() ?? 'zh';
-      const briefingPrompt = buildProactiveFollowUpBriefingPrompt(claimed, remainingQueued, language);
+      const briefingPrompt = buildProactiveFollowUpBriefingPrompt(
+        claimed,
+        remainingQueued,
+        language,
+        batchedInformItems,
+      );
 
       const store = this.deps.coworkStore();
       store.updateSession(targetSessionId, { status: 'running' });
@@ -1939,12 +2031,24 @@ export class StudioChiefOfStaffService {
       // release the presentation lock immediately once spoken so subsequent
       // queued items are never blocked awaiting a redundant owner reply!
       let wasSpokenToOwner = false;
+      const deliveredExtraItems: ProactiveFollowUpItem[] = [];
       if (postTurnItem?.status === 'presenting' && postTurnItem.tier === 'inform') {
+        const deliveredAtMs = this.now();
+        const deliveredAtIso = new Date(deliveredAtMs).toISOString();
         postTurnItem = followUpStore.markDelivered(
           claimed.id,
           'delivered naturally in Twin chat stream',
-          new Date(this.now()).toISOString(),
+          deliveredAtIso,
         );
+        for (const extra of batchedInformItems) {
+          const deliveredExtra = followUpStore.markDelivered(
+            extra.id,
+            'delivered in batched Twin inform summary',
+            deliveredAtIso,
+          );
+          if (deliveredExtra) deliveredExtraItems.push(deliveredExtra);
+        }
+        this.lastInformFollowUpDeliveredAtMs = deliveredAtMs;
         wasSpokenToOwner = true;
       } else if (postTurnItem?.status === 'presenting') {
         wasSpokenToOwner = true;
@@ -1956,6 +2060,13 @@ export class StudioChiefOfStaffService {
           sessionId: targetSessionId,
           isPrimaryNonStudioFallback: target.isPrimaryNonStudioFallback,
         });
+        for (const extra of deliveredExtraItems) {
+          this.deps.onProactiveFollowUpDeliveredToSession?.({
+            item: extra,
+            sessionId: targetSessionId,
+            isPrimaryNonStudioFallback: target.isPrimaryNonStudioFallback,
+          });
+        }
       }
 
       this.presenceTracker.setBriefingTurnRunning(targetSessionId, false);
