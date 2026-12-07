@@ -10,11 +10,10 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 - If the task is a new change request or a new feature, and the current checkout is `main`, do not start editing in that working directory. Create a new branch named for the task together with a matching local worktree, then implement the work in that worktree. Skip this only when the user explicitly instructs you to make the change on `main`.
 - Every new branch must be created together with a dedicated local worktree; use one worktree working directory per branch, and do not create or switch branches in the main working directory.
 - All feature or temporary branches must branch directly from `main`; never create a new branch from another branch. Branch depth is capped at 1.
-- When the user says "commit", stage and commit only the files you changed and understand.
+- **Auto-commit locally without waiting for the user to say "commit".** As soon as an independent, verifiable unit of work is complete and its local tests/checks pass on your task branch, stage and commit only the files you changed and understand. Never leave completed work sitting uncommitted in a worktree waiting for confirmation.
+- Prefer small, frequent commits. Create one commit for every modification or newly added feature.
 - After each commit, do not push to the remote GitHub repository unless the user explicitly asks you to push.
-- Prefer small, frequent commits. Commit each independent, verifiable unit of work as soon as it is complete.
-- ** For every modification or newly added feature, create one commit. **
-- For every commit, use Codex's `metabot-post-buzz` skill (not this repository's `SKILLs/metabot-post-buzz` implementation) to post a detailed development-journal entry on-chain describing the change.
+- Decouple on-chain dev-journal posting from local `git commit`: never skip or delay a local commit because of hesitation over an external write. Post a detailed English development-journal entry on-chain via Codex's `metabot-post-buzz` skill (not this repository's `SKILLs/metabot-post-buzz` implementation) only when merging into `main` or when the user explicitly requests it.
 - Use commit messages in the format `<type>: <short description>`, where `<type>` is one of `feat`, `fix`, `refactor`, `docs`, or `chore`.
 - Before committing, make sure the relevant local tests or verification steps pass for your changes.
 - When merging completed work into `main`, use `git merge --no-ff` to preserve the feature merge point.
@@ -66,6 +65,7 @@ Rules that follow from this:
 - Every automated verification flow (gate, wt, gt, rsi-audit, and similar agent-driven task runners) MUST remove its own worktree with `git worktree remove` when the task finishes — success or failure alike. Leftover worktrees are the main source of disk bloat; each one that survives keeps a full dependency checkout.
 - After a branch merges back to `main`, remove its worktree and delete the branch immediately: `git worktree remove .worktrees/<branch> && git branch -d <branch>`.
 - Regular maintenance entry point: `scripts/prune-worktrees.sh` lists every worktree whose branch is fully merged into `main` and, after confirmation, removes the worktrees and deletes the branches. `--dry-run` only lists; `--force` also removes merged worktrees that have uncommitted changes.
+- **Guard against dirty zero-commit (`ahead = 0`) worktrees:** A branch whose work was never committed still shows up as "merged into `main`" (`ahead = 0`). Before deleting any worktree or running `--force`, inspect `git status` and `git diff`. If the worktree carries uncommitted source changes not present in `main`, **do not** treat it as merged, delete it, or silently dump it into a `.patch` backup directory — stop and report those uncommitted changes to the user first.
 - A fresh worktree needs `pnpm install` in the root before building (the postinstall covers `dsh-runtime/` and `SKILLs/web-search/`); thanks to the shared pnpm store the install is fast and adds almost no new disk usage.
 
 ### Worktrees live on the internal disk
