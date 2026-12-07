@@ -181,16 +181,34 @@ function defaultLoginBundleDir(): string {
   return resolveDefaultLoginBundleDir(PACKAGE_ROOT);
 }
 
-function defaultMobileAppBundleDir(): string | null {
-  const packagedBundle = path.join(PACKAGE_ROOT, 'dist-mobile');
-  if (fs.existsSync(packagedBundle)) {
+function hasMobileBundleIndex(dir: string): boolean {
+  return fs.existsSync(path.join(dir, 'index.html'));
+}
+
+export function resolveDefaultMobileAppBundleDir(packageRoot: string = PACKAGE_ROOT): string | null {
+  const packagedBundle = path.join(packageRoot, 'dist-mobile');
+  if (hasMobileBundleIndex(packagedBundle)) {
     return packagedBundle;
   }
-  const repoRootBundle = path.resolve(PACKAGE_ROOT, '..', '..', 'dist-mobile');
-  if (fs.existsSync(repoRootBundle)) {
+  const repoRootBundle = path.resolve(packageRoot, '..', '..', 'dist-mobile');
+  if (hasMobileBundleIndex(repoRootBundle)) {
     return repoRootBundle;
   }
   return null;
+}
+
+export function resolveMobileAppBundleDir(
+  configuredDir: string | undefined,
+  packageRoot: string = PACKAGE_ROOT,
+): string | null {
+  const trimmed = configuredDir?.trim();
+  if (trimmed) {
+    if (hasMobileBundleIndex(trimmed)) {
+      return trimmed;
+    }
+    return resolveDefaultMobileAppBundleDir(packageRoot) ?? trimmed;
+  }
+  return resolveDefaultMobileAppBundleDir(packageRoot);
 }
 
 function defaultLegalDir(): string {
@@ -421,7 +439,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     fakeSmsNumbers,
     alertWebhook: env.CP_ALERT_WEBHOOK ?? null,
     loginBundleDir: env.CP_LOGIN_BUNDLE_DIR ?? defaultLoginBundleDir(),
-    mobileAppBundleDir: env.CP_MOBILE_APP_BUNDLE_DIR?.trim() || defaultMobileAppBundleDir(),
+    mobileAppBundleDir: resolveMobileAppBundleDir(env.CP_MOBILE_APP_BUNDLE_DIR),
     legalDir: env.CP_LEGAL_DIR ?? defaultLegalDir(),
     inviteService,
     dailySignupCap,

@@ -74,9 +74,10 @@ services:
       - /etc/idbots/cp.env
     volumes:
       - cp-data:/var/lib/idbots-cp
-      # Static mobile PWA bundle served directly by control-plane at /app/* for
-      # Desktop nodes (CR-DESK-001) so static assets never traverse residential links.
-      - ${MOBILE_APP_BUNDLE_HOST_DIR:-/srv/idbots-mobile-app}:/var/lib/idbots-cp/dist-mobile:ro
+      # Static mobile PWA bundle (/app/dist-mobile) is baked into the control-plane
+      # image by default (CR-DESK-001). Uncomment below and set CP_MOBILE_APP_BUNDLE_DIR
+      # only if overriding it with a host-managed directory:
+      # - ${MOBILE_APP_BUNDLE_HOST_DIR:-/srv/idbots-mobile-app}:/var/lib/idbots-cp/dist-mobile:ro
     networks:
       edge:
       cp-docker:

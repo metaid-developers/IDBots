@@ -1,12 +1,11 @@
 # syntax=docker/dockerfile:1
 # Multi-stage image for the WS-B control plane.
 #
-# BUILD CONTEXT: the REPOSITORY ROOT (so the WS-E mobile login bundle can be
-# copied in). Build with:
+# BUILD CONTEXT: the REPOSITORY ROOT (so both the WS-E mobile login bundle
+# and the CR-DESK-001 static mobile app bundle can be copied in). Build with:
 #   docker build -f cloud/control-plane/Dockerfile -t <tag> .
-# CI (WS-C) must run `pnpm build:mobile` first so `dist-mobile-login/` exists
-# at the repo root; when the directory is absent the control plane serves its
-# built-in placeholder instead, but the COPY below requires it to exist.
+# CI (WS-C) must run `pnpm build:mobile` first so both `dist-mobile-login/`
+# and `dist-mobile/` exist at the repo root.
 # Tagging ({REGISTRY}/idbots/control-plane:{version}-{commit7}) is WS-C CI's job.
 
 FROM node:24-bookworm-slim AS build
@@ -44,8 +43,10 @@ RUN set -eux; \
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
-# WS-E's login bundle (built by `pnpm build:mobile` before the image build).
+# WS-E's login bundle + CR-DESK-001 static mobile app bundle (both built by
+# `pnpm build:mobile` before the image build).
 COPY dist-mobile-login/ ./dist-mobile-login/
+COPY dist-mobile/ ./dist-mobile/
 # Placeholder served when dist-mobile-login is absent — harmless to ship.
 COPY cloud/control-plane/static-login/ ./static-login/
 USER 1000

@@ -89,10 +89,9 @@ jobs:
             deploy/tenant-image/build.sh --platform linux/amd64 \
             --tag "${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.commit7 }}"
 
-      # The control-plane Dockerfile copies dist-mobile-login/ from the repo root,
-      # so the bundle must exist before its build starts (the Dockerfile documents
-      # this contract in its header).
-      - name: Build mobile login bundle for the control-plane image
+      # The control-plane Dockerfile copies both dist-mobile-login/ and dist-mobile/
+      # from the repo root, so both bundles must exist before its build starts.
+      - name: Build mobile login and app bundles for the control-plane image
         env:
           # Same escape hatch as the tenant image build (build.sh mirror
           # fallback): the electron binary is the runner's one github.com

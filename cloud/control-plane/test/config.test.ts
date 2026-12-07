@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { ConfigError, assertFakeSmsOriginAllowed, loadConfig, resolveDefaultLoginBundleDir } from '../src/config.js';
+import { fileURLToPath } from 'node:url';
+import {
+  ConfigError,
+  assertFakeSmsOriginAllowed,
+  loadConfig,
+  resolveDefaultLoginBundleDir,
+  resolveDefaultMobileAppBundleDir,
+  resolveMobileAppBundleDir,
+} from '../src/config.js';
 
 const PRODUCTION_ORIGIN = 'https://app.idbots.world/';
 
@@ -173,5 +181,55 @@ describe('resolveDefaultLoginBundleDir', () => {
         // best-effort cleanup
       }
     }
+  });
+});
+
+describe('resolveMobileAppBundleDir', () => {
+  test('prefers packaged dist-mobile next to packageRoot and falls back when override lacks index.html', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'cp-mobile-app-dir-'));
+    try {
+      const fakePkgRoot = path.join(tmp, 'a', 'b', 'app');
+      const packaged = path.join(fakePkgRoot, 'dist-mobile');
+      const repoRootBundle = path.resolve(fakePkgRoot, '..', '..', 'dist-mobile');
+      const emptyOverride = path.join(tmp, 'empty-override');
+      const validOverride = path.join(tmp, 'valid-override');
+
+      mkdirSync(fakePkgRoot, { recursive: true });
+      mkdirSync(repoRootBundle, { recursive: true });
+      mkdirSync(emptyOverride, { recursive: true });
+      mkdirSync(validOverride, { recursive: true });
+
+      // Empty directories without index.html are ignored.
+      assert.equal(resolveDefaultMobileAppBundleDir(fakePkgRoot), null);
+
+      writeFileSync(path.join(repoRootBundle, 'index.html'), '<html>repo</html>', 'utf8');
+      assert.equal(resolveDefaultMobileAppBundleDir(fakePkgRoot), repoRootBundle);
+
+      // Packaged dist-mobile (Docker COPY dist-mobile/ ./dist-mobile/) wins over repo root.
+      mkdirSync(packaged, { recursive: true });
+      writeFileSync(path.join(packaged, 'index.html'), '<html>packaged</html>', 'utf8');
+      assert.equal(resolveDefaultMobileAppBundleDir(fakePkgRoot), packaged);
+
+      // An explicit override pointing to an empty or missing host bind-mount falls back to packaged.
+      assert.equal(resolveMobileAppBundleDir(emptyOverride, fakePkgRoot), packaged);
+      assert.equal(resolveMobileAppBundleDir(path.join(tmp, 'missing-dir'), fakePkgRoot), packaged);
+
+      // An explicit override containing a real bundle wins.
+      writeFileSync(path.join(validOverride, 'index.html'), '<html>override</html>', 'utf8');
+      assert.equal(resolveMobileAppBundleDir(validOverride, fakePkgRoot), validOverride);
+    } finally {
+      try {
+        rmSync(tmp, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
+  });
+
+  test('control-plane Dockerfile bundles both dist-mobile-login and dist-mobile', () => {
+    const dockerfilePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'Dockerfile');
+    const dockerfile = readFileSync(dockerfilePath, 'utf8');
+    assert.match(dockerfile, /^COPY\s+dist-mobile-login\/\s+\.\/dist-mobile-login\/$/m);
+    assert.match(dockerfile, /^COPY\s+dist-mobile\/\s+\.\/dist-mobile\/$/m);
   });
 });
