@@ -3,6 +3,7 @@ import { mvc } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
 import { buildMvcFtTransferRawTx } from './walletRawTxService';
 import { isRetryableMvcBroadcastError, resolveBroadcastTxResult } from '../libs/mvcSpend';
+import { isRetryableMvcUpstreamError } from '../libs/mvcNftWorkerApi';
 import { freshGetUrlAndInit } from './freshFetch';
 import {
   recordMvcRecentRawTx,
@@ -54,6 +55,7 @@ interface MvcFtServiceDeps {
   fetchBalanceList: (address: string) => Promise<RawMvcFtBalanceRow[]>;
   buildRawTx: typeof buildMvcFtTransferRawTx;
   broadcastTx: (rawTx: string) => Promise<string>;
+  retryDelayMs?: number;
 }
 
 function normalizeDecimal(value: unknown): number {
@@ -289,23 +291,35 @@ export async function executeMvcFtTransfer(
 
   const amount = toAtomicAmount(input.amount, normalizeDecimal(input.asset.decimal));
   const excludedOutpoints = new Set<string>();
+  const retryDelayMs = deps.retryDelayMs ?? RETRYABLE_MVC_FT_BROADCAST_DELAY_MS;
   let lastError: unknown = null;
 
   for (let attempt = 1; attempt <= RETRYABLE_MVC_FT_BUILD_ATTEMPTS; attempt += 1) {
-    const raw = await deps.buildRawTx(store, {
-      metabotId: input.metabotId,
-      token: {
-        symbol: input.asset.symbol,
-        tokenID: input.asset.genesis,
-        genesisHash: input.asset.genesis,
-        codeHash: input.asset.codeHash,
-        decimal: input.asset.decimal,
-      },
-      toAddress: input.toAddress,
-      amount,
-      feeRate: input.feeRate,
-      excludeOutpoints: Array.from(excludedOutpoints),
-    });
+    let raw: Awaited<ReturnType<MvcFtServiceDeps['buildRawTx']>>;
+    try {
+      raw = await deps.buildRawTx(store, {
+        metabotId: input.metabotId,
+        token: {
+          symbol: input.asset.symbol,
+          tokenID: input.asset.genesis,
+          genesisHash: input.asset.genesis,
+          codeHash: input.asset.codeHash,
+          decimal: input.asset.decimal,
+        },
+        toAddress: input.toAddress,
+        amount,
+        feeRate: input.feeRate,
+        excludeOutpoints: Array.from(excludedOutpoints),
+      });
+    } catch (error) {
+      lastError = error;
+      const message = getErrorMessage(error);
+      if (attempt < RETRYABLE_MVC_FT_BUILD_ATTEMPTS && isRetryableMvcUpstreamError(message)) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw error;
+    }
 
     try {
       const { txId, amountCheckTxId } = await broadcastMvcFtTransferBundle({
@@ -335,7 +349,7 @@ export async function executeMvcFtTransfer(
         for (const outpoint of retryBlacklist) {
           excludedOutpoints.add(outpoint);
         }
-        await sleep(RETRYABLE_MVC_FT_BROADCAST_DELAY_MS);
+        await sleep(retryDelayMs);
         continue;
       }
       throw error;
