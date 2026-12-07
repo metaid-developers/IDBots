@@ -6,17 +6,17 @@ pages the login flow and the app link to (`src/mobile/legal.ts` →
 
 | File | Page | Content basis |
 |---|---|---|
-| `terms.html` | 用户协议 | upgrades the published draft v1.1 (2026-10-29) to launch copy |
-| `privacy.html` | 隐私政策 | upgrades the published draft v1.1 (owner-approved conservative HK cross-border wording kept verbatim in §5) |
-| `custody.html` | 托管与资产披露 | new; the "custodial disclosure" the go-live checklist requires (`60-acceptance-and-go-live.md` §Legal) |
-| `support.html` | 支持与客服 | new; covers "Refund and support policy written" checklist item |
+| `terms.html` | 用户协议 | v2.2 (2026-12-07); aligns App Store / Mainland China scope, clarifies SHOWPAY LIMITED group affiliation, and removes outdated iOS price-differential/no-CN-App-Store text |
+| `privacy.html` | 隐私政策 | v2.1 (2026-12-07); clarifies SHOWPAY LIMITED iOS publishing affiliation and aligns iOS payment phrasing (owner-approved conservative HK cross-border wording kept verbatim in §5) |
+| `custody.html` | 托管与资产披露 | v1.1 (2026-12-07); adds SHOWPAY LIMITED iOS publishing affiliation header |
+| `support.html` | 支持与客服 | v1.1 (2026-12-07); adds SHOWPAY LIMITED iOS publishing affiliation header and aligns iOS IAP support copy |
 
 ## Status: candidate copy, owner/legal sign-off required
 
 Everything was written to be definitive launch copy, but a few facts were
 **not derivable from the repo** and must be confirmed before publish:
 
-1. **Effective dates** — all pages say 生效日期 2026-12-01. Confirm or move.
+1. **Effective dates** — updated pages say 生效日期 2026-12-07. Confirm or move.
 2. **support@idbots.world / security@idbots.world** — mailboxes must exist and
    be monitored before publish (15-ops-procurement.md wanted a Feishu/WeChat
    group link; an email channel was chosen as the production-shape default).
