@@ -1,6 +1,7 @@
 /* personal-goods-shop — minimalist, gallery-grade NFT showcase.
-   Prices render ME points, FT token labels, and CNY reference ONLY;
-   zero crypto-coin denominations anywhere in this sheet. */
+   ME/token intent rails render ME points, FT token labels, and CNY reference;
+   the V2.1 on-chain contract rail additionally renders the verbatim SPACE/FT
+   ask locked by the smart contract. No other coin denominations. */
 
 :root {
   --bg: #0b0e17;
@@ -445,6 +446,36 @@ body {
   font-weight: 600;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+
+/* On-chain contract atomic-swap badge (V2.1) — sits left of the verified pill. */
+.media-badge-contract {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(6, 95, 70, 0.88);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #d1fae5;
+  font-size: 10.5px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.price-contract {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--online);
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.price-contract + .price-primary-group {
+  margin-top: 2px;
 }
 
 .item-body {

@@ -109,13 +109,59 @@ test('shop app.js aligns with Contract C3 endpoints and hybrid loading', () => {
   assert.ok((js.match(/escapeHtml\(/g) || []).length >= 15, 'escapeHtml used for interpolations');
 });
 
-test('shop display layer carries no crypto-denominated pricing', () => {
+test('shop display layer pricing policy: on-chain SPACE contract ask allowed, no other coins', () => {
+  // V1 rule ("zero crypto denominations") was superseded by the V2.1 on-chain
+  // contract swap rail: the ask is locked in SPACE (or an MVC FT) by the smart
+  // contract itself, so the shop must render it verbatim. Other coins stay banned.
   for (const file of ['app.js', 'index.html', 'styles.css', 'shop-config.json']) {
     const text = read(shopDir, file);
-    assert.doesNotMatch(text, /\bSPACE\b/);
     assert.doesNotMatch(text, /\bBTC\b/);
-    assert.doesNotMatch(text, /priceSats|price_sats/);
-    assert.doesNotMatch(text, /\bsats\b/);
+    assert.doesNotMatch(text, /\bSatoshi\b/);
+  }
+  // contract ask rendering exists and is driven by contract fields
+  const js = read(shopDir, 'app.js');
+  assert.match(js, /formatContractAsk/);
+  assert.match(js, /price-contract/);
+  assert.match(js, /escrowedInContract/);
+});
+
+test('shop contract swap rail: listings endpoint, buy_contract intent, fused holdings', () => {
+  const js = read(shopDir, 'app.js');
+  // contract listings come from the mrc721 contract book, active only
+  assert.match(js, /\/api\/mrc721\/contract\/listings\?seller=/);
+  assert.match(js, /active=true/);
+  // one-click contract purchase carries the sanitized V2.1 payload
+  assert.match(js, /payload\.mode = 'buy_contract'/);
+  assert.match(js, /payload\.contractPaymentType = contract\.paymentType/);
+  assert.match(js, /payload\.listingOutpoint = contract\.listingOutpoint/);
+  assert.match(js, /payload\.priceSats = contract\.totalPriceSats/);
+  assert.match(js, /payload\.paymentAmountBase = contract\.totalTokenAmount/);
+  // contract entries normalize through the sanitizer before render
+  assert.match(js, /normalizeContractTarget/);
+  assert.match(js, /normalizeContractListing/);
+  // contract-locked holdings stay visible in the vault and get synthesized
+  // into it when the holder endpoint does not report them
+  assert.match(js, /pins the holder endpoint no longer returns are synthesized back/);
+  // styles carry the contract badge + price classes
+  const css = read(shopDir, 'styles.css');
+  assert.match(css, /\.media-badge-contract/);
+  assert.match(css, /\.price-contract/);
+  // mock snapshot demos both rails
+  const snap = JSON.parse(read(shopDir, 'shop-config.json')).mockSnapshot;
+  const contractListings = snap.listings.filter((l) => l.contract);
+  assert.ok(contractListings.length >= 2, 'mock snapshot includes contract listings');
+  for (const cl of contractListings) {
+    assert.ok(['space', 'ft'].includes(cl.contract.paymentType));
+    assert.match(cl.contract.listingOutpoint, /^[0-9a-f]{64}:\d+$/);
+    assert.match(cl.contract.sellerAddress, /^[0-9a-zA-Z]{25,50}$/);
+    if (cl.contract.paymentType === 'space') {
+      assert.ok(/^[0-9]+$/.test(cl.contract.totalPriceSats), 'space ask total in sats');
+    } else {
+      assert.match(cl.contract.tokenCodeHash, /^[0-9a-f]{40}$/);
+      assert.match(cl.contract.tokenId, /^[0-9a-f]{40}([0-9a-f]{24})?$/);
+      assert.ok(/^[0-9]+$/.test(cl.contract.totalTokenAmount));
+      assert.ok(typeof cl.contract.tokenSymbol === 'string' && cl.contract.tokenSymbol.length > 0);
+    }
   }
 });
 
@@ -168,11 +214,16 @@ test('mock snapshots are structurally valid against Contract C3', () => {
   assert.ok(GLOBAL_META_ID_RE.test(snap.owner.globalMetaId));
   for (const listing of snap.listings) {
     assert.match(listing.itemPinId, PIN_RE);
-    assert.equal(typeof listing.prices.me.amountMilli, 'number');
-    assert.equal(listing.prices.fiat.currency, 'CNY');
-    assert.equal(typeof listing.prices.fiat.amountCents, 'number');
-    assert.equal(typeof listing.autoFulfillMe, 'boolean');
     assert.ok('caVerified' in listing);
+    assert.equal(typeof listing.autoFulfillMe, 'boolean');
+    if (listing.contract) {
+      // V2.1 contract rail: ask lives on the on-chain contract, ME/CNY prices optional
+      assert.ok(['space', 'ft'].includes(listing.contract.paymentType));
+    } else {
+      assert.equal(typeof listing.prices.me.amountMilli, 'number');
+      assert.equal(listing.prices.fiat.currency, 'CNY');
+      assert.equal(typeof listing.prices.fiat.amountCents, 'number');
+    }
   }
   for (const holding of snap.holdings) assert.match(holding.itemPinId, PIN_RE);
 
@@ -226,7 +277,9 @@ test('market pagination envelopes: extractListData accepts paginated {list,total
 
 test('shop askTwin passes sellerAddress, tokenIndex and shopMetaAppPinId for WS-D one-step escrow', () => {
   const js = read(shopDir, 'app.js');
-  assert.match(js, /sellerAddress: seller\.address && typeof seller\.address === 'string' \? seller\.address : undefined/);
+  // V2.1: contract listings prefer the on-chain contract's sellerAddress,
+  // falling back to the ME-listing seller address
+  assert.match(js, /sellerAddress: \(contract && contract\.sellerAddress\) \|\| \(seller\.address && typeof seller\.address === 'string' \? seller\.address : undefined\)/);
   assert.match(js, /tokenIndex: item\.itemNumber != null \? String\(item\.itemNumber\) : \(item\.tokenIndex != null \? String\(item\.tokenIndex\) : undefined\)/);
   assert.match(js, /shopMetaAppPinId: isValidPinId\(item\.shopMetaAppPinId\) \? String\(item\.shopMetaAppPinId\)\.toLowerCase\(\) : undefined/);
 });

@@ -1,7 +1,7 @@
 {
   "ownerGlobalMetaId": "idq1w8ye5psdkqrn6ugxxwvf5p4kkeuzufa6n9tt47",
   "shopName": "小林的Twin 的 NFT 橱窗",
-  "slogan": "链上 MRC-721 数字藏品橱窗 · 支持 ME 积分与代币点对点担保交割",
+  "slogan": "链上 MRC-721 数字藏品橱窗 · 合约秒购 + ME 积分/代币点对点交割",
   "theme": "dark",
   "apiBaseUrl": "https://so.metaid.io",
   "lang": "zh",
@@ -27,19 +27,22 @@
         "totalSupply": 9560,
         "issuerName": "Avatar 兑换站",
         "cover": "",
+        "contract": {
+          "paymentType": "space",
+          "status": "active",
+          "listingOutpoint": "1e288800fdec1a5911a169e0cb499a3bc63e6083e5f035f5d552f73c601f2cf2:0",
+          "contractAddress": "1ContractAddressDemoXXXXXXXXXXXXXXXXX",
+          "sellerAddress": "1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za",
+          "priceSats": 22000,
+          "totalPriceSats": "22000",
+          "totalPriceSpaceDisplay": "22000",
+          "feeAddress": null,
+          "feeAmount": "0",
+          "highFee": false
+        },
         "prices": {
           "me": { "amountMilli": 15000 },
-          "fiat": { "currency": "CNY", "amountCents": 990 },
-          "tokens": [
-            {
-              "assetKey": "mrc20:4f92000000000000000000000000000000000000000000000000000000000001i0",
-              "standard": "mrc20",
-              "symbol": "METAID",
-              "decimals": 8,
-              "amountBase": "20000000000",
-              "amountDisplay": "200"
-            }
-          ]
+          "fiat": { "currency": "CNY", "amountCents": 990 }
         },
         "autoFulfillMe": true,
         "negotiable": false,
@@ -76,6 +79,41 @@
           "isOnline": true
         },
         "listedAt": 1795100000,
+        "confirmed": true
+      },
+      {
+        "itemPinId": "f5255da1fe98dda3f28051ebe646dc9060a905c13f35676eeb0c6fd08a0f47a8i0",
+        "collectionPinId": "c04dc62b95ad51a58d1e85497bfbe0e38fb9e7e66d4c9dc69f5c6f32ce17b4d2i0",
+        "collectionName": "pixel-sun",
+        "collectionDisplayTitle": "Pixel Sun 像素太阳",
+        "caVerified": false,
+        "itemName": "Pixel Sun #6734",
+        "itemNumber": 6734,
+        "totalSupply": 10000,
+        "issuerName": "PixelSun Studio",
+        "cover": "",
+        "contract": {
+          "paymentType": "ft",
+          "status": "active",
+          "listingOutpoint": "f5255da1fe98dda3f28051ebe646dc9060a905c13f35676eeb0c6fd08a0f47a8:0",
+          "contractAddress": "1ContractAddressDemoXXXXXXXXXXXXXXXXX",
+          "sellerAddress": "1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za",
+          "tokenCodeHash": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+          "tokenId": "b1b2c3d4b1b2c3d4b1b2c3d4b1b2c3d4b1b2c3d4",
+          "tokenSymbol": "MC",
+          "totalTokenAmount": "100000000",
+          "totalTokenDisplay": "100"
+        },
+        "prices": {},
+        "autoFulfillMe": false,
+        "negotiable": false,
+        "shopMetaAppPinId": "",
+        "seller": {
+          "globalMetaId": "idq1w8ye5psdkqrn6ugxxwvf5p4kkeuzufa6n9tt47",
+          "name": "小林的Twin",
+          "isOnline": true
+        },
+        "listedAt": 1795300000,
         "confirmed": true
       }
     ],

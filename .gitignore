@@ -103,6 +103,7 @@ tests/*
 !tests/commercePublishScript.test.mjs
 !tests/commerceBridgeRelay.test.ts
 !tests/commercePromoModal.test.tsx
+!tests/personalGoodsShopContractRail.test.mjs
 !tests/a2aApprovalUi.test.tsx
 !tests/friendInviteOverlayChain.test.mjs
 !tests/friendGuidanceIntent.test.ts
