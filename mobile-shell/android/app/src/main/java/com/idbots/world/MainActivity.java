@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NativeBackPlugin.class);
         registerPlugin(NativeCapabilitiesPlugin.class);
+        registerPlugin(JPushNativePlugin.class);
         super.onCreate(savedInstanceState);
         createNotificationChannels();
         appUpdateManager = new AppUpdateManager(this);

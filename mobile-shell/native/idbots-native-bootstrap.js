@@ -83,7 +83,10 @@
       lastModified: Date.now(),
     });
   };
-  const pushPlugin = () => window.Capacitor?.Plugins?.PushNotifications;
+  const configuredPushProvider = __IDBOTS_PUSH_PROVIDER_JSON__;
+  const pushPlugin = () => configuredPushProvider === 'jpush'
+    ? window.Capacitor?.Plugins?.NativePush
+    : window.Capacitor?.Plugins?.PushNotifications;
   const hasPush = () => typeof pushPlugin()?.register === 'function' && typeof pushPlugin()?.addListener === 'function';
   const addPluginListener = (plugin, eventName, listener) => {
     if (typeof plugin?.addListener !== 'function') return noop;
@@ -157,7 +160,7 @@
     appVersion,
     appVersionCode,
     bootstrap: Object.freeze({ phase: 'document-start', origin: remoteOrigin, platform }),
-    pushProvider: platform === 'ios' ? 'apns' : 'fcm',
+    pushProvider: __IDBOTS_PUSH_PROVIDER_JSON__,
     getCapabilities: () => ({
       camera: hasNativeMethod('pickPhoto'),
       photos: hasNativeMethod('pickPhoto'),

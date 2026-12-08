@@ -6,12 +6,13 @@ import { createContext, runInContext } from 'node:vm';
 
 const template = readFileSync(new URL('../native/idbots-native-bootstrap.js', import.meta.url), 'utf8');
 
-function bootstrap(origin, platform = 'android', remoteOrigin = 'https://staging.idbots.world') {
+function bootstrap(origin, platform = 'android', remoteOrigin = 'https://staging.idbots.world', pushProvider = null) {
   const script = template
     .replace('__IDBOTS_REMOTE_ORIGIN_JSON__', JSON.stringify(remoteOrigin))
     .replace('__IDBOTS_PLATFORM_JSON__', JSON.stringify(platform))
     .replace('__IDBOTS_APP_VERSION_JSON__', JSON.stringify('0.1.11'))
-    .replace('__IDBOTS_APP_VERSION_CODE_JSON__', '13');
+    .replace('__IDBOTS_APP_VERSION_CODE_JSON__', '13')
+    .replaceAll('__IDBOTS_PUSH_PROVIDER_JSON__', JSON.stringify(pushProvider ?? (platform === 'ios' ? 'apns' : 'fcm')));
   const listeners = new Map();
   const window = {
     location: {
@@ -99,6 +100,24 @@ test('push registration returns only the token and taps expose only a bounded ev
   window.listeners.get('pushNotificationActionPerformed')({ notification: { data: { eventId: `https://evil.example/${'x'.repeat(201)}` } } });
   assert.deepEqual(events, ['cowork:session-1:completed:1']);
   assert.equal(window.location.href, undefined);
+});
+
+test('a configured Android JPush build uses the NativePush plugin contract', async () => {
+  const window = bootstrap('https://staging.idbots.world', 'android', 'https://staging.idbots.world', 'jpush');
+  assert.equal(window.idbotsNative.pushProvider, 'jpush');
+  assert.equal(window.idbotsNative.getCapabilities().pushNotifications, false);
+  window.Capacitor.Plugins.NativePush = {
+    async checkPermissions() { return { receive: 'granted' }; },
+    async requestPermissions() { return { receive: 'granted' }; },
+    async register() { window.listeners.get('registration')({ value: 'jpush-registration-id' }); },
+    async addListener(eventName, callback) {
+      window.listeners.set(eventName, callback);
+      return { remove: async () => window.listeners.delete(eventName) };
+    },
+  };
+  assert.equal(window.idbotsNative.getCapabilities().pushNotifications, true);
+  assert.equal(await window.idbotsNative.getPushPermission(), 'granted');
+  assert.equal(await window.idbotsNative.registerForPush(), 'jpush-registration-id');
 });
 
 test('iOS reports its own platform and no Android back capability', async () => {
@@ -479,4 +498,10 @@ test('location capability proxies permission, fix coordinates, and settings when
     window.idbotsNative.getCurrentLocation(),
     (error) => error.code === 'NATIVE_FAILED',
   );
+});
+
+test('Android reports jpush only when the build injects a configured JPush provider', () => {
+  assert.equal(bootstrap('https://staging.idbots.world').idbotsNative.pushProvider, 'fcm');
+  const configured = bootstrap('https://staging.idbots.world', 'android', 'https://staging.idbots.world', 'jpush');
+  assert.equal(configured.idbotsNative.pushProvider, 'jpush');
 });
