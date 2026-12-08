@@ -68,6 +68,11 @@ export interface ControlPlaneConfig {
   /** Extra env passed to every tenant, from CP_TENANT_ENV_* (prefix stripped). */
   tenantEnv: Record<string, string>;
   smsMode: SmsMode;
+  desktopBindSms: {
+    enabled: boolean;
+    hourlyCap: number;
+    dailyCap: number;
+  };
   sms: {
     accessKeyId: string | null;
     accessKeySecret: string | null;
@@ -303,6 +308,20 @@ function parseEnvironment(env: NodeJS.ProcessEnv): DeploymentEnvironment {
   return raw;
 }
 
+function parseEnabledFlag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const raw = env[name]?.trim().toLowerCase();
+  if (raw === undefined || raw === '') {
+    return true;
+  }
+  if (raw === '1' || raw === 'true') {
+    return true;
+  }
+  if (raw === '0' || raw === 'false') {
+    return false;
+  }
+  throw new ConfigError(`${name} must be "1", "true", "0", or "false", got "${env[name]}"`);
+}
+
 function parseSmsMode(env: NodeJS.ProcessEnv): SmsMode {
   const raw = env.CP_SMS_MODE ?? 'aliyun';
   if (raw !== 'aliyun' && raw !== 'fake') {
@@ -435,6 +454,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     tenantCpus: parsePositiveInt(env, 'CP_TENANT_CPUS', 2),
     tenantEnv,
     smsMode,
+    desktopBindSms: {
+      enabled: parseEnabledFlag(env, 'CP_DESKTOP_BIND_SMS_ENABLED'),
+      hourlyCap: parsePositiveInt(env, 'CP_SMS_DESKTOP_BIND_HOURLY_CAP', 20),
+      dailyCap: parsePositiveInt(env, 'CP_SMS_DESKTOP_BIND_DAILY_CAP', 100),
+    },
     sms,
     fakeSmsNumbers,
     alertWebhook: env.CP_ALERT_WEBHOOK ?? null,

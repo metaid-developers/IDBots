@@ -301,7 +301,7 @@ export interface SmsSeed {
   phone: string;
   ip: string;
   now: number;
-  purpose?: 'login' | 'reverify';
+  purpose?: 'login' | 'reverify' | 'desktop_bind';
   attempts?: number;
   consumedAt?: number | null;
 }
