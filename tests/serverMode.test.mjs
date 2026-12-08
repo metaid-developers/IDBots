@@ -617,3 +617,12 @@ test('P0 cross-surface boundary: mobile exposes owner_update, hides Studio-only 
   assert.match(mainTs, /getBrowserTabsPrompt: async \(sessionId: string\): Promise<string \| null> => \{\s*if \(isServerMode\(\)\) return null;/);
 });
 
+
+
+test('server bootstrap seeds the cerebellum default through the serialized app_config writer; desktop never reaches that path', () => {
+  const bootstrapSteps = fs.readFileSync(path.join(srcMainDir, 'server', 'bootstrapSteps.ts'), 'utf8');
+  assert.match(bootstrapSteps, /applyServerCerebellumDefault\(current\)/);
+  assert.match(bootstrapSteps, /updateAppConfig\(\(current\) => \{[\s\S]*?applyServerCerebellumDefault\(current\)/);
+  assert.match(mainTs, /function startServerModeBootstrap\(\): ServerBootstrapRun \{[\s\S]*?createServerBootstrapStepExecutors/);
+  assert.match(mainTs, /if \(isServerMode\(\)\) \{[\s\S]*?serverBootstrapRun = startServerModeBootstrap\(\)/);
+});
