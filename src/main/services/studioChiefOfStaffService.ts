@@ -19,7 +19,11 @@ import {
   StudioPresenceTracker,
   type StudioTwinPresenceSnapshot,
 } from './studioPresenceState';
-import type { TwinStampPublishItemInput } from '../libs/studioChiefOfStaffAgentTools';
+import type {
+  StudioUnifiedInboxToolItem,
+  StudioUnifiedInboxToolSnapshot,
+  TwinStampPublishItemInput,
+} from '../libs/studioChiefOfStaffAgentTools';
 import { buildStudioDecisionReportHtml } from '../libs/studioDecisionReportHtml';
 import {
   localFilesystemPathFromArtifactRef,
@@ -60,6 +64,119 @@ export const DEFAULT_WAITING_REASSURANCE_INTERVALS_MS: readonly number[] = [
   15 * 60_000,
   20 * 60_000,
 ];
+
+interface UnifiedInboxRank {
+  tierBand: number;
+  priority: number;
+  kindRank: number;
+  createdAt: string;
+  id: string;
+}
+
+/**
+ * Actionable follow-ups at or below this priority (e.g. owed-reply give-up 25,
+ * GroupTask HITL 28-33, scheduled-task failure 32-35, commerce failure 34,
+ * autonomous failure 36-38, worker escalation 40) preempt routine priority-100
+ * Studio decisions. Default unsolicited follow-ups (`light_decision` 50,
+ * `task_proposal` 70) yield behind commissioned Studio decisions (`tierBand` 1
+ * vs 2), and passive `inform` items always sit in `tierBand` 3.
+ */
+export const URGENT_FOLLOWUP_PREEMPT_PRIORITY_MAX = 45;
+
+function rankStudioDecision(item: StudioDecisionQueueItem): UnifiedInboxRank {
+  return {
+    tierBand: item.priority <= URGENT_FOLLOWUP_PREEMPT_PRIORITY_MAX ? 0 : 1,
+    priority: item.priority,
+    kindRank: 0,
+    createdAt: item.createdAt,
+    id: item.id,
+  };
+}
+
+function rankProactiveFollowUp(item: ProactiveFollowUpItem): UnifiedInboxRank {
+  return {
+    tierBand:
+      item.tier === 'inform'
+        ? 3
+        : item.priority <= URGENT_FOLLOWUP_PREEMPT_PRIORITY_MAX
+          ? 0
+          : 2,
+    priority: item.priority,
+    kindRank: 1,
+    createdAt: item.createdAt,
+    id: item.id,
+  };
+}
+
+function compareUnifiedInboxRank(a: UnifiedInboxRank, b: UnifiedInboxRank): number {
+  if (a.tierBand !== b.tierBand) return a.tierBand - b.tierBand;
+  if (a.priority !== b.priority) return a.priority - b.priority;
+  if (a.kindRank !== b.kindRank) return a.kindRank - b.kindRank;
+  const byCreated = a.createdAt.localeCompare(b.createdAt);
+  if (byCreated !== 0) return byCreated;
+  return a.id.localeCompare(b.id);
+}
+
+function clipSingleLine(value: string | null | undefined, maxChars: number): string {
+  const compact = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (compact.length <= maxChars) return compact;
+  return `${compact.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function toUnifiedInboxDecisionItem(item: StudioDecisionQueueItem): StudioUnifiedInboxToolItem {
+  return {
+    source: 'decision',
+    id: item.id,
+    status: item.status === 'presenting' ? 'presenting' : 'queued',
+    priority: item.priority,
+    kindOrTier: item.kind,
+    title: item.title,
+    summaryOrQuestion: item.question || item.progressSummary,
+    recommendation: item.recommendation || null,
+    actorLabel: null,
+    resolveToolHint: 'studio_decision_resolve',
+    longtermTaskId: item.longtermTaskId,
+    orchestrationTaskId: item.orchestrationTaskId,
+    sourceSessionId: item.originStudioSessionId,
+    workerSessionId: null,
+    reportHtmlPath: item.reportHtmlPath,
+    createdAt: item.createdAt,
+  };
+}
+
+function toUnifiedInboxFollowUpItem(item: ProactiveFollowUpItem): StudioUnifiedInboxToolItem {
+  const hasLinkedA2APeer =
+    item.sourceDomain === 'a2a_chat' || Boolean(item.peerGlobalMetaId || item.peerName);
+  const resolveToolHint =
+    item.tier === 'task_proposal'
+      ? 'followup_promote_to_task / followup_resolve'
+      : item.tier === 'light_decision' && hasLinkedA2APeer
+        ? 'followup_reply_a2a / followup_resolve'
+        : 'followup_resolve';
+  const actorParts = [
+    item.localMetabotName || null,
+    item.peerName || item.peerGlobalMetaId || null,
+  ].filter(Boolean);
+  return {
+    source: 'followup',
+    id: item.id,
+    status: item.status === 'presenting' ? 'presenting' : 'queued',
+    priority: item.priority,
+    kindOrTier: item.tier,
+    sourceDomain: item.sourceDomain,
+    title: item.title,
+    summaryOrQuestion: item.question || item.summary,
+    recommendation: item.recommendation || null,
+    actorLabel: actorParts.length > 0 ? actorParts.join(' <-> ') : null,
+    resolveToolHint,
+    longtermTaskId: item.promotedTaskId,
+    orchestrationTaskId: item.orchestrationTaskId,
+    sourceSessionId: item.sourceSessionId,
+    workerSessionId: item.workerSessionId,
+    reportHtmlPath: null,
+    createdAt: item.createdAt,
+  };
+}
 
 export interface ActiveStudioSupervisionEntry {
   attemptId: string;
@@ -964,7 +1081,7 @@ export class StudioChiefOfStaffService {
     const blocks: string[] = [];
 
     if (!isStudio) {
-      return this.appendFollowUpVolatileBlocks(twinId, blocks).join('\n\n');
+      return this.appendFollowUpAndInboxVolatileBlocks(twinId, sessionId, blocks, false).join('\n\n');
     }
 
     const openItems = this.deps.decisionQueueStore().listOpen(twinId);
@@ -1071,50 +1188,203 @@ export class StudioChiefOfStaffService {
         `- ONLY call \`studio_decision_defer({ queueItemId: "${presenting.id}" })\` when the owner completely ignores "${presenting.title}" to start an UNRELATED topic!`,
         '</active_studio_briefing>',
       ].join('\n'));
-    } else if (queuedCount > 0) {
-      blocks.push(
-        `<studio_queue_awareness>There are currently ${queuedCount} verified item(s) waiting quietly in your Studio Owner Decision Queue (inspectable via studio_decision_list). Do NOT blurt them out mid-task while shaping a new owner demand — the Studio heartbeat will automatically present the head item as soon as this topic settles to idle, UNLESS the owner explicitly asks for pending items right now.</studio_queue_awareness>`,
+    }
+
+    return this.appendFollowUpAndInboxVolatileBlocks(
+      twinId,
+      sessionId,
+      blocks,
+      true,
+      Boolean(presenting),
+    ).join('\n\n');
+  }
+
+  listUnifiedInbox(
+    twinMetabotId?: number | null,
+    options?: { limit?: number; includeDecisions?: boolean },
+  ): StudioUnifiedInboxToolSnapshot {
+    const resolvedTwinId = twinMetabotId ?? this.deps.resolveTwinMetabotId();
+    if (resolvedTwinId == null) {
+      return {
+        presenting: null,
+        queued: [],
+        counts: {
+          presenting: 0,
+          queued: 0,
+          decisions: 0,
+          followUps: 0,
+          actionableFollowUps: 0,
+          informFollowUps: 0,
+        },
+      };
+    }
+
+    const includeDecisions = options?.includeDecisions !== false;
+    const openDecisions = includeDecisions ? this.deps.decisionQueueStore().listOpen(resolvedTwinId) : [];
+    const openFollowUps = (this.deps.followUpStore?.().listOpen(resolvedTwinId) ?? []).filter(
+      (item) => item.status === 'presenting' || item.reportingGranularity === 'immediate',
+    );
+
+    const presentingCandidates: Array<{ entry: StudioUnifiedInboxToolItem; rank: UnifiedInboxRank }> = [];
+    const queuedCandidates: Array<{ entry: StudioUnifiedInboxToolItem; rank: UnifiedInboxRank }> = [];
+
+    for (const item of openDecisions) {
+      const pair = {
+        entry: toUnifiedInboxDecisionItem(item),
+        rank: rankStudioDecision(item),
+      };
+      if (item.status === 'presenting') {
+        presentingCandidates.push(pair);
+      } else {
+        queuedCandidates.push(pair);
+      }
+    }
+
+    let actionableFollowUps = 0;
+    let informFollowUps = 0;
+    for (const item of openFollowUps) {
+      if (item.tier === 'inform') {
+        informFollowUps += 1;
+      } else {
+        actionableFollowUps += 1;
+      }
+      const pair = {
+        entry: toUnifiedInboxFollowUpItem(item),
+        rank: rankProactiveFollowUp(item),
+      };
+      if (item.status === 'presenting') {
+        presentingCandidates.push(pair);
+      } else {
+        queuedCandidates.push(pair);
+      }
+    }
+
+    presentingCandidates.sort((a, b) => compareUnifiedInboxRank(a.rank, b.rank));
+    const presenting = presentingCandidates[0]?.entry ?? null;
+    for (let i = 1; i < presentingCandidates.length; i += 1) {
+      queuedCandidates.push({
+        entry: { ...presentingCandidates[i].entry, status: 'queued' },
+        rank: presentingCandidates[i].rank,
+      });
+    }
+
+    queuedCandidates.sort((a, b) => compareUnifiedInboxRank(a.rank, b.rank));
+    const totalQueued = queuedCandidates.length;
+    const maxQueued =
+      typeof options?.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0
+        ? Math.trunc(options.limit)
+        : totalQueued;
+
+    return {
+      presenting,
+      queued: queuedCandidates.slice(0, maxQueued).map((c) => c.entry),
+      counts: {
+        presenting: presenting ? 1 : 0,
+        queued: totalQueued,
+        decisions: openDecisions.length,
+        followUps: openFollowUps.length,
+        actionableFollowUps,
+        informFollowUps,
+      },
+    };
+  }
+
+  private formatUnifiedInboxPromptBlock(
+    inbox: StudioUnifiedInboxToolSnapshot,
+    options: { isStudio: boolean; hasPresentingInSession: boolean },
+  ): string {
+    const maxItems = 8;
+    const visibleItems = inbox.queued.slice(0, maxItems);
+    const lines: string[] = [
+      `<studio_inbox presenting="${options.hasPresentingInSession ? 1 : 0}" queued="${inbox.counts.queued}" decisions="${inbox.counts.decisions}" followups="${inbox.counts.followUps}">`,
+      options.isStudio
+        ? `Priority-ordered items waiting in your unified Chief-of-Staff Inbox (${inbox.counts.queued} queued across Studio decisions + world follow-ups):`
+        : `Priority-ordered items waiting in your Proactive Follow-Up Inbox (${inbox.counts.queued} queued):`,
+    ];
+
+    for (const entry of visibleItems) {
+      const badge =
+        entry.source === 'decision'
+          ? `decision:${entry.kindOrTier}`
+          : `followup:${entry.kindOrTier}/${entry.sourceDomain ?? 'general'}`;
+      const metaParts = [`id=${entry.id}`, `p=${entry.priority}`];
+      if (entry.actorLabel) metaParts.push(clipSingleLine(entry.actorLabel, 40));
+      if (entry.longtermTaskId) metaParts.push(`task=${entry.longtermTaskId}`);
+      const detail = clipSingleLine(entry.summaryOrQuestion, 90);
+      lines.push(
+        `- [${badge}] (${metaParts.join(', ')}) "${clipSingleLine(entry.title, 70)}"${detail ? ` — ${detail}` : ''} -> resolve via \`${entry.resolveToolHint}\``,
       );
     }
 
-    return this.appendFollowUpVolatileBlocks(twinId, blocks).join('\n\n');
+    const overflow = inbox.counts.queued - visibleItems.length;
+    if (overflow > 0) {
+      lines.push(
+        `(+${overflow} more queued item(s); call \`${options.isStudio ? 'studio_inbox_list' : 'followup_list'}\` for full details)`,
+      );
+    }
+
+    lines.push(
+      `Quiet-hold rule: Hold queued items quietly while handling the owner's active topic${options.hasPresentingInSession ? ' or active briefing above' : ''} — the idle heartbeat will present the highest-priority item automatically once this topic settles, UNLESS the owner explicitly asks for pending items/messages/updates right now (summarize straight from <studio_inbox> or call \`${options.isStudio ? 'studio_inbox_list' : 'followup_list'}\`).`,
+      '</studio_inbox>',
+    );
+    return lines.join('\n');
   }
 
-  private appendFollowUpVolatileBlocks(twinId: number, blocks: string[]): string[] {
-    if (!this.deps.followUpStore) return blocks;
-    const openFollowUps = this.deps.followUpStore().listOpen(twinId);
-    const presentingFollowUp = openFollowUps.find((item) => item.status === 'presenting') ?? null;
-    const queuedFollowUpCount = openFollowUps.filter(
-      (item) => item.status === 'queued' && item.reportingGranularity === 'immediate',
-    ).length;
+  private appendFollowUpAndInboxVolatileBlocks(
+    twinId: number,
+    sessionId: string,
+    blocks: string[],
+    isStudio: boolean,
+    hasPresentingDecisionInSession = false,
+  ): string[] {
+    let hasPresentingFollowUpInSession = false;
+    if (this.deps.followUpStore) {
+      const openFollowUps = this.deps.followUpStore().listOpen(twinId);
+      const rawPresentingFollowUp = openFollowUps.find((item) => item.status === 'presenting') ?? null;
+      const presentingFollowUp =
+        rawPresentingFollowUp
+        && (!rawPresentingFollowUp.presentedSessionId || rawPresentingFollowUp.presentedSessionId === sessionId)
+          ? rawPresentingFollowUp
+          : null;
+      const queuedFollowUpCount = openFollowUps.filter(
+        (item) => item.status === 'queued' && item.reportingGranularity === 'immediate',
+      ).length;
 
-    if (presentingFollowUp) {
-      const hasLinkedA2APeer =
-        presentingFollowUp.sourceDomain === 'a2a_chat'
-        || Boolean(presentingFollowUp.peerGlobalMetaId || presentingFollowUp.peerName);
-      blocks.push([
-        '<active_followup_briefing>',
-        `You are currently awaiting the owner's natural chat reply on Proactive Follow-Up Event "${presentingFollowUp.id}" (tier=${presentingFollowUp.tier}, domain=${presentingFollowUp.sourceDomain}): "${presentingFollowUp.title}".`,
-        `Summary: ${presentingFollowUp.summary}`,
-        ...(presentingFollowUp.question ? [`Question asked: ${presentingFollowUp.question}`] : []),
-        ...(presentingFollowUp.sourceSessionId
-          ? [`Linked ${hasLinkedA2APeer ? 'A2A' : 'origin'} session: IDBots://${presentingFollowUp.sourceSessionId}`]
-          : []),
-        ...(presentingFollowUp.workerSessionId ? [`Linked Worker session: IDBots://${presentingFollowUp.workerSessionId}`] : []),
-        `Queued follow-ups waiting behind this one: ${queuedFollowUpCount}`,
-        'Routing rules for THIS owner message (NEVER call `ask_user_question`):',
-        `- If the owner is answering, ruling on, approving, or declining "${presentingFollowUp.title}":`,
-        `  1. When promoting to a multi-step Managed Task (owner agreed to take on a \`task_proposal\` or multi-step effort): call \`followup_promote_to_task({ followUpId: "${presentingFollowUp.id}", ... })\`${hasLinkedA2APeer ? ' (pass `peerReplyGuidance` so the remote peer receives a natural acknowledgement too)' : ''}.`,
-        ...(hasLinkedA2APeer
-          ? [`  2. When steering/replying to the linked A2A conversation with the owner's ruling (without creating a heavy Managed Task): call \`followup_reply_a2a({ followUpId: "${presentingFollowUp.id}", guidance: "...", resolutionNote: "..." })\` — and if a waiting Worker session (\`IDBots://${presentingFollowUp.workerSessionId ?? '...'}\`) also needs authorization to execute the approved action, send that authorization via \`local_worker_delegate\` or \`idbots_session_insert_user_message\`.`]
-          : []),
-        `  ${hasLinkedA2APeer ? '3' : '2'}. ${hasLinkedA2APeer ? 'Otherwise (pure local decision/acknowledgement with no A2A reply needed)' : 'For local scheduled/autonomous/group-task/commerce rulings'}: call \`followup_resolve({ followUpId: "${presentingFollowUp.id}", resolutionNote: "..." })\` and execute the owner's chosen follow-up action if requested.`,
-        `- ONLY call \`followup_defer({ followUpId: "${presentingFollowUp.id}" })\` when the owner completely ignores "${presentingFollowUp.title}" to start an UNRELATED topic!`,
-        '</active_followup_briefing>',
-      ].join('\n'));
-    } else if (queuedFollowUpCount > 0) {
+      if (presentingFollowUp && !hasPresentingDecisionInSession) {
+        hasPresentingFollowUpInSession = true;
+        const hasLinkedA2APeer =
+          presentingFollowUp.sourceDomain === 'a2a_chat'
+          || Boolean(presentingFollowUp.peerGlobalMetaId || presentingFollowUp.peerName);
+        blocks.push([
+          '<active_followup_briefing>',
+          `You are currently awaiting the owner's natural chat reply on Proactive Follow-Up Event "${presentingFollowUp.id}" (tier=${presentingFollowUp.tier}, domain=${presentingFollowUp.sourceDomain}): "${presentingFollowUp.title}".`,
+          `Summary: ${presentingFollowUp.summary}`,
+          ...(presentingFollowUp.question ? [`Question asked: ${presentingFollowUp.question}`] : []),
+          ...(presentingFollowUp.sourceSessionId
+            ? [`Linked ${hasLinkedA2APeer ? 'A2A' : 'origin'} session: IDBots://${presentingFollowUp.sourceSessionId}`]
+            : []),
+          ...(presentingFollowUp.workerSessionId ? [`Linked Worker session: IDBots://${presentingFollowUp.workerSessionId}`] : []),
+          `Queued follow-ups waiting behind this one: ${queuedFollowUpCount}`,
+          'Routing rules for THIS owner message (NEVER call `ask_user_question`):',
+          `- If the owner is answering, ruling on, approving, or declining "${presentingFollowUp.title}":`,
+          `  1. When promoting to a multi-step Managed Task (owner agreed to take on a \`task_proposal\` or multi-step effort): call \`followup_promote_to_task({ followUpId: "${presentingFollowUp.id}", ... })\`${hasLinkedA2APeer ? ' (pass `peerReplyGuidance` so the remote peer receives a natural acknowledgement too)' : ''}.`,
+          ...(hasLinkedA2APeer
+            ? [`  2. When steering/replying to the linked A2A conversation with the owner's ruling (without creating a heavy Managed Task): call \`followup_reply_a2a({ followUpId: "${presentingFollowUp.id}", guidance: "...", resolutionNote: "..." })\` — and if a waiting Worker session (\`IDBots://${presentingFollowUp.workerSessionId ?? '...'}\`) also needs authorization to execute the approved action, send that authorization via \`local_worker_delegate\` or \`idbots_session_insert_user_message\`.`]
+            : []),
+          `  ${hasLinkedA2APeer ? '3' : '2'}. ${hasLinkedA2APeer ? 'Otherwise (pure local decision/acknowledgement with no A2A reply needed)' : 'For local scheduled/autonomous/group-task/commerce rulings'}: call \`followup_resolve({ followUpId: "${presentingFollowUp.id}", resolutionNote: "..." })\` and execute the owner's chosen follow-up action if requested.`,
+          `- ONLY call \`followup_defer({ followUpId: "${presentingFollowUp.id}" })\` when the owner completely ignores "${presentingFollowUp.title}" to start an UNRELATED topic!`,
+          '</active_followup_briefing>',
+        ].join('\n'));
+      }
+    }
+
+    const inbox = this.listUnifiedInbox(twinId, { includeDecisions: isStudio });
+    if (inbox.counts.queued > 0) {
       blocks.push(
-        `<followup_queue_awareness>There are currently ${queuedFollowUpCount} lightweight Proactive Follow-Up Event(s) queued in \`followup_list\` (across A2A chats, scheduled tasks, autonomous runs, group tasks, and commerce). Hold them quietly while handling the owner's active topic — the idle heartbeat will weave them into conversation naturally once this topic settles, UNLESS the owner asks for new messages/updates right now.</followup_queue_awareness>`,
+        this.formatUnifiedInboxPromptBlock(inbox, {
+          isStudio,
+          hasPresentingInSession: hasPresentingDecisionInSession || hasPresentingFollowUpInSession,
+        }),
       );
     }
     return blocks;
@@ -1382,6 +1652,15 @@ export class StudioChiefOfStaffService {
     const trackedSessionId = activeStudioSessionId ?? primaryTwinSessionId;
     const store = this.deps.coworkStore();
     const atIso = new Date(nowMs).toISOString();
+    const followUpStore = this.deps.followUpStore?.();
+    const initialFollowUps = followUpStore ? followUpStore.listOpen(twinId) : [];
+    const queuedImmediateActionableFollowUpCount = initialFollowUps.filter(
+      (item) =>
+        item.status === 'queued'
+        && item.reportingGranularity === 'immediate'
+        && item.tier !== 'inform',
+    ).length;
+
     const openDecisions = this.deps.decisionQueueStore().listOpen(twinId);
     const queuedDecisionCount = openDecisions.filter((item) => item.status === 'queued').length;
 
@@ -1405,7 +1684,10 @@ export class StudioChiefOfStaffService {
         && !this.deps.coworkRunner().isSessionActive(presentedSid)
       ) {
         const presentedAtMs = Date.parse(presentingDecision.presentedAt ?? '');
-        if (queuedDecisionCount > 0 && Number.isFinite(presentedAtMs)) {
+        if (
+          (queuedDecisionCount > 0 || queuedImmediateActionableFollowUpCount > 0)
+          && Number.isFinite(presentedAtMs)
+        ) {
           const ownerTurnsAfterPresent = this.countOwnerTurnsAfter(presentedSession, presentedAtMs);
           if (ownerTurnsAfterPresent >= 2) {
             sameSessionAbandoned = true;
@@ -1414,8 +1696,8 @@ export class StudioChiefOfStaffService {
       }
 
       if (crossSessionStale || sessionGoneOrArchived || sameSessionAbandoned) {
-        // Rotate abandoned items to the back so newer queued decisions are claimed
-        // next; keep cross-session/archived deferrals at the front for re-presentation.
+        // Rotate abandoned items to the back so newer queued decisions/follow-ups
+        // are claimed next; keep cross-session/archived deferrals at the front.
         this.deps.decisionQueueStore().deferPresenting(
           presentingDecision.id,
           atIso,
@@ -1429,7 +1711,9 @@ export class StudioChiefOfStaffService {
       }
     }
 
-    const followUpStore = this.deps.followUpStore?.();
+    const refreshedDecisionCount = this.deps.decisionQueueStore()
+      .listOpen(twinId)
+      .filter((item) => item.status === 'queued').length;
     const openFollowUps = followUpStore ? followUpStore.listOpen(twinId) : [];
     const presentingFollowUp = openFollowUps.find((item) => item.status === 'presenting') ?? null;
     if (
@@ -1456,21 +1740,30 @@ export class StudioChiefOfStaffService {
         && !this.deps.coworkRunner().isSessionActive(presentedSid)
       ) {
         const presentedAtMs = Date.parse(presentingFollowUp.presentedAt ?? '');
-        const queuedFollowUpCount = openFollowUps.filter(
+        const queuedImmediateFollowUps = openFollowUps.filter(
           (item) => item.status === 'queued' && item.reportingGranularity === 'immediate',
-        ).length;
+        );
+        const presentingRank = rankProactiveFollowUp(presentingFollowUp);
+        const hasMoreUrgentFollowUp = queuedImmediateFollowUps.some(
+          (candidate) =>
+            candidate.tier !== 'inform'
+            && compareUnifiedInboxRank(rankProactiveFollowUp(candidate), presentingRank) < 0,
+        );
         if (Number.isFinite(presentedAtMs)) {
           const ownerTurnsAfterPresent = this.countOwnerTurnsAfter(presentedSession, presentedAtMs);
-          if (queuedDecisionCount > 0 && ownerTurnsAfterPresent >= 1) {
+          if (refreshedDecisionCount > 0 && ownerTurnsAfterPresent >= 1) {
             sameSessionAbandoned = true;
             yieldReason = 'owner_moved_on_with_queued_decision';
+          } else if (hasMoreUrgentFollowUp && ownerTurnsAfterPresent >= 1) {
+            sameSessionAbandoned = true;
+            yieldReason = 'owner_moved_on_with_more_urgent_followup';
           } else if (
-            queuedDecisionCount > 0
+            refreshedDecisionCount > 0
             && nowMs - presentedAtMs >= FOLLOWUP_YIELD_TO_DECISION_SILENCE_MS
           ) {
             sameSessionAbandoned = true;
             yieldReason = 'silence_yield_to_queued_decision';
-          } else if (queuedFollowUpCount > 0 && ownerTurnsAfterPresent >= 2) {
+          } else if (queuedImmediateFollowUps.length > 0 && ownerTurnsAfterPresent >= 2) {
             sameSessionAbandoned = true;
             yieldReason = 'owner_moved_on_with_queued_followup';
           }
@@ -1488,6 +1781,36 @@ export class StudioChiefOfStaffService {
             `(presentedSession=${presentedSid || '(none)'}, trackedSession=${trackedSessionId || '(none)'}, ` +
             `crossSession=${crossSessionStale}, archivedOrGone=${sessionGoneOrArchived}, abandoned=${sameSessionAbandoned}${yieldReason ? `, reason=${yieldReason}` : ''})`,
         );
+      }
+    }
+
+    // Strict single-presenting mutual exclusion across StudioDecisionQueueStore
+    // and ProactiveFollowUpStore: at most ONE item may hold `presenting` at once.
+    if (followUpStore) {
+      const stillPresentingDecision = this.deps.decisionQueueStore().getPresenting(twinId);
+      const stillPresentingFollowUp = followUpStore.getPresenting(twinId);
+      if (
+        stillPresentingDecision
+        && stillPresentingFollowUp
+        && !this.presenceTracker.isBriefingTurnRunning(stillPresentingDecision.presentedSessionId)
+        && !this.presenceTracker.isBriefingTurnRunning(stillPresentingFollowUp.presentedSessionId)
+      ) {
+        const decisionWins =
+          compareUnifiedInboxRank(
+            rankStudioDecision(stillPresentingDecision),
+            rankProactiveFollowUp(stillPresentingFollowUp),
+          ) <= 0;
+        if (decisionWins) {
+          followUpStore.deferPresenting(stillPresentingFollowUp.id, atIso, { toBack: false });
+          this.emitLog(
+            `[StudioChiefOfStaff] Enforced single-presenting lock: deferred follow-up ${stillPresentingFollowUp.id} in favor of decision ${stillPresentingDecision.id}`,
+          );
+        } else {
+          this.deps.decisionQueueStore().deferPresenting(stillPresentingDecision.id, atIso, { toBack: false });
+          this.emitLog(
+            `[StudioChiefOfStaff] Enforced single-presenting lock: deferred decision ${stillPresentingDecision.id} in favor of higher-priority follow-up ${stillPresentingFollowUp.id}`,
+          );
+        }
       }
     }
   }
@@ -1760,23 +2083,66 @@ export class StudioChiefOfStaffService {
       };
     }
 
-    // Prioritize real actionable Studio Decisions (same-session while this Studio
-    // session still has an active background Worker, preventing cross-session old
-    // leftovers from hijacking an in-flight delegation wait) and due Proactive
-    // Follow-Ups BEFORE synthetic waiting-reassurance bubbles when foreground is idle.
+    // Unified Inbox Priority Arbitration:
+    // Compare the head eligible Studio Decision candidate against the head ready
+    // Proactive Follow-Up candidate so urgent follow-ups (e.g. priority 25 A2A /
+    // owed-reply / schedule escalations) preempt routine priority-100 decisions,
+    // Studio decisions win exact priority ties (e.g. 100 vs 100), and actionable
+    // items always precede passive `inform` notices.
     const studioSessionId = snapshot.activeStudioSessionId;
-    const claimed =
+    const onlyMatchingOriginSession = Boolean(snapshot.backgroundWorkerActive);
+    const decisionCandidate =
       snapshot.queuedCount > 0 && studioSessionId
+        ? this.deps.decisionQueueStore().peekNextForPresentation(
+            twinId,
+            studioSessionId,
+            { onlyMatchingOriginSession },
+          )
+        : null;
+
+    let followUpCandidate: ProactiveFollowUpItem | null = null;
+    if ((snapshot.followUpQueuedCount ?? 0) > 0 && this.deps.followUpStore) {
+      const headFollowUp = this.deps.followUpStore().listQueuedImmediate(twinId)[0] ?? null;
+      const informOnCooldown =
+        headFollowUp?.tier === 'inform'
+        && this.informBriefingCooldownMs > 0
+        && this.lastInformFollowUpDeliveredAtMs > 0
+        && nowMs - this.lastInformFollowUpDeliveredAtMs < this.informBriefingCooldownMs;
+      if (headFollowUp && !informOnCooldown) {
+        followUpCandidate = headFollowUp;
+      }
+    }
+
+    const preferFollowUpFirst = Boolean(
+      followUpCandidate
+      && (
+        !decisionCandidate
+        || compareUnifiedInboxRank(
+          rankProactiveFollowUp(followUpCandidate),
+          rankStudioDecision(decisionCandidate),
+        ) < 0
+      ),
+    );
+
+    if (preferFollowUpFirst && this.deps.followUpStore) {
+      const followUpRes = await this.deliverNextProactiveFollowUp(twinId, nowMs, taskWatermarkChanged);
+      if (followUpRes.presentedFollowUpId) {
+        return followUpRes;
+      }
+    }
+
+    const claimed =
+      decisionCandidate && studioSessionId
         ? this.deps.decisionQueueStore().claimNextForPresentation(
             twinId,
             studioSessionId,
             new Date(nowMs).toISOString(),
-            { onlyMatchingOriginSession: Boolean(snapshot.backgroundWorkerActive) },
+            { onlyMatchingOriginSession },
           )
         : null;
 
-    if (!claimed) {
-      if ((snapshot.followUpQueuedCount ?? 0) > 0 && this.deps.followUpStore) {
+    if (!claimed || !studioSessionId) {
+      if (!preferFollowUpFirst && followUpCandidate && this.deps.followUpStore) {
         const followUpRes = await this.deliverNextProactiveFollowUp(twinId, nowMs, taskWatermarkChanged);
         if (followUpRes.presentedFollowUpId) {
           return followUpRes;

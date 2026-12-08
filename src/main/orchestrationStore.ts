@@ -77,6 +77,26 @@ export interface OrchestrationAttempt {
   finishedAt: string | null;
 }
 
+export interface OrchestrationActiveDelegationSnapshot {
+  stepId: string;
+  taskId: string;
+  title: string;
+  stepStatus: OrchestrationStepStatus;
+  taskStatus: OrchestrationTaskStatus;
+  origin: OrchestrationTaskOrigin;
+  sourceSessionId: string | null;
+  longtermTaskId: string | null;
+  longtermSubtaskId: string | null;
+  assigneeMetabotId: number | null;
+  attemptId: string | null;
+  attemptStatus: OrchestrationAttemptStatus | null;
+  workerMetabotId: number | null;
+  workerSessionId: string | null;
+  queuedAt: string | null;
+  startedAt: string | null;
+  updatedAt: string;
+}
+
 export interface CreateOrchestrationTaskInput {
   ownerIntent: string;
   enrichedGoal?: string | null;
@@ -912,6 +932,93 @@ export class OrchestrationStore {
     const row = this.getOne<{ count: number }>(`SELECT COUNT(*) AS count FROM orchestration_steps
       WHERE assignee_metabot_id = ? AND status IN ('ready','queued','running','waiting_input')`, [metabotId]);
     return Number(row?.count ?? 0);
+  }
+
+  /**
+   * Compact machine-wide snapshot of open orchestration steps + active attempts
+   * across ALL source sessions (Studio, BotWorks, IM, A2A, standalone quick
+   * delegations). Used by the panoramic `<active_tasks_radar>` so standalone
+   * `local_worker_delegate` dispatches and cross-session delegations are never
+   * invisible to Twin Bot.
+   */
+  listActiveDelegationsSnapshot(limit = 20): OrchestrationActiveDelegationSnapshot[] {
+    const capped = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const rows = this.getAll<Row>(
+      `SELECT
+         s.id AS step_id,
+         s.task_id AS task_id,
+         s.title AS step_title,
+         s.status AS step_status,
+         s.assignee_metabot_id AS assignee_metabot_id,
+         s.updated_at AS step_updated_at,
+         t.owner_intent AS owner_intent,
+         t.status AS task_status,
+         t.origin AS task_origin,
+         t.source_session_id AS source_session_id,
+         t.longterm_task_id AS longterm_task_id,
+         t.longterm_subtask_id AS longterm_subtask_id,
+         a.id AS attempt_id,
+         a.status AS attempt_status,
+         a.worker_metabot_id AS worker_metabot_id,
+         a.worker_session_id AS worker_session_id,
+         a.queued_at AS attempt_queued_at,
+         a.started_at AS attempt_started_at
+       FROM orchestration_steps s
+       INNER JOIN orchestration_tasks t ON t.id = s.task_id
+       LEFT JOIN orchestration_attempts a ON a.id = s.active_attempt_id
+       WHERE s.status IN ('ready', 'queued', 'running', 'waiting_input')
+         AND t.status NOT IN ('completed', 'failed', 'cancelled')
+       ORDER BY
+         CASE s.status
+           WHEN 'running' THEN 0
+           WHEN 'waiting_input' THEN 1
+           WHEN 'queued' THEN 2
+           ELSE 3
+         END ASC,
+         s.updated_at DESC
+       LIMIT ?`,
+      [capped],
+    );
+    return rows.map((row) => {
+      const stepStatusRaw = String(row.step_status ?? '');
+      const stepStatus: OrchestrationStepStatus =
+        stepStatusRaw in STEP_TRANSITIONS ? (stepStatusRaw as OrchestrationStepStatus) : 'ready';
+      const taskStatusRaw = String(row.task_status ?? '');
+      const taskStatus: OrchestrationTaskStatus =
+        taskStatusRaw in TASK_TRANSITIONS ? (taskStatusRaw as OrchestrationTaskStatus) : 'running';
+      const attemptStatusRaw = row.attempt_status == null ? null : String(row.attempt_status);
+      const attemptStatus: OrchestrationAttemptStatus | null =
+        attemptStatusRaw == null
+          ? null
+          : attemptStatusRaw === 'timed_out' ||
+              attemptStatusRaw === 'completed' ||
+              attemptStatusRaw === 'failed' ||
+              attemptStatusRaw === 'cancelled' ||
+              attemptStatusRaw === 'running'
+            ? attemptStatusRaw
+            : 'queued';
+      const stepTitle = String(row.step_title ?? '').trim();
+      const ownerIntent = String(row.owner_intent ?? '').trim();
+      return {
+        stepId: String(row.step_id),
+        taskId: String(row.task_id),
+        title: stepTitle || ownerIntent || 'Delegated work',
+        stepStatus,
+        taskStatus,
+        origin: row.task_origin === 'twin_delegate' ? 'twin_delegate' : 'owner',
+        sourceSessionId: row.source_session_id == null ? null : String(row.source_session_id),
+        longtermTaskId: row.longterm_task_id == null ? null : String(row.longterm_task_id),
+        longtermSubtaskId: row.longterm_subtask_id == null ? null : String(row.longterm_subtask_id),
+        assigneeMetabotId: row.assignee_metabot_id == null ? null : Number(row.assignee_metabot_id),
+        attemptId: row.attempt_id == null ? null : String(row.attempt_id),
+        attemptStatus,
+        workerMetabotId: row.worker_metabot_id == null ? null : Number(row.worker_metabot_id),
+        workerSessionId: row.worker_session_id == null ? null : String(row.worker_session_id),
+        queuedAt: row.attempt_queued_at == null ? null : String(row.attempt_queued_at),
+        startedAt: row.attempt_started_at == null ? null : String(row.attempt_started_at),
+        updatedAt: String(row.step_updated_at ?? ''),
+      };
+    });
   }
 
   cancelTaskCascade(taskId: string): OrchestrationTask {

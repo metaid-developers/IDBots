@@ -477,23 +477,11 @@ export class StudioDecisionQueueStore {
     return cancelled;
   }
 
-  claimNextForPresentation(
+  private queryNextQueuedCandidate(
     twinMetabotId: number,
-    presentedSessionId: string,
-    atIso: string = nowIso(),
+    targetSessionId: string,
     options?: { onlyMatchingOriginSession?: boolean },
   ): StudioDecisionQueueItem | null {
-    const targetSessionId = asString(presentedSessionId);
-    const activePresenting = this.getPresenting(twinMetabotId);
-    if (activePresenting) {
-      const presentedInSession = asString(activePresenting.presentedSessionId);
-      if (!targetSessionId || !presentedInSession || presentedInSession === targetSessionId) {
-        return null;
-      }
-      // Cross-session stale lock: defer the older session's presenting item
-      // back to `'queued'` so the current active Studio session can proceed.
-      this.deferPresenting(activePresenting.id, atIso);
-    }
     const nextRows = targetSessionId
       ? options?.onlyMatchingOriginSession
         ? this.queryAll(
@@ -523,8 +511,51 @@ export class StudioDecisionQueueStore {
             LIMIT 1`,
           [twinMetabotId],
         );
-    if (!nextRows[0]) return null;
-    const next = this.mapRow(nextRows[0]);
+    return nextRows[0] ? this.mapRow(nextRows[0]) : null;
+  }
+
+  peekNextForPresentation(
+    twinMetabotId: number,
+    presentedSessionId: string,
+    options?: { onlyMatchingOriginSession?: boolean },
+  ): StudioDecisionQueueItem | null {
+    const targetSessionId = asString(presentedSessionId);
+    const activePresenting = this.getPresenting(twinMetabotId);
+    if (activePresenting) {
+      const presentedInSession = asString(activePresenting.presentedSessionId);
+      if (!targetSessionId || !presentedInSession || presentedInSession === targetSessionId) {
+        return null;
+      }
+      if (
+        !options?.onlyMatchingOriginSession
+        || !activePresenting.originStudioSessionId
+        || activePresenting.originStudioSessionId === targetSessionId
+      ) {
+        return activePresenting;
+      }
+    }
+    return this.queryNextQueuedCandidate(twinMetabotId, targetSessionId, options);
+  }
+
+  claimNextForPresentation(
+    twinMetabotId: number,
+    presentedSessionId: string,
+    atIso: string = nowIso(),
+    options?: { onlyMatchingOriginSession?: boolean },
+  ): StudioDecisionQueueItem | null {
+    const targetSessionId = asString(presentedSessionId);
+    const activePresenting = this.getPresenting(twinMetabotId);
+    if (activePresenting) {
+      const presentedInSession = asString(activePresenting.presentedSessionId);
+      if (!targetSessionId || !presentedInSession || presentedInSession === targetSessionId) {
+        return null;
+      }
+      // Cross-session stale lock: defer the older session's presenting item
+      // back to `'queued'` so the current active Studio session can proceed.
+      this.deferPresenting(activePresenting.id, atIso);
+    }
+    const next = this.queryNextQueuedCandidate(twinMetabotId, targetSessionId, options);
+    if (!next) return null;
     this.db.run(
       `UPDATE studio_decision_queue
           SET status = 'presenting',

@@ -6,6 +6,8 @@ official: true
 
 # 定时任务 Skill
 
+> **首选原生工具（Studio / Twin / Worker 会话）**：当当前会话工具集中已挂载原生 `scheduled_task_create`、`scheduled_task_list`、`scheduled_task_update`、`scheduled_task_toggle`、`scheduled_task_run`、`scheduled_task_runs`、`scheduled_task_delete` 工具时，**直接调用这些原生工具**即可（Twin 可通过 `metabotId` 为自己或任意本地 Worker Bot 创建/管理定时任务），**严禁**在 Studio 会话里用 `cat > /tmp/...` 或 `curl` 调脚本。下方 Bash 脚本仅保留给未挂载原生工具的纯命令行兼容场景。
+
 ## 使用场景
 
 当用户想要：

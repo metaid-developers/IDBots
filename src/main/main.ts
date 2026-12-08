@@ -104,7 +104,9 @@ import type { TaskIntentAssessment } from './cerebellum/taskIntentRubric';
 import {
   computeActiveTaskWatermark,
   formatActiveTasksRadarPromptBlock,
+  formatRadarScheduleSummary,
   WorkerLivenessPulseTracker,
+  type PanoramicTaskRadarSlices,
 } from './services/taskHeartbeatRadar';
 import {
   CEREBELLUM_SKILL_SHORTLIST_MIN_POOL,
@@ -9491,6 +9493,12 @@ const getCoworkRunner = () => {
           if (!twin) return [];
           return getStudioDecisionQueueStore().listOpen(twin.id);
         },
+        listInbox: (_sid, options) => {
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          return getStudioChiefOfStaffService().listUnifiedInbox(twin?.id ?? null, {
+            limit: options?.limit,
+          });
+        },
         resolveDecision: (sid, queueItemId, resolutionNote) => {
           const resolved = getStudioDecisionQueueStore().resolve(queueItemId, resolutionNote);
           if (!resolved) return { ok: false, error: 'QUEUE_ITEM_NOT_FOUND' };
@@ -9846,7 +9854,11 @@ const getCoworkRunner = () => {
         const bot = metabotId != null ? getMetabotStore().getMetabotById(metabotId) : null;
         if (!bot || !bot.enabled || bot.metabot_type !== 'twin') return '';
         const radarEntries = getLongTermTaskStore().listActiveTasksCompact(18);
-        return formatActiveTasksRadarPromptBlock(radarEntries, { currentSessionId: sid });
+        const panoramic = collectPanoramicTaskRadarSlices();
+        return formatActiveTasksRadarPromptBlock(radarEntries, {
+          currentSessionId: sid,
+          ...panoramic,
+        });
       },
       // MetaTask (chain-side quadrant four): participation tools — claim with
       // replay guard, #8/#9-disciplined verify drafts, publish invariants.
@@ -9903,6 +9915,389 @@ const getCoworkRunner = () => {
           }
           getScheduler().reschedule();
           return { id: task.id, name: task.name, nextRunAtMs: task.state.nextRunAtMs };
+        },
+      },
+      nativeScheduledTaskTools: {
+        isStudioSession: (sid) => getStudioChiefOfStaffService().isStudioOwnerSession(sid),
+        listLocalBots: () =>
+          getMetabotStore()
+            .listMetabots()
+            .map((bot) => ({
+              id: bot.id,
+              botName: bot.name?.trim() || `MetaBot#${bot.id}`,
+              role: bot.metabot_type === 'twin' ? ('twin' as const) : ('worker' as const),
+              enabled: Boolean(bot.enabled),
+            })),
+        resolveSessionMetabotId: (sid) => {
+          const sess = getCoworkStore().getSession(sid);
+          return sess?.metabotId ?? getCoworkStore().getMetabotIdForSession(sid) ?? null;
+        },
+        listTasks: (filter) => {
+          const store = getScheduledTaskStore();
+          const activeIds = new Set(getScheduler().getActiveTaskIds());
+          const botsById = new Map(
+            getMetabotStore()
+              .listMetabots()
+              .map((bot) => [bot.id, bot] as const),
+          );
+          return store
+            .listTasks()
+            .filter((task) => {
+              if (filter?.metabotId !== undefined && task.metabotId !== filter.metabotId) return false;
+              if (filter?.enabledOnly && !task.enabled) return false;
+              return true;
+            })
+            .map((task) => {
+              const bot = task.metabotId != null ? botsById.get(task.metabotId) : undefined;
+              return {
+                id: task.id,
+                taskTitle: task.name,
+                description: task.description,
+                enabled: task.enabled,
+                metabotId: task.metabotId,
+                botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+                botRole: bot ? (bot.metabot_type === 'twin' ? ('twin' as const) : ('worker' as const)) : null,
+                schedule: task.schedule,
+                sessionMode: task.sessionMode,
+                targetSessionId: task.targetSessionId,
+                seriesSessionId: task.seriesSessionId,
+                workingDirectory: task.workingDirectory,
+                memoryAccess: task.memoryAccess,
+                expiresAt: task.expiresAt,
+                origin: task.origin,
+                originSessionId: task.originSessionId,
+                originContext: task.originContext,
+                exitCondition: task.exitCondition,
+                maxFires: task.maxFires,
+                fireCount: task.fireCount,
+                isCurrentlyRunning: activeIds.has(task.id) || task.state.runningAtMs != null,
+                prompt: task.prompt,
+                state: { ...task.state },
+                createdAt: task.createdAt,
+                updatedAt: task.updatedAt,
+              };
+            });
+        },
+        getTask: (taskId) => {
+          const task = getScheduledTaskStore().getTask(taskId);
+          if (!task) return null;
+          const activeIds = new Set(getScheduler().getActiveTaskIds());
+          const bot = task.metabotId != null ? getMetabotStore().getMetabotById(task.metabotId) : null;
+          return {
+            id: task.id,
+            taskTitle: task.name,
+            description: task.description,
+            enabled: task.enabled,
+            metabotId: task.metabotId,
+            botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+            botRole: bot ? (bot.metabot_type === 'twin' ? ('twin' as const) : ('worker' as const)) : null,
+            schedule: task.schedule,
+            sessionMode: task.sessionMode,
+            targetSessionId: task.targetSessionId,
+            seriesSessionId: task.seriesSessionId,
+            workingDirectory: task.workingDirectory,
+            memoryAccess: task.memoryAccess,
+            expiresAt: task.expiresAt,
+            origin: task.origin,
+            originSessionId: task.originSessionId,
+            originContext: task.originContext,
+            exitCondition: task.exitCondition,
+            maxFires: task.maxFires,
+            fireCount: task.fireCount,
+            isCurrentlyRunning: activeIds.has(task.id) || task.state.runningAtMs != null,
+            prompt: task.prompt,
+            state: { ...task.state },
+            createdAt: task.createdAt,
+            updatedAt: task.updatedAt,
+          };
+        },
+        createTask: (input) => {
+          const store = getScheduledTaskStore();
+          const coworkConfig = getCoworkStore().getConfig();
+          const defaultRoot = coworkConfig.workingDirectory?.trim() || path.join(app.getPath('userData'), 'orchestration-workspace');
+          let workingDirectory: string;
+          if (input.workingDirectory?.trim()) {
+            workingDirectory = resolveExistingTaskWorkingDirectory(input.workingDirectory);
+          } else if (isWorkspaceMetabotId(input.metabotId)) {
+            workingDirectory = resolveBotWorkspaceCwd(defaultRoot, input.metabotId);
+            fs.mkdirSync(workingDirectory, { recursive: true });
+          } else {
+            fs.mkdirSync(defaultRoot, { recursive: true });
+            workingDirectory = resolveExistingTaskWorkingDirectory(defaultRoot);
+          }
+          if (input.targetSessionId) {
+            const boundSession = getCoworkStore().getSession(input.targetSessionId);
+            if (boundSession && boundSession.metabotId != null && boundSession.metabotId !== input.metabotId) {
+              throw new Error(
+                `Target session ${input.targetSessionId} belongs to MetaBot #${boundSession.metabotId}, not #${input.metabotId}.`,
+              );
+            }
+          }
+          const isStudio = getStudioChiefOfStaffService().isStudioOwnerSession(input.callerSessionId);
+          const created = store.createTask({
+            name: input.taskTitle,
+            description: input.description,
+            schedule: input.schedule,
+            prompt: input.prompt,
+            workingDirectory,
+            systemPrompt: '',
+            executionMode: 'auto',
+            metabotId: input.metabotId,
+            targetSessionId: input.targetSessionId ?? null,
+            sessionMode: input.sessionMode ?? 'series',
+            memoryAccess: input.memoryAccess ?? 'none',
+            expiresAt: input.expiresAt ?? null,
+            notifyPlatforms: [],
+            enabled: true,
+            origin: 'agent',
+            originSessionId: input.callerSessionId,
+            originContext: isStudio ? 'studio' : 'cowork',
+            exitCondition: input.exitCondition ?? null,
+            maxFires: input.schedule.type === 'at' ? null : (input.maxFires ?? DEFAULT_AGENT_MAX_FIRES),
+          });
+          if (created.state.nextRunAtMs == null) {
+            store.deleteTask(created.id);
+            throw new Error('The schedule never fires (past datetime or unparsable cron expression) — fix the schedule and retry.');
+          }
+          getScheduler().reschedule();
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state });
+          const bot = created.metabotId != null ? getMetabotStore().getMetabotById(created.metabotId) : null;
+          return {
+            id: created.id,
+            taskTitle: created.name,
+            description: created.description,
+            enabled: created.enabled,
+            metabotId: created.metabotId,
+            botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+            botRole: bot ? (bot.metabot_type === 'twin' ? ('twin' as const) : ('worker' as const)) : null,
+            schedule: created.schedule,
+            sessionMode: created.sessionMode,
+            targetSessionId: created.targetSessionId,
+            seriesSessionId: created.seriesSessionId,
+            workingDirectory: created.workingDirectory,
+            memoryAccess: created.memoryAccess,
+            expiresAt: created.expiresAt,
+            origin: created.origin,
+            originSessionId: created.originSessionId,
+            originContext: created.originContext,
+            exitCondition: created.exitCondition,
+            maxFires: created.maxFires,
+            fireCount: created.fireCount,
+            isCurrentlyRunning: false,
+            prompt: created.prompt,
+            state: { ...created.state },
+            createdAt: created.createdAt,
+            updatedAt: created.updatedAt,
+          };
+        },
+        updateTask: (input) => {
+          const store = getScheduledTaskStore();
+          const existing = store.getTask(input.taskId);
+          if (!existing) {
+            throw new Error(`Scheduled task not found: ${input.taskId}`);
+          }
+          let workingDirectory: string | undefined;
+          if (input.workingDirectory !== undefined && input.workingDirectory.trim()) {
+            workingDirectory = resolveExistingTaskWorkingDirectory(input.workingDirectory);
+          } else if (input.metabotId !== undefined && input.metabotId !== existing.metabotId && isWorkspaceMetabotId(input.metabotId)) {
+            const coworkConfig = getCoworkStore().getConfig();
+            const defaultRoot = coworkConfig.workingDirectory?.trim() || path.join(app.getPath('userData'), 'orchestration-workspace');
+            workingDirectory = resolveBotWorkspaceCwd(defaultRoot, input.metabotId);
+            fs.mkdirSync(workingDirectory, { recursive: true });
+          }
+          const nextSchedule = input.schedule ?? existing.schedule;
+          const nextEnabled = input.enabled ?? existing.enabled;
+          if (input.schedule !== undefined && nextEnabled) {
+            const probeNext = store.calculateNextRunTime(nextSchedule, existing.state.lastRunAtMs);
+            if (probeNext == null) {
+              throw new Error('Updated schedule never fires (past datetime or unparsable cron expression).');
+            }
+          }
+          const updated = store.updateTask(input.taskId, {
+            ...(input.taskTitle !== undefined ? { name: input.taskTitle } : {}),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
+            ...(workingDirectory !== undefined ? { workingDirectory } : {}),
+            ...(input.metabotId !== undefined ? { metabotId: input.metabotId } : {}),
+            ...(input.sessionMode !== undefined ? { sessionMode: input.sessionMode } : {}),
+            ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
+            ...(input.memoryAccess !== undefined ? { memoryAccess: input.memoryAccess } : {}),
+            ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+            ...(input.exitCondition !== undefined ? { exitCondition: input.exitCondition } : {}),
+            ...(input.maxFires !== undefined ? { maxFires: input.maxFires } : {}),
+            ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          });
+          if (!updated) {
+            throw new Error(`Failed to update scheduled task: ${input.taskId}`);
+          }
+          getScheduler().reschedule();
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state });
+          const activeIds = new Set(getScheduler().getActiveTaskIds());
+          const bot = updated.metabotId != null ? getMetabotStore().getMetabotById(updated.metabotId) : null;
+          return {
+            id: updated.id,
+            taskTitle: updated.name,
+            description: updated.description,
+            enabled: updated.enabled,
+            metabotId: updated.metabotId,
+            botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+            botRole: bot ? (bot.metabot_type === 'twin' ? ('twin' as const) : ('worker' as const)) : null,
+            schedule: updated.schedule,
+            sessionMode: updated.sessionMode,
+            targetSessionId: updated.targetSessionId,
+            seriesSessionId: updated.seriesSessionId,
+            workingDirectory: updated.workingDirectory,
+            memoryAccess: updated.memoryAccess,
+            expiresAt: updated.expiresAt,
+            origin: updated.origin,
+            originSessionId: updated.originSessionId,
+            originContext: updated.originContext,
+            exitCondition: updated.exitCondition,
+            maxFires: updated.maxFires,
+            fireCount: updated.fireCount,
+            isCurrentlyRunning: activeIds.has(updated.id) || updated.state.runningAtMs != null,
+            prompt: updated.prompt,
+            state: { ...updated.state },
+            createdAt: updated.createdAt,
+            updatedAt: updated.updatedAt,
+          };
+        },
+        toggleTask: (taskId, enabled) => {
+          const { task, warning } = getScheduledTaskStore().toggleTask(taskId, enabled);
+          if (!task) {
+            throw new Error(`Scheduled task not found: ${taskId}`);
+          }
+          getScheduler().reschedule();
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state });
+          const activeIds = new Set(getScheduler().getActiveTaskIds());
+          const bot = task.metabotId != null ? getMetabotStore().getMetabotById(task.metabotId) : null;
+          return {
+            warning,
+            task: {
+              id: task.id,
+              taskTitle: task.name,
+              description: task.description,
+              enabled: task.enabled,
+              metabotId: task.metabotId,
+              botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+              botRole: bot ? (bot.metabot_type === 'twin' ? ('twin' as const) : ('worker' as const)) : null,
+              schedule: task.schedule,
+              sessionMode: task.sessionMode,
+              targetSessionId: task.targetSessionId,
+              seriesSessionId: task.seriesSessionId,
+              workingDirectory: task.workingDirectory,
+              memoryAccess: task.memoryAccess,
+              expiresAt: task.expiresAt,
+              origin: task.origin,
+              originSessionId: task.originSessionId,
+              originContext: task.originContext,
+              exitCondition: task.exitCondition,
+              maxFires: task.maxFires,
+              fireCount: task.fireCount,
+              isCurrentlyRunning: activeIds.has(task.id) || task.state.runningAtMs != null,
+              prompt: task.prompt,
+              state: { ...task.state },
+              createdAt: task.createdAt,
+              updatedAt: task.updatedAt,
+            },
+          };
+        },
+        deleteTask: (taskId) => {
+          const store = getScheduledTaskStore();
+          const existing = store.getTask(taskId);
+          if (!existing) {
+            throw new Error(`Scheduled task not found: ${taskId}`);
+          }
+          getScheduler().stopTask(taskId);
+          store.deleteTask(taskId);
+          getScheduler().reschedule();
+          return { deletedTaskId: taskId, taskTitle: existing.name };
+        },
+        runTaskNow: (taskId) => {
+          const existing = getScheduledTaskStore().getTask(taskId);
+          if (!existing) {
+            throw new Error(`Scheduled task not found: ${taskId}`);
+          }
+          if (getScheduler().getActiveTaskIds().includes(taskId)) {
+            return {
+              taskId,
+              taskTitle: existing.name,
+              metabotId: existing.metabotId,
+              status: 'already_running' as const,
+            };
+          }
+          getScheduler()
+            .runManually(taskId)
+            .catch((err) => {
+              console.error(`[scheduled_task_run] Manual run failed for ${taskId}:`, err);
+            });
+          return {
+            taskId,
+            taskTitle: existing.name,
+            metabotId: existing.metabotId,
+            status: 'triggered' as const,
+          };
+        },
+        stopTask: (taskId) => {
+          const stopped = getScheduler().stopTask(taskId);
+          return { taskId, stopped };
+        },
+        listRuns: (filter) => {
+          const store = getScheduledTaskStore();
+          const tasksById = new Map(store.listTasks().map((t) => [t.id, t] as const));
+          const botsById = new Map(
+            getMetabotStore()
+              .listMetabots()
+              .map((b) => [b.id, b] as const),
+          );
+          const cap = Math.max(1, Math.min(50, filter.limit ?? 20));
+          if (filter.taskId) {
+            const task = tasksById.get(filter.taskId);
+            const bot = task?.metabotId != null ? botsById.get(task.metabotId) : undefined;
+            return store.listRuns(filter.taskId, cap).map((r) => ({
+              id: r.id,
+              taskId: r.taskId,
+              taskTitle: task?.name ?? '',
+              metabotId: task?.metabotId ?? null,
+              botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+              sessionId: r.sessionId,
+              status: r.status,
+              startedAt: r.startedAt,
+              finishedAt: r.finishedAt,
+              durationMs: r.durationMs,
+              error: r.error,
+              trigger: r.trigger,
+              skipReason: r.skipReason,
+            }));
+          }
+          const raw = store.listAllRuns(filter.metabotId != null ? Math.min(200, cap * 4) : cap);
+          const filtered = raw
+            .filter((r) => {
+              if (filter.metabotId == null) return true;
+              const task = tasksById.get(r.taskId);
+              return task?.metabotId === filter.metabotId;
+            })
+            .slice(0, cap);
+          return filtered.map((r) => {
+            const task = tasksById.get(r.taskId);
+            const bot = task?.metabotId != null ? botsById.get(task.metabotId) : undefined;
+            return {
+              id: r.id,
+              taskId: r.taskId,
+              taskTitle: r.taskName || task?.name || '',
+              metabotId: task?.metabotId ?? null,
+              botName: bot ? (bot.name?.trim() || `MetaBot#${bot.id}`) : null,
+              sessionId: r.sessionId,
+              status: r.status,
+              startedAt: r.startedAt,
+              finishedAt: r.finishedAt,
+              durationMs: r.durationMs,
+              error: r.error,
+              trigger: r.trigger,
+              skipReason: r.skipReason,
+            };
+          });
         },
       },
       // upload_file tool backend. Delegates to the shared uploadMetaFile()
@@ -12438,6 +12833,155 @@ const getGroupTaskStore = () => {
   return groupTaskStore;
 };
 
+const MAX_DELEGATION_RADAR_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_RECENT_SCHED_ISSUE_AGE_MS = 48 * 60 * 60 * 1000;
+
+function collectPanoramicTaskRadarSlices(nowMs = Date.now()): PanoramicTaskRadarSlices {
+  const botsById = new Map(
+    getMetabotStore()
+      .listMetabots()
+      .map((bot) => [bot.id, bot] as const),
+  );
+
+  const rawDelegations = getOrchestrationStore().listActiveDelegationsSnapshot(24);
+  const activeDelegations = rawDelegations
+    .filter((del) => {
+      const workerSession = del.workerSessionId
+        ? getCoworkStore().getSession(del.workerSessionId)
+        : null;
+      const workerSessionRunning = workerSession?.status === 'running';
+      if (del.attemptStatus === 'timed_out' && !workerSessionRunning) {
+        return false;
+      }
+      if (
+        del.attemptStatus &&
+        (del.attemptStatus === 'completed' ||
+          del.attemptStatus === 'failed' ||
+          del.attemptStatus === 'cancelled') &&
+        del.stepStatus !== 'waiting_input'
+      ) {
+        return false;
+      }
+      const refMs =
+        Date.parse(del.startedAt ?? '') ||
+        Date.parse(del.queuedAt ?? '') ||
+        Date.parse(del.updatedAt ?? '');
+      if (
+        Number.isFinite(refMs) &&
+        nowMs - refMs > MAX_DELEGATION_RADAR_AGE_MS &&
+        !workerSessionRunning &&
+        del.stepStatus !== 'waiting_input'
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((del) => {
+      const resolvedWorkerId = del.workerMetabotId ?? del.assigneeMetabotId ?? null;
+      const workerBot = resolvedWorkerId != null ? botsById.get(resolvedWorkerId) : undefined;
+      return {
+        stepId: del.stepId,
+        orchestrationTaskId: del.taskId,
+        attemptId: del.attemptId,
+        title: del.title,
+        stepStatus: del.stepStatus,
+        attemptStatus: del.attemptStatus,
+        workerMetabotId: resolvedWorkerId,
+        workerName: workerBot?.name?.trim() || null,
+        sourceSessionId: del.sourceSessionId,
+        longtermTaskId: del.longtermTaskId,
+        updatedAt: del.updatedAt,
+      };
+    });
+
+  const activeSchedIds = new Set(scheduler?.getActiveTaskIds() ?? []);
+  const scheduledTasks = getScheduledTaskStore()
+    .listTasks()
+    .filter((task) => {
+      const isRunning = activeSchedIds.has(task.id) || task.state.runningAtMs != null;
+      if (task.enabled || isRunning) return true;
+      const hasIssue =
+        task.state.consecutiveErrors > 0 ||
+        task.state.lastStatus === 'error' ||
+        task.state.lastStatus === 'max_fires_reached';
+      if (!hasIssue) return false;
+      return (
+        task.state.lastRunAtMs != null &&
+        nowMs - task.state.lastRunAtMs <= MAX_RECENT_SCHED_ISSUE_AGE_MS
+      );
+    })
+    .sort((a, b) => {
+      const aRun = activeSchedIds.has(a.id) || a.state.runningAtMs != null ? 0 : 1;
+      const bRun = activeSchedIds.has(b.id) || b.state.runningAtMs != null ? 0 : 1;
+      if (aRun !== bRun) return aRun - bRun;
+      const aErr = a.state.consecutiveErrors > 0 || a.state.lastStatus === 'error' ? 0 : 1;
+      const bErr = b.state.consecutiveErrors > 0 || b.state.lastStatus === 'error' ? 0 : 1;
+      if (aErr !== bErr) return aErr - bErr;
+      const aNext = a.state.nextRunAtMs ?? Number.MAX_SAFE_INTEGER;
+      const bNext = b.state.nextRunAtMs ?? Number.MAX_SAFE_INTEGER;
+      return aNext - bNext;
+    })
+    .slice(0, 12)
+    .map((task) => {
+      const bot = task.metabotId != null ? botsById.get(task.metabotId) : undefined;
+      const isRunning = activeSchedIds.has(task.id) || task.state.runningAtMs != null;
+      return {
+        id: task.id,
+        taskName: task.name,
+        enabled: task.enabled,
+        isRunning,
+        scheduleSummary: formatRadarScheduleSummary(task.schedule),
+        metabotId: task.metabotId,
+        botName: bot?.name?.trim() || null,
+        nextRunAtMs: task.state.nextRunAtMs,
+        lastRunAtMs: task.state.lastRunAtMs,
+        lastStatus: task.state.lastStatus,
+        lastError: task.state.lastError,
+        consecutiveErrors: task.state.consecutiveErrors,
+        fireCount: task.fireCount,
+        maxFires: task.maxFires,
+        originSessionId: task.originSessionId,
+      };
+    });
+
+  const gtStore = getGroupTaskStore();
+  const groupTasks = gtStore
+    .listTasks({ includeArchived: false })
+    .filter(
+      (task): task is typeof task & { status: 'planning' | 'executing' | 'review' } =>
+        task.status === 'planning' || task.status === 'executing' || task.status === 'review',
+    )
+    .map((task) => {
+      const chairBot = botsById.get(task.chairMetabotId);
+      const openCp = gtStore.getOpenCheckpoint(task.id);
+      return {
+        id: task.id,
+        title: (task.displayName ?? '').trim() || task.title,
+        status: task.status,
+        chairMetabotId: task.chairMetabotId,
+        chairBotName: chairBot?.name?.trim() || null,
+        orchestrationTaskId: task.orchestrationTaskId,
+        checkpointTopic: openCp?.topic ?? (openCp ? 'awaiting owner decision' : null),
+        sourceSessionId: task.sourceSessionId,
+        updatedAt: task.updatedAt,
+      };
+    })
+    .sort((a, b) => {
+      const aCp = a.checkpointTopic ? 0 : 1;
+      const bCp = b.checkpointTopic ? 0 : 1;
+      if (aCp !== bCp) return aCp - bCp;
+      const statusOrder = { review: 0, executing: 1, planning: 2 };
+      return statusOrder[a.status] - statusOrder[b.status];
+    })
+    .slice(0, 8);
+
+  return {
+    activeDelegations,
+    scheduledTasks,
+    groupTasks,
+  };
+}
+
 let openTeamMembershipStore: OpenTeamMembershipStore | null = null;
 const getOpenTeamMembershipStore = () => {
   if (!openTeamMembershipStore) {
@@ -13497,7 +14041,10 @@ const getStudioChiefOfStaffService = () => {
           };
         }),
       getTaskWatermark: () =>
-        computeActiveTaskWatermark(getLongTermTaskStore().listActiveTasksCompact(30)),
+        computeActiveTaskWatermark(
+          getLongTermTaskStore().listActiveTasksCompact(30),
+          collectPanoramicTaskRadarSlices(),
+        ),
       getTaskProgressNote: (ltTaskId) => {
         if (!ltTaskId) return null;
         return getLongTermTaskStore().getTask(ltTaskId)?.currentProgressNote ?? null;
