@@ -142,35 +142,98 @@ export interface ControlPlaneConfig {
    */
   adminApiToken: string | null;
   push: {
-    provider: 'disabled' | 'fake' | 'fcm';
+    providers: Array<'fake' | 'fcm' | 'apns' | 'jpush'>;
+    /** Legacy primary-provider view: first enabled provider, or disabled. */
+    provider: 'disabled' | 'fake' | 'fcm' | 'apns' | 'jpush';
     fcm: { projectId: string; clientEmail: string; privateKey: string } | null;
+    apns: { teamId: string; keyId: string; privateKey: string; bundleId: string; production: boolean } | null;
+    jpush: { appKey: string; masterSecret: string } | null;
   };
 }
 
 export function parsePushConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig['push'] {
-  const provider = env.CP_PUSH_PROVIDER ?? 'disabled';
-  if (provider !== 'disabled' && provider !== 'fake' && provider !== 'fcm') {
-    throw new ConfigError('CP_PUSH_PROVIDER must be "disabled", "fake", or "fcm"');
+  const enabledValues = new Set(['fake', 'fcm', 'apns', 'jpush']);
+  const rawList = env.CP_PUSH_PROVIDERS?.trim();
+  const rawLegacy = env.CP_PUSH_PROVIDER?.trim();
+  const names = env.CP_PUSH_PROVIDERS !== undefined
+    ? rawList!.split(',').map((part) => part.trim()).filter(Boolean)
+    : rawLegacy && rawLegacy !== 'disabled'
+      ? [rawLegacy]
+      : [];
+  const unknown = names.find((name) => !enabledValues.has(name));
+  if (unknown) {
+    throw new ConfigError('CP_PUSH_PROVIDERS may contain only "fake", "fcm", "apns", and "jpush"');
   }
-  if (provider === 'fake') {
+  const providers = Array.from(new Set(names)) as Array<'fake' | 'fcm' | 'apns' | 'jpush'>;
+  if (providers.includes('fake')) {
     const hostname = new URL(env.CP_PUBLIC_ORIGIN!).hostname;
     if (!FAKE_SMS_ALLOWED_HOSTNAMES.has(hostname) && hostname.split('.')[0] !== 'staging') {
       throw new ConfigError('CP_PUSH_PROVIDER=fake is only allowed on localhost or staging origins');
     }
   }
-  if (provider !== 'fcm') return { provider, fcm: null };
-  const raw = env.CP_FCM_SERVICE_ACCOUNT_JSON;
-  if (!raw) throw new ConfigError('CP_FCM_SERVICE_ACCOUNT_JSON is required when CP_PUSH_PROVIDER=fcm');
-  let value: Record<string, unknown>;
-  try {
-    value = JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    throw new ConfigError('CP_FCM_SERVICE_ACCOUNT_JSON must contain a valid service account');
+
+  let fcm: ControlPlaneConfig['push']['fcm'] = null;
+  if (providers.includes('fcm')) {
+    const raw = env.CP_FCM_SERVICE_ACCOUNT_JSON;
+    if (!raw) throw new ConfigError('CP_FCM_SERVICE_ACCOUNT_JSON is required when CP_PUSH_PROVIDER=fcm');
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      throw new ConfigError('CP_FCM_SERVICE_ACCOUNT_JSON must contain a valid service account');
+    }
+    if (typeof value.project_id !== 'string' || typeof value.client_email !== 'string' || typeof value.private_key !== 'string') {
+      throw new ConfigError('CP_FCM_SERVICE_ACCOUNT_JSON must contain project_id, client_email, and private_key');
+    }
+    fcm = { projectId: value.project_id, clientEmail: value.client_email, privateKey: value.private_key };
   }
-  if (typeof value.project_id !== 'string' || typeof value.client_email !== 'string' || typeof value.private_key !== 'string') {
-    throw new ConfigError('CP_FCM_SERVICE_ACCOUNT_JSON must contain project_id, client_email, and private_key');
+
+  let apns: ControlPlaneConfig['push']['apns'] = null;
+  if (providers.includes('apns')) {
+    const teamId = env.CP_APNS_TEAM_ID?.trim();
+    const keyId = env.CP_APNS_KEY_ID?.trim();
+    let privateKey = env.CP_APNS_PRIVATE_KEY?.trim();
+    const privateKeyFile = env.CP_APNS_PRIVATE_KEY_FILE?.trim();
+    if (privateKeyFile) {
+      try {
+        privateKey = fs.readFileSync(privateKeyFile, 'utf8').trim();
+      } catch {
+        throw new ConfigError('CP_APNS_PRIVATE_KEY_FILE must be readable when the apns push provider is enabled');
+      }
+    }
+    if (!teamId || !keyId || !privateKey) {
+      throw new ConfigError('CP_APNS_TEAM_ID, CP_APNS_KEY_ID, and CP_APNS_PRIVATE_KEY or CP_APNS_PRIVATE_KEY_FILE are required when the apns push provider is enabled');
+    }
+    const apnsEnv = env.CP_APNS_ENV?.trim() || 'production';
+    if (apnsEnv !== 'production' && apnsEnv !== 'sandbox') {
+      throw new ConfigError('CP_APNS_ENV must be "production" or "sandbox"');
+    }
+    apns = {
+      teamId,
+      keyId,
+      privateKey,
+      bundleId: env.CP_APNS_BUNDLE_ID?.trim() || 'com.idbots.world',
+      production: apnsEnv === 'production',
+    };
   }
-  return { provider, fcm: { projectId: value.project_id, clientEmail: value.client_email, privateKey: value.private_key } };
+
+  let jpush: ControlPlaneConfig['push']['jpush'] = null;
+  if (providers.includes('jpush')) {
+    const appKey = env.CP_JPUSH_APP_KEY?.trim();
+    const masterSecret = env.CP_JPUSH_MASTER_SECRET?.trim();
+    if (!appKey || !masterSecret) {
+      throw new ConfigError('CP_JPUSH_APP_KEY and CP_JPUSH_MASTER_SECRET are required when the jpush push provider is enabled');
+    }
+    jpush = { appKey, masterSecret };
+  }
+
+  return {
+    providers,
+    provider: providers[0] ?? 'disabled',
+    fcm,
+    apns,
+    jpush,
+  };
 }
 
 const FAKE_SMS_ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);

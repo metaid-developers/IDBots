@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { decryptSecret, encryptSecret } from '../crypto.js';
 import type { ControlPlaneConfig } from '../config.js';
-import { createPushProvider, PushProviderError, type AgentPushEvent, type PushProvider } from './pushProviders.js';
+import { createPushProviders, PushProviderError, type AgentPushEvent, type PushProvider } from './pushProviders.js';
 
 export interface NotificationPreferences {
   enabled: boolean;
@@ -29,9 +29,7 @@ export class PushDeliveryService {
   constructor(
     private db: Database.Database,
     private config: ControlPlaneConfig,
-    private providers: Record<string, PushProvider> = config.push.provider === 'disabled'
-      ? {}
-      : { [config.push.provider]: createPushProvider(config.push)! },
+    private providers: Record<string, PushProvider> = createPushProviders(config.push),
     private now: () => number = Date.now,
   ) {}
 

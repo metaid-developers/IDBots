@@ -70,7 +70,8 @@ export async function startTestApp(options: {
   legalDir?: string;
   /** CP_ADMIN_API_TOKEN override (credit routes; unset = surface disabled). */
   adminApiToken?: string;
-  pushProvider?: 'disabled' | 'fake' | 'fcm';
+  pushProvider?: 'disabled' | 'fake' | 'fcm' | 'apns' | 'jpush';
+  pushProviders?: Array<'fake' | 'fcm' | 'apns' | 'jpush'>;
   /** Optional upstream ABS invite service configuration. */
   inviteService?: {
     baseUrl: string;
@@ -96,6 +97,7 @@ export async function startTestApp(options: {
     CP_TENANT_NETWORK: 'idbots-test',
     CP_SMS_MODE: 'fake',
     CP_PUSH_PROVIDER: options.pushProvider ?? 'disabled',
+    ...(options.pushProviders ? { CP_PUSH_PROVIDERS: options.pushProviders.join(',') } : {}),
     CP_FAKE_SMS_NUMBERS: (options.fakeSmsNumbers ?? ['+8613900000100']).join(','),
     ...(options.alertWebhook ? { CP_ALERT_WEBHOOK: options.alertWebhook } : {}),
     ...(options.tenantEnv
