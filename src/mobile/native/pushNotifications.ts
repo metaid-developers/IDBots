@@ -10,13 +10,13 @@ export interface MobilePushPreferences extends Record<NotificationCategoryPrefer
 export const DEFAULT_PUSH_PREFERENCES: MobilePushPreferences = { enabled: true, work: true, action: true, report: true, system: true };
 
 export interface PushDeviceApi {
-  getPreferences(): Promise<{ preferences: MobilePushPreferences; provider: string }>;
+  getPreferences(): Promise<{ preferences: MobilePushPreferences; provider: string; providers?: string[] }>;
   setPreferences(preferences: Partial<MobilePushPreferences>): Promise<MobilePushPreferences>;
   register(input: {
     deviceId: string;
     installationId: string;
     platform: 'android' | 'ios';
-    provider: 'fcm';
+    provider: string;
     token: string;
     appVersion: string | null;
     shellVersion: string | null;
@@ -79,18 +79,29 @@ function readInstallation(target: Window): { deviceId: string; installationId: s
   }
 }
 
+function devicePushProvider(adapter: MobileNativeAdapter): string {
+  const provider = adapter.getPushProvider();
+  if (!provider) throw new Error('PUSH_PROVIDER_UNAVAILABLE');
+  return provider;
+}
+
+export function pushProviderEnabled(remote: { provider: string; providers?: string[] }, provider: string): boolean {
+  return (Array.isArray(remote.providers) ? remote.providers : [remote.provider]).includes(provider);
+}
+
 export async function registerCurrentInstallation(
   adapter: MobileNativeAdapter,
   api: PushDeviceApi,
   target: Window,
   appVersion: string | null = null,
 ): Promise<void> {
+  const provider = devicePushProvider(adapter);
   const token = await adapter.registerForPush();
   const installation = readInstallation(target);
   await api.register({
     ...installation,
     platform: target.idbotsMobile?.os === 'ios' ? 'ios' : 'android',
-    provider: 'fcm',
+    provider,
     token,
     appVersion,
     shellVersion: null,
@@ -145,8 +156,13 @@ export class PushNotificationCoordinator {
       const [permission, remote] = await Promise.all([this.adapter.getPushPermission(), this.api.getPreferences()]);
       this.snapshot.permission = permission;
       this.snapshot.preferences = remote.preferences;
-      this.snapshot.provider = remote.provider;
-      if (permission === 'granted' && remote.preferences.enabled && remote.provider === 'fcm') {
+      const deviceProvider = this.adapter.getPushProvider();
+      this.snapshot.provider = deviceProvider ?? 'unknown';
+      if (!deviceProvider || !pushProviderEnabled(remote, deviceProvider)) {
+        this.snapshot.available = false;
+        return this.state();
+      }
+      if (permission === 'granted' && remote.preferences.enabled) {
         await registerCurrentInstallation(this.adapter, this.api, this.target);
         this.snapshot.registered = true;
       }
@@ -162,10 +178,16 @@ export class PushNotificationCoordinator {
       const permission = await this.adapter.requestPushPermission();
       this.snapshot.permission = permission;
       if (permission !== 'granted') return this.state();
+      const deviceProvider = this.adapter.getPushProvider();
+      const remote = await this.api.getPreferences();
+      if (!deviceProvider || !pushProviderEnabled(remote, deviceProvider)) {
+        this.snapshot.available = false;
+        return this.state();
+      }
       await registerCurrentInstallation(this.adapter, this.api, this.target);
       this.snapshot.preferences = await this.api.setPreferences({ enabled: true });
       this.snapshot.registered = true;
-      this.snapshot.provider = 'fcm';
+      this.snapshot.provider = deviceProvider;
     } catch (error) {
       this.snapshot.error = error instanceof Error ? error.message : 'NATIVE_FAILED';
     }
@@ -180,7 +202,7 @@ export class PushNotificationCoordinator {
       if (input.enabled === false) {
         await unregisterCurrentInstallation(this.api, this.target);
         this.snapshot.registered = false;
-      } else if (this.snapshot.permission === 'granted' && this.snapshot.preferences.enabled) {
+      } else if (this.snapshot.available && this.snapshot.permission === 'granted' && this.snapshot.preferences.enabled) {
         await registerCurrentInstallation(this.adapter, this.api, this.target);
         this.snapshot.registered = true;
       }

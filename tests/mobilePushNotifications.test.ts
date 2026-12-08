@@ -17,6 +17,8 @@ function fixture(permission: 'granted' | 'denied' | 'prompt' = 'prompt') {
   let requests = 0;
   let token = 0;
   let preferences = { ...DEFAULT_PUSH_PREFERENCES };
+  let remoteProviders: string[] | undefined = ['fcm'];
+  let targetOs: 'android' | 'ios' = 'android';
   const adapter = {
     getCapabilities: () => ({ pushNotifications: true }),
     getPushPermission: async () => permission,
@@ -25,13 +27,14 @@ function fixture(permission: 'granted' | 'denied' | 'prompt' = 'prompt') {
       if (permission === 'prompt') permission = 'granted';
       return permission;
     },
+    getPushProvider: () => (targetOs === 'ios' ? 'apns' : 'fcm'),
     registerForPush: async () => {
       token += 1;
       return `provider-token-${token}`;
     },
   } as unknown as MobileNativeAdapter;
   const api: PushDeviceApi = {
-    getPreferences: async () => ({ preferences, provider: 'fcm' }),
+    getPreferences: async () => ({ preferences, provider: 'fcm', ...(remoteProviders ? { providers: remoteProviders } : {}) }),
     setPreferences: async (input) => {
       updates.push(input);
       preferences = { ...preferences, ...input };
@@ -41,11 +44,22 @@ function fixture(permission: 'granted' | 'denied' | 'prompt' = 'prompt') {
     unregister: async (deviceId) => { unregistered.push(deviceId); },
   };
   const target = {
-    idbotsMobile: { isMobile: true, os: 'android', shell: 'capacitor' },
+    idbotsMobile: { isMobile: true, get os() { return targetOs; }, shell: 'capacitor' },
     localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
     crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
   } as unknown as Window;
-  return { registrations, unregistered, updates, storage, adapter, api, target, requestCount: () => requests };
+  return {
+    registrations,
+    unregistered,
+    updates,
+    storage,
+    adapter,
+    api,
+    target,
+    requestCount: () => requests,
+    setRemoteProviders: (providers: string[] | undefined) => { remoteProviders = providers; },
+    setTargetOs: (os: 'android' | 'ios') => { targetOs = os; },
+  };
 }
 
 test('cold loading never requests permission and granted devices register a token without storing it', async () => {
@@ -93,4 +107,34 @@ test('denied permission never registers and registration retry preserves the ins
   assert.equal(fake.registrations[0]?.deviceId, fake.registrations[1]?.deviceId);
   assert.equal(fake.registrations[0]?.token, 'provider-token-1');
   assert.equal(fake.registrations[1]?.token, 'provider-token-2');
+});
+
+
+test('the device provider comes from the native fact and must be enabled by the control plane', async () => {
+  const ios = fixture('granted');
+  ios.setTargetOs('ios');
+  ios.setRemoteProviders(['apns', 'jpush']);
+  const iosCoordinator = new PushNotificationCoordinator(ios.adapter, ios.api, ios.target);
+  const iosSnapshot = await iosCoordinator.load();
+  assert.equal(iosSnapshot.registered, true);
+  assert.equal(iosSnapshot.provider, 'apns');
+  assert.equal(ios.registrations[0]?.platform, 'ios');
+  assert.equal(ios.registrations[0]?.provider, 'apns');
+
+  const unsupported = fixture('granted');
+  unsupported.setTargetOs('ios');
+  unsupported.setRemoteProviders(['jpush']);
+  const unsupportedSnapshot = await new PushNotificationCoordinator(unsupported.adapter, unsupported.api, unsupported.target).load();
+  assert.equal(unsupportedSnapshot.available, false);
+  assert.equal(unsupportedSnapshot.registered, false);
+  assert.equal(unsupportedSnapshot.error, null);
+  assert.equal(unsupported.registrations.length, 0);
+});
+
+test('a legacy control-plane single provider response still enables registration', async () => {
+  const legacy = fixture('granted');
+  legacy.setRemoteProviders(undefined);
+  const snapshot = await new PushNotificationCoordinator(legacy.adapter, legacy.api, legacy.target).load();
+  assert.equal(snapshot.registered, true);
+  assert.equal(legacy.registrations[0]?.provider, 'fcm');
 });

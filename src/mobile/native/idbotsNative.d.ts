@@ -55,6 +55,7 @@ interface IdbotsNativeBridge {
     readonly origin: string;
     readonly platform: 'android' | 'ios';
   };
+  readonly pushProvider?: 'apns' | 'fcm' | 'jpush';
   getCapabilities(): MobileNativeCapabilities;
   pickPhoto?(source: MobileNativePhotoSource): Promise<File | null>;
   pickFiles?(multi: boolean): Promise<File[]>;

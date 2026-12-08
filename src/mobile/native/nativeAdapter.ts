@@ -60,6 +60,7 @@ export interface MobileNativeAdapter {
   onBackButton(callback: () => boolean): () => void;
   getPushPermission(): Promise<'granted' | 'denied' | 'prompt' | 'unavailable'>;
   requestPushPermission(): Promise<'granted' | 'denied' | 'prompt' | 'unavailable'>;
+  getPushProvider(): 'apns' | 'fcm' | 'jpush' | null;
   registerForPush(): Promise<string>;
   onPushNotificationOpen(callback: (eventId: string) => void): () => void;
   openNotificationSettings(): Promise<void>;
@@ -278,6 +279,11 @@ export function createNativeAdapter(target: Window): MobileNativeAdapter {
       } catch (error) {
         throw normalizeNativeError(error);
       }
+    },
+    getPushProvider: () => {
+      if (!bridge || !hasCapability('pushNotifications')) return null;
+      if (bridge.pushProvider === 'apns' || bridge.pushProvider === 'fcm' || bridge.pushProvider === 'jpush') return bridge.pushProvider;
+      return bridge.bootstrap.platform === 'ios' ? 'apns' : 'fcm';
     },
     registerForPush: async () => {
       if (!bridge || !hasCapability('pushNotifications') || typeof bridge.registerForPush !== 'function') {
