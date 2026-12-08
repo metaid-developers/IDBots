@@ -310,3 +310,21 @@ test('root package guidance remains synchronized', () => {
   assert.match(agents, /Four packages, four lockfiles/);
   assert.match(agents, /never installed by root `postinstall` or packaged into Electron/);
 });
+
+
+test('iOS push entitlements, AppDelegate forwarding, plugin pod, and bootstrap copies are wired', () => {
+  const entitlements = read('../ios/App/App/App.entitlements');
+  assert.match(entitlements, /<key>aps-environment<\/key>\s*<string>production<\/string>/);
+  const project = read('../ios/App/App.xcodeproj/project.pbxproj');
+  assert.equal(project.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)?.length, 2);
+  const appDelegate = read('../ios/App/App/AppDelegate.swift');
+  assert.match(appDelegate, /\.capacitorDidRegisterForRemoteNotifications, object: deviceToken/);
+  assert.match(appDelegate, /\.capacitorDidFailToRegisterForRemoteNotifications, object: error/);
+  assert.match(read('../ios/App/Podfile'), /CapacitorPushNotifications/);
+
+  execFileSync(process.execPath, [new URL('../scripts/select-flavor.mjs', import.meta.url).pathname, 'staging'], { cwd: new URL('..', import.meta.url).pathname });
+  const androidCopy = read('../android/app/src/main/assets/idbots-native-bootstrap.js');
+  const iosCopy = read('../ios/App/App/idbots-native-bootstrap.js');
+  assert.equal(androidCopy, iosCopy);
+  assert.match(androidCopy, /pushProvider: platform === 'ios' \? 'apns' : 'fcm'/);
+});

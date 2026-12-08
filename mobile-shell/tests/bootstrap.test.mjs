@@ -59,6 +59,7 @@ test('Android installs the versioned bridge at document start on the exact origi
     origin: 'https://staging.idbots.world',
     platform: 'android',
   });
+  assert.equal(window.idbotsNative.pushProvider, 'fcm');
   assert.deepEqual({ ...window.idbotsNative.getCapabilities() }, {
     camera: false,
     photos: false,
@@ -103,6 +104,7 @@ test('push registration returns only the token and taps expose only a bounded ev
 test('iOS reports its own platform and no Android back capability', async () => {
   const window = bootstrap('https://app.idbots.world', 'ios', 'https://app.idbots.world');
   assert.equal(window.idbotsNative.bootstrap.platform, 'ios');
+  assert.equal(window.idbotsNative.pushProvider, 'apns');
   assert.equal(window.idbotsNative.getCapabilities().backButton, false);
   assert.equal(window.idbotsNative.getCapabilities().externalUrls, true);
   // WKWebView presents video fullscreen itself: no shell method is needed.
@@ -255,6 +257,7 @@ test('NS2 capabilities convert native files in order and preserve share and secu
       calls.push(input);
     },
   };
+  assert.equal(window.idbotsNative.pushProvider, 'fcm');
   assert.deepEqual({ ...window.idbotsNative.getCapabilities() }, {
     camera: true,
     photos: true,

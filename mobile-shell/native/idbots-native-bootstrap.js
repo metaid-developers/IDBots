@@ -157,6 +157,7 @@
     appVersion,
     appVersionCode,
     bootstrap: Object.freeze({ phase: 'document-start', origin: remoteOrigin, platform }),
+    pushProvider: platform === 'ios' ? 'apns' : 'fcm',
     getCapabilities: () => ({
       camera: hasNativeMethod('pickPhoto'),
       photos: hasNativeMethod('pickPhoto'),

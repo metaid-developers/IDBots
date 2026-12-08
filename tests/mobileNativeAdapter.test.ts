@@ -202,12 +202,14 @@ test('push permission, token and notification taps stay behind the native capabi
     getCapabilities: () => capabilities({ pushNotifications: true }),
     getPushPermission: async () => 'prompt',
     requestPushPermission: async () => 'granted',
+    pushProvider: 'apns',
     registerForPush: async () => 'provider-token',
     onPushNotificationOpen: (callback) => { opened = callback; return () => { opened = undefined; }; },
   });
   const adapter = createNativeAdapter(target(bridge).value);
   assert.equal(await adapter.getPushPermission(), 'prompt');
   assert.equal(await adapter.requestPushPermission(), 'granted');
+  assert.equal(adapter.getPushProvider(), 'apns');
   assert.equal(await adapter.registerForPush(), 'provider-token');
   const events: string[] = [];
   const unsubscribe = adapter.onPushNotificationOpen((eventId) => events.push(eventId));
@@ -435,4 +437,16 @@ test('location methods stay behind the native capability and pass options throug
   assert.deepEqual(seenOptions, [{ precise: false, promptIfNeeded: true, timeoutMs: 10_000 }]);
   await native.openLocationSettings();
   assert.equal(settingsOpened, 1);
+});
+
+
+test('the push provider falls back to the platform for older native shells', () => {
+  assert.equal(createNativeAdapter(target(nativeBridge({
+    bootstrap: { phase: 'document-start', origin: 'https://app.idbots.world', platform: 'ios' },
+    getCapabilities: () => capabilities({ pushNotifications: true }),
+  })).value).getPushProvider(), 'apns');
+  assert.equal(createNativeAdapter(target(nativeBridge({
+    getCapabilities: () => capabilities({ pushNotifications: true }),
+  })).value).getPushProvider(), 'fcm');
+  assert.equal(createNativeAdapter(target().value).getPushProvider(), null);
 });
