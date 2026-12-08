@@ -681,6 +681,9 @@ export class StudioChiefOfStaffService {
     const sid = (sessionId ?? '').trim();
     const tid = (longtermTaskId ?? '').trim();
     if (!sid || !tid) return;
+    // Once a task is activated/focused for execution, any prior requirement-alignment
+    // shaping hold on this session has completed its job and must not mute briefings.
+    this.presenceTracker.clearShapingHold(sid);
     this.focusedTaskBySession.set(sid, tid);
     let history = this.focusedTaskHistoryBySession.get(sid);
     if (!history) {
@@ -910,15 +913,14 @@ export class StudioChiefOfStaffService {
       ? (this.deps.listOpenSiblingDelegations?.(activeStudioSessionId) ?? [])
       : [];
     const activeSupervision = this.getActiveSupervisionForSession(activeStudioSessionId);
+    const backgroundWorkerCount = openWorkers.length;
+    const backgroundWorkerActive = backgroundWorkerCount > 0 || Boolean(activeSupervision);
+    // Decoupled invariant (P0-B): background Worker execution and back-office [督办]
+    // runs execute in isolated sessions and MUST NEVER synthesize a foreground
+    // 'shaping' hold that mutes urgent owner decisions or due follow-up briefings.
     const explicitShapingHoldReason = this.presenceTracker.getActiveShapingHoldReason(
       trackedSessionId,
       nowMs,
-    ) ?? (
-      openWorkers.length > 0
-        ? `delegated Worker (${openWorkers[0].workerName}) is currently executing`
-        : activeSupervision
-          ? `back-office verification in progress for ${activeSupervision.workerName}`
-          : null
     );
     const lastNonBriefingTurnEndedAtMs = this.presenceTracker.getLastNonBriefingTurnEndedAtMs(
       trackedSessionId,
@@ -936,6 +938,8 @@ export class StudioChiefOfStaffService {
       presentingFollowUpItem,
       queuedCount,
       followUpQueuedCount,
+      backgroundWorkerActive,
+      backgroundWorkerCount,
       nowMs,
       idleDebounceMs: this.deps.idleDebounceMs,
     });
@@ -1708,17 +1712,8 @@ export class StudioChiefOfStaffService {
     if (this.heartbeatInFlight) {
       return { presentedItemId: null, ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}), presence: snapshot };
     }
-    const reassuranceMsg = await this.checkProgressiveWaitingReassurance(snapshot.activeStudioSessionId, nowMs);
-    if (reassuranceMsg) {
-      return {
-        presentedItemId: null,
-        reassuranceMessageId: reassuranceMsg.id,
-        ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
-        presence: this.getPresenceSnapshot(nowMs),
-      };
-    }
     const twinId = this.deps.resolveTwinMetabotId();
-    if (twinId == null || snapshot.mode !== 'idle') {
+    if (twinId == null) {
       return {
         presentedItemId: null,
         ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
@@ -1726,14 +1721,49 @@ export class StudioChiefOfStaffService {
       };
     }
 
-    if (snapshot.queuedCount === 0 || !snapshot.activeStudioSessionId) {
-      if ((snapshot.followUpQueuedCount ?? 0) > 0 && this.deps.followUpStore) {
-        return this.deliverNextProactiveFollowUp(twinId, nowMs, taskWatermarkChanged);
+    // Never emit a synthetic background-wait reassurance bubble on top of an
+    // unanswered `presenting` decision/follow-up question (`mode === 'briefing'`).
+    if (snapshot.mode !== 'idle') {
+      if (snapshot.mode !== 'briefing') {
+        const reassuranceMsg = await this.checkProgressiveWaitingReassurance(snapshot.activeStudioSessionId, nowMs);
+        if (reassuranceMsg) {
+          return {
+            presentedItemId: null,
+            reassuranceMessageId: reassuranceMsg.id,
+            ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
+            presence: this.getPresenceSnapshot(nowMs),
+          };
+        }
       }
       return {
         presentedItemId: null,
         ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
         presence: snapshot,
+      };
+    }
+
+    // Prioritize real actionable Studio Decisions and due Proactive Follow-Ups
+    // BEFORE synthetic waiting-reassurance bubbles when the foreground chat is idle.
+    if (snapshot.queuedCount === 0 || !snapshot.activeStudioSessionId) {
+      if ((snapshot.followUpQueuedCount ?? 0) > 0 && this.deps.followUpStore) {
+        const followUpRes = await this.deliverNextProactiveFollowUp(twinId, nowMs, taskWatermarkChanged);
+        if (followUpRes.presentedFollowUpId) {
+          return followUpRes;
+        }
+      }
+      const reassuranceMsg = await this.checkProgressiveWaitingReassurance(snapshot.activeStudioSessionId, nowMs);
+      if (reassuranceMsg) {
+        return {
+          presentedItemId: null,
+          reassuranceMessageId: reassuranceMsg.id,
+          ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
+          presence: this.getPresenceSnapshot(nowMs),
+        };
+      }
+      return {
+        presentedItemId: null,
+        ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
+        presence: this.getPresenceSnapshot(nowMs),
       };
     }
 

@@ -175,6 +175,7 @@ import {
   STUDIO_CHIEF_OF_STAFF_INTERVAL_MS,
   classifyStudioDecisionResolutionIntent,
 } from './services/studioChiefOfStaffService';
+import { DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS } from './services/studioPresenceState';
 import { MetabotStore } from './metabotStore';
 import { ServiceOrderStore, type ServiceOrderRecord } from './serviceOrderStore';
 import { MetaIDExperienceStore } from './metaidExperienceStore';
@@ -13355,9 +13356,17 @@ const getStudioChiefOfStaffService = () => {
         getTwinTodoStore().list({ metabotId: twinMetabotId, includeDone: false, limit: 15 }),
       hasDefiningDraftForSession: (sid) => {
         const ltStore = getLongTermTaskStore();
+        const now = Date.now();
         return ltStore
           .listBoard()
-          .cards.some((card) => card.stage === 'defining' && ltStore.getTask(card.id)?.definitionSessionId === sid);
+          .cards.some((card) => {
+            if (card.stage !== 'defining') return false;
+            const updatedAtMs = Date.parse(card.updatedAt ?? '');
+            if (Number.isFinite(updatedAtMs) && now - updatedAtMs > DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS) {
+              return false;
+            }
+            return ltStore.getTask(card.id)?.definitionSessionId === sid;
+          });
       },
       listOpenSiblingDelegations: (studioSessionId) =>
         listRawOpenStudioDelegations(studioSessionId).map((entry) => {
@@ -13469,6 +13478,13 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
   isStudioSourceSession: (sid) => getStudioChiefOfStaffService().isStudioOwnerSession(sid),
   getFocusedTaskForSession: (sid) => getStudioChiefOfStaffService().getFocusedTaskId(sid),
   getRecentDecisionTaskForSession: (sid) => getStudioChiefOfStaffService().getRecentDecisionTask(sid),
+  onStudioWorkerDispatched: (sid, ltId) => {
+    if (ltId) {
+      getStudioChiefOfStaffService().focusTask(sid, ltId);
+    } else {
+      getStudioChiefOfStaffService().presenceTracker.clearShapingHold(sid);
+    }
+  },
   onStudioWorkerTerminalState: (event) =>
     getStudioChiefOfStaffService().onStudioWorkerTerminalState(event),
   onA2AWorkerTerminalState: (event) =>

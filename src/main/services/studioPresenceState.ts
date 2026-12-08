@@ -23,10 +23,14 @@ export interface StudioTwinPresenceSnapshot {
   presentingFollowUpItem?: ProactiveFollowUpItem | null;
   queuedCount: number;
   followUpQueuedCount?: number;
+  /** True when one or more background Workers or back-office supervision turns are active (never blocks foreground idle briefings). */
+  backgroundWorkerActive?: boolean;
+  backgroundWorkerCount?: number;
 }
 
 export const DEFAULT_STUDIO_IDLE_DEBOUNCE_MS = 8_000;
-export const DEFAULT_SHAPING_HOLD_TTL_MS = 20 * 60_000;
+export const DEFAULT_SHAPING_HOLD_TTL_MS = 5 * 60_000;
+export const DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS = 5 * 60_000;
 
 export interface DeriveStudioPresenceInput {
   activeStudioSessionId: string | null;
@@ -40,6 +44,8 @@ export interface DeriveStudioPresenceInput {
   presentingFollowUpItem?: ProactiveFollowUpItem | null;
   queuedCount: number;
   followUpQueuedCount?: number;
+  backgroundWorkerActive?: boolean;
+  backgroundWorkerCount?: number;
   nowMs?: number;
   idleDebounceMs?: number;
 }
@@ -52,6 +58,12 @@ export function deriveStudioPresenceState(
   const presentingFollowUpItem = input.presentingFollowUpItem ?? null;
   const followUpQueuedCount = input.followUpQueuedCount ?? 0;
   const primaryTwinSessionId = input.primaryTwinSessionId ?? input.activeStudioSessionId;
+  const backgroundWorkerCount = Math.max(0, Math.trunc(input.backgroundWorkerCount ?? 0));
+  const backgroundWorkerActive = Boolean(input.backgroundWorkerActive) || backgroundWorkerCount > 0;
+  const bgFields = {
+    backgroundWorkerActive,
+    backgroundWorkerCount,
+  };
 
   if (input.briefingTurnRunning) {
     return {
@@ -63,6 +75,7 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
@@ -76,6 +89,7 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
@@ -89,6 +103,7 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
@@ -102,6 +117,7 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
@@ -115,6 +131,7 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
@@ -128,6 +145,7 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
@@ -144,18 +162,22 @@ export function deriveStudioPresenceState(
       presentingFollowUpItem: null,
       queuedCount: input.queuedCount,
       followUpQueuedCount,
+      ...bgFields,
     };
   }
 
   return {
     mode: 'idle',
-    reason: 'standing by for owner conversation or next queued briefing',
+    reason: backgroundWorkerActive
+      ? 'standing by while background Workers execute'
+      : 'standing by for owner conversation or next queued briefing',
     activeStudioSessionId: input.activeStudioSessionId,
     primaryTwinSessionId,
     presentingItem: null,
     presentingFollowUpItem: null,
     queuedCount: input.queuedCount,
     followUpQueuedCount,
+    ...bgFields,
   };
 }
 
