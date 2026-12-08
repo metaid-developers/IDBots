@@ -49,6 +49,9 @@ const {
 const {
   buildAssistantModePrompt,
 } = require('../dist-electron/main/libs/assistantModePrompt.js');
+const {
+  buildMobileModePrompt,
+} = require('../dist-electron/main/libs/mobileModePrompt.js');
 
 Module._load = originalLoad;
 
@@ -571,7 +574,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
     shouldSuppressContextualTurnAck({
       userText: '你好！',
       hasAssistantHistory: false,
-      isAssistantOwnerChat: true,
+      isOwnerFrontOfficeChat: true,
     }),
     false,
   );
@@ -579,7 +582,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
     shouldSuppressContextualTurnAck({
       userText: '帮我调研一下最近一周 MetaWeb 上最活跃的 5 个 AI 服务并整理成对比表',
       hasAssistantHistory: true,
-      isAssistantOwnerChat: true,
+      isOwnerFrontOfficeChat: true,
     }),
     false,
   );
@@ -590,7 +593,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
     shouldSuppressContextualTurnAck({
       userText: '选方案 B，不过把大标题改短一点，先留本地不要上链',
       hasAssistantHistory: true,
-      isAssistantOwnerChat: true,
+      isOwnerFrontOfficeChat: true,
       hasPresentingBriefing: true,
     }),
     true,
@@ -599,7 +602,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
     shouldSuppressContextualTurnAck({
       userText: '先把这个放一边，另外帮我调研一下竞品最新的会员定价策略并做成报告',
       hasAssistantHistory: true,
-      isAssistantOwnerChat: true,
+      isOwnerFrontOfficeChat: true,
       hasPresentingBriefing: true,
     }),
     false,
@@ -611,7 +614,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
       shouldSuppressContextualTurnAck({
         userText: reaction,
         hasAssistantHistory: true,
-        isAssistantOwnerChat: true,
+        isOwnerFrontOfficeChat: true,
       }),
       true,
       `expected warm-thread reaction "${reaction}" to suppress pre-turn ack`,
@@ -629,7 +632,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
       shouldSuppressContextualTurnAck({
         userText: followUp,
         hasAssistantHistory: true,
-        isAssistantOwnerChat: true,
+        isOwnerFrontOfficeChat: true,
       }),
       true,
       `expected contextual Studio follow-up "${followUp}" to suppress pre-turn ack`,
@@ -639,11 +642,57 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
     shouldSuppressContextualTurnAck({
       userText: '阿码那边现在跑到哪一步了？',
       hasAssistantHistory: true,
-      isAssistantOwnerChat: true,
+      isOwnerFrontOfficeChat: true,
       hasActiveWorkers: true,
     }),
     true,
   );
+
+  // 4b. Mobile owner front-office parity (2026-12-09 port): the same
+  // suppression semantics ride on `isOwnerFrontOfficeChat`, which the runner
+  // computes as desktop Studio OR Cloud Mobile owner chat. Non-front-office
+  // interactive chats keep full acks for deictic-style text since the turn
+  // genuinely lacks the anchored context.
+  assert.equal(
+    shouldSuppressContextualTurnAck({
+      userText: '选方案 B，先把标题改短一点',
+      hasAssistantHistory: true,
+      isOwnerFrontOfficeChat: true,
+      hasPresentingBriefing: true,
+    }),
+    true,
+    'mobile ruling reply to a presenting briefing suppresses the ack',
+  );
+  assert.equal(
+    shouldSuppressContextualTurnAck({
+      userText: '第二个，把背景换成深蓝色',
+      hasAssistantHistory: true,
+      isOwnerFrontOfficeChat: true,
+    }),
+    true,
+    'mobile deictic short follow-up suppresses the ack',
+  );
+  assert.equal(
+    shouldSuppressContextualTurnAck({
+      userText: '第二个，把背景换成深蓝色',
+      hasAssistantHistory: true,
+      isOwnerFrontOfficeChat: false,
+    }),
+    false,
+    'non-front-office chats keep the ack for deictic-style text',
+  );
+
+  // Runner wiring pin: isTerseFollowUpRulingPrompt must derive the
+  // front-office gate from BOTH desktop Studio and Cloud Mobile profiles.
+  const partCRunnerSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/main/libs/coworkRunner.ts'),
+    'utf8',
+  );
+  const rulingStart = partCRunnerSrc.indexOf('private isTerseFollowUpRulingPrompt(');
+  assert.ok(rulingStart > 0, 'isTerseFollowUpRulingPrompt exists in coworkRunner');
+  const rulingBody = partCRunnerSrc.slice(rulingStart, partCRunnerSrc.indexOf('private async emitTurnAckReplyBubble(', rulingStart));
+  assert.match(rulingBody, /this\.isAssistantModeOwnerChatSession\(sessionId\)\s*\n\s*\|\| this\.isMobileOwnerChatSession\(sessionId\)/);
+  assert.match(rulingBody, /isOwnerFrontOfficeChat,/);
 
   // 5. Chief-of-Staff proportional tone & focus-anchor grounding rules in prompts.
   const studioOverridePrompt = buildAssistantModePrompt(true, { includeSharedOwnerRules: false });
@@ -652,6 +701,16 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
     assert.match(promptText, /Proportional Chief-of-Staff voice & focus grounding/);
     assert.match(promptText, /<conversation_focus_anchor>/);
     assert.match(promptText, /the final reply MUST include clear short sections for the outcome/);
+  }
+
+  // Mobile mode grounds bare option / deictic replies against the live focus
+  // anchor too (mobileStyle covers both includeShared branches via the const).
+  for (const mobilePrompt of [
+    buildMobileModePrompt({ includeSharedOwnerRules: false }),
+    buildMobileModePrompt({ includeSharedOwnerRules: true }),
+  ]) {
+    assert.match(mobilePrompt, /<conversation_focus_anchor>/);
+    assert.match(mobilePrompt, /resolve it against the <conversation_focus_anchor> block and any active awaiting-ruling briefing/);
   }
 
   const sampleDecisionItem = {
