@@ -428,3 +428,88 @@ test('describeDshAbortReason renders object causes instead of [object Object]', 
   assert.equal(describeDshAbortReason(undefined), 'cancelled')
   assert.equal(describeDshAbortReason(''), 'cancelled')
 })
+
+test('isDeliberateUserStopReason separates a user stop from host-initiated aborts', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, () => {
+  const { isDeliberateUserStopReason } = loadModules().runner
+  // The IPC stop handler passes 'user requested stop'; a bare abort defaults to
+  // 'user stop'. Both are the person at the client asking to stop.
+  assert.equal(isDeliberateUserStopReason('user requested stop'), true)
+  assert.equal(isDeliberateUserStopReason('  User Stop '), true)
+  // Everything the host initiates on its own must stay an attributed abort row,
+  // so a conversation that stopped by itself is still diagnosable.
+  assert.equal(isDeliberateUserStopReason('turn stall watchdog'), false)
+  assert.equal(isDeliberateUserStopReason('tool call hard cap'), false)
+  assert.equal(isDeliberateUserStopReason('app shutdown'), false)
+  assert.equal(isDeliberateUserStopReason('interrupted before assistant output (queued guidance)'), false)
+  assert.equal(isDeliberateUserStopReason(undefined), false)
+  assert.equal(isDeliberateUserStopReason({ kind: 'hook', reason: 'user stop' }), false)
+})
+
+// 2026-12-08 mobile incident: stopping a turn wrote "Turn aborted: user
+// requested stop." — an alarming failure row for an action the user took, so a
+// stopped conversation read as a broken one. A deliberate user stop records a
+// neutral row; a host-initiated abort keeps the attributed "Turn aborted" row.
+test('a deliberate user stop records a neutral row instead of a Turn aborted failure', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async (t) => {
+  const { runner: runnerModule, claudeSettings } = loadModules()
+  const { CoworkRunner } = runnerModule
+  const { startMockServer } = await import(path.join(runtimeDir, 'test', 'fixtures', 'mock-openai.mjs'))
+  const { server } = await startMockServer(48801)
+
+  const userData = path.join(process.cwd(), '.cowork-temp', 'dsh-userstop-userData')
+  fs.rmSync(userData, { recursive: true, force: true })
+
+  const fakeStore = {
+    get: (key) => {
+      if (key !== 'app_config') return undefined
+      return {
+        api: { key: 'sk-a', baseUrl: 'http://127.0.0.1:48801/v1' },
+        model: { availableModels: [{ id: 'mock-1', name: 'mock-1' }], defaultModel: 'mock-1', defaultProvider: 'mockgw' },
+        providers: {
+          mockgw: { enabled: true, apiKey: 'sk-a', baseUrl: 'http://127.0.0.1:48801/v1', apiFormat: 'openai', models: [{ id: 'mock-1', name: 'mock-1', contextWindow: 32768 }] },
+        },
+        dshKernelEnabled: true,
+      }
+    },
+  }
+  claudeSettings.setStoreGetter(() => fakeStore)
+
+  const store = new RecordingStore()
+  // A long stall deadline: this turn must still be in flight when the stop lands.
+  const runner = new CoworkRunner(store, { dshTurnStallTimeoutMs: 60_000 })
+  t.after(async () => {
+    await runner.dshTurnHub?.close().catch(() => undefined)
+    server.close()
+    fs.rmSync(userData, { recursive: true, force: true })
+  })
+
+  const sessionId = 'user-stop'
+  const activeSession = {
+    sessionId,
+    claudeSessionId: null,
+    workspaceRoot: process.cwd(),
+    confirmationMode: 'modal',
+    pendingPermission: null,
+    abortController: new AbortController(),
+    executionMode: 'local',
+    localTurnState: 'none',
+    permissionMode: 'default',
+    readFiles: new Map(),
+  }
+  runner.activeSessions.set(sessionId, activeSession)
+  store.sessions.set(sessionId, { id: sessionId, executionMode: 'local', messages: [] })
+  runner.on('error', () => undefined)
+  runner.on('permissionRequest', () => undefined)
+
+  const turn = runner.runDshSessionLocal(activeSession, 'HANG_TEST please', process.cwd(), 'You are Alice.')
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  runner.stopSession(sessionId, { reason: 'user requested stop' })
+  await turn
+
+  const row = store.messages.find((m) => m.sessionId === sessionId && m.metadata?.turnStoppedByUser === true)
+  assert.ok(row, 'a neutral stopped-at-your-request row is recorded')
+  assert.equal(
+    store.messages.some((m) => m.sessionId === sessionId && String(m.content ?? '').startsWith('Turn aborted:')),
+    false,
+    'a deliberate user stop must not read as an aborted turn',
+  )
+})

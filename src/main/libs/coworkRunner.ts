@@ -900,6 +900,20 @@ export function computeDshStallDeadlineMs(input: {
  * cause from users post-morteming a stopped turn.
  * Pure + exported for unit tests.
  */
+/**
+ * Reasons that mean "the person at the client asked to stop this turn".
+ * `cowork:session:stop` passes 'user requested stop'; a bare abort defaults to
+ * 'user stop'. Everything else — stall watchdog, tool-call hard cap, steer,
+ * app shutdown, Twin/orchestration/scheduler stops — stays an attributed
+ * abort row so a conversation that stopped on its own is still diagnosable.
+ * Pure + exported for unit tests.
+ */
+export function isDeliberateUserStopReason(reason: unknown): boolean {
+  if (typeof reason !== 'string') return false;
+  const normalized = reason.trim().toLowerCase();
+  return normalized === 'user requested stop' || normalized === 'user stop';
+}
+
 export function describeDshAbortReason(reason: unknown): string {
   if (typeof reason === 'string' && reason.trim()) return reason;
   if (reason && typeof reason === 'object') {
@@ -15356,7 +15370,32 @@ export class CoworkRunner extends EventEmitter {
       }
 
       if (activeSession.abortController.signal.aborted) {
-        this.addSystemMessage(sessionId, `Turn aborted: ${describeDshAbortReason(outcome.reason)}.`);
+        // Attribute the abort to the caller that actually issued it. The kernel
+        // echoes our cancel tag on the turn outcome, but the abort signal's own
+        // reason is the ground truth, so a watchdog / tool-cap / steer cancel
+        // can never be reported as a user stop. A deliberate user stop is
+        // recorded as a plain "stopped" row instead of an alarming
+        // "Turn aborted: user requested stop." failure line — that row is what
+        // made a stopped turn read as a broken conversation on mobile
+        // (2026-12-08 incident).
+        const signalReason = activeSession.abortController.signal.reason;
+        const ownReason = typeof signalReason === 'string' && signalReason.trim().length > 0
+          ? signalReason.trim()
+          : '';
+        if (isDeliberateUserStopReason(ownReason)) {
+          this.addSystemMessage(
+            sessionId,
+            tApp('已按你的要求停止本轮回复。', 'Stopped at your request.'),
+            { turnStoppedByUser: true, stopReason: ownReason },
+          );
+        } else {
+          const abortReason = ownReason || describeDshAbortReason(outcome.reason);
+          this.addSystemMessage(
+            sessionId,
+            `Turn aborted: ${abortReason}.`,
+            { turnAborted: true, stopReason: abortReason },
+          );
+        }
         finish('idle');
         await this.settleDshUsageStats(sessionId, hub);
         this.emit('complete', sessionId, activeSession.claudeSessionId);

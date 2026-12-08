@@ -49,6 +49,13 @@ export const MOBILE_DRAFTS_STORAGE_KEY = 'idbots.mobile.sessionDrafts.v1';
 /** Tool-use entries older than this window relative to the attempt are ignored. */
 export const COWORK_RECONCILE_TOOL_USE_LOOKBACK_MS = 120_000;
 
+/**
+ * Pause before the single retry of a post-action refresh (stop / permission
+ * answer). Long enough for a tenant that is still settling the abort, short
+ * enough that the stop button does not feel stuck.
+ */
+export const POST_ACTION_REFRESH_RETRY_MS = 250;
+
 const SIDE_EFFECT_TOOL_CERTIFICATES: Record<string, { ok: RegExp }> = {
   metabot_create: { ok: /MetaBot created/ },
 };
@@ -206,6 +213,12 @@ export class CoworkSessionController {
   // change (retry, discard, finish, an accepted round) releases it.
   private readonly reconcilingSubmissionIds = new Set<string>();
   private readonly reconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // Action errors raised by a REFRESH (post-stop / post-answer / a failed
+  // getSession) are dropped the moment a snapshot for that session lands: the
+  // banner said "the latest session state could not be loaded", so once the
+  // state HAS loaded, keeping it on screen is a lie (2026-12-08 mobile
+  // incident — the red banner outlived the transcript that had already loaded).
+  private readonly refreshErrorKeys = new Set<string>();
   private restoring = false;
   private restorePromise: Promise<void> | null = null;
   private generation = 0;
@@ -439,6 +452,11 @@ export class CoworkSessionController {
     const next = applyCoworkSessionSnapshot(current, session, { baseMessageRevisions });
     this.states = new Map(this.states).set(session.id, next);
     this.uncertainSessionIds = new Set([...this.uncertainSessionIds].filter((id) => id !== session.id));
+    if (this.refreshErrorKeys.delete(session.id) && session.id in this.actionErrors) {
+      const remainingErrors = { ...this.actionErrors };
+      delete remainingErrors[session.id];
+      this.actionErrors = remainingErrors;
+    }
     this.publish();
   }
 
@@ -457,6 +475,7 @@ export class CoworkSessionController {
     } catch (error) {
       if (!this.destroyed && epoch === this.epoch && this.sessionRequests.get(sessionId) === request) {
         this.uncertainSessionIds = new Set(this.uncertainSessionIds).add(sessionId);
+        this.refreshErrorKeys.add(sessionId);
         this.actionErrors = { ...this.actionErrors, [sessionId]: errorText(error, 'Failed to refresh the session') };
         this.publish();
       }
@@ -466,6 +485,39 @@ export class CoworkSessionController {
 
   async refreshSession(sessionId: string): Promise<boolean> {
     return (await this.refreshSessionOutcome(sessionId)) === 'loaded';
+  }
+
+  /**
+   * Authoritative refresh after a deliberate action (stop / permission answer).
+   *
+   * `refreshSessionOutcome` answers 'superseded' whenever a NEWER refresh for
+   * the same session started while ours was in flight — and a stop always
+   * races one: the aborted turn settles through `cowork:stream:complete`,
+   * which refreshes the same session, and a reconnect resync bumps the epoch.
+   * That is not a failure: the newer request ingests the snapshot. Reading it
+   * as one is what painted the red "Stop was accepted, but the latest session
+   * state could not be loaded" banner on a stop that had in fact succeeded
+   * (2026-12-08 mobile incident).
+   *
+   * So: retry once to own the snapshot, accept a second supersession (the
+   * newest request still lands it), and give a genuine failure one short retry
+   * — a tenant that is still settling the abort, or a socket that has just
+   * reconnected, answers the first call with an error and the second with the
+   * transcript. Only a refresh we own and that still fails is an error.
+   */
+  private async refreshAfterAction(sessionId: string): Promise<'loaded' | 'failed'> {
+    const first = await this.refreshSessionOutcome(sessionId);
+    if (first === 'loaded') return 'loaded';
+    if (first === 'superseded') {
+      const second = await this.refreshSessionOutcome(sessionId);
+      return second === 'failed' ? 'failed' : 'loaded';
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, POST_ACTION_REFRESH_RETRY_MS);
+      timer.unref?.();
+    });
+    const retry = await this.refreshSessionOutcome(sessionId);
+    return retry === 'failed' ? 'failed' : 'loaded';
   }
 
   async openSession(sessionId: string): Promise<boolean> {
@@ -782,6 +834,7 @@ export class CoworkSessionController {
   }
 
   private clearActionError(errorKey: string): void {
+    this.refreshErrorKeys.delete(errorKey);
     if (!(errorKey in this.actionErrors)) return;
     const remainingErrors = { ...this.actionErrors };
     delete remainingErrors[errorKey];
@@ -893,6 +946,7 @@ export class CoworkSessionController {
     const remainingErrors = { ...this.actionErrors };
     delete remainingErrors[errorKey];
     this.actionErrors = remainingErrors;
+    this.refreshErrorKeys.delete(errorKey);
     if (sessionId) {
       const remainingStreamErrors = { ...this.streamErrors };
       delete remainingStreamErrors[sessionId];
@@ -1081,9 +1135,10 @@ export class CoworkSessionController {
         this.publish();
         return { status: 'failed', error: message, sessionId };
       }
-      const refreshed = await this.refreshSession(sessionId);
-      if (!refreshed) {
+      const refreshed = await this.refreshAfterAction(sessionId);
+      if (refreshed === 'failed') {
         const refreshError = 'Stop was accepted, but the latest session state could not be loaded';
+        this.refreshErrorKeys.add(sessionId);
         this.actionErrors = { ...this.actionErrors, [sessionId]: refreshError };
         this.publish();
         return { status: 'uncertain', error: refreshError, sessionId, refreshError };
@@ -1120,11 +1175,12 @@ export class CoworkSessionController {
       }
       this.dispatch({ type: 'permissionResolved', sessionId: state.id, requestId });
       const [refreshed] = await Promise.all([
-        this.refreshSession(state.id),
+        this.refreshAfterAction(state.id),
         this.refreshPendingPermissions(),
       ]);
-      if (!refreshed) {
+      if (refreshed === 'failed') {
         const message = 'Answer accepted, but the latest session state could not be loaded';
+        this.refreshErrorKeys.add(state.id);
         this.actionErrors = { ...this.actionErrors, [state.id]: message };
         this.publish();
         return {
