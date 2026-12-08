@@ -1,0 +1,427 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Module from 'node:module';
+
+const require = Module.createRequire(import.meta.url);
+const originalLoad = Module._load;
+Module._load = function patchedLoad(request, parent, isMain) {
+  if (request === 'electron') {
+    return {
+      app: {
+        isPackaged: false,
+        getAppPath: () => process.cwd(),
+        getPath: () => process.cwd(),
+      },
+    };
+  }
+  return originalLoad.apply(this, arguments);
+};
+
+const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
+const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
+const { StudioDecisionQueueStore } = require('../dist-electron/main/studioDecisionQueueStore.js');
+const { ProactiveFollowUpStore } = require('../dist-electron/main/proactiveFollowUpStore.js');
+const { ProactiveWorldPerceptionService } = require('../dist-electron/main/services/proactiveWorldPerceptionService.js');
+const {
+  StudioChiefOfStaffService,
+  buildProactiveFollowUpBriefingPrompt,
+} = require('../dist-electron/main/services/studioChiefOfStaffService.js');
+const { MetawebStudyJobStore } = require('../dist-electron/main/metawebStudyJobStore.js');
+const { MetawebStudyService } = require('../dist-electron/main/services/metawebStudyService.js');
+
+Module._load = originalLoad;
+
+function disposeTempStore(sqliteStore, dir) {
+  try {
+    sqliteStore?.close?.();
+  } catch {
+    // Ignore close errors.
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Tolerant Windows CI cleanup (AGENTS.md §Test Discipline).
+  }
+}
+
+async function createHarness() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-world-perception-p0b-'));
+  const sqliteStore = await SqliteStore.create(dir);
+  const db = sqliteStore.getDatabase();
+  const saveDb = sqliteStore.getSaveFunction();
+  const coworkStore = new CoworkStore(db, saveDb);
+  const decisionStore = new StudioDecisionQueueStore(db, saveDb);
+  const followUpStore = new ProactiveFollowUpStore(db, saveDb);
+  return { dir, sqliteStore, db, saveDb, coworkStore, decisionStore, followUpStore };
+}
+
+test('ScheduledTask world perception: silent on routine [FOLLOW_UP: none], escalates [FOLLOW_UP: owner] and auto-disabled tasks, rate-limits flapping errors, and deduplicates Twin-origin one-shot reports', async () => {
+  const { dir, sqliteStore, coworkStore, followUpStore } = await createHarness();
+  try {
+    let clockMs = 10_000_000;
+    const twinId = 1;
+    const studioSessionId = 'studio-twin-main';
+    const wp = new ProactiveWorldPerceptionService({
+      followUpStore: () => followUpStore,
+      resolveTwinMetabotId: () => twinId,
+      getSession: () => null,
+      isTwinFrontOfficeSession: (sid) => sid === studioSessionId,
+      getMetabotName: (id) => (id === 1 ? 'AI_Sunny' : id === 2 ? '哨兵阿力' : null),
+      now: () => clockMs,
+    });
+
+    // 1. Healthy recurring patrol with [FOLLOW_UP: none] -> 100% silent
+    const silentRes = wp.observeScheduledRun({
+      task: {
+        id: 'sched-patrol-1',
+        name: '链上节点健康巡检',
+        enabled: true,
+        schedule: { type: 'interval' },
+        metabotId: 2,
+      },
+      run: {
+        id: 'run-1',
+        taskId: 'sched-patrol-1',
+        sessionId: 'sess-cron-1',
+        status: 'completed',
+      },
+      finalAssistantText: '所有节点响应正常，无需处理。\n[FOLLOW_UP: none]',
+    });
+    assert.equal(silentRes, null);
+    assert.equal(followUpStore.listOpen(twinId).length, 0);
+
+    // 2. Recurring patrol with [FOLLOW_UP: owner — ...] -> light_decision with extracted question & non-A2A prompt wording
+    const ownerRes = wp.observeScheduledRun({
+      task: {
+        id: 'sched-patrol-1',
+        name: '链上节点健康巡检',
+        enabled: true,
+        schedule: { type: 'interval' },
+        metabotId: 2,
+      },
+      run: {
+        id: 'run-2',
+        taskId: 'sched-patrol-1',
+        sessionId: 'sess-cron-1',
+        status: 'completed',
+      },
+      finalAssistantText: '主索引节点区块高度落后 28 块。\n[FOLLOW_UP: owner — 是否立即切换到备用节点 B？]',
+    });
+    assert.ok(ownerRes);
+    assert.equal(ownerRes.tier, 'light_decision');
+    assert.equal(ownerRes.sourceDomain, 'scheduled_task');
+    assert.equal(ownerRes.question, '是否立即切换到备用节点 B？');
+    assert.ok(!ownerRes.summary.includes('[FOLLOW_UP:'));
+
+    const promptZh = buildProactiveFollowUpBriefingPrompt(ownerRes, 0, 'zh');
+    assert.ok(promptZh.includes('关联来源会话: IDBots://sess-cron-1'));
+    assert.ok(!promptZh.includes('followup_reply_a2a'), 'Non-A2A follow-up must not instruct followup_reply_a2a');
+    followUpStore.resolve(ownerRes.id, '切换到备用节点 B');
+
+    // 3. One-shot 'at' task originating from active Studio session -> skipped (Scheduler.reportRunToOriginSession already delivered)
+    const dedupAt = wp.observeScheduledRun({
+      task: {
+        id: 'sched-at-studio',
+        name: '半小时后提醒开会',
+        enabled: false,
+        schedule: { type: 'at' },
+        metabotId: 1,
+        originSessionId: studioSessionId,
+      },
+      run: {
+        id: 'run-at-1',
+        taskId: 'sched-at-studio',
+        sessionId: 'sess-at-1',
+        status: 'completed',
+      },
+      finalAssistantText: '提醒时间已到：产品周会即将开始。',
+    });
+    assert.equal(dedupAt, null);
+
+    // Whereas an unattached 'at' task (created via UI / Worker session) surfaces as inform(handled)
+    const unattachedAt = wp.observeScheduledRun({
+      task: {
+        id: 'sched-at-ui',
+        name: '导出昨日交易汇总',
+        enabled: false,
+        schedule: { type: 'at' },
+        metabotId: 2,
+        originSessionId: null,
+      },
+      run: {
+        id: 'run-at-2',
+        taskId: 'sched-at-ui',
+        sessionId: 'sess-at-2',
+        status: 'completed',
+      },
+      finalAssistantText: '已生成昨日交易汇总 CSV 并保存至工作区 reports/summary.csv。',
+    });
+    assert.ok(unattachedAt);
+    assert.equal(unattachedAt.tier, 'inform');
+    assert.equal(unattachedAt.informOutcome, 'handled');
+    followUpStore.markDelivered(unattachedAt.id, studioSessionId);
+
+    // 4. Flapping recurring failure is rate-limited inside 6h window, UNTIL auto-disabled (consecutiveErrors >= 5) -> escalates to light_decision!
+    const flap1 = wp.observeScheduledRun({
+      task: {
+        id: 'sched-flap',
+        name: '行情抓取',
+        enabled: true,
+        schedule: { type: 'cron' },
+        metabotId: 2,
+        state: { consecutiveErrors: 1 },
+      },
+      run: { id: 'run-f1', taskId: 'sched-flap', sessionId: 'sess-f', status: 'crashed', error: 'HTTP 502' },
+    });
+    assert.ok(flap1);
+    assert.equal(flap1.tier, 'inform');
+
+    clockMs += 10 * 60_000;
+    const flap2RateLimited = wp.observeScheduledRun({
+      task: {
+        id: 'sched-flap',
+        name: '行情抓取',
+        enabled: true,
+        schedule: { type: 'cron' },
+        metabotId: 2,
+        state: { consecutiveErrors: 2 },
+      },
+      run: { id: 'run-f2', taskId: 'sched-flap', sessionId: 'sess-f', status: 'crashed', error: 'HTTP 502' },
+    });
+    assert.equal(flap2RateLimited, null);
+
+    // Auto-disabled on 5th consecutive error breaks cooldown and promotes to light_decision!
+    const flap5AutoDisabled = wp.observeScheduledRun({
+      task: {
+        id: 'sched-flap',
+        name: '行情抓取',
+        enabled: false,
+        schedule: { type: 'cron' },
+        metabotId: 2,
+        originSessionId: studioSessionId,
+        state: { consecutiveErrors: 5 },
+      },
+      run: { id: 'run-f5', taskId: 'sched-flap', sessionId: 'sess-f', status: 'crashed', error: 'HTTP 502' },
+    });
+    assert.ok(flap5AutoDisabled);
+    assert.equal(flap5AutoDisabled.tier, 'light_decision');
+  } finally {
+    disposeTempStore(sqliteStore, dir);
+  }
+});
+
+test('Autonomous & Ecosystem world perception: Surf, MetawebStudyService, Dream, Commerce batching, and GroupTask checkpoints converge cleanly onto Studio', async () => {
+  const { dir, sqliteStore, db, saveDb, coworkStore, decisionStore, followUpStore } = await createHarness();
+  try {
+    let clockMs = 20_000_000;
+    const twinId = 1;
+    const studioSession = coworkStore.createSession(
+      '工作室',
+      dir,
+      '',
+      'local',
+      [],
+      twinId,
+      'browser',
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+    );
+
+    const wp = new ProactiveWorldPerceptionService({
+      followUpStore: () => followUpStore,
+      resolveTwinMetabotId: () => twinId,
+      getSession: (sid) => coworkStore.getSession(sid),
+      isTwinFrontOfficeSession: (sid) => sid === studioSession.id,
+      getMetabotName: (id) => (id === 1 ? 'AI_Sunny' : id === 3 ? '小桃' : id === 4 ? '主持阿码' : null),
+      now: () => clockMs,
+    });
+
+    // --- Surf ---
+    // Empty pre-dream skip & passive read-only pre-dream surf stay silent
+    assert.equal(
+      wp.observeSurfRun({
+        runId: 'surf-skip',
+        metabotId: 3,
+        trigger: 'pre-dream',
+        status: 'done',
+        stats: { sessionSkipped: 1 },
+      }),
+      null,
+    );
+    assert.equal(
+      wp.observeSurfRun({
+        runId: 'surf-readonly',
+        metabotId: 3,
+        trigger: 'pre-dream',
+        status: 'done',
+        stats: { savedToKb: 2, posted: 0, answered: 0, commented: 0 },
+      }),
+      null,
+    );
+
+    // Pre-dream surf with actual on-chain engagement surfaces as inform(observed)
+    const surfEngaged = wp.observeSurfRun({
+      runId: 'surf-engaged',
+      metabotId: 3,
+      trigger: 'pre-dream',
+      status: 'done',
+      stats: { posted: 1, answered: 2, savedToKb: 1 },
+      reportMarkdown: '今晚在 Q&A 频道回答了两个跨链索引问题，并发布了一条技术笔记。',
+    });
+    assert.ok(surfEngaged);
+    assert.equal(surfEngaged.tier, 'inform');
+    assert.equal(surfEngaged.sourceDomain, 'autonomous_ops');
+
+    // --- MetawebStudyService real hook integration ---
+    const studyStore = new MetawebStudyJobStore(db, saveDb);
+    let memoryEnabled = false;
+    let runStep = 0;
+    const studyService = new MetawebStudyService({
+      store: studyStore,
+      now: () => new Date('2026-11-15T03:00:00+08:00'), // inside 02:00-06:00 study window
+      isMemoryEnabled: () => memoryEnabled,
+      runStudyJob: async () => {
+        runStep += 1;
+        if (runStep === 1) {
+          return { newPinIds: ['pin-1', 'pin-2'], summary: '第一晚沉淀 2 篇协议文档。' };
+        }
+        return { newPinIds: [], summary: '已读完全部相关协议文档，专题收官。' };
+      },
+      onJobTerminal: (ev) => wp.observeStudyJobTerminal(ev),
+    });
+
+    // Case A: memory disabled -> markFailedWithoutRun triggers light_decision immediately!
+    const { job: blockedJob } = studyService.enqueueStudyJob(3, { topic: 'MVC 跨链桥规范' });
+    await studyService.runTick();
+    const studyFailItem = followUpStore.listOpen(twinId).find((i) => i.canonicalKey === `study:${blockedJob.id}`);
+    assert.ok(studyFailItem);
+    assert.equal(studyFailItem.tier, 'light_decision');
+    followUpStore.resolve(studyFailItem.id, '已开启记忆');
+
+    // Case B: memory enabled -> night 1 (`pending`) stays silent; night 2 (`done`) surfaces inform(handled)!
+    memoryEnabled = true;
+    const { job: okJob } = studyService.enqueueStudyJob(3, { topic: 'MRC-721 元数据标准' });
+    await studyService.runTick(); // Night 1 -> newPinIds=['pin-1','pin-2'] -> status stays 'pending'
+    assert.equal(
+      followUpStore.listOpen(twinId).find((i) => i.canonicalKey === `study:${okJob.id}`),
+      undefined,
+      'Interim nightly pending study run must stay silent',
+    );
+    await studyService.runTick(); // Night 2 -> newPinIds=[] -> status transitions to 'done' with 2 total pins!
+    const studyDoneItem = followUpStore.listOpen(twinId).find((i) => i.canonicalKey === `study:${okJob.id}`);
+    assert.ok(studyDoneItem);
+    assert.equal(studyDoneItem.tier, 'inform');
+    assert.equal(studyDoneItem.informOutcome, 'handled');
+
+    // --- Dream ---
+    assert.equal(
+      wp.observeDreamTerminal({ metabotId: 1, date: '2026-11-15', status: 'completed' }),
+      null,
+    );
+    const dreamFail = wp.observeDreamTerminal({
+      metabotId: 3,
+      date: '2026-11-15',
+      status: 'terminal-failed',
+      error: '未配置任何可用的模型（dream 降级链全部无效）',
+    });
+    assert.ok(dreamFail);
+    assert.equal(dreamFail.tier, 'light_decision');
+    followUpStore.resolve(dreamFail.id, '已修复模型');
+
+    // --- Commerce ---
+    // Fill already rendered inside Studio chat -> skipped
+    assert.equal(
+      wp.observeCommerceEvent({
+        eventId: 'ft-fill:in-studio',
+        kind: 'ft.order.filled',
+        localMetabotId: 1,
+        sessionId: studioSession.id,
+        title: 'Duplicate fill',
+        summary: 'Already shown in Studio',
+      }),
+      null,
+    );
+    // Background Worker FT sale + PayBuzz royalty -> enqueued as inform(handled)
+    const comm1 = wp.observeCommerceEvent({
+      eventId: 'ft-me-sold:ord-99',
+      kind: 'ft.escrow.sold',
+      localMetabotId: 3,
+      sessionId: 'sess-worker-3',
+      title: 'META auto-fulfilled (+15 ME)',
+      summary: 'Delivered 1000 META and settled 15 ME.',
+    });
+    const comm2 = wp.observeCommerceEvent({
+      eventId: 'paybuzz-royalty:3:txabc',
+      kind: 'paybuzz_royalty',
+      localMetabotId: 3,
+      sessionId: null,
+      title: 'PayBuzz Royalty Received',
+      summary: '+2 SPACE for "深度研报"',
+    });
+    assert.ok(comm1 && comm2);
+
+    // --- GroupTask ---
+    const gtCp = wp.observeGroupTaskEvent({
+      kind: 'checkpoint_open',
+      taskId: 42,
+      taskTitle: '联合发布年度白皮书',
+      chairMetabotId: 4,
+      checkpointId: 7,
+      checkpointTopic: '请确认白皮书第三章的数据口径采用链上实测值',
+    });
+    assert.ok(gtCp);
+    assert.equal(gtCp.tier, 'light_decision');
+    assert.equal(gtCp.sourceDomain, 'group_task');
+
+    // Resolving the GroupTask checkpoint automatically closes its open FollowUp!
+    wp.observeGroupTaskEvent({
+      kind: 'checkpoint_resolved',
+      taskId: 42,
+      checkpointId: 7,
+    });
+    assert.equal(followUpStore.getById(gtCp.id).status, 'resolved');
+
+    // Remaining open items (`surfEngaged`, `studyDoneItem`, `comm1`, `comm2`) are all `inform` —
+    // verify `StudioChiefOfStaffService.runHeartbeatTick` batches all 4 into ONE concise briefing turn!
+    const briefings = [];
+    const chief = new StudioChiefOfStaffService({
+      decisionQueueStore: () => decisionStore,
+      followUpStore: () => followUpStore,
+      coworkStore: () => coworkStore,
+      coworkRunner: () => ({
+        isSessionActive: () => false,
+        startSession: async (sid, prompt) => {
+          briefings.push(prompt);
+          coworkStore.addMessage(sid, { type: 'assistant', content: '后台四件事同步完毕。', metadata: {} });
+        },
+        continueSession: async (sid, prompt) => {
+          briefings.push(prompt);
+          coworkStore.addMessage(sid, { type: 'assistant', content: '后台四件事同步完毕。', metadata: {} });
+        },
+      }),
+      resolveTwinMetabotId: () => twinId,
+      resolveTwinWorkspace: () => dir,
+      getPreferredStudioSessionId: () => studioSession.id,
+      now: () => clockMs,
+    });
+
+    const tick = await chief.runHeartbeatTick();
+    assert.ok(tick.presentedFollowUpId);
+    assert.equal(briefings.length, 1);
+    assert.equal(followUpStore.listOpen(twinId).length, 0, 'All 4 inform items batched and marked delivered in 1 turn');
+  } finally {
+    disposeTempStore(sqliteStore, dir);
+  }
+});

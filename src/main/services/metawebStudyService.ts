@@ -79,6 +79,19 @@ export interface MetawebStudyServiceDeps {
    * deferred.
    */
   backgroundDeferral?: () => string | null;
+  /**
+   * Fired once when an owner-assigned study job reaches a terminal state
+   * (`done` or `failed`) so Studio world perception can surface completed
+   * multi-night research milestones or loud failures (e.g. memory disabled)
+   * without emitting noisy interim nightly reports while still `pending`.
+   */
+  onJobTerminal?: (event: {
+    job: MetawebStudyJobRecord;
+    outcome: 'done' | 'failed';
+    newPinCount: number;
+    summary?: string | null;
+    error?: string | null;
+  }) => void;
 }
 
 function inStudyWindow(date: Date): boolean {
@@ -167,6 +180,7 @@ export class MetawebStudyService {
   private readonly now: () => Date;
   private readonly isMemoryEnabled?: (metabotId: number) => boolean;
   private readonly backgroundDeferral?: () => string | null;
+  private readonly onJobTerminal?: MetawebStudyServiceDeps['onJobTerminal'];
   /** One-line "deferred" log latch (see runTick). */
   private deferralLogged = false;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -181,6 +195,7 @@ export class MetawebStudyService {
     this.now = deps.now ?? (() => new Date());
     this.isMemoryEnabled = deps.isMemoryEnabled;
     this.backgroundDeferral = deps.backgroundDeferral;
+    this.onJobTerminal = deps.onJobTerminal;
   }
 
   enqueueStudyJob(
@@ -310,12 +325,23 @@ export class MetawebStudyService {
         continue;
       }
       if (!memoryEnabled) {
+        const memoryError =
+          'Memory is disabled for this bot, so study sessions have no knowledge-base tools to save into. Re-enable memory for this bot and re-enqueue the topic.';
         try {
           this.store.markFailedWithoutRun(job.id, {
-            error:
-              'Memory is disabled for this bot, so study sessions have no knowledge-base tools to save into. Re-enable memory for this bot and re-enqueue the topic.',
+            error: memoryError,
             nowIso: this.now().toISOString(),
           });
+          try {
+            this.onJobTerminal?.({
+              job: this.store.getById(job.id) ?? job,
+              outcome: 'failed',
+              newPinCount: 0,
+              error: memoryError,
+            });
+          } catch {
+            // Observer failures must never break study batch execution.
+          }
         } catch (bookkeepingError) {
           // Same posture as run-failure bookkeeping below: an unhealthy store
           // must not kill the batch — the job stays pending and is retried.
@@ -345,18 +371,44 @@ export class MetawebStudyService {
           error: null,
           nowIso: this.now().toISOString(),
         });
+        if (nextStatus === 'done') {
+          try {
+            this.onJobTerminal?.({
+              job: this.store.getById(job.id) ?? job,
+              outcome: 'done',
+              newPinCount: merged.length,
+              summary,
+            });
+          } catch {
+            // Observer failures must never break study batch execution.
+          }
+        }
       } catch (error) {
         const message = truncateMiddle(error instanceof Error ? error.message : String(error), 500);
         try {
           const consecutiveFailures = job.consecutiveFailures + 1;
+          const nextStatus: MetawebStudyJobStatus =
+            consecutiveFailures >= MAX_STUDY_CONSECUTIVE_FAILURES ? 'failed' : 'pending';
           this.store.recordRun(job.id, {
-            nextStatus: consecutiveFailures >= MAX_STUDY_CONSECUTIVE_FAILURES ? 'failed' : 'pending',
+            nextStatus,
             processedPinIds: job.processedPinIds,
             consecutiveFailures,
             summary: null,
             error: message,
             nowIso: this.now().toISOString(),
           });
+          if (nextStatus === 'failed') {
+            try {
+              this.onJobTerminal?.({
+                job: this.store.getById(job.id) ?? job,
+                outcome: 'failed',
+                newPinCount: 0,
+                error: message,
+              });
+            } catch {
+              // Observer failures must never break study batch execution.
+            }
+          }
         } catch (bookkeepingError) {
           // The store itself is unhealthy (e.g. mid sqlite recovery) — log and
           // move on; the job stays pending and is retried on a later tick.

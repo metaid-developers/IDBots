@@ -464,6 +464,18 @@ export interface DreamServiceDeps {
    * empty array to disable in-run retries entirely.
    */
   transientRetryDelaysMs?: readonly number[];
+  /**
+   * Fired when a dream run settles into `completed` or `terminal-failed`
+   * (non-retryable failure / exhausted retry budget) so Studio world perception
+   * can alert the owner when nightly memory consolidation is permanently broken.
+   */
+  onDreamTerminal?: (event: {
+    metabotId: number;
+    metabotName: string;
+    date: string;
+    status: 'completed' | 'terminal-failed';
+    error?: string | null;
+  }) => void;
   now?: () => Date;
 }
 
@@ -1340,6 +1352,16 @@ export class DreamService {
       ) {
         // Nothing happened that day — no LLM call, no summary, still recorded.
         this.deps.dreamStore.finishRun(metabotId, date, 'completed');
+        try {
+          this.deps.onDreamTerminal?.({
+            metabotId,
+            metabotName: metabot.name,
+            date,
+            status: 'completed',
+          });
+        } catch {
+          // non-fatal observer
+        }
         // Pending capability drafts can still be validated against older
         // diaries even when today added no new activity.
         const validation = await this.validateCapabilityDraftsAfterDream(metabot, brain, date, activity);
@@ -1473,6 +1495,16 @@ export class DreamService {
         );
       }
       this.deps.dreamStore.finishRun(metabotId, date, 'completed');
+      try {
+        this.deps.onDreamTerminal?.({
+          metabotId,
+          metabotName: metabot.name,
+          date,
+          status: 'completed',
+        });
+      } catch {
+        // non-fatal observer
+      }
       console.log(`[DreamService] Dream completed for metabot ${metabotId} date ${date}${isRepair ? ' (version repair)' : ''}`);
       const validation = await this.validateCapabilityDraftsAfterDream(metabot, brain, date, activity);
       // P1 periodic re-review runs between the fresh-draft gate and the
@@ -1619,6 +1651,17 @@ export class DreamService {
             message,
           );
           this.deps.dreamStore.finishRun(metabotId, date, 'terminal-failed', message);
+          try {
+            this.deps.onDreamTerminal?.({
+              metabotId,
+              metabotName: metabot.name,
+              date,
+              status: 'terminal-failed',
+              error: message,
+            });
+          } catch {
+            // non-fatal observer
+          }
         } else {
           console.warn(`[DreamService] Dream failed for metabot ${metabotId} date ${date}:`, message);
           this.deps.dreamStore.finishRun(metabotId, date, 'failed', message);

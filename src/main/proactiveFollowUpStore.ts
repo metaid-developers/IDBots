@@ -21,6 +21,9 @@ export type FollowUpInformOutcome = 'handled' | 'declined' | 'observed';
 export type FollowUpSourceDomain =
   | 'a2a_chat'
   | 'worker_escalation'
+  | 'scheduled_task'
+  | 'autonomous_ops'
+  | 'group_task'
   | 'commerce'
   | 'chain_world';
 
@@ -116,6 +119,9 @@ const VALID_INFORM_OUTCOMES = new Set<FollowUpInformOutcome>(['handled', 'declin
 const VALID_SOURCE_DOMAINS = new Set<FollowUpSourceDomain>([
   'a2a_chat',
   'worker_escalation',
+  'scheduled_task',
+  'autonomous_ops',
+  'group_task',
   'commerce',
   'chain_world',
 ]);

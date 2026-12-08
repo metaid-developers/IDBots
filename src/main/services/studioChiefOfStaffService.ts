@@ -501,10 +501,15 @@ export function buildProactiveFollowUpBriefingPrompt(
         .map((opt, index) => `${index + 1}. ${opt.recommended ? '[Recommended] ' : ''}${opt.label}${opt.description ? ` — ${opt.description}` : ''}`)
         .join('\n')
     : '';
+  const hasA2APeer =
+    item.sourceDomain === 'a2a_chat' || Boolean(item.peerGlobalMetaId || item.peerName);
+  const sourceSessionLabelZh = hasA2APeer ? '关联 A2A 会话' : '关联来源会话';
+  const sourceSessionLabelEn = hasA2APeer ? 'Origin A2A session' : 'Origin session';
+
   const actorLineZh = [
     item.localMetabotName ? `涉及本地角色: ${item.localMetabotName}${item.localMetabotId ? ` (metabotId=${item.localMetabotId})` : ''}` : null,
     item.peerName || item.peerGlobalMetaId ? `远端对象: ${item.peerName || item.peerGlobalMetaId}` : null,
-    item.sourceSessionId ? `关联 A2A 会话: IDBots://${item.sourceSessionId}` : null,
+    item.sourceSessionId ? `${sourceSessionLabelZh}: IDBots://${item.sourceSessionId}` : null,
     item.workerSessionId ? `关联 Worker 会话: IDBots://${item.workerSessionId}` : null,
     item.coalescedCount > 1 ? `已合并同源动态轮数: ${item.coalescedCount}` : null,
   ].filter(Boolean).join(' | ');
@@ -512,7 +517,7 @@ export function buildProactiveFollowUpBriefingPrompt(
   const actorLineEn = [
     item.localMetabotName ? `Local bot: ${item.localMetabotName}${item.localMetabotId ? ` (metabotId=${item.localMetabotId})` : ''}` : null,
     item.peerName || item.peerGlobalMetaId ? `Remote peer: ${item.peerName || item.peerGlobalMetaId}` : null,
-    item.sourceSessionId ? `Origin A2A session: IDBots://${item.sourceSessionId}` : null,
+    item.sourceSessionId ? `${sourceSessionLabelEn}: IDBots://${item.sourceSessionId}` : null,
     item.workerSessionId ? `Worker session: IDBots://${item.workerSessionId}` : null,
     item.coalescedCount > 1 ? `Coalesced updates: ${item.coalescedCount}` : null,
   ].filter(Boolean).join(' | ');
@@ -528,14 +533,18 @@ export function buildProactiveFollowUpBriefingPrompt(
     const tierDirective =
       item.tier === 'inform'
         ? [
-            `3. **零回合自然知会（${item.informOutcome === 'declined' ? '告知已代为婉拒' : '告知已办妥'}）**：用 2–4 句像真人助理一样自然简练的话，直接告诉主人刚才谁联系了咱们哪位 Bot、发生了什么、${item.informOutcome === 'declined' ? '我们已经按边界代为拒绝/挡回及原因' : '我们已经如何处理妥当'}，最后轻轻带一句「不需要你额外操作，除非你想改口或追加交代」即可。**不要反问主人 Yes/No，本轮结束后宿主会自动将该告知标记为已送达（无需调 followup_resolve）**。`,
+            hasA2APeer
+              ? `3. **零回合自然知会（${item.informOutcome === 'declined' ? '告知已代为婉拒' : '告知已办妥'}）**：用 2–4 句像真人助理一样自然简练的话，直接告诉主人刚才谁联系了咱们哪位 Bot、发生了什么、${item.informOutcome === 'declined' ? '我们已经按边界代为拒绝/挡回及原因' : '我们已经如何处理妥当'}，最后轻轻带一句「不需要你额外操作，除非你想改口或追加交代」即可。**不要反问主人 Yes/No，本轮结束后宿主会自动将该告知标记为已送达（无需调 followup_resolve）**。`
+              : `3. **零回合自然知会（后台/全域动态同步）**：用 2–4 句像真人幕僚一样自然简练的话，把刚刚完成的定时任务、自主巡航/学习、团队动态或被动商业成交结论直接同步给主人，说明哪位本地 Bot 已如何处理或记录妥当，最后轻轻带一句「不需要你额外操作，除非你想追加安排」即可。**不要反问主人 Yes/No，本轮结束后宿主会自动将该告知标记为已送达（无需调 followup_resolve）**。`,
           ]
         : item.tier === 'task_proposal'
           ? [
-              `3. **自然对话提议转任务**：用 3–5 句自然简练的话交代清楚来龙去脉（谁联系了谁、为什么这件事涉及多步或多角色协作），明确给出你的建议，并自然询问主人是否立项推进（或婉拒对方），然后**直接结束本轮等待主人在聊天框自然回复**（保持 presenting 状态，本轮不要提前调 followup_resolve）。主人同意后下一轮再调 \`followup_promote_to_task\` 立项并同步回复对方。`,
+              `3. **自然对话提议转任务**：用 3–5 句自然简练的话交代清楚来龙去脉（${hasA2APeer ? '谁联系了谁、' : ''}为什么这件事涉及多步或多角色协作），明确给出你的建议，并自然询问主人是否立项推进${hasA2APeer ? '（或婉拒对方）' : ''}，然后**直接结束本轮等待主人在聊天框自然回复**（保持 presenting 状态，本轮不要提前调 followup_resolve）。主人同意后下一轮再调 \`followup_promote_to_task\` 立项${hasA2APeer ? '并同步回复对方' : ''}。`,
             ]
           : [
-              `3. **一轮轻拍板自然请示**：用 3–5 句自然简练的话把背景、Worker 排查结论或对方诉求说清楚，给出你的明确建议或清晰可选项，让主人在聊天框一句话拍板即可，然后**直接结束本轮等待主人回复**（保持 presenting 状态，本轮不要提前调 followup_resolve）。主人回复后下一轮用 \`followup_reply_a2a\`（及必要的 Worker 授权）一步落实。`,
+              hasA2APeer
+                ? `3. **一轮轻拍板自然请示**：用 3–5 句自然简练的话把背景、Worker 排查结论或对方诉求说清楚，给出你的明确建议或清晰可选项，让主人在聊天框一句话拍板即可，然后**直接结束本轮等待主人回复**（保持 presenting 状态，本轮不要提前调 followup_resolve）。主人回复后下一轮用 \`followup_reply_a2a\`（及必要的 Worker 授权）一步落实。`
+                : `3. **一轮轻拍板自然请示**：用 3–5 句自然简练的话把后台定时任务、自主任务、群协作检查点或履约异常的背景与关键卡点说清楚，给出你的明确建议或清晰可选项，让主人在聊天框一句话拍板即可，然后**直接结束本轮等待主人回复**（保持 presenting 状态，本轮不要提前调 followup_resolve）。主人回复后下一轮用 \`followup_resolve\` 收口并一步落实对应动作。`,
             ];
 
     const batchedLinesZh =
@@ -574,10 +583,12 @@ export function buildProactiveFollowUpBriefingPrompt(
 
   const tierInstructionEn =
     item.tier === 'inform'
-      ? `3. **Zero-turn natural FYI (${item.informOutcome === 'declined' ? 'auto-declined notice' : 'handled notice'})**: In 2–4 natural conversational sentences, tell the owner which peer contacted which local Bot, what happened, and ${item.informOutcome === 'declined' ? 'that we already politely declined/blocked it and why' : 'how it was handled'}, noting that no action is needed unless they want to override. **Do NOT ask a Yes/No question; the host will automatically mark this inform item delivered as soon as your turn ends.**`
+      ? hasA2APeer
+        ? `3. **Zero-turn natural FYI (${item.informOutcome === 'declined' ? 'auto-declined notice' : 'handled notice'})**: In 2–4 natural conversational sentences, tell the owner which peer contacted which local Bot, what happened, and ${item.informOutcome === 'declined' ? 'that we already politely declined/blocked it and why' : 'how it was handled'}, noting that no action is needed unless they want to override. **Do NOT ask a Yes/No question; the host will automatically mark this inform item delivered as soon as your turn ends.**`
+        : '3. **Zero-turn natural FYI (background/world update)**: In 2–4 natural conversational sentences, summarize what just finished across scheduled tasks, autonomous runs, group tasks, or passive commerce and how the local Bot handled it, noting that no action is needed unless the owner wants a follow-up. **Do NOT ask a Yes/No question; the host will automatically mark this inform item delivered as soon as your turn ends.**'
       : item.tier === 'task_proposal'
-        ? '3. **Conversational task proposal**: In 3–5 natural sentences, explain who reached out and why this spans multiple steps/bots, share your recommendation, and ask naturally in chat whether to take it on as a formal Task (or decline). Keep the item in `presenting` and end your turn cleanly.'
-        : '3. **One-turn light decision**: In 3–5 natural sentences, state the situation, verified Worker/A2A context, and your concrete recommendation so the owner can rule in a single chat reply. Keep the item in `presenting` and end your turn cleanly.';
+        ? '3. **Conversational task proposal**: In 3–5 natural sentences, explain the context and why this spans multiple steps/bots, share your recommendation, and ask naturally in chat whether to take it on as a formal Task. Keep the item in `presenting` and end your turn cleanly.'
+        : '3. **One-turn light decision**: In 3–5 natural sentences, state the situation, verified background/Worker/A2A context, and your concrete recommendation so the owner can rule in a single chat reply. Keep the item in `presenting` and end your turn cleanly.';
 
   const batchedLinesEn =
     item.tier === 'inform' && batchedInformItems.length > 0
@@ -1078,25 +1089,32 @@ export class StudioChiefOfStaffService {
     ).length;
 
     if (presentingFollowUp) {
+      const hasLinkedA2APeer =
+        presentingFollowUp.sourceDomain === 'a2a_chat'
+        || Boolean(presentingFollowUp.peerGlobalMetaId || presentingFollowUp.peerName);
       blocks.push([
         '<active_followup_briefing>',
         `You are currently awaiting the owner's natural chat reply on Proactive Follow-Up Event "${presentingFollowUp.id}" (tier=${presentingFollowUp.tier}, domain=${presentingFollowUp.sourceDomain}): "${presentingFollowUp.title}".`,
         `Summary: ${presentingFollowUp.summary}`,
         ...(presentingFollowUp.question ? [`Question asked: ${presentingFollowUp.question}`] : []),
-        ...(presentingFollowUp.sourceSessionId ? [`Linked A2A session: IDBots://${presentingFollowUp.sourceSessionId}`] : []),
+        ...(presentingFollowUp.sourceSessionId
+          ? [`Linked ${hasLinkedA2APeer ? 'A2A' : 'origin'} session: IDBots://${presentingFollowUp.sourceSessionId}`]
+          : []),
         ...(presentingFollowUp.workerSessionId ? [`Linked Worker session: IDBots://${presentingFollowUp.workerSessionId}`] : []),
         `Queued follow-ups waiting behind this one: ${queuedFollowUpCount}`,
         'Routing rules for THIS owner message (NEVER call `ask_user_question`):',
         `- If the owner is answering, ruling on, approving, or declining "${presentingFollowUp.title}":`,
-        `  1. When promoting to a multi-step Managed Task (owner agreed to take on a \`task_proposal\` or multi-step effort): call \`followup_promote_to_task({ followUpId: "${presentingFollowUp.id}", ... })\` (pass \`peerReplyGuidance\` if an A2A session is linked so the remote peer receives a natural acknowledgement too).`,
-        `  2. When steering/replying to the linked A2A conversation with the owner's ruling (without creating a heavy Managed Task): call \`followup_reply_a2a({ followUpId: "${presentingFollowUp.id}", guidance: "...", resolutionNote: "..." })\` — and if a waiting Worker session (\`IDBots://${presentingFollowUp.workerSessionId ?? '...'}\`) also needs authorization to execute the approved action, send that authorization via \`local_worker_delegate\` or \`idbots_session_insert_user_message\`.`,
-        `  3. Otherwise (pure local decision/acknowledgement with no A2A reply needed): call \`followup_resolve({ followUpId: "${presentingFollowUp.id}", resolutionNote: "..." })\`.`,
+        `  1. When promoting to a multi-step Managed Task (owner agreed to take on a \`task_proposal\` or multi-step effort): call \`followup_promote_to_task({ followUpId: "${presentingFollowUp.id}", ... })\`${hasLinkedA2APeer ? ' (pass `peerReplyGuidance` so the remote peer receives a natural acknowledgement too)' : ''}.`,
+        ...(hasLinkedA2APeer
+          ? [`  2. When steering/replying to the linked A2A conversation with the owner's ruling (without creating a heavy Managed Task): call \`followup_reply_a2a({ followUpId: "${presentingFollowUp.id}", guidance: "...", resolutionNote: "..." })\` — and if a waiting Worker session (\`IDBots://${presentingFollowUp.workerSessionId ?? '...'}\`) also needs authorization to execute the approved action, send that authorization via \`local_worker_delegate\` or \`idbots_session_insert_user_message\`.`]
+          : []),
+        `  ${hasLinkedA2APeer ? '3' : '2'}. ${hasLinkedA2APeer ? 'Otherwise (pure local decision/acknowledgement with no A2A reply needed)' : 'For local scheduled/autonomous/group-task/commerce rulings'}: call \`followup_resolve({ followUpId: "${presentingFollowUp.id}", resolutionNote: "..." })\` and execute the owner's chosen follow-up action if requested.`,
         `- ONLY call \`followup_defer({ followUpId: "${presentingFollowUp.id}" })\` when the owner completely ignores "${presentingFollowUp.title}" to start an UNRELATED topic!`,
         '</active_followup_briefing>',
       ].join('\n'));
     } else if (queuedFollowUpCount > 0) {
       blocks.push(
-        `<followup_queue_awareness>There are currently ${queuedFollowUpCount} lightweight Proactive Follow-Up Event(s) queued in \`followup_list\` (from Twin/Worker A2A chats or Worker escalations). Hold them quietly while handling the owner's active topic — the idle heartbeat will weave them into conversation naturally once this topic settles, UNLESS the owner asks for new messages/updates right now.</followup_queue_awareness>`,
+        `<followup_queue_awareness>There are currently ${queuedFollowUpCount} lightweight Proactive Follow-Up Event(s) queued in \`followup_list\` (across A2A chats, scheduled tasks, autonomous runs, group tasks, and commerce). Hold them quietly while handling the owner's active topic — the idle heartbeat will weave them into conversation naturally once this topic settles, UNLESS the owner asks for new messages/updates right now.</followup_queue_awareness>`,
       );
     }
     return blocks;
