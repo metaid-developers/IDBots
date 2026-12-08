@@ -344,6 +344,7 @@ export function describeOwnerWaitActivity(
   if (name === 'upload_file') return 'uploading a file';
   if (name.startsWith('bot_browser_')) return 'working in the browser on the right-hand screen';
   if (name.startsWith('longterm_') || name.startsWith('task_')) return 'checking or updating the task ledger';
+  if (name.startsWith('scheduled_task_') || name === 'create_scheduled_task') return 'checking or configuring scheduled tasks';
   if (name.startsWith('studio_decision_')) return 'updating the Studio briefing queue';
   if (name.startsWith('followup_')) return 'checking or updating proactive follow-ups';
   if (name === 'twin_stamp_publish') return 'publishing verified deliverables on-chain';

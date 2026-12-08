@@ -76,7 +76,7 @@ function buildBashDenyReason(detail: string): { action: 'deny'; reason: string }
     reason:
       `${BASH_DENY_REASON_PREFIX} (${detail}) directly inside the Studio conversation is disabled. ` +
       'Read-only inspection and verification commands are allowed; in Studio mode, only visual HTML briefing/plan pages under reports/*.html may be authored directly. ' +
-      'For any concrete file, document, media, build, or code deliverable: create/update a task card and delegate execution to the best-fit local Worker Bot via local_worker_delegate.',
+      'For scheduled/recurring tasks across Twin or any local Worker Bot, call the native scheduled_task_create / scheduled_task_list / scheduled_task_update / scheduled_task_toggle / scheduled_task_run / scheduled_task_delete tools directly instead of bash/curl scripts. For any concrete file, document, media, build, or code deliverable: create/update a task card and delegate execution to the best-fit local Worker Bot via local_worker_delegate.',
   };
 }
 

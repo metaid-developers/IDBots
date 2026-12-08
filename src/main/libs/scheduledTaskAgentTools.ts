@@ -320,3 +320,673 @@ export function buildScheduledTaskAgentTools(deps: {
 
   return [createScheduledTask];
 }
+
+// ---------------------------------------------------------------------------
+// Cross-Bot Native Scheduled-Task Toolset (`scheduled_task_*`)
+// ---------------------------------------------------------------------------
+
+export type NativeScheduledTaskViewer = 'twin' | 'twin_readonly' | 'worker';
+
+export interface LocalScheduledTaskBotSummary {
+  id: number;
+  botName: string;
+  role: 'twin' | 'worker';
+  enabled: boolean;
+}
+
+export interface NativeScheduledTaskView {
+  id: string;
+  taskTitle: string;
+  description: string;
+  enabled: boolean;
+  metabotId: number | null;
+  botName: string | null;
+  botRole: 'twin' | 'worker' | null;
+  schedule: ScheduledTaskAgentSchedule;
+  sessionMode: 'series' | 'fresh';
+  targetSessionId: string | null;
+  seriesSessionId: string | null;
+  workingDirectory: string;
+  memoryAccess: 'none' | 'read-only' | 'read-write';
+  expiresAt: string | null;
+  origin: 'human' | 'agent' | null;
+  originSessionId: string | null;
+  originContext: string | null;
+  exitCondition: string | null;
+  maxFires: number | null;
+  fireCount: number;
+  isCurrentlyRunning: boolean;
+  prompt: string;
+  state: {
+    nextRunAtMs: number | null;
+    lastRunAtMs: number | null;
+    lastStatus: string | null;
+    lastError: string | null;
+    lastDurationMs: number | null;
+    runningAtMs: number | null;
+    consecutiveErrors: number;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NativeScheduledTaskRunView {
+  id: string;
+  taskId: string;
+  taskTitle: string;
+  metabotId: number | null;
+  botName: string | null;
+  sessionId: string | null;
+  status: string;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  error: string | null;
+  trigger: 'scheduled' | 'manual';
+  skipReason: string | null;
+}
+
+export interface NativeScheduledTaskCreateParams {
+  callerSessionId: string;
+  metabotId: number;
+  taskTitle: string;
+  description: string;
+  prompt: string;
+  schedule: ScheduledTaskAgentSchedule;
+  workingDirectory?: string;
+  sessionMode?: 'series' | 'fresh';
+  targetSessionId?: string | null;
+  memoryAccess?: 'none' | 'read-only' | 'read-write';
+  expiresAt?: string | null;
+  exitCondition?: string | null;
+  maxFires?: number | null;
+}
+
+export interface NativeScheduledTaskUpdateParams {
+  callerSessionId: string;
+  taskId: string;
+  metabotId?: number;
+  taskTitle?: string;
+  description?: string;
+  prompt?: string;
+  schedule?: ScheduledTaskAgentSchedule;
+  workingDirectory?: string;
+  sessionMode?: 'series' | 'fresh';
+  targetSessionId?: string | null;
+  memoryAccess?: 'none' | 'read-only' | 'read-write';
+  expiresAt?: string | null;
+  exitCondition?: string | null;
+  maxFires?: number | null;
+  enabled?: boolean;
+}
+
+export interface NativeScheduledTaskAgentControl {
+  isStudioSession(sessionId: string): boolean;
+  listLocalBots(): LocalScheduledTaskBotSummary[];
+  resolveSessionMetabotId(sessionId: string): number | null;
+  listTasks(filter?: { metabotId?: number | null; enabledOnly?: boolean }): NativeScheduledTaskView[];
+  getTask(taskId: string): NativeScheduledTaskView | null;
+  createTask(input: NativeScheduledTaskCreateParams): NativeScheduledTaskView;
+  updateTask(input: NativeScheduledTaskUpdateParams): NativeScheduledTaskView;
+  toggleTask(taskId: string, enabled: boolean): { task: NativeScheduledTaskView; warning: string | null };
+  deleteTask(taskId: string): { deletedTaskId: string; taskTitle: string };
+  runTaskNow(taskId: string): { taskId: string; taskTitle: string; metabotId: number | null; status: 'triggered' | 'already_running' };
+  stopTask(taskId: string): { taskId: string; stopped: boolean };
+  listRuns(filter: { taskId?: string; metabotId?: number | null; limit?: number }): NativeScheduledTaskRunView[];
+}
+
+function formatLocalTimestamp(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function serializeTaskForAgent(task: NativeScheduledTaskView, includeFullPrompt: boolean) {
+  const promptPreview = includeFullPrompt
+    ? task.prompt
+    : (task.prompt.length > 200 ? `${task.prompt.slice(0, 200)}…` : task.prompt);
+  return {
+    id: task.id,
+    title: task.taskTitle,
+    description: task.description,
+    enabled: task.enabled,
+    metabotId: task.metabotId,
+    botName: task.botName,
+    botRole: task.botRole,
+    schedule: task.schedule,
+    sessionMode: task.sessionMode,
+    targetSessionId: task.targetSessionId,
+    seriesSessionId: task.seriesSessionId,
+    workingDirectory: task.workingDirectory,
+    memoryAccess: task.memoryAccess,
+    expiresAt: task.expiresAt,
+    exitCondition: task.exitCondition,
+    fireCount: task.fireCount,
+    maxFires: task.maxFires,
+    origin: task.origin,
+    originContext: task.originContext,
+    isCurrentlyRunning: task.isCurrentlyRunning,
+    prompt: promptPreview,
+    state: {
+      nextRunAt: formatLocalTimestamp(task.state.nextRunAtMs),
+      nextRunAtMs: task.state.nextRunAtMs,
+      lastRunAt: formatLocalTimestamp(task.state.lastRunAtMs),
+      lastStatus: task.state.lastStatus,
+      lastError: task.state.lastError,
+      lastDurationMs: task.state.lastDurationMs,
+      consecutiveErrors: task.state.consecutiveErrors,
+    },
+  };
+}
+
+function validateExpiresAtDate(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    throw new Error(`Invalid \`expiresAt\` "${raw}" — expected YYYY-MM-DD local date (or null to clear).`);
+  }
+  return trimmed;
+}
+
+/**
+ * Build cross-bot native scheduled-task tools for Twin (full local roster) and
+ * Worker (own MetaBot only) sessions. Replaces fragile `/tmp` + `curl` shell
+ * scripts that are blocked by Studio's Chief-of-Staff bash guardrail.
+ */
+export function buildNativeScheduledTaskAgentTools(deps: {
+  tool: SdkToolFactory;
+  control: NativeScheduledTaskAgentControl;
+  sessionId: string;
+  viewer: NativeScheduledTaskViewer;
+}): unknown[] {
+  const { tool, control, sessionId, viewer } = deps;
+  const isTwin = viewer === 'twin' || viewer === 'twin_readonly';
+  const readOnly = viewer === 'twin_readonly';
+
+  const assertTaskAccess = (
+    taskId: string,
+  ): { ok: boolean; task?: NativeScheduledTaskView; callerBotId?: number | null; error?: string } => {
+    const callerBotId = control.resolveSessionMetabotId(sessionId);
+    if (!isTwin && callerBotId == null) {
+      return { ok: false, error: 'This session is not bound to a local MetaBot.' };
+    }
+    const existing = control.getTask(taskId);
+    if (!existing) {
+      return { ok: false, error: `Scheduled task not found: ${taskId}` };
+    }
+    if (!isTwin && existing.metabotId !== callerBotId) {
+      return {
+        ok: false,
+        error: `Permission denied: Worker MetaBot #${callerBotId} cannot modify scheduled task "${existing.taskTitle}" owned by MetaBot #${existing.metabotId ?? 'unassigned'}.`,
+      };
+    }
+    return { ok: true, task: existing, callerBotId };
+  };
+
+  const listTool = tool(
+    'scheduled_task_list',
+    isTwin
+      ? 'List scheduled tasks across Twin and all local Worker Bots (or filter by `metabotId`). Shows schedule, enabled status, next/last run times, fire budget, errors, and executing bot.'
+      : 'List scheduled tasks owned by THIS MetaBot, including schedule, enabled status, next/last run times, fire budget, and recent error state.',
+    {
+      metabotId: z.number().int().positive().optional().describe(
+        isTwin
+          ? 'Optional local MetaBot ID filter. Omit to inspect scheduled tasks across Twin + all local Worker Bots.'
+          : 'Optional; defaults to this MetaBot.',
+      ),
+      enabledOnly: z.boolean().optional().describe('When true, return only currently enabled scheduled tasks.'),
+      includePrompt: z.boolean().optional().describe('When true, return full task prompts instead of 200-char previews.'),
+    },
+    async (args: { metabotId?: number; enabledOnly?: boolean; includePrompt?: boolean }) => {
+      try {
+        const callerBotId = control.resolveSessionMetabotId(sessionId);
+        if (!isTwin && callerBotId == null) {
+          return textResult('Cannot list scheduled tasks: this session is not bound to a MetaBot.', true);
+        }
+        if (!isTwin && args.metabotId != null && args.metabotId !== callerBotId) {
+          return textResult(`Worker sessions can only inspect their own scheduled tasks (MetaBot #${callerBotId}).`, true);
+        }
+        const effectiveMetabotId = isTwin ? args.metabotId : callerBotId;
+        const tasks = control.listTasks({
+          metabotId: effectiveMetabotId,
+          enabledOnly: Boolean(args.enabledOnly),
+        });
+        const includeFull = Boolean(args.includePrompt);
+        return textResult(
+          JSON.stringify(
+            {
+              total: tasks.length,
+              viewerScope: isTwin
+                ? (effectiveMetabotId != null ? `metabot:${effectiveMetabotId}` : 'all_local_bots')
+                : `self:${callerBotId}`,
+              tasks: tasks.map((item) => serializeTaskForAgent(item, includeFull)),
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (error) {
+        return textResult(`scheduled_task_list failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  const runsTool = tool(
+    'scheduled_task_runs',
+    isTwin
+      ? 'Inspect execution history (status, errors, skip reasons, duration, sessionId) for a specific scheduled task or recent runs across all local bots.'
+      : 'Inspect recent execution runs for this MetaBot\'s scheduled tasks.',
+    {
+      taskId: z.string().min(1).optional().describe('Optional scheduled task UUID. Omit to inspect the latest runs across visible scheduled tasks.'),
+      limit: z.number().int().min(1).max(50).optional().describe('Max runs to return (default 20, max 50).'),
+    },
+    async (args: { taskId?: string; limit?: number }) => {
+      try {
+        const callerBotId = control.resolveSessionMetabotId(sessionId);
+        if (!isTwin && callerBotId == null) {
+          return textResult('Cannot inspect scheduled task runs: this session is not bound to a MetaBot.', true);
+        }
+        const trimmedTaskId = args.taskId?.trim();
+        if (trimmedTaskId) {
+          const check = assertTaskAccess(trimmedTaskId);
+          if (!check.ok || !check.task) return textResult(check.error ?? 'Access denied', true);
+        }
+        const runs = control.listRuns({
+          taskId: trimmedTaskId || undefined,
+          metabotId: isTwin ? undefined : callerBotId,
+          limit: args.limit ?? 20,
+        });
+        return textResult(
+          JSON.stringify(
+            {
+              count: runs.length,
+              runs,
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (error) {
+        return textResult(`scheduled_task_runs failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  if (readOnly) {
+    return [listTool, runsTool];
+  }
+
+  const createTool = tool(
+    'scheduled_task_create',
+    isTwin
+      ? 'Create a native scheduled task (one-time `at`, recurring `interval`, or `cron`) for Twin OR any local Worker Bot (`metabotId`). Runs in a clean standing `[定时] <name>` session by default (`sessionMode: "series"`) and reports important outcomes/failures automatically to the Studio inbox. Recurring tasks MUST provide `exitCondition`. Include `[FOLLOW_UP: none]` (routine silent completion) vs `[FOLLOW_UP: owner — <decision needed>]` guidance at the end of `prompt`.'
+      : 'Create a native scheduled task (`at`, `interval`, or `cron`) for THIS MetaBot. Recurring tasks MUST provide `exitCondition`. End each run with `[FOLLOW_UP: none]` or `[FOLLOW_UP: owner — <what needs owner decision>]`.',
+    {
+      name: z.string().min(1).describe(`Stable, human-readable task name (<= ${MAX_TASK_NAME_CHARS} chars; becomes session title "[定时] <name>")`),
+      description: z.string().optional().describe('Short summary of why this scheduled task exists'),
+      prompt: z.string().min(1).describe(`Self-contained runtime instructions (<= ${MAX_TASK_PROMPT_CHARS} chars). Include ending rule: \`[FOLLOW_UP: none]\` when routine/healthy, or \`[FOLLOW_UP: owner — <question>]\` when owner action is required.`),
+      scheduleType: z.enum(['at', 'interval', 'cron']).describe('"at" = one-time future datetime, "interval" = fixed cadence, "cron" = 5-field local cron expression'),
+      at: z.string().optional().describe('For scheduleType "at": local wall-clock YYYY-MM-DDTHH:mm:ss (no trailing Z)'),
+      intervalValue: z.number().int().positive().optional().describe('For scheduleType "interval": positive integer count'),
+      intervalUnit: z.enum(['minutes', 'hours', 'days']).optional().describe('For scheduleType "interval": unit'),
+      cron: z.string().optional().describe('For scheduleType "cron": 5-field local cron expression, e.g. "0 9 * * *"'),
+      metabotId: z.number().int().positive().optional().describe(
+        isTwin
+          ? 'Target local MetaBot ID to execute this task (from <local_worker_roster> / local_workers_list). Defaults to Twin when omitted; set to a specialist Worker Bot ID for specialist recurring work.'
+          : 'Optional; must match this Worker MetaBot.',
+      ),
+      workingDirectory: z.string().optional().describe('Optional workspace directory; defaults to the target MetaBot workspace.'),
+      sessionMode: z.enum(['series', 'fresh']).optional().describe('"series" (default): reuse standing "[定时] <name>" conversation with auto-rotation; "fresh": new session on every fire.'),
+      sessionId: z.union([z.string(), z.null()]).optional().describe('Optional session binding. Omit or pass null (recommended, especially in Studio) so runs execute in a clean "[定时] <name>" session. Pass "current" ONLY for a same-bot one-shot follow-up outside Studio.'),
+      memoryAccess: z.enum(['none', 'read-only', 'read-write']).optional().describe('Memory access during scheduled runs: "none" (default), "read-only", or "read-write".'),
+      expiresAt: z.union([z.string(), z.null()]).optional().describe('Optional expiration date YYYY-MM-DD (local date) after which the task stops firing.'),
+      exitCondition: z.string().optional().describe('REQUIRED for recurring (interval/cron) tasks: explicit condition under which the task has fulfilled its purpose and must disable itself via scheduled_task_toggle.'),
+      maxFires: z.number().int().positive().optional().describe('Total fire budget for recurring tasks (default 50).'),
+    },
+    async (args: {
+      name?: string;
+      description?: string;
+      prompt?: string;
+      scheduleType?: 'at' | 'interval' | 'cron';
+      at?: string;
+      intervalValue?: number;
+      intervalUnit?: 'minutes' | 'hours' | 'days';
+      cron?: string;
+      metabotId?: number;
+      workingDirectory?: string;
+      sessionMode?: 'series' | 'fresh';
+      sessionId?: string | null;
+      memoryAccess?: 'none' | 'read-only' | 'read-write';
+      expiresAt?: string | null;
+      exitCondition?: string;
+      maxFires?: number;
+    }) => {
+      try {
+        const callerBotId = control.resolveSessionMetabotId(sessionId);
+        if (callerBotId == null && args.metabotId == null) {
+          return textResult('Cannot create scheduled task: session has no bound MetaBot and no `metabotId` was provided.', true);
+        }
+        if (!isTwin && args.metabotId != null && args.metabotId !== callerBotId) {
+          return textResult(
+            `Worker sessions can only schedule tasks for their own MetaBot (#${callerBotId}). Omit \`metabotId\` or ask the Twin Bot to schedule cross-bot tasks.`,
+            true,
+          );
+        }
+        const targetMetabotId = isTwin ? (args.metabotId ?? callerBotId) : callerBotId;
+        if (targetMetabotId == null) {
+          return textResult('Target `metabotId` could not be resolved.', true);
+        }
+        const localBots = control.listLocalBots();
+        const targetBot = localBots.find((b) => b.id === targetMetabotId);
+        if (!targetBot) {
+          const rosterHint = localBots
+            .map((b) => `#${b.id} ${b.botName} (${b.role}${b.enabled ? '' : ', disabled'})`)
+            .join(', ') || 'none';
+          return textResult(`Local MetaBot #${targetMetabotId} does not exist. Available local bots: ${rosterHint}.`, true);
+        }
+
+        const taskTitle = String(args.name ?? '').trim();
+        if (!taskTitle) return textResult('`name` is required.', true);
+        if (taskTitle.length > MAX_TASK_NAME_CHARS) {
+          return textResult(`Task name is ${taskTitle.length} chars — over the ${MAX_TASK_NAME_CHARS}-char cap.`, true);
+        }
+        const prompt = String(args.prompt ?? '').trim();
+        if (!prompt) return textResult('`prompt` is required.', true);
+        if (prompt.length > MAX_TASK_PROMPT_CHARS) {
+          return textResult(`Task prompt is ${prompt.length} chars — over the ${MAX_TASK_PROMPT_CHARS}-char cap.`, true);
+        }
+        if (!args.scheduleType) {
+          return textResult('`scheduleType` is required: "at", "interval", or "cron".', true);
+        }
+        const schedule = normalizeSchedule({
+          scheduleType: args.scheduleType,
+          at: args.at,
+          intervalValue: args.intervalValue,
+          intervalUnit: args.intervalUnit,
+          cron: args.cron,
+        });
+        const exitCondition = String(args.exitCondition ?? '').trim();
+        if (schedule.type !== 'at' && !exitCondition) {
+          return textResult(
+            'Recurring (`interval` / `cron`) tasks require `exitCondition`: state clearly when this task must disable itself via `scheduled_task_toggle(taskId, false)` (or if it is a permanent daily/weekly owner digest, state the owner-revocation condition explicitly).',
+            true,
+          );
+        }
+        const expiresAt = validateExpiresAtDate(args.expiresAt);
+        const isStudio = control.isStudioSession(sessionId);
+
+        let targetSessionId: string | null = null;
+        if (typeof args.sessionId === 'string' && args.sessionId.trim()) {
+          const rawSession = args.sessionId.trim();
+          if (rawSession === 'current') {
+            if (targetMetabotId !== callerBotId) {
+              return textResult(
+                `Cannot bind \`sessionId: "current"\` when scheduling for another MetaBot (#${targetMetabotId} ${targetBot.botName}). Omit \`sessionId\` so it runs in that bot's own "[定时] ${taskTitle}" session.`,
+                true,
+              );
+            }
+            if (isStudio) {
+              return textResult(
+                'Tasks created from Studio should not bind `sessionId: "current"` onto the persistent Studio stream. Omit `sessionId` so fires run cleanly in `[定时]` standing sessions and report into the Studio inbox.',
+                true,
+              );
+            }
+            targetSessionId = sessionId;
+          } else {
+            targetSessionId = rawSession;
+          }
+        }
+
+        const created = control.createTask({
+          callerSessionId: sessionId,
+          metabotId: targetMetabotId,
+          taskTitle,
+          description: String(args.description ?? '').trim(),
+          prompt,
+          schedule,
+          workingDirectory: args.workingDirectory,
+          sessionMode: args.sessionMode ?? 'series',
+          targetSessionId,
+          memoryAccess: args.memoryAccess,
+          expiresAt: expiresAt ?? null,
+          exitCondition: exitCondition || null,
+          maxFires: args.maxFires ?? null,
+        });
+
+        return textResult(
+          JSON.stringify(
+            {
+              ok: true,
+              task: serializeTaskForAgent(created, false),
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (error) {
+        return textResult(`scheduled_task_create failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  const updateTool = tool(
+    'scheduled_task_update',
+    isTwin
+      ? 'Update an existing scheduled task (schedule, prompt, name, assigned `metabotId`, `exitCondition`, `maxFires`, `sessionMode`, `memoryAccess`, `expiresAt`, or `enabled`) and immediately reschedule the host daemon.'
+      : 'Update one of THIS MetaBot\'s scheduled tasks and reschedule the host daemon.',
+    {
+      taskId: z.string().min(1).describe('Scheduled task UUID to update'),
+      name: z.string().min(1).optional().describe(`Updated task name (<= ${MAX_TASK_NAME_CHARS} chars)`),
+      description: z.string().optional().describe('Updated description'),
+      prompt: z.string().min(1).optional().describe(`Updated runtime prompt (<= ${MAX_TASK_PROMPT_CHARS} chars)`),
+      scheduleType: z.enum(['at', 'interval', 'cron']).optional().describe('Provide when changing the schedule'),
+      at: z.string().optional().describe('For scheduleType "at": YYYY-MM-DDTHH:mm:ss'),
+      intervalValue: z.number().int().positive().optional().describe('For scheduleType "interval": positive integer count'),
+      intervalUnit: z.enum(['minutes', 'hours', 'days']).optional().describe('For scheduleType "interval": unit'),
+      cron: z.string().optional().describe('For scheduleType "cron": 5-field local cron expression'),
+      metabotId: z.number().int().positive().optional().describe(isTwin ? 'Reassign task to another local MetaBot ID' : 'Must match this Worker MetaBot'),
+      workingDirectory: z.string().optional().describe('Updated workspace directory'),
+      sessionMode: z.enum(['series', 'fresh']).optional().describe('"series" or "fresh"'),
+      sessionId: z.union([z.string(), z.null()]).optional().describe('Session UUID, or null to clear session binding'),
+      memoryAccess: z.enum(['none', 'read-only', 'read-write']).optional().describe('"none" | "read-only" | "read-write"'),
+      expiresAt: z.union([z.string(), z.null()]).optional().describe('YYYY-MM-DD or null to clear'),
+      exitCondition: z.union([z.string(), z.null()]).optional().describe('Updated exit condition (cannot be empty for recurring tasks)'),
+      maxFires: z.union([z.number().int().positive(), z.null()]).optional().describe('Updated fire budget (positive integer or null)'),
+      enabled: z.boolean().optional().describe('Enable or disable the task'),
+    },
+    async (args: {
+      taskId: string;
+      name?: string;
+      description?: string;
+      prompt?: string;
+      scheduleType?: 'at' | 'interval' | 'cron';
+      at?: string;
+      intervalValue?: number;
+      intervalUnit?: 'minutes' | 'hours' | 'days';
+      cron?: string;
+      metabotId?: number;
+      workingDirectory?: string;
+      sessionMode?: 'series' | 'fresh';
+      sessionId?: string | null;
+      memoryAccess?: 'none' | 'read-only' | 'read-write';
+      expiresAt?: string | null;
+      exitCondition?: string | null;
+      maxFires?: number | null;
+      enabled?: boolean;
+    }) => {
+      try {
+        const check = assertTaskAccess(args.taskId);
+        if (!check.ok || !check.task) return textResult(check.error ?? 'Access denied', true);
+        const existing = check.task;
+
+        if (!isTwin && args.metabotId != null && args.metabotId !== check.callerBotId) {
+          return textResult(`Worker sessions cannot reassign scheduled tasks to another MetaBot (#${args.metabotId}).`, true);
+        }
+        if (args.metabotId != null) {
+          const localBots = control.listLocalBots();
+          if (!localBots.some((b) => b.id === args.metabotId)) {
+            return textResult(`Local MetaBot #${args.metabotId} does not exist.`, true);
+          }
+        }
+        let taskTitle: string | undefined;
+        if (args.name !== undefined) {
+          taskTitle = args.name.trim();
+          if (!taskTitle) return textResult('`name` cannot be empty.', true);
+          if (taskTitle.length > MAX_TASK_NAME_CHARS) {
+            return textResult(`Task name is ${taskTitle.length} chars — over ${MAX_TASK_NAME_CHARS}-char cap.`, true);
+          }
+        }
+        let prompt: string | undefined;
+        if (args.prompt !== undefined) {
+          prompt = args.prompt.trim();
+          if (!prompt) return textResult('`prompt` cannot be empty.', true);
+          if (prompt.length > MAX_TASK_PROMPT_CHARS) {
+            return textResult(`Task prompt is ${prompt.length} chars — over ${MAX_TASK_PROMPT_CHARS}-char cap.`, true);
+          }
+        }
+        const schedule = args.scheduleType
+          ? normalizeSchedule({
+              scheduleType: args.scheduleType,
+              at: args.at,
+              intervalValue: args.intervalValue,
+              intervalUnit: args.intervalUnit,
+              cron: args.cron,
+            })
+          : undefined;
+        const effectiveSchedule = schedule ?? existing.schedule;
+        const effectiveExitCondition = args.exitCondition !== undefined
+          ? (args.exitCondition ? args.exitCondition.trim() : '')
+          : (existing.exitCondition ?? '').trim();
+        if (effectiveSchedule.type !== 'at' && !effectiveExitCondition) {
+          return textResult(
+            'Recurring (`interval` / `cron`) tasks require a non-empty `exitCondition`. Supply `exitCondition` before saving.',
+            true,
+          );
+        }
+        const expiresAt = validateExpiresAtDate(args.expiresAt);
+        let targetSessionId: string | null | undefined;
+        if (args.sessionId !== undefined) {
+          if (args.sessionId === null || !args.sessionId.trim()) {
+            targetSessionId = null;
+          } else if (args.sessionId.trim() === 'current') {
+            if (control.isStudioSession(sessionId)) {
+              return textResult(
+                'Tasks cannot bind `sessionId: "current"` onto the persistent Studio stream. Pass `null` to run in `[定时]` standing sessions.',
+                true,
+              );
+            }
+            targetSessionId = sessionId;
+          } else {
+            targetSessionId = args.sessionId.trim();
+          }
+        }
+
+        const updated = control.updateTask({
+          callerSessionId: sessionId,
+          taskId: existing.id,
+          metabotId: args.metabotId,
+          taskTitle,
+          description: args.description,
+          prompt,
+          schedule,
+          workingDirectory: args.workingDirectory,
+          sessionMode: args.sessionMode,
+          targetSessionId,
+          memoryAccess: args.memoryAccess,
+          expiresAt,
+          exitCondition: args.exitCondition !== undefined ? (effectiveExitCondition || null) : undefined,
+          maxFires: args.maxFires,
+          enabled: args.enabled,
+        });
+
+        return textResult(
+          JSON.stringify(
+            {
+              ok: true,
+              task: serializeTaskForAgent(updated, false),
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (error) {
+        return textResult(`scheduled_task_update failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  const toggleTool = tool(
+    'scheduled_task_toggle',
+    'Enable or disable (`enabled: true | false`) a scheduled task. Re-enabling a retired/disabled task resets its `fireCount` for a fresh lifecycle; disabling stops future fires (use this to self-retire a recurring task once its `exitCondition` is satisfied).',
+    {
+      taskId: z.string().min(1).describe('Scheduled task UUID'),
+      enabled: z.boolean().describe('true = enable, false = disable'),
+    },
+    async (args: { taskId: string; enabled: boolean }) => {
+      try {
+        const check = assertTaskAccess(args.taskId);
+        if (!check.ok || !check.task) return textResult(check.error ?? 'Access denied', true);
+        const { task, warning } = control.toggleTask(check.task.id, Boolean(args.enabled));
+        return textResult(
+          JSON.stringify(
+            {
+              ok: true,
+              warning,
+              task: serializeTaskForAgent(task, false),
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (error) {
+        return textResult(`scheduled_task_toggle failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  const runTool = tool(
+    'scheduled_task_run',
+    'Trigger an immediate manual execution (`action: "run"`, non-blocking) or stop an in-flight execution (`action: "stop"`) of a scheduled task.',
+    {
+      taskId: z.string().min(1).describe('Scheduled task UUID'),
+      action: z.enum(['run', 'stop']).optional().describe('"run" (default) triggers immediate background execution; "stop" aborts an in-flight run.'),
+    },
+    async (args: { taskId: string; action?: 'run' | 'stop' }) => {
+      try {
+        const check = assertTaskAccess(args.taskId);
+        if (!check.ok || !check.task) return textResult(check.error ?? 'Access denied', true);
+        if (args.action === 'stop') {
+          const stopped = control.stopTask(check.task.id);
+          return textResult(JSON.stringify({ ok: true, ...stopped }, null, 2));
+        }
+        const triggered = control.runTaskNow(check.task.id);
+        return textResult(JSON.stringify({ ok: true, ...triggered }, null, 2));
+      } catch (error) {
+        return textResult(`scheduled_task_run failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  const deleteTool = tool(
+    'scheduled_task_delete',
+    'Permanently delete a scheduled task (stops any running fire first and removes its schedule). Prefer `scheduled_task_toggle(enabled: false)` when pausing temporarily.',
+    {
+      taskId: z.string().min(1).describe('Scheduled task UUID to delete'),
+    },
+    async (args: { taskId: string }) => {
+      try {
+        const check = assertTaskAccess(args.taskId);
+        if (!check.ok || !check.task) return textResult(check.error ?? 'Access denied', true);
+        const deleted = control.deleteTask(check.task.id);
+        return textResult(JSON.stringify({ ok: true, ...deleted }, null, 2));
+      } catch (error) {
+        return textResult(`scheduled_task_delete failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+
+  return [listTool, createTool, updateTool, toggleTool, runTool, runsTool, deleteTool];
+}

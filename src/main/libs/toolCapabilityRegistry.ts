@@ -340,6 +340,13 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'list_subagent_models',
     // Scheduling & followups
     'create_scheduled_task',
+    'scheduled_task_create',
+    'scheduled_task_delete',
+    'scheduled_task_list',
+    'scheduled_task_run',
+    'scheduled_task_runs',
+    'scheduled_task_toggle',
+    'scheduled_task_update',
     'followup_defer',
     'followup_enqueue',
     'followup_list',
@@ -464,7 +471,7 @@ const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
   financial: /(?:^|[\s(（])\$[A-Za-z][A-Za-z0-9_-]{1,15}\b|\bid[qpzrt]1[a-z0-9]{20,}\b|\bab_[a-z0-9_-]{4,}\b|\b(?:wallet|btc|wbtc|space|doge|eth|sol|usdt|usdc|ordi|sats|mrc20|idcoin|id-coin|mrc-?721|nft|nfts|token|tokens|issue|mint|bridge|bridging|cross[- ]chain|octopus|payment|multisig|goods|digital\s*goods|globalmetaid|price|prices|pricing|quote|quotes|market\s*cap|order\s*book|orderbook|portfolio|holdings|balance|balances|swap|swaps|floor\s*price|listing|listings|inquiry|inquiries|metabot\s*avatar)\b|钱包|转账|余额|持仓|比特币|代币|币价|价格|多少钱|什么价|现价|单价|报价|行情|市值|地板价|比价|涨幅|涨跌|盘口|订单簿|挂单|撤单|买单|卖单|成交|跨链|资产桥|桥接|跨到|跨回|发币|铸造|增发|支付|付款|收款|充值|积分|手续费|矿工费|商品|数字藏品|藏品|数字商品|数字资产|上架|下架|求购|出价|询价|议价|合集|官方系列|转换.*地址|地址转换|(?:btc|wbtc|mvc|mrc20|metaid|msp).{0,16}(?:跨|桥|bridge|转到|换到|换回)|(?:买|卖|购|抛|换|兑|查|看).{0,6}(?:币|代币|通证|token|coin|nft|藏品|商品|头像)/i,
   social: /\b(?:buzz|simpleqa|simplequestion|simplenote|simplelog|omni_cast|group[_ -]?chat|private[_ -]?chat)\b|动态|私聊|群聊|问答|笔记|日志|点赞|评论|发帖|发文章|发短文|发长文|好友|关注|转发/i,
   metaweb: /\b(?:metaweb|metaid|metaapp|chain|pin|protocol)\b|链上|协议|动态|问答|帖子| agent internet|agent 互联网/i,
-  orchestration: /\b(?:task|tasks|subagent|delegate|orchestrat\w*|longterm|schedule|todo|worker)\b|任务|督办|长期|定时|编排|委派|员工|团队|分身|子代理|子任务|待办/i,
+  orchestration: /\b(?:task|tasks|subagent|delegate|orchestrat\w*|longterm|schedule|scheduled|cron|remind\w*|todo|worker)\b|任务|督办|长期|定时|提醒|每天|每周|每小时|周期|编排|委派|员工|团队|分身|子代理|子任务|待办/i,
   memoryAdvanced: /\b(?:memory|remember|recall|history|previous|experience|knowledge|procedure|preference)\b|记忆|记得|历史|之前|上次|经验|知识|偏好|流程|梦|回顾|总结/i,
   automation: /\b(?:browser|playwright|automation|screenshot|click)\b|浏览器|网页|网站|链接|自动化|截图|点击|播放/i,
 };
