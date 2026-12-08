@@ -84,6 +84,7 @@ import {
 import { pickTwinBotName } from '../../renderer/components/onboarding/twinBotNames.js';
 import { pickTwinBotAvatar } from '../../renderer/assets/twinBotAvatar';
 import type { ServerBootstrapFacts, ServerBootstrapStepExecutors } from './bootstrap';
+import { applyServerCerebellumDefault } from './cerebellumServerDefault';
 
 /** C1/REQ-A-8: default display name for the silently provisioned identity. */
 export const BOOTSTRAP_DEFAULT_DISPLAY_NAME = 'IDBots User';
@@ -229,6 +230,24 @@ export function createServerBootstrapStepExecutors(
   const env = deps.env ?? process.env;
   const log = deps.log ?? (() => {});
   const updateAppConfig = createSerializedAppConfigWriter(deps.getSqliteStore);
+
+  // Not a bootstrap step: existing tenants already finished their one-time
+  // bootstrap, but every server-mode boot assembles these executors. The
+  // write rides the same serialized app_config chain as the bootstrap writes.
+  let seededCerebellumDefault = false;
+  void updateAppConfig((current) => {
+    const next = applyServerCerebellumDefault(current);
+    seededCerebellumDefault = next !== null;
+    return next ?? current;
+  }).then(() => {
+    if (seededCerebellumDefault) {
+      log('info', 'cerebellum default enabled for server tenant');
+    }
+  }).catch((error: unknown) => {
+    log('warn', 'cerebellum server default seed failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 
   const seedBootstrapLocale = async (): Promise<void> => {
     const locale = resolveBootstrapLocale(env);
