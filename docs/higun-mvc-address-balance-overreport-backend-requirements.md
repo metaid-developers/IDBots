@@ -32,6 +32,36 @@ Supporting facts:
 
 **`/balance` therefore over-reports this address by 111,497,666 sats (≈1.115 SPACE) and by 4 UTXOs.** The spendable set is ≈0.9505 SPACE, not ≈2.0655 SPACE.
 
+### The four unmatched rows, identified
+
+Comparing the chain-side spend set (decoded inputs of all 2475 address transactions) against the index spend ledger `GET /utxos/spend?address=…` (2479 records) yields exactly **four** outputs that are spent on chain but have **no spend record in the index**:
+
+| # | Unspent-per-index outpoint | Sats | Spent by transaction | Index spend record |
+| --- | --- | --- | --- | --- |
+| 1 | `070eec73fdad83ba2c278fe394dcfaee6db608dccec4bb874886ec09ac9b1d41:2` | 28,076,565 | `be45ff5f99dcdb546ddaf08da22d84e2779e65902fd37412fd1fbd00d9dab936` | MISSING |
+| 2 | `3a4694d8d8fb6fd16c1d5b294c202130d2fbc7348ddc5cac2c6e4b542b3d059d:2` | 27,829,517 | `4fc847d26c14881d67742d7bbeed32e3c558e53c8af2c8bd8b7b675164c97105` | MISSING |
+| 3 | `207c4eab2dae74a9304287e2465c43e3462eb5be63ddb2920ec1fa0210705d74:2` | 27,807,748 | `eeec6a758c77b8daeb8cd83ac822c044a33b260cc551a359e70ea06991b150d4` | MISSING |
+| 4 | `d22d0e1957f6ffd7bbc1466b14698319a5f22deafbbd8a604b5c482d8f316033:2` | 27,783,836 | `df1cf078a1cb772433a1054623b61e5b8e51f1998704f866c728f8d0f7b6e2f8` | MISSING |
+| | **total** | **111,497,666** | | |
+
+The reconciliation is exact:
+
+```
+chain-truth unspent   95,052,156 sats / 1664 utxos
++ unmatched rows     111,497,666 sats /    4 utxos
+= index /balance     206,549,822 sats / 1668 utxos
+```
+
+There is **no error in the opposite direction**: zero outputs carry an index spend record while being unspent on chain.
+
+### Observed pattern (evidence, not a concluded cause)
+
+- All four unmatched outpoints sit at **output index 2** of their creating transaction, and all four creating transactions are **MVC version-10** transactions (raw version bytes `0a000000`) that expose a `legacyTxid` different from the indexed txid.
+- All four **spending** transactions are also version-10 with a distinct `legacyTxid`, are mined (12,367–13,811 confirmations), and **do appear in the address's `tx-list`** — the index knows these transactions — yet they have no record in the spend ledger.
+- Each spending transaction is a self-transfer: it spends our vout-2 output and pays this same address again at vout 2 with a near-identical amount, plus a 1-sat output at vout 0.
+
+This is consistent with the version-10 txid-alias class already recorded in `servers/higun.md` (2026-11-20 / 2026-11-21), but **the backend must confirm the actual mechanism** — whether the spend key failed to match the income key, whether the spend ingest was skipped, or something else — as part of the fix.
+
 ### Failure class
 
 `/balance` is computed from the address income/spend history rows (the balance index bootstrap is disabled, so `/balance` uses the history fallback), while `/utxos` additionally filters every confirmed row through node `gettxout`. Any row the index still believes unspent but the node reports spent is counted by `/balance` and dropped by `/utxos`.
@@ -64,7 +94,7 @@ Bring `1ETKK8KTo9toxqv5CEiyRDNhBdSxwXRffH` to the reconciled state. The repair m
 
 ### R3 — Provide a deterministic way to enumerate the unmatched rows
 
-The repair needs an auditable target list, not a hand-written patch. Provide a command or endpoint that, for a given address, emits every outpoint the index counts as unspent while the node reports it spent, with the spending transaction id and the satoshi value. The enumeration below reproduces the same set from the outside and is the reference for what the tool must output:
+The repair needs an auditable target list, not a hand-written patch. For this address the four targets are already enumerated in §1. Provide a command or endpoint that, for **any** address, emits every outpoint the index counts as unspent while the node reports it spent, with the spending transaction id and the satoshi value. The enumeration below reproduces the same set from the outside and is the reference for what the tool must output:
 
 1. Walk `wallet-api/v4/mvc/address/tx-list` for the address (flag pagination; 2475 rows, `total` 2475).
 2. For each transaction, fetch `GET /mvc/tx/<txid>/raw` and decode inputs and outputs.
@@ -90,7 +120,7 @@ A balance that disagrees with the node-validated UTXO set must not be silent. Ex
 ## 3. Acceptance tests
 
 1. For `1ETKK8KTo9toxqv5CEiyRDNhBdSxwXRffH`: `/balance.confirmed_balance_satoshi` equals the node-validated `/utxos` sum plus the filtered dust, i.e. **95,052,156**, and `confirmed_utxo_count` equals **1664**.
-2. The reproduction commands in §4 return the same three numbers as the table in §1, and the unmatched-row enumeration in R3 yields exactly 4 outpoints summing to 111,497,666 sats.
+2. The reproduction commands in §4 return the same three numbers as the table in §1, and the R3 enumeration reproduces exactly the four outpoints listed in §1, summing to 111,497,666 sats, with no rows in the opposite direction.
 3. `tools/check_balance_drift` reports no drift for this address.
 4. No regression for the known hot address `1M1AYMf9GqrNGjzJpCqNDP2hvj6ywPsw1G`, whose `/balance` and `/utxos` must keep their current relationship.
 5. `/utxos` behaviour is unchanged: still node-validated, still emitting `X-UTXO-Validation-Truncated` / `-Checked` / `-Skipped` when the per-request budget is exceeded.
