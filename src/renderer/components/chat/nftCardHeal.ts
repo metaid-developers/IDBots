@@ -1,39 +1,34 @@
 /**
- * Renderer-side heal for chat NFT cards — the fallback lookup channel.
+ * Renderer-side heal for chat NFT cards — the fallback lookup & liveness channel.
  *
- * The fence payload is the primary data source; when it carries no artwork
- * (no imgUrl AND no icon) or — metacontract only — no issuer while the v4
- * wire cannot provide one at emission time, the card asks the main-process
- * heal service (idbots:healNftCard IPC) by identity key:
- *   metacontract → genesis+tokenIndex (+owner to scope the utxo-list),
- *   mrc721       → pinId.
- *
- * Contract (S3 acceptance):
- *   - never blocks first paint: the card renders its placeholder/short
- *     address immediately; healed fields arrive when they arrive,
- *   - process-level cache + inflight dedup, so a transcript full of the
- *     same card fires one lookup per identity,
- *   - silent degradation: no bridge (SSR/tests), IPC failure, or empty
- *     result all resolve null and the card keeps its fallback rendering,
- *   - only fires when something is actually missing — a fence that carries
- *     artwork AND (an issuer or a non-metacontract format) never requests.
- *
- * The healed `imgUrl` is an https direct link from wallet-api and enters
- * the card verbatim; `icon` follows the metafile:// contract; `issuer` is
- * an MVC address string.
+ * 1. Missing artwork / metacontract issuer lookup (cached per process).
+ * 2. Live on-chain contract listing status check (`active` / `sold` / `cancelled`)
+ *    for MRC-721 cards carrying `contractListing` or `contract:<hash160>` owner
+ *    (15s TTL so stale chat cards automatically disable Buy and show SOLD/DELISTED).
  */
 
 import { useEffect, useState } from 'react';
-import type { NftCardData } from './nftCardSyntax';
+import type { NftCardContractListing, NftCardData } from './nftCardSyntax';
 
 export interface NftCardHealFields {
   imgUrl?: string;
   icon?: string;
   issuer?: string;
+  owner?: string;
+  contractStatus?: 'active' | 'sold' | 'cancelled';
+  contractListing?: NftCardContractListing;
 }
 
-const healCache = new Map<string, NftCardHealFields>();
+const healCache = new Map<string, { expiresAt: number; fields: NftCardHealFields }>();
 const inflight = new Map<string, Promise<NftCardHealFields | null>>();
+const STATIC_CACHE_TTL_MS = 30 * 60 * 1000;
+const CONTRACT_CACHE_TTL_MS = 15 * 1000;
+
+export const invalidateNftCardHealKey = (pinIdOrKey: string): void => {
+  const trimmed = String(pinIdOrKey || '').trim().toLowerCase();
+  if (!trimmed) return;
+  healCache.delete(trimmed.startsWith('mrc721:') ? trimmed : `mrc721:${trimmed}`);
+};
 
 /** Stable identity key for one card (the fence identity, minus codehash: genesis implies series). */
 export const nftCardHealKey = (data: NftCardData): string | null => {
@@ -46,16 +41,21 @@ export const nftCardHealKey = (data: NftCardData): string | null => {
   return null;
 };
 
+const cardTracksContractLiveness = (data: NftCardData): boolean => {
+  if (data.format !== 'mrc721' || !data.pinId) return false;
+  if (data.action === 'sold' || data.action === 'bought' || data.action === 'delisted') return false;
+  return Boolean(data.contractListing || (data.owner && data.owner.startsWith('contract:')));
+};
+
 /**
- * Whether this card is missing anything the heal channel can supply:
- * artwork entirely absent, or a metacontract card with no issuer while the
- * fence carries the owner address the lookup is scoped by.
+ * Whether this card is missing anything the heal channel can supply or carries
+ * an active on-chain contract listing whose live spend state should be checked.
  */
 export const nftCardNeedsHeal = (data: NftCardData): boolean => {
   const artworkMissing = !data.imgUrl && !data.icon;
   const issuerMissing =
     data.format === 'metacontract' && !data.issuer && !data.issuerLabel && !!data.owner;
-  return artworkMissing || issuerMissing;
+  return artworkMissing || issuerMissing || cardTracksContractLiveness(data);
 };
 
 const sanitizeHealedImgUrl = (value: unknown): string | undefined => {
@@ -70,24 +70,22 @@ const sanitizeHealedIcon = (value: unknown): string | undefined => {
   return text.slice(0, 512);
 };
 
-const sanitizeHealedIssuer = (value: unknown): string | undefined => {
+const sanitizeHealedAddress = (value: unknown): string | undefined => {
   const address = String(value ?? '').trim();
   if (!address || !/^[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(address)) return undefined;
   return address;
 };
 
-/**
- * Best-effort heal lookup for one card identity. Null when there is nothing
- * to look up, no bridge (SSR/tests), the call fails, or nothing came back —
- * callers keep their fallback rendering either way.
- */
 export const resolveNftCardHeal = (data: NftCardData): Promise<NftCardHealFields | null> => {
   const key = nftCardHealKey(data);
   if (!key) return Promise.resolve(null);
+  const now = Date.now();
   const cached = healCache.get(key);
-  if (cached) return Promise.resolve(cached);
+  if (cached && cached.expiresAt > now) return Promise.resolve(cached.fields);
   const pending = inflight.get(key);
   if (pending) return pending;
+
+  const checkContractListing = cardTracksContractLiveness(data);
 
   const request = (async (): Promise<NftCardHealFields | null> => {
     try {
@@ -99,20 +97,35 @@ export const resolveNftCardHeal = (data: NftCardData): Promise<NftCardHealFields
         tokenIndex: data.tokenIndex,
         pinId: data.pinId,
         owner: data.owner,
+        ...(checkContractListing ? { checkContractListing: true } : {}),
       });
       if (!response?.success) return null;
-      const raw = response.result ?? {};
-      // Cache only real hits: a transient indexer outage must not poison the
-      // identity for the rest of the process lifetime.
+      const raw = (response.result ?? {}) as Record<string, unknown>;
       const healed: NftCardHealFields = {};
       const imgUrl = sanitizeHealedImgUrl(raw.imgUrl);
       if (imgUrl) healed.imgUrl = imgUrl;
       const icon = sanitizeHealedIcon(raw.icon);
       if (icon) healed.icon = icon;
-      const issuer = sanitizeHealedIssuer(raw.issuer);
+      const issuer = sanitizeHealedAddress(raw.issuer);
       if (issuer) healed.issuer = issuer;
-      if (imgUrl || icon || issuer) healCache.set(key, healed);
-      return imgUrl || icon || issuer ? healed : null;
+      const owner = sanitizeHealedAddress(raw.owner);
+      if (owner) healed.owner = owner;
+      if (raw.contractStatus === 'active' || raw.contractStatus === 'sold' || raw.contractStatus === 'cancelled') {
+        healed.contractStatus = raw.contractStatus;
+      }
+      if (raw.contractListing && typeof raw.contractListing === 'object') {
+        healed.contractListing = raw.contractListing as NftCardContractListing;
+      }
+      const hasAny = Boolean(
+        imgUrl || icon || issuer || owner || healed.contractStatus || healed.contractListing,
+      );
+      if (hasAny) {
+        healCache.set(key, {
+          expiresAt: Date.now() + (checkContractListing ? CONTRACT_CACHE_TTL_MS : STATIC_CACHE_TTL_MS),
+          fields: healed,
+        });
+      }
+      return hasAny ? healed : null;
     } catch {
       return null;
     } finally {
@@ -123,24 +136,21 @@ export const resolveNftCardHeal = (data: NftCardData): Promise<NftCardHealFields
   return request;
 };
 
-/**
- * React hook flavor: returns `data` augmented with healed fields once they
- * resolve. Renders with the original data first (placeholder / short
- * address), fires the lookup only when the card needs it, and re-reads the
- * synchronous cache on mount so re-mounted cards paint instantly. Safe
- * under SSR (no window) — returns the input unchanged.
- */
 export const useNftCardHeal = (data: NftCardData): NftCardData => {
   const key = nftCardHealKey(data);
   const needsHeal = nftCardNeedsHeal(data);
-  const [healed, setHealed] = useState<NftCardHealFields | null>(() =>
-    key && needsHeal ? healCache.get(key) ?? null : null,
-  );
+  const [healed, setHealed] = useState<NftCardHealFields | null>(() => {
+    if (!key || !needsHeal) return null;
+    const entry = healCache.get(key);
+    return entry && entry.expiresAt > Date.now() ? entry.fields : null;
+  });
 
   const imgUrl = data.imgUrl;
   const icon = data.icon;
   const issuer = data.issuer;
   const issuerLabel = data.issuerLabel;
+  const contractOutpoint = data.contractListing?.listingOutpoint;
+  const action = data.action;
 
   useEffect(() => {
     if (!key || !needsHeal) {
@@ -148,7 +158,8 @@ export const useNftCardHeal = (data: NftCardData): NftCardData => {
       return undefined;
     }
     let alive = true;
-    const cached = healCache.get(key) ?? null;
+    const entry = healCache.get(key);
+    const cached = entry && entry.expiresAt > Date.now() ? entry.fields : null;
     setHealed(cached);
     if (!cached) {
       void resolveNftCardHeal(data).then((fields) => {
@@ -158,15 +169,31 @@ export const useNftCardHeal = (data: NftCardData): NftCardData => {
     return () => {
       alive = false;
     };
-    // `data` is captured once per missing-field combination; the primitive
-    // deps below cover every field nftCardNeedsHeal reads.
-  }, [key, needsHeal, imgUrl, icon, issuer, issuerLabel]);
+  }, [key, needsHeal, imgUrl, icon, issuer, issuerLabel, contractOutpoint, action]);
 
   if (!healed) return data;
+
+  let nextAction = data.action;
+  let nextContractListing = healed.contractListing ?? data.contractListing;
+  if (healed.contractStatus === 'sold') {
+    nextAction = 'sold';
+    if (nextContractListing) {
+      nextContractListing = { ...nextContractListing, status: 'sold' };
+    }
+  } else if (healed.contractStatus === 'cancelled') {
+    nextAction = 'delisted';
+    if (nextContractListing) {
+      nextContractListing = { ...nextContractListing, status: 'cancelled' };
+    }
+  }
+
   return {
     ...data,
     imgUrl: data.imgUrl ?? healed.imgUrl,
     icon: data.icon ?? healed.icon,
     issuer: data.issuer ?? healed.issuer,
+    owner: healed.owner ?? data.owner,
+    action: nextAction,
+    ...(nextContractListing ? { contractListing: nextContractListing } : {}),
   };
 };

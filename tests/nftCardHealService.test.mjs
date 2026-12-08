@@ -175,3 +175,177 @@ test('healNftCard answers empty for unknown formats instead of touching the netw
   assert.deepEqual(await healService.healNftCard({ format: 'nope' }), {});
   assert.deepEqual(await healService.healNftCard(undefined), {});
 });
+
+// ---------------------------------------------------------------------------
+// V2.1 on-chain contract liveness heal (active / sold / cancelled)
+// ---------------------------------------------------------------------------
+
+const CONTRACT_ITEM_TXID = 'ab'.repeat(32);
+const CONTRACT_PIN_ID = `${CONTRACT_ITEM_TXID}i0`;
+const CONTRACT_SELLER = '1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za';
+const CONTRACT_BUYER = '1L8me3xT5G1R3gJ8zQ5cS6oX2Y9wQ7hP8c';
+const CONTRACT_ADDRESS = '1ContractAddressXXXXXXXXXXXXXXXXXX';
+const ICON_METAFILE = `metafile://${CONTRACT_ITEM_TXID}i0.png`;
+
+function spaceContractListing(overrides = {}) {
+  return {
+    itemPinId: CONTRACT_PIN_ID,
+    active: true,
+    status: 'active',
+    protoType: 104,
+    paymentType: 'space',
+    listingOutpoint: `${CONTRACT_ITEM_TXID}:0`,
+    contractAddress: CONTRACT_ADDRESS,
+    sellerAddress: CONTRACT_SELLER,
+    itemSats: 546,
+    priceSats: 22000,
+    totalPriceSats: '22000',
+    totalPriceSpaceDisplay: '22000',
+    feeAddress: null,
+    feeAmount: '0',
+    highFee: false,
+    ...overrides,
+  };
+}
+
+test('healNftCard contract liveness: an active SPACE listing refreshes owner, icon, and the live ask', async () => {
+  if (!healService) return;
+  healService.resetNftCardHealCachesForTests();
+  const result = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, owner: `contract:${'11'.repeat(20)}` },
+    {
+      fetchContractListingInfo: async () => spaceContractListing(),
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE, ownerAddress: `contract:${'11'.repeat(20)}` }),
+    },
+  );
+  assert.equal(result.contractStatus, 'active');
+  assert.equal(result.owner, CONTRACT_SELLER);
+  assert.equal(result.icon, ICON_METAFILE);
+  assert.deepEqual(result.contractListing, {
+    paymentType: 'space',
+    status: 'active',
+    listingOutpoint: `${CONTRACT_ITEM_TXID}:0`,
+    contractAddress: CONTRACT_ADDRESS,
+    sellerAddress: CONTRACT_SELLER,
+    priceSats: 22000,
+    totalPriceSats: '22000',
+    totalPriceSpaceDisplay: '22000',
+    feeAmount: '0',
+  });
+});
+
+test('healNftCard contract liveness: an active FT listing carries the token ask', async () => {
+  if (!healService) return;
+  healService.resetNftCardHealCachesForTests();
+  const result = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, checkContractListing: true },
+    {
+      fetchContractListingInfo: async () =>
+        spaceContractListing({
+          protoType: 105,
+          paymentType: 'ft',
+          priceSats: undefined,
+          totalPriceSats: undefined,
+          totalPriceSpaceDisplay: undefined,
+          tokenCodeHash: 'a'.repeat(40),
+          tokenId: 'b'.repeat(40),
+          totalTokenAmount: '1250000',
+          tokenSymbol: 'MC',
+          tokenDecimals: 6,
+          totalTokenDisplay: '1.25 MC',
+        }),
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE, ownerAddress: `contract:${'11'.repeat(20)}` }),
+    },
+  );
+  assert.equal(result.contractStatus, 'active');
+  assert.deepEqual(result.contractListing, {
+    paymentType: 'ft',
+    status: 'active',
+    listingOutpoint: `${CONTRACT_ITEM_TXID}:0`,
+    contractAddress: CONTRACT_ADDRESS,
+    sellerAddress: CONTRACT_SELLER,
+    tokenId: 'b'.repeat(40),
+    tokenCodeHash: 'a'.repeat(40),
+    tokenSymbol: 'MC',
+    tokenDecimals: 6,
+    totalTokenAmount: '1250000',
+    totalTokenDisplay: '1.25 MC',
+    feeAmount: '0',
+  });
+});
+
+test('healNftCard contract liveness: sold and cancelled states resolve the real owner back', async () => {
+  if (!healService) return;
+
+  // Sold: the item moved to the buyer's wallet.
+  healService.resetNftCardHealCachesForTests();
+  const sold = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, owner: `contract:${'11'.repeat(20)}` },
+    {
+      fetchContractListingInfo: async () => spaceContractListing({ active: false, status: 'sold' }),
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE, ownerAddress: CONTRACT_BUYER }),
+    },
+  );
+  assert.equal(sold.contractStatus, 'sold');
+  assert.equal(sold.owner, CONTRACT_BUYER);
+  assert.equal(sold.contractListing, undefined);
+
+  // Cancelled: the item returned to the seller.
+  healService.resetNftCardHealCachesForTests();
+  const cancelled = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, owner: `contract:${'11'.repeat(20)}` },
+    {
+      fetchContractListingInfo: async () => spaceContractListing({ active: false, status: 'cancelled' }),
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE, ownerAddress: CONTRACT_SELLER }),
+    },
+  );
+  assert.equal(cancelled.contractStatus, 'cancelled');
+  assert.equal(cancelled.owner, CONTRACT_SELLER);
+});
+
+test('healNftCard contract liveness: a vanished listing infers sold vs cancelled from the new owner', async () => {
+  if (!healService) return;
+
+  // Item back at the original fence seller → the seller cancelled.
+  healService.resetNftCardHealCachesForTests();
+  const cancelled = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, owner: CONTRACT_SELLER, checkContractListing: true },
+    {
+      fetchContractListingInfo: async () => null,
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE, ownerAddress: CONTRACT_SELLER.toUpperCase() }),
+    },
+  );
+  assert.equal(cancelled.contractStatus, 'cancelled');
+  assert.equal(cancelled.owner, CONTRACT_SELLER.toUpperCase());
+
+  // Item at a different wallet → someone bought it.
+  healService.resetNftCardHealCachesForTests();
+  const sold = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, owner: CONTRACT_SELLER, checkContractListing: true },
+    {
+      fetchContractListingInfo: async () => null,
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE, ownerAddress: CONTRACT_BUYER }),
+    },
+  );
+  assert.equal(sold.contractStatus, 'sold');
+  assert.equal(sold.owner, CONTRACT_BUYER);
+});
+
+test('healNftCard contract liveness: plain cards keep the artwork-only heal path', async () => {
+  if (!healService) return;
+  healService.resetNftCardHealCachesForTests();
+  let contractCalls = 0;
+  const result = await healService.healNftCard(
+    { format: 'mrc721', pinId: CONTRACT_PIN_ID, owner: CONTRACT_SELLER },
+    {
+      fetchItemInfo: async () => ({ cover: ICON_METAFILE }),
+      fetchContractListingInfo: async () => {
+        contractCalls += 1;
+        return spaceContractListing();
+      },
+    },
+  );
+  assert.equal(result.contractStatus, undefined);
+  assert.equal(result.icon, ICON_METAFILE);
+  assert.equal(contractCalls, 0, 'plain cards must not consult the contract book');
+});

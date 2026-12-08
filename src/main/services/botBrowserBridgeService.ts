@@ -15,7 +15,7 @@ import type { Metabot } from '../types/metabot';
 import type { MetaidDataPayload } from './metaidCore';
 import type { MvcNftChainSellUtxo } from './mvcNftService';
 import type { Mrc721ItemSummary } from './mrc721Service';
-import { parseMrc721AtomicSwapListing, type Mrc721AtomicSwapListing } from './mrc721AtomicSwapService';
+import type { BuyMrc721ContractResult, Mrc721ContractListing } from './mrc721ContractSwapService';
 import type { PinPathResolution } from './pinPathResolver';
 
 export type { PinPathResolution } from './pinPathResolver';
@@ -66,6 +66,9 @@ export type BotBrowserBridgeErrorCode =
   | 'nft_buy_failed'
   | 'nft_buy_unavailable'
   | 'mrc721_buy_failed'
+  | 'mrc721_buy_unavailable'
+  | 'mrc721_buy_raced_refunded'
+  | 'high_fee_listing'
   | 'sell_utxo_changed'
   | 'price_changed'
   | 'llm_unavailable'
@@ -212,14 +215,32 @@ export interface BotBrowserNftBuyInput {
 }
 
 /**
- * Validated browser.mrc721.buy purchase intent. The page posts the MRC-721
- * atomic-swap listing credential (JSON string or object); the bridge re-parses
- * it through the worker-chain parser (mrc721AtomicSwapService
- * parseMrc721AtomicSwapListing) and hashes the NORMALIZED listing, so a card
- * approved for one listing can never authorize a tampered variant. The
- * credential is buyer-directed by v1.1 design — output 0 pays the NFT only to
- * listing.buyerAddress, and the worker refuses to sign for any other wallet.
+ * Validated browser.mrc721.buy V2.1 on-chain MetaContract atomic-swap purchase
+ * intent (SPACE Proto 104 or MVC FT Proto 105). The bridge normalizes and
+ * hashes the exact ask + itemPinId (+ optional listingOutpoint), issues a
+ * two-phase host confirmation card, and re-verifies the live contract listing
+ * on-chain before executing the worker chain.
  */
+export interface BotBrowserMrc721BuyPayload {
+  itemPinId: string;
+  paymentType: 'space' | 'ft';
+  priceSats?: number;
+  totalPriceSats?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  totalTokenAmount?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  totalTokenDisplay?: string;
+  listingOutpoint?: string;
+  sellerAddress?: string;
+  allowHighFee?: boolean;
+  collectionPinId?: string;
+  collectionName?: string;
+  name?: string;
+  imgUrl?: string;
+}
+
 export interface BotBrowserMrc721BuyInput {
   actorId?: string;
   resourceUri?: string;
@@ -230,7 +251,12 @@ export interface BotBrowserMrc721BuyInput {
 export interface BotBrowserMrc721BuyResult {
   txid: string;
   itemPinId: string;
-  priceSats: number;
+  paymentType: 'space' | 'ft';
+  priceSats?: number;
+  totalPriceSats?: string;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  tokenSymbol?: string;
   sellerAddress: string;
   buyerAddress: string;
 }
@@ -321,28 +347,26 @@ export interface BotBrowserBridgeServiceDeps {
     tokenIndex: string;
   }) => Promise<MvcNftChainSellUtxo | null>;
   /**
-   * MRC-721 purchase backend (browser.mrc721.buy): the existing mrc721_buy
-   * worker chain (buyMrc721Listing → completeMvc721BuyTx). The worker path
-   * re-verifies the whole listing against chain truth — seller signature over
-   * exactly the NFT outpoint, output 0 pays the NFT to the listed buyer,
-   * output 1 pays the listed price to the seller, outpoint unspent, price
-   * floor — before the buyer wallet appends its UTXO and signs; keys never
-   * leave the host. Runs ONLY for a user-approved two-phase confirmation.
+   * MRC-721 V2.1 on-chain contract purchase backend (`browser.mrc721.buy`).
+   * Executes ONLY after user two-phase confirmation AND live contract ask/outpoint
+   * verification against `fetchMrc721ContractListing`.
    */
   buyMrc721?: (params: {
     metabotId: number;
-    listing: Mrc721AtomicSwapListing;
-  }) => Promise<{
-    txId: string;
     itemPinId: string;
-    priceSats: number;
-    sellerAddress: string;
-    buyerAddress: string;
-  }>;
+    listing: Mrc721ContractListing;
+    allowHighFee?: boolean;
+  }) => Promise<BuyMrc721ContractResult>;
+  /**
+   * Live on-chain contract listing lookup (`metaso-p2p` `/api/mrc721/contract/listing/info`).
+   * Consulted at confirm time (fail-closed) so the wallet never pays an altered ask
+   * or a different UTXO than what the user confirmed.
+   */
+  fetchMrc721ContractListing?: (itemPinId: string) => Promise<Mrc721ContractListing | null>;
   /**
    * Best-effort jig display data for the MRC-721 confirmation card (manapi
    * item/info read: name, collection, cover). Lookup failures/pin-id misses
-   * degrade the card to the bare credential — never block the intent gate.
+   * degrade the card gracefully — never block the intent gate.
    */
   fetchMrc721ItemDisplay?: (pinId: string) => Promise<Mrc721ItemSummary | null>;
   pickFiles?: (input: {
@@ -1020,29 +1044,176 @@ function validateNftBuyPayload(payload: unknown):
   return normalized;
 }
 
-const MRC721_BUY_PARTIAL_TX_MAX = 100_000;
+const MRC721_BUY_JSON_MAX_CHARS = 16_384;
+const MRC721_BUY_PIN_ID_RE = /^[0-9a-fA-F]{64}i\d{1,6}$/;
+const MRC721_BUY_OUTPOINT_RE = /^[0-9a-fA-F]{64}:\d{1,6}$/;
+const MRC721_BUY_MVC_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{20,60}$/;
+const MRC721_BUY_UINT_STR_RE = /^[1-9]\d*$/;
+const MRC721_CONTRACT_MIN_SATS = 546n;
 
 function validateMrc721BuyPayload(payload: unknown):
-  | Mrc721AtomicSwapListing
+  | BotBrowserMrc721BuyPayload
   | BrowserCommandResult<never> {
-  // Byte cap before parse: the partialTx composer payload is a bounded
-  // serialization; a page posting megabytes of garbage pays nothing but CPU.
-  const raw = objectRecord(payload);
-  if (!raw && typeof payload !== 'string') {
-    return failure('invalid_params', 'MRC-721 buy requires a listing credential object or JSON string.');
-  }
-  try {
-    const listing = parseMrc721AtomicSwapListing(payload);
-    if (listing.partialTx.length > MRC721_BUY_PARTIAL_TX_MAX) {
-      return failure('invalid_params', 'MRC-721 buy partialTx exceeds the acceptable serialized listing size.');
+  let body: Record<string, unknown> | null = null;
+  if (typeof payload === 'string') {
+    if (payload.length === 0 || payload.length > MRC721_BUY_JSON_MAX_CHARS) {
+      return failure('invalid_params', 'MRC-721 buy JSON payload is empty or exceeds maximum length.');
     }
-    return listing;
-  } catch (error) {
-    return failure(
-      'invalid_params',
-      (error instanceof Error ? error.message : String(error)) || 'MRC-721 buy requires a valid MRC-721 atomic-swap listing credential.',
-    );
+    try {
+      body = objectRecord(JSON.parse(payload));
+    } catch {
+      return failure('invalid_params', 'MRC-721 buy JSON payload could not be parsed.');
+    }
+  } else {
+    body = objectRecord(payload);
   }
+
+  if (!body) {
+    return failure('invalid_params', 'MRC-721 buy requires an on-chain contract purchase payload.');
+  }
+
+  const rawPinId = text(body.itemPinId || body.pinId);
+  if (!MRC721_BUY_PIN_ID_RE.test(rawPinId)) {
+    return failure('invalid_params', 'MRC-721 buy requires itemPinId (<64-hex txid>i<vout>).');
+  }
+  const itemPinId = rawPinId.toLowerCase();
+
+  const rawPaymentType = text(body.paymentType).toLowerCase();
+  if (rawPaymentType && rawPaymentType !== 'space' && rawPaymentType !== 'ft') {
+    return failure('invalid_params', "MRC-721 buy paymentType must be 'space' or 'ft'.");
+  }
+  const paymentType: 'space' | 'ft' = rawPaymentType === 'ft' ? 'ft' : 'space';
+
+  const normalized: BotBrowserMrc721BuyPayload = {
+    itemPinId,
+    paymentType,
+  };
+
+  if (paymentType === 'space') {
+    let satsBig: bigint | null = null;
+    if (body.totalPriceSats !== undefined && body.totalPriceSats !== null && body.totalPriceSats !== '') {
+      const s = String(body.totalPriceSats).trim();
+      if (!MRC721_BUY_UINT_STR_RE.test(s)) {
+        return failure('invalid_params', 'MRC-721 buy totalPriceSats must be a positive integer.');
+      }
+      satsBig = BigInt(s);
+    } else if (typeof body.priceSats === 'number') {
+      if (!Number.isSafeInteger(body.priceSats) || body.priceSats <= 0) {
+        return failure('invalid_params', 'MRC-721 buy priceSats must be a positive safe integer.');
+      }
+      satsBig = BigInt(body.priceSats);
+    } else if (typeof body.priceSats === 'string' && body.priceSats.trim()) {
+      const s = body.priceSats.trim();
+      if (!MRC721_BUY_UINT_STR_RE.test(s)) {
+        return failure('invalid_params', 'MRC-721 buy priceSats must be a positive integer.');
+      }
+      satsBig = BigInt(s);
+    }
+    if (satsBig === null) {
+      return failure('invalid_params', 'MRC-721 SPACE buy requires priceSats or totalPriceSats.');
+    }
+    if (satsBig < MRC721_CONTRACT_MIN_SATS) {
+      return failure('invalid_params', 'MRC-721 SPACE buy price must be at least 546 satoshis.');
+    }
+    normalized.totalPriceSats = satsBig.toString();
+    if (satsBig <= BigInt(Number.MAX_SAFE_INTEGER)) {
+      normalized.priceSats = Number(satsBig);
+    }
+  } else {
+    const tokenCodeHash = text(body.tokenCodeHash).toLowerCase();
+    const tokenId = text(body.tokenId).toLowerCase();
+    const rawAmount = text(body.totalTokenAmount || body.tokenAmount);
+    if (!NFT_BUY_CODEHASH_RE.test(tokenCodeHash)) {
+      return failure('invalid_params', 'MRC-721 FT buy requires tokenCodeHash (40 hex).');
+    }
+    if (!NFT_BUY_GENESIS_RE.test(tokenId)) {
+      return failure('invalid_params', 'MRC-721 FT buy requires tokenId (40 or 64 hex).');
+    }
+    if (!MRC721_BUY_UINT_STR_RE.test(rawAmount)) {
+      return failure('invalid_params', 'MRC-721 FT buy requires totalTokenAmount (positive integer base units).');
+    }
+    normalized.tokenCodeHash = tokenCodeHash;
+    normalized.tokenId = tokenId;
+    normalized.totalTokenAmount = rawAmount;
+
+    const tokenSymbol = text(body.tokenSymbol);
+    if (tokenSymbol) {
+      if (tokenSymbol.length > 32 || /[\r\n]/u.test(tokenSymbol)) {
+        return failure('invalid_params', 'MRC-721 FT buy tokenSymbol is invalid.');
+      }
+      normalized.tokenSymbol = tokenSymbol;
+    }
+    if (body.tokenDecimals !== undefined) {
+      if (
+        typeof body.tokenDecimals !== 'number'
+        || !Number.isInteger(body.tokenDecimals)
+        || body.tokenDecimals < 0
+        || body.tokenDecimals > 18
+      ) {
+        return failure('invalid_params', 'MRC-721 FT buy tokenDecimals must be an integer between 0 and 18.');
+      }
+      normalized.tokenDecimals = body.tokenDecimals;
+    }
+    const totalTokenDisplay = text(body.totalTokenDisplay);
+    if (totalTokenDisplay) {
+      if (totalTokenDisplay.length > 64 || /[\r\n]/u.test(totalTokenDisplay)) {
+        return failure('invalid_params', 'MRC-721 FT buy totalTokenDisplay is invalid.');
+      }
+      normalized.totalTokenDisplay = totalTokenDisplay;
+    }
+  }
+
+  const rawListingOutpoint = text(body.listingOutpoint);
+  if (rawListingOutpoint) {
+    if (!MRC721_BUY_OUTPOINT_RE.test(rawListingOutpoint)) {
+      return failure('invalid_params', 'MRC-721 buy listingOutpoint must be <64-hex txid>:<vout>.');
+    }
+    normalized.listingOutpoint = rawListingOutpoint.toLowerCase();
+  }
+
+  const sellerAddress = text(body.sellerAddress);
+  if (sellerAddress) {
+    if (!MRC721_BUY_MVC_ADDRESS_RE.test(sellerAddress)) {
+      return failure('invalid_params', 'MRC-721 buy sellerAddress must be a valid MVC address.');
+    }
+    normalized.sellerAddress = sellerAddress;
+  }
+
+  if (body.allowHighFee !== undefined) {
+    if (typeof body.allowHighFee !== 'boolean') {
+      return failure('invalid_params', 'MRC-721 buy allowHighFee must be a boolean.');
+    }
+    if (body.allowHighFee) {
+      normalized.allowHighFee = true;
+    }
+  }
+
+  const collectionPinId = text(body.collectionPinId);
+  if (collectionPinId) {
+    if (!MRC721_BUY_PIN_ID_RE.test(collectionPinId)) {
+      return failure('invalid_params', 'MRC-721 buy collectionPinId must be <64-hex txid>i<vout>.');
+    }
+    normalized.collectionPinId = collectionPinId.toLowerCase();
+  }
+
+  const optionalTexts: Array<[keyof BotBrowserMrc721BuyPayload, number]> = [
+    ['collectionName', 120],
+    ['name', 120],
+    ['imgUrl', 2048],
+  ];
+  for (const [key, limit] of optionalTexts) {
+    const val = text(body[key]);
+    if (!val) continue;
+    if (val.length > limit || /[\r\n]/u.test(val)) {
+      return failure('invalid_params', `MRC-721 buy ${key} is invalid.`);
+    }
+    normalized[key] = val as never;
+  }
+  if (normalized.imgUrl && !NFT_BUY_IMG_URL_RE.test(normalized.imgUrl)) {
+    return failure('invalid_params', 'MRC-721 buy imgUrl must be an https:// or metafile:// reference.');
+  }
+
+  return normalized;
 }
 
 function requestHash(payload: Record<string, unknown>): string {
@@ -1435,7 +1606,7 @@ export function createBotBrowserBridgeService(
   const issueMrc721BuyConfirmation = async (
     actorResult: Extract<ResolvedBridgeActor, { kind: 'bot' }>,
     resourceUri: string,
-    validation: Mrc721AtomicSwapListing,
+    validation: BotBrowserMrc721BuyPayload,
   ): Promise<BrowserCommandResult<BotBrowserMrc721BuyResult>> => {
     const issuedAt = now();
     removeExpiredPinWrites(issuedAt);
@@ -1458,22 +1629,41 @@ export function createBotBrowserBridgeService(
       expiresAt,
     });
 
-    // Best-effort jig look-up for the card. A pin the indexer has not picked
-    // up yet still shows the bare credential instead of blocking the intent.
     const display: Record<string, string> = {
-      sellerAddress: validation.sellerAddress,
-      buyerAddress: validation.buyerAddress,
+      ...(validation.name ? { name: validation.name } : {}),
+      ...(validation.collectionName ? { collectionName: validation.collectionName } : {}),
+      ...(validation.imgUrl ? { imgUrl: validation.imgUrl } : {}),
+      ...(validation.sellerAddress ? { sellerAddress: validation.sellerAddress } : {}),
     };
     try {
-      const item = deps.fetchMrc721ItemDisplay
-        ? await deps.fetchMrc721ItemDisplay(validation.itemPinId)
-        : null;
-      if (item) {
-        if (typeof item.name === 'string' && item.name) display.name = item.name.slice(0, 120);
-        if (typeof item.collectionName === 'string' && item.collectionName) {
-          display.collectionName = item.collectionName.slice(0, 120);
-        }
-        if (typeof item.cover === 'string' && item.cover) display.imgUrl = item.cover.slice(0, 2048);
+      const [liveListing, item] = await Promise.all([
+        deps.fetchMrc721ContractListing
+          ? deps.fetchMrc721ContractListing(validation.itemPinId).catch(() => null)
+          : Promise.resolve(null),
+        deps.fetchMrc721ItemDisplay
+          ? deps.fetchMrc721ItemDisplay(validation.itemPinId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (liveListing?.sellerAddress && !display.sellerAddress) {
+        display.sellerAddress = liveListing.sellerAddress.slice(0, 120);
+      }
+      if (!display.name) {
+        const candidateName = item?.name || liveListing?.itemName;
+        if (typeof candidateName === 'string' && candidateName) display.name = candidateName.slice(0, 120);
+      }
+      if (!display.collectionName) {
+        const candidateCol = item?.collectionName || liveListing?.collectionName;
+        if (typeof candidateCol === 'string' && candidateCol) display.collectionName = candidateCol.slice(0, 120);
+      }
+      if (!display.imgUrl) {
+        const candidateCover = item?.cover || liveListing?.cover;
+        if (typeof candidateCover === 'string' && candidateCover) display.imgUrl = candidateCover.slice(0, 2048);
+      }
+      if (liveListing?.paymentType === 'ft') {
+        if (liveListing.tokenSymbol) display.tokenSymbol = liveListing.tokenSymbol.slice(0, 32);
+        if (liveListing.totalTokenDisplay) display.totalTokenDisplay = liveListing.totalTokenDisplay.slice(0, 64);
+      } else if (liveListing?.totalPriceSpaceDisplay) {
+        display.totalPriceSpaceDisplay = liveListing.totalPriceSpaceDisplay.slice(0, 64);
       }
     } catch {
       // display enrichment only
@@ -1481,7 +1671,7 @@ export function createBotBrowserBridgeService(
 
     return browserManualActionRequired(
       'manual_action_required',
-      'Confirm this MRC-721 purchase before the host executes it.',
+      'Confirm this on-chain MRC-721 contract purchase before the host executes it.',
       {
         data: {
           confirmation: {
@@ -1729,13 +1919,87 @@ export function createBotBrowserBridgeService(
       // Consume before signing: a retried confirmRequest can never re-buy.
       pendingMrc721Buys.delete(confirmationAttempt.id);
 
+      if (!deps.fetchMrc721ContractListing) {
+        return failure('unsupported_method', 'MRC-721 contract price verification is unavailable in this build.');
+      }
+
+      let liveListing: Mrc721ContractListing | null = null;
+      try {
+        liveListing = await deps.fetchMrc721ContractListing(validation.itemPinId);
+      } catch (error) {
+        return failure(
+          'mrc721_buy_failed',
+          `Unable to verify the on-chain contract listing; purchase cancelled. ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (!liveListing || liveListing.active === false || liveListing.status !== 'active') {
+        return failure(
+          'mrc721_buy_unavailable',
+          'The MRC-721 item no longer has a live on-chain contract listing; start a new purchase to refresh the ask.',
+        );
+      }
+      if (
+        validation.listingOutpoint
+        && liveListing.listingOutpoint.toLowerCase() !== validation.listingOutpoint
+      ) {
+        return failure(
+          'sell_utxo_changed',
+          'The contract listing outpoint changed since the confirmation card was issued; start a new purchase.',
+        );
+      }
+      if (liveListing.paymentType !== validation.paymentType) {
+        return failure(
+          'price_changed',
+          `The contract payment rail (${liveListing.paymentType}) no longer matches the confirmed rail (${validation.paymentType}).`,
+        );
+      }
+      if (validation.paymentType === 'space') {
+        const liveTotalSats = BigInt(liveListing.totalPriceSats ?? liveListing.priceSats ?? 0);
+        const confirmedTotalSats = BigInt(validation.totalPriceSats ?? 0);
+        if (liveTotalSats !== confirmedTotalSats) {
+          return failure(
+            'price_changed',
+            `The on-chain ask (${liveTotalSats.toString()} sats) no longer matches the confirmed amount (${confirmedTotalSats.toString()} sats); start a new purchase to confirm the current ask.`,
+          );
+        }
+      } else {
+        const liveCodeHash = String(liveListing.tokenCodeHash || '').trim().toLowerCase();
+        const liveTokenId = String(liveListing.tokenId || '').trim().toLowerCase();
+        const liveTokenAmount = BigInt(liveListing.totalTokenAmount ?? liveListing.tokenAmount ?? 0);
+        const confirmedTokenAmount = BigInt(validation.totalTokenAmount ?? 0);
+        if (
+          liveCodeHash !== validation.tokenCodeHash
+          || liveTokenId !== validation.tokenId
+          || liveTokenAmount !== confirmedTokenAmount
+        ) {
+          return failure(
+            'price_changed',
+            'The on-chain FT contract ask or token identity no longer matches the confirmed amount; start a new purchase.',
+          );
+        }
+      }
+      if (liveListing.highFee && !validation.allowHighFee) {
+        return failure(
+          'high_fee_listing',
+          'This contract listing carries a platform fee above 10%; confirm with allowHighFee: true to proceed.',
+        );
+      }
+
       try {
         const result = await deps.buyMrc721({
           metabotId: actorResult.metabotId,
-          listing: validation,
+          itemPinId: validation.itemPinId,
+          listing: liveListing,
+          ...(validation.allowHighFee ? { allowHighFee: true } : {}),
         });
+        if (result?.status === 'race_refunded') {
+          return failure(
+            'mrc721_buy_raced_refunded',
+            result.message || 'Another buyer settled this listing first; your FT deposit was automatically refunded.',
+          );
+        }
         const txid = text(result?.txId);
-        const itemPinId = text(result?.itemPinId);
+        const itemPinId = text(result?.itemPinId) || validation.itemPinId;
         if (!txid || !itemPinId) {
           return failure('mrc721_buy_failed', 'MRC-721 purchase failed.');
         }
@@ -1748,12 +2012,22 @@ export function createBotBrowserBridgeService(
           sessionId: normalizedSessionId(input.sessionId),
           txid,
         });
+        const totalPriceSats = result?.totalPriceSats ?? validation.totalPriceSats;
+        const priceSatsNum =
+          totalPriceSats && /^\d+$/.test(totalPriceSats) && BigInt(totalPriceSats) <= BigInt(Number.MAX_SAFE_INTEGER)
+            ? Number(totalPriceSats)
+            : validation.priceSats;
         return browserSuccess({
           txid,
           itemPinId,
-          priceSats: typeof result?.priceSats === 'number' ? result.priceSats : validation.priceSats,
-          sellerAddress: text(result?.sellerAddress) || validation.sellerAddress,
-          buyerAddress: text(result?.buyerAddress) || validation.buyerAddress,
+          paymentType: result.paymentType,
+          ...(priceSatsNum !== undefined ? { priceSats: priceSatsNum } : {}),
+          ...(totalPriceSats ? { totalPriceSats } : {}),
+          ...(result.totalTokenAmount ? { totalTokenAmount: result.totalTokenAmount } : {}),
+          ...(result.totalTokenDisplay ? { totalTokenDisplay: result.totalTokenDisplay } : {}),
+          ...(result.tokenSymbol ? { tokenSymbol: result.tokenSymbol } : {}),
+          sellerAddress: text(result?.sellerAddress) || liveListing.sellerAddress,
+          buyerAddress: text(result?.buyerAddress),
         });
       } catch (error) {
         return failure('mrc721_buy_failed', (error instanceof Error ? error.message : String(error)) || 'MRC-721 purchase failed.');

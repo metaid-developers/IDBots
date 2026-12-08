@@ -334,8 +334,11 @@ part of the issue.
   delivery reads as a contradiction.
 - Point the owner where to look: the chat NFT cards, the app's NFT wallet,
   `pin://` self links from the receipts.
-- Offer next steps, owner decides: sell (`mrc721_sell_intent` / locked
-  `mrc721_sell`), announce via buzz, or publish the result page as a
+- Offer next steps, owner decides: sell on the on-chain MRC-721 smart-contract
+  swap (`mrc721_sell` — the V2.1 default: SPACE/MVC-FT ask, atomic on-chain
+  settlement, instant delivery, `mrc721_cancel` to withdraw), or the ME-points
+  / cross-chain intent rail (`mrc721_sell_intent`), announce via buzz, or
+  publish the result page as a
   public MetaApp (`metabot-metaapp-publish`) if they want a shareable page.
 
 ## 4. Flow B — add items to an EXISTING collection (shorter wizard)
@@ -407,9 +410,12 @@ source of truth for what already happened:
 
 - MetaContract NFTs (`wallet_nft_*`) — legacy compatibility line, separate
   skill.
-- Buying/trading mechanics beyond pointing at `mrc721_sell_intent` /
-  `mrc721_sell` / `mrc721_transfer` / `mrc721_verify_holding` — the trade
-  skills own that flow.
+- Buying/trading mechanics beyond pointing at the rails — the trade flow owns
+  that: the V2.1 on-chain MRC-721 smart-contract atomic swap is the default
+  (`mrc721_sell` / `mrc721_buy` / `mrc721_cancel` / `mrc721_refund_ft`, plus
+  `mrc721_sell_orders` / `mrc721_contract_listings` for discovery);
+  `mrc721_sell_intent` covers ME-points/cross-chain intents, and
+  `mrc721_transfer` / `mrc721_verify_holding` stay here for plain moves.
 
 ## Pin reference format (chain-write preflight)
 

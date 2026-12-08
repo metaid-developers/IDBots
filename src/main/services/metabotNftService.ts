@@ -1,3 +1,4 @@
+import type { SqliteDatabase } from '../sqliteTypes';
 import type { MetabotStore } from '../metabotStore';
 import { getMetabotAccountAddresses } from './metabotAccountService';
 import {
@@ -6,6 +7,11 @@ import {
   transferMrc721Item,
   type Mrc721ItemSummary,
 } from './mrc721Service';
+import {
+  fetchMrc721ContractListings,
+  type Mrc721ContractListing,
+  type Mrc721ItemWithContractState,
+} from './mrc721ContractSwapService';
 import { executeMvcNftTransfer, getMvcNftBalance, type MvcNftCollection } from './mvcNftService';
 import { buildMvcTransferRawTx } from './walletRawTxService';
 
@@ -15,9 +21,10 @@ import { buildMvcTransferRawTx } from './walletRawTxService';
  *
  * Two formats, two sources:
  * - `mrc721`: pin-based MetaID NFTs indexed by man-p2p (`mrc721Service`),
- *   paged through `/api/mrc721/address/item` up to a hard cap and sorted by
- *   mint time (createTime) descending — the holder endpoint does not carry a
- *   per-item acquisition timestamp, so mint time is the ordering proxy.
+ *   paged through `/api/mrc721/address/item` up to a hard cap, merged with the
+ *   seller's active on-chain contract listings (`contract:<hash160>`) so
+ *   contract-escrowed items remain visible in the seller's wallet modal, and
+ *   sorted by mint time (createTime) descending.
  * - `metacontract`: sensible-contract NFTs held as MVC UTXOs
  *   (`mvcNftService.getMvcNftBalance`), flattened from per-series groups and
  *   sorted by acquiring-tx height descending — the UTXO height IS the
@@ -71,17 +78,35 @@ export interface MetabotNftListItem {
   createTime?: number;
   /** MetaContract acquiring-tx height — the acquisition order. */
   height?: number;
-  raw: Mrc721ItemSummary | MetabotMetaContractNftRaw;
+  raw: Mrc721ItemWithContractState | MetabotMetaContractNftRaw;
 }
 
 export interface MetabotNftServiceDeps {
   fetchAddressItemsPage: typeof fetchMrc721AddressItemsPage;
   fetchMvcNftBalance: typeof getMvcNftBalance;
+  fetchSellerContractListings?: (params: {
+    seller: string;
+    db?: SqliteDatabase | null;
+  }) => Promise<Mrc721ContractListing[]>;
+  db?: SqliteDatabase | null;
 }
 
 const defaultDeps: MetabotNftServiceDeps = {
   fetchAddressItemsPage: fetchMrc721AddressItemsPage,
   fetchMvcNftBalance: (address) => getMvcNftBalance(address),
+  fetchSellerContractListings: async ({ seller, db }) => {
+    try {
+      const page = await fetchMrc721ContractListings({
+        seller,
+        active: true,
+        size: 100,
+        db: db ?? null,
+      });
+      return page.items;
+    } catch {
+      return [];
+    }
+  },
 };
 
 function toSeconds(value: unknown): number | undefined {
@@ -90,19 +115,31 @@ function toSeconds(value: unknown): number | undefined {
 }
 
 /** Pure mapping + ordering for the MRC721 holder list (burned excluded). */
-export function buildMrc721NftItems(items: Mrc721ItemSummary[]): MetabotNftListItem[] {
+export function buildMrc721NftItems(items: Mrc721ItemWithContractState[]): MetabotNftListItem[] {
   return items
     .filter((item) => !item.burned)
-    .map<MetabotNftListItem>((item) => ({
-      kind: 'mrc721',
-      key: item.itemPinId,
-      name: item.name?.trim() || `#${item.number ?? '?'}`,
-      collectionName: item.collectionName?.trim() || '',
-      imageRef: item.cover?.trim() || undefined,
-      number: item.number,
-      createTime: toSeconds(item.createTime),
-      raw: item,
-    }))
+    .map<MetabotNftListItem>((item) => {
+      const listing = item.activeContractListing ?? null;
+      const resolvedName =
+        item.name?.trim() ||
+        listing?.itemName?.trim() ||
+        `#${item.number ?? listing?.itemNumber ?? '?'}`;
+      const resolvedCollection =
+        item.collectionName?.trim() || listing?.collectionName?.trim() || '';
+      const resolvedCover = item.cover?.trim() || listing?.cover?.trim() || undefined;
+      const resolvedNumber = item.number ?? listing?.itemNumber;
+      const resolvedTime = toSeconds(item.createTime) ?? toSeconds(listing?.listedAt);
+      return {
+        kind: 'mrc721',
+        key: item.itemPinId,
+        name: resolvedName,
+        collectionName: resolvedCollection,
+        imageRef: resolvedCover,
+        number: resolvedNumber,
+        createTime: resolvedTime,
+        raw: item,
+      };
+    })
     .sort((a, b) => {
       const timeDelta = (b.createTime ?? 0) - (a.createTime ?? 0);
       if (timeDelta !== 0) return timeDelta;
@@ -153,18 +190,73 @@ export async function getMrc721NftItemsForAddress(
   mvcAddress: string,
   deps: MetabotNftServiceDeps = defaultDeps,
 ): Promise<MetabotNftListItem[]> {
-  if (!mvcAddress.trim()) throw new Error('an MVC address is required');
+  const cleanAddress = mvcAddress.trim();
+  if (!cleanAddress) throw new Error('an MVC address is required');
+
   const collected: Mrc721ItemSummary[] = [];
   let cursor: string | number | undefined;
+  const listingsPromise = deps.fetchSellerContractListings
+    ? deps.fetchSellerContractListings({ seller: cleanAddress, db: deps.db ?? null }).catch(() => [])
+    : Promise.resolve<Mrc721ContractListing[]>([]);
+
   for (let page = 0; page * MRC721_PAGE_SIZE < METABOT_NFT_MRC721_MAX_ITEMS; page += 1) {
-    const result = await deps.fetchAddressItemsPage({ address: mvcAddress, cursor, size: MRC721_PAGE_SIZE });
+    const result = await deps.fetchAddressItemsPage({ address: cleanAddress, cursor, size: MRC721_PAGE_SIZE });
     collected.push(...result.items);
     if (!result.cursor || collected.length >= METABOT_NFT_MRC721_MAX_ITEMS) break;
     const nextCursor = result.cursor;
     if (nextCursor === cursor) break;
     cursor = nextCursor;
   }
-  return buildMrc721NftItems(collected);
+
+  const activeListings = await listingsPromise;
+  const listingMap = new Map<string, Mrc721ContractListing>();
+  for (const l of activeListings) {
+    if (l && l.itemPinId && l.active !== false && l.status === 'active') {
+      listingMap.set(l.itemPinId.toLowerCase(), l);
+    }
+  }
+
+  const merged: Mrc721ItemWithContractState[] = [];
+  const seenPins = new Set<string>();
+  for (const item of collected) {
+    const pinLower = String(item.itemPinId || '').trim().toLowerCase();
+    if (!pinLower || seenPins.has(pinLower)) continue;
+    seenPins.add(pinLower);
+    const matchedListing = listingMap.get(pinLower) ?? null;
+    merged.push({
+      ...item,
+      ...(matchedListing
+        ? {
+            escrowedInContract: true,
+            sellerAddress: cleanAddress,
+            activeContractListing: matchedListing,
+          }
+        : {}),
+    });
+  }
+
+  for (const [pinLower, listing] of listingMap.entries()) {
+    if (seenPins.has(pinLower)) continue;
+    seenPins.add(pinLower);
+    merged.push({
+      itemPinId: listing.itemPinId,
+      collectionPinId: listing.collectionPinId,
+      collectionName: listing.collectionName,
+      name: listing.itemName,
+      number: listing.itemNumber,
+      cover: listing.cover,
+      metadata: listing.metadata,
+      ownerAddress: listing.contractAddress || cleanAddress,
+      output: listing.listingOutpoint,
+      outputValue: listing.itemSats,
+      createTime: listing.listedAt,
+      escrowedInContract: true,
+      sellerAddress: cleanAddress,
+      activeContractListing: listing,
+    });
+  }
+
+  return buildMrc721NftItems(merged);
 }
 
 /**
@@ -174,7 +266,7 @@ export async function getMrc721NftItemsForAddress(
  */
 export async function getMetabotNftItems(
   store: MetabotStore,
-  input: { metabotId: number; kind: MetabotNftKind },
+  input: { metabotId: number; kind: MetabotNftKind; db?: SqliteDatabase | null },
   deps: MetabotNftServiceDeps = defaultDeps,
 ): Promise<MetabotNftListItem[]> {
   if (!Number.isInteger(input?.metabotId) || input.metabotId <= 0) {
@@ -190,7 +282,10 @@ export async function getMetabotNftItems(
   }
 
   if (input.kind === 'mrc721') {
-    return getMrc721NftItemsForAddress(mvcAddress, deps);
+    return getMrc721NftItemsForAddress(mvcAddress, {
+      ...deps,
+      db: input.db ?? deps.db ?? null,
+    });
   }
 
   const balance = await deps.fetchMvcNftBalance(mvcAddress);

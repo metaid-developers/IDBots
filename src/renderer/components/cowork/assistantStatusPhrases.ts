@@ -367,7 +367,17 @@ const MEMORY_TOOLS_PREFIX = 'memory_';
 const KNOWLEDGE_TOOLS_PREFIX = 'knowledge_';
 const SKILL_TOOLS_PREFIX = 'skill';
 const DELEGATE_TOOLS = new Set(['task', 'agent', 'subagent', 'spawn_agent', 'agent_team']);
-const ONCHAIN_TOOLS = new Set(['omni_read', 'mrc721_collection_create', 'mrc721_mint', 'mrc721_transfer']);
+const ONCHAIN_TOOLS = new Set([
+  'omni_read',
+  'mrc721_collection_create',
+  'mrc721_mint',
+  'mrc721_transfer',
+  'mrc721_sell',
+  'mrc721_buy',
+  'mrc721_cancel',
+  'mrc721_refund_ft',
+  'mrc721_contract_listings',
+]);
 const WEB_TOOL_SET = new Set(['web_search', 'webfetch', 'web_fetch', 'open_url', 'browser_navigate']);
 const BROWSER_TOOLS_PREFIXES = ['mcp__playwright', 'browser_', 'bot_browser_'];
 

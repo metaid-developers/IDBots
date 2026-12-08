@@ -612,8 +612,8 @@ const CHAIN_TRANSFER_TOOLS = new Set([
   'wallet_token_take', 'wallet_token_cancel_sell', 'wallet_nft_transfer', 'wallet_nft_buy',
   'wallet_nft_sell', 'wallet_nft_cancel_sell', 'wallet_btc_build_multisig_psbt',
   'wallet_btc_sign_psbt', 'wallet_btc_combine_psbts', 'wallet_btc_finalize_psbt',
-  'wallet_btc_broadcast', 'mrc721_buy', 'mrc721_sell', 'mrc721_sell_intent',
-  'mrc721_sell_intent_cancel', 'mrc721_transfer', 'mrc721_offer', 'mrc721_offer_cancel',
+  'wallet_btc_broadcast', 'mrc721_buy', 'mrc721_sell', 'mrc721_cancel', 'mrc721_refund_ft',
+  'mrc721_sell_intent', 'mrc721_sell_intent_cancel', 'mrc721_transfer', 'mrc721_offer', 'mrc721_offer_cancel',
   'mrc721_take_offer', 'escrow_order_create', 'escrow_order_act', 'escrow_tick', 'me_charge',
 ]);
 

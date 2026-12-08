@@ -70,6 +70,8 @@ export function buildNftTileViewModel(item) {
     title: item?.name?.trim() || (badge || 'NFT'),
     subtitle: item?.collectionName?.trim() || '',
     badge,
+    escrowedInContract: Boolean(item?.raw?.escrowedInContract),
+    activeContractListing: item?.raw?.activeContractListing ?? null,
     artworkSources: buildNftArtworkSources(item),
     artworkInitials: artworkInitials(item),
   };
@@ -370,30 +372,58 @@ export function validateNftTransferDraft({ toAddress }) {
 }
 
 /**
- * MRC-721 atomic-swap sell floor (mirror of
- * src/main/libs/mrc721AtomicSwapTx.ts MRC721_MIN_SELL_PRICE_SATS).
+ * MRC-721 V2.1 on-chain contract sell dust floor (mirror of
+ * src/main/services/mrc721ContractSwapService.ts MRC721_CONTRACT_DUST_LIMIT).
  */
-export const MRC721_MIN_SELL_PRICE_SATS = 22000;
+export const MRC721_MIN_SELL_PRICE_SATS = 546;
+
+const FT_CODEHASH_RE = /^[0-9a-fA-F]{40}$/;
+const FT_TOKEN_ID_RE = /^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/;
+const POSITIVE_DECIMAL_RE = /^(?:0\.\d*[1-9]\d*|[1-9]\d*(?:\.\d+)?)$/;
 
 /**
- * Sell-listing draft validation: whole-sat price at or above the protocol
- * floor, buyer must be a base58 MVC address.
+ * V2.1 on-chain contract sell-listing draft validation:
+ * - SPACE rail: whole-sat price >= 546 sats (open on-chain contract, no buyer lock).
+ * - FT rail: valid 40-hex codeHash + 40/64-hex tokenId + positive decimal token price.
  */
-export function validateMrc721SellDraft({ priceSats, buyerAddress }) {
-  const price = Number(priceSats);
-  if (priceSats === '' || priceSats == null || !Number.isInteger(price)) {
+export function validateMrc721SellDraft({
+  paymentType = 'space',
+  priceSats,
+  tokenPriceDisplay,
+  tokenId,
+  tokenCodeHash,
+} = {}) {
+  if (paymentType === 'ft') {
+    const cleanCodeHash = String(tokenCodeHash || '').trim();
+    const cleanTokenId = String(tokenId || '').trim();
+    if (!FT_CODEHASH_RE.test(cleanCodeHash) || !FT_TOKEN_ID_RE.test(cleanTokenId)) {
+      return { valid: false, errorKey: 'metabotNftSellTokenRequired' };
+    }
+    const cleanAmount = String(tokenPriceDisplay ?? '').trim();
+    if (!POSITIVE_DECIMAL_RE.test(cleanAmount)) {
+      return { valid: false, errorKey: 'metabotNftSellPriceRequired' };
+    }
+    return { valid: true };
+  }
+
+  const rawPrice = typeof priceSats === 'string' ? priceSats.trim() : priceSats;
+  const price = Number(rawPrice);
+  if (rawPrice === '' || rawPrice == null || !Number.isInteger(price)) {
     return { valid: false, errorKey: 'metabotNftSellPriceRequired' };
   }
   if (price < MRC721_MIN_SELL_PRICE_SATS) {
     return { valid: false, errorKey: 'metabotNftSellPriceBelowFloor' };
   }
-  const buyerValidation = validateNftTransferDraft({ toAddress: buyerAddress });
-  if (!buyerValidation.valid) return buyerValidation;
   return { valid: true };
 }
 
 /** Sell-order status → i18n key for the "My Listings" badges. */
 export function mrc721SellOrderStatusKey(status) {
+  if (status === 'active' || status === 'listed') return 'metabotNftListingStatusActive';
+  if (status === 'settled' || status === 'sold') return 'metabotNftListingStatusSettled';
+  if (status === 'cancelled' || status === 'canceled') return 'metabotNftListingStatusCancelled';
+  if (status === 'refund_pending') return 'metabotNftListingStatusRefundPending';
+  if (status === 'refunded') return 'metabotNftListingStatusRefunded';
   if (status === 'valid') return 'metabotNftListingStatusValid';
   if (status === 'expired') return 'metabotNftListingStatusExpired';
   return 'metabotNftListingStatusInvalid';

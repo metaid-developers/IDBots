@@ -33,6 +33,7 @@ import { ensureFtOrderTables } from './services/ftOrderStore';
 import { ensureTokenForGoodsSchema } from './services/tokenForGoodsService';
 import { ensurePaybuzzTables } from './services/paybuzzStore';
 import { ensureMvcFtIssuanceTables } from './services/mvcFtIssueService';
+import { ensureMrc721ContractSwapTables } from './services/mrc721ContractSwapService';
 import { ensureProactiveFollowUpSchema } from './proactiveFollowUpStore';
 
 type ChangePayload<T = unknown> = {
@@ -3160,6 +3161,8 @@ export class SqliteStore {
     ensurePaybuzzTables(this.db);
     // MVC MetaContract FT (MCP02 v2) local issuance & continuation genesis ledger.
     ensureMvcFtIssuanceTables(this.db);
+    // MRC-721 V2.1 on-chain atomic swap order ledger & crash-safe FT swap checkpoints.
+    ensureMrc721ContractSwapTables(this.db);
     // Proactive Follow-Up Events (proactive_follow_ups + settle points):
     // lightweight world/A2A awareness, 1-turn owner rulings, and task proposals.
     ensureProactiveFollowUpSchema(this.db);

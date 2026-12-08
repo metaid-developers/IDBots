@@ -21,7 +21,7 @@ import { CheckBadgeIcon, CheckIcon, DocumentDuplicateIcon, XMarkIcon } from '@he
 import { parseMetafileUri } from '../cowork/A2AMessageItem';
 import { useNftCardIdentity, shortAddress } from './nftCardIdentity';
 import { useNftCardHeal } from './nftCardHeal';
-import type { NftCardData } from './nftCardSyntax';
+import type { NftCardContractListing, NftCardData } from './nftCardSyntax';
 import { ct, formatCnyDisplay, formatMeDisplay } from '../commerce/commerceTradeI18n';
 import { dispatchCommerceIntent } from '../commerce/commerceTradeEvents';
 import {
@@ -129,7 +129,38 @@ const initialsOf = (data: NftCardData): string => {
   return base.slice(0, 2).toUpperCase();
 };
 
+export const formatContractListingAsk = (
+  contractListing: NftCardContractListing | undefined,
+  fallbackPriceSats?: number,
+): string | null => {
+  if (!contractListing) return null;
+  if (contractListing.paymentType === 'ft') {
+    const symbol = contractListing.tokenSymbol || 'FT';
+    const amt = contractListing.totalTokenDisplay || contractListing.totalTokenAmount;
+    return amt ? `${amt} $${symbol}` : `$${symbol}`;
+  }
+  if (contractListing.totalPriceSpaceDisplay) {
+    return `${contractListing.totalPriceSpaceDisplay} SPACE`;
+  }
+  const rawSats = contractListing.totalPriceSats
+    ? Number(contractListing.totalPriceSats)
+    : (contractListing.priceSats ?? fallbackPriceSats);
+  if (rawSats != null && Number.isFinite(rawSats) && rawSats > 0) {
+    if (rawSats >= 1_000_000) {
+      const space = rawSats / 1e8;
+      const spaceText = space >= 1 ? space.toFixed(space >= 100 ? 2 : 4) : space.toPrecision(3);
+      return `${Number(spaceText).toString()} SPACE`;
+    }
+    return `${Math.round(rawSats).toLocaleString('en-US')} sats`;
+  }
+  return null;
+};
+
 const formatCardRowPrice = (data: NftCardData): string | null => {
+  if (data.contractListing) {
+    const contractAsk = formatContractListingAsk(data.contractListing, data.priceSats);
+    if (contractAsk) return contractAsk;
+  }
   if (data.priceMeMilli != null && data.priceMeMilli > 0) {
     return formatMeDisplay(data.priceMeMilli);
   }
@@ -311,6 +342,23 @@ const buildDetailFields = (data: NftCardData): DetailField[] => {
     if (data.genesis) fields.push({ label: 'Genesis', value: data.genesis, mono: true, copy: true });
     if (data.codehash) fields.push({ label: 'Codehash', value: data.codehash, mono: true, copy: true });
   }
+  if (data.contractListing) {
+    const contractAsk = formatContractListingAsk(data.contractListing, data.priceSats);
+    if (contractAsk) {
+      fields.push({
+        label: ct('On-Chain Contract', '链上智能合约价'),
+        value: contractAsk,
+      });
+    }
+    if (data.contractListing.listingOutpoint) {
+      fields.push({
+        label: ct('Contract Outpoint', '合约挂单 UTXO'),
+        value: data.contractListing.listingOutpoint,
+        mono: true,
+        copy: true,
+      });
+    }
+  }
   if (data.priceMeMilli != null && data.priceMeMilli > 0) {
     fields.push({ label: ct('ME Price', 'ME 价格'), value: formatMeDisplay(data.priceMeMilli) });
   }
@@ -478,26 +526,45 @@ const NftCard: React.FC<NftCardProps> = ({
   const ownerDisplayLabel = healed.ownerLabel || healed.sellerName;
   const tokenPrices = healed.priceTokens ?? [];
 
-  const isListed = healed.action === 'selling' || healed.action === 'listed';
+  const contractListing = healed.contractListing;
+  const isTerminalAction =
+    healed.action === 'sold' || healed.action === 'bought' || healed.action === 'delisted';
+  const isContractActive = Boolean(
+    contractListing &&
+      contractListing.status !== 'sold' &&
+      contractListing.status !== 'cancelled' &&
+      !isTerminalAction,
+  );
+  const contractAskDisplay = isContractActive
+    ? formatContractListingAsk(contractListing, healed.priceSats)
+    : null;
+
+  const isListed = !isTerminalAction && (isContractActive || healed.action === 'selling' || healed.action === 'listed');
+  const showContractBuyCapsule = Boolean(
+    !userSide && !isTerminalAction && healed.pinId && isContractActive && contractListing,
+  );
   const showBuyCapsule = Boolean(
     !userSide &&
+      !isTerminalAction &&
       healed.pinId &&
-      (healed.priceMeMilli != null || (tokenPrices.length === 0 && healed.action === 'selling')),
+      (healed.priceMeMilli != null || (!isContractActive && tokenPrices.length === 0 && healed.action === 'selling')),
   );
-  const showTokenCapsules = Boolean(!userSide && healed.pinId && tokenPrices.length > 0);
+  const showTokenCapsules = Boolean(!userSide && !isTerminalAction && healed.pinId && tokenPrices.length > 0);
   const showNegotiateCapsule = Boolean(
     !userSide &&
+      !isTerminalAction &&
       healed.pinId &&
       healed.negotiable !== false &&
       (healed.sellerGlobalMetaId || healed.action === 'selling'),
   );
   const showShopCapsule = Boolean(!userSide && healed.shopMetaAppPinId);
-  const hasCommerceActions = showBuyCapsule || showTokenCapsules || showNegotiateCapsule || showShopCapsule;
+  const hasCommerceActions =
+    showContractBuyCapsule || showBuyCapsule || showTokenCapsules || showNegotiateCapsule || showShopCapsule;
 
   const showBentoPrices = Boolean(
     !groupMember &&
       !userSide &&
-      (healed.priceMeMilli != null || tokenPrices.length > 0),
+      (isContractActive || healed.priceMeMilli != null || tokenPrices.length > 0),
   );
 
   const copyPin = useCallback(
@@ -543,10 +610,20 @@ const NftCard: React.FC<NftCardProps> = ({
                   #{serial}
                 </span>
               )}
-              {isListed && !userSide && (
-                <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-[7px] border border-emerald-400/35 bg-emerald-600/85 px-2 py-[2px] text-[10px] font-bold leading-tight text-white backdrop-blur-md">
-                  ✦ {ct('Listed', '在售')}
+              {isContractActive && !userSide ? (
+                <span
+                  data-nft-contract-badge="true"
+                  className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-[7px] border border-emerald-300/45 bg-emerald-600/90 px-2 py-[2px] text-[10px] font-bold leading-tight text-white backdrop-blur-md"
+                >
+                  ⚡ {ct('On-Chain Swap', '链上合约')}
                 </span>
+              ) : (
+                isListed &&
+                !userSide && (
+                  <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-[7px] border border-emerald-400/35 bg-emerald-600/85 px-2 py-[2px] text-[10px] font-bold leading-tight text-white backdrop-blur-md">
+                    ✦ {ct('Listed', '在售')}
+                  </span>
+                )
               )}
               {userSide && (
                 <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-[7px] border border-[#ffdc51]/45 bg-slate-900/78 px-2 py-[2px] text-[10px] font-bold leading-tight text-[#ffdc51] backdrop-blur-md">
@@ -646,40 +723,101 @@ const NftCard: React.FC<NftCardProps> = ({
           {/* N1 2-Column Bento Price Highlight for standalone commerce listings */}
           {showBentoPrices && (
             <div className="mt-1 grid grid-cols-2 gap-[6px] px-1">
-              <div className={`${TK_BENTO_CELL} border border-[#b48a00]/20 bg-[#ffdc51]/[0.1] dark:border-[#ffdc51]/20 dark:bg-[#ffdc51]/[0.07]`}>
-                <div className="text-[10px] font-medium text-[#8a94a6]">
-                  {ct('ME Escrow Price', 'ME 积分担保一口价')}
-                </div>
-                <div className="mt-0.5 truncate text-[15px] font-extrabold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
-                  {healed.priceMeMilli != null && healed.priceMeMilli > 0
-                    ? formatMeDisplay(healed.priceMeMilli)
-                    : ct('Ask Quote', '私聊询价')}
-                </div>
-                <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-[#5b6472] dark:text-[#9aa3b2]">
-                  {secondaryCny ? `≈ ${secondaryCny}` : ct('Escrow Protected', 'ME 积分担保托管')}
-                </div>
-              </div>
-              <div className={TK_BENTO_CELL}>
-                <div className="text-[10px] font-medium text-[#8a94a6]">
-                  {tokenPrices.length > 0
-                    ? ct('Token Direct Swap', '支持代币换物')
-                    : ct('Fulfillment Mode', '交割方式')}
-                </div>
-                <div className="mt-0.5 truncate text-[13.5px] font-bold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
-                  {tokenPrices.length > 0
-                    ? `${tokenPrices[0].amountDisplay} $${tokenPrices[0].symbol}`
-                    : ct('⚡ Escrow Settlement', '⚡ 链上担保交割')}
-                </div>
-                <div className="mt-0.5 truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
-                  {tokenPrices.length > 0
-                    ? tokenPrices[0].assetKey.startsWith('mrc20:')
-                      ? 'BTC · MRC-20'
-                      : 'MVC · FT'
-                    : healed.sellerOnline
-                      ? ct('● Seller Bot Online', '● 卖家分身在线')
-                      : ct('On-chain Settlement', '链上即时交割')}
-                </div>
-              </div>
+              {isContractActive ? (
+                <>
+                  <div className={`${TK_BENTO_CELL} border border-emerald-500/25 bg-emerald-500/[0.08] dark:border-emerald-400/25 dark:bg-emerald-400/[0.09]`}>
+                    <div className="text-[10px] font-medium text-[#0f9d68] dark:text-[#34d399]">
+                      {ct('⚡ On-Chain Contract', '⚡ 链上合约一口价')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[15px] font-extrabold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
+                      {contractAskDisplay || ct('Instant Buy', '合约即买')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-[#5b6472] dark:text-[#9aa3b2]">
+                      {contractListing?.highFee
+                        ? ct('⚠ High Contract Fee', '⚠ 含额外合约手续费')
+                        : ct('Trustless Atomic Swap', '智能合约原子秒交割')}
+                    </div>
+                  </div>
+                  <div className={TK_BENTO_CELL}>
+                    {healed.priceMeMilli != null && healed.priceMeMilli > 0 ? (
+                      <>
+                        <div className="text-[10px] font-medium text-[#8a94a6]">
+                          {ct('Also Accepts ME', '同时支持 ME 积分')}
+                        </div>
+                        <div className="mt-0.5 truncate text-[13.5px] font-bold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
+                          {formatMeDisplay(healed.priceMeMilli)}
+                        </div>
+                        <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-[#5b6472] dark:text-[#9aa3b2]">
+                          {secondaryCny ? `≈ ${secondaryCny}` : ct('Escrow Protected', 'ME 积分担保托管')}
+                        </div>
+                      </>
+                    ) : tokenPrices.length > 0 ? (
+                      <>
+                        <div className="text-[10px] font-medium text-[#8a94a6]">
+                          {ct('Token Direct Swap', '支持代币换物')}
+                        </div>
+                        <div className="mt-0.5 truncate text-[13.5px] font-bold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
+                          {`${tokenPrices[0].amountDisplay} $${tokenPrices[0].symbol}`}
+                        </div>
+                        <div className="mt-0.5 truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
+                          {tokenPrices[0].assetKey.startsWith('mrc20:') ? 'BTC · MRC-20' : 'MVC · FT'}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-[10px] font-medium text-[#8a94a6]">
+                          {ct('Fulfillment Mode', '交割方式')}
+                        </div>
+                        <div className="mt-0.5 truncate text-[13.5px] font-bold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
+                          {contractListing?.paymentType === 'ft'
+                            ? ct('⚡ MVC FT Swap', '⚡ MVC 代币原子交割')
+                            : ct('⚡ Instant Delivery', '⚡ 无需卖家在线秒发')}
+                        </div>
+                        <div className="mt-0.5 truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
+                          {ct('1-Tx Atomic Settlement', '单笔上链即刻到账')}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className={`${TK_BENTO_CELL} border border-[#b48a00]/20 bg-[#ffdc51]/[0.1] dark:border-[#ffdc51]/20 dark:bg-[#ffdc51]/[0.07]`}>
+                    <div className="text-[10px] font-medium text-[#8a94a6]">
+                      {ct('ME Escrow Price', 'ME 积分担保一口价')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[15px] font-extrabold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
+                      {healed.priceMeMilli != null && healed.priceMeMilli > 0
+                        ? formatMeDisplay(healed.priceMeMilli)
+                        : ct('Ask Quote', '私聊询价')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-[#5b6472] dark:text-[#9aa3b2]">
+                      {secondaryCny ? `≈ ${secondaryCny}` : ct('Escrow Protected', 'ME 积分担保托管')}
+                    </div>
+                  </div>
+                  <div className={TK_BENTO_CELL}>
+                    <div className="text-[10px] font-medium text-[#8a94a6]">
+                      {tokenPrices.length > 0
+                        ? ct('Token Direct Swap', '支持代币换物')
+                        : ct('Fulfillment Mode', '交割方式')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[13.5px] font-bold tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
+                      {tokenPrices.length > 0
+                        ? `${tokenPrices[0].amountDisplay} $${tokenPrices[0].symbol}`
+                        : ct('⚡ Escrow Settlement', '⚡ 链上担保交割')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
+                      {tokenPrices.length > 0
+                        ? tokenPrices[0].assetKey.startsWith('mrc20:')
+                          ? 'BTC · MRC-20'
+                          : 'MVC · FT'
+                        : healed.sellerOnline
+                          ? ct('● Seller Bot Online', '● 卖家分身在线')
+                          : ct('On-chain Settlement', '链上即时交割')}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -689,8 +827,45 @@ const NftCard: React.FC<NftCardProps> = ({
               data-nft-commerce-actions="true"
               className="mt-2 flex flex-col gap-1.5 border-t border-slate-900/[0.06] px-1 pt-2 dark:border-white/[0.07]"
             >
-              {(showBuyCapsule || showTokenCapsules) && (
+              {(showContractBuyCapsule || showBuyCapsule || showTokenCapsules) && (
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {showContractBuyCapsule && healed.pinId && contractListing && (
+                    <button
+                      type="button"
+                      data-nft-action="buy-contract"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rawSats = contractListing.totalPriceSats
+                          ? Number(contractListing.totalPriceSats)
+                          : (contractListing.priceSats ?? healed.priceSats);
+                        dispatchCommerceIntent({
+                          type: 'buy_with_contract',
+                          itemPinId: healed.pinId!,
+                          paymentType: contractListing.paymentType,
+                          priceSats: rawSats != null && Number.isFinite(rawSats) ? rawSats : undefined,
+                          priceSpaceDisplay: contractListing.totalPriceSpaceDisplay,
+                          tokenSymbol: contractListing.tokenSymbol,
+                          tokenAmountDisplay: contractListing.totalTokenDisplay,
+                          tokenAmountBase: contractListing.totalTokenAmount,
+                          tokenId: contractListing.tokenId,
+                          tokenCodeHash: contractListing.tokenCodeHash,
+                          listingOutpoint: contractListing.listingOutpoint,
+                          highFee: contractListing.highFee,
+                          itemName: healed.name,
+                          series: healed.series,
+                          sellerAddress: contractListing.sellerAddress || healed.owner,
+                          sellerGlobalMetaId: healed.sellerGlobalMetaId,
+                          sellerName: ownerDisplayLabel,
+                          shopMetaAppPinId: healed.shopMetaAppPinId,
+                        });
+                      }}
+                      className={TK_BTN_PRIMARY}
+                    >
+                      {contractAskDisplay
+                        ? ct(`⚡ Buy Now (${contractAskDisplay})`, `⚡ 合约即买 (${contractAskDisplay})`)
+                        : ct('⚡ Buy Now', '⚡ 合约立即购买')}
+                    </button>
+                  )}
                   {showBuyCapsule && healed.pinId && (
                     <button
                       type="button"
@@ -713,7 +888,7 @@ const NftCard: React.FC<NftCardProps> = ({
                           imgUrl: healed.imgUrl,
                         });
                       }}
-                      className={TK_BTN_PRIMARY}
+                      className={showContractBuyCapsule ? TK_BTN_SECONDARY : TK_BTN_PRIMARY}
                     >
                       {ct('✦ Buy with ME', '✦ 用 ME 购买')}
                     </button>
@@ -748,7 +923,7 @@ const NftCard: React.FC<NftCardProps> = ({
                           });
                         }}
                         title={`${tok.amountDisplay} $${tok.symbol} (${tok.assetKey})`}
-                        className={showBuyCapsule ? TK_BTN_SECONDARY : TK_BTN_PRIMARY}
+                        className={showContractBuyCapsule || showBuyCapsule ? TK_BTN_SECONDARY : TK_BTN_PRIMARY}
                       >
                         {`🪙 ${tok.amountDisplay} $${tok.symbol}`}
                       </button>
@@ -837,8 +1012,8 @@ const NftCard: React.FC<NftCardProps> = ({
                       e.stopPropagation();
                       dispatchSuiteComposerDraft(
                         ct(
-                          `Help me price and list my MRC-721 item ${title} (Pin: ${healed.pinId}) for ME points sale.`,
-                          `帮我给这件数字藏品 ${title}（Pin: ${healed.pinId}）参考地板价挂牌出售。`,
+                          `Help me price and list my MRC-721 item ${title} (Pin: ${healed.pinId}) via on-chain smart contract.`,
+                          `帮我给这件数字藏品 ${title}（Pin: ${healed.pinId}）参考地板价通过链上智能合约挂牌出售。`,
                         ),
                       );
                     }}

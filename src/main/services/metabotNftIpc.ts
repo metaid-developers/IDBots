@@ -5,49 +5,50 @@ import type {
   MetabotNftKind,
   MetabotNftListItem,
 } from './metabotNftService';
+import type {
+  BuyMrc721ContractResult,
+  CancelMrc721ContractResult,
+  ListMrc721ContractResult,
+  Mrc721ContractListing,
+  Mrc721ContractOrderRecord,
+  Mrc721FtSwapCheckpointRecord,
+  RefundMrc721FtSwapResult,
+} from './mrc721ContractSwapService';
 import type { NftCaRegistry } from './nftCaService';
 
 type RegisterIpcHandlerFn = (channel: string, handler: (event: any, ...args: any[]) => any) => void;
 
-/** One local MRC-721 atomic-swap listing record, refreshed per read. */
-export interface MetabotMrc721SellOrderView {
-  id: string;
-  status: 'valid' | 'invalid' | 'expired';
-  reason?: string;
+export interface MetabotMrc721SellInput {
+  metabotId: number;
   itemPinId: string;
-  buyerAddress: string;
-  priceSats: number;
-  outpoint: string;
+  paymentType?: 'space' | 'ft';
+  priceSats?: number;
+  priceSpace?: string;
+  tokenPriceDisplay?: string;
+  tokenAmountBase?: string;
+  assetKey?: string;
+  tokenId?: string;
+  tokenCodeHash?: string;
+  sensibleId?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  feeAddress?: string | null;
+  feeAmount?: string | number;
 }
 
-/** Read-only summary of a verified listing (idbots:verifyMrc721Listing ok:true). */
-export interface MetabotMrc721ListingSummary {
+export interface MetabotMrc721BuyInput {
+  metabotId: number;
   itemPinId: string;
-  collectionPinId: string;
+  listingOutpoint?: string;
+  allowHighFee?: boolean;
+  maxTotalSpend?: string | number;
+}
+
+export interface MetabotMrc721OrdersBundle {
   sellerAddress: string;
-  buyerAddress: string;
-  priceSats: number;
-  outpoint: string;
-  createdAt: number;
-  expiresAt: number;
-  feeRate: number;
-}
-
-export interface MetabotMrc721SellResult {
-  listingJson: string;
-  itemPinId: string;
-  buyerAddress: string;
-  priceSats: number;
-  outpoint: string;
-}
-
-export interface MetabotMrc721BuyResult {
-  txId: string;
-  itemPinId: string;
-  priceSats: number;
-  sellerAddress: string;
-  feeSats: number;
-  feeRateEffective: number;
+  activeListings: Mrc721ContractListing[];
+  recoverableFtCheckpoints: Mrc721FtSwapCheckpointRecord[];
+  recentOrders: Mrc721ContractOrderRecord[];
 }
 
 interface RegisterMetabotNftIpcHandlersDeps {
@@ -66,30 +67,28 @@ interface RegisterMetabotNftIpcHandlersDeps {
     input: MetabotMrc721TransferInput,
   ) => Promise<{ txId: string; pinId: string; toAddress: string; spentOutpoint: string; outputValue: number }>;
   getNftCaRegistry: (input: { refresh?: boolean }) => Promise<NftCaRegistry>;
-  // MRC-721 atomic-swap trade (MetaBot NFT wallet modal). Same service deps
-  // as the mrc721_sell/mrc721_buy agent-tool backends minus the agent-tool
-  // chain-write budget — UI money movement like idbots:transferMetabotMrc721
-  // does not budget either.
+  // MRC-721 V2.1 on-chain contract atomic-swap trade handlers (MetaBot NFT wallet modal).
   sellMrc721Listing: (
     store: MetabotStore,
-    input: { metabotId: number; itemPinId: string; buyerAddress: string; priceSats: number },
-  ) => Promise<MetabotMrc721SellResult>;
+    input: MetabotMrc721SellInput,
+  ) => Promise<ListMrc721ContractResult>;
   buyMrc721Listing: (
     store: MetabotStore,
-    input: { metabotId: number; listing: unknown },
-  ) => Promise<MetabotMrc721BuyResult>;
-  listMrc721SellOrders: (store: MetabotStore, metabotId: number) => Promise<MetabotMrc721SellOrderView[]>;
-  verifyMrc721Listing: (listing: unknown) => Promise<{
-    itemPinId: string;
-    collectionPinId: string;
-    sellerAddress: string;
-    buyerAddress: string;
-    priceSats: number;
-    outpoint: { txid: string; vout: number; satoshis: number };
-    createdAt: number;
-    expiresAt: number;
-    feeRate: number;
-  }>;
+    input: MetabotMrc721BuyInput,
+  ) => Promise<BuyMrc721ContractResult>;
+  listMrc721SellOrders: (
+    store: MetabotStore,
+    metabotId: number,
+  ) => Promise<MetabotMrc721OrdersBundle>;
+  verifyMrc721Listing: (itemPinIdOrPayload: unknown) => Promise<Mrc721ContractListing | null>;
+  cancelMrc721Listing?: (
+    store: MetabotStore,
+    input: { metabotId: number; itemPinId: string },
+  ) => Promise<CancelMrc721ContractResult>;
+  refundMrc721FtSwap?: (
+    store: MetabotStore,
+    input: { metabotId: number; checkpointId?: string; itemPinId?: string },
+  ) => Promise<RefundMrc721FtSwapResult>;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -107,14 +106,33 @@ function normalizeMetabotId(value: unknown): number {
   return id;
 }
 
-/**
- * Pulls the "check N (...)" marker out of an mrc721ListingError message
- * ("MRC-721 listing failed check 4 (unspent): ..."); non-listing errors fall
- * back to 'unknown'.
- */
-function extractListingCheck(message: string): string {
-  const match = /MRC-721 listing failed (check [^:]+):/.exec(message);
-  return match ? match[1] : 'unknown';
+function extractPinIdFromVerifyInput(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        return String(parsed.itemPinId ?? parsed.pinId ?? '').trim();
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+  if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.itemPinId === 'string' && rec.itemPinId.trim()) {
+      return rec.itemPinId.trim();
+    }
+    if (typeof rec.pinId === 'string' && rec.pinId.trim()) {
+      return rec.pinId.trim();
+    }
+    if (rec.listing !== undefined) {
+      return extractPinIdFromVerifyInput(rec.listing);
+    }
+  }
+  return '';
 }
 
 export function registerMetabotNftIpcHandlers(deps: RegisterMetabotNftIpcHandlersDeps): void {
@@ -161,23 +179,47 @@ export function registerMetabotNftIpcHandlers(deps: RegisterMetabotNftIpcHandler
     },
   );
 
-  // MRC-721 atomic-swap listing creation (MetaBot NFT wallet "sell" flow):
-  // builds + seller-signs the partial transaction and records the listing
-  // locally. Nothing is broadcast — the buyer completes the swap.
+  // MRC-721 V2.1 on-chain smart contract listing creation (SPACE Proto 104 or MVC FT Proto 105).
   deps.registerIpcHandler(
     'idbots:sellMrc721Listing',
-    async (_event, input: { metabotId: number; itemPinId: string; buyerAddress: string; priceSats: number }) => {
+    async (_event, input: MetabotMrc721SellInput) => {
       try {
         const metabotId = normalizeMetabotId(input?.metabotId);
-        const priceSats = Number(input?.priceSats);
-        if (!Number.isInteger(priceSats) || priceSats <= 0) {
-          return { success: false, error: 'priceSats must be a positive integer' };
+        const itemPinId = String(input?.itemPinId ?? '').trim();
+        if (!itemPinId) {
+          return { success: false, error: 'itemPinId is required' };
+        }
+        const paymentType = input?.paymentType === 'ft' ? 'ft' : 'space';
+        if (paymentType === 'space') {
+          const priceSpace = typeof input?.priceSpace === 'string' ? input.priceSpace.trim() : '';
+          if (!priceSpace) {
+            const priceSats = Number(input?.priceSats);
+            if (!Number.isInteger(priceSats) || priceSats <= 0) {
+              return { success: false, error: 'priceSats must be a positive integer' };
+            }
+          }
+        } else {
+          const hasAmount =
+            (typeof input?.tokenPriceDisplay === 'string' && input.tokenPriceDisplay.trim().length > 0) ||
+            (typeof input?.tokenAmountBase === 'string' && input.tokenAmountBase.trim().length > 0);
+          if (!hasAmount) {
+            return { success: false, error: 'tokenPriceDisplay or tokenAmountBase is required for FT listing' };
+          }
+          const hasTokenRef = Boolean(
+            input?.assetKey?.trim() ||
+              input?.tokenId?.trim() ||
+              input?.sensibleId?.trim() ||
+              input?.tokenSymbol?.trim(),
+          );
+          if (!hasTokenRef) {
+            return { success: false, error: 'tokenId, assetKey, sensibleId, or tokenSymbol is required for FT listing' };
+          }
         }
         const result = await deps.sellMrc721Listing(deps.getMetabotStore(), {
+          ...input,
           metabotId,
-          itemPinId: String(input?.itemPinId ?? ''),
-          buyerAddress: String(input?.buyerAddress ?? ''),
-          priceSats,
+          itemPinId,
+          paymentType,
         });
         return { success: true, result };
       } catch (error) {
@@ -186,17 +228,22 @@ export function registerMetabotNftIpcHandlers(deps: RegisterMetabotNftIpcHandler
     },
   );
 
-  // MRC-721 atomic-swap purchase (MetaBot NFT wallet "buy" flow): verifies
-  // the five listing checks, enforces the buyer lock, then completes and
-  // broadcasts the swap transaction.
+  // MRC-721 V2.1 on-chain smart contract atomic-swap purchase.
   deps.registerIpcHandler(
     'idbots:buyMrc721Listing',
-    async (_event, input: { metabotId: number; listing: unknown }) => {
+    async (_event, input: MetabotMrc721BuyInput) => {
       try {
         const metabotId = normalizeMetabotId(input?.metabotId);
+        const itemPinId = extractPinIdFromVerifyInput(input);
+        if (!itemPinId) {
+          return { success: false, error: 'itemPinId is required' };
+        }
         const result = await deps.buyMrc721Listing(deps.getMetabotStore(), {
           metabotId,
-          listing: input?.listing,
+          itemPinId,
+          ...(input?.listingOutpoint ? { listingOutpoint: String(input.listingOutpoint).trim() } : {}),
+          ...(input?.allowHighFee === true ? { allowHighFee: true } : {}),
+          ...(input?.maxTotalSpend !== undefined ? { maxTotalSpend: input.maxTotalSpend } : {}),
         });
         return { success: true, result };
       } catch (error) {
@@ -205,56 +252,118 @@ export function registerMetabotNftIpcHandlers(deps: RegisterMetabotNftIpcHandler
     },
   );
 
-  // Local sell-order records for one bot, each re-verified on read (status
-  // valid/invalid/expired plus the failing check as reason). Read-only.
+  // Active on-chain contract listings + recoverable FT checkpoints + recent local order history.
   deps.registerIpcHandler(
     'idbots:listMrc721SellOrders',
     async (_event, input: { metabotId: number }) => {
       try {
         const metabotId = normalizeMetabotId(input?.metabotId);
-        const orders = await deps.listMrc721SellOrders(deps.getMetabotStore(), metabotId);
-        return { success: true, orders };
+        const bundle = await deps.listMrc721SellOrders(deps.getMetabotStore(), metabotId);
+        return {
+          success: true,
+          sellerAddress: bundle.sellerAddress,
+          activeListings: bundle.activeListings ?? [],
+          recoverableFtCheckpoints: bundle.recoverableFtCheckpoints ?? [],
+          recentOrders: bundle.recentOrders ?? [],
+        };
       } catch (error) {
         return { success: false, error: getErrorMessage(error) };
       }
     },
   );
 
-  // Read-only pre-buy listing check (checks 1–5). Never throws raw: shape,
-  // ownership and node/indexer hiccups all surface as ok:false with the
-  // failing check name, so the modal can block before the money step.
+  // Read-only pre-buy contract listing lookup by itemPinId (never throws raw).
   deps.registerIpcHandler(
     'idbots:verifyMrc721Listing',
-    async (_event, input: { listing: unknown }) => {
+    async (_event, input: { itemPinId?: string; listing?: unknown }) => {
       try {
-        const listing = await deps.verifyMrc721Listing(input?.listing);
+        const itemPinId = extractPinIdFromVerifyInput(input);
+        if (!itemPinId) {
+          return {
+            success: true,
+            result: { ok: false, error: 'itemPinId is required to verify an on-chain MRC-721 contract listing' },
+          };
+        }
+        const listing = await deps.verifyMrc721Listing(itemPinId);
+        if (!listing || listing.active === false || listing.status !== 'active') {
+          return {
+            success: true,
+            result: {
+              ok: false,
+              error: listing
+                ? `MRC-721 contract listing for ${itemPinId} is no longer active (status: ${listing.status || 'inactive'})`
+                : `No active on-chain MRC-721 contract listing found for ${itemPinId}`,
+            },
+          };
+        }
         return {
           success: true,
           result: {
             ok: true,
-            listing: {
-              itemPinId: listing.itemPinId,
-              collectionPinId: listing.collectionPinId,
-              sellerAddress: listing.sellerAddress,
-              buyerAddress: listing.buyerAddress,
-              priceSats: listing.priceSats,
-              outpoint: `${listing.outpoint.txid}:${listing.outpoint.vout}`,
-              createdAt: listing.createdAt,
-              expiresAt: listing.expiresAt,
-              feeRate: listing.feeRate,
-            } satisfies MetabotMrc721ListingSummary,
+            listing,
           },
         };
       } catch (error) {
-        const message = getErrorMessage(error);
-        return { success: true, result: { ok: false, check: extractListingCheck(message), error: message } };
+        return {
+          success: true,
+          result: { ok: false, error: getErrorMessage(error) },
+        };
       }
     },
   );
 
-  // Read-only CA registry read for the NFT-avatar certified badge. The
-  // reader itself degrades to an empty/verified:false registry and never
-  // throws; `refresh: true` bypasses the main-process TTL cache.
+  // Cancel an active on-chain MRC-721 contract listing (OP_1) and return the NFT to the seller.
+  deps.registerIpcHandler(
+    'idbots:cancelMrc721Listing',
+    async (_event, input: { metabotId: number; itemPinId: string }) => {
+      try {
+        if (!deps.cancelMrc721Listing) {
+          return { success: false, error: 'cancelMrc721Listing is not configured' };
+        }
+        const metabotId = normalizeMetabotId(input?.metabotId);
+        const itemPinId = String(input?.itemPinId ?? '').trim();
+        if (!itemPinId) {
+          return { success: false, error: 'itemPinId is required' };
+        }
+        const result = await deps.cancelMrc721Listing(deps.getMetabotStore(), { metabotId, itemPinId });
+        return { success: true, result };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  );
+
+  // Recover / refund an interrupted MVC FT swap deposit checkpoint (Proto 106).
+  deps.registerIpcHandler(
+    'idbots:refundMrc721FtSwap',
+    async (_event, input: { metabotId: number; checkpointId?: string; itemPinId?: string }) => {
+      try {
+        if (!deps.refundMrc721FtSwap) {
+          return { success: false, error: 'refundMrc721FtSwap is not configured' };
+        }
+        const metabotId = normalizeMetabotId(input?.metabotId);
+        const checkpointId = typeof input?.checkpointId === 'string' && input.checkpointId.trim()
+          ? input.checkpointId.trim()
+          : undefined;
+        const itemPinId = typeof input?.itemPinId === 'string' && input.itemPinId.trim()
+          ? input.itemPinId.trim()
+          : undefined;
+        if (!checkpointId && !itemPinId) {
+          return { success: false, error: 'checkpointId or itemPinId is required' };
+        }
+        const result = await deps.refundMrc721FtSwap(deps.getMetabotStore(), {
+          metabotId,
+          checkpointId,
+          itemPinId,
+        });
+        return { success: true, result };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  );
+
+  // Read-only CA registry read for the NFT-avatar certified badge.
   deps.registerIpcHandler(
     'idbots:getNftCaRegistry',
     async (_event, input: { refresh?: boolean }) => {

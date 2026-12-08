@@ -38,6 +38,25 @@ export interface NftCardPriceToken {
   sellerReceiveAddress?: string;
 }
 
+export interface NftCardContractListing {
+  paymentType: 'space' | 'ft';
+  status?: 'active' | 'sold' | 'cancelled';
+  listingOutpoint?: string;
+  contractAddress?: string;
+  sellerAddress?: string;
+  priceSats?: number;
+  totalPriceSats?: string;
+  totalPriceSpaceDisplay?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  feeAmount?: string;
+  highFee?: boolean;
+}
+
 export interface NftCardEmitFields {
   format?: NftCardEmitFormat;
   /** MRC-721 item pinId (required for mrc721 cards). */
@@ -66,6 +85,8 @@ export interface NftCardEmitFields {
   shopMetaAppPinId?: string;
   caVerified?: boolean;
   negotiable?: boolean;
+  /** On-chain MetaContract atomic swap listing metadata (Proto 104 SPACE / Proto 105 FT). */
+  contractListing?: NftCardContractListing;
   action?: string;
   /**
    * Host source signature (S4 Correction slice, owner decision A): stamped by
@@ -79,7 +100,8 @@ const NFT_CARD_KEY_ORDER: Array<keyof NftCardEmitFields> = [
   'format', 'pinId', 'genesis', 'codehash', 'tokenIndex', 'number', 'name',
   'series', 'imgUrl', 'icon', 'owner', 'ownerLabel', 'issuer', 'issuerLabel',
   'priceSats', 'priceMeMilli', 'priceCnyCents', 'priceTokens', 'sellerGlobalMetaId',
-  'sellerName', 'sellerOnline', 'shopMetaAppPinId', 'caVerified', 'negotiable', 'action', 'hostStamp',
+  'sellerName', 'sellerOnline', 'shopMetaAppPinId', 'caVerified', 'negotiable',
+  'contractListing', 'action', 'hostStamp',
 ];
 
 const cleanOptional = (value: string | undefined, max: number): string | undefined => {
@@ -191,6 +213,7 @@ export const buildMrc721CardFields = (input: {
   shopMetaAppPinId?: string;
   caVerified?: boolean;
   negotiable?: boolean;
+  contractListing?: NftCardContractListing;
   action?: string;
 }): NftCardEmitFields => {
   const item = input.facts?.item ?? null;
@@ -253,6 +276,27 @@ export const buildMrc721CardFields = (input: {
   if (typeof input.negotiable === 'boolean') {
     fields.negotiable = input.negotiable;
   }
+  if (input.contractListing && (input.contractListing.paymentType === 'space' || input.contractListing.paymentType === 'ft')) {
+    const cl = input.contractListing;
+    const cleaned: NftCardContractListing = { paymentType: cl.paymentType };
+    if (cl.listingOutpoint) cleaned.listingOutpoint = String(cl.listingOutpoint).trim().slice(0, 80);
+    if (cl.contractAddress) cleaned.contractAddress = String(cl.contractAddress).trim().slice(0, 80);
+    if (cl.sellerAddress) cleaned.sellerAddress = String(cl.sellerAddress).trim().slice(0, 80);
+    if (cl.priceSats != null && Number.isInteger(cl.priceSats) && cl.priceSats >= 0) cleaned.priceSats = cl.priceSats;
+    if (cl.totalPriceSats) cleaned.totalPriceSats = String(cl.totalPriceSats).trim().slice(0, 40);
+    if (cl.totalPriceSpaceDisplay) cleaned.totalPriceSpaceDisplay = String(cl.totalPriceSpaceDisplay).trim().slice(0, 40);
+    if (cl.tokenCodeHash) cleaned.tokenCodeHash = String(cl.tokenCodeHash).trim().toLowerCase().slice(0, 64);
+    if (cl.tokenId) cleaned.tokenId = String(cl.tokenId).trim().toLowerCase().slice(0, 64);
+    if (cl.tokenSymbol) cleaned.tokenSymbol = cleanOptional(cl.tokenSymbol, 24) || 'FT';
+    if (cl.tokenDecimals != null && Number.isInteger(cl.tokenDecimals) && cl.tokenDecimals >= 0) {
+      cleaned.tokenDecimals = cl.tokenDecimals;
+    }
+    if (cl.totalTokenAmount) cleaned.totalTokenAmount = String(cl.totalTokenAmount).trim().slice(0, 64);
+    if (cl.totalTokenDisplay) cleaned.totalTokenDisplay = String(cl.totalTokenDisplay).trim().slice(0, 40);
+    if (cl.feeAmount) cleaned.feeAmount = String(cl.feeAmount).trim().slice(0, 40);
+    if (typeof cl.highFee === 'boolean') cleaned.highFee = cl.highFee;
+    fields.contractListing = cleaned;
+  }
   const action = cleanOptional(input.action, 16);
   if (action) fields.action = action.toLowerCase();
   return fields;
@@ -307,6 +351,8 @@ export interface NftCollectionCardEmitFields {
   tradeCount24h?: number;
   shopMetaAppPinId?: string;
   previewItems?: NftCollectionPreviewEmitItem[];
+  listedContractCount?: number;
+  floorPriceSats?: number;
 }
 
 const NFT_COLLECTION_CARD_KEY_ORDER: Array<keyof NftCollectionCardEmitFields> = [
@@ -314,6 +360,7 @@ const NFT_COLLECTION_CARD_KEY_ORDER: Array<keyof NftCollectionCardEmitFields> = 
   'totalSupply', 'minted', 'royaltyRate', 'issuer', 'issuerLabel', 'action',
   'imgUrl', 'caVerified', 'listedCount', 'holderCount', 'floorPriceMeMilli',
   'floorPriceCnyCents', 'medianPriceMeMilli', 'tradeCount24h', 'shopMetaAppPinId', 'previewItems',
+  'listedContractCount', 'floorPriceSats',
 ];
 
 const cleanOptionalNumber = (value: number | undefined, min: number, max: number): number | undefined => {

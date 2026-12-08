@@ -85,8 +85,19 @@ const NftCollectionCard: React.FC<{ data: NftCollectionCardData; className?: str
   const previewItems = data.previewItems ?? [];
   const hasMarketSummary =
     data.floorPriceMeMilli != null ||
+    data.floorPriceSats != null ||
     data.listedCount != null ||
+    data.listedContractCount != null ||
     previewItems.length > 0;
+
+  const formatSatsCompact = (sats: number): string => {
+    if (sats >= 1_000_000) {
+      const space = sats / 1e8;
+      const spaceText = space >= 1 ? space.toFixed(space >= 100 ? 2 : 4) : space.toPrecision(3);
+      return `${Number(spaceText).toString()} SPACE`;
+    }
+    return `${Math.round(sats).toLocaleString('en-US')} sats`;
+  };
 
   const progressPct =
     data.totalSupply && data.totalSupply > 0 && data.minted != null
@@ -128,6 +139,11 @@ const NftCollectionCard: React.FC<{ data: NftCollectionCardData; className?: str
             )}
             <NftVerifiedPill caVerified={data.caVerified} />
             <NftProtocolBadge format="mrc721" compact />
+            {data.listedContractCount != null && data.listedContractCount > 0 && (
+              <span className="text-[10.5px] font-semibold tabular-nums text-[#0f9d68] dark:text-[#34d399]">
+                · ⚡ {ct(`${data.listedContractCount} contract`, `合约在售 ${data.listedContractCount}`)}
+              </span>
+            )}
             {data.listedCount != null && (
               <span className="text-[10.5px] tabular-nums text-[#5b6472] dark:text-[#9aa3b2]">
                 · {ct(`${data.listedCount} listed`, `在售 ${data.listedCount}`)}
@@ -153,13 +169,23 @@ const NftCollectionCard: React.FC<{ data: NftCollectionCardData; className?: str
               <div className="mt-0.5 text-[18px] font-extrabold leading-tight tabular-nums text-[#1f2329] dark:text-[#f4f5f8]">
                 {data.floorPriceMeMilli != null && data.floorPriceMeMilli > 0
                   ? formatMeDisplay(data.floorPriceMeMilli)
-                  : ct('No Active Ask', '暂无挂单')}
+                  : data.floorPriceSats != null && data.floorPriceSats > 0
+                    ? `⚡ ${formatSatsCompact(data.floorPriceSats)}`
+                    : ct('No Active Ask', '暂无挂单')}
               </div>
               {data.floorPriceCnyCents != null && data.floorPriceCnyCents > 0 && (
                 <div className="mt-0.5 text-[11px] tabular-nums text-[#5b6472] dark:text-[#9aa3b2]">
                   ≈ {formatCnyDisplay(data.floorPriceCnyCents)}
                 </div>
               )}
+              {data.floorPriceMeMilli != null &&
+                data.floorPriceMeMilli > 0 &&
+                data.floorPriceSats != null &&
+                data.floorPriceSats > 0 && (
+                  <div className="mt-0.5 text-[11px] font-semibold tabular-nums text-[#0f9d68] dark:text-[#34d399]">
+                    ⚡ {ct('Contract Floor:', '合约地板价:')} {formatSatsCompact(data.floorPriceSats)}
+                  </div>
+                )}
             </div>
             <div className="text-right">
               <div className="text-[10px] font-medium text-[#8a94a6]">
@@ -195,11 +221,26 @@ const NftCollectionCard: React.FC<{ data: NftCollectionCardData; className?: str
                       type="button"
                       data-collection-preview-pin={item.pinId}
                       onClick={() => {
-                        if (item.priceMeMilli != null && item.priceMeMilli > 0) {
+                        const resolvedItemName = item.name || `${title}${serialStr ? ` #${serialStr}` : ''}`;
+                        if (item.priceSats != null && item.priceSats > 0 && !(item.priceMeMilli != null && item.priceMeMilli > 0)) {
+                          dispatchCommerceIntent({
+                            type: 'buy_with_contract',
+                            itemPinId: item.pinId,
+                            paymentType: 'space',
+                            priceSats: item.priceSats,
+                            itemName: resolvedItemName,
+                            series: title,
+                            collectionPinId: data.collectionId,
+                            sellerAddress: item.sellerAddress,
+                            sellerGlobalMetaId: item.sellerGlobalMetaId,
+                            sellerName: item.sellerName,
+                            shopMetaAppPinId: data.shopMetaAppPinId,
+                          });
+                        } else if (item.priceMeMilli != null && item.priceMeMilli > 0) {
                           dispatchCommerceIntent({
                             type: 'buy_with_me',
                             itemPinId: item.pinId,
-                            itemName: item.name || `${title}${serialStr ? ` #${serialStr}` : ''}`,
+                            itemName: resolvedItemName,
                             series: title,
                             collectionPinId: data.collectionId,
                             priceMeMilli: item.priceMeMilli,
@@ -236,11 +277,15 @@ const NftCollectionCard: React.FC<{ data: NftCollectionCardData; className?: str
                         <span className="truncate font-mono text-[10px] text-[#5b6472] dark:text-[#9aa3b2]">
                           {serialStr ? `#${serialStr}` : item.name || 'Item'}
                         </span>
-                        {item.priceMeMilli != null && item.priceMeMilli > 0 && (
+                        {item.priceMeMilli != null && item.priceMeMilli > 0 ? (
                           <span className="shrink-0 text-[10.5px] font-bold tabular-nums text-[#9a7300] dark:text-[#ffdc51]">
                             {formatMeDisplay(item.priceMeMilli)}
                           </span>
-                        )}
+                        ) : item.priceSats != null && item.priceSats > 0 ? (
+                          <span className="shrink-0 text-[10.5px] font-bold tabular-nums text-[#0f9d68] dark:text-[#34d399]">
+                            ⚡ {formatSatsCompact(item.priceSats)}
+                          </span>
+                        ) : null}
                       </div>
                     </button>
                   );
@@ -324,7 +369,21 @@ const NftCollectionCard: React.FC<{ data: NftCollectionCardData; className?: str
               type="button"
               onClick={() => {
                 const floorItem = previewItems[0];
-                if (floorItem && floorItem.priceMeMilli != null && floorItem.priceMeMilli > 0) {
+                if (floorItem && floorItem.priceSats != null && floorItem.priceSats > 0 && !(floorItem.priceMeMilli != null && floorItem.priceMeMilli > 0)) {
+                  dispatchCommerceIntent({
+                    type: 'buy_with_contract',
+                    itemPinId: floorItem.pinId,
+                    paymentType: 'space',
+                    priceSats: floorItem.priceSats,
+                    itemName: floorItem.name || title,
+                    series: title,
+                    collectionPinId: data.collectionId,
+                    sellerAddress: floorItem.sellerAddress,
+                    sellerGlobalMetaId: floorItem.sellerGlobalMetaId,
+                    sellerName: floorItem.sellerName,
+                    shopMetaAppPinId: data.shopMetaAppPinId,
+                  });
+                } else if (floorItem && floorItem.priceMeMilli != null && floorItem.priceMeMilli > 0) {
                   dispatchCommerceIntent({
                     type: 'buy_with_me',
                     itemPinId: floorItem.pinId,

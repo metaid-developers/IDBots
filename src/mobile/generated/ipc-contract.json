@@ -1638,6 +1638,14 @@
       "args": []
     },
     {
+      "path": "goodsTrade.buyWithContract",
+      "kind": "invoke",
+      "channel": "goodsTrade:buyWithContract",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "goodsTrade.buyWithMe",
       "kind": "invoke",
       "channel": "goodsTrade:buyWithMe",
@@ -1649,6 +1657,14 @@
       "path": "goodsTrade.getBuyerBalance",
       "kind": "invoke",
       "channel": "goodsTrade:getBuyerBalance",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "goodsTrade.getContractBuyerPreview",
+      "kind": "invoke",
+      "channel": "goodsTrade:getContractBuyerPreview",
       "args": [
         "input"
       ]
@@ -1847,6 +1863,14 @@
       ]
     },
     {
+      "path": "idbots.cancelMrc721Listing",
+      "kind": "invoke",
+      "channel": "idbots:cancelMrc721Listing",
+      "args": [
+        "params"
+      ]
+    },
+    {
       "path": "idbots.createMetaBotOnChain",
       "kind": "invoke",
       "channel": "idbots:createMetaBotOnChain",
@@ -1980,6 +2004,14 @@
       "path": "idbots.listMrc721SellOrders",
       "kind": "invoke",
       "channel": "idbots:listMrc721SellOrders",
+      "args": [
+        "params"
+      ]
+    },
+    {
+      "path": "idbots.refundMrc721FtSwap",
+      "kind": "invoke",
+      "channel": "idbots:refundMrc721FtSwap",
       "args": [
         "params"
       ]

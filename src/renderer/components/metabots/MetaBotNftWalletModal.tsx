@@ -103,35 +103,51 @@ interface NftAlbumGroup {
   items: MetabotNftListItem[];
 }
 
-interface Mrc721SellOrderRow {
-  id: string;
-  status: 'valid' | 'invalid' | 'expired';
-  reason?: string;
-  itemPinId: string;
-  buyerAddress: string;
-  priceSats: number;
-  outpoint: string;
-}
+type Mrc721ContractListingView = NonNullable<
+  Awaited<ReturnType<Window['electron']['idbots']['listMrc721SellOrders']>>['activeListings']
+>[number];
 
-interface Mrc721ListingSummary {
-  itemPinId: string;
-  collectionPinId: string;
-  sellerAddress: string;
-  buyerAddress: string;
-  priceSats: number;
-  outpoint: string;
-  createdAt: number;
-  expiresAt: number;
-  feeRate: number;
-}
+type Mrc721ContractSellResultView = NonNullable<
+  Awaited<ReturnType<Window['electron']['idbots']['sellMrc721Listing']>>['result']
+>;
 
-interface Mrc721BuyResult {
-  txId: string;
-  itemPinId: string;
-  priceSats: number;
-  sellerAddress: string;
-  feeSats: number;
-  feeRateEffective: number;
+type Mrc721ContractBuyResultView = NonNullable<
+  Awaited<ReturnType<Window['electron']['idbots']['buyMrc721Listing']>>['result']
+>;
+
+type Mrc721FtCheckpointView = NonNullable<
+  Awaited<ReturnType<Window['electron']['idbots']['listMrc721SellOrders']>>['recoverableFtCheckpoints']
+>[number];
+
+type Mrc721ContractOrderHistoryView = NonNullable<
+  Awaited<ReturnType<Window['electron']['idbots']['listMrc721SellOrders']>>['recentOrders']
+>[number];
+
+type MvcFtWalletAsset = NonNullable<
+  Awaited<ReturnType<Window['electron']['idbots']['getMetabotWalletAssets']>>['assets']
+>['mvcFtAssets'][number];
+
+function formatContractAskSummary(listing: {
+  paymentType: 'space' | 'ft';
+  totalPriceSats?: string;
+  priceSats?: string | number;
+  totalPriceSpaceDisplay?: string;
+  totalTokenDisplay?: string;
+  totalTokenAmount?: string;
+  tokenSymbol?: string;
+}): string {
+  if (listing.paymentType === 'ft') {
+    const amt = listing.totalTokenDisplay || listing.totalTokenAmount || '0';
+    return `${amt} ${listing.tokenSymbol || 'FT'}`.trim();
+  }
+  const rawSats = listing.totalPriceSats ?? listing.priceSats;
+  if (rawSats != null && /^\d+$/.test(String(rawSats))) {
+    const n = Number(rawSats);
+    if (Number.isSafeInteger(n)) {
+      return formatSatsSpace(n);
+    }
+  }
+  return listing.totalPriceSpaceDisplay ? `${listing.totalPriceSpaceDisplay} SPACE` : 'SPACE';
 }
 
 type ModalSubView =
@@ -204,6 +220,8 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [subView, setSubView] = useState<ModalSubView>({ name: 'browse' });
   const [applyingAvatarKey, setApplyingAvatarKey] = useState<string | null>(null);
+  const [cancellingListingKey, setCancellingListingKey] = useState<string | null>(null);
+  const [cancelInlineError, setCancelInlineError] = useState<string>('');
   const [copiedRowKey, setCopiedRowKey] = useState<string>('');
   const requestSeqRef = useRef(0);
 
@@ -376,6 +394,15 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
         : item.kind === 'mrc721'
           ? item.key
           : undefined;
+    const activeListing =
+      item.kind === 'mrc721' && raw.activeContractListing && typeof raw.activeContractListing === 'object'
+        ? (raw.activeContractListing as Mrc721ContractListingView)
+        : null;
+    const rawTotalSats = activeListing?.totalPriceSats ?? activeListing?.priceSats;
+    const totalSatsNum =
+      rawTotalSats != null && /^\d+$/.test(String(rawTotalSats)) && Number.isSafeInteger(Number(rawTotalSats))
+        ? Number(rawTotalSats)
+        : undefined;
     const cardPayload: NftCardData =
       item.kind === 'mrc721'
         ? {
@@ -388,7 +415,36 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
             imgUrl: item.imageUrl,
             owner: metabot.mvc_address || undefined,
             ownerLabel: metabot.name || undefined,
-            action: 'info',
+            ...(activeListing
+              ? {
+                  ...(activeListing.paymentType === 'space' && totalSatsNum !== undefined
+                    ? { priceSats: totalSatsNum }
+                    : {}),
+                  contractListing: {
+                    paymentType: activeListing.paymentType,
+                    status: 'active',
+                    listingOutpoint: activeListing.listingOutpoint,
+                    contractAddress: activeListing.contractAddress,
+                    sellerAddress: activeListing.sellerAddress || metabot.mvc_address || undefined,
+                    ...(activeListing.paymentType === 'space'
+                      ? {
+                          priceSats: totalSatsNum,
+                          totalPriceSats: rawTotalSats != null ? String(rawTotalSats) : undefined,
+                          totalPriceSpaceDisplay: activeListing.totalPriceSpaceDisplay,
+                        }
+                      : {
+                          tokenCodeHash: activeListing.tokenCodeHash,
+                          tokenId: activeListing.tokenId,
+                          tokenSymbol: activeListing.tokenSymbol,
+                          tokenDecimals: activeListing.tokenDecimals,
+                          totalTokenAmount: activeListing.totalTokenAmount || activeListing.tokenAmount,
+                          totalTokenDisplay: activeListing.totalTokenDisplay,
+                        }),
+                    ...(activeListing.highFee ? { highFee: true } : {}),
+                  },
+                  action: 'listed',
+                }
+              : { action: 'info' }),
           }
         : {
             format: 'metacontract',
@@ -407,6 +463,30 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
     if (fence) {
       dispatchSuiteComposerDraft(`${fence}\n`);
       onClose();
+    }
+  };
+
+  const handleCancelEscrowedListing = async (item: MetabotNftListItem) => {
+    if (cancellingListingKey) return;
+    setCancelInlineError('');
+    setCancellingListingKey(item.key);
+    try {
+      const res = await window.electron.idbots.cancelMrc721Listing({
+        metabotId: metabot.id,
+        itemPinId: item.key,
+      });
+      if (!res.success) {
+        setCancelInlineError(res.error || i18nService.t('metabotNftSellFailed'));
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent('app:showToast', { detail: i18nService.t('metabotNftCancelListingSuccess') }),
+      );
+      await loadKind('mrc721');
+    } catch (err) {
+      setCancelInlineError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancellingListingKey(null);
     }
   };
 
@@ -869,6 +949,14 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
                                     <CheckBadgeIcon className="h-3.5 w-3.5" aria-hidden />
                                   </span>
                                 )}
+                                {vm.escrowedInContract && (
+                                  <span
+                                    data-slot="metabot-nft-tile-listed"
+                                    className="absolute bottom-1.5 left-1.5 rounded-[5px] bg-amber-500/95 px-1.5 py-0.5 text-[10px] font-bold text-[#181d25] shadow-sm"
+                                  >
+                                    ⚡ {i18nService.t('metabotNftListedBadge')}
+                                  </span>
+                                )}
                               </div>
                               <div className="px-2.5 py-2">
                                 <div className="truncate text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
@@ -1024,7 +1112,23 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
 
                           {/* Primary & Secondary Actions */}
                           <div className="space-y-2">
-                            {inspectedItem.kind === 'mrc721' && onSetBotAvatar && (
+                            {vm.escrowedInContract && vm.activeContractListing && (
+                              <div className="rounded-[8px] border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2 text-[11.5px] space-y-1">
+                                <div className="flex items-center justify-between font-bold text-amber-800 dark:text-amber-300">
+                                  <span>⚡ {i18nService.t('metabotNftListedBadge')}</span>
+                                  <span className="font-mono tabular-nums">
+                                    {formatContractAskSummary(vm.activeContractListing as Mrc721ContractListingView)}
+                                  </span>
+                                </div>
+                                {(vm.activeContractListing as Mrc721ContractListingView).listingOutpoint && (
+                                  <div className="truncate font-mono text-[10.5px] text-[#5a6577] dark:text-[#94a3b8]">
+                                    UTXO: {(vm.activeContractListing as Mrc721ContractListingView).listingOutpoint}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {inspectedItem.kind === 'mrc721' && onSetBotAvatar && !vm.escrowedInContract && (
                               <button
                                 type="button"
                                 data-slot="metabot-nft-set-avatar"
@@ -1043,38 +1147,74 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
                               </button>
                             )}
 
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                data-slot="metabot-nft-send-to-chat"
-                                onClick={() => handleSendToChat(inspectedItem)}
-                                className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
-                              >
-                                <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" aria-hidden />
-                                <span className="truncate">{i18nService.t('metabotNftSendToChat')}</span>
-                              </button>
+                            {vm.escrowedInContract ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                  type="button"
+                                  data-slot="metabot-nft-send-to-chat"
+                                  onClick={() => handleSendToChat(inspectedItem)}
+                                  className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
+                                >
+                                  <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" aria-hidden />
+                                  <span className="truncate">{i18nService.t('metabotNftSendToChat')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-slot="metabot-nft-cancel-listing"
+                                  disabled={cancellingListingKey === inspectedItem.key}
+                                  onClick={() => void handleCancelEscrowedListing(inspectedItem)}
+                                  className={`w-full ${METABOT_BTN_PRIMARY_CLASS}`}
+                                >
+                                  <XMarkIcon className="h-3.5 w-3.5" aria-hidden />
+                                  <span className="truncate">
+                                    {cancellingListingKey === inspectedItem.key
+                                      ? i18nService.t('metabotNftCancelListingBusy')
+                                      : i18nService.t('metabotNftCancelListing')}
+                                  </span>
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-slot="metabot-nft-send-to-chat"
+                                    onClick={() => handleSendToChat(inspectedItem)}
+                                    className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
+                                  >
+                                    <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" aria-hidden />
+                                    <span className="truncate">{i18nService.t('metabotNftSendToChat')}</span>
+                                  </button>
 
-                              <button
-                                type="button"
-                                data-slot="metabot-nft-open-transfer"
-                                onClick={() => setSubView({ name: 'transfer', item: inspectedItem })}
-                                className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
-                              >
-                                <PaperAirplaneIcon className="h-3.5 w-3.5 -rotate-12" aria-hidden />
-                                <span className="truncate">{i18nService.t('metabotNftTransfer')}</span>
-                              </button>
-                            </div>
+                                  <button
+                                    type="button"
+                                    data-slot="metabot-nft-open-transfer"
+                                    onClick={() => setSubView({ name: 'transfer', item: inspectedItem })}
+                                    className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
+                                  >
+                                    <PaperAirplaneIcon className="h-3.5 w-3.5 -rotate-12" aria-hidden />
+                                    <span className="truncate">{i18nService.t('metabotNftTransfer')}</span>
+                                  </button>
+                                </div>
 
-                            {inspectedItem.kind === 'mrc721' && (
-                              <button
-                                type="button"
-                                data-slot="metabot-nft-open-sell"
-                                onClick={() => setSubView({ name: 'sell', item: inspectedItem })}
-                                className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
-                              >
-                                <TagIcon className="h-3.5 w-3.5" aria-hidden />
-                                <span>{i18nService.t('metabotNftSell')}</span>
-                              </button>
+                                {inspectedItem.kind === 'mrc721' && (
+                                  <button
+                                    type="button"
+                                    data-slot="metabot-nft-open-sell"
+                                    onClick={() => setSubView({ name: 'sell', item: inspectedItem })}
+                                    className={`w-full ${METABOT_BTN_FLAT_CLASS}`}
+                                  >
+                                    <TagIcon className="h-3.5 w-3.5" aria-hidden />
+                                    <span>{i18nService.t('metabotNftSell')}</span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+
+                            {cancelInlineError && (
+                              <div className="rounded-[7px] border border-rose-500/35 bg-rose-500/[0.08] px-2.5 py-1.5 text-[11px] text-red-600 dark:text-rose-400">
+                                {cancelInlineError}
+                              </div>
                             )}
                           </div>
 
@@ -1138,11 +1278,12 @@ const MetaBotNftWalletModal: React.FC<MetaBotNftWalletModalProps> = ({
           />
         )}
 
-        {/* Sub-view: MRC-721 Direct Sell */}
+        {/* Sub-view: MRC-721 On-Chain Contract Sell */}
         {subView.name === 'sell' && (
           <Mrc721SellSubView
             metabot={metabot}
             item={subView.item}
+            onCloseModal={onClose}
             onDone={() => {
               setSubView({ name: 'browse' });
               void loadKind('mrc721');
@@ -1351,38 +1492,42 @@ const NftTransferSubView: React.FC<{
   );
 };
 
-/* ---------- Sub-View 2: MRC-721 Atomic-Swap Direct Sell ---------- */
+/* ---------- Sub-View 2: MRC-721 On-Chain Contract Sell ---------- */
 
 const Mrc721SellSubView: React.FC<{
   metabot: Metabot;
   item: MetabotNftListItem;
+  onCloseModal: () => void;
   onDone: () => void;
   onCancel: () => void;
-}> = ({ metabot, item, onDone, onCancel }) => {
+}> = ({ metabot, item, onCloseModal, onDone, onCancel }) => {
   const vm = buildNftTileViewModel(item);
-  const [priceSats, setPriceSats] = useState(String(MRC721_MIN_SELL_PRICE_SATS));
-  const [buyerAddress, setBuyerAddress] = useState('');
-  const [localBots, setLocalBots] = useState<Array<{ id: number; name: string; mvc_address: string }>>([]);
+  const [paymentType, setPaymentType] = useState<'space' | 'ft'>('space');
+  const [priceSats, setPriceSats] = useState('10000');
+  const [tokenPriceDisplay, setTokenPriceDisplay] = useState('');
+  const [walletFtTokens, setWalletFtTokens] = useState<MvcFtWalletAsset[]>([]);
+  const [selectedFtKey, setSelectedFtKey] = useState('');
+  const [customTokenCodeHash, setCustomTokenCodeHash] = useState('');
+  const [customTokenId, setCustomTokenId] = useState('');
+  const [customTokenSymbol, setCustomTokenSymbol] = useState('');
+  const [customTokenDecimals, setCustomTokenDecimals] = useState('8');
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [error, setError] = useState('');
-  const [listingJson, setListingJson] = useState('');
+  const [sellResult, setSellResult] = useState<Mrc721ContractSellResultView | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     window.electron?.idbots
-      ?.getMetaBots?.()
+      ?.getMetabotWalletAssets?.({ metabotId: metabot.id })
       .then((res) => {
-        if (cancelled || !res?.success || !Array.isArray(res.list)) return;
-        setLocalBots(
-          (res.list as Array<{ id: number; name: string; mvc_address?: string }>)
-            .map((b) => ({
-              id: Number(b.id),
-              name: String(b.name ?? ''),
-              mvc_address: String(b.mvc_address ?? '').trim(),
-            }))
-            .filter((b) => b.id !== metabot.id && Boolean(b.mvc_address)),
-        );
+        if (cancelled || !res?.success || !res.assets?.mvcFtAssets) return;
+        const list = res.assets.mvcFtAssets;
+        setWalletFtTokens(list);
+        if (list.length > 0) {
+          const first = list[0];
+          setSelectedFtKey(`${first.codeHash}:${first.genesis}`);
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -1390,11 +1535,29 @@ const Mrc721SellSubView: React.FC<{
     };
   }, [metabot.id]);
 
+  const selectedWalletFt = useMemo(
+    () => walletFtTokens.find((t) => `${t.codeHash}:${t.genesis}` === selectedFtKey) ?? null,
+    [walletFtTokens, selectedFtKey],
+  );
+
+  const effectiveTokenCodeHash = selectedWalletFt ? selectedWalletFt.codeHash : customTokenCodeHash.trim();
+  const effectiveTokenId = selectedWalletFt ? selectedWalletFt.genesis : customTokenId.trim();
+  const effectiveTokenSymbol = selectedWalletFt ? selectedWalletFt.symbol : customTokenSymbol.trim() || 'FT';
+  const effectiveTokenDecimals = selectedWalletFt
+    ? selectedWalletFt.decimal
+    : Math.max(0, Math.min(18, Number.parseInt(customTokenDecimals, 10) || 8));
+
   const handleCreateListing = async () => {
     if (submittingRef.current) return;
     setError('');
     const parsedPrice = Number(priceSats.trim());
-    const check = validateMrc721SellDraft({ priceSats: parsedPrice, buyerAddress });
+    const check = validateMrc721SellDraft({
+      paymentType,
+      priceSats: priceSats.trim(),
+      tokenPriceDisplay: tokenPriceDisplay.trim(),
+      tokenCodeHash: effectiveTokenCodeHash,
+      tokenId: effectiveTokenId,
+    });
     if (!check.valid) {
       setError(i18nService.t(check.errorKey));
       return;
@@ -1402,22 +1565,84 @@ const Mrc721SellSubView: React.FC<{
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      const res = await window.electron.idbots.sellMrc721Listing({
-        metabotId: metabot.id,
-        itemPinId: String(item.key || ''),
-        priceSats: parsedPrice,
-        buyerAddress: buyerAddress.trim(),
-      });
-      if (!res.success || !res.result?.listingJson) {
+      const res = await window.electron.idbots.sellMrc721Listing(
+        paymentType === 'space'
+          ? {
+              metabotId: metabot.id,
+              itemPinId: String(item.key || ''),
+              paymentType: 'space',
+              priceSats: parsedPrice,
+            }
+          : {
+              metabotId: metabot.id,
+              itemPinId: String(item.key || ''),
+              paymentType: 'ft',
+              tokenPriceDisplay: tokenPriceDisplay.trim(),
+              tokenCodeHash: effectiveTokenCodeHash,
+              tokenId: effectiveTokenId,
+              sensibleId: selectedWalletFt?.sensibleId,
+              tokenSymbol: effectiveTokenSymbol,
+              tokenDecimals: effectiveTokenDecimals,
+            },
+      );
+      if (!res.success || !res.result?.txId) {
         setError(res.error || i18nService.t('metabotNftSellFailed'));
         return;
       }
-      setListingJson(res.result.listingJson);
+      setSellResult(res.result);
     } catch (err) {
       setError(err instanceof Error ? err.message : i18nService.t('metabotNftSellFailed'));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const handleSendListingCardToChat = () => {
+    if (!sellResult) return;
+    const rawSats = sellResult.totalPriceSats ?? sellResult.priceSats;
+    const satsNum =
+      rawSats != null && /^\d+$/.test(String(rawSats)) && Number.isSafeInteger(Number(rawSats))
+        ? Number(rawSats)
+        : undefined;
+    const cardPayload: NftCardData = {
+      format: 'mrc721',
+      pinId: sellResult.itemPinId,
+      number: item.number,
+      name: item.name || sellResult.itemName || undefined,
+      series: item.collectionName || sellResult.collectionName || undefined,
+      icon: item.imageRef,
+      imgUrl: item.imageUrl,
+      owner: metabot.mvc_address || sellResult.sellerAddress || undefined,
+      ownerLabel: metabot.name || undefined,
+      ...(sellResult.paymentType === 'space' && satsNum !== undefined ? { priceSats: satsNum } : {}),
+      contractListing: {
+        paymentType: sellResult.paymentType,
+        status: 'active',
+        listingOutpoint: sellResult.listingOutpoint,
+        contractAddress: sellResult.contractAddress,
+        sellerAddress: sellResult.sellerAddress,
+        ...(sellResult.paymentType === 'space'
+          ? {
+              priceSats: satsNum,
+              totalPriceSats: rawSats != null ? String(rawSats) : undefined,
+              totalPriceSpaceDisplay: sellResult.totalPriceSpaceDisplay,
+            }
+          : {
+              tokenCodeHash: sellResult.tokenCodeHash,
+              tokenId: sellResult.tokenId,
+              tokenSymbol: sellResult.tokenSymbol,
+              tokenDecimals: sellResult.tokenDecimals,
+              totalTokenAmount: sellResult.totalTokenAmount || sellResult.tokenAmount,
+              totalTokenDisplay: sellResult.totalTokenDisplay,
+            }),
+      },
+      action: 'listed',
+    };
+    const fence = serializeNftCardFence(cardPayload);
+    if (fence) {
+      dispatchSuiteComposerDraft(`${fence}\n`);
+      onCloseModal();
     }
   };
 
@@ -1437,7 +1662,7 @@ const Mrc721SellSubView: React.FC<{
             </div>
           </div>
 
-          {listingJson ? (
+          {sellResult ? (
             <div data-slot="metabot-nft-sell-created" className={`${METABOT_GROUP_BOX_CLASS} p-4 space-y-3`}>
               <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
                 <CheckCircleIcon className="h-5 w-5" />
@@ -1446,25 +1671,44 @@ const Mrc721SellSubView: React.FC<{
               <p className="text-[12px] text-[#5a6577] dark:text-[#94a3b8]">
                 {i18nService.t('metabotNftSellNotBroadcastHint')}
               </p>
-              <label className="block text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">
-                {i18nService.t('metabotNftSellListingJsonLabel')}
-              </label>
-              <textarea
-                readOnly
-                rows={5}
-                data-slot="metabot-nft-sell-code"
-                value={listingJson}
-                className={`${METABOT_CLEAN_INPUT_CLASS} font-mono text-[11px]`}
-              />
-              <button
-                type="button"
-                data-slot="metabot-nft-sell-copy"
-                onClick={() => copyToClipboard(listingJson, 'tokenTransferTxIdCopied')}
-                className={METABOT_BTN_PRIMARY_CLASS}
-              >
-                <DocumentDuplicateIcon className="h-3.5 w-3.5" />
-                <span>{i18nService.t('copy')}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2 text-[12px]">
+                <span className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftBuyPriceLabel')}</span>
+                <span className="text-right font-mono font-bold tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
+                  {formatContractAskSummary(sellResult)}
+                </span>
+                <span className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftSellListingJsonLabel')}</span>
+                <code
+                  data-slot="metabot-nft-sell-code"
+                  className="truncate text-right font-mono text-[11px] text-[#181d25] dark:text-[#f3f5f8]"
+                >
+                  {sellResult.listingOutpoint}
+                </code>
+              </div>
+              <div className="space-y-1">
+                <span className="text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">TxID</span>
+                <code className="block break-all rounded-[7px] bg-[#f8fafc] dark:bg-[#0f1724] p-2.5 font-mono text-[11px] text-[#181d25] dark:text-[#f3f5f8]">
+                  {sellResult.txId}
+                </code>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  data-slot="metabot-nft-sell-copy"
+                  onClick={() => copyToClipboard(sellResult.itemPinId, 'tokenTransferTxIdCopied')}
+                  className={METABOT_BTN_FLAT_CLASS}
+                >
+                  <DocumentDuplicateIcon className="h-3.5 w-3.5" />
+                  <span>Pin ID</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendListingCardToChat}
+                  className={METABOT_BTN_PRIMARY_CLASS}
+                >
+                  <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" />
+                  <span>{i18nService.t('metabotNftSendToChat')}</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-4">
@@ -1475,59 +1719,150 @@ const Mrc721SellSubView: React.FC<{
 
               <div>
                 <label className="mb-1.5 block text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
-                  {i18nService.t('metabotNftSellPriceLabel')}
+                  {i18nService.t('metabotNftSellRailLabel')}
                 </label>
-                <input
-                  type="number"
-                  min={MRC721_MIN_SELL_PRICE_SATS}
-                  step={1000}
-                  data-slot="metabot-nft-sell-price"
-                  value={priceSats}
-                  onChange={(event) => setPriceSats(event.target.value)}
-                  className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-2`}
-                />
-                <div className="mt-1 flex items-center justify-between text-[11.5px] text-[#5a6577] dark:text-[#94a3b8] tabular-nums">
-                  <span>{i18nService.t('metabotNftSellPriceFloorHint')}</span>
-                  {Number.isFinite(Number(priceSats)) && Number(priceSats) > 0 && (
-                    <span>≈ {formatSatsSpace(Number(priceSats))}</span>
-                  )}
+                <div className="inline-flex rounded-[8px] border border-slate-900/[0.09] dark:border-white/[0.09] bg-[#f1f5f9] dark:bg-[#0f1724] p-0.5">
+                  <button
+                    type="button"
+                    data-slot="metabot-nft-sell-rail-space"
+                    onClick={() => setPaymentType('space')}
+                    className={`rounded-[6px] px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+                      paymentType === 'space'
+                        ? 'bg-white dark:bg-[#1e2d44] text-[#181d25] dark:text-[#f3f5f8] shadow-sm'
+                        : 'text-[#5a6577] dark:text-[#94a3b8]'
+                    }`}
+                  >
+                    {i18nService.t('metabotNftSellRailSpace')}
+                  </button>
+                  <button
+                    type="button"
+                    data-slot="metabot-nft-sell-rail-ft"
+                    onClick={() => setPaymentType('ft')}
+                    className={`rounded-[6px] px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+                      paymentType === 'ft'
+                        ? 'bg-white dark:bg-[#1e2d44] text-[#181d25] dark:text-[#f3f5f8] shadow-sm'
+                        : 'text-[#5a6577] dark:text-[#94a3b8]'
+                    }`}
+                  >
+                    {i18nService.t('metabotNftSellRailFt')}
+                  </button>
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1.5 block text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
-                  {i18nService.t('metabotNftSellBuyerLabel')}
-                </label>
-                <input
-                  type="text"
-                  data-slot="metabot-nft-sell-buyer"
-                  value={buyerAddress}
-                  onChange={(event) => setBuyerAddress(event.target.value)}
-                  placeholder={i18nService.t('transferReceiverPlaceholder')}
-                  className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-2`}
-                />
-                {localBots.length > 0 && (
-                  <div className="mt-2">
-                    <label className="mb-1 block text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">
-                      {i18nService.t('metabotNftSellBuyerPickLabel')}
+              {paymentType === 'space' ? (
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
+                    {i18nService.t('metabotNftSellPriceLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    min={MRC721_MIN_SELL_PRICE_SATS}
+                    step={100}
+                    data-slot="metabot-nft-sell-price"
+                    value={priceSats}
+                    onChange={(event) => setPriceSats(event.target.value)}
+                    className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-2`}
+                  />
+                  <div className="mt-1 flex items-center justify-between text-[11.5px] text-[#5a6577] dark:text-[#94a3b8] tabular-nums">
+                    <span>{i18nService.t('metabotNftSellPriceFloorHint')}</span>
+                    {Number.isFinite(Number(priceSats)) && Number(priceSats) > 0 && (
+                      <span>≈ {formatSatsSpace(Number(priceSats))}</span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1.5 block text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
+                      {i18nService.t('metabotNftSellTokenPickLabel')}
                     </label>
                     <select
-                      value=""
-                      onChange={(event) => {
-                        if (event.target.value) setBuyerAddress(event.target.value);
-                      }}
-                      className={`${METABOT_CLEAN_INPUT_CLASS} py-1.5 text-[12px]`}
+                      value={selectedFtKey}
+                      onChange={(event) => setSelectedFtKey(event.target.value)}
+                      className={`${METABOT_CLEAN_INPUT_CLASS} py-2 text-[12px]`}
                     >
-                      <option value="">{i18nService.t('metabotNftSellBuyerPickPlaceholder')}</option>
-                      {localBots.map((bot) => (
-                        <option key={bot.id} value={bot.mvc_address}>
-                          {bot.name} ({bot.mvc_address.slice(0, 8)}...{bot.mvc_address.slice(-6)})
-                        </option>
-                      ))}
+                      <option value="">{i18nService.t('metabotNftSellTokenPickPlaceholder')}</option>
+                      {walletFtTokens.map((tok) => {
+                        const key = `${tok.codeHash}:${tok.genesis}`;
+                        return (
+                          <option key={key} value={key}>
+                            {tok.symbol} ({tok.tokenName}) — {tok.balance.display}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
-                )}
-              </div>
+
+                  {!selectedWalletFt && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">
+                          Token CodeHash (40 hex)
+                        </label>
+                        <input
+                          type="text"
+                          value={customTokenCodeHash}
+                          onChange={(e) => setCustomTokenCodeHash(e.target.value)}
+                          placeholder="e.g. a2421f1e90c6048c36745edd44fad682e8644693"
+                          className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-1.5 text-[11.5px]`}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">
+                          Token Genesis / TokenID (40 hex)
+                        </label>
+                        <input
+                          type="text"
+                          value={customTokenId}
+                          onChange={(e) => setCustomTokenId(e.target.value)}
+                          placeholder="40-hex genesis hash"
+                          className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-1.5 text-[11.5px]`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">
+                          Symbol
+                        </label>
+                        <input
+                          type="text"
+                          value={customTokenSymbol}
+                          onChange={(e) => setCustomTokenSymbol(e.target.value)}
+                          placeholder="MC"
+                          className={`${METABOT_CLEAN_INPUT_CLASS} py-1.5 text-[12px]`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-[#5a6577] dark:text-[#94a3b8]">
+                          Decimals
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={18}
+                          value={customTokenDecimals}
+                          onChange={(e) => setCustomTokenDecimals(e.target.value)}
+                          className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-1.5 text-[12px]`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1.5 block text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
+                      {i18nService.t('metabotNftSellTokenAmountLabel')} ({effectiveTokenSymbol})
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      data-slot="metabot-nft-sell-token-price"
+                      value={tokenPriceDisplay}
+                      onChange={(event) => setTokenPriceDisplay(event.target.value)}
+                      placeholder="100"
+                      className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-2`}
+                    />
+                  </div>
+                </div>
+              )}
 
               {error && (
                 <div
@@ -1543,7 +1878,7 @@ const Mrc721SellSubView: React.FC<{
       </div>
 
       <div className={METABOT_MODAL_FOOTER_CLASS}>
-        {listingJson ? (
+        {sellResult ? (
           <div className="flex w-full justify-end">
             <button type="button" onClick={onDone} className={METABOT_BTN_PRIMARY_CLASS}>
               {i18nService.t('close')}
@@ -1570,7 +1905,7 @@ const Mrc721SellSubView: React.FC<{
   );
 };
 
-/* ---------- Sub-View 3: Paste Listing Buy ---------- */
+/* ---------- Sub-View 3: Contract Listing Lookup & Buy ---------- */
 
 const Mrc721BuySubView: React.FC<{
   metabot: Metabot;
@@ -1582,19 +1917,21 @@ const Mrc721BuySubView: React.FC<{
   const [buying, setBuying] = useState(false);
   const buyingRef = useRef(false);
   const [error, setError] = useState('');
-  const [verifiedListing, setVerifiedListing] = useState<Mrc721ListingSummary | null>(null);
-  const [buyResult, setBuyResult] = useState<Mrc721BuyResult | null>(null);
+  const [verifiedListing, setVerifiedListing] = useState<Mrc721ContractListingView | null>(null);
+  const [allowHighFee, setAllowHighFee] = useState(false);
+  const [buyResult, setBuyResult] = useState<Mrc721ContractBuyResultView | null>(null);
 
-  const buyerMismatch = Boolean(
+  const isSelfListing = Boolean(
     verifiedListing &&
       metabot.mvc_address &&
-      verifiedListing.buyerAddress &&
-      verifiedListing.buyerAddress !== metabot.mvc_address,
+      verifiedListing.sellerAddress &&
+      verifiedListing.sellerAddress.toLowerCase() === metabot.mvc_address.toLowerCase(),
   );
 
   const handleVerify = async () => {
     setError('');
     setVerifiedListing(null);
+    setAllowHighFee(false);
     const trimmed = listingText.trim();
     if (!trimmed) {
       setError(i18nService.t('metabotNftBuyPasteRequired'));
@@ -1608,10 +1945,7 @@ const Mrc721BuySubView: React.FC<{
         return;
       }
       if (!res.result.ok || !res.result.listing) {
-        setError(
-          [res.result.check, res.result.error].filter(Boolean).join(': ') ||
-            i18nService.t('metabotNftBuyVerifiedFailed'),
-        );
+        setError(res.result.error || i18nService.t('metabotNftBuyVerifiedFailed'));
         return;
       }
       setVerifiedListing(res.result.listing);
@@ -1623,14 +1957,20 @@ const Mrc721BuySubView: React.FC<{
   };
 
   const handleBuy = async () => {
-    if (buyingRef.current || !verifiedListing || buyerMismatch) return;
+    if (buyingRef.current || !verifiedListing || isSelfListing) return;
+    if (verifiedListing.highFee && !allowHighFee) {
+      setError(i18nService.t('metabotNftBuyHighFeeWarning'));
+      return;
+    }
     buyingRef.current = true;
     setError('');
     setBuying(true);
     try {
       const res = await window.electron.idbots.buyMrc721Listing({
         metabotId: metabot.id,
-        listing: listingText.trim(),
+        itemPinId: verifiedListing.itemPinId,
+        listingOutpoint: verifiedListing.listingOutpoint,
+        ...(allowHighFee ? { allowHighFee: true } : {}),
       });
       if (!res.success || !res.result) {
         setError(res.error || i18nService.t('metabotNftBuyFailed'));
@@ -1651,29 +1991,47 @@ const Mrc721BuySubView: React.FC<{
         <div className="mx-auto max-w-[540px] space-y-4">
           {buyResult ? (
             <div data-slot="metabot-nft-buy-receipt" className={`${METABOT_GROUP_BOX_CLASS} p-4 space-y-3`}>
-              <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-                <CheckCircleIcon className="h-5 w-5" />
-                <span className="text-[14px] font-bold">{i18nService.t('metabotNftBuySuccessTitle')}</span>
+              <div
+                className={`flex items-center gap-2 ${
+                  buyResult.status === 'race_refunded'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {buyResult.status === 'race_refunded' ? (
+                  <ExclamationTriangleIcon className="h-5 w-5" />
+                ) : (
+                  <CheckCircleIcon className="h-5 w-5" />
+                )}
+                <span className="text-[14px] font-bold">
+                  {buyResult.status === 'race_refunded'
+                    ? buyResult.message || 'Listing raced — FT automatically refunded'
+                    : i18nService.t('metabotNftBuySuccessTitle')}
+                </span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-[12px]">
                 <div className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftBuyPriceLabel')}</div>
                 <div className="text-right font-mono font-bold tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
-                  {formatSatsSpace(buyResult.priceSats)}
+                  {formatContractAskSummary(buyResult)}
                 </div>
-                <div className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftBuyFeeLabel')}</div>
-                <div className="text-right font-mono tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
-                  {buyResult.feeSats} sats ({buyResult.feeRateEffective.toFixed(2)} sat/vB)
-                </div>
+                {buyResult.minerFeeSats != null && (
+                  <>
+                    <div className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftBuyFeeLabel')}</div>
+                    <div className="text-right font-mono tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
+                      {buyResult.minerFeeSats} sats
+                    </div>
+                  </>
+                )}
               </div>
               <code
                 data-slot="metabot-nft-buy-txid"
                 className="block break-all rounded-[7px] bg-[#f8fafc] dark:bg-[#0f1724] p-2.5 font-mono text-[11.5px] text-[#181d25] dark:text-[#f3f5f8]"
               >
-                {buyResult.txId}
+                {buyResult.refundTxId || buyResult.txId}
               </code>
               <button
                 type="button"
-                onClick={() => copyToClipboard(buyResult.txId, 'tokenTransferTxIdCopied')}
+                onClick={() => copyToClipboard(buyResult.refundTxId || buyResult.txId, 'tokenTransferTxIdCopied')}
                 className={METABOT_BTN_FLAT_CLASS}
               >
                 <DocumentDuplicateIcon className="h-3.5 w-3.5" />
@@ -1687,7 +2045,7 @@ const Mrc721BuySubView: React.FC<{
                   {i18nService.t('metabotNftBuyPasteLabel')}
                 </label>
                 <textarea
-                  rows={5}
+                  rows={3}
                   data-slot="metabot-nft-buy-code"
                   value={listingText}
                   onChange={(event) => {
@@ -1717,14 +2075,34 @@ const Mrc721BuySubView: React.FC<{
                     <span>{i18nService.t('metabotNftBuyVerifiedOk')}</span>
                   </div>
 
-                  {buyerMismatch && (
+                  {isSelfListing && (
                     <div className="flex items-start gap-2 rounded-[8px] border border-rose-500/35 bg-rose-500/[0.08] px-3 py-2 text-[12px] text-red-600 dark:text-rose-400">
                       <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>{i18nService.t('metabotNftBuyBuyerMismatchWarning')}</span>
                     </div>
                   )}
 
+                  {verifiedListing.highFee && (
+                    <label className="flex items-start gap-2 rounded-[8px] border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2.5 text-[12px] text-amber-800 dark:text-amber-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowHighFee}
+                        onChange={(e) => setAllowHighFee(e.target.checked)}
+                        className="mt-0.5 rounded border-amber-500"
+                      />
+                      <span>{i18nService.t('metabotNftBuyHighFeeWarning')}</span>
+                    </label>
+                  )}
+
                   <div data-slot="metabot-nft-buy-preview" className={`${METABOT_GROUP_BOX_CLASS} text-[12px]`}>
+                    {verifiedListing.itemName && (
+                      <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                        <span className="text-[#5a6577] dark:text-[#94a3b8]">NFT</span>
+                        <span className="truncate font-bold text-[#181d25] dark:text-[#f3f5f8]">
+                          {verifiedListing.itemName}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-3 px-4 py-2.5">
                       <span className="text-[#5a6577] dark:text-[#94a3b8]">Pin ID</span>
                       <code className="truncate font-mono text-[11px] text-[#181d25] dark:text-[#f3f5f8]">
@@ -1734,7 +2112,7 @@ const Mrc721BuySubView: React.FC<{
                     <div className="flex items-center justify-between gap-3 px-4 py-2.5">
                       <span className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftBuyPriceLabel')}</span>
                       <span className="font-mono font-bold tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
-                        {formatSatsSpace(verifiedListing.priceSats)}
+                        {formatContractAskSummary(verifiedListing)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3 px-4 py-2.5">
@@ -1746,7 +2124,7 @@ const Mrc721BuySubView: React.FC<{
                     <div className="flex items-center justify-between gap-3 px-4 py-2.5">
                       <span className="text-[#5a6577] dark:text-[#94a3b8]">{i18nService.t('metabotNftBuyBuyerLabel')}</span>
                       <code className="truncate font-mono text-[11px] text-[#181d25] dark:text-[#f3f5f8]">
-                        {verifiedListing.buyerAddress}
+                        {verifiedListing.listingOutpoint}
                       </code>
                     </div>
                   </div>
@@ -1785,7 +2163,7 @@ const Mrc721BuySubView: React.FC<{
             <button
               type="button"
               data-slot="metabot-nft-buy-submit"
-              disabled={!verifiedListing || buyerMismatch || buying}
+              disabled={!verifiedListing || isSelfListing || (Boolean(verifiedListing.highFee) && !allowHighFee) || buying}
               onClick={() => void handleBuy()}
               className={METABOT_BTN_PRIMARY_CLASS}
             >
@@ -1798,14 +2176,17 @@ const Mrc721BuySubView: React.FC<{
   );
 };
 
-/* ---------- Sub-View 4: My Listings ---------- */
+/* ---------- Sub-View 4: My Listings & FT Recovery ---------- */
 
 const Mrc721MyListingsSubView: React.FC<{
   metabot: Metabot;
   onBack: () => void;
 }> = ({ metabot, onBack }) => {
-  const [orders, setOrders] = useState<Mrc721SellOrderRow[]>([]);
+  const [activeListings, setActiveListings] = useState<Mrc721ContractListingView[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Mrc721FtCheckpointView[]>([]);
+  const [recentOrders, setRecentOrders] = useState<Mrc721ContractOrderHistoryView[]>([]);
   const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   const loadOrders = useCallback(async () => {
@@ -1813,12 +2194,16 @@ const Mrc721MyListingsSubView: React.FC<{
     setError('');
     try {
       const res = await window.electron.idbots.listMrc721SellOrders({ metabotId: metabot.id });
-      if (!res.success || !res.orders) {
+      if (!res.success) {
         setError(res.error || i18nService.t('metabotNftLoadFailed'));
-        setOrders([]);
+        setActiveListings([]);
+        setCheckpoints([]);
+        setRecentOrders([]);
         return;
       }
-      setOrders(res.orders);
+      setActiveListings(res.activeListings ?? res.orders ?? []);
+      setCheckpoints(res.recoverableFtCheckpoints ?? []);
+      setRecentOrders(res.recentOrders ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : i18nService.t('metabotNftLoadFailed'));
     } finally {
@@ -1830,70 +2215,209 @@ const Mrc721MyListingsSubView: React.FC<{
     void loadOrders();
   }, [loadOrders]);
 
+  const handleCancelListing = async (itemPinId: string) => {
+    if (busyKey) return;
+    setError('');
+    setBusyKey(`cancel:${itemPinId}`);
+    try {
+      const res = await window.electron.idbots.cancelMrc721Listing({
+        metabotId: metabot.id,
+        itemPinId,
+      });
+      if (!res.success) {
+        setError(res.error || i18nService.t('metabotNftSellFailed'));
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent('app:showToast', { detail: i18nService.t('metabotNftCancelListingSuccess') }),
+      );
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRefundCheckpoint = async (checkpointId: string) => {
+    if (busyKey) return;
+    setError('');
+    setBusyKey(`refund:${checkpointId}`);
+    try {
+      const res = await window.electron.idbots.refundMrc721FtSwap({
+        metabotId: metabot.id,
+        checkpointId,
+      });
+      if (!res.success) {
+        setError(res.error || i18nService.t('metabotNftBuyFailed'));
+        return;
+      }
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const isEmpty = activeListings.length === 0 && checkpoints.length === 0 && recentOrders.length === 0;
+
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
+        {error && (
+          <div className="rounded-[10px] border border-rose-500/35 bg-rose-500/[0.08] p-3 text-center text-[12.5px] text-red-600 dark:text-rose-400">
+            {error}
+          </div>
+        )}
+
         {loading ? (
           <div className="py-12 text-center text-[13px] text-[#5a6577] dark:text-[#94a3b8]">
             {i18nService.t('loading')}
           </div>
-        ) : error ? (
-          <div className="rounded-[10px] border border-rose-500/35 bg-rose-500/[0.08] p-4 text-center text-[12.5px] text-red-600 dark:text-rose-400">
-            {error}
-          </div>
-        ) : orders.length === 0 ? (
+        ) : isEmpty ? (
           <div className={`${METABOT_MODAL_SUBSURFACE_CLASS} py-12 text-center text-[13px] text-[#5a6577] dark:text-[#94a3b8]`}>
             {i18nService.t('metabotNftMyListingsEmpty')}
           </div>
         ) : (
-          <div data-slot="metabot-nft-listings-list" className={METABOT_GROUP_BOX_CLASS}>
-            {orders.map((order) => {
-              const statusKey = mrc721SellOrderStatusKey(order.status);
-              return (
-                <div
-                  key={order.id}
-                  data-slot="metabot-nft-listing-row"
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="truncate font-mono text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
-                        {order.itemPinId}
-                      </code>
-                      <span
-                        data-slot="metabot-nft-listing-status"
-                        className={`rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-bold ${
-                          order.status === 'valid'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-[#eef1f5] text-[#5a6577] dark:bg-white/[0.08] dark:text-[#94a3b8]'
-                        }`}
+          <div className="space-y-4">
+            {checkpoints.length > 0 && (
+              <div className={`${METABOT_GROUP_BOX_CLASS} border-amber-500/40`}>
+                {checkpoints.map((cp) => {
+                  const isBusy = busyKey === `refund:${cp.id}`;
+                  return (
+                    <div
+                      key={cp.id}
+                      data-slot="metabot-nft-ft-checkpoint-row"
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <code className="truncate font-mono text-[12px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
+                            {cp.itemPinId}
+                          </code>
+                          <span className="rounded-[5px] bg-amber-500/20 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
+                            {i18nService.t('metabotNftListingStatusRefundPending')}
+                          </span>
+                        </div>
+                        <div className="text-[12px] font-mono tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
+                          {cp.totalTokenDisplay || cp.totalTokenAmount} {cp.tokenSymbol || 'FT'}
+                        </div>
+                        {cp.lastError && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300 truncate">{cp.lastError}</div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleRefundCheckpoint(cp.id)}
+                        className={METABOT_BTN_PRIMARY_CLASS}
                       >
-                        {i18nService.t(statusKey)}
-                      </span>
+                        {isBusy ? i18nService.t('metabotNftRefundFtBusy') : i18nService.t('metabotNftRefundFtSwap')}
+                      </button>
                     </div>
-                    <div className="text-[12px] font-mono tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
-                      {formatSatsSpace(order.priceSats)}
-                    </div>
-                    <div className="text-[11px] font-mono text-[#5a6577] dark:text-[#94a3b8] truncate">
-                      {i18nService.t('metabotNftListingBuyerLabel')}: {order.buyerAddress}
-                    </div>
-                    {order.reason && (
-                      <div className="text-[11px] text-[#8c96a6] dark:text-[#64748b]">{order.reason}</div>
-                    )}
-                  </div>
+                  );
+                })}
+              </div>
+            )}
 
-                  <button
-                    type="button"
-                    data-slot="metabot-nft-listing-copy"
-                    onClick={() => copyToClipboard(order.itemPinId, 'tokenTransferTxIdCopied')}
-                    className={METABOT_BTN_FLAT_CLASS}
-                  >
-                    <DocumentDuplicateIcon className="h-3.5 w-3.5" />
-                    <span>Pin ID</span>
-                  </button>
-                </div>
-              );
-            })}
+            {activeListings.length > 0 && (
+              <div data-slot="metabot-nft-listings-list" className={METABOT_GROUP_BOX_CLASS}>
+                {activeListings.map((listing) => {
+                  const isBusy = busyKey === `cancel:${listing.itemPinId}`;
+                  return (
+                    <div
+                      key={listing.listingOutpoint || listing.itemPinId}
+                      data-slot="metabot-nft-listing-row"
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-[12.5px] font-bold text-[#181d25] dark:text-[#f3f5f8]">
+                            {listing.itemName || listing.itemPinId}
+                          </span>
+                          <span
+                            data-slot="metabot-nft-listing-status"
+                            className="rounded-[5px] bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400"
+                          >
+                            {i18nService.t(mrc721SellOrderStatusKey(listing.status || 'active'))}
+                          </span>
+                        </div>
+                        <div className="text-[12px] font-mono tabular-nums text-[#181d25] dark:text-[#f3f5f8]">
+                          {formatContractAskSummary(listing)}
+                        </div>
+                        <div className="text-[11px] font-mono text-[#5a6577] dark:text-[#94a3b8] truncate">
+                          UTXO: {listing.listingOutpoint}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-slot="metabot-nft-listing-copy"
+                          onClick={() => copyToClipboard(listing.itemPinId, 'tokenTransferTxIdCopied')}
+                          className={METABOT_BTN_FLAT_CLASS}
+                        >
+                          <DocumentDuplicateIcon className="h-3.5 w-3.5" />
+                          <span>Pin ID</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-slot="metabot-nft-listing-cancel"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void handleCancelListing(listing.itemPinId)}
+                          className={METABOT_BTN_PRIMARY_CLASS}
+                        >
+                          {isBusy ? i18nService.t('metabotNftCancelListingBusy') : i18nService.t('metabotNftCancelListing')}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {recentOrders.length > 0 && (
+              <div className={METABOT_GROUP_BOX_CLASS}>
+                {recentOrders
+                  .filter((o) => o.status !== 'listed')
+                  .map((order) => {
+                    const statusKey = mrc721SellOrderStatusKey(order.status);
+                    return (
+                      <div
+                        key={order.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[12px] font-semibold text-[#181d25] dark:text-[#f3f5f8]">
+                              {order.itemName || order.itemPinId}
+                            </span>
+                            <span className="rounded-[5px] bg-[#eef1f5] px-1.5 py-0.5 text-[10px] font-bold text-[#5a6577] dark:bg-white/[0.08] dark:text-[#94a3b8]">
+                              {i18nService.t(statusKey)}
+                            </span>
+                          </div>
+                          <div className="text-[11.5px] font-mono tabular-nums text-[#5a6577] dark:text-[#94a3b8]">
+                            {formatContractAskSummary(order)}
+                          </div>
+                        </div>
+                        {(order.settleTxId || order.cancelTxId) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyToClipboard(order.settleTxId || order.cancelTxId || '', 'tokenTransferTxIdCopied')
+                            }
+                            className={METABOT_BTN_FLAT_CLASS}
+                          >
+                            <DocumentDuplicateIcon className="h-3.5 w-3.5" />
+                            <span>TxID</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         )}
       </div>

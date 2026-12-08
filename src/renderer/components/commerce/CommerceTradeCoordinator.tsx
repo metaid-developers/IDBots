@@ -123,6 +123,7 @@ const CommerceTradeCoordinator: React.FC = () => {
               itemPinId: order.itemPinId,
               deliveryTxId: order.deliveryTxId,
               amountMilli: order.amountMilli,
+              ...(order.priceDisplay ? { priceDisplay: order.priceDisplay } : {}),
               sellerAddress: order.sellerAddress,
               itemName: confirmTarget?.itemName,
               collectionName: confirmTarget?.series,
@@ -150,6 +151,7 @@ const CommerceTradeCoordinator: React.FC = () => {
               collectionName={purchaseSettled.collectionName}
               deliveryTxId={purchaseSettled.deliveryTxId}
               amountMilli={purchaseSettled.amountMilli}
+              priceDisplay={(purchaseSettled as { priceDisplay?: string }).priceDisplay}
               shopMetaAppPinId={purchaseSettled.shopMetaAppPinId}
               onDismiss={() => setPurchaseSettled(null)}
             />

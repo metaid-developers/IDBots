@@ -999,7 +999,9 @@ test('REQ-4-03: NftCard, bridge contract, and GoodsPurchaseConfirmModal carry pa
       );
       assert.match(modalHtml, new RegExp(`data-payment-asset-key="${REAL_MRC20_KEY}"`));
       assert.match(modalHtml, /200 \$METAID/);
-      assert.match(modalHtml, /data-action="confirm-token-buy"/);
+      // The modal routes every rail through one unified submit action; the
+      // token rail is dispatched inside handleConfirmBuy (single CTA slice).
+      assert.match(modalHtml, /data-action="confirm-me-purchase"/);
     }
   }
 });

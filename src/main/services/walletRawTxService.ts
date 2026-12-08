@@ -4,7 +4,7 @@ import { app } from 'electron';
 import { mvc } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
 import { resolveElectronExecutablePath } from '../libs/runtimePaths';
-import { getMvcSpendSessionSnapshot } from './mvcSpendSessionState';
+import { getAllMvcRecentRawTxs, getMvcSpendSessionSnapshot } from './mvcSpendSessionState';
 import { getMainWorkerCandidatePaths, resolveMainWorkerPath } from './workerPathResolver';
 import { MVC_OPEN_API_HOST, parseWorkerProcessOutput, stripWorkerAnsiCodes } from '../libs/mvcNftWorkerApi';
 import { resolveSystemProxyUrl } from '../libs/systemProxy';
@@ -1587,6 +1587,141 @@ export async function buildMvcFtMintRawTx(
   );
   if (!result.mintTxHex || !result.mintTxId || !result.sensibleId) {
     throw new Error('FT mint worker did not return mint transaction details');
+  }
+  return result;
+}
+
+export interface BuildMrc721ContractSwapRawTxParams {
+  metabotId: number;
+  action: 'list_space' | 'list_ft' | 'buy_space' | 'buy_ft' | 'cancel' | 'refund_ft';
+  feeRate?: number;
+  excludeOutpoints?: string[];
+  recentRawTxs?: Record<string, string>;
+  nftUtxo?: {
+    txId: string;
+    outputIndex: number;
+    satoshis: number;
+    lockingScriptHex?: string;
+  };
+  priceSats?: string | number;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenAmount?: string;
+  allowedTokenCodeHashes?: string[];
+  feeAddress?: string | null;
+  feeAmount?: string | number;
+  listingOutpoint?: string;
+  lockingScriptHex?: string;
+  itemSats?: number;
+  maxTotalSpendSats?: string | number;
+  maxTotalFtSpend?: string;
+  prepTxHex?: string;
+  buyEscrowVout?: number;
+  depositTxHex?: string;
+  depositTokenVout?: number;
+  prevTokenTxHex?: string;
+  depositTokenInputIndexForProof?: number;
+}
+
+export interface Mrc721ContractSwapChangeUtxo {
+  txId: string;
+  outputIndex: number;
+  satoshis: number;
+  address: string;
+  height: number;
+}
+
+export interface BuildMrc721ContractSwapRawTxResult {
+  action: BuildMrc721ContractSwapRawTxParams['action'];
+  txHex: string;
+  txid: string;
+  spentOutpoints: string[];
+  changeOutpoint?: string | null;
+  changeUtxo?: Mrc721ContractSwapChangeUtxo | null;
+  pendingChangeUtxos?: Mrc721ContractSwapChangeUtxo[];
+  feeSats?: number;
+  // list_space / list_ft
+  listingOutpoint?: string;
+  contractAddress?: string;
+  lockingScriptHex?: string;
+  scriptHash?: string;
+  codeHash?: string;
+  itemSats?: number;
+  priceSats?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenAmount?: string;
+  feeAmount?: string;
+  sellerAddress?: string;
+  // buy_space
+  buyerAddress?: string;
+  totalSpendSats?: string;
+  sellerOutputIndex?: number;
+  // cancel
+  kind?: 'space' | 'token';
+  returnedItemOutpoint?: string;
+  returnedItemSats?: number;
+  // buy_ft
+  prepTxHex?: string;
+  prepTxId?: string;
+  buyEscrowVout?: number;
+  depositRouteCheckTxHex?: string;
+  depositRouteCheckTxId?: string;
+  depositTxHex?: string;
+  depositTxId?: string;
+  depositTokenVout?: number;
+  depositTokenInputIndexForProof?: number;
+  prevTokenTxHex?: string;
+  settleTxHex?: string;
+  settleTxId?: string;
+  totalTokenAmount?: string;
+  escrowSats?: number;
+  // refund_ft
+  refundCheckTxHex?: string;
+  refundCheckTxId?: string;
+  refundTxHex?: string;
+  refundTxId?: string;
+  refundedTokenAmount?: string;
+  refundedSpaceChangeSats?: number;
+}
+
+export async function buildMrc721ContractSwapRawTx(
+  store: MetabotStore,
+  params: BuildMrc721ContractSwapRawTxParams,
+): Promise<BuildMrc721ContractSwapRawTxResult> {
+  if (!Number.isInteger(params.metabotId) || params.metabotId <= 0) {
+    throw new Error('metabotId must be a positive integer');
+  }
+  const wallet = store.getMetabotWalletByMetabotId(params.metabotId);
+  if (!wallet?.mnemonic?.trim()) {
+    throw new Error('MetaBot wallet not found');
+  }
+  const sessionSnapshot = getMvcSpendSessionSnapshot(params.metabotId);
+  const mergedExclude = mergeOutpointLists(
+    validateExcludeOutpoints(params.excludeOutpoints),
+    sessionSnapshot.excludeOutpoints,
+  );
+  const mergedRecentRawTxs = {
+    ...getAllMvcRecentRawTxs(),
+    ...(params.recentRawTxs ?? {}),
+  };
+
+  const result = await runWorker<WorkerTransferResult & BuildMrc721ContractSwapRawTxResult>(
+    'buildMrc721ContractSwapWorker.js',
+    {
+      ...params,
+      feeRate: params.feeRate ?? 1,
+      excludeOutpoints: mergedExclude,
+      preferredFundingUtxos: sessionSnapshot.preferredFundingUtxos,
+      recentRawTxs: mergedRecentRawTxs,
+    },
+    {
+      IDBOTS_METABOT_MNEMONIC: wallet.mnemonic,
+      IDBOTS_METABOT_PATH: wallet.path || DEFAULT_PATH,
+    },
+  );
+  if (!result.txHex || !result.txid) {
+    throw new Error(`MRC-721 contract swap worker (${params.action}) did not return txHex/txid`);
   }
   return result;
 }

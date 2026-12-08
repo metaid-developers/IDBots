@@ -103,6 +103,7 @@ tests/*
 !tests/commercePublishScript.test.mjs
 !tests/commerceBridgeRelay.test.ts
 !tests/commercePromoModal.test.tsx
+!tests/personalGoodsShopContractRail.test.mjs
 !tests/a2aApprovalUi.test.tsx
 !tests/friendInviteOverlayChain.test.mjs
 !tests/friendGuidanceIntent.test.ts
@@ -1101,6 +1102,8 @@ blob-report/
 !docs/me-subscription-checkout-backend-requirements.md
 # ME plan-aware LLM relay admission quota change request (assist-base-service)
 !docs/me-llm-relay-plan-quota-backend-requirements.md
+# MRC-721 contract swap indexer enhancement requirements (metaso-p2p handoff)
+!docs/MRC721-CONTRACT-INDEXER-ENHANCEMENTS.md
 # Chain-write pin-reference format guard (pre-broadcast preflight)
 !tests/chainPinRefGuard.test.ts
 # Mobile ME period pricing (uniform monthly-rate model + desktop drift guard)
@@ -1263,3 +1266,7 @@ blob-report/
 
 # WO-06A local MVC input signing RPC
 !tests/mvcSignInputsRpc.test.mjs
+
+# MRC-721 V2.1 on-chain MetaContract atomic swap (Proto 104 / 105 / 106)
+!tests/mrc721ContractSwapSdk.test.mjs
+!tests/mrc721ContractSwapService.test.mjs

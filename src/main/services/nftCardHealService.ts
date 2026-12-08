@@ -32,7 +32,10 @@
 
 import { createHash } from 'crypto';
 import { freshGetUrlAndInit } from './freshFetch';
+import type { SqliteDatabase } from '../sqliteTypes';
 import { fetchMrc721ItemInfo } from './mrc721Service';
+import { fetchMrc721ContractListingInfo } from './mrc721ContractSwapService';
+import type { NftCardContractListing } from '../libs/nftCardMarkdown';
 import { fetchMvcNftUtxoListByAddress, type RawMvcNftUtxoRow } from './mvcNftService';
 
 const METALET_HOST = 'https://www.metalet.space';
@@ -45,6 +48,8 @@ export interface NftCardHealInput {
   pinId?: string;
   /** MVC address holding the token at broadcast time (fence `owner`). */
   owner?: string;
+  /** When true, also check live MRC-721 contract listing status (active / sold / cancelled). */
+  checkContractListing?: boolean;
 }
 
 export interface NftCardHealResult {
@@ -54,6 +59,12 @@ export interface NftCardHealResult {
   icon?: string;
   /** Collection issuer: wire issuerAddress when real, else the genesis tx's first input (metacontract only). */
   issuer?: string;
+  /** Live resolved owner address when contract state changed. */
+  owner?: string;
+  /** Live on-chain contract listing status when checkContractListing=true. */
+  contractStatus?: 'active' | 'sold' | 'cancelled';
+  /** Live refreshed contract listing metadata when still active. */
+  contractListing?: NftCardContractListing;
 }
 
 // ---------------------------------------------------------------------------
@@ -300,27 +311,130 @@ async function healMetaContract(input: NftCardHealInput): Promise<NftCardHealRes
   return result;
 }
 
-async function healMrc721(input: NftCardHealInput): Promise<NftCardHealResult> {
+const CONTRACT_HEAL_TTL_MS = 15_000;
+const contractHealCache = new Map<string, { expiresAt: number; result: NftCardHealResult }>();
+
+export function resetNftCardHealCachesForTests(): void {
+  healCache.clear();
+  contractHealCache.clear();
+  genesisIssuerCache.clear();
+}
+
+export interface NftCardHealDeps {
+  db?: SqliteDatabase | null;
+  fetchItemInfo?: typeof fetchMrc721ItemInfo;
+  fetchContractListingInfo?: typeof fetchMrc721ContractListingInfo;
+}
+
+async function healMrc721(
+  input: NftCardHealInput,
+  deps?: NftCardHealDeps,
+): Promise<NftCardHealResult> {
   const pinId = (input.pinId || '').trim().toLowerCase();
   if (!/^[0-9a-f]{64}i\d{1,6}$/.test(pinId)) return {};
-  const cached = healCache.get(`mrc721:${pinId}`);
-  if (cached) return cached;
+
+  const wantsContractCheck =
+    input.checkContractListing === true || String(input.owner || '').trim().startsWith('contract:');
+
+  if (!wantsContractCheck) {
+    const cached = healCache.get(`mrc721:${pinId}`);
+    if (cached) return cached;
+    const result: NftCardHealResult = {};
+    try {
+      const fetchItem = deps?.fetchItemInfo ?? fetchMrc721ItemInfo;
+      const item = await fetchItem({ pinId });
+      const icon = sanitizeMetafileIcon(item?.cover);
+      if (icon) result.icon = icon;
+    } catch {
+      return {}; // silent
+    }
+    healCache.set(`mrc721:${pinId}`, result);
+    return result;
+  }
+
+  const nowMs = Date.now();
+  const cachedContract = contractHealCache.get(pinId);
+  if (cachedContract && cachedContract.expiresAt > nowMs) {
+    return cachedContract.result;
+  }
+
   const result: NftCardHealResult = {};
   try {
-    const item = await fetchMrc721ItemInfo({ pinId });
-    const icon = sanitizeMetafileIcon(item?.cover);
+    const fetchContract = deps?.fetchContractListingInfo ?? fetchMrc721ContractListingInfo;
+    const fetchItem = deps?.fetchItemInfo ?? fetchMrc721ItemInfo;
+    const [listing, item] = await Promise.all([
+      fetchContract({ itemPinId: pinId, db: deps?.db ?? null }).catch(() => null),
+      fetchItem({ pinId }).catch(() => null),
+    ]);
+    const icon = sanitizeMetafileIcon(item?.cover ?? listing?.cover);
     if (icon) result.icon = icon;
+
+    if (listing && listing.active !== false && listing.status === 'active') {
+      result.contractStatus = 'active';
+      result.owner = listing.sellerAddress || item?.ownerAddress;
+      const rawTotalSats = listing.totalPriceSats ?? listing.priceSats;
+      const totalSatsNum =
+        rawTotalSats != null && /^\d+$/.test(String(rawTotalSats))
+          ? Number(rawTotalSats)
+          : undefined;
+      result.contractListing = {
+        paymentType: listing.paymentType,
+        status: 'active',
+        listingOutpoint: listing.listingOutpoint,
+        contractAddress: listing.contractAddress || undefined,
+        sellerAddress: listing.sellerAddress || undefined,
+        ...(listing.paymentType === 'space'
+          ? {
+              priceSats: totalSatsNum != null && Number.isSafeInteger(totalSatsNum) ? totalSatsNum : undefined,
+              totalPriceSats: rawTotalSats != null ? String(rawTotalSats) : undefined,
+              totalPriceSpaceDisplay: listing.totalPriceSpaceDisplay || undefined,
+            }
+          : {
+              tokenId: listing.tokenId || undefined,
+              tokenCodeHash: listing.tokenCodeHash || undefined,
+              tokenSymbol: listing.tokenSymbol || undefined,
+              tokenDecimals: listing.tokenDecimals,
+              totalTokenAmount: listing.totalTokenAmount || listing.tokenAmount || undefined,
+              totalTokenDisplay: listing.totalTokenDisplay || undefined,
+            }),
+        ...(listing.feeAmount ? { feeAmount: listing.feeAmount } : {}),
+        ...(listing.highFee ? { highFee: true } : {}),
+      };
+    } else if (listing && (listing.status === 'sold' || listing.status === 'cancelled')) {
+      result.contractStatus = listing.status;
+      if (item?.ownerAddress && !item.ownerAddress.startsWith('contract:')) {
+        result.owner = item.ownerAddress;
+      }
+    } else if (item?.ownerAddress && !item.ownerAddress.startsWith('contract:')) {
+      // Listing disappeared from active contract book and item now sits at a normal P2PKH address:
+      // if owner matches original fence seller -> cancelled; if moved to a different wallet -> sold.
+      const prevOwner = String(input.owner || '').trim();
+      if (prevOwner && !prevOwner.startsWith('contract:')) {
+        result.contractStatus =
+          item.ownerAddress.toLowerCase() === prevOwner.toLowerCase() ? 'cancelled' : 'sold';
+      } else {
+        result.contractStatus = 'sold';
+      }
+      result.owner = item.ownerAddress;
+    }
   } catch {
-    return {}; // silent
+    return {};
   }
-  healCache.set(`mrc721:${pinId}`, result);
+
+  contractHealCache.set(pinId, {
+    expiresAt: nowMs + CONTRACT_HEAL_TTL_MS,
+    result,
+  });
   return result;
 }
 
 /** Best-effort heal for one card identity. Never throws; empty result = no data. */
-export async function healNftCard(input: NftCardHealInput): Promise<NftCardHealResult> {
+export async function healNftCard(
+  input: NftCardHealInput,
+  deps?: NftCardHealDeps,
+): Promise<NftCardHealResult> {
   try {
-    if (input?.format === 'mrc721') return await healMrc721(input);
+    if (input?.format === 'mrc721') return await healMrc721(input, deps);
     if (input?.format === 'metacontract') return await healMetaContract(input);
     return {};
   } catch {

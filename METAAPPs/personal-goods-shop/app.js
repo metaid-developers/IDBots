@@ -28,9 +28,12 @@
       buyWithMe: '用 ME 积分购买',
       buyWithTokenPrefix: '用 ',
       buyWithTokenSuffix: ' 购买',
+      buyWithContract: '⚡ 合约秒购',
       negotiate: '议价',
       inquire: '求购 / 询价',
       caVerified: '官方认证',
+      contractBadge: '链上合约',
+      contractEscrowed: '合约锁仓 · 在售',
       albumLabel: '专辑',
       editionLabel: '编号',
       issuerLabel: '发行方',
@@ -62,9 +65,12 @@
       buyWithMe: 'Buy with ME',
       buyWithTokenPrefix: 'Buy · ',
       buyWithTokenSuffix: '',
+      buyWithContract: '⚡ Contract Buy',
       negotiate: 'Negotiate',
       inquire: 'Make Offer',
       caVerified: 'Verified',
+      contractBadge: 'On-Chain Contract',
+      contractEscrowed: 'Locked on-chain · Listed',
       albumLabel: 'Collection',
       editionLabel: 'Edition',
       issuerLabel: 'Issuer',
@@ -91,7 +97,12 @@
     mock: false,
     config: null,
     owner: { globalMetaId: '', name: '', avatar: '', bio: '' },
+    /** Fused showcase: on-chain contract listings first, then ME/token intents. */
     listings: [],
+    /** ME/token intent listings (market book / mock snapshot). */
+    meListings: [],
+    /** Raw on-chain MRC-721 contract listings (V2.1 atomic swap book). */
+    contractListings: [],
     rawHoldings: [],
     holdings: [],
     itemsByPinId: {},
@@ -203,6 +214,143 @@
 
   function formatTokenLabel(tok) {
     return tok.amountDisplay + ' $' + tok.symbol;
+  }
+
+  /* ---------- V2.1 on-chain contract atomic-swap listing fusion ---------- */
+
+  /** Sanitize one contract swap target (Proto 104 SPACE / Proto 105 MVC-FT). */
+  function normalizeContractTarget(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var paymentType = raw.paymentType === 'ft' ? 'ft' : 'space';
+    var contract = {
+      paymentType: paymentType,
+      status: 'active',
+      listingOutpoint: /^[0-9a-f]{64}:\d+$/i.test(String(raw.listingOutpoint || '').trim())
+        ? String(raw.listingOutpoint).trim().toLowerCase()
+        : '',
+      contractAddress: cleanText(raw.contractAddress, 80),
+      sellerAddress: cleanText(raw.sellerAddress, 80),
+      highFee: raw.highFee === true
+    };
+    if (paymentType === 'space') {
+      contract.totalPriceSats = raw.totalPriceSats != null && /^\d+$/.test(String(raw.totalPriceSats).trim())
+        ? String(raw.totalPriceSats).trim()
+        : '';
+      contract.priceSats = typeof raw.priceSats === 'number' && isFinite(raw.priceSats) && raw.priceSats > 0
+        ? raw.priceSats
+        : (contract.totalPriceSats ? Number(contract.totalPriceSats) : undefined);
+      contract.totalPriceSpaceDisplay = /^\d+(?:\.\d+)?$/.test(String(raw.totalPriceSpaceDisplay || '').trim())
+        ? String(raw.totalPriceSpaceDisplay).trim()
+        : '';
+    } else {
+      contract.tokenCodeHash = /^[0-9a-fA-F]{40}$/.test(String(raw.tokenCodeHash || '').trim())
+        ? String(raw.tokenCodeHash).trim().toLowerCase()
+        : '';
+      contract.tokenId = /^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/.test(String(raw.tokenId || '').trim())
+        ? String(raw.tokenId).trim().toLowerCase()
+        : '';
+      contract.tokenSymbol = cleanText(raw.tokenSymbol, 24);
+      contract.totalTokenAmount = /^[1-9]\d*$/.test(String(raw.totalTokenAmount || '').trim())
+        ? String(raw.totalTokenAmount).trim()
+        : '';
+      contract.totalTokenDisplay = cleanText(raw.totalTokenDisplay, 40);
+    }
+    return contract;
+  }
+
+  /** Normalize one raw indexer contract listing row into a shop listing entry. */
+  function normalizeContractListing(raw) {
+    if (!raw || !isValidPinId(raw.itemPinId)) return null;
+    // Inactive rows (sold/cancelled) never enter the showcase.
+    if (raw.active === false || (raw.status && raw.status !== 'active')) return null;
+    var contract = normalizeContractTarget(raw);
+    if (!contract) return null;
+    var seller = raw.seller && typeof raw.seller === 'object' ? raw.seller : {};
+    return {
+      itemPinId: String(raw.itemPinId).trim().toLowerCase(),
+      collectionPinId: cleanText(raw.collectionPinId, 90),
+      collectionName: cleanText(raw.collectionName, 80),
+      collectionDisplayTitle: cleanText(raw.collectionDisplayTitle, 80),
+      caVerified: raw.caVerified === true,
+      itemName: cleanText(raw.itemName || raw.name, 120),
+      itemNumber: typeof raw.itemNumber === 'number' ? raw.itemNumber : undefined,
+      totalSupply: typeof raw.totalSupply === 'number' ? raw.totalSupply : undefined,
+      issuerName: cleanText(raw.issuerName, 80),
+      cover: extractReferenceString(raw.cover || raw.image),
+      contract: contract,
+      prices: {},
+      seller: {
+        address: contract.sellerAddress || undefined,
+        name: cleanText(seller.name, 80),
+        isOnline: seller.isOnline === true
+      },
+      listedAt: typeof raw.listedAt === 'number' ? raw.listedAt : undefined,
+      confirmed: raw.confirmed === true,
+      negotiable: false,
+      escrowedInContract: true
+    };
+  }
+
+  /** Human ask for one contract target — SPACE denom or the FT token unit. */
+  function formatContractAsk(contract) {
+    if (!contract) return '';
+    if (contract.paymentType === 'ft') {
+      var amt = contract.totalTokenDisplay || contract.totalTokenAmount || '';
+      var sym = contract.tokenSymbol || 'FT';
+      return amt ? amt + ' $' + sym : '$' + sym;
+    }
+    if (contract.totalPriceSpaceDisplay) return contract.totalPriceSpaceDisplay + ' SPACE';
+    var sats = contract.totalPriceSats != null && /^\d+$/.test(contract.totalPriceSats)
+      ? Number(contract.totalPriceSats)
+      : contract.priceSats;
+    if (sats != null && isFinite(sats) && sats > 0) {
+      if (sats >= 1000000) {
+        var space = sats / 1e8;
+        var text = space >= 1 ? space.toFixed(space >= 100 ? 2 : 4) : space.toPrecision(3);
+        return text.replace(/\.?0+$/, '') + ' SPACE';
+      }
+      return sats.toLocaleString('en-US') + ' sats';
+    }
+    return '';
+  }
+
+  /**
+   * Fuse the showcase: on-chain instant-delivery contract listings first
+   * (SPACE & FT ask + one-click contract buy), then ME/token intent
+   * listings. An item present in both books renders as ONE card with the
+   * contract rail prioritized and the ME price kept as a secondary CTA.
+   */
+  function fuseListings() {
+    var byPin = {};
+    var fused = [];
+    state.contractListings.forEach(function (raw) {
+      var entry = raw && raw.contract ? raw : normalizeContractListing(raw);
+      if (!entry) return;
+      var key = String(entry.itemPinId).toLowerCase();
+      if (byPin[key]) return;
+      byPin[key] = entry;
+      fused.push(entry);
+    });
+    state.meListings.forEach(function (item) {
+      if (!item || !isValidPinId(item.itemPinId)) return;
+      var key = String(item.itemPinId).toLowerCase();
+      var existing = byPin[key];
+      if (existing) {
+        // Same item on both rails: attach the ME/token prices to the
+        // contract entry as secondary CTAs instead of duplicating the card.
+        existing.prices = item.prices || existing.prices || {};
+        existing.negotiable = item.negotiable === true;
+        existing.autoFulfillMe = item.autoFulfillMe === true;
+        existing.shopMetaAppPinId = item.shopMetaAppPinId || existing.shopMetaAppPinId;
+        if (!existing.seller || !existing.seller.name) existing.seller = item.seller || existing.seller;
+        if (!existing.cover) existing.cover = item.cover || existing.cover;
+      } else {
+        byPin[key] = item;
+        fused.push(item);
+      }
+    });
+    state.listings = fused;
+    recomputeHoldings();
   }
 
   /* ---------- MetaFile multi-gateway image resolution ----------
@@ -446,9 +594,25 @@
     }
     if (typeof snapshot.presence === 'string') state.presence = snapshot.presence;
     if (Array.isArray(snapshot.listings)) {
-      state.listings = snapshot.listings.filter(function (item) {
-        return item && isValidPinId(item.itemPinId);
+      var meEntries = [];
+      var contractEntries = [];
+      snapshot.listings.forEach(function (item) {
+        if (!item || !isValidPinId(item.itemPinId)) return;
+        if (item.contract && item.contract.paymentType) {
+          // Snapshot entries are already shop-shaped; just sanitize the
+          // contract target so mock renders exactly what the wire would.
+          var contract = normalizeContractTarget(item.contract);
+          if (!contract) return;
+          item.contract = contract;
+          item.escrowedInContract = true;
+          contractEntries.push(item);
+        } else {
+          meEntries.push(item);
+        }
       });
+      state.meListings = meEntries;
+      state.contractListings = contractEntries;
+      fuseListings();
     }
     if (Array.isArray(snapshot.holdings)) {
       state.rawHoldings = snapshot.holdings.filter(function (item) {
@@ -493,14 +657,71 @@
     };
   }
 
+  /**
+   * Vault recomputation. ME-intent-listed duplicates stay hidden from the
+   * vault, but items locked in an on-chain contract REMAIN VISIBLE: they
+   * are flagged `escrowedInContract` so the seller's collection does not
+   * disappear while the pin sits at `contract:<hash160>`. Contract-listed
+   * pins the holder endpoint no longer returns are synthesized back.
+   */
   function recomputeHoldings() {
-    var listedMap = {};
-    state.listings.forEach(function (item) {
-      if (item && item.itemPinId) listedMap[String(item.itemPinId).toLowerCase()] = true;
+    var meListedMap = {};
+    state.meListings.forEach(function (item) {
+      if (item && item.itemPinId) meListedMap[String(item.itemPinId).toLowerCase()] = true;
     });
-    state.holdings = state.rawHoldings.filter(function (item) {
-      return item && item.itemPinId && !listedMap[String(item.itemPinId).toLowerCase()];
+    var contractListedMap = {};
+    state.contractListings.forEach(function (entry) {
+      var pinId = entry && entry.itemPinId;
+      if (pinId && entry.active !== false && (entry.status === 'active' || entry.contract)) {
+        contractListedMap[String(pinId).toLowerCase()] = entry;
+      }
     });
+    var seen = {};
+    var vault = [];
+    state.rawHoldings.forEach(function (item) {
+      if (!item || !item.itemPinId) return;
+      var key = String(item.itemPinId).toLowerCase();
+      if (seen[key]) return;
+      seen[key] = true;
+      if (contractListedMap[key]) {
+        item.escrowedInContract = true;
+        item.listed = true;
+      } else {
+        item.escrowedInContract = false;
+      }
+      if (meListedMap[key] && !contractListedMap[key]) return;
+      vault.push(item);
+    });
+    // Contract-escrowed items missing from the holder endpoint (owner
+    // parked at contract:<hash160>) re-enter the vault from the swap book.
+    state.contractListings.forEach(function (entry) {
+      var pinId = entry && entry.itemPinId;
+      if (!pinId) return;
+      var key = String(pinId).toLowerCase();
+      if (seen[key] || !contractListedMap[key]) return;
+      seen[key] = true;
+      var synthesized = entry.contract
+        ? entry
+        : normalizeContractListing(entry);
+      if (!synthesized) return;
+      vault.push({
+        itemPinId: synthesized.itemPinId,
+        collectionPinId: synthesized.collectionPinId,
+        collectionName: synthesized.collectionName,
+        collectionDisplayTitle: synthesized.collectionDisplayTitle,
+        caVerified: synthesized.caVerified === true,
+        itemName: synthesized.itemName,
+        itemNumber: synthesized.itemNumber,
+        totalSupply: synthesized.totalSupply,
+        issuerName: synthesized.issuerName,
+        cover: synthesized.cover,
+        contract: synthesized.contract,
+        prices: synthesized.prices || {},
+        escrowedInContract: true,
+        listed: true
+      });
+    });
+    state.holdings = vault;
   }
 
   function indexCollectionRecord(col) {
@@ -577,6 +798,7 @@
   function loadData() {
     if (!state.owner.globalMetaId) return;
     fetchListings();
+    fetchContractListings();
     fetchHoldings();
     fetchOwnerCollections();
     fetchPresence();
@@ -590,7 +812,7 @@
         var raw = extractListData(body);
         if (!raw) return;
         var list = raw.filter(function (item) { return item && isValidPinId(item.itemPinId); });
-        state.listings = list;
+        state.meListings = list;
         for (var i = 0; i < list.length; i += 1) {
           var seller = list[i] && list[i].seller;
           if (seller) {
@@ -603,8 +825,41 @@
             }
           }
         }
-        recomputeHoldings();
+        fuseListings();
         discoverCollectionsFromItems(list);
+        renderOwner();
+        renderGrid();
+      })
+      .catch(function () { /* offline snapshot stays */ });
+  }
+
+  /**
+   * V2.1 on-chain contract swap book (metaso-p2p `/api/mrc721/contract/listings`).
+   * Active SPACE/FT instant-delivery listings are fused into the showcase
+   * ahead of ME/token intents; contract-escrowed holdings stay in the vault.
+   */
+  function fetchContractListings() {
+    fetchJson(state.apiBase + '/api/mrc721/contract/listings?seller=' + encodeURIComponent(state.owner.globalMetaId) + '&size=50&active=true')
+      .then(function (body) {
+        var raw = extractListData(body);
+        if (!raw) return;
+        state.contractListings = raw.filter(function (item) {
+          return item && isValidPinId(item.itemPinId);
+        });
+        for (var i = 0; i < state.contractListings.length; i += 1) {
+          var seller = state.contractListings[i] && state.contractListings[i].seller;
+          if (seller) {
+            if (!state.owner.name && seller.name) {
+              state.owner.name = cleanText(seller.name, 80);
+              state.issuerNamesByMetaId[state.owner.globalMetaId] = state.owner.name;
+            }
+            if (!state.owner.avatar && seller.avatar) {
+              state.owner.avatar = extractReferenceString(seller.avatar);
+            }
+          }
+        }
+        fuseListings();
+        discoverCollectionsFromItems(state.contractListings);
         renderOwner();
         renderGrid();
       })
@@ -855,6 +1110,8 @@
       ? ' data-fallbacks="' + escapeHtml(info.coverCandidates.slice(1).join('|')) + '"'
       : '';
 
+    var contract = item.contract || null;
+    var contractAsk = formatContractAsk(contract);
     var priceMe = kind === 'listing' && item.prices && item.prices.me ? formatMe(item.prices.me.amountMilli) : '';
     var priceCny = kind === 'listing' && item.prices && item.prices.fiat ? formatCny(item.prices.fiat.amountCents) : '';
     var tokens = kind === 'listing' ? sanitizeTokenPrices(item) : [];
@@ -862,20 +1119,37 @@
       return '<span class="price-token" data-asset-key="' + escapeHtml(tok.assetKey) + '">' + escapeHtml(formatTokenLabel(tok)) + '</span>';
     }).join('');
 
+    var badgesHtml = '';
+    if (contract) {
+      badgesHtml += '<span class="media-badge-contract">⚡ ' + escapeHtml(t('contractBadge')) + '</span>';
+    }
+    if (info.caVerified) {
+      badgesHtml += '<span class="media-badge-verified">✔ ' + escapeHtml(t('caVerified')) + '</span>';
+    }
+
     var actionsHtml = '';
-    if (kind === 'listing') {
+    if (kind === 'listing' || (kind === 'holding' && contract)) {
+      if (contract) {
+        // On-chain instant-delivery rail: the primary one-click contract buy.
+        actionsHtml += '<button type="button" class="btn btn-accent btn-buy-primary" data-action="buy_contract" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="' + escapeHtml(kind) + '"'
+          + ' data-contract-payment-type="' + escapeHtml(contract.paymentType) + '"'
+          + (contract.listingOutpoint ? ' data-listing-outpoint="' + escapeHtml(contract.listingOutpoint) + '"' : '')
+          + '>'
+          + escapeHtml(t('buyWithContract') + (contractAsk ? ' · ' + contractAsk : ''))
+          + '</button>';
+      }
       if (item.prices && item.prices.me) {
-        actionsHtml += '<button type="button" class="btn btn-accent btn-buy-primary" data-action="buy_me" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="listing">'
+        actionsHtml += '<button type="button" class="btn ' + (contract ? 'btn-token' : 'btn-accent') + ' btn-buy-primary" data-action="buy_me" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="' + escapeHtml(kind) + '">'
           + escapeHtml(t('buyWithMe'))
           + '</button>';
       }
       tokens.forEach(function (tok) {
-        var tokBtnCls = (item.prices && item.prices.me) ? 'btn btn-token btn-buy-primary' : 'btn btn-accent btn-buy-primary';
-        actionsHtml += '<button type="button" class="' + tokBtnCls + '" data-action="buy_token" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="listing" data-payment-asset-key="' + escapeHtml(tok.assetKey) + '">'
+        var tokBtnCls = (item.prices && item.prices.me && !contract) ? 'btn btn-token btn-buy-primary' : 'btn btn-token';
+        actionsHtml += '<button type="button" class="' + tokBtnCls + '" data-action="buy_token" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="' + escapeHtml(kind) + '" data-payment-asset-key="' + escapeHtml(tok.assetKey) + '">'
           + escapeHtml(t('buyWithTokenPrefix') + formatTokenLabel(tok) + t('buyWithTokenSuffix'))
           + '</button>';
       });
-      if (item.negotiable === true) {
+      if (item.negotiable === true && kind === 'listing') {
         actionsHtml += '<button type="button" class="btn btn-ghost btn-negotiate" data-action="negotiate" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="listing">'
           + escapeHtml(t('negotiate'))
           + '</button>';
@@ -886,8 +1160,22 @@
         + '</button>';
     }
 
+    // Contract ask renders as the priority price line; ME/CNY stay secondary.
+    var contractPriceHtml = contractAsk
+      ? '<span class="price-contract">⚡ ' + escapeHtml(contractAsk) + '</span>'
+      : '';
+    var secondaryPriceHtml = (priceMe || priceCny || tokenPillsHtml)
+      ? '<div class="price-primary-group">'
+        + (priceMe ? '<span class="price-me">' + escapeHtml(priceMe) + '</span>' : '')
+        + (priceCny ? '<span class="price-cny">' + escapeHtml(priceCny) + '</span>' : '')
+        + '</div>'
+        + (tokenPillsHtml ? '<div class="token-pills">' + tokenPillsHtml + '</div>' : '')
+      : '';
+
     return ''
-      + '<article class="item-card" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="' + escapeHtml(kind) + '">'
+      + '<article class="item-card" data-item-pin="' + escapeHtml(item.itemPinId) + '" data-kind="' + escapeHtml(kind) + '"'
+      + (contract ? ' data-contract-listing="true" data-contract-payment-type="' + escapeHtml(contract.paymentType) + '"' : '')
+      + '>'
       + '<div class="item-media">'
       + (firstCoverUrl
         ? '<img class="item-cover" src="' + escapeHtml(firstCoverUrl) + '"' + candidatesAttr + ' alt="' + escapeHtml(info.name) + '" decoding="async" />'
@@ -897,7 +1185,7 @@
       + '<span class="fallback-caption">' + escapeHtml(info.albumTitle) + '</span>'
       + '</div>'
       + (info.editionText ? '<span class="media-badge-serial mono">' + escapeHtml(info.editionText) + '</span>' : '')
-      + (info.caVerified ? '<span class="media-badge-verified">✔ ' + escapeHtml(t('caVerified')) + '</span>' : '')
+      + badgesHtml
       + '</div>'
       + '<div class="item-body">'
       + '<div class="item-album-row">'
@@ -911,12 +1199,8 @@
       + '</div>'
       + '</div>'
       + '<div class="item-price-block">'
-      + ((priceMe || priceCny || tokenPillsHtml)
-        ? '<div class="price-primary-group">'
-          + (priceMe ? '<span class="price-me">' + escapeHtml(priceMe) + '</span>' : '')
-          + (priceCny ? '<span class="price-cny">' + escapeHtml(priceCny) + '</span>' : '')
-          + '</div>'
-          + (tokenPillsHtml ? '<div class="token-pills">' + tokenPillsHtml + '</div>' : '')
+      + (contractPriceHtml || secondaryPriceHtml
+        ? contractPriceHtml + secondaryPriceHtml
         : '<span class="price-unlisted">' + escapeHtml(t('unlistedPrice')) + '</span>')
       + '</div>'
       + '<div class="item-actions">' + actionsHtml + '</div>'
@@ -982,6 +1266,8 @@
     var prices = item.prices || {};
     var seller = item.seller || {};
     var info = resolveItemPresentation(item);
+    var contract = item.contract || null;
+    var isContractBuy = mode === 'buy_contract' && contract;
     var payload = {
       itemPinId: String(item.itemPinId),
       collectionId: isValidPinId(item.collectionPinId) ? String(item.collectionPinId).toLowerCase() : undefined,
@@ -989,7 +1275,7 @@
       itemName: cleanText(item.itemName || item.name || info.name, 120) || '#' + String(item.itemPinId).slice(-6),
       tokenIndex: item.itemNumber != null ? String(item.itemNumber) : (item.tokenIndex != null ? String(item.tokenIndex) : undefined),
       sellerGlobalMetaId: state.owner.globalMetaId,
-      sellerAddress: seller.address && typeof seller.address === 'string' ? seller.address : undefined,
+      sellerAddress: (contract && contract.sellerAddress) || (seller.address && typeof seller.address === 'string' ? seller.address : undefined),
       sellerName: cleanText(state.owner.name, 80) || undefined,
       priceMeMilli: prices.me && typeof prices.me.amountMilli === 'number' ? prices.me.amountMilli : undefined,
       priceCnyCents: prices.fiat && typeof prices.fiat.amountCents === 'number' ? prices.fiat.amountCents : undefined,
@@ -1000,6 +1286,23 @@
       mode: mode,
       shopMetaAppPinId: isValidPinId(item.shopMetaAppPinId) ? String(item.shopMetaAppPinId).toLowerCase() : undefined
     };
+    if (isContractBuy) {
+      // V2.1 on-chain contract atomic swap: the host opens the contract
+      // purchase confirm modal (goodsTrade / browser.mrc721.buy gate).
+      payload.mode = 'buy_contract';
+      payload.contractPaymentType = contract.paymentType;
+      payload.listingOutpoint = contract.listingOutpoint || undefined;
+      if (contract.paymentType === 'space') {
+        payload.priceSats = contract.totalPriceSats
+          ? Number(contract.totalPriceSats)
+          : (typeof contract.priceSats === 'number' ? contract.priceSats : undefined);
+        payload.priceSpaceDisplay = contract.totalPriceSpaceDisplay || undefined;
+      } else {
+        payload.paymentSymbol = contract.tokenSymbol || undefined;
+        payload.paymentAmountDisplay = contract.totalTokenDisplay || undefined;
+        payload.paymentAmountBase = contract.totalTokenAmount || undefined;
+      }
+    }
     if (!state.isHost) {
       openGuide(payload);
       return;

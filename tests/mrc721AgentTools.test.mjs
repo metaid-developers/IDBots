@@ -36,7 +36,10 @@ const TOOL_NAMES = [
   'mrc721_transfer',
   'mrc721_sell',
   'mrc721_buy',
+  'mrc721_cancel',
+  'mrc721_refund_ft',
   'mrc721_sell_orders',
+  'mrc721_contract_listings',
   'mrc721_balance',
   'mrc721_collections',
   'mrc721_item_info',
@@ -50,10 +53,28 @@ const TOOL_NAMES = [
 ];
 
 function makeHarness(overrides = {}) {
-  const calls = { collectionCreate: [], collectionUpdate: [], mint: [], itemDescBatch: [], transfer: [], sell: [], buy: [], sellIntentDeclare: [], sellIntentCancel: [], listSellIntents: [] };
+  const calls = {
+    collectionCreate: [],
+    collectionUpdate: [],
+    mint: [],
+    itemDescBatch: [],
+    transfer: [],
+    sell: [],
+    buy: [],
+    cancel: [],
+    refundFt: [],
+    sellIntentDeclare: [],
+    sellIntentCancel: [],
+    listSellIntents: [],
+    confirmAssetAction: [],
+  };
   const control = {
     getMetabotMvcAddress: (id) => (id === 1 ? BOT_ADDRESS : id === 15 ? OTHER_ADDRESS : null),
     resolveMetabotIdByName: (name) => (name === 'AI_Sunny' ? 1 : null),
+    ...(overrides.fetchContractListingInfo ? { fetchContractListingInfo: overrides.fetchContractListingInfo } : {}),
+    ...(overrides.fetchContractListings ? { fetchContractListings: overrides.fetchContractListings } : {}),
+    ...(overrides.fetchCollectionContractSummary ? { fetchCollectionContractSummary: overrides.fetchCollectionContractSummary } : {}),
+    ...(overrides.fetchHoldingsWithContractEscrow ? { fetchHoldingsWithContractEscrow: overrides.fetchHoldingsWithContractEscrow } : {}),
     itemDescBatch: async (input) => {
       calls.itemDescBatch.push(input);
       if (overrides.itemDescBatchError) throw overrides.itemDescBatchError;
@@ -113,27 +134,103 @@ function makeHarness(overrides = {}) {
     sell: async (input) => {
       calls.sell.push(input);
       if (overrides.sellError) throw overrides.sellError;
+      if (input.paymentType === 'ft') {
+        return {
+          orderId: 'mrc721c_ft_1',
+          txId: 'list-ft-txid',
+          listingOutpoint: `${'ab'.repeat(32)}:0`,
+          contractAddress: 'contract:ft1234',
+          lockingScriptHex: '51',
+          paymentType: 'ft',
+          itemPinId: input.itemPinId,
+          collectionName: 'pixel-cats',
+          itemName: 'Cat #5',
+          itemSats: 546,
+          sellerAddress: BOT_ADDRESS,
+          tokenCodeHash: 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+          tokenId: 'aa'.repeat(20),
+          tokenSymbol: input.tokenSymbol || 'MC',
+          tokenDecimals: 8,
+          tokenAmount: '10000000000',
+          totalTokenAmount: '10000000000',
+          totalTokenDisplay: input.tokenPriceDisplay || '100',
+          feeAmount: '0',
+          minerFeeSats: 350,
+        };
+      }
+      const satsStr = String(input.priceSats ?? '50000');
       return {
-        listingJson: '{"kind":"mrc721-atomic-swap"}',
+        orderId: 'mrc721c_space_1',
+        txId: 'list-space-txid',
+        listingOutpoint: `${'ab'.repeat(32)}:0`,
+        contractAddress: 'contract:space1234',
+        lockingScriptHex: '51',
+        paymentType: 'space',
         itemPinId: input.itemPinId,
-        buyerAddress: input.buyerAddress,
-        priceSats: input.priceSats,
-        outpoint: `${'ab'.repeat(32)}:0`,
+        collectionName: 'pixel-cats',
+        itemName: 'Cat #5',
+        itemSats: 546,
+        sellerAddress: BOT_ADDRESS,
+        priceSats: satsStr,
+        totalPriceSats: satsStr,
+        totalPriceSpaceDisplay: (Number(satsStr) / 100_000_000).toFixed(8).replace(/\.?0+$/, ''),
+        feeAmount: '0',
+        minerFeeSats: 320,
       };
     },
     buy: async (input) => {
       calls.buy.push(input);
       if (overrides.buyError) throw overrides.buyError;
+      if (overrides.buyResult) return overrides.buyResult;
       return {
-        txId: 'buy-txid',
-        itemPinId: PINID,
-        priceSats: 22000,
+        orderId: 'mrc721c_buy_1',
+        status: 'settled',
+        paymentType: 'space',
+        itemPinId: input.itemPinId || PINID,
+        listingOutpoint: `${'ab'.repeat(32)}:0`,
         sellerAddress: OTHER_ADDRESS,
-        feeSats: 400,
-        feeRateEffective: 1.2,
+        buyerAddress: BOT_ADDRESS,
+        txId: 'settle-txid',
+        totalPriceSats: '22000',
+        totalPriceSpaceDisplay: '0.00022',
+        minerFeeSats: 400,
       };
     },
-    listSellOrders: async () => overrides.sellOrders ?? [],
+    cancel: async (input) => {
+      calls.cancel.push(input);
+      if (overrides.cancelError) throw overrides.cancelError;
+      return {
+        txId: 'cancel-txid',
+        itemPinId: input.itemPinId,
+        paymentType: 'space',
+        listingOutpoint: `${'ab'.repeat(32)}:0`,
+        returnedItemOutpoint: `${'cc'.repeat(32)}:0`,
+        returnedItemSats: 546,
+        sellerAddress: BOT_ADDRESS,
+        minerFeeSats: 280,
+      };
+    },
+    refundFt: async (input) => {
+      calls.refundFt.push(input);
+      if (overrides.refundFtError) throw overrides.refundFtError;
+      return {
+        checkpointId: input.checkpointId || 'cp_test_1',
+        refundCheckTxId: 'refund-check-txid',
+        refundTxId: 'refund-txid',
+        refundedTokenAmount: '10000000000',
+        refundedTokenDisplay: '100',
+        tokenCodeHash: 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+        tokenId: 'aa'.repeat(20),
+        tokenSymbol: 'MC',
+        buyerAddress: BOT_ADDRESS,
+      };
+    },
+    listSellOrders: async () => overrides.sellOrdersView ?? {
+      sellerAddress: BOT_ADDRESS,
+      activeListings: overrides.sellOrders ?? [],
+      recoverableFtCheckpoints: overrides.recoverableFtCheckpoints ?? [],
+      recentOrders: overrides.recentOrders ?? [],
+    },
     sellIntentDeclare: async (input) => {
       calls.sellIntentDeclare.push(input);
       if (overrides.sellIntentError) throw overrides.sellIntentError;
@@ -175,6 +272,14 @@ function makeHarness(overrides = {}) {
     control,
     sessionId: 'sess_test',
     resolveMetabotId: overrides.resolveMetabotId ?? (() => 1),
+    ...(overrides.confirmAssetAction
+      ? {
+          confirmAssetAction: async (info) => {
+            calls.confirmAssetAction.push(info);
+            return overrides.confirmAssetAction(info);
+          },
+        }
+      : {}),
   });
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   return { calls, byName, control };
@@ -653,58 +758,174 @@ test('mrc721 transfer history renders manapi epoch-seconds times as real dates',
   assert.doesNotMatch(rendered, /1970-01-21/);
 });
 
-test('mrc721_sell refuses a price under the 22000 sat floor before any wallet work', async () => {
+test('mrc721_sell refuses a price under the 546 sat dust limit before any wallet work', async () => {
   const { calls, byName } = makeHarness();
   const result = await byName.mrc721_sell.handler({
     item_pin_id: PINID,
-    buyer_address: OTHER_ADDRESS,
-    price_sats: 21999,
+    price_sats: 545,
   });
   assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /22000/);
+  assert.match(result.content[0].text, /546/);
   assert.equal(calls.sell.length, 0);
 });
 
-test('mrc721_sell returns the listing JSON and tells the caller to hand it to the buyer', async () => {
+test('mrc721_sell broadcasts an on-chain MetaContract SPACE listing and appends a contract nft-card', async () => {
   const { calls, byName } = makeHarness();
   const result = await byName.mrc721_sell.handler({
     item_pin_id: PINID,
-    buyer_address: OTHER_ADDRESS,
-    price_sats: 22000,
+    price_space: '0.5',
   });
   assert.equal(result.isError, undefined);
-  assert.match(result.content[0].text, /Give the listing JSON/);
-  assert.match(result.content[0].text, /mrc721-atomic-swap/);
+  const text = result.content[0].text;
+  assert.match(text, /on-chain MetaContract sell listing broadcast/);
+  assert.match(text, /0\.5 SPACE \(50000000 sats\)/);
+  assert.match(text, /```nft-card\n/);
+  assert.match(text, /"contractListing":\{"paymentType":"space"/);
   assert.equal(calls.sell.length, 1);
-  assert.equal(calls.sell[0].priceSats, 22000);
+  assert.equal(calls.sell[0].paymentType, 'space');
+  assert.equal(calls.sell[0].priceSats, '50000000');
 });
 
-test('mrc721_buy surfaces a teaching error and does not hide the failed check', async () => {
-  const { calls, byName } = makeHarness({
-    buyError: new Error('MRC-721 listing failed check 4 (unspent): outpoint is already spent.'),
+test('mrc721_sell broadcasts an on-chain MetaContract MVC FT listing and populates FT priceTokens + contractListing', async () => {
+  const { calls, byName } = makeHarness();
+  const result = await byName.mrc721_sell.handler({
+    item_pin_id: PINID,
+    payment_type: 'ft',
+    token_price: '125',
+    token_symbol: 'MC',
   });
-  const result = await byName.mrc721_buy.handler({ listing: { kind: 'mrc721-atomic-swap' } });
+  assert.equal(result.isError, undefined);
+  const text = result.content[0].text;
+  assert.match(text, /MVC FT \(Proto 105 Mrc721SellForToken\)/);
+  assert.match(text, /125 \$MC/);
+  assert.match(text, /"contractListing":\{"paymentType":"ft"/);
+  assert.match(text, /"priceTokens":\[\{"assetKey":"mvc-ft:/);
+  assert.equal(calls.sell.length, 1);
+  assert.equal(calls.sell[0].paymentType, 'ft');
+  assert.equal(calls.sell[0].tokenSymbol, 'MC');
+});
+
+test('mrc721_buy surfaces contract errors and auto-refund race conflicts clearly', async () => {
+  const { calls, byName } = makeHarness({
+    buyError: new Error('No active on-chain contract listing found: outpoint is already spent.'),
+  });
+  const result = await byName.mrc721_buy.handler({ item_pin_id: PINID });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /already spent/);
   assert.equal(calls.buy.length, 1);
+
+  const raceHarness = makeHarness({
+    buyResult: {
+      orderId: 'ord_race',
+      status: 'race_refunded',
+      paymentType: 'ft',
+      itemPinId: PINID,
+      listingOutpoint: `${'ab'.repeat(32)}:0`,
+      sellerAddress: OTHER_ADDRESS,
+      buyerAddress: BOT_ADDRESS,
+      txId: '',
+      refundTxId: 'refund-tx-99',
+      message: 'SettleTx conflicted with competing buyer; FT deposit refunded.',
+    },
+  });
+  const raceRes = await raceHarness.byName.mrc721_buy.handler({ item_pin_id: PINID });
+  assert.equal(raceRes.isError, true);
+  assert.match(raceRes.content[0].text, /automatic safety recovery COMPLETED/);
+  assert.match(raceRes.content[0].text, /refund-tx-99/);
 });
 
-test('mrc721_sell_orders lists a local listing with its invalid reason', async () => {
+test('mrc721_buy refuses highFee (>10%) listings unless allow_high_fee=true', async () => {
+  const { calls, byName } = makeHarness({
+    fetchContractListingInfo: async (pinId) => ({
+      itemPinId: pinId,
+      active: true,
+      status: 'active',
+      protoType: 104,
+      paymentType: 'space',
+      scriptCodeHash: '5d261b196e82864a64d030af0e5df8c0e6d6491e',
+      contractAddress: 'contract:space123',
+      lockingScriptHex: '51',
+      listingOutpoint: `${'ab'.repeat(32)}:0`,
+      listingTxId: 'ab'.repeat(32),
+      itemSats: 546,
+      sellerAddress: OTHER_ADDRESS,
+      priceSats: 10000,
+      totalPriceSats: '15000',
+      totalPriceSpaceDisplay: '0.00015',
+      highFee: true,
+    }),
+  });
+  const denied = await byName.mrc721_buy.handler({ item_pin_id: PINID });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /highFee=true/);
+  assert.equal(calls.buy.length, 0);
+
+  const allowed = await byName.mrc721_buy.handler({ item_pin_id: PINID, allow_high_fee: true });
+  assert.equal(allowed.isError, undefined);
+  assert.equal(calls.buy.length, 1);
+});
+
+test('mrc721_cancel and mrc721_refund_ft enforce owner confirmation and render receipts', async () => {
+  const { calls, byName } = makeHarness({
+    confirmAssetAction: async () => true,
+  });
+  const cancelRes = await byName.mrc721_cancel.handler({ item_pin_id: PINID });
+  assert.equal(cancelRes.isError, undefined);
+  assert.match(cancelRes.content[0].text, /listing cancelled/);
+  assert.match(cancelRes.content[0].text, /```nft-listing-card\n/);
+  assert.match(cancelRes.content[0].text, /"status":"delisted","rail":"mvc-contract"/);
+  assert.equal(calls.cancel.length, 1);
+
+  const refundRes = await byName.mrc721_refund_ft.handler({ checkpoint_id: 'cp_99' });
+  assert.equal(refundRes.isError, undefined);
+  assert.match(refundRes.content[0].text, /FT escrow deposit refunded/);
+  assert.match(refundRes.content[0].text, /100 \$MC/);
+  assert.equal(calls.refundFt.length, 1);
+  assert.equal(calls.confirmAssetAction.length, 2);
+});
+
+test('mrc721_sell_orders lists active contract listings and recoverable FT checkpoints', async () => {
   const { byName } = makeHarness({
     sellOrders: [{
-      id: 'order1',
-      status: 'invalid',
-      reason: 'MRC-721 listing failed check 3 (ownership): the NFT is no longer in the seller\'s hand.',
       itemPinId: PINID,
-      buyerAddress: OTHER_ADDRESS,
+      collectionName: 'pixel-cats',
+      itemName: 'Cat #5',
+      active: true,
+      status: 'active',
+      protoType: 104,
+      paymentType: 'space',
+      scriptCodeHash: '5d261b196e82864a64d030af0e5df8c0e6d6491e',
+      contractAddress: 'contract:space123',
+      lockingScriptHex: '51',
+      listingOutpoint: `${'ab'.repeat(32)}:0`,
+      listingTxId: 'ab'.repeat(32),
+      itemSats: 546,
+      sellerAddress: BOT_ADDRESS,
       priceSats: 22000,
-      outpoint: `${'ab'.repeat(32)}:0`,
+      totalPriceSats: '22000',
+      totalPriceSpaceDisplay: '0.00022',
+      confirmed: false,
+    }],
+    recoverableFtCheckpoints: [{
+      checkpointId: 'cp_stuck_1',
+      metabotId: 1,
+      itemPinId: PINID,
+      listingOutpoint: `${'ab'.repeat(32)}:0`,
+      stage: 'settle_failed',
+      depositAmount: '5000000000',
+      tokenCodeHash: 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+      tokenId: 'aa'.repeat(20),
+      tokenSymbol: 'MC',
+      buyerAddress: BOT_ADDRESS,
+      sellerAddress: OTHER_ADDRESS,
     }],
   });
   const result = await byName.mrc721_sell_orders.handler({});
   assert.equal(result.isError, undefined);
-  assert.match(result.content[0].text, /invalid order1/);
-  assert.match(result.content[0].text, /no longer in the seller's hand/);
+  assert.match(result.content[0].text, /On-chain MRC-721 contract listings \(1 active\)/);
+  assert.match(result.content[0].text, /\[0-conf mempool\]/);
+  assert.match(result.content[0].text, /cp_stuck_1/);
+  assert.match(result.content[0].text, /```nft-my-listings-card\n/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1021,8 +1242,38 @@ test('mrc721_sell_intents renders statuses with honest stale reasons', async () 
 test('mrc721_sell_orders filters by collection through the indexer item view', async () => {
   const { byName } = makeHarness({
     sellOrders: [
-      { id: 'o1', status: 'valid', itemPinId: PINID, buyerAddress: OTHER_ADDRESS, priceSats: 22000, outpoint: `${'ab'.repeat(32)}:0` },
-      { id: 'o2', status: 'valid', itemPinId: `${'ff'.repeat(32)}i0`, buyerAddress: OTHER_ADDRESS, priceSats: 30000, outpoint: `${'ff'.repeat(32)}:1` },
+      {
+        itemPinId: PINID,
+        active: true,
+        status: 'active',
+        protoType: 104,
+        paymentType: 'space',
+        scriptCodeHash: '',
+        contractAddress: 'contract:1',
+        lockingScriptHex: '51',
+        listingOutpoint: `${'ab'.repeat(32)}:0`,
+        listingTxId: 'ab'.repeat(32),
+        itemSats: 546,
+        sellerAddress: BOT_ADDRESS,
+        priceSats: 22000,
+        totalPriceSats: '22000',
+      },
+      {
+        itemPinId: `${'ff'.repeat(32)}i0`,
+        active: true,
+        status: 'active',
+        protoType: 104,
+        paymentType: 'space',
+        scriptCodeHash: '',
+        contractAddress: 'contract:2',
+        lockingScriptHex: '51',
+        listingOutpoint: `${'ff'.repeat(32)}:1`,
+        listingTxId: 'ff'.repeat(32),
+        itemSats: 546,
+        sellerAddress: BOT_ADDRESS,
+        priceSats: 30000,
+        totalPriceSats: '30000',
+      },
     ],
   });
   const result = await withFetchStub(
@@ -1035,8 +1286,126 @@ test('mrc721_sell_orders filters by collection through the indexer item view', a
     () => byName.mrc721_sell_orders.handler({ collection_name: 'pixel-cats' }),
   );
   assert.equal(result.isError, undefined);
-  assert.match(result.content[0].text, /Local MRC-721 listings \(1\)/);
+  assert.match(result.content[0].text, /On-chain MRC-721 contract listings \(1 active\)/);
   assert.doesNotMatch(result.content[0].text, /30000 sats/);
+});
+
+test('mrc721_contract_listings discovers across global, collection (with floor summary), item, and seller scopes', async () => {
+  const sampleSpace = {
+    itemPinId: PINID,
+    collectionPinId: DESC_PINID,
+    collectionName: 'pixel-cats',
+    caVerified: true,
+    itemName: 'Pixel Cat #5',
+    itemNumber: 5,
+    active: true,
+    status: 'active',
+    protoType: 104,
+    paymentType: 'space',
+    scriptCodeHash: '5d261b196e82864a64d030af0e5df8c0e6d6491e',
+    contractAddress: 'contract:space123',
+    lockingScriptHex: '51',
+    listingOutpoint: `${'ab'.repeat(32)}:0`,
+    listingTxId: 'ab'.repeat(32),
+    itemSats: 546,
+    sellerAddress: BOT_ADDRESS,
+    priceSats: 50000000,
+    totalPriceSats: '50000000',
+    totalPriceSpaceDisplay: '0.5',
+  };
+  const queries = [];
+  const { byName } = makeHarness({
+    fetchContractListingInfo: async (pinId) => (pinId === PINID ? sampleSpace : null),
+    fetchContractListings: async (q) => {
+      queries.push(q);
+      return { items: [sampleSpace], total: 1 };
+    },
+    fetchCollectionContractSummary: async (colPinId) => ({
+      collectionPinId: colPinId,
+      listedContractCount: 3,
+      spaceListingCount: 2,
+      ftListingCount: 1,
+      floorPriceSats: '50000000',
+      floorPriceSpaceDisplay: '0.5',
+      sampleListings: [sampleSpace],
+    }),
+  });
+
+  // 1) Collection scope with floor summary + seller resolution by local bot name
+  const colRes = await byName.mrc721_contract_listings.handler({
+    collection_pinid: DESC_PINID,
+    seller: 'AI_Sunny',
+    payment_type: 'space',
+    sort: 'price_asc',
+  });
+  assert.equal(colRes.isError, undefined);
+  assert.match(colRes.content[0].text, /Collection Contract Summary/);
+  assert.match(colRes.content[0].text, /SPACE floor: 0\.5 SPACE/);
+  assert.match(colRes.content[0].text, /```nft-card\n/);
+  assert.equal(queries[0].seller, BOT_ADDRESS);
+  assert.equal(queries[0].collectionPinId, DESC_PINID);
+
+  // 2) Single item scope
+  const itemRes = await byName.mrc721_contract_listings.handler({ item_pin_id: PINID });
+  assert.equal(itemRes.isError, undefined);
+  assert.match(itemRes.content[0].text, /MRC-721 On-Chain Contract Listing \(ACTIVE\)/);
+  assert.match(itemRes.content[0].text, /settle now: mrc721_buy/);
+});
+
+test('mrc721_balance and mrc721_item_info surface contract-escrowed holdings instead of appearing lost', async () => {
+  const { byName } = makeHarness({
+    fetchHoldingsWithContractEscrow: async () => [{
+      ...holderItem(),
+      escrowedInContract: true,
+      activeContractListing: {
+        itemPinId: PINID,
+        active: true,
+        status: 'active',
+        protoType: 104,
+        paymentType: 'space',
+        scriptCodeHash: '',
+        contractAddress: 'contract:escrow1',
+        lockingScriptHex: '51',
+        listingOutpoint: `${'ab'.repeat(32)}:0`,
+        listingTxId: 'ab'.repeat(32),
+        itemSats: 546,
+        sellerAddress: BOT_ADDRESS,
+        totalPriceSats: '80000000',
+        totalPriceSpaceDisplay: '0.8',
+      },
+    }],
+    fetchContractListingInfo: async () => ({
+      itemPinId: PINID,
+      active: true,
+      status: 'active',
+      protoType: 104,
+      paymentType: 'space',
+      scriptCodeHash: '',
+      contractAddress: 'contract:escrow1',
+      lockingScriptHex: '51',
+      listingOutpoint: `${'ab'.repeat(32)}:0`,
+      listingTxId: 'ab'.repeat(32),
+      itemSats: 546,
+      sellerAddress: BOT_ADDRESS,
+      totalPriceSats: '80000000',
+      totalPriceSpaceDisplay: '0.8',
+    }),
+  });
+
+  const balRes = await byName.mrc721_balance.handler({});
+  assert.equal(balRes.isError, undefined);
+  assert.match(balRes.content[0].text, /\[escrowed in on-chain contract: 0\.8 SPACE \(80000000 sats\)\]/);
+
+  const infoRes = await withFetchStub(
+    manapiDispatch([
+      ['/api/mrc721/item/info', () => jsonResponse({ code: 1, data: { ...holderItem(), ownerAddress: 'contract:escrow1' } })],
+      ['/api/mrc721/item/verify', () => jsonResponse({ code: 1, data: { collected: true, creatorMinted: true } })],
+      ['/api/mrc721/item/transfers', () => jsonResponse({ code: 1, data: { list: [] } })],
+    ]),
+    () => byName.mrc721_item_info.handler({ pin_id: PINID }),
+  );
+  assert.equal(infoRes.isError, undefined);
+  assert.match(infoRes.content[0].text, /active on-chain contract listing: 0\.8 SPACE/);
 });
 
 test('mrc721_market_intents renders indexer sell intents with settlement rails', async () => {
@@ -1404,4 +1773,92 @@ test('mrc721_issue_estimate prices upload files from disk and shows the balance 
   } finally {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
   }
+});
+
+test('goods_market_search and goods_market_summary fuse on-chain contract listings alongside ME points intents', async () => {
+  const { buildGoodsTradeAgentTools } = require('../dist-electron/main/libs/goodsTradeAgentTools.js');
+  const registered = {};
+  buildGoodsTradeAgentTools({
+    tool: (name, _desc, _schema, handler) => {
+      registered[name] = handler;
+      return { name };
+    },
+    control: {
+      getMetabotIdentity: () => ({ name: 'BuyerBot', mvcAddress: BOT_ADDRESS, globalMetaId: 'idq1buyer' }),
+      getTradeBalance: async () => ({ spendableMilli: 50000 }),
+      createEscrowOrder: async () => { throw new Error('unused'); },
+      getEscrowOrder: async () => { throw new Error('unused'); },
+      sendTradeMessage: async () => ({ txids: [], pinId: '' }),
+      fetchCaRegistry: async () => ({ collections: [{ collectionPinId: DESC_PINID, collectionName: 'pixel-cats' }] }),
+      fetchMarketCollectionSummary: async (colPinId) => ({
+        collectionPinId: colPinId,
+        collectionName: 'pixel-cats',
+        displayTitle: 'Pixel Cats',
+        listedCount: 2,
+        listedMeCount: 2,
+        floorPriceMeMilli: 15000,
+        medianPriceMeMilli: 20000,
+      }),
+      fetchCollectionContractSummary: async ({ collectionPinId }) => ({
+        collectionPinId,
+        listedContractCount: 4,
+        spaceListingCount: 3,
+        ftListingCount: 1,
+        floorPriceSats: '50000000',
+        floorPriceSpaceDisplay: '0.5',
+        sampleListings: [],
+      }),
+      fetchMarketTrades: async () => ({ items: [] }),
+      fetchMarketListings: async () => ({
+        items: [{
+          itemPinId: PINID,
+          collectionPinId: DESC_PINID,
+          collectionName: 'pixel-cats',
+          itemName: 'Pixel Cat #5',
+          caVerified: true,
+          prices: { me: { amountMilli: 15000 } },
+          seller: { address: OTHER_ADDRESS, name: 'SellerBot', globalMetaId: 'idq1seller', isOnline: true },
+        }],
+      }),
+      fetchContractListings: async () => ({
+        items: [{
+          itemPinId: PINID,
+          collectionPinId: DESC_PINID,
+          collectionName: 'pixel-cats',
+          itemName: 'Pixel Cat #5',
+          caVerified: true,
+          active: true,
+          status: 'active',
+          protoType: 104,
+          paymentType: 'space',
+          scriptCodeHash: '5d261b196e82864a64d030af0e5df8c0e6d6491e',
+          contractAddress: 'contract:space123',
+          lockingScriptHex: '51',
+          listingOutpoint: `${'ab'.repeat(32)}:0`,
+          listingTxId: 'ab'.repeat(32),
+          itemSats: 546,
+          sellerAddress: OTHER_ADDRESS,
+          priceSats: 50000000,
+          totalPriceSats: '50000000',
+          totalPriceSpaceDisplay: '0.5',
+        }],
+      }),
+    },
+    sessionId: 'sess_fused',
+    resolveMetabotId: () => 1,
+    confirmGoodsPurchase: async () => false,
+  });
+
+  const summaryRes = await registered.goods_market_summary({ collection_pin_id: DESC_PINID });
+  assert.equal(summaryRes.isError, undefined);
+  assert.match(summaryRes.content[0].text, /Contract: 4, ME: 2/);
+  assert.match(summaryRes.content[0].text, /floor SPACE \(contract\): 0\.5 SPACE/);
+  assert.match(summaryRes.content[0].text, /"listedContractCount":4,"floorPriceSats":50000000/);
+
+  const searchRes = await registered.goods_market_search({ collection_pin_id: DESC_PINID });
+  assert.equal(searchRes.isError, undefined);
+  assert.match(searchRes.content[0].text, /0\.5 SPACE \(50000000 sats\) \[On-Chain Contract\] \+ 15 ME/);
+  assert.match(searchRes.content[0].text, /instantContractBuy/);
+  assert.match(searchRes.content[0].text, /"priceMeMilli":15000/);
+  assert.match(searchRes.content[0].text, /"contractListing":\{"paymentType":"space"/);
 });

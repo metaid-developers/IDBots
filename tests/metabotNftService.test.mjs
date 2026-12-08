@@ -161,3 +161,69 @@ test('transferMetabotMvcNft / transferMetabotMrc721 pass through to the underlyi
   assert.equal(typeof nftService.transferMetabotMvcNft, 'function');
   assert.equal(typeof nftService.transferMetabotMrc721, 'function');
 });
+
+test('getMetabotNftItems merges active on-chain contract listings into wallet holdings', async () => {
+  const fakeStore = {
+    getMetabotById: (id) => (id === 7 ? { id, name: 'bot', mvc_address: 'mvc-addr' } : null),
+  };
+  const listing = (itemPinId, overrides = {}) => ({
+    itemPinId,
+    active: true,
+    status: 'active',
+    protoType: 104,
+    paymentType: 'space',
+    priceSats: 22000,
+    listingOutpoint: `${itemPinId}:0`,
+    contractAddress: '1ContractAddress',
+    itemSats: 546,
+    sellerAddress: 'mvc-addr',
+    listedAt: 1700000000,
+    itemName: 'Contract Cat',
+    itemNumber: 9,
+    ...overrides,
+  });
+
+  const items = await nftService.getMetabotNftItems(
+    fakeStore,
+    { metabotId: 7, kind: 'mrc721' },
+    {
+      fetchAddressItemsPage: async () => ({
+        items: [
+          mrc721Item({ itemPinId: 'listed…i0', createTime: 500 }),
+          mrc721Item({ itemPinId: 'free…i0', createTime: 400 }),
+        ],
+      }),
+      fetchMvcNftBalance: async () => { throw new Error('should not be called'); },
+      fetchSellerContractListings: async ({ seller }) => {
+        assert.equal(seller, 'mvc-addr');
+        return [
+          // Case-insensitive pin match against a wallet holding.
+          listing('LISTED…I0'),
+          // Locked on-chain but missing from the holder page → still surfaces.
+          listing('ghost…i0', { itemName: 'Ghost Cat' }),
+          // Inactive listings must not leak into the wallet view.
+          listing('old…i0', { active: false, status: 'cancelled' }),
+          listing('sold…i0', { active: false, status: 'sold' }),
+        ];
+      },
+    },
+  );
+
+  // ghost (listedAt) sorts newest; cancelled/sold listings are dropped.
+  assert.deepEqual(items.map((item) => item.key), ['ghost…i0', 'listed…i0', 'free…i0']);
+
+  const listed = items.find((item) => item.key === 'listed…i0');
+  assert.equal(listed.raw.escrowedInContract, true);
+  assert.equal(listed.raw.sellerAddress, 'mvc-addr');
+  assert.equal(listed.raw.activeContractListing.itemPinId, 'LISTED…I0');
+  assert.equal(listed.raw.activeContractListing.priceSats, 22000);
+
+  const ghost = items.find((item) => item.key === 'ghost…i0');
+  assert.equal(ghost.raw.escrowedInContract, true);
+  assert.equal(ghost.name, 'Ghost Cat');
+  assert.equal(ghost.number, 9);
+
+  const free = items.find((item) => item.key === 'free…i0');
+  assert.ok(!free.raw.escrowedInContract);
+  assert.equal(free.raw.activeContractListing, undefined);
+});

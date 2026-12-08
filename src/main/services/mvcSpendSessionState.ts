@@ -171,6 +171,15 @@ export function getMvcRecentRawTx(txId: unknown): string | undefined {
   return mvcRecentRawTxByTxid.get(normalizedTxid)?.rawTx;
 }
 
+export function getAllMvcRecentRawTxs(): Record<string, string> {
+  pruneMvcRecentRawTxCache();
+  const out: Record<string, string> = {};
+  for (const [txid, entry] of mvcRecentRawTxByTxid.entries()) {
+    out[txid] = entry.rawTx;
+  }
+  return out;
+}
+
 export function resetMvcSpendSessionStateForTests(): void {
   mvcSpendSessionState.clear();
   mvcRecentRawTxByTxid.clear();
