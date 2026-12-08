@@ -75,6 +75,46 @@ test('wallet_token_balance source: v4 balance-list rows map to non-zero FT balan
   assert.equal(matrix.tokenName, 'Matrix');
 });
 
+test('wallet_token_balance source: a transient 5xx is retried before the read is abandoned', async () => {
+  const { listMvcFtAssets } = await loadMvcFtService();
+  const originalFetch = global.fetch;
+  let calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    if (calls < 3) return new Response('503 service unavailable', { status: 503 });
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { code: 0, data: { list: INCIDENT_ROWS } };
+      },
+    };
+  };
+  try {
+    const assets = await listMvcFtAssets(INCIDENT_ADDRESS);
+    assert.equal(calls, 3, 'the 5xx is retried up to the attempt bound');
+    assert.equal(assets.length, 2);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('wallet_token_balance source: a 4xx is never retried', async () => {
+  const { listMvcFtAssets } = await loadMvcFtService();
+  const originalFetch = global.fetch;
+  let calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    return new Response('404 page not found', { status: 404 });
+  };
+  try {
+    await assert.rejects(() => listMvcFtAssets(INCIDENT_ADDRESS), /metalet api http 404/);
+    assert.equal(calls, 1);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test('wallet_token_balance source: empty holdings map to a zero count', async () => {
   const { listMvcFtAssets, mvcFtTokenBalanceFromAssets } = await loadMvcFtService();
   const assets = await listMvcFtAssets(INCIDENT_ADDRESS, { fetchBalanceList: async () => [] });

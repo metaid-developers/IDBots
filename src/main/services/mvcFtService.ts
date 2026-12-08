@@ -17,6 +17,13 @@ const NET = 'livenet';
 const RETRYABLE_MVC_FT_CHILD_BROADCAST_ATTEMPTS = 3;
 const RETRYABLE_MVC_FT_BUILD_ATTEMPTS = 3;
 const RETRYABLE_MVC_FT_BROADCAST_DELAY_MS = 750;
+// One wallet-api read: timeout + bounded retries. The public wallet API is
+// reached over the open internet and a measurable share of requests time out
+// or reset mid-body; a bare single-attempt fetch aborted a whole
+// `wallet_token_send` on the first hiccup (2026-12-08 "fetch failed" repro).
+const DEFAULT_FT_FETCH_TIMEOUT_MS = 12_000;
+const FT_FETCH_MAX_ATTEMPTS = 3;
+const FT_FETCH_RETRY_DELAY_MS = 300;
 
 export interface MvcFtAsset {
   kind: 'mvc-ft';
@@ -103,14 +110,50 @@ function toAtomicAmount(value: string, decimal: number): string {
   return parsed.mul(new Decimal(10).pow(decimal)).toFixed(0);
 }
 
+/**
+ * One wallet-api read with a timeout and bounded retries. Transport failures,
+ * 5xx and truncated bodies are retried; a 4xx or a provider `code !== 0` is a
+ * contract answer and surfaces immediately.
+ */
 async function fetchJson<T>(url: string): Promise<T> {
-  const freshRequest = freshGetUrlAndInit(url);
-  const response = await fetch(freshRequest.url, freshRequest.init);
-  const json = await response.json() as { code?: number; message?: string; data?: T };
-  if (json.code !== 0 && json.code !== undefined) {
-    throw new Error(json.message || 'API request failed');
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= FT_FETCH_MAX_ATTEMPTS; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), DEFAULT_FT_FETCH_TIMEOUT_MS);
+    try {
+      const freshRequest = freshGetUrlAndInit(url, { signal: controller.signal });
+      const response = await fetch(freshRequest.url, freshRequest.init);
+      if (!response.ok) {
+        // 5xx is transient; 4xx is a contract answer, never retried.
+        throw Object.assign(new Error(`metalet api http ${response.status} for ${url}`), {
+          retryable: response.status >= 500,
+        });
+      }
+      let json: { code?: number; message?: string; data?: T };
+      try {
+        json = await response.json() as { code?: number; message?: string; data?: T };
+      } catch (parseError) {
+        // A body that fails to parse is usually a truncated response.
+        throw Object.assign(
+          parseError instanceof Error ? parseError : new Error(String(parseError)),
+          { retryable: true },
+        );
+      }
+      if (json.code !== 0 && json.code !== undefined) {
+        throw new Error(json.message || 'API request failed');
+      }
+      return (json.data ?? json) as T;
+    } catch (error) {
+      lastError = error;
+      const retryable = (error as { retryable?: boolean })?.retryable === true
+        || isRetryableMvcUpstreamError(error);
+      if (attempt >= FT_FETCH_MAX_ATTEMPTS || !retryable) throw error;
+      await sleep(FT_FETCH_RETRY_DELAY_MS * attempt);
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  return (json.data ?? json) as T;
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'API request failed'));
 }
 
 function getErrorMessage(error: unknown): string {
