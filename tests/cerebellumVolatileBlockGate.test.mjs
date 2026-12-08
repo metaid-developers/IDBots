@@ -204,7 +204,10 @@ test('gate: a hanging endpoint is aborted at the deadline', async () => {
 // ---------------------------------------------------------------------------
 
 const REMOTE_BLOCK_TEXT = '<available_remote_services>\n  svc-x: on-chain demo service\n</available_remote_services>';
-const BROWSER_BLOCK_TEXT = '<browserTabs>\n  tab-a: docs\n</browserTabs>';
+// 2026-11-24 browser_tabs pull-tool ruling (930df9aae): live Bot Browser tab
+// state no longer rides the per-turn volatile tail at all — the model pulls it
+// on demand via the `browser_tabs` tool, so there is no browser block to gate
+// and no `getBrowserContextPrompt` runner option anymore.
 
 function createGateHarness({ gate, includeMemoryPromptBlocks = true }) {
   const gateCalls = [];
@@ -256,7 +259,6 @@ function createGateHarness({ gate, includeMemoryPromptBlocks = true }) {
   };
   const runner = new CoworkRunner(store, {
     getRemoteServicesPrompt: () => REMOTE_BLOCK_TEXT,
-    getBrowserContextPrompt: async () => BROWSER_BLOCK_TEXT,
     // Merged turn-decision bundle (mock of the main.ts caller): only the
     // gate verdicts matter here; every other decision degrades to null.
     cerebellumTurnDecisions: gate
@@ -298,7 +300,7 @@ test('runner: a false verdict drops that block while ungated blocks stay', async
   assert.equal(gateCalls.length, 1);
   assert.equal(gateCalls[0].currentUserText, GATE_QUERY);
   assert.ok(!output.includes(REMOTE_BLOCK_TEXT), 'gated-out block must not ride the tail');
-  assert.ok(output.includes(BROWSER_BLOCK_TEXT), 'browser is not gateable and always rides when present');
+  assert.ok(output.includes('<channel_capabilities '), 'non-gateable tail blocks stay despite a false verdict');
 });
 
 test('runner: a null gate reproduces the no-gate output byte-for-byte', async () => {
@@ -329,11 +331,11 @@ test('runner: a throwing gate falls back silently', async () => {
 
 test('runner: verdicts for ungated keys are ignored (immunity lock)', async () => {
   const { buildVolatile } = createGateHarness({
-    gate: () => ({ browser: false, memory: false, 'remote-services': false, goal: false }),
+    gate: () => ({ browser: false, memory: false, goal: false }),
   });
   const output = await buildVolatile(GATE_QUERY);
-  assert.ok(output.includes(BROWSER_BLOCK_TEXT), 'browser is not in the gateable set — false cannot drop it');
-  assert.ok(!output.includes(REMOTE_BLOCK_TEXT));
+  assert.ok(output.includes(REMOTE_BLOCK_TEXT), 'a verdict for a non-gateable key cannot drop any gateable block');
+  assert.ok(output.includes('<channel_capabilities '), 'non-gateable tail blocks stay despite false verdicts');
 });
 
 test('runner: a partial verdict map fails open per block', async () => {
