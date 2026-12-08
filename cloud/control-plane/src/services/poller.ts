@@ -11,6 +11,7 @@ import { recoverTenant } from './recovery.js';
 import {
   DEFAULT_TIMEOUTS,
   nextStatus,
+  recoverTimedOutFailure,
   type TenantStatus,
   type Timeouts,
 } from './statusMachine.js';
@@ -135,7 +136,9 @@ export class TenantPoller {
     }
     const rows = this.app.db
       .prepare(
-        "SELECT * FROM tenants WHERE status IN ('booting', 'onboarding', 'ready', 'degraded')",
+        `SELECT * FROM tenants
+         WHERE status IN ('booting', 'onboarding', 'ready', 'degraded')
+            OR (status = 'failed' AND last_error LIKE 'timed out after%')`,
       )
       .all() as TenantRow[];
     const activeIds = new Set(rows.map((row) => row.id));
@@ -246,19 +249,33 @@ export class TenantPoller {
   private async probeAndApply(row: TenantRow, now: number): Promise<void> {
     const { probe, startedAtMs } = await probeTenant(this.app, row, this.probeTimeoutMs);
     const firstBoot = row.app_version === null;
-    const transition = nextStatus(
-      row.status as TenantStatus,
-      probe,
-      { now, startedAtMs, firstBoot },
-      this.timeouts,
-    );
+    const transition =
+      row.status === 'failed'
+        ? recoverTimedOutFailure(row.last_error, probe) ?? {
+            to: 'failed' as const,
+            phase: row.phase,
+            lastError: row.last_error,
+            appVersion: row.app_version,
+            contractVersion: row.contract_version,
+            alert: null,
+          }
+        : nextStatus(
+            row.status as TenantStatus,
+            probe,
+            { now, startedAtMs, firstBoot },
+            this.timeouts,
+          );
+    const persistedTransition =
+      row.app_version === null && transition.to !== 'ready' && transition.to !== 'degraded'
+        ? { ...transition, appVersion: null }
+        : transition;
 
     const changed =
-      transition.to !== row.status ||
-      transition.phase !== row.phase ||
-      transition.lastError !== row.last_error ||
-      transition.appVersion !== row.app_version ||
-      transition.contractVersion !== row.contract_version;
+      persistedTransition.to !== row.status ||
+      persistedTransition.phase !== row.phase ||
+      persistedTransition.lastError !== row.last_error ||
+      persistedTransition.appVersion !== row.app_version ||
+      persistedTransition.contractVersion !== row.contract_version;
     if (changed) {
       // REQ-B-20: observe the provisioning duration exactly once — when the
       // container that just became ready was started with the tenant's
@@ -281,11 +298,11 @@ export class TenantPoller {
            WHERE id = ?`,
         )
         .run(
-          transition.to,
-          transition.phase,
-          transition.lastError,
-          transition.appVersion,
-          transition.contractVersion,
+          persistedTransition.to,
+          persistedTransition.phase,
+          persistedTransition.lastError,
+          persistedTransition.appVersion,
+          persistedTransition.contractVersion,
           now,
           row.id,
         );
@@ -296,10 +313,21 @@ export class TenantPoller {
           tenant: row.id,
           msg: 'status transition',
           from: row.status,
-          to: transition.to,
-          phase: transition.phase,
+          to: persistedTransition.to,
+          phase: persistedTransition.phase,
         }),
       );
+      if (row.status === 'failed' && persistedTransition.to !== 'failed') {
+        console.log(
+          JSON.stringify({
+            level: 'info',
+            component: 'poller',
+            tenant: row.id,
+            msg: 'recovered timed-out tenant',
+            to: persistedTransition.to,
+          }),
+        );
+      }
     }
     if (transition.alert) {
       await sendAlert(this.app.config, `tenant ${row.id}: ${transition.alert}`);

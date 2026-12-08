@@ -80,6 +80,24 @@ function fail(message: string, appVersion: string | null = null, contractVersion
   return { to: 'failed', phase: null, lastError: message, alert: message, appVersion, contractVersion };
 }
 
+/** Recovery for the one non-terminal failure mode: a first-boot ready timeout that later finishes. */
+export function recoverTimedOutFailure(lastError: string | null, probe: ProbeResult): Transition | null {
+  if (!lastError?.startsWith('timed out after')) {
+    return null;
+  }
+  if (probe.kind !== 'ok' || !probe.ready) {
+    return null;
+  }
+  return {
+    to: probe.phase === 'degraded' ? 'degraded' : 'ready',
+    phase: null,
+    lastError: null,
+    appVersion: probe.appVersion,
+    contractVersion: probe.contractVersion,
+    alert: null,
+  };
+}
+
 export interface ClockInfo {
   now: number;
   /** Container StartedAt (ms); null when unknown. */

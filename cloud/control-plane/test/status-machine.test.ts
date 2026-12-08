@@ -11,7 +11,7 @@ import {
   type TestApp,
 } from './helpers.js';
 import { DockerClient } from '../src/docker/client.js';
-import { nextStatus, type ProbeResult } from '../src/services/statusMachine.js';
+import { nextStatus, recoverTimedOutFailure, type ProbeResult } from '../src/services/statusMachine.js';
 import { TenantPoller } from '../src/services/poller.js';
 
 const T = { healthyMs: 60_000, readyFirstMs: 300_000, readyRestartMs: 90_000 };
@@ -113,6 +113,19 @@ describe('status machine transitions (pure)', () => {
       assert.equal(t.to, status);
       assert.equal(t.alert, null);
     }
+  });
+
+  test('timed-out failed tenants recover only from a ready probe', () => {
+    const timeoutError = 'timed out after 90000 ms waiting for the tenant to become ready (phase bootstrapping)';
+    const ready = recoverTimedOutFailure(timeoutError, okProbe({ ready: true, phase: 'ready', appVersion: '0.12.1', contractVersion: '1.0.1' }));
+    assert.equal(ready?.to, 'ready');
+    assert.equal(ready?.lastError, null);
+    assert.equal(ready?.appVersion, '0.12.1');
+    const degraded = recoverTimedOutFailure(timeoutError, okProbe({ ready: true, phase: 'degraded' }));
+    assert.equal(degraded?.to, 'degraded');
+    assert.equal(recoverTimedOutFailure(timeoutError, okProbe({ ready: false, phase: 'bootstrapping' })), null);
+    assert.equal(recoverTimedOutFailure('container exited (code 1)', okProbe({ ready: true, phase: 'ready' })), null);
+    assert.equal(recoverTimedOutFailure(timeoutError, { kind: 'probe-error', message: 'conn refused' }), null);
   });
 
   test('probe errors are transient but still respect the budgets', () => {
@@ -219,6 +232,88 @@ describe('status machine against the fake tenant (integration)', () => {
     } finally {
       await poller.stop();
     }
+  });
+
+  test('first-boot onboarding keeps its long budget past the restart timeout', async () => {
+    seedUserAndTenant(db, { userId: 'u_sm_first', phone: '+8613900003101', tenantId: 't_sm_first', status: 'booting', appVersion: null });
+    await startTenantContainer('t_sm_first', {
+      FAKE_TENANT_HEALTH_AFTER_MS: '0',
+      FAKE_TENANT_PHASES: 'bootstrapping:500,ready:0',
+    });
+    const poller = makePoller(db);
+    poller.start();
+    try {
+      await waitFor(async () => {
+        const row = db.prepare("SELECT status, app_version FROM tenants WHERE id = 't_sm_first'").get() as
+          | { status: string; app_version: string | null }
+          | undefined;
+        return row?.status === 'onboarding' && row.app_version === null ? row : null;
+      }, 10_000);
+      await waitFor(async () => {
+        const row = db.prepare("SELECT status, app_version FROM tenants WHERE id = 't_sm_first'").get() as
+          | { status: string; app_version: string | null }
+          | undefined;
+        return row?.status === 'ready' ? row : null;
+      }, 10_000);
+      const row = db.prepare("SELECT status, app_version FROM tenants WHERE id = 't_sm_first'").get() as {
+        status: string;
+        app_version: string | null;
+      };
+      assert.equal(row.status, 'ready');
+      assert.equal(row.app_version, '0.12.0');
+    } finally {
+      await poller.stop();
+    }
+  });
+
+  test('timed-out failed tenants recover when the container is ready; other failures stay terminal', async () => {
+    seedUserAndTenant(db, {
+      userId: 'u_sm_recover',
+      phone: '+8613900003102',
+      tenantId: 't_sm_recover',
+      status: 'failed',
+      appVersion: null,
+    });
+    db.prepare(
+      "UPDATE tenants SET last_error = 'timed out after 90000 ms waiting for the tenant to become ready (phase bootstrapping)' WHERE id = 't_sm_recover'",
+    ).run();
+    await startTenantContainer('t_sm_recover', {
+      FAKE_TENANT_HEALTH_AFTER_MS: '0',
+      FAKE_TENANT_PHASES: 'ready:0',
+    });
+    seedUserAndTenant(db, {
+      userId: 'u_sm_terminal',
+      phone: '+8613900003103',
+      tenantId: 't_sm_terminal',
+      status: 'failed',
+      appVersion: null,
+    });
+    db.prepare(
+      "UPDATE tenants SET last_error = 'container exited (code 1)' WHERE id = 't_sm_terminal'",
+    ).run();
+
+    const poller = makePoller(db);
+    poller.start();
+    try {
+      await waitFor(async () => {
+        const row = db.prepare("SELECT status FROM tenants WHERE id = 't_sm_recover'").get() as { status: string } | undefined;
+        return row?.status === 'ready' ? row : null;
+      }, 10_000);
+    } finally {
+      await poller.stop();
+    }
+    const recovered = db.prepare("SELECT status, phase, last_error, app_version FROM tenants WHERE id = 't_sm_recover'").get() as {
+      status: string;
+      phase: string | null;
+      last_error: string | null;
+      app_version: string | null;
+    };
+    assert.equal(recovered.status, 'ready');
+    assert.equal(recovered.phase, null);
+    assert.equal(recovered.last_error, null);
+    assert.equal(recovered.app_version, '0.12.0');
+    const terminal = db.prepare("SELECT status FROM tenants WHERE id = 't_sm_terminal'").get() as { status: string };
+    assert.equal(terminal.status, 'failed');
   });
 
   test('a tenant walking a degraded script lands on degraded with versions persisted', async () => {
