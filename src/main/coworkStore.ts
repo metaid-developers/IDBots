@@ -21,6 +21,7 @@ import { mergeTradeBadge, scanMessageTradeBadge } from './libs/tradeBadge';
 import { stripLoneSurrogates, truncateUtf16Units } from './libs/llmSafeText';
 import type { RecentSessionPulseEntry } from './libs/recentSessionsPrompt';
 import { recordChainBackupTombstones } from './libs/chainBackupTombstones';
+import { parseStudioChapterContentJson } from './libs/studioChapterCard';
 import {
   parseSessionGoal,
   serializeSessionGoal,
@@ -2982,7 +2983,14 @@ export class CoworkStore implements MemoryBackend {
     const chapters = this.listStudioChapters(sessionId)
       .filter((chapter) => chapter.endedAt != null)
       .map((chapter) => {
-        const haystack = `${chapter.title}\n${chapter.summaryMarkdown}`.toLowerCase();
+        const structured = parseStudioChapterContentJson(chapter.contentJson);
+        const haystack = [
+          chapter.title,
+          chapter.summaryMarkdown,
+          ...structured.decisions,
+          ...structured.artifacts,
+          ...structured.openLoops,
+        ].join('\n').toLowerCase();
         const matched = terms.reduce((count, term) => count + (haystack.includes(term) ? 1 : 0), 0);
         return { chapter, matched };
       })

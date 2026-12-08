@@ -62,6 +62,14 @@ export interface StudioChapterAutoCloseInput {
   usage: { usedTokens: number; contextWindow: number; isRealUsage: boolean } | null;
   /** A task completed to done in this conversation since the last evaluation. */
   pendingTaskBoundary: boolean;
+  /**
+   * True when DSH kernel auto-compacted the session mid-turn or during an idle
+   * kernel wake without a Studio chapter close having initiated it. In that
+   * state the JSONL working set has ALREADY compacted, so we must synthesize a
+   * durable Studio chapter card from SQLite and advance the chapter boundary
+   * (without firing a second manual compaction).
+   */
+  pendingKernelCompaction?: boolean;
   /** Substantive user/assistant messages in the ACTIVE chapter so far. */
   chapterMessageCount: number;
   /** Epoch ms of this session's last AUTO chapter close, or null. */
@@ -71,16 +79,27 @@ export interface StudioChapterAutoCloseInput {
 
 export type StudioChapterAutoCloseDecision =
   | { reason: 'task_boundary' }
+  | { reason: 'compaction' }
   | { reason: 'budget'; usedTokens: number; threshold: number }
   | null;
 
 /**
- * The turn-end verdict. Task boundary wins over budget when both fire (the
- * close reason names the sharper boundary); a boundary on an insubstantial
- * chapter falls through to the budget check instead of forcing a compaction.
+ * The turn-end verdict.
+ * 1. Kernel compaction sync runs even inside the rate-limit window because DSH
+ *    already compacted the underlying transcript — writing the chapter card
+ *    preserves continuity without triggering another compaction.
+ * 2. Task boundary wins over budget when both fire (the close reason names the
+ *    sharper boundary); a boundary on an insubstantial chapter falls through to
+ *    the budget check instead of forcing a compaction.
  */
 export function resolveStudioChapterAutoClose(input: StudioChapterAutoCloseInput): StudioChapterAutoCloseDecision {
   if (!input.isStudioOwnerSession) return null;
+  if (input.pendingKernelCompaction && input.chapterMessageCount >= 2) {
+    if (input.pendingTaskBoundary && input.chapterMessageCount >= STUDIO_TASK_BOUNDARY_MIN_MESSAGES) {
+      return { reason: 'task_boundary' };
+    }
+    return { reason: 'compaction' };
+  }
   if (input.lastAutoCloseAt != null && input.now - input.lastAutoCloseAt < STUDIO_CHAPTER_AUTOCLOSE_MIN_INTERVAL_MS) {
     return null;
   }

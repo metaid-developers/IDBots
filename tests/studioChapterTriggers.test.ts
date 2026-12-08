@@ -179,3 +179,67 @@ test('DSH turn settlement and kernel idle edges re-evaluate Studio auto-chapteri
     'DSH kernel idle transition also triggers maybeAutoCloseStudioChapter when idle',
   );
 });
+
+test('pendingKernelCompaction forces a chapter-card sync even inside the cooldown interval', () => {
+  const recentClose = baseInput.now - 60_000;
+  const syncDecision = resolveStudioChapterAutoClose({
+    ...baseInput,
+    lastAutoCloseAt: recentClose,
+    pendingKernelCompaction: true,
+    chapterMessageCount: 3,
+    usage: { usedTokens: 45_000, contextWindow: 1_048_576, isRealUsage: true },
+  });
+  assert.deepEqual(syncDecision, { reason: 'compaction' });
+
+  const syncWithTaskBoundary = resolveStudioChapterAutoClose({
+    ...baseInput,
+    lastAutoCloseAt: recentClose,
+    pendingKernelCompaction: true,
+    pendingTaskBoundary: true,
+    chapterMessageCount: STUDIO_TASK_BOUNDARY_MIN_MESSAGES,
+    usage: { usedTokens: 45_000, contextWindow: 1_048_576, isRealUsage: true },
+  });
+  assert.deepEqual(syncWithTaskBoundary, { reason: 'task_boundary' });
+
+  const emptyAfterCompaction = resolveStudioChapterAutoClose({
+    ...baseInput,
+    lastAutoCloseAt: recentClose,
+    pendingKernelCompaction: true,
+    chapterMessageCount: 1,
+  });
+  assert.equal(emptyAfterCompaction, null);
+});
+
+test('idle DSH compaction sync, rejected-close rollback, and origin-session task boundaries are wired', () => {
+  const idleMsgStart = runnerSource.indexOf('onIdleSessionMessage: (coworkSessionId, message) => {');
+  assert.ok(idleMsgStart > 0, 'onIdleSessionMessage exists');
+  const idleMsgBody = runnerSource.slice(idleMsgStart, idleMsgStart + 420);
+  assert.ok(
+    idleMsgBody.includes('this.noteDshCompactionMessage(coworkSessionId'),
+    'idle/kernel-initiated DSH compaction invalidates volatileDedupBySessionId and flags Studio compaction sync',
+  );
+
+  const evaluateStart = runnerSource.indexOf('private maybeAutoCloseStudioChapter(');
+  const evaluateBody = runnerSource.slice(evaluateStart, runnerSource.indexOf('async closeSessionChapter(', evaluateStart));
+  assert.ok(
+    evaluateBody.includes('if (!res.success)') && evaluateBody.includes('this.pendingStudioTaskBoundaryBySession.add(sessionId)'),
+    'rejected close rolls back the rate-limit stamp and restores pendingStudioTaskBoundaryBySession',
+  );
+
+  const closeStart = runnerSource.indexOf('async closeSessionChapter(');
+  const closeBody = runnerSource.slice(closeStart, closeStart + 5200);
+  assert.ok(
+    closeBody.includes('kernelAlreadyCompacted') && closeBody.includes('tokenWatermark:'),
+    'closeSessionChapter records tokenWatermark and skips duplicate manual compaction when kernel already compacted',
+  );
+
+  assert.ok(
+    runnerSource.includes('if (accepted.taskAutoCompleted)') && runnerSource.includes('this.noteStudioTaskBoundary('),
+    'twin_task_accept auto-completion triggers noteStudioTaskBoundary',
+  );
+  assert.ok(
+    mainSource.includes('resolveTaskOriginSession:')
+      && mainSource.includes("getCoworkRunner().noteStudioTaskBoundary('', input.taskId)"),
+    'main.ts wires origin-session resolution and owner IPC task completion hooks',
+  );
+});

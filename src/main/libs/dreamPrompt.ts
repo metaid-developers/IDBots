@@ -796,6 +796,15 @@ export function buildDreamPrompt(input: {
         const reason = card.closeReason === 'task_boundary' ? '任务交付' : card.closeReason === 'budget' ? '上下文预算' : '手动';
         const summary = truncateText(card.summary.replace(/\s+/g, ' ').trim(), 240);
         ledgerLines.push(`- #${card.chapterIndex}「${truncateText(title, 80)}」(${reason}) 摘要:${summary}`);
+        if (card.decisions && card.decisions.length > 0) {
+          ledgerLines.push(`  决策: ${card.decisions.slice(0, 6).map((item) => truncateText(item, 120)).join('；')}`);
+        }
+        if (card.artifacts && card.artifacts.length > 0) {
+          ledgerLines.push(`  产物: ${card.artifacts.slice(0, 6).map((item) => truncateText(item, 120)).join('；')}`);
+        }
+        if (card.openLoops && card.openLoops.length > 0) {
+          ledgerLines.push(`  未了事项(open loops): ${card.openLoops.slice(0, 6).map((item) => truncateText(item, 120)).join('；')}`);
+        }
       }
       ledgerLines.push('请把章节卡中的决策并入 standing_rulings 候选、未了事项(open loops)并入 active_workstreams——它们是章节收拢时显式提炼的,优先级高于对话原文的粗摘要。');
     }

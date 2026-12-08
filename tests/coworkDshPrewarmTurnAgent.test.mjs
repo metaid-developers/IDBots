@@ -437,3 +437,155 @@ test('intent prewarm never throws and never spawns a hub without a resolvable ro
   await runner.prewarmSessionTurnSlot({ sessionId: 'missing-session' })
   assert.equal(runner.dshTurnHub, null)
 })
+
+test('computeDshAgentSurfaceSignature covers prompt sections and hostTools without reasoningEffort churn', () => {
+  const { computeDshAgentSurfaceSignature } = loaded.coworkDshTurn
+  const base = {
+    sections: [
+      { name: 'idbots:base', order: 0, text: 'Twin roster: [Worker A]', interpolate: false },
+      { name: 'idbots:tool-use', order: 150, text: 'Use tools.' },
+    ],
+    hostTools: [{ name: 'twin_delegate', description: 'Delegate', parameters: { type: 'object' } }],
+  }
+  const sameDifferentEffort = {
+    ...base,
+    reasoningEffort: 'high',
+  }
+  assert.equal(
+    computeDshAgentSurfaceSignature(base),
+    computeDshAgentSurfaceSignature(sameDifferentEffort),
+    'per-turn reasoningEffort changes must not invalidate the agent surface signature',
+  )
+
+  const updatedRoster = {
+    ...base,
+    sections: [
+      { name: 'idbots:base', order: 0, text: 'Twin roster: [Worker A, Worker B]', interpolate: false },
+      { name: 'idbots:tool-use', order: 150, text: 'Use tools.' },
+    ],
+  }
+  assert.notEqual(
+    computeDshAgentSurfaceSignature(base),
+    computeDshAgentSurfaceSignature(updatedRoster),
+    'hiring/editing a local Worker or persona changes sections and must update the signature',
+  )
+
+  const addedGoal = {
+    ...base,
+    sections: [
+      ...base.sections,
+      { name: 'idbots:goal', order: 10, text: 'Active goal: launch v2', interpolate: false },
+    ],
+  }
+  assert.notEqual(
+    computeDshAgentSurfaceSignature(base),
+    computeDshAgentSurfaceSignature(addedGoal),
+    'activating or clearing /goal changes sections and must update the signature',
+  )
+})
+
+test('section changes (Worker roster / persona / goal) hot-refresh the live DSH agent once while preserving JSONL history', {
+  skip: runtimeReady ? false : 'dsh-runtime node_modules not installed',
+}, async () => {
+  const { DshTurnHub } = loaded.coworkDshTurn
+  const { startMockServer } = await import(path.join(runtimeDir, 'test', 'fixtures', 'mock-openai.mjs'))
+  const { server, seen } = await startMockServer(48835)
+  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-dsh-section-refresh-'))
+  const workspace = { cwd: sessionRoot }
+  const logs = []
+  const hub = new DshTurnHub({
+    runtimeDir,
+    sessionRoot,
+    log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
+  })
+  const provider = {
+    key: 'mockgw', apiFormat: 'openai', baseUrl: 'http://127.0.0.1:48835/v1',
+    apiKey: 'sk-a', model: 'mock-1',
+  }
+  const sectionsV1 = [
+    { name: 'idbots:base', order: 0, text: 'You are Twin. Local roster: [Worker Alpha].', interpolate: false },
+    { name: 'idbots:tool-use', order: 150, text: 'Use your tools when they help.' },
+  ]
+  const sectionsV2 = [
+    { name: 'idbots:base', order: 0, text: 'You are Twin. Local roster: [Worker Alpha, Worker Beta].', interpolate: false },
+    { name: 'idbots:goal', order: 10, text: 'Active goal: ship Studio Continuity.', interpolate: false },
+    { name: 'idbots:tool-use', order: 150, text: 'Use your tools when they help.' },
+  ]
+
+  try {
+    // Turn 1: initial roster [Worker Alpha]
+    const out1 = await hub.runTurn({
+      sessionId: 'cowork-roster-refresh',
+      dshSessionId: 'cw-roster-refresh',
+      prompt: 'Turn one with Worker Alpha',
+      provider,
+      workspace,
+      sections: sectionsV1,
+      callbacks: callbacks(),
+    })
+    assert.notEqual(out1.kind, 'error')
+    assert.equal(logs.filter((l) => l.message === 'dshTurnHub.agentSurfaceChanged').length, 0)
+
+    // Turn 2: unchanged sections -> zero dispose, live-agent fast path reused
+    const out2 = await hub.runTurn({
+      sessionId: 'cowork-roster-refresh',
+      dshSessionId: 'cw-roster-refresh',
+      prompt: 'Turn two unchanged roster',
+      provider,
+      workspace,
+      sections: sectionsV1,
+      callbacks: callbacks(),
+    })
+    assert.notEqual(out2.kind, 'error')
+    assert.equal(
+      logs.filter((l) => l.message === 'dshTurnHub.agentSurfaceChanged').length,
+      0,
+      'unchanged sections must not dispose or recreate the live agent',
+    )
+
+    // Turn 3: Owner hires Worker Beta + sets /goal, AND prewarmTurnAgent overlaps runTurn!
+    const prewarmPromise = hub.prewarmTurnAgent({
+      sessionId: 'cowork-roster-refresh',
+      dshSessionId: 'cw-roster-refresh',
+      provider,
+      sections: sectionsV2,
+      workspace,
+    })
+    const out3 = await hub.runTurn({
+      sessionId: 'cowork-roster-refresh',
+      dshSessionId: 'cw-roster-refresh',
+      prompt: 'Turn three after hiring Worker Beta',
+      provider,
+      workspace,
+      sections: sectionsV2,
+      callbacks: callbacks(),
+    })
+    await prewarmPromise
+    assert.notEqual(out3.kind, 'error')
+    assert.equal(
+      logs.filter((l) => l.message === 'dshTurnHub.agentSurfaceChanged').length,
+      1,
+      'concurrent prewarmTurnAgent + runTurn must dispose & recreate the agent exactly once',
+    )
+
+    const chatReqs = seen.filter((r) => Array.isArray(r.body?.messages))
+    assert.ok(chatReqs.length >= 3, `expected >=3 LLM requests, got ${chatReqs.length}`)
+    const lastReqJson = JSON.stringify(chatReqs[chatReqs.length - 1].body.messages)
+    assert.ok(
+      lastReqJson.includes('Worker Beta'),
+      'the recreated DSH agent must send the newly hired Worker Beta in the system prompt',
+    )
+    assert.ok(
+      lastReqJson.includes('ship Studio Continuity'),
+      'the recreated DSH agent must send the newly added /goal section',
+    )
+    assert.ok(
+      lastReqJson.includes('Turn one with Worker Alpha') && lastReqJson.includes('Turn two unchanged roster'),
+      'recreating the in-memory agent must preserve the full prior JSONL conversation history',
+    )
+  } finally {
+    await hub.close().catch(() => undefined)
+    server.close()
+    fs.rmSync(sessionRoot, { recursive: true, force: true })
+  }
+})

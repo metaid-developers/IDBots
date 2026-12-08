@@ -8685,6 +8685,13 @@ const getCoworkRunner = () => {
       twinTaskStatus: (sessionId, taskId) => getTwinOrchestrationService().getTaskStatus(sessionId, taskId),
       twinTaskAccept: (sessionId, input) => getTwinOrchestrationService().acceptStep(sessionId, input),
       twinTaskCancel: (sessionId, taskId) => getTwinOrchestrationService().cancelTask(sessionId, taskId),
+      resolveTaskOriginSession: (taskId) => {
+        try {
+          return getLongTermTaskStore().getTask(taskId)?.originSessionId ?? null;
+        } catch {
+          return null;
+        }
+      },
       twinTaskReassign: async (sessionId, input) => {
         const res = await getTwinOrchestrationService().reassignLocalWorker(sessionId, {
           stepId: String(input.stepId ?? ''),
@@ -20110,7 +20117,14 @@ if (!gotTheLock) {
   }) => {
     try {
       const result = getLongTermTaskStore().completeTask(input?.taskId, 'owner', { note: input?.note, evidence: input?.evidence });
-      if (result.ok) broadcastLongTermTaskUpdate([input.taskId], 'stage_completed');
+      if (result.ok) {
+        broadcastLongTermTaskUpdate([input.taskId], 'stage_completed');
+        try {
+          getCoworkRunner().noteStudioTaskBoundary('', input.taskId);
+        } catch {
+          // Best-effort Studio chapter boundary notification.
+        }
+      }
       return result;
     } catch (error) {
       return { ok: false, code: 'VALIDATION', error: error instanceof Error ? error.message : 'Failed to complete the task' };
@@ -20121,7 +20135,17 @@ if (!gotTheLock) {
     try {
       const store = getLongTermTaskStore();
       const result = store.skipSubtask(input?.subtaskId, 'owner', input?.reason ?? '');
-      if (result.ok) broadcastLongTermTaskUpdate([result.value?.taskId ?? ''], 'subtask_skipped');
+      if (result.ok) {
+        const taskId = result.value?.taskId ?? '';
+        broadcastLongTermTaskUpdate([taskId], 'subtask_skipped');
+        if (taskId && store.getTask(taskId)?.stage === 'done') {
+          try {
+            getCoworkRunner().noteStudioTaskBoundary('', taskId);
+          } catch {
+            // Best-effort Studio chapter boundary notification.
+          }
+        }
+      }
       return result;
     } catch (error) {
       return { ok: false, code: 'VALIDATION', error: error instanceof Error ? error.message : 'Failed to skip the sub-project' };
@@ -20164,7 +20188,17 @@ if (!gotTheLock) {
     try {
       const store = getLongTermTaskStore();
       const result = store.acceptSubtask(input?.subtaskId, 'owner', input?.note ?? '');
-      if (result.ok) broadcastLongTermTaskUpdate([result.value?.taskId ?? ''], 'subtask_accepted');
+      if (result.ok) {
+        const taskId = result.value?.taskId ?? '';
+        broadcastLongTermTaskUpdate([taskId], 'subtask_accepted');
+        if (taskId && store.getTask(taskId)?.stage === 'done') {
+          try {
+            getCoworkRunner().noteStudioTaskBoundary('', taskId);
+          } catch {
+            // Best-effort Studio chapter boundary notification.
+          }
+        }
+      }
       return result;
     } catch (error) {
       return { ok: false, code: 'VALIDATION', error: error instanceof Error ? error.message : 'Failed to accept the sub-project' };
