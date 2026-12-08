@@ -336,6 +336,14 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
     }, targetOrigin);
   }
 
+  function postRuntimeError(message) {
+    window.parent.postMessage({
+      source: BRIDGE_SOURCE,
+      type: 'browser-runtime-error',
+      message: String(message || 'Browser runtime failed.')
+    }, targetOrigin);
+  }
+
   function runtimeApisReady() {
     return typeof globalThis.navigateTo === 'function'
       && typeof globalThis.selectUsingIdentity === 'function'
@@ -377,6 +385,7 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
       if (loadSeq === runtimeLoadSeq) {
         runtimeReady = false;
         runtimeReadyPromise = null;
+        postRuntimeError(error && error.message ? error.message : String(error));
       }
       throw error;
     });
