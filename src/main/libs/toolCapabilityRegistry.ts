@@ -152,6 +152,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'studio_decision_list',
     'studio_decision_resolve',
     'studio_decision_defer',
+    'studio_inbox_list',
     'studio_presence_mark',
     'studio_task_focus',
     'twin_stamp_publish',

@@ -833,8 +833,8 @@ export function liveStageSpeechCopy(markdown: string): { headline: string; capti
 /** Strip markdown to plain prose for stage display (no raw syntax on the projector). */
 export function markdownToPlainText(markdown: string): string {
   return String(markdown ?? '')
-    .replace(/<(?:studio_proactive_briefing|studio_back_office_supervision|active_studio_briefing|studio_queue_awareness)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|active_studio_briefing|studio_queue_awareness)>/gi, ' ')
-    .replace(/<\/?(?:studio|active_studio|cross_session_message|worker_report)[a-z0-9_]*[^>]*>/gi, ' ')
+    .replace(/<(?:studio_proactive_briefing|studio_back_office_supervision|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness)>/gi, ' ')
+    .replace(/<\/?(?:studio|active_studio|active_followup|followup_queue|cross_session_message|worker_report)[a-z0-9_]*[^>]*>/gi, ' ')
     .replace(/```[\s\S]*?(?:```|$)/g, ' ')
     .replace(/`([^`\n]*)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

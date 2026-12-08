@@ -386,6 +386,7 @@ export class ProactiveFollowUpStore {
           `SELECT * FROM proactive_follow_ups
             WHERE twin_metabot_id = ? AND status IN ('presenting', 'queued')
             ORDER BY CASE WHEN status = 'presenting' THEN 0 ELSE 1 END ASC,
+                     CASE WHEN tier = 'inform' THEN 1 ELSE 0 END ASC,
                      priority ASC,
                      created_at ASC`,
           [twinMetabotId],
@@ -394,6 +395,7 @@ export class ProactiveFollowUpStore {
           `SELECT * FROM proactive_follow_ups
             WHERE status IN ('presenting', 'queued')
             ORDER BY CASE WHEN status = 'presenting' THEN 0 ELSE 1 END ASC,
+                     CASE WHEN tier = 'inform' THEN 1 ELSE 0 END ASC,
                      priority ASC,
                      created_at ASC`,
         );
@@ -406,7 +408,9 @@ export class ProactiveFollowUpStore {
         WHERE twin_metabot_id = ?
           AND status = 'queued'
           AND reporting_granularity = 'immediate'
-        ORDER BY priority ASC, created_at ASC`,
+        ORDER BY CASE WHEN tier = 'inform' THEN 1 ELSE 0 END ASC,
+                 priority ASC,
+                 created_at ASC`,
       [twinMetabotId],
     );
     return rows.map((row) => this.mapRow(row));
@@ -712,7 +716,9 @@ export class ProactiveFollowUpStore {
         WHERE twin_metabot_id = ?
           AND status = 'queued'
           AND reporting_granularity = 'immediate'
-        ORDER BY priority ASC, created_at ASC
+        ORDER BY CASE WHEN tier = 'inform' THEN 1 ELSE 0 END ASC,
+                 priority ASC,
+                 created_at ASC
         LIMIT 1`,
       [twinMetabotId],
     );
@@ -758,7 +764,7 @@ export class ProactiveFollowUpStore {
       const maxQueued = typeof rawMax === 'number' && Number.isFinite(rawMax)
         ? rawMax
         : target.priority;
-      nextPriority = Math.max(target.priority, maxQueued) + 1;
+      nextPriority = Math.max(DEFAULT_PRIORITY_BY_TIER[target.tier], target.priority, maxQueued) + 1;
     } else {
       nextPriority = Math.min(0, target.priority - 1);
     }

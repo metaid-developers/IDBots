@@ -9493,6 +9493,12 @@ const getCoworkRunner = () => {
           if (!twin) return [];
           return getStudioDecisionQueueStore().listOpen(twin.id);
         },
+        listInbox: (_sid, options) => {
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          return getStudioChiefOfStaffService().listUnifiedInbox(twin?.id ?? null, {
+            limit: options?.limit,
+          });
+        },
         resolveDecision: (sid, queueItemId, resolutionNote) => {
           const resolved = getStudioDecisionQueueStore().resolve(queueItemId, resolutionNote);
           if (!resolved) return { ok: false, error: 'QUEUE_ITEM_NOT_FOUND' };

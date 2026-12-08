@@ -38,6 +38,39 @@ export interface StudioResolvedLinkedTaskSummary {
   reminder?: string;
 }
 
+export interface StudioUnifiedInboxToolItem {
+  source: 'decision' | 'followup';
+  id: string;
+  status: 'presenting' | 'queued';
+  priority: number;
+  kindOrTier: string;
+  sourceDomain?: string;
+  title: string;
+  summaryOrQuestion: string;
+  recommendation?: string | null;
+  actorLabel?: string | null;
+  resolveToolHint: string;
+  longtermTaskId?: string | null;
+  orchestrationTaskId?: string | null;
+  sourceSessionId?: string | null;
+  workerSessionId?: string | null;
+  reportHtmlPath?: string | null;
+  createdAt: string;
+}
+
+export interface StudioUnifiedInboxToolSnapshot {
+  presenting: StudioUnifiedInboxToolItem | null;
+  queued: StudioUnifiedInboxToolItem[];
+  counts: {
+    presenting: number;
+    queued: number;
+    decisions: number;
+    followUps: number;
+    actionableFollowUps: number;
+    informFollowUps: number;
+  };
+}
+
 export interface StudioChiefOfStaffToolsControl {
   isTwinSession(sessionId: string): boolean;
   resolveTwinMetabotId(sessionId: string): number | null;
@@ -46,6 +79,10 @@ export interface StudioChiefOfStaffToolsControl {
     input: Omit<EnqueueStudioDecisionInput, 'twinMetabotId'>,
   ): { ok: true; item: StudioDecisionQueueItem; reused: boolean } | { ok: false; error: string };
   listOpenDecisions(sessionId: string): StudioDecisionQueueItem[];
+  listInbox?(
+    sessionId: string,
+    options?: { limit?: number },
+  ): StudioUnifiedInboxToolSnapshot;
   resolveDecision(
     sessionId: string,
     queueItemId: string,
@@ -171,7 +208,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const listTool = tool(
     'studio_decision_list',
-    'List open items in the Studio Owner Decision Queue (`presenting` + `queued`). Twin Bot only. Call when the owner asks what awaits their decision/acceptance, or before enqueuing to check existing pending briefings.',
+    'List open items in the Studio Owner Decision Queue (`presenting` + `queued`). Twin Bot only. Call when checking task-specific decision/acceptance cards before enqueuing; for the full cross-queue Studio inbox (Decisions + Proactive Follow-Ups together), prefer `studio_inbox_list`.',
     {},
     async () => {
       const items = control.listOpenDecisions(sessionId);
@@ -190,6 +227,55 @@ export function buildStudioChiefOfStaffAgentTools(params: {
           reportHtmlPath: item.reportHtmlPath,
           createdAt: item.createdAt,
         })),
+      }, null, 2));
+    },
+  );
+
+  const inboxListTool = tool(
+    'studio_inbox_list',
+    'Inspect the unified Studio Chief-of-Staff Inbox across BOTH the Owner Decision Queue (`studio_decision_*`) and Proactive Follow-Up Queue (`followup_*`: A2A chats, scheduled task alerts, autonomous runs, group collaborations, commerce). Twin Bot only. Returns the single active `presenting` item (at most 1 across both queues) plus priority-ordered `queued` items with exact resolution tool hints.',
+    {
+      limit: z.number().int().min(1).max(50).optional().describe('Maximum queued items to return (default 20).'),
+    },
+    async (args) => {
+      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(50, Math.trunc(args.limit))) : 20;
+      if (control.listInbox) {
+        const snapshot = control.listInbox(sessionId, { limit });
+        return textResult(JSON.stringify({
+          ok: true,
+          ...snapshot,
+        }, null, 2));
+      }
+      const decisions = control.listOpenDecisions(sessionId);
+      const mapped: StudioUnifiedInboxToolItem[] = decisions.map((item) => ({
+        source: 'decision',
+        id: item.id,
+        status: item.status === 'presenting' ? 'presenting' : 'queued',
+        priority: item.priority,
+        kindOrTier: item.kind,
+        title: item.title,
+        summaryOrQuestion: item.question || item.progressSummary,
+        recommendation: item.recommendation,
+        resolveToolHint: 'studio_decision_resolve',
+        longtermTaskId: item.longtermTaskId,
+        orchestrationTaskId: item.orchestrationTaskId,
+        reportHtmlPath: item.reportHtmlPath,
+        createdAt: item.createdAt,
+      }));
+      const presenting = mapped.find((entry) => entry.status === 'presenting') ?? null;
+      const allQueued = mapped.filter((entry) => entry.status === 'queued');
+      return textResult(JSON.stringify({
+        ok: true,
+        presenting,
+        queued: allQueued.slice(0, limit),
+        counts: {
+          presenting: presenting ? 1 : 0,
+          queued: allQueued.length,
+          decisions: allQueued.length + (presenting ? 1 : 0),
+          followUps: 0,
+          actionableFollowUps: 0,
+          informFollowUps: 0,
+        },
       }, null, 2));
     },
   );
@@ -245,7 +331,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
     },
   );
 
-  const tools: unknown[] = [enqueueTool, listTool, resolveTool, deferTool, presenceTool];
+  const tools: unknown[] = [enqueueTool, listTool, inboxListTool, resolveTool, deferTool, presenceTool];
 
   if (control.focusTask) {
     tools.push(
