@@ -61,6 +61,7 @@ export function hashVolatileSection(text: string): string {
 const RECENT_SESSIONS_REL_AGE_RE = /^(- )\((?:just now|\d+[mhd] ago)\)( IDBots:\/\/)/gm;
 const EXPERIENCE_SUBBLOCK_RE = /<(metabot_self_identity|value_boundaries|work_reviews|recent_daily_summaries|proven_techniques|knowledge|procedures)\b[^>]*>[\s\S]*?<\/\1>(?:\s*<instruction>[\s\S]*?<\/instruction>)?/g;
 const MEMORY_SUBBLOCK_RE = /<(ownerMemories|contactMemories|conversationMemories|ownerOperationalPreferences|botDirectives)\b[^>]*>[\s\S]*?<\/\1>/g;
+const STUDIO_COS_SUBBLOCK_RE = /<(studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox)\b[^>]*>[\s\S]*?<\/\1>/g;
 
 function normalizeHashInput(key: string, text: string): string {
   if (key === 'recent-sessions') {
@@ -128,6 +129,34 @@ export function applyVolatileDedup(
           const prevSubHash = state.hashes.get(subKey);
           state.hashes.set(subKey, subHash);
           if (prevSubHash === subHash) continue;
+          subKept.push(chunk);
+        }
+        if (subKept.length > 0) {
+          kept.push(subKept.join('\n\n'));
+        }
+        continue;
+      }
+    }
+    // Studio Chief-of-Staff sub-block dedup (Slice 4): `<conversation_focus_anchor>`
+    // updates after every assistant reply while `<studio_continuity_brief>` and
+    // `<twin_pending_todos>` stay static across most turns. Deduplicating each
+    // XML sub-block independently avoids re-sending static continuity/todo blocks
+    // on every turn, while keeping active presenting briefings (`active_studio_briefing`,
+    // `active_followup_briefing`) always fresh until resolved or deferred.
+    if (section.key === 'studio-chief-of-staff' && section.alwaysInject !== true) {
+      const matches = [...text.matchAll(STUDIO_COS_SUBBLOCK_RE)];
+      if (matches.length > 0) {
+        const subKept: string[] = [];
+        for (const match of matches) {
+          const tag = match[1];
+          const chunk = match[0].trim();
+          const subKey = `studio-chief-of-staff:${tag}`;
+          const subHash = hashVolatileSection(chunk);
+          const prevSubHash = state.hashes.get(subKey);
+          state.hashes.set(subKey, subHash);
+          const alwaysKeepLiveBriefing =
+            tag === 'active_studio_briefing' || tag === 'active_followup_briefing';
+          if (!alwaysKeepLiveBriefing && prevSubHash === subHash) continue;
           subKept.push(chunk);
         }
         if (subKept.length > 0) {

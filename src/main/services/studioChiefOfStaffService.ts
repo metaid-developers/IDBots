@@ -369,6 +369,190 @@ export interface StudioResolvedTaskRef {
   resolvedAtIso: string;
 }
 
+export interface ConversationFocusAnchorInput {
+  messages?: readonly CoworkMessage[] | null;
+  presentingDecision?: StudioDecisionQueueItem | null;
+  presentingFollowUp?: ProactiveFollowUpItem | null;
+  openWorkers?: readonly StudioSiblingDelegationSummary[];
+  activeSupervision?: ActiveStudioSupervisionEntry | null;
+  focusedTaskId?: string | null;
+  recentDecisionTaskId?: string | null;
+}
+
+const FOCUS_ANCHOR_XML_STRIP_RE =
+  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
+
+function unwrapFocusUserEnvelope(raw: string): string {
+  const text = String(raw ?? '');
+  const openIdx = text.indexOf('<owner_message>');
+  const closeIdx = text.lastIndexOf('</owner_message>');
+  if (openIdx >= 0 && closeIdx > openIdx) {
+    const inner = text.slice(openIdx + '<owner_message>'.length, closeIdx).trim();
+    const blankSplit = inner.split(/\r?\n\r?\n/);
+    if (blankSplit.length >= 2 && blankSplit[0].startsWith('This turn was opened by the human OWNER')) {
+      return blankSplit.slice(1).join('\n\n').trim();
+    }
+    return inner;
+  }
+  return text.replace(FOCUS_ANCHOR_XML_STRIP_RE, ' ').trim();
+}
+
+function extractSalientOptionsOrQuestionLines(rawAssistantText: string): string[] {
+  const cleaned = String(rawAssistantText ?? '')
+    .replace(FOCUS_ANCHOR_XML_STRIP_RE, '')
+    .replace(/```[\s\S]*?```/g, '')
+    .trim();
+  if (!cleaned) return [];
+  const rawLines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*[-*•>]\s*/, '').replace(/\*\*([^*]+)\*\*/g, '$1').trim())
+    .filter(Boolean);
+  const picked: string[] = [];
+  for (const line of rawLines) {
+    if (picked.length >= 4) break;
+    if (
+      /^(?:(?:方案|选项|Option)\s*[A-Da-d1-9一二三四]|[A-Da-d][.、:：)）\s（(]|[1-9][.、)）]\s)/i.test(line)
+      || /[?？]\s*$/.test(line)
+    ) {
+      picked.push(clipSingleLine(line, 110));
+    }
+  }
+  if (picked.length === 0 && rawLines.length > 0) {
+    const tailLine = rawLines[rawLines.length - 1];
+    if (/(?:拍板|确认|验收|选哪个|哪种|哪一版|要不要|是否|定一下|请回复|告诉我|let me know|confirm|your call)/i.test(tailLine)) {
+      picked.push(clipSingleLine(tailLine, 110));
+    }
+  }
+  return picked;
+}
+
+/**
+ * Builds `<conversation_focus_anchor>` summarizing the immediate conversational
+ * foreground of a persistent Studio / Twin owner stream so short, elliptical,
+ * or pronoun/option owner replies ("B", "2", "好", "关", "第二个改深色",
+ * "把刚才那张图换掉") anchor to the exact active briefing, last exchange, or
+ * focused task rather than drifting to historical chapters or queued noise.
+ */
+export function buildConversationFocusAnchorBlock(
+  input: ConversationFocusAnchorInput,
+): string | null {
+  const msgs = Array.isArray(input.messages) ? input.messages : [];
+  let lastAssistantIdx = -1;
+  let lastAssistantRaw = '';
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const msg = msgs[i];
+    if (!msg || msg.type !== 'assistant') continue;
+    const meta = (msg.metadata ?? {}) as Record<string, unknown>;
+    if (meta.isThinking || meta.turnAckReply || meta.waitingReassurance || meta.isDelegationInternal) continue;
+    if (meta.narration === true) continue;
+    const text = String(msg.content ?? '').replace(FOCUS_ANCHOR_XML_STRIP_RE, '').trim();
+    if (!text) continue;
+    lastAssistantIdx = i;
+    lastAssistantRaw = text;
+    break;
+  }
+
+  let priorOwnerText = '';
+  if (lastAssistantIdx > 0) {
+    for (let i = lastAssistantIdx - 1; i >= 0; i -= 1) {
+      const msg = msgs[i];
+      if (!msg || msg.type !== 'user') continue;
+      const meta = (msg.metadata ?? {}) as Record<string, unknown>;
+      if (
+        meta.isDelegationInternal
+        || meta.origin === 'heartbeat'
+        || meta.origin === 'studio_briefing'
+        || meta.origin === 'proactive_followup_briefing'
+        || meta.sourceChannel === 'idbots_cross_session'
+      ) {
+        continue;
+      }
+      const unwrapped = unwrapFocusUserEnvelope(String(msg.content ?? ''));
+      if (!unwrapped || unwrapped.startsWith('<studio_') || unwrapped.startsWith('<cross_session_message')) {
+        continue;
+      }
+      priorOwnerText = unwrapped;
+      break;
+    }
+  }
+
+  const presentingDecision = input.presentingDecision ?? null;
+  const presentingFollowUp = !presentingDecision ? (input.presentingFollowUp ?? null) : null;
+  const openWorkers = input.openWorkers ?? [];
+  const activeSupervision = input.activeSupervision ?? null;
+  const focusedTaskId = (input.focusedTaskId ?? '').trim() || null;
+  const recentDecisionTaskId = (input.recentDecisionTaskId ?? '').trim() || null;
+
+  const hasAnySignal = Boolean(
+    presentingDecision
+    || presentingFollowUp
+    || lastAssistantRaw
+    || focusedTaskId
+    || recentDecisionTaskId
+    || openWorkers.length > 0
+    || activeSupervision,
+  );
+  if (!hasAnySignal) return null;
+
+  const mode = presentingDecision || presentingFollowUp
+    ? 'briefing_ruling'
+    : openWorkers.length > 0 || activeSupervision
+      ? 'worker_steering'
+      : lastAssistantRaw
+        ? 'ongoing_exchange'
+        : 'task_focus';
+
+  const lines: string[] = [`<conversation_focus_anchor mode="${mode}">`];
+  if (presentingDecision) {
+    lines.push(
+      `Active awaiting-ruling briefing: [decision:${presentingDecision.id}] "${clipSingleLine(presentingDecision.title, 80)}" — Question: ${clipSingleLine(presentingDecision.question, 120)}${presentingDecision.recommendation ? ` | Recommended: ${clipSingleLine(presentingDecision.recommendation, 80)}` : ''}`,
+    );
+  } else if (presentingFollowUp) {
+    lines.push(
+      `Active awaiting-ruling briefing: [followup:${presentingFollowUp.id}/${presentingFollowUp.tier}] "${clipSingleLine(presentingFollowUp.title, 80)}" — ${clipSingleLine(presentingFollowUp.question || presentingFollowUp.summary, 120)}${presentingFollowUp.recommendation ? ` | Recommended: ${clipSingleLine(presentingFollowUp.recommendation, 80)}` : ''}`,
+    );
+  }
+
+  if (priorOwnerText) {
+    lines.push(`Previous owner turn: "${clipSingleLine(priorOwnerText, 140)}"`);
+  }
+  if (lastAssistantRaw) {
+    const cleanAssistantSummary = lastAssistantRaw
+      .replace(/```[\s\S]*?```/g, '[card/code]')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    lines.push(`Immediate last Twin reply: "${clipSingleLine(cleanAssistantSummary, 220)}"`);
+    const salientChoices = extractSalientOptionsOrQuestionLines(lastAssistantRaw);
+    if (salientChoices.length > 0) {
+      lines.push('Pending choices / question from last reply:');
+      for (const choice of salientChoices) {
+        lines.push(`  - ${choice}`);
+      }
+    }
+  }
+
+  const taskParts: string[] = [];
+  if (focusedTaskId) taskParts.push(`focusedTaskId=${focusedTaskId}`);
+  if (recentDecisionTaskId && recentDecisionTaskId !== focusedTaskId) {
+    taskParts.push(`recentRulingTaskId=${recentDecisionTaskId}`);
+  }
+  if (openWorkers.length > 0) {
+    taskParts.push(
+      `runningWorkers=${openWorkers.slice(0, 3).map((w) => `${w.workerName}("${clipSingleLine(w.title, 36)}")`).join(', ')}`,
+    );
+  } else if (activeSupervision) {
+    taskParts.push(`verifyingWorker=${activeSupervision.workerName}("${clipSingleLine(activeSupervision.title, 36)}")`);
+  }
+  if (taskParts.length > 0) {
+    lines.push(`Focused task context: ${taskParts.join(' | ')}`);
+  }
+
+  lines.push(
+    'Disambiguation rule: Interpret terse, elliptical, or deictic owner replies ("A", "2", "好", "关", "不用了", "第二个改深色", "把刚才那张换掉", "继续") against (1) any active awaiting-ruling briefing first, (2) the immediate last Twin reply & pending choices above second, and (3) the focused task / running Worker third — never against closed chapters or unrelated <studio_inbox> items unless explicitly named.',
+    '</conversation_focus_anchor>',
+  );
+  return lines.join('\n');
+}
+
 const DREAM_BRIEF_RECONCILIATION_TITLE_MAX_CHARS = 80;
 const DREAM_BRIEF_RECONCILIATION_MAX_ITEMS = 8;
 
@@ -1073,14 +1257,68 @@ export class StudioChiefOfStaffService {
     });
   }
 
+  hasPresentingBriefingForSession(sessionId: string | null | undefined): boolean {
+    const sid = (sessionId ?? '').trim();
+    if (!sid) return false;
+    if (!this.isStudioOwnerSession(sid) && !this.isTwinOwnerFrontOfficeSession(sid)) return false;
+    const twinId = this.deps.resolveTwinMetabotId();
+    if (twinId == null) return false;
+    if (this.isStudioOwnerSession(sid)) {
+      const openDecisions = this.deps.decisionQueueStore().listOpen(twinId);
+      const presentingDecision = openDecisions.find((item) => item.status === 'presenting') ?? null;
+      if (
+        presentingDecision
+        && (!presentingDecision.presentedSessionId || presentingDecision.presentedSessionId === sid)
+      ) {
+        return true;
+      }
+    }
+    if (this.deps.followUpStore) {
+      const openFollowUps = this.deps.followUpStore().listOpen(twinId);
+      const presentingFollowUp = openFollowUps.find((item) => item.status === 'presenting') ?? null;
+      if (
+        presentingFollowUp
+        && presentingFollowUp.tier !== 'inform'
+        && (!presentingFollowUp.presentedSessionId || presentingFollowUp.presentedSessionId === sid)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasActiveBackgroundWorkersForSession(sessionId: string | null | undefined): boolean {
+    const sid = (sessionId ?? '').trim();
+    if (!sid || !this.isStudioOwnerSession(sid)) return false;
+    const openWorkers = this.deps.listOpenSiblingDelegations?.(sid) ?? [];
+    if (openWorkers.length > 0) return true;
+    return Boolean(this.getActiveSupervisionForSession(sid));
+  }
+
   buildVolatileTurnContext(sessionId: string): string {
     const isStudio = this.isStudioOwnerSession(sessionId);
     if (!isStudio && !this.isTwinOwnerFrontOfficeSession(sessionId)) return '';
     const twinId = this.deps.resolveTwinMetabotId();
     if (twinId == null) return '';
     const blocks: string[] = [];
+    const session = this.deps.coworkStore().getSession(sessionId);
+    const openFollowUpsForFocus = this.deps.followUpStore?.().listOpen(twinId) ?? [];
+    const rawPresentingFollowUpForFocus =
+      openFollowUpsForFocus.find((item) => item.status === 'presenting') ?? null;
+    const presentingFollowUpForFocus =
+      rawPresentingFollowUpForFocus
+      && (!rawPresentingFollowUpForFocus.presentedSessionId || rawPresentingFollowUpForFocus.presentedSessionId === sessionId)
+        ? rawPresentingFollowUpForFocus
+        : null;
 
     if (!isStudio) {
+      const focusBlock = buildConversationFocusAnchorBlock({
+        messages: session?.messages ?? null,
+        presentingFollowUp: presentingFollowUpForFocus,
+        focusedTaskId: this.getFocusedTaskId(sessionId),
+        recentDecisionTaskId: this.getRecentDecisionTask(sessionId),
+      });
+      if (focusBlock) blocks.push(focusBlock);
       return this.appendFollowUpAndInboxVolatileBlocks(twinId, sessionId, blocks, false).join('\n\n');
     }
 
@@ -1172,6 +1410,19 @@ export class StudioChiefOfStaffService {
       ? rawPresenting
       : null;
     const queuedCount = openItems.filter((item) => item.status === 'queued').length;
+
+    const focusBlock = buildConversationFocusAnchorBlock({
+      messages: session?.messages ?? null,
+      presentingDecision: presenting,
+      presentingFollowUp: presenting ? null : presentingFollowUpForFocus,
+      openWorkers,
+      activeSupervision: this.getActiveSupervisionForSession(sessionId),
+      focusedTaskId: this.getFocusedTaskId(sessionId),
+      recentDecisionTaskId: this.getRecentDecisionTask(sessionId),
+    });
+    if (focusBlock) {
+      blocks.push(focusBlock);
+    }
 
     if (presenting) {
       blocks.push([

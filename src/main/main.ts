@@ -9847,6 +9847,13 @@ const getCoworkRunner = () => {
       },
       getStudioVolatileContextPrompt: (sid) =>
         getStudioChiefOfStaffService().buildVolatileTurnContext(sid),
+      getStudioTurnFocusSignals: (sid) => {
+        const cos = getStudioChiefOfStaffService();
+        return {
+          hasPresentingBriefing: cos.hasPresentingBriefingForSession(sid),
+          hasActiveWorkers: cos.hasActiveBackgroundWorkersForSession(sid),
+        };
+      },
       getActiveTasksRadarPrompt: (sid) => {
         const session = getCoworkStore().getSession(sid);
         if (!session || session.sessionType === 'a2a') return '';

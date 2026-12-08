@@ -89,7 +89,12 @@ function autoRungCannotExpressOff(modelId: string): boolean {
   return isGlmFamilyModelId(modelId) || modelCannotExpressOff(modelId);
 }
 import { resolveOpenCodeGoApiFormat, openCodeGoWireRouteKey } from './opencodeGoProtocol';
-import { maxLlmEffortLevel, toLlmEffortLevel, type LlmEffortLevel } from './llmEffort';
+import {
+  maxLlmEffortLevel,
+  resolveStudioContextualEffortFloor,
+  toLlmEffortLevel,
+  type LlmEffortLevel,
+} from './llmEffort';
 import {
   buildStudioChapterCardFallback,
   formatStudioChapterRecallBlock,
@@ -2738,6 +2743,11 @@ export interface CoworkRunnerOptions {
   twinTodoTools?: TwinTodoToolsControl;
   /** Live Studio decision-queue & active-briefing volatile context block. */
   getStudioVolatileContextPrompt?: (sessionId: string) => string;
+  /** Live Studio foreground focus signals (presenting briefing / background workers) for contextual effort & ack gating. */
+  getStudioTurnFocusSignals?: (sessionId: string) => {
+    hasPresentingBriefing: boolean;
+    hasActiveWorkers: boolean;
+  };
   /** Machine-wide active Task radar volatile block shared across Studio, BotWorks, Mobile, and IM/Telegram. */
   getActiveTasksRadarPrompt?: (sessionId: string) => string;
   /** MetaTask (chain-side quadrant four): participation tools (claim-with-guard
@@ -3208,6 +3218,10 @@ export class CoworkRunner extends EventEmitter {
   }) => boolean;
   private twinTodoTools?: TwinTodoToolsControl;
   private getStudioVolatileContextPrompt?: (sessionId: string) => string;
+  private getStudioTurnFocusSignals?: (sessionId: string) => {
+    hasPresentingBriefing: boolean;
+    hasActiveWorkers: boolean;
+  };
   private getActiveTasksRadarPrompt?: (sessionId: string) => string;
   private metataskTools?: MetaTaskAgentControl;
   private preferenceTools?: PreferenceAgentControl;
@@ -3451,6 +3465,7 @@ export class CoworkRunner extends EventEmitter {
     this.onWorkerCrossSessionToA2AEscalation = options?.onWorkerCrossSessionToA2AEscalation;
     this.twinTodoTools = options?.twinTodoTools;
     this.getStudioVolatileContextPrompt = options?.getStudioVolatileContextPrompt;
+    this.getStudioTurnFocusSignals = options?.getStudioTurnFocusSignals;
     this.getActiveTasksRadarPrompt = options?.getActiveTasksRadarPrompt;
     this.metataskTools = options?.metataskTools;
     this.preferenceTools = options?.preferenceTools;
@@ -13993,6 +14008,18 @@ export class CoworkRunner extends EventEmitter {
       const pinnedAutoEffortRung = autoEffortRung != null
         ? resolveAssistantModeExpressibleRung(autoEffortRung, { assistantMode: fastOwnerChatMode, glmFamily: autoRungCannotExpressOff(route.model) })
         : null;
+      const studioFocusSignals = fastOwnerChatMode && !unattendedTurn && !sessionEffortPicked
+        ? this.resolveTurnStudioFocusSignals(sessionId, volatileBlocks)
+        : { hasPresentingBriefing: false, hasActiveWorkers: false };
+      const studioContextualEffortFloor: LlmEffortLevel | null = resolveStudioContextualEffortFloor({
+        enabled: fastOwnerChatMode && !unattendedTurn && !sessionEffortPicked,
+        userText: this.unwrapOwnerTurnEnvelope(prompt),
+        hasPresentingBriefing: studioFocusSignals.hasPresentingBriefing,
+        hasActiveWorkers: studioFocusSignals.hasActiveWorkers,
+        lastAssistantText: fastOwnerChatMode && !unattendedTurn && !sessionEffortPicked
+          ? this.extractLatestSubstantiveAssistantText(sessionId)
+          : null,
+      });
       // The pre-mapping effort level the PRIMARY attempt of this turn runs
       // with. Hoisted so a later GT-02 fallback attempt (runGuardedTurn's
       // routeOverride) can hold it as an in-turn floor — see the clamp there.
@@ -14004,18 +14031,22 @@ export class CoworkRunner extends EventEmitter {
             hasBrain: automationBrain != null,
             globalEffort: getPersistedCoworkEffortLevel(),
           })
-          : pinnedAutoEffortRung ?? resolveAutoEffortFallback({
-            sentinelDefault: effortSentinelDefault,
-            assistantMode: fastOwnerChatMode,
-            glmFamily: autoRungCannotExpressOff(route.model),
-            brainEffort: automationBrain?.effort,
-            hasBrain: automationBrain != null,
-            globalEffort: getPersistedCoworkEffortLevel(),
-            modelDefault: modelOptions?.reasoningEffort,
-          });
+          : maxLlmEffortLevel(
+            pinnedAutoEffortRung ?? resolveAutoEffortFallback({
+              sentinelDefault: effortSentinelDefault,
+              assistantMode: fastOwnerChatMode,
+              glmFamily: autoRungCannotExpressOff(route.model),
+              brainEffort: automationBrain?.effort,
+              hasBrain: automationBrain != null,
+              globalEffort: getPersistedCoworkEffortLevel(),
+              modelDefault: modelOptions?.reasoningEffort,
+            }),
+            studioContextualEffortFloor,
+          );
       const dshReasoningEffort = mapDshReasoningEffort(
         primaryEffortLevel,
-        sessionEffortPicked || pinnedAutoEffortRung != null || !fastOwnerChatMode
+        (sessionEffortPicked || pinnedAutoEffortRung != null || !fastOwnerChatMode)
+          && !(studioContextualEffortFloor != null && !sessionEffortPicked && modelOptions?.thinking?.type === 'disabled')
           ? activeSession.thinkingOverride ?? modelOptions?.thinking
           : undefined,
         dshEffortDialect,
@@ -14026,6 +14057,7 @@ export class CoworkRunner extends EventEmitter {
         uiOverride: activeSession.effortOverride ?? null,
         unattended: unattendedTurn,
         autoEffort: autoEffortRung,
+        contextualFloor: studioContextualEffortFloor,
         brainEffort: automationBrain?.effort ?? null,
         assistantMode,
         mobileMode: mobileOwnerChatMode,
@@ -20830,6 +20862,57 @@ export class CoworkRunner extends EventEmitter {
       return null;
     }
     return { userText, sessionTitle, recentAssistantContext };
+  }
+
+  private resolveTurnStudioFocusSignals(
+    sessionId: string,
+    volatileBlocksText?: string,
+  ): { hasPresentingBriefing: boolean; hasActiveWorkers: boolean } {
+    if (this.getStudioTurnFocusSignals) {
+      try {
+        return this.getStudioTurnFocusSignals(sessionId);
+      } catch {
+        // Fall through to volatile-block inspection on error.
+      }
+    }
+    const probe = String(volatileBlocksText ?? '') || (() => {
+      try {
+        return this.getStudioVolatileContextPrompt?.(sessionId) ?? '';
+      } catch {
+        return '';
+      }
+    })();
+    return {
+      hasPresentingBriefing:
+        probe.includes('<active_studio_briefing>')
+        || probe.includes('<active_followup_briefing>')
+        || probe.includes('mode="briefing_ruling"'),
+      hasActiveWorkers:
+        probe.includes('<studio_active_workers>')
+        || probe.includes('mode="worker_steering"'),
+    };
+  }
+
+  private extractLatestSubstantiveAssistantText(sessionId: string): string | null {
+    const messages = this.store.getSession(sessionId)?.messages;
+    if (!Array.isArray(messages) || messages.length === 0) return null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg || msg.type !== 'assistant') continue;
+      if (
+        msg.metadata?.isThinking
+        || msg.metadata?.turnAckReply
+        || msg.metadata?.waitingReassurance
+        || msg.metadata?.isDelegationInternal
+        || msg.metadata?.narration === true
+      ) {
+        continue;
+      }
+      const cleaned = String(msg.content ?? '').trim();
+      if (!cleaned) continue;
+      return cleaned.slice(-600);
+    }
+    return null;
   }
 
   private extractRecentAssistantWaitContext(messages: CoworkMessage[] | undefined): string | null {
