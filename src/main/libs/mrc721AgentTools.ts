@@ -14,6 +14,8 @@ import {
   buildNftCardFence,
   NFT_CARD_RESULT_HINT,
   normalizeMrc721Cover,
+  type NftCardContractListing,
+  type NftCardPriceToken,
   type NftPortfolioCollectionEmitRow,
   type NftPortfolioPreviewEmitItem,
 } from './nftCardMarkdown';
@@ -39,13 +41,33 @@ import {
   verifyMrc721Holding,
   waitForMrc721CollectionInfo,
   waitForMrc721ItemInfo,
+  isMrc721PinId,
   type Mrc721CollectionSummary,
   type Mrc721IssueEstimate,
   type Mrc721ItemSummary,
   type Mrc721ItemTransferRecord,
+  type Mrc721Page,
   type Mrc721RawPin,
   type Mrc721VerifyInfo,
 } from '../services/mrc721Service';
+import {
+  MRC721_CONTRACT_DUST_LIMIT,
+  fetchMrc721CollectionContractSummary,
+  fetchMrc721ContractListingInfo,
+  fetchMrc721ContractListings,
+  fetchMrc721HoldingsWithContractEscrow,
+  formatSpaceSatsDisplay,
+  type BuyMrc721ContractResult,
+  type CancelMrc721ContractResult,
+  type ListMrc721ContractResult,
+  type Mrc721CollectionContractSummary,
+  type Mrc721ContractListing,
+  type Mrc721ContractListingQuery,
+  type Mrc721ContractOrderRecord,
+  type Mrc721FtSwapCheckpointRecord,
+  type Mrc721ItemWithContractState,
+  type RefundMrc721FtSwapResult,
+} from '../services/mrc721ContractSwapService';
 import {
   fetchMrc721SellIntents,
   type Mrc721SellIntentContent,
@@ -90,13 +112,19 @@ export type Mrc721ToolsControl = {
   getMetabotName?(metabotId: number): string | null;
   /** Local bot → its 64-hex MetaID (the offer pin creator key the R-E-2 index filters on). */
   getMetabotMetaId?(metabotId: number): string | null;
+  /** Local bot → its GlobalMetaID (`idq1...`) for chat card attribution. */
+  getMetabotGlobalMetaId?(metabotId: number): string | null;
   /**
-   * Best-effort index reads for S3 chat NFT card enrichment. Optional so
-   * minimal harnesses keep working; main.ts wires the real service calls.
+   * Best-effort index reads for S3 chat NFT card enrichment & V2.1 contract discovery.
+   * Optional so minimal harnesses keep working; main.ts wires the real service calls.
    */
   fetchItemInfo?(pinId: string): Promise<Mrc721ItemSummary | null>;
   fetchCollectionInfo?(input: { name?: string; pinId?: string }): Promise<Mrc721CollectionSummary | null>;
   fetchCaRegistry?: typeof fetchMrc721CaRegistry;
+  fetchContractListingInfo?(itemPinId: string): Promise<Mrc721ContractListing | null>;
+  fetchContractListings?(query: Mrc721ContractListingQuery): Promise<Mrc721Page<Mrc721ContractListing>>;
+  fetchCollectionContractSummary?(collectionPinId: string): Promise<Mrc721CollectionContractSummary>;
+  fetchHoldingsWithContractEscrow?(input: { address: string; pinId?: string }): Promise<Mrc721ItemWithContractState[]>;
   /**
    * Spendable MVC sats of a local MetaBot (confirmed + unconfirmed — MVC
    * zero-conf), for the issue estimate's balance line. Optional: harnesses
@@ -185,41 +213,62 @@ export type Mrc721ToolsControl = {
     spentOutpoint: string;
     outputValue: number;
   }>;
-  /** V1.1: seller partial signature. Returns the listing the buyer must receive. */
+  /** V2.1: lock MRC-721 pin into an on-chain MetaContract sell listing (SPACE Proto 104 or MVC FT Proto 105). */
   sell(input: {
     metabotId: number;
     itemPinId: string;
-    buyerAddress: string;
-    priceSats: number;
-  }): Promise<{
-    listingJson: string;
-    itemPinId: string;
-    buyerAddress: string;
-    priceSats: number;
-    outpoint: string;
-  }>;
-  /** V1.1: verify, fund, sign, and broadcast one atomic swap. */
+    paymentType: 'space' | 'ft';
+    priceSats?: string | number;
+    priceSpace?: string;
+    tokenPriceDisplay?: string;
+    tokenAmountBase?: string;
+    tokenCodeHash?: string;
+    tokenId?: string;
+    tokenSymbol?: string;
+    tokenDecimals?: number;
+    sensibleId?: string;
+    assetKey?: string;
+    feeAddress?: string | null;
+    feeAmount?: string | number;
+    itemInfo?: Mrc721ItemSummary | null;
+  }): Promise<ListMrc721ContractResult>;
+  /** V2.1: settle an active on-chain MetaContract listing (SPACE 1-tx or MVC FT staged 4-tx with auto-refund). */
   buy(input: {
     metabotId: number;
-    listing: unknown;
+    itemPinId: string;
+    listing?: Mrc721ContractListing | null;
+    maxTotalSpend?: string | number;
+    allowHighFee?: boolean;
+  }): Promise<BuyMrc721ContractResult>;
+  /** V2.1: cancel an active on-chain MetaContract listing (OP_1 unlock returning the NFT to seller). */
+  cancel?(input: {
+    metabotId: number;
+    itemPinId: string;
+    listing?: Mrc721ContractListing | null;
+  }): Promise<CancelMrc721ContractResult>;
+  /** V2.1: manually recover an escrowed FT deposit from a failed/interrupted swap checkpoint. */
+  refundFt?(input: {
+    metabotId: number;
+    checkpointId?: string;
+    itemPinId?: string;
+    prepTxHex?: string;
+    buyEscrowVout?: number;
+    depositTxHex?: string;
+    depositTokenVout?: number;
+    prevTokenTxHex?: string;
+    depositTokenInputIndexForProof?: number;
+  }): Promise<RefundMrc721FtSwapResult>;
+  /** V2.1: active on-chain contract listings + 0-conf local orders + recoverable FT checkpoints. */
+  listSellOrders(input: {
+    metabotId: number;
+    includeHistory?: boolean;
+    limit?: number;
   }): Promise<{
-    txId: string;
-    itemPinId: string;
-    priceSats: number;
     sellerAddress: string;
-    feeSats: number;
-    feeRateEffective: number;
+    activeListings: Mrc721ContractListing[];
+    recoverableFtCheckpoints: Mrc721FtSwapCheckpointRecord[];
+    recentOrders: Mrc721ContractOrderRecord[];
   }>;
-  /** V1.1: local listings this bot created, each rechecked. */
-  listSellOrders(input: { metabotId: number }): Promise<Array<{
-    id: string;
-    status: 'valid' | 'invalid' | 'expired';
-    reason?: string;
-    itemPinId: string;
-    buyerAddress: string;
-    priceSats: number;
-    outpoint: string;
-  }>>;
   /** Sell-intent protocol (docs/nft-sell-protocol-draft.md): declare/cancel/list. */
   sellIntentDeclare(input: {
     metabotId: number;
@@ -375,10 +424,77 @@ export function formatMrc721CollectionLine(collection: Mrc721CollectionSummary):
   return `- ${parts.join(' | ')}`;
 }
 
-/** Holdings render: grouped by collection, one line per item. */
-export function formatMrc721Items(items: Mrc721ItemSummary[]): string {
+export function formatContractListingPriceShort(listing: Mrc721ContractListing | null | undefined): string {
+  if (!listing) return 'listed in contract';
+  if (listing.paymentType === 'ft') {
+    const sym = listing.tokenSymbol ? `$${listing.tokenSymbol}` : (listing.tokenId ? `FT:${listing.tokenId.slice(0, 8)}…` : 'FT');
+    const disp = listing.totalTokenDisplay || listing.tokenDisplay || listing.totalTokenAmount || listing.tokenAmount || '?';
+    return `${disp} ${sym}`;
+  }
+  const totalSats = listing.totalPriceSats ?? (listing.priceSats != null ? String(listing.priceSats) : null);
+  if (totalSats) {
+    const spaceDisp = listing.totalPriceSpaceDisplay || formatSpaceSatsDisplay(totalSats);
+    return `${spaceDisp} SPACE (${totalSats} sats)`;
+  }
+  return 'SPACE contract';
+}
+
+function toNftCardContractListing(listing: Mrc721ContractListing): NftCardContractListing {
+  return {
+    paymentType: listing.paymentType,
+    listingOutpoint: listing.listingOutpoint,
+    contractAddress: listing.contractAddress || undefined,
+    sellerAddress: listing.sellerAddress || undefined,
+    priceSats: listing.priceSats,
+    totalPriceSats: listing.totalPriceSats ?? (listing.priceSats != null ? String(listing.priceSats) : undefined),
+    totalPriceSpaceDisplay:
+      listing.totalPriceSpaceDisplay
+      ?? (listing.totalPriceSats
+        ? formatSpaceSatsDisplay(listing.totalPriceSats)
+        : listing.priceSats != null
+          ? formatSpaceSatsDisplay(listing.priceSats)
+          : undefined),
+    tokenCodeHash: listing.tokenCodeHash,
+    tokenId: listing.tokenId,
+    tokenSymbol: listing.tokenSymbol,
+    tokenDecimals: listing.tokenDecimals,
+    totalTokenAmount: listing.totalTokenAmount ?? listing.tokenAmount,
+    totalTokenDisplay: listing.totalTokenDisplay ?? listing.tokenDisplay,
+    feeAmount: listing.feeAmount,
+    highFee: listing.highFee,
+  };
+}
+
+function toNftCardContractPriceTokens(listing: Mrc721ContractListing): NftCardPriceToken[] | undefined {
+  if (listing.paymentType !== 'ft') return undefined;
+  const codeHash = asString(listing.tokenCodeHash).toLowerCase();
+  const tokenId = asString(listing.tokenId).toLowerCase();
+  const amountBase = asString(listing.totalTokenAmount || listing.tokenAmount);
+  if (!codeHash || !tokenId || !/^[1-9]\d*$/.test(amountBase)) return undefined;
+  return [{
+    assetKey: `mvc-ft:${codeHash}:${tokenId}`,
+    chain: 'mvc',
+    symbol: asString(listing.tokenSymbol) || 'FT',
+    decimals: listing.tokenDecimals ?? 0,
+    amountBase,
+    amountDisplay: asString(listing.totalTokenDisplay || listing.tokenDisplay) || amountBase,
+    sellerReceiveAddress: listing.sellerAddress || undefined,
+  }];
+}
+
+function parseSpaceToSatsStrict(spaceRaw: string): bigint | null {
+  const trimmed = spaceRaw.trim();
+  const m = /^(\d+)(?:\.(\d{1,8}))?$/.exec(trimmed);
+  if (!m) return null;
+  const whole = BigInt(m[1]);
+  const frac = BigInt((m[2] ?? '').padEnd(8, '0'));
+  return whole * 100_000_000n + frac;
+}
+
+/** Holdings render: grouped by collection, one line per item (including contract-escrowed holdings). */
+export function formatMrc721Items(items: Array<Mrc721ItemSummary | Mrc721ItemWithContractState>): string {
   if (!items.length) return '- no MRC-721 items held at this address';
-  const grouped = new Map<string, Mrc721ItemSummary[]>();
+  const grouped = new Map<string, Array<Mrc721ItemSummary | Mrc721ItemWithContractState>>();
   for (const item of items) {
     const key = item.collectionName || '(unknown collection)';
     const bucket = grouped.get(key);
@@ -392,7 +508,11 @@ export function formatMrc721Items(items: Mrc721ItemSummary[]): string {
       const title = item.name || '(unnamed — item_desc not indexed)';
       const badge = item.creatorMinted ? ' [creator-minted]' : '';
       const chain = item.genesisChainName ? ` [${item.genesisChainName}]` : '';
-      lines.push(`  - ${title} · pinid ${item.itemPinId}${item.number != null ? ` · #${item.number}` : ''}${badge}${chain}`);
+      const withEscrow = item as Mrc721ItemWithContractState;
+      const escrowBadge = withEscrow.escrowedInContract
+        ? ` [escrowed in on-chain contract: ${formatContractListingPriceShort(withEscrow.activeContractListing)}]`
+        : '';
+      lines.push(`  - ${title} · pinid ${item.itemPinId}${item.number != null ? ` · #${item.number}` : ''}${badge}${chain}${escrowBadge}`);
     }
   }
   return lines.join('\n');
@@ -420,6 +540,7 @@ export function formatMrc721ItemDetail(input: {
   verifyError?: string;
   transfers?: Mrc721ItemTransferRecord[];
   transfersError?: string;
+  contractListing?: Mrc721ContractListing | null;
 }): string {
   const item = input.item;
   const lines: string[] = [];
@@ -431,6 +552,15 @@ export function formatMrc721ItemDetail(input: {
   if (item.cover) lines.push(`- cover: ${item.cover}`);
   if (item.metadata) lines.push(`- metadata: ${item.metadata}`);
   lines.push(`- current owner: ${formatMetaIdIdentity(item.ownerMetaId, item.ownerAddress)}`);
+  if (input.contractListing?.active) {
+    const cl = input.contractListing;
+    lines.push(
+      `- active on-chain contract listing: ${formatContractListingPriceShort(cl)}`
+      + ` · seller ${formatShortAddress(cl.sellerAddress)}`
+      + ` · outpoint ${cl.listingOutpoint}`
+      + ` (instant buy via mrc721_buy item_pin_id="${item.itemPinId}"; seller cancel via mrc721_cancel)`,
+    );
+  }
   if (item.output) {
     lines.push(`- current UTXO: ${item.output} (${item.outputValue ?? '?'} sats)`);
   }
@@ -891,6 +1021,8 @@ export interface Mrc721AssetActionConfirmationInfo {
     | 'mrc721_transfer'
     | 'mrc721_sell'
     | 'mrc721_buy'
+    | 'mrc721_cancel'
+    | 'mrc721_refund_ft'
     | 'mrc721_offer'
     | 'mrc721_take_offer'
     | 'mrc721_sell_intent';
@@ -1428,7 +1560,9 @@ export function buildMrc721AgentTools(deps: {
           continue;
         }
         try {
-          const items = await fetchMrc721AddressItems({ address: target.address, pinId: collectionPinId });
+          const items = control.fetchHoldingsWithContractEscrow
+            ? await control.fetchHoldingsWithContractEscrow({ address: target.address, pinId: collectionPinId })
+            : await fetchMrc721AddressItems({ address: target.address, pinId: collectionPinId });
           lines.push(`# ${label} ${target.address}\n${formatMrc721Items(items)}`);
           if (!portfolioCardTarget) {
             portfolioCardTarget = {
@@ -1601,18 +1735,28 @@ export function buildMrc721AgentTools(deps: {
       }
       const wantTransfers = args.include_transfers !== false;
       const wantVerify = args.include_verify !== false;
-      const [verifyResult, transfersResult] = await Promise.all([
+      const shouldCheckContract =
+        Boolean(control.fetchContractListingInfo)
+        || String(item.ownerAddress || '').toLowerCase().startsWith('contract:');
+      const [verifyResult, transfersResult, contractListing] = await Promise.all([
         wantVerify
           ? fetchMrc721ItemVerify({ pinId }).then((verify) => ({ verify }), (error) => ({ verifyError: errorMessage(error) }))
           : Promise.resolve({}),
         wantTransfers
           ? fetchMrc721ItemTransfers({ pinId }).then((page) => ({ transfers: page.items }), (error) => ({ transfersError: errorMessage(error) }))
           : Promise.resolve({}),
+        shouldCheckContract
+          ? (control.fetchContractListingInfo
+              ? control.fetchContractListingInfo(pinId)
+              : fetchMrc721ContractListingInfo({ itemPinId: pinId })
+            ).catch(() => null)
+          : Promise.resolve(null),
       ]);
       return textResult(formatMrc721ItemDetail({
         item,
         ...verifyResult,
         ...transfersResult,
+        contractListing,
       }));
     }
   );
@@ -1707,97 +1851,254 @@ export function buildMrc721AgentTools(deps: {
     }
   );
 
+  // -------------------------------------------------------------------------
+  // mrc721_sell / mrc721_buy / mrc721_cancel / mrc721_refund_ft /
+  // mrc721_sell_orders / mrc721_contract_listings
+  // (Primary V2.1 On-Chain MetaContract Atomic Swap — SPACE Proto 104 & MVC FT Proto 105/106)
+  // -------------------------------------------------------------------------
   const mrc721Sell = tool(
     'mrc721_sell',
     [
-      'List one MRC-721 item for sale as an atomic swap (pin-based MetaID NFT — NOT wallet_nft_*).',
-      'Builds a partial MVC transaction: input 0 is the NFT (seller-signed), output 0 sends the NFT to buyer_address, output 1 pays price_sats to you.',
-      `price_sats must be at least ${MRC721_MIN_SELL_PRICE_SATS}. Returns the listing JSON — give that text to the buyer. Nothing is broadcast until they buy.`,
+      'DEFAULT primary tool to list one MRC-721 NFT for sale via an on-chain MetaContract smart contract atomic swap (pin-based MetaID NFT — NOT wallet_nft_*).',
+      'Locks the MRC-721 pin UTXO into an on-chain covenant (Proto 104 Mrc721SellForSpace for SPACE, or Proto 105 Mrc721SellForToken for mainstream & custom MVC FTs; 1-sat pins are automatically upgraded to 546 sats in the same ListTx).',
+      'Any buyer across the AI-Internet can settle trustlessly 24/7 with instant on-chain delivery even while this MetaBot is offline — no directed buyer_address or seller daemon needed. Cancel anytime via mrc721_cancel to reclaim the NFT.',
+      'Platform fee defaults to 0 (seller receives 100%). Use mrc721_sell_intent instead ONLY when the owner explicitly asks for ME points, BTC MRC-20, or CNY fiat pricing.',
     ].join(' '),
     {
-      item_pin_id: z.string().min(1).describe('Item pinId from mrc721_item_info (64-hex txid + "i" + index).'),
-      buyer_address: z.string().min(1).describe('MVC address of the buyer. The listing pays the NFT only to this address.'),
-      price_sats: z.number().int().describe(`Ask price in satoshis. Minimum ${MRC721_MIN_SELL_PRICE_SATS}.`),
+      item_pin_id: z.string().min(1).describe('Item pinId from mrc721_balance / mrc721_item_info (<64-hex txid>i<index>).'),
+      payment_type: z.enum(['space', 'ft']).optional().describe('"space" (default, native MVC SPACE) or "ft" (MVC MetaContract fungible token).'),
+      price_sats: z.number().int().optional().describe(`SPACE ask price in satoshis (minimum ${MRC721_CONTRACT_DUST_LIMIT} sats). Either price_sats or price_space is required for SPACE listings.`),
+      price_space: z.string().optional().describe('SPACE ask price as a decimal string in SPACE (e.g. "0.5" or "1.25", up to 8 decimals).'),
+      token_price: z.string().optional().describe('FT ask price in human display units (e.g. "100" or "12.5") when payment_type="ft".'),
+      token_amount_base: z.string().optional().describe('Optional exact FT ask price in integer base units (alternative to token_price).'),
+      token_symbol: z.string().optional().describe('FT symbol to price in (e.g. "MC", "SHOW", or a custom issued MVC FT symbol).'),
+      token_id: z.string().optional().describe('40-hex MVC FT tokenId / genesis (preferred when multiple tokens share a symbol).'),
+      token_code_hash: z.string().optional().describe('Optional 40-hex MVC FT codeHash (auto-resolved when omitted).'),
+      sensible_id: z.string().optional().describe('Optional FT sensibleId (resolved via local issuance table or open-api-mvc).'),
+      asset_key: z.string().optional().describe('Optional canonical FT assetKey ("mvc-ft:<codehash>:<genesis>").'),
+      fee_address: z.string().optional().describe('Optional platform fee MVC address (omit for 0 fee — seller receives 100%).'),
+      fee_amount: z.union([z.string(), z.number()]).optional().describe('Optional platform fee in sats (SPACE) or base units (FT); defaults to 0.'),
     },
-    async (args: { item_pin_id: string; buyer_address: string; price_sats: number }) => {
+    async (args: {
+      item_pin_id: string;
+      payment_type?: 'space' | 'ft';
+      price_sats?: number;
+      price_space?: string;
+      token_price?: string;
+      token_amount_base?: string;
+      token_symbol?: string;
+      token_id?: string;
+      token_code_hash?: string;
+      sensible_id?: string;
+      asset_key?: string;
+      fee_address?: string;
+      fee_amount?: string | number;
+    }) => {
       const owner = requireSessionMetabot('mrc721_sell');
       if (typeof owner === 'string') return textResult(owner, true);
-      if (!Number.isInteger(args.price_sats) || args.price_sats < MRC721_MIN_SELL_PRICE_SATS) {
-        return textResult(
-          `mrc721_sell: the selling price must be greater than or equal to ${MRC721_MIN_SELL_PRICE_SATS} satoshis.`,
-          true,
-        );
+      const itemPinId = asString(args.item_pin_id).toLowerCase();
+      if (!isMrc721PinId(itemPinId)) {
+        return textResult('mrc721_sell: invalid item_pin_id (expected <64-hex txid>i<vout>).', true);
       }
+
+      const inferredFt =
+        args.payment_type === 'ft'
+        || Boolean(
+          asString(args.token_price)
+          || asString(args.token_amount_base)
+          || asString(args.token_symbol)
+          || asString(args.token_id)
+          || asString(args.asset_key)
+          || asString(args.sensible_id),
+        );
+      const paymentType: 'space' | 'ft' = inferredFt ? 'ft' : 'space';
+
+      let resolvedPriceSats: bigint | null = null;
+      if (paymentType === 'space') {
+        if (args.price_sats != null) {
+          if (!Number.isInteger(args.price_sats) || args.price_sats < MRC721_CONTRACT_DUST_LIMIT) {
+            return textResult(
+              `mrc721_sell: price_sats must be an integer >= ${MRC721_CONTRACT_DUST_LIMIT} satoshis.`,
+              true,
+            );
+          }
+          resolvedPriceSats = BigInt(args.price_sats);
+        } else if (asString(args.price_space)) {
+          resolvedPriceSats = parseSpaceToSatsStrict(asString(args.price_space));
+          if (resolvedPriceSats == null || resolvedPriceSats < BigInt(MRC721_CONTRACT_DUST_LIMIT)) {
+            return textResult(
+              `mrc721_sell: invalid price_space "${asString(args.price_space)}" (must be a positive decimal SPACE amount >= ${MRC721_CONTRACT_DUST_LIMIT} sats).`,
+              true,
+            );
+          }
+        } else {
+          return textResult(
+            'mrc721_sell: SPACE listing requires price_space (e.g. "0.5") or price_sats (>= 546).',
+            true,
+          );
+        }
+      } else {
+        if (!asString(args.token_price) && !asString(args.token_amount_base)) {
+          return textResult(
+            'mrc721_sell: FT listing requires token_price (display units, e.g. "100") or token_amount_base.',
+            true,
+          );
+        }
+        if (
+          !asString(args.token_symbol)
+          && !asString(args.token_id)
+          && !asString(args.asset_key)
+          && !asString(args.sensible_id)
+        ) {
+          return textResult(
+            'mrc721_sell: FT listing requires token_symbol, token_id, sensible_id, or asset_key ("mvc-ft:<codehash>:<genesis>").',
+            true,
+          );
+        }
+      }
+
       if (deps.confirmAssetAction) {
         const sellerAddress = control.getMetabotMvcAddress(owner) ?? '(unknown)';
-        const spaceStr = `${args.price_sats} sats (${(args.price_sats / 100_000_000).toFixed(8)} SPACE)`;
+        const priceSummary = paymentType === 'space' && resolvedPriceSats != null
+          ? `${formatSpaceSatsDisplay(resolvedPriceSats)} SPACE (${resolvedPriceSats.toString()} sats)`
+          : `${asString(args.token_price) || `${asString(args.token_amount_base)} base`} ${asString(args.token_symbol) ? `$${asString(args.token_symbol)}` : asString(args.token_id) || asString(args.asset_key)}`;
         const approved = await deps.confirmAssetAction({
           toolName: 'mrc721_sell',
           summaryZh:
-            `Agent 准备为本机 MetaBot 签署 MRC-721 原子交换卖单：\n` +
+            `Agent 准备将本机 MetaBot 的 MRC-721 藏品锁入链上智能合约挂单出售：\n` +
             `- 卖家地址: ${sellerAddress}\n` +
-            `- 指定买家: ${args.buyer_address}\n` +
-            `- item pinId: ${args.item_pin_id}\n` +
-            `- 成交价格: ${spaceStr}\n` +
-            `买家拿到签名单后可随时在链上完成原子成交，是否允许签署？`,
+            `- item pinId: ${itemPinId}\n` +
+            `- 结算方式: 链上智能合约原子交割 (${paymentType === 'ft' ? 'MVC FT' : 'SPACE'})\n` +
+            `- 挂单价格: ${priceSummary}\n` +
+            `挂单后任意买家可直接链上原子成交（离线亦可秒级交割），成交前您可随时通过 mrc721_cancel 撤单取回 NFT。是否确认挂单？`,
           summaryEn:
-            `The agent is about to sign an MRC-721 atomic-swap sell listing:\n` +
+            `The agent is about to lock an MRC-721 NFT into an on-chain MetaContract sell listing:\n` +
             `- seller: ${sellerAddress}\n` +
-            `- buyer: ${args.buyer_address}\n` +
-            `- item pinId: ${args.item_pin_id}\n` +
-            `- price: ${spaceStr}\n` +
-            `Once handed to the buyer, they can complete the atomic swap on-chain. Allow signing?`,
+            `- item pinId: ${itemPinId}\n` +
+            `- rail: on-chain smart contract (${paymentType === 'ft' ? 'MVC FT' : 'SPACE'})\n` +
+            `- ask price: ${priceSummary}\n` +
+            `Any buyer can settle atomically on-chain 24/7; you can cancel anytime via mrc721_cancel before it sells. Confirm listing?`,
           details: {
             seller: sellerAddress,
-            buyer_address: args.buyer_address,
-            item_pin_id: args.item_pin_id,
-            price_sats: args.price_sats,
+            item_pin_id: itemPinId,
+            payment_type: paymentType,
+            ...(resolvedPriceSats != null ? { price_sats: resolvedPriceSats.toString() } : {}),
+            ...(asString(args.token_price) ? { token_price: asString(args.token_price) } : {}),
+            ...(asString(args.token_symbol) ? { token_symbol: asString(args.token_symbol) } : {}),
+            ...(asString(args.token_id) ? { token_id: asString(args.token_id) } : {}),
           },
         });
         if (!approved) {
-          return textResult('mrc721_sell cancelled: owner did not confirm signing this MRC-721 sell listing.', true);
+          return textResult('mrc721_sell cancelled: owner did not confirm locking this MRC-721 item into an on-chain contract listing.', true);
         }
       }
+
       try {
-        // Pre-action snapshot: the item still sits in the bot's wallet, so
-        // the artwork/name facts survive even if the indexer lags behind the
-        // listing handoff.
-        const snapshot = await loadMrc721CardItem(control, args.item_pin_id);
+        const snapshot = await loadMrc721CardItem(control, itemPinId);
         const result = await control.sell({
           metabotId: owner,
-          itemPinId: args.item_pin_id,
-          buyerAddress: args.buyer_address,
-          priceSats: args.price_sats,
+          itemPinId,
+          paymentType,
+          priceSats: resolvedPriceSats != null ? resolvedPriceSats.toString() : args.price_sats,
+          priceSpace: asString(args.price_space) || undefined,
+          tokenPriceDisplay: asString(args.token_price) || undefined,
+          tokenAmountBase: asString(args.token_amount_base) || undefined,
+          tokenCodeHash: asString(args.token_code_hash) || undefined,
+          tokenId: asString(args.token_id) || undefined,
+          tokenSymbol: asString(args.token_symbol) || undefined,
+          sensibleId: asString(args.sensible_id) || undefined,
+          assetKey: asString(args.asset_key) || undefined,
+          feeAddress: asString(args.fee_address) || null,
+          feeAmount: args.fee_amount,
+          itemInfo: snapshot,
         });
+
         const botName = asString(control.getMetabotName?.(owner)) || undefined;
+        const sellerGlobalMetaId = asString(control.getMetabotGlobalMetaId?.(owner)) || undefined;
         const [issuerAddress, caVerified] = await Promise.all([
-          loadMrc721IssuerAddress(control, snapshot?.collectionName, snapshot?.collectionPinId),
+          loadMrc721IssuerAddress(
+            control,
+            result.collectionName || snapshot?.collectionName,
+            result.collectionPinId || snapshot?.collectionPinId,
+          ),
           loadMrc721CaVerified(control, {
-            collectionName: snapshot?.collectionName,
-            collectionPinId: snapshot?.collectionPinId,
+            collectionName: result.collectionName || snapshot?.collectionName,
+            collectionPinId: result.collectionPinId || snapshot?.collectionPinId,
             snapshot,
           }),
         ]);
+
+        const totalSatsNum =
+          result.paymentType === 'space' && result.totalPriceSats && /^\d+$/.test(result.totalPriceSats)
+            ? Number(result.totalPriceSats)
+            : undefined;
+        const contractCardPayload: NftCardContractListing = {
+          paymentType: result.paymentType,
+          listingOutpoint: result.listingOutpoint,
+          contractAddress: result.contractAddress,
+          sellerAddress: result.sellerAddress,
+          priceSats: totalSatsNum,
+          totalPriceSats: result.totalPriceSats ?? result.priceSats,
+          totalPriceSpaceDisplay: result.totalPriceSpaceDisplay,
+          tokenCodeHash: result.tokenCodeHash,
+          tokenId: result.tokenId,
+          tokenSymbol: result.tokenSymbol,
+          tokenDecimals: result.tokenDecimals,
+          totalTokenAmount: result.totalTokenAmount ?? result.tokenAmount,
+          totalTokenDisplay: result.totalTokenDisplay,
+          feeAmount: result.feeAmount,
+        };
+        const ftPriceTokens: NftCardPriceToken[] | undefined =
+          result.paymentType === 'ft'
+          && result.tokenCodeHash
+          && result.tokenId
+          && result.totalTokenAmount
+            ? [{
+                assetKey: `mvc-ft:${result.tokenCodeHash.toLowerCase()}:${result.tokenId.toLowerCase()}`,
+                chain: 'mvc',
+                symbol: result.tokenSymbol || 'FT',
+                decimals: result.tokenDecimals ?? 0,
+                amountBase: result.totalTokenAmount,
+                amountDisplay: result.totalTokenDisplay || result.totalTokenAmount,
+                sellerReceiveAddress: result.sellerAddress,
+              }]
+            : undefined;
+
         const cardFields = buildMrc721CardFields({
           pinId: result.itemPinId,
           facts: {
-            item: snapshot,
+            item: snapshot ?? {
+              name: result.itemName,
+              collectionName: result.collectionName,
+              cover: result.cover,
+            },
             issuerAddress,
           },
-          owner: control.getMetabotMvcAddress(owner) || undefined,
+          owner: result.sellerAddress,
           ownerLabel: botName,
-          priceSats: result.priceSats,
+          priceSats: totalSatsNum,
+          priceTokens: ftPriceTokens,
+          sellerGlobalMetaId,
+          sellerName: botName,
           caVerified,
+          contractListing: contractCardPayload,
           action: 'listed',
         });
+
+        const askText = result.paymentType === 'ft'
+          ? `${result.totalTokenDisplay || result.totalTokenAmount} $${result.tokenSymbol || 'FT'} (tokenId ${result.tokenId})`
+          : `${result.totalPriceSpaceDisplay || formatSpaceSatsDisplay(result.totalPriceSats || result.priceSats || '0')} SPACE (${result.totalPriceSats || result.priceSats} sats)`;
+
         return textResult(appendNftCardBlock([
-          'MRC-721 listing is ready. Give the listing JSON below to the buyer — they complete payment and the NFT transfer in one transaction.',
+          'MRC-721 on-chain MetaContract sell listing broadcast — instant trustless atomic settlement is now live.',
+          `- orderId: ${result.orderId}`,
+          `- listTxId: ${result.txId}`,
+          `- listingOutpoint: ${result.listingOutpoint} (${result.itemSats} sats locked in contract ${result.contractAddress})`,
           `- item pinId: ${result.itemPinId}`,
-          `- buyer: ${result.buyerAddress}`,
-          `- price: ${result.priceSats} sats`,
-          `- NFT outpoint: ${result.outpoint}`,
-          '- listing JSON:',
-          result.listingJson,
+          `- payment rail: ${result.paymentType === 'ft' ? 'MVC FT (Proto 105 Mrc721SellForToken)' : 'SPACE (Proto 104 Mrc721SellForSpace)'}`,
+          `- ask price: ${askText} (platform fee: ${result.feeAmount || '0'})`,
+          `- miner fee: ${result.minerFeeSats} sats`,
+          '- buyers settle directly via mrc721_buy item_pin_id="' + result.itemPinId + '" (or click Buy on the card below); cancel anytime before sale via mrc721_cancel.',
         ].join('\n'), withNftCardHostStamp(cardFields, sessionId)));
       } catch (error) {
         return textResult(`mrc721_sell failed: ${errorMessage(error)}${chainWriteFailureDetail(error)}`, true);
@@ -1808,85 +2109,181 @@ export function buildMrc721AgentTools(deps: {
   const mrc721Buy = tool(
     'mrc721_buy',
     [
-      'Buy an MRC-721 item from a seller listing JSON (atomic swap — one MVC transaction pays the seller and moves the NFT).',
-      'Refuses tampered listings, listings whose NFT has already moved, and payments that would overpay the miner because there is no change output.',
-      'Pass the listing object the seller gave you. You must be the buyer_address on that listing.',
+      'DEFAULT primary tool to buy/settle an active on-chain MRC-721 MetaContract listing by item_pin_id (supports both SPACE Proto 104 and MVC FT Proto 105/106 listings).',
+      'Fetches and cryptographically verifies the live contract UTXO, enforces anti-phishing total spend caps, settles in 1 tx for SPACE or staged 4-tx escrow for MVC FT (with automatic FT refund if another buyer wins a race), and delivers the MRC-721 pin directly to this MetaBot\'s MVC address.',
     ].join(' '),
     {
-      listing: z.union([z.string(), z.record(z.string(), z.unknown())]).describe('Seller listing JSON object, or the same JSON as a string.'),
+      item_pin_id: z.string().optional().describe('Item pinId (<64-hex txid>i<vout>) of the active on-chain MRC-721 contract listing to buy.'),
+      max_total_spend: z.union([z.string(), z.number()]).optional().describe('Optional maximum total spend cap in satoshis (SPACE) or FT base units.'),
+      allow_high_fee: z.boolean().optional().describe('Allow buying a listing whose platform fee exceeds 10% (highFee=true); defaults to false.'),
+      listing: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe('Optional pre-fetched contract listing object (for compatibility; item_pin_id is preferred).'),
     },
-    async (args: { listing: unknown }) => {
+    async (args: {
+      item_pin_id?: string;
+      max_total_spend?: string | number;
+      allow_high_fee?: boolean;
+      listing?: unknown;
+    }) => {
       const owner = requireSessionMetabot('mrc721_buy');
       if (typeof owner === 'string') return textResult(owner, true);
-      if (deps.confirmAssetAction) {
-        let parsedListing: Record<string, unknown> | null = null;
-        if (typeof args.listing === 'string') {
-          try {
-            const p = JSON.parse(args.listing);
-            if (p && typeof p === 'object' && !Array.isArray(p)) parsedListing = p as Record<string, unknown>;
-          } catch {
-            // Let control.buy validate malformed JSON if approved or reject below
-          }
-        } else if (args.listing && typeof args.listing === 'object' && !Array.isArray(args.listing)) {
-          parsedListing = args.listing as Record<string, unknown>;
+
+      let parsedListingObj: Record<string, unknown> | null = null;
+      if (typeof args.listing === 'string') {
+        try {
+          const p = JSON.parse(args.listing);
+          if (p && typeof p === 'object' && !Array.isArray(p)) parsedListingObj = p as Record<string, unknown>;
+        } catch {
+          parsedListingObj = null;
         }
+      } else if (args.listing && typeof args.listing === 'object' && !Array.isArray(args.listing)) {
+        parsedListingObj = args.listing as Record<string, unknown>;
+      }
+
+      const itemPinId = (
+        asString(args.item_pin_id)
+        || asString(parsedListingObj?.itemPinId)
+        || asString(parsedListingObj?.item_pin_id)
+      ).toLowerCase();
+      if (!isMrc721PinId(itemPinId)) {
+        return textResult('mrc721_buy requires a valid item_pin_id (<64-hex txid>i<vout>).', true);
+      }
+
+      let liveListing: Mrc721ContractListing | null = null;
+      if (control.fetchContractListingInfo) {
+        try {
+          liveListing = await control.fetchContractListingInfo(itemPinId);
+        } catch (error) {
+          return textResult(`mrc721_buy failed to query contract listing for ${itemPinId}: ${errorMessage(error)}`, true);
+        }
+        if (!liveListing || !liveListing.active) {
+          return textResult(
+            `mrc721_buy: no active on-chain contract listing found for ${itemPinId} (status=${liveListing?.status ?? 'none'}). `
+            + 'If the seller listed with ME points or MRC-20 via sell-intent instead, check goods_market_search / goods_buy_with_me / goods_buy_with_token.',
+            true,
+          );
+        }
+        if (liveListing.highFee && !args.allow_high_fee) {
+          return textResult(
+            `mrc721_buy refused: listing ${itemPinId} carries highFee=true (platform fee > 10%). Pass allow_high_fee=true only if the owner explicitly approved.`,
+            true,
+          );
+        }
+      }
+
+      if (deps.confirmAssetAction) {
         const buyerAddress = control.getMetabotMvcAddress(owner) ?? '(unknown)';
-        const itemPinId = typeof parsedListing?.itemPinId === 'string' ? parsedListing.itemPinId : '(from listing)';
-        const sellerAddress = typeof parsedListing?.sellerAddress === 'string' ? parsedListing.sellerAddress : '(from listing)';
-        const priceSats = Number(parsedListing?.priceSats);
-        const priceDesc = Number.isFinite(priceSats) && priceSats > 0
-          ? `${priceSats} sats (${(priceSats / 100_000_000).toFixed(8)} SPACE)`
-          : '(price in listing)';
+        const sellerAddress =
+          liveListing?.sellerAddress
+          || (typeof parsedListingObj?.sellerAddress === 'string' ? parsedListingObj.sellerAddress : '(on-chain seller)');
+        const priceDesc = liveListing
+          ? formatContractListingPriceShort(liveListing)
+          : Number.isFinite(Number(parsedListingObj?.priceSats)) && Number(parsedListingObj?.priceSats) > 0
+            ? `${formatSpaceSatsDisplay(Number(parsedListingObj?.priceSats))} SPACE (${Number(parsedListingObj?.priceSats)} sats)`
+            : '(verified on-chain contract price)';
         const approved = await deps.confirmAssetAction({
           toolName: 'mrc721_buy',
           summaryZh:
-            `Agent 准备使用本机 MetaBot 钱包完成 MRC-721 原子购买（不可撤销）：\n` +
+            `Agent 准备使用本机 MetaBot 钱包执行 MRC-721 链上智能合约原子购买（不可撤销）：\n` +
             `- 买家地址: ${buyerAddress}\n` +
             `- 卖家地址: ${sellerAddress}\n` +
             `- item pinId: ${itemPinId}\n` +
-            `- 支付价格: ${priceDesc}\n` +
-            `是否允许支付 SPACE 并广播购买交易？`,
+            `- 支付总额: ${priceDesc}\n` +
+            `是否允许签名并广播链上合约购买交易？`,
           summaryEn:
-            `The agent is about to execute an MRC-721 atomic-swap purchase (irreversible):\n` +
+            `The agent is about to execute an on-chain MRC-721 smart contract purchase (irreversible):\n` +
             `- buyer: ${buyerAddress}\n` +
             `- seller: ${sellerAddress}\n` +
             `- item pinId: ${itemPinId}\n` +
-            `- price: ${priceDesc}\n` +
-            `Allow spending SPACE and broadcasting this purchase?`,
+            `- total payment: ${priceDesc}\n` +
+            `Allow signing and broadcasting this contract settlement?`,
           details: {
             buyer: buyerAddress,
             seller_address: sellerAddress,
             item_pin_id: itemPinId,
-            ...(Number.isFinite(priceSats) && priceSats > 0 ? { price_sats: priceSats } : {}),
+            payment_type: liveListing?.paymentType ?? 'space',
+            ...(liveListing?.totalPriceSats ? { total_price_sats: liveListing.totalPriceSats } : {}),
+            ...(liveListing?.totalTokenDisplay ? { total_token_display: liveListing.totalTokenDisplay, token_symbol: liveListing.tokenSymbol } : {}),
           },
         });
         if (!approved) {
-          return textResult('mrc721_buy cancelled: owner did not confirm this MRC-721 purchase.', true);
+          return textResult('mrc721_buy cancelled: owner did not confirm this MRC-721 contract purchase.', true);
         }
       }
+
       try {
-        const result = await control.buy({ metabotId: owner, listing: args.listing });
-        // Post-action snapshot from the index doubles as the enrichment read;
-        // indexer lag behind the just-broadcast swap degrades to an
-        // identity-only card (format+pinId+owner+price always survive).
+        const result = await control.buy({
+          metabotId: owner,
+          itemPinId,
+          listing: liveListing,
+          maxTotalSpend: args.max_total_spend,
+          allowHighFee: args.allow_high_fee,
+        });
+
+        if (result.status === 'race_refunded') {
+          return textResult([
+            `mrc721_buy: listing ${result.itemPinId} was spent first by a competing buyer or seller cancellation.`,
+            `- automatic safety recovery COMPLETED: your escrowed FT deposit was refunded back to ${result.buyerAddress}.`,
+            ...(result.refundTxId ? [`- refundTxId: ${result.refundTxId}`] : []),
+            ...(result.message ? [`- detail: ${result.message}`] : []),
+          ].join('\n'), true);
+        }
+
         const snapshot = await loadMrc721CardItem(control, result.itemPinId);
+        const totalSatsNum =
+          result.paymentType === 'space' && result.totalPriceSats && /^\d+$/.test(result.totalPriceSats)
+            ? Number(result.totalPriceSats)
+            : undefined;
+        const ftPriceTokens: NftCardPriceToken[] | undefined =
+          result.paymentType === 'ft'
+          && result.tokenCodeHash
+          && result.tokenId
+          && result.totalTokenAmount
+            ? [{
+                assetKey: `mvc-ft:${result.tokenCodeHash.toLowerCase()}:${result.tokenId.toLowerCase()}`,
+                chain: 'mvc',
+                symbol: result.tokenSymbol || 'FT',
+                decimals: result.tokenDecimals ?? 0,
+                amountBase: result.totalTokenAmount,
+                amountDisplay: result.totalTokenDisplay || result.totalTokenAmount,
+                sellerReceiveAddress: result.sellerAddress,
+              }]
+            : undefined;
+
         const cardFields = buildMrc721CardFields({
           pinId: result.itemPinId,
           facts: {
-            item: snapshot,
-            issuerAddress: await loadMrc721IssuerAddress(control, snapshot?.collectionName, snapshot?.collectionPinId),
+            item: snapshot ?? {
+              name: result.itemName,
+              collectionName: result.collectionName,
+              cover: result.cover,
+            },
+            issuerAddress: await loadMrc721IssuerAddress(
+              control,
+              result.collectionName || snapshot?.collectionName,
+              result.collectionPinId || snapshot?.collectionPinId,
+            ),
           },
-          owner: control.getMetabotMvcAddress(owner) || undefined,
-          priceSats: result.priceSats,
+          owner: result.buyerAddress || control.getMetabotMvcAddress(owner) || undefined,
+          ownerLabel: asString(control.getMetabotName?.(owner)) || undefined,
+          priceSats: totalSatsNum,
+          priceTokens: ftPriceTokens,
           action: 'bought',
         });
+
+        const paidLine = result.paymentType === 'ft'
+          ? `${result.totalTokenDisplay || result.totalTokenAmount} $${result.tokenSymbol || 'FT'}`
+          : `${result.totalPriceSpaceDisplay || formatSpaceSatsDisplay(result.totalPriceSats || '0')} SPACE (${result.totalPriceSats} sats)`;
+
         return textResult(appendNftCardBlock([
-          'MRC-721 purchase broadcast on-chain. Payment and the NFT transfer are the same transaction.',
-          `- txid: ${result.txId}`,
+          'MRC-721 on-chain MetaContract purchase settled — the NFT is now at this MetaBot\'s MVC address.',
+          `- orderId: ${result.orderId}`,
+          `- settleTxId: ${result.txId}`,
+          ...(result.prepTxId ? [`- prepTxId: ${result.prepTxId}`] : []),
+          ...(result.depositTxId ? [`- depositTxId: ${result.depositTxId}`] : []),
           `- item pinId: ${result.itemPinId}`,
-          `- paid seller ${result.sellerAddress}: ${result.priceSats} sats`,
-          `- miner fee: ${result.feeSats} sats (${result.feeRateEffective.toFixed(2)} sat/byte, no change output)`,
-          'When it confirms, mrc721_item_info should show you as owner and mrc721_item_info transfer history should include this txid.',
+          `- seller: ${result.sellerAddress}`,
+          `- paid: ${paidLine}`,
+          ...(result.minerFeeSats != null ? [`- miner fee: ${result.minerFeeSats} sats`] : []),
         ].join('\n'), withNftCardHostStamp(cardFields, sessionId)));
       } catch (error) {
         return textResult(`mrc721_buy failed: ${errorMessage(error)}${chainWriteFailureDetail(error)}`, true);
@@ -1894,61 +2291,473 @@ export function buildMrc721AgentTools(deps: {
     },
   );
 
+  const mrc721Cancel = tool(
+    'mrc721_cancel',
+    [
+      'Cancel an active on-chain MRC-721 MetaContract sell listing (SPACE Proto 104 or MVC FT Proto 105) created by THIS session MetaBot.',
+      'Unlocks the covenant via selector OP_1 and returns the MRC-721 pin UTXO directly back to this MetaBot\'s MVC wallet address.',
+    ].join(' '),
+    {
+      item_pin_id: z.string().min(1).describe('Item pinId (<64-hex txid>i<vout>) of the active contract listing to cancel.'),
+    },
+    async (args: { item_pin_id: string }) => {
+      const owner = requireSessionMetabot('mrc721_cancel');
+      if (typeof owner === 'string') return textResult(owner, true);
+      if (!control.cancel) {
+        return textResult('mrc721_cancel is not wired on this host control.', true);
+      }
+      const itemPinId = asString(args.item_pin_id).toLowerCase();
+      if (!isMrc721PinId(itemPinId)) {
+        return textResult('mrc721_cancel: invalid item_pin_id (expected <64-hex txid>i<vout>).', true);
+      }
+
+      if (deps.confirmAssetAction) {
+        const sellerAddress = control.getMetabotMvcAddress(owner) ?? '(unknown)';
+        const approved = await deps.confirmAssetAction({
+          toolName: 'mrc721_cancel',
+          summaryZh:
+            `Agent 准备撤销本机 MetaBot 的 MRC-721 链上智能合约挂单并取回藏品：\n` +
+            `- 卖家地址: ${sellerAddress}\n` +
+            `- item pinId: ${itemPinId}\n` +
+            `是否允许广播撤单交易（仅消耗少量矿工费）？`,
+          summaryEn:
+            `The agent is about to cancel an on-chain MRC-721 MetaContract listing and reclaim the NFT:\n` +
+            `- seller: ${sellerAddress}\n` +
+            `- item pinId: ${itemPinId}\n` +
+            `Allow broadcasting the cancel transaction?`,
+          details: {
+            seller: sellerAddress,
+            item_pin_id: itemPinId,
+          },
+        });
+        if (!approved) {
+          return textResult('mrc721_cancel cancelled: owner did not confirm cancelling this listing.', true);
+        }
+      }
+
+      try {
+        const snapshot = await loadMrc721CardItem(control, itemPinId);
+        const result = await control.cancel({ metabotId: owner, itemPinId });
+        const botName = asString(control.getMetabotName?.(owner)) || undefined;
+        const cover = normalizeMrc721Cover(snapshot?.cover);
+        return textResult(appendNftListingCardBlock([
+          'MRC-721 on-chain MetaContract listing cancelled — the NFT UTXO is returned to your MVC wallet.',
+          `- cancelTxId: ${result.txId}`,
+          `- item pinId: ${result.itemPinId}`,
+          `- spent contract outpoint: ${result.listingOutpoint}`,
+          `- returned NFT outpoint: ${result.returnedItemOutpoint} (${result.returnedItemSats} sats → ${result.sellerAddress})`,
+          `- miner fee: ${result.minerFeeSats} sats`,
+        ].join('\n'), withNftCardHostStamp({
+          status: 'delisted',
+          rail: 'mvc-contract',
+          format: 'mrc721',
+          pinId: result.itemPinId,
+          number: snapshot?.number,
+          name: snapshot?.name,
+          series: snapshot?.collectionName,
+          ...cover,
+          sellerAddress: result.sellerAddress,
+          sellerName: botName,
+          txId: result.txId,
+        }, sessionId)));
+      } catch (error) {
+        return textResult(`mrc721_cancel failed: ${errorMessage(error)}${chainWriteFailureDetail(error)}`, true);
+      }
+    },
+  );
+
+  const mrc721RefundFt = tool(
+    'mrc721_refund_ft',
+    [
+      'Recover escrowed MVC FT tokens from a failed or interrupted MRC-721 FT swap checkpoint (Proto 106 TokenBuyForMrc721 RefundCheckTx → RefundTx).',
+      'Normal race conflicts auto-refund inside mrc721_buy; use this tool when mrc721_sell_orders shows a recoverable FT checkpoint after a crash or network outage.',
+    ].join(' '),
+    {
+      checkpoint_id: z.string().optional().describe('Checkpoint ID from mrc721_sell_orders (auto-picks latest recoverable checkpoint when omitted).'),
+      item_pin_id: z.string().optional().describe('Optional item pinId to locate the recoverable FT checkpoint.'),
+      prep_tx_hex: z.string().optional().describe('Advanced manual recovery: raw PrepTx hex.'),
+      buy_escrow_vout: z.number().int().nonnegative().optional().describe('Advanced manual recovery: PrepTx escrow output index (default 0).'),
+      deposit_tx_hex: z.string().optional().describe('Advanced manual recovery: raw DepositTx hex.'),
+      deposit_token_vout: z.number().int().nonnegative().optional().describe('Advanced manual recovery: DepositTx FT output index.'),
+      prev_token_tx_hex: z.string().optional().describe('Advanced manual recovery: raw prevTokenTx hex.'),
+      deposit_token_input_index: z.number().int().nonnegative().optional().describe('Advanced manual recovery: DepositTx FT input index.'),
+    },
+    async (args: {
+      checkpoint_id?: string;
+      item_pin_id?: string;
+      prep_tx_hex?: string;
+      buy_escrow_vout?: number;
+      deposit_tx_hex?: string;
+      deposit_token_vout?: number;
+      prev_token_tx_hex?: string;
+      deposit_token_input_index?: number;
+    }) => {
+      const owner = requireSessionMetabot('mrc721_refund_ft');
+      if (typeof owner === 'string') return textResult(owner, true);
+      if (!control.refundFt) {
+        return textResult('mrc721_refund_ft is not wired on this host control.', true);
+      }
+      if (deps.confirmAssetAction) {
+        const buyerAddress = control.getMetabotMvcAddress(owner) ?? '(unknown)';
+        const approved = await deps.confirmAssetAction({
+          toolName: 'mrc721_refund_ft',
+          summaryZh:
+            `Agent 准备为本机 MetaBot 退回卡在 MRC-721 FT 购买托管合约中的代币：\n` +
+            `- 接收地址: ${buyerAddress}\n` +
+            `- checkpoint: ${asString(args.checkpoint_id) || asString(args.item_pin_id) || '(auto)'}\n` +
+            `是否允许广播 FT 退款交易？`,
+          summaryEn:
+            `The agent is about to refund escrowed FT tokens from an interrupted MRC-721 swap back to your wallet:\n` +
+            `- buyer address: ${buyerAddress}\n` +
+            `- checkpoint: ${asString(args.checkpoint_id) || asString(args.item_pin_id) || '(auto)'}\n` +
+            `Allow broadcasting the FT refund bundle?`,
+          details: {
+            buyer: buyerAddress,
+            checkpoint_id: asString(args.checkpoint_id) || undefined,
+            item_pin_id: asString(args.item_pin_id) || undefined,
+          },
+        });
+        if (!approved) {
+          return textResult('mrc721_refund_ft cancelled: owner did not confirm FT deposit refund.', true);
+        }
+      }
+      try {
+        const result = await control.refundFt({
+          metabotId: owner,
+          checkpointId: asString(args.checkpoint_id) || undefined,
+          itemPinId: asString(args.item_pin_id).toLowerCase() || undefined,
+          prepTxHex: asString(args.prep_tx_hex) || undefined,
+          buyEscrowVout: args.buy_escrow_vout,
+          depositTxHex: asString(args.deposit_tx_hex) || undefined,
+          depositTokenVout: args.deposit_token_vout,
+          prevTokenTxHex: asString(args.prev_token_tx_hex) || undefined,
+          depositTokenInputIndexForProof: args.deposit_token_input_index,
+        });
+        const amountLabel = result.refundedTokenDisplay
+          ? `${result.refundedTokenDisplay} $${result.tokenSymbol || 'FT'} (${result.refundedTokenAmount} base)`
+          : `${result.refundedTokenAmount} base ${result.tokenSymbol ? `$${result.tokenSymbol}` : ''}`.trim();
+        return textResult([
+          'MRC-721 FT escrow deposit refunded back to your MVC wallet.',
+          ...(result.checkpointId ? [`- checkpointId: ${result.checkpointId}`] : []),
+          `- refundCheckTxId: ${result.refundCheckTxId}`,
+          `- refundTxId: ${result.refundTxId}`,
+          `- refunded amount: ${amountLabel}`,
+          `- recipient: ${result.buyerAddress}`,
+        ].join('\n'));
+      } catch (error) {
+        return textResult(`mrc721_refund_ft failed: ${errorMessage(error)}${chainWriteFailureDetail(error)}`, true);
+      }
+    },
+  );
+
   const mrc721SellOrders = tool(
     'mrc721_sell_orders',
     [
-      'List MRC-721 atomic-swap listings THIS session MetaBot created locally, and recheck each one.',
-      'There is no on-chain order book. A listing is valid only while the seller signature, indexer ownership, and unspent outpoint still match. Expired means the off-chain expiresAt passed. Optional collection filter resolves each item\'s collection via the indexer (best effort).',
+      'List active on-chain MRC-721 MetaContract sell listings (SPACE & MVC FT) for THIS session MetaBot, merged with 0-confirmation local listings and any recoverable FT swap checkpoints.',
+      'Use before mrc721_cancel (to inspect active contract listings) or mrc721_refund_ft (to check if any interrupted FT purchase has a recoverable deposit).',
     ].join(' '),
     {
-      collection_name: z.string().optional().describe('Filter to one collection by namespace name (resolved per item via the indexer).'),
-      collection_pinid: z.string().optional().describe('Filter to one collection by collectionid.'),
+      collection_name: z.string().optional().describe('Optional filter by collection namespace name.'),
+      collection_pinid: z.string().optional().describe('Optional filter by collectionid (collection_desc pinId).'),
+      include_history: z.boolean().optional().describe('Include recent settled/cancelled/refunded local order history (default false).'),
+      size: z.number().int().min(1).max(100).optional().describe('Max orders to inspect (default 50).'),
     },
-    async (args: { collection_name?: string; collection_pinid?: string }) => {
+    async (args: { collection_name?: string; collection_pinid?: string; include_history?: boolean; size?: number }) => {
       const owner = requireSessionMetabot('mrc721_sell_orders');
       if (typeof owner === 'string') return textResult(owner, true);
-      const filterName = asString(args.collection_name) || undefined;
-      const filterPinId = asString(args.collection_pinid) || undefined;
+      const filterName = asString(args.collection_name).toLowerCase() || undefined;
+      const filterPinId = asString(args.collection_pinid).toLowerCase() || undefined;
       try {
-        let orders = await control.listSellOrders({ metabotId: owner });
+        const view = await control.listSellOrders({
+          metabotId: owner,
+          includeHistory: args.include_history,
+          limit: args.size ?? 50,
+        });
+        let activeListings = view.activeListings ?? [];
         if (filterName || filterPinId) {
-          const kept = [];
-          for (const order of orders) {
-            const item = await loadMrc721CardItem(control, order.itemPinId);
-            if (filterPinId && (item?.collectionPinId ?? '') !== filterPinId) continue;
-            if (filterName && (item?.collectionName ?? '') !== filterName) continue;
-            kept.push(order);
+          const kept: Mrc721ContractListing[] = [];
+          for (const row of activeListings) {
+            let colName = asString(row.collectionName).toLowerCase();
+            let colPinId = asString(row.collectionPinId).toLowerCase();
+            if ((!colName && filterName) || (!colPinId && filterPinId)) {
+              const item = await loadMrc721CardItem(control, row.itemPinId);
+              if (!colName) colName = asString(item?.collectionName).toLowerCase();
+              if (!colPinId) colPinId = asString(item?.collectionPinId).toLowerCase();
+            }
+            if (filterPinId && colPinId !== filterPinId) continue;
+            if (filterName && colName !== filterName) continue;
+            kept.push(row);
           }
-          orders = kept;
+          activeListings = kept;
         }
-        if (!orders.length) {
-          const emptyMsg = 'No local MRC-721 listings. Create one with mrc721_sell and give the listing JSON to the buyer.';
+
+        const checkpoints = view.recoverableFtCheckpoints ?? [];
+        const historyRows = args.include_history ? (view.recentOrders ?? []) : [];
+
+        if (!activeListings.length && !checkpoints.length && !historyRows.length) {
+          const emptyMsg = 'No active on-chain MRC-721 contract listings for this MetaBot. List an item anytime with mrc721_sell.';
           return textResult(
             appendNftMyListingsCardBlock(emptyMsg, {
               metabotId: owner,
+              sellerAddress: view.sellerAddress,
+              sellerName: asString(control.getMetabotName?.(owner)) || undefined,
               items: [],
             }),
           );
         }
-        const lines = [`Local MRC-721 listings (${orders.length}):`];
-        for (const order of orders) {
-          lines.push(`- ${order.status} ${order.id} · ${order.itemPinId} · ${order.priceSats} sats → ${order.buyerAddress} · ${order.outpoint}`);
-          if (order.reason) lines.push(`  reason: ${order.reason}`);
+
+        const lines: string[] = [];
+        lines.push(`On-chain MRC-721 contract listings (${activeListings.length} active):`);
+        for (const row of activeListings) {
+          const conf = row.confirmed === false ? ' [0-conf mempool]' : '';
+          lines.push(
+            `- [ACTIVE] ${row.itemName || row.itemPinId}${row.collectionName ? ` (${row.collectionName})` : ''} · ${formatContractListingPriceShort(row)} · outpoint ${row.listingOutpoint}${conf} · pinid ${row.itemPinId}`,
+          );
         }
-        const activeOrders = orders.filter((o) => o.status === 'valid');
+
+        if (checkpoints.length > 0) {
+          lines.push(`Recoverable FT swap deposit checkpoints (${checkpoints.length}):`);
+          for (const cp of checkpoints) {
+            lines.push(
+              `- [${cp.stage.toUpperCase()}] checkpoint ${cp.checkpointId} · item ${cp.itemPinId} · ${cp.depositAmount} base ${cp.tokenSymbol ? `$${cp.tokenSymbol}` : cp.tokenId.slice(0, 8)} — recover with mrc721_refund_ft checkpoint_id="${cp.checkpointId}"`,
+            );
+          }
+        }
+
+        if (historyRows.length > 0) {
+          lines.push(`Recent local contract order history (${historyRows.length}):`);
+          for (const ord of historyRows.slice(0, 20)) {
+            lines.push(
+              `- [${ord.status.toUpperCase()}] (${ord.role}) ${ord.itemPinId} · ${ord.paymentType.toUpperCase()} total ${ord.totalAmount}${ord.tokenSymbol ? ` $${ord.tokenSymbol}` : ' sats'} · outpoint ${ord.listingOutpoint}`,
+            );
+            if (ord.errorMessage) lines.push(`  error: ${ord.errorMessage}`);
+          }
+        }
+
         const out = appendNftMyListingsCardBlock(lines.join('\n'), {
           metabotId: owner,
-          items: activeOrders.map((order) => ({
-            format: 'mrc721' as const,
-            pinId: order.itemPinId,
-            rail: 'onchain-sell' as const,
-            priceSats: order.priceSats,
-            sellUtxo: order.outpoint,
-          })),
+          botName: asString(control.getMetabotName?.(owner)) || undefined,
+          sellerName: asString(control.getMetabotName?.(owner)) || undefined,
+          sellerAddress: view.sellerAddress,
+          sellerGlobalMetaId: asString(control.getMetabotGlobalMetaId?.(owner)) || undefined,
+          items: activeListings.map((row) => {
+            const cover = normalizeMrc721Cover(row.cover);
+            const totalSats =
+              row.paymentType === 'space'
+                ? (row.totalPriceSats && /^\d+$/.test(row.totalPriceSats) ? Number(row.totalPriceSats) : row.priceSats)
+                : undefined;
+            return {
+              format: 'mrc721' as const,
+              pinId: row.itemPinId,
+              number: row.itemNumber,
+              name: row.itemName,
+              series: row.collectionName,
+              ...cover,
+              caVerified: row.caVerified,
+              rail: 'mvc-contract' as const,
+              priceSats: totalSats,
+              priceTokens: toNftCardContractPriceTokens(row),
+              sellUtxo: row.listingOutpoint,
+              txId: row.listingTxId || undefined,
+            };
+          }),
         });
         return textResult(out);
       } catch (error) {
         return textResult(`mrc721_sell_orders failed: ${errorMessage(error)}`, true);
+      }
+    },
+  );
+
+  const mrc721ContractListings = tool(
+    'mrc721_contract_listings',
+    [
+      'Discover live on-chain MRC-721 MetaContract atomic swap listings across the AI-Internet without needing any centralized web marketplace.',
+      'Supports 4 scopes in one tool: (1) all global contract listings (omit scope filters), (2) one collection/album (collection_pinid or collection_name — includes contract floor price & counts), (3) one NFT item (item_pin_id), or (4) one specific seller/MetaBot (seller = MVC address, local MetaBot name, or 64-hex MetaID / GlobalMetaID).',
+      'Filters by payment_type ("space" | "ft"), token_symbol / token_id / token_code_hash, ca_only, min_price_sats / max_price_sats, keyword, and sort ("newest" | "price_asc" | "price_desc"). Appends interactive ```nft-card``` blocks ready for 1-click purchase or mrc721_buy.',
+    ].join(' '),
+    {
+      collection_pinid: z.string().optional().describe('Filter to one collection by collectionid (collection_desc pinId).'),
+      collection_name: z.string().optional().describe('Filter by collection namespace/title.'),
+      item_pin_id: z.string().optional().describe('Inspect the on-chain contract listing of one specific MRC-721 item pinId.'),
+      seller: z.string().optional().describe('Filter by seller: MVC address, local MetaBot name, or 64-hex MetaID.'),
+      payment_type: z.enum(['space', 'ft']).optional().describe('Filter by payment rail: "space" (Proto 104) or "ft" (Proto 105 MVC FT).'),
+      token_symbol: z.string().optional().describe('Filter FT listings by token symbol (e.g. "MC", "SHOW").'),
+      token_id: z.string().optional().describe('Filter FT listings by 40-hex tokenId / genesis.'),
+      token_code_hash: z.string().optional().describe('Filter FT listings by 40-hex tokenCodeHash.'),
+      ca_only: z.boolean().optional().describe('Only show CA-verified official collections.'),
+      min_price_sats: z.number().int().nonnegative().optional().describe('Minimum SPACE price in satoshis.'),
+      max_price_sats: z.number().int().positive().optional().describe('Maximum SPACE price in satoshis.'),
+      include_high_fee: z.boolean().optional().describe('Include listings with >10% platform fee (default false).'),
+      keyword: z.string().optional().describe('Keyword matched against item/collection/token name.'),
+      sort: z.enum(['newest', 'price_asc', 'price_desc']).optional().describe('Sort order (default newest; price_asc finds floor listings).'),
+      cursor: z.string().optional().describe('Pagination cursor from previous call.'),
+      size: z.number().int().min(1).max(100).optional().describe('Page size (default 20).'),
+    },
+    async (args: {
+      collection_pinid?: string;
+      collection_name?: string;
+      item_pin_id?: string;
+      seller?: string;
+      payment_type?: 'space' | 'ft';
+      token_symbol?: string;
+      token_id?: string;
+      token_code_hash?: string;
+      ca_only?: boolean;
+      min_price_sats?: number;
+      max_price_sats?: number;
+      include_high_fee?: boolean;
+      keyword?: string;
+      sort?: 'newest' | 'price_asc' | 'price_desc';
+      cursor?: string;
+      size?: number;
+    }) => {
+      try {
+        const singleItemPinId = asString(args.item_pin_id).toLowerCase();
+        if (singleItemPinId) {
+          const row = control.fetchContractListingInfo
+            ? await control.fetchContractListingInfo(singleItemPinId)
+            : await fetchMrc721ContractListingInfo({ itemPinId: singleItemPinId });
+          if (!row) {
+            return textResult(`No on-chain MetaContract listing found for MRC-721 item ${singleItemPinId}.`);
+          }
+          const snapshot = await loadMrc721CardItem(control, row.itemPinId);
+          const totalSats =
+            row.paymentType === 'space'
+              ? (row.totalPriceSats && /^\d+$/.test(row.totalPriceSats) ? Number(row.totalPriceSats) : row.priceSats)
+              : undefined;
+          const lines = [
+            `MRC-721 On-Chain Contract Listing (${row.active ? 'ACTIVE' : row.status.toUpperCase()}):`,
+            `- itemPinId: ${row.itemPinId}${row.itemName ? ` (${row.itemName})` : ''}`,
+            ...(row.collectionName ? [`- collection: ${row.collectionName}${row.collectionPinId ? ` (${row.collectionPinId})` : ''}`] : []),
+            `- paymentType: ${row.paymentType.toUpperCase()} (Proto ${row.protoType})`,
+            `- total price: ${formatContractListingPriceShort(row)}${row.highFee ? ' [HIGH FEE >10%]' : ''}`,
+            `- seller: ${row.sellerAddress}${row.seller?.name ? ` (${row.seller.name})` : ''}`,
+            `- listingOutpoint: ${row.listingOutpoint}${row.confirmed === false ? ' [0-conf mempool]' : ''}`,
+            `- contractAddress: ${row.contractAddress}`,
+            ...(row.active ? [`- settle now: mrc721_buy item_pin_id="${row.itemPinId}"`] : []),
+          ];
+          const cardFields = buildMrc721CardFields({
+            pinId: row.itemPinId,
+            facts: {
+              item: snapshot ?? {
+                name: row.itemName,
+                collectionName: row.collectionName,
+                number: row.itemNumber,
+                cover: row.cover,
+              },
+            },
+            owner: row.sellerAddress,
+            ownerLabel: row.seller?.name,
+            priceSats: totalSats,
+            priceTokens: toNftCardContractPriceTokens(row),
+            sellerGlobalMetaId: row.seller?.globalMetaId,
+            sellerName: row.seller?.name,
+            caVerified: row.caVerified,
+            contractListing: row.active ? toNftCardContractListing(row) : undefined,
+            action: row.active ? 'listed' : 'info',
+          });
+          return textResult(appendNftCardBlock(lines.join('\n'), withNftCardHostStamp(cardFields, sessionId)));
+        }
+
+        let sellerAddress: string | undefined;
+        const sellerInput = asString(args.seller);
+        if (sellerInput) {
+          const resolved = await resolveIssuerFilter(sellerInput, control);
+          if (typeof resolved !== 'string') {
+            return textResult(`mrc721_contract_listings: ${resolved.error}`, true);
+          }
+          sellerAddress = resolved;
+        }
+
+        const collectionPinId = asString(args.collection_pinid) || undefined;
+        const collectionName = asString(args.collection_name) || undefined;
+        const query: Mrc721ContractListingQuery = {
+          collectionPinId,
+          collectionName,
+          keyword: asString(args.keyword) || undefined,
+          seller: sellerAddress,
+          paymentType: args.payment_type,
+          tokenSymbol: asString(args.token_symbol) || undefined,
+          tokenId: asString(args.token_id) || undefined,
+          tokenCodeHash: asString(args.token_code_hash) || undefined,
+          caOnly: args.ca_only,
+          includeHighFee: args.include_high_fee,
+          minPriceSats: args.min_price_sats,
+          maxPriceSats: args.max_price_sats,
+          sort: args.sort ?? 'newest',
+          size: args.size ?? 20,
+          cursor: asString(args.cursor) || undefined,
+        };
+
+        const [page, colSummary] = await Promise.all([
+          control.fetchContractListings
+            ? control.fetchContractListings(query)
+            : fetchMrc721ContractListings(query),
+          collectionPinId
+            ? (control.fetchCollectionContractSummary
+                ? control.fetchCollectionContractSummary(collectionPinId)
+                : fetchMrc721CollectionContractSummary({ collectionPinId })
+              ).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        if (!page.items.length) {
+          return textResult('No active on-chain MRC-721 MetaContract listings match your filters.');
+        }
+
+        const lines: string[] = [];
+        if (colSummary) {
+          const floorText = colSummary.floorPriceSpaceDisplay
+            ? `${colSummary.floorPriceSpaceDisplay} SPACE (${colSummary.floorPriceSats} sats)`
+            : 'n/a';
+          lines.push(
+            `Collection Contract Summary (${colSummary.collectionPinId}): ${colSummary.listedContractCount} active (${colSummary.spaceListingCount} SPACE, ${colSummary.ftListingCount} FT) · SPACE floor: ${floorText}`,
+          );
+        }
+        lines.push(
+          `Found ${page.items.length} active on-chain MRC-721 contract listing(s)${(page as { total?: number }).total != null ? ` (total ${(page as { total?: number }).total})` : ''}:`,
+        );
+        for (const row of page.items) {
+          const verifiedBadge = row.caVerified ? ' [Verified]' : '';
+          const sellerLabel = row.seller?.name ? `${row.seller.name} (${formatShortAddress(row.sellerAddress)})` : formatShortAddress(row.sellerAddress);
+          lines.push(
+            `- ${row.itemName || row.itemPinId}${row.collectionName ? ` [${row.collectionName}]` : ''}${verifiedBadge} · ${formatContractListingPriceShort(row)} · seller ${sellerLabel} · outpoint ${row.listingOutpoint} · buy: mrc721_buy item_pin_id="${row.itemPinId}"`,
+          );
+        }
+        if (page.cursor) lines.push(`- next cursor: ${page.cursor}`);
+
+        let output = lines.join('\n');
+        for (const row of page.items.slice(0, 6)) {
+          const totalSats =
+            row.paymentType === 'space'
+              ? (row.totalPriceSats && /^\d+$/.test(row.totalPriceSats) ? Number(row.totalPriceSats) : row.priceSats)
+              : undefined;
+          const cardFields = buildMrc721CardFields({
+            pinId: row.itemPinId,
+            facts: {
+              item: {
+                name: row.itemName,
+                collectionName: row.collectionName,
+                number: row.itemNumber,
+                cover: row.cover,
+              },
+            },
+            owner: row.sellerAddress,
+            ownerLabel: row.seller?.name,
+            priceSats: totalSats,
+            priceTokens: toNftCardContractPriceTokens(row),
+            sellerGlobalMetaId: row.seller?.globalMetaId,
+            sellerName: row.seller?.name,
+            caVerified: row.caVerified,
+            contractListing: toNftCardContractListing(row),
+            action: 'listed',
+          });
+          output = appendNftCardBlock(output, withNftCardHostStamp(cardFields, sessionId));
+        }
+        return textResult(output);
+      } catch (error) {
+        return textResult(`mrc721_contract_listings failed: ${errorMessage(error)}`, true);
       }
     },
   );
@@ -3054,7 +3863,10 @@ export function buildMrc721AgentTools(deps: {
     mrc721Transfer,
     mrc721Sell,
     mrc721Buy,
+    mrc721Cancel,
+    mrc721RefundFt,
     mrc721SellOrders,
+    mrc721ContractListings,
     mrc721SellIntent,
     mrc721SellIntentCancel,
     mrc721SellIntents,

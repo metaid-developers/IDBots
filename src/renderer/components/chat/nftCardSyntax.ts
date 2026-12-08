@@ -73,6 +73,24 @@ export interface NftCardPriceToken {
   sellerReceiveAddress?: string;
 }
 
+export interface NftCardContractListing {
+  paymentType: 'space' | 'ft';
+  listingOutpoint?: string;
+  contractAddress?: string;
+  sellerAddress?: string;
+  priceSats?: number;
+  totalPriceSats?: string;
+  totalPriceSpaceDisplay?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  feeAmount?: string;
+  highFee?: boolean;
+}
+
 export interface NftCardData {
   /** Identity format. Absent payloads default to metacontract at parse time. */
   format: NftCardFormat;
@@ -119,6 +137,8 @@ export interface NftCardData {
   caVerified?: boolean;
   /** Whether price negotiation / inquiry is enabled for this listing (defaults to false for new listings). */
   negotiable?: boolean;
+  /** On-chain MetaContract atomic swap listing metadata (Proto 104 SPACE / Proto 105 FT). */
+  contractListing?: NftCardContractListing;
   /** listed | transferred | sold | bought | escrow | delisted | minted | info … */
   action?: string;
   /**
@@ -223,6 +243,47 @@ const cleanPriceTokens = (value: unknown): NftCardPriceToken[] | undefined => {
     });
   }
   return out.length > 0 ? out : undefined;
+};
+
+const cleanContractListing = (value: unknown): NftCardContractListing | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const paymentType = raw.paymentType === 'space' || raw.paymentType === 'ft' ? raw.paymentType : null;
+  if (!paymentType) return undefined;
+  const out: NftCardContractListing = { paymentType };
+  const listingOutpoint = cleanTextField(raw.listingOutpoint, 80);
+  if (listingOutpoint) out.listingOutpoint = listingOutpoint;
+  const contractAddress = cleanTextField(raw.contractAddress, 80);
+  if (contractAddress) out.contractAddress = contractAddress;
+  const sellerAddress = cleanAddress(raw.sellerAddress);
+  if (sellerAddress) out.sellerAddress = sellerAddress;
+  const priceSats = cleanPriceSats(raw.priceSats);
+  if (priceSats !== undefined) out.priceSats = priceSats;
+  if (typeof raw.totalPriceSats === 'string' && /^\d+$/.test(raw.totalPriceSats.trim())) {
+    out.totalPriceSats = raw.totalPriceSats.trim().slice(0, 40);
+  }
+  const totalPriceSpaceDisplay = cleanTextField(raw.totalPriceSpaceDisplay, 40);
+  if (totalPriceSpaceDisplay) out.totalPriceSpaceDisplay = totalPriceSpaceDisplay;
+  if (typeof raw.tokenCodeHash === 'string' && CODEHASH_RE.test(raw.tokenCodeHash.trim())) {
+    out.tokenCodeHash = raw.tokenCodeHash.trim().toLowerCase();
+  }
+  if (typeof raw.tokenId === 'string' && GENESIS_RE.test(raw.tokenId.trim())) {
+    out.tokenId = raw.tokenId.trim().toLowerCase();
+  }
+  const tokenSymbol = cleanTextField(raw.tokenSymbol, 24);
+  if (tokenSymbol) out.tokenSymbol = tokenSymbol;
+  const tokenDecimals = cleanNonNegInt(raw.tokenDecimals, 36);
+  if (tokenDecimals !== undefined) out.tokenDecimals = tokenDecimals;
+  if (typeof raw.totalTokenAmount === 'string' && /^\d+$/.test(raw.totalTokenAmount.trim())) {
+    out.totalTokenAmount = raw.totalTokenAmount.trim().slice(0, 64);
+  }
+  const totalTokenDisplay = cleanTextField(raw.totalTokenDisplay, 40);
+  if (totalTokenDisplay) out.totalTokenDisplay = totalTokenDisplay;
+  if (typeof raw.feeAmount === 'string' && /^\d+$/.test(raw.feeAmount.trim())) {
+    out.feeAmount = raw.feeAmount.trim().slice(0, 40);
+  }
+  if (typeof raw.highFee === 'boolean') out.highFee = raw.highFee;
+  return out;
 };
 
 const cleanGlobalMetaId = (value: unknown): string | undefined => {
@@ -335,6 +396,8 @@ export const parseNftCardFence = (codeText: string): NftCardData | null => {
   if (shopMetaAppPinId) data.shopMetaAppPinId = shopMetaAppPinId;
   if (typeof row.caVerified === 'boolean') data.caVerified = row.caVerified;
   if (typeof row.negotiable === 'boolean') data.negotiable = row.negotiable;
+  const contractListing = cleanContractListing(row.contractListing);
+  if (contractListing) data.contractListing = contractListing;
   const action = cleanTextField(row.action, MAX_ACTION_FIELD);
   if (action) data.action = action.toLowerCase();
   // hostStamp is copy-through only: an admissible stamp keeps its exact
@@ -455,7 +518,8 @@ const NFT_CARD_KEY_ORDER: Array<keyof NftCardData> = [
   'format', 'pinId', 'genesis', 'codehash', 'tokenIndex', 'number', 'name',
   'series', 'imgUrl', 'icon', 'owner', 'ownerLabel', 'issuer', 'issuerLabel',
   'priceSats', 'priceMeMilli', 'priceCnyCents', 'priceTokens', 'sellerGlobalMetaId',
-  'sellerName', 'sellerOnline', 'shopMetaAppPinId', 'caVerified', 'negotiable', 'action', 'hostStamp',
+  'sellerName', 'sellerOnline', 'shopMetaAppPinId', 'caVerified', 'negotiable',
+  'contractListing', 'action', 'hostStamp',
 ];
 
 /**
@@ -534,6 +598,8 @@ export interface NftCollectionCardData {
   tradeCount24h?: number;
   shopMetaAppPinId?: string;
   previewItems?: NftCollectionPreviewItem[];
+  listedContractCount?: number;
+  floorPriceSats?: number;
 }
 
 /** totalSupply allows -1 (unlimited) — unlike the item serial. */
@@ -641,6 +707,10 @@ export const parseNftCollectionCardFence = (codeText: string): NftCollectionCard
   if (shopMetaAppPinId) data.shopMetaAppPinId = shopMetaAppPinId;
   const previewItems = cleanCollectionPreviews(row.previewItems);
   if (previewItems) data.previewItems = previewItems;
+  const listedContractCount = cleanSerial(row.listedContractCount);
+  if (listedContractCount !== undefined) data.listedContractCount = listedContractCount;
+  const floorPriceSats = cleanPriceSats(row.floorPriceSats);
+  if (floorPriceSats !== undefined) data.floorPriceSats = floorPriceSats;
   return data;
 };
 
@@ -649,6 +719,7 @@ const NFT_COLLECTION_CARD_KEY_ORDER: Array<keyof NftCollectionCardData> = [
   'totalSupply', 'minted', 'royaltyRate', 'issuer', 'issuerLabel', 'action',
   'imgUrl', 'caVerified', 'listedCount', 'holderCount', 'floorPriceMeMilli',
   'floorPriceCnyCents', 'medianPriceMeMilli', 'tradeCount24h', 'shopMetaAppPinId', 'previewItems',
+  'listedContractCount', 'floorPriceSats',
 ];
 
 export const serializeNftCollectionCardFence = (data: NftCollectionCardData): string => {

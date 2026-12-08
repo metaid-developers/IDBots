@@ -22,6 +22,14 @@ import {
   type GoodsAcceptedQuoteRecord,
 } from '../services/mrc721SellIntentService';
 import {
+  fetchMrc721CollectionContractSummary,
+  fetchMrc721ContractListings,
+  formatSpaceSatsDisplay,
+  type Mrc721CollectionContractSummary,
+  type Mrc721ContractListing,
+  type Mrc721ContractListingQuery,
+} from '../services/mrc721ContractSwapService';
+import {
   baseUnitsToDecimalDisplay,
   decimalDisplayToBaseUnits,
   defaultTokenGoodsWaiters,
@@ -45,6 +53,8 @@ import {
   buildMrc721CardFields,
   buildNftNegotiateCardFence,
   normalizeMrc721Cover,
+  type NftCardContractListing,
+  type NftCardPriceToken,
   type NftCollectionPreviewEmitItem,
   type NftPortfolioCollectionEmitRow,
   type NftPortfolioPreviewEmitItem,
@@ -191,6 +201,8 @@ export interface GoodsTradeToolsControl {
   fetchAddressCollections?: typeof fetchMrc721AddressCollections;
   fetchAddressItems?: typeof fetchMrc721AddressItems;
   fetchSellIntents?: typeof fetchMrc721SellIntents;
+  fetchContractListings?: typeof fetchMrc721ContractListings;
+  fetchCollectionContractSummary?: typeof fetchMrc721CollectionContractSummary;
   pollDelaysMs?: number[];
 }
 
@@ -352,26 +364,44 @@ export function buildGoodsTradeAgentTools(deps: {
           return [];
         };
 
+        const safeContractSummary = async (pinId: string): Promise<Mrc721CollectionContractSummary | null> => {
+          if (control.fetchCollectionContractSummary) {
+            return control.fetchCollectionContractSummary({ collectionPinId: pinId }).catch(() => null);
+          }
+          if (process.env.NODE_TEST_CONTEXT == null) {
+            return fetchMrc721CollectionContractSummary({ collectionPinId: pinId }).catch(() => null);
+          }
+          return null;
+        };
+
         if (collectionPinId) {
-          const [summary, tradesPage, previewRows] = await Promise.all([
+          const [summary, tradesPage, previewRows, contractSummary] = await Promise.all([
             getMarketCollectionSummary(collectionPinId),
             getMarketTrades({ collectionPinId, size: Math.min(size, 10) }).catch(() => ({ items: [] })),
             safePreviewListings(collectionPinId),
+            safeContractSummary(collectionPinId),
           ]);
 
-          if (!summary) {
+          if (!summary && (!contractSummary || contractSummary.listedContractCount === 0)) {
             return textResult(`No market summary found for ${collectionPinId}.`);
           }
-          const verified = summary.caVerified === true
-            || verifiedSet.has(summary.collectionPinId.toLowerCase())
-            || verifiedSet.has(summary.collectionName.toLowerCase());
+          const colTitle = summary?.displayTitle || summary?.collectionName || collectionName || collectionPinId;
+          const colSlug = summary?.collectionName || collectionName || '';
+          const verified = summary?.caVerified === true
+            || verifiedSet.has(collectionPinId.toLowerCase())
+            || (colSlug ? verifiedSet.has(colSlug.toLowerCase()) : false);
+          const contractCount = contractSummary?.listedContractCount ?? 0;
+          const contractFloorSats =
+            contractSummary?.floorPriceSats && /^\d+$/.test(contractSummary.floorPriceSats)
+              ? Number(contractSummary.floorPriceSats)
+              : undefined;
           const lines = [
-            `Collection Market Summary: ${summary.displayTitle || summary.collectionName || summary.collectionPinId}${verified ? ' [Verified]' : ''}`,
-            `- collectionPinId: ${summary.collectionPinId}`,
-            `- listed: ${summary.listedCount ?? 0} (ME: ${summary.listedMeCount ?? 0}, CNY: ${summary.listedCnyCount ?? 0}) | supply: ${summary.mintedCount ?? summary.totalSupply ?? 'n/a'} | holders: ${summary.holderCount ?? 'n/a'}`,
-            `- floor ME: ${formatMe(summary.floorPriceMeMilli)} | median ME: ${formatMe(summary.medianPriceMeMilli)} | floor CNY: ${formatCny(summary.floorPriceCnyCents)}`,
+            `Collection Market Summary: ${colTitle}${verified ? ' [Verified]' : ''}`,
+            `- collectionPinId: ${summary?.collectionPinId || collectionPinId}`,
+            `- listed: ${(summary?.listedCount ?? 0) + contractCount} (Contract: ${contractCount}, ME: ${summary?.listedMeCount ?? 0}, CNY: ${summary?.listedCnyCount ?? 0}) | supply: ${summary?.mintedCount ?? summary?.totalSupply ?? 'n/a'} | holders: ${summary?.holderCount ?? 'n/a'}`,
+            `- floor SPACE (contract): ${contractSummary?.floorPriceSpaceDisplay ? `${contractSummary.floorPriceSpaceDisplay} SPACE (${contractSummary.floorPriceSats} sats)` : 'n/a'} | floor ME: ${formatMe(summary?.floorPriceMeMilli)} | median ME: ${formatMe(summary?.medianPriceMeMilli)} | floor CNY: ${formatCny(summary?.floorPriceCnyCents)}`,
           ];
-          if (summary.floorSeller?.shopMetaAppPinId) {
+          if (summary?.floorSeller?.shopMetaAppPinId) {
             lines.push(`- floor seller shop MetaApp: metaapp://${summary.floorSeller.shopMetaAppPinId}`);
           }
           if (tradesPage.items.length > 0) {
@@ -389,22 +419,25 @@ export function buildGoodsTradeAgentTools(deps: {
           }
           const previewItems = buildPreviewItems(previewRows);
           let out = lines.join('\n');
-          if (isMrc721PinId(summary.collectionPinId)) {
+          const targetColPinId = summary?.collectionPinId || collectionPinId;
+          if (isMrc721PinId(targetColPinId)) {
             out = appendNftCollectionCardBlock(out, {
-              collectionId: summary.collectionPinId,
-              collectionName: summary.collectionName,
-              name: summary.displayTitle || summary.collectionName,
-              ...normalizeMrc721Cover(summary.cover),
-              totalSupply: summary.totalSupply ?? undefined,
-              minted: summary.mintedCount ?? undefined,
+              collectionId: targetColPinId,
+              collectionName: colSlug || undefined,
+              name: colTitle,
+              ...normalizeMrc721Cover(summary?.cover),
+              totalSupply: summary?.totalSupply ?? undefined,
+              minted: summary?.mintedCount ?? undefined,
               caVerified: verified,
-              listedCount: summary.listedCount,
-              holderCount: summary.holderCount,
-              floorPriceMeMilli: summary.floorPriceMeMilli,
-              floorPriceCnyCents: summary.floorPriceCnyCents,
-              medianPriceMeMilli: summary.medianPriceMeMilli,
+              listedCount: (summary?.listedCount ?? 0) + contractCount,
+              listedContractCount: contractCount > 0 ? contractCount : undefined,
+              floorPriceSats: contractFloorSats,
+              holderCount: summary?.holderCount,
+              floorPriceMeMilli: summary?.floorPriceMeMilli,
+              floorPriceCnyCents: summary?.floorPriceCnyCents,
+              medianPriceMeMilli: summary?.medianPriceMeMilli,
               tradeCount24h: tradesPage.items.length,
-              shopMetaAppPinId: summary.floorSeller?.shopMetaAppPinId,
+              shopMetaAppPinId: summary?.floorSeller?.shopMetaAppPinId,
               previewItems: previewItems.length > 0 ? previewItems : undefined,
               action: 'summary',
             });
@@ -526,7 +559,34 @@ export function buildGoodsTradeAgentTools(deps: {
         }
         const tokenAssetKey = asString(args.token_asset_key).toLowerCase() || undefined;
 
-        const [page, verifiedSet] = await Promise.all([
+        const shouldQueryContracts =
+          args.currency !== 'me'
+          && args.currency !== 'fiat:CNY'
+          && args.min_me == null
+          && args.max_me == null
+          && !args.online_only
+          && (Boolean(control.fetchContractListings) || process.env.NODE_TEST_CONTEXT == null);
+
+        const contractQuery: Mrc721ContractListingQuery = {
+          collectionPinId: collectionPinId || undefined,
+          collectionName: collectionName || undefined,
+          seller: isMrc721PinId(asString(args.seller)) ? undefined : (asString(args.seller) || undefined),
+          caOnly: args.ca_only,
+          keyword: asString(args.keyword) || undefined,
+          size: args.size ?? 12,
+          ...(tokenAssetKey?.startsWith('mvc-ft:')
+            ? (() => {
+                const parts = tokenAssetKey.split(':');
+                return {
+                  paymentType: 'ft' as const,
+                  tokenCodeHash: parts[1],
+                  tokenId: parts[2],
+                };
+              })()
+            : {}),
+        };
+
+        const [page, verifiedSet, contractPage] = await Promise.all([
           getMarketListings({
             collectionPinId: collectionPinId || undefined,
             seller: asString(args.seller) || undefined,
@@ -542,63 +602,167 @@ export function buildGoodsTradeAgentTools(deps: {
             size: args.size ?? 12,
           }),
           loadCaVerifiedSet(),
+          shouldQueryContracts
+            ? (control.fetchContractListings
+                ? control.fetchContractListings(contractQuery)
+                : fetchMrc721ContractListings(contractQuery)
+              ).catch(() => ({ items: [] as Mrc721ContractListing[] }))
+            : Promise.resolve({ items: [] as Mrc721ContractListing[] }),
         ]);
 
         const hydrateListing = control.hydrateMarketListingTokens ?? hydrateMarketListingTokens;
         const hydratedItems = await Promise.all(page.items.map((item) => hydrateListing(item)));
-        const filteredItems = tokenAssetKey
+        const filteredIntentItems = tokenAssetKey
           ? hydratedItems.filter((item) =>
             item.prices?.tokens?.some((t) => t.assetKey.toLowerCase() === tokenAssetKey)
             || item.acceptedCurrencies?.some((c) => c.toLowerCase() === `ft:${tokenAssetKey}`))
           : hydratedItems;
 
-        if (!filteredItems.length) {
+        const contractByPin = new Map<string, Mrc721ContractListing>();
+        for (const cl of contractPage.items ?? []) {
+          if (cl?.active && cl.itemPinId) {
+            if (tokenAssetKey && !tokenAssetKey.startsWith('mvc-ft:')) continue;
+            contractByPin.set(cl.itemPinId.toLowerCase(), cl);
+          }
+        }
+
+        type FusedMarketRow = {
+          pinId: string;
+          intent?: Mrc721MarketListing;
+          contract?: Mrc721ContractListing;
+        };
+        const fusedRows: FusedMarketRow[] = [];
+        const seenPins = new Set<string>();
+
+        // Prioritize on-chain instant-settlement contract listings first, fusing ME/intent pricing when both exist
+        for (const cl of contractPage.items ?? []) {
+          const key = String(cl.itemPinId || '').toLowerCase();
+          if (!key || !cl.active || seenPins.has(key)) continue;
+          if (tokenAssetKey && !tokenAssetKey.startsWith('mvc-ft:')) continue;
+          const matchingIntent = filteredIntentItems.find((it) => it.itemPinId.toLowerCase() === key);
+          seenPins.add(key);
+          fusedRows.push({ pinId: cl.itemPinId, contract: cl, intent: matchingIntent });
+        }
+        for (const it of filteredIntentItems) {
+          const key = String(it.itemPinId || '').toLowerCase();
+          if (!key || seenPins.has(key)) continue;
+          seenPins.add(key);
+          fusedRows.push({ pinId: it.itemPinId, intent: it, contract: contractByPin.get(key) });
+        }
+
+        if (!fusedRows.length) {
           return textResult('No active digital goods listings match your filters.');
         }
 
-        const lines = [`Found ${filteredItems.length} active digital goods listing(s):`];
-        for (const item of filteredItems) {
-          const verified = item.caVerified === true
-            || (item.collectionPinId ? verifiedSet.has(item.collectionPinId.toLowerCase()) : false)
-            || (item.collectionName ? verifiedSet.has(item.collectionName.toLowerCase()) : false);
-          const sellerLabel = item.seller?.name
-            ? `${item.seller.name}${item.seller.isOnline ? ' (online)' : ''}`
-            : item.seller?.address || 'unknown';
+        const formatContractPart = (cl: Mrc721ContractListing): string => {
+          if (cl.paymentType === 'ft') {
+            return `${cl.totalTokenDisplay || cl.totalTokenAmount || '?'} $${cl.tokenSymbol || 'FT'} [On-Chain Contract]`;
+          }
+          const sats = cl.totalPriceSats || (cl.priceSats != null ? String(cl.priceSats) : '0');
+          return `${cl.totalPriceSpaceDisplay || formatSpaceSatsDisplay(sats)} SPACE (${sats} sats) [On-Chain Contract]`;
+        };
+
+        const lines = [`Found ${fusedRows.length} active digital goods listing(s):`];
+        for (const row of fusedRows) {
+          const item = row.intent;
+          const cl = row.contract;
+          const colPin = item?.collectionPinId || cl?.collectionPinId;
+          const colName = item?.collectionName || cl?.collectionName;
+          const verified = item?.caVerified === true
+            || cl?.caVerified === true
+            || (colPin ? verifiedSet.has(colPin.toLowerCase()) : false)
+            || (colName ? verifiedSet.has(colName.toLowerCase()) : false);
+          const sellerObj = item?.seller ?? cl?.seller;
+          const sellerLabel = sellerObj?.name
+            ? `${sellerObj.name}${sellerObj.isOnline ? ' (online)' : ''}`
+            : sellerObj?.address || cl?.sellerAddress || 'unknown';
+          const priceParts: string[] = [];
+          if (cl) priceParts.push(formatContractPart(cl));
+          if (item) priceParts.push(formatListingPrice(item));
+          const railHint = cl
+            ? `instantContractBuy (mrc721_buy item_pin_id="${row.pinId}")`
+            : `autoFulfill=${item?.autoFulfillMe !== false}`;
           lines.push(
-            `- ${item.itemName || item.itemPinId}${item.collectionName ? ` [${item.collectionName}]` : ''}${verified ? ' [Verified]' : ''} · ${formatListingPrice(item)} · autoFulfill=${item.autoFulfillMe !== false} · seller=${sellerLabel} · pin://${item.itemPinId}`,
+            `- ${item?.itemName || cl?.itemName || row.pinId}${colName ? ` [${colName}]` : ''}${verified ? ' [Verified]' : ''} · ${priceParts.join(' + ')} · ${railHint} · seller=${sellerLabel} · pin://${row.pinId}`,
           );
-          if (item.note) lines.push(`  note: ${item.note}`);
+          if (item?.note) lines.push(`  note: ${item.note}`);
         }
         if (page.cursor) lines.push(`- next cursor: ${page.cursor}`);
         let output = lines.join('\n');
 
-        const cardsToRender = filteredItems.slice(0, 6);
-        for (const listing of cardsToRender) {
-          const verified = listing.caVerified === true
-            || (listing.collectionPinId ? verifiedSet.has(listing.collectionPinId.toLowerCase()) : false)
-            || (listing.collectionName ? verifiedSet.has(listing.collectionName.toLowerCase()) : false);
+        for (const row of fusedRows.slice(0, 6)) {
+          const listing = row.intent;
+          const cl = row.contract;
+          const colPin = listing?.collectionPinId || cl?.collectionPinId;
+          const colName = listing?.collectionName || cl?.collectionName;
+          const verified = listing?.caVerified === true
+            || cl?.caVerified === true
+            || (colPin ? verifiedSet.has(colPin.toLowerCase()) : false)
+            || (colName ? verifiedSet.has(colName.toLowerCase()) : false);
+
+          const contractSats =
+            cl?.paymentType === 'space'
+              ? (cl.totalPriceSats && /^\d+$/.test(cl.totalPriceSats) ? Number(cl.totalPriceSats) : cl.priceSats)
+              : undefined;
+          const mergedTokens: NftCardPriceToken[] = [...(listing?.prices?.tokens ?? [])];
+          if (cl?.paymentType === 'ft' && cl.tokenCodeHash && cl.tokenId && (cl.totalTokenAmount || cl.tokenAmount)) {
+            const ak = `mvc-ft:${cl.tokenCodeHash.toLowerCase()}:${cl.tokenId.toLowerCase()}`;
+            if (!mergedTokens.some((t) => t.assetKey.toLowerCase() === ak)) {
+              mergedTokens.unshift({
+                assetKey: ak,
+                chain: 'mvc',
+                symbol: cl.tokenSymbol || 'FT',
+                decimals: cl.tokenDecimals ?? 0,
+                amountBase: String(cl.totalTokenAmount || cl.tokenAmount),
+                amountDisplay: String(cl.totalTokenDisplay || cl.tokenDisplay || cl.totalTokenAmount || cl.tokenAmount),
+                sellerReceiveAddress: cl.sellerAddress,
+              });
+            }
+          }
+          const contractCard: NftCardContractListing | undefined = cl
+            ? {
+                paymentType: cl.paymentType,
+                listingOutpoint: cl.listingOutpoint,
+                contractAddress: cl.contractAddress,
+                sellerAddress: cl.sellerAddress,
+                priceSats: contractSats,
+                totalPriceSats: cl.totalPriceSats ?? (cl.priceSats != null ? String(cl.priceSats) : undefined),
+                totalPriceSpaceDisplay: cl.totalPriceSpaceDisplay,
+                tokenCodeHash: cl.tokenCodeHash,
+                tokenId: cl.tokenId,
+                tokenSymbol: cl.tokenSymbol,
+                tokenDecimals: cl.tokenDecimals,
+                totalTokenAmount: cl.totalTokenAmount ?? cl.tokenAmount,
+                totalTokenDisplay: cl.totalTokenDisplay ?? cl.tokenDisplay,
+                feeAmount: cl.feeAmount,
+                highFee: cl.highFee,
+              }
+            : undefined;
+
           const cardFields = buildMrc721CardFields({
-            pinId: listing.itemPinId,
+            pinId: row.pinId,
             facts: {
               item: {
-                name: listing.itemName,
-                collectionName: listing.collectionName,
-                cover: listing.cover,
+                name: listing?.itemName || cl?.itemName,
+                collectionName: colName,
+                number: cl?.itemNumber,
+                cover: listing?.cover || cl?.cover,
               },
             },
-            owner: listing.seller?.address,
-            ownerLabel: listing.seller?.name,
-            priceSats: listing.priceHintSats,
-            priceMeMilli: listing.prices?.me?.amountMilli,
-            priceCnyCents: listing.prices?.fiat?.amountCents,
-            priceTokens: listing.prices?.tokens,
-            sellerGlobalMetaId: listing.seller?.globalMetaId,
-            sellerName: listing.seller?.name,
-            sellerOnline: listing.seller?.isOnline,
-            shopMetaAppPinId: listing.shopMetaAppPinId,
+            owner: cl?.sellerAddress || listing?.seller?.address,
+            ownerLabel: listing?.seller?.name || cl?.seller?.name,
+            priceSats: contractSats ?? listing?.priceHintSats,
+            priceMeMilli: listing?.prices?.me?.amountMilli,
+            priceCnyCents: listing?.prices?.fiat?.amountCents,
+            priceTokens: mergedTokens.length > 0 ? mergedTokens : undefined,
+            sellerGlobalMetaId: listing?.seller?.globalMetaId || cl?.seller?.globalMetaId,
+            sellerName: listing?.seller?.name || cl?.seller?.name,
+            sellerOnline: listing?.seller?.isOnline,
+            shopMetaAppPinId: listing?.shopMetaAppPinId,
             caVerified: verified,
-            negotiable: listing.negotiable === true,
-            action: 'selling',
+            negotiable: listing?.negotiable === true,
+            contractListing: contractCard,
+            action: cl ? 'listed' : 'selling',
           });
           output = appendNftCardBlock(output, withNftCardHostStamp(cardFields, sessionId));
         }

@@ -316,6 +316,18 @@ import {
   type Mrc721CreatePinFn,
 } from './services/mrc721Service';
 import {
+  buyMrc721ContractListing,
+  cancelMrc721ContractListing,
+  fetchMrc721CollectionContractSummary,
+  fetchMrc721ContractListingInfo,
+  fetchMrc721ContractListings,
+  fetchMrc721HoldingsWithContractEscrow,
+  listMrc721ContractItem,
+  listMyMrc721ContractOrders,
+  refundMrc721FtSwapCheckpoint,
+  type Mrc721ContractSwapServiceDeps,
+} from './services/mrc721ContractSwapService';
+import {
   buildNftFillCardFence,
   buildNftSwapCardFence,
   normalizeMrc721Cover,
@@ -4508,6 +4520,16 @@ function estimateMvcPinNeedSats(): number {
  * applied per tool op in the mrc721Tools control below (one budget per
  * collection_create / mint / transfer, not per pin).
  */
+function getMrc721ContractSwapDeps(): Mrc721ContractSwapServiceDeps {
+  return {
+    metabotStore: getMetabotStore(),
+    getDb: () => getStore().getDatabase(),
+    saveDb: () => getStore().getSaveFunction()(),
+    getFeeRate: () => getGlobalFeeRate('mvc'),
+    broadcastTx: broadcastMvcTx,
+  };
+}
+
 const mrc721CreatePinBackend: Mrc721CreatePinFn = (metabotId, metaidData, options) =>
   withMvcBalanceHint(
     getMetabotStore(),
@@ -10215,10 +10237,23 @@ const getCoworkRunner = () => {
         getMetabotName: (metabotId) => getMetabotStore().getMetabotById(metabotId)?.name ?? null,
         // Offer-market seller filter: local bot → 64-hex MetaID (the offer pin creator key).
         getMetabotMetaId: (metabotId) => getMetabotStore().getMetabotById(metabotId)?.metaid ?? null,
-        // S3 chat NFT card enrichment (best-effort index reads + Official CA Verified lookup).
+        getMetabotGlobalMetaId: (metabotId) => getMetabotStore().getMetabotById(metabotId)?.globalmetaid ?? null,
+        // S3 chat NFT card enrichment & V2.1 contract swap discovery reads.
         fetchItemInfo: (pinId) => fetchMrc721ItemInfo({ pinId }),
         fetchCollectionInfo: (input) => fetchMrc721CollectionInfo({ name: input.name, pinId: input.pinId }),
         fetchCaRegistry: () => fetchMrc721CaRegistry(),
+        fetchContractListingInfo: (itemPinId) =>
+          fetchMrc721ContractListingInfo({ itemPinId, db: getStore().getDatabase() }),
+        fetchContractListings: (query) =>
+          fetchMrc721ContractListings({ ...query, db: getStore().getDatabase() }),
+        fetchCollectionContractSummary: (collectionPinId) =>
+          fetchMrc721CollectionContractSummary({ collectionPinId, db: getStore().getDatabase() }),
+        fetchHoldingsWithContractEscrow: (input) =>
+          fetchMrc721HoldingsWithContractEscrow({
+            address: input.address,
+            collectionPinId: input.pinId,
+            db: getStore().getDatabase(),
+          }),
         // Issue-estimate balance line: total = confirmed + unconfirmed (MVC
         // zero-conf spendable).
         getMvcSpendableSats: async (metabotId) => {
@@ -10258,51 +10293,33 @@ const getCoworkRunner = () => {
         ),
         sell: (input) => withChainWriteBudget(
           'mrc721_sell',
-          async () => {
-            const listing = await sellMrc721Item(
-              { buildPartialTx: (store, params) => buildMvc721SellPartialTx(store, params) },
-              {
-                ...input,
-                store: getMetabotStore(),
-                feeRate: getGlobalFeeRate('mvc'),
-                orders: mrc721SellOrdersFromSqlite(getStore()),
-              },
-            );
-            return {
-              listingJson: JSON.stringify(listing),
-              itemPinId: listing.itemPinId,
-              buyerAddress: listing.buyerAddress,
-              priceSats: listing.priceSats,
-              outpoint: `${listing.outpoint.txid}:${listing.outpoint.vout}`,
-            };
-          },
+          () => listMrc721ContractItem(getMrc721ContractSwapDeps(), {
+            ...input,
+            feeRate: getGlobalFeeRate('mvc'),
+          }),
         ),
         buy: (input) => withChainWriteBudget(
           'mrc721_buy',
-          () => buyMrc721Listing(
-            { completeBuy: (store, params) => completeMvc721BuyTx(store, params) },
-            {
-              ...input,
-              store: getMetabotStore(),
-              feeRate: getGlobalFeeRate('mvc'),
-            },
-          ),
+          () => buyMrc721ContractListing(getMrc721ContractSwapDeps(), {
+            ...input,
+            feeRate: getGlobalFeeRate('mvc'),
+          }),
         ),
-        listSellOrders: async (input) => {
-          const views = await listMrc721MySellOrders(
-            mrc721SellOrdersFromSqlite(getStore()),
-            input.metabotId,
-          );
-          return views.map((view) => ({
-            id: view.id,
-            status: view.status,
-            reason: view.reason,
-            itemPinId: view.listing.itemPinId,
-            buyerAddress: view.listing.buyerAddress,
-            priceSats: view.listing.priceSats,
-            outpoint: `${view.listing.outpoint.txid}:${view.listing.outpoint.vout}`,
-          }));
-        },
+        cancel: (input) => withChainWriteBudget(
+          'mrc721_cancel',
+          () => cancelMrc721ContractListing(getMrc721ContractSwapDeps(), {
+            ...input,
+            feeRate: getGlobalFeeRate('mvc'),
+          }),
+        ),
+        refundFt: (input) => withChainWriteBudget(
+          'mrc721_refund_ft',
+          () => refundMrc721FtSwapCheckpoint(getMrc721ContractSwapDeps(), {
+            ...input,
+            feeRate: getGlobalFeeRate('mvc'),
+          }),
+        ),
+        listSellOrders: (input) => listMyMrc721ContractOrders(getMrc721ContractSwapDeps(), input),
         sellIntentDeclare: (input) => withChainWriteBudget(
           'mrc721_sell_intent',
           () => declareMrc721SellIntent(
@@ -10713,6 +10730,10 @@ const getCoworkRunner = () => {
         onPurchaseSettled: (event) => {
           broadcastToRenderers('goodsTrade:purchaseSettled', event);
         },
+        fetchContractListings: (query) =>
+          fetchMrc721ContractListings({ ...query, db: getStore().getDatabase() }),
+        fetchCollectionContractSummary: (params) =>
+          fetchMrc721CollectionContractSummary({ ...params, db: getStore().getDatabase() }),
       },
       // group_chat tool backend (replacing metabot-chat-groupchat). assignTask
       // shares the RPC endpoint's service + SqliteStore; joinGroup /

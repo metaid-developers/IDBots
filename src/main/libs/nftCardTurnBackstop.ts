@@ -57,6 +57,7 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
   'mrc721_transfer',
   'mrc721_sell',
   'mrc721_buy',
+  'mrc721_cancel',
   'mrc721_sell_intent',
   'mrc721_sell_intent_cancel',
   'mrc721_sell_intents',
