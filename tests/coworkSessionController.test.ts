@@ -257,6 +257,58 @@ describe('cowork session controller', () => {
     assert.equal(controller.getSnapshot().stoppingSessionIds.size, 0);
   });
 
+  it('does not call a successful stop broken when a concurrent refresh supersedes the post-stop refresh', async (t) => {
+    const { harness, electron } = makeHarness();
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+    await controller.openSession('s1');
+
+    // Every getSession parks until released, so the post-stop refresh is still
+    // in flight when the aborted turn settles through stream-complete and
+    // starts a second refresh for the same session — the race that painted
+    // "Stop was accepted, but the latest session state could not be loaded"
+    // on a stop that had in fact succeeded (2026-12-08 mobile incident).
+    const gates: Array<() => void> = [];
+    harness.getSessionHandler = () => new Promise((resolve) => {
+      gates.push(() => resolve({ success: true, session: structuredClone(harness.session) }));
+    });
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    let settled = false;
+    const stopping = controller.stop().then((result) => { settled = true; return result; });
+    for (let i = 0; i < 50 && gates.length < 1; i += 1) await tick();
+    harness.emit('complete', { sessionId: 's1' });
+    for (let i = 0; i < 200 && !settled; i += 1) {
+      while (gates.length > 0) gates.shift()!();
+      await tick();
+    }
+
+    const result = await stopping;
+    assert.equal(result.status, 'accepted');
+    assert.equal(result.refreshError ?? null, null);
+    assert.equal(controller.getSnapshot().actionErrors.s1, undefined);
+    assert.equal(controller.getSnapshot().uncertainSessionIds.has('s1'), false);
+  });
+
+  it('drops a refresh-failure banner as soon as a snapshot lands', async (t) => {
+    const { harness, electron } = makeHarness();
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+    await controller.openSession('s1');
+    harness.getSessionHandler = async () => { throw new Error('refresh unavailable'); };
+
+    const result = await controller.stop();
+    assert.equal(result.status, 'uncertain');
+    assert.ok(controller.getSnapshot().actionErrors.s1);
+
+    // The tenant answers the next call: the transcript is loaded, so the
+    // "could not be loaded" banner must not survive it.
+    harness.getSessionHandler = null;
+    await controller.refreshSession('s1');
+    assert.equal(controller.getSnapshot().actionErrors.s1, undefined);
+    assert.equal(controller.getSnapshot().uncertainSessionIds.has('s1'), false);
+  });
+
   it('passes the exact permission result and removes remote resolutions without an invented outcome', async (t) => {
     const { harness, electron } = makeHarness();
     const controller = controllerFor(electron);

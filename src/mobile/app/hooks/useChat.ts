@@ -28,6 +28,7 @@ import {
   type QuotaExhaustedKind,
 } from '../quotaCodes';
 import { useChatAttachments } from './useChatAttachments';
+import { resolveStopArmedAt } from './stopArming';
 import type { MobileChatAttachment } from '@/services/coworkSessionDrafts';
 import {
   awaitInitialBootstrapSnapshot,
@@ -168,6 +169,13 @@ export function useChat(bots: MockMetabot[] = []) {
   const [quotaDismissedSession, setQuotaDismissedSession] = useState<string | null>(null);
   const configRef = useRef<Pick<CoworkConfig, 'workingDirectory' | 'systemPrompt'> | null>(null);
   const restoreStartedRef = useRef(false);
+  // Anti-accidental-stop window (see ./stopArming): the stop control is inert
+  // until STOP_ARM_DELAY_MS after the later of the last send and the start of
+  // this streaming episode. `sendTick` re-arms the window when the user sends
+  // again while a turn is already running.
+  const lastSendAtRef = useRef(0);
+  const [sendTick, setSendTick] = useState(0);
+  const [stopArmed, setStopArmed] = useState(false);
 
   useEffect(() => {
     const instance = createController();
@@ -276,6 +284,26 @@ export function useChat(bots: MockMetabot[] = []) {
                     ? 'completed'
                     : 'idle';
 
+  // The composer tail morphs into the stop control the instant a turn
+  // starts, so a follow-up tap on that spot would stop the turn that was only
+  // just submitted (2026-12-08: stopped 2.3 s after the send, by a tap the
+  // owner never made). Keep the control inert for the arming window.
+  useEffect(() => {
+    if (!isStreaming) {
+      setStopArmed(false);
+      return undefined;
+    }
+    const now = Date.now();
+    const remaining = resolveStopArmedAt(now, lastSendAtRef.current, now) - now;
+    if (remaining <= 0) {
+      setStopArmed(true);
+      return undefined;
+    }
+    setStopArmed(false);
+    const timer = setTimeout(() => setStopArmed(true), remaining);
+    return () => clearTimeout(timer);
+  }, [isStreaming, sendTick]);
+
   const streamError = sessionId ? snapshot.streamErrors[sessionId] : undefined;
   const persistedQuota = deriveQuotaExhaustedFromDetail(state);
   const liveQuota = deriveLiveQuotaExhausted(state, streamError, persistedQuota);
@@ -308,6 +336,8 @@ export function useChat(bots: MockMetabot[] = []) {
     const startOptions = metabotId === null
       ? { title }
       : buildCoworkSessionStartOptions({ metabotId, title, config: configRef.current });
+    lastSendAtRef.current = Date.now();
+    setSendTick((tick) => tick + 1);
     return controller.send(text, startOptions, attachments, t('mobile.chat.inputFile'), options);
   }, [controller, metabotId, sessionId]);
 
@@ -444,9 +474,16 @@ export function useChat(bots: MockMetabot[] = []) {
     listArchivedSessions,
     newChat: () => controller?.newChat(),
     send,
+    /**
+     * Guarded, not merely visually disabled: every caller of this surface is
+     * inside the anti-accidental-stop window until `stopArmed` flips true.
+     */
     stop: async (): Promise<CoworkActionResult> => (
-      controller?.stop() ?? { status: 'failed', error: t('mobile.bridge.unavailableBody') }
+      stopArmed
+        ? (controller?.stop() ?? { status: 'failed', error: t('mobile.bridge.unavailableBody') })
+        : { status: 'failed', error: t('mobile.chat.stopArming') }
     ),
+    stopArmed,
     respondPermission,
     dismissPermission: () => {
       if (permissionRequest) controller?.dismissPermission(permissionRequest.requestId);

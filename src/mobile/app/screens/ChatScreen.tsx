@@ -1495,7 +1495,7 @@ export default function ChatScreen(props: {
                 <button
                   type="button"
                   onClick={() => void chat.stop()}
-                  disabled={turnPhase === 'stopping'}
+                  disabled={turnPhase === 'stopping' || !chat.stopArmed}
                   aria-label={t('mobile.chat.stop')}
                   className="twin-icon-button twin-icon-button-danger twin-composer-tail"
                 >
