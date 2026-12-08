@@ -24,16 +24,19 @@ export const buildSwapListForSaleDraft = (props: {
   const pins = props.completedItems
     .map((item) => item.itemPinId)
     .filter((pin): pin is string => Boolean(pin));
+  // V2.1: the default sell rail is the on-chain MRC-721 smart-contract atomic
+  // swap (mrc721_sell, SPACE ask, instant delivery). ME-points intents
+  // (mrc721_sell_intent) stay available on request as the secondary rail.
   if (pins.length === 1) {
     return ct(
-      `Please list my newly swapped digital item (pinId: ${pins[0]}) for sale using mrc721_sell_intent with ME pricing and auto-fulfill enabled.`,
-      `请帮我用 mrc721_sell_intent 将刚置换到的数字商品（pinId: ${pins[0]}）挂单出售，支持 ME 定价并开启自动发货。`,
+      `Please list my newly swapped digital item (pinId: ${pins[0]}) for sale on the on-chain MRC-721 smart-contract swap using mrc721_sell: agree a fair SPACE price with me, publish the listing, and show me the listing card.`,
+      `请帮我把刚置换到的数字商品（pinId: ${pins[0]}）通过链上 MRC-721 智能合约挂单出售（mrc721_sell）：和我一起定一个合理的 SPACE 价格，发布挂单，并把挂单卡片发给我。`,
     );
   }
   const pinSummary = pins.length > 0 ? pins.slice(0, 3).join(', ') : props.collectionSlug;
   return ct(
-    `Please list my newly swapped digital items (${pinSummary}) for sale using mrc721_sell_intent with ME pricing and auto-fulfill enabled.`,
-    `请帮我用 mrc721_sell_intent 将刚置换到的数字商品（${pinSummary}）挂单出售，支持 ME 定价并开启自动发货。`,
+    `Please list my newly swapped digital items (${pinSummary}) for sale on the on-chain MRC-721 smart-contract swap using mrc721_sell: agree fair SPACE prices with me, publish the listings, and show me the listing cards.`,
+    `请帮我把刚置换到的数字商品（${pinSummary}）通过链上 MRC-721 智能合约挂单出售（mrc721_sell）：和我一起定好合理的 SPACE 价格，逐个发布挂单，并把挂单卡片发给我。`,
   );
 };
 
@@ -117,7 +120,7 @@ const SwapCompleteShopPromptCard: React.FC<SwapCompleteShopPromptProps> = ({
               className="inline-flex items-center gap-1 rounded-lg bg-claude-accent px-2.5 py-1.5 text-xs font-medium text-claude-accentInk transition-opacity hover:opacity-90"
             >
               <TagIcon className="h-3.5 w-3.5" />
-              {ct('List for Sale (ME / CNY)', '一键挂单出售')}
+              {ct('List for Sale (On-Chain Contract)', '链上一键挂单出售')}
             </button>
             <button
               type="button"

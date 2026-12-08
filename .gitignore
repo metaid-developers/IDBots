@@ -1097,6 +1097,8 @@ blob-report/
 !docs/me-subscription-checkout-backend-requirements.md
 # ME plan-aware LLM relay admission quota change request (assist-base-service)
 !docs/me-llm-relay-plan-quota-backend-requirements.md
+# MRC-721 contract swap indexer enhancement requirements (metaso-p2p handoff)
+!docs/MRC721-CONTRACT-INDEXER-ENHANCEMENTS.md
 # Chain-write pin-reference format guard (pre-broadcast preflight)
 !tests/chainPinRefGuard.test.ts
 # Mobile ME period pricing (uniform monthly-rate model + desktop drift guard)
