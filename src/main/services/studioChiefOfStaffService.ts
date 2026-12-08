@@ -357,8 +357,8 @@ interface PendingSupervisionBatch {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-function escapeHtml(raw: string): string {
-  return raw
+function escapeHtml(raw: string | null | undefined): string {
+  return String(raw ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

@@ -14023,6 +14023,11 @@ export class CoworkRunner extends EventEmitter {
       // The pre-mapping effort level the PRIMARY attempt of this turn runs
       // with. Hoisted so a later GT-02 fallback attempt (runGuardedTurn's
       // routeOverride) can hold it as an in-turn floor — see the clamp there.
+      // The session override stays hoisted AHEAD of the auto rung; the
+      // Slice 4 contextual Studio floor is applied AFTER the chain resolves
+      // (same post-chain pattern as the GT-02 fallback clamp below), so an
+      // explicit session pick is never touched (the floor only exists when
+      // !sessionEffortPicked) and a cerebellum 'high' verdict stays 'high'.
       const primaryEffortLevel: LlmEffortLevel | null = sessionEffortPicked
         ? toLlmEffortLevel(effectiveEffortRung)
         : unattendedTurn
@@ -14031,20 +14036,20 @@ export class CoworkRunner extends EventEmitter {
             hasBrain: automationBrain != null,
             globalEffort: getPersistedCoworkEffortLevel(),
           })
-          : maxLlmEffortLevel(
-            pinnedAutoEffortRung ?? resolveAutoEffortFallback({
-              sentinelDefault: effortSentinelDefault,
-              assistantMode: fastOwnerChatMode,
-              glmFamily: autoRungCannotExpressOff(route.model),
-              brainEffort: automationBrain?.effort,
-              hasBrain: automationBrain != null,
-              globalEffort: getPersistedCoworkEffortLevel(),
-              modelDefault: modelOptions?.reasoningEffort,
-            }),
-            studioContextualEffortFloor,
-          );
+          : pinnedAutoEffortRung ?? resolveAutoEffortFallback({
+            sentinelDefault: effortSentinelDefault,
+            assistantMode: fastOwnerChatMode,
+            glmFamily: autoRungCannotExpressOff(route.model),
+            brainEffort: automationBrain?.effort,
+            hasBrain: automationBrain != null,
+            globalEffort: getPersistedCoworkEffortLevel(),
+            modelDefault: modelOptions?.reasoningEffort,
+          });
+      const flooredPrimaryEffortLevel = studioContextualEffortFloor != null
+        ? maxLlmEffortLevel(primaryEffortLevel, studioContextualEffortFloor)
+        : primaryEffortLevel;
       const dshReasoningEffort = mapDshReasoningEffort(
-        primaryEffortLevel,
+        flooredPrimaryEffortLevel,
         (sessionEffortPicked || pinnedAutoEffortRung != null || !fastOwnerChatMode)
           && !(studioContextualEffortFloor != null && !sessionEffortPicked && modelOptions?.thinking?.type === 'disabled')
           ? activeSession.thinkingOverride ?? modelOptions?.thinking
@@ -14285,7 +14290,7 @@ export class CoworkRunner extends EventEmitter {
           // one now running the turn). The session override still wins in
           // assistant/mobile mode. Without one, those modes keep their conservative
           // default here too — but never BELOW the in-turn floor: the primary
-          // attempt already started this turn at primaryEffortLevel (e.g. a
+          // attempt already started this turn at flooredPrimaryEffortLevel (e.g. a
           // cerebellum 'off' verdict pinned UP to 'low' because the primary
           // route was GLM-family), and a fallback onto a model that CAN
           // express 'off' must not silently un-pin it back down. Swapping the
@@ -14318,8 +14323,13 @@ export class CoworkRunner extends EventEmitter {
                 globalEffort: getPersistedCoworkEffortLevel(),
                 modelDefault: fallbackModelOptions?.reasoningEffort,
               });
+          // In-turn floor (2026-11-19 post-mortem): never drop below what the
+          // primary attempt actually started with. The Slice 4 contextual
+          // Studio floor applies to the fallback attempt too, so a quota
+          // fallback mid-turn cannot silently un-pin a terse contextual
+          // owner turn from its 'low' floor either.
           const flooredFallbackEffortLevel = fastOwnerChatMode && !unattendedTurn && !sessionEffortPicked
-            ? maxLlmEffortLevel(fallbackEffortLevel, primaryEffortLevel)
+            ? maxLlmEffortLevel(maxLlmEffortLevel(fallbackEffortLevel, primaryEffortLevel), studioContextualEffortFloor)
             : fallbackEffortLevel;
           turnReasoningEffort = mapDshReasoningEffort(
             flooredFallbackEffortLevel,

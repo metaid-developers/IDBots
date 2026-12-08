@@ -70,8 +70,13 @@ export function isGenericGreetingAckReply(reply: string): boolean {
  * Pure closing / appreciation / casual reaction phrases in an already-warm
  * conversation where a pre-turn ack bubble + main reply would double-echo.
  */
-const PURE_CLOSING_OR_REACTION_RE =
-  /^(?:谢谢(?:你|啦|哈|呀|老板)?|多谢(?:啦|哈|呀)?|感谢|辛苦(?:了|啦|你了)?|太棒了|真棒|棒极了|赞|点赞|牛|给力|不错|挺好(?:的)?|很好|蛮好|明白了?|知道了|了解|收到|没问题|妥了|搞定|拜拜|再见|回见|先这样|晚安|thanks?(?:\s+a\s+lot|\s+so\s+much)?|thank\s+you(?:\s+so\s+much)?|thx|ty|awesome|great(?:\s+job|\s+work)?|nice(?:\s+work)?|perfect|cool|got\s+it|understood|makes\s+sense|sounds\s+good|all\s+good|bye|goodbye|see\s+ya|good\s+night)(?:[\s,，.。!！?？~～呀啊哦啦呢嘛哈]*)$/i;
+const PURE_CLOSING_OR_REACTION_ATOM =
+  '(?:谢谢(?:你|啦|哈|呀|老板)?|多谢(?:啦|哈|呀)?|感谢|辛苦(?:了|啦|你了)?|太棒了|真棒|棒极了|赞|点赞|牛|给力|不错|挺好(?:的)?|很好|蛮好|好(?:的|嘞|呀)?|行(?:的)?|可以|明白了?|知道了|了解|收到|没问题|妥了|搞定|拜拜|再见|回见|先这样|晚安|ok(?:ay)?|thanks?(?:\\s+a\\s+lot|\\s+so\\s+much)?|thank\\s+you(?:\\s+so\\s+much)?|thx|ty|awesome|great(?:\\s+job|\\s+work)?|nice(?:\\s+work)?|perfect|cool|got\\s+it|understood|makes\\s+sense|sounds\\s+good|all\\s+good|bye|goodbye|see\\s+ya|good\\s+night)';
+
+const PURE_CLOSING_OR_REACTION_RE = new RegExp(
+  `^${PURE_CLOSING_OR_REACTION_ATOM}(?:[\\s,，.。!！?？~～、]+${PURE_CLOSING_OR_REACTION_ATOM})?(?:[\\s,，.。!！?？~～呀啊哦啦呢嘛哈]*)$`,
+  'i',
+);
 
 /**
  * Explicit brand-new task cues that override active-briefing ack suppression
