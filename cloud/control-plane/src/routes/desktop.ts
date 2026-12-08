@@ -10,8 +10,8 @@ import {
 import { encryptSecret, maskPhone, sha256Hex } from '../crypto.js';
 import { newDesktopNodeId, newDeviceToken, newGatewaySecret, newUserId } from '../ids.js';
 import { consumeSmsCode, issueSmsCode, publicUser, validateSmsCode } from './auth.js';
-import { sendAlert } from '../alerts.js';
-import { checkSmsPurposeBudget, shouldSendSmsBudgetAlert } from '../rateLimit.js';
+import { checkSmsPurposeBudget } from '../rateLimit.js';
+import { maybeAlertSmsBudgetExhausted } from '../smsBudgetAlert.js';
 import { DESKTOP_TUNNEL_WS_PATH, type DesktopPlatform } from '../services/desktopTunnelProtocol.js';
 import type { DesktopNodeRow } from '../services/nodes.js';
 
@@ -28,7 +28,6 @@ const DESKTOP_BIND_PURPOSE = 'desktop_bind';
 const VALID_PLATFORMS = new Set<DesktopPlatform>(['darwin', 'win32', 'linux']);
 const MAX_DEVICE_NAME_LEN = 64;
 const MAX_VERSION_LEN = 64;
-const desktopBindBudgetAlertAt = new WeakMap<AppContext, number>();
 
 interface UserRow {
   id: string;
@@ -87,11 +86,7 @@ async function bindSmsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): 
   });
   if (!budget.allowed) {
     reqCtx.log('warn', 'sms global budget exhausted', { purpose: DESKTOP_BIND_PURPOSE });
-    const lastAlertAt = desktopBindBudgetAlertAt.get(app) ?? null;
-    if (shouldSendSmsBudgetAlert(lastAlertAt, now)) {
-      desktopBindBudgetAlertAt.set(app, now);
-      await sendAlert(app.config, `sms global budget exhausted for ${DESKTOP_BIND_PURPOSE}`);
-    }
+    await maybeAlertSmsBudgetExhausted(app, DESKTOP_BIND_PURPOSE, now);
     throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_GLOBAL_BUDGET');
   }
   await issueSmsCode(app, reqCtx, phone, DESKTOP_BIND_PURPOSE);

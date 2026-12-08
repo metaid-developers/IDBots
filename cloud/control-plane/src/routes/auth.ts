@@ -10,7 +10,7 @@ import {
   type SessionUser,
 } from '../http.js';
 import { maskPhone, sha256Hex } from '../crypto.js';
-import { checkPhoneLock, checkSmsSend, incrementCodeAttempts } from '../rateLimit.js';
+import { checkPhoneLock, checkSmsSend, checkUnregisteredLoginSmsBudget, incrementCodeAttempts } from '../rateLimit.js';
 import { generateSmsCode, hashSmsCode, type SmsPurpose } from '../sms.js';
 import { isDailySignupCapReached, signup } from '../services/signup.js';
 import { listActiveDesktopNodes, listUserNodes } from '../services/nodes.js';
@@ -32,6 +32,7 @@ import {
   triggerRetryFailedProvisioning,
 } from '../services/provisioning.js';
 import { sendAlert } from '../alerts.js';
+import { maybeAlertSmsBudgetExhausted } from '../smsBudgetAlert.js';
 import { newSessionToken, newTenantId, newUserId } from '../ids.js';
 import {
   SESSION_TTL_MS,
@@ -461,6 +462,24 @@ async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Prom
     reqCtx.log('info', 'desktop-mode sms send skipped for unknown phone', { phone: maskPhone(phone) });
     writeJson(reqCtx.res, 200, { resendAfterSec: 60 });
     return;
+  }
+
+  if (mode === 'cloud' && !existing) {
+    if (!app.config.signupSms.enabled) {
+      reqCtx.log('warn', 'signup sms disabled by operator switch', { purpose: 'login_signup' });
+      throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_SIGNUP_DISABLED');
+    }
+    const now = Date.now();
+    const budget = checkUnregisteredLoginSmsBudget(app.db, {
+      hourlyCap: app.config.signupSms.hourlyCap,
+      dailyCap: app.config.signupSms.dailyCap,
+      now,
+    });
+    if (!budget.allowed) {
+      reqCtx.log('warn', 'sms global budget exhausted', { purpose: 'login_signup' });
+      await maybeAlertSmsBudgetExhausted(app, 'login_signup', now);
+      throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_GLOBAL_BUDGET');
+    }
   }
 
   await issueSmsCode(app, reqCtx, phone, LOGIN_PURPOSE);
