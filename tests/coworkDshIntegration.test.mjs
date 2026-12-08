@@ -135,7 +135,14 @@ test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime
   claudeSettings.setStoreGetter(() => fakeStore)
 
   const store = new RecordingStore()
-  const runner = new CoworkRunner(store, { localTurnStallTimeoutMs: 0 })
+  const runner = new CoworkRunner(store, {
+    localTurnStallTimeoutMs: 0,
+    walletTools: {
+      getTokenCard: async (input) => ({
+        summaryText: `Token card ready for ${input.query}.\n\n\`\`\`token-card\n{"asset":{"symbol":"METAID"},"mode":"simple"}\n\`\`\``,
+      }),
+    },
+  })
   // Fixture tools ride the runtime composition via the hub's extraEntries seam.
   runner.dshRuntimeExtraEntries = [
     { id: 'idbots-test-tools', name: path.join(runtimeDir, 'test', 'fixtures', 'test-tools.mjs') },
@@ -301,6 +308,39 @@ test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime
     const deniedResult = store.messages.filter((m) => m.type === 'tool_result').at(-1)
     assert.match(String(deniedResult?.content ?? ''), /plan mode/, 'plan mode denies bash via host policy gate')
     activeSession.permissionMode = 'default'
+
+    // CR-WSA-007 regression: an App Store iOS mobile owner turn keeps public
+    // token/price reads mounted. Before the fix the prompt advertised
+    // wallet_token_card while the locked filter stripped it from the runtime's
+    // declared/host registry surface, so the real runtime answered unknown tool.
+    const previousServerMode = process.env.IDBOTS_SERVER_MODE
+    process.env.IDBOTS_SERVER_MODE = '1'
+    try {
+      const mobileSessionId = `dsh-mobile-wallet-${process.pid}-${Date.now().toString(36)}`
+      const mobileActive = {
+        ...activeSession,
+        sessionId: mobileSessionId,
+        claudeSessionId: null,
+        crossUserLocked: true,
+        abortController: new AbortController(),
+      }
+      store.updateSession(mobileSessionId, { sessionType: 'standard', assistantMode: false })
+      store.sourceChannel = 'cowork_ui'
+      runner.activeSessions.set(mobileSessionId, mobileActive)
+      await runner.runDshSessionLocal(mobileActive, 'CALL_WALLET_TOKEN_CARD $METAID 价格', process.cwd(), 'You are Alice.')
+      const walletRequests = seen.filter((r) => (r.body?.tools ?? []).some((tool) => (tool.function?.name ?? tool.name) === 'wallet_token_card'))
+      assert.ok(walletRequests.length > 0, 'wallet_token_card was declared to the real runtime on the locked mobile turn')
+      const walletToolUse = store.messages.find((m) => m.sessionId === mobileSessionId && m.type === 'tool_use' && m.metadata?.toolName === 'wallet_token_card')
+      assert.ok(walletToolUse, 'runtime emitted wallet_token_card')
+      const walletResult = store.messages.find((m) => m.sessionId === mobileSessionId && m.type === 'tool_result' && m.metadata?.toolUseId === walletToolUse?.metadata?.toolUseId)
+      assert.ok(walletResult, 'host returned a wallet_token_card result')
+      assert.match(String(walletResult.content), /token-card/, 'host dispatch executed the wallet card tool')
+      assert.doesNotMatch(String(walletResult.content), /unknown (?:host )?tool/, 'wallet_token_card is present in the host registry')
+    } finally {
+      if (previousServerMode === undefined) delete process.env.IDBOTS_SERVER_MODE
+      else process.env.IDBOTS_SERVER_MODE = previousServerMode
+      store.sourceChannel = null
+    }
 
     // Native cancel: fourth turn aborted mid-tool.
     events.messages.length = 0
