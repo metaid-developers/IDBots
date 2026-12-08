@@ -92,9 +92,10 @@ import { resolveOpenCodeGoApiFormat, openCodeGoWireRouteKey } from './opencodeGo
 import { maxLlmEffortLevel, toLlmEffortLevel, type LlmEffortLevel } from './llmEffort';
 import {
   buildStudioChapterCardFallback,
-  buildStudioChapterCardSystemPrompt,
-  buildStudioChapterCardUserPrompt,
-  parseStudioChapterCardResponse,
+  formatStudioChapterRecallBlock,
+  formatStudioChaptersPromptBlock,
+  generateStudioChapterCard,
+  resolveActiveChapterOpenLoops,
   studioChapterCardToJson,
   STUDIO_CHAPTER_CARD_TIMEOUT_MS,
 } from './studioChapterCard';
@@ -5206,15 +5207,10 @@ export class CoworkRunner extends EventEmitter {
       terms,
       limit: Math.min(5, args.max_results ?? 8),
     });
-    const chapterBlocks = chapterHits.map((hit) => {
-      const chapter = hit.chapter;
-      const date = new Date(chapter.endedAt || chapter.startedAt || 0);
-      const pad = (value: number): string => String(value).padStart(2, '0');
-      const localTime = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-      const title = chapter.title ? ` "${chapter.title}"` : '';
-      const snippet = this.conversationRecallSnippet(chapter.summaryMarkdown || '(no summary yet)', terms);
-      return `[chapter #${chapter.chapterIndex}${title} · closed ${chapter.closeReason ?? 'unknown'} · ${localTime}]\n${snippet}`;
-    });
+    // Render [chapter #N ...] blocks with structured decisions, artifacts, and open loops.
+    const chapterBlocks = chapterHits.map((hit) =>
+      formatStudioChapterRecallBlock(hit.chapter, (text) => this.conversationRecallSnippet(text, terms)),
+    );
     const hits = this.store.searchSessionMessages(sessionId, {
       terms,
       limit: args.max_results ?? 8,
@@ -8186,38 +8182,7 @@ export class CoworkRunner extends EventEmitter {
    * by the current user text and carries user facts.
    */
   private buildSessionChaptersPromptBlock(sessionId: string): string {
-    const chapters = this.store.listStudioChapters(sessionId);
-    const closed = chapters.filter((chapter) => chapter.endedAt != null);
-    if (closed.length === 0) return '';
-    const active = chapters.find((chapter) => chapter.endedAt == null) ?? null;
-    const fmt = (ms: number): string => {
-      const date = new Date(ms || 0);
-      const pad = (value: number): string => String(value).padStart(2, '0');
-      return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-    };
-    const lines: string[] = [
-      '<session_chapters>',
-      'This Studio conversation is organized into chapters. Each closed chapter has a durable chapter card (decisions, artifacts, open loops) — search them with conversation_recall using keywords; chapter hits come first.',
-    ];
-    // Newest first, last ten — older chapters stay recall-only.
-    const shown = closed.slice(-10).reverse();
-    for (const chapter of shown) {
-      const firstSummaryLine = chapter.summaryMarkdown
-        .split('\n')
-        .map((line) => line.trim())
-        .find((line) => line.length > 0) ?? '';
-      const summaryBit = firstSummaryLine ? ` — ${firstSummaryLine.slice(0, 160)}` : '';
-      const titleBit = chapter.title ? `"${chapter.title}" ` : '';
-      lines.push(`- #${chapter.chapterIndex} ${titleBit}${fmt(chapter.startedAt)}→${fmt(chapter.endedAt ?? 0)} (closed: ${chapter.closeReason ?? 'unknown'})${summaryBit}`);
-    }
-    if (closed.length > shown.length) {
-      lines.push(`(${closed.length - shown.length} older chapters omitted — conversation_recall searches all chapter cards)`);
-    }
-    if (active) {
-      lines.push(`Current chapter: #${active.chapterIndex} (since ${fmt(active.startedAt)}).`);
-    }
-    lines.push('</session_chapters>');
-    return lines.join('\n');
+    return formatStudioChaptersPromptBlock(this.store.listStudioChapters(sessionId));
   }
 
   private async buildVolatileContextPrompt(
@@ -11186,26 +11151,27 @@ export class CoworkRunner extends EventEmitter {
       const brain = this.getSessionAutomationBrain(sessionId);
       const cardModelId = session.model ?? brain?.modelId ?? null;
       const cardProvider = session.modelProvider ?? brain?.providerKey ?? null;
-      let card = buildStudioChapterCardFallback(chapterMessages);
+      const priorClosedChapters = this.store.listStudioChapters(sessionId).filter((item) => item.endedAt != null);
+      const previousOpenLoops = resolveActiveChapterOpenLoops(priorClosedChapters);
+      let card = buildStudioChapterCardFallback(chapterMessages, previousOpenLoops);
       let cardSource: 'llm' | 'fallback' = 'fallback';
+      let segmentCount = 1;
       try {
-        const raw = await performChatCompletionForOrchestrator(
-          buildStudioChapterCardSystemPrompt(),
-          buildStudioChapterCardUserPrompt(chapterMessages),
-          cardModelId,
-          {
-            llmProvider: cardProvider,
-            effort: 'low',
-            webSearch: false,
-            attemptTimeoutMs: STUDIO_CHAPTER_CARD_TIMEOUT_MS,
-            attemptTimeoutKind: 'idle',
-          },
-        );
-        const parsed = parseStudioChapterCardResponse(raw);
-        if (parsed) {
-          card = parsed;
-          cardSource = 'llm';
-        }
+        const generated = await generateStudioChapterCard({
+          messages: chapterMessages,
+          previousOpenLoops,
+          callLlm: (sysPrompt, usrPrompt) =>
+            performChatCompletionForOrchestrator(sysPrompt, usrPrompt, cardModelId, {
+              llmProvider: cardProvider,
+              effort: 'low',
+              webSearch: false,
+              attemptTimeoutMs: STUDIO_CHAPTER_CARD_TIMEOUT_MS,
+              attemptTimeoutKind: 'idle',
+            }),
+        });
+        card = generated.card;
+        cardSource = generated.source;
+        segmentCount = generated.segmentCount;
       } catch (error) {
         coworkLog('WARN', 'closeSessionChapter', 'Chapter-card LLM call failed; using the deterministic digest', {
           sessionId,
@@ -11264,6 +11230,7 @@ export class CoworkRunner extends EventEmitter {
         chapterIndex: closed.chapterIndex,
         closeReason,
         cardSource,
+        segmentCount,
         compaction,
         openLoops: card.openLoops.length,
       });

@@ -17,6 +17,7 @@ import {
 } from './libs/predictionLedger';
 import { ROLLBACK_MAX_SNAPSHOTS_PER_BOT } from './libs/promptLayerRollback';
 import { queryHotLayerUsageStats, type HotLayerUsageStats } from './libs/hotLayerUsageQueries';
+import { parseStudioChapterContentJson } from './libs/studioChapterCard';
 
 /**
  * Dream consolidation storage layer.
@@ -440,6 +441,9 @@ export interface DreamStudioChapterCardActivity {
   closeReason: string | null;
   endedAtMs: number;
   summary: string;
+  decisions?: string[];
+  artifacts?: string[];
+  openLoops?: string[];
 }
 
 interface DreamRunRow {
@@ -2657,6 +2661,8 @@ export class DreamStore {
       try {
         const hasAssistantModeCol = this.hasTableColumn('cowork_sessions', 'assistant_mode');
         const assistantModeFilter = hasAssistantModeCol ? 'AND s.assistant_mode = 1' : '';
+        const hasContentJsonCol = this.hasTableColumn('cowork_session_chapters', 'content_json');
+        const contentJsonSelect = hasContentJsonCol ? ', c.content_json' : '';
         const chapterRows = this.getAll<{
           session_id: string;
           chapter_index: number | string;
@@ -2664,8 +2670,9 @@ export class DreamStore {
           close_reason: string | null;
           ended_at: number | string | null;
           summary_markdown: string | null;
+          content_json?: string | null;
         }>(`
-          SELECT c.session_id, c.chapter_index, c.title, c.close_reason, c.ended_at, c.summary_markdown
+          SELECT c.session_id, c.chapter_index, c.title, c.close_reason, c.ended_at, c.summary_markdown${contentJsonSelect}
           FROM cowork_session_chapters c
           JOIN cowork_sessions s ON s.id = c.session_id
           WHERE s.metabot_id = ?
@@ -2677,6 +2684,7 @@ export class DreamStore {
           LIMIT 12
         `, [metabotId, dayStartMs, dayEndMs]);
         for (const row of chapterRows) {
+          const structured = parseStudioChapterContentJson(row.content_json);
           studioChapterCards.push({
             sessionId: String(row.session_id ?? ''),
             chapterIndex: Number(row.chapter_index) || 0,
@@ -2684,6 +2692,9 @@ export class DreamStore {
             closeReason: row.close_reason?.trim() || null,
             endedAtMs: Number(row.ended_at) || dayStartMs,
             summary: row.summary_markdown?.trim() || '',
+            ...(structured.decisions.length > 0 ? { decisions: structured.decisions } : {}),
+            ...(structured.artifacts.length > 0 ? { artifacts: structured.artifacts } : {}),
+            ...(structured.openLoops.length > 0 ? { openLoops: structured.openLoops } : {}),
           });
         }
       } catch (error) {

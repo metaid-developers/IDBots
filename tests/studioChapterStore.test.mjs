@@ -136,6 +136,25 @@ test('searchStudioChapters matches CLOSED chapter cards only, ranked by term cou
     assert.equal(coworkStore.searchStudioChapters(session.id, { terms: ['不存在词'] }).length, 0);
     assert.equal(coworkStore.searchStudioChapters(session.id, { terms: [] }).length, 0);
     assert.equal(coworkStore.searchStudioChapters(session.id, { terms: ['falcon'], limit: 1 }).length, 1, 'limit honoured');
+
+    // Structured fields in content_json (decisions, artifacts, open_loops) are searchable too.
+    coworkStore.closeStudioChapter(session.id, {
+      closeReason: 'task_boundary',
+      title: '常规构建收尾',
+      summaryMarkdown: '全部检查通过。',
+      contentJson: JSON.stringify({
+        decisions: ['采用零信任签名网关'],
+        artifacts: ['pin://9f8e7d6c5bi0', 'reports/security-gate.html'],
+        open_loops: ['周三复核灰度指标'],
+      }),
+    });
+    const artifactHit = coworkStore.searchStudioChapters(session.id, { terms: ['pin://9f8e7d6c5bi0'] });
+    assert.equal(artifactHit.length, 1, 'artifact URI inside content_json is recallable');
+    assert.equal(artifactHit[0].chapter.chapterIndex, 3);
+    const loopHit = coworkStore.searchStudioChapters(session.id, { terms: ['灰度指标'] });
+    assert.equal(loopHit.length, 1, 'open_loop inside content_json is recallable');
+    const decisionHit = coworkStore.searchStudioChapters(session.id, { terms: ['零信任签名网关'] });
+    assert.equal(decisionHit.length, 1, 'decision inside content_json is recallable');
   } finally {
     disposeStore(sqliteStore, dir);
   }
