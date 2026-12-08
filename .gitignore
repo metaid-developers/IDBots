@@ -979,6 +979,9 @@ deploy/hosts/prometheus.yml
 !tests/mobileResync.test.ts
 !tests/mobileTwinRuntimeContext.test.mjs
 
+# Anti-accidental-stop window (2026-12-08 mobile incident)
+!tests/mobileStopArming.test.ts
+
 # REQ-E-15 recharge expiry unit guard (contract 01 expiresAt is seconds)
 !tests/mobileRechargeExpire.test.ts
 
