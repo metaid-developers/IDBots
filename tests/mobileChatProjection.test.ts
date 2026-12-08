@@ -70,6 +70,21 @@ describe('mobile chat projection', () => {
     assert.equal(ordinary[1]?.text, 'I renamed myself as requested.');
   });
 
+
+  it('shows delegation visible text stripped and hides pure or thinking control rows', () => {
+    const block = '[DELEGATE_REMOTE_SERVICE]\n{"servicePinId":"pin-1"}';
+    const views = projectChatMessages([
+      message('u1', 'user', 'Find a provider'),
+      message('delegated', 'assistant', `I found a provider.\n${block}`),
+      message('pure-control', 'assistant', block),
+      message('thinking-control', 'assistant', `internal\n${block}`, { isThinking: true }),
+    ]);
+    assert.deepEqual(views.map((entry) => [entry.id, entry.text]), [
+      ['u1', 'Find a provider'],
+      ['delegated', 'I found a provider.'],
+    ]);
+  });
+
   it('strips think tags and never creates an empty Assistant bubble', () => {
     const views = projectChatMessages([
       message('a1', 'assistant', '<think>private</think>Visible answer'),

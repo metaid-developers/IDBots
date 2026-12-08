@@ -496,6 +496,13 @@ test('mobile tool families start slim, expand on explicit intent, and stay expan
   assert.deepEqual(resolve([], 'What time is it?'), []);
   assert.deepEqual(resolve([], 'open a group task'), ['workerEconomy', 'orchestration']);
   assert.deepEqual(resolve([], 'send this in the group chat'), ['social']);
+  assert.deepEqual(resolve([], '我让你给一个名字叫做瑞幸店员的 bot 发消息'), ['social']);
+  assert.deepEqual(resolve([], '那你现在能够给这个叫瑞幸店员的 bot 发消息吗？'), ['social']);
+  assert.deepEqual(resolve([], 'send a message to him'), ['social']);
+  assert.deepEqual(resolve([], 'please dm them'), ['social']);
+  assert.deepEqual(resolve([], 'reach out to the other bot'), ['social']);
+  assert.deepEqual(resolve([], '帮我总结一下今天的新闻'), ['memoryAdvanced']);
+  assert.deepEqual(resolve([], "what's the weather"), []);
 });
 
 test('mobile tool and effort gates are wired separately from Studio and desktop', () => {

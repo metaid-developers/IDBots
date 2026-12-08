@@ -195,7 +195,7 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
   });
 
   test('full desktop lifecycle: bind (1:N, no invite), desktop login, C5 WS/files/pages/upload, 4009/4014, cross-user isolation, cloud upgrade, revoke', async () => {
-    // 1. Unbound phone trying mode: 'desktop' login -> 404 NO_DESKTOP_BOUND (no cookie)
+    // 1. Unbound phone trying mode: 'desktop' login is indistinguishable at send time, then fails as an invalid code
     const unboundSend = await api(app.baseUrl, '/api/v1/auth/sms/send', {
       method: 'POST',
       body: { phone: PHONE_UNBOUND, purpose: 'login', mode: 'desktop' },
@@ -205,8 +205,8 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
       method: 'POST',
       body: { phone: PHONE_UNBOUND, code: '246810', mode: 'desktop' },
     });
-    assert.equal(unboundVerify.status, 404);
-    assert.equal((unboundVerify.json as { error: { code: string } }).error.code, 'NO_DESKTOP_BOUND');
+    assert.equal(unboundVerify.status, 400);
+    assert.equal((unboundVerify.json as { error: { code: string } }).error.code, 'CODE_INVALID');
     assert.equal(unboundVerify.setCookie.length, 0);
 
     // 2. Bind Desktop #1 (Home Mac) for PHONE_A without any invite code or Origin header

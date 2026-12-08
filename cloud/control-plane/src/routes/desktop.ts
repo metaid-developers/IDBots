@@ -10,6 +10,8 @@ import {
 import { encryptSecret, maskPhone, sha256Hex } from '../crypto.js';
 import { newDesktopNodeId, newDeviceToken, newGatewaySecret, newUserId } from '../ids.js';
 import { consumeSmsCode, issueSmsCode, publicUser, validateSmsCode } from './auth.js';
+import { sendAlert } from '../alerts.js';
+import { checkSmsPurposeBudget, shouldSendSmsBudgetAlert } from '../rateLimit.js';
 import { DESKTOP_TUNNEL_WS_PATH, type DesktopPlatform } from '../services/desktopTunnelProtocol.js';
 import type { DesktopNodeRow } from '../services/nodes.js';
 
@@ -26,6 +28,7 @@ const DESKTOP_BIND_PURPOSE = 'desktop_bind';
 const VALID_PLATFORMS = new Set<DesktopPlatform>(['darwin', 'win32', 'linux']);
 const MAX_DEVICE_NAME_LEN = 64;
 const MAX_VERSION_LEN = 64;
+const desktopBindBudgetAlertAt = new WeakMap<AppContext, number>();
 
 interface UserRow {
   id: string;
@@ -70,6 +73,26 @@ async function bindSmsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): 
     | undefined;
   if (existing?.status === 'disabled') {
     throw new HttpError(403, 'USER_DISABLED', 'this account is disabled');
+  }
+  if (!app.config.desktopBindSms.enabled) {
+    reqCtx.log('warn', 'desktop bind sms disabled by operator switch', { purpose: DESKTOP_BIND_PURPOSE });
+    throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_DESKTOP_BIND_DISABLED');
+  }
+  const now = Date.now();
+  const budget = checkSmsPurposeBudget(app.db, {
+    purpose: DESKTOP_BIND_PURPOSE,
+    hourlyCap: app.config.desktopBindSms.hourlyCap,
+    dailyCap: app.config.desktopBindSms.dailyCap,
+    now,
+  });
+  if (!budget.allowed) {
+    reqCtx.log('warn', 'sms global budget exhausted', { purpose: DESKTOP_BIND_PURPOSE });
+    const lastAlertAt = desktopBindBudgetAlertAt.get(app) ?? null;
+    if (shouldSendSmsBudgetAlert(lastAlertAt, now)) {
+      desktopBindBudgetAlertAt.set(app, now);
+      await sendAlert(app.config, `sms global budget exhausted for ${DESKTOP_BIND_PURPOSE}`);
+    }
+    throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_GLOBAL_BUDGET');
   }
   await issueSmsCode(app, reqCtx, phone, DESKTOP_BIND_PURPOSE);
   writeJson(reqCtx.res, 200, { resendAfterSec: 60 });

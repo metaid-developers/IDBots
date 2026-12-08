@@ -1601,6 +1601,7 @@ const DELEGATE_REMOTE_SERVICE_PREFIX = '[DELEGATE_REMOTE_SERVICE]';
 const NUMERIC_DELEGATION_PRICE_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 const DECORATED_DELEGATION_PRICE_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:\s+([A-Za-z]+))$/;
 const DELEGATION_PARTIAL_PREFIX_MIN_CHARS = 1;
+let hiddenDshDelegationMessageSequence = 0;
 
 export function containsDelegationControlPrefix(content: string): boolean {
   return typeof content === 'string' && content.includes(DELEGATE_REMOTE_SERVICE_PREFIX);
@@ -13663,6 +13664,7 @@ export class CoworkRunner extends EventEmitter {
       // double-ack incident).
       let assistantOwnerChatForTurn = false;
       activeSession.dshTurnAckVisibleTextSeen = false;
+      activeSession.delegationRequestEmitted = false;
       activeSession.dshTurnAckStreamingTextIds = new Set();
       activeSession.dshTurnAckOpeningEmitted = false;
       activeSession.dshTurnAckOpeningText = undefined;
@@ -14403,19 +14405,38 @@ export class CoworkRunner extends EventEmitter {
                 activeSession.pendingCacheBreakReason = 'compaction';
               }
             }
+            const rawMessageContent = typeof (message as { content?: string }).content === 'string'
+              ? (message as { content: string }).content
+              : '';
+            const isDelegationControlMessage =
+              (message as { type?: string } | null)?.type === 'assistant'
+              && messageMeta?.isThinking !== true
+              && containsDelegationControlPrefix(rawMessageContent);
+            const visibleMessageContent = isDelegationControlMessage
+              ? getDelegationDisplayText(rawMessageContent)
+              : rawMessageContent;
+            if (isDelegationControlMessage) {
+              this.emitDelegationRequestIfPresent(sessionId, activeSession, rawMessageContent);
+              if (visibleMessageContent.trim().length === 0) {
+                hiddenDshDelegationMessageSequence += 1;
+                return `dsh-hidden-delegation-${sessionId}-${hiddenDshDelegationMessageSequence}`;
+              }
+            }
             // Only settled visible text closes the opening window. A speculative
             // streaming placeholder may still fold into hidden process text.
             if (
               (message as { type?: string } | null)?.type === 'assistant'
               && messageMeta?.isThinking !== true
               && messageMeta?.isStreaming !== true
-              && typeof (message as { content?: string }).content === 'string'
-              && ((message as { content?: string }).content ?? '').trim().length > 0
+              && visibleMessageContent.trim().length > 0
             ) {
               activeSession.dshTurnAckVisibleTextSeen = true
               this.noteAssistantOwnerVisible(sessionId, activeSession)
             }
-            const stored = this.store.addMessage(sessionId, message as Omit<CoworkMessage, 'id' | 'timestamp'>);
+            const messageToStore = isDelegationControlMessage
+              ? { ...(message as Record<string, unknown>), content: visibleMessageContent }
+              : message;
+            const stored = this.store.addMessage(sessionId, messageToStore as Omit<CoworkMessage, 'id' | 'timestamp'>);
             if (stored.type === 'assistant') {
               turnAssistantMessageIds.push(stored.id);
             } else if (
@@ -14437,7 +14458,7 @@ export class CoworkRunner extends EventEmitter {
               && messageMeta?.isStreaming === true
             ) {
               dshStreamingTextCandidates.add(stored.id);
-              if (((message as { content?: string }).content ?? '').trim().length > 0) {
+              if (visibleMessageContent.trim().length > 0) {
                 activeSession.dshTurnAckStreamingTextIds?.add(stored.id);
               }
             }
@@ -14456,7 +14477,11 @@ export class CoworkRunner extends EventEmitter {
             // writes wait for finalize. Per-chunk persist starved the shared
             // DSH notification pump and made session switching stall.
             armDshStallWatchdog();
-            this.dshStreamUi.onUpdate(sessionId, messageId, content);
+            this.dshStreamUi.onUpdate(
+              sessionId,
+              messageId,
+              dshStreamingTextCandidates.has(messageId) ? getDelegationDisplayText(content) : content,
+            );
           },
           onMessageFinalize: (messageId, content, metadata) => {
             armDshStallWatchdog();
@@ -14464,7 +14489,12 @@ export class CoworkRunner extends EventEmitter {
             // below; text that folded into thinking frees the ack again.
             dshStreamingTextCandidates.delete(messageId);
             activeSession.dshTurnAckStreamingTextIds?.delete(messageId);
-            if (metadata?.isThinking !== true && content.trim().length > 0) {
+            const isDelegationControlFinalize =
+              metadata?.isThinking !== true && containsDelegationControlPrefix(content);
+            const visibleFinalizeContent = isDelegationControlFinalize
+              ? getDelegationDisplayText(content)
+              : content;
+            if (metadata?.isThinking !== true && visibleFinalizeContent.trim().length > 0) {
               activeSession.dshTurnAckVisibleTextSeen = true;
               this.noteAssistantOwnerVisible(sessionId, activeSession);
               // Session 09bb4098: this finalized visible text IS the delivered
@@ -14474,6 +14504,17 @@ export class CoworkRunner extends EventEmitter {
               if (finalizeMeta?.narration !== true && finalizeMeta?.turnAckReply !== true) {
                 activeSession.assistantOwnerFinalReplyDelivered = true;
               }
+            }
+            if (isDelegationControlFinalize) {
+              if (visibleFinalizeContent.trim().length > 0) {
+                this.dshStreamUi.onFinalize(sessionId, messageId, visibleFinalizeContent, metadata);
+              } else {
+                this.dshStreamUi.dropMessage(sessionId, messageId);
+                this.store.deleteMessage(sessionId, messageId);
+                this.emit('messageUpdate', sessionId, messageId, '', { isStreaming: false, isFinal: true, ...(metadata ?? {}) });
+              }
+              this.emitDelegationRequestIfPresent(sessionId, activeSession, content);
+              return;
             }
             this.dshStreamUi.onFinalize(sessionId, messageId, content, metadata);
           },

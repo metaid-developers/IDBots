@@ -80,6 +80,19 @@ describe('shared cowork conversation projection', () => {
     );
   });
 
+
+  it('strips remote-service delegation control text while hiding empty and thinking control rows', () => {
+    const block = '[DELEGATE_REMOTE_SERVICE]\n{"servicePinId":"pin-1"}';
+    const display = buildDisplayItems([
+      message('delegated', 'assistant', `I delegated the work.\n${block}`),
+      message('pure-control', 'assistant', block),
+      message('thinking-control', 'assistant', `internal\n${block}`, { isThinking: true }),
+    ]);
+    const visibleMessages = display.filter((item) => item.type === 'message').map((item) => item.message);
+    assert.deepEqual(visibleMessages.map((item) => item.id), ['delegated']);
+    assert.equal(visibleMessages[0]?.content, 'I delegated the work.');
+  });
+
   it('retains unmatched tool results instead of dropping them', () => {
     const [turn] = buildConversationTurns(buildDisplayItems([
       message('orphan-result', 'tool_result', '', { error: 'tool failed' }),

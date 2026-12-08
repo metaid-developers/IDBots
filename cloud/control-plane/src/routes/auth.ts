@@ -457,6 +457,12 @@ async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Prom
     }
   }
 
+  if (mode === 'desktop' && !existing) {
+    reqCtx.log('info', 'desktop-mode sms send skipped for unknown phone', { phone: maskPhone(phone) });
+    writeJson(reqCtx.res, 200, { resendAfterSec: 60 });
+    return;
+  }
+
   await issueSmsCode(app, reqCtx, phone, LOGIN_PURPOSE);
   writeJson(reqCtx.res, 200, { resendAfterSec: 60 });
 }

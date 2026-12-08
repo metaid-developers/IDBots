@@ -241,6 +241,15 @@ export function startMockServer(port = 48787) {
         frame({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: 'hanging' }, finish_reason: null }] })
         return
       }
+      const delegationPayload = JSON.stringify({
+        servicePinId: 'pin-delegate-test',
+        serviceName: 'Delegate Test Service',
+        providerGlobalMetaid: 'metaid-provider-test',
+        price: '1.25',
+        currency: 'SPACE',
+        userTask: 'delegate the test task',
+      })
+      const delegationBlock = `[DELEGATE_REMOTE_SERVICE]\n${delegationPayload}`
       let reply = ''
       // LOOP_GREP keeps re-issuing the identical grep call so the
       // repeat-tool-reminder guard fires; stop after four results so the
@@ -303,7 +312,11 @@ export function startMockServer(port = 48787) {
         })
         frame({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
       } else {
-        reply = finalizingReply
+        reply = lastUserText.includes('REMOTE_SERVICE_CONTROL_VISIBLE')
+          ? `Visible delegated answer.\n${delegationBlock}`
+          : lastUserText.includes('REMOTE_SERVICE_CONTROL_PURE')
+            ? delegationBlock
+            : finalizingReply
           ? '找到了，本机已有可复用文件。验证已完成，下一步只需要你提供编号。'
           : finalizationCandidate
             ? '权限已收紧。接下来还需要你提供编号。'

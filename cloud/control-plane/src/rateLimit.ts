@@ -15,6 +15,8 @@ export const FAILED_VERIFY_LOCK_THRESHOLD = 20;
 export const PHONE_LOCK_MS = 86_400_000; // 24 h
 
 export const DAY_MS = 86_400_000;
+export const HOUR_MS = 3_600_000;
+export const SMS_BUDGET_ALERT_THROTTLE_MS = HOUR_MS;
 
 /** Start of the current UTC day, used for the per-day counters. */
 export function utcDayStart(now: number): number {
@@ -63,6 +65,45 @@ function countSmsOnDayByIp(db: Database.Database, ip: string, dayStart: number, 
     .prepare('SELECT COUNT(*) AS n FROM sms_codes WHERE ip = ? AND created_at >= ? AND created_at <= ?')
     .get(ip, dayStart, now) as { n: number };
   return row.n;
+}
+
+
+export interface SmsPurposeBudgetCheck {
+  allowed: boolean;
+  hourlyCount: number;
+  dailyCount: number;
+}
+
+/** Rolling delivered-send budget for one SMS purpose, across all phones and IPs. */
+export function checkSmsPurposeBudget(
+  db: Database.Database,
+  input: { purpose: string; hourlyCap: number; dailyCap: number; now: number },
+): SmsPurposeBudgetCheck {
+  const { purpose, hourlyCap, dailyCap, now } = input;
+  const row = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) AS hourly_count,
+         COUNT(*) AS daily_count
+       FROM sms_codes
+       WHERE purpose = ? AND created_at > ?`,
+    )
+    .get(now - HOUR_MS, purpose, now - DAY_MS) as {
+    hourly_count: number | null;
+    daily_count: number;
+  };
+  const hourlyCount = row.hourly_count ?? 0;
+  const dailyCount = row.daily_count;
+  return {
+    allowed: hourlyCount < hourlyCap && dailyCount < dailyCap,
+    hourlyCount,
+    dailyCount,
+  };
+}
+
+/** In-memory operator-alert throttle: one alert per purpose per rolling hour. */
+export function shouldSendSmsBudgetAlert(lastSentAt: number | null, now: number): boolean {
+  return lastSentAt === null || now - lastSentAt >= SMS_BUDGET_ALERT_THROTTLE_MS;
 }
 
 /**
