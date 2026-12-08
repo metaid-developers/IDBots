@@ -50,6 +50,7 @@ import {
   type SponsorPaySource,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
   recordLocalTrafficSpend,
@@ -398,6 +399,7 @@ async function fallbackSelfPaidForSponsorError(input: {
     stage: input.stage,
     orderId: input.orderId,
     commitOrderOutcome: input.commitOrderOutcome,
+    ...sponsorErrorLogFields(input.error),
   });
   try {
     return await input.selfPaidUpload({

@@ -185,6 +185,7 @@ export interface SponsorClientError extends Error {
   availableMilli?: number;
   limitMilli?: number;
   status?: number;
+  requestBytes?: number;
   data?: unknown;
   retryable?: boolean;
 }
@@ -358,6 +359,7 @@ async function requestJson(
         const err = createSponsorError(stage, `Sponsor service request timed out after ${timeoutMs}ms.`, {
           retryable: true,
         });
+        err.requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
         if (isRetryableSponsorError(err) && attempt < retryDelaysMs.length) {
           await delay(retryDelaysMs[attempt]);
           continue;
@@ -365,6 +367,7 @@ async function requestJson(
         throw err;
       }
       if (isSponsorClientError(error)) {
+        error.requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
         if (isRetryableSponsorError(error) && attempt < retryDelaysMs.length) {
           await delay(retryDelaysMs[attempt]);
           continue;
@@ -374,6 +377,7 @@ async function requestJson(
       const err = createSponsorError(stage, getErrorMessage(error, 'Sponsor service request failed.'), {
         retryable: true,
       });
+      err.requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
       if (isRetryableSponsorError(err) && attempt < retryDelaysMs.length) {
         await delay(retryDelaysMs[attempt]);
         continue;

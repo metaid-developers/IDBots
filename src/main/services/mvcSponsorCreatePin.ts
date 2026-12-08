@@ -41,6 +41,7 @@ import {
   type SponsorBilling,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import { isPinRefGuardError } from '../libs/chainPinRefGuard';
 import { noteMeTrafficBillingLive, recordLocalTrafficSpend, sponsorBilledBy } from './trafficAccountService';
 import {
@@ -336,6 +337,7 @@ export async function runMvcSponsorCreatePin(
       orderId: params.orderId,
       commitOrderOutcome: params.commitOrderOutcome,
       fallbackPolicy: input.fallbackPolicy,
+      ...sponsorErrorLogFields(params.error),
     });
     try {
       const broadcastResult = await deps.runBroadcastWorker();
