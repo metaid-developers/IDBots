@@ -86,6 +86,7 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     tenantEnv,
     smsMode: 'fake',
     desktopBindSms: { enabled: true, hourlyCap: 20, dailyCap: 100 },
+    signupSms: { enabled: true, hourlyCap: 60, dailyCap: 300 },
     sms: {
       accessKeyId: null,
       accessKeySecret: null,

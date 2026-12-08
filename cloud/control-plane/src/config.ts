@@ -73,6 +73,11 @@ export interface ControlPlaneConfig {
     hourlyCap: number;
     dailyCap: number;
   };
+  signupSms: {
+    enabled: boolean;
+    hourlyCap: number;
+    dailyCap: number;
+  };
   sms: {
     accessKeyId: string | null;
     accessKeySecret: string | null;
@@ -458,6 +463,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
       enabled: parseEnabledFlag(env, 'CP_DESKTOP_BIND_SMS_ENABLED'),
       hourlyCap: parsePositiveInt(env, 'CP_SMS_DESKTOP_BIND_HOURLY_CAP', 20),
       dailyCap: parsePositiveInt(env, 'CP_SMS_DESKTOP_BIND_DAILY_CAP', 100),
+    },
+    signupSms: {
+      enabled: parseEnabledFlag(env, 'CP_SIGNUP_SMS_ENABLED'),
+      hourlyCap: parsePositiveInt(env, 'CP_SMS_SIGNUP_HOURLY_CAP', 60),
+      dailyCap: parsePositiveInt(env, 'CP_SMS_SIGNUP_DAILY_CAP', 300),
     },
     sms,
     fakeSmsNumbers,

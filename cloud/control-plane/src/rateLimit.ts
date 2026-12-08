@@ -101,6 +101,39 @@ export function checkSmsPurposeBudget(
   };
 }
 
+/**
+ * Rolling signup-send budget for phones that never converted into users rows.
+ * Legitimate signups drop out of the count as soon as verification creates
+ * their user row; pumped arbitrary numbers never do.
+ */
+export function checkUnregisteredLoginSmsBudget(
+  db: Database.Database,
+  input: { hourlyCap: number; dailyCap: number; now: number },
+): SmsPurposeBudgetCheck {
+  const { hourlyCap, dailyCap, now } = input;
+  const row = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN sms_codes.created_at > ? THEN 1 ELSE 0 END) AS hourly_count,
+         COUNT(*) AS daily_count
+       FROM sms_codes
+       WHERE sms_codes.purpose = 'login'
+         AND sms_codes.created_at > ?
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.phone_e164 = sms_codes.phone_e164)`,
+    )
+    .get(now - HOUR_MS, now - DAY_MS) as {
+    hourly_count: number | null;
+    daily_count: number;
+  };
+  const hourlyCount = row.hourly_count ?? 0;
+  const dailyCount = row.daily_count;
+  return {
+    allowed: hourlyCount < hourlyCap && dailyCount < dailyCap,
+    hourlyCount,
+    dailyCount,
+  };
+}
+
 /** In-memory operator-alert throttle: one alert per purpose per rolling hour. */
 export function shouldSendSmsBudgetAlert(lastSentAt: number | null, now: number): boolean {
   return lastSentAt === null || now - lastSentAt >= SMS_BUDGET_ALERT_THROTTLE_MS;
