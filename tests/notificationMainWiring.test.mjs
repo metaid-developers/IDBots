@@ -5,6 +5,7 @@ import fs from 'node:fs';
 const main = fs.readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
 const scheduler = fs.readFileSync(new URL('../src/main/libs/scheduler.ts', import.meta.url), 'utf8');
 const allowlist = fs.readFileSync(new URL('../src/main/gateway/allowlist.ts', import.meta.url), 'utf8');
+const privateChatDaemon = fs.readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8');
 
 test('cowork terminal outcomes feed the notification service before the existing stream event', () => {
   assert.ok(main.indexOf("recordCoworkTerminalNotification(sessionId, 'completed')") < main.indexOf("broadcastToRenderers('cowork:stream:complete'"));
@@ -71,4 +72,12 @@ test('the waiting_owner subtask transition pushes the desktop notice only on a f
 test('worker attempt terminals wire the owner push through the orchestration service dep', () => {
   assert.match(main, /notifyOwnerCompletion: \(event\) => \{[\s\S]*?recordOrchestrationAttempt\(\{[\s\S]*?attemptId: event\.attemptId/);
   assert.match(main, /buildOrchestrationAttemptCopy\(event, getPersistedAppLanguage\(\)\)/);
+});
+
+
+test('inbound A2A owner notifications are wired through the accepted-message hook with local-peer suppression', () => {
+  assert.match(main, /recordA2AInboundOwnerNotification\(getNotificationService\(\), inboundEvent/);
+  assert.match(main, /ownGlobalMetaIds: getMetabotStore\(\)\.listMetabots\(\)/);
+  assert.match(privateChatDaemon, /onA2AInboundAccepted/);
+  assert.match(privateChatDaemon, /notifyPrivateChatInboundAccepted\(\{/);
 });

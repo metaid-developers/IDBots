@@ -28,6 +28,7 @@ import {
   type SponsorPaySource,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
   recordLocalTrafficSpend,
@@ -213,6 +214,7 @@ async function fallbackSelfPaidChunked(input: {
     orderId: input.orderId,
     commitOrderOutcome: input.commitOrderOutcome,
     reusingStorageKey: Boolean(input.storageKey),
+    ...sponsorErrorLogFields(input.error),
   });
 
   const feeAssist: MvcSponsorFeeAssistMetadata = {
