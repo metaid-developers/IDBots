@@ -30,17 +30,22 @@ import {
 } from '../server/serverMode';
 import { resolveConversationProfile, type ConversationProfile, type ExecutionRole } from './conversationProfile';
 import {
-  applyMobileToolExpansionVerdict,
   CROSS_USER_LOCKED_REASON,
   CROSS_USER_SKILL_IDS,
   excludeCrossUserExpansions,
   isCrossUserTool,
   isMobileToolVisible,
-  resolveMobileToolExpansions,
+  detectMobileToolExpansions,
   resolveReadOnlyToolMountPolicy,
   resolveToolMountPolicy,
   type MobileToolExpansion,
 } from './toolCapabilityRegistry';
+import {
+  advanceMobileToolExpansionActivity,
+  refreshMobileToolExpansionActivityForTool,
+  resolveActiveMobileToolExpansions,
+  type MobileToolExpansionActivityState,
+} from './mobileToolExpansionLifecycle';
 import { buildOwnerInteractionPrompt, type OwnerPromptCapabilities } from './ownerInteractionPrompt';
 import { isDshShutdownError } from './dshShutdownError';
 import { DSH_RUNTIME_BOOT_ERROR_CODE, isDshRuntimeBootError } from './dshRuntimeBootError';
@@ -3377,6 +3382,7 @@ export class CoworkRunner extends EventEmitter {
   /** cowork session id → (tool name → { parameters, execute }) for that session's current DSH turn. */
   private dshHostToolRegistry: Map<string, Map<string, { name: string; description: string; parameters: Record<string, unknown>; execute: (args: any) => Promise<unknown> }>> = new Map();
   private mobileToolExpansions: Map<string, MobileToolExpansion[]> = new Map();
+  private mobileToolExpansionActivity: Map<string, MobileToolExpansionActivityState> = new Map();
   private settledMobileExpansionBySession: Map<
     string,
     { prompt: string; expansions: MobileToolExpansion[]; source: 'cerebellum' | 'regex' }
@@ -3598,6 +3604,9 @@ export class CoworkRunner extends EventEmitter {
     // Best-effort pruning: a closed session no longer dispatches host tools,
     // so its registry entry can go (missing entry → safe `unknown host tool`).
     this.dshHostToolRegistry.delete(sessionId);
+    this.mobileToolExpansions.delete(sessionId);
+    this.mobileToolExpansionActivity.delete(sessionId);
+    this.settledMobileExpansionBySession.delete(sessionId);
     // Drop this session's pinned proxy upstream so the per-session registry
     // does not grow unbounded across the session's lifetime.
     clearCoworkSessionUpstream(sessionId);
@@ -7322,18 +7331,10 @@ export class CoworkRunner extends EventEmitter {
       }
     }
 
-    const expansions = crossUserLocked
-      ? excludeCrossUserExpansions(applyMobileToolExpansionVerdict(previous, prompt, cerebellumExpanded))
-      : applyMobileToolExpansionVerdict(previous, prompt, cerebellumExpanded);
-    this.mobileToolExpansions.delete(sessionId);
-    this.mobileToolExpansions.set(sessionId, expansions);
-    if (this.mobileToolExpansions.size > 128) {
-      const oldest = this.mobileToolExpansions.keys().next().value as string | undefined;
-      if (oldest && oldest !== sessionId) {
-        this.mobileToolExpansions.delete(oldest);
-        this.settledMobileExpansionBySession.delete(oldest);
-      }
-    }
+    const intentExpansions = cerebellumExpanded !== null
+      ? cerebellumExpanded
+      : detectMobileToolExpansions(prompt);
+    const expansions = this.settleMobileToolExpansionTurn(sessionId, intentExpansions, crossUserLocked);
     this.settledMobileExpansionBySession.set(sessionId, { prompt, expansions, source });
     coworkLog('INFO', 'mobile:cerebellumIntent', 'Resolved mobile tool expansions', {
       sessionId,
@@ -7344,30 +7345,39 @@ export class CoworkRunner extends EventEmitter {
     return expansions;
   }
 
-  private updateMobileToolExpansions(sessionId: string, currentUserText: string, crossUserLocked = false): MobileToolExpansion[] {
-    if (!this.isMobileOwnerChatSession(sessionId)) return [];
-    const settled = this.settledMobileExpansionBySession.get(sessionId);
-    if (settled && settled.prompt === currentUserText) {
-      return settled.expansions;
-    }
+  private settleMobileToolExpansionTurn(
+    sessionId: string,
+    intentExpansions: readonly MobileToolExpansion[],
+    crossUserLocked: boolean,
+  ): MobileToolExpansion[] {
+    const activity = advanceMobileToolExpansionActivity(
+      this.mobileToolExpansionActivity.get(sessionId),
+      intentExpansions,
+    );
+    this.mobileToolExpansionActivity.set(sessionId, activity);
+    let expansions = resolveActiveMobileToolExpansions(activity);
     // CR-WSA-007: a locked turn neither keeps nor gains a cross-user expansion.
-    const previous = crossUserLocked
-      ? excludeCrossUserExpansions(this.mobileToolExpansions.get(sessionId) ?? [])
-      : this.mobileToolExpansions.get(sessionId);
-    let expansions = resolveMobileToolExpansions(previous, currentUserText);
-    if (crossUserLocked) {
-      expansions = excludeCrossUserExpansions(expansions);
-    }
+    if (crossUserLocked) expansions = excludeCrossUserExpansions(expansions);
     this.mobileToolExpansions.delete(sessionId);
     this.mobileToolExpansions.set(sessionId, expansions);
     if (this.mobileToolExpansions.size > 128) {
       const oldest = this.mobileToolExpansions.keys().next().value as string | undefined;
       if (oldest && oldest !== sessionId) {
         this.mobileToolExpansions.delete(oldest);
+        this.mobileToolExpansionActivity.delete(oldest);
         this.settledMobileExpansionBySession.delete(oldest);
       }
     }
     return expansions;
+  }
+
+  private updateMobileToolExpansions(sessionId: string, currentUserText: string, crossUserLocked = false): MobileToolExpansion[] {
+    if (!this.isMobileOwnerChatSession(sessionId)) return [];
+    const settled = this.settledMobileExpansionBySession.get(sessionId);
+    if (settled && settled.prompt === currentUserText) {
+      return settled.expansions;
+    }
+    return this.settleMobileToolExpansionTurn(sessionId, detectMobileToolExpansions(currentUserText), crossUserLocked);
   }
 
   /**
@@ -16572,6 +16582,13 @@ export class CoworkRunner extends EventEmitter {
       if (result.behavior !== 'allow') {
         return { ok: false, error: result.message ?? 'Delete operation denied by user.' }
       }
+    }
+    if (this.isMobileOwnerChatSession(coworkSessionId)) {
+      const refreshed = refreshMobileToolExpansionActivityForTool(
+        this.mobileToolExpansionActivity.get(coworkSessionId),
+        name,
+      );
+      if (refreshed) this.mobileToolExpansionActivity.set(coworkSessionId, refreshed);
     }
     try {
       const result = await tool.execute(args)

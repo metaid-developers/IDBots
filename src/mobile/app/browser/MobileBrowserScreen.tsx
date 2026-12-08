@@ -32,6 +32,7 @@ export default function MobileBrowserScreen(props: {
   const hostRef = useRef<ReturnType<typeof createMobileBrowserHost> | null>(null);
   const srcDocRef = useRef<string | null>(null);
   const buildPromiseRef = useRef<Promise<void> | null>(null);
+  const readyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readyRef = useRef(false);
   const mountedRef = useRef(true);
   const pendingRequestsRef = useRef<MobileBrowserRequest[]>([]);
@@ -50,6 +51,20 @@ export default function MobileBrowserScreen(props: {
   const postTheme = useCallback(() => {
     postToIframe(createBrowserThemeMessage(isDarkTheme() ? 'dark' : 'light'));
   }, [postToIframe]);
+
+  const clearReadyTimeout = useCallback(() => {
+    if (readyTimeoutRef.current) {
+      clearTimeout(readyTimeoutRef.current);
+      readyTimeoutRef.current = null;
+    }
+  }, []);
+
+  const armReadyTimeout = useCallback(() => {
+    clearReadyTimeout();
+    readyTimeoutRef.current = setTimeout(() => {
+      if (!readyRef.current && mountedRef.current) setError(t('mobile.browser.failed'));
+    }, 8000);
+  }, [clearReadyTimeout]);
 
   const postRequest = useCallback((request: MobileBrowserRequest): boolean => {
     return postToIframe({
@@ -90,8 +105,9 @@ export default function MobileBrowserScreen(props: {
         setReady(false);
         srcDocRef.current = html;
         setSrcDoc(html);
+        armReadyTimeout();
       } catch (caught) {
-        if (mountedRef.current) setError(caught instanceof Error ? caught.message : t('mobile.browser.failed'));
+        if (mountedRef.current) setError(t('mobile.browser.failed'));
         throw caught;
       } finally {
         buildPromiseRef.current = null;
@@ -99,7 +115,7 @@ export default function MobileBrowserScreen(props: {
     })();
     buildPromiseRef.current = buildPromise;
     return buildPromise;
-  }, []);
+  }, [armReadyTimeout]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -107,10 +123,11 @@ export default function MobileBrowserScreen(props: {
     hostRef.current = host;
     return () => {
       mountedRef.current = false;
+      clearReadyTimeout();
       host.dispose();
       hostRef.current = null;
     };
-  }, []);
+  }, [clearReadyTimeout]);
 
   useEffect(() => {
     if (!props.visible) return;
@@ -135,10 +152,15 @@ export default function MobileBrowserScreen(props: {
       if (!data || data.source !== 'idbots-browser-iframe-bridge') return;
       if (data.type === 'browser-ready') {
         readyRef.current = true;
+        clearReadyTimeout();
         setReady(true);
         setError('');
         postTheme();
         flushRequests();
+        return;
+      }
+      if (data.type === 'browser-runtime-error') {
+        if (!readyRef.current) setError(t('mobile.browser.failed'));
         return;
       }
       if (data.type !== 'endpoint-request' || !data.id || !data.request) return;
@@ -164,7 +186,7 @@ export default function MobileBrowserScreen(props: {
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [flushRequests, postTheme, postToIframe]);
+  }, [clearReadyTimeout, flushRequests, postTheme, postToIframe]);
 
   useEffect(() => {
     const observer = new MutationObserver(() => {

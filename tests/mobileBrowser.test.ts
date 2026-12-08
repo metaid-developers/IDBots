@@ -13,6 +13,7 @@ import {
 import {
   buildMobileMetaAppResourceScripts,
   createMobileMetaAppPreviewSession,
+  extractMobileMetaAppImportMaps,
   rewriteMobileMetaAppHtml,
   rewriteMobileMetaAppJavaScript,
   rewriteMobileMetaAppMarkdown,
@@ -79,6 +80,32 @@ test('JavaScript rewrites modules, document fetches and dynamic resources withou
   assert.ok(resourceScripts.includes('"https://metaapp.local/js/content.js":"data:text/javascript,export%20default%201"'));
 });
 
+
+test('MetaApp import maps merge into exactly one map with package and app entries', () => {
+  const resources = new Map([
+    ['js/app.js', 'data:text/javascript,export%20default%201'],
+    ['assets/vendor.js', 'https://preview.test/vendor.js'],
+  ]);
+  const html = [
+    '<html><head>',
+    '<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three/build/three.module.js"}}</script>',
+    '<script type=importmap>{"imports":{"vendor":"./assets/vendor.js"},"scopes":{"./js/":{"localdep":"./js/app.js"}}}</script>',
+    '<script type="module" src="./js/app.js"></script>',
+    '</head><body></body></html>',
+  ].join('');
+  const extracted = extractMobileMetaAppImportMaps(html, 'index.html', resources);
+  assert.equal((extracted.html.match(/type=["']importmap["']/gi) ?? []).length, 0, 'app importmap tags are removed');
+  const scripts = buildMobileMetaAppResourceScripts(resources, extracted.importMap);
+  assert.equal((scripts.match(/type="importmap"/g) ?? []).length, 1, 'exactly one merged importmap is emitted');
+  const body = /type="importmap">([^<]+)<\/script>/.exec(scripts)?.[1] ?? '';
+  const merged = JSON.parse(body);
+  assert.equal(merged.imports.three, 'https://cdn.jsdelivr.net/npm/three/build/three.module.js');
+  assert.equal(merged.imports.vendor, 'https://preview.test/vendor.js');
+  assert.equal(merged.imports['https://metaapp.local/js/app.js'], 'data:text/javascript,export%20default%201');
+  assert.equal(merged.scopes['https://metaapp.local/js/'].localdep, 'data:text/javascript,export%20default%201');
+  assert.ok(scripts.indexOf('type="importmap"') < scripts.length, 'merged map rides the pre-module resource block');
+});
+
 test('single-file MetaApp previews inject the ABC bridge and inline small external scripts', async () => {
   const published: string[] = [];
   const session = createMobileMetaAppPreviewSession(async (url) => new Response(
@@ -122,7 +149,7 @@ test('direct content is preferred and accelerate is only a fallback', async () =
 
 test('ZIP MetaApp previews inline portable code and publish binary assets plus the HTML entry', async () => {
   const zip = new JSZip();
-  zip.file('index.html', '<html><head><link href="assets/app.css" rel="stylesheet"></head><body><script type="module" src="assets/app.js"></script><h1>ZIP app</h1></body></html>');
+  zip.file('index.html', '<html><head><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three/build/three.module.js"}}</script><link href="assets/app.css" rel="stylesheet"></head><body><script type="module" src="assets/app.js"></script><h1>ZIP app</h1></body></html>');
   zip.file('assets/app.css', 'body { background: url("./cover.png"); }');
   zip.file('assets/app.js', 'console.log("running");');
   zip.file('assets/cover.png', new Uint8Array([137, 80, 78, 71]));
@@ -144,7 +171,9 @@ test('ZIP MetaApp previews inline portable code and publish binary assets plus t
     assert.ok(!published.some((name) => name.endsWith('assets-app.js')));
     assert.ok(published.some((name) => name.endsWith('assets-cover.png')));
     assert.ok(published.some((name) => name.endsWith('index.html')));
-    assert.ok(entryHtml.includes('type="importmap"'));
+    assert.equal((entryHtml.match(/type="importmap"/g) ?? []).length, 1, 'published HTML carries exactly one merged importmap');
+    assert.ok(entryHtml.includes('cdn.jsdelivr.net/npm/three/build/three.module.js'));
+    assert.ok(entryHtml.indexOf('type="importmap"') < entryHtml.indexOf('type="module" src="data:text/javascript'), 'merged importmap precedes the first module script');
     assert.ok(entryHtml.includes('type="module" src="data:text/javascript'));
     assert.ok(entryHtml.includes('globalThis.__idbotsMobileMetaAppResourcesV1'));
   } finally {

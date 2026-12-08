@@ -481,6 +481,9 @@ test('wallet_token_card tool, Studio/Mobile governance, prompt contracts, and tu
   const bareTickerExpansions = resolveMobileToolExpansions(undefined, '再帮我查一下MetaID的价格。');
   assert.ok(bareTickerExpansions.includes('financial'));
   assert.equal(isMobileToolVisible('wallet_token_card', bareTickerExpansions), true);
+  assert.equal(isMobileToolVisible('wallet_token_card', bareTickerExpansions, { crossUserLocked: true }), true);
+  assert.equal(isMobileToolVisible('wallet_token_quote', bareTickerExpansions, { crossUserLocked: true }), true);
+  assert.equal(isMobileToolVisible('wallet_token_buy', bareTickerExpansions, { crossUserLocked: true }), false);
 
   const overviewExpansions = resolveMobileToolExpansions(undefined, '帮我看下 MSP 的地板价和市值行情');
   assert.ok(overviewExpansions.includes('financial'));

@@ -480,15 +480,18 @@ const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
   automation: /\b(?:browser|playwright|automation|screenshot|click)\b|浏览器|网页|网站|链接|自动化|截图|点击|播放/i,
 };
 
-/** Expand only on explicit intent and keep the expansion for follow-up turns. */
+/** Expand only on explicit intent in THIS prompt. */
+export function detectMobileToolExpansions(prompt: string): MobileToolExpansion[] {
+  return MOBILE_TOOL_EXPANSIONS.filter((expansion) => MOBILE_TOOL_PATTERNS[expansion].test(prompt));
+}
+
+/** Expand on explicit intent and keep the expansion for follow-up turns. */
 export function resolveMobileToolExpansions(
   previous: readonly MobileToolExpansion[] | undefined,
   prompt: string,
 ): MobileToolExpansion[] {
   const next = new Set(previous ?? []);
-  for (const expansion of MOBILE_TOOL_EXPANSIONS) {
-    if (MOBILE_TOOL_PATTERNS[expansion].test(prompt)) next.add(expansion);
-  }
+  for (const expansion of detectMobileToolExpansions(prompt)) next.add(expansion);
   return MOBILE_TOOL_EXPANSIONS.filter((expansion) => next.has(expansion));
 }
 
@@ -549,9 +552,10 @@ export const CROSS_USER_LOCKED_TOOLS: ReadonlySet<string> = new Set([
 
 /**
  * The `financial` domain mixes trading with other people (listings, offers,
- * orders, swaps, goods) with plain reads of the account's own wallets. The
- * reads below are the part a locked turn keeps; every other financial tool is
- * cross-user. Keep this list to read-only lookups of the account itself.
+ * orders, swaps, goods) with plain reads of the account's own wallets and
+ * public market data. The reads below are the part a locked turn keeps; every
+ * other financial tool is cross-user. Keep this list free of writes and
+ * owner-identity disclosures.
  */
 export const CROSS_USER_FINANCE_OWN_READ_TOOLS: ReadonlySet<string> = new Set([
   'wallet_balance',
@@ -563,6 +567,24 @@ export const CROSS_USER_FINANCE_OWN_READ_TOOLS: ReadonlySet<string> = new Set([
   'wallet_tx_status',
   'wallet_tx_verify',
   'wallet_resolve_global_metaid',
+  'wallet_token_card',
+  'wallet_token_orders',
+  'wallet_token_quote',
+  'asset_bridge_quote',
+  'asset_bridge_status',
+  'goods_market_summary',
+  'goods_market_search',
+  'mrc721_collection_info',
+  'mrc721_collections',
+  'mrc721_contract_listings',
+  'mrc721_item_info',
+  'mrc721_offers',
+  'mrc721_offers_market',
+  'mrc721_search_collections',
+  'mrc721_sell_intents',
+  'mrc721_sell_orders',
+  'nft_swap_order_status',
+  'wallet_nft_sell_orders',
   'wallet_btc_multisig_address',
   'wallet_btc_pubkey',
   'wallet_btc_utxos',

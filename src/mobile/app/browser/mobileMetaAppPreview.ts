@@ -198,13 +198,78 @@ function inlineJson(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-export function buildMobileMetaAppResourceScripts(objectUrls: ReadonlyMap<string, string>): string {
-  const imports: Record<string, string> = {};
+
+type MobileMetaAppImportMap = {
+  imports?: Record<string, string>;
+  scopes?: Record<string, Record<string, string>>;
+};
+
+function resolveImportMapTarget(target: string, fromPath: string, objectUrls: ReadonlyMap<string, string>): string {
+  const value = target.trim();
+  if (!value || value.startsWith('#') || value.startsWith('//') || /^[a-z][a-z0-9+.-]*:/iu.test(value)) return target;
+  const resolved = resolvePackageReference(value, fromPath);
+  return (resolved && objectUrls.get(resolved)) || mobileMetaAppLogicalUrl(resolved || value.replace(/^\.\//, ''));
+}
+
+function mergeImportMapPayload(
+  target: { imports: Record<string, string>; scopes: Record<string, Record<string, string>> },
+  payload: MobileMetaAppImportMap,
+  fromPath: string,
+  objectUrls: ReadonlyMap<string, string>,
+): void {
+  for (const [specifier, rawTarget] of Object.entries(payload.imports ?? {})) {
+    if (typeof rawTarget === 'string') target.imports[specifier] = resolveImportMapTarget(rawTarget, fromPath, objectUrls);
+  }
+  for (const [scope, imports] of Object.entries(payload.scopes ?? {})) {
+    if (!imports || typeof imports !== 'object') continue;
+    const scopeTarget = resolveImportMapTarget(scope, fromPath, objectUrls);
+    const mergedScope = { ...(target.scopes[scopeTarget] ?? {}) };
+    for (const [specifier, rawTarget] of Object.entries(imports)) {
+      if (typeof rawTarget === 'string') mergedScope[specifier] = resolveImportMapTarget(rawTarget, fromPath, objectUrls);
+    }
+    target.scopes[scopeTarget] = mergedScope;
+  }
+}
+
+/**
+ * Chromium 114 accepts one import map but rejects a document with several.
+ * Mobile previews therefore merge every app-authored map into the single map
+ * that carries our logical package-URL entries, and remove the originals.
+ */
+export function extractMobileMetaAppImportMaps(
+  html: string,
+  fromPath: string,
+  objectUrls: ReadonlyMap<string, string>,
+): { html: string; importMap: { imports: Record<string, string>; scopes: Record<string, Record<string, string>> } } {
+  const importMap = { imports: {}, scopes: {} } as {
+    imports: Record<string, string>;
+    scopes: Record<string, Record<string, string>>;
+  };
+  const withoutMaps = html.replace(/<script\b(?=[^>]*\btype\s*=\s*["']?importmap["']?)[^>]*>([\s\S]*?)<\/script>/giu, (_match, body: string) => {
+    try {
+      const parsed = JSON.parse(body) as MobileMetaAppImportMap;
+      mergeImportMapPayload(importMap, parsed, fromPath, objectUrls);
+    } catch {
+      // Invalid app maps are dropped with the tag; keeping one would poison
+      // the document on engines enforcing the single-map rule.
+    }
+    return '';
+  });
+  return { html: withoutMaps, importMap };
+}
+
+export function buildMobileMetaAppResourceScripts(
+  objectUrls: ReadonlyMap<string, string>,
+  appImportMap?: { imports: Record<string, string>; scopes: Record<string, Record<string, string>> },
+): string {
+  const imports: Record<string, string> = { ...(appImportMap?.imports ?? {}) };
   for (const [path, url] of objectUrls) {
     if (['js', 'mjs'].includes(extensionOf(path))) imports[mobileMetaAppLogicalUrl(path)] = url;
   }
+  const importMap: Record<string, unknown> = { imports };
+  if (appImportMap && Object.keys(appImportMap.scopes).length > 0) importMap.scopes = appImportMap.scopes;
   return `<script>globalThis.__idbotsMobileMetaAppResourcesV1 = new Map(${inlineJson([...objectUrls])});</script>`
-    + `<script type="importmap">${inlineJson({ imports })}</script>`;
+    + `<script type="importmap">${inlineJson(importMap)}</script>`;
 }
 
 function prepareHtml(html: string, resourceScripts = ''): string {
@@ -327,12 +392,14 @@ export function createMobileMetaAppPreviewSession(
     };
 
     if (!isZip) {
+      const emptyResources = new Map<string, string>();
+      const importMaps = extractMobileMetaAppImportMaps(new TextDecoder().decode(bytes), 'index.html', emptyResources);
       const html = prepareHtml(await localizeExternalScripts({
-        html: new TextDecoder().decode(bytes),
+        html: importMaps.html,
         pinId: input.pinId,
         fetchImpl,
         publishEntry,
-      }));
+      }), buildMobileMetaAppResourceScripts(emptyResources, importMaps.importMap));
       return publishEntry('index.html', new TextEncoder().encode(html));
     }
 
@@ -396,12 +463,14 @@ export function createMobileMetaAppPreviewSession(
         if (uncompressedBytes > MAX_PACKAGE_BYTES * 2) throw new Error('MetaApp package expands beyond the mobile preview limit.');
         let rewritten: string;
         if (extension === 'html') {
+          const rewrittenHtml = rewriteMobileMetaAppHtml(text, path, urlByPath);
+          const importMaps = extractMobileMetaAppImportMaps(rewrittenHtml, path, urlByPath);
           rewritten = prepareHtml(await localizeExternalScripts({
-            html: rewriteMobileMetaAppHtml(text, path, urlByPath),
+            html: importMaps.html,
             pinId: input.pinId,
             fetchImpl,
             publishEntry,
-          }), buildMobileMetaAppResourceScripts(urlByPath));
+          }), buildMobileMetaAppResourceScripts(urlByPath, importMaps.importMap));
         } else if (extension === 'js' || extension === 'mjs') {
           rewritten = rewriteMobileMetaAppJavaScript(text, path, urlByPath, entryPath);
         } else if (extension === 'css') {

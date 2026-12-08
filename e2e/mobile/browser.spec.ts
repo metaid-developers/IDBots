@@ -21,6 +21,23 @@ test.describe('mobile Agent Browser', () => {
     await expect(address).toHaveValue('metaapp://bad');
   });
 
+
+  test('iOS Capacitor client facts still render a non-blank Browser shell', async ({ page }) => {
+    await page.addInitScript(() => {
+      window.Capacitor = { isNativePlatform: () => true };
+    });
+    await page.goto('/app/');
+    await page.getByRole('button', { name: 'Browser', exact: true }).click();
+    const frameElement = page.getByTestId('mobile-browser-frame');
+    await expect(frameElement).toBeVisible({ timeout: 30_000 });
+    const box = await frameElement.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThan(200);
+    const frame = page.frameLocator('[data-testid="mobile-browser-frame"]');
+    await expect(frame.locator('.browser-shell')).toBeVisible({ timeout: 30_000 });
+    await expect(frame.locator('.browser-address-form input')).toBeVisible();
+    await expect(page.getByTestId('mobile-browser-surface')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
+  });
+
   test('NFT pin links open in the integrated Browser tab', async ({ page }) => {
     await page.goto('/app/');
     await page.getByRole('button', { name: 'Me', exact: true }).click();

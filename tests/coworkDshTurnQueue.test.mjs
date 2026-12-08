@@ -121,6 +121,7 @@ test('host tool surfaces dispose only on change and stop when disposal fails', a
   const { DshTurnHub } = loadModules()
   const hub = Object.create(DshTurnHub.prototype)
   hub.hostToolSurfaceByDsh = new Map()
+  hub.ensureChainsByDsh = new Map()
   hub.kernelByDsh = new Map()
   hub.runtimeKeyByDsh = new Map()
   hub.slots = new Map()
