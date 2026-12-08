@@ -114,7 +114,7 @@ import {
 } from './coworkSteerChannel';
 import { getEnhancedEnv, getSkillHostEnv, getSkillsRoot, ensureCoworkTempDir, generateSessionTitle, generateTurnAckReply, generateOwnerWaitUpdate, generateTurnStatusGoal } from './coworkUtil';
 import type { OwnerWaitUpdateInput } from './turnAckReply';
-import { buildDeterministicTurnAckOpening, describeOwnerWaitActivity, isGreetingUserInput, remainingTurnAckBudgetMs, resolveTurnAckActivity, TURN_ACK_TOTAL_BUDGET_MS } from './turnAckReply';
+import { buildDeterministicTurnAckOpening, describeOwnerWaitActivity, isGreetingUserInput, remainingTurnAckBudgetMs, resolveTurnAckActivity, shouldSuppressContextualTurnAck, TURN_ACK_TOTAL_BUDGET_MS } from './turnAckReply';
 import { rewriteWin32McpStdioServer } from './win32StdioCommand';
 import { ensurePythonRuntimeReady } from './pythonRuntime';
 import { resolveBundledSkillsRoot } from './skillRoots';
@@ -20931,12 +20931,27 @@ export class CoworkRunner extends EventEmitter {
 
   private isTerseFollowUpRulingPrompt(sessionId: string, userPrompt: string): boolean {
     const trimmed = this.unwrapOwnerTurnEnvelope(userPrompt);
-    if (!trimmed || trimmed.length > 24) return false;
+    if (!trimmed) return false;
     const msgs = this.store.getSession(sessionId)?.messages ?? [];
     const hasAssistantHistory = msgs.some(
       (m) => m.type === 'assistant' && !m.metadata?.isThinking && (m.content ?? '').trim().length > 0,
     );
-    if (!hasAssistantHistory) return false;
+    const isAssistantChat = this.isAssistantModeOwnerChatSession(sessionId);
+    const focusSignals = isAssistantChat
+      ? this.resolveTurnStudioFocusSignals(sessionId)
+      : { hasPresentingBriefing: false, hasActiveWorkers: false };
+    if (
+      shouldSuppressContextualTurnAck({
+        userText: trimmed,
+        hasAssistantHistory,
+        isAssistantOwnerChat: isAssistantChat,
+        hasPresentingBriefing: focusSignals.hasPresentingBriefing,
+        hasActiveWorkers: focusSignals.hasActiveWorkers,
+      })
+    ) {
+      return true;
+    }
+    if (!hasAssistantHistory || trimmed.length > 24) return false;
     // Strip optional trailing punctuation/particles so short replies like "关。" or "留吧" match cleanly.
     const core = trimmed.replace(/[\s,，.。!！?？~～吧呀啊哦啦呢嘛]+$/g, '');
     if (!core) return false;
@@ -20947,7 +20962,7 @@ export class CoworkRunner extends EventEmitter {
     // that is not a greeting ("关", "留", "发", "改", "撤") always depends on the
     // immediately preceding assistant turn that the contextless ack LLM cannot see.
     if (
-      this.isAssistantModeOwnerChatSession(sessionId)
+      isAssistantChat
       && !isGreetingUserInput(trimmed)
       && /^[\u3400-\u9fff]{1,2}$/.test(core)
     ) {

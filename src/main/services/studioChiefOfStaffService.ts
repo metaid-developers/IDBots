@@ -743,6 +743,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
         '然后**直接结束本轮回复**——宿主会自动将包含完整内容与选项的 HTML 页面投到右侧投影屏，主人看完右侧完整文稿/页面后直接在左侧输入框回复 A 或 B 即可！',
       '3. **实物可见硬约束（严禁把 `read_image` 当成已给主人看）**：`read_image` 仅模型内部可见，主人**完全看不到**其输出；绝不要说「上面这张图」。凡涉及让主人挑选、确认或验收文稿/方案/图片/设计稿/本地产物，**必须在右侧投影页完整呈现核心内容（含图片内嵌预览），并在左侧回复中逐项附上上方每一张图/产物的可点击预览链接**（如 `[文稿全文](preview-file://localhost/绝对路径)` 或 `[方案A](preview-file://localhost/绝对路径)`）与一句区分说明，绝不允许不把实际内容呈现给主人看就让主人做 A/B/C 盲选！（若涉及已上链内容，务必同时明文写出**发布账号**和完整 `pin://...i0` ID）。',
       '4. **禁止前台重复验工（秒级呈报纪律）**：后台 `[督办]` 会话在入队前**已经跑完了文件、字数与图片核验并生成了详情页**；本轮前台汇报严禁再次从头调 `bash` 跑校验脚本或重复调 `read_image` 拖慢响应——除非先做防重收口，否则直接基于上方已核验信息发出简报与链接并结束本轮！',
+      '5. **真人幕僚口吻（拒绝公文腔与八股分段）**：像默契干练的真人首席幕僚当面说话一样直接说重点（例如「阿力把两版封面跑出来了，我都核过尺寸没问题」），严禁堆砌「【背景】/【进展】/【请示】」这类机械标签或「尊敬的主人 / 现向您发起主动汇报」之类客服套话。',
       '</studio_proactive_briefing>',
     ].join('\n');
   }
@@ -774,6 +775,7 @@ export function buildProactiveBriefingPrompt(item: StudioDecisionQueueItem, rema
       })()}, and **end your turn immediately** so the host projects the full HTML report/deliverable onto the right screen while the owner inspects it and types A or B in the left chat input.`,
     '3. **Show full artifacts before asking (`read_image` is invisible to the owner)**: `read_image` is private model vision inspection ONLY — the owner CANNOT see its output; never refer to it as "the image above". Whenever asking the owner to review, pick, or accept articles, plans, images, designs, or files, ALWAYS present the full content on the right-hand projector (with inline `<img>` previews for images) AND include clickable `[label](preview-file://localhost/abs/path)` links from the deliverables list above with one-line descriptions in chat — never ask the owner to choose A/B/C over unseen artifacts! (If on-chain content was published, always state BOTH the publishing Bot identity and the verbatim `pin://...i0` ID.)',
     '4. **No redundant front-office re-verification**: Back-office supervision has ALREADY verified every artifact and built `reportHtmlPath` before enqueuing; do NOT re-run `bash` verification scripts or `read_image` checks during this front-office presentation turn — deliver the summary, clickable links, and A/B options straight away!',
+    '5. **Natural human Chief-of-Staff voice (no bureaucratic headers)**: Speak directly and naturally like a trusted human Chief of Staff in chat — open with what finished and your clear recommendation, and avoid stiff template labels ("[Background] / [Progress]") or robotic service-desk phrasing.',
     '</studio_proactive_briefing>',
   ].join('\n');
 }
@@ -898,7 +900,7 @@ export function buildProactiveFollowUpBriefingPrompt(
       '',
       '硬性交互铁律：',
       `1. **防重收口**：如果主人在此前几轮对话里已经明确对这件事表过态，立即调用 \`followup_resolve({ followUpId: "${item.id}", resolutionNote: "..." })\` 静默收口，严禁重复打扰。`,
-      '2. **严禁机械弹窗 & 严禁投屏重页面**：**绝对禁止调用 `ask_user_question`**，也**不要生成或投屏右侧 HTML 汇报页**！全程像熟悉主人的首席幕僚一样在聊天流里自然开口。',
+      '2. **严禁机械弹窗 & 严禁投屏重页面**：**绝对禁止调用 `ask_user_question`**，也**不要生成或投屏右侧 HTML 汇报页**！全程像熟悉主人的首席幕僚一样在聊天流里自然开口，禁用「【事项】/【摘要】」之类公文标签或客服腔。',
       ...tierDirective,
       '</studio_proactive_briefing>',
     ].join('\n');
@@ -941,7 +943,7 @@ export function buildProactiveFollowUpBriefingPrompt(
     '',
     'Hard UX rules:',
     `1. **Deduplication**: If the owner already ruled on this in recent turns, call \`followup_resolve({ followUpId: "${item.id}", resolutionNote: "..." })\` immediately and do not re-ask.`,
-    '2. **NO modal popups & NO right-screen HTML projection**: **NEVER call `ask_user_question`**, and do NOT write or project any right-screen showcase HTML page for lightweight FollowUp events! Speak naturally in the chat stream.',
+    '2. **NO modal popups & NO right-screen HTML projection**: **NEVER call `ask_user_question`**, and do NOT write or project any right-screen showcase HTML page for lightweight FollowUp events! Speak naturally in the chat stream without stiff "[Title] / [Summary]" template headers or service-desk filler.',
     tierInstructionEn,
     '</studio_proactive_briefing>',
   ].join('\n');
