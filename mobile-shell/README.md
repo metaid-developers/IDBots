@@ -103,6 +103,10 @@ pnpm run build:ios:production
 
 iOS builds are Simulator Debug builds with `CODE_SIGNING_ALLOWED=NO`. Production-flavor debug builds are not production releases. No signing key, Apple credential, store submission, TestFlight upload, staging deployment, or production deployment is used.
 
+The iOS push entitlement is intentionally build-time optional. The tracked default `ios/App/App/App.entitlements` is empty so unsigned simulator builds and release signing do not require the Push Notifications App ID capability. After Push is enabled on the App ID and the provisioning profile is regenerated, opt in with `IDBOTS_IOS_PUSH=1` (accepted values: `1`, `true`, `yes`); the build then uses `ios/App/App/AppPush.entitlements`, which carries `aps-environment=production`. Manual signed `xcodebuild` invocations can use the same override: `xcodebuild ... IDBOTS_IOS_ENTITLEMENTS=App/AppPush.entitlements`. Never commit real provisioning profiles or Apple credentials.
+
+The iOS shell uses `@capacitor/keyboard` 8.0.6 (published 2026-10-02) and disables the keyboard accessory bar from the document-start bootstrap. This plugin is the newest Capacitor 8-compatible keyboard release more than seven days old; Capacitor Keyboard 9 targets the next Capacitor major line and is not mixed into this Capacitor 8 shell. Android explicitly allowlists its existing npm plugins in `createCapacitorConfig`, so the iOS-only keyboard plugin is not synced into or loaded by the Android shell. The plugin's resize mode is explicitly `none`; composer keyboard placement remains owned by the existing `useKeyboardInset` visualViewport logic.
+
 For a particular iOS Simulator, set `IDBOTS_IOS_DESTINATION`, for example `platform=iOS Simulator,id=<device-udid>`.
 
 ## Verification

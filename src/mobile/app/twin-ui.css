@@ -15,6 +15,7 @@
   --twin-header: rgba(248, 249, 250, 0.88);
   --twin-tabbar: rgba(250, 251, 252, 0.9);
   --twin-shadow: 0 10px 26px rgba(40, 45, 55, 0.08);
+  --twin-tabbar-height: 65px;
   --twin-shadow-raised: 0 16px 40px rgba(40, 45, 55, 0.12);
   --twin-danger: #b42318;
   --twin-danger-bg: #fff1f0;
@@ -61,6 +62,27 @@ body {
   background: var(--twin-bg-canvas);
   color: var(--twin-text-primary);
   -webkit-tap-highlight-color: transparent;
+}
+
+/* iOS renders the shared 15 px root one perceptual step smaller than Android.
+   The html class is installed before first paint by the mobile entry page. */
+.mobile-os-ios {
+  font-size: 16px;
+}
+
+/* The shell's fixed-pixel WeChat surfaces do not inherit the rem base; move
+   their primary reading text by the same one-step increment on iOS only. */
+.mobile-os-ios .twin-message {
+  font-size: 16.5px;
+}
+
+.mobile-os-ios .twin-composer-input,
+.mobile-os-ios .twin-voice-hold-button {
+  font-size: 17px;
+}
+
+.mobile-os-ios .twin-tab {
+  font-size: 12px;
 }
 
 button,
@@ -586,7 +608,7 @@ textarea.twin-input {
 }
 
 .twin-tabbar {
-  min-height: 65px;
+  min-height: var(--twin-tabbar-height);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   flex-shrink: 0;
@@ -970,6 +992,27 @@ textarea.twin-input {
 /* While a hold is live the page must not scroll under the finger. */
 .twin-voice-holding {
   overscroll-behavior: contain;
+}
+
+/* On iOS a sustained press must not become selection or the magnifier callout. */
+.mobile-os-ios .twin-voice-holding {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.mobile-os-ios .twin-voice-holding * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+.mobile-os-ios .twin-voice-hold-button,
+.mobile-os-ios .twin-voice-overlay,
+.mobile-os-ios .twin-voice-overlay-panel {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 @keyframes twin-voice-rise {
@@ -2392,6 +2435,16 @@ textarea.twin-input {
   background: var(--twin-danger-bg);
   color: var(--twin-danger);
   font-size: 12px;
+}
+
+.mobile-browser-error-reason {
+  margin-top: 5px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--twin-danger) 78%, var(--twin-text-secondary));
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @keyframes mobile-browser-spin {

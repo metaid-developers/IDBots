@@ -26,10 +26,19 @@ export function createCapacitorConfig(flavorName) {
     android: {
       allowMixedContent: false,
       loggingBehavior: 'none',
+      includePlugins: ['@capacitor/app', '@capacitor/local-notifications', '@capacitor/push-notifications'],
     },
     ios: {
       contentInset: 'never',
       loggingBehavior: 'none',
+    },
+    plugins: {
+      Keyboard: {
+        // The web composer already tracks visualViewport through
+        // useKeyboardInset; the plugin is present for the iOS accessory bar,
+        // not to take over resizing.
+        resize: 'none',
+      },
     },
     backgroundColor: '#F5F7F9',
   };

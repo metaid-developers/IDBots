@@ -27,9 +27,11 @@ test('configuration keeps HTTPS, disables mixed content, and uses the bundled er
     const config = createCapacitorConfig(flavor);
     assert.match(config.server.url, /^https:\/\//);
     assert.equal(config.android.allowMixedContent, false);
+    assert.deepEqual(config.android.includePlugins, ['@capacitor/app', '@capacitor/local-notifications', '@capacitor/push-notifications']);
     assert.match(config.server.errorPath, /^offline\.html\?retry=/);
     assert.equal(config.ios.iosScheme, undefined);
     assert.equal(config.server.iosScheme, 'capacitor');
+    assert.equal(config.plugins.Keyboard.resize, 'none');
   }
 });
 
@@ -194,7 +196,10 @@ test('Gradle wrapper remains executable in Git and on disk', () => {
 test('both platforms install the adapter before remote application scripts', () => {
   assert.match(read('../android/app/src/main/java/com/idbots/world/NativeShellWebView.java'), /DOCUMENT_START_SCRIPT/);
   assert.match(read('../ios/App/App/NativeBridgeViewController.swift'), /injectionTime: \.atDocumentStart, forMainFrameOnly: true/);
-  assert.match(read('../ios/App/App/NativeShellNavigationDelegate.swift'), /decisionHandler\(\.cancel\)/);
+  const iosNavigation = read('../ios/App/App/NativeShellNavigationDelegate.swift');
+  assert.match(iosNavigation, /decisionHandler\(\.cancel\)/);
+  assert.match(iosNavigation, /navigationAction\.targetFrame\?\.isMainFrame == false[\s\S]*?decisionHandler\(\.allow\)/);
+  assert.ok(iosNavigation.indexOf('navigationAction.targetFrame?.isMainFrame == false') < iosNavigation.indexOf('let topLevel'));
 });
 
 test('offline UI is small, bilingual, and has no cached online application or service worker', () => {
@@ -217,6 +222,7 @@ test('native dependencies stay outside the root package and Electron artifact', 
     assert.equal(nativePackage.dependencies[dependency], undefined);
   }
   assert.equal(nativePackage.dependencies['@capacitor/push-notifications'], '8.1.3');
+  assert.equal(nativePackage.dependencies['@capacitor/keyboard'], '8.0.6');
   assert.equal(nativePackage.dependencies['@capacitor/local-notifications'], '8.3.1');
 });
 
@@ -317,13 +323,18 @@ test('root package guidance remains synchronized', () => {
 
 test('iOS push entitlements, AppDelegate forwarding, plugin pod, and bootstrap copies are wired', () => {
   const entitlements = read('../ios/App/App/App.entitlements');
-  assert.match(entitlements, /<key>aps-environment<\/key>\s*<string>production<\/string>/);
+  assert.doesNotMatch(entitlements, /aps-environment/);
+  assert.match(read('../ios/App/App/AppPush.entitlements'), /<key>aps-environment<\/key>\s*<string>production<\/string>/);
+  assert.match(read('../scripts/build-ios.mjs'), /IDBOTS_IOS_PUSH/);
+  assert.match(read('../scripts/build-ios.mjs'), /IDBOTS_IOS_ENTITLEMENTS=App\/AppPush\.entitlements/);
   const project = read('../ios/App/App.xcodeproj/project.pbxproj');
-  assert.equal(project.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)?.length, 2);
+  assert.equal(project.match(/CODE_SIGN_ENTITLEMENTS = "\$\(IDBOTS_IOS_ENTITLEMENTS\)";/g)?.length, 2);
+  assert.equal(project.match(/IDBOTS_IOS_ENTITLEMENTS = App\/App\.entitlements;/g)?.length, 2);
   const appDelegate = read('../ios/App/App/AppDelegate.swift');
   assert.match(appDelegate, /\.capacitorDidRegisterForRemoteNotifications, object: deviceToken/);
   assert.match(appDelegate, /\.capacitorDidFailToRegisterForRemoteNotifications, object: error/);
   assert.match(read('../ios/App/Podfile'), /CapacitorPushNotifications/);
+  assert.match(read('../native/idbots-native-bootstrap.js'), /setAccessoryBarVisible\(\{ isVisible: false \}\)/);
 
   execFileSync(process.execPath, [new URL('../scripts/select-flavor.mjs', import.meta.url).pathname, 'staging'], { cwd: new URL('..', import.meta.url).pathname });
   const androidCopy = read('../android/app/src/main/assets/idbots-native-bootstrap.js');

@@ -263,4 +263,11 @@ test('composer focus and message-link presentation rules are pinned', () => {
   assert.match(css, /\.twin-composer-input:focus-visible\s*\{[^}]*outline:\s*none/s);
   assert.match(css, /--twin-message-link:\s*#ffe36e/);
   assert.match(css, /\.twin-message-assistant a\s*\{[^}]*color:\s*var\(--twin-message-link\)/s);
+  assert.match(css, /\.mobile-os-ios\s*\{\s*font-size:\s*16px/s);
+  assert.match(css, /\.mobile-os-ios \.twin-voice-holding \*\s*\{[^}]*-webkit-touch-callout:\s*none !important/s);
+  assert.match(css, /\.mobile-os-ios \.twin-voice-overlay-panel\s*\{[^}]*user-select:\s*none/s);
+  const source = readFileSync(new URL('../src/mobile/app/screens/ChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(source, /isIosMobileRuntime\(\)/);
+  assert.match(source, /max\(calc\(\$\{keyboardInset\}px - var\(--twin-tabbar-height\) - env\(safe-area-inset-bottom\) \+ 8px\), 8px\)/);
+  assert.match(source, /calc\(max\(env\(safe-area-inset-bottom\), \$\{keyboardInset\}px\) \+ 8px\)/);
 });

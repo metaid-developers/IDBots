@@ -7,6 +7,7 @@ import {
 import { injectBrowserIframeBridge } from '@/features/botBrowser/browserIframeBridge';
 import type { BotBrowserOpenUriInput } from '@/features/botBrowser/types';
 import { mobileI18n, t } from '../../i18n';
+import { extractTurnFailureReason } from '../chatProjection';
 import { createMobileBrowserHost } from './mobileBrowserHost';
 
 export interface MobileBrowserRequest extends BotBrowserOpenUriInput {
@@ -17,6 +18,7 @@ type BrowserMessage = {
   source?: string;
   type?: string;
   id?: string;
+  message?: string;
   request?: { url: string; method?: string; body?: unknown };
 };
 
@@ -40,6 +42,7 @@ export default function MobileBrowserScreen(props: {
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
+  const [errorReason, setErrorReason] = useState<string | null>(null);
 
   const postToIframe = useCallback((message: object): boolean => {
     const target = iframeRef.current?.contentWindow;
@@ -62,7 +65,10 @@ export default function MobileBrowserScreen(props: {
   const armReadyTimeout = useCallback(() => {
     clearReadyTimeout();
     readyTimeoutRef.current = setTimeout(() => {
-      if (!readyRef.current && mountedRef.current) setError(t('mobile.browser.failed'));
+      if (!readyRef.current && mountedRef.current) {
+        setError(t('mobile.browser.failed'));
+        setErrorReason(extractTurnFailureReason('Browser runtime did not signal readiness within 8 seconds.', null));
+      }
     }, 8000);
   }, [clearReadyTimeout]);
 
@@ -93,6 +99,7 @@ export default function MobileBrowserScreen(props: {
     if (srcDocRef.current) return Promise.resolve();
     if (buildPromiseRef.current) return buildPromiseRef.current;
     setError('');
+    setErrorReason(null);
     const buildPromise = (async () => {
       try {
         const html = await renderBrowserPageHtml(
@@ -107,7 +114,10 @@ export default function MobileBrowserScreen(props: {
         setSrcDoc(html);
         armReadyTimeout();
       } catch (caught) {
-        if (mountedRef.current) setError(t('mobile.browser.failed'));
+        if (mountedRef.current) {
+          setError(t('mobile.browser.failed'));
+          setErrorReason(extractTurnFailureReason(caught instanceof Error ? caught.message : String(caught), null));
+        }
         throw caught;
       } finally {
         buildPromiseRef.current = null;
@@ -155,12 +165,16 @@ export default function MobileBrowserScreen(props: {
         clearReadyTimeout();
         setReady(true);
         setError('');
+        setErrorReason(null);
         postTheme();
         flushRequests();
         return;
       }
       if (data.type === 'browser-runtime-error') {
-        if (!readyRef.current) setError(t('mobile.browser.failed'));
+        if (!readyRef.current) {
+          setError(t('mobile.browser.failed'));
+          setErrorReason(extractTurnFailureReason(data.message, null));
+        }
         return;
       }
       if (data.type !== 'endpoint-request' || !data.id || !data.request) return;
@@ -226,7 +240,12 @@ export default function MobileBrowserScreen(props: {
           <p>{t('mobile.common.loading')}</p>
         </div>
       )}
-      {error ? <div className="mobile-browser-error" role="alert">{error}</div> : null}
+      {error ? (
+        <div className="mobile-browser-error" role="alert">
+          <div>{error}</div>
+          {errorReason ? <div className="mobile-browser-error-reason" data-testid="mobile-browser-error-reason">{errorReason}</div> : null}
+        </div>
+      ) : null}
     </section>
   );
 }

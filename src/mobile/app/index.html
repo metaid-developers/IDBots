@@ -24,6 +24,13 @@
         var dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.classList.toggle('dark', dark);
         document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        var facts = window.idbotsMobile;
+        var ios = facts && facts.os === 'ios';
+        if (!ios) {
+          var ua = navigator.userAgent || '';
+          ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        }
+        document.documentElement.classList.toggle('mobile-os-ios', ios);
       })();
     </script>
     <style>

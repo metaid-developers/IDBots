@@ -15,6 +15,9 @@ function run(command, args, cwd) {
 
 run(process.execPath, [resolve(root, 'scripts/select-flavor.mjs'), flavor.name], root);
 run(process.execPath, [resolve(root, 'node_modules/@capacitor/cli/bin/capacitor'), 'sync', 'ios'], root);
+const pushEnabled = /^(1|true|yes)$/i.test(process.env.IDBOTS_IOS_PUSH || '');
+const entitlementOverrides = pushEnabled ? ['IDBOTS_IOS_ENTITLEMENTS=App/AppPush.entitlements'] : [];
+
 run('xcodebuild', [
   '-workspace', resolve(root, 'ios/App/App.xcworkspace'),
   '-scheme', 'App',
@@ -23,5 +26,6 @@ run('xcodebuild', [
   '-destination', process.env.IDBOTS_IOS_DESTINATION || 'generic/platform=iOS Simulator',
   '-derivedDataPath', resolve(root, 'ios/DerivedData'),
   'CODE_SIGNING_ALLOWED=NO',
+  ...entitlementOverrides,
   'build',
 ], root);
