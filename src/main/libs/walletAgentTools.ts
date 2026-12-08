@@ -395,7 +395,12 @@ function formatSnapshot(snapshot: WalletBalanceSnapshot): string {
   if (truth) {
     if (truth.verdict === 'ok') {
       if (truth.history_complete === true && truth.history_total_sats != null) {
-        lines.push(`- verified: transaction history sum agrees (${truth.history_total_sats} sats over ${truth.history_tx_count} txs)`);
+        // The history walk reads the SAME index rows the headline aggregates,
+        // so an agreeing sum is a consistency check, never a verification.
+        lines.push(
+          `- history cross-check: transaction history sum agrees (${truth.history_total_sats} sats over ${truth.history_tx_count} txs) ` +
+            '— same index source, NOT an independent verification',
+        );
       }
       // Keep the agent's spendable math honest on MVC too: the balance
       // headline includes list-filtered sub-600-sat dust (sponsored-pin
