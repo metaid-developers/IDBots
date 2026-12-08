@@ -31,7 +31,7 @@ export interface MnemonicBackupSheetProps {
   api?: SensitiveApiClient;
 }
 
-function mapSensitiveError(error: unknown): string {
+export function mapSensitiveError(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
       ? (error as { code: string }).code
@@ -43,6 +43,8 @@ function mapSensitiveError(error: unknown): string {
       return t('mobile.me.mnemonic.errCodeExpired');
     case 'RATE_LIMITED':
       return t('mobile.me.mnemonic.errRateLimited');
+    case 'SMS_SEND_FAILED':
+      return t('mobile.me.mnemonic.errSmsSendFailed');
     case 'TOO_MANY_ATTEMPTS':
       return t('mobile.me.mnemonic.errTooManyAttempts');
     case 'REVERIFY_REQUIRED':

@@ -11,6 +11,7 @@ import {
   verifyMnemonicReverifyCode,
 } from '../src/mobile/app/services/sensitiveApi.ts';
 import {
+  mapSensitiveError,
   MNEMONIC_AUTO_HIDE_SEC,
   MnemonicBackupSheet,
 } from '../src/mobile/app/components/MnemonicBackupSheet.tsx';
@@ -377,6 +378,20 @@ test('MnemonicBackupSheet starts on SMS re-verification step with offline warnin
   );
   assert.match(botHtml, /data-target="metabot"/);
   assert.match(botHtml, /data-testid="mnemonic-bot-name"[^>]*>Alpha Twin</);
+});
+
+
+test('MnemonicBackupSheet maps SMS provider failure to specific busy copy', () => {
+  const prevLang = mobileI18n.getLanguage();
+  mobileI18n.setLanguage('zh');
+  try {
+    assert.equal(
+      mapSensitiveError({ code: 'SMS_SEND_FAILED' }),
+      '验证码短信暂时发送失败（短信服务繁忙），请稍后再试。',
+    );
+  } finally {
+    mobileI18n.setLanguage(prevLang);
+  }
 });
 
 // ---------------------------------------------------------------------------
