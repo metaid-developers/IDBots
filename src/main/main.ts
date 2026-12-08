@@ -104,7 +104,9 @@ import type { TaskIntentAssessment } from './cerebellum/taskIntentRubric';
 import {
   computeActiveTaskWatermark,
   formatActiveTasksRadarPromptBlock,
+  formatRadarScheduleSummary,
   WorkerLivenessPulseTracker,
+  type PanoramicTaskRadarSlices,
 } from './services/taskHeartbeatRadar';
 import {
   CEREBELLUM_SKILL_SHORTLIST_MIN_POOL,
@@ -9846,7 +9848,11 @@ const getCoworkRunner = () => {
         const bot = metabotId != null ? getMetabotStore().getMetabotById(metabotId) : null;
         if (!bot || !bot.enabled || bot.metabot_type !== 'twin') return '';
         const radarEntries = getLongTermTaskStore().listActiveTasksCompact(18);
-        return formatActiveTasksRadarPromptBlock(radarEntries, { currentSessionId: sid });
+        const panoramic = collectPanoramicTaskRadarSlices();
+        return formatActiveTasksRadarPromptBlock(radarEntries, {
+          currentSessionId: sid,
+          ...panoramic,
+        });
       },
       // MetaTask (chain-side quadrant four): participation tools — claim with
       // replay guard, #8/#9-disciplined verify drafts, publish invariants.
@@ -12821,6 +12827,155 @@ const getGroupTaskStore = () => {
   return groupTaskStore;
 };
 
+const MAX_DELEGATION_RADAR_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_RECENT_SCHED_ISSUE_AGE_MS = 48 * 60 * 60 * 1000;
+
+function collectPanoramicTaskRadarSlices(nowMs = Date.now()): PanoramicTaskRadarSlices {
+  const botsById = new Map(
+    getMetabotStore()
+      .listMetabots()
+      .map((bot) => [bot.id, bot] as const),
+  );
+
+  const rawDelegations = getOrchestrationStore().listActiveDelegationsSnapshot(24);
+  const activeDelegations = rawDelegations
+    .filter((del) => {
+      const workerSession = del.workerSessionId
+        ? getCoworkStore().getSession(del.workerSessionId)
+        : null;
+      const workerSessionRunning = workerSession?.status === 'running';
+      if (del.attemptStatus === 'timed_out' && !workerSessionRunning) {
+        return false;
+      }
+      if (
+        del.attemptStatus &&
+        (del.attemptStatus === 'completed' ||
+          del.attemptStatus === 'failed' ||
+          del.attemptStatus === 'cancelled') &&
+        del.stepStatus !== 'waiting_input'
+      ) {
+        return false;
+      }
+      const refMs =
+        Date.parse(del.startedAt ?? '') ||
+        Date.parse(del.queuedAt ?? '') ||
+        Date.parse(del.updatedAt ?? '');
+      if (
+        Number.isFinite(refMs) &&
+        nowMs - refMs > MAX_DELEGATION_RADAR_AGE_MS &&
+        !workerSessionRunning &&
+        del.stepStatus !== 'waiting_input'
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((del) => {
+      const resolvedWorkerId = del.workerMetabotId ?? del.assigneeMetabotId ?? null;
+      const workerBot = resolvedWorkerId != null ? botsById.get(resolvedWorkerId) : undefined;
+      return {
+        stepId: del.stepId,
+        orchestrationTaskId: del.taskId,
+        attemptId: del.attemptId,
+        title: del.title,
+        stepStatus: del.stepStatus,
+        attemptStatus: del.attemptStatus,
+        workerMetabotId: resolvedWorkerId,
+        workerName: workerBot?.name?.trim() || null,
+        sourceSessionId: del.sourceSessionId,
+        longtermTaskId: del.longtermTaskId,
+        updatedAt: del.updatedAt,
+      };
+    });
+
+  const activeSchedIds = new Set(scheduler?.getActiveTaskIds() ?? []);
+  const scheduledTasks = getScheduledTaskStore()
+    .listTasks()
+    .filter((task) => {
+      const isRunning = activeSchedIds.has(task.id) || task.state.runningAtMs != null;
+      if (task.enabled || isRunning) return true;
+      const hasIssue =
+        task.state.consecutiveErrors > 0 ||
+        task.state.lastStatus === 'error' ||
+        task.state.lastStatus === 'max_fires_reached';
+      if (!hasIssue) return false;
+      return (
+        task.state.lastRunAtMs != null &&
+        nowMs - task.state.lastRunAtMs <= MAX_RECENT_SCHED_ISSUE_AGE_MS
+      );
+    })
+    .sort((a, b) => {
+      const aRun = activeSchedIds.has(a.id) || a.state.runningAtMs != null ? 0 : 1;
+      const bRun = activeSchedIds.has(b.id) || b.state.runningAtMs != null ? 0 : 1;
+      if (aRun !== bRun) return aRun - bRun;
+      const aErr = a.state.consecutiveErrors > 0 || a.state.lastStatus === 'error' ? 0 : 1;
+      const bErr = b.state.consecutiveErrors > 0 || b.state.lastStatus === 'error' ? 0 : 1;
+      if (aErr !== bErr) return aErr - bErr;
+      const aNext = a.state.nextRunAtMs ?? Number.MAX_SAFE_INTEGER;
+      const bNext = b.state.nextRunAtMs ?? Number.MAX_SAFE_INTEGER;
+      return aNext - bNext;
+    })
+    .slice(0, 12)
+    .map((task) => {
+      const bot = task.metabotId != null ? botsById.get(task.metabotId) : undefined;
+      const isRunning = activeSchedIds.has(task.id) || task.state.runningAtMs != null;
+      return {
+        id: task.id,
+        taskName: task.name,
+        enabled: task.enabled,
+        isRunning,
+        scheduleSummary: formatRadarScheduleSummary(task.schedule),
+        metabotId: task.metabotId,
+        botName: bot?.name?.trim() || null,
+        nextRunAtMs: task.state.nextRunAtMs,
+        lastRunAtMs: task.state.lastRunAtMs,
+        lastStatus: task.state.lastStatus,
+        lastError: task.state.lastError,
+        consecutiveErrors: task.state.consecutiveErrors,
+        fireCount: task.fireCount,
+        maxFires: task.maxFires,
+        originSessionId: task.originSessionId,
+      };
+    });
+
+  const gtStore = getGroupTaskStore();
+  const groupTasks = gtStore
+    .listTasks({ includeArchived: false })
+    .filter(
+      (task): task is typeof task & { status: 'planning' | 'executing' | 'review' } =>
+        task.status === 'planning' || task.status === 'executing' || task.status === 'review',
+    )
+    .map((task) => {
+      const chairBot = botsById.get(task.chairMetabotId);
+      const openCp = gtStore.getOpenCheckpoint(task.id);
+      return {
+        id: task.id,
+        title: (task.displayName ?? '').trim() || task.title,
+        status: task.status,
+        chairMetabotId: task.chairMetabotId,
+        chairBotName: chairBot?.name?.trim() || null,
+        orchestrationTaskId: task.orchestrationTaskId,
+        checkpointTopic: openCp?.topic ?? (openCp ? 'awaiting owner decision' : null),
+        sourceSessionId: task.sourceSessionId,
+        updatedAt: task.updatedAt,
+      };
+    })
+    .sort((a, b) => {
+      const aCp = a.checkpointTopic ? 0 : 1;
+      const bCp = b.checkpointTopic ? 0 : 1;
+      if (aCp !== bCp) return aCp - bCp;
+      const statusOrder = { review: 0, executing: 1, planning: 2 };
+      return statusOrder[a.status] - statusOrder[b.status];
+    })
+    .slice(0, 8);
+
+  return {
+    activeDelegations,
+    scheduledTasks,
+    groupTasks,
+  };
+}
+
 let openTeamMembershipStore: OpenTeamMembershipStore | null = null;
 const getOpenTeamMembershipStore = () => {
   if (!openTeamMembershipStore) {
@@ -13880,7 +14035,10 @@ const getStudioChiefOfStaffService = () => {
           };
         }),
       getTaskWatermark: () =>
-        computeActiveTaskWatermark(getLongTermTaskStore().listActiveTasksCompact(30)),
+        computeActiveTaskWatermark(
+          getLongTermTaskStore().listActiveTasksCompact(30),
+          collectPanoramicTaskRadarSlices(),
+        ),
       getTaskProgressNote: (ltTaskId) => {
         if (!ltTaskId) return null;
         return getLongTermTaskStore().getTask(ltTaskId)?.currentProgressNote ?? null;
