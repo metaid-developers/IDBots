@@ -41,7 +41,12 @@ const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
 // Only transport failures and 5xx are retried — a 4xx or a provider
 // `code !== 0` is a contract answer and must surface immediately.
 const DEFAULT_FETCH_MAX_ATTEMPTS = 3;
-const DEFAULT_FETCH_RETRY_DELAY_MS = 300;
+// Linear backoff, kept short on purpose: `getMetabotWalletBalances` fans out
+// 18 bots × 3 chains at concurrency 8, and every retried URL adds its backoff
+// to the batch wall clock. At 300 ms the all-requests-fail case measured
+// 10.8 s and broke the AC7 budget (<10 s); at 150 ms it measures ~5.4 s. The
+// dominant retry cost is the per-attempt timeout, not this delay.
+const DEFAULT_FETCH_RETRY_DELAY_MS = 150;
 // Guard against a provider pagination loop; 250 pages × 100 UTXOs is far
 // beyond any wallet this app manages.
 const MAX_UTXO_PAGES = 250;
