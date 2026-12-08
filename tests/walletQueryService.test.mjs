@@ -168,10 +168,10 @@ test('mvc truth layer: the 2026-11-20 carrier-only gap reconciles (31 missing ro
   }
 });
 
-test('mvc truth layer: a genuinely missing large UTXO still escalates beyond the dust allowance', async () => {
+test('mvc truth layer: an index/list disagreement reports the node-validated list and never walks history', async () => {
   const { getWalletBalanceSnapshot } = loadWalletQueryService();
   const originalFetch = global.fetch;
-  let pages = 0;
+  let txListPages = 0;
   global.fetch = async (url) => {
     const href = String(url);
     if (href.includes('/mvc/address/balance-info')) {
@@ -181,21 +181,8 @@ test('mvc truth layer: a genuinely missing large UTXO still escalates beyond the
       return jsonResponse({ code: 0, data: { list: [{ txid: 'spendable', outIndex: 0, value: 8_169_512, height: 100 }] } });
     }
     if (href.includes('/mvc/address/tx-list')) {
-      pages += 1;
-      // Every page has more rows with a fresh flag — the walk hits its bound.
-      return jsonResponse({
-        code: 0,
-        data: {
-          total: 999_999,
-          list: Array.from({ length: 10 }, (_, i) => ({
-            txid: `${String(pages % 100).padStart(2, '0')}${String(i).padStart(2, '0')}${'c'.repeat(60)}`,
-            income: 10,
-            outcome: 10,
-            height: 100,
-            flag: `p${pages + 1}`,
-          })),
-        },
-      });
+      txListPages += 1;
+      return jsonResponse({ code: 0, data: { total: 999_999, list: [] } });
     }
     throw new Error(`unexpected fetch: ${href}`);
   };
@@ -203,8 +190,12 @@ test('mvc truth layer: a genuinely missing large UTXO still escalates beyond the
     const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1');
     assert.equal(snapshot.mvc_truth.verdict, 'degraded', 'a 542M-class row loss overshoots the dust allowance');
     assert.match(snapshot.mvc_truth.reason, /beyond the dust allowance/);
-    assert.match(snapshot.mvc_truth.reason, /1000-tx bound/, 'the disagreement probe walks 1000 txs, not 10');
-    assert.ok(pages > 50, 'the walk actually paged at scale');
+    assert.match(snapshot.mvc_truth.reason, /node-validated UTXO list/);
+    assert.match(snapshot.mvc_truth.reason, /over-reports by 541830488 sats/);
+    assert.equal(snapshot.total_sats, 8_169_512, 'the headline is the node-validated list, not the index aggregate');
+    assert.equal(snapshot.mvc_truth.index_total_sats, 550_000_000, 'the suspect index figure stays on the cross-check line');
+    assert.equal(snapshot.mvc_truth.utxo_listed_sum_sats, 8_169_512);
+    assert.equal(txListPages, 0, 'the history walk is no longer a disagreement arbiter');
   } finally {
     global.fetch = originalFetch;
   }
@@ -213,9 +204,11 @@ test('mvc truth layer: a genuinely missing large UTXO still escalates beyond the
 test('mvc truth layer: degraded fallback when the balance endpoint is down', async () => {
   const { getWalletBalanceSnapshot } = loadWalletQueryService();
   const originalFetch = global.fetch;
+  let balanceInfoCalls = 0;
   global.fetch = async (url) => {
     const href = String(url);
     if (href.includes('/mvc/address/balance-info')) {
+      balanceInfoCalls += 1;
       return new Response('404 page not found', { status: 404 });
     }
     if (href.includes('/mvc/address/utxo-list')) {
@@ -229,6 +222,7 @@ test('mvc truth layer: degraded fallback when the balance endpoint is down', asy
     assert.equal(snapshot.mvc_truth.verdict, 'degraded');
     assert.match(snapshot.mvc_truth.reason, /balance endpoint unavailable/);
     assert.match(snapshot.mvc_truth.guidance, /Do NOT report this wallet as spent-out/);
+    assert.equal(balanceInfoCalls, 1, 'a 4xx is a contract answer and is never retried');
   } finally {
     global.fetch = originalFetch;
   }
@@ -287,7 +281,7 @@ test('mvc truth layer: genuine zero when history is also empty', async () => {
   }
 });
 
-test('mvc truth layer: deep verification switches the headline to the history sum on divergence', async () => {
+test('mvc truth layer: deep verification flags a history divergence without moving the headline', async () => {
   const { getWalletBalanceSnapshot } = loadWalletQueryService();
   const originalFetch = global.fetch;
   global.fetch = async (url) => {
@@ -315,10 +309,12 @@ test('mvc truth layer: deep verification switches the headline to the history su
   };
   try {
     const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1', { deep: true });
-    assert.equal(snapshot.total_sats, 550_000_000, 'the on-chain history sum wins the headline');
+    assert.equal(snapshot.total_sats, 8_169_543, 'the history sum never moves the headline');
     assert.equal(snapshot.mvc_truth.verdict, 'degraded');
-    assert.match(snapshot.mvc_truth.reason, /disagrees with transaction history/);
+    assert.match(snapshot.mvc_truth.reason, /disagrees with the reported figures/);
+    assert.match(snapshot.mvc_truth.reason, /cannot arbitrate/);
     assert.equal(snapshot.mvc_truth.history_complete, true);
+    assert.equal(snapshot.mvc_truth.history_total_sats, 550_000_000, 'a complete non-negative history sum is still reported');
     assert.equal(snapshot.mvc_truth.index_total_sats, 8_169_543, 'the index view is preserved for the cross-check line');
   } finally {
     global.fetch = originalFetch;
@@ -637,18 +633,31 @@ test('mvc truth layer: utxo-list stops on terminal flag "0" / repeated flag and 
   }
 });
 
-test('mvc truth layer: disagreement stays degraded even when history endpoint fails', async () => {
+test('mvc truth layer: the 2026-12-08 phantom-balance repro reports the list sum and never reports ok', async () => {
   const { getWalletBalanceSnapshot } = loadWalletQueryService();
   const originalFetch = global.fetch;
+  let txListCalls = 0;
   global.fetch = async (url) => {
     const href = String(url);
     if (href.includes('/mvc/address/balance-info')) {
-      return jsonResponse({ code: 0, data: { confirmed: 206_640_467, unconfirmed: 0, utxoCount: 2 } });
+      // The live indexer answer for 1ETKK8KTo9toxqv5CEiyRDNhBdSxwXRffH: four
+      // already-spent outputs are still counted as income.
+      return jsonResponse({ code: 0, data: { confirmed: 206_549_822, unconfirmed: 0, utxoCount: 1668 } });
     }
     if (href.includes('/mvc/address/utxo-list')) {
-      return jsonResponse({ code: 0, data: { list: [{ txid: 'a'.repeat(64), outIndex: 0, value: 95_139_436, height: 100 }] } });
+      // The node-validated list for the same address: 2 rows, 95,048,697 sats.
+      return jsonResponse({
+        code: 0,
+        data: {
+          list: [
+            { txid: 'a'.repeat(64), outIndex: 0, value: 47_524_349, height: 900_000 },
+            { txid: 'b'.repeat(64), outIndex: 1, value: 47_524_348, height: 900_001 },
+          ],
+        },
+      });
     }
     if (href.includes('/mvc/address/tx-list')) {
+      txListCalls += 1;
       return new Response('503 service unavailable', { status: 503 });
     }
     throw new Error(`unexpected fetch: ${href}`);
@@ -657,7 +666,75 @@ test('mvc truth layer: disagreement stays degraded even when history endpoint fa
     const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1');
     assert.equal(snapshot.mvc_truth.verdict, 'degraded');
     assert.match(snapshot.mvc_truth.reason, /beyond the dust allowance/);
-    assert.match(snapshot.mvc_truth.reason, /transaction history could not be fetched/);
+    assert.match(snapshot.mvc_truth.reason, /node-validated UTXO list/);
+    assert.equal(snapshot.total_sats, 95_048_697, 'the spendable list sum is reported, never the phantom index aggregate');
+    assert.equal(snapshot.mvc_truth.index_total_sats, 206_549_822, 'the phantom index figure is preserved as suspect');
+    assert.equal(snapshot.mvc_truth.utxo_listed_sum_sats, 95_048_697);
+    assert.equal(txListCalls, 0, 'a disagreement no longer triggers the history walk');
+    assert.match(snapshot.mvc_truth.guidance, /must NOT be treated as spendable/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('mvc truth layer: a negative history net degrades without exposing a negative history sum', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('/mvc/address/balance-info')) {
+      return jsonResponse({ code: 0, data: { confirmed: 95_048_697, unconfirmed: 0, utxoCount: 1 } });
+    }
+    if (href.includes('/mvc/address/utxo-list')) {
+      return jsonResponse({ code: 0, data: { list: [{ txid: 'a'.repeat(64), outIndex: 0, value: 95_048_697, height: 900_000 }] } });
+    }
+    if (href.includes('/mvc/address/tx-list')) {
+      // The index books a spend with no matching income row, so
+      // Σ(income − outcome) comes out negative — impossible on chain.
+      return jsonResponse({
+        code: 0,
+        data: {
+          total: 1,
+          list: [{ txid: 'c'.repeat(64), income: 0, outcome: 27_461_332, height: 900_002, flag: '0' }],
+        },
+      });
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  };
+  try {
+    const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1', { deep: true });
+    assert.equal(snapshot.mvc_truth.verdict, 'degraded');
+    assert.match(snapshot.mvc_truth.reason, /nets negative/);
+    assert.equal(snapshot.mvc_truth.history_total_sats, undefined, 'a negative history net is never exposed as a number');
+    assert.equal(snapshot.mvc_truth.history_complete, true);
+    assert.equal(snapshot.mvc_truth.history_tx_count, 1);
+    assert.equal(snapshot.total_sats, 95_048_697, 'the headline is untouched');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('mvc truth layer: a transient 5xx is retried before the read is abandoned', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const originalFetch = global.fetch;
+  let balanceInfoCalls = 0;
+  global.fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('/mvc/address/balance-info')) {
+      balanceInfoCalls += 1;
+      if (balanceInfoCalls < 3) return new Response('503 service unavailable', { status: 503 });
+      return jsonResponse({ code: 0, data: { confirmed: 1200, unconfirmed: 0, utxoCount: 1 } });
+    }
+    if (href.includes('/mvc/address/utxo-list')) {
+      return jsonResponse({ code: 0, data: { list: [{ txid: 'a'.repeat(64), outIndex: 0, value: 1200, height: 5 }] } });
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  };
+  try {
+    const snapshot = await getWalletBalanceSnapshot('mvc', '1MvcAddr1');
+    assert.equal(balanceInfoCalls, 3, 'the 5xx is retried up to the attempt bound');
+    assert.equal(snapshot.total_sats, 1200);
+    assert.equal(snapshot.mvc_truth.verdict, 'ok');
   } finally {
     global.fetch = originalFetch;
   }

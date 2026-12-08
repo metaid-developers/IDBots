@@ -34,6 +34,14 @@ const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
 const SATOSHI_PER_UNIT = 100_000_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+// Bounded retries for one wallet-api read. The public wallet API is reached
+// over the open internet and a measurable share of requests time out or reset
+// mid-body; with a single attempt every such hiccup killed a whole source, and
+// the multi-page walks (utxo-list, tx-list) then degraded the entire read.
+// Only transport failures and 5xx are retried — a 4xx or a provider
+// `code !== 0` is a contract answer and must surface immediately.
+const DEFAULT_FETCH_MAX_ATTEMPTS = 3;
+const DEFAULT_FETCH_RETRY_DELAY_MS = 300;
 // Guard against a provider pagination loop; 250 pages × 100 UTXOs is far
 // beyond any wallet this app manages.
 const MAX_UTXO_PAGES = 250;
@@ -60,10 +68,6 @@ const MAX_TX_HISTORY_TXS = 3_000;
 // Cheap probe for the "index says the wallet is empty" case: one page tells
 // us whether the address has ANY transaction history (tx-list `total`).
 const TX_EMPTY_PROBE_TXS = 10;
-// History-walk budget when the cheap sources genuinely disagree beyond the
-// dust-adjusted tolerance: bounded but meaningful arbitration (10-tx probes
-// could never complete on active bot wallets with 10k+ transactions).
-const DISAGREEMENT_PROBE_TXS = 1_000;
 
 export type WalletQueryChain = 'mvc' | 'btc' | 'doge';
 
@@ -121,7 +125,14 @@ export interface MvcBalanceTruth {
    */
   dust_missing_utxos?: number;
   dust_locked_sats_estimate?: number;
-  /** Σ(income − outcome) over the tx history walk, when it ran. */
+  /**
+   * Σ(income − outcome) over the tx history walk, reported only when the walk
+   * completed AND netted non-negative. Absent when the walk was bounded or
+   * netted negative — an impossible-on-chain figure that must not be rendered
+   * as a balance; the `reason` sentence carries that inconsistency instead.
+   * The walk reads the same index rows as `index_*`, so it is diagnostic
+   * coverage, never an arbiter.
+   */
   history_total_sats?: number;
   history_confirmed_sats?: number;
   history_unconfirmed_sats?: number;
@@ -160,23 +171,94 @@ function walletFetchImpl(options: WalletQueryOptions): typeof fetch {
   return options.fetchImpl ?? fetch;
 }
 
+function isRetryableWalletFetchError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const normalized = message.toLowerCase();
+  if (!normalized) return false;
+  return normalized.includes('timeout')
+    || normalized.includes('timed out')
+    || normalized.includes('abort')
+    || normalized.includes('etimedout')
+    || normalized.includes('econnreset')
+    || normalized.includes('econnaborted')
+    || normalized.includes('econnrefused')
+    || normalized.includes('eai_again')
+    || normalized.includes('enotfound')
+    || normalized.includes('epipe')
+    || normalized.includes('ehostunreach')
+    || normalized.includes('enetunreach')
+    || normalized.includes('fetch failed')
+    || normalized.includes('network error')
+    || normalized.includes('networkerror')
+    || normalized.includes('socket hang up')
+    || normalized.includes('other side closed')
+    || normalized.includes('und_err')
+    || normalized.includes('connection reset')
+    || normalized.includes('socket disconnected')
+    || normalized.includes('unexpected eof');
+}
+
+async function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// A plain optional-field shape, NOT a boolean-discriminant union: this
+// project compiles without `strict`, where narrowing under `outcome.ok` does
+// not fire (same constraint as the nullable source locals below).
+interface WalletFetchOutcome<T> {
+  ok: boolean;
+  json?: { code: number; message?: string; data: T };
+  error?: unknown;
+  retryable?: boolean;
+}
+
+async function attemptWalletFetch<T>(
+  url: string,
+  impl: typeof fetch,
+  timeoutMs: number,
+): Promise<WalletFetchOutcome<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  try {
+    const fresh = freshGetUrlAndInit(url, { signal: controller.signal });
+    const res = await impl(fresh.url, fresh.init);
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: new Error(`metalet api http ${res.status} for ${url}`),
+        // 5xx is transient; 4xx is a contract answer, never retried.
+        retryable: res.status >= 500,
+      };
+    }
+    try {
+      return { ok: true, json: (await res.json()) as { code: number; message?: string; data: T } };
+    } catch (parseError) {
+      // A body that fails to parse is usually a truncated response.
+      return { ok: false, error: parseError, retryable: true };
+    }
+  } catch (error) {
+    return { ok: false, error, retryable: isRetryableWalletFetchError(error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchMetaletJson<T>(
   url: string,
   options: WalletQueryOptions,
 ): Promise<{ code: number; message?: string; data: T }> {
   const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_FETCH_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
-  try {
-    const fresh = freshGetUrlAndInit(url, { signal: controller.signal });
-    const res = await walletFetchImpl(options)(fresh.url, fresh.init);
-    if (!res.ok) {
-      throw new Error(`metalet api http ${res.status} for ${url}`);
-    }
-    return (await res.json()) as { code: number; message?: string; data: T };
-  } finally {
-    clearTimeout(timer);
+  const impl = walletFetchImpl(options);
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= DEFAULT_FETCH_MAX_ATTEMPTS; attempt += 1) {
+    const outcome = await attemptWalletFetch<T>(url, impl, timeoutMs);
+    if (outcome.ok && outcome.json) return outcome.json;
+    lastError = outcome.error;
+    if (!outcome.retryable || attempt >= DEFAULT_FETCH_MAX_ATTEMPTS) break;
+    await sleep(DEFAULT_FETCH_RETRY_DELAY_MS * attempt);
   }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'metalet api request failed'));
 }
 
 interface V4UtxoItem {
@@ -352,15 +434,19 @@ function truthToleranceSats(utxoCount: number | undefined, listedCount: number |
 
 const MVC_DEGRADED_GUIDANCE =
   'Do NOT report this wallet as spent-out, empty, or zero: the read path looks unreliable. ' +
+  'When the sources disagree the reported figures are the node-validated UTXO list (the spendable ' +
+  'set) — the indexer aggregate is suspect and must NOT be treated as spendable. ' +
   'Cross-check Metalet / an on-chain explorer, tell the owner the indexer reading is suspect, ' +
   'and expect chain writes to fail until the index heals.';
 
 /**
  * One MVC address through the truth layer. Headline = balance-info aggregate
- * (Metalet parity) while the UTXO-list walk agrees; suspicious reads escalate
- * to the bounded history walk and, when the history verdict disagrees
- * materially, the headline switches to the history sum (the on-chain truth)
- * with a degraded verdict explaining the divergence.
+ * (Metalet parity) while the UTXO-list walk agrees within the dust allowance;
+ * beyond it the headline switches to the node-validated UTXO list (the
+ * actually spendable set) and the index aggregate is flagged as suspect. The
+ * bounded history walk is never an arbiter — it sums the same index rows the
+ * balance endpoint aggregates — so it can only degrade the verdict, never
+ * move the headline.
  */
 export async function resolveMvcBalanceTruth(
   address: string,
@@ -434,7 +520,8 @@ export async function resolveMvcBalanceTruth(
     reason = `balance endpoint unavailable (${fmt(balanceInfoError)}); figures come from the UTXO list walk`;
   }
 
-  // Cross-source suspicion → escalate to the history walk (also on `deep`).
+  // Cross-source comparison: the UTXO list walk is node-validated (every row
+  // is checked against the chain), the balance endpoint is an index aggregate.
   const listedSum = utxoSum != null ? utxoSum.total_sats : null;
   const listedCount = utxoSum != null ? utxoSum.utxo_count : null;
   const tolerance = truthToleranceSats(indexUtxoCount ?? undefined, listedCount ?? undefined);
@@ -455,13 +542,33 @@ export async function resolveMvcBalanceTruth(
   const sourcesDisagree = balanceInfo != null && utxoSum != null
     && !dustAttributed
     && Math.abs(indexListGap!) > tolerance;
-  const needDeep = options.deep === true || zeroWallet || sourcesDisagree
+  // The history walk is NOT a disagreement arbiter: it sums the same index
+  // rows the balance endpoint aggregates, so it can never adjudicate between
+  // them (2026-12-08 incident: it "confirmed" a 206M-sat phantom balance
+  // because the phantom income rows sat in its own ledger too). It runs only
+  // for an explicit `deep` question and for the "index says empty" probe.
+  const needDeep = options.deep === true || zeroWallet
     || (balanceInfo == null && utxoSum != null && utxoSum.total_sats === 0);
-  const probeTxs = options.deep === true
-    ? MAX_TX_HISTORY_TXS
-    : zeroWallet
-      ? TX_EMPTY_PROBE_TXS
-      : DISAGREEMENT_PROBE_TXS;
+  const probeTxs = options.deep === true ? MAX_TX_HISTORY_TXS : TX_EMPTY_PROBE_TXS;
+
+  // Disagreement beyond the dust allowance: the node-validated UTXO list is
+  // the authority for what is actually spendable (every row is checked
+  // against the chain), so the headline switches to the list and the index
+  // aggregate is flagged as suspect instead of being reported as the balance.
+  const disagreementReason = sourcesDisagree
+    ? `balance endpoint and UTXO list disagree beyond the dust allowance ` +
+      `(index ${indexTotal} vs list ${listedSum} sats) — the reported figures are the node-validated ` +
+      `UTXO list (the spendable set); the index aggregate ` +
+      `${indexListGap! > 0 ? `over-reports by ${indexListGap} sats` : `under-reports by ${Math.abs(indexListGap!)} sats`} ` +
+      'and must NOT be treated as spendable'
+    : undefined;
+  if (sourcesDisagree) {
+    confirmed = utxoSum!.confirmed_sats;
+    unconfirmed = utxoSum!.unconfirmed_sats;
+    total = utxoSum!.total_sats;
+    verdict = 'degraded';
+    reason = disagreementReason;
+  }
 
   let history: MvcHistorySum | null = null;
   if (needDeep) {
@@ -473,24 +580,36 @@ export async function resolveMvcBalanceTruth(
   }
 
   if (history) {
-    const historyFields = { total: history.total, confirmed: history.confirmed, unconfirmed: history.unconfirmed };
     const anyHistoryRows = (history.serverTotal ?? history.txCount) > 0;
+    // The history sum never sets the headline — it can only degrade the
+    // verdict and say why.
+    const note = (text: string) => (disagreementReason ? `${disagreementReason}; ${text}` : text);
     if (options.deep === true && !history.complete) {
       // An explicit deep question on a too-large history: report what the
       // walk covered, never claim full verification.
       verdict = 'degraded';
-      reason = `transaction history walk stopped at the ${history.txCount}-tx bound ` +
-        `(address has ${history.serverTotal ?? history.txCount}+ txs) — the balance could not be fully verified from history`;
-    } else if (history.complete && Math.abs(historyFields.total - total) > tolerance) {
-      // The index view is provably wrong: headline switches to the history
-      // sum (the on-chain truth) and the divergence is spelled out.
+      reason = note(
+        `transaction history walk stopped at the ${history.txCount}-tx bound ` +
+        `(address has ${history.serverTotal ?? history.txCount}+ txs) — the balance could not be fully verified from history`,
+      );
+    } else if (history.complete && history.total < 0) {
+      // Σ(income − outcome) cannot be negative on chain: the index rows carry
+      // an income without its matching spend (or the reverse). Report the
+      // inconsistency as a sentence, never as a number the UI could render.
       verdict = 'degraded';
-      confirmed = historyFields.confirmed;
-      unconfirmed = historyFields.unconfirmed;
-      total = historyFields.total;
-      reason = `indexer balance view (${balanceInfo != null ? indexTotal : listedSum} sats) disagrees with ` +
-        `transaction history (${historyFields.total} sats over ${history.txCount} txs) — ` +
-        'the address index may be missing rows; the history sum is the on-chain truth';
+      reason = note(
+        'transaction history nets negative for this address, which is impossible on chain — ' +
+        'the index rows are inconsistent, so no history sum is reported',
+      );
+    } else if (history.complete && Math.abs(history.total - total) > tolerance) {
+      // Same-index rows disagreeing with the reported figures: worth flagging,
+      // but the walk cannot arbitrate — it reads the very index it would judge.
+      verdict = 'degraded';
+      reason = note(
+        `transaction history (${history.total} sats over ${history.txCount} txs) disagrees with the reported ` +
+        'figures — the history rows come from the same index and cannot arbitrate; ' +
+        'cross-check Metalet or an explorer before acting on this number',
+      );
     } else if (zeroWallet && anyHistoryRows) {
       verdict = 'degraded';
       reason = 'index reports an empty wallet but the address has transaction history ' +
@@ -500,17 +619,7 @@ export async function resolveMvcBalanceTruth(
       // History agrees the wallet is empty (no history at all): a genuine zero.
       verdict = 'ok';
       reason = undefined;
-    } else if (!history.complete && sourcesDisagree) {
-      verdict = 'degraded';
-      reason = `balance endpoint and UTXO list disagree beyond the dust allowance ` +
-        `(index ${indexTotal} vs list ${listedSum} sats) and the history walk stopped at ` +
-        `the ${probeTxs}-tx bound — unverified; cross-check Metalet or an explorer before acting on this number`;
     }
-  } else if (sourcesDisagree) {
-    verdict = 'degraded';
-    reason = `balance endpoint and UTXO list disagree beyond the dust allowance ` +
-      `(index ${indexTotal} vs list ${listedSum} sats) and transaction history could not be fetched — ` +
-      'unverified; cross-check Metalet or an explorer before acting on this number';
   }
 
   const truth: MvcBalanceTruth = {
@@ -527,9 +636,14 @@ export async function resolveMvcBalanceTruth(
       dust_locked_sats_estimate: indexListGap,
     } : {}),
     ...(history ? {
-      history_total_sats: history.total,
-      history_confirmed_sats: history.confirmed,
-      history_unconfirmed_sats: history.unconfirmed,
+      // A negative Σ(income − outcome) is an index inconsistency, not a
+      // balance: exposing it as a number would let the UI render a negative
+      // "history sum" beside a real balance. The `reason` sentence carries it.
+      ...(history.complete && history.total >= 0 ? {
+        history_total_sats: history.total,
+        history_confirmed_sats: history.confirmed,
+        history_unconfirmed_sats: history.unconfirmed,
+      } : {}),
       history_tx_count: history.txCount,
       history_complete: history.complete,
     } : {}),
