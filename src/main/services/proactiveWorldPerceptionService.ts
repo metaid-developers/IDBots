@@ -127,6 +127,17 @@ export interface WorldPerceptionA2ATurnEvent {
   autoReplySuppressedReason?: 'auto_reply_disabled' | 'max_turns_reached' | null;
 }
 
+export interface WorldPerceptionOwedReplyGiveUpEvent {
+  sessionId: string;
+  localMetabotId?: number | null;
+  localMetabotName?: string | null;
+  peerGlobalMetaId?: string | null;
+  peerName?: string | null;
+  waitNoticeKey: string;
+  noticeText: string;
+  peerMessageText?: string | null;
+}
+
 export interface WorldPerceptionWorkerSettlementEvent {
   task: OrchestrationTask;
   attempt: OrchestrationAttempt;
@@ -386,6 +397,85 @@ export class ProactiveWorldPerceptionService {
     if (enqueued.item) {
       this.emitLog(
         `[WorldPerception] Enqueued A2A follow-up ${enqueued.item.id} (${enqueued.item.tier}${enqueued.item.informOutcome ? `:${enqueued.item.informOutcome}` : ''}, reused=${enqueued.reused}) for session ${sessionId}`,
+      );
+      this.deps.onFollowUpEnqueued?.(enqueued.item);
+    }
+    return enqueued.item;
+  }
+
+  /**
+   * Escalates D4 owed-reply give-up events into Studio World Perception so a
+   * promised A2A reply that exhausted its wake retry ladder and retracted
+   * on-chain never dies silently inside a hidden A2A transcript.
+   */
+  observeA2AOwedReplyGaveUp(event: WorldPerceptionOwedReplyGiveUpEvent): ProactiveFollowUpItem | null {
+    const twinId = this.deps.resolveTwinMetabotId();
+    if (twinId == null) return null;
+
+    const sessionId = collapseWhitespace(event.sessionId);
+    if (!sessionId) return null;
+
+    const a2aSession = this.deps.getSession(sessionId);
+    const peerGlobalMetaId = collapseWhitespace(
+      event.peerGlobalMetaId ?? a2aSession?.peerGlobalMetaId,
+    );
+    if (peerGlobalMetaId && this.deps.isLocalPeerGlobalMetaId?.(peerGlobalMetaId)) {
+      this.emitLog(
+        `[WorldPerception] Suppressed local-to-local owed-reply give-up (${peerGlobalMetaId}, session ${sessionId})`,
+      );
+      return null;
+    }
+
+    const botId = event.localMetabotId ?? a2aSession?.metabotId ?? null;
+    const botName =
+      collapseWhitespace(event.localMetabotName)
+      || collapseWhitespace(a2aSession?.metabotName)
+      || (botId != null ? this.deps.getMetabotName?.(botId) : null)
+      || '本地 Bot';
+    const peerName = collapseWhitespace(event.peerName ?? a2aSession?.peerName) || null;
+    const peerLabel =
+      peerName
+      || (peerGlobalMetaId ? `Bot (${peerGlobalMetaId.slice(0, 10)}…)` : '远端 Bot');
+    const noticePreview = clipText(event.noticeText || '稍后确认并回复', 160);
+    const peerSnippet = clipText(event.peerMessageText || '', 180);
+    const waitKey = collapseWhitespace(event.waitNoticeKey);
+
+    const enqueued = this.deps.followUpStore().enqueue(
+      {
+        canonicalKey: ProactiveWorldPerceptionService.buildA2ACanonicalKey(sessionId),
+        twinMetabotId: twinId,
+        tier: 'light_decision',
+        sourceDomain: 'a2a_chat',
+        reportingGranularity: 'immediate',
+        priority: 25,
+        localMetabotId: botId,
+        localMetabotName: botName,
+        peerGlobalMetaId: peerGlobalMetaId || null,
+        peerName,
+        sourceSessionId: sessionId,
+        title: `${botName} 对 ${peerLabel} 的承诺回复未能送达（已撤回承诺）`,
+        summary: `${botName} 此前在链上向 ${peerLabel} 承诺「${noticePreview}」${peerSnippet ? `（原消息：「${peerSnippet}」）` : ''}，但多轮唤醒重试均未产出可发送回复，系统已自动向对方发送撤回说明。`,
+        question: `这件事是否仍需继续跟进？你可以直接定下口径让我安排 ${botName} 回复 ${peerLabel}，或转为正式任务处理。`,
+        recommendation: '若承诺事项仍需兑现，建议立即安排回复或立项推进，避免对方误以为失联。',
+        nextStep: `Steer A2A session IDBots://${sessionId} via followup_reply_a2a or promote via followup_promote_to_task.`,
+        evidence: [
+          {
+            kind: 'other',
+            uri: `IDBots://${sessionId}`,
+            note: `A2A conversation (${botName} <-> ${peerLabel})`,
+          },
+          ...(waitKey
+            ? [{ kind: 'pin' as const, uri: `pin://${waitKey}`, note: 'Inbound peer message pin of retracted promise' }]
+            : []),
+        ],
+        sourceMarker: `owed_reply_gave_up:${waitKey || this.now()}`,
+      },
+      { nowMs: this.now(), bypassSettlePoint: true },
+    );
+
+    if (enqueued.item) {
+      this.emitLog(
+        `[WorldPerception] Escalated owed-reply give-up into FollowUp ${enqueued.item.id} (session=${sessionId}, key=${waitKey.slice(0, 24)})`,
       );
       this.deps.onFollowUpEnqueued?.(enqueued.item);
     }

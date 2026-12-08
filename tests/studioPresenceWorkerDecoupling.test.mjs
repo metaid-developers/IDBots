@@ -187,14 +187,17 @@ test('background Worker execution never mutes foreground Studio idle presence or
     clockMs += 10_000;
 
     const decisionItem = decisionStore.enqueue({
-      dedupKey: 'parallel_task:checkpoint_1',
+      dedupeKey: 'parallel_task:checkpoint_1',
       twinMetabotId: twinId,
-      originSessionId: studioSession.id,
-      kind: 'checkpoint_decision',
+      originStudioSessionId: studioSession.id,
+      kind: 'decision',
       priority: 20,
       title: '并行任务 B 需要确认部署环境',
-      summary: '小昆已完成构建，询问先发 staging 还是直接上 prod。',
-      decisionQuestion: '先发 staging 还是直接 prod？',
+      backgroundSummary: '小昆已完成构建，询问先发 staging 还是直接上 prod。',
+      progressSummary: '构建产物已就绪',
+      question: '先发 staging 还是直接 prod？',
+      recommendation: '先发 staging',
+      nextStep: '部署并验证',
     }).item;
 
     followUpStore.enqueue({

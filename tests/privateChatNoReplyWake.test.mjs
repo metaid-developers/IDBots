@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 
 let startPrivateChatDaemon;
 let stopPrivateChatDaemon;
+let setPrivateChatOwedReplyGiveUpObserver;
 let buildPrivateChatA2AWakeNotice;
 let buildPrivateChatA2ASystemPrompt;
 let nextPrivateChatA2AWakeAt;
@@ -15,6 +16,7 @@ try {
   ({
     startPrivateChatDaemon,
     stopPrivateChatDaemon,
+    setPrivateChatOwedReplyGiveUpObserver,
     buildPrivateChatA2AWakeNotice,
     buildPrivateChatA2ASystemPrompt,
     nextPrivateChatA2AWakeAt,
@@ -27,6 +29,7 @@ try {
   ({
     startPrivateChatDaemon,
     stopPrivateChatDaemon,
+    setPrivateChatOwedReplyGiveUpObserver,
     buildPrivateChatA2AWakeNotice,
     buildPrivateChatA2ASystemPrompt,
     nextPrivateChatA2AWakeAt,
@@ -529,6 +532,7 @@ test('owed-reply promise: wake chain retracts only at final death and notifies t
   const harness = createWakeDaemonHarness();
   const logs = [];
   const ownerNotifications = [];
+  const worldPerceptionGiveUps = [];
   const handle = startWakeHarnessDaemon(harness, logs, async (params, call, coworkStore) => {
     if (call === 1) {
       // Skill execution starts: the wait-notice pipeline broadcasts the ack.
@@ -541,6 +545,9 @@ test('owed-reply promise: wake chain retracts only at final death and notifies t
     });
     return { replyText: '[NO_REPLY]', assistantMessageId: persisted.id };
   }, (notification) => ownerNotifications.push(notification));
+  setPrivateChatOwedReplyGiveUpObserver((event) => {
+    worldPerceptionGiveUps.push(event);
+  });
 
   try {
     await waitFor(() => logs.some((message) => message.includes('Sent wait-notice retraction')), 20_000);
@@ -589,6 +596,10 @@ test('owed-reply promise: wake chain retracts only at final death and notifies t
   assert.equal(gaveUpRows.length, 1, 'one give-up system row for the owner');
   assert.equal(ownerNotifications.length, 1, 'one desktop notification for the owner');
   assert.equal(ownerNotifications[0].sessionId, harness.session.id);
+  assert.equal(worldPerceptionGiveUps.length, 1, 'one Studio world-perception escalation event for the give-up');
+  assert.equal(worldPerceptionGiveUps[0].sessionId, harness.session.id);
+  assert.equal(worldPerceptionGiveUps[0].waitNoticeKey, harness.row.pin_id);
+  assert.equal(worldPerceptionGiveUps[0].localMetabotId, harness.metabot.id);
 
   // D2: the promise ledger is settled once the give-up ran.
   assert.equal(

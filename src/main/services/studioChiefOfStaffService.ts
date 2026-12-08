@@ -1760,16 +1760,29 @@ export class StudioChiefOfStaffService {
       };
     }
 
-    // Prioritize real actionable Studio Decisions and due Proactive Follow-Ups
-    // BEFORE synthetic waiting-reassurance bubbles when the foreground chat is idle.
-    if (snapshot.queuedCount === 0 || !snapshot.activeStudioSessionId) {
+    // Prioritize real actionable Studio Decisions (same-session while this Studio
+    // session still has an active background Worker, preventing cross-session old
+    // leftovers from hijacking an in-flight delegation wait) and due Proactive
+    // Follow-Ups BEFORE synthetic waiting-reassurance bubbles when foreground is idle.
+    const studioSessionId = snapshot.activeStudioSessionId;
+    const claimed =
+      snapshot.queuedCount > 0 && studioSessionId
+        ? this.deps.decisionQueueStore().claimNextForPresentation(
+            twinId,
+            studioSessionId,
+            new Date(nowMs).toISOString(),
+            { onlyMatchingOriginSession: Boolean(snapshot.backgroundWorkerActive) },
+          )
+        : null;
+
+    if (!claimed) {
       if ((snapshot.followUpQueuedCount ?? 0) > 0 && this.deps.followUpStore) {
         const followUpRes = await this.deliverNextProactiveFollowUp(twinId, nowMs, taskWatermarkChanged);
         if (followUpRes.presentedFollowUpId) {
           return followUpRes;
         }
       }
-      const reassuranceMsg = await this.checkProgressiveWaitingReassurance(snapshot.activeStudioSessionId, nowMs);
+      const reassuranceMsg = await this.checkProgressiveWaitingReassurance(studioSessionId, nowMs);
       if (reassuranceMsg) {
         return {
           presentedItemId: null,
@@ -1783,16 +1796,6 @@ export class StudioChiefOfStaffService {
         ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
         presence: this.getPresenceSnapshot(nowMs),
       };
-    }
-
-    const studioSessionId = snapshot.activeStudioSessionId;
-    const claimed = this.deps.decisionQueueStore().claimNextForPresentation(
-      twinId,
-      studioSessionId,
-      new Date(nowMs).toISOString(),
-    );
-    if (!claimed) {
-      return { presentedItemId: null, presence: this.getPresenceSnapshot(nowMs) };
     }
 
     if (claimed.longtermTaskId) {

@@ -187,13 +187,15 @@ test('Issue 3: Progressive waiting reassurance fires on 5m -> +10m (15m) -> +15m
     assert.match(messages.at(-1).content, /50 分钟/);
     assert.equal(new Set(messages.filter((m) => m.metadata?.waitingReassurance).map((m) => m.content)).size, 4, 'all 4 reassurance messages are distinct');
 
-    // Also verify queued decisions DO NOT pop mid-flight while workers are running:
+    // Cross-session leftover decisions stay held while Eleven is running on studio-1,
+    // whereas foreground presence remains `idle` (`backgroundWorkerActive: true`) and
+    // same-session parallel decisions deliver immediately once foreground chat is idle:
     queue.enqueue({
-      dedupeKey: 'midflight-hold',
+      dedupeKey: 'cross-session-leftover-hold',
       twinMetabotId: 1,
-      originStudioSessionId: 'studio-1',
+      originStudioSessionId: 'older-studio-0',
       kind: 'decision',
-      title: 'Hold while Eleven runs',
+      title: 'Leftover from older Studio session',
       backgroundSummary: 'bg',
       progressSummary: 'prog',
       question: 'q',
@@ -202,8 +204,25 @@ test('Issue 3: Progressive waiting reassurance fires on 5m -> +10m (15m) -> +15m
     });
     clock += 60_000;
     const held = await cos.runHeartbeatTick(clock);
-    assert.equal(held.presentedItemId, null, 'proactive briefing held while Eleven is still running');
-    assert.equal(held.presence.mode, 'shaping');
+    assert.equal(held.presentedItemId, null, 'cross-session leftover held while Eleven is still running on studio-1');
+    assert.equal(held.presence.mode, 'idle');
+    assert.equal(held.presence.backgroundWorkerActive, true);
+
+    const sameSessionParallel = queue.enqueue({
+      dedupeKey: 'same-session-parallel-ready',
+      twinMetabotId: 1,
+      originStudioSessionId: 'studio-1',
+      kind: 'decision',
+      title: 'Parallel Worker B finished on studio-1',
+      backgroundSummary: 'bg',
+      progressSummary: 'prog',
+      question: 'q',
+      recommendation: 'r',
+      nextStep: 'n',
+    }).item;
+    clock += 10_000;
+    const deliveredSame = await cos.runHeartbeatTick(clock);
+    assert.equal(deliveredSame.presentedItemId, sameSessionParallel.id, 'same-session parallel decision surfaces without deadlocking behind Eleven');
 
     workers = [];
   } finally {

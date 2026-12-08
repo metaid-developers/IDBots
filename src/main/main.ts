@@ -6125,6 +6125,9 @@ const startStartupMessageTier = (): void => {
     // G2 cross-machine escrow sync: ESCROW_* wire messages intercepted before
     // the reply pipeline (protocol consume, never an LLM turn).
     getEscrowA2ASyncService(),
+    (giveUpEvent) => {
+      getProactiveWorldPerceptionService().observeA2AOwedReplyGaveUp(giveUpEvent);
+    },
   );
   getSwapOrderTrackerService().startPolling();
   getSellerAutoFulfillDaemon().startPolling();

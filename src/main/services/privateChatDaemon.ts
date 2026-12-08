@@ -3790,15 +3790,25 @@ export interface PrivateChatOwnerNotification {
   body: string;
 }
 
-import type { WorldPerceptionA2ATurnEvent } from './proactiveWorldPerceptionService';
+import type {
+  WorldPerceptionA2ATurnEvent,
+  WorldPerceptionOwedReplyGiveUpEvent,
+} from './proactiveWorldPerceptionService';
 
 let privateChatOwnerNotifier: ((notification: PrivateChatOwnerNotification) => void) | null = null;
 let privateChatWorldPerceptionObserver: ((event: WorldPerceptionA2ATurnEvent) => void | Promise<void>) | null = null;
+let privateChatOwedReplyGiveUpObserver: ((event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>) | null = null;
 
 export function setPrivateChatWorldPerceptionObserver(
   observer: ((event: WorldPerceptionA2ATurnEvent) => void | Promise<void>) | null,
 ): void {
   privateChatWorldPerceptionObserver = observer;
+}
+
+export function setPrivateChatOwedReplyGiveUpObserver(
+  observer: ((event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>) | null,
+): void {
+  privateChatOwedReplyGiveUpObserver = observer;
 }
 
 function notifyPrivateChatOwner(notification: PrivateChatOwnerNotification): void {
@@ -3831,11 +3841,31 @@ function notifyPrivateChatWorldPerception(event: WorldPerceptionA2ATurnEvent): v
  * Silent give-ups are what made this class of failure look like the bot
  * "went missing" (2026-11-21 02:10 incident).
  */
+function notifyPrivateChatOwedReplyGaveUpWorldPerception(
+  event: WorldPerceptionOwedReplyGiveUpEvent,
+): void {
+  const observer = privateChatOwedReplyGiveUpObserver;
+  if (!observer) return;
+  const work = Promise.resolve()
+    .then(() => observer(event))
+    .catch((error) => {
+      console.warn(
+        '[PrivateChat] Owed-reply world perception observer failed:',
+        error instanceof Error ? error.message : String(error),
+      );
+    });
+  trackPrivateChatDetachedWork(work);
+}
+
 function notifyPrivateChatOwedReplyGaveUp(params: {
   coworkStore: Pick<CoworkStore, 'addMessage'>;
   sessionId: string;
   externalConversationId: string;
+  localMetabotId?: number | null;
+  localMetabotName?: string | null;
+  peerGlobalMetaId?: string | null;
   peerName: string | null;
+  peerMessageText?: string | null;
   waitNoticeKey: string;
   noticeText: string;
   emitLog: (msg: string) => void;
@@ -3879,6 +3909,16 @@ function notifyPrivateChatOwedReplyGaveUp(params: {
     pinId: params.waitNoticeKey,
     title: 'Private chat: promised reply not delivered',
     body: `The bot promised "${noticePreview}" but every retry stayed silent. The promise was retracted on-chain.`,
+  });
+  notifyPrivateChatOwedReplyGaveUpWorldPerception({
+    sessionId: params.sessionId,
+    localMetabotId: params.localMetabotId ?? null,
+    localMetabotName: params.localMetabotName ?? null,
+    peerGlobalMetaId: params.peerGlobalMetaId ?? null,
+    peerName: params.peerName,
+    waitNoticeKey: params.waitNoticeKey,
+    noticeText: params.noticeText,
+    peerMessageText: params.peerMessageText ?? null,
   });
   params.emitLog(`[PrivateChat] Owed-reply promise for ${params.waitNoticeKey.slice(0, 24)}… gave up; owner notified.`);
 }
@@ -7975,7 +8015,11 @@ async function processOne(
             coworkStore,
             sessionId,
             externalConversationId,
+            localMetabotId: metabot.id,
+            localMetabotName: metabot.name,
+            peerGlobalMetaId: fromGlobalMetaId,
             peerName: (row.from_name as string | null) ?? null,
+            peerMessageText: plaintext,
             waitNoticeKey,
             noticeText,
             emitLog,
@@ -8480,11 +8524,14 @@ export function startPrivateChatDaemon(
   paidChatGateSettleInbound?: (input: { metabotId: number; peerGlobalMetaId: string }) => void | Promise<void>,
   /** G2 cross-machine escrow sync (ESCROW_* wire over simplemsg). Optional. */
   escrowA2ASync?: EscrowA2ASyncService,
+  /** Studio World Perception hook when an owed-reply promise exhausts retries and retracts. */
+  onA2AOwedReplyGaveUp?: (event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>,
 ): void {
   void stopPrivateChatDaemon();
   const daemonGeneration = ++privateChatDaemonGeneration;
   privateChatOwnerNotifier = notifyOwner ?? null;
   privateChatWorldPerceptionObserver = onA2ATurnSettled ?? null;
+  privateChatOwedReplyGiveUpObserver = onA2AOwedReplyGaveUp ?? null;
   orderCowork = new PrivateChatOrderCowork({
     coworkRunner,
     coworkStore,
@@ -8640,6 +8687,7 @@ export async function stopPrivateChatDaemon(options?: { waitForTick?: boolean })
   privateChatDaemonGeneration += 1;
   privateChatOwnerNotifier = null;
   privateChatWorldPerceptionObserver = null;
+  privateChatOwedReplyGiveUpObserver = null;
   const scheduler = activeRowScheduler;
   activeRowScheduler = null;
   const detachedWork = [...privateChatDetachedWork];
