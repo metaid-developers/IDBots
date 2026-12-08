@@ -10,6 +10,7 @@
   }
 
   const appPlugin = () => window.Capacitor?.Plugins?.App;
+  const keyboardPlugin = () => window.Capacitor?.Plugins?.Keyboard;
   const nativeBackPlugin = () => window.Capacitor?.Plugins?.NativeBack;
   const nativeCapabilitiesPlugin = () => window.Capacitor?.Plugins?.NativeCapabilities;
   const hasNativeMethod = (name) => typeof nativeCapabilitiesPlugin()?.[name] === 'function';
@@ -116,6 +117,9 @@
     return true;
   };
   const noop = () => {};
+  if (platform === 'ios' && typeof keyboardPlugin()?.setAccessoryBarVisible === 'function') {
+    void Promise.resolve(keyboardPlugin().setAccessoryBarVisible({ isVisible: false })).catch(noop);
+  }
   const addAppListener = (eventName, listener) => {
     const plugin = appPlugin();
     if (typeof plugin?.addListener !== 'function') return noop;

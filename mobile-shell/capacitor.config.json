@@ -13,11 +13,21 @@
   },
   "android": {
     "allowMixedContent": false,
-    "loggingBehavior": "none"
+    "loggingBehavior": "none",
+    "includePlugins": [
+      "@capacitor/app",
+      "@capacitor/local-notifications",
+      "@capacitor/push-notifications"
+    ]
   },
   "ios": {
     "contentInset": "never",
     "loggingBehavior": "none"
+  },
+  "plugins": {
+    "Keyboard": {
+      "resize": "none"
+    }
   },
   "backgroundColor": "#F5F7F9"
 }

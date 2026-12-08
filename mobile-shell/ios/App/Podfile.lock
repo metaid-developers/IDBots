@@ -4,6 +4,8 @@ PODS:
   - CapacitorApp (8.1.2):
     - Capacitor
   - CapacitorCordova (8.5.3)
+  - CapacitorKeyboard (8.0.6):
+    - Capacitor
   - CapacitorLocalNotifications (8.3.1):
     - Capacitor
   - CapacitorPushNotifications (8.1.3):
@@ -13,6 +15,7 @@ DEPENDENCIES:
   - "Capacitor (from `../../node_modules/@capacitor/ios`)"
   - "CapacitorApp (from `../../node_modules/@capacitor/app`)"
   - "CapacitorCordova (from `../../node_modules/@capacitor/ios`)"
+  - "CapacitorKeyboard (from `../../node_modules/@capacitor/keyboard`)"
   - "CapacitorLocalNotifications (from `../../node_modules/@capacitor/local-notifications`)"
   - "CapacitorPushNotifications (from `../../node_modules/@capacitor/push-notifications`)"
 
@@ -23,6 +26,8 @@ EXTERNAL SOURCES:
     :path: "../../node_modules/@capacitor/app"
   CapacitorCordova:
     :path: "../../node_modules/@capacitor/ios"
+  CapacitorKeyboard:
+    :path: "../../node_modules/@capacitor/keyboard"
   CapacitorLocalNotifications:
     :path: "../../node_modules/@capacitor/local-notifications"
   CapacitorPushNotifications:
@@ -32,9 +37,10 @@ SPEC CHECKSUMS:
   Capacitor: 2f67eaeb8ed79909cd35b5e7439a5c2a9ca58e0f
   CapacitorApp: 7b7e43debe505bc61beedb83796aa1368c86078b
   CapacitorCordova: 0b7326439c7a09fc5d20eced5e0dab986327a493
+  CapacitorKeyboard: f9e85e685082e9f63404de15db4a4291448b0912
   CapacitorLocalNotifications: e0747a329ddde3074d52dc74a003688af90e42be
   CapacitorPushNotifications: a31b62e18764ab855537dfcdade1e6ecf5aba29f
 
-PODFILE CHECKSUM: 99b44353ecdd0a5951ba7b928c146388f550120b
+PODFILE CHECKSUM: 9526eb875b9ac7a96a230647fe06a4cb6191276e
 
 COCOAPODS: 1.16.2

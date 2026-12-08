@@ -22,11 +22,19 @@ test.describe('mobile Agent Browser', () => {
   });
 
 
-  test('iOS Capacitor client facts still render a non-blank Browser shell', async ({ page }) => {
+  test('iOS Capacitor client facts still render a non-blank Browser shell', async ({ page }, testInfo) => {
     await page.addInitScript(() => {
       window.Capacitor = { isNativePlatform: () => true };
     });
     await page.goto('/app/');
+    const iosProject = testInfo.project.name === 'iphone14';
+    if (iosProject) {
+      await expect(page.locator('html')).toHaveClass(/mobile-os-ios/);
+    } else {
+      await expect(page.locator('html')).not.toHaveClass(/mobile-os-ios/);
+    }
+    const rootFontSize = await page.evaluate(() => getComputedStyle(document.documentElement).fontSize);
+    expect(rootFontSize).toBe(iosProject ? '16px' : '15px');
     await page.getByRole('button', { name: 'Browser', exact: true }).click();
     const frameElement = page.getByTestId('mobile-browser-frame');
     await expect(frameElement).toBeVisible({ timeout: 30_000 });

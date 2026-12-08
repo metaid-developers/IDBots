@@ -23,6 +23,14 @@ final class NativeShellNavigationDelegate: NSObject, WKNavigationDelegate {
             capacitorDelegate.webView(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler)
             return
         }
+        // WKWebView asks this delegate for iframe navigations too. The Browser
+        // surface and MetaApp previews intentionally live in srcdoc/web-content
+        // subframes; cancelling those leaves the surface unable to bootstrap.
+        // The exact-origin/external-handoff policy below remains main-frame only.
+        if navigationAction.targetFrame?.isMainFrame == false {
+            decisionHandler(.allow)
+            return
+        }
         let topLevel = navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == true
         if topLevel && NativeOriginPolicy.isApprovedExternal(url) && webView.window?.windowScene?.activationState == .foregroundActive {
             #if DEBUG

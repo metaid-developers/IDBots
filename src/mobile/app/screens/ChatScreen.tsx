@@ -854,6 +854,10 @@ function SubmissionStatus({ chat }: { chat: Chat }): JSX.Element | null {
   );
 }
 
+function isIosMobileRuntime(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-os-ios');
+}
+
 export default function ChatScreen(props: {
   chat: Chat;
   bots: MockMetabot[];
@@ -1415,7 +1419,14 @@ export default function ChatScreen(props: {
 
       <SubmissionStatus chat={chat} />
 
-      <div className="twin-composer-zone" style={{ paddingBottom: `calc(max(env(safe-area-inset-bottom), ${keyboardInset}px) + 8px)` }}>
+      <div
+        className="twin-composer-zone"
+        style={{
+          paddingBottom: isIosMobileRuntime()
+            ? `max(calc(${keyboardInset}px - var(--twin-tabbar-height) - env(safe-area-inset-bottom) + 8px), 8px)`
+            : `calc(max(env(safe-area-inset-bottom), ${keyboardInset}px) + 8px)`,
+        }}
+      >
         {trialExpired ? (
           <div
             data-testid="chat-trial-expired-bar"
