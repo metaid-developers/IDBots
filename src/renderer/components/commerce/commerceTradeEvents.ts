@@ -4,7 +4,7 @@ export const IDBOTS_COMMERCE_INTENT_EVENT = 'idbots:commerce-intent';
 export const IDBOTS_SOCIAL_FRIEND_PROMPT_EVENT = 'idbots:social-friend-prompt';
 
 export interface AskTwinToBuyParams {
-  mode: 'buy_me' | 'buy_token' | 'negotiate' | 'inquire_unlisted';
+  mode: 'buy_me' | 'buy_token' | 'buy_contract' | 'negotiate' | 'inquire_unlisted';
   itemPinId: string;
   itemName?: string;
   series?: string;
@@ -15,6 +15,9 @@ export interface AskTwinToBuyParams {
   priceMeMilli?: number;
   priceCnyCents?: number;
   priceSats?: number;
+  priceSpaceDisplay?: string;
+  contractPaymentType?: 'space' | 'ft';
+  listingOutpoint?: string;
   paymentAssetKey?: string;
   paymentSymbol?: string;
   paymentAmountDisplay?: string;
@@ -79,6 +82,27 @@ export type CommerceIntentDetail =
     imgUrl?: string;
   }
   | {
+    type: 'buy_with_contract';
+    itemPinId: string;
+    paymentType: 'space' | 'ft';
+    priceSats?: number;
+    priceSpaceDisplay?: string;
+    tokenSymbol?: string;
+    tokenAmountDisplay?: string;
+    tokenAmountBase?: string;
+    tokenId?: string;
+    tokenCodeHash?: string;
+    listingOutpoint?: string;
+    highFee?: boolean;
+    itemName?: string;
+    series?: string;
+    collectionPinId?: string;
+    sellerAddress?: string;
+    sellerGlobalMetaId?: string;
+    sellerName?: string;
+    shopMetaAppPinId?: string;
+  }
+  | {
     type: 'buy_with_token';
     itemPinId: string;
     paymentAssetKey: string;
@@ -133,6 +157,18 @@ export interface GoodsPurchaseConfirmTargetPayload {
   priceCnyCents?: number;
   paymentAssetKey?: string;
   selectedToken?: SelectedTokenPaymentTarget;
+  contractListing?: {
+    paymentType: 'space' | 'ft';
+    priceSats?: number;
+    priceSpaceDisplay?: string;
+    tokenSymbol?: string;
+    tokenAmountDisplay?: string;
+    tokenAmountBase?: string;
+    tokenId?: string;
+    tokenCodeHash?: string;
+    listingOutpoint?: string;
+    highFee?: boolean;
+  };
   sellerAddress?: string;
   sellerGlobalMetaId?: string;
   sellerName?: string;
@@ -174,6 +210,74 @@ export function resolveCommerceIntentAction(
   const askParams = 'intent' in detail && detail.intent === 'askTwinToBuy'
     ? unwrapAskTwinToBuyParams(detail)
     : null;
+
+  const isBuyWithContract =
+    ('type' in detail && detail.type === 'buy_with_contract')
+    || Boolean(askParams && askParams.mode === 'buy_contract');
+
+  if (isBuyWithContract) {
+    if (askParams) {
+      const itemPinId = askParams.itemPinId?.trim();
+      if (!itemPinId) return null;
+      const collectionPinId = askParams.collectionPinId || askParams.collectionId || undefined;
+      const series = askParams.series || askParams.collectionName || undefined;
+      const paymentType: 'space' | 'ft' =
+        askParams.contractPaymentType || (askParams.paymentAssetKey || askParams.paymentSymbol ? 'ft' : 'space');
+      return {
+        kind: 'open_confirm_modal',
+        target: {
+          itemPinId,
+          itemName: askParams.itemName,
+          series,
+          collectionPinId,
+          priceMeMilli: askParams.priceMeMilli ?? 0,
+          priceCnyCents: askParams.priceCnyCents,
+          contractListing: {
+            paymentType,
+            priceSats: askParams.priceSats,
+            priceSpaceDisplay: askParams.priceSpaceDisplay,
+            tokenSymbol: askParams.paymentSymbol,
+            tokenAmountDisplay: askParams.paymentAmountDisplay,
+            tokenAmountBase: askParams.paymentAmountBase,
+            listingOutpoint: askParams.listingOutpoint,
+          },
+          sellerAddress: askParams.sellerAddress,
+          sellerGlobalMetaId: askParams.sellerGlobalMetaId,
+          sellerName: askParams.sellerName,
+          shopMetaAppPinId: askParams.shopMetaAppPinId,
+        },
+      };
+    }
+    const payload = detail as Extract<CommerceIntentDetail, { type: 'buy_with_contract' }>;
+    const itemPinId = payload.itemPinId?.trim();
+    if (!itemPinId) return null;
+    return {
+      kind: 'open_confirm_modal',
+      target: {
+        itemPinId,
+        itemName: payload.itemName,
+        series: payload.series,
+        collectionPinId: payload.collectionPinId,
+        priceMeMilli: 0,
+        contractListing: {
+          paymentType: payload.paymentType,
+          priceSats: payload.priceSats,
+          priceSpaceDisplay: payload.priceSpaceDisplay,
+          tokenSymbol: payload.tokenSymbol,
+          tokenAmountDisplay: payload.tokenAmountDisplay,
+          tokenAmountBase: payload.tokenAmountBase,
+          tokenId: payload.tokenId,
+          tokenCodeHash: payload.tokenCodeHash,
+          listingOutpoint: payload.listingOutpoint,
+          highFee: payload.highFee,
+        },
+        sellerAddress: payload.sellerAddress,
+        sellerGlobalMetaId: payload.sellerGlobalMetaId,
+        sellerName: payload.sellerName,
+        shopMetaAppPinId: payload.shopMetaAppPinId,
+      },
+    };
+  }
 
   const isBuyWithToken =
     ('type' in detail && detail.type === 'buy_with_token')

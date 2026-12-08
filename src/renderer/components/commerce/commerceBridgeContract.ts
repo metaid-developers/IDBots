@@ -59,8 +59,14 @@ export class SanitizeFailure {
 
 export type SanitizeResult<T> = T | SanitizeFailure;
 
-export type AskTwinToBuyMode = 'buy_me' | 'buy_token' | 'negotiate' | 'inquire_unlisted';
-export const ASK_TWIN_TO_BUY_MODES: readonly AskTwinToBuyMode[] = ['buy_me', 'buy_token', 'negotiate', 'inquire_unlisted'];
+export type AskTwinToBuyMode = 'buy_me' | 'buy_token' | 'buy_contract' | 'negotiate' | 'inquire_unlisted';
+export const ASK_TWIN_TO_BUY_MODES: readonly AskTwinToBuyMode[] = [
+  'buy_me',
+  'buy_token',
+  'buy_contract',
+  'negotiate',
+  'inquire_unlisted',
+];
 
 export interface AskTwinToBuyParams {
   itemPinId: string;
@@ -74,6 +80,10 @@ export interface AskTwinToBuyParams {
   sellerName?: string;
   priceMeMilli?: number;
   priceCnyCents?: number;
+  priceSats?: number;
+  priceSpaceDisplay?: string;
+  contractPaymentType?: 'space' | 'ft';
+  listingOutpoint?: string;
   paymentAssetKey?: string;
   paymentSymbol?: string;
   paymentAmountDisplay?: string;
@@ -219,6 +229,8 @@ export function sanitizeAskTwinToBuy(value: unknown): SanitizeResult<AskTwinToBu
   if (meError) return new SanitizeFailure(meError);
   const cnyError = priceError(value.priceCnyCents, 'priceCnyCents');
   if (cnyError) return new SanitizeFailure(cnyError);
+  const satsError = priceError(value.priceSats, 'priceSats');
+  if (satsError) return new SanitizeFailure(satsError);
   const collectionId = normalizeItemPinId(value.collectionId) || '';
   const shopMetaAppPinId = normalizeShopMetaAppPinId(value.shopMetaAppPinId) || '';
   const tokenIndexRaw = cleanCommerceText(value.tokenIndex, TEXT_CAPS.tokenIndex);
@@ -227,6 +239,15 @@ export function sanitizeAskTwinToBuy(value: unknown): SanitizeResult<AskTwinToBu
   if (mode === 'buy_token' && !paymentAssetKey) {
     return new SanitizeFailure({ code: 'invalid_asset_key', message: 'paymentAssetKey is required for buy_token mode.' });
   }
+  const contractPaymentTypeRaw = typeof value.contractPaymentType === 'string' ? value.contractPaymentType.trim().toLowerCase() : '';
+  const contractPaymentType: 'space' | 'ft' | undefined =
+    contractPaymentTypeRaw === 'space' || contractPaymentTypeRaw === 'ft'
+      ? contractPaymentTypeRaw
+      : (mode === 'buy_contract' ? (paymentAssetKey ? 'ft' : 'space') : undefined);
+  const priceSpaceDisplayRaw = cleanCommerceText(value.priceSpaceDisplay, 40);
+  const priceSpaceDisplay = /^(?:\d+)(?:\.\d+)?$/.test(priceSpaceDisplayRaw) ? priceSpaceDisplayRaw : undefined;
+  const listingOutpointRaw = typeof value.listingOutpoint === 'string' ? value.listingOutpoint.trim().toLowerCase() : '';
+  const listingOutpoint = /^[0-9a-f]{64}:\d+$/.test(listingOutpointRaw) ? listingOutpointRaw : undefined;
   const paymentSymbol = cleanCommerceText(value.paymentSymbol, 24) || undefined;
   const paymentAmountDisplayRaw = cleanCommerceText(value.paymentAmountDisplay, 40);
   const paymentAmountDisplay = /^(?:\d+)(?:\.\d+)?$/.test(paymentAmountDisplayRaw) ? paymentAmountDisplayRaw : undefined;
@@ -247,6 +268,10 @@ export function sanitizeAskTwinToBuy(value: unknown): SanitizeResult<AskTwinToBu
     shopMetaAppPinId: shopMetaAppPinId || undefined,
     priceMeMilli: normalizePrice(value.priceMeMilli),
     priceCnyCents: normalizePrice(value.priceCnyCents),
+    priceSats: normalizePrice(value.priceSats),
+    ...(priceSpaceDisplay ? { priceSpaceDisplay } : {}),
+    ...(contractPaymentType ? { contractPaymentType } : {}),
+    ...(listingOutpoint ? { listingOutpoint } : {}),
     ...(paymentAssetKey ? { paymentAssetKey } : {}),
     ...(paymentSymbol ? { paymentSymbol } : {}),
     ...(paymentAmountDisplay ? { paymentAmountDisplay } : {}),

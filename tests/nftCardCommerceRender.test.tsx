@@ -326,3 +326,177 @@ test('WS-E commerce-intent (askTwinToBuy) and social-friend-prompt resolve corre
   assert.match(friendDraft, new RegExp(SELLER_METAID));
   assert.match(friendDraft, /Hi there, interested in your Pixel Cats collection!/);
 });
+
+test('NftCard SSR: an on-chain contract listing renders the instant ask and contract detail rows', () => {
+  const contractCard = parseNftCardFence(JSON.stringify({
+    format: 'mrc721',
+    pinId: ITEM_PIN_ID,
+    name: 'Pixel Sun #6734',
+    series: 'Pixel Sun',
+    owner: SELLER_ADDR,
+    action: 'selling',
+    contractListing: {
+      paymentType: 'space',
+      status: 'active',
+      listingOutpoint: `${'aa'.repeat(32)}:0`,
+      contractAddress: '1ContractAddress',
+      sellerAddress: SELLER_ADDR,
+      priceSats: 22000,
+      totalPriceSats: '22000',
+      totalPriceSpaceDisplay: '22000',
+    },
+  }));
+  assert.ok(contractCard?.contractListing);
+  assert.equal(contractCard.contractListing.paymentType, 'space');
+
+  const html = renderToStaticMarkup(React.createElement(NftCard, { data: contractCard }));
+  // Price row prefers the on-chain contract ask over any ME/CNY price.
+  assert.match(html, /22000 SPACE/);
+  assert.match(html, /On-Chain Contract/);
+  // Contract tile chrome: the on-chain swap badge and the contract buy action.
+  assert.match(html, /data-nft-contract-badge="true"/);
+  assert.match(html, /On-Chain Swap/);
+  assert.match(html, /data-nft-action="buy-contract"/);
+  assert.match(html, /Buy Now \(22000 SPACE\)/);
+  assert.match(html, /Instant Delivery/);
+
+  // FT rail: the ask renders in the payment token's own unit.
+  const ftCard = parseNftCardFence(JSON.stringify({
+    format: 'mrc721',
+    pinId: ITEM_PIN_ID,
+    name: 'Pixel Sun #6734',
+    series: 'Pixel Sun',
+    owner: SELLER_ADDR,
+    action: 'selling',
+    contractListing: {
+      paymentType: 'ft',
+      status: 'active',
+      tokenSymbol: 'MC',
+      totalTokenAmount: '100000000',
+      totalTokenDisplay: '100',
+    },
+  }));
+  assert.ok(ftCard?.contractListing);
+  const ftHtml = renderToStaticMarkup(React.createElement(NftCard, { data: ftCard }));
+  assert.match(ftHtml, /100 \$MC/);
+});
+
+test('GoodsPurchaseConfirmModal SSR: contract mode shows the instant price and atomic-settlement notice', () => {
+  // SPACE covenant swap.
+  const spaceModalHtml = renderToStaticMarkup(
+    React.createElement(GoodsPurchaseConfirmModal, {
+      open: true,
+      target: {
+        itemPinId: ITEM_PIN_ID,
+        itemName: 'Pixel Sun #6734',
+        series: 'Pixel Sun',
+        sellerAddress: SELLER_ADDR,
+        contractListing: {
+          paymentType: 'space',
+          priceSats: 22000,
+          priceSpaceDisplay: '22000',
+        },
+      },
+      onClose: () => {},
+    }),
+  );
+  assert.match(spaceModalHtml, /Confirm On-Chain Contract Swap|确认链上智能合约秒级购买/);
+  assert.match(spaceModalHtml, /Contract Instant Price|链上合约一口价/);
+  assert.match(spaceModalHtml, /22000 SPACE/);
+  assert.match(spaceModalHtml, /data-contract-settlement-info="true"/);
+  assert.match(spaceModalHtml, /Covenant Swap/);
+
+  // MVC-FT atomic swap.
+  const ftModalHtml = renderToStaticMarkup(
+    React.createElement(GoodsPurchaseConfirmModal, {
+      open: true,
+      target: {
+        itemPinId: ITEM_PIN_ID,
+        itemName: 'Pixel Sun #6734',
+        sellerAddress: SELLER_ADDR,
+        contractListing: {
+          paymentType: 'ft',
+          tokenSymbol: 'MC',
+          tokenAmountDisplay: '100',
+        },
+      },
+      onClose: () => {},
+    }),
+  );
+  assert.match(ftModalHtml, /Atomic Swap/);
+  assert.match(ftModalHtml, /100 \$MC/);
+  assert.match(ftModalHtml, /data-contract-settlement-info="true"/);
+});
+
+test('WS-E askTwinToBuy buy_contract mode resolves to the contract confirm modal', () => {
+  // 1. Nested askTwinToBuy params with mode 'buy_contract'.
+  const nested = resolveCommerceIntentAction({
+    intent: 'askTwinToBuy',
+    source: 'bot-browser',
+    params: {
+      mode: 'buy_contract',
+      itemPinId: ITEM_PIN_ID,
+      itemName: 'Pixel Sun #6734',
+      series: 'Pixel Sun',
+      contractPaymentType: 'space',
+      priceSats: 22000,
+      priceSpaceDisplay: '22000',
+      listingOutpoint: `${'aa'.repeat(32)}:0`,
+      sellerAddress: SELLER_ADDR,
+    },
+  });
+  assert.equal(nested?.kind, 'open_confirm_modal');
+  if (nested?.kind === 'open_confirm_modal') {
+    assert.equal(nested.target.itemPinId, ITEM_PIN_ID);
+    assert.equal(nested.target.contractListing?.paymentType, 'space');
+    assert.equal(nested.target.contractListing?.priceSats, 22000);
+    assert.equal(nested.target.contractListing?.listingOutpoint, `${'aa'.repeat(32)}:0`);
+    assert.equal(nested.target.sellerAddress, SELLER_ADDR);
+  }
+
+  // 2. FT rail inferred from the payment symbol when contractPaymentType is absent.
+  const ftInferred = resolveCommerceIntentAction({
+    intent: 'askTwinToBuy',
+    source: 'bot-browser',
+    params: {
+      mode: 'buy_contract',
+      itemPinId: ITEM_PIN_ID,
+      paymentSymbol: 'MC',
+      paymentAmountDisplay: '100',
+      paymentAmountBase: '100000000',
+    },
+  });
+  assert.equal(ftInferred?.kind, 'open_confirm_modal');
+  if (ftInferred?.kind === 'open_confirm_modal') {
+    assert.equal(ftInferred.target.contractListing?.paymentType, 'ft');
+    assert.equal(ftInferred.target.contractListing?.tokenSymbol, 'MC');
+    assert.equal(ftInferred.target.contractListing?.tokenAmountBase, '100000000');
+  }
+
+  // 3. Flat bot-browser payload (type: 'buy_with_contract') maps the same way.
+  const flat = resolveCommerceIntentAction({
+    type: 'buy_with_contract',
+    source: 'bot-browser',
+    itemPinId: ITEM_PIN_ID,
+    itemName: 'Pixel Sun #6734',
+    paymentType: 'space',
+    priceSats: 22000,
+    priceSpaceDisplay: '22000',
+    listingOutpoint: `${'aa'.repeat(32)}:0`,
+    sellerAddress: SELLER_ADDR,
+  } as never);
+  assert.equal(flat?.kind, 'open_confirm_modal');
+  if (flat?.kind === 'open_confirm_modal') {
+    assert.equal(flat.target.contractListing?.paymentType, 'space');
+    assert.equal(flat.target.contractListing?.priceSats, 22000);
+    assert.equal(flat.target.priceMeMilli, 0, 'contract purchases carry no ME price');
+  }
+
+  // 4. A buy_contract intent without an item pin is not actionable.
+  const noPin = resolveCommerceIntentAction({
+    intent: 'askTwinToBuy',
+    source: 'bot-browser',
+    params: { mode: 'buy_contract', itemName: 'Ghost' },
+  });
+  assert.equal(noPin, null);
+});

@@ -75,6 +75,7 @@ export interface NftCardPriceToken {
 
 export interface NftCardContractListing {
   paymentType: 'space' | 'ft';
+  status?: 'active' | 'sold' | 'cancelled';
   listingOutpoint?: string;
   contractAddress?: string;
   sellerAddress?: string;
@@ -251,6 +252,9 @@ const cleanContractListing = (value: unknown): NftCardContractListing | undefine
   const paymentType = raw.paymentType === 'space' || raw.paymentType === 'ft' ? raw.paymentType : null;
   if (!paymentType) return undefined;
   const out: NftCardContractListing = { paymentType };
+  if (raw.status === 'active' || raw.status === 'sold' || raw.status === 'cancelled') {
+    out.status = raw.status;
+  }
   const listingOutpoint = cleanTextField(raw.listingOutpoint, 80);
   if (listingOutpoint) out.listingOutpoint = listingOutpoint;
   const contractAddress = cleanTextField(raw.contractAddress, 80);

@@ -25,6 +25,7 @@ export const NftFillCard: React.FC<NftFillCardProps> = ({ data, className = '' }
   const serial = data.tokenIndex || (data.number != null ? String(data.number) : null);
   const itemTitle = data.name || `${ct('Digital Item', '数字商品')}${serial ? ` #${serial}` : ''}`;
   const isSeller = data.side === 'sold';
+  const isContractSwap = data.rail === 'mvc-contract';
   const isTokenSwap = data.side === 'token_bought' || data.rail === 'token-for-goods';
 
   const paymentHeadline =
@@ -37,19 +38,29 @@ export const NftFillCard: React.FC<NftFillCardProps> = ({ data, className = '' }
   const paymentSub =
     data.priceCnyCents != null && data.priceCnyCents > 0
       ? `≈ ${formatCnyDisplay(data.priceCnyCents)}`
-      : isTokenSwap
-        ? ct('Direct Token Settlement', '链上代币验资直付')
-        : ct('ME Escrow Released', 'ME 担保自动放款');
+      : isContractSwap
+        ? ct('On-Chain Atomic Contract', '链上智能合约原子交割')
+        : isTokenSwap
+          ? ct('Direct Token Settlement', '链上代币验资直付')
+          : ct('ME Escrow Released', 'ME 担保自动放款');
 
   const headline = isSeller
-    ? ct('NFT Auto-Sold!', 'NFT 已自动售出！')
-    : isTokenSwap
-      ? ct('Token-for-Goods Settled!', '代币换物交割成功！')
-      : ct('Purchase Settled!', '买入交割完成！');
+    ? isContractSwap
+      ? ct('Contract Listing Filled!', '链上合约挂单已售出！')
+      : ct('NFT Auto-Sold!', 'NFT 已自动售出！')
+    : isContractSwap
+      ? ct('Atomic Swap Settled!', '链上合约交割成功！')
+      : isTokenSwap
+        ? ct('Token-for-Goods Settled!', '代币换物交割成功！')
+        : ct('Purchase Settled!', '买入交割完成！');
 
   const subStatus = isSeller
-    ? ct('⚡ Escrow Auto-Fulfilled · Proceeds Credited', '⚡ 链上担保自动交割 · 收益已入账')
-    : ct('✦ Delivered to Your Wallet', '✦ 链上交割完成 · 已转入钱包');
+    ? isContractSwap
+      ? ct('⚡ Trustless Atomic Swap · Proceeds Received', '⚡ 链上合约原子交割 · 收益已到账')
+      : ct('⚡ Escrow Auto-Fulfilled · Proceeds Credited', '⚡ 链上担保自动交割 · 收益已入账')
+    : isContractSwap
+      ? ct('⚡ Atomic Swap Confirmed · NFT in Wallet', '⚡ 智能合约原子交割完成 · 已转入钱包')
+      : ct('✦ Delivered to Your Wallet', '✦ 链上交割完成 · 已转入钱包');
 
   const counterpartyDisplay =
     data.counterpartyName ||

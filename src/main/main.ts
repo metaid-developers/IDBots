@@ -3668,26 +3668,30 @@ function getBotBrowserBridgeServiceForWindow(ownerWindow: BrowserWindow | null):
     // the user confirmed (see botBrowserBridgeService buyNft).
     fetchNftChainSellUtxo: ({ codehash, genesis, tokenIndex }) =>
       getMvcNftChainSellUtxo(codehash, genesis, tokenIndex),
-    // browser.mrc721.buy backend: the mrc721_buy worker chain
-    // (buyMrc721Listing → completeMvc721BuyTx) with the same op budget the
-    // agent tool uses. The worker chain re-verifies the entire listing
-    // against chain truth before the buyer wallet signs; runs only for a
-    // confirmed purchase intent, and keys stay in the main process.
+    // browser.mrc721.buy backend: V2.1 on-chain MetaContract atomic swap
+    // (SPACE Proto 104 / MVC FT Proto 105) with the same op budget as the
+    // agent tool. Runs ONLY after two-phase host confirmation AND live
+    // contract listing verification; keys never leave the main process.
+    fetchMrc721ContractListing: (itemPinId) =>
+      fetchMrc721ContractListingInfo({
+        itemPinId,
+        db: getStore().getDatabase(),
+      }),
     buyMrc721: (params) => withChainWriteBudget(
       'mrc721_buy',
-      () => buyMrc721Listing(
+      () => buyMrc721ContractListing(
+        getMrc721ContractSwapDeps(),
         {
-          completeBuy: (store, mrcParams) => completeMvc721BuyTx(store, mrcParams),
-        },
-        {
-          ...params,
-          store: getMetabotStore(),
+          metabotId: params.metabotId,
+          itemPinId: params.itemPinId,
+          listing: params.listing,
+          allowHighFee: params.allowHighFee,
           feeRate: getGlobalFeeRate('mvc'),
         },
       ),
     ),
     // browser.mrc721.buy confirmation-card jig display (best-effort; an
-    // un-indexed pin degrades the card to the bare credential).
+    // un-indexed pin degrades gracefully).
     fetchMrc721ItemDisplay: (pinId) => fetchMrc721ItemInfo({ pinId }),
   });
   if (ownerWindow) {
@@ -23274,64 +23278,78 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   registerMetabotNftIpcHandlers({
     registerIpcHandler,
     getMetabotStore,
-    getMetabotNftItems: (store, input) => getMetabotNftItems(store, input),
+    getMetabotNftItems: (store, input) =>
+      getMetabotNftItems(store, {
+        ...input,
+        db: getStore().getDatabase(),
+      }),
     transferMetabotMvcNft: (store, input) => transferMetabotMvcNft(store, input),
     transferMetabotMrc721: (store, input) => transferMetabotMrc721(store, input),
     getNftCaRegistry: (input) => getNftCaRegistry(input),
-    // MRC-721 atomic-swap trade backends for the NFT wallet modal — the exact
-    // same service deps as the mrc721Tools.sell/buy backends above, WITHOUT
-    // the agent-tool chain-write budget (UI transfers like
-    // idbots:transferMetabotMrc721 do not budget either).
-    sellMrc721Listing: (store, input) => sellMrc721Item(
-      { buildPartialTx: (partialTxStore, params) => buildMvc721SellPartialTx(partialTxStore, params) },
-      {
+    // MRC-721 V2.1 on-chain MetaContract atomic-swap trade backends for the NFT
+    // wallet modal (SPACE Proto 104 / MVC FT Proto 105).
+    sellMrc721Listing: (_store, input) =>
+      listMrc721ContractItem(getMrc721ContractSwapDeps(), {
         ...input,
-        store,
+        paymentType: input.paymentType ?? 'space',
+        feeAddress: input.feeAddress ?? undefined,
         feeRate: getGlobalFeeRate('mvc'),
-        orders: mrc721SellOrdersFromSqlite(getStore()),
-      },
-    ).then((listing) => ({
-      listingJson: JSON.stringify(listing),
-      itemPinId: listing.itemPinId,
-      buyerAddress: listing.buyerAddress,
-      priceSats: listing.priceSats,
-      outpoint: `${listing.outpoint.txid}:${listing.outpoint.vout}`,
-    })),
-    buyMrc721Listing: (store, input) => buyMrc721Listing(
-      { completeBuy: (buyStore, params) => completeMvc721BuyTx(buyStore, params) },
-      {
-        ...input,
-        store,
+      }),
+    buyMrc721Listing: async (_store, input) => {
+      const liveListing = await fetchMrc721ContractListingInfo({
+        itemPinId: input.itemPinId,
+        db: getStore().getDatabase(),
+      });
+      if (!liveListing || liveListing.active === false || liveListing.status !== 'active') {
+        throw new Error(`No active on-chain contract listing found for ${input.itemPinId}`);
+      }
+      if (
+        input.listingOutpoint
+        && liveListing.listingOutpoint.toLowerCase() !== input.listingOutpoint.trim().toLowerCase()
+      ) {
+        throw new Error(
+          `Contract listing outpoint changed (expected ${input.listingOutpoint}, found ${liveListing.listingOutpoint})`,
+        );
+      }
+      return buyMrc721ContractListing(getMrc721ContractSwapDeps(), {
+        metabotId: input.metabotId,
+        itemPinId: input.itemPinId,
+        listing: liveListing,
+        maxTotalSpend: input.maxTotalSpend,
+        allowHighFee: input.allowHighFee,
         feeRate: getGlobalFeeRate('mvc'),
-      },
-    ).then((result) => ({
-      txId: result.txId,
-      itemPinId: result.itemPinId,
-      priceSats: result.priceSats,
-      sellerAddress: result.sellerAddress,
-      feeSats: result.feeSats,
-      feeRateEffective: result.feeRateEffective,
-    })),
-    listMrc721SellOrders: (_store, metabotId) => listMrc721MySellOrders(
-      mrc721SellOrdersFromSqlite(getStore()),
-      metabotId,
-    ).then((views) => views.map((view) => ({
-      id: view.id,
-      status: view.status,
-      reason: view.reason,
-      itemPinId: view.listing.itemPinId,
-      buyerAddress: view.listing.buyerAddress,
-      priceSats: view.listing.priceSats,
-      outpoint: `${view.listing.outpoint.txid}:${view.listing.outpoint.vout}`,
-    }))),
-    verifyMrc721Listing: (listing) => verifyMrc721Listing(listing).then((verified) => verified.listing),
+      });
+    },
+    listMrc721SellOrders: (_store, metabotId) =>
+      listMyMrc721ContractOrders(getMrc721ContractSwapDeps(), { metabotId }),
+    verifyMrc721Listing: (pinId) =>
+      fetchMrc721ContractListingInfo({
+        itemPinId: String(pinId ?? '').trim(),
+        db: getStore().getDatabase(),
+      }),
+    cancelMrc721Listing: (_store, input) =>
+      cancelMrc721ContractListing(getMrc721ContractSwapDeps(), {
+        metabotId: input.metabotId,
+        itemPinId: input.itemPinId,
+        feeRate: getGlobalFeeRate('mvc'),
+      }),
+    refundMrc721FtSwap: (_store, input) =>
+      refundMrc721FtSwapCheckpoint(getMrc721ContractSwapDeps(), {
+        metabotId: input.metabotId,
+        checkpointId: input.checkpointId,
+        itemPinId: input.itemPinId,
+        feeRate: getGlobalFeeRate('mvc'),
+      }),
   });
 
   // Chat NftCard heal channel: renderer-side fallback lookups for missing
-  // artwork / metacontract issuer (read-only indexer queries, cached, silent).
+  // artwork / metacontract issuer / live contract listing status.
   registerIpcHandler('idbots:healNftCard', async (_event, input: unknown) => {
     try {
-      return { success: true, result: await healNftCard(input as never) };
+      return {
+        success: true,
+        result: await healNftCard(input as never, { db: getStore().getDatabase() }),
+      };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -23602,6 +23620,225 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       return { success: true, order: latestOrder };
     } catch (error) {
       return { success: false, error: describeMeNftEscrowError(error) };
+    }
+  });
+
+  registerIpcHandler('goodsTrade:getContractBuyerPreview', async (_event, rawInput: unknown) => {
+    try {
+      const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<string, unknown>;
+      const botId = resolveBuyerMetabotId(input.metabotId);
+      const bot = getMetabotStore().getMetabotById(botId);
+      if (!bot?.mvc_address) throw new Error('Buyer MetaBot has no MVC address');
+      const itemPinId = String(input.itemPinId ?? '').trim().toLowerCase();
+      if (!isMrc721PinId(itemPinId)) {
+        throw new Error('Invalid itemPinId');
+      }
+
+      const [liveListing, spaceSnapshot] = await Promise.all([
+        fetchMrc721ContractListingInfo({
+          itemPinId,
+          db: getStore().getDatabase(),
+        }),
+        getWalletBalanceSnapshot('mvc', bot.mvc_address).catch(() => ({
+          total_sats: 0,
+          confirmed_sats: 0,
+          unconfirmed_sats: 0,
+        })),
+      ]);
+
+      const spaceBalanceSats = Number(spaceSnapshot.total_sats ?? 0);
+      const spaceBalanceDisplay = `${(spaceBalanceSats / 1e8).toFixed(8).replace(/\.?0+$/, '') || '0'} SPACE`;
+
+      if (!liveListing || liveListing.active === false || liveListing.status !== 'active') {
+        return {
+          success: true,
+          preview: {
+            metabotId: botId,
+            buyerAddress: bot.mvc_address,
+            spaceBalanceSats,
+            spaceBalanceDisplay,
+            active: false,
+            status: liveListing?.status || 'sold_or_cancelled',
+          },
+        };
+      }
+
+      let ftBalanceBase: string | undefined;
+      let ftBalanceDisplay: string | undefined;
+      if (liveListing.paymentType === 'ft' && liveListing.tokenCodeHash && liveListing.tokenId) {
+        try {
+          const assets = await listMvcFtAssets(bot.mvc_address);
+          const hit = assets.find(
+            (a) =>
+              a.codeHash.toLowerCase() === liveListing.tokenCodeHash!.toLowerCase()
+              && a.genesis.toLowerCase() === liveListing.tokenId!.toLowerCase(),
+          );
+          if (hit) {
+            ftBalanceDisplay = `${hit.balance.display} ${hit.symbol || liveListing.tokenSymbol || 'FT'}`.trim();
+            ftBalanceBase = decimalDisplayToBaseUnits(String(hit.balance.display || '0'), hit.decimal);
+          } else {
+            ftBalanceBase = '0';
+            ftBalanceDisplay = `0 ${liveListing.tokenSymbol || 'FT'}`.trim();
+          }
+        } catch {
+          // Non-fatal balance preview fallback
+        }
+      }
+
+      return {
+        success: true,
+        preview: {
+          metabotId: botId,
+          buyerAddress: bot.mvc_address,
+          spaceBalanceSats,
+          spaceBalanceDisplay,
+          ...(ftBalanceBase !== undefined ? { ftBalanceBase } : {}),
+          ...(ftBalanceDisplay !== undefined ? { ftBalanceDisplay } : {}),
+          highFee: Boolean(liveListing.highFee),
+          totalPriceSats: liveListing.totalPriceSats,
+          totalPriceSpaceDisplay: liveListing.totalPriceSpaceDisplay,
+          totalTokenBase: liveListing.totalTokenAmount,
+          totalTokenDisplay: liveListing.totalTokenDisplay,
+          tokenSymbol: liveListing.tokenSymbol,
+          listingOutpoint: liveListing.listingOutpoint,
+          active: true,
+          status: liveListing.status,
+        },
+      };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  registerIpcHandler('goodsTrade:buyWithContract', async (_event, rawInput: unknown) => {
+    try {
+      const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<string, unknown>;
+      const botId = resolveBuyerMetabotId(input.metabotId);
+      const bot = getMetabotStore().getMetabotById(botId);
+      if (!bot?.mvc_address) throw new Error('Buyer MetaBot has no MVC address');
+      const itemPinId = String(input.itemPinId ?? '').trim().toLowerCase();
+      if (!isMrc721PinId(itemPinId)) {
+        throw new Error('Invalid itemPinId');
+      }
+
+      const liveListing = await fetchMrc721ContractListingInfo({
+        itemPinId,
+        db: getStore().getDatabase(),
+      });
+      if (!liveListing || liveListing.active === false || liveListing.status !== 'active') {
+        throw new Error('This on-chain contract listing is no longer active.');
+      }
+      const expectedOutpoint = typeof input.listingOutpoint === 'string' ? input.listingOutpoint.trim().toLowerCase() : '';
+      if (expectedOutpoint && liveListing.listingOutpoint.toLowerCase() !== expectedOutpoint) {
+        throw new Error('The contract listing UTXO changed; please reopen the purchase dialog to confirm the new ask.');
+      }
+
+      const result = await buyMrc721ContractListing(getMrc721ContractSwapDeps(), {
+        metabotId: botId,
+        itemPinId,
+        listing: liveListing,
+        allowHighFee: input.allowHighFee === true,
+        feeRate: getGlobalFeeRate('mvc'),
+      });
+
+      if (result.status === 'settled') {
+        const resolvedShopPinId =
+          typeof input.shopMetaAppPinId === 'string' && input.shopMetaAppPinId.trim()
+            ? input.shopMetaAppPinId.trim()
+            : undefined;
+        const priceDisplay =
+          result.paymentType === 'ft'
+            ? `${result.totalTokenDisplay || result.totalTokenAmount || ''} ${result.tokenSymbol || 'FT'}`.trim()
+            : `${result.totalPriceSpaceDisplay || ''} SPACE`.trim();
+        const sellerGlobalMetaId =
+          typeof input.sellerGlobalMetaId === 'string' && input.sellerGlobalMetaId.trim()
+            ? input.sellerGlobalMetaId.trim()
+            : undefined;
+        const sellerName =
+          typeof input.sellerName === 'string' && input.sellerName.trim()
+            ? input.sellerName.trim()
+            : undefined;
+
+        broadcastToRenderers('goodsTrade:purchaseSettled', {
+          metabotId: botId,
+          orderId: result.orderId,
+          itemPinId,
+          deliveryTxId: result.txId,
+          priceDisplay,
+          sellerAddress: result.sellerAddress,
+          sellerGlobalMetaId,
+          buyerAddress: result.buyerAddress,
+          itemName: result.itemName || liveListing.itemName,
+          collectionName: result.collectionName || liveListing.collectionName,
+          shopMetaAppPinId: resolvedShopPinId,
+          source: 'ipc_buy_with_contract',
+        });
+
+        try {
+          const cStore = getCoworkStore();
+          const explicitSid = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+          const targetSessionId =
+            (explicitSid && cStore.getSessionWithoutMessages(explicitSid) ? explicitSid : '')
+            || cStore
+              .listSessions({ metabotId: botId, omitInlinePeerDataAvatar: true })
+              .find((s) => s.sessionType !== 'a2a')?.id
+            || '';
+          if (targetSessionId) {
+            const totalSatsNum =
+              result.totalPriceSats && /^\d+$/.test(result.totalPriceSats)
+                ? Number(result.totalPriceSats)
+                : undefined;
+            const fillFence = buildNftFillCardFence(
+              withNftCardHostStamp(
+                {
+                  side: 'bought',
+                  rail: 'mvc-contract',
+                  format: 'mrc721',
+                  pinId: itemPinId,
+                  name: result.itemName || liveListing.itemName,
+                  series: result.collectionName || liveListing.collectionName,
+                  ...normalizeMrc721Cover(result.cover || liveListing.cover),
+                  ...(result.paymentType === 'space' && totalSatsNum !== undefined
+                    ? { priceSats: totalSatsNum }
+                    : {}),
+                  ...(result.paymentType === 'ft'
+                    ? {
+                        priceTokenDisplay: result.totalTokenDisplay || result.totalTokenAmount,
+                        priceTokenSymbol: result.tokenSymbol || 'FT',
+                      }
+                    : {}),
+                  counterpartyName: sellerName,
+                  counterpartyAddress: result.sellerAddress,
+                  counterpartyGlobalMetaId: sellerGlobalMetaId,
+                  txId: result.txId,
+                  deliveryTxId: result.txId,
+                  orderId: result.orderId,
+                  shopMetaAppPinId: resolvedShopPinId,
+                },
+                targetSessionId,
+              ),
+            );
+            const msg = cStore.addMessage(targetSessionId, {
+              type: 'assistant',
+              content: `On-Chain Contract Swap SETTLED (${result.txId.slice(0, 12)}…): received ${result.itemName || liveListing.itemName || itemPinId}.\n\n${fillFence}`,
+              metadata: {
+                goodsPurchaseSettledReceipt: {
+                  orderId: result.orderId,
+                  itemPinId,
+                  deliveryTxId: result.txId,
+                },
+              },
+            });
+            emitCoworkStreamMessage(targetSessionId, msg);
+          }
+        } catch (postErr) {
+          console.warn('[goodsTrade:buyWithContract] failed to post F1 bought card to cowork session:', postErr);
+        }
+      }
+
+      return { success: true, result };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
 

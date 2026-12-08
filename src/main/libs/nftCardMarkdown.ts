@@ -40,6 +40,7 @@ export interface NftCardPriceToken {
 
 export interface NftCardContractListing {
   paymentType: 'space' | 'ft';
+  status?: 'active' | 'sold' | 'cancelled';
   listingOutpoint?: string;
   contractAddress?: string;
   sellerAddress?: string;

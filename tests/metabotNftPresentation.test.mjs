@@ -20,13 +20,15 @@ import {
   validateNftTransferDraft,
 } from '../src/renderer/components/metabots/metabotNftPresentation.js';
 
-test('MRC721_MIN_SELL_PRICE_SATS renderer mirror stays pinned to the main-side constant', () => {
-  // metabotNftPresentation.js cannot import the main-side module (the tx
-  // builder drags the meta-contract stack into the renderer bundle), so the
-  // value is a declared mirror — this string audit is what keeps it honest.
-  const mainSource = readFileSync(new URL('../src/main/libs/mrc721AtomicSwapTx.ts', import.meta.url), 'utf8');
-  const match = mainSource.match(/export const MRC721_MIN_SELL_PRICE_SATS = (\d+)/);
-  assert.ok(match, 'main-side MRC721_MIN_SELL_PRICE_SATS not found in mrc721AtomicSwapTx.ts');
+test('MRC721_MIN_SELL_PRICE_SATS renderer mirror stays pinned to the main-side contract dust limit', () => {
+  // metabotNftPresentation.js cannot import the main-side module (the
+  // contract-swap service drags the meta-contract stack into the renderer
+  // bundle), so the value is a declared mirror — this string audit is what
+  // keeps it honest. V2.1 sells open an on-chain contract, so the floor is
+  // the contract output dust limit (546), not the old buyer-outpoint floor.
+  const mainSource = readFileSync(new URL('../src/main/services/mrc721ContractSwapService.ts', import.meta.url), 'utf8');
+  const match = mainSource.match(/export const MRC721_CONTRACT_DUST_LIMIT = (\d+)/);
+  assert.ok(match, 'main-side MRC721_CONTRACT_DUST_LIMIT not found in mrc721ContractSwapService.ts');
   assert.equal(MRC721_MIN_SELL_PRICE_SATS, Number(match[1]));
 });
 
@@ -88,6 +90,24 @@ test('buildNftTileViewModel titles, badges, and placeholder initials', () => {
   assert.equal(unnamed.badge, '');
   assert.equal(unnamed.title, 'NFT');
   assert.equal(unnamed.artworkInitials, 'NF');
+
+  // V2.1 on-chain contract escrow: holdings locked in `contract:<hash160>`
+  // stay visible and carry their active listing on the tile VM.
+  const listing = { itemPinId: 'pin…i0', status: 'active', paymentType: 'space', priceSats: 22000 };
+  const escrowed = buildNftTileViewModel({
+    kind: 'mrc721',
+    key: 'pin…i0',
+    name: 'Escrowed Cat',
+    collectionName: 'sunny-cats',
+    number: 3,
+    raw: { escrowedInContract: true, activeContractListing: listing },
+  });
+  assert.equal(escrowed.escrowedInContract, true);
+  assert.deepEqual(escrowed.activeContractListing, listing);
+
+  const plain = buildNftTileViewModel({ kind: 'mrc721', key: 'k2', name: 'Plain', collectionName: '', number: 1 });
+  assert.equal(plain.escrowedInContract, false);
+  assert.equal(plain.activeContractListing, null);
 });
 
 test('formatNftTime renders local YYYY/MM/DD HH:mm and null for falsy input', () => {
@@ -189,25 +209,49 @@ test('buildNftTransferPayload shapes per-kind transfer inputs', () => {
   assert.deepEqual(mrc721, { metabotId: 7, pinId: 'pin…i0', toAddress: 'addr', feeRate: 1 });
 });
 
-test('validateMrc721SellDraft enforces the whole-sat price floor and base58 buyer', () => {
-  assert.equal(MRC721_MIN_SELL_PRICE_SATS, 22000);
+test('validateMrc721SellDraft enforces the 546-sat contract floor and validates the FT rail', () => {
+  assert.equal(MRC721_MIN_SELL_PRICE_SATS, 546);
 
-  assert.equal(validateMrc721SellDraft({ priceSats: '', buyerAddress: '1MvcAddressLikeBase5812345' }).errorKey, 'metabotNftSellPriceRequired');
-  assert.equal(validateMrc721SellDraft({ priceSats: 'abc', buyerAddress: '1MvcAddressLikeBase5812345' }).errorKey, 'metabotNftSellPriceRequired');
-  assert.equal(validateMrc721SellDraft({ priceSats: '22.5', buyerAddress: '1MvcAddressLikeBase5812345' }).errorKey, 'metabotNftSellPriceRequired');
-  assert.equal(validateMrc721SellDraft({ priceSats: '21999', buyerAddress: '1MvcAddressLikeBase5812345' }).errorKey, 'metabotNftSellPriceBelowFloor');
-  assert.equal(validateMrc721SellDraft({ priceSats: '22000', buyerAddress: '' }).errorKey, 'transferReceiverRequired');
-  assert.equal(validateMrc721SellDraft({ priceSats: '22000', buyerAddress: 'not valid' }).errorKey, 'metabotNftTransferInvalidAddress');
-  assert.deepEqual(
-    validateMrc721SellDraft({ priceSats: '22000', buyerAddress: '1MvcAddressLikeBase5812345' }),
-    { valid: true },
+  // SPACE rail (default): whole sats >= 546, no buyer address lock — an
+  // on-chain contract is open to any buyer.
+  assert.equal(validateMrc721SellDraft({ priceSats: '' }).errorKey, 'metabotNftSellPriceRequired');
+  assert.equal(validateMrc721SellDraft({ priceSats: 'abc' }).errorKey, 'metabotNftSellPriceRequired');
+  assert.equal(validateMrc721SellDraft({ priceSats: '22.5' }).errorKey, 'metabotNftSellPriceRequired');
+  assert.equal(validateMrc721SellDraft({ priceSats: '545' }).errorKey, 'metabotNftSellPriceBelowFloor');
+  assert.deepEqual(validateMrc721SellDraft({ priceSats: '546' }), { valid: true });
+  assert.deepEqual(validateMrc721SellDraft({ priceSats: '22000' }), { valid: true });
+
+  // FT rail: token ref + positive decimal price required.
+  const goodToken = { paymentType: 'ft', tokenId: 'b'.repeat(40), tokenCodeHash: 'a'.repeat(40), tokenPriceDisplay: '12.5' };
+  assert.equal(
+    validateMrc721SellDraft({ paymentType: 'ft', tokenId: 'zz', tokenCodeHash: 'a'.repeat(40), tokenPriceDisplay: '1' }).errorKey,
+    'metabotNftSellTokenRequired',
   );
+  assert.equal(
+    validateMrc721SellDraft({ paymentType: 'ft', tokenId: 'b'.repeat(40), tokenCodeHash: 'a'.repeat(40) }).errorKey,
+    'metabotNftSellPriceRequired',
+  );
+  assert.equal(
+    validateMrc721SellDraft({ ...goodToken, tokenPriceDisplay: '0' }).errorKey,
+    'metabotNftSellPriceRequired',
+  );
+  assert.deepEqual(validateMrc721SellDraft(goodToken), { valid: true });
 });
 
 test('mrc721SellOrderStatusKey maps every sell-order status onto an i18n key', () => {
+  // V2.1 on-chain contract lifecycle first.
+  assert.equal(mrc721SellOrderStatusKey('active'), 'metabotNftListingStatusActive');
+  assert.equal(mrc721SellOrderStatusKey('listed'), 'metabotNftListingStatusActive');
+  assert.equal(mrc721SellOrderStatusKey('settled'), 'metabotNftListingStatusSettled');
+  assert.equal(mrc721SellOrderStatusKey('sold'), 'metabotNftListingStatusSettled');
+  assert.equal(mrc721SellOrderStatusKey('cancelled'), 'metabotNftListingStatusCancelled');
+  assert.equal(mrc721SellOrderStatusKey('canceled'), 'metabotNftListingStatusCancelled');
+  assert.equal(mrc721SellOrderStatusKey('refund_pending'), 'metabotNftListingStatusRefundPending');
+  assert.equal(mrc721SellOrderStatusKey('refunded'), 'metabotNftListingStatusRefunded');
+  // Legacy V1.1 atomic-swap checker statuses still render.
   assert.equal(mrc721SellOrderStatusKey('valid'), 'metabotNftListingStatusValid');
-  assert.equal(mrc721SellOrderStatusKey('invalid'), 'metabotNftListingStatusInvalid');
   assert.equal(mrc721SellOrderStatusKey('expired'), 'metabotNftListingStatusExpired');
+  assert.equal(mrc721SellOrderStatusKey('invalid'), 'metabotNftListingStatusInvalid');
   assert.equal(mrc721SellOrderStatusKey('nonsense'), 'metabotNftListingStatusInvalid');
 });
 

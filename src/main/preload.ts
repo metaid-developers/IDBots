@@ -1303,6 +1303,7 @@ contextBridge.exposeInMainWorld('electron', {
       tokenIndex?: string;
       pinId?: string;
       owner?: string;
+      checkContractListing?: boolean;
     }) => ipcRenderer.invoke('idbots:healNftCard', input),
     transferMetabotMvcNft: (params: {
       metabotId: number;
@@ -1321,17 +1322,35 @@ contextBridge.exposeInMainWorld('electron', {
     sellMrc721Listing: (params: {
       metabotId: number;
       itemPinId: string;
-      buyerAddress: string;
-      priceSats: number;
+      paymentType?: 'space' | 'ft';
+      priceSats?: number;
+      priceSpace?: string;
+      tokenPriceDisplay?: string;
+      tokenAmountBase?: string;
+      assetKey?: string;
+      tokenId?: string;
+      tokenCodeHash?: string;
+      sensibleId?: string;
+      tokenSymbol?: string;
+      tokenDecimals?: number;
+      feeAddress?: string | null;
+      feeAmount?: string | number;
     }) => ipcRenderer.invoke('idbots:sellMrc721Listing', params),
     buyMrc721Listing: (params: {
       metabotId: number;
-      listing: unknown;
+      itemPinId: string;
+      listingOutpoint?: string;
+      allowHighFee?: boolean;
+      maxTotalSpend?: string | number;
     }) => ipcRenderer.invoke('idbots:buyMrc721Listing', params),
     listMrc721SellOrders: (params: { metabotId: number }) =>
       ipcRenderer.invoke('idbots:listMrc721SellOrders', params),
-    verifyMrc721Listing: (params: { listing: unknown }) =>
+    verifyMrc721Listing: (params: { itemPinId?: string; pinId?: string; listing?: unknown }) =>
       ipcRenderer.invoke('idbots:verifyMrc721Listing', params),
+    cancelMrc721Listing: (params: { metabotId: number; itemPinId: string }) =>
+      ipcRenderer.invoke('idbots:cancelMrc721Listing', params),
+    refundMrc721FtSwap: (params: { metabotId: number; checkpointId?: string; itemPinId?: string }) =>
+      ipcRenderer.invoke('idbots:refundMrc721FtSwap', params),
     getTransferFeeSummary: (chain: 'mvc' | 'doge' | 'btc') => ipcRenderer.invoke('idbots:getTransferFeeSummary', chain),
     getTokenTransferFeeSummary: (input: { kind: 'mrc20' | 'mvc-ft' }) =>
       ipcRenderer.invoke('idbots:getTokenTransferFeeSummary', input),
@@ -1596,16 +1615,33 @@ contextBridge.exposeInMainWorld('electron', {
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) =>
       ipcRenderer.invoke('goodsTrade:getBuyerBalance', input ?? {}),
+    getContractBuyerPreview: (input: {
+      metabotId?: number;
+      itemPinId: string;
+      listingOutpoint?: string;
+    }) => ipcRenderer.invoke('goodsTrade:getContractBuyerPreview', input),
     buyWithMe: (input: {
       metabotId?: number;
+      sessionId?: string;
       itemPinId: string;
       amountMilli: number;
       sellerAddress?: string;
       sellerGlobalMetaId?: string;
       collectionPinId?: string;
       listingPinId?: string;
+      shopMetaAppPinId?: string;
       note?: string;
     }) => ipcRenderer.invoke('goodsTrade:buyWithMe', input),
+    buyWithContract: (input: {
+      metabotId?: number;
+      sessionId?: string;
+      itemPinId: string;
+      listingOutpoint?: string;
+      allowHighFee?: boolean;
+      shopMetaAppPinId?: string;
+      sellerGlobalMetaId?: string;
+      sellerName?: string;
+    }) => ipcRenderer.invoke('goodsTrade:buyWithContract', input),
     onPurchaseSettled: (callback: (payload: Record<string, unknown>) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: Record<string, unknown>) => callback(payload);
       ipcRenderer.on('goodsTrade:purchaseSettled', handler);

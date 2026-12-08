@@ -15,6 +15,7 @@ export interface PurchaseSuccessActionCardProps {
   collectionName?: string;
   deliveryTxId?: string;
   amountMilli?: number;
+  priceDisplay?: string;
   shopMetaAppPinId?: string;
   onViewAssets?: () => void;
   onVisitSellerShop?: () => void;
@@ -29,6 +30,7 @@ const PurchaseSuccessActionCard: React.FC<PurchaseSuccessActionCardProps> = ({
   collectionName,
   deliveryTxId,
   amountMilli,
+  priceDisplay,
   shopMetaAppPinId,
   onViewAssets,
   onVisitSellerShop,
@@ -66,8 +68,8 @@ const PurchaseSuccessActionCard: React.FC<PurchaseSuccessActionCardProps> = ({
       onSetAvatarOrRelist();
     } else if (typeof window !== 'undefined') {
       const draft = ct(
-        `I just acquired digital item ${itemPinId}. Help me set it as my MetaBot avatar or re-list it with mrc721_sell_intent.`,
-        `我刚买到数字商品 ${itemPinId}，请帮我设为 MetaBot 头像或用 mrc721_sell_intent 重新挂单。`,
+        `I just acquired digital item ${itemPinId}. Help me set it as my MetaBot avatar or re-list it via on-chain smart contract (mrc721_sell).`,
+        `我刚买到数字商品 ${itemPinId}，请帮我设为 MetaBot 头像或通过链上智能合约（mrc721_sell）重新挂牌。`,
       );
       window.dispatchEvent(new CustomEvent('cowork:newChatWithDraft', { detail: { text: draft } }));
     }
@@ -104,7 +106,11 @@ const PurchaseSuccessActionCard: React.FC<PurchaseSuccessActionCardProps> = ({
           <div className="mt-1 space-y-0.5 text-[11px] text-claude-textSecondary dark:text-claude-darkTextSecondary">
             <div>
               {ct('Order:', '订单:')} <span className="font-mono">{orderId}</span>
-              {amountMilli != null && amountMilli > 0 ? ` · ${formatMeDisplay(amountMilli)}` : ''}
+              {amountMilli != null && amountMilli > 0
+                ? ` · ${formatMeDisplay(amountMilli)}`
+                : priceDisplay
+                  ? ` · ${priceDisplay}`
+                  : ''}
             </div>
             {deliveryTxId && (
               <div className="truncate">

@@ -2286,9 +2286,34 @@ interface IElectronAPI {
       tokenIndex?: string;
       pinId?: string;
       owner?: string;
+      checkContractListing?: boolean;
     }) => Promise<{
       success: boolean;
-      result?: { imgUrl?: string; icon?: string; issuer?: string };
+      result?: {
+        imgUrl?: string;
+        icon?: string;
+        issuer?: string;
+        owner?: string;
+        contractStatus?: 'active' | 'sold' | 'cancelled';
+        contractListing?: {
+          paymentType: 'space' | 'ft';
+          status?: 'active' | 'sold' | 'cancelled';
+          listingOutpoint?: string;
+          contractAddress?: string;
+          sellerAddress?: string;
+          priceSats?: number;
+          totalPriceSats?: string;
+          totalPriceSpaceDisplay?: string;
+          tokenCodeHash?: string;
+          tokenId?: string;
+          tokenSymbol?: string;
+          tokenDecimals?: number;
+          totalTokenAmount?: string;
+          totalTokenDisplay?: string;
+          feeAmount?: string;
+          highFee?: boolean;
+        };
+      };
       error?: string;
     }>;
     transferMetabotMvcNft: (params: {
@@ -2312,51 +2337,73 @@ interface IElectronAPI {
     sellMrc721Listing: (params: {
       metabotId: number;
       itemPinId: string;
-      buyerAddress: string;
-      priceSats: number;
+      paymentType?: 'space' | 'ft';
+      priceSats?: number;
+      priceSpace?: string;
+      tokenPriceDisplay?: string;
+      tokenAmountBase?: string;
+      assetKey?: string;
+      tokenId?: string;
+      tokenCodeHash?: string;
+      sensibleId?: string;
+      tokenSymbol?: string;
+      tokenDecimals?: number;
+      feeAddress?: string | null;
+      feeAmount?: string | number;
     }) => Promise<{
       success: boolean;
-      result?: { listingJson: string; itemPinId: string; buyerAddress: string; priceSats: number; outpoint: string };
+      result?: ElectronMrc721ContractSellResult;
       error?: string;
     }>;
     buyMrc721Listing: (params: {
       metabotId: number;
-      listing: unknown;
+      itemPinId: string;
+      listingOutpoint?: string;
+      allowHighFee?: boolean;
+      maxTotalSpend?: string | number;
     }) => Promise<{
       success: boolean;
-      result?: { txId: string; itemPinId: string; priceSats: number; sellerAddress: string; feeSats: number; feeRateEffective: number };
+      result?: ElectronMrc721ContractBuyResult;
       error?: string;
     }>;
     listMrc721SellOrders: (params: { metabotId: number }) => Promise<{
       success: boolean;
-      orders?: Array<{
-        id: string;
-        status: 'valid' | 'invalid' | 'expired';
-        reason?: string;
-        itemPinId: string;
-        buyerAddress: string;
-        priceSats: number;
-        outpoint: string;
-      }>;
+      sellerAddress?: string;
+      orders?: ElectronMrc721ContractListing[];
+      activeListings?: ElectronMrc721ContractListing[];
+      recoverableFtCheckpoints?: ElectronMrc721FtSwapCheckpoint[];
+      recentOrders?: ElectronMrc721ContractOrderRecord[];
       error?: string;
     }>;
-    verifyMrc721Listing: (params: { listing: unknown }) => Promise<{
+    verifyMrc721Listing: (params: { itemPinId?: string; pinId?: string; listing?: unknown }) => Promise<{
       success: boolean;
       result?: {
         ok: boolean;
-        listing?: {
-          itemPinId: string;
-          collectionPinId: string;
-          sellerAddress: string;
-          buyerAddress: string;
-          priceSats: number;
-          outpoint: string;
-          createdAt: number;
-          expiresAt: number;
-          feeRate: number;
-        };
-        check?: string;
+        listing?: ElectronMrc721ContractListing;
         error?: string;
+      };
+      error?: string;
+    }>;
+    cancelMrc721Listing: (params: { metabotId: number; itemPinId: string }) => Promise<{
+      success: boolean;
+      result?: {
+        txId: string;
+        itemPinId: string;
+        listingOutpoint: string;
+        sellerAddress: string;
+        minerFeeSats?: number;
+      };
+      error?: string;
+    }>;
+    refundMrc721FtSwap: (params: { metabotId: number; checkpointId?: string; itemPinId?: string }) => Promise<{
+      success: boolean;
+      result?: {
+        checkpointId: string;
+        refundTxId: string;
+        itemPinId: string;
+        buyerAddress: string;
+        tokenSymbol?: string;
+        totalTokenDisplay?: string;
       };
       error?: string;
     }>;
@@ -2881,14 +2928,41 @@ interface IElectronAPI {
       };
       error?: string;
     }>;
+    getContractBuyerPreview: (input: {
+      metabotId?: number;
+      itemPinId: string;
+      listingOutpoint?: string;
+    }) => Promise<{
+      success: boolean;
+      preview?: {
+        metabotId: number;
+        buyerAddress: string;
+        spaceBalanceSats: number;
+        spaceBalanceDisplay: string;
+        ftBalanceBase?: string;
+        ftBalanceDisplay?: string;
+        highFee?: boolean;
+        totalPriceSats?: string;
+        totalPriceSpaceDisplay?: string;
+        totalTokenBase?: string;
+        totalTokenDisplay?: string;
+        tokenSymbol?: string;
+        listingOutpoint?: string;
+        active: boolean;
+        status: string;
+      };
+      error?: string;
+    }>;
     buyWithMe: (input: {
       metabotId?: number;
+      sessionId?: string;
       itemPinId: string;
       amountMilli: number;
       sellerAddress?: string;
       sellerGlobalMetaId?: string;
       collectionPinId?: string;
       listingPinId?: string;
+      shopMetaAppPinId?: string;
       note?: string;
     }) => Promise<{
       success: boolean;
@@ -2902,6 +2976,20 @@ interface IElectronAPI {
         sellerBotAddress?: string;
         deliveryTxId?: string;
       };
+      error?: string;
+    }>;
+    buyWithContract: (input: {
+      metabotId?: number;
+      sessionId?: string;
+      itemPinId: string;
+      listingOutpoint?: string;
+      allowHighFee?: boolean;
+      shopMetaAppPinId?: string;
+      sellerGlobalMetaId?: string;
+      sellerName?: string;
+    }) => Promise<{
+      success: boolean;
+      result?: ElectronMrc721ContractBuyResult;
       error?: string;
     }>;
     onPurchaseSettled: (callback: (payload: GoodsTradePurchaseSettledEvent) => void) => () => void;
@@ -3334,6 +3422,144 @@ interface ElectronMetabotMrc721Raw {
   outputValue?: number;
   createTime?: number;
   transferCount?: number;
+  escrowedInContract?: boolean;
+  activeContractListing?: ElectronMrc721ContractListing;
+}
+
+interface ElectronMrc721ContractListing {
+  itemPinId: string;
+  collectionPinId?: string;
+  collectionName?: string;
+  itemName?: string;
+  number?: number;
+  cover?: string;
+  listingOutpoint: string;
+  listingTxId?: string;
+  listingVout?: number;
+  contractAddress?: string;
+  contractCodeHash?: string;
+  paymentType: 'space' | 'ft';
+  sellerAddress: string;
+  sellerMetaId?: string;
+  priceSats?: string;
+  totalPriceSats?: string;
+  totalPriceSpaceDisplay?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  tokenAmount?: string;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  feeAddress?: string;
+  feeAmount?: string;
+  highFee?: boolean;
+  status: 'active' | 'sold' | 'cancelled' | 'expired';
+  active?: boolean;
+  createdAt?: number;
+}
+
+interface ElectronMrc721ContractSellResult {
+  orderId: string;
+  txId: string;
+  listingOutpoint: string;
+  contractAddress: string;
+  paymentType: 'space' | 'ft';
+  itemPinId: string;
+  collectionPinId?: string;
+  collectionName?: string;
+  itemName?: string;
+  cover?: string;
+  sellerAddress: string;
+  priceSats?: string;
+  totalPriceSats?: string;
+  totalPriceSpaceDisplay?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  tokenAmount?: string;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  minerFeeSats?: number;
+}
+
+interface ElectronMrc721ContractBuyResult {
+  orderId: string;
+  status: 'settled' | 'race_refunded';
+  paymentType: 'space' | 'ft';
+  itemPinId: string;
+  collectionPinId?: string;
+  collectionName?: string;
+  itemName?: string;
+  cover?: string;
+  listingOutpoint: string;
+  sellerAddress: string;
+  buyerAddress: string;
+  txId: string;
+  prepTxId?: string;
+  depositTxId?: string;
+  refundTxId?: string;
+  checkpointId?: string;
+  totalPriceSats?: string;
+  totalPriceSpaceDisplay?: string;
+  tokenCodeHash?: string;
+  tokenId?: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  minerFeeSats?: number;
+  message?: string;
+}
+
+interface ElectronMrc721FtSwapCheckpoint {
+  id: string;
+  metabotId: number;
+  buyerAddress: string;
+  sellerAddress: string;
+  itemPinId: string;
+  listingOutpoint: string;
+  tokenCodeHash: string;
+  tokenId: string;
+  tokenSymbol?: string;
+  tokenDecimals?: number;
+  tokenAmount: string;
+  feeAmount: string;
+  totalTokenAmount: string;
+  totalTokenDisplay?: string;
+  stage: string;
+  prepTxId?: string;
+  depositTxId?: string;
+  unlockTxId?: string;
+  refundTxId?: string;
+  lastError?: string;
+  updatedAt: number;
+}
+
+interface ElectronMrc721ContractOrderRecord {
+  id: string;
+  metabotId: number;
+  role: 'seller' | 'buyer';
+  paymentType: 'space' | 'ft';
+  status: string;
+  itemPinId: string;
+  collectionPinId?: string;
+  collectionName?: string;
+  itemName?: string;
+  cover?: string;
+  listingOutpoint: string;
+  sellerAddress: string;
+  buyerAddress?: string;
+  totalPriceSats?: string;
+  totalPriceSpaceDisplay?: string;
+  tokenSymbol?: string;
+  totalTokenAmount?: string;
+  totalTokenDisplay?: string;
+  listingTxId?: string;
+  settleTxId?: string;
+  cancelTxId?: string;
+  updatedAt: number;
 }
 
 /** One normalized NFT in the NFT Wallet modal list. */
@@ -3379,6 +3605,7 @@ interface GoodsTradePurchaseSettledEvent {
   itemPinId: string;
   deliveryTxId?: string;
   amountMilli?: number;
+  priceDisplay?: string;
   sellerAddress?: string;
   sellerGlobalMetaId?: string;
   buyerAddress?: string;

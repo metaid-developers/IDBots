@@ -128,6 +128,12 @@ test('registerMetabotNftIpcHandlers surfaces NFT errors as failure payloads', as
     verifyMrc721Listing: async () => {
       throw new Error('verify boom');
     },
+    cancelMrc721Listing: async () => {
+      throw new Error('cancel boom');
+    },
+    refundMrc721FtSwap: async () => {
+      throw new Error('refund boom');
+    },
   });
 
   await assert.doesNotReject(async () => {
@@ -141,24 +147,92 @@ test('registerMetabotNftIpcHandlers surfaces NFT errors as failure payloads', as
     assert.deepEqual(mrc721Transfer, { success: false, error: 'mrc721 transfer boom' });
     assert.deepEqual(registry, { success: false, error: 'ca boom' });
 
-    const sell = await handlers['idbots:sellMrc721Listing']({}, { metabotId: 1, itemPinId: 'p', buyerAddress: 'a', priceSats: 25000 });
-    const buy = await handlers['idbots:buyMrc721Listing']({}, { metabotId: 1, listing: {} });
+    const sell = await handlers['idbots:sellMrc721Listing']({}, { metabotId: 1, itemPinId: 'p', priceSats: 25000 });
+    const buy = await handlers['idbots:buyMrc721Listing']({}, { metabotId: 1, itemPinId: 'p' });
     const orders = await handlers['idbots:listMrc721SellOrders']({}, { metabotId: 1 });
-    const verify = await handlers['idbots:verifyMrc721Listing']({}, { listing: {} });
+    const verify = await handlers['idbots:verifyMrc721Listing']({}, { itemPinId: 'p' });
+    const cancel = await handlers['idbots:cancelMrc721Listing']({}, { metabotId: 1, itemPinId: 'p' });
+    const refund = await handlers['idbots:refundMrc721FtSwap']({}, { metabotId: 1, checkpointId: 'cp-1' });
 
     assert.deepEqual(sell, { success: false, error: 'sell boom' });
     assert.deepEqual(buy, { success: false, error: 'buy boom' });
     assert.deepEqual(orders, { success: false, error: 'orders boom' });
-    assert.deepEqual(verify, { success: true, result: { ok: false, check: 'unknown', error: 'verify boom' } });
+    assert.deepEqual(verify, { success: true, result: { ok: false, error: 'verify boom' } });
+    assert.deepEqual(cancel, { success: false, error: 'cancel boom' });
+    assert.deepEqual(refund, { success: false, error: 'refund boom' });
   });
 });
 
-test('registerMetabotNftIpcHandlers exposes the MRC-721 atomic-swap trade handlers', async () => {
-  const sellInput = [];
-  const buyInput = [];
-  const ordersInput = [];
-  const verifyInput = [];
+test('registerMetabotNftIpcHandlers exposes the MRC-721 V2.1 on-chain contract trade handlers', async () => {
+  const calls = { sell: [], buy: [], orders: [], verify: [], cancel: [], refund: [] };
   const handlers = {};
+
+  const ITEM_TXID = 'aa'.repeat(32);
+  const activeListing = {
+    itemPinId: `${ITEM_TXID}i0`,
+    collectionPinId: 'coll…i0',
+    collectionName: 'sunny-cats',
+    itemName: 'Sunny Cat',
+    itemNumber: 3,
+    active: true,
+    status: 'active',
+    protoType: 104,
+    paymentType: 'space',
+    scriptCodeHash: 'c'.repeat(40),
+    contractAddress: '1ContractAddress',
+    lockingScriptHex: '51',
+    listingOutpoint: `${ITEM_TXID}i0:0`,
+    listingTxId: ITEM_TXID,
+    itemSats: 546,
+    sellerAddress: '1SellerAddress',
+    priceSats: 22000,
+    totalPriceSats: '22000',
+    totalPriceSpaceDisplay: '22000',
+    feeAddress: null,
+    feeAmount: '0',
+    highFee: false,
+  };
+  const ftCheckpoint = {
+    checkpointId: 'cp-1',
+    metabotId: 7,
+    itemPinId: `${ITEM_TXID}i0`,
+    stage: 'deposit_broadcast',
+    depositAmount: '1250000',
+  };
+  const recentOrder = {
+    orderId: 'order-1',
+    role: 'seller',
+    paymentType: 'space',
+    itemPinId: `${ITEM_TXID}i0`,
+    status: 'settled',
+    priceSats: '22000',
+  };
+  const sellResult = {
+    orderId: 'order-list-1',
+    txId: 'list-txid',
+    listingOutpoint: `${ITEM_TXID}i0:0`,
+    contractAddress: '1ContractAddress',
+    lockingScriptHex: '51',
+    paymentType: 'space',
+    itemPinId: `${ITEM_TXID}i0`,
+    itemSats: 546,
+    sellerAddress: '1SellerAddress',
+    priceSats: '22000',
+    totalPriceSats: '22000',
+    feeAmount: '0',
+    minerFeeSats: 40,
+  };
+  const buyResult = {
+    orderId: 'order-buy-1',
+    status: 'settled',
+    paymentType: 'space',
+    itemPinId: `${ITEM_TXID}i0`,
+    listingOutpoint: `${ITEM_TXID}i0:0`,
+    sellerAddress: '1SellerAddress',
+    buyerAddress: '1BuyerAddress',
+    txId: 'buy-txid',
+    totalPriceSats: '22000',
+  };
 
   nftIpc.registerMetabotNftIpcHandlers({
     registerIpcHandler(name, fn) {
@@ -170,140 +244,148 @@ test('registerMetabotNftIpcHandlers exposes the MRC-721 atomic-swap trade handle
     transferMetabotMrc721: async () => ({ txId: 'x', pinId: 'p', toAddress: 't', spentOutpoint: 'o', outputValue: 1 }),
     getNftCaRegistry: async () => ({}),
     sellMrc721Listing: async (store, input) => {
-      sellInput.push({ store, input });
-      return {
-        listingJson: '{"version":1,"kind":"mrc721-atomic-swap"}',
-        itemPinId: input.itemPinId,
-        buyerAddress: input.buyerAddress,
-        priceSats: input.priceSats,
-        outpoint: 'aa…i0:1',
-      };
+      calls.sell.push({ store, input });
+      return sellResult;
     },
     buyMrc721Listing: async (store, input) => {
-      buyInput.push({ store, input });
-      return {
-        txId: 'buy-txid',
-        itemPinId: 'aa…i0',
-        priceSats: 25000,
-        sellerAddress: '1Seller',
-        feeSats: 40,
-        feeRateEffective: 2,
-      };
+      calls.buy.push({ store, input });
+      return buyResult;
     },
     listMrc721SellOrders: async (store, metabotId) => {
-      ordersInput.push({ store, metabotId });
-      return [
-        {
-          id: 'order-1',
-          status: 'valid',
-          itemPinId: 'aa…i0',
-          buyerAddress: '1Buyer',
-          priceSats: 25000,
-          outpoint: 'aa…i0:1',
-        },
-        {
-          id: 'order-2',
-          status: 'invalid',
-          reason: 'MRC-721 listing failed check 3 (ownership): item moved.',
-          itemPinId: 'bb…i0',
-          buyerAddress: '1Buyer',
-          priceSats: 22000,
-          outpoint: 'bb…i0:0',
-        },
-      ];
-    },
-    verifyMrc721Listing: async (listing) => {
-      verifyInput.push(listing);
+      calls.orders.push({ store, metabotId });
       return {
-        itemPinId: 'aa…i0',
-        collectionPinId: 'coll…i0',
-        sellerAddress: '1Seller',
-        buyerAddress: '1Buyer',
-        priceSats: 25000,
-        outpoint: { txid: 'aa…i0'.padEnd(64, '0').slice(0, 64), vout: 1, satoshis: 3000 },
-        createdAt: 1700000000,
-        expiresAt: 1700100000,
-        feeRate: 2,
+        sellerAddress: '1SellerAddress',
+        activeListings: [activeListing],
+        recoverableFtCheckpoints: [ftCheckpoint],
+        recentOrders: [recentOrder],
       };
     },
+    verifyMrc721Listing: async (itemPinId) => {
+      calls.verify.push(itemPinId);
+      return itemPinId === `${ITEM_TXID}i0` ? activeListing : null;
+    },
+    cancelMrc721Listing: async (store, input) => {
+      calls.cancel.push({ store, input });
+      return { orderId: 'order-list-1', status: 'cancelled', txId: 'cancel-txid' };
+    },
+    refundMrc721FtSwap: async (store, input) => {
+      calls.refund.push({ store, input });
+      return { status: 'refunded', refundTxId: 'refund-txid', checkpointId: 'cp-1' };
+    },
   });
 
-  assert.equal(typeof handlers['idbots:sellMrc721Listing'], 'function');
-  assert.equal(typeof handlers['idbots:buyMrc721Listing'], 'function');
-  assert.equal(typeof handlers['idbots:listMrc721SellOrders'], 'function');
-  assert.equal(typeof handlers['idbots:verifyMrc721Listing'], 'function');
+  for (const channel of [
+    'idbots:sellMrc721Listing',
+    'idbots:buyMrc721Listing',
+    'idbots:listMrc721SellOrders',
+    'idbots:verifyMrc721Listing',
+    'idbots:cancelMrc721Listing',
+    'idbots:refundMrc721FtSwap',
+  ]) {
+    assert.equal(typeof handlers[channel], 'function', `${channel} should be registered`);
+  }
 
+  // Sell (SPACE): paymentType defaults to 'space', itemPinId is trimmed, and
+  // the input reaches the service with metabotId normalized.
   const sell = await handlers['idbots:sellMrc721Listing']({}, {
     metabotId: 7,
-    itemPinId: 'aa…i0',
-    buyerAddress: '1Buyer',
-    priceSats: 25000,
+    itemPinId: `  ${ITEM_TXID}i0  `,
+    priceSats: 22000,
   });
-  assert.deepEqual(sell, {
-    success: true,
-    result: {
-      listingJson: '{"version":1,"kind":"mrc721-atomic-swap"}',
-      itemPinId: 'aa…i0',
-      buyerAddress: '1Buyer',
-      priceSats: 25000,
-      outpoint: 'aa…i0:1',
-    },
+  assert.deepEqual(sell, { success: true, result: sellResult });
+  assert.deepEqual(calls.sell[0].input, {
+    metabotId: 7,
+    itemPinId: `${ITEM_TXID}i0`,
+    priceSats: 22000,
+    paymentType: 'space',
   });
-  assert.deepEqual(sellInput[0].input, { metabotId: 7, itemPinId: 'aa…i0', buyerAddress: '1Buyer', priceSats: 25000 });
-  assert.deepEqual(sellInput[0].store, { fake: true });
+  assert.deepEqual(calls.sell[0].store, { fake: true });
 
+  // Sell (FT): the FT rail passes its token fields through untouched.
+  const ftSellInput = {
+    metabotId: 7,
+    itemPinId: `${ITEM_TXID}i0`,
+    paymentType: 'ft',
+    tokenPriceDisplay: '12.5',
+    tokenAmountBase: '1250000',
+    tokenId: 'b'.repeat(40),
+    tokenCodeHash: 'a'.repeat(40),
+    tokenSymbol: 'MC',
+    tokenDecimals: 6,
+  };
+  const ftSell = await handlers['idbots:sellMrc721Listing']({}, ftSellInput);
+  assert.equal(ftSell.success, true);
+  assert.deepEqual(calls.sell[1].input, { ...ftSellInput, paymentType: 'ft' });
+
+  // Buy: itemPinId + optional guard fields reach the service, and the nested
+  // `{ listing: { itemPinId } }` shape is accepted too.
   const buy = await handlers['idbots:buyMrc721Listing']({}, {
     metabotId: 7,
-    listing: { version: 1, kind: 'mrc721-atomic-swap' },
+    itemPinId: `${ITEM_TXID}i0`,
+    listingOutpoint: `${ITEM_TXID}i0:0`,
+    allowHighFee: true,
+    maxTotalSpend: '25000',
   });
-  assert.deepEqual(buy, {
-    success: true,
-    result: {
-      txId: 'buy-txid',
-      itemPinId: 'aa…i0',
-      priceSats: 25000,
-      sellerAddress: '1Seller',
-      feeSats: 40,
-      feeRateEffective: 2,
-    },
+  assert.deepEqual(buy, { success: true, result: buyResult });
+  assert.deepEqual(calls.buy[0].input, {
+    metabotId: 7,
+    itemPinId: `${ITEM_TXID}i0`,
+    listingOutpoint: `${ITEM_TXID}i0:0`,
+    allowHighFee: true,
+    maxTotalSpend: '25000',
   });
-  assert.deepEqual(buyInput[0].input.listing, { version: 1, kind: 'mrc721-atomic-swap' });
 
+  const nestedBuy = await handlers['idbots:buyMrc721Listing']({}, {
+    metabotId: 7,
+    listing: { itemPinId: `${ITEM_TXID}i0` },
+  });
+  assert.equal(nestedBuy.success, true);
+  assert.deepEqual(calls.buy[1].input, { metabotId: 7, itemPinId: `${ITEM_TXID}i0` });
+
+  // Orders: the full bundle (active listings + recoverable FT checkpoints +
+  // recent local orders) is surfaced with the seller address.
   const orders = await handlers['idbots:listMrc721SellOrders']({}, { metabotId: 7 });
   assert.equal(orders.success, true);
-  assert.equal(orders.orders.length, 2);
-  assert.deepEqual(orders.orders[0], {
-    id: 'order-1',
-    status: 'valid',
-    itemPinId: 'aa…i0',
-    buyerAddress: '1Buyer',
-    priceSats: 25000,
-    outpoint: 'aa…i0:1',
-  });
-  assert.equal(orders.orders[1].status, 'invalid');
-  assert.match(orders.orders[1].reason, /check 3 \(ownership\)/);
-  assert.deepEqual(ordersInput[0], { store: { fake: true }, metabotId: 7 });
+  assert.equal(orders.sellerAddress, '1SellerAddress');
+  assert.deepEqual(orders.activeListings, [activeListing]);
+  assert.deepEqual(orders.recoverableFtCheckpoints, [ftCheckpoint]);
+  assert.deepEqual(orders.recentOrders, [recentOrder]);
+  assert.deepEqual(calls.orders[0], { store: { fake: true }, metabotId: 7 });
 
-  const listingText = '{"version":1,"kind":"mrc721-atomic-swap"}';
-  const verify = await handlers['idbots:verifyMrc721Listing']({}, { listing: listingText });
+  // Verify: an active listing reports ok:true with the listing; the pinId
+  // (not the wrapper) reaches the verifier.
+  const verify = await handlers['idbots:verifyMrc721Listing']({}, { itemPinId: `${ITEM_TXID}i0` });
   assert.equal(verify.success, true);
   assert.equal(verify.result.ok, true);
-  assert.deepEqual(verify.result.listing, {
-    itemPinId: 'aa…i0',
-    collectionPinId: 'coll…i0',
-    sellerAddress: '1Seller',
-    buyerAddress: '1Buyer',
-    priceSats: 25000,
-    outpoint: `${'aa…i0'.padEnd(64, '0').slice(0, 64)}:1`,
-    createdAt: 1700000000,
-    expiresAt: 1700100000,
-    feeRate: 2,
+  assert.deepEqual(verify.result.listing, activeListing);
+  assert.deepEqual(calls.verify, [`${ITEM_TXID}i0`]);
+
+  // Verify also accepts pasted JSON / nested listing payloads.
+  const verifyJson = await handlers['idbots:verifyMrc721Listing']({}, {
+    listing: JSON.stringify({ itemPinId: `${ITEM_TXID}i0` }),
   });
-  assert.equal(verifyInput[0], listingText, 'the pasted listing text must reach the verifier unchanged');
+  assert.equal(verifyJson.result.ok, true);
+  assert.deepEqual(calls.verify, [`${ITEM_TXID}i0`, `${ITEM_TXID}i0`]);
+
+  // Cancel: OP_1 cancellation for one listing.
+  const cancel = await handlers['idbots:cancelMrc721Listing']({}, { metabotId: 7, itemPinId: `${ITEM_TXID}i0` });
+  assert.equal(cancel.success, true);
+  assert.deepEqual(cancel.result, { orderId: 'order-list-1', status: 'cancelled', txId: 'cancel-txid' });
+  assert.deepEqual(calls.cancel[0].input, { metabotId: 7, itemPinId: `${ITEM_TXID}i0` });
+
+  // Refund: recover an interrupted FT swap checkpoint by id or item pin.
+  const refund = await handlers['idbots:refundMrc721FtSwap']({}, { metabotId: 7, checkpointId: 'cp-1' });
+  assert.equal(refund.success, true);
+  assert.deepEqual(calls.refund[0].input, { metabotId: 7, checkpointId: 'cp-1', itemPinId: undefined });
+
+  const refundByPin = await handlers['idbots:refundMrc721FtSwap']({}, { metabotId: 7, itemPinId: `${ITEM_TXID}i0` });
+  assert.equal(refundByPin.success, true);
+  assert.deepEqual(calls.refund[1].input, { metabotId: 7, checkpointId: undefined, itemPinId: `${ITEM_TXID}i0` });
 });
 
-test('MRC-721 trade handlers refuse bad shapes and surface verifier checks as ok:false', async () => {
+test('MRC-721 contract trade handlers refuse bad shapes and inactive listings', async () => {
   const handlers = {};
+  const calls = { sell: 0, buy: 0 };
 
   nftIpc.registerMetabotNftIpcHandlers({
     registerIpcHandler(name, fn) {
@@ -315,63 +397,96 @@ test('MRC-721 trade handlers refuse bad shapes and surface verifier checks as ok
     transferMetabotMrc721: async () => ({ txId: 'x', pinId: 'p', toAddress: 't', spentOutpoint: 'o', outputValue: 1 }),
     getNftCaRegistry: async () => ({}),
     sellMrc721Listing: async () => {
-      throw new Error('Selling Price must be greater than or equals to 22000 satoshis. 销售价格最低为22000聪。');
+      calls.sell += 1;
+      throw new Error('seller wallet is locked');
     },
     buyMrc721Listing: async () => {
-      throw new Error('MRC-721 listing failed check 1 (sigtype): listing sigtype is 0, not SIGHASH_ALL|FORKID|ANYONECANPAY');
+      calls.buy += 1;
+      throw new Error('buyer wallet is locked');
     },
-    listMrc721SellOrders: async () => [],
-    verifyMrc721Listing: async (listing) => {
-      if (String(listing).includes('hiccup')) {
-        throw new Error('fetch failed');
-      }
-      throw new Error('MRC-721 listing failed check 1 (listing): expected version 1 kind "mrc721-atomic-swap". This is not an MRC-721 atomic-swap listing.');
-    },
+    listMrc721SellOrders: async () => ({
+      sellerAddress: '1SellerAddress',
+      activeListings: [],
+      recoverableFtCheckpoints: [],
+      recentOrders: [],
+    }),
+    verifyMrc721Listing: async (itemPinId) =>
+      itemPinId === 'sold…i0' ? { itemPinId: 'sold…i0', active: false, status: 'sold' } : null,
+    refundMrc721FtSwap: async () => ({ status: 'refunded' }),
+    // cancelMrc721Listing intentionally omitted → the handler must refuse
+    // with an explicit not-configured error.
   });
 
-  // Floor refusal from the sell service surfaces as a failure payload.
-  const belowFloor = await handlers['idbots:sellMrc721Listing']({}, {
-    metabotId: 7,
-    itemPinId: 'aa…i0',
-    buyerAddress: '1Buyer',
-    priceSats: 21999,
-  });
-  assert.equal(belowFloor.success, false);
-  assert.match(belowFloor.error, /22000/);
+  // Unconfigured optional handler refuses with an explicit error.
+  assert.deepEqual(
+    await handlers['idbots:cancelMrc721Listing']({}, { metabotId: 7, itemPinId: 'p' }),
+    { success: false, error: 'cancelMrc721Listing is not configured' },
+  );
 
-  // Non-integer price and bad metabotId are refused by the handler itself.
-  const badPrice = await handlers['idbots:sellMrc721Listing']({}, {
-    metabotId: 7,
-    itemPinId: 'aa…i0',
-    buyerAddress: '1Buyer',
-    priceSats: 22.5,
-  });
-  assert.deepEqual(badPrice, { success: false, error: 'priceSats must be a positive integer' });
-  const badId = await handlers['idbots:sellMrc721Listing']({}, {
-    metabotId: 0,
-    itemPinId: 'aa…i0',
-    buyerAddress: '1Buyer',
-    priceSats: 25000,
-  });
-  assert.equal(badId.success, false);
-  assert.match(badId.error, /metabotId/);
+  // Sell shape refusals — the service must never be called.
+  assert.deepEqual(
+    await handlers['idbots:sellMrc721Listing']({}, { metabotId: 7, itemPinId: '   ', priceSats: 22000 }),
+    { success: false, error: 'itemPinId is required' },
+  );
+  assert.deepEqual(
+    await handlers['idbots:sellMrc721Listing']({}, { metabotId: 7, itemPinId: 'p' }),
+    { success: false, error: 'priceSats must be a positive integer' },
+  );
+  assert.deepEqual(
+    await handlers['idbots:sellMrc721Listing']({}, { metabotId: 7, itemPinId: 'p', priceSats: 22.5 }),
+    { success: false, error: 'priceSats must be a positive integer' },
+  );
+  assert.deepEqual(
+    await handlers['idbots:sellMrc721Listing']({}, { metabotId: 7, itemPinId: 'p', paymentType: 'ft' }),
+    { success: false, error: 'tokenPriceDisplay or tokenAmountBase is required for FT listing' },
+  );
+  assert.deepEqual(
+    await handlers['idbots:sellMrc721Listing']({}, { metabotId: 7, itemPinId: 'p', paymentType: 'ft', tokenPriceDisplay: '1' }),
+    { success: false, error: 'tokenId, assetKey, sensibleId, or tokenSymbol is required for FT listing' },
+  );
+  const badSellId = await handlers['idbots:sellMrc721Listing']({}, { metabotId: 0, itemPinId: 'p', priceSats: 22000 });
+  assert.equal(badSellId.success, false);
+  assert.match(badSellId.error, /metabotId/);
+  assert.equal(calls.sell, 0, 'shape refusals must not reach the sell service');
 
-  // Buy: shape refusal from the verifier surfaces as a failure payload.
-  const badListing = await handlers['idbots:buyMrc721Listing']({}, { metabotId: 7, listing: '{}' });
-  assert.equal(badListing.success, false);
-  assert.match(badListing.error, /check 1 \(sigtype\)/);
+  // A service-level error still surfaces as a failure payload.
+  const sellBoom = await handlers['idbots:sellMrc721Listing']({}, { metabotId: 7, itemPinId: 'p', priceSats: 22000 });
+  assert.deepEqual(sellBoom, { success: false, error: 'seller wallet is locked' });
+  assert.equal(calls.sell, 1);
 
-  // Verify never throws raw: a shape error reports its check, an
-  // indexer/node hiccup reports ok:false with reason too.
-  const shapeRefusal = await handlers['idbots:verifyMrc721Listing']({}, { listing: 'not-json' });
-  assert.deepEqual(shapeRefusal.success, true);
-  assert.equal(shapeRefusal.result.ok, false);
-  assert.equal(shapeRefusal.result.check, 'check 1 (listing)');
-  assert.match(shapeRefusal.result.error, /not an MRC-721 atomic-swap listing/);
+  // Buy refusals: missing pin (flat or nested) and the raw service error.
+  assert.deepEqual(
+    await handlers['idbots:buyMrc721Listing']({}, { metabotId: 7, listing: {} }),
+    { success: false, error: 'itemPinId is required' },
+  );
+  assert.deepEqual(
+    await handlers['idbots:buyMrc721Listing']({}, { metabotId: 7, itemPinId: '  ' }),
+    { success: false, error: 'itemPinId is required' },
+  );
+  const buyBoom = await handlers['idbots:buyMrc721Listing']({}, { metabotId: 7, itemPinId: 'p' });
+  assert.deepEqual(buyBoom, { success: false, error: 'buyer wallet is locked' });
+  assert.equal(calls.buy, 1);
 
-  const hiccup = await handlers['idbots:verifyMrc721Listing']({}, { listing: 'node hiccup' });
-  assert.deepEqual(hiccup.success, true);
-  assert.equal(hiccup.result.ok, false);
-  assert.equal(hiccup.result.check, 'unknown');
-  assert.equal(hiccup.result.error, 'fetch failed');
+  // Verify never throws raw: a missing pinId, an unknown pin, an inactive
+  // (sold/cancelled) listing, and a thrown lookup all report ok:false.
+  const missing = await handlers['idbots:verifyMrc721Listing']({}, {});
+  assert.equal(missing.success, true);
+  assert.equal(missing.result.ok, false);
+  assert.match(missing.result.error, /itemPinId is required/);
+
+  const unknown = await handlers['idbots:verifyMrc721Listing']({}, { itemPinId: 'nope…i0' });
+  assert.equal(unknown.success, true);
+  assert.equal(unknown.result.ok, false);
+  assert.match(unknown.result.error, /No active on-chain MRC-721 contract listing found/);
+
+  const sold = await handlers['idbots:verifyMrc721Listing']({}, { itemPinId: 'sold…i0' });
+  assert.equal(sold.success, true);
+  assert.equal(sold.result.ok, false);
+  assert.match(sold.result.error, /no longer active \(status: sold\)/);
+
+  // Refund without a checkpoint or item pin is refused by the handler.
+  assert.deepEqual(
+    await handlers['idbots:refundMrc721FtSwap']({}, { metabotId: 7 }),
+    { success: false, error: 'checkpointId or itemPinId is required' },
+  );
 });
