@@ -21026,15 +21026,23 @@ export class CoworkRunner extends EventEmitter {
     const hasAssistantHistory = msgs.some(
       (m) => m.type === 'assistant' && !m.metadata?.isThinking && (m.content ?? '').trim().length > 0,
     );
-    const isAssistantChat = this.isAssistantModeOwnerChatSession(sessionId);
-    const focusSignals = isAssistantChat
+    // Interactive owner front-office surfaces (desktop Studio AND Cloud
+    // Mobile owner chats) share the same suppression semantics: on both,
+    // presenting briefings expect a direct ruling and short deictic replies
+    // depend on context the contextless ack LLM cannot see. Worker-steering
+    // signals stay Studio-only by design (delegations run on the desktop
+    // host, so mobile profiles resolve them false).
+    const isOwnerFrontOfficeChat =
+      this.isAssistantModeOwnerChatSession(sessionId)
+      || this.isMobileOwnerChatSession(sessionId);
+    const focusSignals = isOwnerFrontOfficeChat
       ? this.resolveTurnStudioFocusSignals(sessionId)
       : { hasPresentingBriefing: false, hasActiveWorkers: false };
     if (
       shouldSuppressContextualTurnAck({
         userText: trimmed,
         hasAssistantHistory,
-        isAssistantOwnerChat: isAssistantChat,
+        isOwnerFrontOfficeChat,
         hasPresentingBriefing: focusSignals.hasPresentingBriefing,
         hasActiveWorkers: focusSignals.hasActiveWorkers,
       })
@@ -21048,11 +21056,12 @@ export class CoworkRunner extends EventEmitter {
     if (/^(?:[A-Da-d1-9](?:$|[\s,，.。、:：)）·—-][\s\S]{0,20})|继续|continue|重试|过|好|好的|可以|行|同意|确认|验收|是|对|嗯|嗯嗯|关|关闭|关掉|留|保留|退|退回|停|停止|取消|算了|不用|不用了|不做了|不要|否|不|不对|不是|跳过|收尾|结项|删|删除|忽略|暂缓|晚点|先放着|好了吗|好了没|完成没|完成了吗|做完了吗|搞定没|怎么样了|进度|结果呢|ok|okay|yes|yep|sure|no|nope|close|keep|stop|cancel|skip|drop|defer|ignore|pass|wait|done|approve|approved|lgtm|go|go ahead|proceed|status|ready)$/i.test(core)) {
       return true;
     }
-    // In an ongoing Studio owner conversation, an ultra-terse 1-2 CJK char reply
-    // that is not a greeting ("关", "留", "发", "改", "撤") always depends on the
-    // immediately preceding assistant turn that the contextless ack LLM cannot see.
+    // In an ongoing owner front-office conversation (desktop Studio or Cloud
+    // Mobile), an ultra-terse 1-2 CJK char reply that is not a greeting ("关",
+    // "留", "发", "改", "撤") always depends on the immediately preceding
+    // assistant turn that the contextless ack LLM cannot see.
     if (
-      isAssistantChat
+      isOwnerFrontOfficeChat
       && !isGreetingUserInput(trimmed)
       && /^[\u3400-\u9fff]{1,2}$/.test(core)
     ) {

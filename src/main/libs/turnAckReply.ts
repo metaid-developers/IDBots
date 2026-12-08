@@ -107,7 +107,8 @@ const ACTIVE_WORKER_PROGRESS_CHECKIN_RE =
 export interface ContextualTurnAckSuppressionInput {
   userText: string;
   hasAssistantHistory: boolean;
-  isAssistantOwnerChat?: boolean;
+  /** Interactive owner front-office chat: desktop Studio OR Cloud Mobile owner chat. */
+  isOwnerFrontOfficeChat?: boolean;
   hasPresentingBriefing?: boolean;
   hasActiveWorkers?: boolean;
 }
@@ -148,9 +149,10 @@ export function shouldSuppressContextualTurnAck(
     }
   }
 
-  // 3. Ongoing Studio / Assistant owner chat: option rulings, deictic edits,
-  //    and live-worker progress check-ins depend on context the ack LLM lacks.
-  if (input.isAssistantOwnerChat && trimmed.length <= 56) {
+  // 3. Ongoing owner front-office chat (desktop Studio or Cloud Mobile):
+  //    option rulings, deictic edits, and live-worker progress check-ins
+  //    depend on context the ack LLM lacks.
+  if (input.isOwnerFrontOfficeChat && trimmed.length <= 56) {
     if (
       CONTEXTUAL_OPTION_OR_RULING_RE.test(trimmed)
       || DEICTIC_FOLLOWUP_ANCHOR_RE.test(trimmed)
