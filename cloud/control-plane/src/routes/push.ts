@@ -18,11 +18,18 @@ function optionalVersion(body: unknown, field: string): string | null {
 }
 
 async function registerDevice(app: AppContext, reqCtx: RequestCtx, body: unknown): Promise<void> {
-  if (app.config.push.provider === 'disabled') throw new HttpError(503, 'PUSH_NOT_CONFIGURED', 'push delivery is not configured');
+  if (app.config.push.providers.length === 0) throw new HttpError(503, 'PUSH_NOT_CONFIGURED', 'push delivery is not configured');
   const provider = stringField(body, 'provider', 30);
-  if (provider !== app.config.push.provider) throw new HttpError(400, 'PUSH_PROVIDER_UNSUPPORTED', 'provider is not enabled on this control plane');
+  if (!app.config.push.providers.includes(provider as typeof app.config.push.providers[number])) {
+    throw new HttpError(400, 'PUSH_PROVIDER_UNSUPPORTED', 'provider is not enabled on this control plane');
+  }
   const platform = stringField(body, 'platform', 20);
   if (platform !== 'android' && platform !== 'ios') throw new HttpError(400, 'INVALID_BODY', 'platform must be android or ios');
+  const supported = provider === 'fake'
+    || (provider === 'apns' && platform === 'ios')
+    || (provider === 'jpush' && platform === 'android')
+    || provider === 'fcm';
+  if (!supported) throw new HttpError(400, 'PUSH_PROVIDER_UNSUPPORTED', 'provider does not support this platform');
   try {
     app.push.register(reqCtx.user!.id, {
       deviceId: stringField(body, 'deviceId', 128),
@@ -51,6 +58,7 @@ async function getPreferences(app: AppContext, reqCtx: RequestCtx): Promise<void
   writeJson(reqCtx.res, 200, {
     preferences: app.push.preferences(reqCtx.user!.id),
     provider: app.config.push.provider,
+    providers: app.config.push.providers,
   });
 }
 
