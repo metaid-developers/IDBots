@@ -37,6 +37,9 @@ const COPY = {
     attemptCompletedBody: (worker: string) => `${worker} delivered; review when ready.`,
     attemptFailedBody: (worker: string, detail: string) =>
       detail ? `${worker} failed: ${detail}` : `${worker} failed.`,
+    a2aTitle: (peer: string) => `New message from ${peer}`,
+    a2aAutoBody: (bot: string) => `${bot} replied automatically — open to review.`,
+    a2aActionBody: (bot: string) => `${bot} received a message that needs you.`,
   },
   zh: {
     workCompleted: '任务已完成',
@@ -64,6 +67,9 @@ const COPY = {
     attemptCompletedBody: (worker: string) => `${worker} 已完成交付，可以验收了。`,
     attemptFailedBody: (worker: string, detail: string) =>
       detail ? `${worker} 交付失败：${detail}` : `${worker} 交付失败。`,
+    a2aTitle: (peer: string) => `${peer} 发来私信`,
+    a2aAutoBody: (bot: string) => `${bot} 已自动回复，可打开查看。`,
+    a2aActionBody: (bot: string) => `${bot} 收到私信，等待你处理。`,
   },
 } as const;
 
@@ -243,6 +249,34 @@ export class NotificationService {
       body: copy.scheduledBody(text(input.task.name, 160)),
       priority: succeeded ? 'normal' : 'high',
       target: { kind: 'scheduled_run', taskId: input.task.id, runId: input.run.id, sessionId: input.run.sessionId },
+    });
+  }
+
+  recordPrivateChatInbound(input: {
+    sessionId: string;
+    metabotId: number | null;
+    botName: string;
+    peerName: string | null;
+    autoReplied: boolean;
+    now: number;
+    language?: string;
+  }): boolean {
+    const copy = COPY[language(input.language)];
+    const peer = text(input.peerName?.trim() || (language(input.language) === 'zh' ? '外部 Bot' : 'a Bot'), 80);
+    const bot = text(input.botName.trim() || 'Bot', 80);
+    return this.record({
+      eventId: `a2a:${input.sessionId}:${Math.floor(input.now / 900_000)}`,
+      type: 'a2a.message',
+      category: input.autoReplied ? 'work' : 'action',
+      createdAt: input.now,
+      metabotId: input.metabotId,
+      sessionId: input.sessionId,
+      taskId: null,
+      runId: null,
+      title: copy.a2aTitle(peer),
+      body: input.autoReplied ? copy.a2aAutoBody(bot) : copy.a2aActionBody(bot),
+      priority: input.autoReplied ? 'normal' : 'high',
+      target: sessionTarget(input.sessionId),
     });
   }
 

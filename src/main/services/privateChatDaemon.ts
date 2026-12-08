@@ -3794,10 +3794,12 @@ import type {
   WorldPerceptionA2ATurnEvent,
   WorldPerceptionOwedReplyGiveUpEvent,
 } from './proactiveWorldPerceptionService';
+import type { A2AInboundNotificationEvent } from './a2aInboundNotification';
 
 let privateChatOwnerNotifier: ((notification: PrivateChatOwnerNotification) => void) | null = null;
 let privateChatWorldPerceptionObserver: ((event: WorldPerceptionA2ATurnEvent) => void | Promise<void>) | null = null;
 let privateChatOwedReplyGiveUpObserver: ((event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>) | null = null;
+let privateChatInboundAcceptedObserver: ((event: A2AInboundNotificationEvent) => void) | null = null;
 
 export function setPrivateChatWorldPerceptionObserver(
   observer: ((event: WorldPerceptionA2ATurnEvent) => void | Promise<void>) | null,
@@ -3811,11 +3813,25 @@ export function setPrivateChatOwedReplyGiveUpObserver(
   privateChatOwedReplyGiveUpObserver = observer;
 }
 
+export function setPrivateChatInboundAcceptedObserver(
+  observer: ((event: A2AInboundNotificationEvent) => void) | null,
+): void {
+  privateChatInboundAcceptedObserver = observer;
+}
+
 function notifyPrivateChatOwner(notification: PrivateChatOwnerNotification): void {
   try {
     privateChatOwnerNotifier?.(notification);
   } catch (error) {
     console.warn('[PrivateChat] Owner notification failed:', error instanceof Error ? error.message : String(error));
+  }
+}
+
+function notifyPrivateChatInboundAccepted(event: A2AInboundNotificationEvent): void {
+  try {
+    privateChatInboundAcceptedObserver?.(event);
+  } catch (error) {
+    console.warn('[PrivateChat] Inbound owner-notification observer failed:', error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -7063,6 +7079,15 @@ async function processOne(
             replyPinId: null,
             autoReplySuppressedReason: 'max_turns_reached',
           });
+          notifyPrivateChatInboundAccepted({
+            sessionId,
+            localMetabotId: metabot.id,
+            localMetabotName: metabot.name,
+            peerGlobalMetaId: fromGlobalMetaId,
+            peerName: (row.from_name as string | null) ?? null,
+            peerMessageText: plaintext,
+            autoReplied: false,
+          });
         }
         emitLog(`[PrivateChat] byeSent flag set for ${externalConversationId.slice(0, 30)}…, stored inbound message without auto-reply.`);
         markProcessed(db, row.id, saveDb);
@@ -7146,6 +7171,12 @@ async function processOne(
       refreshA2APeerProfile?.(sessionId);
     } catch { /* peer profile refresh is best-effort */ }
 
+    const inboundAlreadyPresent = Boolean(findPrivateChatA2AInboundMessage({
+      coworkStore,
+      sessionId,
+      externalConversationId,
+      row,
+    }));
     const userMessage = findPrivateChatA2AInboundMessage({
       coworkStore,
       sessionId,
@@ -7233,6 +7264,18 @@ async function processOne(
       emitLog(`[PrivateChat] Stored repeat copy ${row.id} without a reply; the earlier identical copy already drove the conversation.`);
       markProcessed(db, row.id, saveDb);
       return;
+    }
+
+    if (!inboundAlreadyPresent) {
+      notifyPrivateChatInboundAccepted({
+        sessionId,
+        localMetabotId: metabot.id,
+        localMetabotName: metabot.name,
+        peerGlobalMetaId: fromGlobalMetaId,
+        peerName: (row.from_name as string | null) ?? null,
+        peerMessageText: plaintext,
+        autoReplied: autoReplyPolicy.shouldReply,
+      });
     }
 
     // No-reply exit, AFTER the render: the peer's message above is durable in
@@ -8526,12 +8569,15 @@ export function startPrivateChatDaemon(
   escrowA2ASync?: EscrowA2ASyncService,
   /** Studio World Perception hook when an owed-reply promise exhausts retries and retracts. */
   onA2AOwedReplyGaveUp?: (event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>,
+  /** Owner-notification hook fired once a genuine inbound peer message is durably accepted. */
+  onA2AInboundAccepted?: (event: A2AInboundNotificationEvent) => void,
 ): void {
   void stopPrivateChatDaemon();
   const daemonGeneration = ++privateChatDaemonGeneration;
   privateChatOwnerNotifier = notifyOwner ?? null;
   privateChatWorldPerceptionObserver = onA2ATurnSettled ?? null;
   privateChatOwedReplyGiveUpObserver = onA2AOwedReplyGaveUp ?? null;
+  privateChatInboundAcceptedObserver = onA2AInboundAccepted ?? null;
   orderCowork = new PrivateChatOrderCowork({
     coworkRunner,
     coworkStore,

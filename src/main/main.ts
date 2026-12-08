@@ -493,6 +493,7 @@ import {
   triggerFriendActionFromGuidance,
 } from './services/privateChatDaemon';
 import { detectMutualFriendInviteIntent } from './services/friendGuidanceIntent';
+import { recordA2AInboundOwnerNotification } from './services/a2aInboundNotification';
 import {
   startPrivateChatBackfill,
   stopPrivateChatBackfill,
@@ -6129,6 +6130,15 @@ const startStartupMessageTier = (): void => {
     getEscrowA2ASyncService(),
     (giveUpEvent) => {
       getProactiveWorldPerceptionService().observeA2AOwedReplyGaveUp(giveUpEvent);
+    },
+    (inboundEvent) => {
+      recordA2AInboundOwnerNotification(getNotificationService(), inboundEvent, {
+        ownGlobalMetaIds: getMetabotStore().listMetabots()
+          .map((metabot) => metabot.globalmetaid)
+          .filter((id): id is string => typeof id === 'string' && Boolean(id.trim())),
+        language: getPersistedAppLanguage(),
+        log: (message, error) => console.warn(message, error),
+      });
     },
   );
   getSwapOrderTrackerService().startPolling();

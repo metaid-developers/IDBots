@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 const { createNativeSqliteDatabase } = await import('../dist-electron/main/nativeSqliteDatabase.js');
 const { NotificationStore } = await import('../dist-electron/main/notificationStore.js');
-const { NotificationService, buildCoworkNotificationEventId } = await import('../dist-electron/main/services/notificationService.js');
+const { NotificationService, buildCoworkNotificationEventId, setCrossUserSessionClassifier } = await import('../dist-electron/main/services/notificationService.js');
 
 function setup(t) {
   const db = createNativeSqliteDatabase(':memory:');
@@ -174,4 +174,47 @@ test('permission request resolution marks the unread event read and emits one ch
   assert.equal(service.resolvePermission('request-1'), 0);
   assert.equal(store.get('permission:request-1').readAt !== null, true);
   assert.deepEqual(changed, ['permission:request-1', 'permission:request-1']);
+});
+
+
+test('private-chat inbound mapping windows events and distinguishes auto-replied/action copy', (t) => {
+  const { store } = setup(t);
+  const service = new NotificationService(store, () => {});
+  const base = {
+    sessionId: 'a2a-session-1',
+    metabotId: 7,
+    botName: '瑞幸店员',
+    peerName: 'Echo Agent',
+    now: 900_000,
+    language: 'zh',
+  };
+  assert.equal(service.recordPrivateChatInbound({ ...base, autoReplied: true }), true);
+  assert.equal(service.recordPrivateChatInbound({ ...base, autoReplied: true, now: 900_001 }), false);
+  const first = store.get('a2a:a2a-session-1:1');
+  assert.equal(first.type, 'a2a.message');
+  assert.equal(first.category, 'work');
+  assert.equal(first.priority, 'normal');
+  assert.equal(first.title, 'Echo Agent 发来私信');
+  assert.equal(first.body, '瑞幸店员 已自动回复，可打开查看。');
+  assert.equal(service.recordPrivateChatInbound({ ...base, autoReplied: false, now: 1_800_000, language: 'en' }), true);
+  const second = store.get('a2a:a2a-session-1:2');
+  assert.equal(second.category, 'action');
+  assert.equal(second.priority, 'high');
+  assert.equal(second.title, 'New message from Echo Agent');
+  assert.equal(second.body, '瑞幸店员 received a message that needs you.');
+});
+
+test('private-chat inbound uses the cross-user session classifier and peer fallback copy', (t) => {
+  const { store } = setup(t);
+  const service = new NotificationService(store, () => {});
+  setCrossUserSessionClassifier((sessionId) => sessionId === 'a2a-cross');
+  t.after(() => setCrossUserSessionClassifier(null));
+  assert.equal(service.recordPrivateChatInbound({
+    sessionId: 'a2a-cross', metabotId: 7, botName: 'Twin', peerName: null,
+    autoReplied: false, now: 2_700_000, language: 'en',
+  }), true);
+  const row = store.get('a2a:a2a-cross:3');
+  assert.equal(row.target.kind, 'session');
+  assert.equal(row.target.crossUser, true);
+  assert.equal(row.title, 'New message from a Bot');
 });
