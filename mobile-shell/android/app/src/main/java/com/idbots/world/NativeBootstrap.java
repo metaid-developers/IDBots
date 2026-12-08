@@ -16,6 +16,7 @@ final class NativeBootstrap {
             return template
                 .replace("__IDBOTS_REMOTE_ORIGIN_JSON__", JSONObject.quote(remoteOrigin))
                 .replace("__IDBOTS_PLATFORM_JSON__", JSONObject.quote(platform))
+                .replace("__IDBOTS_PUSH_PROVIDER_JSON__", JSONObject.quote(BuildConfig.JPUSH_PROVIDER))
                 .replace("__IDBOTS_APP_VERSION_JSON__", JSONObject.quote(BuildConfig.VERSION_NAME))
                 .replace("__IDBOTS_APP_VERSION_CODE_JSON__", Integer.toString(BuildConfig.VERSION_CODE));
         }

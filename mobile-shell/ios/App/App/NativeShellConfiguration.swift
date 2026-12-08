@@ -44,6 +44,7 @@ struct NativeShellConfiguration {
         return template
             .replacingOccurrences(of: "__IDBOTS_REMOTE_ORIGIN_JSON__", with: originJSON)
             .replacingOccurrences(of: "__IDBOTS_PLATFORM_JSON__", with: platformJSON)
+            .replacingOccurrences(of: "__IDBOTS_PUSH_PROVIDER_JSON__", with: "\"apns\"")
             .replacingOccurrences(of: "__IDBOTS_APP_VERSION_JSON__", with: appVersionJSON)
             .replacingOccurrences(of: "__IDBOTS_APP_VERSION_CODE_JSON__", with: appVersionCodeJSON)
     }

@@ -1,5 +1,25 @@
 apply plugin: 'com.android.application'
 
+def jpushBuildProperty = { name ->
+    (project.findProperty(name) ?: System.getenv(name) ?: '').trim()
+}
+def jpushAppKey = jpushBuildProperty('JPUSH_APPKEY')
+def jpushChannel = jpushBuildProperty('JPUSH_CHANNEL') ?: 'official'
+def jpushXiaomiAppId = jpushBuildProperty('JPUSH_XIAOMI_APPID')
+def jpushXiaomiAppKey = jpushBuildProperty('JPUSH_XIAOMI_APPKEY')
+def jpushHonorAppId = jpushBuildProperty('JPUSH_HONOR_APPID')
+def jpushOppoAppId = jpushBuildProperty('JPUSH_OPPO_APPID')
+def jpushOppoAppKey = jpushBuildProperty('JPUSH_OPPO_APPKEY')
+def jpushOppoAppSecret = jpushBuildProperty('JPUSH_OPPO_APPSECRET')
+def jpushVivoAppId = jpushBuildProperty('JPUSH_VIVO_APPID')
+def jpushVivoAppKey = jpushBuildProperty('JPUSH_VIVO_APPKEY')
+def jpushHuaweiEnabled = file('agconnect-services.json').exists()
+def jpushXiaomiEnabled = jpushXiaomiAppId && jpushXiaomiAppKey
+def jpushHonorEnabled = jpushHonorAppId
+def jpushOppoEnabled = jpushOppoAppId && jpushOppoAppKey && jpushOppoAppSecret
+def jpushVivoEnabled = jpushVivoAppId && jpushVivoAppKey
+def jpushOppoManifestValue = { value -> value ? (value.startsWith('OP-') ? value : 'OP-' + value) : '' }
+
 android {
     namespace = "com.idbots.world"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -10,6 +30,20 @@ android {
         versionCode 13
         versionName "0.1.11"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders.put('JPUSH_PKGNAME', applicationId)
+        manifestPlaceholders.put('JPUSH_APPKEY', jpushAppKey)
+        manifestPlaceholders.put('JPUSH_CHANNEL', jpushChannel)
+        manifestPlaceholders.put('XIAOMI_APPID', jpushXiaomiAppId)
+        manifestPlaceholders.put('XIAOMI_APPKEY', jpushXiaomiAppKey)
+        manifestPlaceholders.put('HONOR_APPID', jpushHonorAppId)
+        manifestPlaceholders.put('OPPO_APPID', jpushOppoManifestValue(jpushOppoAppId))
+        manifestPlaceholders.put('OPPO_APPKEY', jpushOppoManifestValue(jpushOppoAppKey))
+        manifestPlaceholders.put('OPPO_APPSECRET', jpushOppoManifestValue(jpushOppoAppSecret))
+        manifestPlaceholders.put('VIVO_APPID', jpushVivoAppId)
+        manifestPlaceholders.put('VIVO_APPKEY', jpushVivoAppKey)
+        def jpushProvider = jpushAppKey ? 'jpush' : 'fcm'
+        buildConfigField 'boolean', 'JPUSH_CONFIGURED', jpushAppKey ? 'true' : 'false'
+        buildConfigField 'String', 'JPUSH_PROVIDER', '"' + jpushProvider + '"'
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -60,10 +94,19 @@ repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
+    if (jpushHuaweiEnabled) maven { url 'https://developer.huawei.com/repo/' }
+    if (jpushHonorEnabled) maven { url 'https://developer.hihonor.com/repo/' }
 }
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation 'cn.jiguang.sdk:jpush:6.3.1'
+    implementation 'cn.jiguang.sdk:jcore:5.6.0'
+    if (jpushXiaomiEnabled) implementation 'cn.jiguang.sdk.plugin:xiaomi:6.3.1'
+    if (jpushHuaweiEnabled) implementation 'cn.jiguang.sdk.plugin:huawei:6.3.1'
+    if (jpushHonorEnabled) implementation 'cn.jiguang.sdk.plugin:honor:6.3.1'
+    if (jpushOppoEnabled) implementation 'cn.jiguang.sdk.plugin:oppo:6.3.1'
+    if (jpushVivoEnabled) implementation 'cn.jiguang.sdk.plugin:vivo:6.3.1'
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
@@ -85,4 +128,8 @@ try {
     }
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
+if (jpushHuaweiEnabled) {
+    apply plugin: 'com.huawei.agconnect'
 }
