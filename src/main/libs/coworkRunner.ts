@@ -2496,6 +2496,8 @@ export interface CoworkRunnerOptions {
   twinTaskAccept?: (sessionId: string, input: TwinStepAcceptanceInput) => TwinStepAcceptanceResult;
   twinTaskCancel?: (sessionId: string, taskId: string) => Promise<unknown> | unknown;
   twinTaskReassign?: (sessionId: string, input: Record<string, unknown>) => Promise<DelegateLocalWorkerResult>;
+  /** Optional lookup from long-term task id to its originating session id (e.g. Studio owner session). */
+  resolveTaskOriginSession?: (taskId: string) => string | null;
   crossSessionDeliveryStore?: CrossSessionDeliveryStore;
   /** When set, returns enabled user-configured MCP servers for local execution. */
   mcpServerProvider?: (coworkSessionId: string) => UserConfiguredMcpServerDefinition[];
@@ -3146,6 +3148,7 @@ export class CoworkRunner extends EventEmitter {
   private twinTaskAccept?: (sessionId: string, input: TwinStepAcceptanceInput) => TwinStepAcceptanceResult;
   private twinTaskCancel?: (sessionId: string, taskId: string) => Promise<unknown> | unknown;
   private twinTaskReassign?: (sessionId: string, input: Record<string, unknown>) => Promise<DelegateLocalWorkerResult>;
+  private resolveTaskOriginSession?: (taskId: string) => string | null;
   private mcpServerProvider?: (coworkSessionId: string) => UserConfiguredMcpServerDefinition[];
   private browserAutomationProvider?: (coworkSessionId: string) => DshRuntimeConfigInput['browserUse'] | undefined;
   private computerUseProvider?: (coworkSessionId: string) => boolean;
@@ -3391,6 +3394,7 @@ export class CoworkRunner extends EventEmitter {
     this.twinTaskAccept = options?.twinTaskAccept;
     this.twinTaskCancel = options?.twinTaskCancel;
     this.twinTaskReassign = options?.twinTaskReassign;
+    this.resolveTaskOriginSession = options?.resolveTaskOriginSession;
     this.mcpServerProvider = options?.mcpServerProvider;
     this.browserAutomationProvider = options?.browserAutomationProvider;
     this.computerUseProvider = options?.computerUseProvider;
@@ -11001,20 +11005,105 @@ export class CoworkRunner extends EventEmitter {
   /** Task-completed boundary flags (Phase 1 slice 3): consumed by the turn-end auto-close evaluation. */
   private readonly pendingStudioTaskBoundaryBySession = new Set<string>();
 
+  /**
+   * Studio sessions where DSH kernel auto-compacted mid-turn or during an idle
+   * kernel wake without a Studio chapter close having initiated it. Consumed by
+   * `maybeAutoCloseStudioChapter` / `closeSessionChapter` so a durable Studio
+   * chapter card is synthesized from SQLite without firing a duplicate manual
+   * compaction.
+   */
+  private readonly pendingStudioKernelCompactionBySession = new Set<string>();
+
   /** Epoch ms of each session's last AUTO chapter close — bounds retry storms when a close's compaction fails. */
   private readonly lastStudioChapterAutoCloseBySession = new Map<string, number>();
 
   /**
-   * A task completed to `done` in `sessionId`'s conversation (fired from the
-   * task_subtask_accept tool): the turn-end chapter evaluation closes the
-   * active chapter with reason `task_boundary` once the turn finishes — the
-   * owner's "章节 = 任务" boundary. Non-Studio sessions flag harmlessly and
-   * the evaluation clears the flag.
+   * Synchronize host volatile-dedup state and Studio chapter tracking whenever
+   * DSH emits a compaction message (during an active host turn OR an idle /
+   * kernel-initiated wake). Returns true if the compaction event was an error.
+   */
+  private noteDshCompactionMessage(
+    sessionId: string,
+    messageMeta: { compaction?: unknown; isError?: unknown } | null | undefined,
+    activeSession?: ActiveSession,
+  ): boolean {
+    if (messageMeta?.compaction !== true) return false;
+    if (messageMeta.isError === true) return true;
+    this.volatileDedupBySessionId.delete(sessionId);
+    if (activeSession) {
+      activeSession.pendingCacheBreakReason = 'compaction';
+    }
+    if (!this.studioChapterCloseInFlight.has(sessionId) && !isServerMode()) {
+      const session = this.store.getSessionWithoutMessages(sessionId);
+      if (session?.sessionType === 'browser' && this.isAssistantModeOwnerChatSession(sessionId)) {
+        this.pendingStudioKernelCompactionBySession.add(sessionId);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Flag `sessionId` (and, when `taskId` resolves to a separate `originSessionId`
+   * such as a Studio owner session whose task finished in `[督办]` or UI IPC) as
+   * having just completed a whole task (`stage === 'done'`).
+   * Consumed by `maybeAutoCloseStudioChapter` at turn end; non-Studio sessions
+   * are harmless — the evaluation clears the flag.
    */
   noteStudioTaskBoundary(sessionId: string, taskId?: string): void {
-    if (!sessionId) return;
-    this.pendingStudioTaskBoundaryBySession.add(sessionId);
-    coworkLog('INFO', 'noteStudioTaskBoundary', 'Task completed — chapter boundary noted', { sessionId, taskId: taskId ?? null });
+    const targets = new Set<string>();
+    const trimmedCaller = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (trimmedCaller) targets.add(trimmedCaller);
+    let resolvedOrigin: string | null = null;
+    if (taskId && this.resolveTaskOriginSession) {
+      try {
+        const origin = this.resolveTaskOriginSession(taskId);
+        if (origin && origin.trim()) {
+          resolvedOrigin = origin.trim();
+          targets.add(resolvedOrigin);
+        }
+      } catch {
+        // Best-effort origin resolution.
+      }
+    }
+    if (targets.size === 0) return;
+    for (const targetSessionId of targets) {
+      this.pendingStudioTaskBoundaryBySession.add(targetSessionId);
+      coworkLog('INFO', 'noteStudioTaskBoundary', 'Task completed — chapter boundary noted', {
+        sessionId: targetSessionId,
+        callerSessionId: trimmedCaller || null,
+        taskId: taskId ?? null,
+      });
+    }
+    // When completion came from outside the originating Studio session (e.g.
+    // [督办] back-office turn or owner UI IPC) and that Studio session is idle,
+    // evaluate auto-close right away so the next owner message starts cleanly.
+    if (resolvedOrigin && resolvedOrigin !== trimmedCaller) {
+      this.evaluateStudioChapterAutoCloseIfIdle(resolvedOrigin);
+    }
+  }
+
+  /**
+   * Evaluate Studio auto-chaptering immediately when `sessionId` is already a
+   * confirmed Studio owner session and has no active or queued turn.
+   */
+  evaluateStudioChapterAutoCloseIfIdle(sessionId: string): void {
+    const trimmed = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!trimmed || isServerMode()) return;
+    const session = this.store.getSessionWithoutMessages(trimmed);
+    if (!session || session.sessionType !== 'browser' || !this.isAssistantModeOwnerChatSession(trimmed)) {
+      return;
+    }
+    const activeSession = this.activeSessions.get(trimmed);
+    if (
+      (activeSession && activeSession.localTurnState !== 'none')
+      || this.dshActiveTurns.has(trimmed)
+      || this.isCrossSessionTurnRunning(trimmed)
+      || this.hasQueuedCrossSessionWork(trimmed)
+      || this.studioChapterCloseInFlight.has(trimmed)
+    ) {
+      return;
+    }
+    this.maybeAutoCloseStudioChapter(trimmed);
   }
 
   /**
@@ -11037,11 +11126,13 @@ export class CoworkRunner extends EventEmitter {
         // Self-cleaning: worker/BotWorks completions flag their own sessions;
         // drop the stale flag here instead of letting the set grow.
         this.pendingStudioTaskBoundaryBySession.delete(sessionId);
+        this.pendingStudioKernelCompactionBySession.delete(sessionId);
         return;
       }
       const chapter = this.store.getActiveStudioChapter(sessionId);
       if (!chapter) {
         this.pendingStudioTaskBoundaryBySession.delete(sessionId);
+        this.pendingStudioKernelCompactionBySession.delete(sessionId);
         return;
       }
       const chapterMessageCount = (this.store.getSession(sessionId)?.messages ?? [])
@@ -11054,6 +11145,7 @@ export class CoworkRunner extends EventEmitter {
         isStudioOwnerSession: true,
         usage: usage ? { usedTokens: usage.usedTokens, contextWindow: usage.contextWindow, isRealUsage: usage.isRealUsage } : null,
         pendingTaskBoundary: this.pendingStudioTaskBoundaryBySession.has(sessionId),
+        pendingKernelCompaction: this.pendingStudioKernelCompactionBySession.has(sessionId),
         chapterMessageCount,
         lastAutoCloseAt: this.lastStudioChapterAutoCloseBySession.get(sessionId) ?? null,
         now: Date.now(),
@@ -11063,11 +11155,18 @@ export class CoworkRunner extends EventEmitter {
       // own guard, and stamping the rate limit here would strand the boundary
       // for the whole interval. The next turn-end evaluation picks it up.
       const activeSession = this.activeSessions.get(sessionId);
-      if ((activeSession && activeSession.localTurnState !== 'none') || this.isCrossSessionTurnRunning(sessionId)) {
+      if (
+        (activeSession && activeSession.localTurnState !== 'none')
+        || this.dshActiveTurns.has(sessionId)
+        || this.isCrossSessionTurnRunning(sessionId)
+        || this.studioChapterCloseInFlight.has(sessionId)
+      ) {
         return;
       }
-      this.pendingStudioTaskBoundaryBySession.delete(sessionId);
-      this.lastStudioChapterAutoCloseBySession.set(sessionId, Date.now());
+      const hadTaskBoundary = this.pendingStudioTaskBoundaryBySession.delete(sessionId);
+      const prevAutoCloseAt = this.lastStudioChapterAutoCloseBySession.get(sessionId);
+      const stampedAt = Date.now();
+      this.lastStudioChapterAutoCloseBySession.set(sessionId, stampedAt);
       if (this.lastStudioChapterAutoCloseBySession.size > 256) {
         for (const [key, at] of [...this.lastStudioChapterAutoCloseBySession]) {
           if (Date.now() - at >= 24 * 60 * 60 * 1000) this.lastStudioChapterAutoCloseBySession.delete(key);
@@ -11080,7 +11179,31 @@ export class CoworkRunner extends EventEmitter {
         chapterMessageCount,
       });
       void this.closeSessionChapter(sessionId, { closeReason: decision.reason })
+        .then((res) => {
+          if (!res.success) {
+            if (hadTaskBoundary) {
+              this.pendingStudioTaskBoundaryBySession.add(sessionId);
+            }
+            if (this.lastStudioChapterAutoCloseBySession.get(sessionId) === stampedAt) {
+              if (prevAutoCloseAt != null) {
+                this.lastStudioChapterAutoCloseBySession.set(sessionId, prevAutoCloseAt);
+              } else {
+                this.lastStudioChapterAutoCloseBySession.delete(sessionId);
+              }
+            }
+          }
+        })
         .catch((error) => {
+          if (hadTaskBoundary) {
+            this.pendingStudioTaskBoundaryBySession.add(sessionId);
+          }
+          if (this.lastStudioChapterAutoCloseBySession.get(sessionId) === stampedAt) {
+            if (prevAutoCloseAt != null) {
+              this.lastStudioChapterAutoCloseBySession.set(sessionId, prevAutoCloseAt);
+            } else {
+              this.lastStudioChapterAutoCloseBySession.delete(sessionId);
+            }
+          }
           coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Auto chapter close failed', {
             sessionId,
             reason: decision.reason,
@@ -11117,7 +11240,12 @@ export class CoworkRunner extends EventEmitter {
     title?: string;
     compaction?: 'done' | 'nothing-to-compact' | 'failed';
   }> {
-    const closeReason = options.closeReason === 'task_boundary' || options.closeReason === 'budget' ? options.closeReason : 'manual';
+    const closeReason =
+      options.closeReason === 'task_boundary'
+      || options.closeReason === 'budget'
+      || options.closeReason === 'compaction'
+        ? options.closeReason
+        : 'manual';
     const session = this.store.getSessionWithoutMessages(sessionId);
     if (!session) {
       return { success: false, error: 'Session not found.' };
@@ -11178,11 +11306,14 @@ export class CoworkRunner extends EventEmitter {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      const kernelAlreadyCompacted = this.pendingStudioKernelCompactionBySession.delete(sessionId);
+      const usageBeforeClose = this.getRealContextUsage(sessionId);
       const closed = this.store.closeStudioChapter(sessionId, {
         closeReason,
         title: card.title,
         summaryMarkdown: card.summaryMarkdown,
         contentJson: studioChapterCardToJson(card),
+        tokenWatermark: usageBeforeClose?.isRealUsage ? usageBeforeClose.usedTokens : null,
         llmId: cardSource === 'llm' ? (cardModelId ?? null) : null,
       });
       if (!closed) {
@@ -11193,11 +11324,21 @@ export class CoworkRunner extends EventEmitter {
       const openLoopsBit = card.openLoops.length > 0
         ? tApp(`未了事项 ${card.openLoops.length} 项已记入章节卡,可用 conversation_recall 找回。`, `${card.openLoops.length} open loop(s) recorded on the chapter card — conversation_recall finds them.`)
         : '';
+      const closeReasonZh =
+        closeReason === 'manual' ? '手动'
+          : closeReason === 'task_boundary' ? '任务交付'
+            : closeReason === 'compaction' ? '自动压缩同步'
+              : '上下文预算';
+      const closeReasonEn =
+        closeReason === 'manual' ? 'manual'
+          : closeReason === 'task_boundary' ? 'task delivered'
+            : closeReason === 'compaction' ? 'auto-compaction sync'
+              : 'context budget';
       this.addSystemMessage(
         sessionId,
         tApp(
-          `第 ${closed.chapterIndex} 章「${closed.title || '未命名'}」已收拢(${closeReason === 'manual' ? '手动' : closeReason === 'task_boundary' ? '任务交付' : '上下文预算'}):上下文已从章节卡与最近对话继续,更早内容可随时召回。${openLoopsBit}`,
-          `Chapter #${closed.chapterIndex} "${closed.title || 'Untitled'}" closed (${closeReason === 'manual' ? 'manual' : closeReason === 'task_boundary' ? 'task delivered' : 'context budget'}): the conversation now continues from the chapter card and the most recent turns; earlier content is recallable at any time. ${openLoopsBit}`,
+          `第 ${closed.chapterIndex} 章「${closed.title || '未命名'}」已收拢(${closeReasonZh}):上下文已从章节卡与最近对话继续,更早内容可随时召回。${openLoopsBit}`,
+          `Chapter #${closed.chapterIndex} "${closed.title || 'Untitled'}" closed (${closeReasonEn}): the conversation now continues from the chapter card and the most recent turns; earlier content is recallable at any time. ${openLoopsBit}`,
         ),
         {
           sessionChapterDivider: {
@@ -11208,20 +11349,27 @@ export class CoworkRunner extends EventEmitter {
           },
         },
       );
-      // Reset the working context. A compaction failure does NOT undo the
+      // Reset the working context. If DSH kernel ALREADY auto-compacted this
+      // session, skip firing a redundant second compaction while still ensuring
+      // volatile dedup state is cleared. A compaction failure does NOT undo the
       // chapter close — the card is durable and the next budget/manual close
       // can retry; surface the failure to the caller.
       let compaction: 'done' | 'nothing-to-compact' | 'failed' = 'failed';
       let compactionError: string | undefined;
-      try {
-        const compactResult = await this.requestManualCompaction(sessionId);
-        if (compactResult.success) {
-          compaction = 'done';
-        } else {
-          compactionError = compactResult.error;
+      if (kernelAlreadyCompacted) {
+        this.volatileDedupBySessionId.delete(sessionId);
+        compaction = 'done';
+      } else {
+        try {
+          const compactResult = await this.requestManualCompaction(sessionId);
+          if (compactResult.success) {
+            compaction = 'done';
+          } else {
+            compactionError = compactResult.error;
+          }
+        } catch (error) {
+          compactionError = error instanceof Error ? error.message : String(error);
         }
-      } catch (error) {
-        compactionError = error instanceof Error ? error.message : String(error);
       }
       // Open the next chapter so the index block and future closes track it.
       this.store.ensureActiveStudioChapter(sessionId, session.metabotId ?? null);
@@ -11717,6 +11865,16 @@ export class CoworkRunner extends EventEmitter {
             evidence: toolInput.evidence,
             note: typeof toolInput.note === 'string' ? toolInput.note : null,
           });
+          if (accepted.taskAutoCompleted) {
+            const boundarySessionId =
+              accepted.task?.longtermReportSessionId
+              || accepted.task?.sourceSessionId
+              || sessionId;
+            this.noteStudioTaskBoundary(
+              boundarySessionId,
+              accepted.task?.longtermTaskId ?? accepted.task?.id,
+            );
+          }
           return { success: true, text: JSON.stringify({ ok: true, ...accepted }) };
         } catch (error) {
           const code = typeof (error as { code?: unknown } | null)?.code === 'string'
@@ -12928,6 +13086,8 @@ export class CoworkRunner extends EventEmitter {
         browserAutomationProvider: (coworkSessionId) => this.browserAutomationProvider?.(coworkSessionId),
         computerUseProvider: (coworkSessionId) => this.computerUseProvider?.(coworkSessionId) === true,
         onIdleSessionMessage: (coworkSessionId, message) => {
+          const idleMeta = (message as { metadata?: { compaction?: unknown; isError?: unknown } } | null)?.metadata;
+          this.noteDshCompactionMessage(coworkSessionId, idleMeta, this.activeSessions.get(coworkSessionId));
           const stored = this.store.addMessage(coworkSessionId, message as Omit<CoworkMessage, 'id' | 'timestamp'>);
           this.emit('message', coworkSessionId, stored);
           return stored.id;
@@ -14208,7 +14368,7 @@ export class CoworkRunner extends EventEmitter {
             // compaction-deadlock incident).
             const messageMeta = (message as { metadata?: Record<string, unknown> } | null)?.metadata;
             if (messageMeta?.compaction === true) {
-              if (messageMeta?.isError === true) {
+              if (this.noteDshCompactionMessage(sessionId, messageMeta, activeSession)) {
                 compactionFailedThisTurn = true;
               } else {
                 // Auto-compaction replaced the shadowed history span in-place
