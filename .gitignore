@@ -1186,6 +1186,7 @@ blob-report/
 !tests/studioChapterDream.test.mjs
 !tests/studioChapterDividerUi.test.ts
 !tests/studioSlice3TaskRadarInbox.test.mjs
+!tests/studioSlice4FocusMilestoneTone.test.mjs
 !tests/studioExperimentalAutomationDemote.test.ts
 !tests/dshSessionRetention.test.ts
 !tests/chainWriteAttribution.test.mjs

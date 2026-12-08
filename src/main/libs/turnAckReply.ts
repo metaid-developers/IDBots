@@ -67,6 +67,106 @@ export function isGenericGreetingAckReply(reply: string): boolean {
 }
 
 /**
+ * Pure closing / appreciation / casual reaction phrases in an already-warm
+ * conversation where a pre-turn ack bubble + main reply would double-echo.
+ */
+const PURE_CLOSING_OR_REACTION_ATOM =
+  '(?:谢谢(?:你|啦|哈|呀|老板)?|多谢(?:啦|哈|呀)?|感谢|辛苦(?:了|啦|你了)?|太棒了|真棒|棒极了|赞|点赞|牛|给力|不错|挺好(?:的)?|很好|蛮好|好(?:的|嘞|呀)?|行(?:的)?|可以|明白了?|知道了|了解|收到|没问题|妥了|搞定|拜拜|再见|回见|先这样|晚安|ok(?:ay)?|thanks?(?:\\s+a\\s+lot|\\s+so\\s+much)?|thank\\s+you(?:\\s+so\\s+much)?|thx|ty|awesome|great(?:\\s+job|\\s+work)?|nice(?:\\s+work)?|perfect|cool|got\\s+it|understood|makes\\s+sense|sounds\\s+good|all\\s+good|bye|goodbye|see\\s+ya|good\\s+night)';
+
+const PURE_CLOSING_OR_REACTION_RE = new RegExp(
+  `^${PURE_CLOSING_OR_REACTION_ATOM}(?:[\\s,，.。!！?？~～、]+${PURE_CLOSING_OR_REACTION_ATOM})?(?:[\\s,，.。!！?？~～呀啊哦啦呢嘛哈]*)$`,
+  'i',
+);
+
+/**
+ * Explicit brand-new task cues that override active-briefing ack suppression
+ * when the owner pivots to a long, unrelated multi-step assignment.
+ */
+const EXPLICIT_NEW_TASK_PIVOT_RE =
+  /(?:另外(?:帮我|再|新开|立项)|顺便再帮我(?:查|写|做|调研|开发|生成)|先放一边.*?(?:帮我|去)|新开一个任务|重新立项|start\s+a\s+new\s+task|separately,?\s+(?:please\s+)?(?:research|build|write|create))/i;
+
+/**
+ * Contextual option-selection, deictic refinement, or live-worker steering
+ * follow-ups in an ongoing Studio/owner conversation. Because the fast ack LLM
+ * sees ONLY the current user line (no message history, no focus anchor, no
+ * active briefing), emitting a pre-turn ack on these turns produces hollow
+ * parroting or wrong-topic guesses.
+ */
+const CONTEXTUAL_OPTION_OR_RULING_RE =
+  /^(?:(?:我|那就|那|直接|先)?(?:选|用|走|要|采纳|定|就用|就选|还是选|还是用|改成选|按)\s*)?(?:方案\s*[A-Da-d1-9]|选项\s*[A-Da-d1-9]|第\s*[一二三四五六1-6]\s*(?:个|版|张|条|套|稿|项)|[A-Da-d]\s*(?:方案|版|选项)|推荐(?:的)?(?:那个|那版|方案|选项)|option\s*[a-d1-9]|plan\s*[a-d1-9]|the\s+(?:first|second|third|recommended)\s+(?:one|option|draft|version))(?:$|[\s,，.。!！?？:：;；—-])/i;
+
+const DEICTIC_FOLLOWUP_ANCHOR_RE =
+  /(?:刚才(?:那|这|说|提|发|跑|做)|上面(?:那|这|的)|前面(?:那|这|说)|上一(?:个|版|条|张|篇|轮)|那张图|那幅图|那个表|那篇(?:文章|文稿|稿子)?|这版|这一版|这个方案|第一版|第二版|第三版|第一个|第二个|第三个|按你说的|照你说的|按推荐|暂不上链|先不上链|只留文稿|先不发|先别发|把(?:它|标题|副标题|字号|配色|背景|按钮|封面|结尾|开头|第三列|第二列))/i;
+
+const LOCAL_REFINEMENT_STEERING_START_RE =
+  /^(?:改成|换成|调成|调整成|精简一下|再短一点|改短一点|调大一点|调小一点|调亮一点|调暗一点|字号|标题改|副标题改|配色改|背景改|顺便把|顺便加|再加一(?:个|条|列|段)|删掉(?:刚才|上面|第)|去掉(?:刚才|上面|副标题)|先暂停|暂停一下)(?:[\s\S]{0,44})$/i;
+
+const ACTIVE_WORKER_PROGRESS_CHECKIN_RE =
+  /(?:到哪一步|跑完没|做完没|出结果没|怎么样了|好了没|好了吗|还要多久|卡住没|进展如何|搞定没|status\s+update|how\s+is\s+it\s+going|is\s+it\s+done\s+yet)/i;
+
+export interface ContextualTurnAckSuppressionInput {
+  userText: string;
+  hasAssistantHistory: boolean;
+  isAssistantOwnerChat?: boolean;
+  hasPresentingBriefing?: boolean;
+  hasActiveWorkers?: boolean;
+}
+
+/**
+ * Determines whether the pre-turn LLM `turnAckReply` bubble should be skipped
+ * so TwinBot's main turn answers directly in a single natural message without
+ * double-acknowledgment stutter or contextless hallucination.
+ *
+ * Preserves Turn-1 cold-start greetings (`!hasAssistantHistory`) and genuine
+ * substantive new requests so multi-step turns still receive fast acks.
+ */
+export function shouldSuppressContextualTurnAck(
+  input: ContextualTurnAckSuppressionInput,
+): boolean {
+  const trimmed = (input.userText ?? '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return true;
+
+  // 1. Active Studio Decision or Proactive Follow-Up briefing on screen:
+  //    concise replies are answering TwinBot's open question/options directly.
+  if (
+    input.hasPresentingBriefing
+    && trimmed.length <= 120
+    && !EXPLICIT_NEW_TASK_PIVOT_RE.test(trimmed)
+  ) {
+    return true;
+  }
+
+  if (!input.hasAssistantHistory) {
+    return false;
+  }
+
+  // 2. Ongoing conversation: pure thanks, closings, reactions, or mid-thread
+  //    greetings resolve in ~1s on a warm session and should never double-echo.
+  if (trimmed.length <= 32) {
+    if (PURE_CLOSING_OR_REACTION_RE.test(trimmed) || isGreetingUserInput(trimmed)) {
+      return true;
+    }
+  }
+
+  // 3. Ongoing Studio / Assistant owner chat: option rulings, deictic edits,
+  //    and live-worker progress check-ins depend on context the ack LLM lacks.
+  if (input.isAssistantOwnerChat && trimmed.length <= 56) {
+    if (
+      CONTEXTUAL_OPTION_OR_RULING_RE.test(trimmed)
+      || DEICTIC_FOLLOWUP_ANCHOR_RE.test(trimmed)
+      || LOCAL_REFINEMENT_STEERING_START_RE.test(trimmed)
+    ) {
+      return true;
+    }
+    if (input.hasActiveWorkers && trimmed.length <= 44 && ACTIVE_WORKER_PROGRESS_CHECKIN_RE.test(trimmed)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Meta-analysis markers betraying reasoning-style output ABOUT the message
  * instead of an acknowledgment addressed to the user. On 2026-10-23 an
  * always-thinking GLM-5.3 ack burned its budget on hidden reasoning; the
@@ -579,6 +679,8 @@ export interface StudioWaitReassuranceWorkerContext {
   workerName: string;
   title?: string | null;
   progressNote?: string | null;
+  subtaskProgress?: string | null;
+  anomalyNote?: string | null;
 }
 
 export interface StudioWaitReassuranceInput {
@@ -590,6 +692,10 @@ export interface StudioWaitReassuranceInput {
   priorMessages?: string[];
   recentConversationContext?: string;
   includeParallelHint?: boolean;
+  /** 'milestone' when triggered by a concrete Worker checkpoint/step/anomaly; 'reassurance' for quiet timer fallback. */
+  reason?: 'milestone' | 'reassurance';
+  /** Concrete checkpoint, subtask advance, or anomaly description when `reason === 'milestone'`. */
+  milestoneSummary?: string | null;
 }
 
 const STUDIO_WAIT_PRIOR_MAX = 4;
@@ -612,10 +718,17 @@ export function buildStudioWaitReassuranceMessages(
     ? workers.slice(0, 4).map((w, idx) => {
         const name = oneLineClip(w.workerName || 'Worker', 40);
         const title = w.title ? ` — task "${oneLineClip(w.title, 60)}"` : '';
+        const subtask = w.subtaskProgress ? ` | steps: ${oneLineClip(w.subtaskProgress, 70)}` : '';
         const note = w.progressNote ? ` | latest checkpoint: "${oneLineClip(w.progressNote, 80)}"` : '';
-        return `${idx + 1}. ${name}${title}${note}`;
+        const anomaly = w.anomalyNote ? ` | note: "${oneLineClip(w.anomalyNote, 80)}"` : '';
+        return `${idx + 1}. ${name}${title}${subtask}${note}${anomaly}`;
       })
     : ['1. Worker — task in progress'];
+
+  const isMilestone = input.reason === 'milestone' && Boolean((input.milestoneSummary ?? '').trim());
+  const milestoneLine = isMilestone
+    ? `Trigger (live milestone checkpoint): ${oneLineClip(input.milestoneSummary ?? '', 180)}`
+    : '';
 
   const phaseLine = input.phase === 'verifying'
     ? 'Current phase: the worker has returned its output and you (TwinBot) are verifying deliverables and preparing the owner report in the back office.'
@@ -647,19 +760,30 @@ export function buildStudioWaitReassuranceMessages(
   return [
     {
       role: 'system',
-      content: [
-        'You are TwinBot, the owner\'s Chief of Staff in Studio mode. The owner has been waiting for background worker execution or back-office verification to finish.',
-        'Write 1 to 2 natural, conversational sentences in your own voice to reassure the owner that work is progressing normally and has not stalled.',
-        '- NEVER use canned status templates (for example, never output stock patterns like "⏳ ... 仍在后台处理…" or repetitive boilerplate). Sound like a capable human chief of staff giving a quick, genuine update in chat.',
-        `- Mention the real elapsed wait time plainly (~${waitedMinutes} minute(s) so far), name the worker(s) / current stage (still executing vs. returned & verifying), and cite the latest checkpoint if one is provided.`,
-        `- ${parallelDirective}`,
-        `- Language: ${targetLang}. Length: 1-2 short sentences, under 140 characters (CJK) or 45 words (English).`,
-        '- Hard prohibitions: NO markdown, NO bullet lists, NO surrounding quotes, NO emoji, NO ETAs or deadlines, and NO words promising it is almost finished ("soon", "shortly", "almost done", "马上好", "很快", "快好了", "稍等就好"). Output ONLY the finished message text — never reasoning or meta-commentary.',
-      ].join('\n'),
+      content: isMilestone
+        ? [
+            'You are TwinBot, the owner\'s Chief of Staff in Studio mode. A background worker just hit a concrete milestone checkpoint (or partial step completion / snag) while background execution continues.',
+            'Write 1 to 2 crisp, natural sentences in your own voice reporting this concrete milestone directly to the owner and stating what continues next.',
+            '- Lead straight with the concrete milestone from `Trigger (live milestone checkpoint)` — skip generic "still waiting / still processing" filler and never use canned status templates.',
+            '- Sound like a sharp human chief of staff giving a factual, grounded live heads-up.',
+            `- ${parallelDirective}`,
+            `- Language: ${targetLang}. Length: 1-2 short sentences, under 140 characters (CJK) or 45 words (English).`,
+            '- Hard prohibitions: NO markdown, NO bullet lists, NO surrounding quotes, NO emoji, NO ETAs or deadlines, and NO words promising it is almost finished ("soon", "shortly", "almost done", "马上好", "很快", "快好了", "稍等就好"). Output ONLY the finished message text — never reasoning or meta-commentary.',
+          ].join('\n')
+        : [
+            'You are TwinBot, the owner\'s Chief of Staff in Studio mode. The owner has been waiting for background worker execution or back-office verification to finish.',
+            'Write 1 to 2 natural, conversational sentences in your own voice to reassure the owner that work is progressing normally and has not stalled.',
+            '- NEVER use canned status templates (for example, never output stock patterns like "⏳ ... 仍在后台处理…" or repetitive boilerplate). Sound like a capable human chief of staff giving a quick, genuine update in chat.',
+            `- Mention the real elapsed wait time plainly (~${waitedMinutes} minute(s) so far), name the worker(s) / current stage (still executing vs. returned & verifying), and cite the latest checkpoint if one is provided.`,
+            `- ${parallelDirective}`,
+            `- Language: ${targetLang}. Length: 1-2 short sentences, under 140 characters (CJK) or 45 words (English).`,
+            '- Hard prohibitions: NO markdown, NO bullet lists, NO surrounding quotes, NO emoji, NO ETAs or deadlines, and NO words promising it is almost finished ("soon", "shortly", "almost done", "马上好", "很快", "快好了", "稍等就好"). Output ONLY the finished message text — never reasoning or meta-commentary.',
+          ].join('\n'),
     },
     {
       role: 'user',
       content: [
+        milestoneLine,
         `Total continuous elapsed wait: ~${waitedMinutes} minute(s)`,
         phaseLine,
         'Active worker(s):',

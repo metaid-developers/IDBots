@@ -136,7 +136,7 @@ function analyzeSession(sessionDir, { sinceMs }) {
     'recent_daily_summaries', 'knowledge', 'procedures', 'local_worker_impressions',
     'team_culture', 'knowledge_bases', 'browser_context', 'browser_guide',
     'active_tasks', 'task_intents', 'studio_continuity_brief', 'twin_pending_todos',
-    'studio_active_workers', 'active_studio_briefing', 'active_followup_briefing', 'studio_inbox', 'studio_queue_awareness',
+    'conversation_focus_anchor', 'studio_active_workers', 'active_studio_briefing', 'active_followup_briefing', 'studio_inbox', 'studio_queue_awareness',
     'session_chapters', 'goal', 'remote_services', 'skills', 'channel_capabilities',
     'available_skills',
   ];

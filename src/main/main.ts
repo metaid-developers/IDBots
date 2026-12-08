@@ -9847,6 +9847,13 @@ const getCoworkRunner = () => {
       },
       getStudioVolatileContextPrompt: (sid) =>
         getStudioChiefOfStaffService().buildVolatileTurnContext(sid),
+      getStudioTurnFocusSignals: (sid) => {
+        const cos = getStudioChiefOfStaffService();
+        return {
+          hasPresentingBriefing: cos.hasPresentingBriefingForSession(sid),
+          hasActiveWorkers: cos.hasActiveBackgroundWorkersForSession(sid),
+        };
+      },
       getActiveTasksRadarPrompt: (sid) => {
         const session = getCoworkStore().getSession(sid);
         if (!session || session.sessionType === 'a2a') return '';
@@ -14048,6 +14055,20 @@ const getStudioChiefOfStaffService = () => {
       getTaskProgressNote: (ltTaskId) => {
         if (!ltTaskId) return null;
         return getLongTermTaskStore().getTask(ltTaskId)?.currentProgressNote ?? null;
+      },
+      getTaskMilestoneSnapshot: (ltTaskId) => {
+        if (!ltTaskId) return null;
+        const task = getLongTermTaskStore().getTask(ltTaskId);
+        if (!task) return null;
+        return {
+          progressNote: task.currentProgressNote ?? null,
+          completedSubtasks: task.progress?.accepted ?? 0,
+          totalSubtasks: task.progress?.total ?? 0,
+          currentSubtaskId: task.currentSubtaskId ?? null,
+          currentSubtaskTitle: task.currentSubtaskTitle ?? null,
+          currentSubtaskStatus: task.currentSubtaskStatus ?? null,
+          waitNote: task.currentWaitNote ?? null,
+        };
       },
       generateWaitingReassurance: (input) => generateStudioWaitReassurance(input),
       projectShowcaseHtml: async (input) => {
