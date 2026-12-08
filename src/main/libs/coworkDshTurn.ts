@@ -607,6 +607,42 @@ interface DshRuntimeSlot {
   lastUsedAt: number
 }
 
+/**
+ * Deterministic fingerprint of the prompt sections and host tools registered on
+ * a DSH in-memory agent. DSH registers both ONLY at agent creation (a re-ensure
+ * on an existing live agent only re-binds the model/effort route), so any
+ * change to `sections` (e.g. hiring/editing a local Worker in Studio, updating
+ * bot persona, toggling `/goal`) or `hostTools` requires disposing and
+ * recreating the in-memory agent from its intact JSONL session file.
+ */
+export function computeDshAgentSurfaceSignature(input: {
+  sections?: ReadonlyArray<{
+    name: string
+    order?: number
+    text: string
+    interpolate?: boolean
+  }>
+  hostTools?: ReadonlyArray<{
+    name: string
+    description?: string
+    parameters?: unknown
+  }>
+}): string {
+  return JSON.stringify({
+    sections: (input.sections ?? []).map((section) => ({
+      name: section.name,
+      order: section.order ?? 0,
+      text: section.text,
+      interpolate: section.interpolate !== false,
+    })),
+    hostTools: (input.hostTools ?? []).map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    })),
+  })
+}
+
 export class DshTurnHub {
   /** One runtime process per provider key + automation combo (a bot opted
    *  into browser/desktop automation never shares a process with bots that
@@ -648,6 +684,10 @@ export class DshTurnHub {
    *  process that owns the agent. */
   private kernelByDsh = new Map<string, DshKernel>()
   private hostToolSurfaceByDsh = new Map<string, string>()
+  /** Per-DSH-session serialization for ensureSessionWithHostTools so a
+   *  fire-and-forget prewarmTurnAgent and runTurn never race disposeSessionOnSlot
+   *  when prompt sections or hostTools change. */
+  private ensureChainsByDsh = new Map<string, Promise<void>>()
   /** Approval / ask ids belong to the kernel that raised them. */
   private askKernelById = new Map<string, DshKernel>()
   private reapTimer: ReturnType<typeof setTimeout> | null = null
@@ -854,6 +894,7 @@ export class DshTurnHub {
     const holder = this.kernelByDsh.get(input.dshSessionId)
     if (holder && holder !== kernel && holder.running) {
       await holder.disposeSession(input.dshSessionId).catch(() => undefined)
+      this.hostToolSurfaceByDsh.delete(input.dshSessionId)
     }
     this.kernelByDsh.set(input.dshSessionId, kernel)
     const ensured = await this.ensureSessionWithHostTools(kernel, nextKey, {
@@ -958,6 +999,7 @@ export class DshTurnHub {
     const holder = this.kernelByDsh.get(input.dshSessionId)
     if (holder && holder !== kernel && holder.running) {
       await holder.disposeSession(input.dshSessionId).catch(() => undefined)
+      this.hostToolSurfaceByDsh.delete(input.dshSessionId)
     }
     this.kernelByDsh.set(input.dshSessionId, kernel)
     const controller = new DshTurnController(input)
@@ -1552,6 +1594,7 @@ export class DshTurnHub {
     this.runtimeKeyByDsh.clear()
     this.kernelByDsh.clear()
     this.hostToolSurfaceByDsh.clear()
+    this.ensureChainsByDsh.clear()
     this.askKernelById.clear()
   }
 
@@ -1592,20 +1635,40 @@ export class DshTurnHub {
     runtimeKey: string,
     input: Parameters<DshKernel['ensureSession']>[0],
   ): Promise<{ resumed: boolean }> {
-    const signature = JSON.stringify((input.hostTools ?? []).map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    })))
-    const previous = this.hostToolSurfaceByDsh.get(input.sessionId)
-    // The runtime registers host tools only at agent creation. Recreate just
-    // the agent when that surface changes; the session JSONL stays intact.
-    if (previous !== undefined && previous !== signature) {
-      await this.disposeSessionOnSlot(runtimeKey, input.sessionId, { throwOnError: true })
+    for (;;) {
+      const prior = this.ensureChainsByDsh.get(input.sessionId)
+      if (prior === undefined) break
+      await prior
+      if (this.closed) throw new DshShutdownError()
     }
-    const ensured = await kernel.ensureSession(input)
-    this.hostToolSurfaceByDsh.set(input.sessionId, signature)
-    return ensured
+    let releaseEnsure!: () => void
+    const mine = new Promise<void>((resolve) => { releaseEnsure = resolve })
+    this.ensureChainsByDsh.set(input.sessionId, mine)
+    try {
+      const signature = computeDshAgentSurfaceSignature(input)
+      const previous = this.hostToolSurfaceByDsh.get(input.sessionId)
+      // The runtime registers prompt sections AND host tools only at agent
+      // creation (a re-ensure on an existing live agent only re-binds the
+      // model/effort route). Recreate just the in-memory agent when either
+      // surface changes (e.g. hiring/editing a local Worker in Studio,
+      // updating bot persona, toggling /goal, or changing host tools); the
+      // session JSONL stays intact on disk.
+      if (previous !== undefined && previous !== signature) {
+        this.opts.log?.('info', 'dshTurnHub.agentSurfaceChanged', {
+          dshSessionId: input.sessionId,
+          runtime: runtimeKey,
+        })
+        await this.disposeSessionOnSlot(runtimeKey, input.sessionId, { throwOnError: true })
+      }
+      const ensured = await kernel.ensureSession(input)
+      this.hostToolSurfaceByDsh.set(input.sessionId, signature)
+      return ensured
+    } finally {
+      if (this.ensureChainsByDsh.get(input.sessionId) === mine) {
+        this.ensureChainsByDsh.delete(input.sessionId)
+      }
+      releaseEnsure()
+    }
   }
 
   private async disposeSessionOnSlot(
@@ -1616,13 +1679,17 @@ export class DshTurnHub {
     // The agent may live on a drained kernel of this slot rather than on the
     // current one — dispose where it actually is (no-op elsewhere).
     const kernel = this.kernelForDsh(dshSessionId)
-    if (!kernel) return
+    if (!kernel) {
+      this.hostToolSurfaceByDsh.delete(dshSessionId)
+      return
+    }
     this.opts.log?.('info', 'dshTurnHub.disposeSession', {
       dshSessionId,
       runtime: runtimeKey,
     })
     try {
       await kernel.disposeSession(dshSessionId)
+      this.hostToolSurfaceByDsh.delete(dshSessionId)
     } catch (error) {
       this.opts.log?.('warn', 'dshTurnHub.disposeSession failed', {
         dshSessionId,
@@ -1681,11 +1748,15 @@ export class DshTurnHub {
       for (const kernel of slot.drainingKernels) await kernel.close().catch(() => undefined)
       this.slots.delete(key)
       for (const [dshId, mapped] of [...this.runtimeKeyByDsh]) {
-        if (mapped === key) this.runtimeKeyByDsh.delete(dshId)
+        if (mapped === key) {
+          this.runtimeKeyByDsh.delete(dshId)
+          this.hostToolSurfaceByDsh.delete(dshId)
+        }
       }
       for (const [dshId, holder] of [...this.kernelByDsh]) {
         if (holder === slot.kernel || slot.drainingKernels.includes(holder)) {
           this.kernelByDsh.delete(dshId)
+          this.hostToolSurfaceByDsh.delete(dshId)
         }
       }
     }
@@ -1775,7 +1846,10 @@ export class DshTurnHub {
       }
       void kernel.close().then(() => undefined, () => undefined)
       for (const [dshId, holder] of this.kernelByDsh) {
-        if (holder === kernel) this.kernelByDsh.delete(dshId)
+        if (holder === kernel) {
+          this.kernelByDsh.delete(dshId)
+          this.hostToolSurfaceByDsh.delete(dshId)
+        }
       }
       this.opts.log?.('info', 'dshTurnHub.drainedRuntimeClosed', {
         runtime: key,
