@@ -140,6 +140,8 @@ export interface TwinOrchestrationServiceDeps {
   getFocusedTaskForSession?: (sessionId: string) => string | null;
   /** Task id whose owner decision/acceptance was just resolved in this Studio turn (auto-parents rework/companion delegations). */
   getRecentDecisionTaskForSession?: (sessionId: string) => string | null;
+  /** Fired when a Studio session dispatches a Worker delegation (releases requirement-shaping hold and focuses the task). */
+  onStudioWorkerDispatched?: (sessionId: string, longtermTaskId: string | null) => void;
   runWorkerTurn?: (params: RunOrchestratorSkillTurnParams) => Promise<string>;
   /**
    * Round-4 r6: worker-completion notification to the Twin. Defaults to the
@@ -1305,6 +1307,13 @@ export class TwinOrchestrationService {
         role: isStudioSession ? 'origin' : 'discussion',
         ...(isStudioSession ? { channel: 'studio' as const } : {}),
       });
+    }
+    if (isStudioSession) {
+      try {
+        this.deps.onStudioWorkerDispatched?.(sourceSessionId, longtermContext?.taskId ?? null);
+      } catch {
+        // non-fatal presence update
+      }
     }
     // 清单 #12: a retry supersedes this step's earlier failed attempt — mark
     // its worker session so the UI shows "already retried" instead of a bare

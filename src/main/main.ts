@@ -175,6 +175,7 @@ import {
   STUDIO_CHIEF_OF_STAFF_INTERVAL_MS,
   classifyStudioDecisionResolutionIntent,
 } from './services/studioChiefOfStaffService';
+import { DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS } from './services/studioPresenceState';
 import { MetabotStore } from './metabotStore';
 import { ServiceOrderStore, type ServiceOrderRecord } from './serviceOrderStore';
 import { MetaIDExperienceStore } from './metaidExperienceStore';
@@ -4924,6 +4925,19 @@ function getSellerAutoFulfillDaemon(): SellerAutoFulfillDaemon {
           } catch (err) {
             console.warn('[SellerAutoFulfill/FT] recordNotification failed:', err);
           }
+          try {
+            getProactiveWorldPerceptionService().observeCommerceEvent({
+              eventId: notif.eventId,
+              kind: notif.type,
+              localMetabotId: notif.metabotId,
+              sessionId: notif.sessionId,
+              title: notif.title,
+              summary: notif.body,
+              isFailure: notif.priority === 'high' || /fail|error|insufficient|unavailable/i.test(notif.type),
+            });
+          } catch (err) {
+            console.warn('[SellerAutoFulfill/FT] world-perception observe failed:', err);
+          }
         },
         onFtEscrowPassiveSold: (payload) =>
           pushPassiveFtSellCardToCowork({
@@ -5008,6 +5022,16 @@ function getSellerAutoFulfillDaemon(): SellerAutoFulfillDaemon {
                     },
                   });
                   emitCoworkStreamMessage(targetSession.id, msg);
+                  getProactiveWorldPerceptionService().observeCommerceEvent({
+                    eventId: `goods-sold:${payload.orderId || payload.deliveryTxId || soldPinId}`,
+                    kind: 'goods.auto_sold',
+                    localMetabotId: sellerBotId,
+                    sessionId: targetSession.id,
+                    title: itemSnap?.name
+                      ? `数字商品「${itemSnap.name}」自动成交`
+                      : 'MRC-721 数字商品自动成交',
+                    summary: summaryLine,
+                  });
                 } catch (postErr) {
                   console.warn('[SellerAutoFulfill] failed to post F1 sold card to cowork session:', postErr);
                 }
@@ -5106,6 +5130,19 @@ function getTokenOrderWatcher(): TokenOrderWatcher {
           } catch (err) {
             console.warn('[TokenOrderWatcher] recordNotification failed:', err);
           }
+          try {
+            getProactiveWorldPerceptionService().observeCommerceEvent({
+              eventId: notif.eventId,
+              kind: notif.type,
+              localMetabotId: notif.metabotId,
+              sessionId: notif.sessionId,
+              title: notif.title,
+              summary: notif.body,
+              isFailure: notif.priority === 'high' || /fail|error|insufficient|unavailable/i.test(notif.type),
+            });
+          } catch (err) {
+            console.warn('[TokenOrderWatcher] world-perception observe failed:', err);
+          }
         },
       },
     );
@@ -5168,6 +5205,19 @@ function getPayReadFulfillDaemon(): PayReadFulfillDaemon {
             getNotificationService().record(notif);
           } catch (err) {
             console.warn('[PayReadFulfill] recordNotification failed:', err);
+          }
+          try {
+            getProactiveWorldPerceptionService().observeCommerceEvent({
+              eventId: notif.eventId,
+              kind: notif.type,
+              localMetabotId: notif.metabotId,
+              sessionId: notif.sessionId,
+              title: notif.title,
+              summary: notif.body,
+              isFailure: notif.priority === 'high' || /fail|error|insufficient|unavailable/i.test(notif.type),
+            });
+          } catch (err) {
+            console.warn('[PayReadFulfill] world-perception observe failed:', err);
           }
         },
         emitToRenderer: (channel, data) => broadcastToRenderers(channel, data),
@@ -6075,6 +6125,9 @@ const startStartupMessageTier = (): void => {
     // G2 cross-machine escrow sync: ESCROW_* wire messages intercepted before
     // the reply pipeline (protocol consume, never an LLM turn).
     getEscrowA2ASyncService(),
+    (giveUpEvent) => {
+      getProactiveWorldPerceptionService().observeA2AOwedReplyGaveUp(giveUpEvent);
+    },
   );
   getSwapOrderTrackerService().startPolling();
   getSellerAutoFulfillDaemon().startPolling();
@@ -6290,6 +6343,55 @@ const startStartupMessageTier = (): void => {
       // guard the moment a turn starts or settles instead of waiting for the
       // 20s safety poll.
       if (payload?.type === 'groupTask:turnActivityChanged') recomputeSleepGuard();
+      try {
+        if (payload?.type === 'groupTask:checkpointChanged') {
+          const gtTask = getGroupTaskStore().getTaskById(payload.taskId);
+          const cp = getGroupTaskStore().getCheckpointById(payload.checkpointId);
+          getProactiveWorldPerceptionService().observeGroupTaskEvent({
+            kind: payload.status === 'open' ? 'checkpoint_open' : 'checkpoint_resolved',
+            taskId: payload.taskId,
+            taskTitle: gtTask?.title ?? null,
+            chairMetabotId: gtTask?.chairMetabotId ?? null,
+            checkpointId: payload.checkpointId,
+            checkpointTopic: cp?.topic ?? null,
+            originSessionId: gtTask?.sourceSessionId ?? null,
+          });
+        } else if (payload?.type === 'groupTask:ownerReportDelivery') {
+          const gtTask = getGroupTaskStore().getTaskById(payload.taskId);
+          if (payload.outcome === 'failed') {
+            getProactiveWorldPerceptionService().observeGroupTaskEvent({
+              kind: 'report_delivery_failed',
+              taskId: payload.taskId,
+              taskTitle: gtTask?.title ?? null,
+              chairMetabotId: gtTask?.chairMetabotId ?? null,
+              checkpointId: payload.checkpointId ?? null,
+              originSessionId: gtTask?.sourceSessionId ?? null,
+              sessionId: payload.sessionId ?? null,
+              error: payload.error ?? payload.displayError ?? null,
+            });
+          } else if (payload.kind !== 'checkpoint') {
+            getProactiveWorldPerceptionService().observeGroupTaskEvent({
+              kind: 'review_ready',
+              taskId: payload.taskId,
+              taskTitle: gtTask?.title ?? null,
+              chairMetabotId: gtTask?.chairMetabotId ?? null,
+              originSessionId: gtTask?.sourceSessionId ?? null,
+              sessionId: payload.sessionId ?? null,
+            });
+          }
+        } else if (payload?.type === 'groupTask:statusChanged' && payload.status === 'failed') {
+          const gtTask = getGroupTaskStore().getTaskById(payload.taskId);
+          getProactiveWorldPerceptionService().observeGroupTaskEvent({
+            kind: 'task_failed',
+            taskId: payload.taskId,
+            taskTitle: gtTask?.title ?? null,
+            chairMetabotId: gtTask?.chairMetabotId ?? null,
+            originSessionId: gtTask?.sourceSessionId ?? null,
+          });
+        }
+      } catch (gtPerceptionErr) {
+        console.warn('[GroupTaskDaemon] world-perception observe failed:', gtPerceptionErr);
+      }
     },
     readPinForVerification: async (pinId) => {
       try {
@@ -6893,6 +6995,13 @@ const startStartupNightlyServices = (): void => {
     },
     emitToRenderer: (channel, data) => {
       broadcastToRenderers(channel as string, data);
+    },
+    onDreamTerminal: (event) => {
+      try {
+        getProactiveWorldPerceptionService().observeDreamTerminal(event);
+      } catch (err) {
+        console.warn('[DreamService] world-perception observe failed:', err);
+      }
     },
     // Self-curriculum materialization (design 2026-10-10 §3.4): the same host
     // path as ScheduledTaskAgentControl.createTask — a one-shot 'at' task in
@@ -13283,6 +13392,10 @@ const getProactiveWorldPerceptionService = () => {
           .listMetabots()
           .some((bot) => (bot.globalmetaid ?? '').trim().toLowerCase() === normalized);
       },
+      isTwinFrontOfficeSession: (sid) =>
+        getStudioChiefOfStaffService().isTwinOwnerFrontOfficeSession(sid),
+      getMetabotName: (metabotId) =>
+        getMetabotStore().getMetabotById(metabotId)?.name ?? null,
       resolveCerebellum: () => resolveCerebellumCallContext(),
       autoSteerCleanA2AWorkerCompletion: async ({ a2aSessionId, workerName, summaryText }) => {
         const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
@@ -13355,9 +13468,17 @@ const getStudioChiefOfStaffService = () => {
         getTwinTodoStore().list({ metabotId: twinMetabotId, includeDone: false, limit: 15 }),
       hasDefiningDraftForSession: (sid) => {
         const ltStore = getLongTermTaskStore();
+        const now = Date.now();
         return ltStore
           .listBoard()
-          .cards.some((card) => card.stage === 'defining' && ltStore.getTask(card.id)?.definitionSessionId === sid);
+          .cards.some((card) => {
+            if (card.stage !== 'defining') return false;
+            const updatedAtMs = Date.parse(card.updatedAt ?? '');
+            if (Number.isFinite(updatedAtMs) && now - updatedAtMs > DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS) {
+              return false;
+            }
+            return ltStore.getTask(card.id)?.definitionSessionId === sid;
+          });
       },
       listOpenSiblingDelegations: (studioSessionId) =>
         listRawOpenStudioDelegations(studioSessionId).map((entry) => {
@@ -13469,6 +13590,13 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
   isStudioSourceSession: (sid) => getStudioChiefOfStaffService().isStudioOwnerSession(sid),
   getFocusedTaskForSession: (sid) => getStudioChiefOfStaffService().getFocusedTaskId(sid),
   getRecentDecisionTaskForSession: (sid) => getStudioChiefOfStaffService().getRecentDecisionTask(sid),
+  onStudioWorkerDispatched: (sid, ltId) => {
+    if (ltId) {
+      getStudioChiefOfStaffService().focusTask(sid, ltId);
+    } else {
+      getStudioChiefOfStaffService().presenceTracker.clearShapingHold(sid);
+    }
+  },
   onStudioWorkerTerminalState: (event) =>
     getStudioChiefOfStaffService().onStudioWorkerTerminalState(event),
   onA2AWorkerTerminalState: (event) =>
@@ -14161,6 +14289,13 @@ const getMetawebStudyService = (): MetawebStudyService => {
       // job loudly before a session is ever launched.
       isMemoryEnabled: (metabotId) =>
         getCoworkStore().getEffectiveMemoryPolicyForMetabot(metabotId).memoryEnabled,
+      onJobTerminal: (event) => {
+        try {
+          getProactiveWorldPerceptionService().observeStudyJobTerminal(event);
+        } catch (err) {
+          console.warn('[MetawebStudy] world-perception observe failed:', err);
+        }
+      },
       // One bounded background cowork session per job run, through the same
       // orchestrator bridge the Twin/Worker flow uses. The session carries the
       // bot's metabotId, so the whole inline tool surface (search_metaweb,
@@ -14353,6 +14488,21 @@ const getSurfService = (): SurfService => {
             });
           } catch (error) {
             console.warn('[Notification] Failed to record Surf terminal event:', error);
+          }
+          try {
+            const surfRun = getMetawebSurfStore().getRun(payload.runId);
+            getProactiveWorldPerceptionService().observeSurfRun({
+              runId: payload.runId,
+              metabotId: payload.metabotId,
+              metabotName: getMetabotStore().getMetabotById(payload.metabotId)?.name ?? null,
+              trigger: payload.trigger,
+              status: payload.status,
+              stats: surfRun?.stats ?? null,
+              reportMarkdown: surfRun?.reportMarkdown ?? null,
+              error: payload.error ?? surfRun?.error ?? null,
+            });
+          } catch (surfPerceptionErr) {
+            console.warn('[SurfService] world-perception observe failed:', surfPerceptionErr);
           }
         }
       },
@@ -15481,6 +15631,15 @@ const getScheduler = () => {
       getAppLanguage: () => getPersistedAppLanguage(),
       onRunTerminal: (task, run) => {
         getNotificationService().recordScheduledRun({ task, run, language: getPersistedAppLanguage() });
+        try {
+          const freshTask = getScheduledTaskStore().getTask(task.id) ?? task;
+          getProactiveWorldPerceptionService().observeScheduledRun({
+            task: freshTask,
+            run,
+          });
+        } catch (schedPerceptionErr) {
+          console.warn('[Scheduler] world-perception observe failed:', schedPerceptionErr);
+        }
       },
     });
   }

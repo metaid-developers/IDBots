@@ -996,6 +996,8 @@ blob-report/
 !tests/standingPageRefresh.test.mjs
 !tests/standingPagesTool.test.mjs
 !tests/standingPagesSettingsStatic.test.mjs
+!tests/studioPresenceWorkerDecoupling.test.mjs
+!tests/studioWorldPerceptionSlice2.test.mjs
 
 # Memory evolution #3: event-time axis (occurred vs learned)
 !tests/memoryEventTime.test.mjs

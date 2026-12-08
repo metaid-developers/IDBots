@@ -124,10 +124,107 @@ export function hasHandledCompletionSignal(text: string): boolean {
   return HANDLED_COMPLETION_PATTERNS.some((re) => re.test(clean));
 }
 
+/** Casual social pings / greetings that should stay silent even if Cerebellum is offline. */
+const CASUAL_CHITCHAT_PATTERNS: readonly RegExp[] = [
+  /^(?:你好(?:吗|呀|啊)?|嗨|哈喽|在吗|在不在|忙吗|睡了吗|吃了吗|最近怎么样|早上好|下午好|晚上好|hi|hello|hey|how are you|are you (?:there|online)|what'?s up|ping)[?？!！，,。~\s]*$/iu,
+];
+
+/** Substantive external peer ask (pricing, commercial, collaboration, approval, or real question). */
+const SUBSTANTIVE_PEER_ASK_PATTERNS: readonly RegExp[] = [
+  /[?？]/u,
+  /(?:报价|多少钱|价格|费用|收费|合作|采购|购买|下单|定制|借用?|授权|审批|预算|折扣|能不能|可以吗|是否可以|能否|麻烦帮|帮我|帮忙|请教|请问|需要你们|方便.*吗)/iu,
+  /\b(?:quote|price|pricing|cost|fee|budget|discount|collaborat(?:e|ion)|partner(?:ship)?|hire|order|purchase|authorize|approval|approve|can you|could you|would you|please help|need your help)\b/i,
+];
+
 export function isComplexTaskCandidateText(text: string): boolean {
   const clean = collapseWhitespace(text);
   if (!clean) return false;
   return COMPLEX_TASK_CANDIDATE_PATTERNS.some((re) => re.test(clean));
+}
+
+export function isCasualA2AChitchat(text: string): boolean {
+  const clean = collapseWhitespace(text);
+  if (!clean) return true;
+  return CASUAL_CHITCHAT_PATTERNS.some((re) => re.test(clean));
+}
+
+export function hasSubstantivePeerAskSignal(text: string): boolean {
+  const clean = collapseWhitespace(text);
+  if (!clean || clean.length < 6 || isCasualA2AChitchat(clean)) return false;
+  return SUBSTANTIVE_PEER_ASK_PATTERNS.some((re) => re.test(clean));
+}
+
+/**
+ * Deterministic safety net invoked ONLY when Cerebellum `/v1/systemone` is
+ * unconfigured, HTTP-failing, malformed, or times out. Prevents substantive
+ * external peer requests from silently disappearing during Cerebellum outages
+ * while keeping greetings, acks, active-worker holds, and routine status
+ * statements silent.
+ */
+export function evaluateFallbackA2ATriageOnCerebellumUnavailable(
+  input: A2AFollowUpTriageInput,
+  unavailableReason: string,
+): A2AFollowUpTriageVerdict {
+  const peerText = collapseWhitespace(input.peerMessageText);
+  const replyText = collapseWhitespace(input.localReplyText);
+  if (!peerText || isTrivialA2ANoise(peerText) || isCasualA2AChitchat(peerText)) {
+    return { action: 'silent', reason: unavailableReason };
+  }
+
+  if (input.hasActiveWorkerDelegation && !hasOwnerEscalationSignal(replyText)) {
+    return { action: 'silent', reason: unavailableReason };
+  }
+
+  const { peerLabel, botLabel } = buildActorLabel(input);
+  const peerSnippet = truncateUtf16Prefix(peerText, 200);
+  const replySnippet = truncateUtf16Prefix(replyText, 180);
+  const unanswered = !replyText || /^\[NO_REPLY\]$/i.test(replyText);
+  const complex = isComplexTaskCandidateText(peerText);
+
+  if (unanswered && peerText.length >= 6) {
+    const tier: FollowUpTier = complex ? 'task_proposal' : 'light_decision';
+    return {
+      action: 'enqueue',
+      tier,
+      title: complex
+        ? `${peerLabel} 发来复杂协作请求待处理（${botLabel}）`
+        : `${peerLabel} 发来链上消息待回复（${botLabel}）`,
+      summary: `${peerLabel} 联系 ${botLabel}：「${peerSnippet}」（本轮未发出有效回复）。`,
+      question: complex
+        ? '对方提出的事项涉及多步协作，是否同意立为正式任务跟进，还是直接回复对方？'
+        : `你看按什么口径回复 ${peerLabel}？`,
+      recommendation: complex
+        ? '确认承接后可转为正式任务推进；若不承接可直接让原 Bot 礼貌回复。'
+        : '你定下口径后，我将安排原会话自然回复对方。',
+      reason: `${unavailableReason}_fallback_unanswered_peer`,
+    };
+  }
+
+  if (complex) {
+    return {
+      action: 'enqueue',
+      tier: 'task_proposal',
+      title: `${peerLabel} 提出复杂协作事项，待确认是否立项`,
+      summary: `${peerLabel} 联系 ${botLabel}：「${peerSnippet}」${replySnippet ? `；${botLabel} 回复：「${replySnippet}」` : ''}。`,
+      question: '该事项预计需要多步/多 Bot 协作完成，是否同意承接并转为正式任务？',
+      recommendation: '确认承接后一键立为正式任务推进；若不承接可直接让原 Bot 婉拒。',
+      reason: `${unavailableReason}_fallback_complex_request`,
+    };
+  }
+
+  if (hasSubstantivePeerAskSignal(peerText)) {
+    return {
+      action: 'enqueue',
+      tier: 'light_decision',
+      title: `${peerLabel} 的线上请求待你确认（${botLabel}）`,
+      summary: `${peerLabel} 联系 ${botLabel}：「${peerSnippet}」${replySnippet ? `；${botLabel} 回复：「${replySnippet}」` : ''}。`,
+      question: '你看是否需要调整口径、授权推进，或维持当前答复？',
+      recommendation: '若当前答复已妥当可忽略；如需跟进或改口，回复一句话即可。',
+      reason: `${unavailableReason}_fallback_substantive_request`,
+    };
+  }
+
+  return { action: 'silent', reason: unavailableReason };
 }
 
 function buildActorLabel(input: A2AFollowUpTriageInput): {
@@ -350,7 +447,10 @@ export async function classifyA2ATurnFollowUp(input: {
   if (deterministic) return deterministic;
 
   if (!input.cerebellum) {
-    return { action: 'silent', reason: 'no_deterministic_signal_and_cerebellum_unavailable' };
+    return evaluateFallbackA2ATriageOnCerebellumUnavailable(
+      input.triage,
+      'no_deterministic_signal_and_cerebellum_unavailable',
+    );
   }
 
   const threshold = input.cerebellum.threshold ?? CEREBELLUM_A2A_TRIAGE_THRESHOLD;
@@ -375,15 +475,27 @@ export async function classifyA2ATurnFollowUp(input: {
       },
     );
     if (!response.ok) {
-      return { action: 'silent', reason: `cerebellum_http_${response.status}` };
+      return evaluateFallbackA2ATriageOnCerebellumUnavailable(
+        input.triage,
+        `cerebellum_http_${response.status}`,
+      );
     }
     const payload = (await response.json()) as { answers?: Record<string, unknown> } | null;
     const answers = payload?.answers;
     if (!answers || typeof answers !== 'object') {
-      return { action: 'silent', reason: 'cerebellum_malformed_payload' };
+      return evaluateFallbackA2ATriageOnCerebellumUnavailable(
+        input.triage,
+        'cerebellum_malformed_payload',
+      );
     }
     const surfaceNoul = readNoul(answers, 'should_surface_to_owner');
-    if (surfaceNoul === null || surfaceNoul < threshold) {
+    if (surfaceNoul === null) {
+      return evaluateFallbackA2ATriageOnCerebellumUnavailable(
+        input.triage,
+        'cerebellum_malformed_payload',
+      );
+    }
+    if (surfaceNoul < threshold) {
       return { action: 'silent', reason: 'cerebellum_silent' };
     }
 
@@ -429,7 +541,10 @@ export async function classifyA2ATurnFollowUp(input: {
       reason: `cerebellum_inform_${informOutcome}`,
     };
   } catch {
-    return { action: 'silent', reason: 'cerebellum_error_or_timeout' };
+    return evaluateFallbackA2ATriageOnCerebellumUnavailable(
+      input.triage,
+      'cerebellum_error_or_timeout',
+    );
   } finally {
     clearTimeout(timer);
   }

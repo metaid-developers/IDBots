@@ -189,7 +189,15 @@ export function buildProactiveFollowUpAgentTools(params: {
     {
       tier: z.enum(['inform', 'light_decision', 'task_proposal']),
       informOutcome: z.enum(['handled', 'declined', 'observed']).optional(),
-      sourceDomain: z.enum(['a2a_chat', 'worker_escalation', 'commerce', 'chain_world']).optional(),
+      sourceDomain: z.enum([
+        'a2a_chat',
+        'worker_escalation',
+        'scheduled_task',
+        'autonomous_ops',
+        'group_task',
+        'commerce',
+        'chain_world',
+      ]).optional(),
       reportingGranularity: z.enum(['immediate', 'hourly_digest', 'daily_digest']).optional(),
       canonicalKey: z.string().optional(),
       title: z.string().min(1),

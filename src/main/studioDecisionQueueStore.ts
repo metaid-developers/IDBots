@@ -481,6 +481,7 @@ export class StudioDecisionQueueStore {
     twinMetabotId: number,
     presentedSessionId: string,
     atIso: string = nowIso(),
+    options?: { onlyMatchingOriginSession?: boolean },
   ): StudioDecisionQueueItem | null {
     const targetSessionId = asString(presentedSessionId);
     const activePresenting = this.getPresenting(twinMetabotId);
@@ -494,15 +495,27 @@ export class StudioDecisionQueueStore {
       this.deferPresenting(activePresenting.id, atIso);
     }
     const nextRows = targetSessionId
-      ? this.queryAll(
-          `SELECT * FROM studio_decision_queue
-            WHERE twin_metabot_id = ? AND status = 'queued'
-            ORDER BY CASE WHEN origin_studio_session_id = ? THEN 0 ELSE 1 END ASC,
-                     priority ASC,
-                     created_at ASC
-            LIMIT 1`,
-          [twinMetabotId, targetSessionId],
-        )
+      ? options?.onlyMatchingOriginSession
+        ? this.queryAll(
+            `SELECT * FROM studio_decision_queue
+              WHERE twin_metabot_id = ?
+                AND status = 'queued'
+                AND (origin_studio_session_id IS NULL OR origin_studio_session_id = ?)
+              ORDER BY CASE WHEN origin_studio_session_id = ? THEN 0 ELSE 1 END ASC,
+                       priority ASC,
+                       created_at ASC
+              LIMIT 1`,
+            [twinMetabotId, targetSessionId, targetSessionId],
+          )
+        : this.queryAll(
+            `SELECT * FROM studio_decision_queue
+              WHERE twin_metabot_id = ? AND status = 'queued'
+              ORDER BY CASE WHEN origin_studio_session_id = ? THEN 0 ELSE 1 END ASC,
+                       priority ASC,
+                       created_at ASC
+              LIMIT 1`,
+            [twinMetabotId, targetSessionId],
+          )
       : this.queryAll(
           `SELECT * FROM studio_decision_queue
             WHERE twin_metabot_id = ? AND status = 'queued'
