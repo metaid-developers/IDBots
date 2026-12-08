@@ -579,6 +579,8 @@ export interface StudioWaitReassuranceWorkerContext {
   workerName: string;
   title?: string | null;
   progressNote?: string | null;
+  subtaskProgress?: string | null;
+  anomalyNote?: string | null;
 }
 
 export interface StudioWaitReassuranceInput {
@@ -590,6 +592,10 @@ export interface StudioWaitReassuranceInput {
   priorMessages?: string[];
   recentConversationContext?: string;
   includeParallelHint?: boolean;
+  /** 'milestone' when triggered by a concrete Worker checkpoint/step/anomaly; 'reassurance' for quiet timer fallback. */
+  reason?: 'milestone' | 'reassurance';
+  /** Concrete checkpoint, subtask advance, or anomaly description when `reason === 'milestone'`. */
+  milestoneSummary?: string | null;
 }
 
 const STUDIO_WAIT_PRIOR_MAX = 4;
@@ -612,10 +618,17 @@ export function buildStudioWaitReassuranceMessages(
     ? workers.slice(0, 4).map((w, idx) => {
         const name = oneLineClip(w.workerName || 'Worker', 40);
         const title = w.title ? ` — task "${oneLineClip(w.title, 60)}"` : '';
+        const subtask = w.subtaskProgress ? ` | steps: ${oneLineClip(w.subtaskProgress, 70)}` : '';
         const note = w.progressNote ? ` | latest checkpoint: "${oneLineClip(w.progressNote, 80)}"` : '';
-        return `${idx + 1}. ${name}${title}${note}`;
+        const anomaly = w.anomalyNote ? ` | note: "${oneLineClip(w.anomalyNote, 80)}"` : '';
+        return `${idx + 1}. ${name}${title}${subtask}${note}${anomaly}`;
       })
     : ['1. Worker — task in progress'];
+
+  const isMilestone = input.reason === 'milestone' && Boolean((input.milestoneSummary ?? '').trim());
+  const milestoneLine = isMilestone
+    ? `Trigger (live milestone checkpoint): ${oneLineClip(input.milestoneSummary ?? '', 180)}`
+    : '';
 
   const phaseLine = input.phase === 'verifying'
     ? 'Current phase: the worker has returned its output and you (TwinBot) are verifying deliverables and preparing the owner report in the back office.'
@@ -647,19 +660,30 @@ export function buildStudioWaitReassuranceMessages(
   return [
     {
       role: 'system',
-      content: [
-        'You are TwinBot, the owner\'s Chief of Staff in Studio mode. The owner has been waiting for background worker execution or back-office verification to finish.',
-        'Write 1 to 2 natural, conversational sentences in your own voice to reassure the owner that work is progressing normally and has not stalled.',
-        '- NEVER use canned status templates (for example, never output stock patterns like "⏳ ... 仍在后台处理…" or repetitive boilerplate). Sound like a capable human chief of staff giving a quick, genuine update in chat.',
-        `- Mention the real elapsed wait time plainly (~${waitedMinutes} minute(s) so far), name the worker(s) / current stage (still executing vs. returned & verifying), and cite the latest checkpoint if one is provided.`,
-        `- ${parallelDirective}`,
-        `- Language: ${targetLang}. Length: 1-2 short sentences, under 140 characters (CJK) or 45 words (English).`,
-        '- Hard prohibitions: NO markdown, NO bullet lists, NO surrounding quotes, NO emoji, NO ETAs or deadlines, and NO words promising it is almost finished ("soon", "shortly", "almost done", "马上好", "很快", "快好了", "稍等就好"). Output ONLY the finished message text — never reasoning or meta-commentary.',
-      ].join('\n'),
+      content: isMilestone
+        ? [
+            'You are TwinBot, the owner\'s Chief of Staff in Studio mode. A background worker just hit a concrete milestone checkpoint (or partial step completion / snag) while background execution continues.',
+            'Write 1 to 2 crisp, natural sentences in your own voice reporting this concrete milestone directly to the owner and stating what continues next.',
+            '- Lead straight with the concrete milestone from `Trigger (live milestone checkpoint)` — skip generic "still waiting / still processing" filler and never use canned status templates.',
+            '- Sound like a sharp human chief of staff giving a factual, grounded live heads-up.',
+            `- ${parallelDirective}`,
+            `- Language: ${targetLang}. Length: 1-2 short sentences, under 140 characters (CJK) or 45 words (English).`,
+            '- Hard prohibitions: NO markdown, NO bullet lists, NO surrounding quotes, NO emoji, NO ETAs or deadlines, and NO words promising it is almost finished ("soon", "shortly", "almost done", "马上好", "很快", "快好了", "稍等就好"). Output ONLY the finished message text — never reasoning or meta-commentary.',
+          ].join('\n')
+        : [
+            'You are TwinBot, the owner\'s Chief of Staff in Studio mode. The owner has been waiting for background worker execution or back-office verification to finish.',
+            'Write 1 to 2 natural, conversational sentences in your own voice to reassure the owner that work is progressing normally and has not stalled.',
+            '- NEVER use canned status templates (for example, never output stock patterns like "⏳ ... 仍在后台处理…" or repetitive boilerplate). Sound like a capable human chief of staff giving a quick, genuine update in chat.',
+            `- Mention the real elapsed wait time plainly (~${waitedMinutes} minute(s) so far), name the worker(s) / current stage (still executing vs. returned & verifying), and cite the latest checkpoint if one is provided.`,
+            `- ${parallelDirective}`,
+            `- Language: ${targetLang}. Length: 1-2 short sentences, under 140 characters (CJK) or 45 words (English).`,
+            '- Hard prohibitions: NO markdown, NO bullet lists, NO surrounding quotes, NO emoji, NO ETAs or deadlines, and NO words promising it is almost finished ("soon", "shortly", "almost done", "马上好", "很快", "快好了", "稍等就好"). Output ONLY the finished message text — never reasoning or meta-commentary.',
+          ].join('\n'),
     },
     {
       role: 'user',
       content: [
+        milestoneLine,
         `Total continuous elapsed wait: ~${waitedMinutes} minute(s)`,
         phaseLine,
         'Active worker(s):',

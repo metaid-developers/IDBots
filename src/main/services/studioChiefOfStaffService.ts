@@ -64,6 +64,24 @@ export const DEFAULT_WAITING_REASSURANCE_INTERVALS_MS: readonly number[] = [
   15 * 60_000,
   20 * 60_000,
 ];
+/**
+ * Minimum spacing between a visible chat message / prior check-in and a
+ * milestone-driven Worker progress check-in, coalescing rapid Worker
+ * `progress_note` / step updates into one natural update without burst spam.
+ */
+export const DEFAULT_MILESTONE_UPDATE_COOLDOWN_MS = 60_000;
+/** Hard per-episode ceiling on milestone-triggered check-ins. */
+export const MAX_MILESTONE_UPDATES_PER_EPISODE = 4;
+
+export interface StudioTaskMilestoneSnapshot {
+  progressNote?: string | null;
+  completedSubtasks?: number;
+  totalSubtasks?: number;
+  currentSubtaskId?: string | null;
+  currentSubtaskTitle?: string | null;
+  currentSubtaskStatus?: string | null;
+  waitNote?: string | null;
+}
 
 interface UnifiedInboxRank {
   tierBand: number;
@@ -303,12 +321,16 @@ export interface StudioChiefOfStaffDeps {
   supervisionCoalesceMs?: number;
   idleDebounceMs?: number;
   waitingReassuranceIntervalsMs?: readonly number[];
+  /** Minimum spacing before emitting a milestone-driven Worker check-in (default 60s). */
+  milestoneUpdateCooldownMs?: number;
   /** Cooldown between consecutive `inform` follow-up briefing turns (default 2 min). */
   informBriefingCooldownMs?: number;
   /** Cheap local SQLite watermark of active tasks to broadcast live Worker DB updates on each 5s tick. */
   getTaskWatermark?: () => string;
   /** Live Worker progress checkpoint recorded on a Managed Task (`progress_note`). */
   getTaskProgressNote?: (longtermTaskId: string | null | undefined) => string | null;
+  /** Structured live Managed Task milestone/subtask/anomaly snapshot for event-driven Studio supervision updates. */
+  getTaskMilestoneSnapshot?: (longtermTaskId: string | null | undefined) => StudioTaskMilestoneSnapshot | null;
   /** One-shot LLM generator for non-repeating Studio background wait check-ins. */
   generateWaitingReassurance?: (input: StudioWaitReassuranceInput) => Promise<string>;
   /** Lightweight 3-tier Proactive Follow-Up queue (`inform` / `light_decision` / `task_proposal`). */
@@ -943,6 +965,24 @@ export class StudioChiefOfStaffService {
     rungIndex: number;
     signature: string;
     priorMessages: string[];
+    observedTaskSnapshots: Map<string, {
+      progressNote: string;
+      completedSubtasks: number;
+      totalSubtasks: number;
+      currentSubtaskTitle: string;
+      currentSubtaskStatus: string;
+      waitNote: string;
+    }>;
+    activeParallelWorkersByAttempt: Map<string, {
+      workerMetabotId: number;
+      workerName: string;
+      title: string;
+    }>;
+    pendingMilestone: {
+      summary: string;
+      detectedAtMs: number;
+    } | null;
+    milestoneNoticeCount: number;
   }>();
   private readonly waitingReassuranceInFlight = new Set<string>();
   private activeSupervisionCount = 0;
@@ -952,6 +992,7 @@ export class StudioChiefOfStaffService {
   private readonly emitLog: (line: string) => void;
   private readonly coalesceMs: number;
   private readonly reassuranceIntervalsMs: readonly number[];
+  private readonly milestoneCooldownMs: number;
   private readonly informBriefingCooldownMs: number;
   private lastInformFollowUpDeliveredAtMs = 0;
 
@@ -962,6 +1003,10 @@ export class StudioChiefOfStaffService {
     this.reassuranceIntervalsMs = deps.waitingReassuranceIntervalsMs?.length
       ? deps.waitingReassuranceIntervalsMs
       : DEFAULT_WAITING_REASSURANCE_INTERVALS_MS;
+    this.milestoneCooldownMs = Math.max(
+      0,
+      deps.milestoneUpdateCooldownMs ?? DEFAULT_MILESTONE_UPDATE_COOLDOWN_MS,
+    );
     this.informBriefingCooldownMs = Math.max(
       0,
       deps.informBriefingCooldownMs ?? DEFAULT_INFORM_BRIEFING_COOLDOWN_MS,
@@ -2126,6 +2171,54 @@ export class StudioChiefOfStaffService {
       }
     }
 
+    const language = this.deps.getAppLanguage?.() ?? 'zh';
+    const readNormalizedTaskSnapshot = (longtermTaskId: string | null | undefined) => {
+      const tid = (longtermTaskId ?? '').trim();
+      if (!tid) return null;
+      const raw = this.deps.getTaskMilestoneSnapshot?.(tid) ?? null;
+      const fallbackNote = (this.deps.getTaskProgressNote?.(tid) ?? '').trim();
+      const progressNote = String(raw?.progressNote ?? fallbackNote ?? '').trim();
+      return {
+        progressNote,
+        completedSubtasks: Math.max(0, Math.trunc(Number(raw?.completedSubtasks ?? 0) || 0)),
+        totalSubtasks: Math.max(0, Math.trunc(Number(raw?.totalSubtasks ?? 0) || 0)),
+        currentSubtaskTitle: String(raw?.currentSubtaskTitle ?? '').trim(),
+        currentSubtaskStatus: String(raw?.currentSubtaskStatus ?? '').trim(),
+        waitNote: String(raw?.waitNote ?? '').trim(),
+      };
+    };
+
+    const captureCurrentTaskSnapshots = () => {
+      const map = new Map<string, {
+        progressNote: string;
+        completedSubtasks: number;
+        totalSubtasks: number;
+        currentSubtaskTitle: string;
+        currentSubtaskStatus: string;
+        waitNote: string;
+      }>();
+      for (const w of openWorkers) {
+        const tid = (w.longtermTaskId ?? '').trim();
+        if (!tid || map.has(tid)) continue;
+        const snap = readNormalizedTaskSnapshot(tid);
+        if (snap) map.set(tid, snap);
+      }
+      return map;
+    };
+
+    const captureCurrentParallelWorkers = () => {
+      const map = new Map<string, { workerMetabotId: number; workerName: string; title: string }>();
+      for (const w of openWorkers) {
+        if (!w.attemptId) continue;
+        map.set(w.attemptId, {
+          workerMetabotId: w.workerMetabotId,
+          workerName: w.workerName || 'Worker',
+          title: clipCleanTitle(w.title ?? '', 48),
+        });
+      }
+      return map;
+    };
+
     const earliestWorkerStart = openWorkers.length > 0
       ? openWorkers.reduce((min, w) => Math.min(min, w.startedAt ?? nowMs), openWorkers[0].startedAt ?? nowMs)
       : (activeSup?.startedAt ?? nowMs);
@@ -2143,6 +2236,10 @@ export class StudioChiefOfStaffService {
         rungIndex: 0,
         signature,
         priorMessages: [],
+        observedTaskSnapshots: captureCurrentTaskSnapshots(),
+        activeParallelWorkersByAttempt: captureCurrentParallelWorkers(),
+        pendingMilestone: null,
+        milestoneNoticeCount: 0,
       };
       this.waitingReassuranceState.set(studioSessionId, state);
     } else if (
@@ -2157,38 +2254,144 @@ export class StudioChiefOfStaffService {
       state.rungIndex = 0;
       state.signature = signature;
       state.waitBeganMs = Math.min(state.waitBeganMs, earliestWorkerStart);
+      state.observedTaskSnapshots = captureCurrentTaskSnapshots();
+      state.activeParallelWorkersByAttempt = captureCurrentParallelWorkers();
+      state.pendingMilestone = null;
+      state.milestoneNoticeCount = 0;
     } else {
       // Preserve `lastNoticeMs`, `rungIndex`, and continuous `waitBeganMs`
-      // across worker retries, partial sibling completions, and verification.
+      // across worker retries, partial sibling completions, and verification,
+      // while detecting genuine live Worker milestones / anomalies.
       state.signature = signature;
       state.waitBeganMs = Math.min(state.waitBeganMs, earliestWorkerStart);
       state.lastVisibleChatAtMs = Math.max(state.lastVisibleChatAtMs, latestVisibleNonReassuranceAt);
+
+      const detectedMilestones: string[] = [];
+      for (const w of openWorkers) {
+        const tid = (w.longtermTaskId ?? '').trim();
+        if (!tid) continue;
+        const snap = readNormalizedTaskSnapshot(tid);
+        if (!snap) continue;
+        const prev = state.observedTaskSnapshots.get(tid);
+        state.observedTaskSnapshots.set(tid, snap);
+        if (!prev) continue;
+        const workerLabel = w.workerName || 'Worker';
+        if (snap.progressNote && snap.progressNote !== prev.progressNote) {
+          detectedMilestones.push(
+            language === 'zh'
+              ? `${workerLabel} 刚推进到新节点：「${clipCleanTitle(snap.progressNote, 72)}」`
+              : `${workerLabel} reached a new checkpoint: "${clipCleanTitle(snap.progressNote, 72)}"`,
+          );
+        } else if (snap.totalSubtasks > 1 && snap.completedSubtasks > prev.completedSubtasks) {
+          const nextStepHint = snap.currentSubtaskTitle
+            ? (language === 'zh'
+                ? `，正继续推进「${clipCleanTitle(snap.currentSubtaskTitle, 44)}」`
+                : `, now working on "${clipCleanTitle(snap.currentSubtaskTitle, 44)}"`)
+            : '';
+          detectedMilestones.push(
+            language === 'zh'
+              ? `${workerLabel} 已完成阶段步骤（进度 ${snap.completedSubtasks}/${snap.totalSubtasks}${nextStepHint}）`
+              : `${workerLabel} completed a stage step (${snap.completedSubtasks}/${snap.totalSubtasks}${nextStepHint})`,
+          );
+        } else if (
+          (snap.currentSubtaskStatus === 'waiting_external' || snap.currentSubtaskStatus === 'blocked')
+          && snap.waitNote
+          && snap.waitNote !== prev.waitNote
+        ) {
+          detectedMilestones.push(
+            language === 'zh'
+              ? `${workerLabel} 遇到阶段异常正在跟进：「${clipCleanTitle(snap.waitNote, 72)}」`
+              : `${workerLabel} hit a stage snag being handled: "${clipCleanTitle(snap.waitNote, 72)}"`,
+          );
+        }
+      }
+
+      // Parallel multi-worker partial completion: when 2+ distinct Workers were
+      // running in parallel and one Worker finishes its leg while at least one
+      // sibling Worker continues (so consolidated briefing is intentionally held),
+      // surface a factual milestone without mistaking same-Worker retries for completions.
+      const prevParallel = state.activeParallelWorkersByAttempt;
+      const nextParallel = captureCurrentParallelWorkers();
+      if (prevParallel.size >= 2 && nextParallel.size >= 1 && nextParallel.size < prevParallel.size) {
+        const stillRunningBotIds = new Set([...nextParallel.values()].map((entry) => entry.workerMetabotId));
+        const finishedPeers: string[] = [];
+        for (const [prevAttemptId, prevEntry] of prevParallel.entries()) {
+          if (nextParallel.has(prevAttemptId)) continue;
+          if (stillRunningBotIds.has(prevEntry.workerMetabotId)) continue;
+          if (!finishedPeers.includes(prevEntry.workerName)) {
+            finishedPeers.push(prevEntry.workerName);
+          }
+        }
+        if (finishedPeers.length > 0) {
+          detectedMilestones.push(
+            language === 'zh'
+              ? `${finishedPeers.join('、')} 负责的并行分支已先交回，正在等其余 ${nextParallel.size} 位同事跑完后一并核验汇总`
+              : `${finishedPeers.join(', ')} finished their parallel branch; waiting on the remaining ${nextParallel.size} worker(s) before consolidated review`,
+          );
+        }
+      }
+      state.activeParallelWorkersByAttempt = nextParallel;
+
+      if (
+        detectedMilestones.length > 0
+        && state.milestoneNoticeCount < MAX_MILESTONE_UPDATES_PER_EPISODE
+      ) {
+        state.pendingMilestone = {
+          summary: detectedMilestones.slice(0, 2).join(language === 'zh' ? '；' : '; '),
+          detectedAtMs: nowMs,
+        };
+      }
     }
+
+    const canEmitPendingMilestone = Boolean(
+      state.pendingMilestone
+      && state.milestoneNoticeCount < MAX_MILESTONE_UPDATES_PER_EPISODE
+      && nowMs - state.lastNoticeMs >= this.milestoneCooldownMs,
+    );
 
     const intervals = this.reassuranceIntervalsMs;
     const neededIntervalMs = intervals[Math.min(state.rungIndex, intervals.length - 1)];
-    if (nowMs - state.lastNoticeMs < neededIntervalMs) {
+    const quietIntervalDue = nowMs - state.lastNoticeMs >= neededIntervalMs;
+
+    if (!canEmitPendingMilestone && !quietIntervalDue) {
       return null;
     }
 
-    state.lastNoticeMs = nowMs;
+    const activeMilestone = canEmitPendingMilestone ? state.pendingMilestone : null;
+    const prevNoticeMs = state.lastNoticeMs;
     const currentRung = state.rungIndex;
-    state.rungIndex += 1;
+    state.lastNoticeMs = nowMs;
+    if (activeMilestone) {
+      state.pendingMilestone = null;
+      state.milestoneNoticeCount += 1;
+    } else {
+      state.rungIndex += 1;
+    }
 
     if (!this.deps.generateWaitingReassurance) {
       return null;
     }
 
     const totalMinutes = Math.max(1, Math.round((nowMs - state.waitBeganMs) / 60_000));
-    const language = this.deps.getAppLanguage?.() ?? 'zh';
     const workerContexts = openWorkers.length > 0
-      ? openWorkers.slice(0, 4).map((w) => ({
-          workerName: w.workerName || 'Worker',
-          title: clipCleanTitle(w.title ?? '', 48) || null,
-          progressNote: w.longtermTaskId
-            ? ((this.deps.getTaskProgressNote?.(w.longtermTaskId) ?? '').trim() || null)
-            : null,
-        }))
+      ? openWorkers.slice(0, 4).map((w) => {
+          const snap = readNormalizedTaskSnapshot(w.longtermTaskId);
+          const subtaskProgress = snap && snap.totalSubtasks > 1
+            ? `${snap.completedSubtasks}/${snap.totalSubtasks}${snap.currentSubtaskTitle ? ` (${clipCleanTitle(snap.currentSubtaskTitle, 36)})` : ''}`
+            : null;
+          const anomalyNote = snap
+            && (snap.currentSubtaskStatus === 'waiting_external' || snap.currentSubtaskStatus === 'blocked')
+            && snap.waitNote
+            ? clipCleanTitle(snap.waitNote, 72)
+            : null;
+          return {
+            workerName: w.workerName || 'Worker',
+            title: clipCleanTitle(w.title ?? '', 48) || null,
+            progressNote: snap?.progressNote || null,
+            ...(subtaskProgress ? { subtaskProgress } : {}),
+            ...(anomalyNote ? { anomalyNote } : {}),
+          };
+        })
       : [{
           workerName: activeSup!.workerName || 'Worker',
           title: clipCleanTitle(activeSup!.title ?? '', 48) || null,
@@ -2202,7 +2405,9 @@ export class StudioChiefOfStaffService {
           .map((entry) => entry.content);
     const lastReassurance = priorMessages[priorMessages.length - 1] ?? '';
     const lastMentionedParallel = /并发|并行|其他事|别的|聊|parallel|other task|something else/i.test(lastReassurance);
-    const includeParallelHint = !lastMentionedParallel && (currentRung === 0 || currentRung % 2 === 0);
+    const includeParallelHint = activeMilestone
+      ? false
+      : !lastMentionedParallel && (currentRung === 0 || currentRung % 2 === 0);
 
     this.waitingReassuranceInFlight.add(studioSessionId);
     let rawContent = '';
@@ -2216,6 +2421,12 @@ export class StudioChiefOfStaffService {
         priorMessages,
         recentConversationContext: recentConvoLines.join('\n'),
         includeParallelHint,
+        ...(activeMilestone
+          ? {
+              reason: 'milestone' as const,
+              milestoneSummary: activeMilestone.summary,
+            }
+          : {}),
       });
     } catch (err) {
       this.emitLog(
@@ -2273,9 +2484,13 @@ export class StudioChiefOfStaffService {
     const msg = this.deps.coworkStore().addMessage(studioSessionId, {
       type: 'assistant',
       content,
-      metadata: { waitingReassurance: true } as CoworkMessage['metadata'],
+      metadata: {
+        waitingReassurance: true,
+        ...(activeMilestone ? { waitingMilestone: true } : {}),
+      } as CoworkMessage['metadata'],
     });
     this.deps.emitSessionMessage?.(studioSessionId, msg);
+    void prevNoticeMs;
     return msg;
   }
 
