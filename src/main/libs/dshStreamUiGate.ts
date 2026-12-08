@@ -111,6 +111,13 @@ export class DshStreamUiGate {
     return changed ? { ...session, messages: nextMessages } as T : session;
   }
 
+  dropMessage(sessionId: string, messageId: string): void {
+    const key = streamKey(sessionId, messageId);
+    this.clearTimer(key);
+    this.liveContent.delete(key);
+    this.lastEmitAt.delete(key);
+  }
+
   clearSession(sessionId: string): void {
     const prefix = `${sessionId}\0`;
     for (const key of [...this.liveContent.keys()]) {

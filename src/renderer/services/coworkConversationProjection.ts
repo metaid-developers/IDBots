@@ -25,6 +25,30 @@ export type ConversationTurn = {
   assistantItems: AssistantTurnItem[];
 };
 
+
+function findTrailingDelegationPrefixFragmentStart(content: string): number {
+  const maxFragmentLength = Math.min(DELEGATION_CONTROL_PREFIX.length - 1, content.length);
+  for (let length = maxFragmentLength; length >= 1; length -= 1) {
+    if (DELEGATION_CONTROL_PREFIX.startsWith(content.slice(-length))) {
+      return content.length - length;
+    }
+  }
+  return -1;
+}
+
+export const getDelegationControlDisplayText = (content: string): string => {
+  if (!content) return '';
+  const fullPrefixIndex = content.indexOf(DELEGATION_CONTROL_PREFIX);
+  if (fullPrefixIndex >= 0) {
+    return content.slice(0, fullPrefixIndex).trimEnd();
+  }
+  const partialPrefixStart = findTrailingDelegationPrefixFragmentStart(content);
+  if (partialPrefixStart >= 0) {
+    return content.slice(0, partialPrefixStart).trimEnd();
+  }
+  return content;
+};
+
 const hasText = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0;
 
@@ -74,7 +98,10 @@ export const shouldHideControlMessage = (message: CoworkMessage): boolean => {
   if (message.metadata?.subagentEvent && typeof message.metadata.subagentEvent === 'object') {
     return true;
   }
-  return typeof message.content === 'string' && message.content.includes(DELEGATION_CONTROL_PREFIX);
+  if (typeof message.content !== 'string' || !message.content.includes(DELEGATION_CONTROL_PREFIX)) {
+    return false;
+  }
+  return message.metadata?.isThinking === true || getDelegationControlDisplayText(message.content).trim().length === 0;
 };
 
 export const buildDisplayItems = (messages: CoworkMessage[]): DisplayItem[] => {
@@ -82,10 +109,13 @@ export const buildDisplayItems = (messages: CoworkMessage[]): DisplayItem[] => {
   const groupsByToolUseId = new Map<string, ToolGroupItem>();
   let pendingAdjacentGroup: ToolGroupItem | null = null;
 
-  for (const message of messages) {
-    if (shouldHideControlMessage(message)) {
+  for (const originalMessage of messages) {
+    if (shouldHideControlMessage(originalMessage)) {
       continue;
     }
+    const message = typeof originalMessage.content === 'string' && originalMessage.content.includes(DELEGATION_CONTROL_PREFIX)
+      ? { ...originalMessage, content: getDelegationControlDisplayText(originalMessage.content) }
+      : originalMessage;
 
     if (message.type === 'tool_use') {
       const group: ToolGroupItem = { type: 'tool_group', toolUse: message };
