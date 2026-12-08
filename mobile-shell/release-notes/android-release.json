@@ -1,20 +1,20 @@
 {
-  "date": "2026-12-01",
+  "date": "2026-12-08",
   "minVersionCode": 0,
   "changeLog": {
     "ch": {
       "title": "更新说明",
       "content": [
-        "新增聊天图片、视频与音频原文件保存到手机相册/媒体库（IDBots 目录）支持，无需新增存储权限。",
-        "配合最新版聊天媒体卡片与全屏预览，支持一键保存 AI 生成或发送的媒体文件。",
+        "新增原生定位能力支持，授权后可为 Twin Bot 提供更准确的本地位置感知，并可在「我的 > 通用 > 位置访问」随时管理。",
+        "新增 Android 视频全屏播放支持（自动适配横竖屏与刘海安全区，返回键退出），并优化应用内更新下载稳定性。",
         "老用户可直接覆盖升级，账号与云端数据保持不变。"
       ]
     },
     "en": {
       "title": "Release Notes",
       "content": [
-        "Adds native Save to phone support for chat images, videos, and audio into the device library (IDBots folder) without new storage permissions.",
-        "Works with chat media cards and the full-screen viewer to save generated or shared media directly to your phone.",
+        "Adds native device location support so Twin Bot can use accurate local location after permission is granted, configurable in Me > General > Location Access.",
+        "Adds native fullscreen video playback with orientation and cutout safe-area handling, and improves in-app update download reliability.",
         "Existing users can install over the current app while keeping their account and cloud data."
       ]
     }
