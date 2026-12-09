@@ -102,6 +102,31 @@ docker compose --env-file /etc/idbots/deploy.env -f compose.yml ps     # all Up/
 The control plane needs its first-run state (invites, redeem codes, host row)
 — that is WS-B's admin CLI; see `deploy-control-plane.md` § first boot.
 
+### Tenant network: the control plane's .2 must stay out of the dynamic pool
+
+`compose.yml` pins the control plane to `172.30.0.2` and restricts Docker's
+dynamic pool to `ip_range: 172.30.128.0/17`. Do not drop that `ip_range`:
+
+- **The race it prevents.** Without a range, Docker hands tenant containers the
+  whole `/16`. After a host reboot dockerd starts the tenant containers first,
+  one of them can be given `172.30.0.2`, and the control plane's
+  `compose up` then fails with "Address already in use" — the control plane
+  never comes up and every tenant is unreachable until an operator intervenes.
+- **Gateway side effect.** Docker derives the bridge gateway from the range, so
+  it is `172.30.128.0`, not `172.30.0.1`. REQ-C-6 firewall rules are
+  subnet-based, so they are unaffected — but do not pin anything to
+  `172.30.0.1`.
+- **Never `docker compose down` on a host with live tenants.** Removing the
+  `tenants` network drops every tenant's attachment and its IP; they do not
+  come back on their own. Use `up -d` / `restart` instead. Recovering means
+  reconnecting each tenant with `docker network connect --ip <original>`,
+  and a tenant left in `failed` (`container exited (code 128)`) needs
+  `node dist/cli.js tenant start <id>` to hand it back to the status machine —
+  `failed` is terminal for the poller.
+- **A second stack on the same host** (e.g. a host-maintained production
+  network on `172.31.0.0/16`) must carry the same `ip_range` in its own
+  compose file; the repo template only covers the `172.30` stack.
+
 ## 6. Verify the edge (AC-C-2)
 
 ```bash
