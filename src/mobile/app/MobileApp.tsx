@@ -26,6 +26,7 @@ import { TabBar } from './components/TabBar';
 import type { MobileTab } from './components/TabBar';
 import { handleMobileRootBack } from './nativeBack';
 import { useNativeBackHandler } from './hooks/useNativeBackHandler';
+import { useKeyboardInset } from './hooks/useKeyboardInset';
 import { isRechargeAllowed } from '../native/rechargePolicy';
 import { getNativeAdapter } from '../native/nativeAdapter';
 import { getPushNotificationCoordinator } from '../native/pushNotifications';
@@ -102,6 +103,15 @@ export default function MobileApp(): JSX.Element {
   );
 
   const [nodeSwitcherOpen, setNodeSwitcherOpen] = useState(false);
+  const keyboardInset = useKeyboardInset();
+  const iosKeyboardOpen = typeof document !== 'undefined'
+    && document.documentElement.classList.contains('mobile-os-ios')
+    && keyboardInset > 80;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('mobile-keyboard-open', iosKeyboardOpen);
+    return () => document.documentElement.classList.remove('mobile-keyboard-open');
+  }, [iosKeyboardOpen]);
 
   const clearAutomationRequest = useCallback(() => {
     setAutomationRequest(null);
@@ -552,7 +562,9 @@ export default function MobileApp(): JSX.Element {
           ) : null}
         </div>
       </div>
-      <TabBar active={tab} onSelect={selectTab} taskAttentionCount={taskAttentionCount} />
+      {iosKeyboardOpen ? null : (
+        <TabBar active={tab} onSelect={selectTab} taskAttentionCount={taskAttentionCount} />
+      )}
       {purchaseAllowed && purchase ? (
         <div className="fixed inset-0 z-50">
           <Suspense fallback={<TabFallback />}>

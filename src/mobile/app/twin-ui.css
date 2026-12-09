@@ -58,8 +58,13 @@
   --twin-success-bg: rgba(48, 180, 120, 0.12);
 }
 
-body {
+html,
+body,
+#root {
   background: var(--twin-bg-canvas);
+}
+
+body {
   color: var(--twin-text-primary);
   -webkit-tap-highlight-color: transparent;
 }
@@ -83,6 +88,19 @@ body {
 
 .mobile-os-ios .twin-tab {
   font-size: 12px;
+}
+
+
+/* MarkdownContent carries a fixed compact 13px/20px class for narrow desktop
+   panels. On iOS that override is what makes assistant prose visibly smaller
+   than the owner bubble; inherit the shared mobile bubble metrics exactly. */
+.mobile-os-ios .twin-message-assistant .markdown-content {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.mobile-os-ios.mobile-keyboard-open .twin-tabbar {
+  display: none;
 }
 
 button,
