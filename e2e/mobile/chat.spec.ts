@@ -6,9 +6,16 @@ import { test, expect, attachScreen, startNewChatViaPicker } from './fixtures';
  */
 
 async function sendMessage(page: import('@playwright/test').Page, text: string): Promise<void> {
-  const composer = page.getByPlaceholder('Type a message…');
+  const composer = page.getByTestId('chat-composer-input');
   await composer.fill(text);
-  await page.getByTestId('chat-composer-input').press('Enter');
+  await composer.press('Enter');
+  // The first paint can precede asynchronous session creation by a few
+  // milliseconds; an Enter in that gap is intentionally ignored. Retry only
+  // when the draft is still present rather than weakening every chat test.
+  await page.waitForTimeout(250);
+  if ((await composer.inputValue()) === text) {
+    await composer.press('Enter');
+  }
 }
 
 test.describe('chat', () => {
@@ -22,6 +29,89 @@ test.describe('chat', () => {
     });
     await expect(page.getByText('Mock bridge online.', { exact: true })).toBeVisible();
     await attachScreen(testInfo, page, 'chat-streamed-reply');
+  });
+
+
+
+  test('ft-orderbook-card streams into the native mobile card, not a code block', async ({ page }) => {
+    await page.goto('/app/');
+    await sendMessage(page, 'show the orderbook card');
+    const card = page.locator('[data-ft-card="orderbook"]');
+    await expect(card).toBeVisible({ timeout: 45_000 });
+    await expect(card).toContainText('1,389 sat');
+    await expect(card).toContainText('Buy');
+    await expect(page.locator('code.language-ft-orderbook-card')).toHaveCount(0);
+  });
+
+  test('assistant markdown matches owner text metrics on iOS only', async ({ page }, testInfo) => {
+    await page.goto('/app/');
+    await sendMessage(page, 'hello');
+    const assistant = page.locator('.twin-message-assistant .markdown-content').first();
+    await expect(assistant).toBeVisible({ timeout: 30_000 });
+    const user = page.getByTestId('chat-user-message').last();
+    const metrics = await page.evaluate(() => {
+      const a = document.querySelector('.twin-message-assistant .markdown-content');
+      const u = document.querySelector('[data-testid="chat-user-message"]');
+      if (!a || !u) return null;
+      const as = getComputedStyle(a);
+      const us = getComputedStyle(u);
+      return { assistantFont: as.fontSize, assistantLine: as.lineHeight, userFont: us.fontSize, userLine: us.lineHeight };
+    });
+    expect(metrics).not.toBeNull();
+    if (testInfo.project.name === 'iphone14') {
+      expect(metrics!.assistantFont).toBe(metrics!.userFont);
+      expect(metrics!.assistantLine).toBe(metrics!.userLine);
+    } else {
+      expect(metrics!.assistantFont).toBe('13px');
+      expect(metrics!.assistantLine).toBe('18.75px');
+      expect(metrics!.assistantFont).not.toBe(metrics!.userFont);
+    }
+  });
+
+  test('iOS keyboard inset hides the tab bar and themes the viewport backing', async ({ page }, testInfo) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.addInitScript(() => {
+      const listeners = new Set<(event?: Event) => void>();
+      const viewport = {
+        width: window.innerWidth,
+        get height() { return Math.max(320, window.innerHeight - 300); },
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+        addEventListener: (_type: string, listener: (event?: Event) => void) => listeners.add(listener),
+        removeEventListener: (_type: string, listener: (event?: Event) => void) => listeners.delete(listener),
+      };
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    });
+    await page.goto('/app/');
+    await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+    await page.waitForFunction(() => document.documentElement.classList.contains('mobile-keyboard-open') || !document.documentElement.classList.contains('mobile-os-ios'));
+    const state = await page.evaluate(() => {
+      const composer = document.querySelector('.twin-composer-zone');
+      const root = document.getElementById('root');
+      return {
+        ios: document.documentElement.classList.contains('mobile-os-ios'),
+        keyboardClass: document.documentElement.classList.contains('mobile-keyboard-open'),
+        tabbarCount: document.querySelectorAll('.twin-tabbar').length,
+        paddingBottom: composer ? getComputedStyle(composer).paddingBottom : '',
+        htmlBg: getComputedStyle(document.documentElement).backgroundColor,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        rootBg: root ? getComputedStyle(root).backgroundColor : '',
+      };
+    });
+    expect(state.htmlBg).toBe('rgb(17, 17, 18)');
+    expect(state.bodyBg).toBe('rgb(17, 17, 18)');
+    expect(state.rootBg).toBe('rgb(17, 17, 18)');
+    if (testInfo.project.name === 'iphone14') {
+      expect(state.ios).toBe(true);
+      expect(state.keyboardClass).toBe(true);
+      expect(state.tabbarCount).toBe(0);
+      expect(state.paddingBottom).toBe('308px');
+    } else {
+      expect(state.ios).toBe(false);
+      expect(state.keyboardClass).toBe(false);
+      expect(state.tabbarCount).toBe(1);
+    }
   });
 
   test('focused composer hides its placeholder and never gains a gold outline', async ({ page }) => {

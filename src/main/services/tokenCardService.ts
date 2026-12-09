@@ -2529,7 +2529,7 @@ export async function buildFtOrderBookCardSnapshot(
     standard,
     rail: selectedRail,
     caVerified,
-    ...(iconUrl ? { iconUrl } : {}),
+    ...(iconUrl ? { icon: iconUrl } : {}),
     ...(floorPriceLabel ? { floorPriceLabel } : {}),
     ...(floorUsdText ? { floorUsdText } : {}),
     ...(mrc20Info?.holders !== undefined && targetChain === 'btc'

@@ -1423,7 +1423,9 @@ export default function ChatScreen(props: {
         className="twin-composer-zone"
         style={{
           paddingBottom: isIosMobileRuntime()
-            ? `max(calc(${keyboardInset}px - var(--twin-tabbar-height) - env(safe-area-inset-bottom) + 8px), 8px)`
+            ? keyboardInset > 0
+              ? `calc(${keyboardInset}px + 8px)`
+              : '8px'
             : `calc(max(env(safe-area-inset-bottom), ${keyboardInset}px) + 8px)`,
         }}
       >

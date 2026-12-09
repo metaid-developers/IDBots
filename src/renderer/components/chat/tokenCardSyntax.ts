@@ -409,6 +409,22 @@ export function serializeTokenCardFence(data: TokenCardData): string {
 const FAST_HINT_RE =
   /```[ \t]*(?:token-card|tokencard|ft-(?:quote|order|orderbook|orders|fill|my-orders|portfolio|bridge|action|receipt)(?:-card)?|ft(?:quote|order|orderbook|fill|myorders|portfolio|bridge|action)card|token-(?:orderbook|my-orders|portfolio|bridge|action)-card|nft-card-group|nft-collection-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft|escrow-card|escrowcard|asset-bridge-card|asset-bridge-notice)\b/i;
 
+const STREAMING_CARD_FENCE_TAGS = [
+  'token-card', 'tokencard', 'nft-card', 'nft-card-group', 'nft-collection-card',
+  'nft-listing-card', 'nft-fill-card', 'nft-my-listings-card', 'nft-portfolio-card',
+  'nft-swap-card', 'nft-action-card', 'nft-negotiate-card', 'ft-quote-card',
+  'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
+  'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card',
+  'asset-bridge-notice', 'escrow-card', 'pay-card', 'paybuzz-card', 'mobile-page-card',
+  'mobile-media-card',
+];
+
+function isStreamingCardFencePrefix(language: string): boolean {
+  const normalized = language.trim().toLowerCase();
+  if (normalized.length < 2) return false;
+  return STREAMING_CARD_FENCE_TAGS.some((tag) => tag.startsWith(normalized));
+}
+
 function isAnyStandaloneNftOrEscrowFence(lang: string): boolean {
   return (
     isNftCardFenceLanguage(lang) ||
@@ -563,7 +579,7 @@ export function splitTokenCardMessageSegments(
   options?: { isStreaming?: boolean },
 ): TokenCardMessageSegment[] {
   const source = String(markdown ?? '');
-  if (!source || !FAST_HINT_RE.test(source)) {
+  if (!source || (!FAST_HINT_RE.test(source) && !options?.isStreaming)) {
     return [{ kind: 'markdown', content: source }];
   }
 
@@ -609,13 +625,15 @@ export function splitTokenCardMessageSegments(
     const fenceLen = fenceMarks.length;
     const fenceLang = fenceOpenMatch[2] ?? '';
 
+    const exactSuiteCandidate =
+      isTokenCardFenceLanguage(fenceLang) ||
+      isAnyFtSuiteFenceLanguage(fenceLang) ||
+      isAssetBridgeCardFenceLanguage(fenceLang) ||
+      isAssetBridgeNoticeFenceLanguage(fenceLang) ||
+      isAnyStandaloneNftOrEscrowFence(fenceLang);
     const isSuiteCandidate =
       fenceChar === '`' &&
-      (isTokenCardFenceLanguage(fenceLang) ||
-        isAnyFtSuiteFenceLanguage(fenceLang) ||
-        isAssetBridgeCardFenceLanguage(fenceLang) ||
-        isAssetBridgeNoticeFenceLanguage(fenceLang) ||
-        isAnyStandaloneNftOrEscrowFence(fenceLang));
+      (exactSuiteCandidate || (options?.isStreaming === true && isStreamingCardFencePrefix(fenceLang)));
 
     if (isSuiteCandidate) {
       const closeRe = new RegExp(`^[ \\t]{0,3}\`{${fenceLen},}[ \\t]*$`);

@@ -104,7 +104,7 @@ test('MarkdownContent renders the card (not a code block) for a valid fence', (t
   assert.doesNotMatch(html, /language-mobile-page-card/);
 });
 
-test('an invalid payload keeps the plain code block (no live link)', (t) => {
+test('an invalid payload degrades to the mobile card notice without exposing the rejected link', (t) => {
   withMobileRuntime(t);
   const html = renderToStaticMarkup(
     React.createElement(MarkdownContent, {
@@ -113,7 +113,8 @@ test('an invalid payload keeps the plain code block (no live link)', (t) => {
   );
   assert.doesNotMatch(html, /data-mobile-page-card/);
   assert.doesNotMatch(html, /data-mobile-page-open/);
-  assert.match(html, /https:\/\/evil\.example\.com\/x/);
+  assert.match(html, /data-mobile-card-unavailable="true"/);
+  assert.doesNotMatch(html, /https:\/\/evil\.example\.com\/x/);
 });
 
 

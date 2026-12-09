@@ -858,7 +858,7 @@ export function parseFtOrderBookCardFence(raw: string): FtOrderBookCardData | nu
     const chainRaw = cleanStr(obj.chain, 12).toLowerCase() as FtAssetChain;
     const stdRaw = cleanStr(obj.standard, 16).toLowerCase() as FtAssetStandard;
     const railRaw = cleanStr(obj.rail, 24) as FtCardRail;
-    const icon = cleanStr(obj.icon, 300);
+    const icon = cleanStr(obj.icon ?? obj.iconUrl, 300);
     const floorPriceLabel = cleanStr(obj.floorPriceLabel, 64);
     const floorUsdText = cleanStr(obj.floorUsdText, 48);
     const totalCurrencyUnit = cleanStr(obj.totalCurrencyUnit, 16);
