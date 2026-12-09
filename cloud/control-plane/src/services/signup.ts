@@ -221,7 +221,7 @@ function signupInner(db: Database.Database, input: SignupInput): SignupResult {
       now,
     );
 
-    const periodDays = Math.max(1, Math.trunc(ext.periodDays || 14));
+    const periodDays = Math.max(1, Math.trunc(ext.periodDays || 30));
     const trialEndsAt = now + periodDays * DAY_MS;
     const ticketEnc = ext.grantTicket
       ? encryptSecret(input.masterKey, ext.grantTicket)

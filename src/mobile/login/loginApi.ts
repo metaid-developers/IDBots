@@ -361,7 +361,7 @@ async function mockPreviewInvite(normalized: string): Promise<InvitePreviewResul
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull: false,
       registrationEnabled: true,
     };
@@ -374,7 +374,7 @@ async function mockPreviewInvite(normalized: string): Promise<InvitePreviewResul
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull: false,
       registrationEnabled: true,
     };
@@ -387,7 +387,7 @@ async function mockPreviewInvite(normalized: string): Promise<InvitePreviewResul
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull: false,
       registrationEnabled: false,
     };
@@ -400,7 +400,7 @@ async function mockPreviewInvite(normalized: string): Promise<InvitePreviewResul
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull: true,
       registrationEnabled: true,
     };
@@ -411,7 +411,7 @@ async function mockPreviewInvite(normalized: string): Promise<InvitePreviewResul
     planId: 'me_pro',
     planName: 'ID.Student',
     planNameEn: 'ID.Student',
-    periodDays: 14,
+    periodDays: 30,
     dailyCapFull: false,
     registrationEnabled: true,
   };

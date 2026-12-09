@@ -187,7 +187,7 @@ test('loginApi.previewInvite returns public grant metadata and daily cap fixture
   const valid = await previewInvite('IDB-7K9M-X4');
   assert.equal(valid.valid, true);
   assert.equal(valid.planId, 'me_pro');
-  assert.equal(valid.periodDays, 14);
+  assert.equal(valid.periodDays, 30);
   assert.equal(valid.dailyCapFull, false);
 
   const bad = await previewInvite('BAD');

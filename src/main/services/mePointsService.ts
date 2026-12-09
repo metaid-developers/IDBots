@@ -1177,7 +1177,7 @@ export function normalizeMeInviteStatus(record: Record<string, unknown>): MeInvi
       planId: pickText(defaultGrantRaw, 'planId', 'plan_id') || 'me_pro',
       planName: pickText(defaultGrantRaw, 'planName', 'plan_name') || 'ID.Student',
       planNameEn: pickText(defaultGrantRaw, 'planNameEn', 'plan_name_en') || 'ID.Student',
-      periodDays: pickNumber(defaultGrantRaw, 'periodDays', 'period_days') || 14,
+      periodDays: pickNumber(defaultGrantRaw, 'periodDays', 'period_days') || 30,
     },
     codes,
     refill: {

@@ -11,7 +11,7 @@
 
 Mobile users run on dedicated cloud tenant containers (`2304 MB` RAM per tenant). To protect server capacity while enabling controlled viral growth, mobile onboarding requires:
 1. Invite-only signup for new phone numbers with a configurable daily capacity cap and real Alibaba Cloud SMS delivery.
-2. Automatic first-boot activation of a configurable ME subscription trial (`ID.Student · 14 days` by default, `sourceType = 'invite_trial'`) inside the tenant container using the user's locally generated MetaID identity.
+2. Automatic first-boot activation of a configurable ME subscription trial (`ID.Student · 30 days` by default, `sourceType = 'invite_trial'`) inside the tenant container using the user's locally generated MetaID identity.
 3. A mobile-only Invite Center (`Me -> Invite Friends`) where eligible users (active veterans or paid subscribers) can generate their invite code, share dual-theme posters, and claim earned "Immediate Weekly Quota Refill" rewards when invited friends activate their cloud bots.
 4. Post-trial container hibernation (`> 7` days after trial expiry without a paid subscription) preserving `/data` and waking transparently on login or traffic.
 
