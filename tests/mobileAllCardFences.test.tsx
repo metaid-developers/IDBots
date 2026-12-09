@@ -1,0 +1,255 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import MarkdownContent from '../src/renderer/components/MarkdownContent';
+import TokenSuiteSegmentCard from '../src/renderer/components/chat/TokenSuiteSegmentCard';
+import { splitTokenCardMessageSegments } from '../src/renderer/components/chat/tokenCardSyntax';
+import {
+  formatFtActionCardFence,
+  formatFtBridgeCardFence,
+  formatFtFillCardFence,
+  formatFtMyOrdersCardFence,
+  formatFtOrderBookCardFence,
+  formatFtOrderCardFence,
+  formatFtPortfolioCardFence,
+  formatFtQuoteCardFence,
+} from '../src/renderer/components/chat/ftCardSyntax';
+import { serializeTokenCardFence } from '../src/renderer/components/chat/tokenCardSyntax';
+import { serializeEscrowCardFence } from '../src/renderer/components/chat/escrowCardSyntax';
+import { formatAssetBridgeCardFence } from '../src/renderer/components/chat/assetBridgeCardSyntax';
+import { formatPaybuzzCardFence } from '../src/renderer/utils/paybuzzCardSyntax';
+import {
+  buildNftActionCardFence,
+  buildNftCardFence,
+  buildNftCollectionCardFence,
+  buildNftFillCardFence,
+  buildNftListingCardFence,
+  buildNftMyListingsCardFence,
+  buildNftNegotiateCardFence,
+  buildNftPortfolioCardFence,
+  buildNftSwapCardFence,
+} from '../src/main/libs/nftCardMarkdown';
+import { splitMediaCardSegments } from '../src/mobile/app/chat/mediaCardSegments';
+import { MobileMediaCard } from '../src/mobile/app/components/media/MobileMediaCard';
+
+const PIN = `${'a1'.repeat(32)}i0`;
+const PIN2 = `${'b2'.repeat(32)}i0`;
+const COLLECTION = `${'c3'.repeat(32)}i0`;
+const INTENT = `${'d4'.repeat(32)}i0`;
+const TX = 'e5'.repeat(32);
+const MRC20 = `mrc20:${'4f'.repeat(32)}i0`;
+const MVCFT = `mvc-ft:${'ab'.repeat(20)}:${'cd'.repeat(20)}`;
+const ADDR = '1SyntheticAddress000000000000000';
+
+function fence(tag: string, payload: unknown): string {
+  return `\`\`\`${tag}\n${JSON.stringify(payload)}\n\`\`\``;
+}
+
+const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
+  {
+    kind: 'token-card',
+    fence: serializeTokenCardFence({
+      mode: 'simple', symbol: 'METAID', chain: 'btc', standard: 'idcoin', assetKey: MRC20,
+      caVerified: true, priceMain: '1,389', priceUnit: 'sat', botBalanceText: '0 METAID',
+    }),
+    marker: /data-token-card=/,
+  },
+  {
+    kind: 'nft-card',
+    fence: buildNftCardFence({ format: 'mrc721', pinId: PIN, collectionId: COLLECTION, name: 'Synthetic #1', series: 'Synthetic', number: 1 }),
+    marker: /data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-collection-card',
+    fence: buildNftCollectionCardFence({ collectionId: COLLECTION, collectionName: 'synthetic', name: 'Synthetic', totalSupply: 10, minted: 2, listedCount: 1, previewItems: [{ pinId: PIN, name: 'Synthetic #1', number: 1 }] }),
+    marker: /data-nft-collection-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'ft-quote-card',
+    fence: formatFtQuoteCardFence({ assetKey: MRC20, symbol: 'METAID', caVerified: true, quotes: [{ rail: 'btc-psbt', label: 'BTC market', floorUnit: '1,389 sat', depthDisplay: '500', recommended: true }] }),
+    marker: /data-ft-card="quote"/,
+  },
+  {
+    kind: 'ft-orderbook-card',
+    fence: formatFtOrderBookCardFence({ assetKey: MRC20, symbol: 'METAID', chain: 'btc', standard: 'idcoin', rail: 'btc-psbt', caVerified: true, totalOrdersCount: 1, pageSize: 6, totalCurrencyUnit: 'BTC', orders: [{ rank: 1, orderId: 'ord_syn_1', rail: 'btc-psbt', amountDisplay: '100', unitPricePrimary: '1,389 sat', totalPriceLabel: '0.001389 BTC' }] }),
+    marker: /data-ft-card="orderbook"/,
+  },
+  {
+    kind: 'escrow-card',
+    fence: serializeEscrowCardFence({ orderId: 'esc-syn-1', title: 'Synthetic item', kind: 'mrc721', amountCents: 100, state: 'ITEM_ESCROWED', stateEnteredAt: Date.now(), timerHours: 24, next: { actor: 'buyer', text: 'pay' }, parties: { seller: 'seller', buyer: 'buyer', agent: 'agent' }, custodyProof: PIN, disputeOpen: false }),
+    marker: /data-escrow-card="true"/,
+  },
+  {
+    kind: 'ft-my-orders-card',
+    fence: formatFtMyOrdersCardFence({ botName: 'Twin', metabotId: 1, totalOrdersCount: 1, orders: [{ id: 'ord_syn_1', assetKey: MRC20, symbol: 'METAID', rail: 'btc-psbt', unitPriceLabel: '1,389 sat', lotSummaryText: '100 × 1', filledLots: 0, totalLots: 1 }] }),
+    marker: /data-ft-card="my-orders"/,
+  },
+  {
+    kind: 'ft-portfolio-card',
+    fence: formatFtPortfolioCardFence({ botName: 'Twin', metabotId: 1, btcHoldings: [{ assetKey: MRC20, symbol: 'METAID', chain: 'btc', standard: 'idcoin', caVerified: true, totalDisplay: '10' }], mvcHoldings: [] }),
+    marker: /data-ft-card="portfolio"/,
+  },
+  {
+    kind: 'nft-swap-card',
+    fence: buildNftSwapCardFence({ requestId: 'swap-syn-1', status: 'completed', collectionSlug: 'synthetic', collectionName: 'Synthetic', targetCollectionPinId: COLLECTION, stationGlobalMetaId: 'idq1syntheticstation000000000000000', stationName: 'Station', totalCount: 1, completedCount: 1, items: [{ tokenIndex: '1', name: 'Synthetic #1', status: 'completed', depositTxId: TX, newItemPinId: PIN }] }),
+    marker: /data-nft-swap-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-portfolio-card',
+    fence: buildNftPortfolioCardFence({ ownerName: 'Twin', ownerAddress: ADDR, isThirdParty: false, totalCount: 1, mrc721Count: 1, legacyCount: 0, mrc721Collections: [{ collectionId: COLLECTION, name: 'Synthetic', collectionName: 'synthetic', count: 1 }], previewItems: [{ format: 'mrc721', pinId: PIN, name: 'Synthetic #1', number: 1 }], legacySeries: [] }),
+    marker: /data-nft-portfolio-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-negotiate-card',
+    fence: buildNftNegotiateCardFence({ kind: 'quote_accepted', pinId: PIN, name: 'Synthetic #1', series: 'Synthetic', originalPriceMeMilli: 2000, agreedPriceMeMilli: 1000, quoteExpiresAt: Math.floor(Date.now() / 1000) + 600, sellerName: 'Seller', buyerName: 'Buyer', inquiryId: 'inq-syn-1' }),
+    marker: /data-nft-negotiate-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-my-listings-card',
+    fence: buildNftMyListingsCardFence({ metabotId: 1, sellerName: 'Twin', items: [{ format: 'mrc721', pinId: PIN, name: 'Synthetic #1', series: 'Synthetic', rail: 'multi-intent', intentPinId: INTENT, priceMeMilli: 1000 }] }),
+    marker: /data-nft-my-listings-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-listing-card',
+    fence: buildNftListingCardFence({ status: 'active', rail: 'multi-intent', format: 'mrc721', pinId: PIN, name: 'Synthetic #1', series: 'Synthetic', intentPinId: INTENT, priceMeMilli: 1000 }),
+    marker: /data-nft-listing-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-fill-card',
+    fence: buildNftFillCardFence({ side: 'bought', rail: 'me', format: 'mrc721', pinId: PIN, name: 'Synthetic #1', series: 'Synthetic', txId: TX, counterpartyName: 'Seller' }),
+    marker: /data-nft-fill-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'nft-action-card',
+    fence: buildNftActionCardFence({ kind: 'avatar', format: 'mrc721', pinId: PIN, name: 'Synthetic #1', series: 'Synthetic', senderLabel: 'Twin', avatarPath: '/info/nftAvatar' }),
+    marker: /data-nft-action-card|data-nft-card="true"/,
+  },
+  {
+    kind: 'ft-order-card',
+    fence: formatFtOrderCardFence({ batchGroupId: 'batch_syn_1', assetKey: MRC20, symbol: 'METAID', caVerified: true, rail: 'btc-psbt', lotAmountDisplay: '100', totalLots: 1, filledLots: 0, unitPriceLabel: '1,389 sat', autoFulfill: true, orderRefs: ['ord_syn_1'] }),
+    marker: /data-ft-card="order"/,
+  },
+  {
+    kind: 'ft-fill-card',
+    fence: formatFtFillCardFence({ side: 'buy', assetKey: MRC20, symbol: 'METAID', totalTokenDisplay: '100', filledOrderCount: 1, totalPaidLabel: '0.001389 BTC', txids: [TX], nextActions: [] }),
+    marker: /data-ft-card="fill"/,
+  },
+  {
+    kind: 'ft-action-card',
+    fence: formatFtActionCardFence({ action: 'transfer', symbol: 'METAID', chain: 'btc', standard: 'idcoin', assetKey: MRC20, amountDisplay: '10', receiverAddress: ADDR, txid: TX }),
+    marker: /data-ft-card="action"/,
+  },
+  {
+    kind: 'asset-bridge-card',
+    fence: formatAssetBridgeCardFence({ v: 1, jobId: 'ab_123e4567-e89b-42d3-a456-426614174000', scenario: 'mrc20_mint', symbol: 'METAID', targetSymbol: 'METAID', amountDisplay: '1,000', state: 'quote' }),
+    marker: /data-asset-bridge-card="true"/,
+  },
+  {
+    kind: 'ft-bridge-card',
+    fence: formatFtBridgeCardFence({ symbol: 'METAID', assetKey: MVCFT, direction: 'mvc-to-btc', status: 'bridging', sendAmountDisplay: '10', receiveAmountDisplay: '10', stepCurrent: 1, txid: TX }),
+    marker: /data-ft-card="bridge"/,
+  },
+];
+
+test('mobile token-suite path renders every suite fence as a card, never markdown code', () => {
+  for (const item of suiteFixtures) {
+    const segments = splitTokenCardMessageSegments(`before\n\n${item.fence}\n\nafter`);
+    const card = segments.find((segment) => segment.kind !== 'markdown');
+    assert.equal(card?.kind, item.kind, `${item.kind} must split out of the mobile assistant message`);
+    assert.ok(card && card.kind !== 'markdown');
+    const html = renderToStaticMarkup(React.createElement(TokenSuiteSegmentCard, { segment: card }));
+    assert.match(html, item.marker, `${item.kind} must render its card markup`);
+    assert.doesNotMatch(html, /language-/, `${item.kind} must not degrade to a code block`);
+  }
+});
+
+test('mobile markdown renderer covers payment, PayBuzz, and mobile page fences', (t) => {
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { idbotsMobile: { isMobile: true } };
+  t.after(() => {
+    if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = previousWindow;
+  });
+
+  const cases = [
+    {
+      name: 'pay-card',
+      content: fence('pay-card', { orderId: 'SYN-1', amountCents: 100, currency: 'CNY', payee: { alipayPid: '2088000000000001' } }),
+      marker: /data-pay-card|data-payment-card/,
+    },
+    {
+      name: 'paybuzz-card',
+      content: formatPaybuzzCardFence({ paybuzzPinId: PIN, title: 'Synthetic report', preview: 'Preview', wordCount: 100, authorMetaId: 'idq1syntheticauthor000000000000000', authorName: 'Author', unlockRules: { tokenPrices: [{ assetKey: MRC20, chain: 'btc', symbol: 'METAID', decimals: 8, amountBase: '1000000000', amountDisplay: '10', receiveAddress: ADDR }], vipMrc721Collections: [] } }),
+      marker: /data-paybuzz-card="true"/,
+    },
+    {
+      name: 'mobile-page-card',
+      content: fence('mobile-page-card', { url: '/pages/eyJwIjoiL3N5biJ9.c2ln/', title: 'Synthetic page', description: 'Hosted page', expiresAt: Date.now() + 60_000 }),
+      marker: /data-mobile-page-card/,
+    },
+  ];
+  for (const item of cases) {
+    const html = renderToStaticMarkup(React.createElement(MarkdownContent, { content: item.content, chatExperienceMode: 'assistant', compact: true }));
+    assert.match(html, item.marker, `${item.name} must render its card markup`);
+    assert.doesNotMatch(html, new RegExp(`language-${item.name}`), `${item.name} must not remain a code block`);
+  }
+});
+
+test('mobile media fence uses the real mobile media card renderer', () => {
+  const content = fence('mobile-media-card', { v: 1, title: 'Synthetic media', items: [{ kind: 'image', path: '/data/workspace/media/synthetic.jpg', name: 'synthetic.jpg', mime: 'image/jpeg', width: 10, height: 10 }] });
+  const segments = splitMediaCardSegments(content);
+  const media = segments.find((segment) => segment.kind === 'media');
+  assert.ok(media && media.kind === 'media');
+  const html = renderToStaticMarkup(React.createElement(MobileMediaCard, { data: media.data }));
+  assert.match(html, /data-mobile-media-card="true"/);
+  assert.doesNotMatch(html, /language-mobile-media-card/);
+});
+
+
+test('streaming partial ft-orderbook fences never expose partial JSON as markdown', () => {
+  for (const partial of [
+    'Intro\n\n```ft-orderbook-car\n{"assetKey":"mrc20:',
+    'Intro\n\n```ft-orderbook-card\n{"assetKey":"mrc20:',
+  ]) {
+    const segments = splitTokenCardMessageSegments(partial, { isStreaming: true });
+    assert.equal(segments.at(-1)?.kind, 'token-card-streaming');
+    assert.equal(segments.some((segment) => segment.kind === 'markdown' && segment.content.includes('{"assetKey"')), false);
+  }
+});
+
+test('production ft-orderbook sample shape parses with the producer icon field', () => {
+  const productionShaped = fence('ft-orderbook-card', {
+    assetKey: MRC20,
+    symbol: 'METAID',
+    chain: 'btc',
+    standard: 'idcoin',
+    rail: 'btc-psbt',
+    caVerified: true,
+    iconUrl: `metafile://${PIN}`,
+    totalOrdersCount: 1,
+    orders: [{ rank: 1, orderId: 'ord_syn_1', amountDisplay: '100', unitPricePrimary: '1,389 sat', totalPriceLabel: '0.001389 BTC' }],
+  });
+  const card = splitTokenCardMessageSegments(productionShaped).find((segment) => segment.kind !== 'markdown');
+  assert.equal(card?.kind, 'ft-orderbook-card');
+  assert.ok(card && card.kind !== 'markdown');
+  assert.equal(card.data.icon, `metafile://${PIN}`);
+});
+
+
+test('a malformed structured card fence degrades to an honest mobile card notice, not raw code', (t) => {
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { idbotsMobile: { isMobile: true } };
+  t.after(() => {
+    if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = previousWindow;
+  });
+  const html = renderToStaticMarkup(React.createElement(MarkdownContent, {
+    content: '```ft-orderbook-card\n{not-valid-json}\n```',
+    chatExperienceMode: 'assistant',
+    compact: true,
+  }));
+  assert.match(html, /data-mobile-card-unavailable="true"/);
+  assert.match(html, /data-mobile-card-fence="ft-orderbook-card"/);
+  assert.doesNotMatch(html, /language-ft-orderbook-card/);
+});

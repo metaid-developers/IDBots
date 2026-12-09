@@ -95,6 +95,28 @@ import TokenCard from './chat/TokenCard';
 import { isTokenCardFenceLanguage, parseTokenCardFence } from './chat/tokenCardSyntax';
 import { splitStreamingMarkdownBlocks } from './streamingMarkdownSplit';
 
+const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
+  'token-card', 'tokencard',
+  'nft-card', 'nft-card-group', 'nft-collection-card', 'nft-listing-card', 'nft-fill-card',
+  'nft-my-listings-card', 'nft-portfolio-card', 'nft-swap-card', 'nft-action-card', 'nft-negotiate-card',
+  'ft-quote-card', 'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
+  'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card',
+  'escrow-card', 'pay-card', 'paybuzz-card', 'mobile-page-card', 'mobile-media-card',
+]);
+
+function MobileStructuredCardFallback({ fenceLanguage }: { fenceLanguage: string }): React.ReactElement {
+  const zh = i18nService.getLanguage() === 'zh';
+  return (
+    <div
+      data-mobile-card-unavailable="true"
+      data-mobile-card-fence={fenceLanguage}
+      className="my-[12px] max-w-[380px] rounded-xl border border-claude-border bg-claude-surface px-3 py-2.5 text-[12px] leading-5 text-claude-textSecondary shadow-subtle dark:border-claude-darkBorder dark:bg-claude-darkSurface dark:text-claude-darkTextSecondary"
+    >
+      {zh ? '这张卡片的数据暂时无法显示。' : 'This card’s data cannot be displayed right now.'}
+    </div>
+  );
+}
+
 /**
  * Lazy-loaded Prism syntax highlighter (19 curated grammars live in
  * `./markdownPrismHighlighter`). Keeping it behind a cached dynamic import
@@ -880,6 +902,10 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
       if (pageData) {
         return <MobilePageCard data={pageData} />;
       }
+    }
+
+    if (isMobileBridgeRuntime() && MOBILE_STRUCTURED_CARD_FENCE_TAGS.has(fenceLanguage)) {
+      return <MobileStructuredCardFallback fenceLanguage={fenceLanguage} />;
     }
 
     // Simple code block without language - minimal styling

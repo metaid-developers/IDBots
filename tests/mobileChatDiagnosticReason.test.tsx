@@ -268,6 +268,6 @@ test('composer focus and message-link presentation rules are pinned', () => {
   assert.match(css, /\.mobile-os-ios \.twin-voice-overlay-panel\s*\{[^}]*user-select:\s*none/s);
   const source = readFileSync(new URL('../src/mobile/app/screens/ChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /isIosMobileRuntime\(\)/);
-  assert.match(source, /max\(calc\(\$\{keyboardInset\}px - var\(--twin-tabbar-height\) - env\(safe-area-inset-bottom\) \+ 8px\), 8px\)/);
+  assert.match(source, /keyboardInset > 0[\s\S]{0,120}calc\(\$\{keyboardInset\}px \+ 8px\)[\s\S]{0,80}'8px'/);
   assert.match(source, /calc\(max\(env\(safe-area-inset-bottom\), \$\{keyboardInset\}px\) \+ 8px\)/);
 });

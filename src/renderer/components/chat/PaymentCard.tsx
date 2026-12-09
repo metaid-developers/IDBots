@@ -171,7 +171,7 @@ const PaymentCard: React.FC<{ data: PaymentCardData }> = ({ data }) => {
   const canLaunch = Boolean(payee.qrContent);
 
   return (
-    <div className="my-[12px] max-w-[380px] overflow-hidden rounded-xl border border-claude-border bg-claude-surface shadow-subtle dark:border-claude-darkBorder dark:bg-claude-darkSurface">
+    <div data-pay-card="true" className="my-[12px] max-w-[380px] overflow-hidden rounded-xl border border-claude-border bg-claude-surface shadow-subtle dark:border-claude-darkBorder dark:bg-claude-darkSurface">
       {/* ① header: amount + order id (always visible) */}
       <div className="flex items-start justify-between gap-2 border-b border-claude-border px-3 py-2 dark:border-claude-darkBorder">
         <div className="min-w-0">

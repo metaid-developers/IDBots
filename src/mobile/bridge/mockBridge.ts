@@ -104,6 +104,29 @@ const REPLY_QUOTA_PREFIX =
 
 const REPLY_ARTIFACT = `**Mock artifacts ready.**\n\n[chart.png](${MOCK_ARTIFACT_PATHS.image})\n[report.pdf](${MOCK_ARTIFACT_PATHS.pdf})\n[notes.md](${MOCK_ARTIFACT_PATHS.markdown})\n[refresh.md](${MOCK_ARTIFACT_PATHS.refresh})\n[result.txt](${MOCK_ARTIFACT_PATHS.text})`;
 
+const REPLY_ORDERBOOK_CARD = 'Here is the synthetic METAID order book.\n\n```ft-orderbook-card\n' + JSON.stringify({
+  assetKey: `mrc20:${'4f'.repeat(32)}i0`,
+  symbol: 'METAID',
+  chain: 'btc',
+  standard: 'idcoin',
+  rail: 'btc-psbt',
+  caVerified: true,
+  iconUrl: `metafile://${'a1'.repeat(32)}i0`,
+  totalOrdersCount: 1,
+  floorPriceLabel: '1,389 sat',
+  pageSize: 6,
+  totalCurrencyUnit: 'BTC',
+  orders: [{
+    rank: 1,
+    orderId: 'ord_synthetic_1',
+    rail: 'btc-psbt',
+    amountDisplay: '100',
+    unitPricePrimary: '1,389 sat',
+    unitPriceSecondary: '0.00001389 BTC',
+    totalPriceLabel: '0.001389 BTC',
+  }],
+}) + '\n```';
+
 /** Canned replies, exported for the mock-bridge tests. */
 export const MOCK_CANNED_REPLIES = {
   normal: REPLY_NORMAL,
@@ -533,6 +556,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
     const wantsPermission = !wantsQuota && /permission/i.test(userText);
     const wantsArtifacts = !wantsQuota && !wantsPermission && /artifact|preview/i.test(userText);
     const wantsMedia = !wantsQuota && !wantsPermission && !wantsArtifacts && /media/i.test(userText);
+    const wantsOrderbook = !wantsQuota && !wantsPermission && !wantsArtifacts && !wantsMedia && /orderbook card/i.test(userText);
 
     if (wantsQuota) {
       await streamChunks(session, assistantMessage, REPLY_QUOTA_PREFIX);
@@ -542,6 +566,8 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
       await streamChunks(session, assistantMessage, REPLY_ARTIFACT);
     } else if (wantsMedia) {
       await streamChunks(session, assistantMessage, REPLY_MEDIA);
+    } else if (wantsOrderbook) {
+      await streamChunks(session, assistantMessage, REPLY_ORDERBOOK_CARD);
     } else {
       await streamChunks(session, assistantMessage, REPLY_NORMAL);
     }
