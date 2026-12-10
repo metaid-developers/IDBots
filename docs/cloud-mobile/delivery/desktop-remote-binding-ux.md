@@ -50,7 +50,8 @@ Two things were therefore needed:
 - "My Desktop" tab: an unbound number answers identically to a wrong code
   (anti-enumeration), so the user used to wait for an SMS that was never sent.
   The page now adds binding guidance and the "Use Cloud Computer instead"
-  action on `CODE_INVALID` / `CODE_EXPIRED`.
+  action on `CODE_INVALID` / `CODE_EXPIRED`, joined to the code error with a
+  locale-aware sentence separator (full stop for zh, period plus space for en).
 
 ### Verification (new)
 
@@ -97,13 +98,45 @@ require a contract change request.
 | `cloud/control-plane` desktop relay + SMS abuse | 12/12 pass |
 | `cloud/control-plane` user journey (new) | 1/1 pass |
 | `tests/desktopRemoteAgent.test.mjs` + `tests/gatewayTunnel.test.mjs` | 11/11 pass |
-| `tests/remoteAccessErrorCopy.test.ts` (new) | 7/7 pass |
+| `tests/remoteAccessErrorCopy.test.ts` + `tests/mobileDesktopNodes.test.tsx` | 22/22 pass |
 | `pnpm test:mobile` | 598 + 18 + 104 pass, 0 fail |
 | `pnpm build:mobile` | pass, budgets within limits |
 | `npx tsc --noEmit` | clean |
 | eslint (changed files) | clean |
 
-Full `cloud/control-plane` suite: 2 failures that move between runs
-(`docker-client`, `auth-flow`, `credit` all pass in isolation) plus the known
-pre-existing red `invite-partner-hibernation` (asserts terms page `v2.1`, page
-is `v2.2`). No control-plane source file was modified by this branch.
+### Full `cloud/control-plane` suite vs. the `main` baseline
+
+| Checkout | Tests | Pass | Fail | Failing test |
+|---|---|---|---|---|
+| `main` @ `ce4993b51` | 318 | 317 | 1 | `invite-partner-hibernation` (asserts terms page `v2.1`, page is `v2.2`) |
+| this branch, run 1 | 319 | 318 | 1 | same |
+| this branch, run 2 | 319 | 318 | 1 | same |
+
+The branch adds exactly one control-plane test and modifies no control-plane
+source file, so the single red test is the pre-existing one, not a regression.
+(An earlier concurrent run showed two extra failures that moved between runs;
+they did not reproduce in either run above.)
+
+### Marker compatibility with the deployed control plane
+
+The client-side mapping keys off markers inside `error.message`. All six were
+confirmed present in the deployed image commit `ddc42dea9` (an ancestor of
+`main`): `SMS_DESKTOP_BIND_DISABLED` and `SMS_GLOBAL_BUDGET` in
+`routes/desktop.ts` / `routes/auth.ts`, and `PHONE_LOCKED`, `SMS_TOO_FREQUENT`,
+`SMS_DAILY_LIMIT_PHONE`, `SMS_DAILY_LIMIT_IP` in `rateLimit.ts`. No control-plane
+change is needed for the new copy to work against production.
+
+### Real-UI check of the mobile error states
+
+The built `dist-mobile-login/` bundle was served locally with the control-plane
+endpoints stubbed (`429` carrying each marker, `401 CODE_INVALID` on verify) and
+captured in a phone viewport. Result: all three states show localized copy, no
+raw marker leaks into the page, and the unbound-number path shows the binding
+guidance plus the "改为使用云端电脑" action. The capture script was a throwaway
+and is not part of the repository; the assertions it verified are covered by
+`tests/remoteAccessErrorCopy.test.ts` and `tests/mobileDesktopNodes.test.tsx`.
+
+The Desktop settings panel itself was not captured as pixels: it is Tailwind
+styled inside the Electron renderer, so a standalone render would not be
+representative. Its markup and copy are asserted by
+`tests/remoteAccessErrorCopy.test.ts`.
