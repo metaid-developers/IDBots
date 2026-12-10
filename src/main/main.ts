@@ -26393,7 +26393,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         "img-src 'self' data: https: http:",
         "connect-src 'self' https: http: ws: wss:",
         "font-src 'self' data:",
-        "media-src 'self' blob: https://file.metaid.io https://metafs.oss-cn-beijing.aliyuncs.com",
+        // Bot Browser's local previews (preview-file:// / preview-metaapp://)
+        // play audio and video through the local preview server
+        // (http://127.0.0.1:<port>/browser-cache/metaapp-preview/...). Without
+        // that origin here, <audio>/<video> elements pointing at it are blocked
+        // by CSP and local media files never load (player shows 0:00/0:00),
+        // while images (img-src http:) and html previews (frame-src 127.0.0.1)
+        // work fine.
+        "media-src 'self' blob: http://127.0.0.1:* http://localhost:* https://file.metaid.io https://metafs.oss-cn-beijing.aliyuncs.com",
         "worker-src 'self' blob:",
         "frame-src 'self' http://127.0.0.1:* http://localhost:*"
       ];
