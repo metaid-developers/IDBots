@@ -149,6 +149,16 @@ function authErrorText(code: string | undefined, detail?: string): string {
   }
 }
 
+/**
+ * Joins two sentences without leaving a run-on line: Chinese copy gets a full
+ * stop, English a period plus a space. Copy that already ends with terminal
+ * punctuation is left untouched.
+ */
+function sentenceSeparator(sentence: string): string {
+  if (/[。.!?！？…]$/.test(sentence.trim())) return ' ';
+  return mobileI18n.getLanguage() === 'zh' ? '。' : '. ';
+}
+
 function SessionRecoveryScreen(props: { failed: boolean; onRetry: () => void }): JSX.Element {
   const styles = useLoginStyles();
   return (
@@ -413,7 +423,11 @@ function LoginPage(): JSX.Element {
         setNoDesktopAlert(true);
         // 'general' (not 'code') so the "Use Cloud Computer instead" action
         // below the error is rendered, exactly like the NO_DESKTOP_BOUND path.
-        showError(`${authErrorText(errCode, errDetail)} ${t('mobile.login.desktopCodeHint')}`, 'general');
+        const baseSentence = authErrorText(errCode, errDetail);
+        showError(
+          `${baseSentence}${sentenceSeparator(baseSentence)}${t('mobile.login.desktopCodeHint')}`,
+          'general',
+        );
         return;
       }
       showError(authErrorText(errCode, errDetail), field);
