@@ -130,11 +130,19 @@ change is needed for the new copy to work against production.
 
 The built `dist-mobile-login/` bundle was served locally with the control-plane
 endpoints stubbed (`429` carrying each marker, `401 CODE_INVALID` on verify) and
-captured in a phone viewport. Result: all three states show localized copy, no
-raw marker leaks into the page, and the unbound-number path shows the binding
-guidance plus the "改为使用云端电脑" action. The capture script was a throwaway
-and is not part of the repository; the assertions it verified are covered by
-`tests/remoteAccessErrorCopy.test.ts` and `tests/mobileDesktopNodes.test.tsx`.
+captured in a phone viewport (Chromium, Pixel 7 profile). Result: all three
+error states show localized copy, no raw marker leaks into the page, and the
+unbound-number path shows the binding guidance plus the "改为使用云端电脑"
+action. The same run was repeated with `locale: 'en-US'` to confirm the English
+copy and the sentence separator. A fourth capture drives a successful login on a
+multi-node account and shows the node picker listing both the Cloud Computer and
+the bound Desktop node — the "which machine do I want" choice the feature is
+about.
+
+The capture script was a throwaway and is not part of the repository; the
+assertions it verified are covered by `tests/remoteAccessErrorCopy.test.ts` and
+`tests/mobileDesktopNodes.test.tsx`. iOS (WebKit, the profile
+`playwright.config.ts` uses for iPhone 14) was not captured in this round.
 
 The Desktop settings panel itself was not captured as pixels: it is Tailwind
 styled inside the Electron renderer, so a standalone render would not be
