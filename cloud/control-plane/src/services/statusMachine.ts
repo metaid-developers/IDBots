@@ -16,6 +16,10 @@
  *   separate degraded-detail column, so the detail is logs-only.
  * - Container exit (or a vanished container) fails the tenant from any
  *   non-terminal status; the real engine's restart policy owns restarts.
+ * - `failed` is terminal here, but `recoverFailedTenant` promotes a failed
+ *   row back to ready/degraded when the container later says so; see that
+ *   function for why a transient tenant-side step failure must not be a
+ *   permanent dead end for the user.
  */
 
 export type TenantStatus =
@@ -80,12 +84,22 @@ function fail(message: string, appVersion: string | null = null, contractVersion
   return { to: 'failed', phase: null, lastError: message, alert: message, appVersion, contractVersion };
 }
 
-/** Recovery for the one non-terminal failure mode: a first-boot ready timeout that later finishes. */
-export function recoverTimedOutFailure(lastError: string | null, probe: ProbeResult): Transition | null {
-  if (!lastError?.startsWith('timed out after')) {
-    return null;
-  }
-  if (probe.kind !== 'ok' || !probe.ready) {
+/**
+ * Recovery for a `failed` tenant whose container later reports itself ready.
+ *
+ * `failed` is terminal for `nextStatus`, but a tenant-side onboarding step can
+ * fail transiently — a gas-sponsor outage, an indexer that has not caught up —
+ * and still converge on the container's own retry loop. The control plane has
+ * to believe the container when it says it is ready: otherwise a single
+ * transient step failure becomes a permanent dead end, because the row is
+ * never re-probed again and the user's retry button cannot re-provision a
+ * container that already exists and is healthy.
+ *
+ * Only an explicit ready report recovers, so a tenant that is still failing,
+ * unreachable, or exited stays `failed`.
+ */
+export function recoverFailedTenant(probe: ProbeResult): Transition | null {
+  if (probe.kind !== 'ok' || !probe.ready || probe.phase === 'failed') {
     return null;
   }
   return {
