@@ -99,7 +99,23 @@ function readErrorCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
 }
 
-function authErrorText(code: string | undefined): string {
+/** Raw control-plane `error.message`, used only to classify `429 RATE_LIMITED`. */
+function readErrorDetail(error: unknown): string | undefined {
+  const detail = (error as { detail?: unknown } | null)?.detail;
+  return typeof detail === 'string' ? detail : undefined;
+}
+
+function authErrorText(code: string | undefined, detail?: string): string {
+  // `429 RATE_LIMITED` covers several distinct refusals; the stable marker in
+  // the upstream message tells them apart (per-minute vs daily vs locked).
+  if (code === 'RATE_LIMITED') {
+    const upper = (detail ?? '').toUpperCase();
+    if (upper.includes('SMS_TOO_FREQUENT')) return t('mobile.login.rateLimitedFrequent');
+    if (upper.includes('SMS_DAILY_LIMIT_PHONE')) return t('mobile.login.rateLimitedPhoneDaily');
+    if (upper.includes('SMS_DAILY_LIMIT_IP')) return t('mobile.login.rateLimitedIpDaily');
+    if (upper.includes('PHONE_LOCKED')) return t('mobile.login.phoneLocked');
+    if (upper.includes('SMS_GLOBAL_BUDGET')) return t('mobile.login.smsBudget');
+  }
   switch (code) {
     case 'INVALID_PHONE':
       return t('mobile.login.invalidPhone');
@@ -305,6 +321,7 @@ function LoginPage(): JSX.Element {
       setCountdown(result.resendAfterSec);
     } catch (sendError) {
       const errCode = readErrorCode(sendError);
+      const errDetail = readErrorDetail(sendError);
       if (errCode === 'NO_DESKTOP_BOUND') {
         setNoDesktopAlert(true);
         showError(authErrorText(errCode), 'general');
@@ -325,7 +342,7 @@ function LoginPage(): JSX.Element {
         showError(authErrorText(errCode), 'invite');
         return;
       }
-      showError(authErrorText(errCode), errCode === 'INVALID_PHONE' ? 'phone' : 'general');
+      showError(authErrorText(errCode, errDetail), errCode === 'INVALID_PHONE' ? 'phone' : 'general');
     } finally {
       setSendingCode(false);
     }
@@ -361,6 +378,7 @@ function LoginPage(): JSX.Element {
       setPreparing(true);
     } catch (verifyError) {
       const errCode = readErrorCode(verifyError);
+      const errDetail = readErrorDetail(verifyError);
       if (errCode === 'NO_DESKTOP_BOUND') {
         setNoDesktopAlert(true);
         showError(authErrorText(errCode), 'general');
@@ -387,7 +405,18 @@ function LoginPage(): JSX.Element {
       if (field === 'invite') {
         setActiveTab('signup');
       }
-      showError(authErrorText(errCode), field);
+      // "My Desktop" login answers identically for an unknown phone and a wrong
+      // code (anti-enumeration), so an unbound number looks like a bad code.
+      // Point the user at Desktop binding instead of leaving them waiting for
+      // an SMS that was never sent.
+      if (activeTab === 'desktop' && (errCode === 'CODE_INVALID' || errCode === 'CODE_EXPIRED')) {
+        setNoDesktopAlert(true);
+        // 'general' (not 'code') so the "Use Cloud Computer instead" action
+        // below the error is rendered, exactly like the NO_DESKTOP_BOUND path.
+        showError(`${authErrorText(errCode, errDetail)} ${t('mobile.login.desktopCodeHint')}`, 'general');
+        return;
+      }
+      showError(authErrorText(errCode, errDetail), field);
     } finally {
       setVerifying(false);
     }
