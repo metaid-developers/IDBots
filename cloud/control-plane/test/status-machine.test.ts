@@ -11,7 +11,7 @@ import {
   type TestApp,
 } from './helpers.js';
 import { DockerClient } from '../src/docker/client.js';
-import { nextStatus, recoverTimedOutFailure, type ProbeResult } from '../src/services/statusMachine.js';
+import { nextStatus, recoverFailedTenant, type ProbeResult } from '../src/services/statusMachine.js';
 import { TenantPoller } from '../src/services/poller.js';
 
 const T = { healthyMs: 60_000, readyFirstMs: 300_000, readyRestartMs: 90_000 };
@@ -115,17 +115,35 @@ describe('status machine transitions (pure)', () => {
     }
   });
 
-  test('timed-out failed tenants recover only from a ready probe', () => {
-    const timeoutError = 'timed out after 90000 ms waiting for the tenant to become ready (phase bootstrapping)';
-    const ready = recoverTimedOutFailure(timeoutError, okProbe({ ready: true, phase: 'ready', appVersion: '0.12.1', contractVersion: '1.0.1' }));
+  test('failed tenants recover only from an explicit ready probe', () => {
+    const ready = recoverFailedTenant(okProbe({ ready: true, phase: 'ready', appVersion: '0.12.1', contractVersion: '1.0.1' }));
     assert.equal(ready?.to, 'ready');
     assert.equal(ready?.lastError, null);
     assert.equal(ready?.appVersion, '0.12.1');
-    const degraded = recoverTimedOutFailure(timeoutError, okProbe({ ready: true, phase: 'degraded' }));
+    const degraded = recoverFailedTenant(okProbe({ ready: true, phase: 'degraded' }));
     assert.equal(degraded?.to, 'degraded');
-    assert.equal(recoverTimedOutFailure(timeoutError, okProbe({ ready: false, phase: 'bootstrapping' })), null);
-    assert.equal(recoverTimedOutFailure('container exited (code 1)', okProbe({ ready: true, phase: 'ready' })), null);
-    assert.equal(recoverTimedOutFailure(timeoutError, { kind: 'probe-error', message: 'conn refused' }), null);
+    assert.equal(recoverFailedTenant(okProbe({ ready: false, phase: 'bootstrapping' })), null);
+    assert.equal(
+      recoverFailedTenant(okProbe({ ready: false, phase: 'failed', readyzError: { step: 'twinMetabot', message: 'boom' } })),
+      null,
+    );
+    assert.equal(recoverFailedTenant({ kind: 'probe-error', message: 'conn refused' }), null);
+    assert.equal(recoverFailedTenant({ kind: 'exited', exitCode: 1 }), null);
+    assert.equal(recoverFailedTenant({ kind: 'health-down' }), null);
+  });
+
+  test('a tenant-side step failure recovers once the container converges', () => {
+    // Regression: a transient `twinMetabot` sponsor failure is written as a
+    // terminal `failed` row, and the container's own retry loop later
+    // succeeds. The control plane must promote the row instead of leaving the
+    // user on "we could not set up your Bot" with a retry button that cannot
+    // re-provision a container that already exists and is healthy.
+    const recovered = recoverFailedTenant(
+      okProbe({ ready: true, phase: 'ready', appVersion: '1.1.4', contractVersion: '1.0.0' }),
+    );
+    assert.equal(recovered?.to, 'ready');
+    assert.equal(recovered?.lastError, null);
+    assert.equal(recovered?.alert, null);
   });
 
   test('probe errors are transient but still respect the budgets', () => {
@@ -266,7 +284,7 @@ describe('status machine against the fake tenant (integration)', () => {
     }
   });
 
-  test('timed-out failed tenants recover when the container is ready; other failures stay terminal', async () => {
+  test('failed tenants recover when the container is ready; a tenant without a container stays terminal', async () => {
     seedUserAndTenant(db, {
       userId: 'u_sm_recover',
       phone: '+8613900003102',
@@ -278,6 +296,22 @@ describe('status machine against the fake tenant (integration)', () => {
       "UPDATE tenants SET last_error = 'timed out after 90000 ms waiting for the tenant to become ready (phase bootstrapping)' WHERE id = 't_sm_recover'",
     ).run();
     await startTenantContainer('t_sm_recover', {
+      FAKE_TENANT_HEALTH_AFTER_MS: '0',
+      FAKE_TENANT_PHASES: 'ready:0',
+    });
+    // The production regression: a transient tenant-side onboarding step
+    // failure, with a container that already converged on its own retry loop.
+    seedUserAndTenant(db, {
+      userId: 'u_sm_step',
+      phone: '+8613900003104',
+      tenantId: 't_sm_step',
+      status: 'failed',
+      appVersion: null,
+    });
+    db.prepare(
+      "UPDATE tenants SET last_error = 'twinMetabot: Sponsored MVC createPin fell back to self-paid (sponsor no_user_utxo at address_info)' WHERE id = 't_sm_step'",
+    ).run();
+    await startTenantContainer('t_sm_step', {
       FAKE_TENANT_HEALTH_AFTER_MS: '0',
       FAKE_TENANT_PHASES: 'ready:0',
     });
@@ -299,6 +333,10 @@ describe('status machine against the fake tenant (integration)', () => {
         const row = db.prepare("SELECT status FROM tenants WHERE id = 't_sm_recover'").get() as { status: string } | undefined;
         return row?.status === 'ready' ? row : null;
       }, 10_000);
+      await waitFor(async () => {
+        const row = db.prepare("SELECT status FROM tenants WHERE id = 't_sm_step'").get() as { status: string } | undefined;
+        return row?.status === 'ready' ? row : null;
+      }, 10_000);
     } finally {
       await poller.stop();
     }
@@ -312,6 +350,14 @@ describe('status machine against the fake tenant (integration)', () => {
     assert.equal(recovered.phase, null);
     assert.equal(recovered.last_error, null);
     assert.equal(recovered.app_version, '0.12.0');
+    const stepRecovered = db.prepare("SELECT status, last_error, app_version FROM tenants WHERE id = 't_sm_step'").get() as {
+      status: string;
+      last_error: string | null;
+      app_version: string | null;
+    };
+    assert.equal(stepRecovered.status, 'ready');
+    assert.equal(stepRecovered.last_error, null);
+    assert.equal(stepRecovered.app_version, '0.12.0');
     const terminal = db.prepare("SELECT status FROM tenants WHERE id = 't_sm_terminal'").get() as { status: string };
     assert.equal(terminal.status, 'failed');
   });
