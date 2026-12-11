@@ -97,9 +97,7 @@ describe('commercial tenant metadata and safe fleet selection', () => {
       CP_DOCKER_URL: 'http://docker.test',
       CP_TENANT_IMAGE: 'tenant:test',
       CP_TENANT_NETWORK: 'tenants',
-      CP_SMS_MODE: 'fake',
-      CP_SMS_FAKE_ORIGIN_EXPLICIT: 'true',
-      CP_FAKE_SMS_NUMBERS: '+8613900000000',
+      CP_SMS_MODE: 'disabled',
     };
     assert.equal(loadConfig(env).environment, 'production');
     assert.equal(loadConfig(env).hostCapacity, 58);

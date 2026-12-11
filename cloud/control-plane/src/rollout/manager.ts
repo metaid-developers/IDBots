@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type { AppContext } from '../context.js';
 import { selectFleetUpgradeTenantIds } from '../services/upgradeSelection.js';
 import { upgradeTenants, type UpgradeResult } from '../services/upgrade.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from '../services/inviteGate.js';
 import { decryptSecret } from '../crypto.js';
 import type { RemoteUpgradeTask } from '../agent/protocol.js';
 import type { RolloutItem, RolloutJobStatus, RolloutJobView, RolloutStore } from './types.js';
@@ -265,6 +270,19 @@ export class RolloutManager {
     if (!this.app.hostAgents) throw new Error(`host agent ${item.hostId} is unavailable`);
     const row = this.app.db.prepare(`SELECT tenants.*, users.display_name, users.locale FROM tenants
       JOIN users ON users.id = tenants.user_id WHERE tenants.id = ?`).get(item.tenantId) as Record<string, unknown>;
+    // Container invite gate, applied here because the remote host agent only
+    // sees a mirror database (it runs the upgrade with inviteGate=prechecked).
+    const gate = checkContainerInviteEligibility(this.app.db, String(row.user_id));
+    if (!gate.ok) {
+      const detail = inviteGateErrorMessage(gate);
+      recordInviteGateRefusal(this.app, {
+        tenantId: item.tenantId,
+        userId: String(row.user_id),
+        surface: 'rollout-remote',
+        result: gate,
+      });
+      return { tenantId: item.tenantId, outcome: 'skipped', detail };
+    }
     const task: RemoteUpgradeTask = {
       tenant: {
         id: item.tenantId,

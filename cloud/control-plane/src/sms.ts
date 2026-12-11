@@ -32,9 +32,10 @@ export function hashSmsCode(phone: string, purpose: SmsPurpose, code: string): s
 }
 
 /**
- * Staging-only provider: accepts only the configured test numbers and always
- * "sends" the fixed code 246810 so tests and demos can log in. Sends are
- * recorded in memory for assertions; nothing leaves the process.
+ * Isolated-test provider: accepts only the configured test numbers and always
+ * "sends" the fixed code 246810 so tests can log in. Sends are recorded in
+ * memory for assertions; nothing leaves the process. config.ts refuses to
+ * start with it on any internet-facing origin.
  */
 export class FakeSmsProvider implements SmsProvider {
   readonly mode = 'fake';
@@ -51,6 +52,19 @@ export class FakeSmsProvider implements SmsProvider {
       throw new Error(`fake SMS rejected: number not in CP_FAKE_SMS_NUMBERS (${phone})`);
     }
     this.sends.push({ phone, purpose, code, at: Date.now() });
+  }
+}
+
+/**
+ * No SMS at all: used by hosts that never serve the auth surface (the host
+ * agent) and by deployments that must not be able to send a code. Any send
+ * attempt fails, which the auth routes turn into 502 SMS_SEND_FAILED.
+ */
+export class DisabledSmsProvider implements SmsProvider {
+  readonly mode = 'disabled';
+
+  async send(): Promise<void> {
+    throw new Error('SMS is disabled on this control plane (CP_SMS_MODE=disabled)');
   }
 }
 

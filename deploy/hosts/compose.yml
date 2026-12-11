@@ -53,6 +53,12 @@ services:
     environment:
       # app.example.com (production) or staging.example.com (staging)
       APP_HOST: ${APP_HOST:?set APP_HOST in /etc/idbots/deploy.env}
+      # Staging access gate (Caddyfile @gateDenied). Always non-empty so the
+      # Caddyfile placeholders never expand to nothing: with these defaults the
+      # gate is inert on production and fail-closed (loopback only) on a
+      # staging host whose operator has not allowlisted any network yet.
+      IDBOTS_GATE_HOST: ${IDBOTS_GATE_HOST:-none.invalid}
+      IDBOTS_GATE_ALLOW_CIDRS: ${IDBOTS_GATE_ALLOW_CIDRS:-127.0.0.1/32}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

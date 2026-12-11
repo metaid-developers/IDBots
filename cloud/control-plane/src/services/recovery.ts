@@ -3,6 +3,11 @@ import { sendAlert } from '../alerts.js';
 import { decryptSecret } from '../crypto.js';
 import { markFailed, provisionTenant } from './provisioning.js';
 import { findContainerId, recreateContainer } from './upgrade.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from './inviteGate.js';
 
 /**
  * Tenant recovery for rows orphaned by a control-plane restart (review
@@ -49,6 +54,25 @@ export async function recoverTenant(
   app: Pick<AppContext, 'config' | 'db' | 'docker'>,
   tenant: RecoverableTenant,
 ): Promise<RecoveryOutcome> {
+  // Container invite gate: startup recovery must not hand a container back to
+  // an account that is disabled or has no recorded invite (staging incident).
+  const gate = checkContainerInviteEligibility(app.db, tenant.user_id);
+  if (!gate.ok) {
+    const message = inviteGateErrorMessage(gate);
+    markFailed(app, tenant.id, message);
+    auditSystem(app, 'tenant.recovery.refused', tenant.id, {
+      reason: gate.reason,
+      detail: gate.detail,
+    });
+    recordInviteGateRefusal(app, {
+      tenantId: tenant.id,
+      userId: tenant.user_id,
+      surface: 'recovery',
+      result: gate,
+    });
+    return 'failed';
+  }
+
   if (tenant.status === 'provisioning') {
     const existing = await findContainerId(app, tenant.container_name);
     if (existing) {

@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseTrustedProxyHops } from './clientIp.js';
+import {
+  PHONE_CHURN_MAX_DISTINCT_IPS,
+  PHONE_CHURN_MAX_DISTINCT_NETWORKS,
+  PHONE_CHURN_WINDOW_MS,
+} from './rateLimit.js';
 
 /**
  * Environment-driven configuration (REQ-B configuration table). `loadConfig`
@@ -17,7 +23,7 @@ export class ConfigError extends Error {
   }
 }
 
-export type SmsMode = 'aliyun' | 'fake';
+export type SmsMode = 'aliyun' | 'fake' | 'disabled';
 export type DeploymentEnvironment = 'staging' | 'production';
 
 /** Upstream selection for the ASR voice gateway (voice channel doc). */
@@ -68,6 +74,23 @@ export interface ControlPlaneConfig {
   /** Extra env passed to every tenant, from CP_TENANT_ENV_* (prefix stripped). */
   tenantEnv: Record<string, string>;
   smsMode: SmsMode;
+  /**
+   * Trusted reverse proxies in front of the control plane (CP_TRUSTED_PROXY_HOPS,
+   * default 1 = the Caddy edge only). The client address is taken from the
+   * `X-Forwarded-For` entry the last trusted hop appended, never from the
+   * client-supplied head of the header. See clientIp.ts.
+   */
+  trustedProxyHops: number;
+  /**
+   * Per-phone network-churn guard: one phone number reaching the control plane
+   * from more than `maxDistinctIps` addresses (or `maxDistinctNetworks`
+   * /24-or-/48 networks) inside `windowMs` is refused and alerted.
+   */
+  networkChurn: {
+    windowMs: number;
+    maxDistinctIps: number;
+    maxDistinctNetworks: number;
+  };
   desktopBindSms: {
     enabled: boolean;
     hourlyCap: number;
@@ -88,9 +111,10 @@ export interface ControlPlaneConfig {
   /**
    * Numbers from CP_FAKE_SMS_NUMBERS. In `fake` mode: the only numbers that
    * can receive the fixture code (send is recorded in memory). In real
-   * provider modes (aliyun): listed numbers are App Review demo accounts —
-   * they get the fixed 246810 code and never trigger a real send. On a
-   * production host list ONLY dedicated demo numbers.
+   * provider modes (aliyun): listed numbers get the fixed 246810 code and
+   * never trigger a real send. Either way a listed number is an account
+   * anyone can sign into, so the list must be EMPTY on any internet-facing
+   * origin — `loadConfig` refuses to start otherwise (staging incident).
    */
   fakeSmsNumbers: string[];
   alertWebhook: string | null;
@@ -392,55 +416,216 @@ function parseEnabledFlag(env: NodeJS.ProcessEnv, name: string): boolean {
 
 function parseSmsMode(env: NodeJS.ProcessEnv): SmsMode {
   const raw = env.CP_SMS_MODE ?? 'aliyun';
-  if (raw !== 'aliyun' && raw !== 'fake') {
-    throw new ConfigError(`CP_SMS_MODE must be "aliyun" or "fake", got "${raw}"`);
+  if (raw !== 'aliyun' && raw !== 'fake' && raw !== 'disabled') {
+    throw new ConfigError(`CP_SMS_MODE must be "aliyun", "fake", or "disabled", got "${raw}"`);
   }
   return raw;
 }
 
+/** Host suffixes that can never resolve on the public internet. */
+const NON_PUBLIC_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.test', '.invalid', '.home.arpa'];
+
+function isAllDigits(value: string): boolean {
+  return value.length > 0 && [...value].every((ch) => ch >= '0' && ch <= '9');
+}
+
+function isIpv4Literal(host: string): boolean {
+  const parts = host.split('.');
+  return parts.length === 4 && parts.every((part) => part.length > 0 && part.length <= 3 && isAllDigits(part));
+}
+
+function isPrivateIpv4(host: string): boolean {
+  const octets = host.split('.').map(Number);
+  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+    return false;
+  }
+  const a = octets[0] ?? -1;
+  const b = octets[1] ?? -1;
+  if (a === 127) return true; // loopback
+  if (a === 10) return true; // RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 169 && b === 254) return true; // link-local, including cloud metadata
+  return false;
+}
+
+function isPrivateIpv6(host: string): boolean {
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true; // loopback
+  if (host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) {
+    return true; // fe80::/10 link-local
+  }
+  if (host.startsWith('fc') || host.startsWith('fd')) return true; // fc00::/7 unique-local
+  return false;
+}
+
 /**
- * CP_SMS_MODE=fake is a staging-only escape hatch: refuse to start when the
- * public origin is not clearly non-production (localhost, 127.0.0.1, [::1],
- * or a hostname whose first DNS label is "staging").
- *
- * The one exception is CP_SMS_FAKE_ORIGIN_EXPLICIT=true: the deployer states
- * they knowingly run fake SMS (fixed code for whitelisted numbers) on this
- * origin — a time-boxed invite-test window until AliyunSmsProvider ships
- * (see docs/cloud-mobile/change-requests/). The origin itself is never
- * spoofed or rewritten; without the flag the guard behaves exactly as before.
+ * True when the control plane's public origin cannot be reached from the
+ * internet: loopback, a private or link-local IP literal, a single-label
+ * intranet name (a Docker service name, an /etc/hosts entry), or a reserved
+ * special-use suffix. Everything else counts as public, `staging.*` included.
  */
-export function assertFakeSmsOriginAllowed(
-  publicOriginUrl: URL,
-  smsMode: SmsMode,
-  fakeOriginExplicit = false,
-): void {
+export function isIsolatedTestOrigin(publicOriginUrl: URL): boolean {
+  const hostname = publicOriginUrl.hostname.toLowerCase();
+  const bare = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
+  if (bare === 'localhost') return true;
+  if (bare.includes(':')) return isPrivateIpv6(bare);
+  if (isIpv4Literal(bare)) return isPrivateIpv4(bare);
+  if (NON_PUBLIC_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) return true;
+  return !hostname.includes('.');
+}
+
+/**
+ * The 139-0000-xxxx block the incident used, plus any number ending in a run
+ * of six or more identical digits: both are trivially guessable.
+ */
+export function isPredictableTestNumber(phone: string): boolean {
+  const trimmed = phone.trim();
+  if (trimmed.length === 14 && trimmed.startsWith('+861390000') && isAllDigits(trimmed.slice(1))) {
+    return true;
+  }
+  const digits = [...trimmed].filter((ch) => ch >= '0' && ch <= '9').join('');
+  let run = 1;
+  for (let index = digits.length - 1; index > 0; index -= 1) {
+    if (digits[index] === digits[index - 1]) {
+      run += 1;
+      if (run >= 6) return true;
+    } else {
+      run = 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Fake SMS delivers the fixed code 246810, so anyone who knows a listed
+ * number can sign in to that account. It is an isolated-test fixture only:
+ * on any internet-facing origin the control plane refuses to start, and
+ * there is no override (staging fake-account incident).
+ */
+export function assertFakeSmsOriginAllowed(publicOriginUrl: URL, smsMode: SmsMode): void {
   if (smsMode !== 'fake') {
     return;
   }
-  if (fakeOriginExplicit) {
-    return;
-  }
-  const hostname = publicOriginUrl.hostname;
-  const firstLabel = hostname.split('.')[0];
-  if (FAKE_SMS_ALLOWED_HOSTNAMES.has(hostname) || firstLabel === 'staging') {
+  if (isIsolatedTestOrigin(publicOriginUrl)) {
     return;
   }
   throw new ConfigError(
-    `CP_SMS_MODE=fake is only allowed on localhost/127.0.0.1/[::1] or *.staging origins ` +
-      `(or anywhere with CP_SMS_FAKE_ORIGIN_EXPLICIT=true); ` +
-      `got CP_PUBLIC_ORIGIN=${publicOriginUrl.toString()}`,
+    `CP_SMS_MODE=fake is refused on a public origin (CP_PUBLIC_ORIGIN=${publicOriginUrl.toString()}): ` +
+      'fake SMS delivers a fixed verification code, so anyone who knows a listed number can sign in. ' +
+      'Use CP_SMS_MODE=aliyun on an internet-facing origin; fake SMS is only allowed behind a loopback, ' +
+      'private, or single-label origin.',
   );
 }
 
-function parseFakeSmsOriginExplicit(env: NodeJS.ProcessEnv): boolean {
+/**
+ * CP_FAKE_SMS_NUMBERS means a listed number gets the fixed code 246810 in
+ * every mode (the fake provider, or the demo path under aliyun). On a public
+ * origin the list must therefore be empty.
+ */
+export function assertFixedCodeNumbersAllowed(publicOriginUrl: URL, fakeSmsNumbers: string[]): void {
+  if (fakeSmsNumbers.length === 0 || isIsolatedTestOrigin(publicOriginUrl)) {
+    return;
+  }
+  const predictable = fakeSmsNumbers.filter(isPredictableTestNumber).length;
+  const hint =
+    predictable > 0
+      ? ` ${predictable} of them are predictable test numbers (the 139-0000-xxxx block or a run of repeated digits).`
+      : '';
+  throw new ConfigError(
+    `CP_FAKE_SMS_NUMBERS is refused on a public origin (CP_PUBLIC_ORIGIN=${publicOriginUrl.toString()}): ` +
+      'a listed number receives the fixed verification code 246810 instead of a real SMS, so anyone who ' +
+      `knows the number can sign in to that account.${hint} Remove the variable on any internet-facing deployment.`,
+  );
+}
+
+/** The old bypass is gone: leaving it set must fail loudly, not silently. */
+function assertNoFakeSmsOriginOverride(env: NodeJS.ProcessEnv): void {
   const raw = env.CP_SMS_FAKE_ORIGIN_EXPLICIT;
   if (raw === undefined || raw === '') {
-    return false;
+    return;
   }
-  if (raw === 'true' || raw === '1') {
-    return true;
+  throw new ConfigError(
+    'CP_SMS_FAKE_ORIGIN_EXPLICIT is no longer supported: fake SMS and fixed verification codes are ' +
+      'refused on every public origin. Remove the variable from the control-plane environment.',
+  );
+}
+
+/** Upstream hosts that carry production quota: invite seats, LLM and billing credits. */
+const PRODUCTION_UPSTREAM_HOST_SUFFIXES = ['metaso.network'];
+
+function isProductionUpstreamHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return PRODUCTION_UPSTREAM_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+function parseStagingAllowedUpstreamHosts(env: NodeJS.ProcessEnv): string[] {
+  return (env.CP_STAGING_ALLOWED_UPSTREAM_HOSTS ?? '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+}
+
+/**
+ * Staging must never reach a production quota upstream (staging fake-account
+ * incident: seeded accounts pulled real trial quota through the production
+ * invite service). On CP_ENVIRONMENT=staging every upstream URL —
+ * CP_INVITE_SERVICE_URL plus any CP_TENANT_ENV_* URL — must be an internal
+ * address (loopback, private IP, single-label or reserved suffix) or a host
+ * listed in CP_STAGING_ALLOWED_UPSTREAM_HOSTS. A production upstream host is
+ * refused with no override.
+ */
+export function assertStagingUpstreamIsolation(
+  environment: DeploymentEnvironment,
+  inviteServiceBaseUrl: string | null,
+  tenantEnv: Record<string, string>,
+  allowedHosts: string[],
+): void {
+  if (environment !== 'staging') {
+    return;
   }
-  throw new ConfigError(`CP_SMS_FAKE_ORIGIN_EXPLICIT must be "true" or unset, got "${raw}"`);
+  const upstreams: Array<{ name: string; value: string }> = [];
+  if (inviteServiceBaseUrl) {
+    upstreams.push({ name: 'CP_INVITE_SERVICE_URL', value: inviteServiceBaseUrl });
+  }
+  for (const [name, value] of Object.entries(tenantEnv)) {
+    upstreams.push({ name: `CP_TENANT_ENV_${name}`, value });
+  }
+  for (const upstream of upstreams) {
+    let parsed: URL;
+    try {
+      parsed = new URL(upstream.value);
+    } catch {
+      continue; // not a URL: nothing to isolate
+    }
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+      continue;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (isProductionUpstreamHost(hostname)) {
+      throw new ConfigError(
+        `${upstream.name} points at the production upstream ${hostname} while CP_ENVIRONMENT=staging: ` +
+          'staging must not reach production invite seats or LLM and billing quota. Point it at an ' +
+          'internal stub or a zero-quota sandbox, and list a public sandbox host in ' +
+          'CP_STAGING_ALLOWED_UPSTREAM_HOSTS.',
+      );
+    }
+    if (isIsolatedTestOrigin(parsed) || allowedHosts.includes(hostname)) {
+      continue;
+    }
+    throw new ConfigError(
+      `${upstream.name} points at the public host ${hostname} while CP_ENVIRONMENT=staging: only ` +
+        'internal addresses and hosts listed in CP_STAGING_ALLOWED_UPSTREAM_HOSTS are allowed, so ' +
+        'staging cannot consume real quota. Use an internal stub, or add the sandbox host to that list.',
+    );
+  }
+}
+
+function parseTrustedProxyHopsConfig(env: NodeJS.ProcessEnv): number {
+  try {
+    return parseTrustedProxyHops(env.CP_TRUSTED_PROXY_HOPS);
+  } catch (err) {
+    throw new ConfigError(err instanceof Error ? err.message : String(err));
+  }
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
@@ -452,8 +637,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     throw new ConfigError(`CP_PUBLIC_ORIGIN must be a valid URL, got "${publicOrigin}"`);
   }
 
+  assertNoFakeSmsOriginOverride(env);
   const smsMode = parseSmsMode(env);
-  assertFakeSmsOriginAllowed(publicOriginUrl, smsMode, parseFakeSmsOriginExplicit(env));
+  assertFakeSmsOriginAllowed(publicOriginUrl, smsMode);
 
   const tenantEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
@@ -467,8 +653,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 
+  assertFixedCodeNumbersAllowed(publicOriginUrl, fakeSmsNumbers);
+
   if (smsMode === 'fake' && fakeSmsNumbers.length === 0) {
     throw new ConfigError('CP_SMS_MODE=fake but CP_FAKE_SMS_NUMBERS is empty');
+  }
+  if (smsMode === 'disabled' && fakeSmsNumbers.length > 0) {
+    throw new ConfigError('CP_FAKE_SMS_NUMBERS is not allowed with CP_SMS_MODE=disabled');
   }
 
   const sms = {
@@ -491,6 +682,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
   const dailySignupCap = parseOptionalNonNegativeInt(env, 'CP_DAILY_SIGNUP_CAP');
   const asr = parseAsrConfig(env);
   const environment = parseEnvironment(env);
+  assertStagingUpstreamIsolation(
+    environment,
+    inviteService.baseUrl,
+    tenantEnv,
+    parseStagingAllowedUpstreamHosts(env),
+  );
   const agentListen = env.CP_AGENT_LISTEN?.trim() || null;
   if (agentListen) {
     parseListen(env, 'CP_AGENT_LISTEN', agentListen);
@@ -522,6 +719,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     tenantCpus: parsePositiveInt(env, 'CP_TENANT_CPUS', 2),
     tenantEnv,
     smsMode,
+    trustedProxyHops: parseTrustedProxyHopsConfig(env),
+    networkChurn: {
+      windowMs: parsePositiveInt(env, 'CP_PHONE_CHURN_WINDOW_SEC', Math.round(PHONE_CHURN_WINDOW_MS / 1000)) * 1000,
+      maxDistinctIps: parsePositiveInt(env, 'CP_PHONE_CHURN_MAX_IPS', PHONE_CHURN_MAX_DISTINCT_IPS),
+      maxDistinctNetworks: parsePositiveInt(env, 'CP_PHONE_CHURN_MAX_NETWORKS', PHONE_CHURN_MAX_DISTINCT_NETWORKS),
+    },
     desktopBindSms: {
       enabled: parseEnabledFlag(env, 'CP_DESKTOP_BIND_SMS_ENABLED'),
       hourlyCap: parsePositiveInt(env, 'CP_SMS_DESKTOP_BIND_HOURLY_CAP', 20),

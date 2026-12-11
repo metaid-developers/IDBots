@@ -29,6 +29,16 @@ TENANT_GATEWAY_PORT="${IDBOTS_TENANT_PORT:-8790}"
 # REQ-C-2 resolvers (must match /etc/docker/daemon.json).
 DNS_SERVERS="${IDBOTS_DNS_SERVERS:-223.5.5.5 223.6.6.6}"
 
+# Outbound scan throttle for tenant containers (2026-12 staging incident: two
+# hijacked tenant containers were used to brute-force public SSH). Destination
+# ports listed here are rate-limited per container address with the xt_recent
+# module: the first (HITCOUNT-1) new connections inside WINDOW_SEC pass, the
+# rest are dropped. IDBOTS_TENANT_EGRESS_SCAN_PORTS=none disables the rule.
+SCAN_PORTS="${IDBOTS_TENANT_EGRESS_SCAN_PORTS:-22}"
+SCAN_HITCOUNT="${IDBOTS_TENANT_EGRESS_SCAN_HITCOUNT:-6}"
+SCAN_WINDOW_SEC="${IDBOTS_TENANT_EGRESS_SCAN_WINDOW_SEC:-60}"
+SCAN_RECENT_NAME="idbots_egress_scan"
+
 IPT="${IDBOTS_IPTABLES_BIN:-iptables}"
 
 log() { echo "[idbots-firewall] $*"; }
@@ -98,10 +108,26 @@ for i in "${!SUBNETS[@]}"; do
     done
   fi
 
+  # 5b. Throttle tenant egress to the scan ports (default: TCP 22). A tenant
+  #     has no reason to open many SSH connections to the public Internet; a
+  #     hijacked container running a brute-forcer trips this within seconds.
+  #     The two rules are the standard xt_recent pair: record every new
+  #     connection, then drop once the per-source hit count in the window
+  #     reaches HITCOUNT.
+  if [ "$SCAN_PORTS" != "none" ]; then
+    for port in $SCAN_PORTS; do
+      $IPT -A "$CHAIN" -s "$TENANT_SUBNET" -p tcp --dport "$port" \
+        -m recent --name "$SCAN_RECENT_NAME" --set
+      $IPT -A "$CHAIN" -s "$TENANT_SUBNET" -p tcp --dport "$port" \
+        -m recent --name "$SCAN_RECENT_NAME" --update --seconds "$SCAN_WINDOW_SEC" \
+        --hitcount "$SCAN_HITCOUNT" -j DROP
+    done
+  fi
+
   # 6. Accept everything else from the tenant subnet (outbound internet).
   $IPT -A "$CHAIN" -s "$TENANT_SUBNET" -j ACCEPT
 
-  log "stack applied: subnet=$TENANT_SUBNET cp=$CP_IP port=$TENANT_GATEWAY_PORT dns=[$DNS_SERVERS]"
+  log "stack applied: subnet=$TENANT_SUBNET cp=$CP_IP port=$TENANT_GATEWAY_PORT dns=[$DNS_SERVERS] scan_ports=[$SCAN_PORTS] hitcount=$SCAN_HITCOUNT window=${SCAN_WINDOW_SEC}s"
 done
 
 # Non-tenant traffic falls through to whatever follows DOCKER-USER.

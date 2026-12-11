@@ -4,7 +4,7 @@ import { openDb } from '../db/index.js';
 import { loadConfig } from '../config.js';
 import { DockerClient } from '../docker/client.js';
 import { encryptSecret } from '../crypto.js';
-import { FakeSmsProvider } from '../sms.js';
+import { DisabledSmsProvider } from '../sms.js';
 import { MetricsRegistry } from '../metrics.js';
 import { PushDeliveryService } from '../services/pushDelivery.js';
 import { upgradeTenants } from '../services/upgrade.js';
@@ -115,9 +115,10 @@ export class HostAgentClient {
         CP_TENANT_NETWORK: task.config.tenantNetwork,
         CP_TENANT_MEMORY_MB: String(task.config.tenantMemoryMb),
         CP_TENANT_CPUS: String(task.config.tenantCpus),
-        CP_SMS_MODE: 'fake',
-        CP_SMS_FAKE_ORIGIN_EXPLICIT: 'true',
-        CP_FAKE_SMS_NUMBERS: '+8613900000000',
+        // The agent never serves the auth surface and must carry neither fake
+        // SMS nor the control plane's SMS credentials; a public origin refuses
+        // fake mode outright (see assertFakeSmsOriginAllowed).
+        CP_SMS_MODE: 'disabled',
       };
       for (const [key, value] of Object.entries(task.config.tenantEnv)) env[`CP_TENANT_ENV_${key}`] = value;
       const config = loadConfig(env);
@@ -125,13 +126,16 @@ export class HostAgentClient {
         config,
         db,
         docker: new DockerClient(this.options.dockerUrl),
-        sms: new FakeSmsProvider([]),
+        sms: new DisabledSmsProvider(),
         poller: null,
         metrics: new MetricsRegistry(),
         push: new PushDeliveryService(db, config),
       };
       const [result] = await upgradeTenants(app, [task.tenant.id], task.newImage, {
         operator: 'host-agent',
+        // The mirror database above carries no invite records; the control
+        // plane applied the container invite gate before dispatching.
+        inviteGate: 'prechecked',
         readyTimeoutMs: task.readyTimeoutMs,
         readyPollMs: task.readyPollMs,
       });

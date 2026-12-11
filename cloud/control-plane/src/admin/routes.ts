@@ -2,6 +2,11 @@ import type { AppContext } from '../context.js';
 import { HttpError, requireStringField, writeJson, type RequestCtx, type Route } from '../http.js';
 import { maskPhone } from '../crypto.js';
 import { findContainerId } from '../services/upgrade.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from '../services/inviteGate.js';
 import { listReleases } from '../services/releases.js';
 import {
   createAdminUser,
@@ -136,10 +141,19 @@ async function tenantLifecycle(app: AppContext, reqCtx: RequestCtx, body: unknow
   const administrator = requireAdmin(app, reqCtx, 'tenant.write');
   const action = requireStringField(objectBody(body), 'action');
   if (!['restart', 'stop', 'start'].includes(action)) throw new HttpError(400, 'INVALID_BODY', 'action must be restart, stop, or start');
-  const tenant = app.db.prepare('SELECT id, container_name FROM tenants WHERE id = ?').get(params.id) as { id: string; container_name: string } | undefined;
+  const tenant = app.db.prepare('SELECT id, user_id, container_name FROM tenants WHERE id = ?').get(params.id) as { id: string; user_id: string; container_name: string } | undefined;
   if (!tenant) throw new HttpError(404, 'NOT_FOUND', 'tenant not found');
   const containerId = await findContainerId(app, tenant.container_name);
   if (!containerId) throw new HttpError(409, 'CONTAINER_MISSING', 'tenant container was not found');
+  if (action !== 'stop') {
+    // Container invite gate: checked before a restart stops anything, so a
+    // refused tenant is left exactly as it was.
+    const gate = checkContainerInviteEligibility(app.db, tenant.user_id);
+    if (!gate.ok) {
+      recordInviteGateRefusal(app, { tenantId: tenant.id, userId: tenant.user_id, surface: `admin-${action}`, result: gate });
+      throw new HttpError(409, 'INVITE_GATE_REFUSED', inviteGateErrorMessage(gate));
+    }
+  }
   if (action !== 'start') await app.docker.stopContainer(containerId, 30);
   if (action !== 'stop') await app.docker.startContainer(containerId);
   app.db.prepare('UPDATE tenants SET status = ?, phase = NULL, updated_at = ? WHERE id = ?')

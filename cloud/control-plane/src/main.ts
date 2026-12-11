@@ -4,7 +4,7 @@ import { loadConfig } from './config.js';
 import { openDb, ensureHostRow } from './db/index.js';
 import { sha256Hex } from './crypto.js';
 import { DockerClient } from './docker/client.js';
-import { AliyunSmsProvider, FakeSmsProvider, type SmsProvider } from './sms.js';
+import { AliyunSmsProvider, DisabledSmsProvider, FakeSmsProvider, type SmsProvider } from './sms.js';
 import { createPublicServer, createMetricsServer } from './server.js';
 import { TenantPoller } from './services/poller.js';
 import { reconcileAtStartup } from './services/reconcile.js';
@@ -45,7 +45,9 @@ async function main(): Promise<void> {
   const sms: SmsProvider =
     config.smsMode === 'fake'
       ? new FakeSmsProvider(config.fakeSmsNumbers)
-      : new AliyunSmsProvider(config.sms);
+      : config.smsMode === 'disabled'
+        ? new DisabledSmsProvider()
+        : new AliyunSmsProvider(config.sms);
 
   const app: AppContext = { config, db, docker, sms, poller: null, metrics: new MetricsRegistry(), push: new PushDeliveryService(db, config) };
   app.localHostId = localHostId;

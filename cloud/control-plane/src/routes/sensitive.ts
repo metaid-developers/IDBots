@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import type { AppContext } from '../context.js';
 import { HttpError, requireStringField, writeError, writeJson, type RequestCtx, type Route } from '../http.js';
 import { issueSmsCode, consumeSmsCode } from './auth.js';
+import { checkPhoneNetworkChurn } from '../rateLimit.js';
+import { maybeAlertNetworkChurn } from '../networkChurnAlert.js';
+import { maskPhone } from '../crypto.js';
 import { resolveTenantForUser } from '../services/tenantLookup.js';
 
 /**
@@ -92,6 +95,53 @@ async function revealMnemonic(app: AppContext, reqCtx: RequestCtx, body: unknown
     row.expires_at <= now
   ) {
     throw new HttpError(403, 'REVERIFY_REQUIRED', 'a fresh reverification is required');
+  }
+
+  // 1a. Mnemonic export is the highest-value operation in the product: refuse
+  //     it when the account is being driven from a rotating address pool
+  //     (staging incident), counting this user's recent session addresses too.
+  const churn = checkPhoneNetworkChurn(app.db, {
+    phone: reqCtx.user!.phone_e164,
+    ip: reqCtx.ip,
+    now,
+    userId: reqCtx.user!.id,
+    windowMs: app.config.networkChurn.windowMs,
+    maxDistinctIps: app.config.networkChurn.maxDistinctIps,
+    maxDistinctNetworks: app.config.networkChurn.maxDistinctNetworks,
+  });
+  if (!churn.allowed) {
+    reqCtx.log('warn', 'sensitive operation refused by network churn guard', {
+      userId: reqCtx.user!.id,
+      reason: churn.reason ?? undefined,
+      distinctIps: churn.distinctIps,
+      distinctNetworks: churn.distinctNetworks,
+    });
+    app.db
+      .prepare(
+        'INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(
+        now,
+        `user:${reqCtx.user!.id}`,
+        'security.network_churn.refused',
+        REVERIFY_PURPOSE,
+        JSON.stringify({
+          surface: 'sensitive',
+          reason: churn.reason,
+          distinctIps: churn.distinctIps,
+          distinctNetworks: churn.distinctNetworks,
+          ip: reqCtx.ip,
+          phone: maskPhone(reqCtx.user!.phone_e164),
+        }),
+      );
+    void maybeAlertNetworkChurn(app, {
+      phone: reqCtx.user!.phone_e164,
+      surface: 'sensitive',
+      purpose: REVERIFY_PURPOSE,
+      check: churn,
+      ip: reqCtx.ip,
+    });
+    throw new HttpError(429, 'RATE_LIMITED', `sensitive operation refused: ${churn.reason}`);
   }
 
   // 2. The tenant must be able to serve the call BEFORE we burn the single

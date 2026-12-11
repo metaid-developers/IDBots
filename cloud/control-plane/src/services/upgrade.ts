@@ -5,6 +5,11 @@ import { buildContainerSpec } from './provisioning.js';
 import { waitForTenantReady } from './probe.js';
 import { semverGte, semverLt } from '../semver.js';
 import { dockerImageDigest, type DockerImageInspect } from '../docker/client.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from './inviteGate.js';
 
 /**
  * Tenant upgrade (REQ-B-12): stop, remove, recreate on the SAME volume with
@@ -28,6 +33,13 @@ export interface UpgradeOptions {
   operator: string;
   readyTimeoutMs?: number;
   readyPollMs?: number;
+  /**
+   * Container invite gate (default `'enforce'`). The remote host agent runs
+   * against a throw-away mirror database that carries no invite records, so
+   * it passes `'prechecked'`: the control plane already applied the gate
+   * before dispatching the task (rollout/manager.ts).
+   */
+  inviteGate?: 'enforce' | 'prechecked';
 }
 
 export type UpgradeOutcome = 'upgraded' | 'rolled-back' | 'failed' | 'refused' | 'skipped';
@@ -131,6 +143,28 @@ async function upgradeOneInner(
   const row = app.db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId) as TenantRow | undefined;
   if (!row) {
     return { tenantId, outcome: 'failed', detail: 'tenant not found' };
+  }
+  // Container invite gate: an upgrade recreates and starts the container, so
+  // an ineligible account must be skipped BEFORE anything is stopped or
+  // removed. `skipped` (not `failed`) keeps a policy refusal from pausing a
+  // rollout through its failure thresholds.
+  if (opts.inviteGate !== 'prechecked') {
+    const gate = checkContainerInviteEligibility(app.db, row.user_id);
+    if (!gate.ok) {
+      const detail = inviteGateErrorMessage(gate);
+      audit(app, opts.operator, 'tenant.upgrade.refused', tenantId, {
+        to: newImage,
+        reason: gate.reason,
+        detail,
+      });
+      recordInviteGateRefusal(app, {
+        tenantId,
+        userId: row.user_id,
+        surface: 'upgrade',
+        result: gate,
+      });
+      return { tenantId, outcome: 'skipped', detail };
+    }
   }
   const oldImage = row.image;
   const skip = (detail: string): UpgradeResult => {
@@ -326,6 +360,7 @@ export async function upgradeTenants(
   const opts: Required<UpgradeOptions> = {
     batch: Math.max(1, options.batch ?? 1),
     operator: options.operator,
+    inviteGate: options.inviteGate ?? 'enforce',
     readyTimeoutMs: options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
     readyPollMs: options.readyPollMs ?? 1000,
   };
