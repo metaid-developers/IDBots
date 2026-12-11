@@ -4,7 +4,7 @@
 // paths answered 404), so these tests pin the CLIENT contract instead of a
 // live round-trip:
 //
-//   1. submitMeSubscriptionOrder signs `me:subscription_order:<tsSeconds>`
+//   1. submitMeSubscriptionOrder signs `me:subscription_order:<tsSeconds>:<requestDigest>`
 //      and POSTs to /v1/me/subscription/order with planId + period + channel,
 //      never a client-side price;
 //   2. a 404 (endpoint absent) surfaces as MePointsApiError(featureUnavailable)
@@ -17,6 +17,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -97,6 +98,34 @@ function secondsOf(call) {
   return ms / 1000;
 }
 
+function requestDigestOf(call) {
+  const url = new URL(call.url);
+  // The gateway strips the /assist-open-api base prefix before the Go router
+  // sees the request, so the digest covers the path the SERVER hashes.
+  const path = url.pathname.replace(/^\/assist-open-api/, '');
+  const rawQuery = url.search.replace(/^\?/, '');
+  const body = typeof call.init.body === 'string' ? call.init.body : '';
+  return crypto
+    .createHash('sha256')
+    .update(`${call.init.method || 'GET'}\n${path}\n${rawQuery}\n${body}`)
+    .digest('hex');
+}
+
+/**
+ * The signed message the server rebuilds (controller/me_controller.go
+ * meRequestDigest): "me:<action>:<tsSeconds>:<requestDigest>". The digest
+ * header must equal the digest of the request that was actually sent.
+ */
+function boundMessage(call, action, seconds) {
+  const digest = requestDigestOf(call);
+  assert.equal(
+    call.init.headers['X-Request-Digest'],
+    digest,
+    'X-Request-Digest must cover the request that was sent',
+  );
+  return `me:${action}:${seconds}:${digest}`;
+}
+
 // ---------------------------------------------------------------------------
 // Service contract
 // ---------------------------------------------------------------------------
@@ -106,7 +135,7 @@ test('endpoint path and signed action are single constants with the pinned value
   assert.equal(ME_SUBSCRIPTION_ORDER_ACTION, 'subscription_order');
 });
 
-test('submit signs me:subscription_order:<ts>, posts planId/period/channel/gateway and no price', async () => {
+test('submit signs me:subscription_order:<ts>:<digest>, posts planId/period/channel/gateway and no price', async () => {
   const gatewayParams = { qrCode: 'https://qr.alipay.com/me-sub-1' };
   const fetchImpl = createFetchStub(() => ({
     orderId: 'me_sub_1',
@@ -139,7 +168,7 @@ test('submit signs me:subscription_order:<ts>, posts planId/period/channel/gatew
 
   assert.equal(call.init.headers['X-Identity-Address'], IDENTITY_ADDRESS);
   const seconds = secondsOf(call);
-  const expectedMessage = `me:subscription_order:${seconds}`;
+  const expectedMessage = boundMessage(call, ME_SUBSCRIPTION_ORDER_ACTION, seconds);
   assert.ok(verifyMessage(IDENTITY_ADDRESS, expectedMessage, call.init.headers['X-Signature']));
 
   const body = bodyOf(call);
@@ -259,7 +288,7 @@ test('subscription status polling reuses the signed action and reads the order i
   const seconds = secondsOf(call);
   assert.ok(verifyMessage(
     IDENTITY_ADDRESS,
-    `me:subscription_order:${seconds}`,
+    boundMessage(call, ME_SUBSCRIPTION_ORDER_ACTION, seconds),
     call.init.headers['X-Signature'],
   ));
   assert.equal(order.status, 'credited');
@@ -340,7 +369,11 @@ test('getMeSubscriptionOrders signs the checkout action and parses the orders ar
   assert.ok(url.pathname.endsWith('/v1/me/subscription/orders'));
   assert.equal(call.init.method, 'GET');
   assert.equal(call.init.headers['X-Identity-Address'], IDENTITY_ADDRESS);
-  assert.ok(verifyMessage(IDENTITY_ADDRESS, `me:subscription_order:${secondsOf(call)}`, call.init.headers['X-Signature']));
+  assert.ok(verifyMessage(
+    IDENTITY_ADDRESS,
+    boundMessage(call, ME_SUBSCRIPTION_ORDER_ACTION, secondsOf(call)),
+    call.init.headers['X-Signature'],
+  ));
   // The service sorts newest-first on createdAt — the stub's wire order is
   // ascending, so mso_2 (later) must come back first.
   assert.deepEqual(orders.map((order) => order.orderId), ['mso_2', 'mso_1']);

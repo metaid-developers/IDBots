@@ -1275,3 +1275,6 @@ blob-report/
 
 # Mock gateway port wait (parallel test files sharing a fixed mock port)
 !tests/dshMockGatewayPortWait.test.mjs
+
+# /v1/me request binding: the client side of the server request digest
+!tests/meRequestBinding.test.mjs

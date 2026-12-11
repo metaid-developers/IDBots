@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
 import initSqlJs from 'sql.js';
 import { mvc } from 'meta-contract';
@@ -327,6 +328,9 @@ test('meFtEscrowService: signs BSMA headers omitting X-Identity-Address and pres
 
   let capturedHeaders: Record<string, string> = {};
   let capturedBody: Record<string, unknown> = {};
+  let capturedUrl = '';
+  let capturedMethod = 'GET';
+  let capturedRawBody = '';
 
   const hugeAmount = '123456789012345678901234567'; // > Number.MAX_SAFE_INTEGER
   assert.equal(validatePositiveBaseUnits(hugeAmount), hugeAmount);
@@ -349,7 +353,10 @@ test('meFtEscrowService: signs BSMA headers omitting X-Identity-Address and pres
     },
     {
       baseUrl: 'https://assist.example.test',
-      fetchImpl: async (_url, init) => {
+      fetchImpl: async (url, init) => {
+        capturedUrl = String(url);
+        capturedMethod = init?.method ?? 'GET';
+        capturedRawBody = typeof init?.body === 'string' ? init.body : '';
         capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
         capturedBody = JSON.parse(String(init?.body ?? '{}'));
         return new Response(
@@ -382,6 +389,29 @@ test('meFtEscrowService: signs BSMA headers omitting X-Identity-Address and pres
   assert.ok(capturedHeaders['X-Signature']);
   assert.equal(capturedBody.tokenAmountBase, hugeAmount);
   assert.equal(order.tokenAmountBase, hugeAmount);
+
+  // Real signing (no signAction fake): the signature must bind THIS request.
+  // The digest header has to match the bytes that were sent, the bound message
+  // has to verify, and the action-only message must no longer verify.
+  const capturedUrlObject = new URL(capturedUrl);
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${capturedMethod}\n${capturedUrlObject.pathname}\n${capturedUrlObject.search.replace(/^\?/, '')}\n${capturedRawBody}`)
+    .digest('hex');
+  assert.equal(capturedHeaders['X-Request-Digest'], digest, 'X-Request-Digest must cover the request that was sent');
+  const botAddress = String(capturedHeaders['X-Bot-Address']);
+  const signature = String(capturedHeaders['X-Signature']);
+  const seconds = Number(capturedHeaders['X-Timestamp']) / 1000;
+  assert.equal(
+    mvc.Message(`me:ft_escrow_create:${seconds}:${digest}`).verify(botAddress, signature),
+    true,
+    'the FT escrow signature must cover the request digest',
+  );
+  assert.equal(
+    mvc.Message(`me:ft_escrow_create:${seconds}`).verify(botAddress, signature),
+    false,
+    'the action-only message must no longer verify',
+  );
 
   const delivered = await deliverFtEscrowOrder(
     {

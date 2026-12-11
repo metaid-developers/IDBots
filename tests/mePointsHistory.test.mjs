@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -32,10 +33,29 @@ function initService(payload) {
   return calls;
 }
 
+function requestDigestOf(call) {
+  const url = new URL(call.url);
+  // The gateway strips the /assist-open-api base prefix before the Go router
+  // sees the request, so the digest covers the path the SERVER hashes.
+  const path = url.pathname.replace(/^\/assist-open-api/, '');
+  const rawQuery = url.search.replace(/^\?/, '');
+  const body = typeof call.init.body === 'string' ? call.init.body : '';
+  return crypto
+    .createHash('sha256')
+    .update(`${call.init.method || 'GET'}\n${path}\n${rawQuery}\n${body}`)
+    .digest('hex');
+}
+
 function verifyCall(call, action) {
   const timestamp = Number(call.init.headers['X-Timestamp']);
   assert.equal(call.init.headers['X-Identity-Address'], ADDRESS);
-  const message = `me:${action}:${timestamp / 1000}`;
+  const digest = requestDigestOf(call);
+  assert.equal(
+    call.init.headers['X-Request-Digest'],
+    digest,
+    'X-Request-Digest must cover the request that was sent',
+  );
+  const message = `me:${action}:${timestamp / 1000}:${digest}`;
   assert.equal(mvc.Message(message).verify(ADDRESS, call.init.headers['X-Signature']), true);
 }
 

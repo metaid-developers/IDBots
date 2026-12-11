@@ -3,8 +3,8 @@
  *
  * Talks to assist-base-service `/v1/me/nft-escrow/*` and `/v1/me/balance`
  * using bot-scoped BSMA signatures:
- *   - Signed message: "me:<action>:<tsSeconds>"
- *   - Headers: X-Bot-Address, X-Timestamp (ms), X-Signature
+ *   - Signed message: "me:<action>:<tsSeconds>:<requestDigest>"
+ *   - Headers: X-Bot-Address, X-Timestamp (ms), X-Signature, X-Request-Digest
  *   - IMPORTANT: MUST omit X-Identity-Address so ABS resolves the bot escrow
  *     account unambiguously via X-Bot-Address.
  */
@@ -13,6 +13,7 @@ import { deriveMvcSponsorAddress } from './mvcSponsorClient';
 import {
   DEFAULT_ME_API_BASE_URL,
   DEFAULT_ME_WALLET_PATH,
+  meRequestDigest,
   signMeAction,
   type MeIdentity,
   type MeSignedIdentity,
@@ -117,7 +118,7 @@ export interface MeNftEscrowSigner {
 }
 
 export interface MeNftEscrowSignFn {
-  (action: string, identity: MeIdentity): Promise<MeSignedIdentity>;
+  (action: string, identity: MeIdentity, requestDigest?: string): Promise<MeSignedIdentity>;
 }
 
 export interface MeNftEscrowTransportOpts {
@@ -297,7 +298,6 @@ async function escrowRequestJson(input: {
 }): Promise<Record<string, unknown> | unknown[]> {
   const identity = resolveEscrowSigner(input.signer);
   const signFn = input.opts?.signAction ?? signMeAction;
-  const signed = await signFn(input.action, identity);
   const fetchImpl = input.opts?.fetchImpl ?? fetch;
   const baseUrl = resolveBaseUrl(input.opts?.baseUrl);
   const url = new URL(`${baseUrl}${input.path}`);
@@ -306,6 +306,12 @@ async function escrowRequestJson(input: {
       url.searchParams.set(k, String(v));
     }
   }
+  // The signature covers THIS request: the digest is taken from the url and
+  // body built here, never from the caller, so it cannot drift from the bytes
+  // that go on the wire.
+  const bodyString = input.body ? JSON.stringify(input.body) : '';
+  const requestDigest = meRequestDigest({ method: input.method, url, baseUrl, body: bodyString });
+  const signed = await signFn(input.action, identity, requestDigest);
 
   // CRITICAL: Send X-Bot-Address + X-Timestamp + X-Signature and OMIT X-Identity-Address.
   const headers: Record<string, string> = {
@@ -313,6 +319,7 @@ async function escrowRequestJson(input: {
     'X-Bot-Address': signed.address,
     'X-Timestamp': String(signed.timestamp),
     'X-Signature': signed.signature,
+    'X-Request-Digest': requestDigest,
   };
   if (input.body) {
     headers['content-type'] = 'application/json';
@@ -325,7 +332,7 @@ async function escrowRequestJson(input: {
     const response = await fetchImpl(url.toString(), {
       method: input.method,
       headers,
-      body: input.body ? JSON.stringify(input.body) : undefined,
+      body: input.body ? bodyString : undefined,
       signal: controller.signal,
     });
     let payload: unknown;

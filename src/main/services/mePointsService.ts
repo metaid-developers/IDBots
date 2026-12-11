@@ -392,9 +392,50 @@ function getErrorMessage(error: unknown): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * sha256 hex over "METHOD\nPATH\nRAWQUERY\nBODY" — the server's
+ * controller/me_controller.go meRequestDigest, byte for byte.
+ *
+ * Two details decide whether the server accepts the digest:
+ * - the public base URL carries a gateway prefix (`/assist-open-api`) that the
+ *   reverse proxy strips before the request reaches the Go router, which only
+ *   registers `/v1/...` (the production access log shows `/v1/me/...`). The
+ *   prefix is removed here, so the hashed path is the one the server sees;
+ * - the server hashes Go's DECODED URL.Path, so a percent-encoded id (the FT
+ *   escrow orderIds go through encodeURIComponent) is decoded before hashing.
+ *   The query stays raw, exactly as it goes on the wire.
+ */
+export function meRequestDigest(input: {
+  method: string;
+  url: URL;
+  baseUrl: string;
+  body: string;
+}): string {
+  const basePath = new URL(input.baseUrl).pathname.replace(/\/+$/, '');
+  let pathname = input.url.pathname;
+  if (basePath && pathname.startsWith(basePath)) {
+    pathname = pathname.slice(basePath.length) || '/';
+  }
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // A stray '%' is not an escape: hash the raw form rather than throwing.
+  }
+  const rawQuery = input.url.search.startsWith('?') ? input.url.search.slice(1) : input.url.search;
+  return crypto
+    .createHash('sha256')
+    .update(`${input.method}\n${pathname}\n${rawQuery}\n${input.body}`)
+    .digest('hex');
+}
+
+/**
  * Exported transport for siblings that need the SAME signed-envelope rules
  * (meChargeService's buyer-side spend legs): unified {code,message,data}
  * envelope, 8s timeout, XML-free error lifting.
+ *
+ * A signed call passes a signer + action, NOT a finished signature: the
+ * transport hashes the request it just built and signs that digest, so the
+ * signature can never cover a different body than the one that goes on the
+ * wire.
  */
 export async function meRequestJson(input: {
   stage: MeApiStage;
@@ -402,7 +443,7 @@ export async function meRequestJson(input: {
   path: string;
   query?: Record<string, string | number | undefined>;
   body?: Record<string, unknown>;
-  identity?: { address: string; timestamp: number; signature: string };
+  identity?: MeRequestIdentity;
 }): Promise<Record<string, unknown> | unknown[]> {
   const deps = state.deps;
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -412,14 +453,23 @@ export async function meRequestJson(input: {
       url.searchParams.set(key, String(value));
     }
   }
+  const bodyString = input.body ? JSON.stringify(input.body) : '';
   const headers: Record<string, string> = { accept: 'application/json' };
   if (input.body) {
     headers['content-type'] = 'application/json';
   }
   if (input.identity) {
-    headers['X-Identity-Address'] = input.identity.address;
-    headers['X-Timestamp'] = String(input.identity.timestamp);
-    headers['X-Signature'] = input.identity.signature;
+    const digest = meRequestDigest({
+      method: input.method,
+      url,
+      baseUrl: resolveApiBaseUrl(),
+      body: bodyString,
+    });
+    const signed = await signMeAction(input.identity.action, input.identity.signer, digest);
+    headers['X-Identity-Address'] = signed.address;
+    headers['X-Timestamp'] = String(signed.timestamp);
+    headers['X-Signature'] = signed.signature;
+    headers['X-Request-Digest'] = digest;
   }
 
   const controller = new AbortController();
@@ -428,7 +478,7 @@ export async function meRequestJson(input: {
     const response = await fetchImpl(url.toString(), {
       method: input.method,
       headers,
-      body: input.body ? JSON.stringify(input.body) : undefined,
+      body: input.body ? bodyString : undefined,
       signal: controller.signal,
     });
     let body: unknown;
@@ -539,13 +589,30 @@ export interface MeSignedIdentity {
 }
 
 /**
+ * Signer + action for one signed /v1/me/* call. The transport hashes the
+ * request it built and signs that digest (X-Request-Digest), so a captured
+ * signature can no longer be replayed against a different body inside the
+ * ±300 s window the way the action-only message allowed.
+ */
+export interface MeRequestIdentity {
+  signer: MeIdentity;
+  action: string;
+}
+
+/**
  * Sign one ME action for an EXPLICIT identity. mePointsService itself always
  * signs the local user identity (requireIdentity), while meChargeService signs
  * the SESSION BOT's own wallet — the same guide §3.2 rules, one implementation.
+ *
+ * `requestDigest` binds the message to one exact request: the server rebuilds
+ * "me:<action>:<ts>:<digest>" from the request it received and rejects a
+ * mismatch, so the empty default (the legacy action-only message) is only for
+ * callers that cannot hash their own request — never for a live /v1/me call.
  */
 export async function signMeAction(
   action: string,
   identity: MeIdentity,
+  requestDigest = '',
 ): Promise<MeSignedIdentity> {
   // Guide §3.2: the signed message binds the action with the SECONDS
   // timestamp; X-Timestamp carries milliseconds. Both MUST derive from the
@@ -553,7 +620,9 @@ export async function signMeAction(
   // recomputed message differ and the signature fail.
   const seconds = nowSeconds();
   const timestamp = seconds * 1000;
-  const message = `me:${action}:${seconds}`;
+  const message = requestDigest
+    ? `me:${action}:${seconds}:${requestDigest}`
+    : `me:${action}:${seconds}`;
   const { signature } = await signMvcAddressMessage({
     mnemonic: identity.mnemonic,
     path: identity.path,
@@ -562,10 +631,10 @@ export async function signMeAction(
   return { address: identity.mvcAddress, timestamp, signature };
 }
 
-async function signedAuth(stage: MeApiStage, action: string): Promise<{
-  identity: MeSignedIdentity;
+async function signedAuth(_stage: MeApiStage, action: string): Promise<{
+  identity: MeRequestIdentity;
 }> {
-  return { identity: await signMeAction(action, requireIdentity()) };
+  return { identity: { signer: requireIdentity(), action } };
 }
 
 // ---------------------------------------------------------------------------

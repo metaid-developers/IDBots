@@ -3,8 +3,8 @@
  *
  * Implements Contract C3 (`docs/ft-commerce-loop/01-protocols-and-contracts.md`):
  * - Uses Bot-Signed ME Auth via `signMeAction` (`X-Bot-Address`, `X-Timestamp`,
- *   `X-Signature`), intentionally omitting `X-Identity-Address` just like
- *   `/v1/me/nft-escrow/*`.
+ *   `X-Signature`, `X-Request-Digest`), intentionally omitting
+ *   `X-Identity-Address` just like `/v1/me/nft-escrow/*`.
  * - Enforces exact BigInt base-unit strings (`tokenAmountBase`) so large
  *   18-decimal token quantities never suffer IEEE-754 precision loss.
  */
@@ -13,6 +13,7 @@ import { mvc } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
 import {
   DEFAULT_ME_API_BASE_URL,
+  meRequestDigest,
   signMeAction,
   type MeIdentity,
   type MeSignedIdentity,
@@ -89,7 +90,7 @@ export interface DeliverFtEscrowOrderParams {
 export interface MeFtEscrowServiceDeps {
   fetchImpl?: typeof fetch;
   baseUrl?: string;
-  signAction?: (action: string, identity: MeIdentity) => Promise<MeSignedIdentity>;
+  signAction?: (action: string, identity: MeIdentity, requestDigest?: string) => Promise<MeSignedIdentity>;
   timeoutMs?: number;
 }
 
@@ -234,7 +235,6 @@ async function ftEscrowRequest<T>(input: {
 }): Promise<T> {
   const identity = resolveEscrowSigner(input.signer);
   const signFn = input.deps?.signAction ?? signMeAction;
-  const signed = await signFn(input.action, identity);
   const fetchFn = input.deps?.fetchImpl ?? fetch;
   const baseUrl = resolveBaseUrl(input.deps?.baseUrl);
   const url = new URL(`${baseUrl}${input.path}`);
@@ -243,6 +243,12 @@ async function ftEscrowRequest<T>(input: {
       url.searchParams.set(k, String(v));
     }
   }
+  // The signature covers THIS request: the digest is taken from the url and
+  // body built here, never from the caller, so it cannot drift from the bytes
+  // that go on the wire.
+  const bodyString = input.body ? JSON.stringify(input.body) : '';
+  const requestDigest = meRequestDigest({ method: input.method, url, baseUrl, body: bodyString });
+  const signed = await signFn(input.action, identity, requestDigest);
 
   // CRITICAL: Send X-Bot-Address + X-Timestamp + X-Signature and OMIT X-Identity-Address.
   const headers: Record<string, string> = {
@@ -250,6 +256,7 @@ async function ftEscrowRequest<T>(input: {
     'X-Bot-Address': signed.address,
     'X-Timestamp': String(signed.timestamp),
     'X-Signature': signed.signature,
+    'X-Request-Digest': requestDigest,
   };
   if (input.body) {
     headers['content-type'] = 'application/json';
@@ -258,7 +265,7 @@ async function ftEscrowRequest<T>(input: {
   const res = await fetchFn(url.toString(), {
     method: input.method,
     headers,
-    body: input.body ? JSON.stringify(input.body) : undefined,
+    body: input.body ? bodyString : undefined,
   });
 
   const text = await res.text();

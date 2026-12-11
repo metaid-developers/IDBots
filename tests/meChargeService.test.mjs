@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -46,6 +47,8 @@ function stubFetch(routes) {
       key,
       pathname,
       search: parsed.search,
+      method: init.method || 'GET',
+      rawBody: typeof init.body === 'string' ? init.body : '',
       headers: init.headers || {},
       body: init.body ? JSON.parse(init.body) : undefined,
     });
@@ -74,7 +77,14 @@ function verifySigned(call, action) {
   assert.equal(call.headers['X-Identity-Address'], PAYER, 'identity header must be the derived payer address');
   const timestamp = Number(call.headers['X-Timestamp']);
   assert.ok(Number.isFinite(timestamp) && timestamp > 0, 'X-Timestamp must be ms epoch');
-  const message = `me:${action}:${timestamp / 1000}`;
+  // pathname here is already the server-visible path (the stub strips the
+  // /assist-open-api base prefix), so this is the digest the server recomputes.
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${call.method}\n${call.pathname}\n${call.search.replace(/^\?/, '')}\n${call.rawBody}`)
+    .digest('hex');
+  assert.equal(call.headers['X-Request-Digest'], digest, 'X-Request-Digest must cover the request that was sent');
+  const message = `me:${action}:${timestamp / 1000}:${digest}`;
   assert.equal(
     mvc.Message(message).verify(PAYER, call.headers['X-Signature']),
     true,
