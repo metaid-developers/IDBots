@@ -446,7 +446,6 @@ function isPrivateIpv4(host: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
   if (a === 192 && b === 168) return true; // RFC1918
   if (a === 169 && b === 254) return true; // link-local, including cloud metadata
-  if (a === 100 && b >= 64 && b <= 127) return true; // RFC6598 carrier NAT
   return false;
 }
 

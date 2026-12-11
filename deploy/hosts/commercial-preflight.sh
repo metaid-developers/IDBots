@@ -56,8 +56,10 @@ fi
 # on staging, no test numbers in the online SQLite, and a configured staging
 # edge gate.
 env_value() {
+  # || true: with pipefail a missing cp.env must yield an empty value and let
+  # the checks report FAIL, never abort the script before its summary.
   awk -v key="$1" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' "$ENV_FILE" 2>/dev/null \
-    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//'
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' || true
 }
 
 url_host() {
@@ -166,7 +168,12 @@ TEST_NUMBER_HITS="$(docker exec idbots-control-plane-1 node -e '
   const fs = require("fs");
   const file = process.env.CP_DB_PATH;
   if (!file || !fs.existsSync(file)) { console.log("NA"); process.exit(0); }
-  const text = fs.readFileSync(file).toString("latin1");
+  // In WAL mode fresh rows live in the -wal journal until a checkpoint, so a
+  // scan of the main file alone can miss a test number written minutes ago.
+  let text = fs.readFileSync(file).toString("latin1");
+  for (const sidecar of [file + "-wal", file + "-journal"]) {
+    if (fs.existsSync(sidecar)) text += fs.readFileSync(sidecar).toString("latin1");
+  }
   const matches = text.match(/\+861390000\d{4}/g) || [];
   console.log(matches.length);
 ' 2>/dev/null || echo NA)"

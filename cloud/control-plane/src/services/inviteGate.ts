@@ -83,28 +83,32 @@ export function checkContainerInviteEligibility(
     return refuse('INVITE_CODE_MISSING', `user ${userId} has no invite code`);
   }
 
+  // The disabled flag is checked first so it also stops a partner-grant
+  // account: an operator who disables the invite row must be able to cut the
+  // account off without deleting the grant.
+  const invite = db
+    .prepare('SELECT code, disabled FROM invites WHERE code = ?')
+    .get(code) as InviteRow | undefined;
+  if (invite?.disabled === 1) {
+    return refuse(
+      'INVITE_DISABLED',
+      `invite code ${codeFingerprint(code)} of user ${userId} is disabled`,
+    );
+  }
+
   // Partner (ABS) invite: the grant row is the authoritative proof that the
-  // upstream service validated and reserved a seat for this account.
+  // upstream service validated and reserved a seat for this account, so no
+  // local invite row is required for it.
   const grant = db
     .prepare('SELECT user_id FROM invite_grants WHERE user_id = ?')
     .get(userId) as { user_id: string } | undefined;
   if (grant) {
     return allow(`partner invite grant for user ${userId}`);
   }
-
-  const invite = db
-    .prepare('SELECT code, disabled FROM invites WHERE code = ?')
-    .get(code) as InviteRow | undefined;
   if (!invite) {
     return refuse(
       'INVITE_RECORD_MISSING',
       `invite code ${codeFingerprint(code)} of user ${userId} has no invite record`,
-    );
-  }
-  if (invite.disabled === 1) {
-    return refuse(
-      'INVITE_DISABLED',
-      `invite code ${codeFingerprint(code)} of user ${userId} is disabled`,
     );
   }
   return allow(`local invite ${codeFingerprint(code)}`);

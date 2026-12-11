@@ -208,6 +208,28 @@ describe('checkContainerInviteEligibility', () => {
     });
     assert.equal(checkContainerInviteEligibility(db, 'u_gate_spent').ok, true);
   });
+
+  test('a disabled invite row also stops a partner-grant account', () => {
+    // The grant row is the proof for a partner account, but an operator who
+    // disables the invite row must still be able to cut the account off.
+    insertInvite(db, { code: 'GATE-PARTNER-OFF', maxUses: 5, disabled: 1, now: Date.now() });
+    seedUserAndTenant(db, {
+      userId: 'u_gate_partner_off',
+      phone: '+8613900007008',
+      tenantId: 't_gate_partner_off',
+      status: 'provisioning',
+      inviteCode: 'GATE-PARTNER-OFF',
+    });
+    db.prepare(
+      `INSERT INTO invite_grants (user_id, tenant_id, code, plan_id, period_days, trial_ends_at, created_at, updated_at)
+       VALUES ('u_gate_partner_off', 't_gate_partner_off', 'GATE-PARTNER-OFF', 'me_pro', 14, ?, ?, ?)`,
+    ).run(Date.now() + 86_400_000, Date.now(), Date.now());
+    assert.equal(checkContainerInviteEligibility(db, 'u_gate_partner_off').reason, 'INVITE_DISABLED');
+
+    // Re-enabling the invite row restores the grant account.
+    db.prepare("UPDATE invites SET disabled = 0 WHERE code = 'GATE-PARTNER-OFF'").run();
+    assert.equal(checkContainerInviteEligibility(db, 'u_gate_partner_off').ok, true);
+  });
 });
 
 describe('provisioning is gated', () => {
