@@ -1040,12 +1040,17 @@ class IdConnectButton extends HTMLElement {
 
       if (isNewUser && window.metaidwallet && window.metaidwallet.btc && address && window.IDUtils) {
         try {
-          if (typeof window.IDUtils.getMVCRewardsAddressInit === 'function') {
-            await window.IDUtils.getMVCRewardsAddressInit({ address: address, gasChain: 'mvc' });
-          }
-         
+          // The credential is fetched first: address-init requires the same
+          // signature as address-reward once the backend enforces it.
           var publicKey = await window.metaidwallet.btc.getPublicKey();
           var signature = await window.metaidwallet.btc.signMessage('metaso.network');
+          if (typeof window.IDUtils.getMVCRewardsAddressInit === 'function') {
+            await window.IDUtils.getMVCRewardsAddressInit(
+              { address: address, gasChain: 'mvc' },
+              { headers: { 'X-Public-Key': publicKey, 'X-Signature': signature } }
+            );
+          }
+         
           if (typeof window.IDUtils.getMVCRewards === 'function') {
             await window.IDUtils.getMVCRewards(
               { address: address, gasChain: 'mvc' },

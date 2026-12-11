@@ -75,17 +75,23 @@
     /**
      * Request MVC address-init (register address for gas subsidy). Call before getMVCRewards for new users.
      * @param {Object} params - { address: string, gasChain: 'mvc' }
-     * @param {Object} [options] - Optional fetch options
+     * @param {Object} [options] - Optional fetch options; pass the credential as
+     *        options.headers = { 'X-Public-Key', 'X-Signature' } (required once the
+     *        backend enforces gasassist.init_signature_required)
      * @returns {Promise<Object>} API response
      */
     getMVCRewardsAddressInit: function (params, options) {
       var base = (global.IDConfig && global.IDConfig.ASSIST_OPEN_API_BASE) ? global.IDConfig.ASSIST_OPEN_API_BASE : 'https://www.metaso.network/assist-open-api';
       var url = base + '/v1/assist/gas/mvc/address-init';
+      var opts = options || {};
+      // options is spread first so the explicit method/headers/body win; the old
+      // trailing spread let options.headers clobber the merged headers and drop
+      // Content-Type.
       return fetch(url, {
+        ...opts,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(options && options.headers || {}) },
-        body: JSON.stringify(params),
-        ...options
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        body: JSON.stringify(params)
       }).then(function (r) { return r.json(); });
     },
 

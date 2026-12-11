@@ -61,6 +61,8 @@ test('requestMvcGasSubsidy completes the init-only flow when mnemonic is omitted
     assert.deepEqual(result.step1, { code: 0, message: 'success', data: { stage: 'init' } });
     assert.equal(calls.length, 1);
     assert.equal(String(calls[0].url), `${TEST_BASE}/v1/assist/gas/mvc/address-init`);
+    assert.equal(calls[0].options.headers['X-Signature'], undefined);
+    assert.equal(calls[0].options.headers['X-Public-Key'], undefined);
   } finally {
     global.fetch = originalFetch;
     __resetMvcSubsidyStateForTests();
@@ -94,8 +96,13 @@ test('requestMvcGasSubsidy completes the reward flow when mnemonic is present', 
     assert.equal(calls.length, 2);
     assert.match(String(calls[0].url), /address-init$/);
     assert.match(String(calls[1].url), /address-reward$/);
+    // address-init now carries the same credential as address-reward
+    assert.equal(typeof calls[0].options.headers['X-Signature'], 'string');
+    assert.equal(typeof calls[0].options.headers['X-Public-Key'], 'string');
     assert.equal(typeof calls[1].options.headers['X-Signature'], 'string');
     assert.equal(typeof calls[1].options.headers['X-Public-Key'], 'string');
+    assert.equal(calls[0].options.headers['X-Signature'], calls[1].options.headers['X-Signature']);
+    assert.equal(calls[0].options.headers['X-Public-Key'], calls[1].options.headers['X-Public-Key']);
   } finally {
     global.fetch = originalFetch;
     global.setTimeout = originalSetTimeout;

@@ -344,8 +344,8 @@ export function isMvcSubsidyGranted(
 
 /**
  * Request MVC gas subsidy for an address.
- * Step 1: address-init (no credential).
- * Step 2 (if mnemonic provided): wait 5s, then address-reward with signature.
+ * Step 1: address-init, signed whenever a mnemonic is available.
+ * Step 2 (if mnemonic provided): wait 5s, then address-reward with the same signature.
  *
  * @returns tri-state result: granted (fresh funds), already (claimed before),
  *          or failed (HTTP/network/timeout/business error/disabled).
@@ -397,8 +397,19 @@ export async function requestMvcGasSubsidy(
     ? Math.max(1, Math.floor(Number(options.timeoutMs)))
     : DEFAULT_REQUEST_TIMEOUT_MS;
   const identityHeaders = buildIdbotsRequestHeaders();
+  const trimmedMnemonic = typeof mnemonic === 'string' ? mnemonic.trim() : '';
 
   try {
+    // Both faucet steps take the same credential: a signature over
+    // CREDENTIAL_MESSAGE by the key that owns mvcAddress. address-init started
+    // requiring it when the backend turned on gasassist.init_signature_required,
+    // so it is sent on step 1 as well as step 2. Extra headers are ignored while
+    // the backend has enforcement off, which keeps this safe to ship first.
+    const credential = trimmedMnemonic !== '' ? await getCredential(trimmedMnemonic, path) : null;
+    const authHeaders: Record<string, string> = credential
+      ? { 'X-Signature': credential.signature, 'X-Public-Key': credential.publicKey }
+      : {};
+
     // Step 1: address-init
     const step1Res = await postSubsidyRequest({
       fetchImpl,
@@ -406,6 +417,7 @@ export async function requestMvcGasSubsidy(
       headers: {
         'Content-Type': 'application/json',
         ...identityHeaders,
+        ...authHeaders,
       },
       body: initBody,
       timeoutMs,
@@ -427,24 +439,22 @@ export async function requestMvcGasSubsidy(
       };
     }
 
-    if (!mnemonic || mnemonic.trim() === '') {
+    if (!credential) {
       return { success: true, status: 'granted', step1: step1Data };
     }
 
     // Wait for subsidy processing
     await sleep(SUBSIDY_WAIT_MS);
 
-    // Step 2: address-reward with credential
-    const { signature, publicKey } = await getCredential(mnemonic.trim(), path);
-
+    // Step 2: address-reward with the same credential
     const step2Res = await postSubsidyRequest({
       fetchImpl,
       url: rewardUrl,
       headers: {
         'Content-Type': 'application/json',
         ...identityHeaders,
-        'X-Signature': signature,
-        'X-Public-Key': publicKey,
+        'X-Signature': credential.signature,
+        'X-Public-Key': credential.publicKey,
       },
       body: initBody,
       timeoutMs,
