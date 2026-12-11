@@ -3,6 +3,11 @@ import { DockerError } from '../docker/client.js';
 import { sendAlert } from '../alerts.js';
 import { queryPartnerTenantTrialStatus } from './invitePartnerClient.js';
 import { markFailed, provisionTenant } from './provisioning.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from './inviteGate.js';
 import { auditSystem } from './recovery.js';
 import { findContainerId } from './upgrade.js';
 
@@ -123,6 +128,23 @@ async function startWokenContainer(
   app: Pick<AppContext, 'config' | 'db' | 'docker'>,
   tenant: WakeTenantRow,
 ): Promise<void> {
+  // Container invite gate: a login must not resurrect a container for an
+  // account that is disabled or has no recorded invite (staging incident).
+  const gate = checkContainerInviteEligibility(app.db, tenant.user_id);
+  if (!gate.ok) {
+    const message = inviteGateErrorMessage(gate);
+    markFailed(app, tenant.id, message);
+    recordInviteGateRefusal(app, {
+      tenantId: tenant.id,
+      userId: tenant.user_id,
+      surface: 'hibernation-wake',
+      result: gate,
+    });
+    console.error(
+      JSON.stringify({ level: 'warn', component: 'hibernation', tenant: tenant.id, msg: message }),
+    );
+    return;
+  }
   const containerId = await findContainerId(app, tenant.container_name);
   if (containerId) {
     await app.docker.startContainer(containerId);

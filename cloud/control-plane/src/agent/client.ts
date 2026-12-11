@@ -132,6 +132,9 @@ export class HostAgentClient {
       };
       const [result] = await upgradeTenants(app, [task.tenant.id], task.newImage, {
         operator: 'host-agent',
+        // The mirror database above carries no invite records; the control
+        // plane applied the container invite gate before dispatching.
+        inviteGate: 'prechecked',
         readyTimeoutMs: task.readyTimeoutMs,
         readyPollMs: task.readyPollMs,
       });
