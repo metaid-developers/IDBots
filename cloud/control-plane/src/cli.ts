@@ -14,7 +14,7 @@ import { openDb } from './db/index.js';
 import { ConfigError, parsePushConfig } from './config.js';
 import type { ControlPlaneConfig } from './config.js';
 import { DockerClient } from './docker/client.js';
-import { FakeSmsProvider } from './sms.js';
+import { DisabledSmsProvider } from './sms.js';
 import { newInviteCode, newGatewaySecret } from './ids.js';
 import { encryptSecret, sha256Hex, maskPhone } from './crypto.js';
 import { upgradeTenants, findContainerId, recreateContainer } from './services/upgrade.js';
@@ -89,7 +89,7 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     tenantMemoryMb: num('CP_TENANT_MEMORY_MB', 2304),
     tenantCpus: num('CP_TENANT_CPUS', 2),
     tenantEnv,
-    smsMode: 'fake',
+    smsMode: 'disabled',
     // The CLI never serves HTTP; inert defaults (see src/clientIp.ts).
     trustedProxyHops: 1,
     networkChurn: { windowMs: 600_000, maxDistinctIps: 4, maxDistinctNetworks: 3 },
@@ -137,7 +137,7 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     config,
     db,
     docker,
-    sms: new FakeSmsProvider([]),
+    sms: new DisabledSmsProvider(),
     poller: null,
     metrics: new MetricsRegistry(),
     push: new PushDeliveryService(db, config),

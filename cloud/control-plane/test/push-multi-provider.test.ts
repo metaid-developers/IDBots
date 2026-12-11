@@ -29,9 +29,7 @@ function env(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
     CP_DOCKER_URL: 'http://127.0.0.1:2375',
     CP_TENANT_IMAGE: 'fake-tenant:test',
     CP_TENANT_NETWORK: 'idbots-test',
-    CP_SMS_MODE: 'fake',
-    CP_SMS_FAKE_ORIGIN_EXPLICIT: 'true',
-    CP_FAKE_SMS_NUMBERS: '+8613900000100',
+    CP_SMS_MODE: 'disabled',
     ...overrides,
   };
 }
