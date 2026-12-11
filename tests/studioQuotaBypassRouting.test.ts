@@ -69,8 +69,11 @@ test('alternative resolvers decline providers the memory already wrote off (shar
     source.includes('if (fallbackRoute && gateQuota && this.isQuotaDeadAlternative(fallbackRoute)) {'),
     'coworkRunner: the GT-02 brain fallback must be declined when quota-dead on a quota gate',
   );
-  assert.ok(
-    source.includes('fallbackRoute = rescue.route && gateQuota && this.isQuotaDeadAlternative(rescue.route)'),
+  // 771ffa1c7 reshaped the rescue pick into a declined set: an already-tried,
+  // quota-dead (on a quota hop) or upstream-unavailable rescue route yields null.
+  assert.match(
+    source,
+    /fallbackRoute = rescue\.route\s*&& \(rescueAlreadyTried\s*\|\| \(hopQuota && this\.isQuotaDeadAlternative\(rescue\.route\)\)/,
     'coworkRunner: the GT-02 rescue route must be declined when quota-dead on a quota gate',
   );
 });
