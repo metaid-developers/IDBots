@@ -5,7 +5,9 @@
  *   - Fast path: triggered immediately when `privateChatDaemon` receives an
  *     `idbots-trade-v1` `ME_ESCROW_LOCKED_V1` wire message.
  *   - Fallback path: polls `GET /v1/me/nft-escrow/orders?role=seller&status=FROZEN_AWAITING_DELIVERY`
- *     every 60 seconds across all enabled local MetaBots.
+ *     every 60 seconds, but only for enabled local MetaBots that still have
+ *     local seller work (active sell intent, active quote, or a pending
+ *     fulfillment row). Bots with nothing to sell never hit ABS.
  *
  * Enforces 6 strict safety checks + SQLite crash-recovery idempotency
  * (`me_nft_seller_fulfillments`) so a crash after on-chain NFT transfer never
@@ -19,6 +21,8 @@ import {
   broadcastMrc721TradeReceipt,
   findLocalActiveSellIntentForItem,
   findSellerAuthorizedQuoteForOrder,
+  hasActiveGoodsQuote,
+  hasActiveLocalSellIntent,
   markMrc721SellIntentSold,
   markSellerAuthorizedQuoteUsed,
   recordAcceptedGoodsQuote,
@@ -1399,6 +1403,29 @@ export class SellerAutoFulfillDaemon {
   }
 
   /**
+   * True when this bot can still have a locked ME NFT escrow order to fulfill:
+   * an active local sell intent, an active accepted / seller-authorized quote,
+   * or a pending local fulfillment row (crash recovery). NFT-rail twin of
+   * `hasPendingOrActiveFtSellerWork`, so the fallback poll never asks ABS for
+   * bots that have nothing to sell.
+   */
+  hasPendingOrActiveNftSellerWork(metabotId: number): boolean {
+    // Unit tests inject `listEscrowOrders` and expect the legacy unconditional
+    // poll; production never injects it, so the real guard applies there.
+    if (this.deps.listEscrowOrders) return true;
+    const kv = this.deps.getSellIntentKv();
+    const nowSec = Math.floor(this.nowMs() / 1000);
+    if (hasActiveLocalSellIntent(kv, metabotId, nowSec)) return true;
+    if (hasActiveGoodsQuote(kv, metabotId, nowSec)) return true;
+    const pendingRes = this.db.exec(
+      `SELECT COUNT(*) FROM me_nft_seller_fulfillments
+       WHERE seller_metabot_id = ? AND status IN ('processing', 'transferred')`,
+      [metabotId],
+    );
+    return Number(pendingRes[0]?.values?.[0]?.[0] ?? 0) > 0;
+  }
+
+  /**
    * Process one seller FT ME escrow order (`REQ-1-02`) with 6 strict safety
    * checks + SQLite crash-recovery idempotency (`me_ft_seller_fulfillments`).
    */
@@ -2451,17 +2478,19 @@ export class SellerAutoFulfillDaemon {
         if (bot.enabled === false || !bot.mvc_address) continue;
         const identity = this.getSigner(bot.id);
         if (!identity) continue;
-        try {
-          const { orders } = await listOrders(identity.signer, {
-            role: 'seller',
-            status: 'FROZEN_AWAITING_DELIVERY',
-            limit: 50,
-          });
-          for (const order of orders) {
-            await this.processEscrowOrder(bot.id, order.orderId, { source: 'escrow_poll' });
+        if (this.hasPendingOrActiveNftSellerWork(bot.id)) {
+          try {
+            const { orders } = await listOrders(identity.signer, {
+              role: 'seller',
+              status: 'FROZEN_AWAITING_DELIVERY',
+              limit: 50,
+            });
+            for (const order of orders) {
+              await this.processEscrowOrder(bot.id, order.orderId, { source: 'escrow_poll' });
+            }
+          } catch (error) {
+            this.log(`[SellerAutoFulfill] Poll failed for bot #${bot.id}: ${error instanceof Error ? error.message : String(error)}`);
           }
-        } catch (error) {
-          this.log(`[SellerAutoFulfill] Poll failed for bot #${bot.id}: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         if (this.hasPendingOrActiveFtSellerWork(bot.id)) {
