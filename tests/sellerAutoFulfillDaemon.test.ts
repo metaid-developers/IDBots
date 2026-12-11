@@ -981,3 +981,25 @@ test('SellerAutoFulfillDaemon pollOnce still polls ABS for bots with local selle
     );
   });
 });
+
+test('SellerAutoFulfillDaemon poll guard fails open when local seller state cannot be read', async () => {
+  await withDaemonDb(async ({ db, saveDb }) => {
+    const ctx = makeProductionDeps({
+      getSellIntentKv: () => {
+        throw new Error('sell-intent kv unavailable');
+      },
+    });
+    const daemon = new SellerAutoFulfillDaemon(db, saveDb, ctx.deps);
+
+    assert.equal(
+      daemon.hasPendingOrActiveNftSellerWork(1),
+      true,
+      'a guard failure must fall back to polling, never silence the fallback',
+    );
+
+    await withStubbedFetch(async (calls) => {
+      await daemon.pollOnce();
+      assert.equal(calls.length, 1, 'pollOnce must still reach ABS when the guard fails');
+    });
+  });
+});

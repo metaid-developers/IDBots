@@ -1413,16 +1413,30 @@ export class SellerAutoFulfillDaemon {
     // Unit tests inject `listEscrowOrders` and expect the legacy unconditional
     // poll; production never injects it, so the real guard applies there.
     if (this.deps.listEscrowOrders) return true;
-    const kv = this.deps.getSellIntentKv();
-    const nowSec = Math.floor(this.nowMs() / 1000);
-    if (hasActiveLocalSellIntent(kv, metabotId, nowSec)) return true;
-    if (hasActiveGoodsQuote(kv, metabotId, nowSec)) return true;
-    const pendingRes = this.db.exec(
-      `SELECT COUNT(*) FROM me_nft_seller_fulfillments
-       WHERE seller_metabot_id = ? AND status IN ('processing', 'transferred')`,
-      [metabotId],
-    );
-    return Number(pendingRes[0]?.values?.[0]?.[0] ?? 0) > 0;
+    try {
+      const kv = this.deps.getSellIntentKv();
+      const nowSec = Math.floor(this.nowMs() / 1000);
+      if (hasActiveLocalSellIntent(kv, metabotId, nowSec)) return true;
+      if (hasActiveGoodsQuote(kv, metabotId, nowSec)) return true;
+      const pendingRes = this.db.exec(
+        `SELECT COUNT(*) FROM me_nft_seller_fulfillments
+         WHERE seller_metabot_id = ? AND status IN ('processing', 'transferred')`,
+        [metabotId],
+      );
+      return Number(pendingRes[0]?.values?.[0]?.[0] ?? 0) > 0;
+    } catch (error) {
+      // Never let a guard failure silence the fallback poll: this runs outside
+      // pollOnce's per-bot try/catch, so a throw here would abort the whole
+      // tick (every later bot and the FT branch). Fail open and log.
+      try {
+        this.log(
+          `[SellerAutoFulfill] Poll guard failed for bot #${metabotId}, polling anyway: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } catch {
+        // ignore logging failures — the poll must still run
+      }
+      return true;
+    }
   }
 
   /**
