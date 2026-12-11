@@ -1270,3 +1270,4 @@ blob-report/
 # MRC-721 V2.1 on-chain MetaContract atomic swap (Proto 104 / 105 / 106)
 !tests/mrc721ContractSwapSdk.test.mjs
 !tests/mrc721ContractSwapService.test.mjs
+!tests/remoteAccessErrorCopy.test.ts

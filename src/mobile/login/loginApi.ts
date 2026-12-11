@@ -112,19 +112,27 @@ interface ApiErrorBody {
   error?: { code?: string; message?: string };
 }
 
-function errorWithCode(code: string): Error & { code: string } {
-  const error = new Error(`loginApi: ${code}`) as Error & { code: string };
+function errorWithCode(code: string, detail?: string): Error & { code: string; detail?: string } {
+  const error = new Error(`loginApi: ${code}`) as Error & { code: string; detail?: string };
   error.code = code;
+  // The control plane keeps the C3 error-code contract and carries the precise
+  // sub-reason in `error.message` (e.g. `sms send refused: SMS_TOO_FREQUENT`),
+  // so the page can classify on the stable marker without changing the contract.
+  if (detail) error.detail = detail;
   return error;
 }
 
 /** Maps a C3 error response to a page-dispatchable error code. */
 async function responseError(response: Response): Promise<Error & { code: string }> {
   let code = '';
+  let detail: string | undefined;
   try {
     const body = (await response.json()) as ApiErrorBody;
     if (typeof body?.error?.code === 'string' && body.error.code) {
       code = body.error.code;
+    }
+    if (typeof body?.error?.message === 'string' && body.error.message) {
+      detail = body.error.message;
     }
   } catch {
     // Non-JSON error body: fall through to the status-derived code.
@@ -135,7 +143,7 @@ async function responseError(response: Response): Promise<Error & { code: string
   if (!code) {
     code = `HTTP_${response.status}`;
   }
-  return errorWithCode(code);
+  return errorWithCode(code, detail);
 }
 
 async function requestJson<T>(
