@@ -1917,12 +1917,19 @@ function writeJSON(
  * already logged per attempt, but a NON-transient transport code previously
  * only set lastProxyError and left zero trace in cowork.log — the 2026-09-28
  * dream failure (net::ERR_SSL_PROTOCOL_ERROR) was invisible in the logs for
- * exactly that reason.
+ * exactly that reason. targetURL (known at every call site) names the exact
+ * upstream the failing attempt hit — without it a fault window of
+ * net::ERR_FAILED entries cannot be attributed to any provider at all.
  */
-function writeUpstreamTransportError(res: http.ServerResponse, message: string): void {
+function writeUpstreamTransportError(
+  res: http.ServerResponse,
+  message: string,
+  targetURL?: string
+): void {
   lastProxyError = message;
   coworkLog('WARN', 'upstream-transport-error', 'upstream request failed at the transport layer; returning 502 to the caller', {
     error: message,
+    ...(targetURL ? { targetURL } : {}),
   });
   writeJSON(res, 502, createAnthropicErrorBody(message));
 }
@@ -4268,7 +4275,7 @@ async function handleRequest(
     upstreamResponse = await sendUpstreamRequestWithRetry(upstreamRequest, targetURLs[0]);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Network error';
-    writeUpstreamTransportError(res, message);
+    writeUpstreamTransportError(res, message, targetURLs[0]);
     return;
   }
 
@@ -4280,7 +4287,7 @@ async function handleRequest(
           upstreamResponse = await sendUpstreamRequestWithRetry(upstreamRequest, retryURL);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Network error';
-          writeUpstreamTransportError(res, message);
+          writeUpstreamTransportError(res, message, retryURL);
           return;
         }
         if (upstreamResponse.ok || upstreamResponse.status !== 404) {
@@ -4327,7 +4334,7 @@ async function handleRequest(
               }
             } catch (error) {
               const message = error instanceof Error ? error.message : 'Network error';
-              writeUpstreamTransportError(res, message);
+              writeUpstreamTransportError(res, message, currentTargetURL);
               return;
             }
           }
@@ -4350,7 +4357,7 @@ async function handleRequest(
               }
             } catch (error) {
               const message = error instanceof Error ? error.message : 'Network error';
-              writeUpstreamTransportError(res, message);
+              writeUpstreamTransportError(res, message, currentTargetURL);
               return;
             }
           }

@@ -28,6 +28,14 @@ function methodBody(source, signature) {
   return nextMethod >= 0 ? rest.slice(0, nextMethod) : rest;
 }
 
+function moduleFunctionBody(source, signature) {
+  const start = source.indexOf(signature);
+  assert.ok(start >= 0, `missing ${signature}`);
+  const rest = source.slice(start + signature.length);
+  const nextFunction = rest.search(/\n(?:export )?(?:async )?function /);
+  return nextFunction >= 0 ? rest.slice(0, nextFunction) : rest;
+}
+
 test('runner records and logs the resolved upstream provider in local mode', () => {
   const source = read('src/main/libs/coworkRunner.ts');
   const body = methodBody(source, 'private async runDshSessionLocal(');
@@ -100,4 +108,25 @@ test('renderer usage stats type declares upstream fields', () => {
   const types = read('src/renderer/types/cowork.ts');
   assert.ok(types.includes('upstreamProvider?: string'), 'renderer CoworkUsageStats must declare upstreamProvider');
   assert.ok(types.includes('upstreamBaseURL?: string'), 'renderer CoworkUsageStats must declare upstreamBaseURL');
+});
+
+test('upstream transport error log carries the upstream target URL', () => {
+  // The [upstream-transport-error] WARN is the ONLY trace of a fatal upstream
+  // send — but it previously logged just the error code, so a whole fault
+  // window of net::ERR_FAILED entries could not answer "which upstream did we
+  // hit?". Every call site sits inside the targetURL scope (first send, the
+  // 404-fallback loop, both clamped retries), so the attempted URL must ride
+  // the log extra.
+  const source = read('src/main/libs/coworkOpenAICompatProxy.ts');
+  const body = moduleFunctionBody(source, 'function writeUpstreamTransportError(');
+  assert.ok(
+    body.includes('targetURL'),
+    'the transport-error log must carry the upstream target URL'
+  );
+  const calls = source.match(/writeUpstreamTransportError\(res, message, (?:targetURLs\[0\]|retryURL|currentTargetURL)\)/g) ?? [];
+  assert.equal(
+    calls.length,
+    4,
+    'all four writeUpstreamTransportError call sites must pass the URL they attempted'
+  );
 });
