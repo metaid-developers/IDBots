@@ -371,7 +371,11 @@ test('P2-2: coworkRunner and main wire prepareMobileTurnDecisions with single-bu
   assert.match(runnerSrc, /await this\.prepareMobileTurnDecisions\(sessionId, activeSession, prompt\)/);
   assert.match(runnerSrc, /includeMobileToolExpansions:\s*true/);
   assert.match(runnerSrc, /activeForDecisions\?\.pendingTurnDecisions\?\.prompt === prompt/);
-  assert.match(runnerSrc, /applyMobileToolExpansionVerdict\(previous, prompt, cerebellumExpanded\)/);
+  // 46252d93f (unload idle mobile tool families) replaced the previous-keeping
+  // verdict with: reuse the cerebellum bundle's verdict, fall back to regex
+  // detection, and settle the turn's expansions from that intent alone.
+  assert.match(runnerSrc, /const intentExpansions = cerebellumExpanded !== null\s*\?\s*cerebellumExpanded\s*:\s*detectMobileToolExpansions\(prompt\)/);
+  assert.match(runnerSrc, /this\.settleMobileToolExpansionTurn\(sessionId, intentExpansions, crossUserLocked\)/);
 
   const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8');
   assert.match(mainSrc, /includeMobileToolExpansions:\s*input\.includeMobileToolExpansions === true/);

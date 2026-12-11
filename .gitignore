@@ -1271,3 +1271,6 @@ blob-report/
 !tests/mrc721ContractSwapSdk.test.mjs
 !tests/mrc721ContractSwapService.test.mjs
 !tests/remoteAccessErrorCopy.test.ts
+
+# Mock gateway port wait (parallel test files sharing a fixed mock port)
+!tests/dshMockGatewayPortWait.test.mjs
