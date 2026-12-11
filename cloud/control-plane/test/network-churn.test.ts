@@ -217,6 +217,39 @@ describe('SMS send network-churn refusal', () => {
       await stopFixture(fixture);
     }
   });
+
+  test('reverify is guarded by the same rule', async () => {
+    const t = await setupProxyTest();
+    try {
+      // Drop the sign-up rows so the 60 s resend cooldown stays out of the way
+      // and only the seeded pool is counted.
+      t.db.prepare('DELETE FROM sms_codes WHERE phone_e164 = ?').run(t.phone);
+      seedRecentSends(t.db, t.phone, ['203.0.101.1', '203.0.102.1', '203.0.103.1', '203.0.104.1']);
+
+      const refused = await api(t.cpBase, '/api/v1/reverify/send', {
+        method: 'POST',
+        cookie: t.cookie,
+        body: { purpose: 'reveal-mnemonic' },
+        headers: { 'x-forwarded-for': '203.0.105.1' },
+      });
+      assert.equal(refused.status, 429);
+      assert.match((refused.json as ErrorBody).error.message, /PHONE_IP_CHURN/);
+
+      const rows = t.db
+        .prepare("SELECT COUNT(*) AS n FROM sms_codes WHERE phone_e164 = ? AND purpose = 'reverify'")
+        .get(t.phone) as { n: number };
+      assert.equal(rows.n, 0, 'no reverify code row is created for a refused send');
+
+      const audits = churnAuditRows(t.db);
+      assert.equal(audits.length, 1);
+      const detail = JSON.parse(audits[0].detail_json) as { surface: string; purpose: string; reason: string };
+      assert.equal(detail.surface, 'sms');
+      assert.equal(detail.purpose, 'reverify');
+      assert.equal(detail.reason, 'PHONE_IP_CHURN');
+    } finally {
+      await t.close();
+    }
+  });
 });
 
 describe('mnemonic export network-churn refusal', () => {
