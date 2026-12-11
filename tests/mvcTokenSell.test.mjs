@@ -709,3 +709,203 @@ test('wallet_token_transfer registered; session-less and non-address receivers f
   assert.equal(transferCalls[0].codehash, 'cd'.repeat(20));
   assert.equal(transferCalls[0].receiverAddress, '1AGo1uNPZ7Fti4n8XxKdjA2GNwnXna6oTM');
 });
+
+// ---------------------------------------------------------------------------
+// 12. Hardened MCP02 FT v3 full lifecycle: Issue v3 -> LIST (op=1) -> TAKE
+//     (op=2 UNLOCK_FROM_CONTRACT with contractScript preimage) & TRANSFER
+// ---------------------------------------------------------------------------
+test('MCP02 FT v3 full lifecycle: Issue v3 -> LIST -> TAKE (op=2 with contractScript) -> TRANSFER all PASS sCrypt VM', async (t) => {
+  const { ContractUtil } = require('meta-contract/dist/mcp02/contractUtil');
+  if (typeof ContractUtil?.getUnlockContractCodeHashArray !== 'function') {
+    t.skip('meta-contract < 0.4.17 does not ship hardened MCP02 FT v3 runtime');
+    return;
+  }
+
+  const { buildMvcFtIssueRawTxLocally } = require('../dist-electron/main/libs/buildMvcFtIssueRawTxWorker.js');
+  const seller = assembly.makeDryTokenSellKeypair('ft-v3-sell-seller');
+  const taker = assembly.makeDryTokenSellKeypair('ft-v3-sell-taker');
+  const sellerSigner = { mode: 'real', ...seller };
+  const takerSigner = { mode: 'real', ...taker };
+
+  const fundingTx = new mvc.Transaction();
+  fundingTx.version = 10;
+  fundingTx.from({
+    txId: '31'.repeat(32),
+    outputIndex: 0,
+    script: mvc.Script.buildPublicKeyHashOut(mvc.Address.fromString(seller.address, 'livenet')).toHex(),
+    satoshis: 300_000,
+  });
+  fundingTx.to(seller.address, 250_000);
+  const fundingTxHex = fundingTx.uncheckedSerialize();
+
+  const issued = await buildMvcFtIssueRawTxLocally(
+    {
+      senderWif: seller.privKey.toWIF(),
+      senderAddress: seller.address,
+      tokenName: 'FT V3 Market Token',
+      tokenSymbol: 'FTV3',
+      decimals: 8,
+      initialSupplyBase: '1000000000',
+      allowIncreaseMints: false,
+      version: 3,
+      feeRate: 1,
+    },
+    {
+      fetchFundingUtxos: async () => [
+        { txId: fundingTx.id, outputIndex: 0, satoshis: 250_000, height: 100 },
+      ],
+      fetchRawTxHex: async (txId) => {
+        if (txId.toLowerCase() === fundingTx.id.toLowerCase()) return fundingTxHex;
+        throw new Error(`Unexpected raw tx fetch: ${txId}`);
+      },
+    },
+  );
+  assert.equal(issued.codehash, assembly.MAINNET_TOKEN_V3_CODE_HASH);
+
+  const mintTx = new mvc.Transaction(issued.mintTxHex);
+  const tokenScriptBuf = mintTx.outputs[issued.tokenOutputIndex].script.toBuffer();
+  const tokenCodeHashHex = assembly.getTokenCodeHashHex(tokenScriptBuf);
+  const tokenIdHex = assembly.getTokenIdHex(tokenScriptBuf);
+  assert.equal(tokenCodeHashHex, assembly.MAINNET_TOKEN_V3_CODE_HASH);
+  assert.equal(assembly.resolveFtVersionFromCodeHash(tokenCodeHashHex), 3);
+
+  // 1) Seed TxA (TokenSell locking script)
+  const priceSats = 50_000n;
+  const seedSats = 2_032n;
+  const seedLock = core.buildTokenSellSeedLock(tokenSellDesc, seller.address, priceSats);
+  const seedTx = assembly.buildSeedTx({
+    seedLock,
+    seedSats,
+    funding: { txid: '32'.repeat(32), vout: 0, sats: 100_000n },
+    signer: sellerSigner,
+  });
+
+  // 2) TransferCheck v3 mint + LIST TxB (locks FT v3 to hash160(seedLock))
+  const listCheckerType = assembly.getOptimumCheckerType(1, 3);
+  const seedH160Buf = Buffer.from(mvc.crypto.Hash.sha256ripemd160(seedLock));
+  const listCheckerLock = assembly.buildTransferCheckLock({
+    type: listCheckerType,
+    tokenCodeHashHex,
+    tokenIdHex,
+    receiverHash160Buf: seedH160Buf,
+    tokenAmount: 1_000_000_000n,
+  });
+  const listCheckerMint = assembly.buildCheckerMintTx({
+    checkerLock: listCheckerLock,
+    checkerSats: 3_000n,
+    funding: { txid: '33'.repeat(32), vout: 0, sats: 50_000n },
+    signer: sellerSigner,
+  });
+  const seedTxParsed = new mvc.Transaction(seedTx.txHex);
+  const listRes = assembly.buildListTxB({
+    tokenTxHex: issued.mintTxHex,
+    tokenVout: issued.tokenOutputIndex,
+    tokenTxid: issued.mintTxId,
+    prevTokenTxHex: issued.genesisTxHex,
+    prevTokenInputIndex: 0,
+    tokenAmount: 1_000_000_000n,
+    checker: {
+      scriptBuf: listCheckerLock,
+      sats: 3_000n,
+      type: listCheckerType,
+      txid: listCheckerMint.txid,
+      vout: listCheckerMint.outIdx,
+      txHex: listCheckerMint.txHex,
+    },
+    txaTxid: seedTx.txid,
+    txaChangeIdx: seedTx.changeIdx,
+    txaChangeSat: BigInt(seedTxParsed.outputs[seedTx.changeIdx].satoshis),
+    seedLock,
+    sellerSigner,
+    feeRate: 1,
+  });
+  assert.equal(listRes.verdicts.token.cls, 'PASS', `v3 LIST token failed: ${listRes.verdicts.token.detail}`);
+  assert.equal(listRes.verdicts.checker.cls, 'PASS', `v3 LIST checker failed: ${listRes.verdicts.checker.detail}`);
+
+  // 3) UnlockContractCheck v3 mint + TAKE Tx (op=2 OP_UNLOCK_FROM_CONTRACT with contractScript = seedLock!)
+  const takerH160Buf = Buffer.from(taker.h160Hex, 'hex');
+  const sellerH160Buf = Buffer.from(seller.h160Hex, 'hex');
+  const { TOKEN_UNLOCK_TYPE } = require('meta-contract/dist/mcp02/contract-factory/tokenUnlockContractCheck');
+  const unlockCheckType = TOKEN_UNLOCK_TYPE.IN_2_OUT_5;
+  const { lockBuf: unlockCheckLock, dataPartObj: unlockCheckDataPart } = assembly.buildUnlockCheckLock({
+    type: unlockCheckType,
+    tokenCodeHashHex,
+    tokenIdHex,
+    receiverHash160Buf: takerH160Buf,
+    tokenAmount: 1_000_000_000n,
+  });
+  const unlockCheckerMint = assembly.buildCheckerMintTx({
+    checkerLock: unlockCheckLock,
+    checkerSats: 3_000n,
+    funding: { txid: '34'.repeat(32), vout: 0, sats: 50_000n },
+    signer: takerSigner,
+  });
+  const takeRes = assembly.buildTakeTx({
+    listTxHex: listRes.txHex,
+    tokenTxid: listRes.txid,
+    tokenVout: 0,
+    seedTxHex: seedTx.txHex,
+    seedTxid: seedTx.txid,
+    seedVout: seedTx.seedIdx,
+    sellPriceSats: priceSats,
+    sellerH160Buf,
+    prevTokenTxHex: issued.mintTxHex,
+    prevTokenInputIndex: 0,
+    tokenAmount: 1_000_000_000n,
+    receiverH160Buf: takerH160Buf,
+    changeH160Buf: takerH160Buf,
+    checker: {
+      scriptBuf: unlockCheckLock,
+      sats: 3_000n,
+      type: unlockCheckType,
+      txid: unlockCheckerMint.txid,
+      vout: unlockCheckerMint.outIdx,
+      txHex: unlockCheckerMint.txHex,
+      dataPartObj: unlockCheckDataPart,
+    },
+    funding: { txid: '35'.repeat(32), vout: 0, sats: 150_000n },
+    takerSigner,
+    feeRate: 1,
+  });
+  assert.equal(takeRes.verdicts.token.cls, 'PASS', `v3 TAKE token failed: ${takeRes.verdicts.token.detail}`);
+  assert.equal(takeRes.verdicts.checker.cls, 'PASS', `v3 TAKE checker failed: ${takeRes.verdicts.checker.detail}`);
+  assert.equal(takeRes.verdicts.seed.cls, 'PASS', `v3 TAKE seed failed: ${takeRes.verdicts.seed.detail}`);
+  assert.equal(takeRes.sigSingleOk, true);
+
+  // 4) Subsequent TRANSFER of the taken FT v3 UTXO back to seller
+  const xferCheckerLock = assembly.buildTransferCheckLock({
+    type: listCheckerType,
+    tokenCodeHashHex,
+    tokenIdHex,
+    receiverHash160Buf: sellerH160Buf,
+    tokenAmount: 1_000_000_000n,
+  });
+  const xferCheckerMint = assembly.buildCheckerMintTx({
+    checkerLock: xferCheckerLock,
+    checkerSats: 3_000n,
+    funding: { txid: '36'.repeat(32), vout: 0, sats: 50_000n },
+    signer: takerSigner,
+  });
+  const xferRes = assembly.buildTransferTxB({
+    tokenTxHex: takeRes.txHex,
+    tokenVout: takeRes.outIdx.token,
+    tokenTxid: takeRes.txid,
+    prevTokenTxHex: listRes.txHex,
+    prevTokenInputIndex: 0,
+    tokenAmount: 1_000_000_000n,
+    receiverH160Buf: sellerH160Buf,
+    checker: {
+      scriptBuf: xferCheckerLock,
+      sats: 3_000n,
+      type: listCheckerType,
+      txid: xferCheckerMint.txid,
+      vout: xferCheckerMint.outIdx,
+      txHex: xferCheckerMint.txHex,
+    },
+    funding: { txid: '37'.repeat(32), vout: 0, sats: 50_000n },
+    signer: takerSigner,
+    feeRate: 1,
+  });
+  assert.equal(xferRes.verdicts.token.cls, 'PASS', `v3 TRANSFER token failed: ${xferRes.verdicts.token.detail}`);
+  assert.equal(xferRes.verdicts.checker.cls, 'PASS', `v3 TRANSFER checker failed: ${xferRes.verdicts.checker.detail}`);
+});

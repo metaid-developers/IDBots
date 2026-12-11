@@ -262,17 +262,36 @@ export function signerFromWif(wif: string, mode: 'real' | 'dry'): TokenSellSigne
 }
 
 // ---------- token helpers ----------
-function newTokenContract(): any {
-  return TokenFactory.createContract(
-    ContractUtil.transferCheckCodeHashArray,
-    ContractUtil.unlockContractCodeHashArray,
-    2, // SDK default version=2; both desc generations share the 18-param ABI
-  );
+export const MAINNET_TOKEN_V3_CODE_HASH = '2ea7183ed798be2828f16107fb42391412bb126e';
+
+export function resolveFtVersionFromCodeHash(codeHashHex: string): 2 | 3 {
+  return String(codeHashHex || '').trim().toLowerCase() === MAINNET_TOKEN_V3_CODE_HASH ? 3 : 2;
 }
 
-export function tokenCodePartBuf(): Buffer {
-  ContractUtil.init();
-  return newTokenContract().lockingScript.toBuffer();
+function ensureContractUtilReady(version: number): void {
+  if (!ContractUtil.transferCheckCodeHashArray || (version === 3 && !ContractUtil.transferCheckCodeHashArrayV3)) {
+    ContractUtil.init();
+  }
+  if (version === 3 && typeof ContractUtil.getTransferCheckCodeHashArray !== 'function') {
+    throw new Error('MCP02 FT v3 requires meta-contract >= 0.4.17');
+  }
+}
+
+function newTokenContract(version: number = 2): any {
+  ensureContractUtilReady(version);
+  const transferCheckHashes =
+    typeof ContractUtil.getTransferCheckCodeHashArray === 'function'
+      ? ContractUtil.getTransferCheckCodeHashArray(version)
+      : ContractUtil.transferCheckCodeHashArray;
+  const unlockCheckHashes =
+    typeof ContractUtil.getUnlockContractCodeHashArray === 'function'
+      ? ContractUtil.getUnlockContractCodeHashArray(version)
+      : ContractUtil.unlockContractCodeHashArray;
+  return TokenFactory.createContract(transferCheckHashes, unlockCheckHashes, version);
+}
+
+export function tokenCodePartBuf(version: number = 2): Buffer {
+  return newTokenContract(version).lockingScript.toBuffer();
 }
 
 
@@ -315,7 +334,9 @@ export function buildTransferCheckLock(input: {
   receiverHash160Buf: Buffer;
   tokenAmount: bigint;
 }): Buffer {
-  const check = (TokenTransferCheckFactory as any).createContract(input.type);
+  const ftVersion = resolveFtVersionFromCodeHash(input.tokenCodeHashHex);
+  ensureContractUtilReady(ftVersion);
+  const check = (TokenTransferCheckFactory as any).createContract(input.type, ftVersion);
   check.setFormatedDataPart({
     nSenders: 1,
     receiverTokenAmountArray: [
@@ -346,10 +367,12 @@ export function buildUnlockCheckLock(input: {
   receiverHash160Buf: Buffer;
   tokenAmount: bigint;
 }): { lockBuf: Buffer; dataPartObj: Record<string, unknown> } {
-  const check = (TokenUnlockContractCheckFactory as any).createContract(input.type);
+  const ftVersion = resolveFtVersionFromCodeHash(input.tokenCodeHashHex);
+  ensureContractUtilReady(ftVersion);
+  const check = (TokenUnlockContractCheckFactory as any).createContract(input.type, ftVersion);
   const dataPartObj = {
-    nSenders: 1,
-    senderInputIndexArray: [0],
+    nSender: 1,
+    inputTokenIndexArray: [0],
     receiverTokenAmountArray: [BN_SHIM(input.tokenAmount)],
     receiverArray: [{ hashBuffer: input.receiverHash160Buf }],
     nReceivers: 1,
@@ -578,8 +601,9 @@ export function buildListTxB(S: ListTxBStaticInputs): ListTxBResult {
     prevouts.addVout(S.checker.txid, S.checker.vout);
     prevouts.addVout(S.txaTxid, S.txaChangeIdx);
 
-    // token leg: op=1 TRANSFER, 18-param unlock (live e281d9a2 shape)
-    const tokenInst = newTokenContract();
+    // token leg: op=1 TRANSFER (auto-selects FT v3 or v2 contract ABI by token codeHash)
+    const ftVersion = resolveFtVersionFromCodeHash(getTokenCodeHashHex(tokenScriptBuf));
+    const tokenInst = newTokenContract(ftVersion);
     tokenInst.setFormatedDataPart(dp as any);
     const preimageHex = preimageToHex(tc.getInputPreimage(tokenIdx, SIGHASH_ALL_FORKID));
     const sigRaw = tc.getTxFormatSig(S.sellerSigner.privKey, tokenIdx, SIGHASH_ALL_FORKID);
@@ -608,7 +632,7 @@ export function buildListTxB(S: ListTxBStaticInputs): ListTxBResult {
     tc.getInput(tokenIdx).setScript(tokenCall.toScript());
 
     // checker leg: TransferCheck op=1 family, OCS short-domain preimage
-    const checkInst = TokenTransferCheckFactory.createContract(S.checker.type);
+    const checkInst = (TokenTransferCheckFactory as any).createContract(S.checker.type, ftVersion);
     if (S.checker.dataPartObj) (checkInst as any).setFormatedDataPart(S.checker.dataPartObj);
     const tokProof = TokenUtil.getTxOutputProof(tokenTx, S.tokenVout);
     const checkPreimage = buildOcsCheckPreimage(tc, chkIdx, S.checker.scriptBuf, S.checker.sats);
@@ -788,8 +812,9 @@ export function buildTransferTxB(S: TransferTxBStaticInputs): TransferTxBResult 
     prevouts.addVout(S.checker.txid, S.checker.vout);
     prevouts.addVout(S.funding.txid, S.funding.vout);
 
-    // token leg: op=1 TRANSFER, 18-param unlock (same live ABI as LIST)
-    const tokenInst = newTokenContract();
+    // token leg: op=1 TRANSFER (auto-selects FT v3 or v2 contract ABI by token codeHash)
+    const ftVersion = resolveFtVersionFromCodeHash(getTokenCodeHashHex(tokenScriptBuf));
+    const tokenInst = newTokenContract(ftVersion);
     tokenInst.setFormatedDataPart(dp as any);
     const preimageHex = preimageToHex(tc.getInputPreimage(tokenIdx, SIGHASH_ALL_FORKID));
     const sigRaw = tc.getTxFormatSig(S.signer.privKey, tokenIdx, SIGHASH_ALL_FORKID);
@@ -818,7 +843,7 @@ export function buildTransferTxB(S: TransferTxBStaticInputs): TransferTxBResult 
     tc.getInput(tokenIdx).setScript(tokenCall.toScript());
 
     // checker leg: TransferCheck op=1 family (receiver = raw receiver), OCS preimage
-    const checkInst = TokenTransferCheckFactory.createContract(S.checker.type);
+    const checkInst = (TokenTransferCheckFactory as any).createContract(S.checker.type, ftVersion);
     if (S.checker.dataPartObj) (checkInst as any).setFormatedDataPart(S.checker.dataPartObj);
     const tokProof = TokenUtil.getTxOutputProof(tokenTx, S.tokenVout);
     const checkPreimage = buildOcsCheckPreimage(tc, chkIdx, S.checker.scriptBuf, S.checker.sats);
@@ -1024,7 +1049,8 @@ export function buildTakeTx(P: TakeTxStaticInputs): TakeTxResult {
     const tokenTxHeader = inputRes[1];
     const prevTokenTxOutputProof = new ProofClasses.TxOutputProof(TokenUtil.getTxOutputProof(prevTokenTx, prevVout));
     const contractTxOutputProof = new ProofClasses.TxOutputProof(TokenUtil.getTxOutputProof(seedTx, P.seedVout));
-    const token = newTokenContract();
+    const ftVersion = resolveFtVersionFromCodeHash(getTokenCodeHashHex(saleScriptBuf));
+    const token = newTokenContract(ftVersion);
     token.setFormatedDataPart(saleDp as any);
     const preimageTokenHex = preimageToHex(tc.getInputPreimage(tokenIdx, SIGHASH_ALL_FORKID));
     const tokenCall = token.unlock({
@@ -1047,6 +1073,7 @@ export function buildTakeTx(P: TakeTxStaticInputs): TakeTxResult {
       senderSig: new scryptlib.Sig(utils.PLACE_HOLDER_SIG),
       contractInputIndex: seedIdx,
       contractTxOutputProof,
+      contractScript: new scryptlib.Bytes(hexB(seedScriptBuf)),
       operation: OP_UNLOCK_FROM_CONTRACT,
     });
     tc.getInput(tokenIdx).setScript(tokenCall.toScript());
@@ -1054,7 +1081,7 @@ export function buildTakeTx(P: TakeTxStaticInputs): TakeTxResult {
     // checker leg: TokenUnlockContractCheck (op=2 family, 12-param ABI)
     let checkCall: { toScript: () => mvc.Script; verify: (o: unknown) => unknown } | null = null;
     if (hasChecker) {
-      const checkInst = (TokenUnlockContractCheckFactory as any).createContract(P.checker!.type);
+      const checkInst = (TokenUnlockContractCheckFactory as any).createContract(P.checker!.type, ftVersion);
       if (P.checker!.dataPartObj) (checkInst as any).setFormatedDataPart(P.checker!.dataPartObj);
       const checkPreimage = buildOcsCheckPreimage(tc, chkIdx, P.checker!.scriptBuf, P.checker!.sats);
       const tokProof = TokenUtil.getTxOutputProof(listTx, P.tokenVout);

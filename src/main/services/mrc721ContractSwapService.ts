@@ -61,10 +61,11 @@ import {
 export const MRC721_CONTRACT_DUST_LIMIT = 546;
 export const MRC721_CONTRACT_MAX_SPACE_SATS = 2_100_000_000_000_000n;
 export const OFFICIAL_MAINNET_FT_CODE_HASHES: readonly string[] = [
-  'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
-  'a2421f1e90c6048c36745edd44fad682e8644693',
-  '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04',
-  'e205939ad9956673ce7da9fbd40514b30f66dc35',
+  '2ea7183ed798be2828f16107fb42391412bb126e', // MCP02 FT v3 (hardened)
+  'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7', // MCP02 FT v2
+  'a2421f1e90c6048c36745edd44fad682e8644693', // MCP02 FT v1
+  '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04', // MCP02 FT v1
+  'e205939ad9956673ce7da9fbd40514b30f66dc35', // MCP02 FT v1
 ];
 
 const METALET_HOST = 'https://www.metalet.space';

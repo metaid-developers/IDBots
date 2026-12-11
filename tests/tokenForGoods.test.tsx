@@ -786,6 +786,111 @@ test('Path A: builds real MVC FT atomic proposal, verifies offline, blocks anti-
   }
 });
 
+test('Path A (FT v3): builds hardened MCP02 FT v3 atomic proposal and verifies all scripts via mvc.Script.Interpreter', async (t) => {
+  ContractUtil.init();
+  if (typeof (ContractUtil as any).getTransferCheckCodeHashArray !== 'function') {
+    t.skip('meta-contract < 0.4.17 does not ship hardened MCP02 FT v3 runtime');
+    return;
+  }
+  const sellerMvcWallet = await getMvcWalletFromPath(SELLER_MNEMONIC, DEFAULT_PATH);
+  const buyerMvcWallet = await getMvcWalletFromPath(BUYER_MNEMONIC, DEFAULT_PATH);
+  const sellerAddr = sellerMvcWallet.getAddress();
+  const buyerAddr = buyerMvcWallet.getAddress();
+  const sellerWif = sellerMvcWallet.getPrivateKey();
+  const buyerH160Hex = mvc.crypto.Hash.sha256ripemd160(
+    Buffer.from(mvc.PrivateKey.fromWIF(buyerMvcWallet.getPrivateKey()).toPublicKey().toString(), 'hex'),
+  ).toString('hex');
+
+  const genContract = (TokenGenesisFactory as any).createContract(3);
+  genContract.setFormatedDataPart({ tokenName: 'METAID', tokenSymbol: 'METAID', decimalNum: 8, tokenAddress: buyerH160Hex });
+  const tcGen = new TxComposer();
+  tcGen.appendP2PKHInput({ txId: '21'.repeat(32), outputIndex: 0, satoshis: 10000, address: new mvc.Address(buyerAddr, 'livenet') });
+  tcGen.appendOutput({ lockingScript: genContract.lockingScript, satoshis: 1000 });
+  const txGen = tcGen.getTx();
+  const sensibleID = { txid: txGen.id, index: 0 };
+
+  const gen2 = genContract.clone();
+  gen2.setFormatedDataPart({ sensibleID });
+  const genesisHash = gen2.getScriptHash();
+
+  const tokenBase = (TokenFactory as any).createContract(
+    (ContractUtil as any).getTransferCheckCodeHashArray(3),
+    (ContractUtil as any).getUnlockContractCodeHashArray(3),
+    3,
+  );
+  tokenBase.setFormatedDataPart({
+    tokenName: 'METAID',
+    tokenSymbol: 'METAID',
+    decimalNum: 8,
+    tokenAddress: buyerH160Hex,
+    tokenAmount: BN_SHIM(50_000_000_000n),
+    genesisHash,
+    sensibleID,
+  });
+  const tokScriptBuf = tokenBase.lockingScript.toBuffer();
+  const codehash = getTokenCodeHashHex(tokScriptBuf);
+  const genesis = getTokenIdHex(tokScriptBuf);
+  assert.equal(codehash, '2ea7183ed798be2828f16107fb42391412bb126e');
+
+  const tc0 = new TxComposer();
+  tc0.appendInput({ txId: txGen.id, outputIndex: 0, satoshis: 1000, lockingScript: gen2.lockingScript });
+  tc0.appendOutput({ lockingScript: mvc.Script.fromBuffer(tokScriptBuf), satoshis: 1000 });
+  const tx0 = tc0.getTx();
+
+  const tc1 = new TxComposer();
+  tc1.appendInput({ txId: tx0.id, outputIndex: 0, satoshis: 1000, lockingScript: mvc.Script.fromBuffer(tokScriptBuf) });
+  tc1.appendOutput({ lockingScript: mvc.Script.fromBuffer(tokScriptBuf), satoshis: 1000 });
+  const tx1 = tc1.getTx();
+
+  const rawByTxid = new Map<string, string>([
+    [tx0.id.toLowerCase(), tc0.getRawHex()],
+    [tx1.id.toLowerCase(), tc1.getRawHex()],
+  ]);
+
+  const itemOutpoint = { txid: '56'.repeat(32), vout: 0, satoshis: 546 };
+  const mockStore = {
+    getMetabotWalletByMetabotId: (id: number) => (id === 2
+      ? { mnemonic: BUYER_MNEMONIC, path: DEFAULT_PATH }
+      : { mnemonic: SELLER_MNEMONIC, path: DEFAULT_PATH }),
+  } as any;
+
+  const proposal = await buildMvcFtGoodsAtomicProposal(
+    mockStore,
+    {
+      metabotId: 2,
+      itemPinId: ITEM_PIN_1,
+      itemOutpoint,
+      sellerMvcAddress: sellerAddr,
+      codehash,
+      genesis,
+      amountBase: '20000000000',
+      buyerNftAddress: buyerAddr,
+      feeRate: 1,
+    },
+    {
+      fetchFtUtxos: async () => [{ txid: tx1.id, txIndex: 0, valueString: '50000000000', codeHash: codehash, genesis }],
+      fetchRawTx: async (txid) => {
+        const hex = rawByTxid.get(txid.toLowerCase());
+        if (!hex) throw new Error(`missing raw ${txid}`);
+        return hex;
+      },
+      fetchFundingUtxos: async () => [{ txId: '67'.repeat(32), outputIndex: 0, satoshis: 50_000, address: buyerAddr }],
+    },
+  );
+
+  const okRes = verifyAndSignMvcFtGoodsAtomicProposal({
+    partialTx: proposal.partialTx,
+    amountCheckRawTx: proposal.amountCheckRawTx,
+    expectedItemOutpoint: itemOutpoint,
+    sellerMvcAddress: sellerAddr,
+    expectedCodehash: codehash,
+    expectedGenesis: genesis,
+    expectedMinAmountBase: '20000000000',
+    sellerWif,
+  });
+  assert.equal(okRes.valid, true, okRes.valid ? '' : okRes.reason);
+});
+
 // ---------------------------------------------------------------------------
 // 6. Wire Protocol & Buyer Tool `goods_buy_with_token` End-to-End Flow
 // ---------------------------------------------------------------------------

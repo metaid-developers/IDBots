@@ -96,16 +96,36 @@ export function extractTxSpentOutpoints(tx: mvc.Transaction): string[] {
  * Uses TokenProto.getDataPart (exact 170-byte RAW_DATA_LEN tail without OP_PUSHDATA1 prefix)
  * and verifies that the reconstructed lockingScript matches byte-for-byte when standard v2/v1.
  */
+function getTransferCheckHashesForVersion(version: number) {
+  if (version === 3 && typeof ContractUtil.getTransferCheckCodeHashArray !== 'function') {
+    throw new Error('MCP02 FT v3 requires meta-contract >= 0.4.17');
+  }
+  return typeof ContractUtil.getTransferCheckCodeHashArray === 'function'
+    ? ContractUtil.getTransferCheckCodeHashArray(version)
+    : ContractUtil.transferCheckCodeHashArray;
+}
+
+function getUnlockCheckHashesForVersion(version: number) {
+  if (version === 3 && typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
+    throw new Error('MCP02 FT v3 requires meta-contract >= 0.4.17');
+  }
+  return typeof ContractUtil.getUnlockContractCodeHashArray === 'function'
+    ? ContractUtil.getUnlockContractCodeHashArray(version)
+    : ContractUtil.unlockContractCodeHashArray;
+}
+
 export function instantiateMainnetTokenFromScript(tokenScriptBuf: Buffer): any {
   ensureContractSwapRuntime();
   const codeHashHex = TokenProto.getScriptCodeHash(tokenScriptBuf).toString('hex').toLowerCase();
-  const preferredVersion = codeHashHex === Sdk.MAINNET_TOKEN_CODE_HASHES[0] ? 2 : 1;
+  const isV3 = codeHashHex === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
+  const preferredVersion = isV3 ? 3 : codeHashHex === Sdk.MAINNET_TOKEN_V2_CODE_HASH ? 2 : 1;
   const dataPartHex = TokenProto.getDataPart(tokenScriptBuf).toString('hex');
+  const versionsToTry = preferredVersion === 3 ? [3] : preferredVersion === 2 ? [2, 1] : [1, 2];
 
-  for (const version of preferredVersion === 2 ? [2, 1] : [1, 2]) {
+  for (const version of versionsToTry) {
     const tok = TokenFactory.createContract(
-      ContractUtil.transferCheckCodeHashArray,
-      ContractUtil.unlockContractCodeHashArray,
+      getTransferCheckHashesForVersion(version),
+      getUnlockCheckHashesForVersion(version),
       version,
     );
     tok.setDataPart(dataPartHex);
@@ -114,10 +134,10 @@ export function instantiateMainnetTokenFromScript(tokenScriptBuf: Buffer): any {
     }
   }
 
-  // Fallback for legacy v1 script code variants in MAINNET_TOKEN_CODE_HASHES[2..3]
+  // Fallback for legacy v1 script code variants
   const fallbackTok = TokenFactory.createContract(
-    ContractUtil.transferCheckCodeHashArray,
-    ContractUtil.unlockContractCodeHashArray,
+    getTransferCheckHashesForVersion(preferredVersion),
+    getUnlockCheckHashesForVersion(preferredVersion),
     preferredVersion,
   );
   fallbackTok.setDataPart(dataPartHex);
@@ -828,6 +848,15 @@ export function assembleMrc721FtPrepPlan(params: {
     maxTotalFtSpend,
   });
 
+  const isFtV3 = data.tokenCodeHash.toString('hex').toLowerCase() === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
+  const ftVersion = isFtV3 ? 3 : 2;
+  if (isFtV3 && typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
+    throw new Error('MCP02 FT v3 atomic swap requires meta-contract >= 0.4.17');
+  }
+  const unlockCheckCodeHashes = isFtV3
+    ? Sdk.MAINNET_UNLOCK_CHECK_CODE_HASHES_V3
+    : Sdk.MAINNET_UNLOCK_CHECK_CODE_HASHES;
+
   const buyEscrow = Sdk.createTokenBuyForMrc721Instance(classes.TokenBuyForMrc721, {
     buyerAddr: buyerAddr.hashBuffer,
     sellerAddr: data.sellerAddr,
@@ -839,7 +868,7 @@ export function assembleMrc721FtPrepPlan(params: {
     listingVout,
     itemSats: params.itemSats,
     expectedHashOutputs: settlePlan.expectedHashOutputs,
-    unlockCheckCodeHashes: Sdk.MAINNET_UNLOCK_CHECK_CODE_HASHES,
+    unlockCheckCodeHashes,
     salt: params.salt ?? randomSalt8(),
     attachProtoTail: true,
   });
@@ -848,7 +877,7 @@ export function assembleMrc721FtPrepPlan(params: {
     settlePlan.recommendedUnlockCheckIndex === 0
       ? TOKEN_UNLOCK_TYPE.IN_2_OUT_5
       : TOKEN_UNLOCK_TYPE.IN_4_OUT_8;
-  const unlockCheckContract = TokenUnlockContractCheckFactory.createContract(unlockType);
+  const unlockCheckContract = TokenUnlockContractCheckFactory.createContract(unlockType, ftVersion);
 
   const feerate = Math.max(0.5, params.feerateSatsPerByte ?? 1);
   const hasTokenChange = buyerFtChange > 0n;
@@ -858,6 +887,7 @@ export function assembleMrc721FtPrepPlan(params: {
     unlockCheckIndex: settlePlan.recommendedUnlockCheckIndex,
     hasFee,
     hasTokenChange,
+    isFtV3,
     feerateSatsPerByte: feerate,
   });
   const escrowSats = settleFeeSats + nFtOuts * Sdk.DUST_LIMIT;
@@ -1048,6 +1078,10 @@ export function recoverBuyEscrowFromPrepTx(prepTx: mvc.Transaction, buyEscrowVou
   const classes = ensureContractSwapRuntime();
   const escrowBuf = prepTx.outputs[buyEscrowVout].script.toBuffer();
   const parsed = TokenBuyMrc721Proto.parseTokenBuyMrc721Script(escrowBuf);
+  const isFtV3 = parsed.tokenCodeHash.toString('hex').toLowerCase() === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
+  const unlockCheckCodeHashes = isFtV3
+    ? Sdk.MAINNET_UNLOCK_CHECK_CODE_HASHES_V3
+    : Sdk.MAINNET_UNLOCK_CHECK_CODE_HASHES;
   const rebuilt = Sdk.createTokenBuyForMrc721Instance(classes.TokenBuyForMrc721, {
     buyerAddr: parsed.buyerAddr,
     sellerAddr: parsed.sellerAddr,
@@ -1058,7 +1092,7 @@ export function recoverBuyEscrowFromPrepTx(prepTx: mvc.Transaction, buyEscrowVou
     listingVout: parsed.listingVout,
     itemSats: Number(parsed.itemSats),
     expectedHashOutputs: parsed.expectedHashOutputs,
-    unlockCheckCodeHashes: Sdk.MAINNET_UNLOCK_CHECK_CODE_HASHES,
+    unlockCheckCodeHashes,
     salt: parsed.salt,
     attachProtoTail: true,
   });
@@ -1115,10 +1149,16 @@ export function assembleMrc721FtRefundTxs(params: {
   const depositAmount = TokenProto.getTokenAmount(tokenScriptBuf);
   const tokenCodeHash = TokenProto.getScriptCodeHash(tokenScriptBuf);
   const tokenID = TokenProto.getTokenID(tokenScriptBuf);
+  const isFtV3 = tokenCodeHash.toString('hex').toLowerCase() === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
+  const ftVersion = isFtV3 ? 3 : 2;
+  if (isFtV3 && typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
+    throw new Error('MCP02 FT v3 refund requires meta-contract >= 0.4.17');
+  }
 
   // Step A: Build RefundCheckTx (TokenUnlockContractCheck_2to5 with inputTokenIndex=[1], receiver=buyerAddr)
   const refundCheckContract = TokenUnlockContractCheckFactory.createContract(
     TOKEN_UNLOCK_TYPE.IN_2_OUT_5,
+    ftVersion,
   );
   const checkDataPart = Sdk.buildTokenUnlockCheckDataPart({
     inputTokenIndexArray: [1],
@@ -1172,7 +1212,7 @@ export function assembleMrc721FtRefundTxs(params: {
     + depositTx.outputs[depositTokenVout].satoshis
     + refundCheckTx.outputs[0].satoshis;
 
-  const estRefundFee3 = Sdk.estimateFtRefundFeeSats({ nInputs: 3, feerateSatsPerByte: feerate });
+  const estRefundFee3 = Sdk.estimateFtRefundFeeSats({ nInputs: 3, isFtV3, feerateSatsPerByte: feerate });
   let extraFeeUtxo: SwapSpaceUtxo | undefined;
   if (baseRefundInSats - Sdk.DUST_LIMIT - estRefundFee3 < 0) {
     // Only needed if PrepTx outputs[0] was funded with dust instead of self-funded escrowSats
@@ -1185,7 +1225,7 @@ export function assembleMrc721FtRefundTxs(params: {
       });
     }
     candidatesForExtra.push(...remainingAfterCheck);
-    const estRefundFee4 = Sdk.estimateFtRefundFeeSats({ nInputs: 4, feerateSatsPerByte: feerate });
+    const estRefundFee4 = Sdk.estimateFtRefundFeeSats({ nInputs: 4, isFtV3, feerateSatsPerByte: feerate });
     const deficit = Sdk.DUST_LIMIT + estRefundFee4 - baseRefundInSats;
     const { picked: extraPicked } = selectSpaceFundingUtxos(candidatesForExtra, {
       baseTargetSats: Math.max(Sdk.DUST_LIMIT, deficit),
@@ -1199,6 +1239,7 @@ export function assembleMrc721FtRefundTxs(params: {
   const totalRefundIn = baseRefundInSats + (extraFeeUtxo ? extraFeeUtxo.satoshis : 0);
   const estRefundFee = Sdk.estimateFtRefundFeeSats({
     nInputs: extraFeeUtxo ? 4 : 3,
+    isFtV3,
     feerateSatsPerByte: feerate,
   });
   const spaceChange = totalRefundIn - Sdk.DUST_LIMIT - estRefundFee;
