@@ -7,6 +7,15 @@
 
 import http from 'node:http'
 
+// Suites hand out a handful of fixed mock ports and several files share one.
+// Files start in parallel (the unwired sweep, `node --test` over this
+// directory, or a second session running the same chain), so a bind can lose
+// the race and only needs the port back once the other file's test closes its
+// server. Wait that long for it; past the deadline the bind error is the
+// test's failure, exactly as it was without the wait.
+const MOCK_PORT_BIND_WAIT_MS = 60_000
+const MOCK_PORT_BIND_RETRY_MS = 100
+
 export function startMockServer(port = 48787) {
   const seen = []
   const server = http.createServer((req, res) => {
@@ -355,5 +364,23 @@ export function startMockServer(port = 48787) {
       res.end()
     })
   })
-  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ server, seen })))
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + MOCK_PORT_BIND_WAIT_MS
+    const attempt = () => {
+      const onError = (error) => {
+        server.off('error', onError)
+        if (error?.code !== 'EADDRINUSE' || Date.now() >= deadline) {
+          reject(error)
+          return
+        }
+        setTimeout(attempt, MOCK_PORT_BIND_RETRY_MS)
+      }
+      server.once('error', onError)
+      server.listen(port, '127.0.0.1', () => {
+        server.off('error', onError)
+        resolve({ server, seen })
+      })
+    }
+    attempt()
+  })
 }
