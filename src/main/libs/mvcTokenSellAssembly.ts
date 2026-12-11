@@ -262,7 +262,7 @@ export function signerFromWif(wif: string, mode: 'real' | 'dry'): TokenSellSigne
 }
 
 // ---------- token helpers ----------
-export const MAINNET_TOKEN_V3_CODE_HASH = '2ea7183ed798be2828f16107fb42391412bb126e';
+export const MAINNET_TOKEN_V3_CODE_HASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee';
 
 export function resolveFtVersionFromCodeHash(codeHashHex: string): 2 | 3 {
   return String(codeHashHex || '').trim().toLowerCase() === MAINNET_TOKEN_V3_CODE_HASH ? 3 : 2;
@@ -273,7 +273,7 @@ function ensureContractUtilReady(version: number): void {
     ContractUtil.init();
   }
   if (version === 3 && typeof ContractUtil.getTransferCheckCodeHashArray !== 'function') {
-    throw new Error('MCP02 FT v3 requires meta-contract >= 0.4.17');
+    throw new Error('MCP02 FT v3 requires meta-contract >= 0.4.18');
   }
 }
 

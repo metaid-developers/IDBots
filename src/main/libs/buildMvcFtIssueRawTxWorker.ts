@@ -36,7 +36,7 @@ export const MAX_MCP02_TOKEN_AMOUNT_BASE = 9_223_372_036_854_775_807n;
 export const MAX_MCP02_TOKEN_NAME_BYTES = 40;
 export const MAX_MCP02_TOKEN_SYMBOL_BYTES = 10;
 export const MAX_MCP02_DECIMALS = 18;
-export const FT_V3_GENESIS_CODE_HASH = 'c56f3ab89e0af16da2e5d9622688a573129fb7e0';
+export const FT_V3_GENESIS_CODE_HASH = '838a83f775adfed0a133229d91e76d843db8fee0';
 
 function supportsFtV3Runtime(): boolean {
   try {
