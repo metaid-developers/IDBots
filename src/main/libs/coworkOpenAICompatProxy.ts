@@ -1212,6 +1212,13 @@ const TRANSIENT_UPSTREAM_NETWORK_ERROR_RE = new RegExp(
     'ERR_QUIC_HANDSHAKE_FAILED',
     'ERR_HTTP2_PROTOCOL_ERROR',
     'ERR_HTTP2_PING_FAILED',
+    // net::ERR_FAILED is Chromium's fallback net code for a connection-level
+    // death with no more specific classification (e.g. a relayed connection
+    // dying mid-request). Same one-dead-connection event class as the
+    // CONNECTION_* codes above: a fresh socket usually clears it, every retry
+    // is a replayable POST, and the ladder stays bounded (2026-12-09..11 fault
+    // window: 1424 of these, every one skipped the retries).
+    'ERR_FAILED',
   ].join('|')
 );
 
