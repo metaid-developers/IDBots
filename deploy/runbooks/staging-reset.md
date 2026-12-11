@@ -33,15 +33,29 @@ docker volume rm idbots_cp-data idbots_caddy-data idbots_caddy-config \
 ```bash
 docker compose --env-file /etc/idbots/deploy.env -f compose.yml -f compose.monitoring.yml up -d
 # then re-seed per deploy-control-plane.md § first boot: invites, redeem
-# codes (staging batch), host row (capacity 27), CP_FAKE_SMS_NUMBERS set.
+# codes (staging batch), host row (capacity 27).
 ```
+
+Staging is internet-facing, so a reset MUST NOT re-enable fake SMS:
+`CP_SMS_MODE=fake` and any non-empty `CP_FAKE_SMS_NUMBERS` make the control
+plane refuse to start, and `CP_SMS_FAKE_ORIGIN_EXPLICIT` is no longer
+supported. Register test users with the real SMS provider, or keep
+registration closed and seed accounts directly in SQLite. Before opening the
+host again, confirm that `/etc/idbots/deploy.env` still carries the staging
+edge gate (`IDBOTS_GATE_ALLOW_CIDRS`) and that staging points at an internal
+stub or an allowlisted sandbox, never at a production quota upstream.
 
 ## 5. Verify the reset
 
 ```bash
-curl -s https://staging.{APP_DOMAIN}/health
-docker ps --filter 'name=idb-t_' --format '{{.Names}}'   # empty
-# sign up one fake-number user end to end (fixed code 246810) to prove the loop
+curl -s https://staging.{APP_DOMAIN}/health                    # from an allowlisted network
+docker ps --filter 'name=idb-t_' --format '{{.Names}}'          # empty
+bash deploy/hosts/commercial-preflight.sh staging              # must pass
 ```
+
+From a network that is NOT in `IDBOTS_GATE_ALLOW_CIDRS`,
+`curl -s -o /dev/null -w '%{http_code}' https://staging.{APP_DOMAIN}/health`
+must answer `403`. Prove the sign-up loop with a real SMS code (or a seeded
+account), never with a fixed code.
 
 Record the reset (date, approver, what was wiped) in the ops log.

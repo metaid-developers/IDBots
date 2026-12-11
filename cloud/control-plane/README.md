@@ -64,9 +64,12 @@ authoritative table.
 | `CP_TENANT_MEMORY_MB` | default `2304` (C1 resources) |
 | `CP_TENANT_CPUS` | default `2` |
 | `CP_TENANT_ENV_*` | extra env passed to every tenant (prefix stripped) |
-| `CP_SMS_MODE` | `aliyun` or `fake` |
+| `CP_SMS_MODE` | `aliyun`, `fake`, or `disabled` (no SMS; every send answers `502 SMS_SEND_FAILED`) |
 | `CP_SMS_ACCESS_KEY_ID`, `CP_SMS_ACCESS_KEY_SECRET`, `CP_SMS_SIGN_NAME`, `CP_SMS_TEMPLATE_LOGIN`, `CP_SMS_TEMPLATE_REVERIFY` | Alibaba Cloud SMS |
-| `CP_FAKE_SMS_NUMBERS` | staging-only test numbers for the fixed code `246810` |
+| `CP_FAKE_SMS_NUMBERS` | numbers that receive the fixed code `246810`; must be empty on any internet-facing origin or startup fails |
+| `CP_TRUSTED_PROXY_HOPS` | trusted reverse proxies in front of the control plane (default `1` = the Caddy edge); the client address is the `X-Forwarded-For` entry the last trusted hop appended |
+| `CP_PHONE_CHURN_WINDOW_SEC`, `CP_PHONE_CHURN_MAX_IPS`, `CP_PHONE_CHURN_MAX_NETWORKS` | per-phone proxy-pool guard (defaults `600`, `4`, `3`) |
+| `CP_STAGING_ALLOWED_UPSTREAM_HOSTS` | staging only: public upstream hosts staging may reach; a production quota upstream is refused regardless |
 | `CP_DAILY_SIGNUP_CAP` | optional non-negative integer capping new user sign-ups per Asia/Shanghai calendar day (`429 INVITE_DAILY_CAP_FULL`) |
 | `CP_ALERT_WEBHOOK` | Feishu/DingTalk webhook for provisioning and upgrade failures |
 | `CP_PUSH_PROVIDER` | `disabled` (default), `fcm`, or `fake` for local/staging tests |
@@ -74,8 +77,22 @@ authoritative table.
 
 The additive device routes are `POST /api/v1/devices/register`, `POST /api/v1/devices/unregister`, and `GET/PUT /api/v1/notification-preferences`. Tenant notification ingest is `POST /internal/v1/tenants/:tenantId/notifications` using the existing tenant gateway bearer credential. Delivery is persisted per `(eventId, deviceId)` with retries and invalid-token revocation. See `docs/cloud-mobile/change-requests/CR-WSE-004-device-push-delivery.md`. Fake push is not a production delivery implementation; Chinese OEM and APNs acceptance remain separate launch gates.
 
-`CP_SMS_MODE=fake` refuses to start unless `CP_PUBLIC_ORIGIN` is
-`localhost`, `127.0.0.1`, `[::1]`, or a `*.staging` origin.
+`CP_SMS_MODE=fake` and a non-empty `CP_FAKE_SMS_NUMBERS` are refused unless
+`CP_PUBLIC_ORIGIN` is an isolated test origin (loopback, a private or
+link-local IP, a single-label intranet name, or a `.local`/`.internal`/
+`.test`/`.invalid` suffix). A `*.staging` origin is NOT exempt, and
+`CP_SMS_FAKE_ORIGIN_EXPLICIT` no longer exists — setting it fails startup.
+On `CP_ENVIRONMENT=staging`, `CP_INVITE_SERVICE_URL` and every
+`CP_TENANT_ENV_*` URL must be internal or listed in
+`CP_STAGING_ALLOWED_UPSTREAM_HOSTS`; a production quota upstream
+(`metaso.network`) is refused with no override.
+
+Tenant containers are gated on the account: provisioning, hibernation wake,
+startup recovery, upgrade and rollout recreate, admin start/restart, and the
+CLI start/rotate-secret/export verbs all refuse an account that is disabled or
+has no recorded, enabled invite (`security.invite_gate.refused` plus an
+operator alert). An invite that has since expired or run out of seats stays
+allowed, so an account that legitimately consumed a seat is not stranded.
 
 Minimal local run (SQLite in /tmp, no docker required — `/health` reports
 `docker: false` then):
@@ -193,11 +210,13 @@ builds; a root-context build is governed by the repository-root
   creates a paused staged job; `rollout start`, `show`, `pause`, `resume`,
   `retry`, and `cancel` operate it. Jobs survive restarts, preflight each host,
   and stop expanding on canary/consecutive/threshold failures.
-- **Never expose the control plane directly.** Client IPs come from
-  `X-Forwarded-For` and are trusted unconditionally — safe only behind the
-  WS-C reverse proxy, which must be the single public entry. A directly
-  exposed port lets an attacker rotate `X-Forwarded-For` to bypass the
-  per-IP SMS daily limit.
+- **Never expose the control plane directly.** The client address is the
+  `X-Forwarded-For` entry the last trusted hop appended
+  (`CP_TRUSTED_PROXY_HOPS`, default 1 = the Caddy edge), never the
+  client-supplied head of the header — so a forged head cannot rotate the
+  attributed address to bypass the per-IP SMS limits or the per-phone
+  network-churn guard. Keep the WS-C reverse proxy as the single public entry
+  and keep the hop count equal to the number of proxies actually in front.
 - **Upgrade recreation failure leaves the tenant `failed` and offline** (the
   old container is already gone; an alert fires). Operator remediation:
   check `tenant show ID` and `tenant logs ID`, then bring it back with
