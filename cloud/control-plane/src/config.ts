@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseTrustedProxyHops } from './clientIp.js';
+import {
+  PHONE_CHURN_MAX_DISTINCT_IPS,
+  PHONE_CHURN_MAX_DISTINCT_NETWORKS,
+  PHONE_CHURN_WINDOW_MS,
+} from './rateLimit.js';
 
 /**
  * Environment-driven configuration (REQ-B configuration table). `loadConfig`
@@ -68,6 +74,23 @@ export interface ControlPlaneConfig {
   /** Extra env passed to every tenant, from CP_TENANT_ENV_* (prefix stripped). */
   tenantEnv: Record<string, string>;
   smsMode: SmsMode;
+  /**
+   * Trusted reverse proxies in front of the control plane (CP_TRUSTED_PROXY_HOPS,
+   * default 1 = the Caddy edge only). The client address is taken from the
+   * `X-Forwarded-For` entry the last trusted hop appended, never from the
+   * client-supplied head of the header. See clientIp.ts.
+   */
+  trustedProxyHops: number;
+  /**
+   * Per-phone network-churn guard: one phone number reaching the control plane
+   * from more than `maxDistinctIps` addresses (or `maxDistinctNetworks`
+   * /24-or-/48 networks) inside `windowMs` is refused and alerted.
+   */
+  networkChurn: {
+    windowMs: number;
+    maxDistinctIps: number;
+    maxDistinctNetworks: number;
+  };
   desktopBindSms: {
     enabled: boolean;
     hourlyCap: number;
@@ -443,6 +466,14 @@ function parseFakeSmsOriginExplicit(env: NodeJS.ProcessEnv): boolean {
   throw new ConfigError(`CP_SMS_FAKE_ORIGIN_EXPLICIT must be "true" or unset, got "${raw}"`);
 }
 
+function parseTrustedProxyHopsConfig(env: NodeJS.ProcessEnv): number {
+  try {
+    return parseTrustedProxyHops(env.CP_TRUSTED_PROXY_HOPS);
+  } catch (err) {
+    throw new ConfigError(err instanceof Error ? err.message : String(err));
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
   const publicOrigin = required(env, 'CP_PUBLIC_ORIGIN');
   let publicOriginUrl: URL;
@@ -522,6 +553,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): ControlPlaneConfig {
     tenantCpus: parsePositiveInt(env, 'CP_TENANT_CPUS', 2),
     tenantEnv,
     smsMode,
+    trustedProxyHops: parseTrustedProxyHopsConfig(env),
+    networkChurn: {
+      windowMs: parsePositiveInt(env, 'CP_PHONE_CHURN_WINDOW_SEC', Math.round(PHONE_CHURN_WINDOW_MS / 1000)) * 1000,
+      maxDistinctIps: parsePositiveInt(env, 'CP_PHONE_CHURN_MAX_IPS', PHONE_CHURN_MAX_DISTINCT_IPS),
+      maxDistinctNetworks: parsePositiveInt(env, 'CP_PHONE_CHURN_MAX_NETWORKS', PHONE_CHURN_MAX_DISTINCT_NETWORKS),
+    },
     desktopBindSms: {
       enabled: parseEnabledFlag(env, 'CP_DESKTOP_BIND_SMS_ENABLED'),
       hourlyCap: parsePositiveInt(env, 'CP_SMS_DESKTOP_BIND_HOURLY_CAP', 20),

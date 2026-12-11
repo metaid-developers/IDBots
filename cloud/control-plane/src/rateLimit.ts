@@ -18,6 +18,17 @@ export const DAY_MS = 86_400_000;
 export const HOUR_MS = 3_600_000;
 export const SMS_BUDGET_ALERT_THROTTLE_MS = HOUR_MS;
 
+/**
+ * Per-phone network-churn guard (staging fake-account incident): one phone
+ * number reaching the control plane from many distinct addresses/networks in
+ * a short window is the signature of a residential-proxy pool, not of a real
+ * user switching between home Wi-Fi and mobile data. Inclusive at the limit:
+ * the 4th distinct IP in the window still passes, the 5th is refused.
+ */
+export const PHONE_CHURN_WINDOW_MS = 10 * 60_000;
+export const PHONE_CHURN_MAX_DISTINCT_IPS = 4;
+export const PHONE_CHURN_MAX_DISTINCT_NETWORKS = 3;
+
 /** Start of the current UTC day, used for the per-day counters. */
 export function utcDayStart(now: number): number {
   return now - (now % DAY_MS);
@@ -191,6 +202,140 @@ export function checkSmsSend(
     return { allowed: false, reason: 'SMS_DAILY_LIMIT_IP', retryAfterSec: null, phoneLock };
   }
   return { allowed: true, reason: null, retryAfterSec: null, phoneLock };
+}
+
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/**
+ * Groups an address into the network bucket used for churn counting: /24 for
+ * IPv4, /48 for IPv6. Anything unparsable becomes its own bucket (it is then
+ * counted as a separate network rather than merged with real ones).
+ */
+export function ipNetworkKey(ip: string): string {
+  const v4 = IPV4_RE.exec(ip);
+  if (v4) {
+    return `${v4[1]}.${v4[2]}.${v4[3]}.0/24`;
+  }
+  if (!ip.includes(':')) {
+    return ip;
+  }
+  const [left, right, ...rest] = ip.split('::');
+  if (rest.length > 0) {
+    return ip;
+  }
+  const expand = (part: string | undefined): string[] => {
+    if (part === undefined || part === '') {
+      return [];
+    }
+    const groups: string[] = [];
+    for (const piece of part.split(':')) {
+      if (piece.includes('.')) {
+        const tail = IPV4_RE.exec(piece);
+        if (!tail) {
+          return [];
+        }
+        groups.push((Number(tail[1]) * 256 + Number(tail[2])).toString(16));
+        groups.push((Number(tail[3]) * 256 + Number(tail[4])).toString(16));
+        continue;
+      }
+      groups.push(piece);
+    }
+    return groups;
+  };
+  const leftGroups = expand(left);
+  const rightGroups = right === undefined ? [] : expand(right);
+  if (leftGroups.some((group) => group === '') || rightGroups.some((group) => group === '')) {
+    return ip;
+  }
+  const missing = 8 - leftGroups.length - rightGroups.length;
+  if (right === undefined && leftGroups.length !== 8) {
+    return ip;
+  }
+  if (right !== undefined && (missing < 1 || leftGroups.length + rightGroups.length > 7)) {
+    return ip;
+  }
+  const full = [...leftGroups, ...new Array<string>(right === undefined ? 0 : missing).fill('0'), ...rightGroups];
+  if (full.length < 3) {
+    return ip;
+  }
+  return `${full.slice(0, 3).map((group) => group.padStart(4, '0').toLowerCase()).join(':')}::/48`;
+}
+
+export type PhoneChurnRefusal = 'PHONE_IP_CHURN' | 'PHONE_NETWORK_CHURN';
+
+export interface PhoneNetworkChurnCheck {
+  allowed: boolean;
+  reason: PhoneChurnRefusal | null;
+  distinctIps: number;
+  distinctNetworks: number;
+}
+
+/**
+ * Counts the distinct client addresses (and distinct /24 or /48 networks) one
+ * phone number touched inside the rolling window and refuses once either
+ * threshold is exceeded. Sources: SMS sends recorded for the phone, plus —
+ * for sensitive operations — the user's recently seen session addresses.
+ * The current request's address always counts, so a rotating pool trips on
+ * the attempt that crosses the line instead of one request later.
+ *
+ * The caller must pass a TRUSTED client address (see clientIp.ts): a
+ * client-controlled value would make this check trivially bypassable.
+ */
+export function checkPhoneNetworkChurn(
+  db: Database.Database,
+  input: {
+    phone: string;
+    ip: string;
+    now: number;
+    windowMs?: number;
+    maxDistinctIps?: number;
+    maxDistinctNetworks?: number;
+    /** Sensitive surfaces also count the addresses the user's sessions used. */
+    userId?: string;
+  },
+): PhoneNetworkChurnCheck {
+  const windowMs = input.windowMs ?? PHONE_CHURN_WINDOW_MS;
+  const maxDistinctIps = input.maxDistinctIps ?? PHONE_CHURN_MAX_DISTINCT_IPS;
+  const maxDistinctNetworks = input.maxDistinctNetworks ?? PHONE_CHURN_MAX_DISTINCT_NETWORKS;
+  const since = input.now - windowMs;
+
+  const ips = new Set<string>();
+  const smsRows = db
+    .prepare(
+      'SELECT DISTINCT ip FROM sms_codes WHERE phone_e164 = ? AND created_at > ? AND ip IS NOT NULL',
+    )
+    .all(input.phone, since) as Array<{ ip: string }>;
+  for (const row of smsRows) {
+    ips.add(row.ip);
+  }
+  if (input.userId) {
+    const sessionRows = db
+      .prepare(
+        'SELECT DISTINCT ip FROM sessions WHERE user_id = ? AND last_seen_at > ? AND ip IS NOT NULL',
+      )
+      .all(input.userId, since) as Array<{ ip: string }>;
+    for (const row of sessionRows) {
+      ips.add(row.ip);
+    }
+  }
+  if (input.ip.length > 0) {
+    ips.add(input.ip);
+  }
+
+  const networks = new Set<string>();
+  for (const ip of ips) {
+    networks.add(ipNetworkKey(ip));
+  }
+  const distinctIps = ips.size;
+  const distinctNetworks = networks.size;
+
+  if (distinctIps > maxDistinctIps) {
+    return { allowed: false, reason: 'PHONE_IP_CHURN', distinctIps, distinctNetworks };
+  }
+  if (distinctNetworks > maxDistinctNetworks) {
+    return { allowed: false, reason: 'PHONE_NETWORK_CHURN', distinctIps, distinctNetworks };
+  }
+  return { allowed: true, reason: null, distinctIps, distinctNetworks };
 }
 
 /** Verify-attempt gate for one code: fresh, unconsumed, under the attempt cap. */

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AppContext } from './context.js';
+import { resolveClientIp } from './clientIp.js';
 import { HttpError, writeError, writeJson, type RequestCtx, type Route } from './http.js';
 import { isOriginAllowed } from './origin.js';
 import { accountRoutes } from './routes/account.js';
@@ -87,15 +88,6 @@ function readBodyLimited(req: http.IncomingMessage): Promise<string> {
   });
 }
 
-function clientIp(req: http.IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  const remote = req.socket.remoteAddress ?? 'unknown';
-  return remote === '::1' ? '127.0.0.1' : remote.replace(/^::ffff:/, '');
-}
-
 async function handleHealth(app: AppContext, res: http.ServerResponse, method: string): Promise<void> {
   let dbOk = false;
   try {
@@ -140,7 +132,7 @@ async function handle(
     requestId,
     method,
     path: url.pathname,
-    ip: clientIp(req),
+    ip: resolveClientIp(req, app.config.trustedProxyHops),
     userAgent: String(req.headers['user-agent'] ?? ''),
     cookieHeader: req.headers.cookie,
     req,

@@ -10,7 +10,14 @@ import {
   type SessionUser,
 } from '../http.js';
 import { maskPhone, sha256Hex } from '../crypto.js';
-import { checkPhoneLock, checkSmsSend, checkUnregisteredLoginSmsBudget, incrementCodeAttempts } from '../rateLimit.js';
+import {
+  checkPhoneLock,
+  checkPhoneNetworkChurn,
+  checkSmsSend,
+  checkUnregisteredLoginSmsBudget,
+  incrementCodeAttempts,
+} from '../rateLimit.js';
+import { maybeAlertNetworkChurn } from '../networkChurnAlert.js';
 import { generateSmsCode, hashSmsCode, type SmsPurpose } from '../sms.js';
 import { isDailySignupCapReached, signup } from '../services/signup.js';
 import { listActiveDesktopNodes, listUserNodes } from '../services/nodes.js';
@@ -198,6 +205,46 @@ export async function issueSmsCode(
       reason: check.reason ?? undefined,
     });
     throw new HttpError(429, 'RATE_LIMITED', `sms send refused: ${check.reason ?? 'rate limited'}`);
+  }
+  // One phone number seen from many addresses/networks inside the rolling
+  // window is a proxy pool, not a user switching networks (staging incident).
+  // Enforced for every purpose: login, desktop_bind, and reverify.
+  const churn = checkPhoneNetworkChurn(app.db, {
+    phone,
+    ip: reqCtx.ip,
+    now,
+    windowMs: app.config.networkChurn.windowMs,
+    maxDistinctIps: app.config.networkChurn.maxDistinctIps,
+    maxDistinctNetworks: app.config.networkChurn.maxDistinctNetworks,
+  });
+  if (!churn.allowed) {
+    reqCtx.log('warn', 'sms send refused by network churn guard', {
+      phone: maskPhone(phone),
+      purpose,
+      reason: churn.reason ?? undefined,
+      distinctIps: churn.distinctIps,
+      distinctNetworks: churn.distinctNetworks,
+    });
+    app.db
+      .prepare(
+        'INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(
+        now,
+        'system',
+        'security.network_churn.refused',
+        maskPhone(phone),
+        JSON.stringify({
+          surface: 'sms',
+          purpose,
+          reason: churn.reason,
+          distinctIps: churn.distinctIps,
+          distinctNetworks: churn.distinctNetworks,
+          ip: reqCtx.ip,
+        }),
+      );
+    void maybeAlertNetworkChurn(app, { phone, surface: 'sms', purpose, check: churn, ip: reqCtx.ip });
+    throw new HttpError(429, 'RATE_LIMITED', `sms send refused: ${churn.reason}`);
   }
   const fakeListed = app.config.fakeSmsNumbers.includes(phone);
   const code = fakeListed ? '246810' : generateSmsCode();

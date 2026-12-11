@@ -85,6 +85,9 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     tenantCpus: num('CP_TENANT_CPUS', 2),
     tenantEnv,
     smsMode: 'fake',
+    // The CLI never serves HTTP; inert defaults (see src/clientIp.ts).
+    trustedProxyHops: 1,
+    networkChurn: { windowMs: 600_000, maxDistinctIps: 4, maxDistinctNetworks: 3 },
     desktopBindSms: { enabled: true, hourlyCap: 20, dailyCap: 100 },
     signupSms: { enabled: true, hourlyCap: 60, dailyCap: 300 },
     sms: {

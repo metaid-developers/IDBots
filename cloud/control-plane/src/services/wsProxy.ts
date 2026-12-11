@@ -3,6 +3,7 @@ import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AppContext } from '../context.js';
+import { resolveClientIp } from '../clientIp.js';
 import { isOriginAllowed } from '../origin.js';
 import { resolveSession } from '../routes/auth.js';
 import { sha256Hex, maskPhone } from '../crypto.js';
@@ -209,7 +210,7 @@ async function handleUpgrade(
     headers: {
       'X-IDBots-Gateway-Secret': secret,
       'X-IDBots-Client-Id': clientId,
-      'X-Forwarded-For': clientIpOf(req),
+      'X-Forwarded-For': resolveClientIp(req, app.config.trustedProxyHops),
     },
     maxPayload: SOCKET_MAX_PAYLOAD,
   });
@@ -345,11 +346,3 @@ async function handleUpgrade(
   }, opts.pingIntervalMs);
 }
 
-function clientIpOf(req: http.IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  const remote = req.socket.remoteAddress ?? 'unknown';
-  return remote === '::1' ? '127.0.0.1' : remote.replace(/^::ffff:/, '');
-}
