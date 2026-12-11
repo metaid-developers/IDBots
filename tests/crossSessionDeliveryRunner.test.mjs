@@ -7,9 +7,27 @@ import Module from 'node:module';
 
 const require = Module.createRequire(import.meta.url);
 const originalLoad = Module._load;
+// P6: terminal-state coworkLog recorder. The runner binds coworkLog when its
+// module loads, so the recorder is installed BEFORE the requires below and
+// stays installed for the whole run. It only records: every call is delegated
+// to the real logger, so log-file behavior is unchanged.
+const coworkLogRecords = [];
+let realCoworkLogger = null;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'electron') {
     return { app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: () => process.cwd() } };
+  }
+  if (request.endsWith('coworkLogger')) {
+    if (!realCoworkLogger) {
+      realCoworkLogger = originalLoad.call(this, request, parent, isMain);
+    }
+    return {
+      ...realCoworkLogger,
+      coworkLog: (level, tag, message, extra) => {
+        coworkLogRecords.push({ level, tag, message, extra });
+        return realCoworkLogger.coworkLog(level, tag, message, extra);
+      },
+    };
   }
   return originalLoad.apply(this, arguments);
 };
@@ -18,7 +36,6 @@ const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
 const { CoworkRunner } = require('../dist-electron/main/libs/coworkRunner.js');
 const { CoworkCrossSessionService } = require('../dist-electron/main/services/coworkCrossSession.js');
 const { CrossSessionDeliveryStore } = require('../dist-electron/main/crossSessionDeliveryStore.js');
-Module._load = originalLoad;
 
 async function openWorld(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-cross-session-delivery-'));
@@ -62,6 +79,15 @@ function deliveryInput(world, deliveryId, message = 'wake the twin') {
     message,
     deliveryId,
   };
+}
+
+function missingTargetError(sessionId) {
+  // Mirrors the contract the real throw sites implement: a structurally
+  // missing target row carries a precise code — classification must never
+  // depend on message-text matching.
+  const error = new Error(`Session ${sessionId} not found`);
+  error.code = 'TARGET_SESSION_MISSING';
+  return error;
 }
 
 test('durable delivery completes once and a repeated delivery ID neither reinserts nor reruns', async () => {
@@ -354,6 +380,95 @@ test('reusing a delivery ID for different work is refused as a conflict', async 
       () => world.deliveryStore.enqueue(deliveryInput(world, 'stable-id', 'different')),
       /CROSS_SESSION_DELIVERY_CONFLICT/,
     );
+  } finally {
+    dispose(world);
+  }
+});
+
+test('a deleted target session ends the durable delivery as cancelled on the first failure (SESSION_NOT_FOUND)', async () => {
+  const world = await openWorld();
+  try {
+    // Park the drain while the target still exists, queue, delete, release —
+    // so the first attempt is guaranteed to see a missing target row.
+    world.runner.markCrossSessionTurnRunning(world.target.id);
+    const queued = world.runner.insertCrossSessionMessageAndQueue(deliveryInput(world, 'deleted-target'));
+    assert.equal(queued.insert.ok, true, JSON.stringify(queued));
+    world.coworkStore.deleteSession(world.target.id);
+    delete world.runner.continueSession; // unstub: the real throw sites must serve this scenario
+    world.runner.markCrossSessionTurnSettled(world.target.id);
+    await waitFor(() => {
+      const row = world.deliveryStore.getById('deleted-target');
+      assert.ok(row.state === 'cancelled' || row.state === 'failed', `expected a terminal state, got ${row.state}`);
+    });
+    const row = world.deliveryStore.getById('deleted-target');
+    assert.equal(row.state, 'cancelled', 'a missing target row is structural — retries cannot heal it');
+    assert.equal(row.lastError, 'SESSION_NOT_FOUND');
+    assert.equal(row.attempts, 1, 'no retry burn: the backoff ladder premise is false for a missing target');
+  } finally {
+    dispose(world);
+  }
+});
+
+test('a coded TARGET_SESSION_MISSING failure is classified as structural and cancels without retry burn', async () => {
+  const world = await openWorld({
+    onContinue: async () => { throw missingTargetError(world.target.id); },
+  });
+  try {
+    world.runner.insertCrossSessionMessageAndQueue(deliveryInput(world, 'coded-missing-target'));
+    await waitFor(() => {
+      const row = world.deliveryStore.getById('coded-missing-target');
+      assert.ok(row.state === 'cancelled' || row.state === 'failed', `expected a terminal state, got ${row.state}`);
+    });
+    const row = world.deliveryStore.getById('coded-missing-target');
+    assert.equal(row.state, 'cancelled', 'error.code — not message text — decides the terminal path');
+    assert.equal(row.lastError, 'SESSION_NOT_FOUND');
+    assert.equal(row.attempts, 1);
+    assert.equal(world.calls.length, 1);
+  } finally {
+    dispose(world);
+  }
+});
+
+test('continueSession surfaces a missing target as a coded TARGET_SESSION_MISSING error', async () => {
+  const world = await openWorld();
+  try {
+    const targetId = world.target.id;
+    world.coworkStore.deleteSession(targetId);
+    delete world.runner.continueSession; // unstub: exercise the real implementation
+    await assert.rejects(
+      world.runner.continueSession(targetId, 'wake up'),
+      (error) => error.code === 'TARGET_SESSION_MISSING' && /Session .* not found/.test(error.message),
+      'the real throw site must carry the TARGET_SESSION_MISSING code',
+    );
+  } finally {
+    dispose(world);
+  }
+});
+
+test('a terminal delivery transition logs exactly one terminal WARN with attempts and lastError', async () => {
+  const world = await openWorld({
+    onContinue: async () => { throw missingTargetError(world.target.id); },
+  });
+  try {
+    world.runner.insertCrossSessionMessageAndQueue(deliveryInput(world, 'logged-terminal'));
+    await waitFor(() => {
+      const row = world.deliveryStore.getById('logged-terminal');
+      assert.ok(row.state === 'cancelled' || row.state === 'failed', `expected a terminal state, got ${row.state}`);
+    });
+    // The recorder is process-wide: filter to THIS delivery so the exactly-once
+    // assertion is independent of sibling tests' terminal transitions.
+    const terminalLogs = coworkLogRecords.filter(
+      (entry) => entry.tag === 'crossSession:deliveryTerminal' && entry.extra.deliveryId === 'logged-terminal',
+    );
+    assert.equal(terminalLogs.length, 1, 'exactly one terminal WARN per terminal transition');
+    const entry = terminalLogs[0];
+    assert.equal(entry.level, 'WARN');
+    assert.equal(entry.extra.deliveryId, 'logged-terminal');
+    assert.equal(entry.extra.sessionId, world.target.id);
+    assert.equal(entry.extra.state, 'cancelled');
+    assert.equal(typeof entry.extra.attempts, 'number');
+    assert.ok(entry.extra.attempts >= 1);
+    assert.equal(entry.extra.lastError, 'SESSION_NOT_FOUND');
   } finally {
     dispose(world);
   }

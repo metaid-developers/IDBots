@@ -986,6 +986,27 @@ function isStaleConversationSessionError(message: string): boolean {
   return /No conversation found with session ID/i.test(message);
 }
 
+/**
+ * Structural "target session row no longer exists" failure. The durable
+ * cross-session delivery catch classifies on `code`, never on message text,
+ * so every throw site that can produce "Session … not found" carries this
+ * class and stays precisely identifiable.
+ */
+class TargetSessionMissingError extends Error {
+  readonly code = 'TARGET_SESSION_MISSING';
+
+  constructor(sessionId: string) {
+    super(`Session ${sessionId} not found`);
+    this.name = 'TargetSessionMissingError';
+  }
+}
+
+function isTargetSessionMissingError(error: unknown): boolean {
+  if (error instanceof TargetSessionMissingError) return true;
+  return typeof error === 'object' && error !== null
+    && (error as { code?: unknown }).code === 'TARGET_SESSION_MISSING';
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -10164,16 +10185,30 @@ export class CoworkRunner extends EventEmitter {
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          let terminalRow;
           if (this.isDurableCrossSessionTargetStopped(targetSessionId)) {
-            store.markCancelled(next.id, 'TARGET_SESSION_STOPPED');
+            terminalRow = store.markCancelled(next.id, 'TARGET_SESSION_STOPPED');
+          } else if (isTargetSessionMissingError(error)) {
+            // A missing target row is structural — no backoff can heal it —
+            // so it takes the same terminal path as TARGET_SESSION_STOPPED.
+            terminalRow = store.markCancelled(next.id, 'SESSION_NOT_FOUND');
           } else {
-            store.markAttemptFailed(next.id, message);
+            terminalRow = store.markAttemptFailed(next.id, message);
           }
           coworkLog('WARN', 'crossSession:deliveryAttempt', 'Durable continuation failed', {
             sessionId: targetSessionId,
             deliveryId: next.id,
             error: message,
           });
+          if (terminalRow.state === 'failed' || terminalRow.state === 'cancelled') {
+            coworkLog('WARN', 'crossSession:deliveryTerminal', 'Durable delivery reached terminal state', {
+              sessionId: targetSessionId,
+              deliveryId: next.id,
+              state: terminalRow.state,
+              attempts: terminalRow.attempts,
+              lastError: terminalRow.lastError,
+            });
+          }
           // A dispatch expecting a report must hear about terminal delivery
           // failures too — otherwise the source session waits on a work order
           // that never even started (retryable attempts stay silent).
@@ -10471,7 +10506,7 @@ export class CoworkRunner extends EventEmitter {
     this.stoppedSessions.delete(sessionId);
     const session = this.store.getSession(sessionId);
     if (!session) {
-      throw new Error(`Session ${sessionId} not found`);
+      throw new TargetSessionMissingError(sessionId);
     }
 
     let persistedSystemPrompt = session.systemPrompt;
@@ -10770,7 +10805,7 @@ export class CoworkRunner extends EventEmitter {
     // Continue with the existing session
     const session = this.store.getSession(sessionId);
     if (!session) {
-      throw new Error(`Session ${sessionId} not found`);
+      throw new TargetSessionMissingError(sessionId);
     }
     let persistedSystemPrompt = session.systemPrompt;
     if (
