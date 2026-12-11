@@ -57,6 +57,34 @@ probe "nslookup -type=a api.deepseek.com 223.5.5.5";   verdict "tenant -> DNS 22
 probe "nc -w 8 api.deepseek.com 443 < /dev/null";      verdict "tenant -> api.deepseek.com:443" ok $?
 probe "nc -w 8 www.metaso.network 443 < /dev/null";    verdict "tenant -> www.metaso.network:443" ok $?
 
+echo "== outbound scan throttle (TCP 22, 2026-12 incident) =="
+if iptables -S "$CHAIN" 2>/dev/null | grep -q -- 'idbots_egress_scan --set' \
+  && iptables -S "$CHAIN" 2>/dev/null | grep -q -- 'idbots_egress_scan --update'; then
+  echo "PASS  scan throttle rules are installed"; PASS=$((PASS+1))
+else
+  echo "FAIL  scan throttle rules are missing (IDBOTS_TENANT_EGRESS_SCAN_PORTS=none disables them)"; FAIL=$((FAIL+1))
+fi
+# A burst of SSH connections from one tenant address: the first few connect,
+# the rest are dropped by the throttle (and time out). Uses a public host that
+# answers on 22; if egress is broken entirely every attempt is slow, which the
+# rule-presence check above still covers.
+burst="$(docker run --rm --network "$TENANT_NET" --cap-drop ALL "$PROBE_IMG" sh -c '
+i=0; fast=0; slow=0
+while [ $i -lt 10 ]; do
+  s=$(date +%s)
+  nc -w 2 github.com 22 < /dev/null > /dev/null 2>&1
+  e=$(date +%s)
+  if [ $((e - s)) -ge 1 ]; then slow=$((slow+1)); else fast=$((fast+1)); fi
+  i=$((i+1))
+done
+echo "$fast $slow"')"
+fast=$(echo "$burst" | awk '{print $1+0}'); slow=$(echo "$burst" | awk '{print $2+0}')
+if [ "$fast" -ge 1 ] && [ "$slow" -ge 1 ]; then
+  echo "PASS  tenant -> public 22 burst is throttled (fast=$fast slow=$slow of 10)"; PASS=$((PASS+1))
+else
+  echo "FAIL  tenant -> public 22 burst was not throttled (fast=$fast slow=$slow of 10)"; FAIL=$((FAIL+1))
+fi
+
 echo "== control plane -> tenant 8790 =="
 CP_CONTAINER="${IDBOTS_CP_CONTAINER:-idbots-control-plane-1}"
 if docker ps -q -f "name=^/$CP_CONTAINER\$" | grep -q .; then

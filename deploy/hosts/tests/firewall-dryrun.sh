@@ -102,5 +102,41 @@ check "mismatch: names the two env lists in the error" $?
 [ ! -s "$WORK/rules" ]
 check "mismatch: no rules emitted" $?
 
+# --- 4. outbound scan throttle (2026-12 incident) ----------------------------
+rm -f "$WORK/rules"
+IPT_LOG="$WORK/rules" PATH="$WORK/bin:$PATH" \
+  IDBOTS_IPTABLES_BIN="$WORK/ipt-stub" bash "$FIREWALL" >"$WORK/stdout" 2>&1
+[ "$(grep -c '^-A IDBOTS-TENANT -s 172.30.0.0/16 -p tcp --dport 22 -m recent --name idbots_egress_scan --set$' "$WORK/rules")" = 1 ]
+check "scan throttle: one record rule for TCP 22" $?
+[ "$(grep -c '^-A IDBOTS-TENANT -s 172.30.0.0/16 -p tcp --dport 22 -m recent --name idbots_egress_scan --update --seconds 60 --hitcount 6 -j DROP$' "$WORK/rules")" = 1 ]
+check "scan throttle: one drop rule for TCP 22 with the default window and hitcount" $?
+set_line=$(grep -n 'idbots_egress_scan --set' "$WORK/rules" | cut -d: -f1)
+drop_line=$(grep -n 'idbots_egress_scan --update' "$WORK/rules" | cut -d: -f1)
+accept_line=$(grep -n '^-A IDBOTS-TENANT -s 172.30.0.0/16 -j ACCEPT' "$WORK/rules" | cut -d: -f1)
+[ -n "$set_line" ] && [ -n "$drop_line" ] && [ -n "$accept_line" ] && \
+  [ "$set_line" -lt "$drop_line" ] && [ "$drop_line" -lt "$accept_line" ]
+check "scan throttle: record before drop, both before the outbound accept" $?
+grep -q 'scan_ports=\[22\] hitcount=6 window=60s' "$WORK/stdout"
+check "scan throttle: the applied log line names the knobs" $?
+
+rm -f "$WORK/rules"
+IPT_LOG="$WORK/rules" PATH="$WORK/bin:$PATH" \
+  IDBOTS_IPTABLES_BIN="$WORK/ipt-stub" \
+  IDBOTS_TENANT_EGRESS_SCAN_PORTS="22 23 445" \
+  IDBOTS_TENANT_EGRESS_SCAN_HITCOUNT=3 \
+  IDBOTS_TENANT_EGRESS_SCAN_WINDOW_SEC=30 \
+  bash "$FIREWALL" >"$WORK/stdout" 2>&1
+[ "$(grep -c 'idbots_egress_scan --set' "$WORK/rules")" = 3 ] && \
+  [ "$(grep -c 'idbots_egress_scan --update --seconds 30 --hitcount 3 -j DROP' "$WORK/rules")" = 3 ]
+check "scan throttle: honors custom ports, hitcount, and window" $?
+
+rm -f "$WORK/rules"
+IPT_LOG="$WORK/rules" PATH="$WORK/bin:$PATH" \
+  IDBOTS_IPTABLES_BIN="$WORK/ipt-stub" \
+  IDBOTS_TENANT_EGRESS_SCAN_PORTS=none \
+  bash "$FIREWALL" >"$WORK/stdout" 2>&1
+[ "$(grep -c 'idbots_egress_scan' "$WORK/rules")" = 0 ] && [ "$(tail -1 "$WORK/rules")" = '-A IDBOTS-TENANT -j RETURN' ]
+check "scan throttle: IDBOTS_TENANT_EGRESS_SCAN_PORTS=none emits no scan rules" $?
+
 echo "== dry-run result: $PASS passed, $FAIL failed =="
 exit $([ "$FAIL" = 0 ] && echo 0 || echo 1)

@@ -108,6 +108,24 @@ t1 nc -w 8 api.deepseek.com 443 < /dev/null >/dev/null 2>&1;   verdict "tenant1 
 t1 nc -w 8 www.metaso.network 443 < /dev/null >/dev/null 2>&1; verdict "tenant1 -> www.metaso.network:443" ok $?
 t1 curl -m 10 -fsSI https://example.com >/dev/null 2>&1;       verdict "tenant1 -> full HTTPS GET example.com" ok $?
 
+# --- outbound scan throttle (TCP 22, 2026-12 incident) -----------------------
+burst="$(ip netns exec tenant1 sh -c '
+i=0; fast=0; slow=0
+while [ $i -lt 10 ]; do
+  s=$(date +%s)
+  nc -w 2 github.com 22 < /dev/null > /dev/null 2>&1
+  e=$(date +%s)
+  if [ $((e - s)) -ge 1 ]; then slow=$((slow+1)); else fast=$((fast+1)); fi
+  i=$((i+1))
+done
+echo "$fast $slow"')"
+fast=$(echo "$burst" | awk '{print $1+0}'); slow=$(echo "$burst" | awk '{print $2+0}')
+if [ "$fast" -ge 1 ] && [ "$slow" -ge 1 ]; then
+  PASS=$((PASS+1)); echo "PASS  tenant1 -> public 22 burst is throttled (fast=$fast slow=$slow of 10)"
+else
+  FAIL=$((FAIL+1)); echo "FAIL  tenant1 -> public 22 burst was not throttled (fast=$fast slow=$slow of 10)"
+fi
+
 # --- second stack (production-shaped 172.31/16) --------------------------------
 pt1 nc -w 3 172.31.0.2 8080 < /dev/null >/dev/null 2>&1;       verdict "ptenant1 -> prod control-plane:8080" blocked $?
 pt1 nc -w 3 172.31.0.1 8790 < /dev/null >/dev/null 2>&1;       verdict "ptenant1 -> host gw 172.31.0.1" blocked $?
