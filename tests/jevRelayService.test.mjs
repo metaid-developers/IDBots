@@ -33,6 +33,8 @@ const service = require('../dist-electron/main/services/jevRelayService.js');
   classifyJevRelayThrownError,
   createJevRelayCallRecorder,
   isJevRelayQuotaExhausted,
+  isJevRelayTimeoutCircuitOpen,
+  setJevRelayCallStatsSink,
   getJevRelayQuotaStatus,
   noteJevRelayQuotaExhaustion,
   flushJevRelayCallStats,
@@ -512,6 +514,12 @@ function jsonResponse(status, body) {
   };
 }
 
+function abortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
 test('createJevRelayCallRecorder: ok responses pass through unchanged and log their code', async () => {
   const { lines, sink } = captureSink();
   const inner = async () => jsonResponse(200, { answers: {} });
@@ -557,6 +565,85 @@ test('createJevRelayCallRecorder: HTTP 402 or 429 ME_INSUFFICIENT opens the quot
   assert.equal(res402.status, 402);
   assert.equal(isJevRelayQuotaExhausted(), true);
   assert.equal(lines.find((line) => line.tag === 'jevRelay:call')?.extra.result, 'http_429_quota');
+});
+
+test('createJevRelayCallRecorder: a hanging call aborted by the caller trips the timeout breaker after 3 misses', async () => {
+  const { lines, sink } = captureSink();
+  setJevRelayCallStatsSink(sink); // breaker WARNs ride the module-level sink, not the recorder's
+  let clock = 1_000_000;
+  const recorded = createJevRelayCallRecorder(
+    async () => {
+      throw abortError();
+    },
+    { sink, now: () => clock },
+  );
+  for (let i = 0; i < 3; i += 1) {
+    await assert.rejects(recorded('https://relay.example/v1/systemone', { method: 'POST' }), { name: 'AbortError' });
+  }
+  assert.equal(isJevRelayTimeoutCircuitOpen(clock), true, 'breaker opens after 3 consecutive timeouts');
+  const breakerWarn = lines.find((line) => line.tag === 'jevRelay:breaker');
+  assert.ok(breakerWarn, 'breaker WARN emitted');
+  assert.equal(breakerWarn.extra.retryAfterMs, 90_000, 'first cooldown step is 90s');
+  assert.equal(breakerWarn.extra.streak, 3);
+  assert.match(breakerWarn.message, /paused for 90s/);
+  assert.equal(isJevRelayTimeoutCircuitOpen(clock + 90_000), false, 'cooldown expires into the half-open probe');
+});
+
+test('createJevRelayCallRecorder: the second consecutive timeout trip backs off longer than the first', async () => {
+  const { lines, sink } = captureSink();
+  setJevRelayCallStatsSink(sink); // breaker WARNs ride the module-level sink, not the recorder's
+  let clock = 2_000_000;
+  const recorded = createJevRelayCallRecorder(
+    async () => {
+      throw abortError();
+    },
+    { sink, now: () => clock },
+  );
+  const tripBreaker = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await assert.rejects(recorded('https://relay.example/v1/systemone', { method: 'POST' }), { name: 'AbortError' });
+    }
+  };
+  await tripBreaker();
+  const firstWarn = lines.find((line) => line.tag === 'jevRelay:breaker');
+  assert.ok(firstWarn, 'first trip emits the breaker WARN');
+  const firstRetryAfterMs = firstWarn.extra.retryAfterMs;
+  clock += firstRetryAfterMs + 1; // cooldown over -> half-open probe
+  await tripBreaker();
+  const breakerWarns = lines.filter((line) => line.tag === 'jevRelay:breaker');
+  assert.equal(breakerWarns.length, 2, 'second trip emits a fresh WARN');
+  const secondRetryAfterMs = breakerWarns[1].extra.retryAfterMs;
+  assert.ok(
+    secondRetryAfterMs > firstRetryAfterMs,
+    `second consecutive trip must back off longer than the first (first=${firstRetryAfterMs}ms, second=${secondRetryAfterMs}ms) — a fixed cooldown retrips at the same period forever`,
+  );
+});
+
+test('createJevRelayCallRecorder: consecutive timeout trips ramp 90s -> 180s -> 360s and stay capped there', async () => {
+  const { lines, sink } = captureSink();
+  setJevRelayCallStatsSink(sink); // breaker WARNs ride the module-level sink, not the recorder's
+  let clock = 3_000_000;
+  const recorded = createJevRelayCallRecorder(
+    async () => {
+      throw abortError();
+    },
+    { sink, now: () => clock },
+  );
+  const tripBreaker = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await assert.rejects(recorded('https://relay.example/v1/systemone', { method: 'POST' }), { name: 'AbortError' });
+    }
+    const warn = lines.filter((line) => line.tag === 'jevRelay:breaker').at(-1);
+    clock += warn.extra.retryAfterMs + 1; // cooldown over -> next trip still counts as consecutive
+  };
+  await tripBreaker(); // trip 1
+  await tripBreaker(); // trip 2
+  await tripBreaker(); // trip 3
+  await tripBreaker(); // trip 4: must stay at the cap
+  const retryAfterMs = lines
+    .filter((line) => line.tag === 'jevRelay:breaker')
+    .map((line) => line.extra.retryAfterMs);
+  assert.deepEqual(retryAfterMs, [90_000, 180_000, 360_000, 360_000]);
 });
 
 test('createJevRelayCallRecorder: a 400 upstream_bad_request logs the envelope code and the Pydantic detail', async () => {

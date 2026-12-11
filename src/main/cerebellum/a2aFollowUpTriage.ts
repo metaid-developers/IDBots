@@ -16,7 +16,7 @@ import type { ResolvedCerebellumConfig } from '../libs/cerebellumConfig';
 import type { CerebellumFetchLike } from './memoryRank';
 import type { FollowUpInformOutcome, FollowUpTier } from '../proactiveFollowUpStore';
 
-export const CEREBELLUM_A2A_TRIAGE_TIMEOUT_MS = 2800;
+export const CEREBELLUM_A2A_TRIAGE_TIMEOUT_MS = 8000;
 export const CEREBELLUM_A2A_TRIAGE_THRESHOLD = 0.5;
 
 export interface A2AFollowUpTriageInput {

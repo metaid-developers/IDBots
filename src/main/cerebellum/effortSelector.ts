@@ -44,11 +44,13 @@ import type { CerebellumFetchLike } from './memoryRank';
  * median with the tail pressed right against the budget, and 1 s aborted 72%
  * of all selector calls (93/130, every no-verdict settle ≥1000 ms) —
  * assistant mode then silently rode the fallback effort for most turns.
- * 2.5 s covers the observed production tail; the runner's race budget
- * (CEREBELLUM_EFFORT_RACE_BUDGET_MS) still bounds how long the turn START
- * waits, so this only caps the HTTP call, not the turn.
+ * 2.5 s used to cover the observed production tail, but the December 2026
+ * relay logs show ~16% of successful calls landing in 2-2.5s with timeouts
+ * all at that edge, so the family-wide budget is now 8 s; the runner's race
+ * budget (CEREBELLUM_EFFORT_RACE_BUDGET_MS) still bounds how long the turn
+ * START waits, so this only caps the HTTP call, not the turn.
  */
-export const CEREBELLUM_EFFORT_TIMEOUT_MS = 2500;
+export const CEREBELLUM_EFFORT_TIMEOUT_MS = 8000;
 
 /**
  * Assistant-mode escalation threshold on P(high)+P(max). 0.5 sits in the

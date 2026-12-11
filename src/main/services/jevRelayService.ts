@@ -486,12 +486,25 @@ export function classifyJevRelayThrownError(error: unknown): JevRelayCallResultC
  */
 export const JEV_RELAY_QUOTA_BREAKER_MS = 5 * 60 * 1000;
 export const JEV_RELAY_TIMEOUT_STREAK_THRESHOLD = 3;
+/**
+ * FIRST timeout-breaker cooldown, and the base of the exponential ramp:
+ * consecutive trips (no intervening ok call) double it — 90s -> 180s -> 360s —
+ * capped at JEV_RELAY_TIMEOUT_BREAKER_MAX_MS. A fixed cooldown made a
+ * persistently slow relay retrip on the same 90s period forever (Dec 2026
+ * logs: `paused for 90s` ×896 over 24 days, streak:3 ×784 — the fixed-period
+ * loop fingerprint).
+ */
 export const JEV_RELAY_TIMEOUT_BREAKER_MS = 90 * 1000;
+export const JEV_RELAY_TIMEOUT_BREAKER_MAX_MS = 6 * 60 * 1000;
 export const JEV_RELAY_PROXY_FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
 
 let quotaExhaustedUntil = 0;
 let consecutiveTransientFailures = 0;
 let timeoutCircuitOpenUntil = 0;
+/** Cooldown of the CURRENT trip (0-based ramp index, capped). */
+let timeoutCircuitCooldownMs = JEV_RELAY_TIMEOUT_BREAKER_MS;
+/** Consecutive breaker trips without an intervening ok call (drives the ramp). */
+let consecutiveTimeoutCircuitTrips = 0;
 let relaySupportsQuestionTemplates = false;
 let proxyFallbackUntil = 0;
 
@@ -557,7 +570,12 @@ export function isJevRelayTimeoutCircuitOpen(nowMs: number = Date.now()): boolea
   return nowMs < timeoutCircuitOpenUntil;
 }
 
-function noteJevRelayTransientFailure(nowMs: number): void {
+/**
+ * Fold one transient failure into the timeout breaker. Exported with an
+ * injectable clock so breaker tests can drive it deterministically; the
+ * recorder passes each call's own `now` reading.
+ */
+export function noteJevRelayTransientFailure(nowMs: number = Date.now()): void {
   if (timeoutCircuitOpenUntil > 0 && nowMs >= timeoutCircuitOpenUntil) {
     // Cooldown expired -> half-open probe; require a fresh streak before re-tripping.
     timeoutCircuitOpenUntil = 0;
@@ -566,12 +584,31 @@ function noteJevRelayTransientFailure(nowMs: number): void {
   consecutiveTransientFailures += 1;
   if (consecutiveTransientFailures >= JEV_RELAY_TIMEOUT_STREAK_THRESHOLD) {
     const wasOpen = isJevRelayTimeoutCircuitOpen(nowMs);
-    timeoutCircuitOpenUntil = nowMs + JEV_RELAY_TIMEOUT_BREAKER_MS;
     if (!wasOpen) {
-      statsSink?.('WARN', 'jevRelay:breaker', 'IDBots-JEV cerebellum paused for 90s due to consecutive relay timeouts', {
-        streak: consecutiveTransientFailures,
-        retryAfterMs: JEV_RELAY_TIMEOUT_BREAKER_MS,
-      });
+      // A (re)trip. Consecutive trips without an intervening ok call back off
+      // geometrically (90s -> 180s -> 360s capped) so a persistently slow
+      // relay no longer retrips on a fixed 90s period; an ok call resets the
+      // ramp (recordJevRelayCallResult).
+      consecutiveTimeoutCircuitTrips += 1;
+      timeoutCircuitCooldownMs = Math.min(
+        JEV_RELAY_TIMEOUT_BREAKER_MS * 2 ** Math.min(consecutiveTimeoutCircuitTrips - 1, 2),
+        JEV_RELAY_TIMEOUT_BREAKER_MAX_MS,
+      );
+      timeoutCircuitOpenUntil = nowMs + timeoutCircuitCooldownMs;
+      statsSink?.(
+        'WARN',
+        'jevRelay:breaker',
+        `IDBots-JEV cerebellum paused for ${Math.round(timeoutCircuitCooldownMs / 1000)}s due to consecutive relay timeouts`,
+        {
+          streak: consecutiveTransientFailures,
+          retryAfterMs: timeoutCircuitCooldownMs,
+        },
+      );
+    } else {
+      // Already open: calls in flight when it tripped keep timing out — keep
+      // pushing the reopen edge out with the CURRENT trip's cooldown (the
+      // streak itself keeps accumulating for diagnostics).
+      timeoutCircuitOpenUntil = nowMs + timeoutCircuitCooldownMs;
     }
   }
 }
@@ -608,6 +645,8 @@ export function resetJevRelayCallStatsForTests(): void {
   quotaExhaustedUntil = 0;
   consecutiveTransientFailures = 0;
   timeoutCircuitOpenUntil = 0;
+  timeoutCircuitCooldownMs = JEV_RELAY_TIMEOUT_BREAKER_MS;
+  consecutiveTimeoutCircuitTrips = 0;
   relaySupportsQuestionTemplates = false;
   proxyFallbackUntil = 0;
   activeDayStats = null;
@@ -696,6 +735,7 @@ function recordJevRelayCallResult(
     quotaExhaustedUntil = 0;
     consecutiveTransientFailures = 0;
     timeoutCircuitOpenUntil = 0;
+    consecutiveTimeoutCircuitTrips = 0;
   }
 }
 
