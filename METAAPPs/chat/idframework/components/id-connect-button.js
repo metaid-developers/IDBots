@@ -1043,18 +1043,20 @@ class IdConnectButton extends HTMLElement {
           // The credential is fetched first: address-init requires the same
           // signature as address-reward once the backend enforces it.
           var publicKey = await window.metaidwallet.btc.getPublicKey();
-          var signature = await window.metaidwallet.btc.signMessage('metaso.network');
+          // The backend verifies "metaso.network:<unixSeconds>" whenever
+          // X-Timestamp is present; the bare static message replays forever.
+          var rewardTimestamp = Math.floor(Date.now() / 1000);
+          var signature = await window.metaidwallet.btc.signMessage('metaso.network:' + rewardTimestamp);
           if (typeof window.IDUtils.getMVCRewardsAddressInit === 'function') {
             await window.IDUtils.getMVCRewardsAddressInit(
               { address: address, gasChain: 'mvc' },
-              { headers: { 'X-Public-Key': publicKey, 'X-Signature': signature } }
+              { headers: { 'X-Public-Key': publicKey, 'X-Signature': signature, 'X-Timestamp': String(rewardTimestamp) } }
             );
           }
-         
           if (typeof window.IDUtils.getMVCRewards === 'function') {
             await window.IDUtils.getMVCRewards(
               { address: address, gasChain: 'mvc' },
-              { 'X-Public-Key': publicKey, 'X-Signature': signature }
+              { 'X-Public-Key': publicKey, 'X-Signature': signature, 'X-Timestamp': String(rewardTimestamp) }
             );
           }
         } catch (rewardErr) {

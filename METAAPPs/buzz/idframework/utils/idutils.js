@@ -76,8 +76,9 @@
      * Request MVC address-init (register address for gas subsidy). Call before getMVCRewards for new users.
      * @param {Object} params - { address: string, gasChain: 'mvc' }
      * @param {Object} [options] - Optional fetch options; pass the credential as
-     *        options.headers = { 'X-Public-Key', 'X-Signature' } (required once the
-     *        backend enforces gasassist.init_signature_required)
+     *        options.headers = { 'X-Public-Key', 'X-Signature', 'X-Timestamp' }
+     *        (required once the backend enforces gasassist.init_signature_required;
+     *        X-Signature must be over "metaso.network:<X-Timestamp unix seconds>")
      * @returns {Promise<Object>} API response
      */
     getMVCRewardsAddressInit: function (params, options) {
@@ -98,7 +99,8 @@
     /**
      * Request MVC gas reward (address-reward with signature). Call after getMVCRewardsAddressInit + wait for new users.
      * @param {Object} params - { address: string, gasChain: 'mvc' }
-     * @param {Object} signature - { 'X-Public-Key': string, 'X-Signature': string }
+     * @param {Object} signature - { 'X-Public-Key': string, 'X-Signature': string, 'X-Timestamp': string }
+     *        X-Signature must be over "metaso.network:<X-Timestamp unix seconds>".
      * @param {Object} [options] - Optional fetch options
      * @returns {Promise<Object>} API response
      */
@@ -112,6 +114,7 @@
           'Content-Type': 'application/json',
           'X-Signature': signature['X-Signature'] || '',
           'X-Public-Key': signature['X-Public-Key'] || '',
+          'X-Timestamp': signature['X-Timestamp'] || '',
           ...(options && options.headers || {})
         },
         body: JSON.stringify(params),

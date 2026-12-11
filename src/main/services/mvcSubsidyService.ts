@@ -107,16 +107,24 @@ async function getBtcWalletForCredential(mnemonic: string, addressIndex: number)
   });
 }
 
-/** Get credential for signing (X-Signature, X-Public-Key) */
+/**
+ * Get credential for signing (X-Signature, X-Public-Key, X-Timestamp).
+ *
+ * AuthSignMiddleware verifies "metaso.network:<unixSeconds>" whenever
+ * X-Timestamp is present, and always once gasassist.auth_sign_require_timestamp
+ * is on. The bare static message replays forever, so the timestamp is part of
+ * the signed text — not just a header next to it.
+ */
 async function getCredential(
   mnemonic: string,
-  path: string,
-): Promise<{ signature: string; publicKey: string }> {
+  path: string
+): Promise<{ signature: string; publicKey: string; timestamp: number }> {
   const addressIndex = parseAddressIndexFromPath(path);
   const wallet = await getBtcWalletForCredential(mnemonic, addressIndex);
-  const signature = wallet.signMessage(CREDENTIAL_MESSAGE, 'base64');
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = wallet.signMessage(`${CREDENTIAL_MESSAGE}:${timestamp}`, 'base64');
   const publicKey = wallet.getPublicKey().toString('hex');
-  return { signature, publicKey };
+  return { signature, publicKey, timestamp };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -400,14 +408,20 @@ export async function requestMvcGasSubsidy(
   const trimmedMnemonic = typeof mnemonic === 'string' ? mnemonic.trim() : '';
 
   try {
-    // Both faucet steps take the same credential: a signature over
-    // CREDENTIAL_MESSAGE by the key that owns mvcAddress. address-init started
-    // requiring it when the backend turned on gasassist.init_signature_required,
-    // so it is sent on step 1 as well as step 2. Extra headers are ignored while
-    // the backend has enforcement off, which keeps this safe to ship first.
+    // Both faucet steps take the same credential: a timestamped signature over
+    // "metaso.network:<unixSeconds>" by the key that owns mvcAddress.
+    // address-init started requiring it when the backend turned on
+    // gasassist.init_signature_required, so it is sent on step 1 as well as
+    // step 2 (with X-Timestamp, which makes AuthSignMiddleware verify the
+    // timestamped message). Extra headers are ignored while the backend has
+    // enforcement off, which keeps this safe to ship first.
     const credential = trimmedMnemonic !== '' ? await getCredential(trimmedMnemonic, path) : null;
     const authHeaders: Record<string, string> = credential
-      ? { 'X-Signature': credential.signature, 'X-Public-Key': credential.publicKey }
+      ? {
+          'X-Signature': credential.signature,
+          'X-Public-Key': credential.publicKey,
+          'X-Timestamp': String(credential.timestamp),
+        }
       : {};
 
     // Step 1: address-init
@@ -455,6 +469,7 @@ export async function requestMvcGasSubsidy(
         ...identityHeaders,
         'X-Signature': credential.signature,
         'X-Public-Key': credential.publicKey,
+        'X-Timestamp': String(credential.timestamp),
       },
       body: initBody,
       timeoutMs,

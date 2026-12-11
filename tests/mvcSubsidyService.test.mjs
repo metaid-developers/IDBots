@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
+const { mvc } = require('meta-contract');
 const {
   __resetMvcSubsidyStateForTests,
   isMvcSubsidyGranted,
@@ -63,6 +64,7 @@ test('requestMvcGasSubsidy completes the init-only flow when mnemonic is omitted
     assert.equal(String(calls[0].url), `${TEST_BASE}/v1/assist/gas/mvc/address-init`);
     assert.equal(calls[0].options.headers['X-Signature'], undefined);
     assert.equal(calls[0].options.headers['X-Public-Key'], undefined);
+    assert.equal(calls[0].options.headers['X-Timestamp'], undefined);
   } finally {
     global.fetch = originalFetch;
     __resetMvcSubsidyStateForTests();
@@ -103,6 +105,24 @@ test('requestMvcGasSubsidy completes the reward flow when mnemonic is present', 
     assert.equal(typeof calls[1].options.headers['X-Public-Key'], 'string');
     assert.equal(calls[0].options.headers['X-Signature'], calls[1].options.headers['X-Signature']);
     assert.equal(calls[0].options.headers['X-Public-Key'], calls[1].options.headers['X-Public-Key']);
+    assert.equal(calls[0].options.headers['X-Timestamp'], calls[1].options.headers['X-Timestamp']);
+    const rewardTimestamp = Number(calls[1].options.headers['X-Timestamp']);
+    assert.ok(Number.isInteger(rewardTimestamp) && rewardTimestamp > 0, 'X-Timestamp must carry unix seconds');
+    assert.ok(
+      Math.abs(Math.floor(Date.now() / 1000) - rewardTimestamp) <= 5,
+      'X-Timestamp must be fresh (the server allows a 300s skew)',
+    );
+    // The credential must be signed over the TIMESTAMPED message: it verifies
+    // for "metaso.network:<ts>" and must NOT verify for the static message a
+    // captured signature used to replay forever.
+    assert.equal(
+      mvc.Message(`metaso.network:${rewardTimestamp}`).verify(FIXTURE_ADDRESS, calls[1].options.headers['X-Signature']),
+      true,
+    );
+    assert.equal(
+      mvc.Message('metaso.network').verify(FIXTURE_ADDRESS, calls[1].options.headers['X-Signature']),
+      false,
+    );
   } finally {
     global.fetch = originalFetch;
     global.setTimeout = originalSetTimeout;
