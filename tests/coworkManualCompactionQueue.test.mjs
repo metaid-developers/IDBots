@@ -202,6 +202,7 @@ test('requestManualCompaction on a DSH session calls native compactNow and does 
       assert.equal(sessionId, 'dsh-1');
       return { ok: true, compacted: true, shadowedItemCount: 2, shadowedTokenCount: 40 };
     },
+    isKernelSessionBusy: () => false,
   };
   const compacted = await runner.requestManualCompaction('dsh-1');
   assert.equal(compacted.success, true);
@@ -212,6 +213,7 @@ test('requestManualCompaction on a DSH session calls native compactNow and does 
 
   runner.dshTurnHub = {
     compact: async () => ({ ok: false, code: 'busy', message: 'agent is not idle' }),
+    isKernelSessionBusy: () => false,
   };
   const busy = await runner.requestManualCompaction('dsh-1');
   assert.equal(busy.success, false);
