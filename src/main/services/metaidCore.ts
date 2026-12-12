@@ -268,7 +268,14 @@ function parseCreatePinWorkerResult(output: CreatePinWorkerOutput): CreatePinWor
     staleOutpoints?: string[];
     requestedSats?: number;
     spendableSats?: number;
+    workerReportedFailure?: boolean;
   };
+  if (result) {
+    // The worker produced structured output (e.g. {"success":false,...}) and
+    // reported the failure itself — the host parsed it fine. Downstream
+    // logging must not label this as a host-side parse failure.
+    error.workerReportedFailure = true;
+  }
   if (Array.isArray(result?.staleOutpoints)) {
     error.staleOutpoints = result.staleOutpoints.filter((item): item is string => typeof item === 'string');
   }
@@ -690,12 +697,25 @@ export async function spawnCreatePinWorker(params: SpawnCreatePinWorkerParams): 
       try {
         resolve(parseCreatePinWorkerResult({ stdout, stderr, exitCode: code }));
       } catch (error) {
-        appendMetaidLog('ERROR', 'Worker output parse failed', {
-          exitCode: code,
-          stderr,
-          stdout,
-          message: getErrorMessage(error),
-        });
+        if ((error as Error & { workerReportedFailure?: boolean }).workerReportedFailure === true) {
+          // The worker ran and reported a structured business failure (e.g.
+          // {"success":false,"error":"Not enough balance"}) — the host parsed
+          // the output fine, so this is not a parse failure.
+          appendMetaidLog('WARN', 'Worker reported failure', {
+            exitCode: code,
+            stderr,
+            stdout,
+            message: getErrorMessage(error),
+            staleOutpoints: getMvcWorkerStaleOutpoints(error) ?? [],
+          });
+        } else {
+          appendMetaidLog('ERROR', 'Worker output parse failed', {
+            exitCode: code,
+            stderr,
+            stdout,
+            message: getErrorMessage(error),
+          });
+        }
         reject(error);
       }
     });
