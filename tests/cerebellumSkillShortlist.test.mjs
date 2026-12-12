@@ -328,6 +328,9 @@ function createShortlistHarness({ ranker, catalogMode = 'volatile' }) {
     getSessionWithoutMessages() {
       return {};
     },
+    getConversationSourceContextBySession() {
+      return { sourceChannel: 'cowork_ui' };
+    },
   };
   const runner = new CoworkRunner(store, {
     coworkSkillPromptsProvider: () => ({ catalog: CATALOG_TEXT, rules: null, sandboxSection: null }),
