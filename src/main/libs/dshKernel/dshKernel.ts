@@ -525,6 +525,14 @@ export class DshKernel {
 
   /** Kill the runtime (sessions persist; ensureRuntime can resume them). */
   async restart(config?: DshRuntimeConfigInput): Promise<void> {
+    // Mirror close(): flag the kernel closed BEFORE tearing down the old
+    // client, so the close ladder's expected exit (the host asked for it —
+    // exit code 0) rejects the old pump's subscription into the suppressed
+    // path instead of surfacing as an ERROR. ensureRuntime refuses to boot
+    // while the flag is set, so it is cleared before the successor boot; a
+    // reject landing after that reset is filtered by the pump's identity
+    // guard (only the current process's death reports through onError).
+    this.closed = true
     // client.close() owns the EOF→SIGTERM→SIGKILL ladder and reaps the child;
     // dropping the reference without closing leaks the runtime (its keepalive
     // interval would pin the parent's event loop).
@@ -535,6 +543,7 @@ export class DshKernel {
     this.slotIds.clear()
     this.busySessions.clear()
     this.runtimeConfig = null
+    this.closed = false
     if (config) {
       this.restartCount += 1
       await this.ensureRuntime(config)
@@ -640,7 +649,14 @@ export class DshKernel {
         // cannot fold into stale stream positions. In-flight turns were
         // settled through onError below; requests racing the death reject on
         // the dead client and the turn hub's respawn-once path covers them.
-        if (this.client === client) {
+        // One identity fact for the whole settlement, captured BEFORE the
+        // cleanup below nulls the reference: only the death of the kernel's
+        // CURRENT client drops state and settles through onError — a
+        // superseded pump (restart() swapped the client, or its successor
+        // boot already reset `closed`) reaps its own child but stays silent,
+        // the same shape close() silences via the closed flag.
+        const isCurrentClient = this.client === client
+        if (isCurrentClient) {
           this.client = null
           this.pump = null
           this.mappers.clear()
@@ -656,7 +672,9 @@ export class DshKernel {
         try {
           void Promise.resolve(client.close?.()).catch(() => undefined)
         } catch { /* a broken client object must not block settlement either */ }
-        this.opts.handlers.onError?.(error instanceof Error ? error : new Error(String(error)))
+        if (isCurrentClient) {
+          this.opts.handlers.onError?.(error instanceof Error ? error : new Error(String(error)))
+        }
       }
     }
   }
