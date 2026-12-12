@@ -41,10 +41,14 @@ import type { CerebellumFetchLike } from './memoryRank';
 /**
  * Same hard abort deadline as every other cerebellum call site: the verdict is
  * awaited before the ack LLM call fires, so an over-budget gate would stack
- * onto first-sentence latency. The 2026-10-16 server baseline (relay P50
- * 217ms / P99 412ms) leaves ~3x headroom, and a timeout simply fails open.
+ * onto first-sentence latency. The 2026-10-16 server baseline this budget was
+ * calibrated against (relay P50 217ms / P99 412ms, ~3x headroom) has gone
+ * stale: December 2026 relay logs show successful calls at a ~1.2s median
+ * with ~16% landing in 2-2.5s and every timeout aborting at the old 2500ms
+ * edge, so the family-wide budget now leaves headroom above that tail and a
+ * timeout simply fails open.
  */
-export const CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS = 2500;
+export const CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS = 8000;
 
 /**
  * Noul probability at or above which the turn keeps its first-sentence bubble.
