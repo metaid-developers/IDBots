@@ -117,6 +117,28 @@ test('two transient network errors still recover on the third attempt', async ()
   assert.equal(response.status, 200);
 });
 
+test('an ERR_FAILED transport error is retried and the retry answer is returned', async () => {
+  // Chromium's fallback net code: a connection-level death with no more
+  // specific classification (e.g. a relayed/proxied connection dying
+  // mid-request). The 2026-12-09..11 fault window produced 1424 of these and
+  // every one skipped the bounded retry ladder that ERR_CONNECTION_CLOSED on
+  // the same connection layer gets.
+  let sends = 0;
+  const response = await sendUpstreamRequestWithTransientRetry(
+    async () => {
+      sends += 1;
+      if (sends === 1) {
+        throw new Error('net::ERR_FAILED');
+      }
+      return makeResponse(200);
+    },
+    { model: 'm' },
+    TARGET_URL
+  );
+  assert.equal(sends, 2);
+  assert.equal(response.status, 200);
+});
+
 test('a persistent transient error exhausts the retries and throws the last error', async () => {
   let sends = 0;
   await assert.rejects(
@@ -129,6 +151,26 @@ test('a persistent transient error exhausts the retries and throws the last erro
       TARGET_URL
     ),
     /net::ERR_CONNECTION_CLOSED/
+  );
+  assert.equal(sends, 3);
+});
+
+test('a persistent ERR_FAILED exhausts the retries and throws the last error', async () => {
+  // Worst case for the ERR_FAILED whitelist entry: a persistently failing
+  // upstream (e.g. a request silently blocked locally) still costs at most
+  // maxAttempts=3 sends — the bound stays the same as every other transient
+  // code, and the caller sees the real last error, not a swallowed one.
+  let sends = 0;
+  await assert.rejects(
+    sendUpstreamRequestWithTransientRetry(
+      async () => {
+        sends += 1;
+        throw new Error('net::ERR_FAILED');
+      },
+      { model: 'm' },
+      TARGET_URL
+    ),
+    /net::ERR_FAILED/
   );
   assert.equal(sends, 3);
 });
