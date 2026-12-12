@@ -1232,9 +1232,9 @@ const TRANSIENT_UPSTREAM_RETRY_DELAYS_MS = [500, 1500];
  * the caller: a gateway's own bad-gateway/unavailable/timeout usually clears
  * immediately. Deliberately excludes 429 (quota/rate — the caller owns that
  * backoff) and 500 (request-specific server errors, e.g. prompt rejections
- * misreported as 500s by some relays).
+ * misreported as 500s by some relays). Includes 408 — the gateway itself timed out reading our request, and RFC 9110 §15.5.9 permits replaying it as-is on a fresh connection (replay-safe per the note below), unlike 429 (caller-owned quota) and 500 (request-specific errors).
  */
-const RETRYABLE_UPSTREAM_STATUSES = new Set([502, 503, 504]);
+const RETRYABLE_UPSTREAM_STATUSES = new Set([408, 502, 503, 504]);
 
 /**
  * Send one upstream request, retrying transient failures a bounded number of

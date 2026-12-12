@@ -177,6 +177,39 @@ test('a 502 gateway status that persists surfaces the last response', async () =
   assert.equal(response.status, 502);
 });
 
+test('a 408 upstream request-timeout status is retried on a fresh connection', async () => {
+  // 2026-11-26 → 12-10 journal deaths (12 turns / 24 entries): the gateway
+  // answered HTTP 408 with no body — it timed out reading OUR request, which
+  // RFC 9110 §15.5.9 explicitly allows replaying as-is on a fresh connection
+  // (the body is rebuilt per attempt, so every retry is a replayable POST).
+  // Same transient gateway class as the 502/503/504 statuses above.
+  let sends = 0;
+  const response = await sendUpstreamRequestWithTransientRetry(
+    async () => {
+      sends += 1;
+      return makeResponse(sends === 1 ? 408 : 200);
+    },
+    { model: 'm' },
+    TARGET_URL
+  );
+  assert.equal(sends, 2, 'the 408 must be retried once on a fresh connection');
+  assert.equal(response.status, 200);
+});
+
+test('a 408 status that persists surfaces the last response', async () => {
+  let sends = 0;
+  const response = await sendUpstreamRequestWithTransientRetry(
+    async () => {
+      sends += 1;
+      return makeResponse(408);
+    },
+    { model: 'm' },
+    TARGET_URL
+  );
+  assert.equal(sends, 3, 'a persistent 408 exhausts the bounded retries (3 attempts)');
+  assert.equal(response.status, 408);
+});
+
 test('429 and other non-retryable statuses pass through untouched on the first attempt', async () => {
   for (const status of [429, 401, 400, 500]) {
     let sends = 0;
