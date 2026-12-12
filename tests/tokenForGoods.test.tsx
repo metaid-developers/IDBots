@@ -830,7 +830,7 @@ test('Path A (FT v3): builds hardened MCP02 FT v3 atomic proposal and verifies a
   const tokScriptBuf = tokenBase.lockingScript.toBuffer();
   const codehash = getTokenCodeHashHex(tokScriptBuf);
   const genesis = getTokenIdHex(tokScriptBuf);
-  assert.equal(codehash, '2ea7183ed798be2828f16107fb42391412bb126e');
+  assert.equal(codehash, 'f3bf58064d4a814149df16fea71d3f69c30460ee');
 
   const tc0 = new TxComposer();
   tc0.appendInput({ txId: txGen.id, outputIndex: 0, satoshis: 1000, lockingScript: gen2.lockingScript });

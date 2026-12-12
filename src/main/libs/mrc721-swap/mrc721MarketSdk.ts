@@ -75,7 +75,7 @@ export const MAINNET_UNLOCK_CHECK_CODE_HASHES_V3 = [
   Buffer.from(MAINNET_UNLOCK_CHECK_4TO8_CODE_HASH_V3, 'hex'),
 ]
 
-export const MAINNET_TOKEN_V3_CODE_HASH = '2ea7183ed798be2828f16107fb42391412bb126e'
+export const MAINNET_TOKEN_V3_CODE_HASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee'
 export const MAINNET_TOKEN_V2_CODE_HASH = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7'
 
 // Official MVC mainnet MetaContract FT scriptCodeHashes (hardened v3 + legacy v2/v1 variants).
