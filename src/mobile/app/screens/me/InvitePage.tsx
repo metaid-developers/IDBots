@@ -311,7 +311,7 @@ export function InvitePage(props: {
 
   const grantDays = status?.defaultGrant?.periodDays && status.defaultGrant.periodDays > 0
     ? status.defaultGrant.periodDays
-    : 14;
+    : 30;
   const grantPlan = resolveGrantPlanLabel(status?.defaultGrant);
   const shareUrl = activeCode ? buildInviteShareUrl(activeCode.code) : '';
 

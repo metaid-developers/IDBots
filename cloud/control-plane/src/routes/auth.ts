@@ -389,7 +389,7 @@ function previewLocalInvite(app: AppContext, rawCode: string, dailyCapFull: bool
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull,
     };
   }
@@ -401,7 +401,7 @@ function previewLocalInvite(app: AppContext, rawCode: string, dailyCapFull: bool
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull,
     };
   }
@@ -413,7 +413,7 @@ function previewLocalInvite(app: AppContext, rawCode: string, dailyCapFull: bool
       planId: 'me_pro',
       planName: 'ID.Student',
       planNameEn: 'ID.Student',
-      periodDays: 14,
+      periodDays: 30,
       dailyCapFull,
     };
   }
@@ -423,7 +423,7 @@ function previewLocalInvite(app: AppContext, rawCode: string, dailyCapFull: bool
     planId: 'me_pro',
     planName: 'ID.Student',
     planNameEn: 'ID.Student',
-    periodDays: 14,
+    periodDays: 30,
     dailyCapFull,
   };
 }
@@ -655,7 +655,7 @@ async function smsVerifyLocked(
             planId: consumed.planId || 'me_pro',
             planName: consumed.planName ?? null,
             planNameEn: consumed.planNameEn ?? null,
-            periodDays: consumed.periodDays || 14,
+            periodDays: consumed.periodDays || 30,
           },
         });
         if (!result.ok) {

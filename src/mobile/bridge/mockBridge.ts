@@ -2237,7 +2237,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
         planId: 'me_pro',
         planName: 'ID.Student',
         planNameEn: 'ID.Student',
-        periodDays: 14,
+        periodDays: 30,
       },
       codes: mockInviteIssuedCodes.map((entry) => ({
         ...entry,

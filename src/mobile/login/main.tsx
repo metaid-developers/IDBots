@@ -496,7 +496,7 @@ function LoginPage(): JSX.Element {
       ? invitePreview.planName || invitePreview.planNameEn || 'ID.Student'
       : invitePreview.planNameEn || invitePreview.planName || 'ID.Student')
     : '';
-  const previewDays = invitePreview?.periodDays || 14;
+  const previewDays = invitePreview?.periodDays || 30;
   const demoNote = t('mobile.login.demoNote');
   const subtitleKey =
     activeTab === 'signup'

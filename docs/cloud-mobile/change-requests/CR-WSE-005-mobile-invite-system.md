@@ -11,7 +11,7 @@
 
 Mobile users run on dedicated cloud tenant containers (`2304 MB` RAM per tenant). To protect server capacity while enabling controlled viral growth, mobile onboarding requires:
 1. Invite-only signup for new phone numbers with a configurable daily capacity cap and real Alibaba Cloud SMS delivery.
-2. Automatic first-boot activation of a configurable ME subscription trial (`ID.Student · 14 days` by default, `sourceType = 'invite_trial'`) inside the tenant container using the user's locally generated MetaID identity.
+2. Automatic first-boot activation of a configurable ME subscription trial (`ID.Student · 30 days` by default, `sourceType = 'invite_trial'`) inside the tenant container using the user's locally generated MetaID identity.
 3. A mobile-only Invite Center (`Me -> Invite Friends`) where eligible users (active veterans or paid subscribers) can generate their invite code, share dual-theme posters, and claim earned "Immediate Weekly Quota Refill" rewards when invited friends activate their cloud bots.
 4. Post-trial container hibernation (`> 7` days after trial expiry without a paid subscription) preserving `/data` and waking transparently on login or traffic.
 
@@ -47,6 +47,14 @@ All signing uses the main-process local user identity (`me:<action>:<tsSeconds>`
 - **Stackable, User-Triggered Weekly Quota Reset**:
   - Each invited friend who activates (`claim-grant`) increments `refill.earnedTotal` by `+1` without auto-consuming.
   - Credits stack indefinitely (`availableCount = earnedTotal - usedTotal`) and are consumed one at a time only when the user explicitly confirms `me:claimInviteRefill` from either `Me -> Invite Friends` or `Me -> Usage & Credits`.
+
+### 4. Trial Duration: 30 Days by Default (2026-12-10 Update)
+
+- The default invite trial is `30 days` (was `14 days`).
+- **ABS stays the source of truth for the granted period.** The live value is the ABS hot config `invite_default_period_days` (admin console: Mobile Invites & Trial Gate -> Default Trial Days), set to `30` in production on 2026-12-10 and read from the database on every call, so no IDBots release is needed for new signups to receive 30 days. Per-code `periodDays` overrides still win.
+- **IDBots only carries fallbacks**: the value used when ABS omits `periodDays` (local invite mode), the `signup` default, and what the signup preview, the invite centre and the mobile mocks show when no value is present. All of them read `30`, so they never disagree with ABS.
+- **Grants reserved before the switch keep their recorded period** — a hot-config change does not rewrite them. The migration recorded in `assist-base-service` `sql/update.sql` (2026-12-13, "invite trial: existing 14-day grants -> 30-day window") moves those grants onto the same footing: the trial is 30 days from activation, expired users inside that window are re-activated, and grants already past 30 days stay expired.
+- **Control Plane needs no change for existing users.** `invite_grants.trial_ends_at` is a copy that the hibernation sweep re-syncs from ABS (`subscriptionActive` / `periodEnd`), and the mobile expiry gate reads the ABS subscription view, so both follow the ABS data as soon as it is corrected.
 
 ## Security & Compatibility Notes
 
