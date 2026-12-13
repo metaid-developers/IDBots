@@ -30,6 +30,10 @@ const {
   recordSponsorSuccess,
   resetSponsorCircuitBreakerForTests,
 } = await import('../dist-electron/main/services/mvcSponsorCircuitBreaker.js');
+const {
+  feeAssistReceiptLines,
+  chainWriteFailureDetail,
+} = await import('../dist-electron/main/libs/chainFeeAssistReceipt.js');
 
 const MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -453,6 +457,9 @@ test('runMvcSponsorCreatePin falls back with insufficient_quota when legacy quot
   // challenge call happens before the fallback — but pre is never reached.
   assert.equal(callsTo(fetchImpl, '/v2/assist/gas/mvc/challenge').length, 1);
   assert.equal(callsTo(fetchImpl, '/v2/assist/gas/mvc/pre').length, 0);
+  // H7: the judged legacy-quota HAVE rides the feeAssist metadata + receipt.
+  assert.equal(result.feeAssist.availableAmount, 1);
+  assert.match(feeAssistReceiptLines(result.feeAssist).join('\n'), /available_amount=1/);
 });
 
 test('runMvcSponsorCreatePin bills the traffic account even when the legacy quota is exhausted', async () => {
@@ -555,6 +562,65 @@ test('runMvcSponsorCreatePin falls back with insufficient_traffic when the traff
   assert.equal(result.feeAssist.reason, 'insufficient_traffic');
   assert.equal(result.feeAssist.stage, 'address_info');
   assert.equal(callsTo(fetchImpl, '/v2/assist/gas/mvc/pre').length, 0);
+  // H7: the judged byte HAVE rides the feeAssist metadata + receipt.
+  assert.equal(result.feeAssist.balanceBytes, 0);
+  assert.match(feeAssistReceiptLines(result.feeAssist).join('\n'), /balance_bytes=0/);
+});
+
+test('runMvcSponsorCreatePin refuses under strict policy naming the byte balance when traffic bytes are too low', async () => {
+  const draftResult = buildDraftWorkerResult();
+  const fetchImpl = createFetchStub([
+    ['/v2/assist/gas/address/info', {
+      exists: true,
+      balance: 5000,
+      grantedAmount: 5000,
+      reservedAmount: 0,
+      spentAmount: 0,
+      availableAmount: 5000,
+      status: 'active',
+      traffic: { accountId: 'gmid-account', balanceBytes: 0, reservedBytes: 0 },
+    }],
+    CHALLENGE_ROUTE,
+  ]);
+
+  let strictBroadcastCalls = 0;
+  await assert.rejects(
+    runMvcSponsorCreatePin(
+      {
+        metabotId: 9108,
+        mnemonic: MNEMONIC,
+        walletPath: WALLET_PATH,
+        mvcAddress: TEST_ADDRESS,
+        feeRate: 1,
+        fallbackPolicy: 'strict',
+        baseUrl: 'https://sponsor.test',
+        fetchImpl,
+      },
+      {
+        runDraftWorker: async () => draftResult,
+        runBroadcastWorker: async () => {
+          strictBroadcastCalls += 1;
+          return { txids: [], pinId: '', totalCost: 0 };
+        },
+        recordSpentOutpoints: () => {},
+        replacePendingFundingUtxos: () => {},
+        resolveTrafficAccount: async () => ({ accountId: 'gmid-account', authSignature: 'YXV0aA==', timestamp: 1730000000 }),
+      },
+    ),
+    (error) => {
+      assert.ok(error instanceof TrafficInsufficientError);
+      assert.equal(error.reason, 'insufficient_traffic');
+      assert.equal(error.stage, 'address_info');
+      // H7: the refusal names the byte account and its HAVE, not just the demand.
+      assert.ok(error.message.startsWith('赞助字节不够，请检查赞助字节余额或稍后重试'), error.message);
+      assert.ok(error.message.includes('balance_bytes=0'), error.message);
+      assert.ok(error.message.includes('txSize='), error.message);
+      assert.equal(error.feeAssist.balanceBytes, 0);
+      assert.match(chainWriteFailureDetail(error), /balance_bytes=0/);
+      assert.equal(strictBroadcastCalls, 0, 'strict mode must never touch the wallet');
+      return true;
+    },
+  );
 });
 
 test('runMvcSponsorCreatePin falls back on pre quota and traffic insufficiency', async () => {

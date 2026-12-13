@@ -120,6 +120,16 @@ const CHALLENGE_ROUTE = [
   { challengeId: 'chal-strict-1', message: 'sign strict challenge' },
 ];
 
+// H7 (2026-12-13 review): strict-refusal copy is keyed by the account the
+// gate actually judged — byte quota / legacy sponsor quota / ME points.
+// Wording avoids the substrings runtime classifiers match on (余额不足 /
+// 额度不足 / 配额不足) so a sponsor refusal is never reclassified.
+const TRAFFIC_REFUSAL_HEADERS = {
+  insufficient_traffic: '赞助字节不够，请检查赞助字节余额或稍后重试',
+  insufficient_quota: '赞助配额不够，请检查赞助配额或稍后重试',
+  insufficient_me: '积分不够，请检查积分余额或稍后重试',
+};
+
 test('AC7 matrix: all 8 sponsor failure reasons × ON(strict) vs OFF(selfpay)', async () => {
   const draftResult = buildDraftResult();
 
@@ -263,10 +273,20 @@ test('AC7 matrix: all 8 sponsor failure reasons × ON(strict) vs OFF(selfpay)', 
         assert.equal(error.reason, row.reason);
         assert.equal(error.stage, row.stage);
         assert.equal(error.feeAssist.used, false);
-        assert.match(error.message, /积分支付失败，请检查积分余额或稍后重试/);
+        const expectedHeader = TRAFFIC_REFUSAL_HEADERS[row.reason] ?? '积分支付失败，请检查积分余额或稍后重试';
+        assert.ok(
+          error.message.startsWith(expectedHeader),
+          `refusal header must name the judged account for ${row.reason}: ${error.message}`,
+        );
         assert.ok(error.message.includes(row.reason));
         assert.ok(error.message.includes(row.stage));
         assert.match(chainWriteFailureDetail(error), new RegExp(`sponsor=${row.reason}@${row.stage}`));
+        if (row.reason === 'insufficient_quota') {
+          // H7: the judged legacy-quota HAVE travels with the refusal (metadata, copy, receipt).
+          assert.equal(error.feeAssist.availableAmount, 1);
+          assert.ok(error.message.includes('available_amount=1'), error.message);
+          assert.match(chainWriteFailureDetail(error), /available_amount=1/);
+        }
         return true;
       },
     );
