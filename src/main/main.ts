@@ -8831,7 +8831,13 @@ const getCoworkRunner = () => {
       },
       twinTaskStatus: (sessionId, taskId) => getTwinOrchestrationService().getTaskStatus(sessionId, taskId),
       twinTaskAccept: (sessionId, input) => getTwinOrchestrationService().acceptStep(sessionId, input),
-      twinTaskCancel: (sessionId, taskId) => getTwinOrchestrationService().cancelTask(sessionId, taskId),
+      // Abandon-intent cancel from the Twin's `twin_task_cancel` tool: also
+      // finalize the delegation's auto-generated quick card so it never
+      // lingers as an orphaned `active` card (WTL3-H3). The mid-flight
+      // supersede loop in twinOrchestrationService deliberately keeps the
+      // default (no flag) — it cancels a run of a card it reuses in place.
+      twinTaskCancel: (sessionId, taskId) =>
+        getTwinOrchestrationService().cancelTask(sessionId, taskId, { supersedeQuickCard: true }),
       resolveTaskOriginSession: (taskId) => {
         try {
           return getLongTermTaskStore().getTask(taskId)?.originSessionId ?? null;
