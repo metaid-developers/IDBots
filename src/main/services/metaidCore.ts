@@ -59,6 +59,7 @@ import {
   parseNftAvatarReference,
   prepareNftAvatarForIdentity,
 } from './nftAvatarService';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const MANAPI_BASE = 'https://manapi.metaid.io';
 
@@ -654,6 +655,13 @@ export async function spawnCreatePinWorker(params: SpawnCreatePinWorkerParams): 
   // a malformed pin://, metafile://, or metaapp:// reference in the payload
   // must never reach the chain (fee burned + a permanent invalid record).
   assertChainWritePinRefs(metaidData);
+
+  // Isolated-data-dir chain-write gate (H6): fail fast before the worker
+  // spawns. Draft mode builds the tx without broadcasting — it is not a
+  // chain write and stays available for fee/sponsor preflight.
+  if (options?.mode !== 'draft') {
+    assertChainWriteAllowed();
+  }
 
   // Worker lives under dist-electron/main/libs in Vite dev builds; keep legacy fallbacks for packaging.
   const appPath = app?.getAppPath?.() ?? process.cwd();

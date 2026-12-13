@@ -18,6 +18,7 @@ import {
   parseRawTx,
   v10TxId,
 } from '../libs/mvcTokenSellCore';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 /**
  * MVC FT TokenSell service — the FT trading counterpart of mvcNftService.
@@ -102,6 +103,7 @@ const defaultDeps: MvcTokenSellServiceDeps = {
   },
   buildTradeRawTx: buildMvcTokenSellRawTx,
   broadcastTx: async (rawTx) => {
+    assertChainWriteAllowed();
     const response = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

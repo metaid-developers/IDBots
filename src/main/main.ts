@@ -215,6 +215,7 @@ import {
   shouldAcquireSingleInstanceLock,
   shouldRefuseSharedUserData,
 } from './libs/singleInstanceLock';
+import { hasIsolatedDataDirOverride, isChainWriteAllowed } from './libs/runtimeDataPaths';
 import { mockCreateWalletAndFund, mockPushConfigToChain } from './services/chainActionMock';
 import { createMetaBotWallet, getPrivateKeyBufferForEcdh } from './services/metabotWalletService';
 import { PaymentInfoStore } from './services/paymentInfoStore';
@@ -16534,6 +16535,16 @@ if (shouldRefuseSharedUserData()) {
   console.error(`[Main] ${sharedUserDataMessage}`);
   dialog.showErrorBox('IDBots: unsafe shared data directory', sharedUserDataMessage);
   app.exit(1);
+}
+
+// Isolated-data-dir instances default to chain-write off (H6, after the
+// 2026-12-01 incident where an isolated verification instance broadcast a
+// real Twin identity). Every broadcast exit checks the gate; this boot-time
+// warning surfaces the posture before the first refusal does.
+if (hasIsolatedDataDirOverride() && !isChainWriteAllowed()) {
+  console.warn(
+    '[chain-write-gate] isolated data directory: real chain writes are DISABLED for this instance (set IDBOTS_ALLOW_CHAIN_WRITES=1 to enable). Read-only chain access is unaffected.',
+  );
 }
 
 const singleInstanceLockResult = shouldUseSingleInstanceLock

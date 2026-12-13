@@ -53,6 +53,7 @@ import {
   signPlannedBtcTransfer,
   type MaxBtcTransferEstimate,
 } from './btcTransferPlanner';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -172,6 +173,7 @@ interface BroadcastDogeResponse {
 
 /** Broadcast DOGE transaction. Returns TxId. */
 async function broadcastDogeTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const url = `${METALET_HOST}/wallet-api/v4/doge/tx/broadcast`;
   const data = await fetchPost<BroadcastDogeResponse>(url, { net: NET, rawTx });
   return data.TxId;

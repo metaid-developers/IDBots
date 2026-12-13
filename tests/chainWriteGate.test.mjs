@@ -1,0 +1,310 @@
+// Chain-write gate for isolated data directories (WTL batch 3, sub-project H6).
+//
+// 2026-12-01 incident: a verification instance launched with an isolated data
+// directory (IDBOTS_USER_DATA_PATH / IDBOTS_APP_DATA_PATH override) used its
+// funded wallet to create a real Twin identity on-chain — six real pins
+// broadcast from what is by construction a verification sandbox. Every real
+// signing exit in the main process was reachable from an isolated instance.
+//
+// The gate (src/main/libs/runtimeDataPaths.ts) flips the default for isolated
+// instances: real chain writes (any tx/broadcast POST) are refused unless the
+// operator sets IDBOTS_ALLOW_CHAIN_WRITES=1. Instances on the default data
+// directory keep the exact previous behavior, and read-only chain access
+// (balances, quotes, indexer reads, draft tx builds) is never touched — the
+// gate lives exclusively inside the broadcast helpers.
+//
+// This suite asserts:
+//  1. the gate predicates (unit);
+//  2. COVERAGE: every file in src/main that hits a tx/broadcast endpoint
+//     invokes assertChainWriteAllowed — fail-closed against future broadcast
+//     exits that forget the gate (the enumeration is the no-gap proof);
+//  3. end-to-end refusals, opt-in, and read-path invariants (integration).
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const ROOT = path.resolve(import.meta.dirname, '..')
+const SRC_MAIN = path.join(ROOT, 'src', 'main')
+
+/** Every file under src/main that POSTs to a tx/broadcast endpoint (as of ce4993b51). */
+const EXPECTED_BROADCAST_EXIT_FILES = [
+  'libs/btcApi.ts',
+  'libs/createPinWorker.ts',
+  'libs/dogeApi.ts',
+  'libs/opcatInscribe.ts',
+  'libs/transferMvcWorker.ts',
+  'services/ftCommerceGatewayRoutes.ts',
+  'services/metaidApi.ts',
+  'services/mrc20Service.ts',
+  'services/mrc721ContractSwapService.ts',
+  'services/mrc721Service.ts',
+  'services/mvcFtIssueService.ts',
+  'services/mvcFtService.ts',
+  'services/mvcNftService.ts',
+  'services/mvcTokenSellService.ts',
+  'services/paybuzzService.ts',
+  'services/transferService.ts',
+]
+
+/** Broadcast exits invoke the gate themselves; spawnCreatePinWorker adds the fast-fail layer. */
+const EXPECTED_GATE_IMPORTER_FILES = [
+  ...EXPECTED_BROADCAST_EXIT_FILES,
+  'services/metaidCore.ts',
+]
+
+// ---- helpers --------------------------------------------------------------
+
+function withEnv(overrides, fn) {
+  const saved = {}
+  for (const key of Object.keys(overrides)) {
+    saved[key] = process.env[key]
+    if (overrides[key] === undefined) delete process.env[key]
+    else process.env[key] = overrides[key]
+  }
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      for (const key of Object.keys(saved)) {
+        if (saved[key] === undefined) delete process.env[key]
+        else process.env[key] = saved[key]
+      }
+    })
+}
+
+function stubFetch(handler) {
+  const calls = []
+  const original = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    calls.push(String(input))
+    return handler(input, init)
+  }
+  return {
+    calls,
+    restore() {
+      globalThis.fetch = original
+    },
+  }
+}
+
+function readSrcMain(relPath) {
+  return fs.readFileSync(path.join(SRC_MAIN, relPath), 'utf8')
+}
+
+// Manual recursive walk (NOT readdirSync(recursive): on this node build its
+// Dirent.name carries only the basename, which mangles nested paths).
+function listSrcMainFiles() {
+  const out = []
+  const walk = (dir, prefix) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), rel)
+      else if (entry.isFile() && /\.(ts|tsx|js)$/.test(entry.name)) out.push(rel)
+    }
+  }
+  walk(SRC_MAIN, '')
+  return out.sort()
+}
+
+// ---- 1. gate predicates (unit) --------------------------------------------
+
+const gate = await import('../dist-electron/main/libs/runtimeDataPaths.js')
+
+test('gate env var is named IDBOTS_ALLOW_CHAIN_WRITES', () => {
+  assert.equal(typeof gate.CHAIN_WRITES_ENABLE_ENV, 'string')
+  assert.equal(gate.CHAIN_WRITES_ENABLE_ENV, 'IDBOTS_ALLOW_CHAIN_WRITES')
+})
+
+test('non-isolated instances are chain-write allowed regardless of the enable var (behavior unchanged)', () => {
+  assert.equal(gate.hasIsolatedDataDirOverride({}), false)
+  assert.equal(gate.isChainWriteAllowed({}), true)
+  assert.equal(gate.isChainWriteAllowed({ IDBOTS_ALLOW_CHAIN_WRITES: '1' }), true)
+  assert.equal(gate.isChainWriteAllowed({ IDBOTS_ALLOW_CHAIN_WRITES: '0' }), true)
+})
+
+test('isolated data dir (either override) refuses chain writes by default', () => {
+  assert.equal(gate.hasIsolatedDataDirOverride({ IDBOTS_USER_DATA_PATH: '/tmp/iso' }), true)
+  assert.equal(gate.hasIsolatedDataDirOverride({ IDBOTS_APP_DATA_PATH: '/tmp/iso-app' }), true)
+  assert.equal(gate.isChainWriteAllowed({ IDBOTS_USER_DATA_PATH: '/tmp/iso' }), false)
+  assert.equal(gate.isChainWriteAllowed({ IDBOTS_APP_DATA_PATH: '/tmp/iso-app' }), false)
+})
+
+test('blank overrides are not isolation (matches normalizeOverridePath / shared-userData semantics)', () => {
+  assert.equal(gate.hasIsolatedDataDirOverride({ IDBOTS_USER_DATA_PATH: '   ' }), false)
+  assert.equal(gate.hasIsolatedDataDirOverride({ IDBOTS_APP_DATA_PATH: '' }), false)
+  assert.equal(gate.isChainWriteAllowed({ IDBOTS_USER_DATA_PATH: '   ' }), true)
+})
+
+test('the explicit enable var opts an isolated instance back in (truthy conventions match IDBOTS_ALLOW_SHARED_USERDATA)', () => {
+  for (const truthy of ['1', 'true', 'yes', 'on', 'TRUE', 'Yes']) {
+    assert.equal(
+      gate.isChainWriteAllowed({ IDBOTS_USER_DATA_PATH: '/tmp/iso', IDBOTS_ALLOW_CHAIN_WRITES: truthy }),
+      true,
+      `enable var ${truthy} must allow`,
+    )
+  }
+  for (const falsy of ['0', 'false', 'off', '', 'random']) {
+    assert.equal(
+      gate.isChainWriteAllowed({ IDBOTS_USER_DATA_PATH: '/tmp/iso', IDBOTS_ALLOW_CHAIN_WRITES: falsy }),
+      false,
+      `enable var ${falsy} must not allow`,
+    )
+  }
+})
+
+test('assertChainWriteAllowed throws a self-explanatory refusal under isolation and passes otherwise', () => {
+  assert.equal(typeof gate.assertChainWriteAllowed, 'function')
+  gate.assertChainWriteAllowed({})
+  const message = gate.chainWriteGateDenialMessage()
+  assert.ok(message.includes('IDBOTS_ALLOW_CHAIN_WRITES'), 'denial message must name the enable var')
+  assert.ok(message.includes('isolated'), 'denial message must say why (isolated data dir)')
+  assert.throws(() => gate.assertChainWriteAllowed({ IDBOTS_USER_DATA_PATH: '/tmp/iso' }), /IDBOTS_ALLOW_CHAIN_WRITES/)
+})
+
+// ---- 2. coverage enumeration (fail-closed no-gap proof) -------------------
+
+test('coverage: every tx/broadcast exit invokes the chain-write gate (fail-closed enumeration)', () => {
+  const exits = listSrcMainFiles().filter((rel) => readSrcMain(rel).includes('tx/broadcast'))
+  exits.sort()
+  const expected = [...EXPECTED_BROADCAST_EXIT_FILES].sort()
+  assert.deepEqual(
+    exits,
+    expected,
+    'tx/broadcast exits drifted from the guarded inventory.\n' +
+      `new exits missing from the inventory (add the guard + inventory entry): ${exits.filter((f) => !expected.includes(f)).join(', ') || '(none)'}\n` +
+      `stale inventory entries: ${expected.filter((f) => !exits.includes(f)).join(', ') || '(none)'}\n` +
+      'Every real signing exit MUST call assertChainWriteAllowed() (see src/main/libs/runtimeDataPaths.ts).',
+  )
+  for (const rel of exits) {
+    const text = readSrcMain(rel)
+    assert.ok(
+      text.includes('assertChainWriteAllowed'),
+      `${rel} hits a tx/broadcast endpoint but never invokes assertChainWriteAllowed — every real signing exit must pass the isolated-data-dir gate`,
+    )
+  }
+})
+
+test('coverage: the gate is imported only by broadcast exits + the pin-spawn fast-fail layer', () => {
+  const importers = listSrcMainFiles().filter((rel) => {
+    if (rel === 'libs/runtimeDataPaths.ts') return false
+    // runtimeDataPaths is also imported for its READ helpers elsewhere
+    // (e.g. server/serverMode.ts imports resolveRuntimeDataPaths) — only an
+    // import of the gate function itself counts.
+    return readSrcMain(rel)
+      .split('\n')
+      .some((line) => line.startsWith('import ') && line.includes('assertChainWriteAllowed'))
+  })
+  importers.sort()
+  assert.deepEqual(
+    importers,
+    [...EXPECTED_GATE_IMPORTER_FILES].sort(),
+    'assertChainWriteAllowed must appear exactly in the broadcast exits + metaidCore spawn fast-fail; anywhere else means a read path or unrelated flow picked up the gate',
+  )
+})
+
+test('the pin-spawn fast-fail layer skips draft builds (drafts are not chain writes)', () => {
+  const src = readSrcMain('services/metaidCore.ts')
+  assert.ok(src.includes("options?.mode !== 'draft'"), 'draft builds must bypass the gate')
+})
+
+// ---- 3. integration --------------------------------------------------------
+
+const metaidApi = await import('../dist-electron/main/services/metaidApi.js')
+
+test('metaidApi.broadcastTx refuses under isolation without touching fetch', async () => {
+  const stub = stubFetch(() => {
+    throw new Error('network must not be reached by a refused write')
+  })
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(() => metaidApi.broadcastTx('ff'.repeat(32)), /IDBOTS_ALLOW_CHAIN_WRITES/)
+    })
+    assert.equal(stub.calls.length, 0, 'refused write must not hit the broadcast endpoint')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('metaidApi.broadcastTx keeps its previous behavior on a non-isolated instance', async () => {
+  const stub = stubFetch(async () => ({
+    json: async () => ({ code: 0, data: 'stub-txid' }),
+  }))
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: undefined, IDBOTS_APP_DATA_PATH: undefined }, async () => {
+      const txid = await metaidApi.broadcastTx('ff'.repeat(32))
+      assert.equal(txid, 'stub-txid')
+    })
+    assert.equal(stub.calls.length, 1)
+    assert.ok(stub.calls[0].includes('/wallet-api/v3/tx/broadcast'))
+  } finally {
+    stub.restore()
+  }
+})
+
+test('isolated instance can write after an explicit IDBOTS_ALLOW_CHAIN_WRITES=1 opt-in', async () => {
+  const stub = stubFetch(async () => ({
+    json: async () => ({ code: 0, data: 'stub-txid-optin' }),
+  }))
+  try {
+    await withEnv(
+      { IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test', IDBOTS_ALLOW_CHAIN_WRITES: '1' },
+      async () => {
+        const txid = await metaidApi.broadcastTx('ff'.repeat(32))
+        assert.equal(txid, 'stub-txid-optin')
+      },
+    )
+    assert.equal(stub.calls.length, 1)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('read path stays available under isolation (utxo fetch is not gated)', async () => {
+  const stub = stubFetch(async () => ({
+    json: async () => ({ code: 0, data: { list: [] } }),
+  }))
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      const utxos = await metaidApi.fetchMVCUtxos('1FmTLvrtmnrYhoyx6Rn6MtvoKWepX2UG8W')
+      assert.deepEqual(utxos, [])
+    })
+    assert.equal(stub.calls.length, 1, 'read request must still fire under isolation')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('mrc721Service.broadcastMvcTx refuses under isolation (covers mrc721_transfer and swap legs)', async () => {
+  const mrc721Service = await import('../dist-electron/main/services/mrc721Service.js')
+  const stub = stubFetch(() => {
+    throw new Error('network must not be reached by a refused write')
+  })
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(() => mrc721Service.broadcastMvcTx('ff'.repeat(32)), /IDBOTS_ALLOW_CHAIN_WRITES/)
+    })
+    assert.equal(stub.calls.length, 0)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('spawnCreatePinWorker refuses before any worker spawns under isolation', async () => {
+  const metaidCore = await import('../dist-electron/main/services/metaidCore.js')
+  await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+    await assert.rejects(
+      () =>
+        metaidCore.spawnCreatePinWorker({
+          mnemonic: 'ab'.repeat(32),
+          walletPath: "m/44'/10001'/0'/0/0",
+          metaidData: {
+            operation: 'create',
+            path: '/protocols/simplebuzz',
+            payload: JSON.stringify({ content: 'gate-probe' }),
+          },
+        }),
+      /IDBOTS_ALLOW_CHAIN_WRITES/,
+    )
+  })
+})

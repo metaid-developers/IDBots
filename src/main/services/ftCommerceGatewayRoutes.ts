@@ -63,6 +63,7 @@ import { getRate as getGlobalFeeRate } from './feeRateStore';
 import { createPin, type MetaidDataPayload } from './metaidCore';
 import { formatGoodsTradeWireMessage } from './goodsTradeWireProtocol';
 import { listMvcFtIssuances } from './mvcFtIssueService';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 function resolveChainGenesisFromIssuances(
   db: Database,
@@ -147,6 +148,7 @@ export interface FtCommerceGatewayDeps {
 }
 
 function defaultBroadcastMvcRawTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   return fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
