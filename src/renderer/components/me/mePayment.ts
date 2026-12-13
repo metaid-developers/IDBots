@@ -101,7 +101,22 @@ export function buildMePaymentReturnContext(runtime?: {
   if (runtime.idbotsMobile.shell === 'capacitor') {
     return { clientForm: 'native', returnTo: 'idbots://app/' };
   }
-  return { clientForm: 'pwa', returnTo: runtime.location?.href ?? '' };
+  // The server accepts a web return target only as an absolute https URL, so a
+  // page served over plain http (a Desktop node opened from a phone on the
+  // LAN) states the client form without a target instead of one that is
+  // declined on sight.
+  const href = runtime.location?.href ?? '';
+  return { clientForm: 'pwa', returnTo: /^https:\/\//i.test(href) ? href : '' };
+}
+
+/**
+ * True when a checkout failed only because the server declined the optional
+ * payment-return target (ABS `RETURN_TO_NOT_ALLOWED`): the per-environment
+ * allow-list behind it is missing or does not cover this page's origin.
+ */
+export function isMeReturnToRejected(errorCode: string, message: string): boolean {
+  return (errorCode || '').toUpperCase() === 'RETURN_TO_NOT_ALLOWED'
+    || /payment return target is not allowed/i.test(message);
 }
 
 export function buildMeOrderIdempotencyKey(input: MeOrderIdempotencyInput): string {
