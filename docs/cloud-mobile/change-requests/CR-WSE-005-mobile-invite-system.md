@@ -48,6 +48,14 @@ All signing uses the main-process local user identity (`me:<action>:<tsSeconds>`
   - Each invited friend who activates (`claim-grant`) increments `refill.earnedTotal` by `+1` without auto-consuming.
   - Credits stack indefinitely (`availableCount = earnedTotal - usedTotal`) and are consumed one at a time only when the user explicitly confirms `me:claimInviteRefill` from either `Me -> Invite Friends` or `Me -> Usage & Credits`.
 
+### 4. Trial Duration: 30 Days by Default (2026-12-10 Update)
+
+- The default invite trial is `30 days` (was `14 days`).
+- **ABS stays the source of truth for the granted period.** The live value is the ABS hot config `invite_default_period_days` (admin console: Mobile Invites & Trial Gate -> Default Trial Days), set to `30` in production on 2026-12-10 and read from the database on every call, so no IDBots release is needed for new signups to receive 30 days. Per-code `periodDays` overrides still win.
+- **IDBots only carries fallbacks**: the value used when ABS omits `periodDays` (local invite mode), the `signup` default, and what the signup preview, the invite centre and the mobile mocks show when no value is present. All of them read `30`, so they never disagree with ABS.
+- **Grants reserved before the switch keep their recorded period** — a hot-config change does not rewrite them. The migration recorded in `assist-base-service` `sql/update.sql` (2026-12-13, "invite trial: existing 14-day grants -> 30-day window") moves those grants onto the same footing: the trial is 30 days from activation, expired users inside that window are re-activated, and grants already past 30 days stay expired.
+- **Control Plane needs no change for existing users.** `invite_grants.trial_ends_at` is a copy that the hibernation sweep re-syncs from ABS (`subscriptionActive` / `periodEnd`), and the mobile expiry gate reads the ABS subscription view, so both follow the ABS data as soon as it is corrected.
+
 ## Security & Compatibility Notes
 
 - Existing `sendCode(phone, purpose)` callers without `inviteCode` remain wire-identical.

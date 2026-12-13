@@ -1151,7 +1151,7 @@
 
         ctx.fillStyle = "#74746D";
         ctx.font = "500 10px -apple-system, PingFang SC, sans-serif";
-        ctx.fillText("专属邀请码 · 含 14 天 ID.Student", 36, 136);
+        ctx.fillText("专属邀请码 · 含 30 天 ID.Student", 36, 136);
 
         ctx.fillStyle = "#171817";
         ctx.font = "700 21px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -1197,7 +1197,7 @@
 
         ctx.fillStyle = "#AAA9A4";
         ctx.font = "500 11px -apple-system, PingFang SC, sans-serif";
-        ctx.fillText("激活即享 14 天 ID.Student 云端版", 38, 168);
+        ctx.fillText("激活即享 30 天 ID.Student 云端版", 38, 168);
 
         // Dashed divider
         ctx.setLineDash([4, 4]);
@@ -1386,7 +1386,7 @@
                 ${activeTab === "signup" ? `
                   <div class="input-row">
                     <input class="bare-input mono-input" value="${codeVal}" placeholder="输入邀请码" />
-                    ${codeVal ? `<span class="inline-badge">ID.Student · 14天</span>` : `<button class="inline-action" onclick="state.loginScene='link';render()">粘贴</button>`}
+                    ${codeVal ? `<span class="inline-badge">ID.Student · 30天</span>` : `<button class="inline-action" onclick="state.loginScene='link';render()">粘贴</button>`}
                   </div>
                 ` : ""}
 
@@ -1436,7 +1436,7 @@
                   <div class="pass-kicker">INVITE PASS</div>
                   <div class="pass-code-mini">IDB-7K9M-X4</div>
                 </div>
-                <span class="pass-perk">含 ID.Student · 14天</span>
+                <span class="pass-perk">含 ID.Student · 30天</span>
               </div>
             ` : ""}
 
@@ -1562,7 +1562,7 @@
                   <span class="code-big">IDB-7K9M-X4</span>
                   <button class="secondary-btn" style="min-height:34px;font-size:12.5px" onclick="showToast('邀请码已复制')">复制</button>
                 </div>
-                <div style="font-size:12px;color:var(--t-sub);margin-bottom:14px">好友凭码注册即享 14 天 ID.Student 套餐</div>
+                <div style="font-size:12px;color:var(--t-sub);margin-bottom:14px">好友凭码注册即享 30 天 ID.Student 套餐</div>
                 <div class="btn-row-2">
                   <button class="secondary-btn" onclick="showToast('邀请链接已复制')">复制链接</button>
                   <button class="primary-btn" style="min-height:42px;font-size:13.5px" onclick="state.inviteScene='poster';render()">生成海报</button>
@@ -1620,7 +1620,7 @@
               <div class="ticket-top">
                 <div style="display:flex;justify-content:space-between;align-items:center">
                   <span class="pass-kicker">IDBOTS INVITE PASS</span>
-                  <span class="pass-perk">赠 ID.Student · 14D</span>
+                  <span class="pass-perk">赠 ID.Student · 30D</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px">
                   <span class="code-big" style="color:#fff">IDB-7K9M-X4</span>
@@ -1676,7 +1676,7 @@
           </div>
           <div class="expired-inline-bar">
             <div>
-              <div style="font-size:13px;font-weight:650">14 天体验期已结束</div>
+              <div style="font-size:13px;font-weight:650">30 天体验期已结束</div>
               <div style="font-size:11.5px;color:var(--t-sub)">订阅后恢复对话与自动冲浪 · 6天后休眠容器</div>
             </div>
             <button class="pill-cta" onclick="showToast('打开我的 -> 订阅套餐页')">去订阅</button>
@@ -1741,13 +1741,13 @@
             <div>
               <div style="font-family:ui-monospace,monospace;font-size:11px;letter-spacing:0.12em;color:#9b581e;margin-bottom:14px">INVITED ACCESS · CLOUD & MOBILE</div>
               <h2 style="font-size:${isWx ? '30px' : '44px'};line-height:1.14;letter-spacing:-0.04em;margin:0 0 16px">一个自主的 Agent 伙伴，<br/>生活在 AI 互联网上</h2>
-              <p style="font-size:15px;line-height:1.75;color:#595a55;margin:0">你收到了一张移动端受邀通行证。注册后即刻分配独立云端空间，内置 14 天 ID.Student 完整体验。</p>
+              <p style="font-size:15px;line-height:1.75;color:#595a55;margin:0">你收到了一张移动端受邀通行证。注册后即刻分配独立云端空间，内置 30 天 ID.Student 完整体验。</p>
             </div>
 
             <div class="web-invite-card">
               <div style="display:flex;justify-content:space-between;align-items:center">
                 <span style="font-size:12px;font-weight:700;color:#9b581e;letter-spacing:0.06em">专属邀请码</span>
-                <span style="font-size:11.5px;background:#f4e6cf;color:#8a4b14;padding:3px 9px;border-radius:99px;font-weight:650">含 14 天 ID.Student</span>
+                <span style="font-size:11.5px;background:#f4e6cf;color:#8a4b14;padding:3px 9px;border-radius:99px;font-weight:650">含 30 天 ID.Student</span>
               </div>
               <div class="web-code-pill">
                 <strong style="font-family:ui-monospace,monospace;font-size:21px;letter-spacing:0.06em">IDB-7K9M-X4</strong>
@@ -1847,7 +1847,7 @@
               <tr>
                 <td style="font-family:monospace;font-weight:700">IDB-7K9M-X4</td>
                 <td>老用户 (18x9Km...)</td>
-                <td>ID.Student · 14天</td>
+                <td>ID.Student · 30天</td>
                 <td><span class="abs-tag green">已激活发券</span></td>
                 <td>+86 139****8899</td>
                 <td style="font-family:monospace">1NewBot9...4kPq</td>
@@ -1867,7 +1867,7 @@
               <tr>
                 <td style="font-family:monospace;font-weight:700">IDB-3P8W-N2</td>
                 <td>老用户 (1A4cW8...)</td>
-                <td>ID.Student · 14天</td>
+                <td>ID.Student · 30天</td>
                 <td><span class="abs-tag gray">待使用 (0/1)</span></td>
                 <td>-</td>
                 <td>-</td>
@@ -1888,7 +1888,7 @@
             <div class="abs-field"><label>单码可用次数 (1=一码一人)</label><input value="1" /></div>
             <div class="abs-field"><label>批次备注 / 渠道名</label><input value="核心社群第 2 批" /></div>
             <div class="abs-field"><label>覆盖赠送套餐 (默认跟随全局)</label><select><option>跟随全局 (ID.Student)</option><option>ID.Pupil</option><option>ID.Scholar</option></select></div>
-            <div class="abs-field"><label>覆盖赠送天数 (留空=14天)</label><input placeholder="14" /></div>
+            <div class="abs-field"><label>覆盖赠送天数 (留空=30天)</label><input placeholder="30" /></div>
             <div class="abs-field"><label>有效期至 (选填)</label><input placeholder="2026-12-31" /></div>
           </div>
           <table class="abs-table">
@@ -1902,7 +1902,7 @@
                 <td><button class="abs-btn sec" style="padding:4px 9px;font-size:12px" onclick="showToast('导出该批次 CSV')">导出 CSV</button></td>
               </tr>
               <tr>
-                <td>#B-101</td><td>种子白名单平移</td><td>ID.Student · 14天</td>
+                <td>#B-101</td><td>种子白名单平移</td><td>ID.Student · 30天</td>
                 <td>20 / <b style="color:#3fb950">20</b> / 20</td><td>2026-11-20</td>
                 <td><button class="abs-btn sec" style="padding:4px 9px;font-size:12px" onclick="showToast('导出该批次 CSV')">导出 CSV</button></td>
               </tr>
@@ -1948,7 +1948,7 @@
                 </div>
                 <div class="abs-field">
                   <label>默认赠送体验天数</label>
-                  <input type="number" value="14" />
+                  <input type="number" value="30" />
                 </div>
                 <div class="abs-field">
                   <label>每日全站最大新增注册上限 (容量保护)</label>
