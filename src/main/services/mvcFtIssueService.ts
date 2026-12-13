@@ -40,6 +40,7 @@ import {
   replaceMvcPendingFundingUtxos,
 } from './mvcSpendSessionState';
 import { isRetryableMvcBroadcastError, resolveBroadcastTxResult } from '../libs/mvcSpend';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -620,6 +621,7 @@ async function sleep(ms: number): Promise<void> {
 }
 
 async function defaultBroadcastMvcTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const response = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

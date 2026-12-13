@@ -1197,6 +1197,7 @@ blob-report/
 !tests/studioExperimentalAutomationDemote.test.ts
 !tests/dshSessionRetention.test.ts
 !tests/chainWriteAttribution.test.mjs
+!tests/chainWriteGate.test.mjs
 !tests/rpcCreatePinCallerSession.test.mjs
 
 # WS-A legacy MetaContract auto swap + official Bot CA verification + nft-swap v0.5

@@ -37,6 +37,7 @@ import {
   type PaybuzzUnlockedCacheRecord,
 } from './paybuzzStore';
 import { formatPayReadWireMessage } from './payReadWireProtocol';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 export const PAYBUZZ_INLINE_CIPHERTEXT_THRESHOLD_BYTES = 16 * 1024;
 const METAID_CONTENT_BASE = 'https://file.metaid.io/metafile-indexer/content';
@@ -159,6 +160,7 @@ export interface PaybuzzServiceDeps {
 }
 
 function defaultBroadcastMvcRawTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   return fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -57,6 +57,7 @@ import {
   MRC721_SELL_FT_SCRIPT_CODE_HASH,
   MRC721_SELL_SPACE_SCRIPT_CODE_HASH,
 } from '../libs/mrc721-swap/mrc721Artifacts';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 export const MRC721_CONTRACT_DUST_LIMIT = 546;
 export const MRC721_CONTRACT_MAX_SPACE_SATS = 2_100_000_000_000_000n;
@@ -1476,6 +1477,7 @@ export async function resolveMvcFtTokenForContractListing(
 // ============================================================================
 
 async function defaultBroadcastMvcTx(rawTx: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  assertChainWriteAllowed();
   const response = await fetchImpl(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

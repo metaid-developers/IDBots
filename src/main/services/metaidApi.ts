@@ -2,6 +2,8 @@
  * MetaID API helpers for main process: fetch MVC UTXOs and broadcast transactions.
  * Uses Metalet public API (no credential required for these endpoints).
  */
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -63,6 +65,7 @@ export async function fetchMVCUtxos(
  * Broadcast a raw transaction to the MVC chain.
  */
 export async function broadcastTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const url = `${METALET_HOST}/wallet-api/v3/tx/broadcast`;
   const res = await fetch(url, {
     method: 'POST',

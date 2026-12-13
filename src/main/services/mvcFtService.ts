@@ -11,6 +11,7 @@ import {
   replaceMvcPendingFundingUtxos,
 } from './mvcSpendSessionState';
 import type { MvcFtTokenBalance } from './mvcTokenSellService';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -198,6 +199,7 @@ const defaultDeps: MvcFtServiceDeps = {
   },
   buildRawTx: buildMvcFtTransferRawTx,
   broadcastTx: async (rawTx) => {
+    assertChainWriteAllowed();
     const response = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -3,6 +3,7 @@ import { buildMvcNftTransferRawTx, buildMvcNftTradeRawTx, type MvcNftSellUtxoRef
 import { isRetryableMvcBroadcastError, resolveBroadcastTxResult } from '../libs/mvcSpend';
 import { isRetryableMvcUpstreamError } from '../libs/mvcNftWorkerApi';
 import { freshGetUrlAndInit } from './freshFetch';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const METALET_HOST = 'https://www.metalet.space';
 // open-api-mvc: the chain-data host meta-contract's own Api (API_TARGET.APIMVC,
@@ -263,6 +264,7 @@ const defaultDeps: MvcNftServiceDeps = {
     return Array.isArray(response?.list) ? response.list : [];
   },
   broadcastTx: async (rawTx) => {
+    assertChainWriteAllowed();
     const response = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
