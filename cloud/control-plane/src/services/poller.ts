@@ -11,7 +11,7 @@ import { recoverTenant } from './recovery.js';
 import {
   DEFAULT_TIMEOUTS,
   nextStatus,
-  recoverTimedOutFailure,
+  recoverFailedTenant,
   type TenantStatus,
   type Timeouts,
 } from './statusMachine.js';
@@ -22,6 +22,12 @@ import {
  * while booting/onboarding, slow tick otherwise; per-tenant scheduling so a
  * slow tenant never delays a stuck one. Sweeps are serialized and every
  * tenant is isolated in its own try/catch.
+ *
+ * `failed` rows are probed on the slow tick like any other tenant: a
+ * tenant-side onboarding step can fail transiently and still converge on the
+ * container's own retry loop, so the control plane re-checks and promotes the
+ * row once the container reports ready (see `recoverFailedTenant`). A failed
+ * row is never re-failed by this path.
  *
  * `provisioning` rows are not probed for readiness — that status belongs to
  * provisionTenant — but the sweep does recover STALE provisioning rows
@@ -137,8 +143,7 @@ export class TenantPoller {
     const rows = this.app.db
       .prepare(
         `SELECT * FROM tenants
-         WHERE status IN ('booting', 'onboarding', 'ready', 'degraded')
-            OR (status = 'failed' AND last_error LIKE 'timed out after%')`,
+         WHERE status IN ('booting', 'onboarding', 'ready', 'degraded', 'failed')`,
       )
       .all() as TenantRow[];
     const activeIds = new Set(rows.map((row) => row.id));
@@ -251,7 +256,7 @@ export class TenantPoller {
     const firstBoot = row.app_version === null;
     const transition =
       row.status === 'failed'
-        ? recoverTimedOutFailure(row.last_error, probe) ?? {
+        ? recoverFailedTenant(probe) ?? {
             to: 'failed' as const,
             phase: row.phase,
             lastError: row.last_error,
@@ -323,7 +328,7 @@ export class TenantPoller {
             level: 'info',
             component: 'poller',
             tenant: row.id,
-            msg: 'recovered timed-out tenant',
+            msg: 'recovered failed tenant',
             to: persistedTransition.to,
           }),
         );

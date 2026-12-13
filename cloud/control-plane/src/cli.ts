@@ -14,7 +14,7 @@ import { openDb } from './db/index.js';
 import { ConfigError, parsePushConfig } from './config.js';
 import type { ControlPlaneConfig } from './config.js';
 import { DockerClient } from './docker/client.js';
-import { FakeSmsProvider } from './sms.js';
+import { DisabledSmsProvider } from './sms.js';
 import { newInviteCode, newGatewaySecret } from './ids.js';
 import { encryptSecret, sha256Hex, maskPhone } from './crypto.js';
 import { upgradeTenants, findContainerId, recreateContainer } from './services/upgrade.js';
@@ -28,6 +28,11 @@ import { PushDeliveryService } from './services/pushDelivery.js';
 import type { AppContext } from './context.js';
 import { attachCreditApplyCode, grantCredit, listCredits } from './services/creditService.js';
 import { HttpError } from './http.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from './services/inviteGate.js';
 
 // --- CLI-scoped config (no listen/SMS/origin requirements) ------------------
 
@@ -84,7 +89,10 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     tenantMemoryMb: num('CP_TENANT_MEMORY_MB', 2304),
     tenantCpus: num('CP_TENANT_CPUS', 2),
     tenantEnv,
-    smsMode: 'fake',
+    smsMode: 'disabled',
+    // The CLI never serves HTTP; inert defaults (see src/clientIp.ts).
+    trustedProxyHops: 1,
+    networkChurn: { windowMs: 600_000, maxDistinctIps: 4, maxDistinctNetworks: 3 },
     desktopBindSms: { enabled: true, hourlyCap: 20, dailyCap: 100 },
     signupSms: { enabled: true, hourlyCap: 60, dailyCap: 300 },
     sms: {
@@ -129,7 +137,7 @@ function loadCliContext(env: NodeJS.ProcessEnv): AppContext {
     config,
     db,
     docker,
-    sms: new FakeSmsProvider([]),
+    sms: new DisabledSmsProvider(),
     poller: null,
     metrics: new MetricsRegistry(),
     push: new PushDeliveryService(db, config),
@@ -248,7 +256,29 @@ async function stopTenantContainer(ctx: AppContext, tenant: TenantRow): Promise<
   }
 }
 
+/**
+ * Container invite gate for operator commands: an account that is disabled or
+ * has no recorded invite cannot get a container started or recreated.
+ */
+function assertContainerEligible(
+  ctx: AppContext,
+  tenant: { id: string; user_id: string },
+  surface: string,
+): void {
+  const gate = checkContainerInviteEligibility(ctx.db, tenant.user_id);
+  if (!gate.ok) {
+    recordInviteGateRefusal(ctx, {
+      tenantId: tenant.id,
+      userId: tenant.user_id,
+      surface,
+      result: gate,
+    });
+    throw new CliError(inviteGateErrorMessage(gate));
+  }
+}
+
 async function startTenantContainer(ctx: AppContext, tenant: TenantRow): Promise<void> {
+  assertContainerEligible(ctx, tenant, 'cli-start');
   const id = await findContainerId(ctx, tenant.container_name);
   if (!id) {
     throw new CliError(`container ${tenant.container_name} not found`);
@@ -566,6 +596,7 @@ async function cmdUserSetStatus(
         .prepare("UPDATE tenants SET status = 'suspended', updated_at = ? WHERE id = ?")
         .run(Date.now(), tenant.id);
     } else {
+      assertContainerEligible(ctx, tenant, 'cli-user-enable');
       ctx.db
         .prepare("UPDATE tenants SET status = 'booting', updated_at = ? WHERE id = ?")
         .run(Date.now(), tenant.id);
@@ -643,6 +674,10 @@ async function cmdTenantLifecycle(
   as: string,
 ): Promise<void> {
   const tenant = getTenant(ctx, id);
+  if (action !== 'stop') {
+    // Gate before a restart stops anything, so a refused tenant is untouched.
+    assertContainerEligible(ctx, tenant, `cli-${action}`);
+  }
   if (action === 'restart') {
     await stopTenantContainer(ctx, tenant);
     await startTenantContainer(ctx, tenant);
@@ -727,6 +762,7 @@ async function cmdTenantUpgrade(
 
 async function cmdTenantRotateSecret(ctx: AppContext, id: string, as: string): Promise<void> {
   const tenant = getTenant(ctx, id);
+  assertContainerEligible(ctx, tenant, 'cli-rotate-secret');
   const secret = newGatewaySecret();
   ctx.db
     .prepare('UPDATE tenants SET gateway_secret_enc = ?, updated_at = ? WHERE id = ?')
@@ -750,6 +786,9 @@ async function cmdTenantLogs(ctx: AppContext, flags: Map<string, string | boolea
 
 async function cmdTenantExport(ctx: AppContext, flags: Map<string, string | boolean>, id: string, as: string): Promise<void> {
   const tenant = getTenant(ctx, id);
+  // Refused up front: the export stops the container and starts it again, and
+  // an ineligible account must not get its container back.
+  assertContainerEligible(ctx, tenant, 'cli-export');
   const to = requireFlag(flags, 'to');
   const containerId = await findContainerId(ctx, tenant.container_name);
   if (!containerId) {

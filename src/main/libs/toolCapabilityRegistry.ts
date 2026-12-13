@@ -222,6 +222,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'goods_market_summary',
     'goods_send_inquiry',
     'me_charge',
+    'me_set_pricing',
     'mrc721_balance',
     'mrc721_buy',
     'mrc721_cancel',

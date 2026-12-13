@@ -103,7 +103,7 @@ function disposeStore(sqliteStore, dir) {
   }
 }
 
-async function issueRealMainnetFtForWallet(wallet, initialSupplyBase = '100000000000') {
+async function issueRealMainnetFtForWallet(wallet, initialSupplyBase = '100000000000', version = undefined) {
   const funding = makeSyntheticTx(wallet.privKey, [250_000], 0x22);
   const issued = await buildMvcFtIssueRawTxLocally(
     {
@@ -114,6 +114,7 @@ async function issueRealMainnetFtForWallet(wallet, initialSupplyBase = '10000000
       decimals: 8,
       initialSupplyBase,
       allowIncreaseMints: false,
+      version,
       feeRate: 1,
     },
     {
@@ -406,9 +407,9 @@ test('Proto 105 + 106 FT lifecycle (real MCP02 v2 FT): list -> cancel + 4-in 0-s
   const buyer = makeKeypair();
   const feeWallet = makeKeypair();
 
-  // Issue & mint 1,000.00000000 CSTT (100_000_000_000 base units) to buyer
-  const ft = await issueRealMainnetFtForWallet(buyer, '100000000000');
-  assert.equal(ft.scriptCodeHashHex, Sdk.MAINNET_TOKEN_CODE_HASHES[0]);
+  // Issue & mint 1,000.00000000 CSTT (100_000_000_000 base units) as legacy MCP02 v2 to buyer
+  const ft = await issueRealMainnetFtForWallet(buyer, '100000000000', 2);
+  assert.equal(ft.scriptCodeHashHex, Sdk.MAINNET_TOKEN_V2_CODE_HASH);
 
   const sellerSpace = makeSyntheticTx(seller.privKey, [1, 40_000, 40_000], 0x41);
 
@@ -537,7 +538,7 @@ test('Proto 105 + 106 FT lifecycle (real MCP02 v2 FT): list -> cancel + 4-in 0-s
     feeTokenAmount: 1_500_000_000n,
   });
 
-  const ft2 = await issueRealMainnetFtForWallet(buyer, '100000000000');
+  const ft2 = await issueRealMainnetFtForWallet(buyer, '100000000000', 2);
   // Re-list for ft2 so tokenID matches
   const sellerSpaceC = makeSyntheticTx(seller.privKey, [546, 40_000], 0x45);
   const ft2ListedWithFee = assembleMrc721FtListTx({
@@ -565,6 +566,148 @@ test('Proto 105 + 106 FT lifecycle (real MCP02 v2 FT): list -> cancel + 4-in 0-s
     reserveSatsForDeposit: 20_000,
   });
   assert.equal(prep4to8.settlePlan.recommendedUnlockCheckIndex, 1, '7 outputs should select 4to8');
+
+  const deposit4to8 = await buildMockedFtDepositTransfer({
+    buyer,
+    ft: ft2,
+    depositAddressBase58: prep4to8.depositAddressBase58,
+    depositAmount: 40_000_000_000n,
+    spaceUtxos: [prep4to8.prepChangeUtxo],
+    extraRawTxs: { [prep4to8.prepRes.txid]: prep4to8.prepRes.txHex },
+  });
+  const settle4to8 = assembleMrc721FtSettleTx({
+    prepared: prep4to8,
+    depositTxHex: deposit4to8.txHex,
+    prevTokenTxHex: ft2.mintTxHex,
+    verifyLocally: true,
+  });
+  assert.equal(settle4to8.tx.inputs.length, 4);
+  assert.equal(settle4to8.tx.outputs.length, 7);
+  assert.equal(TokenProto.getTokenAmount(settle4to8.tx.outputs[4].script.toBuffer()), 30_000_000_000n);
+  assert.equal(TokenProto.getTokenAmount(settle4to8.tx.outputs[5].script.toBuffer()), 1_500_000_000n);
+  assert.equal(TokenProto.getTokenAmount(settle4to8.tx.outputs[6].script.toBuffer()), 8_500_000_000n);
+});
+
+test('Proto 105 + 106 FT v3 lifecycle (hardened MCP02 v3 FT): list -> cancel + 4-in 0-sig SettleTx (2to5 & 4to8) + crash-safe RefundTx', async (t) => {
+  const { ContractUtil } = require('meta-contract/dist/mcp02/contractUtil');
+  if (typeof ContractUtil?.getUnlockContractCodeHashArray !== 'function') {
+    t.skip('meta-contract < 0.4.17 does not ship hardened MCP02 FT v3 runtime');
+    return;
+  }
+
+  const seller = makeKeypair();
+  const buyer = makeKeypair();
+  const feeWallet = makeKeypair();
+
+  // Default issuance under meta-contract >= 0.4.17 produces hardened MCP02 FT v3
+  const ft = await issueRealMainnetFtForWallet(buyer, '100000000000');
+  assert.equal(ft.scriptCodeHashHex, Sdk.MAINNET_TOKEN_V3_CODE_HASH);
+
+  const sellerSpace = makeSyntheticTx(seller.privKey, [1, 40_000, 40_000], 0x51);
+
+  const ftListed0Fee = assembleMrc721FtListTx({
+    sellerWif: seller.wif,
+    nftUtxo: sellerSpace.utxos[0],
+    sellerFeeUtxos: [sellerSpace.utxos[1]],
+    tokenCodeHashHex: ft.scriptCodeHashHex,
+    tokenIdHex: ft.tokenIdHex,
+    tokenAmount: 25_000_000_000n,
+  });
+  assert.equal(ftListed0Fee.itemSats, 546);
+
+  const cancelledFt = assembleMrc721CancelTx({
+    sellerWif: seller.wif,
+    listingOutpoint: ftListed0Fee.listingOutpoint,
+    lockingScriptHex: ftListed0Fee.lockingScriptHex,
+    itemSats: ftListed0Fee.itemSats,
+    sellerFeeUtxos: [sellerSpace.utxos[2]],
+    verifyLocally: true,
+  });
+  assert.equal(cancelledFt.kind, 'token');
+
+  // 2to5 SettleTx with FT v3 + TokenUnlockContractCheck v3 + contractScript preimage check
+  const buyerSpaceA = makeSyntheticTx(buyer.privKey, [250_000], 0x52);
+  const prep2to5 = assembleMrc721FtPrepPlan({
+    buyerWif: buyer.wif,
+    listingOutpoint: ftListed0Fee.listingOutpoint,
+    lockingScriptHex: ftListed0Fee.lockingScriptHex,
+    itemSats: ftListed0Fee.itemSats,
+    buyerFtScriptHex: ft.tokenScriptHex,
+    buyerDepositFtAmount: 25_000_000_000n,
+    maxTotalFtSpend: 25_000_000_000n,
+    spaceFundingUtxos: buyerSpaceA.utxos,
+    reserveSatsForDeposit: 25_000,
+  });
+  assert.equal(prep2to5.settlePlan.recommendedUnlockCheckIndex, 0);
+
+  const deposit2to5 = await buildMockedFtDepositTransfer({
+    buyer,
+    ft,
+    depositAddressBase58: prep2to5.depositAddressBase58,
+    depositAmount: 25_000_000_000n,
+    spaceUtxos: [prep2to5.prepChangeUtxo],
+    extraRawTxs: { [prep2to5.prepRes.txid]: prep2to5.prepRes.txHex },
+  });
+  const depositVout2to5 = findDepositedFtOutputIndex({
+    depositTx: deposit2to5.tx,
+    depositTokenAddress: prep2to5.buyEscrow.depositTokenAddress,
+    tokenCodeHash: Buffer.from(ft.scriptCodeHashHex, 'hex'),
+    tokenID: Buffer.from(ft.tokenIdHex, 'hex'),
+    expectedAmount: 25_000_000_000n,
+  });
+
+  const settle2to5 = assembleMrc721FtSettleTx({
+    prepared: prep2to5,
+    depositTxHex: deposit2to5.txHex,
+    depositTokenVout: depositVout2to5,
+    prevTokenTxHex: ft.mintTxHex,
+    verifyLocally: true,
+  });
+  assert.equal(settle2to5.tx.inputs.length, 4);
+  assert.equal(settle2to5.tx.outputs.length, 5);
+  assert.equal(TokenProto.getTokenAmount(settle2to5.tx.outputs[4].script.toBuffer()), 25_000_000_000n);
+
+  // Crash-safe FT v3 RefundTx
+  const refundSpace = makeSyntheticTx(buyer.privKey, [60_000], 0x53);
+  const refunded = assembleMrc721FtRefundTxs({
+    buyerWif: buyer.wif,
+    prepTxHex: prep2to5.prepRes.txHex,
+    depositTxHex: deposit2to5.txHex,
+    prevTokenTxHex: ft.mintTxHex,
+    spaceFundingUtxos: refundSpace.utxos,
+    verifyLocally: true,
+  });
+  assert.equal(refunded.refundedTokenAmount, '25000000000');
+  assert.equal(TokenProto.getTokenAmount(refunded.refundTx.outputs[0].script.toBuffer()), 25_000_000_000n);
+
+  // 4to8 SettleTx with FT v3 (platform FT fee + buyer FT change -> 7 outputs)
+  const ft2 = await issueRealMainnetFtForWallet(buyer, '100000000000', 3);
+  assert.equal(ft2.scriptCodeHashHex, Sdk.MAINNET_TOKEN_V3_CODE_HASH);
+  const sellerSpaceC = makeSyntheticTx(seller.privKey, [546, 40_000], 0x55);
+  const ft2ListedWithFee = assembleMrc721FtListTx({
+    sellerWif: seller.wif,
+    nftUtxo: sellerSpaceC.utxos[0],
+    sellerFeeUtxos: [sellerSpaceC.utxos[1]],
+    tokenCodeHashHex: ft2.scriptCodeHashHex,
+    tokenIdHex: ft2.tokenIdHex,
+    tokenAmount: 30_000_000_000n,
+    feeAddress: feeWallet.addressStr,
+    feeTokenAmount: 1_500_000_000n,
+  });
+
+  const buyerSpaceB = makeSyntheticTx(buyer.privKey, [250_000], 0x56);
+  const prep4to8 = assembleMrc721FtPrepPlan({
+    buyerWif: buyer.wif,
+    listingOutpoint: ft2ListedWithFee.listingOutpoint,
+    lockingScriptHex: ft2ListedWithFee.lockingScriptHex,
+    itemSats: ft2ListedWithFee.itemSats,
+    buyerFtScriptHex: ft2.tokenScriptHex,
+    buyerDepositFtAmount: 40_000_000_000n,
+    maxTotalFtSpend: 31_500_000_000n,
+    spaceFundingUtxos: buyerSpaceB.utxos,
+    reserveSatsForDeposit: 25_000,
+  });
+  assert.equal(prep4to8.settlePlan.recommendedUnlockCheckIndex, 1);
 
   const deposit4to8 = await buildMockedFtDepositTransfer({
     buyer,

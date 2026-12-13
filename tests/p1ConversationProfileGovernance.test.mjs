@@ -114,6 +114,16 @@ test('ToolCapabilityRegistry: fail-closed visibility and desktopOnly derivation'
   assert.equal(isMobileToolVisible('twin_todo', ['orchestration']), true);
   assert.equal(isMobileToolVisible('start_new_im_session', MOBILE_TOOL_EXPANSIONS), false);
 
+  // me_set_pricing (S8 supplier pricing) rides the financial domain next to me_charge (owner ruling
+  // 2026-12-11): off the mobile core surface, mounted once the financial expansion is on, and — since
+  // it publishes under the owner's ME identity — a cross-user tool a locked turn never offers or runs.
+  assert.equal(toolRegistry.getToolCapabilitySpec('me_set_pricing')?.domain, 'financial');
+  assert.equal(isMobileToolVisible('me_set_pricing', []), false);
+  assert.equal(isMobileToolVisible('me_set_pricing', ['financial']), true);
+  assert.equal(isMobileToolVisible('me_set_pricing', ['financial'], { crossUserLocked: true }), false);
+  assert.equal(toolRegistry.isCrossUserTool('me_set_pricing'), true);
+  assert.equal(toolRegistry.isCrossUserTool('me_charge'), true);
+
   // Welcome role gets metabot_list / metabot_create on Turn 1; standard/twin require orchestration expansion.
   assert.equal(isMobileToolVisible('metabot_list', [], { executionRole: 'welcome' }), true);
   assert.equal(isMobileToolVisible('metabot_create', [], { executionRole: 'welcome' }), true);

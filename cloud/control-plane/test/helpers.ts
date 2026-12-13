@@ -228,14 +228,25 @@ export function seedUserAndTenant(
     gatewaySecret?: string;
     image?: string;
     appVersion?: string | null;
-    inviteCode?: string;
+    /** Omit for a legitimate account (a real invite row is seeded); pass `null` for an account without an invite (container invite-gate tests). */
+    inviteCode?: string | null;
   },
 ): void {
   const now = Date.now();
+  // Default to a legitimate account: the container invite gate
+  // (services/inviteGate.ts) refuses to create/start containers for users
+  // without a recorded invite, so seeded users get a real, enabled one.
+  const inviteCode = opts.inviteCode === undefined ? `SEED-${opts.userId}` : opts.inviteCode;
+  if (inviteCode !== null) {
+    db.prepare(
+      `INSERT OR IGNORE INTO invites (code, max_uses, used_count, with_redeem, note, expires_at, disabled, created_at)
+       VALUES (?, 1, 1, 0, 'seeded by test helper', NULL, 0, ?)`,
+    ).run(inviteCode, now);
+  }
   db.prepare(
     `INSERT INTO users (id, phone_e164, display_name, locale, status, invite_code, created_at)
      VALUES (?, ?, 'Seed User', 'zh', 'active', ?, ?)`,
-  ).run(opts.userId, opts.phone, opts.inviteCode ?? null, now);
+  ).run(opts.userId, opts.phone, inviteCode, now);
   db.prepare(
     `INSERT INTO tenants (
        id, user_id, host_id, container_name, volume_name, image, previous_image,

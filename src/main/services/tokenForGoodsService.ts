@@ -42,6 +42,7 @@ import {
   parseTokenDataPart,
   p2pkhScript,
   preimageToHex,
+  resolveFtVersionFromCodeHash,
   runBareInterpreter,
   SIGHASH_ALL_FORKID,
 } from '../libs/mvcTokenSellAssembly';
@@ -997,15 +998,28 @@ export async function buildMvcFtGoodsAtomicProposal(
   }
 
   const baseTokenScriptBuf = ftInputs[0].scriptBuf;
+  const baseTokenCodeHashHex = getTokenCodeHashHex(baseTokenScriptBuf);
+  const ftVersion = resolveFtVersionFromCodeHash(baseTokenCodeHashHex);
+  if (ftVersion === 3 && typeof ContractUtil.getTransferCheckCodeHashArray !== 'function') {
+    throw new Error('MCP02 FT v3 atomic swap requires meta-contract >= 0.4.17');
+  }
+  const transferCheckHashes =
+    typeof ContractUtil.getTransferCheckCodeHashArray === 'function'
+      ? ContractUtil.getTransferCheckCodeHashArray(ftVersion)
+      : ContractUtil.transferCheckCodeHashArray;
+  const unlockCheckHashes =
+    typeof ContractUtil.getUnlockContractCodeHashArray === 'function'
+      ? ContractUtil.getUnlockContractCodeHashArray(ftVersion)
+      : ContractUtil.unlockContractCodeHashArray;
   const tokenOutputSatoshis = ftInputs[0].satoshis;
   const checkerType = getOptimumCheckerType(ftInputs.length, receivers.length);
-  const checkInst0 = (TokenTransferCheckFactory as any).createContract(checkerType);
+  const checkInst0 = (TokenTransferCheckFactory as any).createContract(checkerType, ftVersion);
   const checkerDataPart = {
     nSenders: ftInputs.length,
     receiverTokenAmountArray: receivers.map((r) => BN_SHIM(r.amount)),
     receiverArray: receivers.map((r) => ({ hashBuffer: r.hashBuf })),
     nReceivers: receivers.length,
-    tokenCodeHash: getTokenCodeHashHex(baseTokenScriptBuf),
+    tokenCodeHash: baseTokenCodeHashHex,
     tokenID: getTokenIdHex(baseTokenScriptBuf),
   };
   checkInst0.setFormatedDataPart(checkerDataPart);
@@ -1133,9 +1147,9 @@ export async function buildMvcFtGoodsAtomicProposal(
         TokenUtil.getTxOutputProof(ftIn.prevTokenTx, ftIn.prevVout),
       );
       const tokenInst = TokenFactory.createContract(
-        ContractUtil.transferCheckCodeHashArray,
-        ContractUtil.unlockContractCodeHashArray,
-        2,
+        transferCheckHashes,
+        unlockCheckHashes,
+        ftVersion,
       );
       tokenInst.setFormatedDataPart(ftIn.dp as any);
       const preimageHex = preimageToHex(tc.getInputPreimage(inputIdx, SIGHASH_ALL_FORKID));
@@ -1175,7 +1189,7 @@ export async function buildMvcFtGoodsAtomicProposal(
       inputTokenAmountArray = Buffer.concat([inputTokenAmountArray, amtBuf]);
     }
 
-    const checkInst = TokenTransferCheckFactory.createContract(checkerType);
+    const checkInst = (TokenTransferCheckFactory as any).createContract(checkerType, ftVersion);
     checkInst.setFormatedDataPart(checkerDataPart);
     const checkPreimage = buildOcsCheckPreimage(tc, chkIdx, checkerLockBuf, BigInt(checkerSats));
     const checkCall = checkInst.unlock({

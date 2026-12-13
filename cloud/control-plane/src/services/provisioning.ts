@@ -3,6 +3,11 @@ import { DockerError, type CreateContainerOptions } from '../docker/client.js';
 import { decryptSecret, encryptSecret } from '../crypto.js';
 import { newGatewaySecret } from '../ids.js';
 import { sendAlert } from '../alerts.js';
+import {
+  inviteGateErrorMessage,
+  checkContainerInviteEligibility,
+  recordInviteGateRefusal,
+} from './inviteGate.js';
 
 /**
  * Tenant provisioning (REQ-B-9): create the data volume and the container
@@ -351,6 +356,19 @@ async function provisionTenantInner(
   if (!user) {
     markFailed(app, tenantId, 'user row missing');
     await sendAlert(app.config, `tenant ${tenantId}: user row missing, provisioning aborted`);
+    return;
+  }
+
+  // Container invite gate (staging fake-account incident): an account without
+  // a recorded, still-valid invite never reaches Docker. The refusal message
+  // is deliberately absent from RECOVERABLE_PROVISION_ERROR_PREFIXES, so the
+  // poller and the retry paths treat it as terminal instead of looping.
+  const gate = checkContainerInviteEligibility(app.db, user.id);
+  if (!gate.ok) {
+    const message = inviteGateErrorMessage(gate);
+    markFailed(app, tenantId, message);
+    log('warn', `invite gate refused provisioning (${gate.reason})`, { userId: user.id });
+    recordInviteGateRefusal(app, { tenantId, userId: user.id, surface: 'provision', result: gate });
     return;
   }
 

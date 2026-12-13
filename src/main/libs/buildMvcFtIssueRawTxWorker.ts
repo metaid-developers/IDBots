@@ -36,6 +36,20 @@ export const MAX_MCP02_TOKEN_AMOUNT_BASE = 9_223_372_036_854_775_807n;
 export const MAX_MCP02_TOKEN_NAME_BYTES = 40;
 export const MAX_MCP02_TOKEN_SYMBOL_BYTES = 10;
 export const MAX_MCP02_DECIMALS = 18;
+export const FT_V3_GENESIS_CODE_HASH = '838a83f775adfed0a133229d91e76d843db8fee0';
+
+function supportsFtV3Runtime(): boolean {
+  try {
+    const v3Genesis = TokenGenesisFactory.createContract(3);
+    const v2Genesis = TokenGenesisFactory.createContract(2);
+    return (
+      String(v3Genesis.getCodeHash()).toLowerCase() !==
+      String(v2Genesis.getCodeHash()).toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
 
 export interface RawMvcFundingCandidate {
   txId: string;
@@ -77,6 +91,7 @@ export interface BuildMvcFtIssueLocalParams {
   initialSupplyBase: string;
   receiverAddress?: string;
   allowIncreaseMints?: boolean;
+  version?: 2 | 3;
   feeRate: number;
   excludeOutpoints?: string[];
   preferredFundingUtxos?: RawMvcFundingCandidate[];
@@ -481,8 +496,13 @@ export async function buildMvcFtIssueRawTxLocally(
       });
       ftManager.api.getRawTxData = async (txId: string) => getCachedRawTxHex(txId);
 
+      const targetVersion: 2 | 3 = params.version ?? (supportsFtV3Runtime() ? 3 : 2);
+      if (targetVersion === 3 && !supportsFtV3Runtime()) {
+        throw new Error('MCP02 FT v3 issuance requires meta-contract >= 0.4.17');
+      }
+
       const genesisRes = await ftManager.genesis({
-        version: 2,
+        version: targetVersion,
         tokenName,
         tokenSymbol,
         decimalNum: decimals,
@@ -588,7 +608,7 @@ export async function buildMvcFtIssueRawTxLocally(
         const mSlice = mintCandidates.slice(0, mPrefix);
         try {
           mintRes = await ftManager.mint({
-            version: 2,
+            version: targetVersion,
             sensibleId: genesisRes.sensibleId,
             genesisWif: senderWif,
             receiverAddress,
@@ -763,9 +783,18 @@ export async function buildMvcFtMintRawTxLocally(
   if (!firstGenesisOut) {
     throw new Error(`Invalid sensibleId: output ${genesisOutputIndex} missing on genesis tx ${genesisTxId}`);
   }
-  const genesisContract = TokenGenesisFactory.createContract();
-  const genesisContractCodeHash = String(genesisContract.getCodeHash()).toLowerCase();
   const scriptBuffer = firstGenesisOut.script.toBuffer();
+  const onChainGenesisCodeHash = String(ftProto.getQueryCodehash(scriptBuffer)).toLowerCase();
+  const hasV3Runtime = supportsFtV3Runtime();
+  const v3GenesisCodeHash = hasV3Runtime
+    ? String(TokenGenesisFactory.createContract(3).getCodeHash()).toLowerCase()
+    : FT_V3_GENESIS_CODE_HASH;
+  const genesisVersion: 2 | 3 = onChainGenesisCodeHash === v3GenesisCodeHash ? 3 : 2;
+  if (genesisVersion === 3 && !hasV3Runtime) {
+    throw new Error('MCP02 FT v3 minting requires meta-contract >= 0.4.17');
+  }
+  const genesisContract = TokenGenesisFactory.createContract(genesisVersion);
+  const genesisContractCodeHash = String(genesisContract.getCodeHash()).toLowerCase();
   const originGenesis = String(ftProto.getQueryGenesis(scriptBuffer)).toLowerCase();
 
   let activeGenesisUtxo: { txId: string; outputIndex: number } | null = null;
@@ -877,7 +906,7 @@ export async function buildMvcFtMintRawTxLocally(
     const slice = utxos.slice(0, prefixSize);
     try {
       mintRes = await ftManager.mint({
-        version: 2,
+        version: genesisVersion,
         sensibleId,
         genesisWif: senderWif,
         receiverAddress,
@@ -999,6 +1028,7 @@ async function main(): Promise<void> {
         ? payload.receiverAddress.trim()
         : senderAddress,
       allowIncreaseMints: payload.allowIncreaseMints === true,
+      version: payload.version === 2 || payload.version === 3 ? payload.version : undefined,
       feeRate: Number(payload.feeRate),
       excludeOutpoints: Array.isArray(payload.excludeOutpoints) ? (payload.excludeOutpoints as string[]) : [],
       preferredFundingUtxos: Array.isArray(payload.preferredFundingUtxos)

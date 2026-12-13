@@ -67,9 +67,21 @@ export const MAINNET_UNLOCK_CHECK_CODE_HASHES = [
   Buffer.from(MAINNET_UNLOCK_CHECK_4TO8_CODE_HASH, 'hex'),
 ]
 
-// Official MVC mainnet MetaContract FT scriptCodeHashes (v2 + v1 variants).
+// Hardened MCP02 FT v3 TokenUnlockContractCheck codeHashes (slot 0 = 2to5, slot 1 = 4to8).
+export const MAINNET_UNLOCK_CHECK_2TO5_CODE_HASH_V3 = 'ee6ff71d4769682d8f75e993e0bccb67aae30097'
+export const MAINNET_UNLOCK_CHECK_4TO8_CODE_HASH_V3 = '88ba55653c7ae124d0e97d9d0bace80113aa4eed'
+export const MAINNET_UNLOCK_CHECK_CODE_HASHES_V3 = [
+  Buffer.from(MAINNET_UNLOCK_CHECK_2TO5_CODE_HASH_V3, 'hex'),
+  Buffer.from(MAINNET_UNLOCK_CHECK_4TO8_CODE_HASH_V3, 'hex'),
+]
+
+export const MAINNET_TOKEN_V3_CODE_HASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee'
+export const MAINNET_TOKEN_V2_CODE_HASH = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7'
+
+// Official MVC mainnet MetaContract FT scriptCodeHashes (hardened v3 + legacy v2/v1 variants).
 export const MAINNET_TOKEN_CODE_HASHES = [
-  'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+  MAINNET_TOKEN_V3_CODE_HASH,
+  MAINNET_TOKEN_V2_CODE_HASH,
   'a2421f1e90c6048c36745edd44fad682e8644693',
   '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04',
   'e205939ad9956673ce7da9fbd40514b30f66dc35',
@@ -213,6 +225,7 @@ export function estimateFtSettleFeeSats(params?: {
   hasFee?: boolean
   hasTokenChange?: boolean
   hasSpaceChange?: boolean
+  isFtV3?: boolean
   feerateSatsPerByte?: number
 }): number {
   const feerate = params?.feerateSatsPerByte ?? 1
@@ -221,8 +234,10 @@ export function estimateFtSettleFeeSats(params?: {
   const checkExtra = unlockCheckIndex === 1 ? 6200 : 0
   const nFtOuts = 1 + (params?.hasFee ? 1 : 0) + (params?.hasTokenChange ? 1 : 0)
   const extraP2pkh = Math.max(0, nInputs - 4) * 148
+  // FT v3 OP_UNLOCK_FROM_CONTRACT pushes full TokenBuyForMrc721 contractScript (~7 KB) + slightly larger FT v3 outputs
+  const v3Extra = params?.isFtV3 ? 7400 + nFtOuts * 200 : 0
   // Calibrated to real mainnet sizes with ~12% safety headroom (also covers slightly larger FT scripts)
-  const estBytes = 42500 + checkExtra + nFtOuts * 2650 + extraP2pkh + (params?.hasSpaceChange ? 34 : 0)
+  const estBytes = 42500 + checkExtra + nFtOuts * 2650 + extraP2pkh + v3Extra + (params?.hasSpaceChange ? 34 : 0)
   return Math.max(10000, Math.ceil(estBytes * feerate * 1.12))
 }
 
@@ -232,11 +247,14 @@ export function estimateFtSettleFeeSats(params?: {
  */
 export function estimateFtRefundFeeSats(params?: {
   nInputs?: number
+  isFtV3?: boolean
   feerateSatsPerByte?: number
 }): number {
   const feerate = params?.feerateSatsPerByte ?? 1
   const nInputs = params?.nInputs ?? 3
-  const estBytes = 19000 + Math.max(0, nInputs - 3) * 148
+  // FT v3 OP_UNLOCK_FROM_CONTRACT pushes full TokenBuyForMrc721 contractScript (~7 KB) in Token.unlock
+  const v3Extra = params?.isFtV3 ? 7600 : 0
+  const estBytes = 19000 + v3Extra + Math.max(0, nInputs - 3) * 148
   return Math.max(10000, Math.ceil(estBytes * feerate * 1.15))
 }
 
@@ -1172,6 +1190,8 @@ export function buildTokenUnlockFromContractCall(
     Common.getTxOutputProof(params.contractTx, params.contractVout)
   )
   const amountCheckScriptBuf = params.amountCheckTx.outputs[params.amountCheckVout].script.toBuffer()
+  const contractScriptBuf = params.contractTx.outputs[params.contractVout].script.toBuffer()
+  const contractScriptBytes = new Bytes(contractScriptBuf.toString('hex'))
 
   const tokenInputIdxInCheck = params.tokenInputIndexInCheck ?? 0
   const placeholderPubKey = new PubKey('00')
@@ -1198,8 +1218,33 @@ export function buildTokenUnlockFromContractCall(
       senderSig: placeholderSig,
       contractInputIndex: params.contractInputIndex,
       contractTxOutputProof,
+      contractScript: contractScriptBytes,
       operation: TokenProto.OP_UNLOCK_FROM_CONTRACT,
     })
+  }
+
+  if (tokenContract.version === 3) {
+    return tokenContract.unlock(
+      new SigHashPreimage(toHex(preimage)),
+      new Bytes(prevouts.toString('hex')),
+      tokenInputIdxInCheck,
+      params.amountCheckHashIndex,
+      params.amountCheckInputIndex,
+      amountCheckTxOutputProofInfo,
+      new Bytes(amountCheckScriptBuf.toString('hex')),
+      tokenTxInputIndex,
+      new Bytes(prevTokenAddress.toString('hex')),
+      prevTokenAmount,
+      tokenTxHeader,
+      tokenTxInputProof,
+      prevTokenTxOutputProof,
+      placeholderPubKey,
+      placeholderSig,
+      params.contractInputIndex,
+      contractTxOutputProof,
+      contractScriptBytes,
+      TokenProto.OP_UNLOCK_FROM_CONTRACT
+    )
   }
 
   return tokenContract.unlock(

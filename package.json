@@ -187,7 +187,7 @@
     "katex": "^0.16.21",
     "mammoth": "^1.12.1",
     "mermaid": "^10.9.8",
-    "meta-contract": "^0.4.16",
+    "meta-contract": "^0.4.18",
     "pdfjs-dist": "^6.2.108",
     "qrcode": "^1.5.4",
     "react": "^18.2.0",

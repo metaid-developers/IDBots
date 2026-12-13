@@ -11,6 +11,10 @@ import {
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
+import {
+  describeRemoteAccessError,
+  type RemoteAccessErrorKind,
+} from './remoteAccessErrors';
 import type { DesktopRemoteStatus } from '../../types/electron';
 
 const STATUS_BADGE_STYLE: Record<DesktopRemoteStatus['state'], { dot: string; badge: string }> = {
@@ -72,6 +76,7 @@ const RemoteAccessSettings: React.FC = () => {
   const [status, setStatus] = useState<DesktopRemoteStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   // SMS binding form state
@@ -99,6 +104,32 @@ const RemoteAccessSettings: React.FC = () => {
   const [busyAction, setBusyAction] = useState(false);
   const initializedNameRef = useRef(false);
 
+  const clearError = () => {
+    setErrorMessage(null);
+    setErrorDetail(null);
+  };
+
+  /** Raw upstream/local message for non-binding actions (no friendly mapping). */
+  const showActionError = (message?: string | null, fallbackKey = 'remoteAccessActionFailed') => {
+    const trimmed = typeof message === 'string' ? message.trim() : '';
+    setErrorMessage(trimmed || i18nService.t(fallbackKey));
+    setErrorDetail(null);
+  };
+
+  /**
+   * Binding failures: show localized, actionable copy and keep the raw
+   * control-plane sentence as a muted technical detail (never as the headline).
+   */
+  const applyRemoteError = (
+    kind: RemoteAccessErrorKind,
+    code?: string | null,
+    message?: string | null,
+  ) => {
+    const copy = describeRemoteAccessError(kind, code, message);
+    setErrorMessage(i18nService.t(copy.key));
+    setErrorDetail(copy.detail);
+  };
+
   const applyStatus = useCallback((next: DesktopRemoteStatus) => {
     setStatus(next);
     if (!initializedNameRef.current) {
@@ -122,12 +153,12 @@ const RemoteAccessSettings: React.FC = () => {
         if (res.success && res.status) {
           applyStatus(res.status);
         } else if (res.error) {
-          setErrorMessage(res.error);
+          showActionError(res.error);
         }
       })
       .catch((err) => {
         if (!active) return;
-        setErrorMessage(err instanceof Error ? err.message : String(err));
+        showActionError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -155,19 +186,19 @@ const RemoteAccessSettings: React.FC = () => {
   const handleSendSms = async () => {
     const trimmed = phone.trim();
     if (!trimmed || sendingSms || smsCooldownSec > 0) return;
-    setErrorMessage(null);
+    clearError();
     setNoticeMessage(null);
     setSendingSms(true);
     try {
       const res = await window.electron.remoteAccess.sendBindSms(trimmed);
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessSmsSendFailed'));
+        applyRemoteError('send', res.code, res.error);
       } else {
         setSmsCooldownSec(res.resendAfterSec ?? 60);
         setNoticeMessage(i18nService.t('remoteAccessSmsSentNotice'));
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      showActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSendingSms(false);
     }
@@ -175,7 +206,7 @@ const RemoteAccessSettings: React.FC = () => {
 
   const handleVerifyBind = async () => {
     if (!phone.trim() || !smsCode.trim() || verifyingSms) return;
-    setErrorMessage(null);
+    clearError();
     setNoticeMessage(null);
     setVerifyingSms(true);
     try {
@@ -185,14 +216,14 @@ const RemoteAccessSettings: React.FC = () => {
         deviceName: bindDeviceName.trim() || undefined,
       });
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessBindFailed'));
+        applyRemoteError('verify', res.code, res.error);
       } else {
         if (res.status) setStatus(res.status);
         setSmsCode('');
         setNoticeMessage(i18nService.t('remoteAccessBindSuccess'));
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      showActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setVerifyingSms(false);
     }
@@ -200,13 +231,13 @@ const RemoteAccessSettings: React.FC = () => {
 
   const handleToggleEnabled = async () => {
     if (!status || busyAction) return;
-    setErrorMessage(null);
+    clearError();
     setNoticeMessage(null);
     setBusyAction(true);
     try {
       const res = await window.electron.remoteAccess.setEnabled(!status.enabled);
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else if (res.status) {
         setStatus(res.status);
       }
@@ -217,12 +248,12 @@ const RemoteAccessSettings: React.FC = () => {
 
   const handleReconnect = async () => {
     if (busyAction) return;
-    setErrorMessage(null);
+    clearError();
     setBusyAction(true);
     try {
       const res = await window.electron.remoteAccess.reconnectNow();
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else if (res.status) {
         setStatus(res.status);
       }
@@ -234,12 +265,12 @@ const RemoteAccessSettings: React.FC = () => {
   const handleSaveDeviceName = async () => {
     const trimmed = nameDraft.trim();
     if (!trimmed || savingName) return;
-    setErrorMessage(null);
+    clearError();
     setSavingName(true);
     try {
       const res = await window.electron.remoteAccess.renameDevice(trimmed);
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else {
         if (res.status) setStatus(res.status);
         setEditingName(false);
@@ -251,13 +282,13 @@ const RemoteAccessSettings: React.FC = () => {
 
   const handleUnbind = async () => {
     if (unbinding) return;
-    setErrorMessage(null);
+    clearError();
     setNoticeMessage(null);
     setUnbinding(true);
     try {
       const res = await window.electron.remoteAccess.unbind();
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else {
         if (res.status) {
           setStatus(res.status);
@@ -273,12 +304,12 @@ const RemoteAccessSettings: React.FC = () => {
 
   const handleTogglePreventSleep = async () => {
     if (!status || busyAction) return;
-    setErrorMessage(null);
+    clearError();
     setBusyAction(true);
     try {
       const res = await window.electron.remoteAccess.setPreventSleep(!status.preventSleep);
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else if (res.status) {
         setStatus(res.status);
       }
@@ -288,45 +319,45 @@ const RemoteAccessSettings: React.FC = () => {
   };
 
   const handleAddAllowedDir = async () => {
-    setErrorMessage(null);
+    clearError();
     setNoticeMessage(null);
     try {
       const picked = await window.electron.dialog.selectDirectory();
       if (!picked?.success || !picked.path) return;
       const res = await window.electron.remoteAccess.addAllowedDir(picked.path);
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessAddDirFailed'));
+        showActionError(res.error, 'remoteAccessAddDirFailed');
       } else if (res.status) {
         setStatus(res.status);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      showActionError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleRemoveAllowedDir = async (dirPath: string) => {
-    setErrorMessage(null);
+    clearError();
     try {
       const res = await window.electron.remoteAccess.removeAllowedDir(dirPath);
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else if (res.status) {
         setStatus(res.status);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      showActionError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleSaveOrigin = async () => {
     if (savingOrigin) return;
-    setErrorMessage(null);
+    clearError();
     setNoticeMessage(null);
     setSavingOrigin(true);
     try {
       const res = await window.electron.remoteAccess.setControlPlaneOrigin(originDraft.trim());
       if (!res.success) {
-        setErrorMessage(res.error || i18nService.t('remoteAccessActionFailed'));
+        showActionError(res.error);
       } else if (res.status) {
         setStatus(res.status);
         setOriginDraft(res.status.controlPlaneOrigin);
@@ -392,11 +423,21 @@ const RemoteAccessSettings: React.FC = () => {
         {/* Transient errors / notices */}
         {(errorMessage || status.lastError) && (
           <div className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
-            <span>{errorMessage || status.lastError}</span>
+            <div className="min-w-0 space-y-1">
+              <p className="leading-relaxed">{errorMessage || status.lastError}</p>
+              {errorDetail && (
+                <p
+                  className="break-words font-mono text-[11px] opacity-70"
+                  data-testid="remote-access-error-detail"
+                >
+                  {i18nService.t('remoteAccessErrDetailLabel')}: {errorDetail}
+                </p>
+              )}
+            </div>
             {errorMessage && (
               <button
                 type="button"
-                onClick={() => setErrorMessage(null)}
+                onClick={clearError}
                 className="shrink-0 opacity-70 hover:opacity-100"
                 aria-label="Dismiss"
               >

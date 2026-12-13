@@ -297,6 +297,8 @@ test('Issue 3 (19d9aafd Transcript Audit): <instant_ack> opening rule avoids rej
       { attemptId: 'att-lucy', workerMetabotId: 21, workerName: 'Lucy', title: '短教程 v2', status: 'running', startedAt: clockMs - 1000 },
     ];
 
+    const reassuranceInputs = [];
+
     const cos = new StudioChiefOfStaffService({
       decisionQueueStore: () => queue,
       coworkStore: () => ({
@@ -314,8 +316,10 @@ test('Issue 3 (19d9aafd Transcript Audit): <instant_ack> opening rule avoids rej
       resolveTwinMetabotId: () => 1,
       resolveTwinWorkspace: () => dir,
       listOpenSiblingDelegations: () => openWorkers,
-      generateWaitingReassurance: async (input) =>
-        `${input.workers.map((w) => w.workerName).join('、')}还在后台推进，已经约 ${input.waitedMinutes} 分钟，有结果我马上核验。`,
+      generateWaitingReassurance: async (input) => {
+        reassuranceInputs.push(input);
+        return `${input.workers.map((w) => w.workerName).join('、')}还在后台推进，已经约 ${input.waitedMinutes} 分钟，有结果我马上核验。`;
+      },
       now: () => clockMs,
     });
 
@@ -323,6 +327,8 @@ test('Issue 3 (19d9aafd Transcript Audit): <instant_ack> opening rule avoids rej
     clockMs += 5 * 60_000 + 5_000;
     const r1 = await cos.runHeartbeatTick(clockMs);
     assert.ok(r1.reassuranceMessageId, 'First 5-min reassurance emitted');
+    assert.equal(reassuranceInputs.length, 1);
+    assert.equal(reassuranceInputs[0].reason, undefined, 'The first bubble is the time rung, not a milestone');
 
     // 10 seconds later (09:06:55), Lucy finishes while Eleven is still running (signature changes!)
     clockMs += 10_000;
@@ -330,10 +336,23 @@ test('Issue 3 (19d9aafd Transcript Audit): <instant_ack> opening rule avoids rej
     const r2 = await cos.runHeartbeatTick(clockMs);
     assert.equal(r2.reassuranceMessageId ?? null, null, 'Changing worker set 10s later MUST NOT spam a second reassurance bubble');
 
-    // 65 seconds later (09:08:00), still well inside the +10m rung -> still quiet!
+    // 65 seconds later (09:08:00), 75s after the last bubble — past the 60s milestone
+    // cooldown — Lucy's finished parallel leg surfaces as ONE milestone check-in
+    // (c30513656: parallel sibling leg completions with anti-burst cooldown
+    // coalescing). The milestone fires, not the +10m time rung.
     clockMs += 65_000;
     const r3 = await cos.runHeartbeatTick(clockMs);
-    assert.equal(r3.reassuranceMessageId ?? null, null, 'Still quiet until the 10-minute next rung elapses');
+    assert.ok(r3.reassuranceMessageId, 'The finished parallel leg surfaces once the milestone cooldown has passed');
+    assert.equal(reassuranceInputs.length, 2);
+    assert.equal(reassuranceInputs[1].reason, 'milestone');
+    assert.match(reassuranceInputs[1].milestoneSummary, /Lucy.*并行分支已先交回/);
+
+    // 65 seconds later with nothing new: the milestone is spent and the +10m rung is
+    // not due, so the owner is not pinged again.
+    clockMs += 65_000;
+    const r4 = await cos.runHeartbeatTick(clockMs);
+    assert.equal(r4.reassuranceMessageId ?? null, null, 'No new milestone before the 10-minute rung: stays quiet');
+    assert.equal(reassuranceInputs.length, 2);
   } finally {
     try { sqliteStore.close?.(); } catch {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}

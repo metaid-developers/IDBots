@@ -10,6 +10,29 @@
 	request_body {
 		max_size 26MB
 	}
+	# --- staging access gate (2026-12 fake-account incident) ------------------
+	# staging.{APP_DOMAIN} must not be reachable by unauthenticated public
+	# scanners: no open registration, login, or tenant-orchestration API.
+	# Every host whose name starts with "staging." (plus the host named in
+	# IDBOTS_GATE_HOST, if any) is served only to the CIDRs in
+	# IDBOTS_GATE_ALLOW_CIDRS; anyone else gets 403. With the CIDR list unset
+	# the default is loopback, i.e. fail closed. ACME HTTP-01 challenges stay
+	# exempt so certificate renewal keeps working, and production hosts
+	# (app.{APP_DOMAIN}) never match this block at all.
+	# This is a handle block on purpose: handles are evaluated in the order
+	# they are written and the first match wins, so a denied request can never
+	# slip into the legal-page handles or the reverse proxy below.
+	# For a password instead of / in addition to an IP allowlist, add a
+	# basicauth block here (hash: docker run --rm caddy:2.10.2 caddy hash-password).
+	@gateDenied {
+		host staging.* {$IDBOTS_GATE_HOST:none.invalid}
+		not remote_ip {$IDBOTS_GATE_ALLOW_CIDRS:127.0.0.1/32}
+		not path /.well-known/acme-challenge/*
+	}
+	handle @gateDenied {
+		respond 403
+	}
+
 	# Legal pages (terms/privacy/custody/support, legacy /disclosure alias)
 	# are plain static HTML kept out of the replaceable PWA bundles; sources
 	# live in deploy/legal/ and deploy to /srv/idbots-legal on the host.
