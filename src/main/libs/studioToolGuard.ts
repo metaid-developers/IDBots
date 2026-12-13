@@ -109,6 +109,74 @@ function isWhitelistedBashTarget(targetPath: string, workspaceRoot: string, allo
 }
 
 /**
+ * Parse the delimiter of a heredoc operator at `opIndex` (which points at the first
+ * `<` of an unquoted `<<`). Returns null when there is no usable delimiter word on
+ * the operator line (e.g. `<<` at end of line) — the caller then treats the
+ * characters as plain text. Delimiters may be quoted (`<<'EOF'` / `<<"EOF"`) or
+ * backslash-escaped; quoting only affects shell expansion, never the skip itself.
+ */
+function parseHeredocDelimiter(
+  command: string,
+  opIndex: number,
+): { delim: string; stripTabs: boolean; delimEnd: number } | null {
+  let j = opIndex + 2; // past `<<`
+  const stripTabs = command[j] === '-'; // `<<-` strips leading tabs from body lines
+  if (stripTabs) j += 1;
+  while (j < command.length && command[j] !== '\n' && /\s/.test(command[j])) j += 1;
+  if (j >= command.length || command[j] === '\n') return null;
+  let delim = '';
+  const q = command[j];
+  if (q === '\'' || q === '"') {
+    j += 1;
+    const start = j;
+    while (j < command.length && command[j] !== q && command[j] !== '\n') j += 1;
+    if (j >= command.length || command[j] !== q) return null;
+    delim = command.slice(start, j);
+    j += 1; // past the closing quote
+  } else {
+    while (j < command.length && !/[\s;&|<>\n]/.test(command[j])) {
+      if (command[j] === '\\' && j + 1 < command.length && !/[\s;&|<>\n]/.test(command[j + 1])) {
+        delim += command[j + 1];
+        j += 2;
+      } else {
+        delim += command[j];
+        j += 1;
+      }
+    }
+  }
+  if (!delim) return null;
+  return { delim, stripTabs, delimEnd: j };
+}
+
+/**
+ * Skip a heredoc body: `newlineIndex` is the `\n` that ends the operator line; the
+ * body runs until the line that equals the delimiter (leading tabs stripped for
+ * `<<-`). Returns the index the main loop should resume from — the newline after
+ * the delimiter line, or `command.length` when no delimiter line exists. The
+ * consume-to-end fallback matches real shell semantics: without a delimiter the
+ * whole remainder is stdin data, so there are no further commands to scan.
+ */
+function skipHeredocBody(
+  command: string,
+  newlineIndex: number,
+  heredoc: { delim: string; stripTabs: boolean },
+): number {
+  let pos = newlineIndex + 1;
+  while (pos < command.length) {
+    let lineEnd = command.indexOf('\n', pos);
+    if (lineEnd === -1) lineEnd = command.length;
+    let line = command.slice(pos, lineEnd);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    const candidate = heredoc.stripTabs ? line.replace(/^\t+/, '') : line;
+    if (candidate === heredoc.delim) {
+      return lineEnd;
+    }
+    pos = lineEnd + 1;
+  }
+  return command.length;
+}
+
+/**
  * Split a shell command string into individual command segments (outside single/double
  * quotes), also collecting non-whitelisted output redirections (`>`, `>>`, `1>`, `&>`).
  */
@@ -123,6 +191,7 @@ function scanBashSegmentsAndRedirects(command: string): {
   let current = '';
   let quote: '\'' | '"' | null = null;
   let escaped = false;
+  let pendingHeredoc: { delim: string; stripTabs: boolean } | null = null;
 
   const pushSegment = () => {
     const trimmed = current.trim();
@@ -200,9 +269,35 @@ function scanBashSegmentsAndRedirects(command: string): {
       }
     }
 
+    // Heredoc operator `<<[-]DELIM` (unquoted): the body that follows is literal
+    // text — no redirect detection, no segments, no quote-state updates inside it.
+    if (ch === '<' && next === '<') {
+      // `<<<` here-string (and longer `<` runs) is not a heredoc; let it flow.
+      if (command[i + 2] === '<') {
+        let runEnd = i + 2;
+        while (command[runEnd] === '<') runEnd += 1;
+        current += command.slice(i, runEnd);
+        i = runEnd - 1;
+        continue;
+      }
+      const heredoc = parseHeredocDelimiter(command, i);
+      if (heredoc) {
+        current += command.slice(i, heredoc.delimEnd);
+        pendingHeredoc = { delim: heredoc.delim, stripTabs: heredoc.stripTabs };
+        i = heredoc.delimEnd - 1;
+        continue;
+      }
+    }
+
     // Segment separators: ;, \n, &&, ||, |
     if (ch === '\n' || ch === ';') {
       pushSegment();
+      if (ch === '\n' && pendingHeredoc) {
+        // The body starts after this newline; redirects on the operator line
+        // itself were still scanned above.
+        i = skipHeredocBody(command, i, pendingHeredoc);
+        pendingHeredoc = null;
+      }
       continue;
     }
     if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
@@ -339,6 +434,14 @@ const GIT_READONLY_SUBCOMMANDS = new Set([
   'blame',
   'shortlog',
   'grep',
+  // Pure-read plumbing subcommands commonly used in read-only pipelines.
+  // Verified against git's command surface: none of them has a mutating form.
+  'for-each-ref',
+  'rev-list',
+  'show-ref',
+  'merge-base',
+  'name-rev',
+  'count-objects',
 ]);
 
 const GIT_MUTATING_SUBCOMMANDS = new Set([
@@ -507,8 +610,12 @@ function evaluateSingleBashCommand(command: string, workspaceRoot: string, depth
       }
       if (subCmd === 'branch') {
         const mutatingFlag = subArgs.some((a) => /^-[dDmMcCf]/.test(a) || a === '--delete' || a === '--move' || a === '--copy' || a === '--force');
+        // Mirror `git tag`'s listFlag shape: with --list/-l present, positional
+        // arguments are pattern arguments, not new branch names. Mutating flags
+        // still win over the list flag.
+        const listFlag = subArgs.some((a) => a === '-l' || a === '--list');
         const positional = subArgs.filter((a) => !a.startsWith('-'));
-        if (mutatingFlag || positional.length > 0) {
+        if (mutatingFlag || (positional.length > 0 && !listFlag)) {
           return buildBashDenyReason('git branch mutation');
         }
         continue;
