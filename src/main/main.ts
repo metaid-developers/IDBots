@@ -140,6 +140,7 @@ import { resolveContinueSystemPrompt } from './libs/coworkPromptStrategy';
 import { generateSessionTitle, generateStudioWaitReassurance, setSessionTitleBrainProvider, setTurnAckReplyBrainProvider } from './libs/coworkUtil';
 import { ensureSandboxReady, getSandboxStatus, onSandboxProgress } from './libs/coworkSandboxRuntime';
 import { startCoworkOpenAICompatProxy, stopCoworkOpenAICompatProxy, setScheduledTaskDeps, setFreeQuotaExhaustedListener } from './libs/coworkOpenAICompatProxy';
+import { createApiFetchTransportRetry } from './libs/sessionFetchTransportRetry';
 import { startDshWebToolsProxy, stopDshWebToolsProxy, resolveDeepSeekWebToolsUpstream, relayWebToolsBase } from './services/dshWebToolsProxy';
 import { dshSessionRootFor, isOfficialDeepSeekRoute } from './libs/coworkDshTurn';
 import { archiveIdleDshSessions, dshSessionColdRootFor, DSH_SESSION_RETENTION_IDLE_DAYS } from './libs/dshSessionRetention';
@@ -25942,6 +25943,59 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     return { success: relaunching };
   });
 
+  // Transport-retry wrapper for the api:fetch handler below. The settings
+  // page's provider 「测试连接」 probe reaches the network through THIS IPC
+  // handler (preload.ts invoke → session.defaultSession.fetch), never through
+  // coworkOpenAICompatProxy, so the proxy's transient-retry whitelist —
+  // including PR #201's ERR_FAILED addition — does not cover these requests.
+  // See libs/sessionFetchTransportRetry.ts for the bounded 1s/2s/4s ladder and
+  // the wedge accounting that drives the self-heal pass below.
+  let apiSessionHealInFlight = false;
+  let apiSessionLastHealAtMs = 0;
+  const healWedgedApiSession = async (info: { consecutiveRuns: number; url: string; lastError: string }): Promise<void> => {
+    // Best-effort self-heal of a wedged Chromium network service: consecutive
+    // api:fetch runs in which every attempt died instantly with the generic
+    // net::ERR_FAILED (the 2026-12-14 signature: deterministic across every
+    // upstream, only an app restart recovered) drop pooled sockets, the host
+    // resolver cache, and the HTTP auth cache, at most once per 30s and never
+    // concurrently. Risks are process-local: keep-alive sockets are rebuilt
+    // on the next request, DNS re-resolves, and cached HTTP-auth credentials
+    // are dropped (api:fetch callers pass bearer-style headers, so the impact
+    // is minimal). A stack that stays wedged after this pass still needs an
+    // app restart — this is recovery, not a fix.
+    if (apiSessionHealInFlight || Date.now() - apiSessionLastHealAtMs < 30_000) {
+      return;
+    }
+    apiSessionHealInFlight = true;
+    try {
+      const ses = session.defaultSession;
+      const actions: string[] = [];
+      if (typeof ses.closeAllConnections === 'function') {
+        await ses.closeAllConnections();
+        actions.push('closeAllConnections');
+      }
+      if (typeof ses.clearHostResolverCache === 'function') {
+        await ses.clearHostResolverCache();
+        actions.push('clearHostResolverCache');
+      }
+      if (typeof ses.clearAuthCache === 'function') {
+        await ses.clearAuthCache();
+        actions.push('clearAuthCache');
+      }
+      apiSessionLastHealAtMs = Date.now();
+      console.error('[api:fetch] session self-heal after consecutive ERR_FAILED wedge runs', info, 'actions:', actions.join(','));
+    } catch (healError) {
+      console.error('[api:fetch] session self-heal pass failed', healError);
+    } finally {
+      apiSessionHealInFlight = false;
+    }
+  };
+  const apiFetchWithRetry = createApiFetchTransportRetry((url, init) => session.defaultSession.fetch(url, init), {
+    onWedgeSuspected: (info) => {
+      void healWedgedApiSession(info);
+    },
+  });
+
   // API 代理处理程序 - 解决 CORS 问题
   registerIpcHandler('api:fetch', async (_event, options: {
     url: string;
@@ -25960,7 +26014,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
           error: 'Only http/https URLs are supported',
         };
       }
-      const response = await session.defaultSession.fetch(options.url, {
+      const response = await apiFetchWithRetry(options.url, {
         method: options.method,
         headers: options.headers,
         body: options.body,
