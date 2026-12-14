@@ -9,6 +9,7 @@ import { fetchContentWithFallback, fetchJsonWithFallbackOnMiss, isEmptyListDataP
 import { getConfiguredP2PLocalBase } from './p2pLocalEndpoint';
 import { parseProtocolPinContent } from './protocolPinContent';
 import { indexerUserAgentHeader } from './protocolPinFetch';
+import { buildIdbotsRequestHeaders } from '../libs/idbotsClientIdentity';
 import { resolveWritableSkillsRoot } from '../libs/skillRoots';
 
 // Dynamically require AdmZip to avoid crash if not installed
@@ -479,7 +480,7 @@ async function fetchCommunitySkillPins(): Promise<unknown[]> {
       try {
         response = await fetch(url, {
           signal: AbortSignal.timeout(3000),
-          headers: { 'User-Agent': indexerUserAgentHeader() },
+          headers: buildIdbotsRequestHeaders({ userAgent: indexerUserAgentHeader() }),
         });
       } catch {
         break;

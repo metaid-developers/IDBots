@@ -1,4 +1,5 @@
 import { fetchProtocolPinsFromIndexer, indexerUserAgentHeader, type ProtocolPinRecord } from '../protocolPinFetch';
+import { buildIdbotsRequestHeaders } from '../../libs/idbotsClientIdentity';
 import { looksLikeContentUrl } from '../protocolPinContent';
 import {
   METATASK_COLLECTED_PATHS,
@@ -198,7 +199,7 @@ const fetchContentBody = async (
   }
   const impl = fetchImpl ?? fetch;
   const init: RequestInit = {
-    headers: { 'User-Agent': indexerUserAgentHeader() },
+    headers: buildIdbotsRequestHeaders({ userAgent: indexerUserAgentHeader() }),
   };
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     init.signal = AbortSignal.timeout(CONTENT_FETCH_TIMEOUT_MS);
