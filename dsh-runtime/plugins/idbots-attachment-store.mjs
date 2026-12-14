@@ -32,6 +32,15 @@ import { readRequestImageFile } from '@deepseek-ai/dsh-attachment-local'
 export const name = 'idbots-attachment-store'
 
 const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+// 0.3.0-rc2: dsh-attachment-local's readRequestImageFile gained a required
+// `policy: RequestImageResizePolicy` parameter between the target and the
+// signal (its reference store derives it from Config with these exact
+// defaults — DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR / _BYTE_HEADROOM are
+// internal constants at rc2, so the mirrored values are pinned here).
+const REQUEST_IMAGE_RESIZE_POLICY = Object.freeze({
+  minShrinkFactor: 1.1,
+  byteHeadroom: 0.95,
+})
 const LIMITS = Object.freeze({
   maxImageBytes: 20 * 1024 * 1024,
   maxImagesPerMessage: 10,
@@ -198,8 +207,13 @@ export default class IdbotsAttachmentStore extends AttachmentStore {
     return { ref: canonical, data: new Uint8Array(bytes) }
   }
 
-  async readImageRequest(ref, policy, signal) {
+  // 0.3.0-rc2: the abstract readImageRequest(ref, target, signal) contract is
+  // unchanged, but the rc2 readRequestImageFile signature is
+  // (root, attachment, target, policy, signal). The rc1 four-arg call mapped
+  // the abort signal onto the new policy slot (NaN resize math) and dropped
+  // the signal. Param renamed policy→target to match the abstract's naming.
+  async readImageRequest(ref, target, signal) {
     const stored = await this.readImage(ref, signal)
-    return readRequestImageFile(this.root, stored, policy, signal)
+    return readRequestImageFile(this.root, stored, target, REQUEST_IMAGE_RESIZE_POLICY, signal)
   }
 }

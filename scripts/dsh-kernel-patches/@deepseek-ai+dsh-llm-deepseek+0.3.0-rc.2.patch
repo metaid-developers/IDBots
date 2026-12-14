@@ -1,9 +1,11 @@
---- a/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js
-+++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js
-@@ -1933,12 +1933,207 @@ function stopReason(raw) {
+--- a/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js	1985-10-26 16:15:00
++++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js	2026-12-15 02:20:43
+@@ -2062,15 +2062,210 @@
+ 		case "tool_use": return { kind: "tool-calls" };
+ 		case "max_tokens": return { kind: "max-tokens" };
  		default: return malformed(`unsupported stop reason ${String(raw)}`);
- 	}
- }
++	}
++}
 +/** Best-effort structural repair for a truncated JSON text.
 +* Conservative on purpose: scanning keeps every fully-read value, drops the
 +* single member that owns the truncation, and closes only the containers still
@@ -196,20 +198,21 @@
 +			toolName: content.name
 +		});
 +		return JSON.stringify(parsed);
-+	}
-+}
+ 	}
+ }
  /** Translate decoded SSE data into the Harness stream protocol.
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
 +* @param onToolInputRepaired - optional reporter for conservative tool-input repairs.
- * @returns blocks, one final usage value, and exactly one terminal finish.
+ * @returns blocks, then final usage and a finish chunk on completion. A refusal yields final usage before throwing `CONTENT_REFUSED`;
+ *   completed tool arguments that are not one JSON object throw `INVALID_TOOL_ARGUMENTS`.
  */
 -async function* translate(events, model) {
 +async function* translate(events, model, onToolInputRepaired) {
  	const blocks = /* @__PURE__ */ new Map();
  	const usage = {
  		inputTokens: 0,
-@@ -1992,7 +2187,7 @@ async function* translate(events, model) {
+@@ -2125,7 +2320,7 @@
  				if (chunk !== void 0) yield chunk;
  			} else {
  				block.closed = true;
@@ -218,7 +221,7 @@
  				yield {
  					type: "block-end",
  					index: block.index,
-@@ -2261,7 +2456,7 @@ var DeepSeekAdapter = class extends LlmAdapter {
+@@ -2407,7 +2602,7 @@
  				}
  				await extensions.accept();
  				if (response.body === null) throw new LlmError("DeepSeek Messages returned no response body", "EMPTY_RESPONSE");
@@ -227,7 +230,7 @@
  				return;
  			}
  		} catch (error) {
-@@ -2725,6 +2920,9 @@ function registerDeepSeekProvider(ctx, provider, dependencies) {
+@@ -2895,6 +3090,9 @@
  			unacceptedRoutes.add(route);
  			ctx.logger.warn(`llm-deepseek: route "${route}" request extension acceptance failed; contributors resend on a later request: %o`, error);
  		},
@@ -237,9 +240,9 @@
  		resolveAttachments: () => ctx.get("attachments"),
  		resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(attachments, (hostPath) => ctx.get("fs")?.processPathFromHostPath(hostPath), ref),
  		prepareExtensions: (request) => ctx.get("deepseekLlmApiExtensions")?.prepare(request) ?? Promise.resolve({
---- a/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/types/types.d.ts
-+++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/types/types.d.ts
-@@ -106,6 +106,12 @@ export interface DeepSeekAdapterOptions<Connection extends DeepSeekConnectionOpt
+--- a/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/types/types.d.ts	1985-10-26 16:15:00
++++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/types/types.d.ts	2026-12-15 02:20:32
+@@ -120,6 +120,12 @@
          model: string;
          error: unknown;
      }) => void;

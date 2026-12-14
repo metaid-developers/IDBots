@@ -108,7 +108,14 @@ test('DshKernel E2E', { skip: runtimeReady ? false : 'dsh-runtime/node_modules n
     const steerReceipt = await kernel.steer(sessionId, 'STEERED_NOW drop it')
     assert.equal(steerReceipt.steered, true)
     // Consumption is proven by the steer text reaching the next model request.
-    await waitFor(() => seen.some((r) => r.body?.messages?.some((m) => String(m.content).includes('STEERED_NOW'))), 25000, 'steer reached the model')
+    // 0.3.0-rc2 (pi-ai 1.9): user message content rides the openai wire as a
+    // block array, so the text extraction must handle both shapes.
+    const wireTextOf = (m) => typeof m?.content === 'string'
+      ? m.content
+      : Array.isArray(m?.content)
+        ? m.content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('')
+        : ''
+    await waitFor(() => seen.some((r) => r.body?.messages?.some((m) => wireTextOf(m).includes('STEERED_NOW'))), 25000, 'steer reached the model')
     await waitFor(() => turnEnds.filter((t) => t.sessionId === sessionId).length >= 2, 25000, 'steer turn completion')
 
     // ---- 3. approval round trip -------------------------------------------
@@ -159,7 +166,8 @@ test('DshKernel E2E', { skip: runtimeReady ? false : 'dsh-runtime/node_modules n
     )
     // The resumed conversation still carries earlier history to the gateway.
     const lastRequest = seen.at(-1)
-    assert.ok(lastRequest.body.messages.some((m) => m.role === 'user' && String(m.content).includes('HELLO_MOCK')), 'history survived the restart')
+    // 0.3.0-rc2 (pi-ai 1.9): resumed user history rides as block arrays.
+    assert.ok(lastRequest.body.messages.some((m) => m.role === 'user' && wireTextOf(m).includes('HELLO_MOCK')), 'history survived the restart')
 
     assert.ok(cancelledAsks.length === 0, 'no stray approval cancellations')
   } finally {

@@ -148,6 +148,14 @@ test('DSH session-type coverage', { skip: runtimeReady ? false : 'dsh-runtime/no
   runner.on('complete', (sid) => { if (sid === 'session-types') events.completes.push(sid) })
   runner.on('permissionRequest', (sid, request) => { if (sid === 'session-types') events.permissions.push(request) })
   const errors = []
+
+    // 0.3.0-rc2 (pi-ai 1.9): user message content rides the openai wire as a
+    // block array; request-body assertions must extract text from both shapes.
+    const wireTextOf = (m) => typeof m?.content === 'string'
+      ? m.content
+      : Array.isArray(m?.content)
+        ? m.content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('')
+        : ''
   runner.on('error', (sid, message) => errors.push({ sid, message }))
 
   const makeSession = (extra) => {
@@ -173,9 +181,9 @@ test('DSH session-type coverage', { skip: runtimeReady ? false : 'dsh-runtime/no
     const s1 = makeSession({ sessionType: 'a2a', model: 'mock-2' })
     assert.equal(runner.shouldRunDshKernel(s1.activeSession), true, 'a2a session with openai model routes to dsh')
     await runner.runDshSessionLocal(s1.activeSession, 'HELLO_A2A', process.cwd(), 'You are Alice.')
-    assert.ok(serverB.seen.some((r) => r.body?.messages?.some((m) => String(m.content).includes('HELLO_A2A'))),
+    assert.ok(serverB.seen.some((r) => r.body?.messages?.some((m) => wireTextOf(m).includes('HELLO_A2A'))),
       'session model override routed the turn to provider B')
-    assert.ok(!serverA.seen.some((r) => r.body?.messages?.some((m) => String(m.content).includes('HELLO_A2A'))),
+    assert.ok(!serverA.seen.some((r) => r.body?.messages?.some((m) => wireTextOf(m).includes('HELLO_A2A'))),
       'default provider A did not receive the overridden turn')
     s1.activeSession.claudeSessionId = null // reset for the next scenario
 
@@ -183,7 +191,7 @@ test('DSH session-type coverage', { skip: runtimeReady ? false : 'dsh-runtime/no
     const s2 = makeSession({ sessionType: 'group_task', metabotId: 42 }) // twin metabot with llm_id mockgw2
     serverB.seen.length = 0
     await runner.runDshSessionLocal(s2.activeSession, 'HELLO_GROUP', process.cwd(), 'You are Alice.')
-    assert.ok(serverB.seen.some((r) => r.body?.messages?.some((m) => String(m.content).includes('HELLO_GROUP'))),
+    assert.ok(serverB.seen.some((r) => r.body?.messages?.some((m) => wireTextOf(m).includes('HELLO_GROUP'))),
       `metabot llm_id routed the turn to provider B: ${JSON.stringify({ errors, session: store.getSession('session-types') })}`)
 
     // ---- 3. twin tool gating via the shared inline builder ----------------
@@ -222,7 +230,7 @@ test('DSH session-type coverage', { skip: runtimeReady ? false : 'dsh-runtime/no
     const turnB = runner.runDshSessionLocal(sB.activeSession, 'HELLO_CROSS_PROVIDER', process.cwd(), 'Persona B.')
     await turnA
     await turnB
-    assert.ok(serverB.seen.some((r) => r.body?.messages?.some((m) => String(m.content).includes('HELLO_CROSS_PROVIDER'))), 'cross-provider turn B reached provider B')
+    assert.ok(serverB.seen.some((r) => r.body?.messages?.some((m) => wireTextOf(m).includes('HELLO_CROSS_PROVIDER'))), 'cross-provider turn B reached provider B')
     const aAssistant = store.messages.filter((m) => m.sessionId === 'session-types' && m.type === 'assistant')
     assert.ok(aAssistant.length > 0, 'turn A still produced its reply despite the concurrent other-provider turn')
 

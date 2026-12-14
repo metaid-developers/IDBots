@@ -149,7 +149,7 @@ test('the web-search block is one constant proxy descriptor for every slot from 
   assert.ok(fs.existsSync(otherConfigPath), `the non-DeepSeek slot config landed at ${otherConfigPath}`)
   const otherConfigBefore = fs.readFileSync(otherConfigPath, 'utf8')
   assert.ok(otherConfigBefore.includes('@deepseek-ai/dsh-web'), 'a non-DeepSeek slot mounts the web seam from its boot #1')
-  assert.equal(webApiEntry(otherConfigBefore)?.config?.baseURL, 'http://127.0.0.1:48899/v1/tools', 'and it points at the host proxy')
+  assert.equal(webApiEntry(otherConfigBefore)?.config?.searchBaseURL, 'http://127.0.0.1:48899/v1/tools', 'and it points at the host proxy')
   assert.ok(otherConfigBefore.includes('IDBOTS_DSH_WEBSEARCH_TOKEN'), 'the token env NAME is referenced')
   assert.ok(!otherConfigBefore.includes('proxy-token-for-test') && !otherConfigBefore.includes('sk-a'), 'no token value, no provider key in the file')
 

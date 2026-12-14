@@ -240,7 +240,14 @@ test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime
       && m.metadata?.isThinking !== true
       && m.content === '权限已收紧。接下来还需要你提供编号。'), false, 'the short addendum never displaces the full answer')
     assert.equal(activeSession.finalizationAttempted, true)
-    const finalizationRequest = seen.findLast((r) => (r.body?.messages ?? []).some((m) => String(m.content ?? '').includes('The execution phase has stopped')))
+    // 0.3.0-rc2 (pi-ai 1.9): user message content rides the wire as a block
+    // array — extract text from both shapes before matching the marker.
+    const wireTextOf = (m) => typeof m?.content === 'string'
+      ? m.content
+      : Array.isArray(m?.content)
+        ? m.content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('')
+        : ''
+    const finalizationRequest = seen.findLast((r) => (r.body?.messages ?? []).some((m) => wireTextOf(m).includes('The execution phase has stopped')))
     assert.ok(finalizationRequest, 'the real runtime received the finalization continuation')
     assert.equal((finalizationRequest.body.tools ?? []).some((tool) => (tool.function?.name ?? tool.name) === 'owner_update'), false, 'host tools are physically absent during finalization')
     store.sourceChannel = null
@@ -270,12 +277,13 @@ test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime
       sleep(15000).then(() => { throw new Error('steer delivery timed out') }),
     ])
     await turn2
-    const steerRequest = seen.filter((r) => r.body?.messages?.some((m) => String(m.content).includes('STEERED_IN_RUNNER'))).at(-1)
+    const steerRequest = seen.filter((r) => r.body?.messages?.some((m) => wireTextOf(m).includes('STEERED_IN_RUNNER'))).at(-1)
     assert.ok(steerRequest, 'steer text reached the model on the follow-up request')
     // Both kernels frame the interrupt identically: the correction rides an
     // operator_steer envelope so the model treats it as superseding work.
-    const steerMessage = steerRequest.body.messages.find((m) => String(m.content).includes('STEERED_IN_RUNNER'))
-    assert.match(String(steerMessage.content), /<operator_steer>/, 'steer rides the operator_steer envelope')
+    // 0.3.0-rc2 (pi-ai 1.9): wire text extraction handles block arrays.
+    const steerMessage = steerRequest.body.messages.find((m) => wireTextOf(m).includes('STEERED_IN_RUNNER'))
+    assert.match(wireTextOf(steerMessage), /<operator_steer>/, 'steer rides the operator_steer envelope')
     // Interrupt-on-steer: the steer's cancel(keepInbox) aborted the in-flight
     // slow_tool (its result is the runtime's "tool call aborted" error, not
     // the completed {"slept":true} payload) instead of waiting out the

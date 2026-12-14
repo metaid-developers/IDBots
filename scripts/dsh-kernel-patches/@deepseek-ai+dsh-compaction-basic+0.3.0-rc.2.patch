@@ -1,25 +1,26 @@
-index 613b975a0..88c481f5d 100644
---- a/dsh-runtime/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js
-+++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js
-@@ -1,6 +1,6 @@
+--- a/dsh-runtime/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js	1985-10-26 16:15:00
++++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js	2026-12-15 02:17:49
+@@ -1,7 +1,7 @@
+ import { Service } from "@deepseek-ai/cordis";
  import z from "@deepseek-ai/schemastery";
- import { CompactionEngine, CompactionId, ManualCompactionError, compactCheckpointSource, toolPairingBalancedAfter, toolPairingBalancedBefore } from "@deepseek-ai/dsh-compaction";
+ import { CompactionEngine, ManualCompactionError, compactCheckpointSource, toolPairingBalancedAfter, toolPairingBalancedBefore } from "@deepseek-ai/dsh-compaction";
 -import { BlockAssembler, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, contentHasImage, createUserMessage, errorChain } from "@deepseek-ai/dsh-llm";
 +import { BlockAssembler, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, contentHasImage, createUserMessage, errorChain, isContextWindowExceededError } from "@deepseek-ai/dsh-llm";
  import { assertNever, deepFreeze } from "@deepseek-ai/dsh-util-values";
+ import { z as z$1 } from "zod";
  import { randomUUID } from "node:crypto";
- import { isDeepStrictEqual } from "node:util";
-@@ -432,6 +432,70 @@ function selectCompactableRange(session, measurement, retainTokens) {
+@@ -436,7 +436,71 @@
+ 		end: surfaceNodes[keepFromIdx - 1]
  	};
  }
- /**
++/**
 +* IDBots patch (overflow-shrink): bound on the context-overflow shrink ladder.
 +* Each rung halves the compacted region, so four rungs reach 1/16 of the
 +* region that overflowed before the original request error is preserved.
 +*/
 +const OVERFLOW_SHRINK_MAX_ATTEMPTS = 4;
 +const BODY_LIMIT_SUMMARY_ERROR_RE = /\b413\b|request[ _-](entity[ _-])?too[ _-]large/i;
-+/**
+ /**
 +* IDBots patch (overflow-shrink): whether a failed summarization was itself
 +* rejected for exceeding the route's context window or transport body cap — the
 +* adapter's `CONTEXT_WINDOW_EXCEEDED` code anywhere on the cause chain, provider
@@ -80,15 +81,15 @@ index 613b975a0..88c481f5d 100644
  * Run the single compaction transaction over one selected positional span.
  * Selection and validation are read-only. Idle/log validation and
  * `compaction/start` are synchronously adjacent, so the durable opening marker is
-@@ -821,6 +885,7 @@ var BasicCompactionEngine = class extends CompactionEngine {
+@@ -854,6 +918,7 @@
  	warnedPressureConfigTargets = /* @__PURE__ */ new Set();
  	overflowRetries = /* @__PURE__ */ new WeakMap();
  	overflowAgents = /* @__PURE__ */ new WeakMap();
 +	fallbackSummaryTarget = /* @__PURE__ */ new WeakMap();
+ 	/** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
+ 	answeredRoute;
  	constructor(ctx, config = {}) {
- 		super(ctx);
- 		this.config = resolveConfig(config);
-@@ -877,7 +942,8 @@ var BasicCompactionEngine = class extends CompactionEngine {
+@@ -913,7 +978,8 @@
  			if (agent !== void 0) this.overflowRetries.delete(agent);
  		});
  		ctx.on("agent/request-error", async ({ agent, failure, signal }, next) => {
@@ -98,10 +99,10 @@ index 613b975a0..88c481f5d 100644
  			this.overflowAgents.set(agent.session, agent);
  			const target = routedTarget(agent.session);
  			if (target === void 0) return next();
-@@ -916,7 +982,13 @@ var BasicCompactionEngine = class extends CompactionEngine {
+@@ -955,7 +1021,13 @@
  	*/
  	async summarize(input, agent, signal) {
- 		const target = conversationTarget(agent);
+ 		const target = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session));
 -		const config = target === void 0 ? this.config : resolveTargetPolicy(this.config, target);
 +		const baseConfig = target === void 0 ? this.config : resolveTargetPolicy(this.config, target);
 +		const overrideTarget = this.fallbackSummaryTarget.get(agent);
@@ -110,10 +111,10 @@ index 613b975a0..88c481f5d 100644
 +			summarizationProvider: overrideTarget.provider,
 +			summarizationModel: overrideTarget.model
 +		};
- 		return summarizeWithLlm(this.ctx, config, input, agent, signal);
+ 		return summarizeWithLlm(this.ctx, config, input, agent, target, signal);
  	}
  	/**
-@@ -936,10 +1008,35 @@ var BasicCompactionEngine = class extends CompactionEngine {
+@@ -975,10 +1047,35 @@
  			case "pressure": return this.compactPressure(agent, header, signal, false);
  			case "context-overflow": {
  				this.ctx.get("toolResultPruner")?.pruneSession(agent.session);
@@ -153,7 +154,7 @@ index 613b975a0..88c481f5d 100644
  			}
  			/* v8 ignore next -- closed-union exhaustiveness guard */
  			default: assertNever(trigger, "compaction trigger");
-@@ -963,18 +1060,65 @@ var BasicCompactionEngine = class extends CompactionEngine {
+@@ -1002,18 +1099,65 @@
  			measurement = meter.measure(agent.session, header);
  		}
  		if (measurement.totalTokens < spec.thresholdTokens) return null;
@@ -215,17 +216,17 @@ index 613b975a0..88c481f5d 100644
  			measurement = meter.measure(agent.session, header);
  			if (measurement.totalTokens < spec.thresholdTokens) return result;
 +			if (retainTokens > 0) retainTokens = shrinkRetain(retainTokens, attempt + 1 >= maxAttempts);
-+		}
+ 		}
+-		throw new Error(`compaction still above threshold after ${spec.compactionRetries + 1} compaction attempts (${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`);
 +		if (result !== null) {
 +			this.ctx.logger.warn(`compaction reduced history to ${measurement.totalTokens} estimated tokens (threshold ${spec.thresholdTokens}); proceeding with best-effort reduction`);
 +			return result;
- 		}
--		throw new Error(`compaction still above threshold after ${spec.compactionRetries + 1} compaction attempts (${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`);
++		}
 +		throw new Error(`compaction still above threshold after ${maxAttempts + 1} compaction attempts (${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`);
  	}
  	/**
  	* Compact one inclusive positional range from the agent-owned surface using
-@@ -1041,4 +1185,4 @@ var BasicCompactionEngine = class extends CompactionEngine {
+@@ -1080,4 +1224,4 @@
  	}
  };
  //#endregion

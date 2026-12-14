@@ -58,6 +58,11 @@
 // races the turn's AbortSignal against our answer and discards late replies.
 
 import { isAbsolute, resolve } from 'node:path'
+// 0.3.0-rc2: vendored cordis moved to 4.2, which replaced the `ctx.root`
+// string-key property with the symbol-keyed `ctx[Context.root]` (the plain
+// `root` key was removed from the Context interface). apply() reads the root
+// fiber through it, so import Context here.
+import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { HarnessSdkJsonRpcServer } from '@deepseek-ai/dsh-sdk-jsonrpc-server'
@@ -420,7 +425,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       else {
         const agent = this.idbotsAgents.get(id)
         this.idbotsBindRoute(agent, { provider, model, maxTokens, reasoningEffort })
-        this.idbotsBindWorkspace(agent, cwd)
+        await this.idbotsBindWorkspace(agent, cwd)
         return { ensured: true, resumed: false }
       }
     }
@@ -458,7 +463,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
               continue
             }
             this.idbotsBindRoute(live, { provider, model, maxTokens, reasoningEffort })
-            this.idbotsBindWorkspace(live, cwd)
+            await this.idbotsBindWorkspace(live, cwd)
             return { ensured: true, resumed: false }
           }
           if (attempt < IDBOTS_ENSURE_OWNED_RETRY_DELAYS_MS.length) {
@@ -486,7 +491,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     this.idbotsRegisterHostTools(hostParams.hostTools, handle.agent?.ctx)
     if (hasHostToolSurface) this.idbotsHostToolSurfaces.set(id, hostToolSignature)
     this.idbotsBindRoute(handle.agent, { provider, model, maxTokens, reasoningEffort })
-    this.idbotsBindWorkspace(handle.agent, cwd)
+    await this.idbotsBindWorkspace(handle.agent, cwd)
     // Register with the stock server's bookkeeping (private at the type level,
     // present at runtime) so its lazy session/prompt create reuses this agent
     // instead of colliding on the registry id.
@@ -527,20 +532,39 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
   }
 
   /**
-   * Point bash/fs at this session's cowork workspace. dsh-tool-bash and
-   * dsh-tool-fs resolve relative paths from session.header.cwd; the
-   * composition plugin cwd is only a fallback for non-agent calls and is
-   * pinned once so Twin/Worker cwd churn does not restart the shared
-   * runtime. The SessionHeader object is deep-frozen at create/resume, so
-   * a later ensure replaces the header object (every ensure reapplies,
-   * including resume-after-restart of pre-fix sessions that stored
-   * sessionRoot as cwd).
+   * Point bash/fs at this session's cowork workspace. 0.3.0-rc2: the rc1-era
+   * `agent.session.header = Object.freeze({...})` replacement is gone — rc2
+   * exposes `Session.header` read-only (the session-data implementation serves
+   * it from a getter over immutable Session data), so a strict-mode assignment
+   * throws TypeError. The sanctioned rc2 seam is the dsh-working-directory
+   * service: `set(agent, path)` is serialized per session, validates the
+   * directory, commits durably as a `workspace-root/change` session event
+   * (replayed on resume), and injects a change notice. dsh-tool-bash and
+   * dsh-tool-fs both resolve relative paths through
+   * `ctx.workingDirectory.ensure(agent)` at rc2, so this one call covers both.
+   * The durable creation header keeps its cwd via session/ensure's
+   * agents.create meta.cwd (unchanged); ensure()'s recovery path reads it.
+   * Failures are warned, never thrown — a missing/unmounted directory must
+   * not fail the ensure (same contract as the rc1 replace, which only failed
+   * when the composition lacked the header). Awaited by every session/ensure
+   * call site so the first model request cannot race the commit ahead of the
+   * first bash/fs call.
    */
-  idbotsBindWorkspace(agent, cwd) {
+  async idbotsBindWorkspace(agent, cwd) {
     const resolved = this.idbotsResolvedCwd(cwd)
-    if (!agent?.session || resolved === undefined) return
-    if (agent.session.header?.cwd === resolved) return
-    agent.session.header = Object.freeze({ ...agent.session.header, cwd: resolved })
+    if (!agent || resolved === undefined) return
+    // Unchanged fast path: skip the async service hop when already bound.
+    if (agent.session?.header?.cwd === resolved) return
+    const workingDirectory = this.ctx.get('workingDirectory')
+    if (workingDirectory === undefined) {
+      this.ctx.logger.warn('idbots-sdk-server: working-directory service not mounted; workspace binding skipped')
+      return
+    }
+    try {
+      await workingDirectory.set(agent, resolved)
+    } catch (error) {
+      this.ctx.logger.warn(`idbots-sdk-server: workspace bind failed for ${String(agent?.id ?? '')}: ${String(error?.message ?? error)}`)
+    }
   }
 
   /**
@@ -1252,7 +1276,9 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
 }
 
 export function apply(ctx, config = {}) {
-  const rootFiber = ctx.root.fiber
+  // 0.3.0-rc2 (cordis 4.2): `ctx.root` became the symbol-keyed ctx[Context.root];
+  // the string-key property was removed from the Context interface.
+  const rootFiber = ctx[Context.root].fiber
   const input = config.input ?? process.stdin
   const output = config.output ?? process.stdout
   const exit = config.exit ?? ((code) => { process.exit(code) })

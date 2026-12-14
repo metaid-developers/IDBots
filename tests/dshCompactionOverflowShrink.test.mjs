@@ -63,6 +63,12 @@ if (!runtimeReady) {
           measure: () => ({ nodes, totalTokens }),
           estimateMessage: () => 0,
         },
+        // 0.3.0-rc2: BasicCompactionEngine registers the answeredRoute
+        // projection at construction and summarize() awaits its handle, so the
+        // fake ctx needs a sessionProjections stub (the rc1 fake ctx had none).
+        sessionProjections: {
+          register: () => Promise.resolve({ stateOf: () => null }),
+        },
         get: () => undefined,
       }
       return { ctx, warnings }
@@ -252,6 +258,10 @@ if (!runtimeReady) {
             totalTokens: liveNodes.reduce((sum, n) => sum + n.tokens, 0) + 20_000,
           }),
           estimateMessage: () => 0,
+        },
+        // 0.3.0-rc2: same answeredRoute registration as the first fake ctx.
+        sessionProjections: {
+          register: () => Promise.resolve({ stateOf: () => null }),
         },
         get: () => undefined,
       }

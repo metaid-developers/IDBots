@@ -103,10 +103,26 @@ export function startMockServer(port = 48787) {
         '<system-reminder>\nThis complete workspace instruction baseline',
         '<system-reminder>\nWorkspace instructions were omitted',
       ]
+      // 0.3.0-rc2 (pi-ai 1.9): the runtime sends user message content as a
+      // structured block array on the openai-completions wire (string content
+      // remains legal for callers that pass strings). Extract the text from
+      // either shape so the fixture's marker-based routing keeps working.
+      const contentTextOf = (m) => typeof m?.content === 'string'
+        ? m.content
+        : Array.isArray(m?.content)
+          ? m.content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('')
+          : ''
+      // 0.3.0-rc2: injected runtime context (workspace instructions, the
+      // dsh-time-context clock reading, context descriptions) all ride as
+      // user-role <system-reminder> block-array messages — filter every one
+      // of them before picking the marker message, not just the old prefix
+      // list (new reminder kinds appeared at rc2 and would otherwise win the
+      // lastUserText vote and drop every tool-call marker).
       const isRealUserMessage = (m) => m.role === 'user'
-        && !INJECTED_USER_PREFIXES.some((prefix) => String(m.content).startsWith(prefix))
+        && !contentTextOf(m).startsWith('<system-reminder>')
+        && !INJECTED_USER_PREFIXES.some((prefix) => contentTextOf(m).startsWith(prefix))
       const lastUser = [...(parsed.messages ?? [])].reverse().find(isRealUserMessage)
-      const lastUserText = typeof lastUser?.content === 'string' ? lastUser.content : ''
+      const lastUserText = contentTextOf(lastUser)
       // A tool result rides as role 'tool'; only the FIRST request of a
       // CALL_BIG_TOOL turn asks for the tool — afterwards answer in plain text
       // so the turn terminates.

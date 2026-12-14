@@ -12,6 +12,7 @@
 import path from 'node:path'
 import { installWin32SpawnShim } from './lib/win32-spawn-shim.mjs'
 import { installPortableModuleLoader } from './lib/portable-module-loader.mjs'
+import { Context } from '@deepseek-ai/cordis'
 import { boot } from '@deepseek-ai/dsh-app-boot'
 
 installWin32SpawnShim()
@@ -52,7 +53,8 @@ const exitOnParentGone = () => {
   clearInterval(keepalive)
   const backstop = setTimeout(() => process.exit(0), 10_000)
   backstop.unref()
-  Promise.resolve(ctx.root.fiber.dispose()).finally(() => process.exit(0))
+  // 0.3.0-rc2 (cordis 4.2): `ctx.root` became the symbol-keyed ctx[Context.root].
+  Promise.resolve(ctx[Context.root].fiber.dispose()).finally(() => process.exit(0))
 }
 for (const event of ['end', 'close', 'error']) {
   process.stdin.on(event, exitOnParentGone)

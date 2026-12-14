@@ -591,13 +591,24 @@ export function generateRuntimeConfig(input) {
     : 2048
 
   return [
-    { id: 'sessions', name: '@deepseek-ai/dsh-session' },
+    // 0.3.0-rc2: dsh-session became a type-only library ("no composition row",
+    // per its rc2 README); ctx.sessions is provided by dsh-session-store, with
+    // the durable backend still layered below by the persistence entry.
+    { id: 'sessions', name: '@deepseek-ai/dsh-session-store' },
+    // 0.3.0-rc2: ctx.sessionData (SessionData create/open/fork over the persistence
+    // backend) is provided by dsh-session-data-persisted — the upstream "shipped
+    // base and SDK bundles" row. Without it every session plugin stalls waiting
+    // for sessionData and boot fails with StartupError (isolated-boot finding).
+    { id: 'session-data', name: '@deepseek-ai/dsh-session-data-persisted' },
     { id: 'tools', name: '@deepseek-ai/dsh-tools' },
     // 0.2.2 split tool execution into Agent-scoped executor plugins; the
     // registry alone no longer executes batches ("The selected tool executor
     // is unavailable"). The native executor has no config fields; an unscoped
     // contribution is the deployment default for every agent scope.
-    { id: 'tool-executor', name: '@deepseek-ai/dsh-tool-executor-native' },
+    // 0.3.0-rc2: renamed upstream to dsh-tool-registry-native (npm line
+    // 0.2.3-alpha.3+; dsh-tool-executor-native has no rc2 release and nothing
+    // in the rc2 closure depends on it). Same plugin role, no config fields.
+    { id: 'tool-registry', name: '@deepseek-ai/dsh-tool-registry-native' },
     { id: 'llm', name: '@deepseek-ai/dsh-llm' },
     {
       id: 'system-prompt',
@@ -777,6 +788,11 @@ export function generateRuntimeConfig(input) {
     // never built-in server tools. The API key never enters this file: it
     // rides the child env under apiKeyEnv.
     ...(input.webSearch ? [
+      // 0.3.0-rc2: the Search/Fetch API plugins wait for ctx.deepseekAuth (the
+      // new credential layer that orders api-key/account candidates). IDBots
+      // rides launch-env keys only, so the default (api-key via DEEPSEEK_API_KEY
+      // or the entry's apiKeyEnv) resolves without any account service.
+      { id: 'deepseek-auth', name: '@deepseek-ai/dsh-deepseek-auth' },
       {
         id: 'web',
         name: '@deepseek-ai/dsh-web',
@@ -785,10 +801,17 @@ export function generateRuntimeConfig(input) {
       {
         id: 'web-deepseek-api',
         name: '@deepseek-ai/dsh-web-deepseek-api',
+        // 0.3.0-rc2 renamed the per-API overrides: rc1 baseURL/apiKeyEnv were
+        // split into search*/fetch* pairs (plus searchBilling/fetchBilling,
+        // whose 'auto' defers to an explicit pair). The rc1 keys are silently
+        // IGNORED at rc2 - without this rename the Search API falls back to
+        // the official endpoint and the host proxy never sees the request
+        // (isolated-boot finding).
         config: {
-          apiKeyEnv: input.webSearch.apiKeyEnv,
+          searchApiKeyEnv: input.webSearch.apiKeyEnv,
+          fetchApiKeyEnv: input.webSearch.apiKeyEnv,
           ...(deepSeekWebToolsBaseURL(input.webSearch.baseURL) !== undefined
-            ? { baseURL: deepSeekWebToolsBaseURL(input.webSearch.baseURL) }
+            ? { searchBaseURL: deepSeekWebToolsBaseURL(input.webSearch.baseURL), fetchBaseURL: deepSeekWebToolsBaseURL(input.webSearch.baseURL) }
             : {}),
         },
       },
