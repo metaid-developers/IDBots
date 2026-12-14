@@ -70,19 +70,92 @@ record('generator: native DeepSeek route rides dsh-llm-deepseek (never pi-ai)',
   && nativeEntry.config.models[0].systemPromptUpdate === 'in-history'
   && nativeEntry.config.models[0].toolUpdate === 'addition-only'
   && piEntry.config.providers.opencode.models[0].maxTokens === 8192)
-const visionNative = generateRuntimeConfig({
-  sessionRoot: '/tmp/x',
-  providers: [{
-    key: 'deepseek', native: true, apiFormat: 'openai', baseUrl: 'https://api.deepseek.com',
-    apiKeyEnv: 'K4',
-    models: [{ id: 'deepseek-v4-flash-vision-exp', contextWindow: 1_000_000, input: ['text', 'image'] }],
-  }],
-}).find((e) => e.name === '@deepseek-ai/dsh-llm-deepseek-api-key')
+const visionProvider = {
+  key: 'deepseek', native: true, apiFormat: 'openai', baseUrl: 'https://api.deepseek.com',
+  apiKeyEnv: 'K4',
+  models: [{ id: 'deepseek-v4-flash-vision-exp', contextWindow: 1_000_000, input: ['text', 'image'] }],
+}
+const visionUnit = generateRuntimeConfig({ sessionRoot: '/tmp/x', providers: [visionProvider] })
+const visionNative = visionUnit.find((e) => e.name === '@deepseek-ai/dsh-llm-deepseek-api-key')
 record('generator: native vision catalog emits inputModalities + image budgets',
   Array.isArray(visionNative?.config?.models?.[0]?.inputModalities)
   && visionNative.config.models[0].inputModalities.includes('image')
   && visionNative.config.models[0].imagePixelBudget === 640000
-  && visionNative.config.models[0].imageMaxBytes === 1048576)
+  // 0.3.0-rc.2 renamed the encoded-byte catalog field: imageTargetBytes is the
+  // only accepted spelling (imageMaxBytes is hard-rejected — see below).
+  && visionNative.config.models[0].imageTargetBytes === 1048576
+  && visionNative.config.models[0].imageMaxBytes === undefined)
+
+// 0.3.0-rc.2 boot contract: dsh-llm-deepseek hard-rejects the 0.1.1
+// `imageMaxBytes` spelling when catalog models resolve on the connect path
+// (resolveAdapterOptions → resolveModels) and only accepts `imageTargetBytes`
+// (positive safe integer ≤ 32 MiB). The generated vision catalog must
+// therefore pass the REAL rc.2 package this runtime ships — the same
+// validation a native connect performs (schema keeps unknown keys, then
+// resolveModels rejects the old key). `Config(...)` returns a Volatile cell;
+// `.models.get()` is the validated array.
+const { Config: deepSeekCatalogConfig, resolveAdapterOptions: resolveDeepSeekAdapterOptions } = await import('@deepseek-ai/dsh-llm-deepseek')
+const deepSeekBootValidate = (models) => resolveDeepSeekAdapterOptions({ models: deepSeekCatalogConfig({ models }).models.get() })
+let visionBootError = null
+try {
+  deepSeekBootValidate(visionNative.config.models)
+} catch (error) {
+  visionBootError = error
+}
+record('generator: native vision catalog boots clean under rc.2 resolveAdapterOptions (real package)',
+  visionBootError === null,
+  visionBootError?.message ?? '')
+// Negative control pins the migration contract: the 0.2.2-era spelling must
+// still throw, so a silent acceptance here would mean rc.2 started tolerating
+// imageMaxBytes again and the legacy-profile migration below lost its teeth.
+let staleCatalogError = null
+try {
+  deepSeekBootValidate([{ ...visionNative.config.models[0], imageMaxBytes: 1048576 }])
+} catch (error) {
+  staleCatalogError = error
+}
+record('rc.2 still hard-rejects imageMaxBytes at catalog resolution (migration contract pinned)',
+  staleCatalogError !== null
+  && String(staleCatalogError.message).includes('replace model imageMaxBytes with imageTargetBytes'),
+  staleCatalogError?.message ?? '')
+
+// Legacy-profile migration: the composition file on disk is ALWAYS regenerated
+// at boot (dshKernel.bootRuntime writes generateRuntimeConfig output over it
+// before spawning bin.mjs), so a 0.2.2-era cordis.runtime.*.json carrying
+// imageMaxBytes is migrated by the boot path itself — no separate reader
+// exists. Pin that contract: write a stale composition shaped like the App
+// Support leftover (old key inside the native entry), run the boot-path
+// regeneration over the same provider input, rewrite the file, and verify the
+// on-disk result no longer carries the old key and boots clean under rc.2.
+const legacyMigrationRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-m3-legacy-'))
+try {
+  const legacyConfigPath = path.join(legacyMigrationRoot, 'cordis.runtime.deepseek-official.auto-bc.json')
+  const staleComposition = JSON.parse(JSON.stringify(visionUnit))
+  for (const model of staleComposition.find((e) => e.name === '@deepseek-ai/dsh-llm-deepseek-api-key').config.models) {
+    if (model.imageTargetBytes !== undefined) {
+      model.imageMaxBytes = model.imageTargetBytes
+      delete model.imageTargetBytes
+    }
+  }
+  fs.writeFileSync(legacyConfigPath, JSON.stringify(staleComposition, null, 2), 'utf8')
+  const regeneratedComposition = generateRuntimeConfig({ sessionRoot: legacyMigrationRoot, providers: [visionProvider] })
+  fs.writeFileSync(legacyConfigPath, JSON.stringify(regeneratedComposition, null, 2), 'utf8')
+  const migratedOnDisk = JSON.parse(fs.readFileSync(legacyConfigPath, 'utf8'))
+  const migratedNative = migratedOnDisk.find((e) => e.name === '@deepseek-ai/dsh-llm-deepseek-api-key')
+  let migratedBootError = null
+  try {
+    deepSeekBootValidate(migratedNative.config.models)
+  } catch (error) {
+    migratedBootError = error
+  }
+  record('boot-path regeneration migrates the legacy imageMaxBytes profile onto a rc.2-bootable composition',
+    !JSON.stringify(migratedOnDisk).includes('"imageMaxBytes"')
+    && migratedNative.config.models[0].imageTargetBytes === 1048576
+    && migratedBootError === null,
+    migratedBootError?.message ?? '')
+} finally {
+  fs.rmSync(legacyMigrationRoot, { recursive: true, force: true })
+}
 // 0.1.7 Messages-API migration: every historical chat-completions-era base
 // URL shape collapses onto the `<origin>/anthropic` Messages root; an empty
 // base URL omits the key so the adapter default applies.

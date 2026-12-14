@@ -107,7 +107,7 @@ test('native vision catalog emits inputModalities and request-image budgets', ()
     toolUpdate: 'addition-only',
     inputModalities: ['text', 'image'],
     imagePixelBudget: 640_000,
-    imageMaxBytes: 1_048_576,
+    imageTargetBytes: 1_048_576,
   })
   assert.equal(
     config.some((e) => e.name === '@deepseek-ai/dsh-authorization'),

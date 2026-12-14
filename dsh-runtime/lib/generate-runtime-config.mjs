@@ -167,9 +167,14 @@ const deepSeekWebToolsBaseURL = (messagesBaseURL) => {
 /** Official adapter request-image budgets. These are IDBots-pinned caps
  *  (carried since 0.1.1), deliberately tighter than the 0.1.7 adapter
  *  defaults (V4.1 token grid ≈1302² / 2 MiB): kept per the 2026-09-24
- *  upgrade review to hold request-image cost stable across the bump. */
+ *  upgrade review to hold request-image cost stable across the bump.
+ *  0.3.0-rc.2 renamed the encoded-byte catalog field to `imageTargetBytes`
+ *  (dsh-llm-deepseek hard-rejects `imageMaxBytes` at catalog resolution:
+ *  "replace model imageMaxBytes with imageTargetBytes for the encoded-byte
+ *  target") and capped it at 32 MiB — the value is unchanged, the key is
+ *  the rc.2 spelling. */
 const NATIVE_DEEPSEEK_IMAGE_PIXEL_BUDGET = 640_000
-const NATIVE_DEEPSEEK_IMAGE_MAX_BYTES = 1_048_576
+const NATIVE_DEEPSEEK_IMAGE_TARGET_BYTES = 1_048_576
 
 /** Outage-tuned LLM retry policy shared by every route. The upstream defaults
  *  (5 retries, 500ms→10s backoff ≈ 46s total) and the earlier pi-ai override
@@ -398,10 +403,12 @@ const nativeDeepSeekEntry = (provider) => ({
       // omitting the tool from declarations, which the endpoint accepts.
       toolUpdate: 'addition-only',
       // 0.1.1 rejects image blocks unless the catalog entry lists `image`.
+      // 0.3.0-rc.2 hard-rejects the 0.1.1 `imageMaxBytes` spelling at catalog
+      // resolution — the encoded-byte target must ride `imageTargetBytes`.
       ...(modelDeclaresImageInput(model) ? {
         inputModalities: model.input,
         imagePixelBudget: NATIVE_DEEPSEEK_IMAGE_PIXEL_BUDGET,
-        imageMaxBytes: NATIVE_DEEPSEEK_IMAGE_MAX_BYTES,
+        imageTargetBytes: NATIVE_DEEPSEEK_IMAGE_TARGET_BYTES,
       } : {}),
     })),
   },
