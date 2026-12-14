@@ -288,3 +288,26 @@ test('review round-4 sweep: every converted chokepoint routes through llmSafeTex
     assert.match(source, pattern, `${file} keeps an unswept raw truncation`)
   }
 })
+
+test('isNativeDeepSeekChatRoute: the adapter route key rides the host gate on any apiFormat spelling', () => {
+  const { isNativeDeepSeekChatRoute } = loadModules().coworkDshTurn
+  // The 'deepseek-official' key is providerRouteOf's native mount: the
+  // first-party adapter owns the wire, so the settings row's apiFormat
+  // spelling never disqualifies it — only the host does. (rc.2-era
+  // re-derivation: the pre-existing `apiFormat !== 'anthropic'` guard left
+  // the official profile's effort ladder unridden — effortRidesRoute fell
+  // through to dshModelReasoningDeclaration, which returns null on the
+  // anthropic spelling.)
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek-official', baseUrl: 'https://api.deepseek.com', apiFormat: 'anthropic' }), true)
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek-official', baseUrl: 'https://api.deepseek.com/anthropic', apiFormat: 'anthropic' }), true)
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek-official', baseUrl: 'https://api.deepseek.com/v1', apiFormat: 'openai' }), true)
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek-official', baseUrl: undefined, apiFormat: 'anthropic' }), false)
+  // Custom base URL under the adapter key is still NOT native (same failure
+  // mode as the 'deepseek' key: the Messages dialect hits a foreign relay).
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek-official', baseUrl: 'https://relay.example.com/anthropic', apiFormat: 'anthropic' }), false)
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek-official', baseUrl: '', apiFormat: 'anthropic' }), false)
+  // The Settings 'deepseek' key keeps its historical conditions unchanged:
+  // anthropic-format rows stay on the generic pi-ai anthropic route.
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/anthropic', apiFormat: 'anthropic' }), false)
+  assert.equal(isNativeDeepSeekChatRoute({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiFormat: 'openai' }), true)
+})

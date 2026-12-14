@@ -17,6 +17,7 @@ const {
   createDshWebToolsProxy,
   resolveDeepSeekWebToolsUpstream,
   deepSeekWebToolsRoot,
+  deepSeekAnthropicRoot,
   relayWebToolsBase,
 } = require('../dist-electron/main/services/dshWebToolsProxy.js')
 
@@ -87,7 +88,13 @@ test('resolveDeepSeekWebToolsUpstream picks the enabled official DeepSeek entry 
       zhipu: { enabled: true, apiKey: 'sk-z', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
       deepseek: { enabled: true, apiKey: 'sk-ds', baseUrl: 'https://api.deepseek.com/v1' },
     }, isOfficial),
-    { label: 'deepseek', apiKey: 'sk-ds', baseURL: 'https://api.deepseek.com/v1/tools' },
+    {
+      label: 'deepseek', apiKey: 'sk-ds',
+      baseURL: 'https://api.deepseek.com/v1/tools',
+      // 1215 free-track switch: the messages root rides alongside so the
+      // server-tool search turn has a target on this upstream.
+      anthropicBaseURL: 'https://api.deepseek.com/anthropic/v1',
+    },
   )
   assert.equal(resolveDeepSeekWebToolsUpstream({ deepseek: { enabled: false, apiKey: 'sk-ds', baseUrl: 'https://api.deepseek.com' } }, isOfficial), null)
   assert.equal(resolveDeepSeekWebToolsUpstream({ deepseek: { enabled: true, apiKey: '', baseUrl: 'https://api.deepseek.com' } }, isOfficial), null)
@@ -107,8 +114,80 @@ test('proxy: healthz, auth gate, unsupported route', async (t) => {
   assert.equal(health.status, 200)
   assert.equal((await callProxy(proxy, 'search', { query: 'x' }, null)).status, 401, 'missing bearer is refused')
   assert.equal((await callProxy(proxy, 'search', { query: 'x' }, 'not-the-token')).status, 401, 'wrong bearer is refused')
-  const legacy = await fetch(`${proxy.baseURL}/messages`, { method: 'POST', headers: { authorization: `Bearer ${proxy.token}` }, body: '{}' })
-  assert.equal(legacy.status, 501, 'the legacy Messages-turn path is not served')
+  // Since the 1215 free-track switch `/anthropic/v1/messages` IS served (the
+  // server-tool search turn) — with no DeepSeek upstream it 503s instead of
+  // falling back to the relay, which has no Messages server-tool endpoint.
+  const messages = await fetch(`${proxy.baseURL}/messages`, { method: 'POST', headers: { authorization: `Bearer ${proxy.token}` }, body: '{}' })
+  assert.equal(messages.status, 503, 'messages route with no DeepSeek upstream degrades loudly')
+  assert.match((await messages.json()).error.message, /server-tool web search is unavailable/)
+  // Genuinely unsupported routes still 501: wrong method on the messages
+  // path, and unknown paths.
+  const getMessages = await fetch(`${proxy.baseURL}/messages`, { headers: { authorization: `Bearer ${proxy.token}` } })
+  assert.equal(getMessages.status, 501)
+  const unknown = await fetch(`${origin}/v1/tools/other`, { method: 'POST', headers: { authorization: `Bearer ${proxy.token}` }, body: '{}' })
+  assert.equal(unknown.status, 501)
+})
+
+test('proxy: messages route forwards to the official Anthropic root, relay never consulted', async (t) => {
+  const deepseek = await startUpstream()
+  const relay = await startUpstream()
+  t.after(async () => { await deepseek.close(); await relay.close() })
+  // The official-format server-tool response: server_tool_use usage counting
+  // + a web_search_tool_result block (dsh-web-search-deepseek parses the
+  // blocks and would throw WEB_PROVIDER_ERROR on zero result blocks).
+  const serverToolResponse = {
+    id: 'msg_server_tool',
+    type: 'message',
+    role: 'assistant',
+    content: [
+      { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [{ type: 'web_search_result', title: 'T', url: 'https://example.org', encrypted_index: 'idx' }] },
+      { type: 'text', text: 'done' },
+    ],
+    usage: { input_tokens: 10, output_tokens: 5, server_tool_use: { web_search_requests: 1 } },
+  }
+  deepseek.script.push({ status: 200, body: serverToolResponse })
+  const proxy = await createDshWebToolsProxy({
+    resolveDeepSeekUpstream: () => ({
+      label: 'deepseek', baseURL: deepseek.toolsBase, apiKey: 'sk-user',
+      anthropicBaseURL: deepseek.toolsBase.replace(/\/v1\/tools$/, '/anthropic/v1'),
+    }),
+    resolveRelayUpstream: async () => ({ label: 'idbots-free', baseURL: relay.toolsBase, apiKey: 'mrk_relay' }),
+    log: () => undefined,
+  })
+  t.after(() => proxy.stop())
+
+  const response = await fetch(`${proxy.baseURL}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${proxy.token}`, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: 'deepseek-flash', tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 1 }] }),
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), serverToolResponse, 'the upstream body passes through untouched')
+  // The auxiliary turn went to the deepseek upstream's Anthropic root only.
+  assert.equal(deepseek.seen.length, 1)
+  assert.equal(deepseek.seen[0].url, '/anthropic/v1/messages')
+  assert.equal(deepseek.seen[0].auth, 'Bearer sk-user', 'the user key replaces the loopback token')
+  assert.equal(deepseek.seen[0].body?.tools?.[0]?.type, 'web_search_20250305', 'the server-tool declaration rides the body')
+  assert.equal(relay.seen.length, 0, 'the relay is never a messages candidate')
+})
+
+test('proxy: messages route without a configured DeepSeek key 503s even when the relay is up', async (t) => {
+  const relay = await startUpstream()
+  t.after(async () => { await relay.close() })
+  const proxy = await createDshWebToolsProxy({
+    resolveDeepSeekUpstream: () => null,
+    resolveRelayUpstream: async () => ({ label: 'idbots-free', baseURL: relay.toolsBase, apiKey: 'mrk_relay' }),
+    log: () => undefined,
+  })
+  t.after(() => proxy.stop())
+  const response = await fetch(`${proxy.baseURL}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${proxy.token}` },
+    body: '{}',
+  })
+  assert.equal(response.status, 503)
+  assert.match((await response.json()).error.message, /needs the user's own DeepSeek key/)
+  assert.equal(relay.seen.length, 0, 'no relay traffic on the messages route')
 })
 
 test('proxy: the user\'s DeepSeek key serves first and the relay is never consulted', async (t) => {

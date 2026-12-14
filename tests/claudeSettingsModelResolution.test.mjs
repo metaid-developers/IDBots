@@ -490,3 +490,143 @@ test('setPersistedCoworkPreference refuses to write when app_config is unreadabl
     setStoreGetter(() => null);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 官方链路默认化 (owner ruling 2026-12-15「全开」, re-verified on kernel
+// 0.3.0-rc.2): DeepSeek flash-family picks default onto the OFFICIAL
+// api.deepseek.com native-adapter route. The relay catalogs rename the same
+// SKU ('deepseek-4.1-flash' since 2026-10-16), so the exact-id matcher never
+// sees the official row's 'deepseek-flash' entry and the official profile
+// sat idle — the reroute matches the SKU family instead of one id spelling.
+
+const officialDefaultConfig = {
+  model: { defaultModel: 'glm-5.3-flash', availableModels: [] },
+  providers: {
+    // Mirrors this machine's live shape: the idbots relay FIRST in config
+    // order, cataloging the relay rename of the flash SKU.
+    idbots: {
+      enabled: true,
+      apiKey: 'relay-key',
+      baseUrl: 'https://www.metaso.network/assist-open-api/v2/assist/llm/v1',
+      apiFormat: 'openai',
+      models: [{ id: 'deepseek-4.1-flash' }, { id: 'glm-5.3-flash' }],
+    },
+    // The official DeepSeek row (the 2026-10-25 settings entry).
+    'deepseek-official': {
+      enabled: true,
+      apiKey: 'sk-official',
+      baseUrl: 'https://api.deepseek.com',
+      apiFormat: 'anthropic',
+      models: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }],
+    },
+  },
+};
+
+test('flash-family pick defaults onto the official native route (relay rename matched)', () => {
+  const route = withAppConfig(officialDefaultConfig, () => resolveDshProviderRoute('deepseek-4.1-flash'));
+  assert.equal(route?.provider, 'deepseek-official');
+  assert.equal(route?.baseUrl, 'https://api.deepseek.com');
+  assert.equal(route?.apiKey, 'sk-official');
+  // The model id comes from the OFFICIAL row's catalog (the id the native
+  // adapter + Messages wire expect), not the relay spelling.
+  assert.equal(route?.model, 'deepseek-flash');
+  assert.equal(route?.apiFormat, 'anthropic');
+});
+
+test('bare official catalog id reroutes the same way', () => {
+  const route = withAppConfig(officialDefaultConfig, () => resolveDshProviderRoute('deepseek-flash'));
+  assert.equal(route?.provider, 'deepseek-official');
+  assert.equal(route?.model, 'deepseek-flash');
+});
+
+test('vendor-prefixed relay spelling matches the flash family too', () => {
+  const route = withAppConfig(officialDefaultConfig, () => resolveDshProviderRoute('deepseek/deepseek-v4.1-flash'));
+  assert.equal(route?.provider, 'deepseek-official');
+});
+
+test('app_config.deepseekOfficialDefault=false restores the previous routing verbatim', () => {
+  const optedOut = { ...officialDefaultConfig, deepseekOfficialDefault: false };
+  const route = withAppConfig(optedOut, () => resolveDshProviderRoute('deepseek-4.1-flash'));
+  // Config-order scan: idbots relay first.
+  assert.equal(route?.provider, 'idbots');
+  assert.equal(route?.model, 'deepseek-4.1-flash');
+});
+
+test('flash-family reroute degrades to the previous resolution when no usable official row exists', () => {
+  const cases = [
+    // Missing row entirely.
+    { ...officialDefaultConfig, providers: { idbots: officialDefaultConfig.providers.idbots } },
+    // Disabled row.
+    {
+      ...officialDefaultConfig,
+      providers: { ...officialDefaultConfig.providers, 'deepseek-official': { ...officialDefaultConfig.providers['deepseek-official'], enabled: false } },
+    },
+    // Keyless row (the native adapter would 401 every request).
+    {
+      ...officialDefaultConfig,
+      providers: { ...officialDefaultConfig.providers, 'deepseek-official': { ...officialDefaultConfig.providers['deepseek-official'], apiKey: '' } },
+    },
+    // Custom base URL: NOT the official endpoint — rerouting would leave the
+    // Messages dialect pointed at a foreign relay (HTTP 400 without a DeepSeek
+    // error body).
+    {
+      ...officialDefaultConfig,
+      providers: { ...officialDefaultConfig.providers, 'deepseek-official': { ...officialDefaultConfig.providers['deepseek-official'], baseUrl: 'https://relay.example.com/anthropic' } },
+    },
+    // Official host but no flash-family model cataloged.
+    {
+      ...officialDefaultConfig,
+      providers: { ...officialDefaultConfig.providers, 'deepseek-official': { ...officialDefaultConfig.providers['deepseek-official'], models: [{ id: 'deepseek-v4-pro' }] } },
+    },
+  ];
+  for (const config of cases) {
+    const route = withAppConfig(config, () => resolveDshProviderRoute('deepseek-4.1-flash'));
+    assert.equal(route?.provider, 'idbots', `expected relay fallback for ${JSON.stringify(config.providers['deepseek-official'] ?? null)}`);
+  }
+});
+
+test('non-flash picks skip the official reroute entirely', () => {
+  const route = withAppConfig(officialDefaultConfig, () => resolveDshProviderRoute('glm-5.3-flash'));
+  assert.equal(route?.provider, 'idbots');
+  assert.equal(route?.model, 'glm-5.3-flash');
+});
+
+test('legacy relay wire id deepseek-chat is NOT rerouted (a different pick the owner made)', () => {
+  const withLegacy = {
+    ...officialDefaultConfig,
+    providers: {
+      ...officialDefaultConfig.providers,
+      idbots: { ...officialDefaultConfig.providers.idbots, models: [{ id: 'deepseek-chat' }, { id: 'glm-5.3-flash' }] },
+    },
+  };
+  const route = withAppConfig(withLegacy, () => resolveDshProviderRoute('deepseek-chat'));
+  assert.equal(route?.provider, 'idbots');
+});
+
+test('isDeepseekFlashFamilyModelId vocabulary', () => {
+  const { isDeepseekFlashFamilyModelId } = claudeSettings;
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-flash'), true);
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-flash-1214'), true);
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-4.1-flash'), true);
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-v4.1-flash'), true);
+  assert.equal(isDeepseekFlashFamilyModelId('DeepSeek/DeepSeek-Flash'), true);
+  assert.equal(isDeepseekFlashFamilyModelId(' deepseek-4.1-flash '), true);
+  // Exclusions: the legacy relay wire id and the pre-rename v4 line.
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-chat'), false);
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-v4-flash'), false);
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-v4-pro'), false);
+  assert.equal(isDeepseekFlashFamilyModelId('deepseek-reasoner'), false);
+  assert.equal(isDeepseekFlashFamilyModelId('glm-5.3-flash'), false);
+  assert.equal(isDeepseekFlashFamilyModelId(''), false);
+  assert.equal(isDeepseekFlashFamilyModelId(null), false);
+  assert.equal(isDeepseekFlashFamilyModelId(undefined), false);
+});
+
+test('getPersistedDeepseekOfficialDefault reads enabled unless explicitly opted out', () => {
+  const { getPersistedDeepseekOfficialDefault } = claudeSettings;
+  assert.equal(withAppConfig(officialDefaultConfig, () => getPersistedDeepseekOfficialDefault()), true);
+  assert.equal(withAppConfig({ ...officialDefaultConfig, deepseekOfficialDefault: false }, () => getPersistedDeepseekOfficialDefault()), false);
+  assert.equal(withAppConfig({ ...officialDefaultConfig, deepseekOfficialDefault: true }, () => getPersistedDeepseekOfficialDefault()), true);
+  // Absent field and missing store both read enabled (the ruling default).
+  assert.equal(withAppConfig({ providers: {} }, () => getPersistedDeepseekOfficialDefault()), true);
+});

@@ -59,12 +59,22 @@ type AppConfig = {
     fallbackModel?: string;
     availableModels?: ProviderModel[];
   };
-  providers?: Record<string, ProviderConfig>;  /**
+  providers?: Record<string, ProviderConfig>;
+  /**
    * Phase 1 M5 rollout flag: cowork sessions on OpenAI-compatible provider
    * routes may run on the DSH kernel (dsh-runtime subprocess). Default off.
    */
   dshKernelEnabled?: boolean;
 
+  /**
+   * 官方链路默认化 (owner ruling 2026-12-15「全开」, re-verified on kernel
+   * 0.3.0-rc.2): DeepSeek flash-family model selections default onto the
+   * OFFICIAL api.deepseek.com route (the first-party dsh-llm-deepseek
+   * adapter slot). Persist `false` to opt out and keep the relay/custom-path
+   * routing the pick would otherwise resolve to. Absent/unreadable reads as
+   * enabled.
+   */
+  deepseekOfficialDefault?: boolean;
 };
 
 export type ApiConfigResolution = {
@@ -664,6 +674,78 @@ export interface DshProviderRouteInfo {
   apiFormat: 'anthropic' | 'openai' | 'responses' | 'native';
 }
 
+/** The dsh-llm-deepseek adapter's reserved route key (see providerRouteOf in
+ *  coworkDshTurn: `native: provider.key === 'deepseek-official'`). The
+ *  official-default reroute returns it so a flash turn lands on the native
+ *  slot with its own credential env (IDBOTS_DSH_KEY_DEEPSEEK_OFFICIAL) and
+ *  the generator's `<origin>/anthropic` base-URL migration — the exact
+ *  composition the deepseek-official runtime profile carries (kernel
+ *  0.3.0-rc.2: the adapter still registers `PROVIDER = "deepseek-official"`
+ *  and reads the same apiKeyEnv/baseURL config keys; the new credentials
+ *  seam falls back to the launching environment). */
+const DSH_OFFICIAL_DEEPSEEK_ROUTE_KEY = 'deepseek-official';
+
+/**
+ * DeepSeek flash-family model id (official-default reroute vocabulary, owner
+ * ruling 2026-12-15「全开」): the official catalog id ('deepseek-flash'), the
+ * relay catalog renames of the same SKU ('deepseek-4.1-flash' — metaso/idbots
+ * since 2026-10-16; 'deepseek-v4.1-flash' — template catalogs), and
+ * vendor-prefixed gateway spellings of either. Deliberately EXCLUDES
+ * 'deepseek-chat' (the free-relay legacy wire id — a different pick the owner
+ * made) and the pre-rename v4-flash line: rerouting those would silently
+ * change which model runs. Matches on the last path segment only
+ * ('deepseek/deepseek-v4.1-flash' → 'deepseek-v4.1-flash'). Mirrors
+ * dshModelReasoning's DeepSeek V4 family — same SKU, three spellings; keep
+ * them in sync.
+ */
+export function isDeepseekFlashFamilyModelId(modelId?: string | null): boolean {
+  const segment = modelId?.trim().toLowerCase().split('/').pop() ?? '';
+  return segment.startsWith('deepseek-flash')
+    || segment.startsWith('deepseek-4.1-flash')
+    || segment.startsWith('deepseek-v4.1-flash');
+}
+
+/** Enabled, keyed provider row that IS the official DeepSeek endpoint
+ *  (api.deepseek.com host) and catalogs a flash-family model id. Key
+ *  candidates: 'deepseek' (the Settings DeepSeek entry) and
+ *  'deepseek-official' (the adapter's route key). Null when no such row
+ *  exists — the reroute then degrades and resolution proceeds exactly as
+ *  before. A keyless official row is skipped on purpose: the native adapter
+ *  would 401 every request, so the previous route keeps serving instead. */
+function findOfficialDeepseekFlashProvider(
+  providers: AppConfig['providers']
+): { key: string; config: ProviderConfig; modelId: string } | null {
+  for (const [name, provider] of Object.entries(providers ?? {})) {
+    const key = name.trim().toLowerCase();
+    if (key !== 'deepseek' && key !== 'deepseek-official') continue;
+    if (!provider?.enabled || !provider.apiKey?.trim()) continue;
+    let host = '';
+    try {
+      host = new URL(provider.baseUrl ?? '').hostname.toLowerCase();
+    } catch {
+      host = '';
+    }
+    if (host !== 'api.deepseek.com') continue;
+    const flashModel = (provider.models ?? []).find((model) => isDeepseekFlashFamilyModelId(model?.id));
+    if (!flashModel?.id) continue;
+    return { key: name, config: provider, modelId: String(flashModel.id) };
+  }
+  return null;
+}
+
+/**
+ * 官方链路默认化 (owner ruling 2026-12-15「全开」): DeepSeek flash-family model
+ * selections default onto the official api.deepseek.com route. Persist
+ * `deepseekOfficialDefault: false` to opt out. Absent/unreadable reads as
+ * enabled (the ruling's default), mirroring the read-boundary tolerance of
+ * getPersistedCoworkPermissionMode.
+ */
+export function getPersistedDeepseekOfficialDefault(): boolean {
+  const sqliteStore = getStore();
+  const appConfig = sqliteStore?.get<AppConfig>('app_config');
+  return appConfig?.deepseekOfficialDefault !== false;
+}
+
 export function resolveDshProviderRoute(
   modelId?: string | null,
   providerHint?: string | null,
@@ -672,6 +754,29 @@ export function resolveDshProviderRoute(
   const sqliteStore = getStore();
   const appConfig = sqliteStore?.get<AppConfig>('app_config');
   if (!appConfig) return null;
+  // 官方链路默认化 (owner ruling 2026-12-15「全开」): a DeepSeek flash-family
+  // pick defaults onto the OFFICIAL api.deepseek.com route — the first-party
+  // dsh-llm-deepseek adapter slot whose composition carries thinking /
+  // effort / 1M context / image input / flash compaction policies — instead
+  // of whatever relay row catalogs the alias spelling this turn resolved to
+  // (live evidence 2026-12-15: bots carry 'deepseek-4.1-flash' under the
+  // idbots relay, so the exact-id matcher below never sees the official row's
+  // 'deepseek-flash' catalog entry and the official profile sat idle since
+  // 2026-10-25). Every non-flash pick (GLM and friends) skips this block
+  // entirely, and persisting app_config.deepseekOfficialDefault=false
+  // restores the previous routing verbatim.
+  if (getPersistedDeepseekOfficialDefault() && isDeepseekFlashFamilyModelId(modelId)) {
+    const official = findOfficialDeepseekFlashProvider(appConfig.providers);
+    if (official) {
+      return {
+        provider: DSH_OFFICIAL_DEEPSEEK_ROUTE_KEY,
+        baseUrl: official.config.baseUrl.trim(),
+        apiKey: official.config.apiKey.trim(),
+        model: official.modelId,
+        apiFormat: getEffectiveProviderApiFormat(official.key, official.config.apiFormat),
+      };
+    }
+  }
   const { matched, error } = resolveMatchedProvider(appConfig, modelId ?? undefined, providerHint ?? undefined, context);
   if (!matched && context?.requireProviderDisambiguation && error?.endsWith('provider selection is required.')) {
     throw new ModelProviderSelectionError(error);

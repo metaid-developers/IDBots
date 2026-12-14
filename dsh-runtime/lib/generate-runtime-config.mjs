@@ -516,6 +516,30 @@ export function generateRuntimeConfig(input) {
 
   const compactionPolicies = compactionModelPolicies(providers)
 
+  // 1215 free-track search switch (ds1214 alignment re-check on rc.2, owner
+  // ruling 2026-12-15「全开」): slots whose composition CONTAINS the official
+  // DeepSeek route search through the server-tool provider
+  // (dsh-web-search-deepseek, registry id `deepseek-official`) instead of the
+  // REST Search API — the auxiliary web_search_20250305 Messages call is not
+  // billed per search since 2026-11-18 (results bill as tokens), while the
+  // REST track is 5元/千次. rc.2 scope note: the server tool rides an
+  // AUXILIARY /messages turn the provider issues itself (the main agent
+  // request never carries server tools — pi-ai only emits function tools),
+  // and the relay has no Messages server-tool endpoint, so that track needs
+  // the user's own DeepSeek key through the host proxy. Slots WITHOUT the
+  // native route (zhipu/glm idbots-relay sessions) keep the REST provider so
+  // their free relay ladder is untouched. fetchProvider stays
+  // 'deepseek-fetch-api' on every slot: rc.2 ships no server-tool fetch
+  // provider (deepseek_read_url exists only inside the same auxiliary
+  // Messages family, which dsh-web-search-deepseek does not declare), and
+  // falling back to the local HTTP fetch provider would reintroduce the SSRF
+  // concern the server-side fetch policy exists to prevent.
+  const hasNativeDeepSeekRoute = providers.some((provider) => provider.native === true)
+  // (The deepseekAuth mount-scope concern from the 2026-12-15 isolated-boot
+  // finding is superseded by the upstream rc.2 merge (4bf76b385), which
+  // mounts the service unconditionally — no needsDeepSeekAuth conditional
+  // needed here anymore.)
+
   const routes = {}
   const nativeDeepSeekRoutes = []
   for (const provider of providers) {
@@ -783,11 +807,22 @@ export function generateRuntimeConfig(input) {
     // seam because pi-ai's Responses converter only emits function tools,
     // never built-in server tools. The API key never enters this file: it
     // rides the child env under apiKeyEnv.
+    // (deepseekAuth rides the unconditional top-level row upstream of this
+    // block since the upstream rc.2 merge 4bf76b385 — it covers both the
+    // adapter's ["llm","deepseekAuth"] inject and the web block; this block
+    // no longer repeats the row.)
     ...(input.webSearch ? [
       {
         id: 'web',
         name: '@deepseek-ai/dsh-web',
-        config: { searchProvider: 'deepseek-search-api', fetchProvider: 'deepseek-fetch-api' },
+        // 1215 free-track switch: official-route slots select the server-tool
+        // search provider (id `deepseek-official`, see hasNativeDeepSeekRoute
+        // above); every other slot keeps the REST Search API with its relay
+        // fallback ladder. fetch stays on the REST Fetch API everywhere.
+        config: {
+          searchProvider: hasNativeDeepSeekRoute ? 'deepseek-official' : 'deepseek-search-api',
+          fetchProvider: 'deepseek-fetch-api',
+        },
       },
       {
         id: 'web-deepseek-api',

@@ -37,6 +37,14 @@ export interface DshWebToolsUpstream {
   apiKey: string;
   /** Stable id for logs and the exhaustion map ('deepseek' | 'idbots-free'). */
   label: string;
+  /** Anthropic Messages root (`<root>/anthropic/v1`) for the server-tool
+   *  search turn: since the 1215 free-track switch the runtime config selects
+   *  dsh-web-search-deepseek (registry id `deepseek-official`) on official
+   *  slots, and that provider POSTs `<mounted base>/messages` with a
+   *  web_search_20250305 declaration. The ID.Bots relay has no Messages
+   *  server-tool endpoint, so it stays undefined on the relay upstream and
+   *  that upstream is never a candidate for the messages route. */
+  anthropicBaseURL?: string;
 }
 
 /** What the hub mounts into the webSearch block (constant while running). */
@@ -98,9 +106,24 @@ export function resolveDeepSeekWebToolsUpstream(
     const baseUrl = String(cfg.baseUrl ?? '').trim();
     if (!apiKey || !baseUrl) continue;
     if (!isOfficialDeepSeekRoute({ key, baseUrl })) continue;
-    return { label: 'deepseek', apiKey, baseURL: deepSeekWebToolsRoot(baseUrl) };
+    return {
+      label: 'deepseek',
+      apiKey,
+      baseURL: deepSeekWebToolsRoot(baseUrl),
+      anthropicBaseURL: deepSeekAnthropicRoot(baseUrl),
+    };
   }
   return null;
+}
+
+/** Shared base strip behind both derived roots (host root, /v1 chat base,
+ *  /anthropic messages base, or an already-derived base). */
+function webToolsBaseRoot(baseUrl: string): string {
+  return String(baseUrl ?? '').trim()
+    .replace(/\/+$/, '')
+    .replace(/\/anthropic(\/v\d+)?$/i, '')
+    .replace(/\/tools$/i, '')
+    .replace(/\/v\d+$/i, '');
 }
 
 /**
@@ -109,12 +132,18 @@ export function resolveDeepSeekWebToolsUpstream(
  * /v1 chat base, /anthropic messages base, or a /v1/tools base already).
  */
 export function deepSeekWebToolsRoot(baseUrl: string): string {
-  const root = String(baseUrl ?? '').trim()
-    .replace(/\/+$/, '')
-    .replace(/\/anthropic(\/v\d+)?$/i, '')
-    .replace(/\/tools$/i, '')
-    .replace(/\/v\d+$/i, '');
-  return `${root}/v1/tools`;
+  return `${webToolsBaseRoot(baseUrl)}/v1/tools`;
+}
+
+/**
+ * Anthropic Messages root for the same base shapes: the official DeepSeek
+ * Anthropic-compatible endpoint lives at `<root>/anthropic/v1`, and the
+ * server-tool search turn (the web_search_20250305 declaration
+ * dsh-web-search-deepseek sends) appends `/messages` to it. Same-strip mirror
+ * of `deepSeekWebToolsRoot` so both derived roots always agree on the root.
+ */
+export function deepSeekAnthropicRoot(baseUrl: string): string {
+  return `${webToolsBaseRoot(baseUrl)}/anthropic/v1`;
 }
 
 /**
@@ -200,13 +229,18 @@ export async function createDshWebToolsProxy(deps: DshWebToolsProxyDeps): Promis
       return;
     }
     const kind = /^\/v1\/tools\/(search|fetch)$/.exec(url.pathname)?.[1] as 'search' | 'fetch' | undefined;
-    if (req.method !== 'POST' || !kind) {
-      // The legacy Messages-turn search provider would land here; the ladder
-      // design never selects it (searchProvider stays 'deepseek-search-api').
+    // Server-tool search turn (1215 free-track switch): dsh-web-search-deepseek
+    // POSTs the mounted `<descriptor>/anthropic/v1` root's `/messages` with a
+    // web_search_20250305 declaration. The proxy forwards it to the user's own
+    // DeepSeek Anthropic root with their key — the relay cannot serve Messages
+    // server-tool calls, so this route never falls back to it.
+    const isMessages = req.method === 'POST' && url.pathname === '/anthropic/v1/messages';
+    if (req.method !== 'POST' || (!kind && !isMessages)) {
       res.writeHead(501, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: `web tools proxy: unsupported route ${req.method} ${url.pathname}` } }));
       return;
     }
+    const routeLabel = isMessages ? 'messages' : (kind ?? 'search');
     const body = await readBody(req);
     if (body === null) {
       res.writeHead(413, { 'content-type': 'application/json' });
@@ -236,13 +270,27 @@ export async function createDshWebToolsProxy(deps: DshWebToolsProxyDeps): Promis
       }
     }
     const relay = await deps.resolveRelayUpstream().catch(() => null);
-    if (relay) candidates.push(relay);
+    if (relay && !isMessages) candidates.push(relay);
 
-    if (candidates.length === 0) {
+    // Per-candidate endpoint: the messages route targets the Anthropic root
+    // (`…/messages`, deepseek upstream only — the relay has no Messages
+    // server-tool endpoint), the tools routes keep appending to the tool base.
+    const targets = candidates
+      .map((upstream) => {
+        const endpoint = isMessages
+          ? (upstream.anthropicBaseURL !== undefined ? `${upstream.anthropicBaseURL}/messages` : null)
+          : `${upstream.baseURL}/${routeLabel}`;
+        return { upstream, endpoint };
+      })
+      .filter((target): target is { upstream: DshWebToolsUpstream; endpoint: string } => target.endpoint !== null);
+
+    if (targets.length === 0) {
       res.writeHead(503, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         error: {
-          message: 'web search is unavailable: no DeepSeek API key is configured and the ID.Bots relay credentials did not resolve. Add a DeepSeek key in Settings > Models, or re-run the free-relay bootstrap.',
+          message: isMessages
+            ? 'server-tool web search is unavailable: no DeepSeek API key is configured. The server-tool search turn (web_search_20250305) needs the user\'s own DeepSeek key; the ID.Bots relay cannot serve Messages server-tool calls. Add a DeepSeek key in Settings > Models.'
+            : 'web search is unavailable: no DeepSeek API key is configured and the ID.Bots relay credentials did not resolve. Add a DeepSeek key in Settings > Models, or re-run the free-relay bootstrap.',
         },
       }));
       return;
@@ -267,12 +315,12 @@ export async function createDshWebToolsProxy(deps: DshWebToolsProxyDeps): Promis
     const ladderDeadline = now() + Math.min(ladderBudgetMs, requestTimeoutMs + fallbackPrimaryTimeoutMs);
 
     try {
-      for (let i = 0; i < candidates.length; i += 1) {
+      for (let i = 0; i < targets.length; i += 1) {
         if (clientAbort.signal.aborted || res.destroyed || res.writableEnded) {
           return;
         }
-        const upstream = candidates[i];
-        const isLast = i === candidates.length - 1;
+        const { upstream, endpoint } = targets[i];
+        const isLast = i === targets.length - 1;
         const attemptTimeoutMs = Math.min(
           !isLast && upstream.label === 'deepseek'
             ? Math.min(requestTimeoutMs, fallbackPrimaryTimeoutMs)
@@ -281,11 +329,14 @@ export async function createDshWebToolsProxy(deps: DshWebToolsProxyDeps): Promis
         );
         let response: Response;
         try {
-          response = await fetchImpl(`${upstream.baseURL}/${kind}`, {
+          response = await fetchImpl(endpoint, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
               authorization: `Bearer ${upstream.apiKey}`,
+              ...(isMessages && typeof req.headers['anthropic-version'] === 'string'
+                ? { 'anthropic-version': req.headers['anthropic-version'] }
+                : {}),
             },
             body,
             signal: AbortSignal.any([clientAbort.signal, AbortSignal.timeout(attemptTimeoutMs)]),
@@ -295,7 +346,7 @@ export async function createDshWebToolsProxy(deps: DshWebToolsProxyDeps): Promis
             return;
           }
           const message = error instanceof Error ? error.message : String(error);
-          log(`[DshWebToolsProxy] ${upstream.label} ${kind} transport error: ${message}`);
+          log(`[DshWebToolsProxy] ${upstream.label} ${routeLabel} transport error: ${message}`);
           if (upstream.label === 'deepseek') {
             consecutiveDeepSeekTransportFailures += 1;
             if (consecutiveDeepSeekTransportFailures >= CONSECUTIVE_TRANSPORT_FAILURE_THRESHOLD && !isLast) {

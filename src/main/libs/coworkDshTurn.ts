@@ -157,13 +157,30 @@ export function isOfficialDeepSeekRoute(provider: Pick<DshTurnProviderRoute, 'ke
  * official dialect sent to an OpenAI-compatible relay is an HTTP 400 the
  * relay reports without DeepSeek's `{"error":{...}}` body, surfacing as the
  * generic "DeepSeek API error (HTTP 400)" turn failure.
+ *
+ * 'deepseek-official' rides the same gate (2026-12-15「全开」reroute re-check
+ * on kernel 0.3.0-rc.2): resolveDshProviderRoute's official-default reroute
+ * hands the adapter's canonical route key to the turn layer directly, and the
+ * settings row's apiFormat spelling is superseded by the adapter mount
+ * (providerRouteOf: `native: provider.key === 'deepseek-official'`) — the
+ * rc.2-era re-derivation found the pre-existing `apiFormat !== 'anthropic'`
+ * guard would leave the official route with `effortRidesRoute=false`
+ * (dshModelReasoningDeclaration returns null on the anthropic spelling), so
+ * the per-turn effort ladder never rode the official profile at all. The
+ * host gate is unchanged; the generic-anthropic-row carve-out below applies
+ * ONLY to the Settings 'deepseek' key.
  */
 export function isNativeDeepSeekChatRoute(
   route: { provider?: string | null; baseUrl?: string | null; apiFormat?: string | null },
 ): boolean {
+  const host = hostnameOf(String(route.baseUrl ?? ''))
+  // The adapter's reserved route key owns the wire on the official host.
+  if (route.provider === 'deepseek-official') {
+    return host === 'api.deepseek.com'
+  }
   return route.provider === 'deepseek'
     && route.apiFormat !== 'anthropic'
-    && hostnameOf(String(route.baseUrl ?? '')) === 'api.deepseek.com'
+    && host === 'api.deepseek.com'
 }
 
 export interface DshTurnCallbacks {

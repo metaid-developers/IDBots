@@ -195,10 +195,13 @@ const withWeb = generateRuntimeConfig({
   providers: [{ key: 'deepseek', apiFormat: 'responses', baseUrl: 'https://api.deepseek.com', apiKeyEnv: 'K', models: [{ id: 'deepseek-v4-pro', contextWindow: 128000 }] }],
   webSearch: { apiKeyEnv: 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY', baseURL: 'https://api.deepseek.com/anthropic/v1', model: 'deepseek-v4-flash' },
 })
-record('generator: webSearch selects the 0.2.1 Search/Fetch API providers (legacy kept as rollback)',
+record('generator: webSearch selects the REST Search/Fetch API providers on a relay-only slot (rc2 keys; server-tool provider kept as rollback)',
   withWeb.some((e) => e.id === 'web' && e.name === '@deepseek-ai/dsh-web'
     && e.config?.searchProvider === 'deepseek-search-api'
     && e.config?.fetchProvider === 'deepseek-fetch-api')
+  // 0.3.0-rc2 renamed the per-API overrides: rc1 baseURL/apiKeyEnv became the
+  // search*/fetch* pairs (the rc1 keys are silently IGNORED at rc2 — the
+  // #204 gate missed this record, verified failing on the clean #204 tree).
   && withWeb.some((e) => e.id === 'web-deepseek-api' && e.name === '@deepseek-ai/dsh-web-deepseek-api'
     && e.config?.searchApiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
     && e.config?.fetchApiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
@@ -209,6 +212,43 @@ record('generator: webSearch selects the 0.2.1 Search/Fetch API providers (legac
     && e.config?.baseURL === 'https://api.deepseek.com/anthropic/v1'
     && e.config?.model === 'deepseek-v4-flash')
   && withWeb.some((e) => e.id === 'tool-web' && e.name === '@deepseek-ai/dsh-tool-web' && e.config?.fetch === true && e.config?.searchTimeoutMs === 60000))
+// 1215 free-track switch (ds1214 alignment, re-checked on rc.2): slots whose
+// provider table CONTAINS the native route select the server-tool search
+// provider (registry id `deepseek-official`); relay-only slots keep the REST
+// provider. fetchProvider stays the REST Fetch API on every slot (rc.2 has
+// no server-tool fetch provider; the local HTTP fetch would reintroduce the
+// SSRF concern).
+const withWebNative = generateRuntimeConfig({
+  sessionRoot: '/tmp/x',
+  providers: [
+    { key: 'zhipu', apiFormat: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', apiKeyEnv: 'KZ', models: [{ id: 'glm-5.3-flash', contextWindow: 1048576 }] },
+    { key: 'deepseek-official', apiFormat: 'anthropic', baseUrl: 'https://api.deepseek.com', apiKeyEnv: 'KD', native: true, models: [{ id: 'deepseek-flash', contextWindow: 1048576 }] },
+  ],
+  webSearch: { apiKeyEnv: 'IDBOTS_DSH_WEBSEARCH_TOKEN', baseURL: 'http://127.0.0.1:53531/anthropic/v1', model: 'deepseek-flash' },
+})
+record('generator: a native-route slot selects the server-tool search provider (free track)',
+  withWebNative.some((e) => e.id === 'web' && e.name === '@deepseek-ai/dsh-web'
+    && e.config?.searchProvider === 'deepseek-official'
+    && e.config?.fetchProvider === 'deepseek-fetch-api')
+  && withWebNative.some((e) => e.id === 'deepseek-auth' && e.name === '@deepseek-ai/dsh-deepseek-auth'))
+record('generator: a relay-only slot keeps the REST search provider (relay ladder untouched)',
+  withWeb.some((e) => e.id === 'web' && e.name === '@deepseek-ai/dsh-web'
+    && e.config?.searchProvider === 'deepseek-search-api'
+    && e.config?.fetchProvider === 'deepseek-fetch-api'))
+// rc.2 isolated-boot finding (2026-12-15): the first-party llm-deepseek
+// adapter injects ["llm", "deepseekAuth"] — a web-less native slot left the
+// adapter pending forever ("waiting for service: deepseekAuth") and could
+// not serve a turn. The upstream rc.2 merge (4bf76b385) mounts the service
+// unconditionally, which covers every composition; this record guards that
+// mount (and the adapter inject it serves) against regression.
+const nativeOnly = generateRuntimeConfig({
+  sessionRoot: '/tmp/x',
+  providers: [{ key: 'deepseek-official', apiFormat: 'anthropic', baseUrl: 'https://api.deepseek.com', apiKeyEnv: 'K', native: true, models: [{ id: 'deepseek-flash', contextWindow: 1048576 }] }],
+  sections: [],
+})
+record('generator: a web-less native slot still mounts the deepseekAuth service (adapter inject)',
+  nativeOnly.some((e) => e.id === 'deepseek-auth' && e.name === '@deepseek-ai/dsh-deepseek-auth')
+  && !nativeOnly.some((e) => e.name === '@deepseek-ai/dsh-web'))
 // 0.2.1: the working-directory service is unconditional (dsh-subagent now
 // hard-requires it via static inject); with a workspace it takes the
 // workspace cwd, otherwise the session root.
