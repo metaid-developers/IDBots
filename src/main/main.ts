@@ -25940,6 +25940,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         data,
       };
     } catch (error) {
+      // Transport-layer failures (e.g. `net::ERR_FAILED` from a wedged
+      // Chromium network stack) previously vanished here: the synthetic
+      // status-0 response was the only trace. Log the cause so main.log
+      // carries what the renderer now surfaces via response.error.
+      console.error('[api:fetch] transport failure for', options.url, error instanceof Error ? error.message : error);
       return {
         ok: false,
         status: 0,

@@ -56,6 +56,28 @@ test('isTransientUpstreamNetworkError matches relay/proxy TLS and protocol-sessi
   assert.equal(isTransientUpstreamNetworkError('net::ERR_HTTP2_PING_FAILED'), true);
 });
 
+test('isTransientUpstreamNetworkError matches the generic net::ERR_FAILED code', () => {
+  // The 2026-12-14 live diagnosis: one long-running app instance's
+  // session.defaultSession.fetch transport wedged and produced ONLY
+  // `net::ERR_FAILED` — instant (1-2ms), deterministic, across every
+  // upstream. It matched nothing, so every proxy-routed LLM call died as a
+  // raw 502 with zero retries (334 upstream-transport-error events on
+  // 2026-12-14 alone). ERR_FAILED is Chromium's generic catch-all for
+  // "transport failed without a specific code", so it belongs with the
+  // other fresh-connection retryables; programmatic aborts never carry it
+  // (they surface as ERR_ABORTED/AbortError).
+  assert.equal(isTransientUpstreamNetworkError('net::ERR_FAILED'), true);
+  // The exact production failure shape wrapped into the 502 body.
+  assert.equal(
+    isTransientUpstreamNetworkError('502 {"type":"error","error":{"type":"api_error","message":"net::ERR_FAILED"}}'),
+    true
+  );
+  // Neighboring codes must not be swallowed by the ERR_FAILED alternative.
+  assert.equal(isTransientUpstreamNetworkError('net::ERR_ABORTED'), false);
+  assert.equal(isTransientUpstreamNetworkError('net::ERR_CERT_AUTHORITY_INVALID'), false);
+  assert.equal(isTransientUpstreamNetworkError('net::ERR_INVALID_URL'), false);
+});
+
 test('programmatic aborts and deterministic certificate errors are never transient', () => {
   // ERR_ABORTED is our own caller-disconnect propagation aborting the upstream
   // fetch — retrying it would fight the caller's cancellation.
@@ -90,6 +112,26 @@ test('a transient network error is retried and the retry answer is returned', as
       sends += 1;
       if (sends === 1) {
         throw new Error('net::ERR_CONNECTION_CLOSED');
+      }
+      return makeResponse(200);
+    },
+    { model: 'm' },
+    TARGET_URL
+  );
+  assert.equal(sends, 2);
+  assert.equal(response.status, 200);
+});
+
+test('a generic net::ERR_FAILED wedge is retried and the retry answer is returned', async () => {
+  // Mirrors the 2026-12-14 wedge: the first send dies instantly with the
+  // generic Chromium code; the fresh-connection retry must absorb it instead
+  // of surfacing the raw 502 to the caller.
+  let sends = 0;
+  const response = await sendUpstreamRequestWithTransientRetry(
+    async () => {
+      sends += 1;
+      if (sends === 1) {
+        throw new Error('net::ERR_FAILED');
       }
       return makeResponse(200);
     },

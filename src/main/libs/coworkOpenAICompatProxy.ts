@@ -1212,6 +1212,20 @@ const TRANSIENT_UPSTREAM_NETWORK_ERROR_RE = new RegExp(
     'ERR_QUIC_HANDSHAKE_FAILED',
     'ERR_HTTP2_PROTOCOL_ERROR',
     'ERR_HTTP2_PING_FAILED',
+    // `net::ERR_FAILED` is Chromium's GENERIC transport-failure code: it is
+    // what `session.fetch` surfaces when a request dies without a more
+    // specific net error — a wedged network-service/proxy-resolver state, a
+    // tunnel cut before any socket traffic, a loader killed mid-setup. The
+    // 2026-12-14 live diagnosis (settings → 模型 DeepSeek 测试连接 plus the
+    // cowork.log `upstream-transport-error` stream): one long-running app
+    // instance produced ONLY this code — instant (1-2ms), deterministic,
+    // across every upstream — and because it matched nothing here, every
+    // proxy-routed LLM call (turn-ack / title / summary / scheduled tasks)
+    // died as a raw 502 with zero retries (334 events on 2026-12-14 alone).
+    // Retrying is safe: the request body is a fresh JSON string rebuilt per
+    // attempt, and programmatic aborts stay excluded — they surface as
+    // ERR_ABORTED/AbortError, never as ERR_FAILED.
+    'ERR_FAILED',
   ].join('|')
 );
 
