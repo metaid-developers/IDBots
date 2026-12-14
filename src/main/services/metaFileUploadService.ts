@@ -6,7 +6,7 @@ import { app } from 'electron';
 import type { MetabotStore } from '../metabotStore';
 import { resolveElectronExecutablePath } from '../libs/runtimePaths';
 import { createPin, runMvcCreatePinWithInsufficientFundsRescue } from './metaidCore';
-import { requestMvcGasSubsidy } from './mvcSubsidyService';
+import { isMvcSubsidyGranted, requestMvcGasSubsidy } from './mvcSubsidyService';
 import { getRate as getGlobalFeeRate } from './feeRateStore';
 import { getMvcSpendCoordinator } from './mvcSpendCoordinator';
 import { verifyMetafileAvailability } from './metafileVerifier';
@@ -387,7 +387,7 @@ export async function uploadMetaFile(
           settleMs: 3000,
           requestFreshFunding: async () => {
             const subsidy = await requestMvcGasSubsidy({ mvcAddress, mnemonic, path: walletPath });
-            return subsidy.success;
+            return isMvcSubsidyGranted(subsidy);
           },
           run: runDirectSponsor,
         });
