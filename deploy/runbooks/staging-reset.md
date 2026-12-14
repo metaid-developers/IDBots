@@ -1,5 +1,9 @@
 # Runbook: staging reset
 
+> Staging is no longer maintained (owner ruling 2026-12-14). This reset
+> runbook is historical; for the remaining legacy `idbots` stack on the
+> shared host use `retire-staging-stack.md`.
+
 Wipes ALL staging test data. Requires the owner's written approval (chat
 record or email, attached to the ops log). Staging may be wiped by the
 owner's decision (`00-program-plan.md`); production never.
