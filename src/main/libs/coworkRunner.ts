@@ -20,6 +20,7 @@ import { resolveCoworkExecutionMode } from './coworkExecutionMode';
 import { buildGoalPromptSection, type CoworkSessionGoal } from './coworkSessionGoal';
 import { buildDispatchReportMessage, tailDispatchReportExcerpt } from './coworkCrossSessionReport';
 import { formatHostToolSchemaGuardWarning, guardHostToolSchemas, normalizeHostToolParameters } from './hostToolSchemaGuard';
+import { isDeferLoadingRouteEligible, planDeferredHostTools } from './dshHostToolDeferral';
 import { DshTurnHub, dshSessionRootFor, isNativeDeepSeekChatRoute, DSH_RUNTIME_IDLE_TTL_MS, shouldSkipSecondaryCleanWarmupForMemory, type DshTurnProviderRoute } from './coworkDshTurn';
 import { getDshWebToolsProxyDescriptor } from '../services/dshWebToolsProxy';
 import { getMeBalance } from '../services/mePointsService';
@@ -14402,13 +14403,33 @@ export class CoworkRunner extends EventEmitter {
         if (sendHostToolsGuard.coerced.length > 0) {
           coworkLog('WARN', 'runDshSessionLocal', formatHostToolSchemaGuardWarning(sendHostToolsGuard.coerced))
         }
+        // defer_loading marking (ds1214): native-deepseek Messages route only,
+        // suppressed while the DeepSeek server web tools are mounted (official
+        // mutual exclusion), and master-gated OFF by default —
+        // IDBOTS_DSH_TOOL_DEFER_LOADING=1 opts in. Marked tools stay DECLARED
+        // (defer_loading: true) in every request but are withheld from the
+        // prompt until the surface flips them back to eager (the runtime
+        // lands that flip as a tool_addition, loading them mid-conversation).
+        const deferLoadingEnabled = process.env.IDBOTS_DSH_TOOL_DEFER_LOADING === '1'
+        const deferRouteEligible = isDeferLoadingRouteEligible({
+          officialNativeDeepSeek: turnOfficialDeepSeekNative,
+          // The web-tools proxy descriptor is constant per app run and is the
+          // SAME fact buildRuntimeConfig keys on: when it is up, the runtime
+          // config mounts dsh-web-search-deepseek and its server web_search
+          // tool rides every native deepseek request (official exclusion).
+          serverWebSearchMounted: getDshWebToolsProxyDescriptor() != null,
+        })
+        const sendHostTools = planDeferredHostTools(sendHostToolsGuard.tools, {
+          enabled: deferLoadingEnabled,
+          routeEligible: deferRouteEligible,
+        })
         try {
           return await hub.runTurn({
         sessionId,
         dshSessionId,
         prompt: turnPrompt,
         promptImages: images,
-        hostTools: sendHostToolsGuard.tools,
+        hostTools: sendHostTools,
         workspace: { cwd },
         sections: [
           // interpolate:false — see the prewarm site above: the base prompt

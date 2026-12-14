@@ -191,8 +191,11 @@ export interface DshTurnCallbacks {
 export interface DshTurnInput {
   /** Cowork session id (store key). */
   sessionId: string
-  /** Host-bridged tool schemas to expose to the model this turn. */
-  hostTools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+  /** Host-bridged tool schemas to expose to the model this turn. deferLoading
+   *  is the native-deepseek deferred-loading flag (ds1214) — see
+   *  dshHostToolDeferral.ts; it rides the surface signature below so a flip
+   *  recreates the agent and lands as a tool_addition on the wire. */
+  hostTools?: Array<{ name: string; description: string; parameters: Record<string, unknown>; deferLoading?: boolean }>
   /** Workspace mount for DSH-native bash/fs tools. */
   workspace?: { cwd: string }
   /** DSH session id (without the dsh: prefix). */
@@ -626,6 +629,11 @@ export function computeDshAgentSurfaceSignature(input: {
     name: string
     description?: string
     parameters?: unknown
+    /** Native-deepseek deferred-loading flag (ds1214). Part of the
+     *  signature: a deferLoading flip must recreate the agent so the
+     *  runtime lands the change as a tool_addition on the wire — an
+     *  invisible flip would leave the live agent's registrations stale. */
+    deferLoading?: boolean
   }>
 }): string {
   return JSON.stringify({
@@ -639,6 +647,7 @@ export function computeDshAgentSurfaceSignature(input: {
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
+      deferLoading: tool.deferLoading === true,
     })),
   })
 }

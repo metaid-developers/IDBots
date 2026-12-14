@@ -400,10 +400,16 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     const { sessionId, provider, model, maxTokens, reasoningEffort, cwd } = hostParams ?? {}
     const id = String(sessionId ?? '')
     const hasHostToolSurface = Array.isArray(hostParams?.hostTools)
+    // deferLoading is part of the surface identity (ds1214): a flip must
+    // recreate the agent so the runtime lands it as a tool_addition on the
+    // wire — an invisible flip would leave the live agent's registrations
+    // stale. Mirrors computeDshAgentSurfaceSignature in the host
+    // (coworkDshTurn.ts); keep the two key sets in sync.
     const hostToolSignature = hasHostToolSurface ? JSON.stringify(hostParams.hostTools.map((tool) => ({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
+      deferLoading: tool.deferLoading === true,
     }))) : null
     const liveSurfaceMatches = () => {
       if (!hasHostToolSurface) return true
@@ -768,6 +774,11 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
         name: definition.name,
         description: definition.description,
         parameters: definition.parameters,
+        // Native-deepseek deferred loading (ds1214): the dsh-llm-deepseek
+        // serializer reads tool.deferLoading and emits `defer_loading: true`
+        // on the wire, withholding the schema from the prompt until a
+        // tool_reference loads it. Absent/undefined stays eager.
+        ...(definition.deferLoading === true ? { deferLoading: true } : {}),
         output: {
           schema: { type: 'object', additionalProperties: true },
           render: (args, value) => {

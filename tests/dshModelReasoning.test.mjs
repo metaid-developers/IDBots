@@ -43,14 +43,50 @@ test('deepseek-v4 family declares the official chat-completions dialect, vendor 
   }
 })
 
-test('deepseek stays chat-completions-only; anthropic declares GLM only', () => {
+test('deepseek stays responses-undeclared; anthropic now declares the official adaptive dialect (ds1214)', () => {
+  // The Responses-format route stays undeclared: DeepSeek serves /responses,
+  // but its effort vocabulary there is not verified the way the other two
+  // wires are (remaining item, ds1214).
   assert.equal(dshModelReasoningDeclaration('deepseek-v4-flash', 'responses'), null);
-  assert.equal(dshModelReasoningDeclaration('deepseek-v4-flash', 'anthropic'), null);
   assert.equal(dshModelReasoningDeclaration('deepseek-chat', 'responses'), null);
-  assert.equal(dshModelReasoningDeclaration('deepseek-chat', 'anthropic'), null);
   assert.equal(dshModelReasoningDeclaration('deepseek-4.1-flash', 'responses'), null);
-  assert.equal(dshModelReasoningDeclaration('deepseek-4.1-flash', 'anthropic'), null);
   assert.ok(dshModelReasoningDeclaration('glm-5.3-flash', 'anthropic'));
+})
+
+test('deepseek on the anthropic wire declares the official adaptive-thinking contract (ds1214)', () => {
+  // Official contract (api-docs.deepseek.com/zh-cn/guides/anthropic_api,
+  // fetched 2026-12-14): thinking supports enabled/disabled (adaptive →
+  // enabled, budget_tokens ignored); output_config 仅支持 effort; the
+  // /models ladder for deepseek-flash is low/high/max with default high.
+  for (const id of [
+    'deepseek-flash',
+    'deepseek/deepseek-flash',
+    'deepseek-v4-flash',
+    'deepseek-chat',
+    'deepseek-4.1-flash',
+  ]) {
+    const declaration = dshModelReasoningDeclaration(id, 'anthropic');
+    assert.ok(declaration, id);
+    // forceAdaptiveThinking is REQUIRED: the pi-ai anthropic-messages writer
+    // only emits output_config.effort under it — without the flag the writer
+    // falls back to budget_tokens thinking, which DeepSeek ignores, and the
+    // effort silently never rides.
+    assert.deepEqual(declaration.compat, { forceAdaptiveThinking: true });
+    // off:null keeps off "supported — send nothing": the writer emits the
+    // explicit thinking:{type:'disabled'} the official endpoint honors.
+    assert.equal(declaration.reasoningEfforts.off, null);
+    // Enabled rungs ride output_config.effort one-to-one.
+    assert.equal(declaration.reasoningEfforts.low, 'low');
+    assert.equal(declaration.reasoningEfforts.high, 'high');
+    assert.equal(declaration.reasoningEfforts.max, 'max');
+    // No medium/minimal — mirroring the official low/high/max ladder.
+    assert.equal('medium' in declaration.reasoningEfforts, false);
+    assert.equal('minimal' in declaration.reasoningEfforts, false);
+  }
+  // The effort-selection projection floor reads the ladder: off is expressed,
+  // so the projection fast path can still drop to 'off' on an anthropic
+  // deepseek route (thinking.disabled is officially supported).
+  assert.equal(dshLowestReasoningSelection('deepseek-flash', 'anthropic'), 'off');
 })
 
 test('other families stay undeclared — no capability guessing', () => {

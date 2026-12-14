@@ -190,7 +190,10 @@ export interface DshRuntimeConfigInput {
    * trimmed text as "Full formatted result" (session 540635be).
    */
   shaping?: { maxChars?: number; tailChars?: number; inlineTokenBudget?: number }
-  hostTools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+  /** deferLoading: native-deepseek Messages wire only (ds1214) — the adapter
+   *  serializes it to `defer_loading: true`, withholding the schema from the
+   *  prompt until a tool_reference loads it. See dshHostToolDeferral.ts. */
+  hostTools?: Array<{ name: string; description: string; parameters: Record<string, unknown>; deferLoading?: boolean }>
   workspace?: { cwd: string }
   /**
    * AGENTS.md/CLAUDE.md discovery controls for the dsh-agent-instructions

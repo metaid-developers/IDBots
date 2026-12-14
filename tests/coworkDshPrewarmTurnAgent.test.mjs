@@ -484,6 +484,30 @@ test('computeDshAgentSurfaceSignature covers prompt sections and hostTools witho
   )
 })
 
+test('computeDshAgentSurfaceSignature covers the deferLoading flag (ds1214)', () => {
+  const { computeDshAgentSurfaceSignature } = loaded.coworkDshTurn
+  const eager = {
+    hostTools: [{ name: 'wallet_balance', description: 'Balance', parameters: { type: 'object' } }],
+  }
+  const deferred = {
+    hostTools: [{ name: 'wallet_balance', description: 'Balance', parameters: { type: 'object' }, deferLoading: true }],
+  }
+  assert.notEqual(
+    computeDshAgentSurfaceSignature(eager),
+    computeDshAgentSurfaceSignature(deferred),
+    'a deferLoading flip must recreate the agent so the runtime lands the change as a tool_addition on the wire',
+  )
+  // Absent and explicit-false spell identically — an unmarked tool never
+  // churns the surface.
+  assert.equal(
+    computeDshAgentSurfaceSignature(eager),
+    computeDshAgentSurfaceSignature({
+      hostTools: [{ name: 'wallet_balance', description: 'Balance', parameters: { type: 'object' }, deferLoading: false }],
+    }),
+    'deferLoading absent vs false must not change the signature',
+  )
+})
+
 test('section changes (Worker roster / persona / goal) hot-refresh the live DSH agent once while preserving JSONL history', {
   skip: runtimeReady ? false : 'dsh-runtime node_modules not installed',
 }, async () => {

@@ -348,7 +348,9 @@ export class DshKernel {
     /** DSH/pi-ai ReasoningEffortId (off|low|medium|high|max). */
     reasoningEffort?: string
     sections?: Array<{ name: string; order: number; text: string; interpolate?: false }>
-    hostTools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+    /** deferLoading rides the native-deepseek Messages wire only (ds1214):
+     *  the adapter serializes it to `defer_loading: true`. */
+    hostTools?: Array<{ name: string; description: string; parameters: Record<string, unknown>; deferLoading?: boolean }>
     /** Per-session cowork workspace. Bash/fs resolve relative paths from this
      *  cwd; composition-level plugin cwd stays pinned so cwd churn does not
      *  restart the shared runtime. */
