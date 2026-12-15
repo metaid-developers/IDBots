@@ -59,7 +59,6 @@ import {
   DEFAULT_ME_WALLET_PATH,
   MePointsApiError,
   meRequestJson,
-  signMeAction,
 } from './mePointsService';
 
 /** Freeze row status codes (models/me_freeze_model.go). */
@@ -289,8 +288,15 @@ async function signedPost(
   body: Record<string, unknown>,
   signer: { mnemonic: string; path: string; mvcAddress: string },
 ): Promise<Record<string, unknown>> {
-  const identity = await signMeAction(action, signer);
-  return (await meRequestJson({ stage, method: 'POST', path, body, identity })) as Record<string, unknown>;
+  // The transport hashes the request it builds and signs that digest, so the
+  // signature covers this exact path + body.
+  return (await meRequestJson({
+    stage,
+    method: 'POST',
+    path,
+    body,
+    identity: { signer, action },
+  })) as Record<string, unknown>;
 }
 
 /**
@@ -376,13 +382,12 @@ export async function listMeFreezes(input: {
   limit?: number;
 }): Promise<MeFreezeView[]> {
   const signer = resolveSigner(input.signer);
-  const identity = await signMeAction('freezes', signer);
   const data = await meRequestJson({
     stage: 'freezes',
     method: 'GET',
     path: '/v1/me/freezes',
     query: { limit: input.limit && input.limit > 0 ? Math.min(input.limit, 50) : 20 },
-    identity,
+    identity: { signer, action: 'freezes' },
   });
   const rows = Array.isArray(data)
     ? data
@@ -395,8 +400,12 @@ export async function listMeFreezes(input: {
 /** GET /v1/me/balance — the spend snapshot a buyer needs before freezing. */
 export async function getMeChargeBalance(input: { signer: MeChargeSigner }): Promise<MeChargeBalanceView> {
   const signer = resolveSigner(input.signer);
-  const identity = await signMeAction('balance', signer);
-  const data = (await meRequestJson({ stage: 'balance', method: 'GET', path: '/v1/me/balance', identity })) as Record<string, unknown>;
+  const data = (await meRequestJson({
+    stage: 'balance',
+    method: 'GET',
+    path: '/v1/me/balance',
+    identity: { signer, action: 'balance' },
+  })) as Record<string, unknown>;
   const grant = (data.weeklyGrant ?? data.weekly_grant ?? {}) as Record<string, unknown>;
   const persistent = (data.persistent ?? {}) as Record<string, unknown>;
   const spendableRaw = data.spendableMilli ?? data.spendable_milli;
@@ -432,13 +441,12 @@ export async function meGetPricing(input: {
   const providerAddress = assertMvcAddressFormat(input.providerAddress);
   const serviceKey = String(input.serviceKey ?? '').trim();
   if (!serviceKey) throw new Error('serviceKey is required to read a provider price');
-  const identity = await signMeAction('get_pricing', signer);
   const data = (await meRequestJson({
     stage: 'get_pricing',
     method: 'GET',
     path: `/v1/me/pricing/${encodeURIComponent(providerAddress)}`,
     query: { serviceKey },
-    identity,
+    identity: { signer, action: 'get_pricing' },
   })) as Record<string, unknown>;
   return normalizePricing(data, { providerAddress, serviceKey });
 }

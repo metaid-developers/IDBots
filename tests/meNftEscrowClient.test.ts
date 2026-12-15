@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import Module from 'node:module';
 
 const require = Module.createRequire(import.meta.url);
@@ -28,14 +29,23 @@ const ITEM_PIN_ID = `${'aa'.repeat(32)}i0`;
 const COLLECTION_PIN_ID = `${'bb'.repeat(32)}i0`;
 const LISTING_PIN_ID = `${'cc'.repeat(32)}i0`;
 
-const mockSignAction = async (action: string, identity: { mvcAddress: string }) => ({
-  address: identity.mvcAddress,
-  timestampMs: '1700000000123',
-  signature: `sig_${action}_${identity.mvcAddress}`,
-});
+const signedRequestDigests: Array<string | undefined> = [];
+const mockSignAction = async (
+  action: string,
+  identity: { mvcAddress: string },
+  requestDigest?: string,
+) => {
+  signedRequestDigests.push(requestDigest);
+  return {
+    address: identity.mvcAddress,
+    timestampMs: '1700000000123',
+    signature: `sig_${action}_${identity.mvcAddress}`,
+  };
+};
 
 test('meNftEscrowService aligns with ABS b83c76f headers, request body, NftEscrowOrderView, and bonusMilli exclusion', async () => {
   const seenRequests: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
+  signedRequestDigests.length = 0;
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
     const headers: Record<string, string> = {};
     new Headers(init?.headers).forEach((v, k) => {
@@ -126,7 +136,24 @@ test('meNftEscrowService aligns with ABS b83c76f headers, request body, NftEscro
     assert.ok(req.headers['x-timestamp'], 'X-Timestamp must be set');
     assert.ok(req.headers['x-signature'], 'X-Signature must be set');
     assert.equal(req.headers['x-identity-address'], undefined, 'X-Identity-Address MUST be omitted');
+    // The base URL in this test carries no gateway prefix, so the path the
+    // server hashes is the URL path as-is.
+    const url = new URL(req.url);
+    const digest = crypto
+      .createHash('sha256')
+      .update(`${req.method}\n${url.pathname}\n${url.search.replace(/^\?/, '')}\n${req.body ?? ''}`)
+      .digest('hex');
+    assert.equal(
+      req.headers['x-request-digest'],
+      digest,
+      'X-Request-Digest must cover the request that was sent',
+    );
   }
+  assert.deepEqual(
+    signedRequestDigests,
+    seenRequests.map((req) => req.headers['x-request-digest']),
+    'the signer must receive the digest of the request that is sent',
+  );
   assert.equal(seenRequests[1].method, 'POST');
   assert.ok(seenRequests[1].url.endsWith('/v1/me/nft-escrow/orders'));
   const body = JSON.parse(seenRequests[1].body!);
