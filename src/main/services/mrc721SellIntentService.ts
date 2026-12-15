@@ -834,6 +834,25 @@ export function listMrc721SellIntentRecords(kv: SellIntentKv, metabotId: number)
 }
 
 /**
+ * True when the bot still has at least one active, non-expired local sell
+ * intent. Same liveness rules as `findLocalActiveSellIntentForItem`, but
+ * without an item filter, so `SellerAutoFulfillDaemon` can decide whether a
+ * bot can possibly have a seller order to fulfill before polling ABS.
+ */
+export function hasActiveLocalSellIntent(
+  kv: SellIntentKv,
+  metabotId: number,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return readIntents(kv, metabotId).some(
+    (r) =>
+      r.status === 'active'
+      && r.intent?.active === true
+      && !(r.intent.expiresAt && r.intent.expiresAt > 0 && r.intent.expiresAt <= nowSeconds),
+  );
+}
+
+/**
  * Find an active, non-expired local sell-intent record for an item.
  * Used by SellerAutoFulfillDaemon check #1.
  */
@@ -1011,6 +1030,22 @@ export function findSellerAuthorizedQuoteForOrder(
     return r;
   }
   return null;
+}
+
+/**
+ * True when the bot has at least one active, non-expired accepted or
+ * seller-authorized quote — an order it has already agreed to fulfill, so a
+ * locked escrow order may exist even without a local sell intent.
+ */
+export function hasActiveGoodsQuote(
+  kv: SellIntentKv,
+  metabotId: number,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): boolean {
+  const isLive = (r: GoodsAcceptedQuoteRecord) =>
+    r.status === 'active' && (!r.validUntil || r.validUntil > nowSeconds);
+  return readAcceptedQuotes(kv, metabotId).some(isLive)
+    || readSellerAuthorizedQuotes(kv, metabotId).some(isLive);
 }
 
 export function markSellerAuthorizedQuoteUsed(

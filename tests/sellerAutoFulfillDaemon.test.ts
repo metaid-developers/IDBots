@@ -890,3 +890,116 @@ test('fulfillLocalSameOwnerOrder enforces persistent ME balance, seller authoriz
     }
   });
 });
+
+function makeProductionDeps(overrides: Record<string, unknown> = {}) {
+  const ctx = makeBaseDeps(overrides);
+  // Production never injects `listEscrowOrders`; drop the stub so the real
+  // poll guard decides whether ABS is called at all.
+  const deps = { ...ctx.deps };
+  delete deps.listEscrowOrders;
+  return { ...ctx, deps };
+}
+
+async function withStubbedFetch<T>(fn: (calls: string[]) => Promise<T>): Promise<T> {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({ code: 0, data: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test('SellerAutoFulfillDaemon pollOnce skips the ABS list call for bots with no local seller work', async () => {
+  await withDaemonDb(async ({ db, saveDb }) => {
+    const ctx = makeProductionDeps();
+    const daemon = new SellerAutoFulfillDaemon(db, saveDb, ctx.deps);
+
+    assert.equal(
+      daemon.hasPendingOrActiveNftSellerWork(1),
+      false,
+      'a bot with no active sell intent, quote or pending fulfillment row must not be polled',
+    );
+
+    await withStubbedFetch(async (calls) => {
+      await daemon.pollOnce();
+      assert.equal(calls.length, 0, 'pollOnce must not call ABS for an idle bot');
+    });
+  });
+});
+
+test('SellerAutoFulfillDaemon pollOnce still polls ABS for bots with local seller work', async () => {
+  await withDaemonDb(async ({ db, saveDb }) => {
+    // 1. An active seller-authorized quote keeps the bot polled.
+    const ctx = makeProductionDeps();
+    recordSellerAuthorizedQuote(ctx.kv, 1, {
+      inquiryId: 'inq_poll_guard_1',
+      itemPinId: ITEM_PIN_ID,
+      agreedCurrency: 'me',
+      agreedAmountMilli: 3500,
+      sellerBotAddress: SELLER_ADDRESS,
+      buyerNftAddress: BUYER_ADDRESS,
+      buyerGlobalMetaId: BUYER_METAID,
+      validUntil: Math.floor(Date.now() / 1000) + 1800,
+    });
+    const daemon = new SellerAutoFulfillDaemon(db, saveDb, ctx.deps);
+    assert.equal(
+      daemon.hasPendingOrActiveNftSellerWork(1),
+      true,
+      'an active quote must keep the bot polled',
+    );
+
+    await withStubbedFetch(async (calls) => {
+      await daemon.pollOnce();
+      assert.equal(calls.length, 1, 'pollOnce must call ABS once for a bot with an active quote');
+      assert.ok(
+        calls[0].includes('/v1/me/nft-escrow/orders'),
+        'the call must target the escrow list endpoint',
+      );
+    });
+
+    // 2. A pending local fulfillment row keeps the bot polled for crash recovery.
+    const ctx2 = makeProductionDeps();
+    db.run(
+      `INSERT INTO me_nft_seller_fulfillments
+        (order_id, seller_metabot_id, item_pin_id, buyer_address, amount_milli, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['ord_pending_guard_1', 1, ITEM_PIN_ID, BUYER_ADDRESS, 5000, 'transferred', 1, 1],
+    );
+    const daemon2 = new SellerAutoFulfillDaemon(db, saveDb, ctx2.deps);
+    assert.equal(
+      daemon2.hasPendingOrActiveNftSellerWork(1),
+      true,
+      'a pending fulfillment row must keep the bot polled for crash recovery',
+    );
+  });
+});
+
+test('SellerAutoFulfillDaemon poll guard fails open when local seller state cannot be read', async () => {
+  await withDaemonDb(async ({ db, saveDb }) => {
+    const ctx = makeProductionDeps({
+      getSellIntentKv: () => {
+        throw new Error('sell-intent kv unavailable');
+      },
+    });
+    const daemon = new SellerAutoFulfillDaemon(db, saveDb, ctx.deps);
+
+    assert.equal(
+      daemon.hasPendingOrActiveNftSellerWork(1),
+      true,
+      'a guard failure must fall back to polling, never silence the fallback',
+    );
+
+    await withStubbedFetch(async (calls) => {
+      await daemon.pollOnce();
+      assert.equal(calls.length, 1, 'pollOnce must still reach ABS when the guard fails');
+    });
+  });
+});
