@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   artifactBrowserUri,
+  artifactDownloadMode,
   artifactFilename,
   artifactKind,
+  artifactOpensInAppViewer,
   fetchArtifactText,
   shareArtifactUrl,
 } from '../src/mobile/app/artifacts';
@@ -56,6 +58,42 @@ test('signed text requests use credentials and expose failures honestly', async 
     fetchArtifactText('/files/missing', { fetchImpl: async () => new Response('missing', { status: 404 }) }),
       /404/,
   );
+});
+
+test('artifact download mode: native shells share-to-save, images keep Photos, web keeps the link', () => {
+  assert.equal(
+    artifactDownloadMode({ kind: 'image', isNative: true, saveMedia: true, share: true }),
+    'save-media',
+    'images on a saveMedia shell save straight to Photos',
+  );
+  assert.equal(
+    artifactDownloadMode({ kind: 'pdf', isNative: true, saveMedia: true, share: true }),
+    'native-share',
+    'WKWebView ignores <a download>; the share sheet is the download path',
+  );
+  assert.equal(
+    artifactDownloadMode({ kind: 'other', isNative: true, saveMedia: false, share: true }),
+    'native-share',
+  );
+  assert.equal(
+    artifactDownloadMode({ kind: 'image', isNative: true, saveMedia: false, share: true }),
+    'native-share',
+    'an image without saveMedia still downloads through the share sheet',
+  );
+  assert.equal(
+    artifactDownloadMode({ kind: 'pdf', isNative: true, saveMedia: true, share: false }),
+    'web-link',
+    'no share capability, no native download',
+  );
+  assert.equal(
+    artifactDownloadMode({ kind: 'pdf', isNative: false, saveMedia: false, share: false }),
+    'web-link',
+  );
+});
+
+test('native shells open artifacts in the in-app viewer instead of target=_blank', () => {
+  assert.equal(artifactOpensInAppViewer(true), true, 'WKWebView target=_blank leaves the app without a way back');
+  assert.equal(artifactOpensInAppViewer(false), false, 'browsers keep the real new tab');
 });
 
 test('native share uses an absolute signed URL and clipboard remains a fallback', async () => {
