@@ -209,7 +209,14 @@ test('classify: a hanging endpoint is aborted at the deadline', async () => {
   );
   const elapsed = Date.now() - startedAt;
   assert.ok(elapsed < 1000, `abort deadline honored (took ${elapsed}ms)`);
-  assert.equal(CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS, 2500, 'default deadline aligned to 2.5s');
+  assert.equal(CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS, 8000, 'default deadline aligned to 8s');
+});
+
+test('default deadline keeps headroom above the observed relay tail', () => {
+  assert.ok(
+    CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS >= 8000,
+    `budget is ${CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS}ms — December 2026 relay logs show successful calls with a ~1.2s median and ~16% landing in 2-2.5s while every timeout sits at the 2500ms edge, so a 2.5s budget kills roughly one in six healthy calls`,
+  );
 });
 
 // ---------------------------------------------------------------------------
