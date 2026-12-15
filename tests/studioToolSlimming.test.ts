@@ -1,7 +1,10 @@
 // Studio/mobile tool-slimming gates: worker-economy families stay off the
 // Studio owner-chat surface and start unmounted on cloud mobile owner chats.
 // Mobile expands them only after explicit intent; non-Studio desktop surfaces
-// keep their existing behavior.
+// keep their existing behavior. Since the 2026-12-15 owner ruling the social
+// domain is no longer a Studio-slimmed family (its `mountSocialTools` gates
+// below stay in place — social=true now evaluates true on Studio); the
+// worker-economy gates are unchanged.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
