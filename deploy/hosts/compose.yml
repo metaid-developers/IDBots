@@ -25,6 +25,17 @@ networks:
     ipam:
       config:
         - subnet: 172.30.0.0/16
+          # Keep the control plane's static .2 out of the dynamic pool.
+          # Without an ip_range Docker hands tenant containers the whole /16,
+          # and after a host reboot the tenants that start first can take
+          # 172.30.0.2 -- `compose up` then fails with "Address already in
+          # use" and the control plane never comes up. The upper /17 leaves
+          # the lower half for static assignments (control plane, tenants
+          # pinned with `network connect --ip`).
+          # Side effect: Docker derives the bridge gateway from the range, so
+          # it becomes 172.30.128.0 instead of 172.30.0.1. REQ-C-6 rules are
+          # subnet-based and unaffected.
+          ip_range: 172.30.128.0/17
   # node-exporter / cAdvisor / control-plane metrics, scraped by Prometheus
   # (compose.monitoring.yml). No outbound internet.
   monitoring:
