@@ -519,3 +519,55 @@ export function isEmptyTerminalSdkResult(payload: unknown): boolean {
   const result = (payload as Record<string, unknown>).result;
   return !(typeof result === 'string' && result.trim().length > 0);
 }
+
+/**
+ * Upstream "unknown variant `tool_removal`" 422 deserialization fingerprint,
+ * mirrored from the field-observed error body third-party Anthropic-format
+ * gateways return when their Messages content enum implements `tool_addition`
+ * but not `tool_removal`: `Failed to deserialize the JSON body into a target
+ * type: messages[72].content: unknown variant `tool_removal`, expected one of
+ * text, image, document, thinking, ..., tool_addition`. Tool-registry
+ * developer events are durable session history, so ONE rejection wedges the
+ * conversation permanently — every retry replays the same block (2026-10-08
+ * macOS and 2026-10-14 Windows field incidents; 2026-10-18 session 3144cb1a
+ * logged 44 alternating auth-failed/tool_removal pairs that all read
+ * "transient network failure"). The kernel-normalized code varies across
+ * gateways (SERVER, INVALID_REQUEST, PI_AI_ERROR), so — like the Zhipu
+ * gateway fingerprint above — the match is message-anchored, with the
+ * deserialize envelope (`messages[N].content`) as the shape guard.
+ * Deliberately scoped to `tool_removal`: the image/document family stays with
+ * the host-side multimodal classifier (isUnsupportedMultimodalContentError in
+ * CoworkRunner), and a gateway that rejects `tool_addition` is a different
+ * defect with different remediation.
+ */
+const TOOL_REMOVAL_DESERIALIZATION_MESSAGE_FINGERPRINT = /unknown variant [`'"]?tool_removal[`'"]?/i;
+
+/** True when a DSH turn outcome failed because the upstream gateway cannot
+ *  deserialize this session's stored tool-registry change history (the
+ *  `tool_removal` wedge). Retrying the same request shape can never succeed —
+ *  the wedge is deterministic per stored history — so callers must settle it
+ *  terminally instead of feeding the auto-resume ladders, or re-send once in
+ *  the compatible no-tool-change request shape (see
+ *  TOOL_REMOVAL_WEDGE_RESUME_PROMPT). */
+export function isToolRemovalDeserializationWedgeError(outcome: { kind?: string; error?: { code?: string; message?: string } }): boolean {
+  if (outcome?.kind !== 'error') return false;
+  const message = String(outcome.error?.message ?? '');
+  if (!message) return false;
+  const normalized = message.toLowerCase();
+  if (!normalized.includes('unknown variant')) return false;
+  if (!normalized.includes('messages[') || !normalized.includes('.content')) return false;
+  return TOOL_REMOVAL_DESERIALIZATION_MESSAGE_FINGERPRINT.test(message);
+}
+
+/**
+ * Cue fed back to the model when a wedge-degraded turn is re-sent once in the
+ * universally-compatible request shape (developer tool-change messages
+ * stripped from requests, full tool declarations per request — the `-gw`
+ * route-key shape; see dshPiAiRouteKey in claudeSettings.ts). Naming the real
+ * cause matters, per the CONFIG_HARD_FALLBACK_RESUME_PROMPT precedent: the
+ * generic transient-resume cue tells the model a network blip happened, which
+ * invites "wait and retry" behavior that can never succeed on a session whose
+ * stored history wedges every identical replay.
+ */
+export const TOOL_REMOVAL_WEDGE_RESUME_PROMPT =
+  'The previous turn failed because the model gateway rejected this session\'s stored history: it cannot deserialize a tool-registry change (`tool_removal`) content block replayed from the conversation. This turn continues with a compatible request shape that omits those blocks, with the full preserved history. Continue the task from where you left off.';

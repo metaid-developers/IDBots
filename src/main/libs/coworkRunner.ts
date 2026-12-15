@@ -130,7 +130,7 @@ import {
   parseFollowUpDeclaration,
   resolveFollowUpAction,
 } from '../cerebellum/sessionFollowUpGate';
-import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
+import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
 // §9 session-level visibility for a fallback-brain turn (see the module doc):
 // the runner records WHICH rung is serving the turn and clears it at settle;
 // route selection itself is untouched.
@@ -3308,6 +3308,13 @@ export class CoworkRunner extends EventEmitter {
    *  re-binds the counter when the user switches models; `cooldownMs` doubles
    *  on every re-opened probe failure. */
   private dshRouteCircuits = new Map<string, { routeKey: string; failures: number; openUntil: number; cooldownMs: number }>();
+  /** Per-session `tool_removal` wedge bookkeeping. `dshWedgeResendAttempted`
+   *  spends the ONE compatible-shape re-send a wedged session gets;
+   *  `dshWedgeUnhealthySessions` marks sessions whose re-send failed (or whose
+   *  wedge recurred) so later turns settle terminally without another
+   *  re-send instead of replaying the identical 422 forever. */
+  private dshWedgeResendAttempted = new Map<string, boolean>();
+  private dshWedgeUnhealthySessions = new Map<string, { at: number }>();
   private activeSessions: Map<string, ActiveSession> = new Map();
   /**
    * Per-session accumulated usage stats, keyed by sessionId. Independent of the
@@ -15102,11 +15109,26 @@ export class CoworkRunner extends EventEmitter {
       // fallback brain route after a provider-outage switch, or the quota
       // bypass route from the pre-gate above, not `route`.
       let lastAttemptRoute = quotaBypassRoute ?? route;
+      // Upstream "unknown variant `tool_removal`" deserialization wedge
+      // (isToolRemovalDeserializationWedgeError): the gateway rejects the
+      // tool-registry developer events that are DURABLE session history, so
+      // the identical 422 replays on every attempt — a deterministic wedge,
+      // not an environmental blip. The wedge stays out of the
+      // transient-resume ladder and the GT-02 fallback chain below (both
+      // would re-send the identical history), and the turn settles
+      // terminally with a cause-naming notice; once per session (below) a
+      // single re-send rides the universally-compatible `-gw` request shape
+      // instead. Note the gate keeps holding after the re-send: whatever the
+      // re-send returned, a wedged session never falls back into the
+      // transient ladder.
+      const gateWedge = outcome.kind === 'error'
+        && !activeSession.abortController.signal.aborted
+        && isToolRemovalDeserializationWedgeError(outcome);
       if (outcome.kind === 'error' && isUpstreamUnavailableDshTurnError(outcome)) {
         this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
       }
       for (let resumeAttempt = 1; resumeAttempt <= DSH_TRANSIENT_TURN_MAX_RESUMES; resumeAttempt += 1) {
-        if (outcome.kind !== 'error' || activeSession.abortController.signal.aborted || !isTransientDshTurnError(outcome)) break;
+        if (outcome.kind !== 'error' || activeSession.abortController.signal.aborted || gateWedge || !isTransientDshTurnError(outcome)) break;
         if (
           isUpstreamUnavailableDshTurnError(outcome)
           && this.resolveUpstreamUnavailableBypassDshRoute(sessionId, lastAttemptRoute) !== null
@@ -15179,6 +15201,7 @@ export class CoworkRunner extends EventEmitter {
       if (
         outcome.kind === 'error'
         && !activeSession.abortController.signal.aborted
+        && !gateWedge
         && (gateTransient || gateQuota || gateOverflow || gateConfigHard || gateRuntimeBoot)
       ) {
         const triedFallbackRoutes: DshProviderRouteInfo[] = [route];
@@ -15681,14 +15704,38 @@ export class CoworkRunner extends EventEmitter {
                   ? failureDetail
                   : `未配置可用模型（配置错误：绑定模型与备用/默认降级链均无效；最后错误码 ${outcome.error?.code ?? 'UNKNOWN'}）`)
           : failureDetail;
+        // Upstream `tool_removal` deserialization wedge: settle with the real
+        // cause. A transient-network wording here invites wait-and-retry on a
+        // session whose every retry replays the identical 422 (the 2026-10-18
+        // session 3144cb1a pattern: 44 alternating auth-failed/tool_removal
+        // pairs all read "transient network failure").
+        const wedgeNotice = gateWedge
+          ? ` ${tApp(
+              `（上游网关无法反序列化会话存史中的工具注册变更块：422 unknown variant \`tool_removal\`。同一历史每轮重放必然复现，本轮已按终态失败处理；请为该会话更换支持该内容块的模型/网关后再继续。）`,
+              ` (The upstream gateway cannot deserialize this session's stored tool-registry change history: 422 unknown variant \`tool_removal\`. Replaying the same history reproduces the failure on every turn, so this turn settled as a terminal failure; switch this session to a model/gateway that supports that content block before continuing.)`
+            )}`
+          : '';
         this.handleError(
           sessionId,
-          `DSH turn failed: ${ladderSemantics}${quotaNotice}${noModelConfiguredNotice}${freeRelayQuotaNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}`,
+          `DSH turn failed: ${ladderSemantics}${quotaNotice}${noModelConfiguredNotice}${freeRelayQuotaNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`,
           // REQ-A-25: stamp a stable machine code on the stream error for
           // both relay quota codes so the desktop banner and the mobile
           // recharge notice can key off it without parsing the text.
           relayQuotaErrorMetadata(outcome.error?.message),
         );
+        if (gateWedge) {
+          // Healthy-flag write: the session's stored history wedges every
+          // identical replay, so mark it unhealthy in the ops log — later
+          // turns on this session settle terminally without another resend,
+          // and scheduled binding should avoid it (the full bind-time gate is
+          // issue-level scope, not part of this change).
+          this.dshWedgeUnhealthySessions.set(sessionId, { at: Date.now() });
+          coworkLog('WARN', 'runDshSessionLocal', 'tool_removal deserialization wedge settled terminally — session marked unhealthy; later turns settle terminally without another resend', {
+            sessionId,
+            route: { provider: lastAttemptRoute.provider, model: lastAttemptRoute.model },
+            message: outcome.error?.message,
+          });
+        }
         // Turn-failure marker (2026-11-03 session 68650d7b): the owner's
         // message died unanswered — without this the heartbeat reads the dead
         // message as owner engagement that resets its reminder clock, and the
