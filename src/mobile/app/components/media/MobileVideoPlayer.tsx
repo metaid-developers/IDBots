@@ -227,6 +227,9 @@ export function MobileVideoPlayer({ item, initialTime = 0, orientation = 'auto',
       if (cancelled) return;
       const entered = await requestVideoFullscreen({ root: stage, video }, {
         allowStandard: true,
+        // iOS WKWebView: the WebKit video request must go first, before a
+        // hanging element-fullscreen attempt spends the tap's user activation.
+        webkitVideoFirst: adapter.getPlatform() === 'ios',
         timeoutMs: NATIVE_FULLSCREEN_TIMEOUT_MS,
         waitForVideoMetadata: () => whenVideoMetadata(video),
       });

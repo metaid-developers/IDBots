@@ -557,6 +557,38 @@ test('webkitEnterFullscreen throwing falls through to the standard video method'
   assert.deepEqual(calls, ['webkit', 'video']);
 });
 
+test('iOS tries the WebKit video request first, before a hanging stage request burns the tap activation', async () => {
+  const calls: string[] = [];
+  const entered = await requestVideoFullscreen({
+    // WKWebView's element fullscreen promise can hang until the timeout; the
+    // WebKit video request must not queue behind it.
+    root: { requestFullscreen: () => new Promise<void>(() => undefined) },
+    video: { webkitEnterFullscreen: () => { calls.push('webkit'); } },
+  }, {
+    allowStandard: true,
+    webkitVideoFirst: true,
+    timeoutMs: 50,
+  });
+  assert.equal(entered, 'video-webkit');
+  assert.deepEqual(calls, ['webkit']);
+});
+
+test('webkitVideoFirst falls back to the stage and standard video when WebKit refuses', async () => {
+  const calls: string[] = [];
+  const entered = await requestVideoFullscreen({
+    root: { requestFullscreen: async () => { calls.push('root'); } },
+    video: {
+      webkitEnterFullscreen: () => {
+        calls.push('webkit');
+        throw new DOMException('not allowed', 'NotAllowedError');
+      },
+      requestFullscreen: async () => { calls.push('video'); },
+    },
+  }, { allowStandard: true, webkitVideoFirst: true, timeoutMs: 50 });
+  assert.equal(entered, 'root');
+  assert.deepEqual(calls, ['webkit', 'root']);
+});
+
 test('readFullscreenElement and exitFullscreen tolerate prefixed WebKit', () => {
   const exit: string[] = [];
   const standard = { fullscreenElement: null, exitFullscreen: () => { exit.push('standard'); return Promise.resolve(); } } as unknown as Document;
