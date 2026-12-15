@@ -107,7 +107,7 @@ test('native vision catalog emits inputModalities and request-image budgets', ()
     toolUpdate: 'addition-only',
     inputModalities: ['text', 'image'],
     imagePixelBudget: 640_000,
-    imageMaxBytes: 1_048_576,
+    imageTargetBytes: 1_048_576,
   })
   assert.equal(
     config.some((e) => e.name === '@deepseek-ai/dsh-authorization'),
@@ -136,7 +136,7 @@ test('every route carries the outage-tuned retry policy', () => {
     // mid-stream truncation (provider closed the SSE connection before
     // message_stop; 2026-11-03 session cw-68650d7b) used to skip the ladder
     // and kill the whole turn.
-    retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED'],
+    retryableCodes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED'],
     backoff: { initialDelayMs: 1_000, maxDelayMs: 30_000 },
   }
   const config = generateRuntimeConfig(baseInput([

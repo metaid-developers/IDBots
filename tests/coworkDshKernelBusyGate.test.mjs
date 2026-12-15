@@ -93,8 +93,10 @@ test('coworkRunner wires the kernel-busy gate into the drain and the shared busy
     runnerSource.includes('return this.dshTurnHub?.isKernelSessionBusy(sessionId) === true;'),
     'isCrossSessionTurnRunning / isSessionActive consult the kernel busy signal',
   )
+  // Whitespace-insensitive: the idle branch is formatted across lines.
+  const normalizedSource = runnerSource.replace(/\s+/g, ' ')
   assert.ok(
-    runnerSource.includes("if (status === 'idle') this.scheduleCrossSessionContinuationDrain(coworkSessionId);"),
+    normalizedSource.includes("if (status === 'idle') { this.scheduleCrossSessionContinuationDrain(coworkSessionId);"),
     'a kernel idle edge releases queued cross-session continuations',
   )
 })

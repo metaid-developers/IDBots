@@ -104,7 +104,7 @@ function startRecordingMock(port) {
         : JSON.stringify(message?.content ?? [])
       const messages = parsed.messages ?? []
       const lastUserText = messageText([...messages].reverse().find((message) => message?.role === 'user'))
-      const isCompactionCall = lastUserText.includes('acting as a compaction engine')
+      const isCompactionCall = lastUserText.includes('CONTEXT CHECKPOINT COMPACTION')
       const marker = isCompactionCall
         ? null
         : [...messages].reverse()
@@ -171,14 +171,15 @@ const run = (hub, dshSessionId, provider, prompt) => hub.runTurn({
 
 const completions = (seen) => seen.filter((r) => r.method === 'POST' && r.url.endsWith('/chat/completions'))
 
-/** The kernel's summarization call: the compaction instruction ("You are now
- *  acting as a compaction engine…") is appended as the final user message. */
+/** The kernel's summarization call: the compaction instruction ("You are
+ *  performing a CONTEXT CHECKPOINT COMPACTION…") is appended as the final
+ *  user message. */
 const compactionCalls = (seen) => completions(seen).filter((r) => {
   const messages = r.body?.messages ?? []
   const text = (message) => typeof message?.content === 'string'
     ? message.content
     : JSON.stringify(message?.content ?? [])
-  return text([...messages].reverse().find((message) => message?.role === 'user')).includes('acting as a compaction engine')
+  return text([...messages].reverse().find((message) => message?.role === 'user')).includes('CONTEXT CHECKPOINT COMPACTION')
 })
 
 test('cross-provider switch compacts through the previous provider (same app run)', {

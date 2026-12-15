@@ -240,6 +240,9 @@ test('host waiting update fires at five minutes and backs off without hidden too
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { runner, store } = setup({ waitTimeoutMs: 300_000 })
   const active = runner.activeSessions.get('s1')
+  // A real in-flight turn carries user text; the heartbeat resolver
+  // suppresses generation for a session that has none.
+  active.assistantOwnerTurnUserText = 'Please keep investigating the failing deployment.'
   runner.armAssistantOwnerWaitTimer('s1', active)
 
   t.mock.timers.tick(299_999)
@@ -268,6 +271,9 @@ test('an empty generator result emits no bubble and backs off to the next window
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { runner, store } = setup({ waitTimeoutMs: 300_000, waitGenerator: async () => '' })
   const active = runner.activeSessions.get('s1')
+  // A real in-flight turn carries user text; the heartbeat resolver
+  // suppresses generation for a session that has none.
+  active.assistantOwnerTurnUserText = 'Please keep investigating the failing deployment.'
   runner.armAssistantOwnerWaitTimer('s1', active)
 
   t.mock.timers.tick(300_000)
@@ -290,6 +296,9 @@ test('a real owner update resets the five-minute visible-message window', async 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { runner, store } = setup({ waitTimeoutMs: 300_000 })
   const active = runner.activeSessions.get('s1')
+  // A real in-flight turn carries user text; the heartbeat resolver
+  // suppresses generation for a session that has none.
+  active.assistantOwnerTurnUserText = 'Please keep investigating the failing deployment.'
   runner.armAssistantOwnerWaitTimer('s1', active)
   t.mock.timers.tick(200_000)
 
@@ -354,6 +363,9 @@ test('turn teardown clears the waiting timer so it cannot leak into the next sub
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { runner, store } = setup({ waitTimeoutMs: 1_000 })
   const active = runner.activeSessions.get('s1')
+  // A real in-flight turn carries user text; the heartbeat resolver
+  // suppresses generation for a session that has none.
+  active.assistantOwnerTurnUserText = 'Please keep investigating the failing deployment.'
   runner.armAssistantOwnerWaitTimer('s1', active)
   runner.removeActiveSession('s1', active)
   assert.equal(active.assistantOwnerHeartbeatTimer, null)
