@@ -651,10 +651,13 @@ export interface ReadOnlyToolMountPolicy {
 
 /**
  * Read-only verification surface policy (P2-1):
- * Studio Twin front-office blocks heavy write/production domains (`workerEconomy`,
- * `social`) while keeping read-only verification tools (`economy_read` for
- * MetaTask/Escrow status checks and `social_read` for MetaWeb/social lookups)
- * open for supervisory inspection.
+ * Studio Twin front-office blocks the heavy worker-economy write/production
+ * domain (`workerEconomy`) while keeping read-only verification tools
+ * (`economy_read` for MetaTask/Escrow status checks and `social_read` for
+ * MetaWeb/social lookups) open for supervisory inspection. Since the
+ * 2026-12-15 owner ruling the social write domain also mounts on Studio
+ * (posting, comments, likes, group chat, 1:1 private chat on the Twin's own
+ * chain identity); this read-only policy itself is unchanged.
  */
 export function resolveReadOnlyToolMountPolicy(
   profile: Pick<ConversationProfile, 'isStudioOwnerChat' | 'isMobileOwnerChat'>,
@@ -674,7 +677,7 @@ export function resolveToolMountPolicy(
   return {
     workerEconomy: !effectiveStudioOwnerChat && (!profile.isMobileOwnerChat || expansions.includes('workerEconomy')),
     financial: !profile.isMobileOwnerChat || expansions.includes('financial'),
-    social: !effectiveStudioOwnerChat && (!profile.isMobileOwnerChat || expansions.includes('social')),
+    social: !profile.isMobileOwnerChat || expansions.includes('social'),
     metaweb: !profile.isMobileOwnerChat || expansions.includes('metaweb'),
     orchestration: !profile.isMobileOwnerChat || expansions.includes('orchestration'),
     memoryAdvanced: !profile.isMobileOwnerChat || expansions.includes('memoryAdvanced'),

@@ -44,18 +44,20 @@ function makeFakeToolFactory() {
   return (name, description, _schema, handler) => ({ name, description, handler });
 }
 
-test('P2-1: resolveReadOnlyToolMountPolicy opens socialRead & economyRead for Studio Twin while keeping write domains closed', () => {
+test('P2-1: resolveReadOnlyToolMountPolicy opens socialRead & economyRead for Studio Twin while worker-economy writes stay closed', () => {
   const studioProfile = { isStudioOwnerChat: true, isMobileOwnerChat: false };
   assert.deepEqual(
     toolRegistry.resolveReadOnlyToolMountPolicy(studioProfile, []),
     { economyRead: true, socialRead: true },
   );
+  // 2026-12-15 owner ruling: the social write domain mounts on Studio
+  // owner-chat (workerEconomy stays slimmed there).
   assert.deepEqual(
     toolRegistry.resolveToolMountPolicy(studioProfile, []),
     {
       workerEconomy: false,
       financial: true,
-      social: false,
+      social: true,
       metaweb: true,
       orchestration: true,
       memoryAdvanced: true,
@@ -77,6 +79,45 @@ test('P2-1: resolveReadOnlyToolMountPolicy opens socialRead & economyRead for St
     toolRegistry.resolveReadOnlyToolMountPolicy(mobileProfile, ['metaweb']),
     { economyRead: false, socialRead: true },
   );
+});
+
+test('P2-1 rev: Studio mounts the social domain — workerEconomy stays off and the social mount blocks stay reachable', () => {
+  // Policy level: Studio owner-chat opens social (posting / notes / Q&A /
+  // simplelog / omni_cast / comment / like / group chat / 1:1 private chat)
+  // while keeping workerEconomy slimmed; an unexpanded mobile owner chat keeps
+  // social=false (mobile behavior unchanged).
+  const studioProfile = { isStudioOwnerChat: true, isMobileOwnerChat: false };
+  const studioPolicy = toolRegistry.resolveToolMountPolicy(studioProfile, []);
+  assert.equal(studioPolicy.social, true);
+  assert.equal(studioPolicy.workerEconomy, false);
+
+  const mobileProfile = { isStudioOwnerChat: false, isMobileOwnerChat: true };
+  assert.equal(toolRegistry.resolveToolMountPolicy(mobileProfile, []).social, false);
+  assert.equal(toolRegistry.resolveToolMountPolicy(mobileProfile, ['social']).social, true);
+
+  // Source level: the same policy value feeds coworkRunner's mountSocialTools,
+  // and every social write family sits behind an `if (... mountSocialTools)`
+  // gate — so social=true makes the whole family reachable on Studio.
+  const runnerSrc = fs.readFileSync(path.join(repoRoot, 'src/main/libs/coworkRunner.ts'), 'utf8');
+  assert.match(
+    runnerSrc,
+    /const \{\s*workerEconomy: mountWorkerEconomyTools,\s*financial: mountFinancialTools,\s*social: mountSocialTools,\s*\} = resolveToolMountPolicy\(conversationProfile, mobileExpansions\)/,
+    'mountSocialTools must derive from resolveToolMountPolicy',
+  );
+  assert.equal((runnerSrc.match(/if \(mountSocialTools\) \{/g) || []).length, 4, 'four social family gates');
+  assert.match(runnerSrc, /if \(this\.privateChat && mountSocialTools\) \{/, 'send_private_chat gate');
+  assert.match(runnerSrc, /if \(this\.groupChat && mountSocialTools\) \{/, 'group_chat gate');
+  for (const family of [
+    '...buildPostBuzzAgentTools(',
+    '...buildPostSimpleNoteAgentTools(',
+    '...buildPostSimpleQaAgentTools(',
+    '...buildPostSimpleLogAgentTools(',
+    '...buildOmniCasterAgentTools(',
+    '...buildLikePinAgentTools(',
+    '...buildCommentPinAgentTools(',
+  ]) {
+    assert.ok(runnerSrc.includes(family), `social family builder present: ${family}`);
+  }
 });
 
 test('P2-1: metatask and escrow readOnly tool builders mount only read-only lookup tools', () => {
