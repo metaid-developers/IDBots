@@ -77,11 +77,40 @@ export type MvcSponsorCreatePinFallbackReason = MvcSponsorFeeAssistReason;
 /** feeAssist metadata attached to sponsored/fallback createPin results. */
 export interface CreatePinFeeAssistMetadata extends MvcSponsorFeeAssistMetadata {
   txSize?: number;
+  /**
+   * Sponsor traffic-account byte balance observed when the gate judged
+   * `insufficient_traffic` (H7, 2026-12-13). The refusal copy and receipts
+   * surface it as `balance_bytes=N` so bots can reconcile the refusal
+   * against a balance they can actually see.
+   */
+  balanceBytes?: number;
+  /**
+   * Legacy sponsor quota still available when the gate judged
+   * `insufficient_quota` (H7, 2026-12-13). Surfaced as `available_amount=N`.
+   */
+  availableAmount?: number;
 }
 
 export interface MvcSponsorCreatePinResult extends CreatePinWorkerSuccess {
   feeAssist: CreatePinFeeAssistMetadata;
 }
+
+/**
+ * Strict-refusal headers keyed by the account the gate actually judged
+ * (H7, 2026-12-13): the one-size "points payment failed" header made bots
+ * reconcile a byte-balance refusal against their ME/wallet balance. Reasons
+ * without a dedicated account judgment keep the generic header. The
+ * structured keys (`reason=`/`stage=`/`order=`) stay byte-identical —
+ * downstream receipt parsers depend on them. Wording deliberately avoids
+ * the substrings runtime classifiers match on (余额不足 / 额度不足 /
+ * 配额不足 — wallet-rescue and quota fingerprints): a sponsor-gate refusal
+ * must never be reclassified as a bot-wallet or provider-quota failure.
+ */
+const TRAFFIC_STRICT_REFUSAL_HEADERS: Partial<Record<MvcSponsorCreatePinFallbackReason, string>> = {
+  insufficient_traffic: '赞助字节不够，请检查赞助字节余额或稍后重试',
+  insufficient_quota: '赞助配额不够，请检查赞助配额或稍后重试',
+  insufficient_me: '积分不够，请检查积分余额或稍后重试',
+};
 
 export function formatTrafficStrictFailureMessage(input: {
   reason: MvcSponsorCreatePinFallbackReason;
@@ -104,12 +133,19 @@ export function formatTrafficStrictFailureMessage(input: {
   if (typeof fa?.limitMilli === 'number' && Number.isFinite(fa.limitMilli)) {
     parts.push(`limit_milli=${fa.limitMilli}`);
   }
+  if (typeof fa?.balanceBytes === 'number' && Number.isFinite(fa.balanceBytes)) {
+    parts.push(`balance_bytes=${fa.balanceBytes}`);
+  }
+  if (typeof fa?.availableAmount === 'number' && Number.isFinite(fa.availableAmount)) {
+    parts.push(`available_amount=${fa.availableAmount}`);
+  }
   if (typeof fa?.txSize === 'number' && Number.isFinite(fa.txSize) && fa.txSize > 0) {
     parts.push(`txSize=${fa.txSize}`);
   }
   const detailText = input.detail || fa?.detail;
   const detailPart = detailText ? `: ${detailText}` : '';
-  return `积分支付失败，请检查积分余额或稍后重试 (${parts.join(', ')})${detailPart}`;
+  const header = TRAFFIC_STRICT_REFUSAL_HEADERS[input.reason] ?? '积分支付失败，请检查积分余额或稍后重试';
+  return `${header} (${parts.join(', ')})${detailPart}`;
 }
 
 export class TrafficInsufficientError extends Error {
@@ -304,6 +340,16 @@ export async function runMvcSponsorCreatePin(
       advisoryFeeEstimate: params.advisoryFeeEstimate,
       ...diagnostics,
     };
+    // H7 (2026-12-13): attach the judged account's HAVE so strict refusals
+    // and selfpay receipts can be reconciled against a balance the bot can
+    // actually see ("balance sufficient yet refused" came from the refusal
+    // naming only the demand — txSize/required — never the HAVE side).
+    if (params.reason === 'insufficient_traffic' && params.quotaBefore) {
+      const balanceBytes = trafficBalanceBytesOf(params.quotaBefore);
+      if (balanceBytes !== undefined) feeAssist.balanceBytes = balanceBytes;
+    } else if (params.reason === 'insufficient_quota' && params.quotaBefore) {
+      feeAssist.availableAmount = params.quotaBefore.availableAmount;
+    }
     if (input.fallbackPolicy === 'strict') {
       appendMetaidLog('WARN', 'Sponsored MVC createPin failed under strict policy — self-paid fallback blocked', {
         metabotId: input.metabotId,
