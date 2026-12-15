@@ -509,9 +509,15 @@ import {
 // bd646510/c3419940, where both bounded calls outlasted every abort budget
 // while the process was starved). The underlying calls keep their own abort
 // budgets and settle in the background; only the WAITING stops early.
-// Bundle budget 1500ms: leaves headroom for cold TLS or overseas RTT while
-// capping worst-case pre-turn wait to 1.5s when the backend genuinely stalls.
-const CEREBELLUM_TURN_DECISION_RACE_BUDGET_MS = 1500;
+// Bundle-verdict race budget. Must clear the bundle's real settle latency
+// beyond the pre-turn window: with 1500ms, 73.6% of production turns
+// (cowork.log 2026-12-15, 173/235) lapsed before the bundle landed — median
+// latency 2052ms sat inside the budget, and OK completions reached p90
+// 2332ms with 97.5% ≤ 2500ms — so most turns degraded to lexical ranking
+// with no gate verdicts and no shortlists. 2500ms applies OK verdicts
+// landing within 2.5s of turn start (the pre-existing abort edge) while
+// capping the worst-case pre-turn stall at 2.5s when the backend stalls.
+const CEREBELLUM_TURN_DECISION_RACE_BUDGET_MS = 2500;
 // Effort-verdict race budget. Must clear the selector's real settle latency
 // beyond the pre-turn window: with 400ms and a 1s selector timeout, 72% of
 // production turns (cowork.log 2026-11-04..09) got no verdict at all — the
