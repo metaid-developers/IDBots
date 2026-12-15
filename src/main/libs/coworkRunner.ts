@@ -130,7 +130,7 @@ import {
   parseFollowUpDeclaration,
   resolveFollowUpAction,
 } from '../cerebellum/sessionFollowUpGate';
-import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
+import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TOOL_REMOVAL_WEDGE_RESUME_PROMPT, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
 // §9 session-level visibility for a fallback-brain turn (see the module doc):
 // the runner records WHICH rung is serving the turn and clears it at settle;
 // route selection itself is untouched.
@@ -1565,6 +1565,27 @@ function buildUnsupportedMultimodalUserHint(errorMessage: string): string {
   }
   lines.push(`Log file: ${getCoworkLogPath()}`);
   return lines.join('\n');
+}
+
+/**
+ * The `-gw` twin of a route: same endpoint, credential and model, provider
+ * key suffixed so the kernel stops inheriting catalog tool-change wire
+ * behavior and rides the universally-compatible request shape (developer
+ * tool-change messages stripped from requests, full tool declarations per
+ * request — the shape dshPiAiRouteKey in claudeSettings.ts already produces
+ * for vendor-named routes on third-party endpoints). This is the only
+ * host-side lever that can un-wedge a session whose stored history carries a
+ * `tool_removal` block: the hub re-pins the live dsh session on the key
+ * change and the JSONL history carries over. Anthropic-format routes only —
+ * the tool-change serialization is an anthropic-wire behavior — and never
+ * double-suffixed (a route already riding the compatible shape needs no
+ * twin). Harmless when the provider was never mid-convo-tool-change capable:
+ * the twin then sends the same requests minus nothing.
+ */
+export function resolveToolRemovalCompatibleRoute(route: DshProviderRouteInfo): DshProviderRouteInfo | null {
+  if (route.apiFormat !== 'anthropic') return null;
+  if (route.provider.endsWith('-gw')) return null;
+  return { ...route, provider: `${route.provider}-gw` };
 }
 
 function mergeNoProxyList(currentValue: string | undefined, requiredHosts: string[]): string {
@@ -15124,6 +15145,28 @@ export class CoworkRunner extends EventEmitter {
       const gateWedge = outcome.kind === 'error'
         && !activeSession.abortController.signal.aborted
         && isToolRemovalDeserializationWedgeError(outcome);
+      if (gateWedge) {
+        // ONE compatible-shape re-send per session: the `-gw` twin route key
+        // makes the kernel strip the tool-change developer events from the
+        // request and declare tools in full per request, so the replay no
+        // longer carries the block the gateway cannot deserialize. The hub
+        // re-pins the live dsh session on the key change, so the JSONL
+        // history carries over. If the re-send fails too, the settlement
+        // below marks the session unhealthy and stays terminal — no
+        // transient ladder, no fallback hop.
+        const alreadyAttempted = this.dshWedgeResendAttempted.get(sessionId) === true;
+        this.dshWedgeResendAttempted.set(sessionId, true);
+        const compatibleRoute = alreadyAttempted ? null : resolveToolRemovalCompatibleRoute(lastAttemptRoute);
+        if (compatibleRoute) {
+          coworkLog('WARN', 'runDshSessionLocal', 'tool_removal deserialization wedge — re-sending the turn once in the compatible no-tool-change (-gw) request shape', {
+            sessionId,
+            route: { provider: lastAttemptRoute.provider, model: lastAttemptRoute.model },
+            compatibleProviderKey: compatibleRoute.provider,
+          });
+          lastAttemptRoute = compatibleRoute;
+          outcome = await runGuardedTurn(TOOL_REMOVAL_WEDGE_RESUME_PROMPT, undefined, compatibleRoute);
+        }
+      }
       if (outcome.kind === 'error' && isUpstreamUnavailableDshTurnError(outcome)) {
         this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
       }
