@@ -412,7 +412,18 @@ test('P2-2: coworkRunner and main wire prepareMobileTurnDecisions with single-bu
   assert.match(runnerSrc, /await this\.prepareMobileTurnDecisions\(sessionId, activeSession, prompt\)/);
   assert.match(runnerSrc, /includeMobileToolExpansions:\s*true/);
   assert.match(runnerSrc, /activeForDecisions\?\.pendingTurnDecisions\?\.prompt === prompt/);
-  assert.match(runnerSrc, /applyMobileToolExpansionVerdict\(previous, prompt, cerebellumExpanded\)/);
+  // Supersession (2026-12-15): upstream moved the verdict application inline —
+  // the old direct call `applyMobileToolExpansionVerdict(previous, prompt,
+  // cerebellumExpanded)` was replaced by the equivalent verdict-preferred /
+  // regex-fallback shape feeding settleMobileToolExpansionTurn (sticky via the
+  // activity state). Same intent, re-anchored to the current source; the
+  // helper itself still lives in toolCapabilityRegistry.ts.
+  assert.match(
+    runnerSrc,
+    /const intentExpansions = cerebellumExpanded !== null\s*\?\s*cerebellumExpanded\s*:\s*detectMobileToolExpansions\(prompt\);/,
+    'verdict preferred, regex fallback',
+  );
+  assert.match(runnerSrc, /this\.settleMobileToolExpansionTurn\(sessionId, intentExpansions, crossUserLocked\)/, 'sticky settle application');
 
   const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8');
   assert.match(mainSrc, /includeMobileToolExpansions:\s*input\.includeMobileToolExpansions === true/);
