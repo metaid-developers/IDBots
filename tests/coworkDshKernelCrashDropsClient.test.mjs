@@ -104,6 +104,79 @@ test('a superseded pump must not touch a successor client (identity guard)', asy
   assert.equal(oldEvents.includes('close'), true, 'the pump still reaps its OWN old child')
 })
 
+// The exit-0 shape: the old runtime exits CLEANLY through the SDK close
+// ladder because the host asked it to (in-place config restart). The 28/28
+// "exit code: 0" ERROR fingerprint — restart() is the same deliberate
+// teardown as close() and must be equally silent.
+test('restart() suppresses the old pump close-ladder reject (exit code 0 stays silent)', async () => {
+  const errors = []
+  const kernel = newKernel(errors)
+  const pendingCloses = []
+  const oldClient = {
+    // The old runtime exits 0 through the SDK close ladder — the expected
+    // teardown shape for a host-initiated restart, never a crash report.
+    subscribe: () => ({
+      next: () => Promise.reject(new Error('idbots-dsh-runtime: DeepSeek Harness runtime exited\nexit code: 0')),
+    }),
+    // Hold every close() open so the subscription reject lands while
+    // restart() is still parked inside `await this.client.close()` —
+    // this.client is still the old client, exactly the restart-in-progress
+    // window. Per-call resolvers: the pump's background reap opens a second
+    // close while the first is still parked, and each must be released
+    // independently (a single shared resolver would leave restart parked
+    // forever on the buggy code path).
+    close: () => new Promise((resolve) => { pendingCloses.push(resolve) }),
+  }
+  kernel.client = oldClient
+  kernel.runtimeConfig = { stale: true }
+  kernel.mappers.set('cw-z', {})
+  const successorClient = { subscribe: () => ({ next: () => new Promise(() => {}) }) }
+  kernel.bootRuntime = async (config) => {
+    kernel.client = successorClient
+    kernel.runtimeConfig = config
+  }
+  const pumpSettled = kernel.pumpNotifications(oldClient).catch(() => {})
+  const restarting = kernel.restart({ fresh: true })
+  await pumpSettled
+  while (pendingCloses.length) pendingCloses.shift()()
+  await restarting
+  assert.equal(errors.length, 0, 'a restart the host asked for must not surface as an error')
+  assert.equal(kernel.client, successorClient, 'the successor runtime booted through the restart')
+  assert.equal(kernel.running, true, 'the kernel is live again after the restart')
+})
+
+// The race the closed flag alone cannot cover: the old pump's reject lands
+// AFTER the restart completed and ensureRuntime reset `closed` for the
+// successor. The identity guard on onError is what keeps it silent.
+test('a superseded pump must not settle errors after the restart completed', async () => {
+  const errors = []
+  const kernel = newKernel(errors)
+  const oldEvents = []
+  const oldClient = {
+    subscribe: () => ({
+      next: () => Promise.reject(new Error('idbots-dsh-runtime: DeepSeek Harness runtime exited\nexit code: 0')),
+    }),
+    close: () => {
+      oldEvents.push('close')
+      return Promise.resolve()
+    },
+  }
+  const successorClient = { subscribe: () => ({ next: () => new Promise(() => {}) }) }
+  kernel.bootRuntime = async (config) => {
+    kernel.client = successorClient
+    kernel.runtimeConfig = config
+  }
+  kernel.client = oldClient
+  kernel.runtimeConfig = { stale: true }
+  // Full restart(): the old client torn down, successor booted, `closed`
+  // reset — only afterwards does the old pump's subscription reject land.
+  await kernel.restart({ fresh: true })
+  await kernel.pumpNotifications(oldClient)
+  assert.equal(errors.length, 0, 'a late reject from the OLD process is not the current process dying')
+  assert.equal(oldEvents.includes('close'), true, 'the superseded pump still reaps its own child')
+  assert.equal(kernel.client, successorClient, 'the successor client is untouched')
+})
+
 test('a deliberate close stays silent — no onError, no reap from the pump', async () => {
   const errors = []
   const kernel = newKernel(errors)
