@@ -388,6 +388,53 @@ test('isTransientDshTurnError classifies the Zhipu gateway network-error templat
   assert.equal(isTransientDshTurnError(null), false);
 });
 
+test('isTransientDshTurnError classifies the upstream gateway 408 request-timeout template as transient', async () => {
+  const { isTransientDshTurnError } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
+
+  // The 2026-11-26 → 12-10 journal death shape (12 turns / 24 entries): the
+  // upstream gateway answered HTTP 408 — it timed out reading OUR request —
+  // with no body, so pi-ai lands it on the generic PI_AI_ERROR code with the
+  // kernel's `<status> status code (no body)` template (same classifier
+  // family as the 400 template in isOverflowDshTurnError). RFC 9110 §15.5.9
+  // permits replaying the identical request, so the failure is environmental
+  // and the transient-resume ladder must engage instead of hard-failing the
+  // whole task behind the turn.
+  assert.equal(
+    isTransientDshTurnError({
+      kind: 'error',
+      error: { code: 'PI_AI_ERROR', message: '408 status code (no body)' },
+    }),
+    true,
+  );
+
+  // Strict anchoring: the fingerprint must never swallow anything else. The
+  // same bodyless-status message under a decisive non-transient kernel code
+  // (e.g. CONTEXT_WINDOW_EXCEEDED, which routes to the fallback brain) and
+  // message-shape variations stay fatal — only the exact PI_AI_ERROR +
+  // exact-template pair is transient.
+  assert.equal(
+    isTransientDshTurnError({
+      kind: 'error',
+      error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: '408 status code (no body)' },
+    }),
+    false,
+  );
+  assert.equal(
+    isTransientDshTurnError({
+      kind: 'error',
+      error: { code: 'PI_AI_ERROR', message: '408 status code (no body) after 30s upstream read' },
+    }),
+    false,
+  );
+  assert.equal(
+    isTransientDshTurnError({
+      kind: 'error',
+      error: { code: 'PI_AI_ERROR', message: '409 status code (no body)' },
+    }),
+    false,
+  );
+});
+
 test('isTransientDshTurnError classifies the mid-stream STREAM_CLOSED death as transient', async () => {
   const { isTransientDshTurnError } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
 

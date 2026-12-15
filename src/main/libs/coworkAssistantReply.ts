@@ -149,15 +149,29 @@ export function isMalformedToolCallDshTurnError(outcome: { kind?: string; error?
  */
 const ZHIPU_GATEWAY_NETERR_MESSAGE_FINGERPRINT = /server_error: 网络错误，错误id [0-9a-zA-Z]+ ，请稍后重试/;
 
+/**
+ * Upstream gateway request-timeout fingerprint: the gateway answered HTTP 408
+ * (it timed out reading our request) with no body, so pi-ai lands it on the
+ * generic `PI_AI_ERROR` code with the kernel's `<status> status code (no
+ * body)` template — same classifier family as the 400 template that rides
+ * CONTEXT_WINDOW_EXCEEDED. RFC 9110 §15.5.9 permits replaying the identical
+ * request, so the failure is environmental; anchored to the `PI_AI_ERROR`
+ * code plus the exact template (same strictness as the other kernel-code-
+ * anchored fingerprint checks) so no other kernel error sharing the message
+ * shape is ever swallowed.
+ */
+const UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT = /^408 status code \(no body\)$/;
+
 /** True when a DSH turn outcome is an error whose failure code is transient
  *  (environmental) and therefore worth an automatic turn-level resume — a
- *  kernel-normalized transient code, or the Zhipu gateway network-error
- *  fingerprint riding the generic `PI_AI_ERROR` code (see the fingerprint
- *  comment above for why it cannot be kernel-classified). */
+ *  kernel-normalized transient code, or a gateway transient-outage fingerprint
+ *  riding the generic `PI_AI_ERROR` code (see the fingerprint comments above
+ *  for why they cannot be kernel-classified). */
 export function isTransientDshTurnError(outcome: { kind?: string; error?: { code?: string; message?: string } }): boolean {
   if (outcome?.kind !== 'error') return false;
   const code = outcome.error?.code;
   if (typeof code === 'string' && TRANSIENT_TURN_ERROR_CODES.has(code)) return true;
+  if (String(code ?? '').toUpperCase() === 'PI_AI_ERROR' && UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''))) return true;
   return ZHIPU_GATEWAY_NETERR_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''));
 }
 
