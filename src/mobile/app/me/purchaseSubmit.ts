@@ -1,5 +1,6 @@
 import {
   buildMeOrderIdempotencyKey,
+  isMeReturnToRejected,
   normalizeMePaymentCheckout,
   type MePaymentCheckout,
 } from '../../../renderer/components/me/mePayment.ts';
@@ -142,7 +143,7 @@ function successResult(order: MePaymentOrder | null | undefined): MePurchaseSubm
   };
 }
 
-export async function submitMePurchaseOrder(
+async function submitOnce(
   api: MePurchaseSubmitApi,
   request: MePurchaseOrderRequest,
 ): Promise<MePurchaseSubmitResult> {
@@ -156,4 +157,43 @@ export async function submitMePurchaseOrder(
   return res.success
     ? successResult(res.submission?.order)
     : { ok: false, orderId: '', error: res.error, errorCode: res.errorCode };
+}
+
+function withoutReturnToField<T extends { returnTo?: string }>(input: T): T {
+  const copy = { ...input };
+  delete copy.returnTo;
+  return copy;
+}
+
+/**
+ * The same purchase request minus its payment-return target. The client form
+ * stays — the server accepts a form without a target and still resolves the
+ * return page from the order.
+ */
+function withoutReturnTo(request: MePurchaseOrderRequest): MePurchaseOrderRequest {
+  return request.kind === 'subscribe'
+    ? { kind: 'subscribe', input: withoutReturnToField(request.input) }
+    : { kind: 'topup', input: withoutReturnToField(request.input) };
+}
+
+export async function submitMePurchaseOrder(
+  api: MePurchaseSubmitApi,
+  request: MePurchaseOrderRequest,
+): Promise<MePurchaseSubmitResult> {
+  const first = await submitOnce(api, request);
+  // The return target is an optional checkout extra (the "Return to IDBots"
+  // entrance on the gateway return page). A server whose allow-list is missing
+  // or does not cover this origin declines it, and that must not block the
+  // payment: the same checkout goes out once more without the target. The
+  // declined call validated the pair before persisting anything and the retry
+  // keeps the idempotency key, so it can never double-submit.
+  if (
+    first.ok
+    || !request.input.returnTo
+    || !request.input.idempotencyKey
+    || !isMeReturnToRejected(first.errorCode ?? '', first.error ?? '')
+  ) {
+    return first;
+  }
+  return submitOnce(api, withoutReturnTo(request));
 }

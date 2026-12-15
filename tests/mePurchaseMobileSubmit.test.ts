@@ -12,7 +12,10 @@
 //      (subscriptionOrder.orderId vs submission.order.orderId);
 //   4. a 404 featureUnavailable surfaces on the FIRST answer — one IPC call,
 //      no retry into a duplicate order;
-//   5. the screen itself routes through the helper (source-level guard).
+//   5. the screen itself routes through the helper (source-level guard);
+//   6. a server-declined payment-return target (optional on the wire) is
+//      retried once without it — same idempotency key — so it can never
+//      block the checkout; every other failure is still a single call.
 //
 // Run: node --test tests/mePurchaseMobileSubmit.test.ts
 
@@ -57,6 +60,46 @@ function fakeApi(answers: {
     },
   };
 }
+
+/**
+ * API whose answers are consumed in call order per method (the last one
+ * repeats) — for flows whose second answer must differ from the first.
+ */
+function scriptedApi(script: {
+  subscription?: Array<Record<string, unknown>>;
+  topup?: Array<Record<string, unknown>>;
+}): MePurchaseSubmitApi & { calls: RecordedCall[] } {
+  const calls: RecordedCall[] = [];
+  const answer = (
+    method: RecordedCall['method'],
+    input: Record<string, unknown>,
+    queue: Array<Record<string, unknown>>,
+  ) => {
+    calls.push({ method, input });
+    return (queue.length > 1 ? queue.shift() : queue[0]) as never;
+  };
+  return {
+    calls,
+    submitSubscriptionOrder: async (input) => answer(
+      'submitSubscriptionOrder',
+      input as unknown as Record<string, unknown>,
+      script.subscription ?? [{ success: true, subscriptionOrder: { orderId: 'sub-1' } }],
+    ),
+    submitTopupOrder: async (input) => answer(
+      'submitTopupOrder',
+      input as unknown as Record<string, unknown>,
+      script.topup ?? [{ success: true, submission: { order: { orderId: 'top-1' } } }],
+    ),
+  };
+}
+
+// The 2026-12-13 iOS web report, verbatim: the server declined the optional
+// payment-return target because its per-environment allow-list was empty.
+const RETURN_TO_DECLINED = {
+  success: false,
+  error: 'payment return target is not allowed: no PWA return origins are configured for this environment',
+  errorCode: 'RETURN_TO_NOT_ALLOWED',
+};
 
 test('subscribe builds a subscription request carrying planId + period + channel=mobile', () => {
   const request = buildMePurchaseOrderRequest({
@@ -259,6 +302,125 @@ test('mobile payment return context reaches both purchase request types', () => 
     assert.equal(topup.input.clientForm, 'native');
     assert.equal(topup.input.returnTo, 'idbots://app/');
   }
+});
+
+test('a declined payment return target never blocks the checkout — subscribe', async () => {
+  const api = scriptedApi({
+    subscription: [RETURN_TO_DECLINED, { success: true, subscriptionOrder: { orderId: 'sub-rt', payAmount: 49 } }],
+  });
+  const request = buildMePurchaseOrderRequest({
+    section: 'subscribe', planId: 'me_standard', period: 'month', gateway: 'alipay', now: 1,
+    clientForm: 'pwa', returnTo: 'https://app.idbots.world/app/',
+  });
+  assert.ok(request);
+  const result = await submitMePurchaseOrder(api, request);
+  assert.deepEqual(result, { ok: true, orderId: 'sub-rt', payAmount: 49 });
+  assert.deepEqual(api.calls.map((call) => call.method), ['submitSubscriptionOrder', 'submitSubscriptionOrder']);
+  const [declined, retried] = api.calls.map((call) => call.input);
+  assert.equal(declined.returnTo, 'https://app.idbots.world/app/');
+  assert.equal('returnTo' in retried, false, 'the retry carries no return target');
+  // Everything else is unchanged — the same key makes the server replay
+  // instead of duplicating, and the client form is accepted without a target.
+  for (const field of ['planId', 'period', 'channel', 'gateway', 'idempotencyKey', 'clientForm']) {
+    assert.equal(retried[field], declined[field], `${field} is unchanged by the retry`);
+  }
+  assert.equal(retried.clientForm, 'pwa');
+});
+
+test('a declined payment return target never blocks the checkout — topup', async () => {
+  const api = scriptedApi({
+    topup: [RETURN_TO_DECLINED, { success: true, submission: { order: { orderId: 'top-rt', payAmount: 30 } } }],
+  });
+  const request = buildMePurchaseOrderRequest({
+    section: 'topup', packageId: 'pkg-1', period: 'month', gateway: 'alipay', now: 1,
+    clientForm: 'pwa', returnTo: 'https://app.idbots.world/app/',
+  });
+  assert.ok(request);
+  const result = await submitMePurchaseOrder(api, request);
+  assert.deepEqual(result, { ok: true, orderId: 'top-rt', payAmount: 30 });
+  assert.deepEqual(api.calls.map((call) => call.method), ['submitTopupOrder', 'submitTopupOrder']);
+  const [declined, retried] = api.calls.map((call) => call.input);
+  assert.equal('returnTo' in retried, false);
+  for (const field of ['packageId', 'gateway', 'idempotencyKey', 'clientForm']) {
+    assert.equal(retried[field], declined[field], `${field} is unchanged by the retry`);
+  }
+});
+
+test('the decline is recognised with or without the machine errorCode', async () => {
+  for (const [variant, orderId] of [
+    [{ ...RETURN_TO_DECLINED, errorCode: '' }, 'sub-rt2'],
+    [{ success: false, error: 'error', errorCode: 'RETURN_TO_NOT_ALLOWED' }, 'sub-rt3'],
+  ] as const) {
+    const api = scriptedApi({ subscription: [variant, { success: true, subscriptionOrder: { orderId } }] });
+    const request = buildMePurchaseOrderRequest({
+      section: 'subscribe', planId: 'me_standard', period: 'month', now: 1,
+      clientForm: 'pwa', returnTo: 'https://app.idbots.world/app/',
+    });
+    assert.ok(request);
+    assert.deepEqual(await submitMePurchaseOrder(api, request), { ok: true, orderId });
+    assert.equal(api.calls.length, 2);
+  }
+});
+
+test('any other failure is returned as-is — never replayed', async () => {
+  const failures = [
+    { success: false, error: 'too many subscription orders created in a short window, retry later', errorCode: 'LIMIT_EXCEEDED' },
+    { success: false, error: 'plan downgrade is not allowed while a subscription is active', errorCode: 'PLAN_DOWNGRADE_NOT_ALLOWED' },
+    { success: false, error: 'subscription required', errorCode: 'SUBSCRIPTION_REQUIRED' },
+    { success: false, error: 'endpoint not found', errorCode: 'FEATURE_UNAVAILABLE', featureUnavailable: true },
+  ];
+  for (const failure of failures) {
+    const api = scriptedApi({ subscription: [failure] });
+    const request = buildMePurchaseOrderRequest({
+      section: 'subscribe', planId: 'me_standard', period: 'month', now: 1,
+      clientForm: 'pwa', returnTo: 'https://app.idbots.world/app/',
+    });
+    assert.ok(request);
+    assert.deepEqual(
+      await submitMePurchaseOrder(api, request),
+      { ok: false, orderId: '', error: failure.error, errorCode: failure.errorCode },
+    );
+    assert.equal(api.calls.length, 1, `${failure.errorCode}: must not be replayed`);
+  }
+});
+
+test('a checkout that carries no return target is never replayed', async () => {
+  const api = scriptedApi({ subscription: [RETURN_TO_DECLINED] });
+  const request = buildMePurchaseOrderRequest({
+    section: 'subscribe', planId: 'me_standard', period: 'month', now: 1, clientForm: 'pwa',
+  });
+  assert.ok(request);
+  assert.equal('returnTo' in request.input, false);
+  const result = await submitMePurchaseOrder(api, request);
+  assert.equal(result.ok, false);
+  assert.equal(api.calls.length, 1);
+});
+
+test('the retry needs the idempotency key — without one there is no retry at all', async () => {
+  const api = scriptedApi({ topup: [RETURN_TO_DECLINED] });
+  const result = await submitMePurchaseOrder(api, {
+    kind: 'topup',
+    input: {
+      packageId: 'pkg-1', gateway: 'alipay', idempotencyKey: '',
+      clientForm: 'pwa', returnTo: 'https://app.idbots.world/app/',
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(api.calls.length, 1);
+});
+
+test('a retry that is declined again is reported — the fallback never loops', async () => {
+  const api = scriptedApi({ subscription: [RETURN_TO_DECLINED, RETURN_TO_DECLINED] });
+  const request = buildMePurchaseOrderRequest({
+    section: 'subscribe', planId: 'me_standard', period: 'month', now: 1,
+    clientForm: 'pwa', returnTo: 'https://app.idbots.world/app/',
+  });
+  assert.ok(request);
+  assert.deepEqual(
+    await submitMePurchaseOrder(api, request),
+    { ok: false, orderId: '', error: RETURN_TO_DECLINED.error, errorCode: 'RETURN_TO_NOT_ALLOWED' },
+  );
+  assert.equal(api.calls.length, 2);
 });
 
 test('gateway choice is part of the subscription idempotency key', () => {

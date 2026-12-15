@@ -13,6 +13,7 @@ import {
   meDiscountFromPct,
   meGatewayCharge,
   buildMePaymentReturnContext,
+  isMeReturnToRejected,
   meOrderGenerationSlotKey,
   mePaypalUsdFromCny,
   mePaymentPhase,
@@ -103,6 +104,25 @@ test('payment return context is only added for mobile runtimes', () => {
   assert.deepEqual(buildMePaymentReturnContext({
     idbotsMobile: { isMobile: true, shell: 'capacitor' },
   }), { clientForm: 'native', returnTo: 'idbots://app/' });
+  // The server only ever accepts an https return target: a plain-http page
+  // (Desktop node on a LAN) states the client form without one.
+  for (const href of ['http://192.168.1.20:5175/app/', 'capacitor://localhost/app/', '']) {
+    assert.deepEqual(buildMePaymentReturnContext({
+      idbotsMobile: { isMobile: true, shell: 'browser' },
+      location: { href },
+    }), { clientForm: 'pwa', returnTo: '' }, href);
+  }
+});
+
+test('a declined payment return target is recognised by errorCode or by the server message', () => {
+  assert.equal(isMeReturnToRejected('RETURN_TO_NOT_ALLOWED', 'error'), true);
+  assert.equal(isMeReturnToRejected(
+    '', 'payment return target is not allowed: no PWA return origins are configured for this environment'), true);
+  assert.equal(isMeReturnToRejected(
+    '', 'payment return target is not allowed: returnTo must be an https URL'), true);
+  assert.equal(isMeReturnToRejected('LIMIT_EXCEEDED', 'too many subscription orders created in a short window'), false);
+  assert.equal(isMeReturnToRejected('SUBSCRIPTION_REQUIRED', 'subscription required'), false);
+  assert.equal(isMeReturnToRejected('', ''), false);
 });
 
 test('period pricing follows the uniform monthly-rate model (quarter 90% / year 80%)', () => {
