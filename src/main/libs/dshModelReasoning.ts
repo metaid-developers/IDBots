@@ -102,6 +102,30 @@ const DEEPSEEK_V4_ANTHROPIC_DECLARATION: DshModelReasoningDeclaration = {
   },
 };
 
+// DeepSeek V4 on the OpenAI-Responses wire (api.deepseek.com/responses and
+// responses-format gateways). Official contract (api-docs.deepseek.com
+// guides/thinking_mode + api/create-response, fetched 2026-12-15) and live
+// probes against the official endpoint the same day: `reasoning.effort`
+// none|low|high|max all ride — 'none' fully disables thinking (zero reasoning
+// tokens, no reasoning item in the output), omitting the field leaves thinking
+// ON at the server default (effort high). Every shape pi-ai's responses writer
+// emits once this declaration lands returned 200: an off turn sends the
+// minimal reasoning:{effort:'none'} (off:null keeps off out of the
+// thinkingLevelMap) and enabled rungs send reasoning:{effort, summary:'auto'}
+// plus the reasoning.encrypted_content include, streaming as separate
+// reasoning_text deltas (response.reasoning_text.delta/.done observed,
+// streamed and non-streamed). This closes the ds1214 remaining item #203
+// left open. supportsDeveloperRole stays false so the instruction role keeps
+// today's production-proven "system" spelling — the "developer" role is also
+// accepted (probed 200) but flipping it would widen this fix beyond the
+// reasoning surface, the same scoping the GLM responses declarations apply.
+const DEEPSEEK_V4_RESPONSES_DECLARATION: DshModelReasoningDeclaration = {
+  reasoningEfforts: { off: null, low: 'low', high: 'high', max: 'max' },
+  compat: {
+    supportsDeveloperRole: false,
+  },
+};
+
 // GLM-4.5+ / GLM-5.x OpenAI-compatible endpoints use Z.AI's thinking wire:
 // `thinking: { type: 'enabled' | 'disabled', clear_thinking: false }`. They
 // do not use DeepSeek's reasoning_content replay contract and should not be
@@ -237,14 +261,13 @@ export function dshModelReasoningDeclaration(
 ): DshModelReasoningDeclaration | null {
   const bare = bareModelIdOf(modelId);
   if (isDeepSeekV4FamilyModelId(bare)) {
-    // The official Messages endpoint carries effort on the adaptive-thinking
-    // dialect (output_config.effort); chat-completions carries reasoning_effort.
-    // The Responses-format route stays undeclared — DeepSeek serves a
-    // /responses wire, but its effort vocabulary there is not verified the way
-    // the two declarations above are (remaining item, ds1214).
+    // Chat-completions carries reasoning_effort, the official Messages
+    // endpoint carries effort on the adaptive-thinking dialect
+    // (output_config.effort), and the official /responses wire carries
+    // reasoning.effort none|low|high/max (ds1214, live-verified 2026-12-15).
     if (apiFormat === 'openai') return DEEPSEEK_V4_CHAT_COMPLETIONS_DECLARATION;
     if (apiFormat === 'anthropic') return DEEPSEEK_V4_ANTHROPIC_DECLARATION;
-    return null;
+    return DEEPSEEK_V4_RESPONSES_DECLARATION;
   }
   if (GLM_PATTERN.test(bare)) {
     // GLM-5.x always thinks and cannot express off on any wire (zhipu 400

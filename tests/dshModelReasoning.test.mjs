@@ -43,14 +43,50 @@ test('deepseek-v4 family declares the official chat-completions dialect, vendor 
   }
 })
 
-test('deepseek stays responses-undeclared; anthropic now declares the official adaptive dialect (ds1214)', () => {
-  // The Responses-format route stays undeclared: DeepSeek serves /responses,
-  // but its effort vocabulary there is not verified the way the other two
-  // wires are (remaining item, ds1214).
-  assert.equal(dshModelReasoningDeclaration('deepseek-v4-flash', 'responses'), null);
-  assert.equal(dshModelReasoningDeclaration('deepseek-chat', 'responses'), null);
-  assert.equal(dshModelReasoningDeclaration('deepseek-4.1-flash', 'responses'), null);
-  assert.ok(dshModelReasoningDeclaration('glm-5.3-flash', 'anthropic'));
+test('deepseek declares the official responses effort ladder (ds1214 completed, live-verified)', () => {
+  // The Responses wire is now declared: official contract is
+  // reasoning.effort none|low|high/max — 'none' fully disables thinking,
+  // omitting the field leaves it ON at the server default (effort high).
+  // Live-verified against api.deepseek.com/responses on 2026-12-15: all four
+  // rungs plus the exact writer shapes (off → minimal
+  // reasoning:{effort:'none'}; enabled → reasoning:{effort, summary:'auto'}
+  // + reasoning.encrypted_content include, streamed and not) returned 200,
+  // with 'none' producing zero reasoning tokens.
+  for (const id of [
+    'deepseek-flash',
+    'deepseek/deepseek-flash',
+    'deepseek-v4-flash',
+    'deepseek-chat',
+    'deepseek-4.1-flash',
+    'deepseek/deepseek-4.1-flash',
+  ]) {
+    const declaration = dshModelReasoningDeclaration(id, 'responses');
+    assert.ok(declaration, id);
+    // off:null keeps off out of the materialized thinkingLevelMap — pi-ai's
+    // responses writer then answers an off turn with the minimal
+    // reasoning:{effort:'none'} the endpoint honors.
+    assert.equal(declaration.reasoningEfforts.off, null);
+    // Enabled rungs ride reasoning.effort one-to-one.
+    assert.equal(declaration.reasoningEfforts.low, 'low');
+    assert.equal(declaration.reasoningEfforts.high, 'high');
+    assert.equal(declaration.reasoningEfforts.max, 'max');
+    // No medium/minimal — mirroring the official low/high/max ladder.
+    assert.equal('medium' in declaration.reasoningEfforts, false);
+    assert.equal('minimal' in declaration.reasoningEfforts, false);
+    // Only RESPONSES_COMPAT_GATE fields — supportsStore and the chat-completions
+    // dialect knobs are completions-only and fail plugin load on this wire.
+    // supportsDeveloperRole stays false so the instruction role keeps the
+    // production-proven "system" spelling (the "developer" role is also
+    // accepted per the live probes, but scoping the fix to the reasoning
+    // surface only).
+    assert.deepEqual(declaration.compat, { supportsDeveloperRole: false });
+    assert.equal('supportsStore' in declaration.compat, false);
+    assert.equal('thinkingFormat' in declaration.compat, false);
+  }
+  // The effort-selection projection floor reads the ladder: off is expressed,
+  // so the projection fast path can still drop to 'off' on a responses
+  // deepseek route (effort 'none' is officially supported).
+  assert.equal(dshLowestReasoningSelection('deepseek-flash', 'responses'), 'off');
 })
 
 test('deepseek on the anthropic wire declares the official adaptive-thinking contract (ds1214)', () => {
@@ -186,6 +222,11 @@ test('dshRouteReasoningEffort re-spells off per wire for always-thinking GLM-5.x
   assert.equal(dshRouteReasoningEffort('glm-4.6-air', 'openai', null, 'off'), 'off');
   assert.equal(dshRouteReasoningEffort('glm-4.6-air', 'anthropic', null, 'off'), 'off');
   assert.equal(dshRouteReasoningEffort('deepseek-flash', 'openai', null, 'off'), 'off');
+  // DeepSeek on the now-declared responses wire: off rides untouched and the
+  // pi-ai responses writer folds it to reasoning:{effort:'none'}; non-off
+  // rungs pass through one-to-one.
+  assert.equal(dshRouteReasoningEffort('deepseek-flash', 'responses', null, 'off'), 'off');
+  assert.equal(dshRouteReasoningEffort('deepseek-flash', 'responses', null, 'low'), 'low');
   assert.equal(dshRouteReasoningEffort('doubao-seed-1.6', 'anthropic', null, 'off'), 'off');
   // Non-off efforts and absent efforts pass through everywhere.
   assert.equal(dshRouteReasoningEffort('glm-5.3-flash', 'openai', null, 'low'), 'low');
