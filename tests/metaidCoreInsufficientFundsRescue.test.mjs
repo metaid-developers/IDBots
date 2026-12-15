@@ -253,3 +253,69 @@ test('waits for the granted subsidy to settle before the retry', async () => {
     restore();
   }
 });
+
+test('caps funded retries at five with exponential backoff and surfaces the wallet-funding hint', async () => {
+  const restore = silenceConsole();
+  resetMvcSpendSessionStateForTests();
+  try {
+    const sleeps = [];
+    let runCalls = 0;
+    let fundingCalls = 0;
+    await assert.rejects(
+      runMvcCreatePinWithInsufficientFundsRescue({
+        metabotId: 908,
+        operation: 'create',
+        path: '/protocols/simplemsg',
+        requestFreshFunding: async () => {
+          fundingCalls += 1;
+          return true;
+        },
+        sleep: async (ms) => { sleeps.push(ms); },
+        run: async () => {
+          runCalls += 1;
+          throw new Error('Not enough balance');
+        },
+      }),
+      (error) => {
+        assert.match(error.message, /Not enough balance/);
+        assert.match(error.message, /钱包余额不足，请先领取补贴或充值/);
+        return true;
+      },
+    );
+    assert.equal(runCalls, 5);
+    assert.equal(fundingCalls, 4);
+    assert.deepEqual(sleeps, [1000, 2000, 4000, 8000]);
+  } finally {
+    restore();
+    resetMvcSpendSessionStateForTests();
+  }
+});
+
+test('stops immediately with the wallet-funding hint when no fresh funds were granted', async () => {
+  const restore = silenceConsole();
+  resetMvcSpendSessionStateForTests();
+  try {
+    let runCalls = 0;
+    await assert.rejects(
+      runMvcCreatePinWithInsufficientFundsRescue({
+        metabotId: 909,
+        operation: 'create',
+        path: '/protocols/simplemsg',
+        requestFreshFunding: async () => false,
+        run: async () => {
+          runCalls += 1;
+          throw new Error('Not enough balance');
+        },
+      }),
+      (error) => {
+        assert.match(error.message, /Not enough balance/);
+        assert.match(error.message, /钱包余额不足，请先领取补贴或充值/);
+        return true;
+      },
+    );
+    assert.equal(runCalls, 1);
+  } finally {
+    restore();
+    resetMvcSpendSessionStateForTests();
+  }
+});

@@ -1,5 +1,6 @@
 import { getConfiguredP2PLocalBase } from './p2pLocalEndpoint';
 import { selectProtocolPinContent } from './protocolPinContent';
+import { buildIdbotsRequestHeaders, buildIdbotsUserAgent } from '../libs/idbotsClientIdentity';
 
 export interface ProtocolPinRecord {
   pinId: string;
@@ -156,7 +157,7 @@ let userAgentOverride = '';
 /**
  * Override the bare `node` UA undici sends by default — ops cannot tell
  * tenants apart in nginx logs otherwise. main.ts installs
- * `IDBots/<version>/<tenant-id>` at startup; the default keeps a stable
+ * `IDBots/<version>/<channel>` at startup; the default keeps a stable
  * prefix so the traffic family stays recognizable even before that.
  */
 export const setIndexerUserAgent = (ua: string): void => {
@@ -164,7 +165,7 @@ export const setIndexerUserAgent = (ua: string): void => {
 };
 /** Shared header value for fetchers that bypass this module (e.g. GigSquare). */
 export const indexerUserAgentHeader = (): string =>
-  userAgentOverride || `IDBots/unknown/${process.env.IDBOTS_TENANT_ID || 'standalone'}`;
+  userAgentOverride || buildIdbotsUserAgent();
 const currentUserAgent = indexerUserAgentHeader;
 
 const EGRESS_LOG_WINDOW_MS = 10 * 60_000;
@@ -231,7 +232,9 @@ const buildPathListUrl = (
 };
 
 async function fetchJson(fetchImpl: FetchLike, url: string, timeoutMs: number): Promise<unknown> {
-  const init: RequestInit = { headers: { 'User-Agent': currentUserAgent() } };
+  const init: RequestInit = {
+    headers: buildIdbotsRequestHeaders({ userAgent: currentUserAgent() }),
+  };
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     init.signal = AbortSignal.timeout(timeoutMs);
   }

@@ -59,6 +59,8 @@ export interface UserChainSyncResult {
 
 export interface UserSubsidyResult {
   success: boolean;
+  /** Tri-state from requestMvcGasSubsidy; absent on legacy injected test doubles. */
+  status?: 'granted' | 'already' | 'failed';
   error?: string;
   step1?: unknown;
   step2?: unknown;

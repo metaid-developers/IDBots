@@ -30,7 +30,13 @@ import {
   fetchMvcAddressUtxos,
   filterRecoveredCandidatesByProvider,
 } from './mvcFundingRecoveryService';
-import { requestMvcGasSubsidy } from './mvcSubsidyService';
+import { isMvcSubsidyGranted, requestMvcGasSubsidy } from './mvcSubsidyService';
+import {
+  MVC_FUNDING_USER_MESSAGE_ZH,
+  mvcFundingRetryDelayMs,
+  resolveMvcFundingMaxAttempts,
+  sleepMs,
+} from './mvcFundingRetry';
 import {
   broadcastBtcTx as broadcastBtcTxViaProvider,
   fetchBtcTxHex as fetchBtcTxHexViaProvider,
@@ -374,6 +380,12 @@ function createTerminalMvcStaleFundingFailure(metabotId: number): MvcTransferWor
   };
 }
 
+function withMvcFundingHintFailure(failure: MvcTransferWorkerFailure): MvcTransferWorkerFailure {
+  const error = String(failure.error || '');
+  if (!error || error.includes(MVC_FUNDING_USER_MESSAGE_ZH)) return failure;
+  return { ...failure, error: `${error}; ${MVC_FUNDING_USER_MESSAGE_ZH}` };
+}
+
 export function getBtcWalletForTransfer(mnemonic: string, addressIndex: number): BtcWallet {
   return new BtcWallet({
     coinType: CoinType.MVC,
@@ -646,6 +658,12 @@ export async function runMvcTransferWorkerWithSessionRecovery(params: {
   runWorkerForSession: (
     sessionSnapshot: MvcTransferSessionSnapshot
   ) => Promise<MvcTransferWorkerSuccess | MvcTransferWorkerFailure>;
+  /** Fresh-funding retry ceiling (default 5 total cycles). */
+  maxAttempts?: number;
+  /** First backoff delay between retries; default 1s, doubling. */
+  retryBaseDelayMs?: number;
+  /** Test seam for the retry backoff. */
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<{
   workerResult: MvcTransferWorkerSuccess | MvcTransferWorkerFailure;
   sessionSnapshot: MvcTransferSessionSnapshot;
@@ -718,47 +736,61 @@ export async function runMvcTransferWorkerWithSessionRecovery(params: {
     };
   }
 
-  const requestedFreshFunding = await params.requestFreshFunding();
-  if (!requestedFreshFunding) {
-    clearMvcExcludedOutpoints(params.metabotId);
-    return {
-      workerResult: createTerminalMvcStaleFundingFailure(params.metabotId),
-      sessionSnapshot: latestSnapshot,
-      retriedAfterStaleFunding: false,
-      requestedFreshFundingAfterStale: true,
-    };
+  const maxAttempts = resolveMvcFundingMaxAttempts(params.maxAttempts);
+  const retrySleep = params.sleep ?? sleepMs;
+  let requestAttempted = false;
+  let retriedAfterStaleFunding = false;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (attempt > 1) {
+      const delayMs = mvcFundingRetryDelayMs(attempt - 1, { baseDelayMs: params.retryBaseDelayMs });
+      if (delayMs > 0) await retrySleep(delayMs);
+    }
+    requestAttempted = true;
+    const requestedFreshFunding = await params.requestFreshFunding();
+    if (!requestedFreshFunding) {
+      clearMvcExcludedOutpoints(params.metabotId);
+      return {
+        workerResult: withMvcFundingHintFailure(createTerminalMvcStaleFundingFailure(params.metabotId)),
+        sessionSnapshot: latestSnapshot,
+        retriedAfterStaleFunding,
+        requestedFreshFundingAfterStale: requestAttempted,
+      };
+    }
+
+    const refreshedSnapshot = await buildSessionSnapshot(params.metabotStore, params.metabotId);
+    const refreshedResult = await params.runWorkerForSession(refreshedSnapshot);
+    retriedAfterStaleFunding = true;
+    if (refreshedResult.success) {
+      return {
+        workerResult: refreshedResult,
+        sessionSnapshot: refreshedSnapshot,
+        retriedAfterStaleFunding: true,
+        requestedFreshFundingAfterStale: requestAttempted,
+      };
+    }
+
+    const refreshedFailure = refreshedResult as MvcTransferWorkerFailure;
+    const refreshedStaleOutpoints = Array.isArray(refreshedFailure.staleOutpoints)
+      ? refreshedFailure.staleOutpoints
+      : [];
+    if (!isMvcProviderStaleFundingMessage(refreshedFailure.error) || refreshedStaleOutpoints.length === 0) {
+      return {
+        workerResult: refreshedResult,
+        sessionSnapshot: refreshedSnapshot,
+        retriedAfterStaleFunding: true,
+        requestedFreshFundingAfterStale: requestAttempted,
+      };
+    }
+    recordMvcSpentOutpoints(params.metabotId, refreshedStaleOutpoints);
+    latestSnapshot = refreshedSnapshot;
   }
 
-  const refreshedSnapshot = await buildSessionSnapshot(params.metabotStore, params.metabotId);
-  const refreshedResult = await params.runWorkerForSession(refreshedSnapshot);
-  if (refreshedResult.success) {
-    return {
-      workerResult: refreshedResult,
-      sessionSnapshot: refreshedSnapshot,
-      retriedAfterStaleFunding: true,
-      requestedFreshFundingAfterStale: true,
-    };
-  }
-
-  const refreshedFailure = refreshedResult as MvcTransferWorkerFailure;
-  const refreshedStaleOutpoints = Array.isArray(refreshedFailure.staleOutpoints)
-    ? refreshedFailure.staleOutpoints
-    : [];
-  if (isMvcProviderStaleFundingMessage(refreshedFailure.error) && refreshedStaleOutpoints.length > 0) {
-    clearMvcExcludedOutpoints(params.metabotId);
-    return {
-      workerResult: createTerminalMvcStaleFundingFailure(params.metabotId),
-      sessionSnapshot: refreshedSnapshot,
-      retriedAfterStaleFunding: true,
-      requestedFreshFundingAfterStale: true,
-    };
-  }
-
+  clearMvcExcludedOutpoints(params.metabotId);
   return {
-    workerResult: refreshedResult,
-    sessionSnapshot: refreshedSnapshot,
-    retriedAfterStaleFunding: true,
-    requestedFreshFundingAfterStale: true,
+    workerResult: withMvcFundingHintFailure(createTerminalMvcStaleFundingFailure(params.metabotId)),
+    sessionSnapshot: latestSnapshot,
+    retriedAfterStaleFunding,
+    requestedFreshFundingAfterStale: requestAttempted,
   };
 }
 
@@ -819,10 +851,11 @@ export async function executeTransfer(
                 mnemonic: wallet.mnemonic,
                 path: wallet.path ?? "m/44'/10001'/0'/0/0",
               });
-              if (!subsidy.success) {
+              if (!isMvcSubsidyGranted(subsidy)) {
                 console.warn('[Transfer] MVC: fresh funding request after stale transfer inputs failed', {
                   metabotId: params.metabotId,
                   mvcAddress,
+                  status: subsidy.status,
                   error: subsidy.error || 'Traffic subsidy request failed',
                 });
                 return false;

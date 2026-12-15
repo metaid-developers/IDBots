@@ -865,6 +865,7 @@ import { recordMetaIDServiceOrderExperience } from './services/metaidExperienceR
 import { ServiceRefundSyncService } from './services/serviceRefundSyncService';
 import { ServiceRefundSettlementService } from './services/serviceRefundSettlementService';
 import { fetchProtocolPinsFromIndexer, setIndexerUserAgent } from './services/protocolPinFetch';
+import { buildIdbotsUserAgent, setIdbotsAppVersion } from './libs/idbotsClientIdentity';
 import {
   buildDeliveryMessage,
   buildOrderStatusMessage,
@@ -27167,12 +27168,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       }
     }
 
-    // Indexer requests must be attributable in server logs (ops ticket
-    // 2026-11-08: 20 tenant instances shared the bare `node` UA). Tenant
-    // containers carry IDBOTS_TENANT_ID; dev machines fall back to hostname.
-    setIndexerUserAgent(
-      `IDBots/${app.getVersion()}/${process.env.IDBOTS_TENANT_ID || os.hostname()}`
-    );
+    // Outbound requests must be attributable in server logs (2026-11-08 and
+    // 2026-12-14 incidents): UA is IDBots/<version>/<channel>, and cloud
+    // tenants additionally send X-IDBots-Tenant (tenant id) on API calls.
+    setIdbotsAppVersion(app.getVersion());
+    setIndexerUserAgent(buildIdbotsUserAgent({ version: app.getVersion() }));
 
     legacyUserDataCopiedThisBoot = migrateLegacyUserData();
 

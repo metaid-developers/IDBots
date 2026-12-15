@@ -16,8 +16,10 @@ account is touched by this repository, and no real secret ever is
 Runbooks: `host-bootstrap.md` (start here), `deploy-control-plane.md`,
 `tenant-image-rollout.md`, `backup-and-restore.md`, `incident-response.md`,
 `secret-rotation.md`, `user-data-export-and-deletion.md`, `add-host.md`,
-`staging-reset.md`, `commercial-operations.md` (RBAC/MFA, approvals, and the
-Web admin backend), `commercial-acceptance.md` (live commercial gate).
+`staging-reset.md`, `retire-staging-stack.md` (retiring the legacy `idbots`
+stack after staging maintenance stopped), `commercial-operations.md`
+(RBAC/MFA, approvals, and the Web admin backend), `commercial-acceptance.md`
+(live commercial gate).
 
 ## Conventions
 

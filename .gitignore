@@ -309,6 +309,7 @@ tests/*
 !tests/walletBtcCarrierBalance.test.mjs
 !tests/walletMrc20BalanceTool.test.mjs
 !tests/mvcSubsidyService.test.mjs
+!tests/mvcFundingRetry.test.mjs
 !tests/imGatewayConnectivity.test.mjs
 !tests/groupTaskService.test.mjs
 !tests/groupChatBackfill.test.mjs

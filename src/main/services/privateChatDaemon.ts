@@ -123,6 +123,12 @@ import {
 } from './serviceOrderProtocols.js';
 import { createPinWithMvcSubsidyRetry, isMvcInsufficientBalanceError } from './privateChatSubsidizedPin';
 import {
+  MVC_FUNDING_USER_MESSAGE_EN,
+  MVC_FUNDING_USER_MESSAGE_ZH,
+  mvcFundingRetryDelayMs,
+  resolveMvcFundingMaxAttempts,
+} from './mvcFundingRetry';
+import {
   isNeedsRatingMessage,
   shouldCompleteBuyerOrderObserverSession,
 } from './privateChatOrderObserverState';
@@ -339,6 +345,14 @@ export function getActiveA2AReplyTaskIds(): string[] {
 }
 /** Backoff state for chat-skill turns that failed with a retryable error. */
 const privateChatSkillTurnRetries = new Map<string, { attempts: number; nextRetryAt: number }>();
+/**
+ * Backoff state for outbound private-chat replies whose broadcast failed.
+ * Without this the 5s poll re-ran the LLM turn and the failed broadcast
+ * forever (2026-12-13 cloud incident: ~17k subsidy requests). Bounded by the
+ * shared funding retry policy; after the last attempt the pending reply is
+ * suspended (row marked processed, failed bubble + owner notice retained).
+ */
+const privateChatReplyBroadcastRetries = new Map<string, { attempts: number; nextRetryAt: number }>();
 
 /**
  * Owner-visible brain-failure notices (2026-10-23 new-user free-quota
@@ -5609,6 +5623,10 @@ async function processOne(
   if (pendingRetry && Date.now() < pendingRetry.nextRetryAt) {
     return;
   }
+  const pendingBroadcastRetry = privateChatReplyBroadcastRetries.get(taskKey);
+  if (pendingBroadcastRetry && Date.now() < pendingBroadcastRetry.nextRetryAt) {
+    return;
+  }
   // A wake turn re-drives a previously processed row whose conversation went
   // silent without a bye; it re-decides under a host wake notice instead of a
   // new peer message. The disposition arrives as a parameter straight from
@@ -8354,12 +8372,57 @@ async function processOne(
     } catch (e) {
       rethrowSqliteWasmBoundsError(e);
       const errorMessage = e instanceof Error ? e.message : String(e);
-      emitLog(`[PrivateChat] Failed to broadcast reply: ${errorMessage}`);
+      const insufficientBalance = isMvcInsufficientBalanceError(e);
+      const maxAttempts = resolveMvcFundingMaxAttempts();
+      const attempts = (privateChatReplyBroadcastRetries.get(taskKey)?.attempts ?? 0) + 1;
+      if (attempts >= maxAttempts) {
+        const suspendedError = `${errorMessage}; ${MVC_FUNDING_USER_MESSAGE_ZH} (${MVC_FUNDING_USER_MESSAGE_EN})`;
+        const suspendedMetadata: CoworkMessageMetadata = {
+          ...(assistantMessage.metadata ?? {}),
+          privateChatDeliveryStatus: 'failed',
+          privateChatDeliveryError: suspendedError,
+          privateChatDeliveryFailedAt: Date.now(),
+          privateChatDeliveryRetryAttempts: attempts,
+          privateChatDeliverySuspended: true,
+          ...(insufficientBalance ? { privateChatDeliveryUserMessage: MVC_FUNDING_USER_MESSAGE_ZH } : {}),
+        };
+        coworkStore.updateMessage(sessionId, assistantMessage.id, { metadata: suspendedMetadata });
+        assistantMessage.metadata = suspendedMetadata;
+        if (emitToRenderer) {
+          emitToRenderer('cowork:stream:messageUpdate', {
+            sessionId,
+            messageId: assistantMessage.id,
+            metadata: suspendedMetadata,
+          });
+        }
+        appendPrivateChatBrainNotice({
+          coworkStore,
+          sessionId,
+          externalConversationId,
+          content: tApp(
+            `（系统提示：本轮私聊回复连续 ${attempts} 次发送失败，已暂停自动重试，待发消息已挂起。${MVC_FUNDING_USER_MESSAGE_ZH}。${insufficientBalance ? '' : `最近错误：${errorMessage}。`}）`,
+            ` (System notice: this private-chat reply failed to broadcast ${attempts} times in a row; automatic retries are suspended and the pending reply is held. ${MVC_FUNDING_USER_MESSAGE_EN}${insufficientBalance ? '' : ` Last error: ${errorMessage}.`})`,
+          ),
+          emitToRenderer,
+        });
+        emitLog(`[PrivateChat] Suspended reply broadcast for message ${row.id} after ${attempts}/${maxAttempts} attempts: ${errorMessage}`);
+        privateChatReplyBroadcastRetries.delete(taskKey);
+        privateChatSkillTurnRetries.delete(taskKey);
+        markProcessed(db, row.id, saveDb);
+        return;
+      }
+      const retryDelayMs = mvcFundingRetryDelayMs(attempts);
+      privateChatReplyBroadcastRetries.set(taskKey, {
+        attempts,
+        nextRetryAt: Date.now() + retryDelayMs,
+      });
+      emitLog(`[PrivateChat] Failed to broadcast reply (attempt ${attempts}/${maxAttempts}, next retry in ${retryDelayMs}ms): ${errorMessage}`);
       const failedMetadata: CoworkMessageMetadata = {
         ...(assistantMessage.metadata ?? {}),
         privateChatDeliveryStatus: 'failed',
         privateChatDeliveryError: errorMessage,
         privateChatDeliveryFailedAt: Date.now(),
+        privateChatDeliveryRetryAttempts: attempts,
       };
       coworkStore.updateMessage(sessionId, assistantMessage.id, { metadata: failedMetadata });
       assistantMessage.metadata = failedMetadata;
@@ -8370,7 +8433,7 @@ async function processOne(
           metadata: failedMetadata,
         });
       }
-      emitLog(`[PrivateChat] Keeping message ${row.id} unprocessed because reply broadcast failed.`);
+      emitLog(`[PrivateChat] Keeping message ${row.id} unprocessed because reply broadcast failed; retry ${attempts}/${maxAttempts} scheduled in ${retryDelayMs}ms.`);
       return;
     }
 
@@ -8388,6 +8451,7 @@ async function processOne(
       emitLog(`[PrivateChat] Sent "bye" to ${fromGlobalMetaId.slice(0, 12)}…, byeSent flag set.`);
     }
     privateChatSkillTurnRetries.delete(taskKey);
+    privateChatReplyBroadcastRetries.delete(taskKey);
     markProcessed(db, row.id, saveDb);
   } finally {
     thinkingTasks.delete(taskKey);
@@ -8749,6 +8813,7 @@ export async function stopPrivateChatDaemon(options?: { waitForTick?: boolean })
   orderCowork = null;
   thinkingTasks.clear();
   privateChatSkillTurnRetries.clear();
+  privateChatReplyBroadcastRetries.clear();
   privateChatBrainNotices.clear();
   privateChatBusyDeferredSince.clear();
   privateChatA2AWakes.clear();

@@ -4,6 +4,7 @@ import {
   resolveSkillServicePaymentTerms,
 } from '../shared/skillServiceProtocol.js';
 import { indexerUserAgentHeader } from './protocolPinFetch';
+import { buildIdbotsRequestHeaders } from '../libs/idbotsClientIdentity';
 
 type RemoteSkillServiceItem = Record<string, unknown>;
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -193,7 +194,7 @@ export async function fetchRemoteSkillServicePageFromManapi(
   // Attributable UA (ops ticket 2026-11-08): this fetcher bypasses
   // protocolPinFetch, so it carries the same header itself.
   const response = await (input.fetchImpl ?? fetch)(url.toString(), {
-    headers: { 'User-Agent': indexerUserAgentHeader() },
+    headers: buildIdbotsRequestHeaders({ userAgent: indexerUserAgentHeader() }),
   });
   if (!response.ok) {
     throw new Error(`Sync failed: ${response.status}`);

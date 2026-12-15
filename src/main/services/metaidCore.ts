@@ -32,7 +32,12 @@ import {
 } from './mvcFundingRecoveryService';
 import { buildMetabotInfoPayloads, buildMetabotHomepagePayload, type MetabotInfoPayload } from './metabotInfoPayload';
 import { OWNER_BINDING_PATH } from './ownerBindingService';
-import { requestMvcGasSubsidy } from './mvcSubsidyService';
+import { isMvcSubsidyGranted, requestMvcGasSubsidy } from './mvcSubsidyService';
+import {
+  attachMvcFundingUserMessage,
+  mvcFundingRetryDelayMs,
+  resolveMvcFundingMaxAttempts,
+} from './mvcFundingRetry';
 import { assertNoSecretEgressPayload } from '../security/secretEgressGuard';
 import { getMainWorkerCandidatePaths, resolveMainWorkerPath } from './workerPathResolver';
 import { runMvcSponsorCreatePin, TrafficInsufficientError, type CreatePinFeeAssistMetadata } from './mvcSponsorCreatePin';
@@ -419,6 +424,12 @@ export async function runMvcCreatePinWorkerWithSessionRecovery(params: {
   runWorkerForSession: (
     sessionSnapshot: MvcCreatePinSessionSnapshot
   ) => Promise<CreatePinWorkerSuccess>;
+  /** Fresh-funding retry ceiling (default 5 total funding cycles). */
+  maxAttempts?: number;
+  /** First backoff delay between retries; default 1s, doubling. */
+  retryBaseDelayMs?: number;
+  /** Test seam for the retry backoff. */
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<{
   workerResult: CreatePinWorkerSuccess;
   sessionSnapshot: MvcCreatePinSessionSnapshot;
@@ -469,30 +480,50 @@ export async function runMvcCreatePinWorkerWithSessionRecovery(params: {
       clearMvcExcludedOutpoints(params.metabotId);
       throw createTerminalMvcStaleFundingError(getMvcSpendSessionSnapshot(params.metabotId).excludeOutpoints);
     }
-    const requestedFreshFunding = await params.requestFreshFunding();
-    if (!requestedFreshFunding) {
-      clearMvcExcludedOutpoints(params.metabotId);
-      throw createTerminalMvcStaleFundingError(getMvcSpendSessionSnapshot(params.metabotId).excludeOutpoints);
-    }
-    const refreshedSnapshot = await buildSessionSnapshot(params.metabotStore, params.metabotId);
-    let workerResult: CreatePinWorkerSuccess;
-    try {
-      workerResult = await params.runWorkerForSession(refreshedSnapshot);
-    } catch (refreshedError) {
-      const refreshedMessage = getErrorMessage(refreshedError);
-      const refreshedStaleOutpoints = getMvcWorkerStaleOutpoints(refreshedError) ?? [];
-      if (isMvcProviderStaleFundingMessage(refreshedMessage) && refreshedStaleOutpoints.length > 0) {
-        clearMvcExcludedOutpoints(params.metabotId);
-        throw createTerminalMvcStaleFundingError(getMvcSpendSessionSnapshot(params.metabotId).excludeOutpoints);
+    const maxAttempts = resolveMvcFundingMaxAttempts(params.maxAttempts);
+    const retrySleep = params.sleep ?? sleep;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (attempt > 1) {
+        const delayMs = mvcFundingRetryDelayMs(attempt - 1, { baseDelayMs: params.retryBaseDelayMs });
+        if (delayMs > 0) await retrySleep(delayMs);
       }
-      throw refreshedError;
+      const requestedFreshFunding = await params.requestFreshFunding();
+      if (!requestedFreshFunding) {
+        clearMvcExcludedOutpoints(params.metabotId);
+        throw attachMvcFundingUserMessage(
+          createTerminalMvcStaleFundingError(getMvcSpendSessionSnapshot(params.metabotId).excludeOutpoints),
+          attempt,
+        );
+      }
+      const refreshedSnapshot = await buildSessionSnapshot(params.metabotStore, params.metabotId);
+      try {
+        const workerResult = await params.runWorkerForSession(refreshedSnapshot);
+        return {
+          workerResult,
+          sessionSnapshot: refreshedSnapshot,
+          retriedAfterStaleFunding: true,
+          requestedFreshFundingAfterStale: true,
+        };
+      } catch (refreshedError) {
+        const refreshedMessage = getErrorMessage(refreshedError);
+        const refreshedStaleOutpoints = getMvcWorkerStaleOutpoints(refreshedError) ?? [];
+        if (isMvcProviderStaleFundingMessage(refreshedMessage) && refreshedStaleOutpoints.length > 0) {
+          latestStaleError = refreshedError;
+          recordMvcSpentOutpoints(params.metabotId, refreshedStaleOutpoints);
+          if (attempt >= maxAttempts) {
+            clearMvcExcludedOutpoints(params.metabotId);
+            throw attachMvcFundingUserMessage(
+              createTerminalMvcStaleFundingError(getMvcSpendSessionSnapshot(params.metabotId).excludeOutpoints),
+              attempt,
+            );
+          }
+          continue;
+        }
+        throw refreshedError;
+      }
     }
-    return {
-      workerResult,
-      sessionSnapshot: refreshedSnapshot,
-      retriedAfterStaleFunding: true,
-      requestedFreshFundingAfterStale: true,
-    };
+    clearMvcExcludedOutpoints(params.metabotId);
+    throw attachMvcFundingUserMessage(latestStaleError, maxAttempts);
   }
 }
 
@@ -533,30 +564,58 @@ export async function runMvcCreatePinWithInsufficientFundsRescue<T>(params: {
    */
   settleMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Total attempts (initial + retries) before giving up; default 5. */
+  maxAttempts?: number;
+  /** First backoff delay between retries; default 1s (doubles each retry). */
+  retryBaseDelayMs?: number;
 }): Promise<T> {
-  try {
-    return await params.run();
-  } catch (error) {
-    const message = getErrorMessage(error);
-    const isNoUserUtxoStrict =
-      error instanceof TrafficInsufficientError && error.reason === 'no_user_utxo';
-    if (!isNoUserUtxoStrict && !isMvcInsufficientBalanceMessage(message)) {
-      throw error;
+  const maxAttempts = resolveMvcFundingMaxAttempts(params.maxAttempts);
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await params.run();
+    } catch (error) {
+      const message = getErrorMessage(error);
+      const isNoUserUtxoStrict =
+        error instanceof TrafficInsufficientError && error.reason === 'no_user_utxo';
+      if (!isNoUserUtxoStrict && !isMvcInsufficientBalanceMessage(message)) {
+        throw error;
+      }
+      lastError = error;
+      if (attempt >= maxAttempts) {
+        appendMetaidLog('WARN', 'MVC createPin failed for insufficient bot-wallet funds — retry ceiling reached', {
+          metabot_id: params.metabotId,
+          operation: params.operation,
+          path: params.path,
+          attempts: attempt,
+          error: message,
+        });
+        throw attachMvcFundingUserMessage(error, attempt);
+      }
+      appendMetaidLog('WARN', 'MVC createPin failed for insufficient bot-wallet funds — requesting gas subsidy and retrying', {
+        metabot_id: params.metabotId,
+        operation: params.operation,
+        path: params.path,
+        attempt,
+        maxAttempts,
+        error: message,
+      });
+      const funded = await params.requestFreshFunding('insufficient bot-wallet funds');
+      if (!funded) {
+        // "already" (or a failed subsidy request): no fresh funds will arrive
+        // in this attempt. Keep the original wallet error actionable and stop
+        // instead of spinning.
+        throw attachMvcFundingUserMessage(error, attempt);
+      }
+      clearMvcExcludedOutpoints(params.metabotId);
+      const backoffMs = mvcFundingRetryDelayMs(attempt, { baseDelayMs: params.retryBaseDelayMs });
+      const delayMs = Math.max(params.settleMs ?? 0, backoffMs);
+      if (delayMs > 0) await (params.sleep ?? sleep)(delayMs);
     }
-    appendMetaidLog('WARN', 'MVC createPin failed for insufficient bot-wallet funds — requesting gas subsidy and retrying once', {
-      metabot_id: params.metabotId,
-      operation: params.operation,
-      path: params.path,
-      error: message,
-    });
-    const funded = await params.requestFreshFunding('insufficient bot-wallet funds');
-    if (!funded) {
-      throw error;
-    }
-    clearMvcExcludedOutpoints(params.metabotId);
-    if ((params.settleMs ?? 0) > 0) await (params.sleep ?? sleep)(params.settleMs!);
-    return params.run();
   }
+
+  throw attachMvcFundingUserMessage(lastError, maxAttempts);
 }
 
 /** Global kv reader for traffic settings; unset outside the app runtime => safe defaults. */
@@ -775,7 +834,7 @@ export async function createPinForIdentity(params: {
     requestFreshFunding: async () => {
       if (!identityAddress) return false;
       const subsidy = await requestMvcGasSubsidy({ mvcAddress: identityAddress, mnemonic, path: walletPath });
-      return subsidy.success;
+      return isMvcSubsidyGranted(subsidy);
     },
     run: () => runMvcSponsorCreatePin(
       {
@@ -873,10 +932,11 @@ export async function createPin(
             mnemonic,
             path: wallet.path || "m/44'/10001'/0'/0/0",
           });
-          if (!subsidy.success) {
+          if (!isMvcSubsidyGranted(subsidy)) {
             appendMetaidLog('WARN', `Fresh MVC funding request after ${trigger} failed`, {
               metabot_id,
               mvcAddress,
+              status: subsidy.status,
               error: subsidy.error || 'Traffic subsidy request failed',
             });
             return false;
