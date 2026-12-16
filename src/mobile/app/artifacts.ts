@@ -3,6 +3,36 @@ import { buildLocalFileUrl } from '../../renderer/services/localFileUrl';
 
 export type MobileArtifactKind = 'image' | 'pdf' | 'markdown' | 'html' | 'other';
 
+/**
+ * How the preview's Download button gets the file onto the phone. WebViews do
+ * not honor `<a download>` (iOS WKWebView silently ignores it), so on a
+ * native shell the button opens the system share sheet — its "Save to Files"
+ * action is the download path. Images with a saveMedia shell keep the direct
+ * "save to Photos" button instead.
+ */
+export type ArtifactDownloadMode = 'save-media' | 'native-share' | 'web-link';
+
+export function artifactDownloadMode(env: {
+  kind: MobileArtifactKind;
+  isNative: boolean;
+  saveMedia: boolean;
+  share: boolean;
+}): ArtifactDownloadMode {
+  if (env.kind === 'image' && env.saveMedia) return 'save-media';
+  if (env.isNative && env.share) return 'native-share';
+  return 'web-link';
+}
+
+/**
+ * iOS WKWebView handles `target="_blank"` by opening Safari without the
+ * session — or swapping the shell's own web view for the raw file, with no
+ * way back. Native previews therefore open the full-screen in-app viewer
+ * instead of a new tab.
+ */
+export function artifactOpensInAppViewer(isNative: boolean): boolean {
+  return isNative;
+}
+
 export function artifactFilename(path: string): string {
   return path.replace(/\\/g, '/').split('/').pop() || 'file';
 }
