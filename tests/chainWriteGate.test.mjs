@@ -52,6 +52,22 @@ const EXPECTED_BROADCAST_EXIT_FILES = [
 const EXPECTED_GATE_IMPORTER_FILES = [
   ...EXPECTED_BROADCAST_EXIT_FILES,
   'services/metaidCore.ts',
+  // 2026-12-16 review gap: ABS-mediated broadcast exits — the sponsor commit
+  // and the chunked-upload workers hand ABS signed transactions that ABS
+  // broadcasts, so they are real chain writes without touching a
+  // /tx/broadcast helper.
+  'services/mvcSponsorCreatePin.ts',
+  'services/mvcSponsorUpload.ts',
+  'services/mvcSponsorChunkedUpload.ts',
+  'libs/uploadLargeFileWorker.ts',
+]
+
+/** ABS-mediated broadcast exits (no /tx/broadcast string to enumerate from). */
+const EXPECTED_ABS_BROADCAST_EXIT_FILES = [
+  'services/mvcSponsorCreatePin.ts',
+  'services/mvcSponsorUpload.ts',
+  'services/mvcSponsorChunkedUpload.ts',
+  'libs/uploadLargeFileWorker.ts',
 ]
 
 // ---- helpers --------------------------------------------------------------
@@ -136,6 +152,43 @@ test('blank overrides are not isolation (matches normalizeOverridePath / shared-
   assert.equal(gate.isChainWriteAllowed({ IDBOTS_USER_DATA_PATH: '   ' }), true)
 })
 
+test('server-mode C1 defaults are the app\'s own values, not operator isolation (2026-12-16 review)', () => {
+  // A plain cloud tenant: applyServerModeEnvDefaults wrote exactly these for
+  // every server-mode launch — they must NOT classify as an isolated override,
+  // or every tenant would refuse real chain writes (including the bootstrap
+  // Twin-identity step).
+  assert.equal(
+    gate.hasIsolatedDataDirOverride({
+      IDBOTS_SERVER_MODE: '1',
+      IDBOTS_USER_DATA_PATH: '/data/userdata',
+      IDBOTS_APP_DATA_PATH: '/data/appdata',
+    }),
+    false,
+  )
+  // Only one of the two vars present, carrying the default value — still the
+  // app's own defaulting shape.
+  assert.equal(
+    gate.hasIsolatedDataDirOverride({ IDBOTS_SERVER_MODE: '1', IDBOTS_USER_DATA_PATH: '/data/userdata' }),
+    false,
+  )
+  // A genuinely isolated server instance carries a CUSTOM path.
+  assert.equal(
+    gate.hasIsolatedDataDirOverride({ IDBOTS_SERVER_MODE: '1', IDBOTS_USER_DATA_PATH: '/data/tenant-42-iso' }),
+    true,
+  )
+  assert.equal(
+    gate.isChainWriteAllowed({ IDBOTS_SERVER_MODE: '1', IDBOTS_USER_DATA_PATH: '/data/userdata' }),
+    true,
+    'server default data dir keeps broadcasting real chain writes',
+  )
+  // Desktop mode keeps the original (pre-review) semantics: any override is isolation.
+  assert.equal(gate.hasIsolatedDataDirOverride({ IDBOTS_USER_DATA_PATH: '/data/userdata' }), true)
+  assert.equal(
+    gate.hasIsolatedDataDirOverride({ IDBOTS_USER_DATA_PATH: '/data/userdata', IDBOTS_APP_DATA_PATH: '/data/appdata' }),
+    true,
+  )
+})
+
 test('the explicit enable var opts an isolated instance back in (truthy conventions match IDBOTS_ALLOW_SHARED_USERDATA)', () => {
   for (const truthy of ['1', 'true', 'yes', 'on', 'TRUE', 'Yes']) {
     assert.equal(
@@ -206,6 +259,16 @@ test('coverage: the gate is imported only by broadcast exits + the pin-spawn fas
 test('the pin-spawn fast-fail layer skips draft builds (drafts are not chain writes)', () => {
   const src = readSrcMain('services/metaidCore.ts')
   assert.ok(src.includes("options?.mode !== 'draft'"), 'draft builds must bypass the gate')
+})
+
+test('coverage: the ABS-mediated sponsor/upload broadcast exits invoke the gate (2026-12-16 review)', () => {
+  for (const rel of EXPECTED_ABS_BROADCAST_EXIT_FILES) {
+    const text = readSrcMain(rel)
+    assert.ok(
+      text.includes('assertChainWriteAllowed'),
+      `${rel} hands ABS a signed tx that ABS broadcasts but never invokes assertChainWriteAllowed — every real signing exit must pass the isolated-data-dir gate`,
+    )
+  }
 })
 
 // ---- 3. integration --------------------------------------------------------

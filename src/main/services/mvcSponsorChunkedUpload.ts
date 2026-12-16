@@ -28,6 +28,7 @@ import {
   type SponsorPaySource,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
@@ -398,6 +399,14 @@ export async function uploadMvcSponsorChunkedFile(
   let commitMeAmountMilli: number | undefined;
   let commitChunkTxIds: string[] = [];
   let commitRecovered = false;
+
+  // Isolated-data-dir chain-write gate (2026-12-16 review): this sponsor
+  // commit hands ABS a signed transaction that ABS broadcasts — a real chain
+  // write that never passes through a leaf broadcast helper, which is exactly
+  // the gap a leaf-level gate enumeration could not see. Fail closed before the
+  // order is committed; the draft/signing steps above stay available for
+  // preflight.
+  assertChainWriteAllowed();
 
   try {
     const res = await sponsorClient.chunkedUploadSponsor({

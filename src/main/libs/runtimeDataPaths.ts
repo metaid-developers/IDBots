@@ -53,11 +53,41 @@ function isEnvTruthy(value: string | undefined): boolean {
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
+/**
+ * Server-mode (C1) volume layout defaults (2026-12-16 review): the single
+ * source for the values applyServerModeEnvDefaults() writes into process.env
+ * for every server-mode launch (src/main/server/serverMode.ts imports and
+ * re-exports them). They live here — the leaf module — so the gate below can
+ * recognize the app's OWN defaults without importing serverMode (which
+ * already imports this module).
+ */
+export const SERVER_MODE_ENV = 'IDBOTS_SERVER_MODE';
+export const SERVER_USER_DATA_DEFAULT = '/data/userdata';
+export const SERVER_APP_DATA_DEFAULT = '/data/appdata';
+
 /** True when this instance runs on an overridden (isolated) data directory. */
 export function hasIsolatedDataDirOverride(env: NodeJS.ProcessEnv = process.env): boolean {
   // Same blank-is-not-an-override semantics as normalizeOverridePath and
   // singleInstanceLock.shouldRefuseSharedUserData.
-  return Boolean(env[USER_DATA_PATH_ENV]?.trim() || env[APP_DATA_PATH_ENV]?.trim());
+  const userOverride = env[USER_DATA_PATH_ENV]?.trim();
+  const appOverride = env[APP_DATA_PATH_ENV]?.trim();
+  if (!userOverride && !appOverride) {
+    return false;
+  }
+  // Server-mode C1 defaults are the APP's own values, not operator isolation
+  // (2026-12-16 review): applyServerModeEnvDefaults() writes exactly these two
+  // paths into process.env for every server-mode launch, so a plain cloud
+  // tenant (provisioning sets no isolation override) must not be gated out of
+  // real chain writes — including the server bootstrap's Twin-identity step.
+  // A server instance genuinely meant to be isolated carries a CUSTOM path,
+  // which still classifies as an override. Any path set in desktop mode keeps
+  // the original (pre-review) semantics.
+  if (env[SERVER_MODE_ENV] === '1'
+    && (!userOverride || userOverride === SERVER_USER_DATA_DEFAULT)
+    && (!appOverride || appOverride === SERVER_APP_DATA_DEFAULT)) {
+    return false;
+  }
+  return true;
 }
 
 export function isChainWriteAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
