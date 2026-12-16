@@ -3432,6 +3432,34 @@ export class CoworkRunner extends EventEmitter {
    * never opt in.
    */
   private dshAutoTitles = new Map<string, { title: string; refined: boolean }>();
+  private dshAutoTitleChecked = new Set<string>();
+
+  private getSessionMeta(sessionId: string): ReturnType<CoworkStore['getSession']> {
+    return typeof this.store.getSessionWithoutMessages === 'function'
+      ? this.store.getSessionWithoutMessages(sessionId)
+      : this.store.getSession(sessionId);
+  }
+
+  private getSessionMessageCount(sessionId: string): number {
+    if (typeof this.store.countSessionMessages === 'function') {
+      return this.store.countSessionMessages(sessionId);
+    }
+    return this.store.getSession(sessionId)?.messages?.length ?? 0;
+  }
+
+  private getRecentSessionMessages(
+    sessionId: string,
+    limit: number,
+  ): { messages: CoworkMessage[]; hasMoreBefore: boolean } {
+    if (typeof this.store.getSessionMessagesPage === 'function') {
+      const page = this.store.getSessionMessagesPage(sessionId, { limit });
+      return { messages: page.messages, hasMoreBefore: page.hasMoreBefore };
+    }
+    return {
+      messages: this.store.getSession(sessionId)?.messages ?? [],
+      hasMoreBefore: false,
+    };
+  }
   /** Test seam: extra runtime composition entries (fixture tools). */
   dshRuntimeExtraEntries?: Array<Record<string, unknown>>;
   /** cowork session id → (tool name → { parameters, execute }) for that session's current DSH turn. */
@@ -4625,8 +4653,8 @@ export class CoworkRunner extends EventEmitter {
       return;
     }
 
-    const session = this.store.getSession(sessionId);
-    if (!session || session.messages.length === 0) {
+    const session = this.getSessionMeta(sessionId);
+    if (!session) {
       return;
     }
     // Unattended automation sessions ([督办], [长期], [定时], [编排任务]) execute
@@ -4636,22 +4664,35 @@ export class CoworkRunner extends EventEmitter {
       return;
     }
 
-    let lastUser: CoworkMessage | null = null;
-    let lastUserIndex = -1;
-    for (let index = session.messages.length - 1; index >= 0; index -= 1) {
-      const message = session.messages[index];
-      if (message.type === 'user' && message.content?.trim()) {
-        // If the most recent user-role entry was a host-injected briefing or
-        // cross-session notification, do not extract owner memories for this turn.
-        if (this.isSyntheticInternalUserMessage(message)) {
-          return;
-        }
-        lastUser = message;
-        lastUserIndex = index;
-        break;
-      }
+    let recentPage = this.getRecentSessionMessages(sessionId, 80);
+    let candidateMessages = recentPage.messages;
+    if (candidateMessages.length === 0) {
+      return;
     }
-    if (!lastUser || lastUserIndex < 0) {
+
+    const findLastUserIndex = (messages: CoworkMessage[]): number => {
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.type === 'user' && message.content?.trim()) {
+          return index;
+        }
+      }
+      return -1;
+    };
+
+    let lastUserIndex = findLastUserIndex(candidateMessages);
+    if (lastUserIndex < 0 && recentPage.hasMoreBefore) {
+      const fullSession = this.store.getSession(sessionId);
+      candidateMessages = fullSession?.messages ?? [];
+      lastUserIndex = findLastUserIndex(candidateMessages);
+    }
+    if (lastUserIndex < 0) {
+      return;
+    }
+    const lastUser = candidateMessages[lastUserIndex];
+    // If the most recent user-role entry was a host-injected briefing or
+    // cross-session notification, do not extract owner memories for this turn.
+    if (this.isSyntheticInternalUserMessage(lastUser)) {
       return;
     }
 
@@ -4669,8 +4710,8 @@ export class CoworkRunner extends EventEmitter {
     };
 
     let lastAssistant: CoworkMessage | null = null;
-    for (let index = session.messages.length - 1; index > lastUserIndex; index -= 1) {
-      const message = session.messages[index];
+    for (let index = candidateMessages.length - 1; index > lastUserIndex; index -= 1) {
+      const message = candidateMessages[index];
       if (isValidAssistantMessage(message)) {
         lastAssistant = message;
         break;
@@ -4920,7 +4961,7 @@ export class CoworkRunner extends EventEmitter {
     sessionId: string,
     options?: { enabled?: boolean },
   ): ScopedMemoryTurnContext | null {
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const memoryPolicy = this.getSessionMemoryPolicy(sessionId);
     const memoryEnabled = options?.enabled ?? this.isSessionMemoryReadEnabled(sessionId);
     if (!memoryEnabled) {
@@ -5192,7 +5233,7 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private isA2ASession(sessionId: string): boolean {
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     return session?.sessionType === 'a2a';
   }
 
@@ -5925,7 +5966,7 @@ export class CoworkRunner extends EventEmitter {
       };
     }
     console.log('[Memory System] Target MetaBot ID: ' + metabotId + ' (write, sessionId=' + sessionId + ')');
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const sourceContext = this.store.getConversationSourceContextBySession(sessionId);
     const resolvedScopes = resolveMemoryScopes({
       metabotId,
@@ -7208,7 +7249,7 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private getSystemPromptProfileForSession(sessionId: string): SystemPromptProfile {
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const sourceContext = this.store.getConversationSourceContextBySession(sessionId);
     if (
       session?.sessionType === 'a2a'
@@ -7536,7 +7577,7 @@ export class CoworkRunner extends EventEmitter {
    */
   private buildMetabotPersonaBlock(sessionId: string): string {
     if (!this.getMetabotById) return '';
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const metabotId = session?.metabotId;
     if (metabotId == null || typeof metabotId !== 'number') return '';
     const metabot = this.getMetabotById(metabotId);
@@ -7637,7 +7678,7 @@ export class CoworkRunner extends EventEmitter {
    */
   private async buildTwinTeamNudgePrompt(sessionId: string): Promise<string> {
     if (!this.isTwinSession(sessionId) || !this.listLocalWorkers) return '';
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     if (!session || session.autoOrigin) return '';
     if (this.isMobileOwnerChatSession(sessionId)) return '';
     if (this.store.getConversationSourceContextBySession(sessionId).sourceChannel !== 'cowork_ui') return '';
@@ -7911,7 +7952,7 @@ export class CoworkRunner extends EventEmitter {
     fallbackProviderKey: string | null;
     fallbackEffort: LlmEffortLevel | null;
   } | null {
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const metabotId = session?.metabotId;
     if (metabotId == null || typeof metabotId !== 'number') return null;
     return this.automationBrainForMetabot(metabotId);
@@ -8218,7 +8259,7 @@ export class CoworkRunner extends EventEmitter {
     // sessions see bundled + global only, bot sessions see that bot's set.
     const parts = this.coworkSkillPromptsProvider?.(this.store.getMetabotIdForSession(sessionId), this.crossUserSkillExclusionFor(sessionId)) ?? null;
     const config = this.store.getConfig();
-    const plannedMode: CoworkExecutionMode = this.store.getSession(sessionId)?.executionMode
+    const plannedMode: CoworkExecutionMode = this.getSessionMeta(sessionId)?.executionMode
       || config.executionMode
       || 'local';
     const sandboxPlanned = plannedMode !== 'local' || activeSession.executionMode === 'sandbox';
@@ -8933,7 +8974,7 @@ export class CoworkRunner extends EventEmitter {
     const workspaceRoot = path.resolve(
       activeSession.workspaceRoot?.trim()
         ? activeSession.workspaceRoot
-        : this.store.getSession(sessionId)?.cwd ?? process.cwd()
+        : this.getSessionMeta(sessionId)?.cwd ?? process.cwd()
     );
 
     let unsafeReason: string | null = null;
@@ -9444,7 +9485,7 @@ export class CoworkRunner extends EventEmitter {
    */
   private buildChainUploadGate(sessionId: string): UploadGateDeps {
     return {
-      getWorkspaceDir: () => this.store.getSession(sessionId)?.cwd,
+      getWorkspaceDir: () => this.getSessionMeta(sessionId)?.cwd,
       confirmExternalUpload: async (files) => {
         const activeSession = this.activeSessions.get(sessionId);
         const mode = activeSession?.permissionMode ?? DEFAULT_COWORK_PERMISSION_MODE;
@@ -10087,7 +10128,7 @@ export class CoworkRunner extends EventEmitter {
   reviveErroredSessionForContinuation(sessionId: string): boolean {
     if (this.activeSessions.has(sessionId)) return false;
     if (this.stoppedSessions.has(sessionId)) return false;
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     if (!session || session.status !== 'error') return false;
     this.store.updateSession(sessionId, { status: 'idle' });
     coworkLog('INFO', 'reviveErroredSessionForContinuation', 'Reset errored session to idle for system continuation', {
@@ -10097,7 +10138,7 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private isDurableCrossSessionTargetStopped(sessionId: string): boolean {
-    return this.stoppedSessions.has(sessionId) || this.store.getSession(sessionId)?.status === 'stopped';
+    return this.stoppedSessions.has(sessionId) || this.getSessionMeta(sessionId)?.status === 'stopped';
   }
 
   private recoverCrossSessionDeliveriesAfterRestart(): void {
@@ -10538,7 +10579,7 @@ export class CoworkRunner extends EventEmitter {
     hooks?: { onTurnStarted?: () => void }
   ): Promise<void> {
     this.stoppedSessions.delete(sessionId);
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     if (!session) {
       throw new TargetSessionMissingError(sessionId);
     }
@@ -10837,7 +10878,7 @@ export class CoworkRunner extends EventEmitter {
     }
 
     // Continue with the existing session
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     if (!session) {
       throw new TargetSessionMissingError(sessionId);
     }
@@ -11012,7 +11053,7 @@ export class CoworkRunner extends EventEmitter {
         return { success: false, error: 'Wait for the current turn to finish before compacting.' };
       }
       if (this.pendingManualCompactSessions.has(sessionId)) {
-        const persisted = this.store.getSession(sessionId);
+        const persisted = this.getSessionMeta(sessionId);
         if (!isDshSessionHandle(persisted?.claudeSessionId)) {
           return { success: false, error: 'Manual compaction is already queued for the next message.' };
         }
@@ -11813,7 +11854,7 @@ export class CoworkRunner extends EventEmitter {
 
   private isMetabotTypeSession(sessionId: string, metabotType: 'twin' | 'welcome'): boolean {
     if (!this.getMetabotById) return false;
-    const session = this.store.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     // Remote A2A sessions (external private chat / OpenTeam / group chat)
     // must never receive elevated Twin/Welcome admin or orchestration tools.
     if (!session || session.sessionType === 'a2a') return false;
@@ -12020,7 +12061,7 @@ export class CoworkRunner extends EventEmitter {
         if (!targetSessionId) {
           return { success: false, text: JSON.stringify({ ok: false, code: 'SESSION_ID_REQUIRED', error: 'worker_session_stop requires sessionId.' }) };
         }
-        const target = this.store.getSession(targetSessionId);
+        const target = this.getSessionMeta(targetSessionId);
         if (!target) {
           return { success: false, text: JSON.stringify({ ok: false, code: 'SESSION_NOT_FOUND', error: `No cowork session ${targetSessionId}.` }) };
         }
@@ -12220,7 +12261,7 @@ export class CoworkRunner extends EventEmitter {
    * free-quota relay is never substituted for a non-free bot brain.
    */
   private resolveSessionDshRoute(sessionId: string): ReturnType<typeof resolveDshProviderRoute> {
-    const sessionRow = this.store.getSession(sessionId)
+    const sessionRow = this.getSessionMeta(sessionId)
     const sessionModel = sessionRow?.model?.trim() || null
     const sessionModelProvider = sessionRow?.modelProvider?.trim() || null
     const brain = sessionModel ? null : this.getSessionAutomationBrain(sessionId)
@@ -12927,7 +12968,7 @@ export class CoworkRunner extends EventEmitter {
         route = this.resolveSessionDshRoute(sessionId);
         if (!cwd) {
           try {
-            cwd = (this.store.getSessionWithoutMessages?.(sessionId)?.cwd ?? this.store.getSession(sessionId)?.cwd ?? '').trim();
+            cwd = (this.getSessionMeta(sessionId)?.cwd ?? '').trim();
           } catch { /* partial stores fall back to no workspace pin */ }
         }
       } else {
@@ -13047,7 +13088,7 @@ export class CoworkRunner extends EventEmitter {
       if (sessionRoute) {
         sessionCwd = configCwd;
         try {
-          const row = this.store.getSessionWithoutMessages?.(sessionRow!.id) ?? this.store.getSession(sessionRow!.id);
+          const row = this.getSessionMeta(sessionRow!.id);
           if (row?.cwd?.trim()) sessionCwd = row.cwd.trim();
         } catch {
           // Test fakes and partial stores still warm the default cwd.
@@ -13100,7 +13141,7 @@ export class CoworkRunner extends EventEmitter {
         const { row, route } = combo;
         let comboCwd = configCwd;
         try {
-          const record = this.store.getSessionWithoutMessages?.(row.id) ?? this.store.getSession(row.id);
+          const record = this.getSessionMeta(row.id);
           if (record?.cwd?.trim()) comboCwd = record.cwd.trim();
         } catch {
           // Test fakes and partial stores fall back to the default cwd.
@@ -13270,13 +13311,24 @@ export class CoworkRunner extends EventEmitter {
    * host refinement), null otherwise.
    */
   private seedDshAutoTitle(sessionId: string, record: { title?: string; sessionType?: string | null; messages?: Array<{ type: string; content?: string }> } | null | undefined): string | null {
-    if (this.dshAutoTitles.has(sessionId)) return null;
+    if (this.dshAutoTitles.has(sessionId) || this.dshAutoTitleChecked.has(sessionId)) return null;
     if (!record || (record.sessionType && record.sessionType !== 'standard')) return null;
     const title = (record.title ?? '').trim();
     if (!title) return null;
-    const firstUserText = (record.messages ?? []).find((message) => message.type === 'user')?.content ?? '';
+    let firstUserText = (record.messages ?? []).find((message) => message.type === 'user')?.content ?? '';
+    if (!firstUserText) {
+      if (typeof this.store.getFirstUserMessageContent === 'function') {
+        firstUserText = this.store.getFirstUserMessageContent(sessionId) ?? '';
+      } else if (!record.messages || record.messages.length === 0) {
+        firstUserText = (this.store.getSession(sessionId)?.messages ?? []).find((message) => message.type === 'user')?.content ?? '';
+      }
+    }
     const placeholder = firstUserText.split('\n')[0].slice(0, 50).trim();
-    if (!placeholder || title !== placeholder) return null;
+    if (!placeholder) return null;
+    if (title !== placeholder) {
+      this.dshAutoTitleChecked.add(sessionId);
+      return null;
+    }
     this.dshAutoTitles.set(sessionId, { title, refined: false });
     return firstUserText;
   }
@@ -13323,7 +13375,7 @@ export class CoworkRunner extends EventEmitter {
     let currentTitle: string | undefined;
     let sessionType: string | null | undefined;
     try {
-      const record = this.store.getSessionWithoutMessages?.(sessionId) ?? this.store.getSession(sessionId);
+      const record = this.getSessionMeta(sessionId);
       currentTitle = record?.title;
       sessionType = record?.sessionType;
     } catch {
@@ -13363,7 +13415,7 @@ export class CoworkRunner extends EventEmitter {
     const userData = app.getPath('userData');
     ensureDshSkillEnvChannel(userData);
     const overrides = await this.getSkillSessionEnvOverrides?.(coworkSessionId) ?? {};
-    const session = this.store.getSessionWithoutMessages?.(coworkSessionId) ?? this.store.getSession(coworkSessionId);
+    const session = this.getSessionMeta(coworkSessionId);
     const scopedToken =
       typeof overrides.IDBOTS_RPC_TOKEN === 'string' && isScopedMetaidRpcToken(overrides.IDBOTS_RPC_TOKEN)
         ? overrides.IDBOTS_RPC_TOKEN
@@ -13416,7 +13468,7 @@ export class CoworkRunner extends EventEmitter {
   private dshPanelReadOptions(sessionId: string): { dshSessionId: string; provider?: DshTurnProviderRoute } {
     let storedHandle: string | null = null;
     try {
-      storedHandle = (this.store.getSessionWithoutMessages?.(sessionId) ?? this.store.getSession(sessionId))?.claudeSessionId ?? null;
+      storedHandle = this.getSessionMeta(sessionId)?.claudeSessionId ?? null;
     } catch {
       storedHandle = null;
     }
@@ -13575,8 +13627,7 @@ export class CoworkRunner extends EventEmitter {
     });
     const modelLimits = resolveCurrentModelLimits(route.model, route.provider);
     let dshUserPrompt = prompt;
-    const sessionRecord = this.store.getSession(sessionId);
-    const sessionMessages = sessionRecord?.messages ?? [];
+    const sessionRecord = this.getSessionMeta(sessionId);
     const sessionParentId = sessionRecord?.parentSessionId ?? null;
     // Auto-title opt-in check (no-op once seeded, and only ever seeds while
     // the stored title is still the start-time placeholder). A fresh seed kicks
@@ -13591,6 +13642,9 @@ export class CoworkRunner extends EventEmitter {
     // by any kernel session (the branch parent's transcript is not inherited).
     // Once this turn settles, the stored `dsh:` handle keeps it one-shot.
     const startingBranchedSession = !activeSession.claudeSessionId && Boolean(sessionParentId);
+    const sessionMessages = (migratingFromLegacyHandle || startingBranchedSession)
+      ? (this.store.getSession(sessionId)?.messages ?? [])
+      : [];
     if (migratingFromLegacyHandle) {
       const handoff = buildSessionHistoryHandoff(sessionMessages, 'legacy-handle');
       if (handoff) {
@@ -16133,7 +16187,7 @@ export class CoworkRunner extends EventEmitter {
           reason: `Tool "${toolName}" is blocked in plan mode (read-only). Switch to default or acceptEdits mode to execute it.`,
         }
       }
-      const sessionMetaForStudio = this.store.getSessionWithoutMessages?.(sessionId) ?? this.store.getSession(sessionId);
+      const sessionMetaForStudio = this.getSessionMeta(sessionId);
       const isTwinFrontOfficeSession = Boolean(
         sessionMetaForStudio
         && !sessionMetaForStudio.autoOrigin
@@ -16198,10 +16252,7 @@ export class CoworkRunner extends EventEmitter {
         }
         let sessionTypeForGuard: string = 'standard';
         try {
-          sessionTypeForGuard =
-            this.store.getSessionWithoutMessages?.(sessionId)?.sessionType
-            ?? this.store.getSession(sessionId)?.sessionType
-            ?? 'standard';
+          sessionTypeForGuard = this.getSessionMeta(sessionId)?.sessionType ?? 'standard';
         } catch {
           sessionTypeForGuard = 'standard';
         }
@@ -17299,7 +17350,7 @@ export class CoworkRunner extends EventEmitter {
     }
     // Local MetaApp launcher tools are retired for browser-type sessions:
     // in that surface apps open on-chain via search_metaapps + metaapp:// URIs.
-    const isBrowserSession = this.store.getSession(sessionId)?.sessionType === 'browser';
+    const isBrowserSession = this.getSessionMeta(sessionId)?.sessionType === 'browser';
     if (this.openMetaApp && !isBrowserSession) {
       memoryTools.push(
         tool(
@@ -17429,7 +17480,7 @@ export class CoworkRunner extends EventEmitter {
         )
       );
     }
-    if (this.controlBotBrowser && this.store.getSession(sessionId)?.sessionType === 'browser') {
+    if (this.controlBotBrowser && this.getSessionMeta(sessionId)?.sessionType === 'browser') {
       memoryTools.push(
         ...buildBotBrowserAgentTools({ tool, controlBotBrowser: this.controlBotBrowser, sessionId })
       );
@@ -17451,7 +17502,7 @@ export class CoworkRunner extends EventEmitter {
         ...buildSkillAgentTools({
           tool,
           control: this.withSkillInstallApproval(sessionId, this.skillTools),
-          getWorkspaceDir: () => this.store.getSession(sessionId)?.cwd || process.cwd(),
+          getWorkspaceDir: () => this.getSessionMeta(sessionId)?.cwd || process.cwd(),
           // The session's REAL metabot binding (no twin fallback): installs
           // auto-assign to this bot; list/read stay scoped to its skills.
           getMetabotId: () => this.store.getMetabotIdForSession(sessionId),
@@ -17644,7 +17695,7 @@ export class CoworkRunner extends EventEmitter {
         })
       );
     } else if (this.nativeScheduledTaskTools && !isA2ASession && !this.isWelcomeSession(sessionId)) {
-      const sessionMeta = this.store.getSession(sessionId);
+      const sessionMeta = this.getSessionMeta(sessionId);
       const isTwin = this.isTwinSession(sessionId);
       const isSilentSupervision = Boolean(
         isTwin
@@ -17957,7 +18008,7 @@ export class CoworkRunner extends EventEmitter {
       );
     }
     const isOrdinaryApprovalSession = (): boolean => {
-      const session = this.store.getSession(sessionId);
+      const session = this.getSessionMeta(sessionId);
       const sourceContext = this.store.getConversationSourceContextBySession(sessionId);
       const currentTurn = this.activeSessions.get(sessionId) ?? activeSession;
       return isOrdinaryPrivateChatApprovalSession({
@@ -19117,7 +19168,7 @@ export class CoworkRunner extends EventEmitter {
             }
 
             // Only update status if not already completed (may have been set by result event)
-            const session = this.store.getSession(sessionId);
+            const session = this.getSessionMeta(sessionId);
             if (session?.status !== 'error' && session?.status !== 'completed') {
               this.store.updateSession(sessionId, { status: 'completed' });
               this.applyTurnMemoryUpdatesForSession(sessionId);
@@ -20178,7 +20229,7 @@ export class CoworkRunner extends EventEmitter {
       // Keep the VM alive for multi-turn conversations instead of killing it.
       if (activeSession.executionMode === 'sandbox') {
         this.finalizeStreamingContent(activeSession);
-        const session = this.store.getSession(sessionId);
+        const session = this.getSessionMeta(sessionId);
         if (session?.status !== 'error' && session?.status !== 'completed') {
           if (activeSession.emptyTerminalTurnDetected) {
             this.reportEmptyTerminalTurn(sessionId);
@@ -20687,17 +20738,20 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private getLatestUserMessage(sessionId: string): CoworkMessage | null {
-    const session = this.store.getSession(sessionId);
-    if (!session?.messages?.length) {
-      return null;
-    }
-    for (let index = session.messages.length - 1; index >= 0; index -= 1) {
-      const message = session.messages[index];
-      if (message.type === 'user' && typeof message.content === 'string' && message.content.trim()) {
-        return message;
+    const scan = (messages: CoworkMessage[] | undefined): CoworkMessage | null => {
+      if (!messages?.length) return null;
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.type === 'user' && typeof message.content === 'string' && message.content.trim()) {
+          return message;
+        }
       }
-    }
-    return null;
+      return null;
+    };
+    const recent = this.getRecentSessionMessages(sessionId, 50);
+    const found = scan(recent.messages);
+    if (found || !recent.hasMoreBefore) return found;
+    return scan(this.store.getSession(sessionId)?.messages);
   }
 
   /**
@@ -21087,14 +21141,14 @@ export class CoworkRunner extends EventEmitter {
     activeSession: ActiveSession,
     currentActivity: string | undefined,
   ): { userText: string; sessionTitle: string | null; recentAssistantContext: string | null } | null {
-    const persistedSession = this.store.getSession(sessionId);
+    const persistedSession = this.getSessionMeta(sessionId);
     const omitStaleStudioTitle =
       this.isAssistantModeOwnerChatSession(sessionId)
-      && (persistedSession?.messages?.length ?? 0) >= 6;
+      && this.getSessionMessageCount(sessionId) >= 6;
     const sessionTitle = omitStaleStudioTitle ? null : (persistedSession?.title ?? null);
     const userText = activeSession.assistantOwnerTurnUserText ?? '';
     const recentAssistantContext = omitStaleStudioTitle || userText.trim().length <= 24
-      ? this.extractRecentAssistantWaitContext(persistedSession?.messages)
+      ? this.extractRecentAssistantWaitContext(this.getRecentSessionMessages(sessionId, 30).messages)
       : null;
     if (!sessionTitle && !currentActivity && !recentAssistantContext && userText.trim().length <= 8) {
       return null;
@@ -21170,10 +21224,11 @@ export class CoworkRunner extends EventEmitter {
   private isTerseFollowUpRulingPrompt(sessionId: string, userPrompt: string): boolean {
     const trimmed = this.unwrapOwnerTurnEnvelope(userPrompt);
     if (!trimmed) return false;
-    const msgs = this.store.getSession(sessionId)?.messages ?? [];
-    const hasAssistantHistory = msgs.some(
-      (m) => m.type === 'assistant' && !m.metadata?.isThinking && (m.content ?? '').trim().length > 0,
-    );
+    const hasAssistantHistory = typeof this.store.hasVisibleAssistantMessage === 'function'
+      ? this.store.hasVisibleAssistantMessage(sessionId)
+      : (this.store.getSession(sessionId)?.messages ?? []).some(
+          (m) => m.type === 'assistant' && !m.metadata?.isThinking && (m.content ?? '').trim().length > 0,
+        );
     // Interactive owner front-office surfaces (desktop Studio AND Cloud
     // Mobile owner chats) share the same suppression semantics: on both,
     // presenting briefings expect a direct ruling and short deictic replies
@@ -21244,14 +21299,14 @@ export class CoworkRunner extends EventEmitter {
       const gatePromise = this.cerebellumTurnAckGate
         ? this.cerebellumTurnAckGate({ currentUserText: userPrompt }).catch(() => null)
         : null;
-      const persistedSession = this.store.getSession(sessionId);
+      const persistedSession = this.getSessionMeta(sessionId);
       // In a persistent single-conversation Studio stream, `session.title` stays
       // pinned to Turn 1's topic even days and dozens of topics later — feeding
       // it into the contextless ack model caused Turn-1 topic hallucinations on
       // short follow-ups ("你确认还没好吗" → "我还在梳理 IDBots 的 NFT 功能").
       const omitStaleStudioTitle =
         this.isAssistantModeOwnerChatSession(sessionId)
-        && (persistedSession?.messages?.length ?? 0) >= 6;
+        && this.getSessionMessageCount(sessionId) >= 6;
       const sessionTitle = omitStaleStudioTitle ? null : (persistedSession?.title ?? null);
       let generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal);
       let deferredForDirectReply = false;
@@ -21369,10 +21424,10 @@ export class CoworkRunner extends EventEmitter {
     const budgetTimer = setTimeout(() => statusGoalAbort.abort(), TURN_ACK_TOTAL_BUDGET_MS);
     budgetTimer.unref?.();
     try {
-      const persistedSession = this.store.getSession(sessionId);
+      const persistedSession = this.getSessionMeta(sessionId);
       const omitStaleStudioTitle =
         this.isAssistantModeOwnerChatSession(sessionId)
-        && (persistedSession?.messages?.length ?? 0) >= 6;
+        && this.getSessionMessageCount(sessionId) >= 6;
       const sessionTitle = omitStaleStudioTitle ? null : (persistedSession?.title ?? null);
       const phrase = await generateTurnStatusGoal(userPrompt, sessionTitle, statusGoalAbort.signal);
       if (statusGoalAbort.signal.aborted || !phrase) return;
@@ -21476,8 +21531,8 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private addSystemMessage(sessionId: string, content: string, metadata?: Record<string, unknown>): void {
-    const session = this.store.getSession(sessionId);
-    const lastMessage = session?.messages[session.messages.length - 1];
+    const recent = this.getRecentSessionMessages(sessionId, 1).messages;
+    const lastMessage = recent[recent.length - 1];
     const metadataJson = metadata ? JSON.stringify(metadata) : null;
     if (
       lastMessage?.type === 'system'
@@ -21874,7 +21929,7 @@ export class CoworkRunner extends EventEmitter {
       .listActiveDshSessions()
       .map(({ coworkSessionId, dshSessionId }) => ({
         dshSessionId,
-        cwd: this.store.getSession(coworkSessionId)?.cwd ?? null,
+        cwd: this.getSessionMeta(coworkSessionId)?.cwd ?? null,
       }));
   }
 

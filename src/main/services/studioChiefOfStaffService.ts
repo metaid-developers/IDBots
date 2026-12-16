@@ -227,6 +227,8 @@ export interface StudioSiblingDelegationSummary {
 
 export interface StudioChiefOfStaffSessionStore {
   getSession(sessionId: string): CoworkSession | null;
+  getSessionWithoutMessages?(sessionId: string): CoworkSession | null;
+  getSessionMessagesPage?(sessionId: string, options?: { limit?: number }): { messages: CoworkMessage[]; hasMoreBefore: boolean };
   listSessions?(): Array<{
     id: string;
     title: string;
@@ -1099,10 +1101,26 @@ export class StudioChiefOfStaffService {
     return this.activeSupervisionCount > 0 || this.pendingBatches.size > 0;
   }
 
+  private getSessionMeta(sessionId: string): CoworkSession | null {
+    const store = this.deps.coworkStore();
+    return typeof store.getSessionWithoutMessages === 'function'
+      ? store.getSessionWithoutMessages(sessionId)
+      : store.getSession(sessionId);
+  }
+
+  private getRecentSessionMessages(sessionId: string, limit: number): CoworkMessage[] {
+    const store = this.deps.coworkStore();
+    if (typeof store.getSessionMessagesPage === 'function') {
+      return store.getSessionMessagesPage(sessionId, { limit }).messages;
+    }
+    const session = store.getSession(sessionId);
+    return Array.isArray(session?.messages) ? session.messages : [];
+  }
+
   isStudioOwnerSession(sessionId: string | null | undefined): boolean {
     if (isServerMode()) return false;
     if (!sessionId || !sessionId.trim()) return false;
-    const session = this.deps.coworkStore().getSession(sessionId.trim());
+    const session = this.getSessionMeta(sessionId.trim());
     if (!session) return false;
     if (session.autoOrigin) return false;
     return session.sessionType === 'browser' && session.assistantMode === true;
@@ -1119,7 +1137,7 @@ export class StudioChiefOfStaffService {
     if (this.isStudioOwnerSession(sessionId)) return true;
     const twinId = this.deps.resolveTwinMetabotId();
     if (twinId == null) return false;
-    const session = this.deps.coworkStore().getSession(sessionId.trim()) as (CoworkSession & {
+    const session = this.getSessionMeta(sessionId.trim()) as (CoworkSession & {
       archivedAt?: number | null;
       hiddenFromSessionList?: boolean;
     }) | null;
@@ -1135,7 +1153,7 @@ export class StudioChiefOfStaffService {
     const store = this.deps.coworkStore();
     const preferred = this.deps.getPreferredStudioSessionId?.()?.trim() || null;
     if (preferred) {
-      const session = store.getSession(preferred) as (CoworkSession & { archivedAt?: number | null }) | null;
+      const session = this.getSessionMeta(preferred) as (CoworkSession & { archivedAt?: number | null }) | null;
       if (
         session
         && !session.archivedAt
@@ -1348,7 +1366,7 @@ export class StudioChiefOfStaffService {
     const twinId = this.deps.resolveTwinMetabotId();
     if (twinId == null) return '';
     const blocks: string[] = [];
-    const session = this.deps.coworkStore().getSession(sessionId);
+    const recentFocusMessages = this.getRecentSessionMessages(sessionId, 80);
     const openFollowUpsForFocus = this.deps.followUpStore?.().listOpen(twinId) ?? [];
     const rawPresentingFollowUpForFocus =
       openFollowUpsForFocus.find((item) => item.status === 'presenting') ?? null;
@@ -1360,7 +1378,7 @@ export class StudioChiefOfStaffService {
 
     if (!isStudio) {
       const focusBlock = buildConversationFocusAnchorBlock({
-        messages: session?.messages ?? null,
+        messages: recentFocusMessages,
         presentingFollowUp: presentingFollowUpForFocus,
         focusedTaskId: this.getFocusedTaskId(sessionId),
         recentDecisionTaskId: this.getRecentDecisionTask(sessionId),
@@ -1459,7 +1477,7 @@ export class StudioChiefOfStaffService {
     const queuedCount = openItems.filter((item) => item.status === 'queued').length;
 
     const focusBlock = buildConversationFocusAnchorBlock({
-      messages: session?.messages ?? null,
+      messages: recentFocusMessages,
       presentingDecision: presenting,
       presentingFollowUp: presenting ? null : presentingFollowUpForFocus,
       openWorkers,
@@ -1810,7 +1828,7 @@ export class StudioChiefOfStaffService {
     const kvKey = `studio_supervision_session:${batch.scopeKey}`;
     const store = this.deps.coworkStore();
     const existingId = this.deps.kv?.get<string>(kvKey);
-    if (existingId && store.getSession(existingId)) {
+    if (existingId && this.getSessionMeta(existingId)) {
       this.rememberSupervisionLink(existingId, batch.originStudioSessionId);
       store.updateSession(existingId, { hiddenFromSessionList: true });
       return existingId;
@@ -1966,7 +1984,7 @@ export class StudioChiefOfStaffService {
     if (presentingDecision && !this.presenceTracker.isBriefingTurnRunning(presentingDecision.presentedSessionId)) {
       const presentedSid = (presentingDecision.presentedSessionId ?? '').trim();
       const presentedSession = presentedSid
-        ? (store.getSession(presentedSid) as (CoworkSession & { archivedAt?: number | null }) | null)
+        ? (this.getSessionMeta(presentedSid) as (CoworkSession & { archivedAt?: number | null }) | null)
         : null;
       const sessionGoneOrArchived = Boolean(presentedSid && (!presentedSession || presentedSession.archivedAt));
       const crossSessionStale = Boolean(
@@ -2021,7 +2039,7 @@ export class StudioChiefOfStaffService {
     ) {
       const presentedSid = (presentingFollowUp.presentedSessionId ?? '').trim();
       const presentedSession = presentedSid
-        ? (store.getSession(presentedSid) as (CoworkSession & { archivedAt?: number | null }) | null)
+        ? (this.getSessionMeta(presentedSid) as (CoworkSession & { archivedAt?: number | null }) | null)
         : null;
       const sessionGoneOrArchived = Boolean(presentedSid && (!presentedSession || presentedSession.archivedAt));
       const crossSessionStale = Boolean(
@@ -2140,8 +2158,7 @@ export class StudioChiefOfStaffService {
       ? `workers:${openWorkers.map((w) => w.attemptId).sort().join(',')}`
       : `verify:${activeSup!.attemptId}`;
 
-    const session = this.deps.coworkStore().getSession(studioSessionId);
-    const messages = Array.isArray(session?.messages) ? session!.messages : [];
+    const messages = this.getRecentSessionMessages(studioSessionId, 80);
     let latestVisibleNonReassuranceAt = 0;
     const recentConvoLines: string[] = [];
     const sessionReassuranceHistory: Array<{ ts: number; content: string }> = [];
@@ -2450,8 +2467,7 @@ export class StudioChiefOfStaffService {
       this.waitingReassuranceState.delete(studioSessionId);
       return null;
     }
-    const latestSession = this.deps.coworkStore().getSession(studioSessionId);
-    const latestMessages = Array.isArray(latestSession?.messages) ? latestSession!.messages : [];
+    const latestMessages = this.getRecentSessionMessages(studioSessionId, 20);
     for (let i = latestMessages.length - 1; i >= 0; i -= 1) {
       const m = latestMessages[i];
       if (!m) continue;
@@ -2665,7 +2681,7 @@ export class StudioChiefOfStaffService {
         acknowledgeOwner: false,
       });
 
-      const postTurnSession = this.deps.coworkStore().getSession(studioSessionId) as (CoworkSession & {
+      const postTurnSession = this.getSessionMeta(studioSessionId) as (CoworkSession & {
         lastTurnFailedAtMs?: number | null;
         lastTurnCompletedAtMs?: number | null;
       }) | null;
@@ -2888,7 +2904,7 @@ export class StudioChiefOfStaffService {
         acknowledgeOwner: false,
       });
 
-      const postTurnSession = store.getSession(targetSessionId) as (CoworkSession & {
+      const postTurnSession = this.getSessionMeta(targetSessionId) as (CoworkSession & {
         lastTurnFailedAtMs?: number | null;
         lastTurnCompletedAtMs?: number | null;
       }) | null;

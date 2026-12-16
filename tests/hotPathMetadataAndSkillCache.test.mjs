@@ -132,4 +132,57 @@ test('main.ts hot metadata providers avoid full-transcript getSession loads', ()
   assert.match(mainSource, /browserAutomationProvider:[\s\S]{0,320}getCoworkStore\(\)\.getSessionMetabotId\(coworkSessionId\)/);
   assert.match(mainSource, /computerUseProvider:[\s\S]{0,320}getCoworkStore\(\)\.getSessionMetabotId\(coworkSessionId\)/);
   assert.match(mainSource, /createStudioLiveStageService\(\{\s*getSession: \(sessionId\) => getCoworkStore\(\)\.getSessionWithoutMessages\(sessionId\),\s*hasMultipleUserMessages:/);
+  assert.match(mainSource, /getSkillSessionEnvOverrides:[\s\S]{0,160}getCoworkStore\(\)\.getSessionWithoutMessages\(sessionId\)/);
+  assert.match(mainSource, /getActiveTasksRadarPrompt:[\s\S]{0,120}getCoworkStore\(\)\.getSessionWithoutMessages\(sid\)/);
+  assert.match(mainSource, /getBrowserGuidePrompt:[\s\S]{0,200}getSessionWithoutMessages\(sessionId\)/);
+  assert.match(mainSource, /getBrowserTabsPrompt:[\s\S]{0,200}getSessionWithoutMessages\(sessionId\)/);
+});
+
+test('CoworkStore.getFirstUserMessageContent and hasVisibleAssistantMessage work without loading full transcript', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-hotpath-helpers-'));
+  const sqliteStore = await SqliteStore.create(dir);
+  try {
+    const db = sqliteStore.getDatabase();
+    const coworkStore = new CoworkStore(db, sqliteStore.getSaveFunction());
+    const session = coworkStore.createSession('Helper Test', '/tmp', '', 'local', [], null, 'standard');
+
+    assert.equal(coworkStore.getFirstUserMessageContent(session.id), null);
+    assert.equal(coworkStore.hasVisibleAssistantMessage(session.id), false);
+
+    coworkStore.addMessage(session.id, { type: 'system', content: 'system init' });
+    coworkStore.addMessage(session.id, { type: 'user', content: 'first human prompt' });
+    coworkStore.addMessage(session.id, { type: 'assistant', content: 'thinking...', metadata: { isThinking: true } });
+    assert.equal(coworkStore.getFirstUserMessageContent(session.id), 'first human prompt');
+    assert.equal(coworkStore.hasVisibleAssistantMessage(session.id), false);
+
+    coworkStore.addMessage(session.id, { type: 'user', content: 'second human prompt' });
+    assert.equal(coworkStore.getFirstUserMessageContent(session.id), 'first human prompt');
+
+    coworkStore.addMessage(session.id, { type: 'assistant', content: 'real visible reply' });
+    assert.equal(coworkStore.hasVisibleAssistantMessage(session.id), true);
+  } finally {
+    disposeStore(sqliteStore, dir);
+  }
+});
+
+test('CoworkRunner and StudioChiefOfStaffService avoid full-transcript getSession on hot turn paths', () => {
+  const runnerSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'src/main/libs/coworkRunner.ts'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  const studioSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'src/main/services/studioChiefOfStaffService.ts'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+
+  assert.match(runnerSource, /private isA2ASession\(sessionId: string\): boolean \{\s*const session = this\.getSessionMeta\(sessionId\);/);
+  assert.match(runnerSource, /private isMetabotTypeSession\([\s\S]{0,140}const session = this\.getSessionMeta\(sessionId\);/);
+  assert.match(runnerSource, /private resolveSessionDshRoute\([\s\S]{0,120}const sessionRow = this\.getSessionMeta\(sessionId\)/);
+  assert.match(runnerSource, /const sessionMessages = \(migratingFromLegacyHandle \|\| startingBranchedSession\)/);
+  assert.doesNotMatch(studioSource, /this\.deps\.coworkStore\(\)\.getSession\(/);
+  assert.equal(
+    (studioSource.match(/\bstore\.getSession\(/g) ?? []).length,
+    2,
+    'only the two mock-store fallback helpers (getSessionMeta and getRecentSessionMessages) may call store.getSession(',
+  );
 });
