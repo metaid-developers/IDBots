@@ -37,6 +37,7 @@ import type {
   DshRuntimeConfigInput,
   DshSessionEventEnvelope,
   DshStreamSlot,
+  DshSubagentSummary,
 } from './types'
 
 const dynamicImport = new Function('specifier', 'return import(specifier)') as (
@@ -254,6 +255,9 @@ export class DshKernel {
     const generatorUrl = pathToFileURL(join(runtimeDir, 'lib', 'generate-runtime-config.mjs')).href
     const { generateRuntimeConfig } = await dynamicImport(generatorUrl)
     mkdirSync(config.sessionRoot, { recursive: true })
+    if (config.storageRoot) {
+      mkdirSync(config.storageRoot, { recursive: true })
+    }
     // 0.1.2 persistence encoding: the jsonl backend refuses a root that mixes
     // physical encodings, so existing plaintext session.jsonl artifacts are
     // migrated onto zstd (atomic per artifact, crash-recoverable) before the
@@ -435,7 +439,7 @@ export class DshKernel {
   }
 
   /** Subagent panel: children of a DSH session. */
-  async listSubagents(dshSessionId: string): Promise<{ agents: Array<{ agentId: string; status: string; startedAt: number }> }> {
+  async listSubagents(dshSessionId: string): Promise<{ agents: DshSubagentSummary[] }> {
     this.requireClient()
     return this.client.request('idbots/subagents/list', { sessionId: dshSessionId })
   }

@@ -9,6 +9,12 @@
 // Input shape:
 // {
 //   sessionRoot: string,               // JSONL persistence root (versioned dir under userData)
+//   storageRoot?: string,              // durable KV storage root (outside sessionRoot) for
+//                                      // dsh-session-projection-cache; omitted skips cache mount
+//   projectionCache?: {                // throttled checkpoint tuning (defaults: 200 events / 5000ms)
+//     writeEveryEvents?: number,
+//     writeIntervalMs?: number,
+//   },
 //   providers: [{
 //     key: string,                     // route name + llm_id (IDBots provider key)
 //     apiFormat: 'openai' | 'responses' | 'anthropic',
@@ -623,6 +629,28 @@ export function generateRuntimeConfig(input) {
     // Official projection registry plugin (0.1.2+: the package ships its own
     // cordis apply; the former idbots-session-projections.mjs shim is retired).
     { id: 'session-projection', name: '@deepseek-ai/dsh-session-projection' },
+    // Durable KV storage + persisted projection cache (0.3.0): checkpoints
+    // folded projection state per session (<storageRoot>/session_projcache/sessions/<id>.json)
+    // so restarts and cold opens skip replaying entire zstd session logs from
+    // event 0. Kept outside sessionRoot so persistence discovery and zstd
+    // migration never scan storage files.
+    ...(typeof input.storageRoot === 'string' && input.storageRoot.trim().length > 0 ? [
+      { id: 'storage', name: '@deepseek-ai/dsh-storage' },
+      { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json', config: { root: input.storageRoot } },
+      { id: 'storage-domain', name: '@deepseek-ai/dsh-storage-domain', config: { backend: 'json' } },
+      {
+        id: 'session-projection-cache',
+        name: '@deepseek-ai/dsh-session-projection-cache',
+        config: {
+          writeEveryEvents: Number.isSafeInteger(input.projectionCache?.writeEveryEvents) && input.projectionCache.writeEveryEvents > 0
+            ? input.projectionCache.writeEveryEvents
+            : 200,
+          writeIntervalMs: Number.isSafeInteger(input.projectionCache?.writeIntervalMs) && input.projectionCache.writeIntervalMs > 0
+            ? input.projectionCache.writeIntervalMs
+            : 5000,
+        },
+      },
+    ] : []),
     // Projection registry: token-meter (next entry) registers its tokenUsage /
     // contextPressure / contextBreakdown units onto it; idbots-sdk-server's
     // idbots/usage RPC reads them for the host's usage panel. agent-loop also
@@ -824,9 +852,10 @@ export function generateRuntimeConfig(input) {
       // emit). Sits under the local proxy's 50s per-attempt / 55s ladder budget.
       { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000, fetchTimeoutMs: 60000 } },
     ] : []),
-    // Model-facing subagent delegation (in-process spawn provider, foreground).
+    // Model-facing subagent delegation (in-process spawn + fork providers).
     { id: 'subagent', name: '@deepseek-ai/dsh-subagent' },
     { id: 'subagent-spawn-in-process', name: '@deepseek-ai/dsh-subagent-spawn-in-process', config: { providerName: 'spawn' } },
+    { id: 'subagent-fork-in-process', name: '@deepseek-ai/dsh-subagent-fork-in-process', config: { providerName: 'fork' } },
     // Host-scope model-selection preference (0.1.2): the allowlist children
     // may pick from when delegating. Authorized routes = every provider/model
     // the app already configured — the provider table IS the authorization

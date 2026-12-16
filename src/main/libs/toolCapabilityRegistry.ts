@@ -341,6 +341,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
   orchestration: [
     // DSH subagent tools
     'subagent',
+    'subagent_fork',
     'send_message',
     'list_subagent_models',
     // Scheduling & followups

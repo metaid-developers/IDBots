@@ -163,8 +163,46 @@ export function sessionUsesDshSubagents(sessionHandle: string | null | undefined
   return isDshSessionHandle(sessionHandle);
 }
 
+export interface CoworkSubagentInfo {
+  agentId: string;
+  name?: string;
+  label?: string;
+  status?: string;
+  startedAt?: number;
+  mode?: string;
+  provider?: string;
+}
+
 export function mapDshSubagentList(rows: Array<{ agentId: string }>): string[] {
   return rows.map((row) => row.agentId).filter((id) => id.length > 0);
+}
+
+export function mapDshSubagentDetails(
+  rows: Array<{
+    agentId: string;
+    name?: string;
+    label?: string;
+    status?: string;
+    startedAt?: number;
+    mode?: string;
+    provider?: string;
+  }>
+): CoworkSubagentInfo[] {
+  const mapped: CoworkSubagentInfo[] = [];
+  for (const row of rows) {
+    const agentId = typeof row?.agentId === 'string' ? row.agentId.trim() : '';
+    if (!agentId) continue;
+    mapped.push({
+      agentId,
+      ...(typeof row.name === 'string' && row.name.trim().length > 0 ? { name: row.name.trim() } : {}),
+      ...(typeof row.label === 'string' && row.label.trim().length > 0 ? { label: row.label.trim() } : {}),
+      ...(typeof row.status === 'string' && row.status.trim().length > 0 ? { status: row.status.trim() } : {}),
+      ...(typeof row.startedAt === 'number' && Number.isFinite(row.startedAt) ? { startedAt: row.startedAt } : {}),
+      ...(typeof row.mode === 'string' && row.mode.trim().length > 0 ? { mode: row.mode.trim() } : {}),
+      ...(typeof row.provider === 'string' && row.provider.trim().length > 0 ? { provider: row.provider.trim() } : {}),
+    });
+  }
+  return mapped;
 }
 
 export function mapDshSubagentMessages(

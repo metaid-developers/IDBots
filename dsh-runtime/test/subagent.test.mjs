@@ -108,7 +108,11 @@ const main = async () => {
   const list = await client.request('idbots/subagents/list', { sessionId })
   console.log('[list]', JSON.stringify(list))
   assert.ok(list.agents.length >= 1, 'subagent lineage recorded')
-  const agentId = list.agents[0].agentId
+  const firstChild = list.agents[0]
+  assert.equal(firstChild.name, 'agent-1', 'default subagent name recorded in list')
+  assert.equal(firstChild.label, 'delegation test', 'subagent label recorded in list')
+  assert.equal(firstChild.provider, 'spawn', 'subagent provider recorded in list')
+  const agentId = firstChild.agentId
   let messages = { messages: [] }
   for (let attempt = 0; attempt < 20 && !messages.messages.some((m) => m.type === 'assistant'); attempt += 1) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 500))
@@ -129,6 +133,9 @@ const main = async () => {
   // re-materializes it (a fresh started notification).
   const idle = lifecycle.find((n) => n.method === 'idbots/subagent/progress' && n.params.status === 'idle' && n.params.agentId === started.params.agentId)
   assert.ok(idle, 'subagent idle progress notification after the child turn settled')
+  const namedLifecycle = lifecycle.find((n) => n.params.agentId === started.params.agentId && n.params.name === 'agent-1')
+  assert.ok(namedLifecycle, 'live subagent notifications propagate child name')
+  assert.equal(namedLifecycle.params.provider, 'spawn', 'live subagent notifications propagate provider')
   // (Dematerialization-driven finished notifications are kernel-GC-timed and
   // may lag arbitrarily; idle is the deterministic residency signal, and a
   // later send_message re-materializes the child with a fresh started.)

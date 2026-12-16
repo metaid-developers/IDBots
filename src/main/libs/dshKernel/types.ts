@@ -258,9 +258,27 @@ export interface DshRuntimeConfigInput {
    * parse the artifact as text).
    */
   persistenceCompression?: 'zstd' | 'none'
+  /**
+   * Durable KV storage root (outside sessionRoot) backing
+   * @deepseek-ai/dsh-session-projection-cache. When omitted the projection
+   * cache is not mounted (keeps ad-hoc temp-dir tests hermetic).
+   */
+  storageRoot?: string
+  /** Throttled write-behind tuning for dsh-session-projection-cache. */
+  projectionCache?: { writeEveryEvents?: number; writeIntervalMs?: number }
   /** Distinguishes this process's composition file when several kernels share
    *  one sessionRoot (one runtime per provider). Not a composition field. */
   runtimeId?: string
+}
+
+export interface DshSubagentSummary {
+  agentId: string
+  status: string
+  startedAt: number
+  mode?: string
+  label?: string
+  name?: string
+  provider?: string
 }
 
 export interface DshHostToolImagePayload {
@@ -322,6 +340,10 @@ export interface DshKernelHandlers {
     agentId: string
     summary?: string
     status?: string
+    name?: string
+    label?: string
+    provider?: string
+    mode?: string
   }) => void
   onToolRequest: (request: DshHostToolRequest) => void
   onPolicyRequest?: (request: { id: string; sessionId: string; name: string; arguments: Record<string, unknown> }) => void

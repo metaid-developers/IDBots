@@ -139,6 +139,11 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     this.idbotsChildEvents = new Map()
     // child agent id → parent dsh session id (for live row notifications).
     this.idbotsChildParents = new Map()
+    // child agent id → { name?, label?, provider?, mode? } captured from
+    // subagent/descriptor and parent subagent/catalog events so live
+    // notifications and panel rows carry the model-facing agent name and
+    // provider ('spawn' | 'fork') without racing catalog establishment.
+    this.idbotsSubagentMeta = new Map()
     // 0.1.2 child-delegation model selection: true only when the composition
     // mounted the Host-scope subagentModelSelection setting (non-empty
     // allowlist derived from the app provider table).
@@ -188,6 +193,20 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       })).catch((error) => {
         this.ctx.logger.warn(`idbots-sdk-server: agent-scoped tool-subagent mount failed for ${String(agent.id)}: ${String(error?.message ?? error)}`)
       })
+      // Fork delegation tool (0.3.0): seeds the child with the parent's
+      // completed turns up to the last turn/end. Model selection and discovery
+      // stay off so the inherited prefix stays eligible for provider KV-cache
+      // reuse (matches shipped DSH presets and avoids duplicate
+      // list_subagent_models registration).
+      const subagentForkMount = Promise.resolve(agent.ctx.plugin(dshToolSubagent, {
+        provider: 'fork',
+        toolName: 'subagent_fork',
+        maxDepth: 3,
+        modelSelection: false,
+        modelDiscovery: false,
+      })).catch((error) => {
+        this.ctx.logger.warn(`idbots-sdk-server: agent-scoped tool-subagent (fork) mount failed for ${String(agent.id)}: ${String(error?.message ?? error)}`)
+      })
       // Control tools are agent-scoped too (they register into ctx.tools):
       // every agent — root parents AND resident children — gets send_message
       // (children are prompted by the kernel to report through it) and
@@ -201,26 +220,35 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       if (header?.origin === 'subagent' && header?.parentSession !== undefined) {
         const parent = String(header.parentSession)
         const agentId = String(agent.id)
+        const sessionEvents = typeof agent?.session?.readonlyView === 'function'
+          ? agent.session.readonlyView()?.events
+          : undefined
+        if (Array.isArray(sessionEvents)) {
+          const descriptorEvent = sessionEvents.find((e) => e?.type === 'subagent/descriptor')
+          if (descriptorEvent?.data) this.idbotsRecordSubagentMeta(agentId, descriptorEvent.data)
+        }
+        const metaPayload = this.idbotsSubagentMetaPayload(agentId)
         // A continuable child re-materializes on every send_message follow-up
         // after settling (dematerialize + agent/created again): keep one row
         // per child and keep the accumulated transcript buffer.
         const children = this.idbotsSubagentChildren.get(parent) ?? []
         const existing = children.find((c) => c.agentId === agentId)
         if (existing === undefined) {
-          children.push({ agentId, status: 'running', startedAt: Date.now() })
+          children.push({ agentId, status: 'running', startedAt: Date.now(), ...metaPayload })
         } else {
           existing.status = 'running'
+          Object.assign(existing, metaPayload)
         }
         this.idbotsSubagentChildren.set(parent, children)
         if (!this.idbotsChildEvents.has(agentId)) this.idbotsChildEvents.set(agentId, [])
         this.idbotsChildParents.set(agentId, parent)
         // Live task rows: the host renders these through the same
         // task_started/task_notification channel the Claude path emits.
-        this.idbotsTransport.notify('idbots/subagent/started', { sessionId: parent, agentId })
+        this.idbotsTransport.notify('idbots/subagent/started', { sessionId: parent, agentId, ...metaPayload })
       }
       // Async-serial agent/created: the kernel awaits this before the first
       // model request of the new agent (see the mount comments above).
-      return Promise.all([subagentMount, controlMount])
+      return Promise.all([subagentMount, subagentForkMount, controlMount])
     }, { global: true })
     ctx.on('agent/disposed', ({ agent }) => {
       for (const children of this.idbotsSubagentChildren.values()) {
@@ -231,7 +259,12 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       const parent = this.idbotsChildParents.get(agentId)
       if (parent !== undefined) {
         this.idbotsChildParents.delete(agentId)
-        this.idbotsTransport.notify('idbots/subagent/finished', { sessionId: parent, agentId, status: 'completed' })
+        this.idbotsTransport.notify('idbots/subagent/finished', {
+          sessionId: parent,
+          agentId,
+          status: 'completed',
+          ...this.idbotsSubagentMetaPayload(agentId),
+        })
       }
     }, { global: true })
     // Buffer child session events for the panel transcript view; the first
@@ -239,12 +272,45 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     // notification so the live row gets a meaningful summary.
     ctx.on('session/event', (session, event) => {
       const sid = typeof session === 'string' ? session : String(session?.id ?? '')
-      if (!sid || !this.idbotsChildEvents.has(sid)) return
+      if (!sid) return
+      // Capture durable subagent identity across both parent and child feeds:
+      // subagent/descriptor runs on the child (provider/label/mode) and
+      // subagent/catalog runs on the parent (childId/name/label/mode) after
+      // materialization. Emit a live progress update whenever new identity
+      // fields land for an active child so UI rows get the model-facing name
+      // immediately even though agent/created fires before catalog append.
+      if (event?.type === 'subagent/descriptor' && event?.data) {
+        const recorded = this.idbotsRecordSubagentMeta(sid, event.data)
+        const descParent = this.idbotsChildParents.get(sid)
+        if (recorded?.changed && descParent !== undefined) {
+          this.idbotsTransport.notify('idbots/subagent/progress', {
+            sessionId: descParent,
+            agentId: sid,
+            ...this.idbotsSubagentMetaPayload(sid),
+          })
+        }
+      } else if (event?.type === 'subagent/catalog' && typeof event?.data?.childId === 'string') {
+        const childId = event.data.childId
+        const recorded = this.idbotsRecordSubagentMeta(childId, {
+          name: event.data.name,
+          label: event.data.label,
+          mode: event.data.mode,
+        })
+        if (recorded?.changed && (this.idbotsChildParents.get(childId) === sid || this.idbotsChildEvents.has(childId))) {
+          this.idbotsTransport.notify('idbots/subagent/progress', {
+            sessionId: sid,
+            agentId: childId,
+            ...this.idbotsSubagentMetaPayload(childId),
+          })
+        }
+      }
+      if (!this.idbotsChildEvents.has(sid)) return
       const buffer = this.idbotsChildEvents.get(sid)
       const hadUserMessage = buffer.some((e) => e.type === 'user/message')
       buffer.push(event)
       if (buffer.length > 500) buffer.splice(0, buffer.length - 500)
       const parent = this.idbotsChildParents.get(sid)
+      const metaPayload = this.idbotsSubagentMetaPayload(sid)
       // Continuable residency: a resident child does NOT dispose after its
       // run settles, so turn lifecycle is the live signal distinguishing an
       // idle child (parked, awaiting send_message) from a running one.
@@ -253,6 +319,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
           sessionId: parent,
           agentId: sid,
           status: event.type === 'turn/start' ? 'running' : 'idle',
+          ...metaPayload,
         })
       }
       if (!hadUserMessage && event.type === 'user/message' && parent !== undefined) {
@@ -262,6 +329,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
             sessionId: parent,
             agentId: sid,
             summary: text.length > 160 ? `${text.slice(0, 157)}...` : text,
+            ...metaPayload,
           })
         }
       }
@@ -1065,6 +1133,45 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     }
   }
 
+  idbotsRecordSubagentMeta(childId, patch) {
+    const id = String(childId ?? '')
+    if (!id) return undefined
+    const prev = this.idbotsSubagentMeta.get(id) ?? {}
+    const next = { ...prev }
+    let changed = false
+    for (const key of ['name', 'label', 'provider', 'mode']) {
+      const value = patch?.[key]
+      if (typeof value === 'string' && value.length > 0 && next[key] !== value) {
+        next[key] = value
+        changed = true
+      }
+    }
+    if (changed || !this.idbotsSubagentMeta.has(id)) {
+      this.idbotsSubagentMeta.set(id, next)
+    }
+    for (const children of this.idbotsSubagentChildren.values()) {
+      const row = children.find((c) => c.agentId === id)
+      if (row) {
+        if (next.name) row.name = next.name
+        if (next.label) row.label = next.label
+        if (next.provider) row.provider = next.provider
+        if (next.mode) row.mode = next.mode
+      }
+    }
+    return { meta: next, changed }
+  }
+
+  idbotsSubagentMetaPayload(childId) {
+    const meta = this.idbotsSubagentMeta.get(String(childId ?? ''))
+    if (!meta) return {}
+    return {
+      ...(meta.name ? { name: meta.name } : {}),
+      ...(meta.label ? { label: meta.label } : {}),
+      ...(meta.provider ? { provider: meta.provider } : {}),
+      ...(meta.mode ? { mode: meta.mode } : {}),
+    }
+  }
+
   /**
    * Direct-child lineage for the panel. The durable `subagent/catalog` events
    * on the parent's log (0.1.5 dsh-subagent) make this restart- and reap-safe:
@@ -1086,18 +1193,25 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     const rows = []
     for (const [childId, entry] of catalogByChild) {
       const liveRow = liveById.get(childId)
+      const meta = this.idbotsSubagentMeta.get(childId)
+      const label = typeof entry.label === 'string' && entry.label.length > 0 ? entry.label : (meta?.label ?? liveRow?.label)
+      const name = typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : (meta?.name ?? liveRow?.name)
+      const provider = meta?.provider ?? liveRow?.provider
       rows.push({
         agentId: childId,
         status: liveRow?.status ?? 'done',
         startedAt: liveRow?.startedAt ?? entry.childCreatedAt,
         mode: entry.mode,
-        ...(typeof entry.label === 'string' ? { label: entry.label } : {}),
-        ...(typeof entry.name === 'string' ? { name: entry.name } : {}),
+        ...(typeof label === 'string' && label.length > 0 ? { label } : {}),
+        ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
+        ...(typeof provider === 'string' && provider.length > 0 ? { provider } : {}),
       })
     }
     // Live rows whose catalog event has not landed yet (creation window).
     for (const row of live) {
-      if (!catalogByChild.has(row.agentId)) rows.push({ ...row })
+      if (!catalogByChild.has(row.agentId)) {
+        rows.push({ ...row, ...this.idbotsSubagentMetaPayload(row.agentId) })
+      }
     }
     return { agents: rows }
   }

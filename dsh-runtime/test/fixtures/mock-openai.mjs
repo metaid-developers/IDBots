@@ -257,6 +257,7 @@ export function startMockServer(port = 48787) {
         : lastUserText.includes('RUN_LONG_BASH') ? 'bash'
         : lastUserText.includes('RUN_BASH_WRITE') ? 'bash'
         : lastUserText.includes('RUN_BASH') ? 'bash'
+        : lastUserText.includes('FORK_DELEGATE') ? 'subagent_fork'
         : lastUserText.includes('DELEGATE_BAD_MODEL') ? 'subagent'
         : lastUserText.includes('DELEGATE_MODEL') ? 'subagent'
         : lastUserText.includes('DELEGATE_FG') ? 'subagent'
@@ -320,6 +321,8 @@ export function startMockServer(port = 48787) {
             : writeMatch
               ? { command: `echo ${writeMatch[1]} > marker.txt`, description: 'write workspace marker' }
               : { command: 'echo BASH_WORKS && date', description: 'echo test' })
+          : toolCallFor === 'subagent_fork'
+            ? { prompt: 'FORK_CHILD_DONE summarize inherited context', description: 'fork analysis', name: 'analyst' }
           : toolCallFor === 'subagent' ? (lastUserText.includes('DELEGATE_BAD_MODEL')
             ? { prompt: 'say SUBAGENT_DONE', description: 'unauthorized route', provider: 'mockgw', model: 'mock-9' }
             : lastUserText.includes('DELEGATE_MODEL')
