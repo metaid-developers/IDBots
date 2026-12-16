@@ -162,6 +162,7 @@ function resolveDailyReportCollectorModulePath(explicitPath?: string): string | 
 export class SqliteReadWorker implements SqliteReadWorkerLike {
   private worker: Worker | null = null;
   private closeAck: Int32Array | null = null;
+  private readonly closingWorkers = new Set<Worker>();
   private nextCallId = 1;
   private readonly pending = new Map<number, PendingCall>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -194,7 +195,7 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (this.pending.size === 0) {
-        this.shutdownActiveWorkerSync();
+        this.shutdownActiveWorkerAsync();
       }
     }, this.idleTtlMs);
     this.idleTimer.unref?.();
@@ -220,6 +221,7 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
     this.worker = worker;
 
     worker.on('message', (msg: { id?: number; ok?: boolean; result?: unknown; error?: string }) => {
+      if (this.worker !== worker) return;
       if (typeof msg?.id !== 'number') return;
       const entry = this.pending.get(msg.id);
       if (!entry) return;
@@ -234,10 +236,9 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
     });
 
     const rejectAll = (reason: Error) => {
-      if (this.worker === worker) {
-        this.worker = null;
-        this.closeAck = null;
-      }
+      if (this.worker !== worker) return;
+      this.worker = null;
+      this.closeAck = null;
       this.clearIdleTimer();
       for (const [, entry] of this.pending) {
         clearTimeout(entry.timer);
@@ -247,12 +248,14 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
     };
 
     worker.on('error', (err) => {
+      if (this.worker !== worker) return;
       rejectAll(err instanceof Error ? err : new Error(String(err)));
     });
     worker.on('exit', (code) => {
+      if (this.worker !== worker) return;
       if (this.pending.size > 0) {
         rejectAll(new Error(`SqliteReadWorker exited unexpectedly with code ${code}`));
-      } else if (this.worker === worker) {
+      } else {
         this.worker = null;
         this.closeAck = null;
       }
@@ -269,7 +272,7 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`SqliteReadWorker call timed out after ${this.callTimeoutMs}ms`));
-        this.shutdownActiveWorkerSync();
+        this.shutdownActiveWorkerAsync({ forceTerminate: true });
       }, this.callTimeoutMs);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
@@ -312,7 +315,7 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
     });
   }
 
-  private shutdownActiveWorkerSync(): void {
+  private detachActiveWorker(): { worker: Worker | null; closeAck: Int32Array | null } {
     this.clearIdleTimer();
     const worker = this.worker;
     const closeAck = this.closeAck;
@@ -323,6 +326,48 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
       entry.reject(new Error('SqliteReadWorker closed'));
     }
     this.pending.clear();
+    return { worker, closeAck };
+  }
+
+  /**
+   * Non-blocking teardown used on idle expiry and call timeouts so the
+   * Electron main thread never blocks in Atomics.wait during normal operation.
+   */
+  private shutdownActiveWorkerAsync(options?: { forceTerminate?: boolean }): void {
+    const { worker } = this.detachActiveWorker();
+    if (!worker) return;
+    this.closingWorkers.add(worker);
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      this.closingWorkers.delete(worker);
+    };
+    worker.once('exit', cleanup);
+    try {
+      worker.postMessage({ kind: 'close' });
+    } catch {
+      // ignore if worker already exited
+    }
+    if (options?.forceTerminate) {
+      void worker.terminate().catch(() => {});
+      return;
+    }
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = null;
+      void worker.terminate().catch(() => {});
+    }, 2_000);
+    fallbackTimer.unref?.();
+  }
+
+  private shutdownActiveWorkerSync(): void {
+    const { worker, closeAck } = this.detachActiveWorker();
+    for (const closing of this.closingWorkers) {
+      void closing.terminate().catch(() => {});
+    }
+    this.closingWorkers.clear();
     if (!worker) return;
     try {
       worker.postMessage({ kind: 'close' });
