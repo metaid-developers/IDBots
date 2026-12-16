@@ -320,8 +320,12 @@ export class DshKernel {
       const runtimeKey = config.runtimeId ?? first?.key ?? 'unknown'
       const detail = error instanceof Error ? error.message : String(error)
       await client.close().catch(() => undefined)
+      const isInitializeTimeout = /\btimed out after \d+ms\b/i.test(detail)
+      const diagnosis = isInitializeTimeout
+        ? 'The runtime process did not finish startup before the initialize deadline (often caused by heavy automation plugin loading, antivirus scanning native binaries, or high system load).'
+        : 'This is usually a provider/model configuration problem (a reasoning or compat setting this wire rejects) or broken runtime dependencies, not a transient network issue.'
       throw new DshRuntimeBootError(
-        `DSH runtime for provider "${runtimeKey}" failed to boot. This is usually a provider/model configuration problem (a reasoning or compat setting this wire rejects) or broken runtime dependencies, not a transient network issue. Original error: ${detail}`,
+        `DSH runtime for provider "${runtimeKey}" failed to boot. ${diagnosis} Original error: ${detail}`,
       )
     }
 

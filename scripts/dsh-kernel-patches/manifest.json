@@ -119,11 +119,27 @@
     },
     {
       "patch": "@deepseek-ai+dsh-experimental-computer-use-cua-driver-native+0.3.0-rc.2.patch",
-      "why": "automation approval (TICKET-2026-09-04): mutating cua-driver desktop tools ask through ctx.approval, fail-closed — desktop input cannot be rolled back",
+      "why": "automation approval (TICKET-2026-09-04): mutating cua-driver desktop tools ask through ctx.approval, fail-closed — desktop input cannot be rolled back; lazy-cua-mount: defer @trycua/cua-driver native DLL import + catalog load out of Cordis boot so Windows Defender / cold I/O cannot stall JSON-RPC initialize past 60s, while still mounting before the first agent step via agent/created",
       "targets": [
         {
           "file": "dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js",
           "match": "mutating desktop tools need the approval service",
+          "count": 1
+        },
+        {
+          "file": "dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js",
+          "match": "IDBots patch (lazy-cua-mount)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "patch": "@deepseek-ai+dsh-sdk-client+0.3.0-rc.2.patch",
+      "why": "windowsHide: true on HarnessClient.start() spawn so launching the DSH runtime child process under Windows Electron does not allocate or flash a console window",
+      "targets": [
+        {
+          "file": "dsh-runtime/node_modules/@deepseek-ai/dsh-sdk-client/lib/index.js",
+          "match": "IDBots patch (windows-hide)",
           "count": 1
         }
       ]
