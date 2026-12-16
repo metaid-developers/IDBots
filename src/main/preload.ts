@@ -220,6 +220,8 @@ contextBridge.exposeInMainWorld('electron', {
       method: string;
       headers: Record<string, string>;
       body?: string;
+      /** Explicit opt-in: retry the transport ladder on non-idempotent methods. */
+      retryTransport?: boolean;
     }) => ipcRenderer.invoke('api:fetch', options),
 
     // 流式 API 请求

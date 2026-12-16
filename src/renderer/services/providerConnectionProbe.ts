@@ -78,6 +78,14 @@ export interface ConnectionProbeRequest {
   method: 'POST';
   headers: Record<string, string>;
   body: string;
+  /**
+   * Transport-replay opt-in (2026-12-16 review): the probe POST carries a
+   * rebuildable JSON string and has no side effects, so it is the canonical
+   * caller allowed to ride the api:fetch transport retry ladder — the exact
+   * path the 2026-12-14 ERR_FAILED wedge killed. Non-idempotent api:fetch
+   * requests WITHOUT this flag are never retried.
+   */
+  retryTransport: true;
 }
 
 /** Build the anthropic-format probe request ({baseUrl}/v1/messages). */
@@ -104,6 +112,7 @@ export function buildAnthropicProbeRequest(
       max_tokens: CONNECTIVITY_TEST_TOKEN_BUDGET,
       messages: [{ role: 'user', content: 'Hi' }],
     }),
+    retryTransport: true,
   };
 }
 
@@ -158,6 +167,7 @@ export function buildOpenAICompatProbeRequest(
     method: 'POST',
     headers,
     body: JSON.stringify(openAIRequestBody),
+    retryTransport: true,
   };
 }
 
