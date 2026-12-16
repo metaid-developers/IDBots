@@ -132,7 +132,7 @@ import type { PermissionResult } from './libs/coworkPermissionTypes';
 import { getCurrentApiConfig, resolveCurrentApiConfig, resolveCurrentModelLimits, setStoreGetter, getPersistedAutoApproveTools, getPersistedCoworkPermissionMode, getPersistedCoworkEffortLevel, setPersistedCoworkPreference, getAppConfigProviders } from './libs/claudeSettings';
 import { getOsLocale, getPersistedAppLanguage, setAppLanguageStoreGetter, tApp } from './libs/appLanguage';
 import { setGroupTaskCopyLanguageGetter } from './libs/groupTaskCopy';
-import { mapDshSubagentList, mapDshSubagentMessages, sessionUsesDshSubagents } from './libs/coworkSubagentTranscript';
+import { mapDshSubagentDetails, mapDshSubagentList, mapDshSubagentMessages, sessionUsesDshSubagents } from './libs/coworkSubagentTranscript';
 import { buildSessionTranscriptMarkdown, transcriptExportFileName } from './libs/coworkTranscriptExport';
 import { saveCoworkApiConfig } from './libs/coworkConfigStore';
 import { computeCoworkContextUsage } from './libs/coworkContextUsage';
@@ -18417,13 +18417,17 @@ if (!gotTheLock) {
       if (!sessionId) throw new Error('Session id is required');
       const session = getCoworkStore().getSessionWithoutMessages(sessionId);
       if (!session?.claudeSessionId) {
-        return { success: true, agents: [] };
+        return { success: true, agents: [], subagents: [] };
       }
       if (sessionUsesDshSubagents(session.claudeSessionId)) {
         const rows = await getCoworkRunner().dshListSubagents(sessionId);
-        return { success: true, agents: mapDshSubagentList(rows) };
+        return {
+          success: true,
+          agents: mapDshSubagentList(rows),
+          subagents: mapDshSubagentDetails(rows),
+        };
       }
-      return { success: true, agents: [] };
+      return { success: true, agents: [], subagents: [] };
     } catch (error) {
       return {
         success: false,

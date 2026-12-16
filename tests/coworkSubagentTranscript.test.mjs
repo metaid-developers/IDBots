@@ -27,8 +27,10 @@ const require = Module.createRequire(import.meta.url);
 const {
   sessionUsesDshSubagents,
   mapDshSubagentList,
+  mapDshSubagentDetails,
   mapDshSubagentMessages,
 } = loadCompiledModule('../dist-electron/main/libs/coworkSubagentTranscript.js');
+const { getToolCapabilitySpec } = loadCompiledModule('../dist-electron/main/libs/toolCapabilityRegistry.js');
 
 test('sessionUsesDshSubagents follows the dsh: session handle', () => {
   assert.equal(sessionUsesDshSubagents('dsh:cw-abc'), true);
@@ -56,4 +58,42 @@ test('mapDshSubagentMessages preserves known types and defaults unknown to assis
   assert.equal(mapped[0].content, 'do it');
   assert.equal(mapped[1].type, 'assistant');
   assert.equal(mapped[1].id, 'a1');
+});
+
+test('mapDshSubagentDetails preserves name, label, provider, mode, status, and startedAt while dropping empties', () => {
+  assert.deepEqual(
+    mapDshSubagentDetails([
+      {
+        agentId: 'child-1',
+        name: ' analyst ',
+        label: 'fork analysis',
+        provider: 'fork',
+        mode: 'continuable',
+        status: 'idle',
+        startedAt: 1700000000000,
+      },
+      { agentId: '   ', name: 'ignored' },
+      { agentId: 'child-2', name: '', label: '  ', status: 'running' },
+    ]),
+    [
+      {
+        agentId: 'child-1',
+        name: 'analyst',
+        label: 'fork analysis',
+        provider: 'fork',
+        mode: 'continuable',
+        status: 'idle',
+        startedAt: 1700000000000,
+      },
+      {
+        agentId: 'child-2',
+        status: 'running',
+      },
+    ],
+  );
+});
+
+test('toolCapabilityRegistry classifies subagent_fork as orchestration', () => {
+  assert.equal(getToolCapabilitySpec('subagent')?.domain, 'orchestration');
+  assert.equal(getToolCapabilitySpec('subagent_fork')?.domain, 'orchestration');
 });

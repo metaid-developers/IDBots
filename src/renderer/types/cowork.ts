@@ -256,6 +256,14 @@ export interface SubagentTaskState {
   sessionId?: string;
   toolUseId?: string;
   subagentType?: string;
+  /** Parent-scoped friendly name from DSH subagent/catalog (e.g. 'agent-1', 'reviewer'). */
+  name?: string;
+  /** Human-readable task label from DSH subagent/catalog. */
+  label?: string;
+  /** DSH subagent provider name ('spawn' | 'fork'). */
+  provider?: string;
+  /** DSH subagent residency mode ('one-shot' | 'continuable'). */
+  mode?: string;
   /** Friendly task-type label ('shell' | 'subagent' | 'monitor' | 'workflow' ...). */
   taskType?: string;
   /** meta.name of the workflow script, when taskType is 'local_workflow'. */
@@ -278,6 +286,17 @@ export interface SubagentTaskState {
   };
   startedAt?: number;
   updatedAt?: number;
+}
+
+/** Durable subagent summary returned by cowork:session:getSubagents. */
+export interface CoworkSubagentSummary {
+  agentId: string;
+  name?: string;
+  label?: string;
+  status?: string;
+  startedAt?: number;
+  mode?: string;
+  provider?: string;
 }
 
 // Cowork message

@@ -3,7 +3,7 @@ import { useSelector } from 'react-redux';
 import { i18nService } from '../../services/i18n';
 import { coworkService } from '../../services/cowork';
 import { RootState } from '../../store';
-import type { CoworkMessage, SubagentTaskState, SubagentTaskStatus } from '../../types/cowork';
+import type { CoworkMessage, CoworkSubagentSummary, SubagentTaskState, SubagentTaskStatus } from '../../types/cowork';
 
 interface SubagentPanelProps {
   /** Current session id; enables the post-hoc transcript viewer. */
@@ -14,10 +14,46 @@ interface SubagentPanelProps {
 }
 
 /** Post-hoc subagent entry from listSubagents, merged with live tasks. */
-interface SubagentEntry {
+export interface SubagentEntry {
   key: string;
   agentId?: string;
+  summary?: CoworkSubagentSummary;
   task?: SubagentTaskState;
+}
+
+/**
+ * Merge live tasks and durable catalog entries by agentId === task.taskId so
+ * live DSH rows inherit durable metadata + transcript viewing without
+ * duplicating rows. Unmatched post-hoc entries appear below.
+ */
+export function mergeSubagentEntries(
+  taskList: SubagentTaskState[],
+  postHocAgents: CoworkSubagentSummary[],
+): SubagentEntry[] {
+  const postHocById = new Map<string, CoworkSubagentSummary>();
+  for (const agent of postHocAgents) {
+    postHocById.set(agent.agentId, agent);
+  }
+  const matchedIds = new Set<string>();
+  return [
+    ...taskList.map<SubagentEntry>((task) => {
+      const matched = postHocById.get(task.taskId);
+      if (matched) matchedIds.add(matched.agentId);
+      return {
+        key: `task-${task.taskId}`,
+        task,
+        agentId: matched?.agentId,
+        summary: matched,
+      };
+    }),
+    ...postHocAgents
+      .filter((agent) => !matchedIds.has(agent.agentId))
+      .map<SubagentEntry>((agent) => ({
+        key: `agent-${agent.agentId}`,
+        agentId: agent.agentId,
+        summary: agent,
+      })),
+  ];
 }
 
 const STATUS_ICON: Record<SubagentTaskStatus, string> = {
@@ -54,7 +90,7 @@ const formatTokens = (value?: number): string | null => {
  */
 const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = false, disableControls = false }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [postHocAgents, setPostHocAgents] = useState<string[]>([]);
+  const [postHocAgents, setPostHocAgents] = useState<CoworkSubagentSummary[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
   const tasks = useSelector((state: RootState) => state.cowork.subagentTasks);
 
@@ -64,13 +100,14 @@ const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = fal
     .filter((task) => !sessionId || !task.sessionId || task.sessionId === sessionId)
     .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
 
-  // Load post-hoc subagent ids from disk (listSubagents) on mount and whenever
-  // the session changes — this decides whether the trigger is visible at all
-  // (a session that previously spawned subagents keeps the button even after
-  // live tasks are cleared). Post-hoc entries may not correlate 1:1 with live
-  // task ids (task_id != agentId), so they appear as additional rows.
+  // Load durable subagents (with names/labels/providers) on session change,
+  // panel open, or live task count change so named subagents and transcript
+  // buttons stay fresh both live and across restarts.
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId) {
+      setPostHocAgents([]);
+      return;
+    }
     let cancelled = false;
     void coworkService.getSubagents(sessionId).then((agents) => {
       if (!cancelled) setPostHocAgents(agents);
@@ -78,7 +115,7 @@ const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = fal
     return () => {
       cancelled = true;
     };
-  }, [sessionId]);
+  }, [sessionId, isOpen, taskList.length]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -100,12 +137,7 @@ const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = fal
 
   const runningCount = taskList.filter((t) => t.status === 'running' || t.status === 'pending').length;
 
-  // Merge live tasks and post-hoc agents into one list. Post-hoc agents that
-  // match a live task's transcript path are deduped by key.
-  const entries: SubagentEntry[] = [
-    ...taskList.map<SubagentEntry>((task) => ({ key: `task-${task.taskId}`, task })),
-    ...postHocAgents.map<SubagentEntry>((agentId) => ({ key: `agent-${agentId}`, agentId })),
-  ];
+  const entries = mergeSubagentEntries(taskList, postHocAgents);
 
   return (
     <div ref={containerRef} className="relative">
@@ -123,9 +155,9 @@ const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = fal
             {runningCount}
           </span>
         )}
-        {taskList.length > 0 && (
+        {entries.length > 0 && (
           <span className="rounded-full dark:bg-claude-darkSurfaceInset bg-claude-surfaceInset px-1.5 text-[10px] font-semibold">
-            {taskList.length}
+            {entries.length}
           </span>
         )}
       </button>
@@ -152,6 +184,7 @@ const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = fal
                   key={entry.key}
                   task={entry.task}
                   agentId={entry.agentId}
+                  summary={entry.summary}
                   sessionId={sessionId}
                   disableControls={disableControls}
                 />
@@ -164,12 +197,13 @@ const SubagentPanel: React.FC<SubagentPanelProps> = ({ sessionId, disabled = fal
   );
 };
 
-const SubagentTaskRow: React.FC<{
+export const SubagentTaskRow: React.FC<{
   task?: SubagentTaskState;
   agentId?: string;
+  summary?: CoworkSubagentSummary;
   sessionId?: string;
   disableControls?: boolean;
-}> = ({ task, agentId, sessionId, disableControls = false }) => {
+}> = ({ task, agentId, summary, sessionId, disableControls = false }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [transcript, setTranscript] = useState<CoworkMessage[] | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -209,12 +243,19 @@ const SubagentTaskRow: React.FC<{
     ? formatDuration(task.usage?.durationMs ?? (task.startedAt && task.updatedAt ? task.updatedAt - task.startedAt : undefined))
     : null;
   const tokens = task ? formatTokens(task.usage?.totalTokens) : null;
-  // Prefer the subagent type for Task-tool subagents; fall back to the task
-  // type (shell / monitor / workflow / local_workflow) for non-subagent tasks.
-  const typeLabel = task?.subagentType ?? task?.taskType ?? (task?.workflowName ? 'workflow' : 'subagent');
+  // Prefer the subagent type (including DSH 'fork') for subagents; fall back
+  // to the task type (shell / monitor / workflow / local_workflow) otherwise.
+  const resolvedProvider = task?.provider ?? summary?.provider;
+  const typeLabel = task?.subagentType
+    ?? (resolvedProvider === 'fork' ? 'fork' : undefined)
+    ?? task?.taskType
+    ?? (task?.workflowName ? 'workflow' : 'subagent');
+  const subagentName = task?.name || summary?.name;
   const titleText = task
-    ? (task.description || task.prompt || task.taskId.slice(0, 8))
-    : (agentId ?? 'subagent');
+    ? (task.description || task.label || summary?.label || task.prompt || subagentName || task.taskId.slice(0, 8))
+    : (summary?.label || subagentName || agentId || 'subagent');
+  const showNameBadge = Boolean(subagentName && subagentName !== titleText);
+  const resolvedStatus = task?.status ?? (summary?.status as SubagentTaskStatus | undefined);
   const canViewTranscript = Boolean(sessionId && agentId);
 
   const toggleTranscript = useCallback(async () => {
@@ -243,8 +284,8 @@ const SubagentTaskRow: React.FC<{
 
   return (
     <div className="rounded-lg px-2.5 py-2 dark:bg-claude-darkSurfaceInset/60 bg-claude-surfaceInset/60 dark:border dark:border-claude-darkBorder/50 border border-claude-border/50">
-      <div className="flex items-center gap-2">
-        <span className="text-[11px]">{task ? (STATUS_ICON[task.status] ?? '•') : '📄'}</span>
+      <div className="flex items-center gap-1.5" title={showNameBadge ? `${subagentName} — ${titleText}` : titleText}>
+        <span className="text-[11px]">{resolvedStatus ? (STATUS_ICON[resolvedStatus] ?? '•') : '📄'}</span>
         {task?.isBackgrounded && (
           <span
             className="inline-flex items-center rounded-md bg-claude-accent/10 px-1 py-0.5 text-[10px] font-semibold text-claude-accent"
@@ -253,9 +294,14 @@ const SubagentTaskRow: React.FC<{
             ⏸️ {i18nService.t('coworkBackgroundedLabel')}
           </span>
         )}
-        <span className="inline-flex items-center rounded-md bg-claude-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-claude-accent max-w-[40%] truncate">
+        <span className="inline-flex items-center rounded-md bg-claude-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-claude-accent max-w-[30%] truncate">
           {typeLabel}
         </span>
+        {showNameBadge && (
+          <span className="inline-flex items-center rounded-md dark:bg-claude-darkBg/70 bg-claude-bg/80 border dark:border-claude-darkBorder/60 border-claude-border/60 px-1.5 py-0.5 text-[10px] font-mono dark:text-claude-darkTextSecondary text-claude-textSecondary max-w-[32%] truncate">
+            {subagentName}
+          </span>
+        )}
         <span className="flex-1 min-w-0 text-xs dark:text-claude-darkText text-claude-text truncate">
           {titleText}
         </span>

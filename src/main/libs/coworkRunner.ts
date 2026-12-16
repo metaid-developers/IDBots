@@ -13484,8 +13484,8 @@ export class CoworkRunner extends EventEmitter {
     return { dshSessionId };
   }
 
-  /** Subagent panel: child agent ids of a DSH session (durable catalog backed). */
-  dshListSubagents(sessionId: string): Promise<Array<{ agentId: string; status: string; startedAt: number; mode?: string; label?: string }>> {
+  /** Subagent panel: child agent rows of a DSH session (durable catalog backed). */
+  dshListSubagents(sessionId: string): Promise<Array<{ agentId: string; status: string; startedAt: number; mode?: string; label?: string; name?: string; provider?: string }>> {
     if (!this.dshTurnHub) return Promise.resolve([])
     return this.dshTurnHub.listSubagents(sessionId, this.dshPanelReadOptions(sessionId))
   }
@@ -14944,6 +14944,17 @@ export class CoworkRunner extends EventEmitter {
             // never killed mid-work.
             refreshDshInFlightToolTimestamps();
             armDshStallWatchdog();
+            const providerType = event.provider === 'fork'
+              ? 'fork'
+              : event.provider === 'spawn'
+                ? 'subagent'
+                : undefined;
+            const metaFields: Record<string, unknown> = {
+              ...(event.name ? { name: event.name } : {}),
+              ...(event.label ? { description: event.label, label: event.label } : {}),
+              ...(event.provider ? { provider: event.provider } : {}),
+              ...(event.mode ? { mode: event.mode } : {}),
+            };
             if (event.kind === 'started') {
               if (event.sessionId && event.sessionId !== dshSessionId) {
                 copyDshSkillSessionEnvFile(app.getPath('userData'), dshSessionId, event.sessionId);
@@ -14951,27 +14962,38 @@ export class CoworkRunner extends EventEmitter {
               this.emitSubagentEvent(sessionId, {
                 event: 'task_started',
                 taskId: event.agentId,
-                subagentType: 'subagent',
+                subagentType: providerType ?? 'subagent',
                 status: 'running',
                 startedAt: Date.now(),
+                ...metaFields,
               });
             } else if (event.kind === 'progress') {
               // DSH continuable residency reports turn lifecycle: 'idle' means
               // the resident child settled and awaits send_message follow-ups.
+              // Emit 'task_updated' on idle settle (so AssistantActivityIndicator
+              // leaves the live-delegating state), and bypass the progress throttle
+              // whenever identity metadata (name/label/provider) arrives so
+              // subagent/catalog updates are never dropped.
+              const isIdle = event.status === 'idle';
+              const hasIdentity = Object.keys(metaFields).length > 0;
               this.emitSubagentEvent(sessionId, {
-                event: 'task_progress',
+                event: isIdle ? 'task_updated' : 'task_progress',
                 taskId: event.agentId,
-                subagentType: 'subagent',
-                summary: event.summary,
-                status: event.status === 'idle' ? 'idle' : 'running',
+                ...(providerType ? { subagentType: providerType } : {}),
+                ...(event.summary ? { summary: event.summary } : {}),
+                ...(event.status !== undefined
+                  ? { status: isIdle ? 'idle' : 'running' }
+                  : {}),
                 updatedAt: Date.now(),
-              });
+                ...metaFields,
+              }, { bypassThrottle: isIdle || hasIdentity });
             } else if (event.kind === 'finished') {
               this.emitSubagentEvent(sessionId, {
                 event: 'task_notification',
                 taskId: event.agentId,
-                subagentType: 'subagent',
+                ...(providerType ? { subagentType: providerType } : {}),
                 status: 'completed',
+                ...metaFields,
               });
             }
           },
@@ -21498,13 +21520,14 @@ export class CoworkRunner extends EventEmitter {
    */
   private emitSubagentEvent(
     sessionId: string,
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    opts?: { bypassThrottle?: boolean }
   ): void {
     const eventName = String(payload.event ?? '');
     const taskId = String(payload.taskId ?? '');
     const now = Date.now();
 
-    if (eventName === 'task_progress' || eventName === 'tool_progress') {
+    if (!opts?.bypassThrottle && (eventName === 'task_progress' || eventName === 'tool_progress')) {
       const activeSession = this.activeSessions.get(sessionId);
       const last = activeSession?.lastSubagentThrottleAt;
       const lastTaskKey = activeSession?.lastSubagentThrottleTaskId;

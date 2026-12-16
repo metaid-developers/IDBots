@@ -595,14 +595,26 @@ const coworkSlice = createSlice({
 
     /**
      * Upsert a subagent task row from a SDK task or tool_progress event.
-     * Later events (progress, notification) merge into the existing row.
+     * Later events (progress, notification, metadata updates) merge only
+     * defined fields so previously received identity/label/status fields are
+     * never clobbered by absent properties.
      */
-    upsertSubagentTask(state, action: PayloadAction<SubagentTaskState>) {
-      const task = action.payload;
-      const existing = state.subagentTasks[task.taskId];
-      state.subagentTasks[task.taskId] = existing
-        ? { ...existing, ...task }
-        : task;
+    upsertSubagentTask(state, action: PayloadAction<Partial<SubagentTaskState> & { taskId: string }>) {
+      const patch = action.payload;
+      const existing = state.subagentTasks[patch.taskId];
+      const definedPatch: Partial<SubagentTaskState> = {};
+      for (const [key, value] of Object.entries(patch)) {
+        if (value !== undefined) {
+          (definedPatch as Record<string, unknown>)[key] = value;
+        }
+      }
+      state.subagentTasks[patch.taskId] = existing
+        ? { ...existing, ...definedPatch }
+        : {
+          status: 'running',
+          ...definedPatch,
+          taskId: patch.taskId,
+        };
     },
 
     /**
