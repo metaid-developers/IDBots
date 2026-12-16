@@ -96,7 +96,8 @@ import { classifyDailyReportTriagedSessions } from './cerebellum/dailyReportTria
 import { rankWorkersWithCerebellum, CEREBELLUM_WORKER_RANK_TOP_K } from './cerebellum/workerRank';
 import { gateMemoryWriteWithCerebellum } from './cerebellum/memoryWriteGate';
 import { selectEffortWithCerebellum } from './cerebellum/effortSelector';
-import { classifyTurnAckNeedWithCerebellum } from './cerebellum/ackGate';
+import { classifyTurnAckNeedWithCerebellum, CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS } from './cerebellum/ackGate';
+import { TURN_ACK_TOTAL_BUDGET_MS } from './libs/turnAckReply';
 import { askCerebellumIntuition } from './cerebellum/intuitionTool';
 import { runCerebellumTurnDecisions } from './cerebellum/turnDecisionBundle';
 import type { MobileToolExpansion } from './libs/toolCapabilityRegistry';
@@ -4504,6 +4505,12 @@ const createCerebellumTurnAckGate = () =>
       config: context.config,
       fetchImpl: context.fetchImpl,
       currentUserText,
+      // The gate is awaited inside the turn-ack path, whose hard ceiling is
+      // TURN_ACK_TOTAL_BUDGET_MS (turnAckReply.ts) and whose caller checks the
+      // budget only AFTER the gate resolves. The family-wide 8000ms cerebellum
+      // budget (#190) must therefore never outlive that outer budget, or a hung
+      // relay stretches the opening bubble past its own deadline.
+      timeoutMs: Math.min(CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS, TURN_ACK_TOTAL_BUDGET_MS),
     });
     coworkLog('INFO', 'turn:ackGate', 'turn-ack gate evaluated', {
       used: verdict !== null,
@@ -8832,7 +8839,13 @@ const getCoworkRunner = () => {
       },
       twinTaskStatus: (sessionId, taskId) => getTwinOrchestrationService().getTaskStatus(sessionId, taskId),
       twinTaskAccept: (sessionId, input) => getTwinOrchestrationService().acceptStep(sessionId, input),
-      twinTaskCancel: (sessionId, taskId) => getTwinOrchestrationService().cancelTask(sessionId, taskId),
+      // Abandon-intent cancel from the Twin's `twin_task_cancel` tool: also
+      // finalize the delegation's auto-generated quick card so it never
+      // lingers as an orphaned `active` card (WTL3-H3). The mid-flight
+      // supersede loop in twinOrchestrationService deliberately keeps the
+      // default (no flag) — it cancels a run of a card it reuses in place.
+      twinTaskCancel: (sessionId, taskId) =>
+        getTwinOrchestrationService().cancelTask(sessionId, taskId, { supersedeQuickCard: true }),
       resolveTaskOriginSession: (taskId) => {
         try {
           return getLongTermTaskStore().getTask(taskId)?.originSessionId ?? null;
@@ -25941,6 +25954,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         data,
       };
     } catch (error) {
+      // Transport-layer failures (e.g. `net::ERR_FAILED` from a wedged
+      // Chromium network stack) previously vanished here: the synthetic
+      // status-0 response was the only trace. Log the cause so main.log
+      // carries what the renderer now surfaces via response.error.
+      console.error('[api:fetch] transport failure for', options.url, error instanceof Error ? error.message : error);
       return {
         ok: false,
         status: 0,

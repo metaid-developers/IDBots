@@ -172,7 +172,9 @@ test('bundle race: a hung bundle lapses inside the budget and the volatile promp
   assert.ok(prompt.includes('CATALOG_BLOCK_X1'), 'the skill catalog still rides')
   assert.ok(!prompt.includes('Skill One'), 'no shortlist without a verdict')
   assert.ok(elapsedMs >= 1000, `the race waits out its budget (${elapsedMs}ms)`)
-  assert.ok(elapsedMs < 1000 + 1500, `the lapsed race frees the turn inside the budget, took ${elapsedMs}ms`)
+  // Upper bound tracks CEREBELLUM_TURN_DECISION_RACE_BUDGET_MS (raised to
+  // 2500ms by the 2026-12-15 recalibration) + 1s of scheduler headroom.
+  assert.ok(elapsedMs < 1000 + 2500, `the lapsed race frees the turn inside the budget, took ${elapsedMs}ms`)
   assert.ok(
     readCoworkLog().includes('cerebellum:turnRace'),
     'the lapsed race lands in cowork.log for triage',

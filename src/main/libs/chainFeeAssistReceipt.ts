@@ -69,9 +69,23 @@ export function feeAssistReceiptLines(feeAssist: unknown): string[] {
       `- sponsor: applied (MVC fee sponsor covered this write${orderId ? `, order ${orderId}` : ''}${recovered ? '; commit response was lost but the order broadcast' : ''})`,
     ];
   }
+  // H7 (2026-12-13): the judged account's HAVE rides the receipt too, so the
+  // selfpay fallback can be reconciled against a visible balance, not just
+  // the demand. Fields are absent for reasons without an account judgment.
+  const balanceBytes = typeof fa.balanceBytes === 'number' && Number.isFinite(fa.balanceBytes)
+    ? fa.balanceBytes
+    : undefined;
+  const availableAmount = typeof fa.availableAmount === 'number' && Number.isFinite(fa.availableAmount)
+    ? fa.availableAmount
+    : undefined;
+  const haveParts: string[] = [];
+  if (balanceBytes !== undefined) haveParts.push(`balance_bytes=${balanceBytes}`);
+  if (availableAmount !== undefined) haveParts.push(`available_amount=${availableAmount}`);
+  const haveMarkerSuffix = haveParts.length ? ` ${haveParts.join(' ')}` : '';
+  const haveProseSuffix = haveParts.length ? `, ${haveParts.join(', ')}` : '';
   const warnMarker =
     `- WARN sponsor_fallback: true (reason=${reason}` +
-    `${stage ? ` stage=${stage}` : ''}${orderId ? ` order=${orderId}` : ''}${outcome ? ` outcome=${outcome}` : ''})`;
+    `${stage ? ` stage=${stage}` : ''}${orderId ? ` order=${orderId}` : ''}${outcome ? ` outcome=${outcome}` : ''}${haveMarkerSuffix})`;
   if (reason === 'circuit_open') {
     return [
       warnMarker,
@@ -80,7 +94,7 @@ export function feeAssistReceiptLines(feeAssist: unknown): string[] {
   }
   return [
     warnMarker,
-    `- sponsor: unavailable, fell back to the bot's own wallet (reason: ${reason}${stage ? ` at ${stage}` : ''}${orderSuffix})`,
+    `- sponsor: unavailable, fell back to the bot's own wallet (reason: ${reason}${stage ? ` at ${stage}` : ''}${orderSuffix}${haveProseSuffix})`,
   ];
 }
 
@@ -113,6 +127,12 @@ export function chainWriteFailureDetail(error: unknown): string {
   }
   if (typeof fa.limitMilli === 'number' && Number.isFinite(fa.limitMilli)) {
     parts.push(`limit_milli=${fa.limitMilli}`);
+  }
+  if (typeof fa.balanceBytes === 'number' && Number.isFinite(fa.balanceBytes)) {
+    parts.push(`balance_bytes=${fa.balanceBytes}`);
+  }
+  if (typeof fa.availableAmount === 'number' && Number.isFinite(fa.availableAmount)) {
+    parts.push(`available_amount=${fa.availableAmount}`);
   }
   if (typeof fa.txSize === 'number' && Number.isFinite(fa.txSize) && fa.txSize > 0) {
     parts.push(`txSize=${fa.txSize}`);
