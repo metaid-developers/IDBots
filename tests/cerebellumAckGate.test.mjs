@@ -254,3 +254,22 @@ test('eval script refuses a live run without credentials', () => {
     /missing API key/,
   );
 });
+
+test('the turn-ack gate factory never outlives the outer turn-ack budget', () => {
+  // The gate is awaited inside the turn-ack path, whose hard ceiling is
+  // TURN_ACK_TOTAL_BUDGET_MS (src/main/libs/turnAckReply.ts) and whose caller
+  // checks the budget only AFTER the gate resolves. The family-wide 8000ms
+  // cerebellum budget must therefore be capped by that outer budget at the
+  // factory, or a hung relay stretches the opening bubble past its deadline.
+  const mainSource = readFileSync(fileURLToPath(new URL('../src/main/main.ts', import.meta.url)), 'utf8');
+  assert.match(
+    mainSource,
+    /timeoutMs:\s*Math\.min\(CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS,\s*TURN_ACK_TOTAL_BUDGET_MS\)/,
+    'the gate timeout is capped by the outer ack budget',
+  );
+  assert.match(
+    mainSource,
+    /import \{ TURN_ACK_TOTAL_BUDGET_MS \} from '\.\/libs\/turnAckReply';/,
+    'the budget constant is imported from its owner module',
+  );
+});

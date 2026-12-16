@@ -1576,10 +1576,22 @@ export class TwinOrchestrationService {
         const ltStore = this.deps.longTermTaskStore?.();
         const card = ltStore?.getTask(cardId);
         const soleSubtask = card && card.subtasks.length === 1 ? card.subtasks[0] : null;
+        // A superseded card is REUSED in place, so the run being cancelled here
+        // may already be terminal while a newer run still owns the card. Only a
+        // live run may close it, and only when no other live run references it.
+        const liveTaskStatuses = ['planning', 'running', 'review'];
+        const cancelledRunWasLive = liveTaskStatuses.includes(status.task.status);
+        const otherLiveOwner = soleSubtask
+          ? this.deps.orchestrationStore
+            .listTasksForLongTermSubtask(cardId, soleSubtask.id)
+            .some((task) => task.id !== status.task.id && liveTaskStatuses.includes(task.status))
+          : false;
         if (
           ltStore
           && card
           && card.taskKind === 'quick'
+          && cancelledRunWasLive
+          && !otherLiveOwner
           && (card.stage === 'defining' || card.stage === 'active')
           && soleSubtask
           && soleSubtask.status !== 'accepted'

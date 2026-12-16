@@ -210,3 +210,52 @@ test('WTL3-H3: the flag never touches non-quick (project) cards', async () => {
     disposeTempStore(h.sqliteStore, h.dir);
   }
 });
+
+test('WTL3-H3 follow-up: a stale cancel must not close a card another live run still owns', async () => {
+  const h = await makeHarness();
+  try {
+    const run1 = await h.orchService.delegateLocalWorker('studio-main', {
+      workerMetabotId: 22,
+      objective: 'First run on the quick card',
+      idempotencyKey: 'h3-stale-1',
+    });
+    await sleep(20);
+    const cardId = run1.task.longtermTaskId;
+    const card0 = h.ltStore.getTask(cardId);
+    assert.equal(card0.stage, 'active');
+
+    // Mid-flight supersede contract: the old run is cancelled WITHOUT the flag
+    // and the card stays reusable in place.
+    h.orchService.cancelTask('studio-main', run1.task.id);
+    assert.equal(h.orchStore.getTask(run1.task.id).status, 'cancelled');
+
+    // A newer delegation binds a LIVE run onto the same card + subtask.
+    const run2 = await h.orchService.delegateLocalWorker('studio-main', {
+      workerMetabotId: 22,
+      objective: 'Second run reusing the same card',
+      idempotencyKey: 'h3-stale-2',
+      longtermTaskId: cardId,
+      longtermSubtaskId: card0.subtasks[0].id,
+    });
+    await sleep(20);
+    assert.equal(run2.task.longtermTaskId, cardId, 'second run bound to the same card');
+    assert.ok(
+      ['planning', 'running', 'review'].includes(h.orchStore.getTask(run2.task.id).status),
+      'second run is live',
+    );
+
+    // The stale abandon-intent cancel of the already-terminal first run must
+    // NOT finalize a card the live second run still owns.
+    h.orchService.cancelTask('studio-main', run1.task.id, { supersedeQuickCard: true });
+    const card = h.ltStore.getTask(cardId);
+    assert.equal(card.stage, 'active', 'card still owned by the live second run');
+    assert.equal(
+      JSON.stringify(card.events).includes('随单收口快卡'),
+      false,
+      'no card-close journal entry from the stale cancel',
+    );
+  } finally {
+    await h.settle();
+    disposeTempStore(h.sqliteStore, h.dir);
+  }
+});
