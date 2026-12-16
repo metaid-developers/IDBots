@@ -54,9 +54,46 @@ test('H2 guard: heredoc bodies are not scanned as command text (no phantom redir
   expectAllow(`python3 - <<'PY'\ns = "unbalanced\nprint(f"<h3>{s}</h3>")\nPY`);
   // `<<-` variant with a tab-indented delimiter line.
   expectAllow(`cat <<-HTML\n\t<div>a > b</div>\n\tHTML`);
-  // No delimiter line found: the rest is consumed to the end (matches real shell
-  // semantics — everything after the operator line is stdin data).
-  expectAllow(`python3 - <<'PY'\nprint("x > y")\n`);
+  // No delimiter line found: FAIL CLOSED (2026-12-16 review fix). The old
+  // consume-to-end fallback trusted "shell also sees stdin to EOF" — but a
+  // delimiter the shell joins differently makes that wrong, so a missing
+  // delimiter line is now a hard deny.
+  expectDeny(`python3 - <<'PY'\nprint("x > y")\n`, /heredoc delimiter line not found/);
+});
+
+test('H2 guard: heredoc delimiter word parsing matches shell semantics (2026-12-16 review)', () => {
+  // newfish case 1 — backslash-newline line continuation inside the delimiter
+  // word: bash joins `EO\<newline>F` into the single word `EOF` BEFORE matching
+  // body lines, so the trailing line is a real command again. The guard must
+  // compute the same delimiter and catch the rm after the heredoc closes.
+  expectDeny(`cat <<EO\\\nF\nbody\nEOF\nrm -rf /tmp/idbots-continuation-victim`, /rm/);
+  // Same shape stays benign without the trailing command.
+  expectAllow(`cat <<EO\\\nF\nbody\nEOF`);
+  // newfish case 2 — partially quoted delimiter: `<<E"OF"` and `<<'E'OF` are
+  // the shell word `EOF` after quote removal; a parser that keeps the quote
+  // characters never finds the body terminator and swallows the redirect.
+  expectDeny(`cat <<E"OF"\nEOF\necho hi > /tmp/idbots-quoted-victim`, /redirection to "\/tmp\/idbots-quoted-victim"/);
+  expectDeny(`cat <<'E'OF\nEOF\necho hi > /tmp/idbots-quoted-victim2`, /redirection to "\/tmp\/idbots-quoted-victim2"/);
+  // Quote-removed delimiters still skip the body when benign.
+  expectAllow(`cat <<E"OF"\nEOF`);
+  expectAllow(`cat <<'E'OF\nEOF`);
+  // Quoted delimiters keep working (control).
+  expectAllow(`cat <<'EOF'\nhello > world\nEOF`);
+});
+
+test('H2 guard: arithmetic-context << is not a heredoc operator (2026-12-16 review)', () => {
+  // newfish case 3 — `$[...]` arithmetic: `<<` is a left shift there; the old
+  // parser read the delimiter as `2]` and swallowed the redirect line.
+  expectDeny(`echo $[1 << 2]\necho hi > /tmp/idbots-arith-victim`, /redirection to "\/tmp\/idbots-arith-victim"/);
+  // `$(( ))` and `(( ))` spellings.
+  expectDeny(`echo $(( 1 << 3 ))\necho hi > /tmp/idbots-arith-victim2`, /redirection to "\/tmp\/idbots-arith-victim2"/);
+  expectDeny(`echo (( 1 << 3 ))\necho hi > /tmp/idbots-arith-victim3`, /redirection to "\/tmp\/idbots-arith-victim3"/);
+  // Arithmetic shifts alone stay allowed (no phantom heredoc, no deny).
+  expectAllow(`echo $[1 << 2]`);
+  expectAllow(`echo $(( 1 << 3 ))`);
+  expectAllow(`(( 6 << 1 ))`);
+  // Real heredocs inside command substitution still scan normally.
+  expectAllow(`x=$(cat <<EOF\nfoo > bar\nEOF)`);
 });
 
 test('H2 guard: real redirections remain denied (the heredoc skip must not leak them)', () => {

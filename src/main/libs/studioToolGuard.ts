@@ -112,8 +112,17 @@ function isWhitelistedBashTarget(targetPath: string, workspaceRoot: string, allo
  * Parse the delimiter of a heredoc operator at `opIndex` (which points at the first
  * `<` of an unquoted `<<`). Returns null when there is no usable delimiter word on
  * the operator line (e.g. `<<` at end of line) — the caller then treats the
- * characters as plain text. Delimiters may be quoted (`<<'EOF'` / `<<"EOF"`) or
- * backslash-escaped; quoting only affects shell expansion, never the skip itself.
+ * characters as plain text.
+ *
+ * The delimiter word is parsed with FULL shell word semantics (2026-12-16 review
+ * fix): quote removal runs across concatenated segments, so `<<E"OF"` and
+ * `<<'E'OF` yield the shell delimiter `EOF` — a parser that keeps the quote
+ * characters computes a delimiter the shell never uses and misses every heredoc
+ * body terminator. Backslash escapes are removed outside quotes
+ * (`<<E\O\!F` → `EO!F`), and backslash-newline inside the word is a line
+ * continuation: `<<EO\<newline>F` is the single word `EOF`, exactly as bash
+ * joins it before matching body lines. An unterminated quote inside the word
+ * makes the whole word unusable (return null) rather than guessing.
  */
 function parseHeredocDelimiter(
   command: string,
@@ -125,24 +134,53 @@ function parseHeredocDelimiter(
   while (j < command.length && command[j] !== '\n' && /\s/.test(command[j])) j += 1;
   if (j >= command.length || command[j] === '\n') return null;
   let delim = '';
-  const q = command[j];
-  if (q === '\'' || q === '"') {
-    j += 1;
-    const start = j;
-    while (j < command.length && command[j] !== q && command[j] !== '\n') j += 1;
-    if (j >= command.length || command[j] !== q) return null;
-    delim = command.slice(start, j);
-    j += 1; // past the closing quote
-  } else {
-    while (j < command.length && !/[\s;&|<>\n]/.test(command[j])) {
-      if (command[j] === '\\' && j + 1 < command.length && !/[\s;&|<>\n]/.test(command[j + 1])) {
-        delim += command[j + 1];
-        j += 2;
-      } else {
-        delim += command[j];
-        j += 1;
-      }
+  while (j < command.length) {
+    const ch = command[j];
+    if (ch === '\n') break;
+    if (ch === '\'') {
+      // Single-quoted segment: literal up to the closing quote; a quote run may
+      // not span a newline (the delimiter word lives on the operator line).
+      const end = command.indexOf('\'', j + 1);
+      if (end === -1 || command.indexOf('\n', j + 1) !== -1 && command.indexOf('\n', j + 1) < end) return null;
+      delim += command.slice(j + 1, end);
+      j = end + 1;
+      continue;
     }
+    if (ch === '"') {
+      // Double-quoted segment: backslash escapes only $ ` " \ newline; every
+      // other backslash stays literal, matching shell double-quote removal.
+      let k = j + 1;
+      let closed = false;
+      while (k < command.length) {
+        const c2 = command[k];
+        if (c2 === '\\') {
+          const n2 = command[k + 1];
+          if (n2 === '\n') { k += 2; continue; }
+          if (n2 === '$' || n2 === '`' || n2 === '"' || n2 === '\\') { delim += n2; k += 2; continue; }
+          delim += c2; k += 1; continue;
+        }
+        if (c2 === '"') { closed = true; k += 1; break; }
+        if (c2 === '\n') return null;
+        delim += c2; k += 1;
+      }
+      if (!closed) return null;
+      j = k;
+      continue;
+    }
+    if (ch === '\\') {
+      // Backslash outside quotes: escapes the next character; backslash-newline
+      // is a line continuation — consume it and let the word carry on.
+      const n2 = command[j + 1];
+      if (n2 === '\n') { j += 2; continue; }
+      if (n2 === undefined || n2 === '\n') return null;
+      delim += n2;
+      j += 2;
+      continue;
+    }
+    // Shell metacharacters end the word (space, tab, newline, | & ; ( ) < >).
+    if (/[\s;&|<>()]/.test(ch)) break;
+    delim += ch;
+    j += 1;
   }
   if (!delim) return null;
   return { delim, stripTabs, delimEnd: j };
@@ -152,9 +190,11 @@ function parseHeredocDelimiter(
  * Skip a heredoc body: `newlineIndex` is the `\n` that ends the operator line; the
  * body runs until the line that equals the delimiter (leading tabs stripped for
  * `<<-`). Returns the index the main loop should resume from — the newline after
- * the delimiter line, or `command.length` when no delimiter line exists. The
- * consume-to-end fallback matches real shell semantics: without a delimiter the
- * whole remainder is stdin data, so there are no further commands to scan.
+ * the delimiter line — or **-1 when the delimiter line does not exist**. The
+ * caller turns a -1 into a hard deny (fail closed): a delimiter line that the
+ * shell would find but this parser does not is exactly the divergence class the
+ * 2026-12-16 review identified, and silently swallowing the rest of the command
+ * is what hid the bypassing redirects.
  */
 function skipHeredocBody(
   command: string,
@@ -173,7 +213,7 @@ function skipHeredocBody(
     }
     pos = lineEnd + 1;
   }
-  return command.length;
+  return -1;
 }
 
 /**
@@ -184,6 +224,7 @@ function scanBashSegmentsAndRedirects(command: string): {
   segments: string[];
   redirectTargets: string[];
   nestedShellScripts: string[];
+  unterminatedHeredoc: boolean;
 } {
   const segments: string[] = [];
   const redirectTargets: string[] = [];
@@ -192,6 +233,14 @@ function scanBashSegmentsAndRedirects(command: string): {
   let quote: '\'' | '"' | null = null;
   let escaped = false;
   let pendingHeredoc: { delim: string; stripTabs: boolean } | null = null;
+  let unterminatedHeredoc = false;
+  // Arithmetic contexts ($[...], $((...)), ((...)): `<<` there is a left shift,
+  // not a heredoc operator (2026-12-16 review fix). Depth > 0 means every `<<`
+  // encountered is arithmetic and must flow as plain text. Only these three
+  // spellings open a context; `(` alone keeps the existing command-substitution
+  // / subshell handling so heredocs inside `$( ... )` still scan normally.
+  let arithParenDepth = 0;
+  let arithBracketDepth = 0;
 
   const pushSegment = () => {
     const trimmed = current.trim();
@@ -224,6 +273,40 @@ function scanBashSegmentsAndRedirects(command: string): {
     if (ch === '\'' || ch === '"') {
       quote = ch;
       current += ch;
+      continue;
+    }
+
+    // Arithmetic openers (outside quotes): `$[`, `$((`, `((`. Inside one of
+    // these, `<<` is the left-shift operator and must never open a heredoc.
+    if (ch === '$' && next === '[') {
+      arithBracketDepth += 1;
+      current += '$[';
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && next === '(' && command[i + 2] === '(') {
+      arithParenDepth += 1;
+      current += '$((';
+      i += 3;
+      continue;
+    }
+    if (ch === '(' && next === '(') {
+      arithParenDepth += 1;
+      current += '((';
+      i += 2;
+      continue;
+    }
+    // Arithmetic closers (outside quotes): `]` closes `$[`, `))` closes the
+    // paren form. A lone `)` inside arithmetic is grouping and stays text.
+    if (ch === ']' && arithBracketDepth > 0) {
+      arithBracketDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')' && next === ')' && arithParenDepth > 0) {
+      arithParenDepth -= 1;
+      current += '))';
+      i += 2;
       continue;
     }
 
@@ -271,7 +354,9 @@ function scanBashSegmentsAndRedirects(command: string): {
 
     // Heredoc operator `<<[-]DELIM` (unquoted): the body that follows is literal
     // text — no redirect detection, no segments, no quote-state updates inside it.
-    if (ch === '<' && next === '<') {
+    // Inside an arithmetic context ($[...] / $((...)) / ((...))) `<<` is the
+    // left-shift operator, never a heredoc — fall through as plain text.
+    if (ch === '<' && next === '<' && arithParenDepth === 0 && arithBracketDepth === 0) {
       // `<<<` here-string (and longer `<` runs) is not a heredoc; let it flow.
       if (command[i + 2] === '<') {
         let runEnd = i + 2;
@@ -295,8 +380,18 @@ function scanBashSegmentsAndRedirects(command: string): {
       if (ch === '\n' && pendingHeredoc) {
         // The body starts after this newline; redirects on the operator line
         // itself were still scanned above.
-        i = skipHeredocBody(command, i, pendingHeredoc);
+        const skipped = skipHeredocBody(command, i, pendingHeredoc);
         pendingHeredoc = null;
+        if (skipped === -1) {
+          // Fail closed (2026-12-16 review fix): no delimiter line anywhere in
+          // the remainder. Either the command is genuinely unterminated, or
+          // this parser computed a different delimiter than the shell — both
+          // mean the text after this point cannot be trusted as scanned, so
+          // flag the whole command for a hard deny instead of swallowing it.
+          unterminatedHeredoc = true;
+          continue;
+        }
+        i = skipped;
       }
       continue;
     }
@@ -361,7 +456,7 @@ function scanBashSegmentsAndRedirects(command: string): {
     current += ch;
   }
   pushSegment();
-  return { segments, redirectTargets, nestedShellScripts };
+  return { segments, redirectTargets, nestedShellScripts, unterminatedHeredoc };
 }
 
 function tokenizeSegmentArgs(segment: string): string[] {
@@ -474,7 +569,18 @@ function evaluateSingleBashCommand(command: string, workspaceRoot: string, depth
   if (depth > 4) {
     return buildBashDenyReason('deeply nested shell invocation');
   }
-  const { segments, redirectTargets, nestedShellScripts } = scanBashSegmentsAndRedirects(command);
+  const { segments, redirectTargets, nestedShellScripts, unterminatedHeredoc } = scanBashSegmentsAndRedirects(command);
+
+  // Fail closed on a heredoc whose delimiter line this parser cannot find
+  // (2026-12-16 review fix). The old consume-to-end fallback trusted that a
+  // missing delimiter meant "the shell also sees stdin data to EOF" — but a
+  // delimiter the shell joins differently (quote removal, backslash-newline
+  // continuation) or an arithmetic `<<` misread as a heredoc makes that
+  // assumption wrong, and every command after the operator line vanished from
+  // the scan. Deny instead.
+  if (unterminatedHeredoc) {
+    return buildBashDenyReason('heredoc delimiter line not found (fail closed)');
+  }
 
   for (const target of redirectTargets) {
     if (!isWhitelistedBashTarget(target, workspaceRoot, false)) {
