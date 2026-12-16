@@ -10,7 +10,7 @@
  import { basename, dirname, isAbsolute, join, parse, resolve, toNamespacedPath } from "node:path";
  import { performance } from "node:perf_hooks";
  import { scheduler } from "node:timers/promises";
-@@ -1603,6 +1603,7 @@
+@@ -1623,6 +1623,7 @@
  };
  const defaultFileSystem = {
  	open: (path, flags, mode) => open(path, flags, mode),
@@ -18,7 +18,7 @@
  	readFile: (path, signal) => readFile(path, signal === void 0 ? void 0 : { signal }),
  	readdir: (path) => readdir(path),
  	stat: (path) => stat(path, { bigint: true }),
-@@ -2035,8 +2036,15 @@
+@@ -2055,8 +2056,15 @@
  	} catch (error) {
  		/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */
  		if (isEEXIST(error)) return false;
@@ -36,7 +36,7 @@
  	}
  	await syncDirectory(dirname(currentPath), internals);
  	return true;
-@@ -3140,6 +3148,12 @@
+@@ -3355,6 +3363,12 @@
  		let linked = false;
  		try {
  			await link(tmp, finalPath);

@@ -1,6 +1,6 @@
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-win32-process/lib/index.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-win32-process/lib/index.js
-@@ -455,7 +455,7 @@
+@@ -461,7 +461,7 @@
  			hStdError: stdErr.write
  		});
  		processInfo = allocProcessInfo();
@@ -9,7 +9,7 @@
  		const info = decodeProcessInfo(processInfo);
  		if (info.hProcess === null || info.hThread === null) {
  			if (info.hProcess !== null) api.terminateProcess(info.hProcess, 1);
-@@ -690,7 +690,7 @@
+@@ -696,7 +696,7 @@
  */
  function spawnInheritedJobProcess(api, options) {
  	const commandLine = buildCommandLine(options.command, options.args);
@@ -18,7 +18,7 @@
  }
  /**
  * Spawn an ordinary process suspended with hidden initial windows, assign its Job, then resume it.
-@@ -701,7 +701,7 @@
+@@ -707,7 +707,7 @@
  function spawnCurrentTokenJobProcess(api, options) {
  	const commandLine = buildCommandLine(options.command, options.args);
  	const environment = encodeWindowsEnvironment(options.env);

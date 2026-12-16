@@ -66,6 +66,7 @@ const composeConfig = ({ sessionRoot, port, mountImageOffload }) => {
   const piAi = entries.find((entry) => entry.id === 'llm-pi-ai')
   assert.ok(piAi?.config?.providers?.mockgw, 'generated config carries the pi-ai mockgw route')
   piAi.config.providers.mockgw.maxRequestImageBytes = MAX_REQUEST_IMAGE_BYTES
+  piAi.config.providers.mockgw.requestImageBudgetCount = RETAINED_IMAGES
   const mounted = entries.some((entry) => entry.name === '@deepseek-ai/dsh-compaction-image-offload')
   assert.ok(mounted, 'generateRuntimeConfig mounts @deepseek-ai/dsh-compaction-image-offload')
   return mountImageOffload ? entries : entries.filter((entry) => entry.name !== '@deepseek-ai/dsh-compaction-image-offload')

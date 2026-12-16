@@ -6,10 +6,10 @@
  import { constants, createReadStream } from "node:fs";
 -import { chmod, link, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 +import { chmod, copyFile, link, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+ import { brandString } from "@deepseek-ai/dsh-brand";
  import { createLazyRequire } from "@deepseek-ai/dsh-lazy-require";
  //#region lib/types/compression-limiter.js
- /** Instance-owned concurrency bound for native image transformations. */
-@@ -479,9 +479,20 @@
+@@ -480,9 +480,20 @@
  		try {
  			await link(source, target);
  		} catch (error) {
@@ -33,7 +33,7 @@
  		}
  		await chmod(target, 256);
  		const stop = resolve(root);
-@@ -540,9 +551,20 @@
+@@ -541,9 +552,20 @@
  		try {
  			await link(staged.path, target);
  		} catch (error) {

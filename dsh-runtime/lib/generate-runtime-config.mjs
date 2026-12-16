@@ -169,7 +169,7 @@ const deepSeekWebToolsBaseURL = (messagesBaseURL) => {
  *  defaults (V4.1 token grid ≈1302² / 2 MiB): kept per the 2026-09-24
  *  upgrade review to hold request-image cost stable across the bump. */
 const NATIVE_DEEPSEEK_IMAGE_PIXEL_BUDGET = 640_000
-const NATIVE_DEEPSEEK_IMAGE_MAX_BYTES = 1_048_576
+const NATIVE_DEEPSEEK_IMAGE_TARGET_BYTES = 1_048_576
 
 /** Outage-tuned LLM retry policy shared by every route. The upstream defaults
  *  (5 retries, 500ms→10s backoff ≈ 46s total) and the earlier pi-ai override
@@ -194,6 +194,7 @@ const TRANSIENT_OUTAGE_RETRY_POLICY = Object.freeze({
   maxRetries: 8,
   retryableCodes: Object.freeze([
     'EMPTY_RESPONSE',
+    'INVALID_TOOL_ARGUMENTS',
     'RATE_LIMIT',
     'SERVER',
     'TIMEOUT',
@@ -401,7 +402,7 @@ const nativeDeepSeekEntry = (provider) => ({
       ...(modelDeclaresImageInput(model) ? {
         inputModalities: model.input,
         imagePixelBudget: NATIVE_DEEPSEEK_IMAGE_PIXEL_BUDGET,
-        imageMaxBytes: NATIVE_DEEPSEEK_IMAGE_MAX_BYTES,
+        imageTargetBytes: NATIVE_DEEPSEEK_IMAGE_TARGET_BYTES,
       } : {}),
     })),
   },
@@ -591,14 +592,20 @@ export function generateRuntimeConfig(input) {
     : 2048
 
   return [
-    { id: 'sessions', name: '@deepseek-ai/dsh-session' },
+    // 0.3.0 split session data and live session management out of dsh-session
+    // (now a pure library): dsh-session-data-persisted provides ctx.sessionData
+    // and dsh-session-store provides ctx.sessions.
+    { id: 'session-data', name: '@deepseek-ai/dsh-session-data-persisted' },
+    { id: 'sessions', name: '@deepseek-ai/dsh-session-store' },
     { id: 'tools', name: '@deepseek-ai/dsh-tools' },
-    // 0.2.2 split tool execution into Agent-scoped executor plugins; the
-    // registry alone no longer executes batches ("The selected tool executor
-    // is unavailable"). The native executor has no config fields; an unscoped
-    // contribution is the deployment default for every agent scope.
-    { id: 'tool-executor', name: '@deepseek-ai/dsh-tool-executor-native' },
+    // 0.3.0 renamed dsh-tool-executor-native to dsh-tool-registry-native
+    // (root tool registry). Unscoped = deployment default for every agent scope.
+    { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native' },
     { id: 'llm', name: '@deepseek-ai/dsh-llm' },
+    // 0.3.0 unified DeepSeek request auth service (ctx.deepseekAuth), required
+    // peer of dsh-llm-deepseek-api-key, dsh-web-deepseek-api, and
+    // dsh-web-search-deepseek. Zero side effects when no DeepSeek route is mounted.
+    { id: 'deepseek-auth', name: '@deepseek-ai/dsh-deepseek-auth' },
     {
       id: 'system-prompt',
       name: '@deepseek-ai/dsh-system-prompt',
@@ -785,12 +792,16 @@ export function generateRuntimeConfig(input) {
       {
         id: 'web-deepseek-api',
         name: '@deepseek-ai/dsh-web-deepseek-api',
-        config: {
-          apiKeyEnv: input.webSearch.apiKeyEnv,
-          ...(deepSeekWebToolsBaseURL(input.webSearch.baseURL) !== undefined
-            ? { baseURL: deepSeekWebToolsBaseURL(input.webSearch.baseURL) }
-            : {}),
-        },
+        config: (() => {
+          const toolsBase = deepSeekWebToolsBaseURL(input.webSearch.baseURL)
+          return {
+            searchApiKeyEnv: input.webSearch.apiKeyEnv,
+            fetchApiKeyEnv: input.webSearch.apiKeyEnv,
+            ...(toolsBase !== undefined
+              ? { searchBaseURL: toolsBase, fetchBaseURL: toolsBase }
+              : {}),
+          }
+        })(),
       },
       {
         id: 'web-search-deepseek',
@@ -867,6 +878,9 @@ export function generateRuntimeConfig(input) {
       name: '@deepseek-ai/dsh-working-directory',
       config: { defaultDirectory: input.workspace?.cwd ?? input.sessionRoot },
     },
+    // 0.3.0 split the "Current working directory:" runtime-context line and
+    // pre-request cwd validation out of dsh-working-directory into this plugin.
+    { id: 'working-directory-context', name: '@deepseek-ai/dsh-working-directory-context' },
     ...(input.workspace ? [
       { id: 'shell-env', name: '@deepseek-ai/dsh-shell-env' },
       { id: 'subprocess', name: '@deepseek-ai/dsh-subprocess-local' },

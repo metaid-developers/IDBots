@@ -33,6 +33,10 @@ const waitFor = async (predicate, timeoutMs = 25000, what = 'condition') => {
   }
   throw new Error(`timeout waiting for ${what}`)
 }
+// pi-ai sends message content as block arrays; coerce for substring checks.
+const messageText = (m) => typeof m?.content === 'string'
+  ? m.content
+  : JSON.stringify(m?.content ?? [])
 
 test('DshKernel E2E', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
   const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
@@ -108,7 +112,7 @@ test('DshKernel E2E', { skip: runtimeReady ? false : 'dsh-runtime/node_modules n
     const steerReceipt = await kernel.steer(sessionId, 'STEERED_NOW drop it')
     assert.equal(steerReceipt.steered, true)
     // Consumption is proven by the steer text reaching the next model request.
-    await waitFor(() => seen.some((r) => r.body?.messages?.some((m) => String(m.content).includes('STEERED_NOW'))), 25000, 'steer reached the model')
+    await waitFor(() => seen.some((r) => r.body?.messages?.some((m) => messageText(m).includes('STEERED_NOW'))), 25000, 'steer reached the model')
     await waitFor(() => turnEnds.filter((t) => t.sessionId === sessionId).length >= 2, 25000, 'steer turn completion')
 
     // ---- 3. approval round trip -------------------------------------------
@@ -159,7 +163,7 @@ test('DshKernel E2E', { skip: runtimeReady ? false : 'dsh-runtime/node_modules n
     )
     // The resumed conversation still carries earlier history to the gateway.
     const lastRequest = seen.at(-1)
-    assert.ok(lastRequest.body.messages.some((m) => m.role === 'user' && String(m.content).includes('HELLO_MOCK')), 'history survived the restart')
+    assert.ok(lastRequest.body.messages.some((m) => m.role === 'user' && messageText(m).includes('HELLO_MOCK')), 'history survived the restart')
 
     assert.ok(cancelledAsks.length === 0, 'no stray approval cancellations')
   } finally {

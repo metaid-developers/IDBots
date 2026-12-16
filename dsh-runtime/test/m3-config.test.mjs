@@ -82,7 +82,7 @@ record('generator: native vision catalog emits inputModalities + image budgets',
   Array.isArray(visionNative?.config?.models?.[0]?.inputModalities)
   && visionNative.config.models[0].inputModalities.includes('image')
   && visionNative.config.models[0].imagePixelBudget === 640000
-  && visionNative.config.models[0].imageMaxBytes === 1048576)
+  && visionNative.config.models[0].imageTargetBytes === 1048576)
 // 0.1.7 Messages-API migration: every historical chat-completions-era base
 // URL shape collapses onto the `<origin>/anthropic` Messages root; an empty
 // base URL omits the key so the adapter default applies.
@@ -200,8 +200,10 @@ record('generator: webSearch selects the 0.2.1 Search/Fetch API providers (legac
     && e.config?.searchProvider === 'deepseek-search-api'
     && e.config?.fetchProvider === 'deepseek-fetch-api')
   && withWeb.some((e) => e.id === 'web-deepseek-api' && e.name === '@deepseek-ai/dsh-web-deepseek-api'
-    && e.config?.apiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
-    && e.config?.baseURL === 'https://api.deepseek.com/v1/tools')
+    && e.config?.searchApiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
+    && e.config?.fetchApiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
+    && e.config?.searchBaseURL === 'https://api.deepseek.com/v1/tools'
+    && e.config?.fetchBaseURL === 'https://api.deepseek.com/v1/tools')
   && withWeb.some((e) => e.id === 'web-search-deepseek' && e.name === '@deepseek-ai/dsh-web-search-deepseek'
     && e.config?.apiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
     && e.config?.baseURL === 'https://api.deepseek.com/anthropic/v1'

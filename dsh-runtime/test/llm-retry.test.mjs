@@ -62,7 +62,7 @@ const main = async () => {
   await client.prompt(sessionId, [{ type: 'text', text: 'RETRY_ME please' }])
   const end = await ended
 
-  const attempts = seen.filter((r) => r.body?.messages?.some((m) => String(m.content).includes('RETRY_ME'))).length
+  const attempts = seen.filter((r) => r.body?.messages?.some((m) => JSON.stringify(m.content ?? '').includes('RETRY_ME'))).length
   console.log(`attempts seen by gateway: ${attempts}`)
   console.log(`turn end reason: ${JSON.stringify(end.data?.reason)}`)
   assert.equal(end.data?.reason?.kind, 'completed', 'turn completed despite transient 503')

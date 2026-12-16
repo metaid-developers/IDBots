@@ -1,6 +1,6 @@
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js
-@@ -1933,12 +1933,207 @@ function stopReason(raw) {
+@@ -2064,13 +2064,207 @@
  		default: return malformed(`unsupported stop reason ${String(raw)}`);
  	}
  }
@@ -171,11 +171,10 @@
 +	return repaired;
 +}
 +/** Settle one tool-call block's arguments JSON when the block closes.
-+* Provider streams occasionally truncate tool input JSON mid-token; the
-+* kernel deliberately does not step-retry MALFORMED_RESPONSE, so an
-+* unrecovered parse failure aborts the whole turn. Attempt a conservative
-+* structural repair first; when even that cannot produce a valid JSON object,
-+* keep the historical MALFORMED_RESPONSE so host-level fallbacks still apply.
++* Provider streams occasionally truncate tool input JSON mid-token; attempt a
++* conservative structural repair first; when even that cannot produce a valid
++* JSON object, keep the historical MALFORMED_RESPONSE so host-level fallbacks
++* still apply.
 +* @param raw - accumulated input_json_delta text.
 +* @param model - requested model id for diagnostics.
 +* @param content - settled tool-call block carrying id and name.
@@ -202,14 +201,15 @@
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
 +* @param onToolInputRepaired - optional reporter for conservative tool-input repairs.
- * @returns blocks, one final usage value, and exactly one terminal finish.
+ * @returns blocks, then final usage and a finish chunk on completion. A refusal yields final usage before throwing `CONTENT_REFUSED`;
+ *   completed tool arguments that are not one JSON object throw `INVALID_TOOL_ARGUMENTS`.
  */
 -async function* translate(events, model) {
 +async function* translate(events, model, onToolInputRepaired) {
  	const blocks = /* @__PURE__ */ new Map();
  	const usage = {
  		inputTokens: 0,
-@@ -1992,7 +2187,7 @@ async function* translate(events, model) {
+@@ -2125,7 +2319,7 @@
  				if (chunk !== void 0) yield chunk;
  			} else {
  				block.closed = true;
@@ -218,7 +218,7 @@
  				yield {
  					type: "block-end",
  					index: block.index,
-@@ -2261,7 +2456,7 @@ var DeepSeekAdapter = class extends LlmAdapter {
+@@ -2407,7 +2601,7 @@
  				}
  				await extensions.accept();
  				if (response.body === null) throw new LlmError("DeepSeek Messages returned no response body", "EMPTY_RESPONSE");
@@ -227,7 +227,7 @@
  				return;
  			}
  		} catch (error) {
-@@ -2725,6 +2920,9 @@ function registerDeepSeekProvider(ctx, provider, dependencies) {
+@@ -2895,6 +3089,9 @@
  			unacceptedRoutes.add(route);
  			ctx.logger.warn(`llm-deepseek: route "${route}" request extension acceptance failed; contributors resend on a later request: %o`, error);
  		},
@@ -239,7 +239,7 @@
  		prepareExtensions: (request) => ctx.get("deepseekLlmApiExtensions")?.prepare(request) ?? Promise.resolve({
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/types/types.d.ts
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/types/types.d.ts
-@@ -106,6 +106,12 @@ export interface DeepSeekAdapterOptions<Connection extends DeepSeekConnectionOpt
+@@ -120,6 +120,12 @@
          model: string;
          error: unknown;
      }) => void;

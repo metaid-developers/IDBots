@@ -968,7 +968,7 @@ test('release packaging wires nested DSH runtime install, extraResources, and pa
   );
   assert.equal(
     runtimePkg.dependencies['@deepseek-ai/dsh-sdk-client'],
-    '0.2.2-rc.1',
+    '0.3.0-rc.2',
     'dsh-sdk-client is a packaged runtime dependency of the Electron host, not a test-only devDependency',
   );
   assert.equal(

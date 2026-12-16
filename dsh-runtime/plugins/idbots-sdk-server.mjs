@@ -58,6 +58,7 @@
 // races the turn's AbortSignal against our answer and discards late replies.
 
 import { isAbsolute, resolve } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { HarnessSdkJsonRpcServer } from '@deepseek-ai/dsh-sdk-jsonrpc-server'
@@ -1091,6 +1092,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
         startedAt: liveRow?.startedAt ?? entry.childCreatedAt,
         mode: entry.mode,
         ...(typeof entry.label === 'string' ? { label: entry.label } : {}),
+        ...(typeof entry.name === 'string' ? { name: entry.name } : {}),
       })
     }
     // Live rows whose catalog event has not landed yet (creation window).
@@ -1201,7 +1203,8 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     const messages = []
     for (const event of events) {
       const data = event.data ?? {}
-      if (event.type === 'user/message' && (data.source ?? data.message?.source)?.kind === 'user') {
+      const sourceKind = (data.source ?? data.message?.source)?.kind
+      if (event.type === 'user/message' && (sourceKind === 'user' || sourceKind === 'agent-message')) {
         const text = (data.content ?? data.message?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('')
         messages.push({ id: `${agentId}-u-${messages.length}`, type: 'user', content: text, timestamp: event.time })
       } else if (event.type === 'assistant/message') {
@@ -1252,7 +1255,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
 }
 
 export function apply(ctx, config = {}) {
-  const rootFiber = ctx.root.fiber
+  const rootFiber = ctx[Context.root].fiber
   const input = config.input ?? process.stdin
   const output = config.output ?? process.stdout
   const exit = config.exit ?? ((code) => { process.exit(code) })

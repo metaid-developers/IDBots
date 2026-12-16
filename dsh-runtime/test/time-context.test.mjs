@@ -78,7 +78,7 @@ const main = async () => {
     const messages = r.body?.messages ?? []
     if (!messages.some((m) => m.role === 'system')) return false
     if (/session title/i.test(String(messages[0]?.content ?? ''))) return false
-    return messages.some((m) => typeof m.content === 'string' && m.content.includes(marker))
+    return messages.some((m) => JSON.stringify(m.content ?? '').includes(marker))
   })
 
   try {
@@ -87,16 +87,16 @@ const main = async () => {
     // ---- 1. zone declared on the prompt -------------------------------------
     const before = requestCount()
     const end1 = turnEnd()
-    await client.request('idbots/prompt', { sessionId, text: 'HELLO_MOCK', clientTimeZone: 'Asia/Shanghai' })
+    await client.request('idbots/prompt', { sessionId, text: 'HELLO_MOCK', clientTimeZone: 'America/New_York' })
     await end1
     const req1 = conversationRequest('HELLO_MOCK')
     assert.ok(requestCount() > before, 'the prompt produced a provider request')
     const reading1 = clockReading(req1)
     assert.ok(reading1, `clock reading present in the request (roles: ${(req1?.body?.messages ?? []).map((m) => m.role).join(',')})`)
-    assert.match(reading1, /Time sampled while preparing turn 1, step 1: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\[Asia\/Shanghai\]/, 'ISO timestamp uses the host zone')
-    assert.match(reading1, /Browser time zone for this request: Asia\/Shanghai\. Interpret otherwise-unqualified dates and times in this zone\./, 'request zone resolves from the prompt source')
+    assert.match(reading1, /Time sampled while preparing turn 1, step 1: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\[America\/New_York\]/, 'ISO timestamp uses the declared client zone')
+    assert.match(reading1, /Browser time zone for this request: America\/New_York\. Interpret otherwise-unqualified dates and times in this zone\./, 'request zone resolves from the prompt source')
 
-    // ---- 2. no zone on the prompt: upstream's unavailable policy ------------
+    // ---- 2. no zone on the prompt: 0.3.0 SDK server samples process TZ ------
     const session2 = `${sessionId}-nozone`
     await client.request('session/ensure', { sessionId: session2 })
     const end2 = waitForEvent((e) => e.type === 'turn/end')
@@ -105,7 +105,15 @@ const main = async () => {
     const req2 = conversationRequest('HELLO_MOCK_NOZONE')
     const reading2 = clockReading(req2)
     assert.ok(reading2, 'clock reading present without a declared zone too')
-    assert.match(reading2, /Browser time zone for this request: unavailable\./, 'without a zone the reading keeps the upstream unavailable policy')
+    const sampledZone = new Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (sampledZone && (sampledZone === 'UTC' || sampledZone.includes('/'))) {
+      assert.ok(
+        reading2.includes(`Browser time zone for this request: ${sampledZone}. Interpret otherwise-unqualified dates and times in this zone.`),
+        `without a zone the 0.3.0 SDK server samples the process time zone (${sampledZone})`,
+      )
+    } else {
+      assert.match(reading2, /Browser time zone for this request: unavailable\./, 'without a canonical process zone the reading keeps the unavailable policy')
+    }
   } finally {
     subscription.close()
     await Promise.race([client.close(), new Promise((resolve) => setTimeout(resolve, 10000))]).catch(() => {})

@@ -59,6 +59,7 @@ const main = async () => {
   pumping.catch(() => {})
   const waitFor = (predicate, timeoutMs, what) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timeout waiting for ${what}`)), timeoutMs)
+    timer.unref?.()
     const wait = (payload) => { if (predicate(payload)) { clearTimeout(timer); waiters.delete(wait); resolve(payload) } }
     waiters.add(wait)
   })
@@ -86,12 +87,14 @@ const main = async () => {
   console.log('PASS  repeat-tool-reminder fires on the third identical consecutive call')
   console.log('PASS  timeout-policy composed; turn completes end to end')
 
+  subscription.close()
   await client.close()
   await new Promise((resolve) => server.close(resolve))
   fs.rmSync(sessionRoot, { recursive: true, force: true })
   fs.rmSync(workspace, { recursive: true, force: true })
   fs.rmSync(configPath, { force: true })
   console.log('guard-policies.test.mjs: all assertions passed')
+  process.exit(0)
 }
 
 main().catch((error) => {

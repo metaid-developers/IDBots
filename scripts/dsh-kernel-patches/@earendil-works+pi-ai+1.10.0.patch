@@ -1,6 +1,6 @@
 --- a/dsh-runtime/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js
 +++ b/dsh-runtime/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js
-@@ -34,6 +34,10 @@
+@@ -35,6 +35,10 @@
   * - DashScope/Qwen: "Range of input length should be [1, X]" (HTTP 400 invalid_parameter_error)
   * - Ollama: Some deployments truncate silently, others return errors like "prompt too long; exceeded max context length by X tokens"
   */
@@ -11,7 +11,7 @@
  const OVERFLOW_PATTERNS = [
      /prompt (?:is )?too long/i, // Anthropic and z.ai token overflow
      /prompt exceeds max length/i, // z.ai CN endpoint token overflow
-@@ -160,7 +164,15 @@
+@@ -163,7 +167,15 @@
      // Case 3: Length-stop overflow (Xiaomi MiMo style) - server truncates oversized input
      // to fit the context window, leaving no room for output. Returns stopReason "length"
      // with output=0 and input+cacheRead filling the context window.

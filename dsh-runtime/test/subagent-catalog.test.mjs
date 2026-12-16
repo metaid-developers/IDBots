@@ -75,7 +75,7 @@ const main = async () => {
   await parentEnded
   const catalogEvent = await catalogSeen
   const catalogData = catalogEvent.params.event.data
-  assert.equal(catalogData.version, 0, 'catalog fact is version 0')
+  assert.equal(catalogData.version, 3, 'catalog fact is version 3')
   assert.equal(typeof catalogData.childId, 'string', 'catalog fact names the child session id')
   assert.equal(typeof catalogData.childCreatedAt, 'number', 'catalog fact carries the child creation time')
   assert.ok(catalogData.mode === 'one-shot' || catalogData.mode === 'continuable', 'catalog fact carries the mode')

@@ -122,8 +122,12 @@ test('web search: every slot mounts the host web-tools proxy and a DeepSeek-keye
       assert.equal(web.config.fetchProvider, 'deepseek-fetch-api')
       const apiProviders = cfg.find((e) => e.name === '@deepseek-ai/dsh-web-deepseek-api')
       assert.ok(apiProviders, 'web-deepseek-api entry mounted')
-      assert.equal(apiProviders.config.apiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
-      assert.equal(apiProviders.config.baseURL, `${proxyOrigin}/v1/tools`, 'Search/Fetch API calls go to the host proxy')
+      // 0.3.0-rc.2: the Search/Fetch API provider split its config into
+      // per-op credential/endpoint fields (search*/fetch*).
+      assert.equal(apiProviders.config.searchApiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
+      assert.equal(apiProviders.config.fetchApiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
+      assert.equal(apiProviders.config.searchBaseURL, `${proxyOrigin}/v1/tools`, 'Search API calls go to the host proxy')
+      assert.equal(apiProviders.config.fetchBaseURL, `${proxyOrigin}/v1/tools`, 'Fetch API calls go to the host proxy')
       const search = cfg.find((e) => e.name === '@deepseek-ai/dsh-web-search-deepseek')
       assert.ok(search, 'legacy web-search-deepseek entry kept as rollback')
       assert.equal(search.config.apiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
@@ -166,8 +170,10 @@ test('web search: every slot mounts the host web-tools proxy and a DeepSeek-keye
       const cfgOther = JSON.parse(rawOther)
       assert.ok(cfgOther.some((e) => e.name === '@deepseek-ai/dsh-web'), 'non-DeepSeek slot mounts the web seam too')
       const otherApi = cfgOther.find((e) => e.name === '@deepseek-ai/dsh-web-deepseek-api')
-      assert.equal(otherApi?.config?.baseURL, `${proxyOrigin}/v1/tools`, 'same host proxy for every slot')
-      assert.equal(otherApi?.config?.apiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
+      assert.equal(otherApi?.config?.searchBaseURL, `${proxyOrigin}/v1/tools`, 'same host proxy for every slot')
+      assert.equal(otherApi?.config?.fetchBaseURL, `${proxyOrigin}/v1/tools`)
+      assert.equal(otherApi?.config?.searchApiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
+      assert.equal(otherApi?.config?.fetchApiKeyEnv, 'IDBOTS_DSH_WEBSEARCH_TOKEN')
       assert.ok(!rawOther.includes('sk-web-test') && !rawOther.includes('sk-other'), 'no provider key in the non-DeepSeek composition')
       assert.ok(!rawOther.includes('IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'), 'the retired DeepSeek-key env name is gone')
 

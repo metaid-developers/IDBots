@@ -1,6 +1,6 @@
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js
-@@ -25,6 +25,33 @@
+@@ -43,6 +43,33 @@
  })) });
  /** DeepSeek's function-name alphabet and maximum length are protocol constants. */
  const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/u;
@@ -34,7 +34,7 @@
  const GUIDANCE = `Cua Driver native computer-use tools operate the host desktop. Discover the exact app and window, then get a fresh window snapshot before acting. Use element_token from that snapshot, or coordinates from its screenshot. A new snapshot of that window invalidates its earlier element tokens. Select either target or the legacy pid/window_id fields; do not combine them.
  
  Prefer background delivery. A refusal does not authorize a foreground retry. Verify the requested outcome from fresh state after an action; a delivered click alone does not prove the outcome. After cancellation, inspect current state before retrying because completed input is not rolled back. Other sessions and applications may change the same desktop.
-@@ -79,7 +106,7 @@
+@@ -97,7 +124,7 @@
  		lifetime.signal.throwIfAborted();
  		const names = /* @__PURE__ */ new Set();
  		for (const tool of catalog.tools) {
@@ -43,7 +43,7 @@
  			if (!TOOL_NAME.test(publicName)) throw new Error(`Cua Driver tool "${tool.name}" exceeds the supported function-name format`);
  			if (names.has(publicName)) throw new Error(`Cua Driver listed tool "${tool.name}" more than once`);
  			names.add(publicName);
-@@ -101,6 +128,25 @@
+@@ -126,6 +153,25 @@
  		}
  		inner.on("tools/execute", async (exec, next) => {
  			if (!names.has(exec.name)) return next();
