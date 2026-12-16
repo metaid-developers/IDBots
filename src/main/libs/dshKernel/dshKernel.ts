@@ -109,6 +109,11 @@ export class DshKernel {
   private runtimeConfig: DshRuntimeConfigInput | null = null
   private rootMigration: { sessionRoot: string; migrate: (root: string, opts?: unknown) => Promise<unknown> } | null = null
   private closed = false
+  /**
+   * Bumped by every close(). A restart() whose teardown was awaited across a
+   * concurrent close() must not revive the kernel when it resumes.
+   */
+  private closeEpoch = 0
   private pumpEventsSinceYield = 0
 
   constructor(opts: DshKernelOptions) {
@@ -532,13 +537,24 @@ export class DshKernel {
     // while the flag is set, so it is cleared before the successor boot; a
     // reject landing after that reset is filtered by the pump's identity
     // guard (only the current process's death reports through onError).
+    const epochAtStart = this.closeEpoch
     this.closed = true
     // client.close() owns the EOF→SIGTERM→SIGKILL ladder and reaps the child;
     // dropping the reference without closing leaks the runtime (its keepalive
-    // interval would pin the parent's event loop).
-    if (this.client) await this.client.close().catch(() => undefined)
+    // interval would pin the parent's event loop). Promise.resolve() covers a
+    // non-thenable close() and the catch covers a synchronous throw — neither
+    // may leave `closed` stuck with a still-live client.
+    try {
+      if (this.client) await Promise.resolve(this.client.close()).catch(() => undefined)
+    } catch {
+      // Best-effort teardown; the successor boot (or a concurrent close) decides.
+    }
     this.client = null
     this.pump = null
+    // A close() that landed while the teardown was awaited wins: the hub has
+    // already released this slot, so booting a successor here would leave an
+    // orphan runtime nobody tracks. Stay closed.
+    if (this.closeEpoch !== epochAtStart) return
     this.mappers.clear()
     this.slotIds.clear()
     this.busySessions.clear()
@@ -551,6 +567,7 @@ export class DshKernel {
   }
 
   async close(): Promise<void> {
+    this.closeEpoch += 1
     this.closed = true
     if (this.client) await this.client.close().catch(() => undefined)
     this.client = null

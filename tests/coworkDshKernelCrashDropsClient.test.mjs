@@ -242,3 +242,29 @@ test('a failed boot clears the memo so the next caller retries fresh', async () 
   await kernel.ensureRuntime({ sessionRoot: '/tmp/a', providers: [] })
   assert.equal(boots, 2, 'the next caller booted instead of replaying the failure')
 })
+
+test('a concurrent close() during restart() wins: no successor boot, kernel stays closed', async () => {
+  const errors = []
+  const kernel = newKernel(errors)
+  let releaseTeardown
+  const teardown = new Promise((resolve) => { releaseTeardown = resolve })
+  let closeCalls = 0
+  kernel.client = {
+    subscribe: () => ({ next: () => new Promise(() => {}) }),
+    close: () => { closeCalls += 1; return teardown },
+  }
+  kernel.runtimeConfig = { stale: true }
+  let boots = 0
+  kernel.ensureRuntime = async () => { boots += 1 }
+
+  const restartPromise = kernel.restart({ sessionRoot: '/tmp/a', providers: [] })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const closePromise = kernel.close()
+  releaseTeardown()
+  await Promise.all([restartPromise, closePromise])
+
+  assert.equal(closeCalls, 2, 'both restart and close ran the teardown ladder')
+  assert.equal(boots, 0, 'no orphan successor runtime booted after a concurrent close')
+  assert.equal(kernel.closed, true, 'the kernel stays closed')
+  assert.equal(kernel.client, null, 'no client reference survives')
+})
