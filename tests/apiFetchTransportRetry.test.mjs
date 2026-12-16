@@ -122,14 +122,39 @@ test('non-rebuildable bodies are never retried even on ERR_FAILED', async () => 
   assert.equal(f.calls(), 1, 'a body the caller cannot rebuild byte-for-byte is not replayed');
 });
 
-test('eligibility: idempotent methods and rebuildable-string bodies are eligible', () => {
+test('eligibility: idempotent methods always; non-idempotent only with explicit opt-in', () => {
   assert.equal(isTransportRetryEligibleRequest('GET', undefined), true);
   assert.equal(isTransportRetryEligibleRequest('HEAD', undefined), true);
   assert.equal(isTransportRetryEligibleRequest('OPTIONS', undefined), true);
-  assert.equal(isTransportRetryEligibleRequest('POST', '{"model":"deepseek-chat","max_tokens":1}'), true);
-  assert.equal(isTransportRetryEligibleRequest('POST', undefined), true);
-  assert.equal(isTransportRetryEligibleRequest('POST', { stream: true }), false);
   assert.equal(isTransportRetryEligibleRequest(undefined, undefined), true);
+  // 2026-12-16 review: a side-effectful renderer POST must NOT be silently
+  // replayed on a transport error — non-idempotent methods require the
+  // explicit retryTransport opt-in, and even then only with a rebuildable
+  // string body.
+  assert.equal(isTransportRetryEligibleRequest('POST', '{"model":"deepseek-chat","max_tokens":1}'), false);
+  assert.equal(isTransportRetryEligibleRequest('POST', undefined), false);
+  assert.equal(isTransportRetryEligibleRequest('POST', '{"model":"deepseek-chat"}', true), true);
+  assert.equal(isTransportRetryEligibleRequest('POST', undefined, true), true);
+  assert.equal(isTransportRetryEligibleRequest('POST', { stream: true }, true), false);
+  // The opt-in is the caller's explicit safety judgment: with it, any
+  // rebuildable request rides the ladder; without it, nothing non-idempotent does.
+  assert.equal(isTransportRetryEligibleRequest('DELETE', undefined, true), true);
+  assert.equal(isTransportRetryEligibleRequest('DELETE', undefined), false);
+});
+
+test('a POST without the opt-in is never replayed, even on ERR_FAILED', async () => {
+  const f = scriptedFetch([errFailed()]);
+  const retry = createApiFetchTransportRetry(f.impl, { delaysMs: [1, 1, 1] });
+  await assert.rejects(retry(PROBE_URL, { method: 'POST', body: '{"model":"m"}' }), /net::ERR_FAILED/);
+  assert.equal(f.calls(), 1, 'no opt-in means no replay for non-idempotent methods');
+});
+
+test('an opted-in string-body POST (the Settings probe shape) retries and succeeds', async () => {
+  const f = scriptedFetch([errFailed(), makeResponse(200)]);
+  const retry = createApiFetchTransportRetry(f.impl, { delaysMs: [1, 1, 1] });
+  const response = await retry(PROBE_URL, { method: 'POST', body: '{"model":"m"}', retryTransport: true });
+  assert.equal(f.calls(), 2, 'the opted-in probe POST rides the ladder');
+  assert.equal(response.status, 200);
 });
 
 test('isTransientTransportFailure covers the shared table plus ERR_FAILED', () => {

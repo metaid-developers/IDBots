@@ -25956,13 +25956,15 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // Best-effort self-heal of a wedged Chromium network service: consecutive
     // api:fetch runs in which every attempt died instantly with the generic
     // net::ERR_FAILED (the 2026-12-14 signature: deterministic across every
-    // upstream, only an app restart recovered) drop pooled sockets, the host
-    // resolver cache, and the HTTP auth cache, at most once per 30s and never
-    // concurrently. Risks are process-local: keep-alive sockets are rebuilt
-    // on the next request, DNS re-resolves, and cached HTTP-auth credentials
-    // are dropped (api:fetch callers pass bearer-style headers, so the impact
-    // is minimal). A stack that stays wedged after this pass still needs an
-    // app restart — this is recovery, not a fix.
+    // upstream, only an app restart recovered) flush the host resolver cache
+    // and the HTTP auth cache, at most once per 30s and never concurrently.
+    // Deliberately does NOT call session.closeAllConnections(): the shared
+    // defaultSession carries the renderer and every api:fetch/api:stream and
+    // the cowork proxy's upstream leg, and that API terminates/fails all
+    // requests currently in flight (Electron docs) — a heal triggered while
+    // legitimate traffic flows would kill live turns and downloads
+    // (2026-12-16 review). A stack that stays wedged after this pass still
+    // needs an app restart — this is recovery, not a fix.
     if (apiSessionHealInFlight || Date.now() - apiSessionLastHealAtMs < 30_000) {
       return;
     }
@@ -25970,10 +25972,6 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     try {
       const ses = session.defaultSession;
       const actions: string[] = [];
-      if (typeof ses.closeAllConnections === 'function') {
-        await ses.closeAllConnections();
-        actions.push('closeAllConnections');
-      }
       if (typeof ses.clearHostResolverCache === 'function') {
         await ses.clearHostResolverCache();
         actions.push('clearHostResolverCache');
@@ -26002,6 +26000,8 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     method: string;
     headers: Record<string, string>;
     body?: string;
+    /** Explicit opt-in: retry the transport ladder on non-idempotent methods. */
+    retryTransport?: boolean;
   }) => {
     try {
       if (!isAllowedRemoteFetchUrl(options.url)) {
@@ -26018,6 +26018,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         method: options.method,
         headers: options.headers,
         body: options.body,
+        retryTransport: options.retryTransport === true,
       });
 
       const contentType = response.headers.get('content-type') || '';

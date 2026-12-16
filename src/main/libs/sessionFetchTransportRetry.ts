@@ -20,8 +20,10 @@
  *
  * Retry safety: every api:fetch request arrives over IPC as plain
  * serializable args (a string body or none), so each retry is a fully
- * replayable request. Idempotent methods (GET/HEAD/OPTIONS) and
- * rebuildable-string bodies are eligible; anything else is not retried.
+ * replayable request. Idempotent methods (GET/HEAD/OPTIONS) are retried
+ * automatically; any other method is retried ONLY when the caller explicitly
+ * opts in with `retryTransport: true` (a side-effectful renderer POST must
+ * never be silently replayed on a transport error).
  *
  * Wedge self-heal: when `wedgeThreshold` consecutive runs ALL die instantly
  * with the generic ERR_FAILED code (no mixed error codes, no success in
@@ -72,16 +74,26 @@ export function isTransientTransportFailure(message: string): boolean {
 }
 
 /**
- * Whether a request may be retried at all: idempotent methods, or any method
- * whose body the caller can rebuild byte-for-byte (the api:fetch IPC contract
- * is a plain string body or none — the settings probe sends a JSON string
- * POST). A non-rebuildable body (a stream/blob from a hypothetical future
- * caller) is never retried: replaying it would send an empty body.
+ * Whether a request may be retried at all: idempotent methods always; any
+ * other method (POST/PUT/DELETE/PATCH) ONLY when the caller explicitly opted
+ * in with `retryTransport: true` AND the body is a rebuildable string (the
+ * api:fetch IPC contract is a plain string body or none — the Settings probe
+ * sends a JSON-string POST and opts in; a side-effectful renderer POST must
+ * not be silently replayed on a transport error, per the 2026-12-16 review).
+ * A non-rebuildable body (a stream/blob from a hypothetical future caller) is
+ * never retried: replaying it would send an empty body.
  */
-export function isTransportRetryEligibleRequest(method: string | undefined, body: unknown): boolean {
+export function isTransportRetryEligibleRequest(
+  method: string | undefined,
+  body: unknown,
+  retryTransportOptIn = false,
+): boolean {
   const upper = (method || 'GET').toUpperCase();
   if (upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS') {
     return true;
+  }
+  if (!retryTransportOptIn) {
+    return false;
   }
   return body === undefined || body === null || typeof body === 'string';
 }
@@ -91,6 +103,12 @@ export interface ApiFetchRetryInit {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  /**
+   * Explicit caller opt-in to transport replay for non-idempotent methods.
+   * Only requests known to be side-effect-free may set it (the Settings
+   * 「测试连接」 probe is the canonical one).
+   */
+  retryTransport?: boolean;
 }
 
 export type ApiFetchLike = (url: string, init?: ApiFetchRetryInit) => Promise<Response>;
@@ -132,7 +150,7 @@ export function createApiFetchTransportRetry(
   let consecutiveWedgeRuns = 0;
 
   return async (url, init) => {
-    const retryEligible = isTransportRetryEligibleRequest(init?.method, init?.body);
+    const retryEligible = isTransportRetryEligibleRequest(init?.method, init?.body, init?.retryTransport === true);
     let allFailuresWereGenericWedge = true;
 
     for (let attempt = 0; ; attempt += 1) {
