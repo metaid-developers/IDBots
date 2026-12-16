@@ -210,7 +210,11 @@ import {
   SKIPPED_CANDIDATES_KV_KEY,
 } from './services/dataRecoveryService';
 import { scheduleStartupBackupProgress } from './libs/startupBackupProgress';
-import { shouldAcquireSingleInstanceLock, shouldRefuseSharedUserData } from './libs/singleInstanceLock';
+import {
+  acquireSingleInstanceLockWithRetry,
+  shouldAcquireSingleInstanceLock,
+  shouldRefuseSharedUserData,
+} from './libs/singleInstanceLock';
 import { mockCreateWalletAndFund, mockPushConfigToChain } from './services/chainActionMock';
 import { createMetaBotWallet, getPrivateKeyBufferForEcdh } from './services/metabotWalletService';
 import { PaymentInfoStore } from './services/paymentInfoStore';
@@ -16532,7 +16536,22 @@ if (shouldRefuseSharedUserData()) {
   app.exit(1);
 }
 
-const gotTheLock = shouldUseSingleInstanceLock ? app.requestSingleInstanceLock() : true;
+const singleInstanceLockResult = shouldUseSingleInstanceLock
+  ? acquireSingleInstanceLockWithRetry({
+      requestLock: () => app.requestSingleInstanceLock(),
+      onRetry: (attempt, elapsedMs) => {
+        if (attempt === 1 || attempt % 8 === 0) {
+          console.log(
+            `[Main] Waiting for previous instance to release single-instance lock (attempt=${attempt}, elapsedMs=${elapsedMs})`,
+          );
+        }
+      },
+    })
+  : { acquired: true, attempts: 0 };
+const gotTheLock = singleInstanceLockResult.acquired;
+if (shouldUseSingleInstanceLock && singleInstanceLockResult.acquired && singleInstanceLockResult.attempts > 1) {
+  console.log(`[Main] Acquired single-instance lock after ${singleInstanceLockResult.attempts} attempts`);
+}
 
 if (!gotTheLock) {
   // Another live instance already owns this data directory. Production keeps
@@ -16551,6 +16570,9 @@ if (!gotTheLock) {
   if (shouldUseSingleInstanceLock) {
     app.on('second-instance', (_event, commandLine, workingDirectory) => {
       console.log('[Main] second-instance event', { commandLine, workingDirectory });
+      if (isQuitting) {
+        return;
+      }
       const liveWindows = BrowserWindow.getAllWindows().filter(
         (win) => !win.isDestroyed() && appMainWindows.has(win),
       );
