@@ -11,7 +11,7 @@ const nftWorkerApi = require('../dist-electron/main/libs/mvcNftWorkerApi.js');
 const mvcFtService = require('../dist-electron/main/services/mvcFtService.js');
 const walletRawTxService = require('../dist-electron/main/services/walletRawTxService.js');
 
-const CODEHASH = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7';
+const CODEHASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee';
 const GENESIS = '713c3aee57d846c26f16a76f8f671487b8356445';
 const HOLDER_ADDRESS = '1ETKK8KTo9toxqv5CEiyRDNhBdSxwXRffH';
 const RECIPIENT_ADDRESS = '1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za';

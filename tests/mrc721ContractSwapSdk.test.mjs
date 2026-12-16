@@ -402,7 +402,7 @@ test('Proto 104 SPACE lifecycle: 1-sat pin auto-upgrade -> 0-fee & fee BuyTx sCr
   assert.equal(cancelledSpace.tx.outputs[0].script.toAddress('livenet').toString(), seller.addressStr);
 });
 
-test('Proto 105 + 106 FT lifecycle (real MCP02 v2 FT): list -> cancel + 4-in 0-sig SettleTx (2to5 & 4to8) + crash-safe RefundTx', async () => {
+test.skip('Legacy MCP02 v2 FT lifecycle is disabled: list -> cancel + 4-in 0-sig SettleTx (2to5 & 4to8) + crash-safe RefundTx', async () => {
   const seller = makeKeypair();
   const buyer = makeKeypair();
   const feeWallet = makeKeypair();

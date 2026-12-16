@@ -33,6 +33,7 @@ import { BotWalletTransferStore } from './botWalletTransferStore';
 import { listMvcFtAssets, type MvcFtAsset } from './mvcFtService';
 import { executeTokenTransfer } from './metabotTokenTransferService';
 import { convertGlobalMetaIdToAddresses, extractGlobalMetaIdCandidate } from './globalMetaid';
+import { assertMvcFtV3CodeHash } from '../libs/mvcFtV3';
 import {
   isExternalTransferConfirmEnabled,
   resolveLocalTransferTarget,
@@ -136,6 +137,13 @@ export async function executeWalletTokenSend(
     return invalid('genesis must be the token genesis: 40-hex contract genesis or 64-hex genesis txid');
   }
   const codehash = String(params.codehash || '').trim().toLowerCase() || undefined;
+  if (codehash) {
+    try {
+      assertMvcFtV3CodeHash(codehash, 'wallet token codeHash');
+    } catch (error) {
+      return invalid(error instanceof Error ? error.message : String(error));
+    }
+  }
   let toAddress = String(params.to || '').trim();
   if (!toAddress) {
     return invalid('to is required (MVC address or GlobalMetaID idq1...; resolve a local bot via wallet_balance)');
@@ -184,6 +192,11 @@ export async function executeWalletTokenSend(
     };
   }
   const candidates = assets.filter((asset) => {
+    try {
+      assertMvcFtV3CodeHash(asset.codeHash, 'wallet token codeHash');
+    } catch {
+      return false;
+    }
     const assetGenesis = String(asset.genesis || '').toLowerCase();
     const assetSensibleId = String(asset.sensibleId || '').toLowerCase();
     const matchesGenesis =

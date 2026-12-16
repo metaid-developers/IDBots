@@ -114,7 +114,7 @@ function usageAndExit(code = 1) {
     '     IDBOTS_METABOT_PATH (optional; default m/44\'/10001\'/0\'/0/0)',
     '',
     'Signing modes need the npm deps installed next to this skill:',
-    '  npm install  (meta-contract@0.4.16 + @metalet/utxo-wallet-service@0.3.33-beta.5)',
+    '  pnpm install  (meta-contract@^0.4.18 + @metalet/utxo-wallet-service@0.3.33-beta.5)',
   ];
   console.error(lines.join('\n'));
   process.exit(code);

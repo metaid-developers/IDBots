@@ -24,6 +24,12 @@ import {
   attachMvcFundingSignatureContext,
   selectMvcFundingUtxos,
 } from '../services/tokenTransferAdapters';
+import {
+  assertMvcFtV3CodeHash,
+  assertMvcFtV3GenesisCodeHash,
+  MVC_FT_V3_GENESIS_CODEHASH,
+  MVC_FT_V3_TOKEN_CODEHASH,
+} from './mvcFtV3';
 
 const ftProto = require('meta-contract/dist/mcp02/contract-proto/token.proto');
 const { TokenGenesisFactory } = require('meta-contract/dist/mcp02/contract-factory/tokenGenesis');
@@ -36,20 +42,7 @@ export const MAX_MCP02_TOKEN_AMOUNT_BASE = 9_223_372_036_854_775_807n;
 export const MAX_MCP02_TOKEN_NAME_BYTES = 40;
 export const MAX_MCP02_TOKEN_SYMBOL_BYTES = 10;
 export const MAX_MCP02_DECIMALS = 18;
-export const FT_V3_GENESIS_CODE_HASH = '838a83f775adfed0a133229d91e76d843db8fee0';
-
-function supportsFtV3Runtime(): boolean {
-  try {
-    const v3Genesis = TokenGenesisFactory.createContract(3);
-    const v2Genesis = TokenGenesisFactory.createContract(2);
-    return (
-      String(v3Genesis.getCodeHash()).toLowerCase() !==
-      String(v2Genesis.getCodeHash()).toLowerCase()
-    );
-  } catch {
-    return false;
-  }
-}
+export const FT_V3_GENESIS_CODE_HASH = MVC_FT_V3_GENESIS_CODEHASH;
 
 export interface RawMvcFundingCandidate {
   txId: string;
@@ -91,7 +84,8 @@ export interface BuildMvcFtIssueLocalParams {
   initialSupplyBase: string;
   receiverAddress?: string;
   allowIncreaseMints?: boolean;
-  version?: 2 | 3;
+  /** Kept for wire compatibility. The only accepted value is 3. */
+  version?: 3;
   feeRate: number;
   excludeOutpoints?: string[];
   preferredFundingUtxos?: RawMvcFundingCandidate[];
@@ -496,9 +490,9 @@ export async function buildMvcFtIssueRawTxLocally(
       });
       ftManager.api.getRawTxData = async (txId: string) => getCachedRawTxHex(txId);
 
-      const targetVersion: 2 | 3 = params.version ?? (supportsFtV3Runtime() ? 3 : 2);
-      if (targetVersion === 3 && !supportsFtV3Runtime()) {
-        throw new Error('MCP02 FT v3 issuance requires meta-contract >= 0.4.17');
+      const targetVersion = 3 as const;
+      if (params.version !== undefined && params.version !== 3) {
+        throw new Error('MCP02 FT v1/v2 issuance is disabled. Use version 3. MCP02 FT v1/v2 已停止发行。');
       }
 
       const genesisRes = await ftManager.genesis({
@@ -518,7 +512,9 @@ export async function buildMvcFtIssueRawTxLocally(
       const genesisContractSats = Number(genesisRes.tx.outputs[0]?.satoshis || 0);
       const genesisChange = findP2pkhChangeOutpoint(genesisRes.tx, genesisRes.txid, senderAddress);
 
-      const codehash = genesisRes.codehash.toLowerCase();
+      const codehash = assertMvcFtV3CodeHash(genesisRes.codehash, 'issued token codeHash');
+      const genesisCodeHash = String(TokenGenesisFactory.createContract(3).getCodeHash()).toLowerCase();
+      assertMvcFtV3GenesisCodeHash(genesisCodeHash, 'issued TokenGenesisV3 codeHash');
       const genesis = genesisRes.genesis.toLowerCase();
       const sensibleId = genesisRes.sensibleId.toLowerCase();
       const assetKey = `mvc-ft:${codehash}:${genesis}`;
@@ -785,15 +781,9 @@ export async function buildMvcFtMintRawTxLocally(
   }
   const scriptBuffer = firstGenesisOut.script.toBuffer();
   const onChainGenesisCodeHash = String(ftProto.getQueryCodehash(scriptBuffer)).toLowerCase();
-  const hasV3Runtime = supportsFtV3Runtime();
-  const v3GenesisCodeHash = hasV3Runtime
-    ? String(TokenGenesisFactory.createContract(3).getCodeHash()).toLowerCase()
-    : FT_V3_GENESIS_CODE_HASH;
-  const genesisVersion: 2 | 3 = onChainGenesisCodeHash === v3GenesisCodeHash ? 3 : 2;
-  if (genesisVersion === 3 && !hasV3Runtime) {
-    throw new Error('MCP02 FT v3 minting requires meta-contract >= 0.4.17');
-  }
-  const genesisContract = TokenGenesisFactory.createContract(genesisVersion);
+  assertMvcFtV3GenesisCodeHash(onChainGenesisCodeHash, 'TokenGenesis UTXO codeHash');
+  const genesisVersion = 3 as const;
+  const genesisContract = TokenGenesisFactory.createContract(3);
   const genesisContractCodeHash = String(genesisContract.getCodeHash()).toLowerCase();
   const originGenesis = String(ftProto.getQueryGenesis(scriptBuffer)).toLowerCase();
 
@@ -934,7 +924,7 @@ export async function buildMvcFtMintRawTxLocally(
   const tokenOutputIndex = allowIncreaseMints ? 1 : 0;
   const tokenOut = mintRes.tx.outputs[tokenOutputIndex];
   const tokenScriptBuf = tokenOut.script.toBuffer();
-  const codehash = String(ftProto.getQueryCodehash(tokenScriptBuf)).toLowerCase();
+  const codehash = assertMvcFtV3CodeHash(ftProto.getQueryCodehash(tokenScriptBuf), 'minted token codeHash');
   const genesis = String(ftProto.getQueryGenesis(tokenScriptBuf)).toLowerCase();
   const assetKey = `mvc-ft:${codehash}:${genesis}`;
   const decimals = Number(ftProto.getDecimalNum(tokenScriptBuf));
@@ -1017,6 +1007,9 @@ async function main(): Promise<void> {
   const senderAddress = mvcWallet.getAddress();
 
   if (action === 'issue') {
+    if (payload.version !== undefined && payload.version !== 3) {
+      throw new Error('MCP02 FT v1/v2 issuance is disabled. Use version 3. MCP02 FT v1/v2 已停止发行。');
+    }
     const result = await buildMvcFtIssueRawTxLocally({
       senderWif,
       senderAddress,
@@ -1028,7 +1021,7 @@ async function main(): Promise<void> {
         ? payload.receiverAddress.trim()
         : senderAddress,
       allowIncreaseMints: payload.allowIncreaseMints === true,
-      version: payload.version === 2 || payload.version === 3 ? payload.version : undefined,
+      version: payload.version === undefined ? undefined : 3,
       feeRate: Number(payload.feeRate),
       excludeOutpoints: Array.isArray(payload.excludeOutpoints) ? (payload.excludeOutpoints as string[]) : [],
       preferredFundingUtxos: Array.isArray(payload.preferredFundingUtxos)

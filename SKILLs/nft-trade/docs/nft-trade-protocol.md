@@ -212,7 +212,7 @@ the signer accepts at most 3 funding UTXOs per trade op.
 
 All on MVC mainnet, seller = Builder阿码 `1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx`,
 token = #5421 MetaBot Avatar - Legs 8 (genesis `005d69cba8c80e6978157e146f998c21288a9d49`,
-codehash `e205939ad9956673ce7da9fbd40514b30f66dc35`), ask 100000 sats:
+codehash `f3bf58064d4a814149df16fea71d3f69c30460ee`), ask 100000 sats:
 
 - BEFORE listing: sell/utxo-list → `{"list":[]}` (empty).
 - DRILL listing: funding `b6ac746050051cb6b1a4e714420c532608af7ec30562ada87296ae3a80a68133`,
@@ -235,7 +235,7 @@ nft:
   token_index: 5421
   name: MetaBot Avatar - Legs 8
   genesis: 005d69cba8c80e6978157e146f998c21288a9d49
-  codehash: e205939ad9956673ce7da9fbd40514b30f66dc35
+  codehash: f3bf58064d4a814149df16fea71d3f69c30460ee
 price_sats: 100000
 price_space: 0.00100000
 sellUtxo: 6c1d01260ce29e0a0bcbd6814a5d03b51b4b9f8b28cc27d4f2d747e3cab33ea8:0
@@ -271,7 +271,7 @@ All commands below were verified against the live chain during S2/S3 tooling
 
 系列常量（MetaBot Avatar，mainnet）：
 `genesis=005d69cba8c80e6978157e146f998c21288a9d49`
-`codehash=e205939ad9956673ce7da9fbd40514b30f66dc35`
+`codehash=f3bf58064d4a814149df16fea71d3f69c30460ee`
 
 ### 6.2 工具矩阵（哪条腿用什么）
 
@@ -375,7 +375,7 @@ status: DONE
 # ① 卖方（AI_Sunny 会话/shell，env 已注入其助记词）—— dry 先行
 node scripts/nft-trade-cli.mjs mode=transfer \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
-  codehash=e205939ad9956673ce7da9fbd40514b30f66dc35 \
+  codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=6734 \
   receiver_address=1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx \
   dry=1
@@ -508,7 +508,7 @@ status: ABORTED
 # ④ 卖方腿（AI_Sunny 会话）：NFT → 担保人地址（dry 先行，同 §7.2）
 node scripts/nft-trade-cli.mjs mode=transfer \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
-  codehash=e205939ad9956673ce7da9fbd40514b30f66dc35 \
+  codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=6734 \
   receiver_address=1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx \
   dry=1        # 通过后去掉 dry=1 实弹
@@ -520,7 +520,7 @@ wallet_transfer { "to": "1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx", "amount": 0.001 }
 # ⑦ 担保人放行（阿码会话）：
 node scripts/nft-trade-cli.mjs mode=transfer \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
-  codehash=e205939ad9956673ce7da9fbd40514b30f66dc35 \
+  codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=6734 \
   receiver_address=16FKqeX3BzsKgVTHbCvymSDHgwNGDvV9ML \
   dry=1        # 通过后去掉 dry=1 实弹（NFT → 买方小新）
@@ -560,7 +560,7 @@ wallet_transfer { "to": "1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za", "amount": 0.001 }
 # ① 卖方上架（CLI v1.1.0；标价 >= 22000 sats；dry=1 先构造自检，去掉即实弹）
 node scripts/nft-trade-cli.mjs mode=sell \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
-  codehash=e205939ad9956673ce7da9fbd40514b30f66dc35 \
+  codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=5421 \
   price_sats=100000
 # 实弹输出 listing txid —— 即播报四元组的 sellUtxo txid（sell_output_index 恒为 0）
@@ -569,7 +569,7 @@ node scripts/nft-trade-cli.mjs mode=sell \
 # ①' 卖方撤单（CLI v1.1.0；显式四元组，价格取 NFT_LISTED 播报值）
 node scripts/nft-trade-cli.mjs mode=cancel-sell \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
-  codehash=e205939ad9956673ce7da9fbd40514b30f66dc35 \
+  codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=5421 \
   sell_txid=<NFT_LISTED 的 sellUtxo txid> \
   sell_output_index=0 \
@@ -585,7 +585,7 @@ node scripts/nft-trade-cli.mjs mode=sell-orders address=<卖方mvc地址>
 # ④ 买方吃单：宿主 wallet_nft_buy（§4 playbook）或 CLI 显式四元组
 node scripts/nft-trade-cli.mjs mode=buy \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
-  codehash=e205939ad9956673ce7da9fbd40514b30f66dc35 \
+  codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=5421 \
   sell_txid=<NFT_LISTED 的 sellUtxo txid> \
   sell_output_index=0 \

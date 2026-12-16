@@ -46,6 +46,7 @@ import {
   runBareInterpreter,
   SIGHASH_ALL_FORKID,
 } from '../libs/mvcTokenSellAssembly';
+import { assertMvcFtV3CodeHash } from '../libs/mvcFtV3';
 
 const scryptlib = require('meta-contract/dist/scryptlib');
 const TokenUtil = require('meta-contract/dist/common/tokenUtil');
@@ -902,6 +903,7 @@ export async function buildMvcFtGoodsAtomicProposal(
   const sellerH160Buf = Buffer.from(sellerAddr.hashBuffer);
 
   const codehash = input.codehash.trim().toLowerCase();
+  assertMvcFtV3CodeHash(codehash, 'token-for-goods codeHash');
   const genesis = input.genesis.trim().toLowerCase();
   const requiredAmount = BigInt(input.amountBase);
   if (requiredAmount <= 0n) throw new Error('amountBase must be positive');

@@ -76,16 +76,10 @@ export const MAINNET_UNLOCK_CHECK_CODE_HASHES_V3 = [
 ]
 
 export const MAINNET_TOKEN_V3_CODE_HASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee'
-export const MAINNET_TOKEN_V2_CODE_HASH = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7'
+export const MAINNET_TOKEN_V2_CODE_HASH = ''
 
 // Official MVC mainnet MetaContract FT scriptCodeHashes (hardened v3 + legacy v2/v1 variants).
-export const MAINNET_TOKEN_CODE_HASHES = [
-  MAINNET_TOKEN_V3_CODE_HASH,
-  MAINNET_TOKEN_V2_CODE_HASH,
-  'a2421f1e90c6048c36745edd44fad682e8644693',
-  '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04',
-  'e205939ad9956673ce7da9fbd40514b30f66dc35',
-]
+export const MAINNET_TOKEN_CODE_HASHES = [MAINNET_TOKEN_V3_CODE_HASH]
 
 // Standard 11-byte 0-sat unspendable padding output: 0000000000000000 02 006a (OP_FALSE OP_RETURN).
 export const OP_FALSE_OP_RETURN_SCRIPT_BUF = Buffer.from('006a', 'hex')

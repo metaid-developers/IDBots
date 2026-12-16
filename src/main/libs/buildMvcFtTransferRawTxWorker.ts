@@ -8,6 +8,7 @@ import {
   attachResilientMvcFtApi,
   fetchMvcFundingUtxos,
 } from './mvcFtWorkerApi';
+import { assertMvcFtV3CodeHash } from './mvcFtV3';
 
 const DEFAULT_PATH = "m/44'/10001'/0'/0/0";
 
@@ -84,6 +85,7 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ success: false, error: 'Invalid payload for MVC FT transfer raw tx worker' }));
     process.exit(1);
   }
+  const tokenCodeHash = assertMvcFtV3CodeHash(token.codeHash, 'transfer token codeHash');
 
   // Path-aware derivation (parity with buildMvcTransferRawTxWorker): a legacy
   // 236-segment issuer bot must derive its own address, not the 10001 default.
@@ -173,7 +175,7 @@ async function main(): Promise<void> {
     const fundingSlice = utxos.slice(0, prefixSize);
     try {
       transferResult = await ftManager.transfer({
-        codehash: token.codeHash,
+        codehash: tokenCodeHash,
         genesis: tokenGenesis,
         receivers: [{ address: toAddress, amount }],
         senderWif,

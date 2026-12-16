@@ -32,7 +32,7 @@ test('listMvcFtAssets maps Metalet MVC token balances into UI-ready FT assets', 
 
   const assets = await mvcFtService.listMvcFtAssets('mvc-address', {
     fetchBalanceList: async () => [{
-      codeHash: 'code',
+      codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
       genesis: 'genesis',
       symbol: 'MC',
       name: 'Meta Coin',
@@ -52,7 +52,7 @@ test('listMvcFtAssets maps Metalet MVC token balances into UI-ready FT assets', 
     symbol: 'MC',
     tokenName: 'Meta Coin',
     genesis: 'genesis',
-    codeHash: 'code',
+    codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
     sensibleId: 'sid',
     address: 'mvc-address',
     decimal: 8,
@@ -75,7 +75,7 @@ test('listMvcFtAssets preserves decimal-string MVC token balances returned by th
 
   const assets = await mvcFtService.listMvcFtAssets('mvc-address', {
     fetchBalanceList: async () => [{
-      codeHash: 'code',
+      codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
       genesis: 'genesis',
       symbol: 'MC',
       name: 'Meta Coin',
@@ -108,7 +108,7 @@ test('executeMvcFtTransfer reuses walletRawTxService and broadcasts the returned
     asset: {
       symbol: 'MC',
       genesis: 'genesis',
-      codeHash: 'code',
+      codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
       decimal: 8,
       address: 'mvc-address',
     },
@@ -140,7 +140,7 @@ test('executeMvcFtTransfer reuses walletRawTxService and broadcasts the returned
       symbol: 'MC',
       tokenID: 'genesis',
       genesisHash: 'genesis',
-      codeHash: 'code',
+      codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
       decimal: 8,
     },
     toAddress: 'mvc-dest',
@@ -202,7 +202,7 @@ test('executeMvcFtTransfer rebuilds the bundle with excluded stale outpoints aft
     asset: {
       symbol: 'MC',
       genesis: 'genesis',
-      codeHash: 'code',
+      codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
       decimal: 8,
       address: 'mvc-address',
     },

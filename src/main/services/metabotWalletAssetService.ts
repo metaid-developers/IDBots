@@ -5,6 +5,7 @@ import { getMetabotAccountAddresses } from './metabotAccountService';
 import { listMrc20Assets as listMrc20AssetsService } from './mrc20Service';
 import { listMvcFtAssets as listMvcFtAssetsService } from './mvcFtService';
 import { getMvcNftBalance as getMvcNftBalanceService } from './mvcNftService';
+import { isMvcFtV3CodeHash } from '../libs/mvcFtV3';
 
 export interface NativeAsset {
   kind: 'native';
@@ -341,7 +342,7 @@ function mapMrc20Assets(rows: Mrc20AssetInput[]): Mrc20Asset[] {
 }
 
 function mapMvcFtAssets(rows: MvcFtAssetInput[]): MvcFtAsset[] {
-  return rows.map((row) => {
+  return rows.filter((row) => isMvcFtV3CodeHash(row.codeHash)).map((row) => {
     const decimal = normalizeDecimal(row.decimal);
     const confirmed = formatDisplayValue(row.balance?.confirmed, decimal);
     const unconfirmed = formatDisplayValue(row.balance?.unconfirmed, decimal);

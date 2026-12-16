@@ -17,6 +17,7 @@
 
 import { createHash } from 'crypto';
 import { mvc } from 'meta-contract';
+import { assertMvcFtV3CodeHash, MVC_FT_V3_TOKEN_CODEHASH } from './mvcFtV3';
 // dist leaf modules required exactly like the live-fire-validated scripts
 // (their .d.ts shapes are unreliable; runtime is what the anchors validated).
 // eslint-disable @typescript-eslint/no-var-requires
@@ -262,10 +263,11 @@ export function signerFromWif(wif: string, mode: 'real' | 'dry'): TokenSellSigne
 }
 
 // ---------- token helpers ----------
-export const MAINNET_TOKEN_V3_CODE_HASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee';
+export const MAINNET_TOKEN_V3_CODE_HASH = MVC_FT_V3_TOKEN_CODEHASH;
 
-export function resolveFtVersionFromCodeHash(codeHashHex: string): 2 | 3 {
-  return String(codeHashHex || '').trim().toLowerCase() === MAINNET_TOKEN_V3_CODE_HASH ? 3 : 2;
+export function resolveFtVersionFromCodeHash(codeHashHex: string): 3 {
+  assertMvcFtV3CodeHash(codeHashHex);
+  return 3;
 }
 
 function ensureContractUtilReady(version: number): void {
@@ -277,7 +279,7 @@ function ensureContractUtilReady(version: number): void {
   }
 }
 
-function newTokenContract(version: number = 2): any {
+function newTokenContract(version: number = 3): any {
   ensureContractUtilReady(version);
   const transferCheckHashes =
     typeof ContractUtil.getTransferCheckCodeHashArray === 'function'
@@ -290,7 +292,7 @@ function newTokenContract(version: number = 2): any {
   return TokenFactory.createContract(transferCheckHashes, unlockCheckHashes, version);
 }
 
-export function tokenCodePartBuf(version: number = 2): Buffer {
+export function tokenCodePartBuf(version: number = 3): Buffer {
   return newTokenContract(version).lockingScript.toBuffer();
 }
 

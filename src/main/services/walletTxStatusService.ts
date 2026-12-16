@@ -39,6 +39,7 @@ import {
   type VerifyTransferResult,
 } from './txTransferVerification';
 import { listMvcFtAssets, type MvcFtAsset } from './mvcFtService';
+import { MVC_FT_V3_TOKEN_CODEHASH } from '../libs/mvcFtV3';
 
 const METALET_HOST = 'https://www.metalet.space';
 const MANAPI_HOST = 'https://manapi.metaid.io';
@@ -778,7 +779,8 @@ export async function verifyWalletTx(
     const candidates = decoded.filter(
       (entry) =>
         entry.genesisHash === tokenGenesis &&
-        (!input.tokenCodehash || !entry.codeHash || entry.codeHash === input.tokenCodehash.toLowerCase()),
+        entry.codeHash?.toLowerCase() === MVC_FT_V3_TOKEN_CODEHASH &&
+        (!input.tokenCodehash || entry.codeHash === input.tokenCodehash.toLowerCase()),
     );
     const decodable = candidates.filter((entry) => entry.tokenAmount != null);
     for (const entry of decodable) {

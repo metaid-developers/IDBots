@@ -5,7 +5,7 @@
   "description": "Standalone MVC MetaContract NFT CLI (sell-orders / transfer / sell / cancel-sell / buy). Dependencies are only needed for the signing modes; mode=sell-orders runs on plain Node >= 18.",
   "type": "module",
   "dependencies": {
-    "meta-contract": "0.4.16",
+    "meta-contract": "^0.4.18",
     "@metalet/utxo-wallet-service": "0.3.33-beta.5"
   }
 }
