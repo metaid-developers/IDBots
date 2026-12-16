@@ -1,8 +1,11 @@
 import React, { Suspense, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { configService, mergeProvidersConfig } from '../services/config';
 import { apiService } from '../services/api';
-import { buildOpenCodeGoSessionHeaders } from '../services/opencodeGatewayHeaders';
-import { buildOpenAIResponsesUrl } from '../services/openaiResponsesUrl';
+import {
+  buildAnthropicProbeRequest,
+  buildOpenAICompatProbeRequest,
+  formatConnectionTestFailure,
+} from '../services/providerConnectionProbe';
 import { themeService } from '../services/theme';
 import { i18nService, LanguageType } from '../services/i18n';
 import { decryptSecret, encryptWithPassword, decryptWithPassword, EncryptedPayload, PasswordEncryptedPayload } from '../services/encryption';
@@ -294,56 +297,12 @@ const shouldAutoSwitchProviderBaseUrl = (provider: ProviderType, currentBaseUrl:
     || (defaults.responses !== undefined && normalizedCurrent === normalizeBaseUrl(defaults.responses))
   );
 };
-const buildOpenAICompatibleChatCompletionsUrl = (baseUrl: string, provider: string): string => {
-  const normalized = baseUrl.trim().replace(/\/+$/, '');
-  if (!normalized) {
-    return '/v1/chat/completions';
-  }
-  if (normalized.endsWith('/chat/completions')) {
-    return normalized;
-  }
-
-  const isGeminiLike = provider === 'gemini' || normalized.includes('generativelanguage.googleapis.com');
-  if (isGeminiLike) {
-    if (normalized.endsWith('/v1beta/openai') || normalized.endsWith('/v1/openai')) {
-      return `${normalized}/chat/completions`;
-    }
-    if (normalized.endsWith('/v1beta') || normalized.endsWith('/v1')) {
-      const betaBase = normalized.endsWith('/v1')
-        ? `${normalized.slice(0, -3)}v1beta`
-        : normalized;
-      return `${betaBase}/openai/chat/completions`;
-    }
-    return `${normalized}/v1beta/openai/chat/completions`;
-  }
-
-  // Versioned bases (…/v1, …/v4 — e.g. Zhipu's /api/coding/paas/v4) mount
-  // chat/completions directly; only unversioned hosts take the /v1 prefix.
-  if (/\/v\d+$/.test(normalized)) {
-    return `${normalized}/chat/completions`;
-  }
-  return `${normalized}/v1/chat/completions`;
-};
-// buildOpenAIResponsesUrl is imported from services/openaiResponsesUrl (the
-// shared renderer routing rule — DeepSeek host-root + versioned-base guard)
-// so the settings probe hits the exact URL the data paths build.
-const shouldUseOpenAIResponsesForProvider = (provider: string): boolean => (
-  provider === 'openai'
-);
-const shouldUseMaxCompletionTokensForOpenAI = (provider: string, modelId?: string): boolean => {
-  if (provider !== 'openai') {
-    return false;
-  }
-  const normalizedModel = (modelId ?? '').toLowerCase();
-  const resolvedModel = normalizedModel.includes('/')
-    ? normalizedModel.slice(normalizedModel.lastIndexOf('/') + 1)
-    : normalizedModel;
-  return resolvedModel.startsWith('gpt-5')
-    || resolvedModel.startsWith('o1')
-    || resolvedModel.startsWith('o3')
-    || resolvedModel.startsWith('o4');
-};
-const CONNECTIVITY_TEST_TOKEN_BUDGET = 64;
+// The 「测试连接」 probe request builders (buildAnthropicProbeRequest /
+// buildOpenAICompatProbeRequest / buildOpenAICompatibleChatCompletionsUrl)
+// and its failure formatter (formatConnectionTestFailure) live in
+// services/providerConnectionProbe.ts — extracted verbatim on 2026-12-14 so
+// the URL/header/body assembly is unit-testable without rendering this
+// component.
 
 const getDefaultProviders = (): ProvidersConfig => {
   const providers = (defaultConfig.providers ?? {}) as ProvidersConfig;
@@ -1818,7 +1777,6 @@ const Settings: React.FC<SettingsProps> = ({
     }
 
     try {
-      let response: Awaited<ReturnType<typeof window.electron.api.fetch>>;
       const normalizedBaseUrl = providerConfig.baseUrl.replace(/\/+$/, '');
 
       // 统一为两种协议格式：
@@ -1827,74 +1785,20 @@ const Settings: React.FC<SettingsProps> = ({
       // - other openai-compatible providers: /v1/chat/completions
       const useAnthropicFormat = getEffectiveApiFormat(activeProvider, providerConfig.apiFormat) === 'anthropic';
 
-      if (useAnthropicFormat) {
-        const anthropicUrl = normalizedBaseUrl.endsWith('/v1')
-          ? `${normalizedBaseUrl}/messages`
-          : `${normalizedBaseUrl}/v1/messages`;
-        response = await window.electron.api.fetch({
-          url: anthropicUrl,
-          method: 'POST',
-          headers: {
-            'x-api-key': providerConfig.apiKey,
-            'anthropic-version': '2023-06-01',
-            'Content-Type': 'application/json',
-            ...buildOpenCodeGoSessionHeaders(activeProvider, normalizedBaseUrl),
-          },
-          body: JSON.stringify({
-            model: firstModel.id,
-            max_tokens: CONNECTIVITY_TEST_TOKEN_BUDGET,
-            messages: [{ role: 'user', content: 'Hi' }],
-          }),
-        });
-      } else {
-        // A user-selected 'responses' apiFormat must drive the test through the
-        // Responses endpoint too (mirrors llmConnection.testProviderConnection).
-        // Zhipu's /api/v1 only serves Responses for coding-plan keys — a
-        // chat/completions probe there fails with model_access_denied while
-        // real traffic (api.ts honors apiFormat) works.
-        const useResponsesApi = providerConfig.apiFormat === 'responses'
-          || shouldUseOpenAIResponsesForProvider(activeProvider);
-        const openaiUrl = useResponsesApi
-          ? buildOpenAIResponsesUrl(normalizedBaseUrl, activeProvider)
-          : buildOpenAICompatibleChatCompletionsUrl(normalizedBaseUrl, activeProvider);
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (providerConfig.apiKey) {
-          headers.Authorization = `Bearer ${providerConfig.apiKey}`;
-        }
-        Object.assign(headers, buildOpenCodeGoSessionHeaders(activeProvider, normalizedBaseUrl));
-        const openAIRequestBody: Record<string, unknown> = useResponsesApi
-          ? {
-              model: firstModel.id,
-              input: [{ role: 'user', content: [{ type: 'input_text', text: 'Hi' }] }],
-              max_output_tokens: CONNECTIVITY_TEST_TOKEN_BUDGET,
-            }
-          : {
-              model: firstModel.id,
-              messages: [{ role: 'user', content: 'Hi' }],
-            };
-        if (!useResponsesApi && shouldUseMaxCompletionTokensForOpenAI(activeProvider, firstModel.id)) {
-          openAIRequestBody.max_completion_tokens = CONNECTIVITY_TEST_TOKEN_BUDGET;
-        } else {
-          if (!useResponsesApi) {
-            openAIRequestBody.max_tokens = CONNECTIVITY_TEST_TOKEN_BUDGET;
-          }
-        }
-        response = await window.electron.api.fetch({
-          url: openaiUrl,
-          method: 'POST',
-          headers,
-          body: JSON.stringify(openAIRequestBody),
-        });
-      }
+      const probe = useAnthropicFormat
+        ? buildAnthropicProbeRequest(activeProvider, normalizedBaseUrl, providerConfig.apiKey, firstModel.id)
+        : buildOpenAICompatProbeRequest(activeProvider, normalizedBaseUrl, providerConfig.apiKey, providerConfig.apiFormat, firstModel.id);
+      const response: Awaited<ReturnType<typeof window.electron.api.fetch>> = await window.electron.api.fetch(probe);
 
       if (response.ok) {
         setTestResult({ success: true, message: i18nService.t('connectionSuccess') });
       } else {
-        const data = response.data || {};
-        // 提取错误信息
-        const errorMessage = data.error?.message || data.message || `${i18nService.t('connectionFailed')}: ${response.status}`;
+        // 提取错误信息。formatConnectionTestFailure 保留 data.error/message
+        // 优先级，同时在传输层失败（api:fetch 的 status:0 假响应）时透出
+        // response.error/statusText 里的真实原因（如 net::ERR_FAILED）——
+        // 2026-12-14 前这两个字段被丢弃，所有传输层失败都显示成裸的
+        // 「连接失败: 0」，无法区分钥匙/端点问题与网络栈问题。
+        const errorMessage = formatConnectionTestFailure(response, i18nService.t('connectionFailed'));
         if (typeof errorMessage === 'string' && errorMessage.toLowerCase().includes('model output limit was reached')) {
           setTestResult({ success: true, message: i18nService.t('connectionSuccess') });
           return;

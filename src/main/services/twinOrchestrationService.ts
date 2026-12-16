@@ -1536,7 +1536,11 @@ export class TwinOrchestrationService {
     return closedCount;
   }
 
-  cancelTask(sourceSessionId: string, taskId: string): OrchestrationTask {
+  cancelTask(
+    sourceSessionId: string,
+    taskId: string,
+    options?: { supersedeQuickCard?: boolean },
+  ): OrchestrationTask {
     const status = this.getTaskStatus(sourceSessionId, taskId);
     // Capture the live worker sessions BEFORE the cascade flips their attempt
     // records to 'cancelled' — after the store write they are no longer
@@ -1555,6 +1559,54 @@ export class TwinOrchestrationService {
           this.deps.longTermTaskStore?.()?.releaseSubtaskLease(status.task.longtermSubtaskId, attemptId);
         }
       } catch { /* ignore */ }
+    }
+    // Abandon-intent cancellations (the Twin's `twin_task_cancel` tool) used to
+    // orphan the auto-generated quick task card: the orchestration task was
+    // cancelled but its card stayed `active` with an `in_progress` subtask
+    // forever (the 2026-12-10/12-11 Live Stage zombie cards). When the caller
+    // explicitly opts in with `supersedeQuickCard`, finalize the card too.
+    // Guardrails: quick cards only, non-terminal stages only, sole subtask not
+    // accepted; already-terminal cards are skipped (the store refuses them, so
+    // double-cancels stay idempotent and never fail the cancellation itself).
+    // The mid-flight supersede loop deliberately does NOT pass this flag — it
+    // cancels the old orchestration run of a card it then REUSES in place.
+    if (options?.supersedeQuickCard === true && status.task.longtermTaskId) {
+      const cardId = status.task.longtermTaskId;
+      try {
+        const ltStore = this.deps.longTermTaskStore?.();
+        const card = ltStore?.getTask(cardId);
+        const soleSubtask = card && card.subtasks.length === 1 ? card.subtasks[0] : null;
+        // A superseded card is REUSED in place, so the run being cancelled here
+        // may already be terminal while a newer run still owns the card. Only a
+        // live run may close it, and only when no other live run references it.
+        const liveTaskStatuses = ['planning', 'running', 'review'];
+        const cancelledRunWasLive = liveTaskStatuses.includes(status.task.status);
+        const otherLiveOwner = soleSubtask
+          ? this.deps.orchestrationStore
+            .listTasksForLongTermSubtask(cardId, soleSubtask.id)
+            .some((task) => task.id !== status.task.id && liveTaskStatuses.includes(task.status))
+          : false;
+        if (
+          ltStore
+          && card
+          && card.taskKind === 'quick'
+          && cancelledRunWasLive
+          && !otherLiveOwner
+          && (card.stage === 'defining' || card.stage === 'active')
+          && soleSubtask
+          && soleSubtask.status !== 'accepted'
+        ) {
+          ltStore.cancelTask(cardId, 'twin', 'Twin 手动取消弃用编排任务，随单收口快卡');
+          console.log(
+            `[TwinOrchestration] Closed superseded quick card ${cardId} along with cancelled task ${status.task.id}`,
+          );
+        }
+      } catch (error) {
+        console.warn(
+          `[TwinOrchestration] Failed to close quick card ${cardId} of cancelled task ${status.task.id}: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     // Cancel the attempt records alone used to orphan the live worker
     // sessions: they kept streaming (or sat wedged on a pending permission)

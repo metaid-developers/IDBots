@@ -554,6 +554,15 @@ test('uploadMvcSponsorDirectFile attaches structured feeAssist when the self-pai
   );
 });
 
+// H7 (2026-12-13 review): strict-refusal copy is keyed by the judged account
+// (shared with the createPin strict formatter via TrafficInsufficientError).
+// Wording avoids classifier-matched substrings (余额不足 / 额度不足 / 配额不足).
+const TRAFFIC_REFUSAL_HEADERS = {
+  insufficient_traffic: '赞助字节不够，请检查赞助字节余额或稍后重试',
+  insufficient_quota: '赞助配额不够，请检查赞助配额或稍后重试',
+  insufficient_me: '积分不够，请检查积分余额或稍后重试',
+};
+
 test('uploadMvcSponsorDirectFile throws TrafficInsufficientError across all 8 failure reasons under strict policy without calling selfPaidUpload', async () => {
   const mvcAddress = '1K9eUW4vED3qfWmr4Fcre64sU7D38QM1tX';
   const draft = await buildTestDraft(mvcAddress);
@@ -692,7 +701,11 @@ test('uploadMvcSponsorDirectFile throws TrafficInsufficientError across all 8 fa
         assert.equal(error.reason, testCase.reason);
         assert.equal(error.stage, testCase.stage);
         assert.equal(error.feeAssist.used, false);
-        assert.match(error.message, /积分支付失败，请检查积分余额或稍后重试/);
+        const expectedHeader = TRAFFIC_REFUSAL_HEADERS[testCase.reason] ?? '积分支付失败，请检查积分余额或稍后重试';
+        assert.ok(
+          error.message.startsWith(expectedHeader),
+          `refusal header must name the judged account for ${testCase.reason}: ${error.message}`,
+        );
         assert.ok(error.message.includes(testCase.reason));
         assert.ok(error.message.includes(testCase.stage));
         return true;

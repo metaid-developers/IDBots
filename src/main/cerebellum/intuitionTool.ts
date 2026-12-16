@@ -29,10 +29,11 @@ import type { CerebellumFetchLike } from './memoryRank';
 
 /**
  * The tool call is an EXPLICIT brain request (like any other tool the model
- * chose to run), so it gets a slightly larger budget than the invisible
- * turn-path injections (1500 ms) — but still hard-bounded.
+ * chose to run), so it rides the same family-wide relay budget as the
+ * per-turn gates — still far above the invisible turn-path injections
+ * (1500 ms) and still hard-bounded.
  */
-export const CEREBELLUM_INTUITION_TIMEOUT_MS = 3000;
+export const CEREBELLUM_INTUITION_TIMEOUT_MS = 8000;
 
 /** Hard caps on bot-authored input — see module doc. */
 export const CEREBELLUM_INTUITION_MAX_CONTEXT_CHARS = 6000;

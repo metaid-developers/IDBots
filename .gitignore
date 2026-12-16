@@ -18,6 +18,9 @@ release/
 .release-runbook.json
 .release-runbook-*.json
 
+# Local session handoff notes (e.g. mobile development handoff; never committed)
+/HANDOFF-*.md
+
 # Local logs and TypeScript incremental build cache (regenerated on each build)
 logs/
 *.tsbuildinfo
