@@ -17,7 +17,7 @@
  */
 
 import path from 'path';
-import { resolveRuntimeDataPaths } from '../libs/runtimeDataPaths';
+import { resolveRuntimeDataPaths, SERVER_USER_DATA_DEFAULT, SERVER_APP_DATA_DEFAULT } from '../libs/runtimeDataPaths';
 import { resolveConversationProfile } from '../libs/conversationProfile';
 import {
   MOBILE_TOOL_EXPANSIONS,
@@ -33,9 +33,11 @@ export const SERVER_MODE_ENV = 'IDBOTS_SERVER_MODE';
 /** C1: tenant id logged with every line; dev fallback matches the gateway. */
 export const DEFAULT_TENANT_ID = 't_dev_local';
 
-/** C1 volume layout: the container mounts one named volume at /data. */
-export const SERVER_USER_DATA_DEFAULT = '/data/userdata';
-export const SERVER_APP_DATA_DEFAULT = '/data/appdata';
+// C1 volume layout: the container mounts one named volume at /data. The two
+// data-dir defaults live in libs/runtimeDataPaths.ts since the 2026-12-16
+// review (the chain-write gate must recognize the app's own server-mode
+// defaults as non-operator values); re-exported here for API stability.
+export { SERVER_USER_DATA_DEFAULT, SERVER_APP_DATA_DEFAULT } from '../libs/runtimeDataPaths';
 export const SERVER_WORKSPACE_DEFAULT = '/data/workspace';
 
 /**

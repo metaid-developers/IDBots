@@ -2,6 +2,7 @@ import fs from 'fs';
 import { TxComposer, mvc } from 'meta-contract';
 import { getMvcWallet, parseAddressIndexFromPath } from '../services/metabotWalletService';
 import { getUtxoOutpointKey } from './mvcSpend';
+import { assertChainWriteAllowed } from './runtimeDataPaths';
 import {
   CHUNKED_UPLOAD_CHUNK_SIZE_BYTES,
   estimateChunkedUploadFundingSats,
@@ -437,6 +438,12 @@ async function main(): Promise<void> {
         address,
         privateKey: merge.privateKey,
       });
+
+      // Isolated-data-dir chain-write gate (2026-12-16 review): this POST
+      // carries the signed pre-txs and mergeTxHex with isBroadcast: true —
+      // ABS broadcasts them, a real chain write outside the leaf broadcast
+      // helpers. Fail closed before anything is submitted.
+      assertChainWriteAllowed();
 
       logStep('Submitting chunked upload to MetaFS');
       const uploadResult = await readJson<ChunkedUploadData>(`${uploaderBaseUrl}/api/v1/files/chunked-upload`, {
