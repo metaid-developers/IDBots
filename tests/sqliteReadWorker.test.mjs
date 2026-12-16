@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
+const { SqliteReadWorker } = require('../dist-electron/main/sqliteReadWorker.js');
 const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
 const { collectDailyReportFacts, createDailyReportDbAccessor } = require('../dist-electron/main/services/dailyReportCollector.js');
 
@@ -73,6 +74,40 @@ test('SqliteReadWorker executes archived session search and daily report collect
       /readonly|read-only/i,
     );
   } finally {
+    disposeStore(sqliteStore, dir);
+  }
+});
+
+test('SqliteReadWorker idle expiry shuts down asynchronously without blocking main thread via Atomics.wait and respawns cleanly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-read-worker-idle-'));
+  const sqliteStore = await SqliteStore.create(dir);
+  const dbPath = path.join(dir, 'idbots.sqlite');
+  const readWorker = new SqliteReadWorker(dbPath, { idleTtlMs: 1_000 });
+  const originalAtomicsWait = Atomics.wait;
+  let atomicsWaitCalls = 0;
+  Atomics.wait = function patchedWait(...args) {
+    atomicsWaitCalls += 1;
+    return originalAtomicsWait.apply(Atomics, args);
+  };
+  try {
+    const first = await readWorker.queryAll('SELECT 1 AS ok');
+    assert.equal(Number(first[0]?.ok), 1);
+
+    // Wait past the 1s idle TTL so the worker tears down in the background.
+    await new Promise((resolve) => setTimeout(resolve, 1_250));
+    assert.equal(atomicsWaitCalls, 0, 'idle shutdown must not call Atomics.wait on the main thread');
+
+    // Immediately dispatch a fresh query while the old worker finishes exiting.
+    const second = await readWorker.queryAll('SELECT 2 AS ok');
+    assert.equal(Number(second[0]?.ok), 2);
+    assert.equal(atomicsWaitCalls, 0, 'respawning after idle shutdown must not call Atomics.wait');
+  } finally {
+    Atomics.wait = originalAtomicsWait;
+    try {
+      readWorker.closeSync();
+    } catch {
+      // ignore
+    }
     disposeStore(sqliteStore, dir);
   }
 });

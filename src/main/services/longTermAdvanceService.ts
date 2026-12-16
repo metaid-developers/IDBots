@@ -257,6 +257,7 @@ export interface LongTermAdvanceSessionStore {
   setSessionAutoOrigin(id: string, autoOrigin: CoworkSessionAutoOrigin): void;
   addMessage(id: string, message: { type: string; content: string; metadata?: Record<string, unknown> }): unknown;
   getSession(id: string): unknown;
+  getSessionWithoutMessages?(id: string): unknown;
   /** Message count of a session — the rotation budget check (optional). */
   countSessionMessages?(id: string): number;
   /** Auto-origin marker of a session (null = human-initiated) — the rotation ownership check (optional; absent = never rotate). */
@@ -677,7 +678,7 @@ export class LongTermAdvanceService {
       if (
         engagement.ownerVenueSessionId &&
         engagement.ownerVenueSessionId !== (current.sessionId ?? '') &&
-        this.deps.coworkStore().getSession(engagement.ownerVenueSessionId)
+        this.sessionExists(this.deps.coworkStore(), engagement.ownerVenueSessionId)
       ) {
         const venue = engagement.ownerVenueSessionId;
         store.bindSession(current.id, venue, 'system');
@@ -1139,7 +1140,7 @@ export class LongTermAdvanceService {
     let twinSessionActive = false;
     let unansweredOwnerAtMs: number | null = null;
     for (const sessionId of this.deps.store().listRelatedSessionIds(taskId)) {
-      if (!coworkStore.getSession(sessionId)) continue;
+      if (!this.sessionExists(coworkStore, sessionId)) continue;
       const probe = coworkStore.getSessionEngagement?.(sessionId);
       const ownerAtMs = probe?.lastOwnerMessageAtMs ?? null;
       if (ownerAtMs !== null && (lastOwnerAtMs === null || ownerAtMs > lastOwnerAtMs)) {
@@ -1217,10 +1218,17 @@ export class LongTermAdvanceService {
    * begin-venue rule in escalate), so a task's work starts where its human
    * line already is.
    */
+  private sessionExists(coworkStore: LongTermAdvanceSessionStore, sessionId: string): boolean {
+    const row = typeof coworkStore.getSessionWithoutMessages === 'function'
+      ? coworkStore.getSessionWithoutMessages(sessionId)
+      : coworkStore.getSession(sessionId);
+    return Boolean(row);
+  }
+
   private resolveOwnerVenue(detail: LongTermTaskDetail, engagement: LongTermTaskEngagement): string | null {
     const coworkStore = this.deps.coworkStore();
     for (const sessionId of [engagement.lastOwnerSessionId, detail.definitionSessionId]) {
-      if (sessionId && coworkStore.getSession(sessionId)) return sessionId;
+      if (sessionId && this.sessionExists(coworkStore, sessionId)) return sessionId;
     }
     return null;
   }
@@ -1413,7 +1421,7 @@ export class LongTermAdvanceService {
           `[LongTermAdvance] converged task "${detail.title}" sub-project #${current.ordinal} owner-facing line to the owner's session ${ownerVenueId}`,
         );
       }
-    } else if (boundSessionId && !boundIsStudioOwner && coworkStore.getSession(boundSessionId)) {
+    } else if (boundSessionId && !boundIsStudioOwner && this.sessionExists(coworkStore, boundSessionId)) {
       const messageCount = coworkStore.countSessionMessages?.(boundSessionId) ?? 0;
       // Rotation is heartbeat-session hygiene and applies ONLY to sessions the
       // heartbeat created itself (auto-origin 'longterm'). A session the owner

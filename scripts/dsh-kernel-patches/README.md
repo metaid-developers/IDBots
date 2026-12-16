@@ -226,11 +226,29 @@ turn) passes unchanged, proving the execute-side wait works.
 Same ticket, same seam, higher stakes: cua-driver tools inject real input
 into the user's physical desktop, which cannot be rolled back. The patch
 gates every catalog tool outside the observation set (`list_apps`,
-`list_windows`, `get_window_state`, `get_screen_size`) with the same
+`list_windows`, `get_window_state`, `get_screen_size`, etc.) with the same
 one-shot `approval.request(...)` in the provider's `tools/execute`
 listener, fail-closed on any non-grant. The tool-name prefix is extracted
 to a `TOOL_PREFIX` constant so the gate's bare-name lookup cannot drift
 from the registration.
+
+The same file carries a second fix (**lazy-cua-mount**): upstream `apply(ctx)`
+awaits `import("@trycua/cua-driver")` (a ~49 MB native binary) +
+`CuaDriver.create()` + `listToolsJson()` synchronously during Cordis boot,
+which gates the JSON-RPC `initialize` handshake. On Windows 11 hosts under
+real-time antivirus scanning or heavy disk I/O, loading `cua_driver_sdk.dll`
+routinely stalled `initialize` past the 60s budget and failed every turn on
+`.auto-bc` runtimes. The patch registers the exclusive `computerUse` handle
+synchronously, warm-loads the native driver in the background 2s after boot,
+and awaits readiness in `agent/created` so every session has the full
+`cua_driver_native__*` catalog before its first step while degrading
+gracefully if the native binary fails to load.
+
+### `@deepseek-ai+dsh-sdk-client+0.3.0-rc.2.patch`
+
+Passes `windowsHide: true` to `child_process.spawn` in `HarnessClient.start()`
+so spawning the DSH runtime subprocess under Windows Electron never allocates
+or flashes a console window.
 
 ### `@deepseek-ai+dsh-llm-deepseek+0.3.0-rc.2.patch`
 

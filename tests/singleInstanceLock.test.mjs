@@ -73,3 +73,95 @@ test('dev scripts: shared-data entry points hold the lock; only isolated ones di
     'dev-worktree.sh boots on the shared data directory and must hold the lock',
   )
 })
+import {
+  STARTUP_FALLBACK_LAUNCH_ARG,
+  UPDATED_LAUNCH_ARG,
+  acquireSingleInstanceLockWithRetry,
+  shouldRetrySingleInstanceLock,
+} from '../dist-electron/main/libs/singleInstanceLock.js'
+
+test('shouldRetrySingleInstanceLock enables bounded retries only for --updated and startup-fallback relaunches', () => {
+  assert.equal(shouldRetrySingleInstanceLock(['IDBots.exe']), false)
+  assert.equal(shouldRetrySingleInstanceLock(['IDBots.exe', '--auto-launched']), false)
+  assert.equal(shouldRetrySingleInstanceLock(['IDBots.exe', UPDATED_LAUNCH_ARG]), true)
+  assert.equal(shouldRetrySingleInstanceLock(['IDBots.exe', STARTUP_FALLBACK_LAUNCH_ARG]), true)
+})
+
+test('acquireSingleInstanceLockWithRetry returns immediately when lock succeeds on first attempt', () => {
+  let sleeps = 0
+  const result = acquireSingleInstanceLockWithRetry({
+    argv: ['IDBots.exe', UPDATED_LAUNCH_ARG],
+    requestLock: () => true,
+    sleep: () => { sleeps += 1 },
+  })
+  assert.deepEqual(result, { acquired: true, attempts: 1 })
+  assert.equal(sleeps, 0)
+})
+
+test('acquireSingleInstanceLockWithRetry does not retry non-relaunch boots (zero delay for normal focus)', () => {
+  let calls = 0
+  let sleeps = 0
+  const result = acquireSingleInstanceLockWithRetry({
+    argv: ['IDBots.exe'],
+    requestLock: () => {
+      calls += 1
+      return false
+    },
+    sleep: () => { sleeps += 1 },
+  })
+  assert.deepEqual(result, { acquired: false, attempts: 1 })
+  assert.equal(calls, 1)
+  assert.equal(sleeps, 0)
+})
+
+test('acquireSingleInstanceLockWithRetry retries --updated and startup-fallback relaunches until exiting instance releases lock', () => {
+  for (const flag of [UPDATED_LAUNCH_ARG, STARTUP_FALLBACK_LAUNCH_ARG]) {
+    let clock = 1_000
+    let calls = 0
+    const sleepDurations = []
+    const result = acquireSingleInstanceLockWithRetry({
+      argv: ['IDBots.exe', flag],
+      maxWaitMs: 5_000,
+      retryIntervalMs: 250,
+      now: () => clock,
+      sleep: (ms) => {
+        sleepDurations.push(ms)
+        clock += ms
+      },
+      requestLock: () => {
+        calls += 1
+        return calls >= 4
+      },
+    })
+    assert.deepEqual(result, { acquired: true, attempts: 4 })
+    assert.deepEqual(sleepDurations, [250, 250, 250])
+  }
+})
+
+test('acquireSingleInstanceLockWithRetry stops cleanly after maxWaitMs if lock remains held', () => {
+  let clock = 0
+  const sleepDurations = []
+  const result = acquireSingleInstanceLockWithRetry({
+    argv: ['IDBots.exe', UPDATED_LAUNCH_ARG],
+    maxWaitMs: 600,
+    retryIntervalMs: 250,
+    now: () => clock,
+    sleep: (ms) => {
+      sleepDurations.push(ms)
+      clock += ms
+    },
+    requestLock: () => false,
+  })
+  assert.deepEqual(result, { acquired: false, attempts: 4 })
+  assert.deepEqual(sleepDurations, [250, 250, 100])
+})
+
+test('main.ts wires acquireSingleInstanceLockWithRetry and ignores second-instance while quitting', () => {
+  const root = path.resolve(import.meta.dirname, '..')
+  const mainSource = fs.readFileSync(path.join(root, 'src', 'main', 'main.ts'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(mainSource, /acquireSingleInstanceLockWithRetry\(\{\s*requestLock:\s*\(\)\s*=>\s*app\.requestSingleInstanceLock\(\)/)
+  assert.match(
+    mainSource,
+    /app\.on\('second-instance',\s*\(_event,\s*commandLine,\s*workingDirectory\)\s*=>\s*\{[\s\S]{0,160}if \(isQuitting\)\s*\{\s*return;\s*\}/,
+  )
+})

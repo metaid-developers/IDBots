@@ -114,6 +114,8 @@ setInterval(() => {}, 1 << 30)
         assert.equal(error.name, 'DshRuntimeBootError')
         assert.match(error.message, /deepseek-official\.auto-bc/)
         assert.match(error.message, /timed out after 800ms/)
+        assert.match(error.message, /did not finish startup before the initialize deadline/)
+        assert.doesNotMatch(error.message, /provider\/model configuration problem/)
         return true
       },
     )

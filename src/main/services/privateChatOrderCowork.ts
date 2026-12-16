@@ -220,7 +220,7 @@ export class PrivateChatOrderCowork extends EventEmitter {
     const responsePromise = this.createAccumulatorPromise(sessionId, request);
     this.startVideoLongTaskStatusUpdates(sessionId, visibleSessionId, request);
 
-    const session = this.coworkStore.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     if (!session) {
       throw new Error(`Order cowork session ${sessionId} not found`);
     }
@@ -270,10 +270,16 @@ export class PrivateChatOrderCowork extends EventEmitter {
     return normalized;
   }
 
+  private getSessionMeta(sessionId: string) {
+    return typeof this.coworkStore.getSessionWithoutMessages === 'function'
+      ? this.coworkStore.getSessionWithoutMessages(sessionId)
+      : this.coworkStore.getSession(sessionId);
+  }
+
   private getDisplaySessionId(executionSessionId: string, request?: OrderCoworkRequest): string {
     const displaySessionId = this.normalizeSessionId(request?.displaySessionId);
     if (!displaySessionId || displaySessionId === executionSessionId) return executionSessionId;
-    return this.coworkStore.getSession(displaySessionId) ? displaySessionId : executionSessionId;
+    return this.getSessionMeta(displaySessionId) ? displaySessionId : executionSessionId;
   }
 
   private buildSystemPromptForRun(sessionId: string, request?: OrderCoworkRequest): string {
@@ -720,7 +726,7 @@ export class PrivateChatOrderCowork extends EventEmitter {
     const outputType = normalizeServiceOutputType(accumulator.request?.expectedOutputType);
     if (outputType === 'text') return false;
 
-    const session = this.coworkStore.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const cwd = session?.cwd || this.coworkStore.getConfig().workingDirectory || os.tmpdir();
     const artifactResult = resolveServiceDeliveryArtifact({
       outputType,
@@ -744,7 +750,7 @@ export class PrivateChatOrderCowork extends EventEmitter {
   ): void {
     accumulator.missingArtifactContinuationAttempts += 1;
     const request = accumulator.request;
-    const session = this.coworkStore.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const prompt = this.buildMissingArtifactContinuationPrompt(request);
     const previousRun = accumulator.activeRunPromise;
     const startContinuation = () => {
@@ -824,7 +830,7 @@ export class PrivateChatOrderCowork extends EventEmitter {
       };
     }
 
-    const session = this.coworkStore.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const cwd = session?.cwd || this.coworkStore.getConfig().workingDirectory || os.tmpdir();
     const artifactResult = resolveServiceDeliveryArtifact({
       outputType,
@@ -1092,7 +1098,7 @@ export class PrivateChatOrderCowork extends EventEmitter {
     if (!TIMEOUT_FINALIZABLE_OUTPUT_TYPES.has(outputType)) return false;
     if (!this.uploadDeliveryArtifact) return false;
 
-    const session = this.coworkStore.getSession(sessionId);
+    const session = this.getSessionMeta(sessionId);
     const cwd = session?.cwd || this.coworkStore.getConfig().workingDirectory || os.tmpdir();
     const artifactResult = resolveServiceDeliveryArtifact({
       outputType,

@@ -467,3 +467,21 @@ test('the app re-registers auto-launch when the exe path moved since last boot',
   assert.match(source, /'auto_launch_last_exe'/);
   assert.match(source, /Re-registered auto-launch for the moved install/);
 });
+test('NSIS StartApp retries de-elevated launch even when first ExecShellAsUser returns non-ok, and spaces non-elevated ShellExecute retries', () => {
+  const source = read('scripts/nsis-installer.nsh');
+  const startAppIdx = source.indexOf('Function StartApp');
+  assert.notEqual(startAppIdx, -1, 'Function StartApp must exist');
+  const startAppBody = source.slice(startAppIdx, source.indexOf('FunctionEnd', startAppIdx));
+
+  // Branch 3: the retry call to StdUtils.ExecShellAsUser must execute OUTSIDE
+  // `${If} $0 == "ok"` so a transient COM error on the first call still retries.
+  const firstCallIdx = startAppBody.indexOf('${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "$1"');
+  const secondCallIdx = startAppBody.indexOf('${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "$1"', firstCallIdx + 1);
+  assert.notEqual(firstCallIdx, -1);
+  assert.notEqual(secondCallIdx, -1);
+  const betweenCalls = startAppBody.slice(firstCallIdx, secondCallIdx);
+  assert.match(betweenCalls, /\$\{Else\}[\s\S]*?Sleep 400[\s\S]*?\$\{EndIf\}/, 'non-ok first call pauses and falls through to retry');
+
+  // Branch 2: bounded pause before ExecShell fallback on freshly extracted binary.
+  assert.match(startAppBody, /Exec '"\$appExe" \$1'[\s\S]*?Sleep 400[\s\S]*?ExecShell "" "\$appExe" "\$1" SW_SHOWNORMAL/);
+});

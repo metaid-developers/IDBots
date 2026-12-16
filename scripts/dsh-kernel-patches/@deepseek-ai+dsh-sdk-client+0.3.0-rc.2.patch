@@ -1,0 +1,12 @@
+--- a/dsh-runtime/node_modules/@deepseek-ai/dsh-sdk-client/lib/index.js
++++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-sdk-client/lib/index.js
+@@ -360,6 +360,9 @@
+ 		const child = spawn(this.runtime.command, this.runtime.args, {
+ 			cwd: this.runtime.cwd,
+ 			env: this.runtime.environment(),
++			// IDBots patch (windows-hide): suppress console window allocation
++			// when spawning the runtime subprocess under Windows Electron.
++			windowsHide: true,
+ 			stdio: [
+ 				"pipe",
+ 				"pipe",

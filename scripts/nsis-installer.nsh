@@ -339,6 +339,10 @@ _idbots_desktop_shortcut_done:
       ClearErrors
       Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" $1'
       ${If} ${Errors}
+        ; Freshly extracted IDBots.exe can be transiently locked by antivirus
+        ; real-time scanning right when Finish runs; pause briefly before
+        ; falling back to ShellExecute.
+        Sleep 400
         ClearErrors
         ExecShell "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "$1" SW_SHOWNORMAL
       ${EndIf}
@@ -379,6 +383,16 @@ _idbots_desktop_shortcut_done:
         ${IfNot} ${Errors}
           Return
         ${EndIf}
+        ; Pause briefly in case Defender holds a transient scan lock on the
+        ; freshly extracted binary, then retry via ShellExecute (up to twice).
+        Sleep 400
+        ClearErrors
+        ExecShell "" "$appExe" "$1" SW_SHOWNORMAL
+        ${IfNot} ${Errors}
+          Return
+        ${EndIf}
+        Sleep 800
+        ClearErrors
         ExecShell "" "$appExe" "$1" SW_SHOWNORMAL
         Return
       ${EndIf}
@@ -397,7 +411,7 @@ _idbots_desktop_shortcut_done:
       ; ${__LINE__} expands to the CURRENT line, so the label and its Goto
       ; must share ONE define (mirroring _IDBOTS_CHK_ID above) or they never
       ; resolve to the same name. (Caught by the makensis harness on its very
-      ; first compile — the exact class of bug the harness exists for.)
+      ; first compile -- the exact class of bug the harness exists for.)
       !define _IDBOTS_FV_ID ${__LINE__}
       ${If} $0 == "ok"
         StrCpy $R2 "0"
@@ -411,14 +425,18 @@ _idbots_desktop_shortcut_done:
           ${If} $R2 < 5
             Goto _idbots_finish_verify_${_IDBOTS_FV_ID}
           ${EndIf}
-        ; Explorer COM occasionally swallows the first ShellDispatch call on a
-        ; cold session — retry the de-elevated launch once, wait, re-check.
-        ${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "$1"
+      ${Else}
+        ; Transient Explorer COM error (e.g. right after SHChangeNotify while
+        ; Explorer is busy): pause briefly before retrying de-elevated launch.
         Sleep 400
-        !insertmacro _IDBOTS_FIND_MAIN_EXE $R0
-        ${If} $R0 == 0
-          Return
-        ${EndIf}
+      ${EndIf}
+      ; Explorer COM occasionally swallows or transiently rejects the first
+      ; ShellDispatch call -- retry the de-elevated launch once, wait, re-check.
+      ${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "$1"
+      Sleep 500
+      !insertmacro _IDBOTS_FIND_MAIN_EXE $R0
+      ${If} $R0 == 0
+        Return
       ${EndIf}
       ; Still not running: leave the launch to the user. No elevated spawn.
       !undef _IDBOTS_FV_ID
