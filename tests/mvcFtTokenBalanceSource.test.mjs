@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const INCIDENT_ADDRESS = '1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za';
 const INCIDENT_ROWS = [
   {
-    codeHash: 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+    codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
     genesis: '2e6b92a31f85a60a301bd42566923aa7bd0ff9f7',
     name: 'Matrix',
     symbol: 'Token',
@@ -25,7 +25,7 @@ const INCIDENT_ROWS = [
     unconfirmedString: '0',
   },
   {
-    codeHash: 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+    codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
     genesis: '28a481ecdae9499a599a9457ae70b5cf234ef417',
     name: '',
     symbol: 'METAID',
@@ -62,7 +62,7 @@ test('wallet_token_balance source: v4 balance-list rows map to non-zero FT balan
   assert.equal(metaid.unconfirmed, '0.11926471');
   assert.equal(metaid.decimal, 8);
   assert.equal(metaid.genesis, '28a481ecdae9499a599a9457ae70b5cf234ef417');
-  assert.equal(metaid.codeHash, 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7');
+  assert.equal(metaid.codeHash, 'f3bf58064d4a814149df16fea71d3f69c30460ee');
   assert.equal(metaid.count, 4);
   assert.equal(metaid.sensibleId, 'f1c52275148e6d4516707ffeec88794c1d905283ec3fe3d3090551afb61b4b0100000000');
 
@@ -120,4 +120,12 @@ test('wallet_token_balance source: empty holdings map to a zero count', async ()
   const assets = await listMvcFtAssets(INCIDENT_ADDRESS, { fetchBalanceList: async () => [] });
   const balance = mvcFtTokenBalanceFromAssets(INCIDENT_ADDRESS, assets);
   assert.deepEqual(balance, { address: INCIDENT_ADDRESS, count: 0, tokens: [] });
+});
+
+test('wallet_token_balance filters legacy MCP02 FT v1/v2 rows', async () => {
+  const { listMvcFtAssets } = await loadMvcFtService();
+  const assets = await listMvcFtAssets(INCIDENT_ADDRESS, {
+    fetchBalanceList: async () => [{ ...INCIDENT_ROWS[0], codeHash: 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7' }],
+  });
+  assert.deepEqual(assets, []);
 });

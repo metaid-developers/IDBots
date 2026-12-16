@@ -11,6 +11,7 @@ import {
   replaceMvcPendingFundingUtxos,
 } from './mvcSpendSessionState';
 import type { MvcFtTokenBalance } from './mvcTokenSellService';
+import { assertMvcFtV3CodeHash, isMvcFtV3CodeHash } from '../libs/mvcFtV3';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -252,7 +253,7 @@ export async function listMvcFtAssets(
 ): Promise<MvcFtAsset[]> {
   if (!address || typeof address !== 'string') throw new Error('address is required');
   const rows = await deps.fetchBalanceList(address);
-  return rows.map((row) => {
+  return rows.filter((row) => isMvcFtV3CodeHash(row.codeHash)).map((row) => {
     const decimal = normalizeDecimal(row.decimal);
     const icon = typeof row.icon === 'string' && row.icon
       ? row.icon.startsWith('http')
@@ -329,6 +330,7 @@ export async function executeMvcFtTransfer(
   if (!input?.asset?.genesis || !input?.asset?.codeHash) {
     throw new Error('asset genesis and codeHash are required');
   }
+  const tokenCodeHash = assertMvcFtV3CodeHash(input.asset.codeHash, 'transfer asset codeHash');
   if (!input?.toAddress?.trim()) throw new Error('toAddress is required');
   if (!Number.isFinite(input?.feeRate) || input.feeRate <= 0) throw new Error('feeRate must be positive');
 
@@ -346,7 +348,7 @@ export async function executeMvcFtTransfer(
           symbol: input.asset.symbol,
           tokenID: input.asset.genesis,
           genesisHash: input.asset.genesis,
-          codeHash: input.asset.codeHash,
+          codeHash: tokenCodeHash,
           decimal: input.asset.decimal,
         },
         toAddress: input.toAddress,

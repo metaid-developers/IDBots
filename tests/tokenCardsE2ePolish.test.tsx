@@ -132,7 +132,7 @@ test('Issue #3: wallet_resolve_global_metaid + direct GlobalMetaID in wallet_tok
   const transferStore = new BotWalletTransferStore(db, () => {});
 
   const sunnyMvc = mvc.PrivateKey.fromRandom(API_NET.MAIN).toAddress(API_NET.MAIN).toString();
-  const tdcCodehash = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7';
+  const tdcCodehash = 'f3bf58064d4a814149df16fea71d3f69c30460ee';
   const tdcGenesis = 'be49f83d9e11223344556677889900aabbccddee';
   const tdcGenesisTxId = '66'.repeat(32);
 
@@ -739,7 +739,7 @@ test('Issue #4a: wallet_token_sell accepts 40-hex & 64-hex genesis, auto-splits 
   ensureMvcFtIssuanceTables(db);
 
   const sunnyMvc = '1SunnyMvcAddr111111111111111';
-  const tdcCodehash = 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7';
+  const tdcCodehash = 'f3bf58064d4a814149df16fea71d3f69c30460ee';
   const tdcGenesis = 'be49f83d9e11223344556677889900aabbccddee'; // 40-hex MCP02 genesis!
   const tdcGenesisTxId = '55'.repeat(32); // 64-hex genesis txid!
   const splitTxId = '12'.repeat(32);

@@ -117,31 +117,20 @@ function getUnlockCheckHashesForVersion(version: number) {
 export function instantiateMainnetTokenFromScript(tokenScriptBuf: Buffer): any {
   ensureContractSwapRuntime();
   const codeHashHex = TokenProto.getScriptCodeHash(tokenScriptBuf).toString('hex').toLowerCase();
-  const isV3 = codeHashHex === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
-  const preferredVersion = isV3 ? 3 : codeHashHex === Sdk.MAINNET_TOKEN_V2_CODE_HASH ? 2 : 1;
-  const dataPartHex = TokenProto.getDataPart(tokenScriptBuf).toString('hex');
-  const versionsToTry = preferredVersion === 3 ? [3] : preferredVersion === 2 ? [2, 1] : [1, 2];
-
-  for (const version of versionsToTry) {
-    const tok = TokenFactory.createContract(
-      getTransferCheckHashesForVersion(version),
-      getUnlockCheckHashesForVersion(version),
-      version,
-    );
-    tok.setDataPart(dataPartHex);
-    if (tok.lockingScript.toBuffer().equals(tokenScriptBuf)) {
-      return tok;
-    }
+  if (codeHashHex !== Sdk.MAINNET_TOKEN_V3_CODE_HASH) {
+    throw new Error(`Unsupported MVC FT codeHash ${codeHashHex}. Only MCP02 FT v3 is supported.`);
   }
-
-  // Fallback for legacy v1 script code variants
-  const fallbackTok = TokenFactory.createContract(
-    getTransferCheckHashesForVersion(preferredVersion),
-    getUnlockCheckHashesForVersion(preferredVersion),
-    preferredVersion,
+  const dataPartHex = TokenProto.getDataPart(tokenScriptBuf).toString('hex');
+  const tok = TokenFactory.createContract(
+    getTransferCheckHashesForVersion(3),
+    getUnlockCheckHashesForVersion(3),
+    3,
   );
-  fallbackTok.setDataPart(dataPartHex);
-  return fallbackTok;
+  tok.setDataPart(dataPartHex);
+  if (!tok.lockingScript.toBuffer().equals(tokenScriptBuf)) {
+    throw new Error('MVC FT script did not match the expected MCP02 FT v3 template.');
+  }
+  return tok;
 }
 
 /**
@@ -848,9 +837,12 @@ export function assembleMrc721FtPrepPlan(params: {
     maxTotalFtSpend,
   });
 
-  const isFtV3 = data.tokenCodeHash.toString('hex').toLowerCase() === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
-  const ftVersion = isFtV3 ? 3 : 2;
-  if (isFtV3 && typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
+  if (data.tokenCodeHash.toString('hex').toLowerCase() !== Sdk.MAINNET_TOKEN_V3_CODE_HASH) {
+    throw new Error('MRC-721 FT settlement accepts MCP02 FT v3 only.');
+  }
+  const isFtV3 = true;
+  const ftVersion = 3;
+  if (typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
     throw new Error('MCP02 FT v3 atomic swap requires meta-contract >= 0.4.17');
   }
   const unlockCheckCodeHashes = isFtV3
@@ -1149,9 +1141,12 @@ export function assembleMrc721FtRefundTxs(params: {
   const depositAmount = TokenProto.getTokenAmount(tokenScriptBuf);
   const tokenCodeHash = TokenProto.getScriptCodeHash(tokenScriptBuf);
   const tokenID = TokenProto.getTokenID(tokenScriptBuf);
-  const isFtV3 = tokenCodeHash.toString('hex').toLowerCase() === Sdk.MAINNET_TOKEN_V3_CODE_HASH;
-  const ftVersion = isFtV3 ? 3 : 2;
-  if (isFtV3 && typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
+  if (tokenCodeHash.toString('hex').toLowerCase() !== Sdk.MAINNET_TOKEN_V3_CODE_HASH) {
+    throw new Error('MRC-721 FT refund accepts MCP02 FT v3 only.');
+  }
+  const ftVersion = 3;
+  const isFtV3 = true;
+  if (typeof ContractUtil.getUnlockContractCodeHashArray !== 'function') {
     throw new Error('MCP02 FT v3 refund requires meta-contract >= 0.4.17');
   }
 

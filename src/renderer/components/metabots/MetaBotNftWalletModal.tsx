@@ -1803,7 +1803,7 @@ const Mrc721SellSubView: React.FC<{
                           type="text"
                           value={customTokenCodeHash}
                           onChange={(e) => setCustomTokenCodeHash(e.target.value)}
-                          placeholder="e.g. a2421f1e90c6048c36745edd44fad682e8644693"
+                          placeholder="e.g. f3bf58064d4a814149df16fea71d3f69c30460ee"
                           className={`${METABOT_CLEAN_INPUT_CLASS} font-mono py-1.5 text-[11.5px]`}
                         />
                       </div>

@@ -24,7 +24,7 @@ import FtFillCard from '../src/renderer/components/chat/FtFillCard';
 import FtMandateConfirmModal from '../src/renderer/components/commerce/FtMandateConfirmModal';
 
 const MRC20_ASSET_KEY = `mrc20:4f92${'ab'.repeat(28)}8c1i0`;
-const MVC_FT_ASSET_KEY = `mvc-ft:a242${'11'.repeat(18)}:005d${'22'.repeat(18)}`;
+const MVC_FT_ASSET_KEY = `mvc-ft:f3bf58064d4a814149df16fea71d3f69c30460ee:005d${'22'.repeat(18)}`;
 
 test('ftCardSyntax: round-trips quote/order/fill cards, rejects invalid JSON, and formats anti-spoofing asset badges', () => {
   assert.equal(isFtQuoteCardFenceLanguage('ft-quote-card'), true);
@@ -32,7 +32,7 @@ test('ftCardSyntax: round-trips quote/order/fill cards, rejects invalid JSON, an
   assert.equal(isFtFillCardFenceLanguage('ft-fill-card'), true);
 
   assert.match(formatFtAssetBadge(MRC20_ASSET_KEY), /^ID: 4f92ab…b8c1i0$/);
-  assert.match(formatFtAssetBadge(MVC_FT_ASSET_KEY), /^ID: a242…:005d22…2222$/);
+  assert.match(formatFtAssetBadge(MVC_FT_ASSET_KEY), /^ID: f3bf…:005d22…2222$/);
 
   const quoteFence = formatFtQuoteCardFence({
     assetKey: MRC20_ASSET_KEY,
@@ -148,7 +148,7 @@ test('FtQuoteCard SSR: distinguishes CA-verified token from unverified homograph
     }),
   );
   assert.match(unverifiedHtml, /data-ft-verified="false"/);
-  assert.match(unverifiedHtml, /ID: a242…:005d22…2222/);
+  assert.match(unverifiedHtml, /ID: f3bf…:005d22…2222/);
 });
 
 test('FtOrderCard & FtFillCard SSR: renders multi-lot progress & dual-flow receipt with all bottom promo/cancel/utility buttons stripped', () => {
@@ -908,7 +908,7 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
           tokens: [
             {
               symbol: 'METAID',
-              codeHash: 'a242' + '11'.repeat(18),
+              codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
               genesis: '005d' + '22'.repeat(18),
               decimal: 8,
               balance: '30000000000', // 300 METAID
@@ -996,7 +996,7 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
 
   const sellOut = await byName.get('wallet_token_sell').handler({
     genesis: '22'.repeat(32),
-    codehash: 'a242' + '11'.repeat(18),
+    codehash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
     price_sats: 500_000,
     token_amount: '5000000000',
   });
@@ -1007,7 +1007,7 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
   const sendOut = await byName.get('wallet_token_send').handler({
     to: '1WorkerMvcAddr22222222',
     genesis: '22'.repeat(32),
-    codehash: 'a242' + '11'.repeat(18),
+    codehash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
     amount: '25.5',
     external_confirmed: true,
   });

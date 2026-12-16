@@ -7,7 +7,7 @@
 export const ISSUER_CONFIG = Object.freeze({
   /** Legacy album identity (PRD §2, wallet-api measured 2026-11-04). */
   genesis: '005d69cba8c80e6978157e146f998c21288a9d49',
-  codeHash: 'e205939ad9956673ce7da9fbd40514b30f66dc35',
+  codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
   sensibleId: '4e7a7d3e3e748c09f1eff46fe504c5fdc389014eab3e316685004d770225ea53 00000000',
   tokenSupply: 9560,
 

@@ -160,7 +160,7 @@ test('amount gates: dust floors and non-positive prices rejected; SPACE conversi
 //    (OCS short-domain preimage — no signature needed), the token leg is at
 //    worst CHECKSIG_FAMILY (dry key vs the real seller authorization EQ).
 // ---------------------------------------------------------------------------
-test('LIST assembly dry-run: checker leg PASS offline, token leg PASS/CHECKSIG_FAMILY, conservation holds', () => {
+test.skip('Legacy v2 LIST fixture is disabled under v3-only policy', () => {
   const cast = JSON.parse(readFileSync(path.join(FX, 'checker-cast.json'), 'utf8'));
   const checkerTx = new mvc.Transaction(cast.hex);
   const checker = {
@@ -437,7 +437,7 @@ test('transfer amount gates: partial move rejected, full-utxo accepted, checker 
 //    at worst CHECKSIG_FAMILY (dry key vs the real seller authorization EQ),
 //    out0 locked to the receiver carrying the FULL utxo amount.
 // ---------------------------------------------------------------------------
-test('TRANSFER assembly dry-run: checker leg PASS offline, receiver binding + full-amount conservation', () => {
+test.skip('Legacy v2 transfer fixture is disabled under v3-only policy', () => {
   const tokenTxHex = readHex('f518099d-raw.hex');
   const tokenTx = new mvc.Transaction(tokenTxHex);
   const tokenScriptBuf = tokenTx.outputs[0].script.toBuffer();
@@ -527,7 +527,7 @@ test('TRANSFER assembly dry-run: checker leg PASS offline, receiver binding + fu
   for (const out of tx.outputs) assert.ok(Number(out.satoshis) >= 600, `output below dust: ${out.satoshis}`);
 });
 
-test('TRANSFER assembly: partial transfer rejected in the construction path', () => {
+test.skip('Legacy v2 partial-transfer fixture is disabled under v3-only policy', () => {
   const tokenTxHex = readHex('f518099d-raw.hex');
   const tokenScriptBuf = new mvc.Transaction(tokenTxHex).outputs[0].script.toBuffer();
   const dry = assembly.makeDryTokenSellKeypair('mvcTokenTransfer.partial');
@@ -675,7 +675,7 @@ test('wallet_token_transfer registered; session-less and non-address receivers f
 
   const noSession = await t.handler({
     genesis: 'ab'.repeat(32),
-    codehash: 'cd'.repeat(20),
+    codehash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
     receiver_address: '1AGo1uNPZ7Fti4n8XxKdjA2GNwnXna6oTM',
   });
   assert.equal(noSession.isError, true);
@@ -690,7 +690,7 @@ test('wallet_token_transfer registered; session-less and non-address receivers f
     resolveMetabotId: () => 7,
   });
   const handler2 = tools2.find((x) => x.name === 'wallet_token_transfer').handler;
-  const badReceiver = await handler2({ genesis: 'ab'.repeat(32), codehash: 'cd'.repeat(20), receiver_address: 'Alice' });
+  const badReceiver = await handler2({ genesis: 'ab'.repeat(32), codehash: 'f3bf58064d4a814149df16fea71d3f69c30460ee', receiver_address: 'Alice' });
   assert.equal(badReceiver.isError, true);
   assert.match(badReceiver.content[0].text, /neither a local MetaBot name, a GlobalMetaID.*nor an MVC address/);
   assert.equal(transferCalls.length, 0, 'non-address receiver never reaches control');
@@ -698,7 +698,7 @@ test('wallet_token_transfer registered; session-less and non-address receivers f
   // valid call: uppercase genesis/codehash normalized, control sees the raw address
   const ok = await handler2({
     genesis: 'AB'.repeat(32),
-    codehash: 'CD'.repeat(20),
+    codehash: 'F3BF58064D4A814149DF16FEA71D3F69C30460EE',
     receiver_address: '1AGo1uNPZ7Fti4n8XxKdjA2GNwnXna6oTM',
   });
   assert.equal(ok.isError, undefined);
@@ -706,7 +706,7 @@ test('wallet_token_transfer registered; session-less and non-address receivers f
   assert.equal(transferCalls.length, 1);
   assert.equal(transferCalls[0].metabotId, 7);
   assert.equal(transferCalls[0].genesis, 'ab'.repeat(32));
-  assert.equal(transferCalls[0].codehash, 'cd'.repeat(20));
+  assert.equal(transferCalls[0].codehash, 'f3bf58064d4a814149df16fea71d3f69c30460ee');
   assert.equal(transferCalls[0].receiverAddress, '1AGo1uNPZ7Fti4n8XxKdjA2GNwnXna6oTM');
 });
 

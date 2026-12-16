@@ -40,6 +40,7 @@ import {
 } from './nftCardMarkdown';
 import { withNftCardHostStamp } from './tradeActivityStamp';
 import Decimal from 'decimal.js';
+import { assertMvcFtV3CodeHash, isMvcFtV3CodeHash } from './mvcFtV3';
 import {
   convertGlobalMetaIdToAddresses,
   convertToGlobalMetaId,
@@ -341,6 +342,7 @@ async function resolveMvcFtMetaFromWallet(
       const match = tokens.find((t) => {
         const g = String(t.genesis || '').toLowerCase();
         return (
+          isMvcFtV3CodeHash(t.codeHash) &&
           (g === canonicalGenesis || g === targetGen) &&
           (!targetCode || !t.codeHash || String(t.codeHash).toLowerCase() === targetCode)
         );
@@ -1957,6 +1959,7 @@ export function buildWalletAgentTools(deps: {
       if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(genesis) || !/^[0-9a-f]{40}$/.test(codehash)) {
         return textResult('wallet_token_transfer requires genesis (40 or 64 hex) and codehash (40 hex). Use wallet_token_balance to look them up. (For partial-amount FT transfers by symbol or GlobalMetaID, prefer wallet_token_send.)', true);
       }
+      try { assertMvcFtV3CodeHash(codehash); } catch (error) { return textResult(String((error as Error).message), true); }
       const resolvedReceiver = resolveMvcTargetAddress(control, args.receiver_address, 'wallet_token_transfer');
       if (resolvedReceiver.ok === false) {
         return textResult(resolvedReceiver.error, true);
@@ -2162,6 +2165,7 @@ export function buildWalletAgentTools(deps: {
       if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(genesis) || !/^[0-9a-f]{40}$/.test(codehash)) {
         return textResult('wallet_token_sell requires genesis (40 or 64 hex) and codehash (40 hex). Use wallet_token_balance or wallet_token_issued_list to look them up.', true);
       }
+      try { assertMvcFtV3CodeHash(codehash); } catch (error) { return textResult(String((error as Error).message), true); }
       let priceSats = Number(args.price_sats);
       if (!Number.isSafeInteger(priceSats) || priceSats <= 0) {
         const space = Number(args.price_space);
@@ -3049,7 +3053,9 @@ export function buildWalletAgentTools(deps: {
         }
 
         const rawMrc20s = mrc20Res[0]?.assets ?? [];
-        const rawMvcFts = mvcFtRes[0]?.balance?.tokens ?? [];
+        const rawMvcFts = (mvcFtRes[0]?.balance?.tokens ?? []).filter((token) =>
+          isMvcFtV3CodeHash(token.codeHash),
+        );
 
         const btcSymbols = new Set(rawMrc20s.map((a) => String(a.symbol || '').toUpperCase()).filter(Boolean));
         const mvcSymbols = new Set(rawMvcFts.map((t) => String(t.symbol || '').toUpperCase()).filter(Boolean));
