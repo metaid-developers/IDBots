@@ -192,6 +192,8 @@ test('dshLowestReasoningSelection: off when the ladder expresses it, else the lo
   assert.equal(dshLowestReasoningSelection('glm-5.3-flash', 'anthropic', 'https://ark.cn-beijing.volces.com/api/coding/v3'), 'low');
   // GLM-4.x (disable-capable): off expressible everywhere.
   assert.equal(dshLowestReasoningSelection('glm-4.6-air', 'anthropic', null), 'off');
-  // Unknown family: no declaration, default pi-ai ladder includes off.
+  // Unknown family: no host declaration. pi-ai's catalog may still declare the
+  // model with off (e.g. gpt-5.5); when it declares nothing the runtime drops
+  // the unsupported effort at bind time (dsh-runtime idbots-effort-support).
   assert.equal(dshLowestReasoningSelection('some-unknown-model', 'openai', null), 'off');
 });

@@ -65,6 +65,7 @@ import { HarnessSdkJsonRpcServer } from '@deepseek-ai/dsh-sdk-jsonrpc-server'
 import * as dshToolSubagent from '@deepseek-ai/dsh-tool-subagent'
 import * as dshToolSubagentControl from '@deepseek-ai/dsh-tool-subagent-control'
 import { reviewPendingAction } from './idbots-auto-review.mjs'
+import { supportedReasoningEffort } from './idbots-effort-support.mjs'
 
 const RESPOND_OUTCOMES = new Set(['allowed-once', 'rejected'])
 
@@ -488,7 +489,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       if (!liveSurfaceMatches()) await disposeLiveAgent()
       else {
         const agent = this.idbotsAgents.get(id)
-        this.idbotsBindRoute(agent, { provider, model, maxTokens, reasoningEffort })
+        await this.idbotsBindRoute(agent, { provider, model, maxTokens, reasoningEffort })
         this.idbotsBindWorkspace(agent, cwd)
         return { ensured: true, resumed: false }
       }
@@ -526,7 +527,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
               await disposeLiveAgent()
               continue
             }
-            this.idbotsBindRoute(live, { provider, model, maxTokens, reasoningEffort })
+            await this.idbotsBindRoute(live, { provider, model, maxTokens, reasoningEffort })
             this.idbotsBindWorkspace(live, cwd)
             return { ensured: true, resumed: false }
           }
@@ -554,7 +555,7 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     this.idbotsRegisterSections(hostParams.sections, handle.agent?.ctx)
     this.idbotsRegisterHostTools(hostParams.hostTools, handle.agent?.ctx)
     if (hasHostToolSurface) this.idbotsHostToolSurfaces.set(id, hostToolSignature)
-    this.idbotsBindRoute(handle.agent, { provider, model, maxTokens, reasoningEffort })
+    await this.idbotsBindRoute(handle.agent, { provider, model, maxTokens, reasoningEffort })
     this.idbotsBindWorkspace(handle.agent, cwd)
     // Register with the stock server's bookkeeping (private at the type level,
     // present at runtime) so its lazy session/prompt create reuses this agent
@@ -619,13 +620,22 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
    * only touched effort left provider/model stuck on the original pick.
    * An explicit effort wins; an absent effort strips the inherited value so
    * the adapter falls back to the route default (DeepSeek: high; pi-ai: none).
+   * Either way the effort is checked against the model's resolved capability
+   * first (supportedReasoningEffort): one the model cannot express is dropped
+   * instead of failing every request of the session.
    */
-  idbotsBindRoute(agent, route) {
+  async idbotsBindRoute(agent, route) {
     if (!agent) return
     const id = String(agent.id)
     const provider = typeof route?.provider === 'string' ? route.provider.trim() : ''
     const model = typeof route?.model === 'string' ? route.model.trim() : ''
-    const effort = typeof route?.reasoningEffort === 'string' ? route.reasoningEffort.trim() : ''
+    const requestedEffort = typeof route?.reasoningEffort === 'string' ? route.reasoningEffort.trim() : ''
+    const effort = requestedEffort.length > 0 && provider.length > 0 && model.length > 0
+      ? (await supportedReasoningEffort(this.ctx.get('llm'), provider, model, requestedEffort)) ?? ''
+      : requestedEffort
+    if (effort !== requestedEffort) {
+      this.ctx.logger.info(`idbots-sdk-server: model "${provider}/${model}" cannot express reasoning effort "${requestedEffort}"; binding the route default for session "${id}"`)
+    }
     this.idbotsRoute.set(id, {
       ...(provider.length > 0 ? { provider } : {}),
       ...(model.length > 0 ? { model } : {}),
@@ -644,10 +654,15 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       try {
         const previous = agent.model.current()
         const selection = { provider, model, ...(effort.length > 0 ? { reasoningEffort: effort } : {}) }
-        if (selection.reasoningEffort === undefined && previous !== undefined
+        if (requestedEffort.length === 0 && previous !== undefined
           && previous.provider === selection.provider && previous.model === selection.model
           && previous.reasoningEffort !== undefined) {
-          selection.reasoningEffort = previous.reasoningEffort
+          // The inherited effort may predate a capability change (or have been
+          // bound by an older build): re-check it rather than carrying an
+          // effort the model now rejects into every later turn.
+          const inherited = await supportedReasoningEffort(this.ctx.get('llm'), provider, model, previous.reasoningEffort)
+          if (inherited !== undefined) selection.reasoningEffort = inherited
+          else this.ctx.logger.info(`idbots-sdk-server: dropping inherited reasoning effort "${previous.reasoningEffort}" that "${provider}/${model}" cannot express (session "${id}")`)
         }
         agent.model.select(selection)
       } catch (error) {
