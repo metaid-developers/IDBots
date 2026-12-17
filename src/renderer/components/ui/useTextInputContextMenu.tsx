@@ -15,6 +15,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { i18nService } from '../../services/i18n';
+import { captureClipboardEdit } from './pendingClipboardEdit';
 
 type TextInputElement = HTMLInputElement | HTMLTextAreaElement;
 
@@ -223,12 +224,13 @@ export const useTextInputContextMenu = (disabled = false): TextInputContextMenuC
     const { start, end } = readLiveSelection();
     const selectedText = el.value.slice(start, end);
     if (!selectedText) return;
+    const canApply = captureClipboardEdit(el);
     void (async () => {
       try {
         // Only remove the text after the clipboard write succeeds, otherwise
         // a failed copy would silently delete the selection.
         await navigator.clipboard.writeText(selectedText);
-        applyChange(start, end, '');
+        if (canApply(targetRef.current)) applyChange(start, end, '');
       } catch (error) {
         console.error('Failed to cut from text input:', error);
       }
@@ -237,7 +239,9 @@ export const useTextInputContextMenu = (disabled = false): TextInputContextMenuC
 
   const runPaste = () => {
     close();
-    if (disabled) return;
+    const el = targetRef.current;
+    if (!el || disabled) return;
+    const canApply = captureClipboardEdit(el);
     const { start, end } = readLiveSelection();
     void (async () => {
       let text: string;
@@ -249,7 +253,7 @@ export const useTextInputContextMenu = (disabled = false): TextInputContextMenuC
       }
       // Clipboard items without text (e.g. copied files) must not replace
       // the current selection with nothing.
-      if (!text) return;
+      if (!text || !canApply(targetRef.current)) return;
       applyChange(start, end, text);
     })();
   };

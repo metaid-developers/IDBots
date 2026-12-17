@@ -18,6 +18,7 @@ import {
   TextInputContextMenuView,
 } from '../src/renderer/components/ui/useTextInputContextMenu';
 import { i18nService } from '../src/renderer/services/i18n';
+import { captureClipboardEdit } from '../src/renderer/components/ui/pendingClipboardEdit';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readSource = (...segments: string[]) => fs.readFileSync(path.join(projectRoot, ...segments), 'utf8');
@@ -89,4 +90,48 @@ test('deriveTextInputContextMenuState gates cut/copy/select-all on selection, va
     deriveTextInputContextMenuState({ valueLength: 0, selectionStart: 0, selectionEnd: 0, disabled: false }),
     { canCut: false, canCopy: false, canSelectAll: false },
   );
+});
+
+function focusedInput() {
+  const ownerDocument = { activeElement: null as HTMLInputElement | null };
+  const input = {
+    value: 'abcdef', selectionStart: 1, selectionEnd: 4, isConnected: true,
+    disabled: false, readOnly: false, ownerDocument,
+  } as unknown as HTMLInputElement;
+  ownerDocument.activeElement = input;
+  return { input, ownerDocument };
+}
+
+test('a delayed cut or paste cannot replace a newer draft or selection', async () => {
+  for (const replacement of ['', 'paste']) {
+    const { input } = focusedInput();
+    const canApply = captureClipboardEdit(input);
+    const completion = Promise.resolve(replacement).then(text => {
+      if (canApply(input)) input.value = input.value.slice(0, 1) + text + input.value.slice(4);
+    });
+    input.value = 'new draft';
+    await completion;
+    assert.equal(input.value, 'new draft');
+
+    const current = captureClipboardEdit(input);
+    assert.ok(current(input));
+    input.selectionEnd = 6;
+    assert.equal(current(input), false);
+  }
+});
+
+test('clipboard edits stay with the original focused, editable control', () => {
+  const { input, ownerDocument } = focusedInput();
+  const canApply = captureClipboardEdit(input);
+  assert.ok(canApply(input));
+  assert.equal(canApply(null), false);
+  assert.equal(canApply(focusedInput().input), false);
+  input.disabled = true;
+  assert.equal(canApply(input), false);
+  input.disabled = false;
+  input.readOnly = true;
+  assert.equal(canApply(input), false);
+  input.readOnly = false;
+  ownerDocument.activeElement = null;
+  assert.equal(canApply(input), false);
 });
