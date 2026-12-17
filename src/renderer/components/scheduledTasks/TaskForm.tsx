@@ -132,7 +132,7 @@ const TaskForm: React.FC<TaskFormProps> = ({ mode, task, onCancel, onSaved }) =>
     intervalValue,
     intervalUnit,
     cronExpression,
-  });
+  }, task?.schedule);
 
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};

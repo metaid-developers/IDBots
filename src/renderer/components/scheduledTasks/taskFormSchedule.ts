@@ -39,12 +39,10 @@ function parsePositiveInteger(value: string | number | undefined | null): number
   return parsed;
 }
 
-function parseNonNegativeInteger(value: string | number | undefined | null): number | null {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    return null;
-  }
-  return parsed;
+function singleCronValue(field: string, min: number, max: number): number | null {
+  if (!/^\d+$/.test(field)) return null;
+  const value = Number(field);
+  return value >= min && value <= max ? value : null;
 }
 
 function parseCronInterval(expression: string): Pick<ScheduleFormState, 'intervalUnit' | 'intervalValue'> | null {
@@ -102,33 +100,19 @@ export function parseScheduleToFormState(schedule: Schedule): ScheduleFormState 
 
     const parts = expression.split(/\s+/);
     if (parts.length === 5) {
-      const [minute, hour, dayOfMonth, , dayOfWeek] = parts;
-      const minuteValue = parseNonNegativeInteger(minute);
-      const hourValue = parseNonNegativeInteger(hour);
-      const time = minuteValue != null && hourValue != null
-        ? `${String(hourValue).padStart(2, '0')}:${String(minuteValue).padStart(2, '0')}`
-        : defaults.time;
-
-      if (minuteValue != null && hourValue != null && dayOfWeek !== '*' && dayOfMonth === '*') {
-        return {
-          ...defaults,
-          mode: 'weekly',
-          time,
-          weekday: parsePositiveInteger(dayOfWeek) ?? 0,
-          cronExpression: expression,
-        };
-      }
-      if (minuteValue != null && hourValue != null && dayOfMonth !== '*' && dayOfWeek === '*') {
-        return {
-          ...defaults,
-          mode: 'monthly',
-          time,
-          monthDay: parsePositiveInteger(dayOfMonth) ?? 1,
-          cronExpression: expression,
-        };
-      }
-      if (minuteValue != null && hourValue != null) {
-        return { ...defaults, mode: 'daily', time, cronExpression: expression };
+      const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+      const minuteValue = singleCronValue(minute, 0, 59);
+      const hourValue = singleCronValue(hour, 0, 23);
+      // A preset must account for every field. Falling back to Sunday or
+      // the first of the month silently reschedules a task on a title edit.
+      if (minuteValue != null && hourValue != null && month === '*') {
+        const time = String(hourValue).padStart(2, '0') + ':' + String(minuteValue).padStart(2, '0');
+        const base = { ...defaults, time, cronExpression: expression };
+        if (dayOfMonth === '*' && dayOfWeek === '*') return { ...base, mode: 'daily' };
+        const weekday = singleCronValue(dayOfWeek, 0, 6);
+        if (dayOfMonth === '*' && weekday != null) return { ...base, mode: 'weekly', weekday };
+        const monthDay = singleCronValue(dayOfMonth, 1, 31);
+        if (monthDay != null && dayOfWeek === '*') return { ...base, mode: 'monthly', monthDay };
       }
     }
 
@@ -138,7 +122,7 @@ export function parseScheduleToFormState(schedule: Schedule): ScheduleFormState 
   return defaults;
 }
 
-export function buildScheduleFromFormState(state: ScheduleFormState): Schedule {
+export function buildScheduleFromFormState(state: ScheduleFormState, original?: Schedule): Schedule {
   const [hour, minute] = state.time.split(':').map(Number);
 
   switch (state.mode) {
@@ -147,6 +131,11 @@ export function buildScheduleFromFormState(state: ScheduleFormState): Schedule {
     case 'interval': {
       const intervalValue = parsePositiveInteger(state.intervalValue) ?? 1;
       const intervalUnit = state.intervalUnit;
+      // Cron steps reset at clock boundaries, unlike elapsed intervals.
+      if (original?.type === 'cron') {
+        const step = parseCronInterval(original.expression);
+        if (step?.intervalUnit === intervalUnit && step.intervalValue === intervalValue) return original;
+      }
       return {
         type: 'interval',
         intervalMs: intervalValue * UNIT_TO_MS[intervalUnit],
