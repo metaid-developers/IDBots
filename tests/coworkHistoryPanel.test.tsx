@@ -133,7 +133,8 @@ test('switching the presented bot moves the list with it', () => {
 });
 
 test('the inline date-filter block renders the dropdowns and the Monday-first grid', () => {
-  const markup = render([session({ id: 'a' })]);
+  const now = Date.now();
+  const markup = render([session({ id: 'a', updatedAt: now })]);
   assert.match(markup, /data-slot="cowork-history-date-filter"/);
   assert.ok(markup.includes(i18nService.t('botBrowserHistoryDateFilter')));
   // Two dropdowns (year + month). Since 308a6f2f0 the unified ThemedSelect
@@ -145,7 +146,7 @@ test('the inline date-filter block renders the dropdowns and the Monday-first gr
   assert.ok(monday >= 0 && sunday > monday, 'weekday header is Monday-first');
   // The grid is the fixed six-week form: 42 slots total — the viewed month's
   // days are interactive day cells, the rest are muted out-of-month slots.
-  const nowKey = localDayKey(Date.now());
+  const nowKey = localDayKey(now);
   const [viewYear, viewMonth] = nowKey.split('-').map(Number);
   const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
   assert.equal((markup.match(/data-slot="cowork-history-day-cell"/g) ?? []).length, daysInMonth);
@@ -156,7 +157,7 @@ test('the inline date-filter block renders the dropdowns and the Monday-first gr
     'six fixed weeks: in-month cells + muted out-of-month slots',
   );
   // The scoped session's day carries the light dot; unpicked cells are not pressed.
-  const todayCell = markup.indexOf(`data-day-key="${localDayKey(Date.now())}"`);
+  const todayCell = markup.indexOf(`data-day-key="${nowKey}"`);
   assert.ok(todayCell >= 0, 'today is a grid cell');
   const cellSlice = markup.slice(todayCell, todayCell + 600);
   assert.match(cellSlice, /bg-claude-accent/, 'a day holding sessions is dotted');
@@ -268,4 +269,34 @@ test('the view opens on the newest scoped month and the year list stays reachabl
 test('month option labels follow the active language', () => {
   assert.equal(monthOptionLabel(10, 'zh'), '11月');
   assert.equal(monthOptionLabel(0, 'en'), 'January');
+});
+
+test('a quiet bot opens on its last active month across a year boundary', () => {
+  const now = new Date(2027, 0, 3).getTime();
+  const newest = new Date(2026, 11, 31, 23, 59).getTime();
+  const rows = [{ updatedAt: newest }, { updatedAt: NOV_2026(1) }];
+  const view = initialMonthView(rows, now);
+  assert.deepEqual(view, { year: 2026, month: 11 });
+  assert.deepEqual([...activeDayKeysOfMonth(rows, view.year, view.month)], ['2026-12-31']);
+  assert.deepEqual(yearOptions(rows, view, now), [2027, 2026]);
+  assert.deepEqual(initialMonthView([], now), { year: 2027, month: 0 });
+});
+
+test('invalid activity timestamps cannot hide a valid month or break the empty fallback', () => {
+  const now = NOV_2026(1);
+  const invalid = [{ updatedAt: NaN }, { updatedAt: Infinity }];
+  assert.deepEqual(initialMonthView(invalid, now), { year: 2026, month: 10 });
+  const rows = [...invalid, { updatedAt: new Date(2025, 6, 1).getTime() }];
+  const view = initialMonthView(rows, now);
+  assert.deepEqual(view, { year: 2025, month: 6 });
+  assert.deepEqual(yearOptions(rows, view, now), [2026, 2025]);
+});
+
+test('the rendered history calendar marks the latest day for the selected bot only', () => {
+  const markup = render([
+    session({ updatedAt: new Date(2023, 10, 4, 12).getTime() }),
+    session({ id: 'other', metabotId: 9, updatedAt: new Date(2024, 2, 1).getTime() }),
+  ]);
+  assert.match(markup, /data-day-key="2023-11-04"[^>]*>[\s\S]{0,600}?bg-claude-accent/);
+  assert.doesNotMatch(markup, /data-day-key="2024-03-01"/);
 });
