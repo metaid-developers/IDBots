@@ -8683,11 +8683,12 @@ const getCoworkRunner = () => {
         // REQ-A-5: local MCP servers are disabled in server mode.
         if (isServerMode()) return [];
         const metabotId = getCoworkStore().getSessionMetabotId(coworkSessionId);
-        const userServers = isCoworkMcpMountEnabled(getMetabotStore(), metabotId)
-          ? resolveMcpServerDefinitionsSecrets(getMcpStore().getEnabledServers(), {
-              onWarning: (message) => console.warn(message),
-            })
-          : [];
+        // The per-bot MCP opt-in covers every MCP surface — user-configured and
+        // skill-declared servers alike (default off).
+        if (!isCoworkMcpMountEnabled(getMetabotStore(), metabotId)) return [];
+        const userServers = resolveMcpServerDefinitionsSecrets(getMcpStore().getEnabledServers(), {
+          onWarning: (message) => console.warn(message),
+        });
         const skillServers = getSkillManager().listSkillMcpServersForMetabot(metabotId ?? null);
         return mergeMcpServerDefinitions(userServers, skillServers);
       },
@@ -8734,11 +8735,10 @@ const getCoworkRunner = () => {
       mcpServersForMetabot: (metabotId: number | null) => {
         // REQ-A-5: local MCP servers are disabled in server mode.
         if (isServerMode()) return [];
-        const userServers = isCoworkMcpMountEnabled(getMetabotStore(), metabotId)
-          ? resolveMcpServerDefinitionsSecrets(getMcpStore().getEnabledServers(), {
-              onWarning: (message) => console.warn(message),
-            })
-          : [];
+        if (!isCoworkMcpMountEnabled(getMetabotStore(), metabotId)) return [];
+        const userServers = resolveMcpServerDefinitionsSecrets(getMcpStore().getEnabledServers(), {
+          onWarning: (message) => console.warn(message),
+        });
         const skillServers = getSkillManager().listSkillMcpServersForMetabot(metabotId);
         return mergeMcpServerDefinitions(userServers, skillServers);
       },
@@ -10334,14 +10334,18 @@ const getCoworkRunner = () => {
               skipReason: r.skipReason,
             }));
           }
-          const raw = store.listAllRuns(filter.metabotId != null ? Math.min(200, cap * 4) : cap);
-          const filtered = raw
-            .filter((r) => {
-              if (filter.metabotId == null) return true;
-              const task = tasksById.get(r.taskId);
-              return task?.metabotId === filter.metabotId;
-            })
-            .slice(0, cap);
+          // Bot-scoped history filters in SQL so one bot's runs are never
+          // crowded out by a global 200-row window from other bots.
+          const filtered = filter.metabotId != null
+            ? (typeof store.listAllRunsByMetabotId === 'function'
+                ? store.listAllRunsByMetabotId(filter.metabotId, cap)
+                : store.listAllRuns(Math.min(200, cap * 4))
+                    .filter((r) => {
+                      const task = tasksById.get(r.taskId);
+                      return task?.metabotId === filter.metabotId;
+                    })
+                    .slice(0, cap))
+            : store.listAllRuns(cap);
           return filtered.map((r) => {
             const task = tasksById.get(r.taskId);
             const bot = task?.metabotId != null ? botsById.get(task.metabotId) : undefined;

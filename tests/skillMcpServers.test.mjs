@@ -312,4 +312,9 @@ test('main.ts wires skill-declared MCP servers and secret-file header resolution
     /mergeMcpServerDefinitions\(userServers,\s*skillServers\)/,
     'user and skill MCP servers must merge with user precedence',
   );
+  assert.match(
+    mainSource,
+    /if \(!isCoworkMcpMountEnabled\(getMetabotStore\(\), metabotId\)\) return \[\];/,
+    'skill-declared MCP servers must respect the per-bot MCP opt-in',
+  );
 });

@@ -1055,6 +1055,27 @@ export class ScheduledTaskStore {
     }));
   }
 
+  /** Machine-wide run history scoped to one MetaBot's tasks (SQL-side filter). */
+  listAllRunsByMetabotId(
+    metabotId: number,
+    limit: number = 50,
+    offset: number = 0,
+  ): (ScheduledTaskRun & { taskName: string })[] {
+    const rows = this.getAll<RunRow & { task_name: string }>(
+      `SELECT r.*, t.name as task_name
+       FROM scheduled_task_runs r
+       INNER JOIN scheduled_tasks t ON r.task_id = t.id
+       WHERE t.metabot_id = ?
+       ORDER BY r.started_at DESC
+       LIMIT ? OFFSET ?`,
+      [metabotId, limit, offset],
+    );
+    return rows.map((row) => ({
+      ...this.rowToRun(row),
+      taskName: row.task_name ?? '',
+    }));
+  }
+
   countRuns(taskId: string): number {
     const row = this.getOne<{ 'COUNT(*)': number }>(
       'SELECT COUNT(*) FROM scheduled_task_runs WHERE task_id = ?',
