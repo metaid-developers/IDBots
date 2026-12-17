@@ -1,3 +1,5 @@
+import { isImeComposing } from '../../utils/ime';
+
 export interface CoworkSearchOccurrence {
   start: number;
   end: number;
@@ -59,9 +61,11 @@ export const getNextCoworkSearchIndex = (
 };
 
 export const isCoworkConversationSearchShortcut = (
-  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+    & Partial<Pick<KeyboardEvent, 'isComposing' | 'keyCode'>>,
 ): boolean => (
-  event.key.toLowerCase() === 'f'
+  !isImeComposing(event)
+  && event.key.toLowerCase() === 'f'
   && (event.metaKey || event.ctrlKey)
   && !event.altKey
   && !event.shiftKey

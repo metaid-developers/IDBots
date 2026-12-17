@@ -14,6 +14,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
+import { isImeComposing } from '../../utils/ime';
 import {
   applyCoworkConversationSearchHighlights,
   clearCoworkConversationSearchHighlights,
@@ -90,8 +91,7 @@ export const CoworkConversationSearchBar: React.FC<CoworkConversationSearchBarPr
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={(event) => {
-              const isComposing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-              if (event.key !== 'Enter' || !hasMatches || isComposing) return;
+              if (event.key !== 'Enter' || !hasMatches || isImeComposing(event.nativeEvent)) return;
               event.preventDefault();
               onNavigate(event.shiftKey ? 'previous' : 'next');
             }}
@@ -226,7 +226,7 @@ const CoworkConversationSearch = forwardRef<CoworkConversationSearchHandle, Cowo
         open();
         return;
       }
-      if (event.key === 'Escape' && isOpen && withinConversation) {
+      if (event.key === 'Escape' && isOpen && withinConversation && !isImeComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         close();
