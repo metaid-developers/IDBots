@@ -4,6 +4,7 @@ import { resolveCreatePinFeeRate } from './feeRateStore';
 import { resolveBroadcastTxResult } from '../libs/mvcSpend';
 import { recordMvcSpentOutpoints } from './mvcSpendSessionState';
 import type { MetabotStore } from '../metabotStore';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 /**
  * MRC-721 (pin-based MetaID NFT) service — the read/write layer behind the
@@ -1724,6 +1725,7 @@ export const MRC721_METALET_HOST = 'https://www.metalet.space';
  * transferMrc721Item's broadcastTx dep without re-deriving the contract.
  */
 export async function broadcastMvcTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const response = await fetch(`${MRC721_METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

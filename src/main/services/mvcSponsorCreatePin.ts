@@ -43,6 +43,7 @@ import {
 import { appendMetaidLog } from './metaidLog';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import { isPinRefGuardError } from '../libs/chainPinRefGuard';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { noteMeTrafficBillingLive, recordLocalTrafficSpend, sponsorBilledBy } from './trafficAccountService';
 import {
   isSponsorBroadcastFailureError,
@@ -528,6 +529,13 @@ export async function runMvcSponsorCreatePin(
       advisoryFeeEstimate,
     });
   }
+
+  // Isolated-data-dir chain-write gate: preSponsor opens a server-side sponsor
+  // order and reserves sponsor UTXOs / ME or traffic credits, and
+  // commitSponsor hands ABS a signed tx to broadcast. Fail closed before
+  // preSponsor so isolated runs never create orders or freeze balances; draft
+  // builds and preflight above stay available.
+  assertChainWriteAllowed();
 
   let pre: SponsorPreResult;
   try {

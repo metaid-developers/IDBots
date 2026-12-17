@@ -11,6 +11,7 @@ import {
   isBtcSpendableSats,
   isSafePlainBtcUtxo,
 } from '../services/btcSpendPolicy';
+import { assertChainWriteAllowed } from './runtimeDataPaths';
 
 const METALET_HOST = 'https://www.metalet.space';
 const MEMPOOL_HOST = 'https://mempool.space';
@@ -503,6 +504,7 @@ export async function fetchBtcTxHex(
 }
 
 export async function broadcastBtcTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const txId = await metaletV3Post<string>('/tx/broadcast', {
     chain: 'btc',
     rawTx,

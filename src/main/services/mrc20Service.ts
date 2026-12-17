@@ -15,6 +15,7 @@ import {
 } from './tokenTransferAdapters';
 import { fetchBtcTxHex, fetchBtcUtxos } from '../libs/btcApi';
 import { freshGetUrlAndInit } from './freshFetch';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -717,6 +718,7 @@ async function signTransferDefault(params: {
 }
 
 async function broadcastBtc(hex: string): Promise<string> {
+  assertChainWriteAllowed();
   return await postJson<string>(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     chain: 'btc',
     net: NET,

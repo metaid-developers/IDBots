@@ -16,6 +16,7 @@ import {
   type SpendableMvcUtxo,
   P2PKH_INPUT_SIZE,
 } from './mvcSpend';
+import { assertChainWriteAllowed } from './runtimeDataPaths';
 export {
   computeMvcTxidFromRawTx,
   ensureFreshMvcFundingCandidates,
@@ -112,6 +113,7 @@ async function fetchMVCUtxos(address: string): Promise<{ txid: string; outIndex:
 }
 
 async function broadcastTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const json = await fetchJsonWithRetry<{ code?: number; message?: string; data?: string }>(
     `${METALET_HOST}/wallet-api/v3/tx/broadcast`,
     {

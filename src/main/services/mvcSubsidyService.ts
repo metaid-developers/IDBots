@@ -26,6 +26,7 @@ import {
   type Net,
 } from '@metalet/utxo-wallet-service';
 import { buildIdbotsRequestHeaders } from '../libs/idbotsClientIdentity';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { getConfiguredTrafficApiBase } from './trafficAccountService';
 
 const DEFAULT_PATH = "m/44'/10001'/0'/0/0";
@@ -383,6 +384,12 @@ export async function requestMvcGasSubsidy(
       error: `MVC gas subsidy base URL is invalid: ${baseUrl || '(empty)'}`,
     };
   }
+
+  // Isolated-data-dir chain-write gate: gas subsidy requests trigger real
+  // on-chain faucet funding (address-init / address-reward). Fail closed
+  // before consulting memoized state or issuing network calls, and outside the
+  // try/catch so callers observe the refusal loudly.
+  assertChainWriteAllowed();
 
   const memoryKey = subsidyMemoryKey(baseUrl, mvcAddress);
   const remembered = alreadySubsidyByAddress.get(memoryKey);

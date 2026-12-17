@@ -14,6 +14,7 @@ import {
   resolveBroadcastTxResult,
   type SpendableMvcUtxo,
 } from './mvcSpend';
+import { assertChainWriteAllowed } from './runtimeDataPaths';
 export {
   ensureFreshMvcFundingCandidates,
   isRetryableMvcBroadcastError,
@@ -146,6 +147,7 @@ async function fetchMVCUtxos(address: string): Promise<Array<{ txid: string; out
 }
 
 async function broadcastTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const res = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

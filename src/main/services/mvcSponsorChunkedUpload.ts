@@ -28,6 +28,7 @@ import {
   type SponsorPaySource,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
@@ -321,6 +322,12 @@ export async function uploadMvcSponsorChunkedFile(
       });
     }
   }
+
+  // Isolated-data-dir chain-write gate: uploadMultipart streams up to 50 MiB
+  // to MetaFS storage immediately before chunkedUploadSponsor creates a sponsor
+  // order and broadcasts the chunks/index tx. Fail closed before any multipart
+  // upload begins; address/info preflight above stays available.
+  assertChainWriteAllowed();
 
   const uploadMultipart = input.uploadMultipart ?? uploadFileToMetaFsMultipart;
   const multipartResult = await uploadMultipart({

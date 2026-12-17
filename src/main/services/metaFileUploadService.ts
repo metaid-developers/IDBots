@@ -5,6 +5,7 @@ import path from 'path';
 import { app } from 'electron';
 import type { MetabotStore } from '../metabotStore';
 import { resolveElectronExecutablePath } from '../libs/runtimePaths';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { createPin, runMvcCreatePinWithInsufficientFundsRescue } from './metaidCore';
 import { isMvcSubsidyGranted, requestMvcGasSubsidy } from './mvcSubsidyService';
 import { getRate as getGlobalFeeRate } from './feeRateStore';
@@ -434,6 +435,11 @@ export async function uploadMetaFile(
     feeAssist?: MvcSponsorFeeAssistMetadata,
     preUploadedStorageKey?: string,
   ): Promise<Record<string, unknown>> => {
+    // Isolated-data-dir chain-write gate: self-paid chunked upload streams up to
+    // 50 MiB to MetaFS multipart storage (when uploading from a Buffer) before
+    // spawning uploadLargeFileWorker, so fail closed before any network upload.
+    assertChainWriteAllowed();
+
     let storageKey = preUploadedStorageKey;
     if (!storageKey && useData && dataBuffer) {
       const multipart = await uploadFileToMetaFsMultipart({

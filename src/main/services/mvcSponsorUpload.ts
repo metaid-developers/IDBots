@@ -50,6 +50,7 @@ import {
   type SponsorPaySource,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
@@ -633,6 +634,13 @@ export async function uploadMvcSponsorDirectFile(
     });
   }
 
+  // Isolated-data-dir chain-write gate: preSponsor opens a server-side sponsor
+  // order and reserves sponsor UTXOs / ME or traffic credits, and
+  // commitSponsor hands ABS a signed tx to broadcast. Fail closed before
+  // preSponsor so isolated runs never create orders or freeze balances; draft
+  // builds and preflight above stay available.
+  assertChainWriteAllowed();
+
   let pre: {
     preparedTxHex: string;
     orderId: string;
@@ -727,6 +735,7 @@ export async function uploadMvcSponsorDirectFile(
     meAmountMilli?: number;
     raw: Record<string, unknown>;
   };
+
   try {
     commit = await sponsorClient.commitSponsor({
       orderId: pre.orderId,

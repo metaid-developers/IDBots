@@ -2,6 +2,7 @@ import fs from 'fs';
 import { TxComposer, mvc } from 'meta-contract';
 import { getMvcWallet, parseAddressIndexFromPath } from '../services/metabotWalletService';
 import { getUtxoOutpointKey } from './mvcSpend';
+import { assertChainWriteAllowed } from './runtimeDataPaths';
 import {
   CHUNKED_UPLOAD_CHUNK_SIZE_BYTES,
   estimateChunkedUploadFundingSats,
@@ -349,6 +350,12 @@ async function main(): Promise<void> {
     estimatedFundingSats,
     spendableUtxos: preflightUtxos.length,
   });
+
+  // Isolated-data-dir chain-write gate: uploadToMultipartStorage streams up
+  // to 50 MiB to MetaFS storage immediately before /files/chunked-upload hands
+  // ABS signed txs with isBroadcast: true. Fail closed before any upload begins
+  // while leaving limits/funding preflight above intact.
+  assertChainWriteAllowed();
 
   const storageKey = preUploadedStorageKey || await uploadToMultipartStorage(
     uploaderBaseUrl,

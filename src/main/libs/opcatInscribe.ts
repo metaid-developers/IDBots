@@ -5,6 +5,8 @@
  * (spentDataHash / hashSpentDataHashes fields), so transaction building and signing
  * use @opcat-labs/scrypt-ts-opcat instead of standard bitcoinjs-lib.
  */
+import { assertChainWriteAllowed } from './runtimeDataPaths';
+
 
 type AnyOpcat = any;
 
@@ -64,6 +66,7 @@ async function computeOpcatTxId(rawTx: string): Promise<string> {
 }
 
 async function opcatBroadcastTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const response = await fetch(`${OPCAT_WALLET_API}/v5/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

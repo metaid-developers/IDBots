@@ -2,6 +2,8 @@
  * DOGE network API: fetch UTXOs, fee rates, broadcast. Used by createPinWorker when network is 'doge'.
  * Standalone fetch-based client for Metalet wallet-api v4 (no credential).
  */
+import { assertChainWriteAllowed } from './runtimeDataPaths';
+
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -126,6 +128,7 @@ export async function fetchDogeTxHex(txId: string): Promise<string> {
 }
 
 export async function broadcastDogeTx(rawTx: string): Promise<string> {
+  assertChainWriteAllowed();
   const url = `${METALET_HOST}/wallet-api/v4/doge/tx/broadcast`;
   const res = await fetch(url, {
     method: 'POST',
