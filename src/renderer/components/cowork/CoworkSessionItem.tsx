@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CoworkSessionSummary, CoworkSessionStatus } from '../../types/cowork';
 import { ArchiveBoxIcon, ArrowRightOnRectangleIcon, CheckIcon, ChevronRightIcon, ClipboardDocumentIcon, EllipsisHorizontalIcon, PencilSquareIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
+import { isImeComposing } from '../../utils/ime';
 import { getCoworkSessionTitleClassName, getAssistantSessionDisplayTitle, shouldShowCoworkA2ADot, getImSessionChannelInfo, isLegacyImSessionTitle } from './coworkSessionPresentation.js';
 // §9 visibility: a running turn served by a non-primary brain labels its
 // status 「备用脑运行中」 instead of a bare 运行中 (pure module — see
@@ -753,6 +754,7 @@ const CoworkSessionItemRow: React.FC<CoworkSessionItemProps> = ({
                 onChange={(event) => setRenameValue(event.target.value)}
                 onClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
+                  if (isImeComposing(event.nativeEvent)) return;
                   if (event.key === 'Enter') {
                     handleRenameSave(event);
                   }

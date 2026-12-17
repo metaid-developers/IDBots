@@ -12,6 +12,7 @@ import {
 } from '../src/renderer/components/cowork/coworkConversationSearchUtils';
 import { CoworkConversationSearchBar } from '../src/renderer/components/cowork/CoworkConversationSearch';
 import { i18nService } from '../src/renderer/services/i18n';
+import { isImeComposing } from '../src/renderer/utils/ime';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sessionDetailSource = fs.readFileSync(
@@ -124,12 +125,26 @@ test('session detail wires a local-only search trigger before the folder action 
 
 test('search controller supports keyboard navigation and non-mutating CSS highlights', () => {
   assert.match(searchControllerSource, /event\.shiftKey \? 'previous' : 'next'/);
-  assert.match(searchControllerSource, /event\.nativeEvent\.isComposing/);
+  assert.match(searchControllerSource, /isImeComposing\(event\.nativeEvent\)/);
+  assert.match(searchControllerSource, /event\.key === 'Escape'.*?!isImeComposing\(event\)/);
   assert.match(searchControllerSource, /inputRef\.current\?\.select\(\)/);
-  assert.match(searchControllerSource, /event\.key === 'Escape'/);
   assert.match(searchControllerSource, /loadEarlierMessages\(\)/);
   assert.match(searchControllerSource, /findCoworkConversationSearchMatches/);
   assert.match(searchControllerSource, /scrollCoworkSearchMatchIntoView/);
   assert.match(stylesheetSource, /::highlight\(cowork-conversation-search\)/);
   assert.match(stylesheetSource, /::highlight\(cowork-conversation-search-active\)/);
+});
+
+test('IME candidate selection takes priority over conversation search shortcuts', () => {
+  for (const state of [{ isComposing: true }, { keyCode: 229 }]) {
+    const event = shortcut({ ctrlKey: true, ...state });
+    assert.equal(isCoworkConversationSearchShortcut(event), false);
+  }
+});
+
+test('Enter and Escape stay with the IME until composition finishes', () => {
+  assert.equal(isImeComposing({ isComposing: true, keyCode: 0 }), true);
+  assert.equal(isImeComposing({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isImeComposing({ isComposing: false, keyCode: 13 }), false);
+  assert.equal(isImeComposing({ isComposing: false, keyCode: 27 }), false);
 });
