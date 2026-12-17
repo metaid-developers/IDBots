@@ -411,6 +411,38 @@ test('resolveNftCardHeal passes the healed imgUrl through verbatim and caches pe
   }
 });
 
+test('resolveNftCardHeal keeps contract-liveness cache separate from the static heal cache', async () => {
+  let calls: Array<Record<string, unknown>> = [];
+  const stub = async (input: Record<string, unknown>) => {
+    calls = [...calls, input];
+    if (input.checkContractListing) return { success: true, result: { contractStatus: 'sold' } };
+    return { success: true, result: { imgUrl: 'https://metalet.space/metafile/compress/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png' } };
+  };
+  globalThis.window = { electron: { idbots: { healNftCard: stub } } } as never;
+  try {
+    const pinId = `${'aa'.repeat(32)}i0`;
+    const staticCard = { format: 'mrc721' as const, pinId };
+    const staticHealed = await resolveNftCardHeal(staticCard as never);
+    assert.ok(staticHealed?.imgUrl, 'static heal fills the artwork');
+
+    const liveCard = {
+      format: 'mrc721' as const,
+      pinId,
+      contractListing: { listingOutpoint: `${'ab'.repeat(32)}:0`, status: 'active' },
+    };
+    const liveHealed = await resolveNftCardHeal(liveCard as never);
+    assert.equal(calls.length, 2, 'liveness lookup must not be served by the static cache entry');
+    assert.equal(calls[1].checkContractListing, true);
+    assert.equal(liveHealed?.contractStatus, 'sold');
+
+    const liveAgain = await resolveNftCardHeal(liveCard as never);
+    assert.equal(calls.length, 2, 'the live result is cached under its own key');
+    assert.equal(liveAgain?.contractStatus, 'sold');
+  } finally {
+    delete (globalThis as Record<string, unknown>).window;
+  }
+});
+
 test('resolveNftCardHeal degrades to null with no bridge and never throws on IPC failure', async () => {
   // No window at all (SSR).
   assert.equal(await resolveNftCardHeal({ format: 'mrc721', pinId: `ff`.repeat(32) + 'i1' } as never), null);
