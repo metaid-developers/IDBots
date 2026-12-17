@@ -86,11 +86,11 @@ export const initialMonthView = (
   sessions: ReadonlyArray<{ updatedAt: number }>,
   nowMs: number = Date.now(),
 ): PanelHistoryMonthView => {
-  let newest = nowMs;
-  for (const session of sessions) {
-    if (session.updatedAt > newest) newest = session.updatedAt;
+  let newest = -Infinity;
+  for (const { updatedAt } of sessions) {
+    if (updatedAt > newest && Number.isFinite(new Date(updatedAt).getTime())) newest = updatedAt;
   }
-  const date = new Date(newest);
+  const date = new Date(newest === -Infinity ? nowMs : newest);
   return { year: date.getFullYear(), month: date.getMonth() };
 };
 
@@ -106,7 +106,8 @@ export const yearOptions = (
 ): number[] => {
   const years = new Set<number>([view.year, new Date(nowMs).getFullYear()]);
   for (const session of sessions) {
-    years.add(new Date(session.updatedAt).getFullYear());
+    const year = new Date(session.updatedAt).getFullYear();
+    if (Number.isFinite(year)) years.add(year);
   }
   return [...years].sort((a, b) => b - a);
 };
