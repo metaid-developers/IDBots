@@ -92,6 +92,16 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * A subsidy request that reports `status: 'already'` means the address was
+ * already initialized/rewarded on-chain — it holds gas, so every state
+ * transition that needs funding must treat it exactly like a fresh grant.
+ * `success` alone stays false for backwards-compatible callers.
+ */
+function isSubsidyFunded(subsidy: UserSubsidyResult): boolean {
+  return subsidy.success === true || subsidy.status === 'already';
+}
+
 async function requestSubsidySafe(
   requestSubsidy: (options: { mvcAddress: string; mnemonic?: string; path?: string }) => Promise<UserSubsidyResult>,
   mvcAddress: string,
@@ -377,7 +387,8 @@ export async function createUserIdentity(
     wallet.path,
   );
 
-  const subsidyState: UserSubsidyState = subsidy.success ? 'claimed' : 'failed';
+  const subsidyFunded = isSubsidyFunded(subsidy);
+  const subsidyState: UserSubsidyState = subsidyFunded ? 'claimed' : 'failed';
   const identity = userStore.insert({
     mnemonic: wallet.mnemonic,
     path: wallet.path,
@@ -392,12 +403,12 @@ export async function createUserIdentity(
     name,
     avatar,
     subsidy_state: subsidyState,
-    subsidy_error: subsidy.success ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
-    sync_state: subsidy.success ? 'pending' : 'failed',
-    sync_error: subsidy.success ? null : 'MVC subsidy must be claimed before syncing to chain.',
+    subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
+    sync_state: subsidyFunded ? 'pending' : 'failed',
+    sync_error: subsidyFunded ? null : 'MVC subsidy must be claimed before syncing to chain.',
   });
 
-  if (!subsidy.success) {
+  if (!subsidyFunded) {
     return {
       success: true,
       identity,
@@ -496,7 +507,8 @@ export async function importUserIdentity(
     mnemonic,
     path,
   );
-  const subsidyState: UserSubsidyState = subsidy.success ? 'claimed' : 'failed';
+  const subsidyFunded = isSubsidyFunded(subsidy);
+  const subsidyState: UserSubsidyState = subsidyFunded ? 'claimed' : 'failed';
 
   const identity = userStore.insert({
     mnemonic,
@@ -515,15 +527,15 @@ export async function importUserIdentity(
     nft_avatar_pin_id: profile?.nftAvatarPinId ?? null,
     nft_avatar_synced_reference: profile?.nftAvatarReference ?? '',
     subsidy_state: subsidyState,
-    subsidy_error: subsidy.success ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
-    sync_state: subsidy.success ? 'pending' : 'failed',
-    sync_error: subsidy.success ? null : 'MVC subsidy must be claimed before syncing to chain.',
+    subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
+    sync_state: subsidyFunded ? 'pending' : 'failed',
+    sync_error: subsidyFunded ? null : 'MVC subsidy must be claimed before syncing to chain.',
   });
 
   // Only sync when the subsidy is available; a chain import with a full
   // on-chain profile needs no pins anyway.
   const needsWrites = buildUserInfoSyncSteps(identity, { includeProfileSteps: false }).length > 0;
-  if (!subsidy.success && needsWrites) {
+  if (!subsidyFunded && needsWrites) {
     return { success: true, identity, subsidy, profileSource };
   }
 
@@ -556,11 +568,12 @@ export async function retryUserIdentitySubsidy(
     identity.mnemonic,
     identity.path,
   );
+  const subsidyFunded = isSubsidyFunded(subsidy);
   const updated = userStore.update({
-    subsidy_state: subsidy.success ? 'claimed' : 'failed',
-    subsidy_error: subsidy.success ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
-    sync_state: subsidy.success ? 'pending' : 'failed',
-    sync_error: subsidy.success
+    subsidy_state: subsidyFunded ? 'claimed' : 'failed',
+    subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
+    sync_state: subsidyFunded ? 'pending' : 'failed',
+    sync_error: subsidyFunded
       ? null
       : 'MVC subsidy must be claimed before syncing to chain.',
   });
@@ -584,11 +597,12 @@ async function claimUserIdentitySubsidy(
     identity.mnemonic,
     identity.path,
   );
+  const subsidyFunded = isSubsidyFunded(subsidy);
   userStore.update({
-    subsidy_state: subsidy.success ? 'claimed' : 'failed',
-    subsidy_error: subsidy.success ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
-    sync_state: subsidy.success ? 'pending' : 'failed',
-    sync_error: subsidy.success
+    subsidy_state: subsidyFunded ? 'claimed' : 'failed',
+    subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
+    sync_state: subsidyFunded ? 'pending' : 'failed',
+    sync_error: subsidyFunded
       ? null
       : 'MVC subsidy must be claimed before syncing to chain.',
   });
@@ -612,7 +626,7 @@ export async function resumeUserIdentitySetup(
   let subsidy: UserSubsidyResult | undefined;
   if (identity.subsidy_state !== 'claimed') {
     subsidy = await claimUserIdentitySubsidy(userStore, identity, deps);
-    if (!subsidy.success) {
+    if (!isSubsidyFunded(subsidy)) {
       return {
         success: true,
         identity: userStore.get() ?? identity,
@@ -700,7 +714,7 @@ export async function updateUserIdentityName(
   // chat-key pin for the same funding UTXO.
   if (identity.subsidy_state === 'pending') {
     const subsidy = await claimUserIdentitySubsidy(userStore, identity, deps);
-    if (!subsidy.success) {
+    if (!isSubsidyFunded(subsidy)) {
       return { success: false, error: 'SUBSIDY_NOT_CLAIMED' };
     }
     await (deps.sleep ?? defaultSleep)(USER_PIN_STEP_INTERVAL_MS);
@@ -803,7 +817,7 @@ export async function updateUserIdentityAvatar(
     }
     if (identity.subsidy_state === 'pending') {
       const subsidy = await claimUserIdentitySubsidy(userStore, identity, deps);
-      if (!subsidy.success) return { success: false, error: 'SUBSIDY_NOT_CLAIMED' };
+      if (!isSubsidyFunded(subsidy)) return { success: false, error: 'SUBSIDY_NOT_CLAIMED' };
     }
   }
 

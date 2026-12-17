@@ -182,6 +182,33 @@ test('importUserIdentity without on-chain profile imports with empty name, publi
   store.close();
 });
 
+test('importUserIdentity treats an already-claimed subsidy as funded and still syncs pins', async () => {
+  const { store, userStore } = await makeStores();
+  const pinMock = makePinMock();
+  const result = await importUserIdentity(
+    userStore,
+    { mnemonic: TEST_MNEMONIC },
+    {
+      ...baseDeps(pinMock),
+      // The faucet answers HTTP 200 {code:1,"address already init"} for any
+      // address that claimed the gas subsidy before (identity restore path).
+      requestSubsidy: async () => ({
+        success: false,
+        status: 'already',
+        error: 'address-init already: address already init',
+      }),
+      fetchProfile: async () => { throw new Error('CHAIN_INFO_EMPTY'); },
+    },
+  );
+
+  assert.equal(result.success, true);
+  const saved = userStore.get();
+  assert.equal(saved.subsidy_state, 'claimed');
+  assert.equal(saved.subsidy_error, null);
+  assert.deepEqual(pinMock.calls.map((c) => c.metaidData.path), ['/info/chatpubkey']);
+  store.close();
+});
+
 test('importUserIdentity accepts a valid 24-word mnemonic (Metalet-compatible)', async () => {
   const { store, userStore } = await makeStores();
   const wallet24 = await createMetaBotWallet({ mnemonic: TEST_MNEMONIC_24 });

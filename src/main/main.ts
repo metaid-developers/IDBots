@@ -13670,6 +13670,10 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
   const session = coworkStoreInst.getSessionWithoutMessages(sessionId);
   if (!session) throw new Error('A2A session not found');
   if (session.sessionType !== 'a2a') throw new Error('Only A2A sessions support guided dialogue');
+  // Metadata comes from the cheap row read above, but the restart prompt needs
+  // the recent visible transcript: bound it to the latest page instead of
+  // loading a long A2A session's full history on the main thread.
+  const recentGuidanceMessages = coworkStoreInst.getSessionMessagesPage(sessionId, { limit: 60 }).messages;
   if (typeof session.metabotId !== 'number') throw new Error('A2A session has no local MetaBot id');
 
   const sourceContext = coworkStoreInst.getConversationSourceContextBySession(sessionId);
@@ -13789,7 +13793,7 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
       localName: metabot.name || session.metabotName || 'Local Bot',
       peerName: session.peerName || 'Remote Bot',
       guidance,
-      messages: session.messages,
+      messages: recentGuidanceMessages,
       llmId: metabot.llm_id ?? undefined,
       chatSkills: chatSkillsRouting,
       isSessionActive: getCoworkRunner().isSessionActive(sessionId),

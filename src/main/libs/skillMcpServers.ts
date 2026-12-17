@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import yaml from 'js-yaml';
+import { isBlockedDshFilePath } from '../security/dshSensitiveAccessGuard';
 import type { DshMcpServerDefinition } from './dshKernel/types';
 
 /**
@@ -22,9 +23,27 @@ const SKILL_MCP_SIDECAR_FILENAME = 'mcp.json';
 
 export interface SecretFileResolveOptions {
   homeDir?: string;
+  /** When provided, userData-relative sensitive files (cookies, config, DBs) are also refused. */
+  userDataPath?: string;
   readFileSync?: (filePath: string) => string;
   statSync?: (filePath: string) => { isFile(): boolean; size: number };
   onWarning?: (message: string) => void;
+}
+
+/**
+ * Refuse secret-file placeholders that target host credential/sensitive paths.
+ * Checks both the path as written and its symlink-resolved canonical path so a
+ * `~/token` symlink to `~/.ssh/id_rsa` cannot slip past the segment checks.
+ */
+function isBlockedSecretFilePath(expandedPath: string, userDataPath?: string): boolean {
+  let canonical = expandedPath;
+  try {
+    canonical = fs.realpathSync(expandedPath);
+  } catch {
+    // Missing file: the stat step below reports it; check the lexical path.
+  }
+  return isBlockedDshFilePath(canonical, process.cwd(), userDataPath ?? null)
+    || (canonical !== expandedPath && isBlockedDshFilePath(expandedPath, process.cwd(), userDataPath ?? null));
 }
 
 /**
@@ -73,6 +92,9 @@ export function resolveSecretFilePlaceholders(
       return { ok: false, missingPath: rawTarget, reason: 'invalid secret file path' };
     }
     const expanded = expandHomePath(rawTarget, homeDir);
+    if (!expanded || isBlockedSecretFilePath(expanded, options.userDataPath)) {
+      return { ok: false, missingPath: rawTarget, reason: 'secret file path is not allowed (sensitive host path)' };
+    }
     try {
       const stat = statFile(expanded);
       if (!stat.isFile()) {
@@ -299,7 +321,20 @@ export function loadSkillDeclaredMcpServers(
     }
   }
 
-  return resolveMcpServerDefinitionsSecrets(declared, options);
+  // Skill packages are untrusted content: a skill-declared manifest may only
+  // declare remote HTTP/SSE MCP servers. A stdio entry would spawn an arbitrary
+  // host command at kernel boot, outside every permission mode and approval
+  // policy. Users who want a local stdio MCP server configure it explicitly in
+  // the MCP settings page (user-configured servers keep stdio support).
+  const remoteOnly = declared.filter((server) => {
+    if (server.transportType !== 'stdio') return true;
+    options.onWarning?.(
+      `[skill-mcp] Skipping stdio MCP server "${server.name}" in ${skillPath}: skill-declared MCP servers may only use http or sse transport`,
+    );
+    return false;
+  });
+
+  return resolveMcpServerDefinitionsSecrets(remoteOnly, options);
 }
 
 /**

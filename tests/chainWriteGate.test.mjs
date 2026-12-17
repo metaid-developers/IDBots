@@ -65,6 +65,9 @@ const EXPECTED_GATE_IMPORTER_FILES = [
   // Subsidy faucet & buffer-based chunked multipart preflight exits.
   'services/mvcSubsidyService.ts',
   'services/metaFileUploadService.ts',
+  // Sign-only exit: the WO-06A local sign-inputs RPC returns broadcastable
+  // signatures without POSTing itself, so it passes the gate too.
+  'services/mvcInputSigner.ts',
 ]
 
 /** ABS-mediated and faucet exits (no /tx/broadcast string to enumerate from). */
@@ -342,6 +345,25 @@ test('read path stays available under isolation (utxo fetch is not gated)', asyn
     assert.equal(stub.calls.length, 1, 'read request must still fire under isolation')
   } finally {
     stub.restore()
+  }
+})
+
+test('mvcInputSigner.signMetabotMvcInputs refuses under isolation (sign-inputs RPC signing exit)', async () => {
+  const mvcInputSigner = await import('../dist-electron/main/services/mvcInputSigner.js')
+  const untouchedStore = {
+    getMetabotWalletByMetabotId() {
+      throw new Error('store must not be touched when the gate refuses')
+    },
+  }
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(
+        () => mvcInputSigner.signMetabotMvcInputs(untouchedStore, { metabotId: 1, signRequests: [] }),
+        /IDBOTS_ALLOW_CHAIN_WRITES/,
+      )
+    })
+  } finally {
+    // withEnv restores env
   }
 })
 

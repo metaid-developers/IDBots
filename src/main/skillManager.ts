@@ -782,6 +782,15 @@ const isWebSearchSkillBroken = (skillRoot: string): boolean => {
   return false;
 };
 
+/** userData path for the skill-MCP sensitive-file guard; tolerant of test harnesses without an Electron app. */
+function safeSkillMcpUserDataPath(): string | undefined {
+  try {
+    return app.getPath('userData');
+  } catch {
+    return undefined;
+  }
+}
+
 export class SkillManager {
   private watchers: fs.FSWatcher[] = [];
   private notifyTimer: NodeJS.Timeout | null = null;
@@ -1657,7 +1666,9 @@ export class SkillManager {
     } catch {
       return null;
     }
-    const mountedMcpHint = buildSkillMountedMcpHint(loadSkillDeclaredMcpServers(match.skillPath));
+    const mountedMcpHint = buildSkillMountedMcpHint(loadSkillDeclaredMcpServers(match.skillPath, {
+      userDataPath: safeSkillMcpUserDataPath(),
+    }));
     return {
       id: match.id,
       name: match.name,
@@ -1678,6 +1689,7 @@ export class SkillManager {
     let collected: DshMcpServerDefinition[] = [];
     for (const skill of visibleSkills) {
       const declared = loadSkillDeclaredMcpServers(skill.skillPath, {
+        userDataPath: safeSkillMcpUserDataPath(),
         onWarning: (message) => console.warn(message),
       });
       if (declared.length > 0) {
