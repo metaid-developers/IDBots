@@ -351,6 +351,12 @@ async function main(): Promise<void> {
     spendableUtxos: preflightUtxos.length,
   });
 
+  // Isolated-data-dir chain-write gate: uploadToMultipartStorage streams up
+  // to 50 MiB to MetaFS storage immediately before /files/chunked-upload hands
+  // ABS signed txs with isBroadcast: true. Fail closed before any upload begins
+  // while leaving limits/funding preflight above intact.
+  assertChainWriteAllowed();
+
   const storageKey = preUploadedStorageKey || await uploadToMultipartStorage(
     uploaderBaseUrl,
     fileBuffer as Buffer,
@@ -438,12 +444,6 @@ async function main(): Promise<void> {
         address,
         privateKey: merge.privateKey,
       });
-
-      // Isolated-data-dir chain-write gate (2026-12-16 review): this POST
-      // carries the signed pre-txs and mergeTxHex with isBroadcast: true —
-      // ABS broadcasts them, a real chain write outside the leaf broadcast
-      // helpers. Fail closed before anything is submitted.
-      assertChainWriteAllowed();
 
       logStep('Submitting chunked upload to MetaFS');
       const uploadResult = await readJson<ChunkedUploadData>(`${uploaderBaseUrl}/api/v1/files/chunked-upload`, {

@@ -323,6 +323,12 @@ export async function uploadMvcSponsorChunkedFile(
     }
   }
 
+  // Isolated-data-dir chain-write gate: uploadMultipart streams up to 50 MiB
+  // to MetaFS storage immediately before chunkedUploadSponsor creates a sponsor
+  // order and broadcasts the chunks/index tx. Fail closed before any multipart
+  // upload begins; address/info preflight above stays available.
+  assertChainWriteAllowed();
+
   const uploadMultipart = input.uploadMultipart ?? uploadFileToMetaFsMultipart;
   const multipartResult = await uploadMultipart({
     filePath: input.filePath,
@@ -399,14 +405,6 @@ export async function uploadMvcSponsorChunkedFile(
   let commitMeAmountMilli: number | undefined;
   let commitChunkTxIds: string[] = [];
   let commitRecovered = false;
-
-  // Isolated-data-dir chain-write gate (2026-12-16 review): this sponsor
-  // commit hands ABS a signed transaction that ABS broadcasts — a real chain
-  // write that never passes through a leaf broadcast helper, which is exactly
-  // the gap a leaf-level gate enumeration could not see. Fail closed before the
-  // order is committed; the draft/signing steps above stay available for
-  // preflight.
-  assertChainWriteAllowed();
 
   try {
     const res = await sponsorClient.chunkedUploadSponsor({

@@ -634,6 +634,13 @@ export async function uploadMvcSponsorDirectFile(
     });
   }
 
+  // Isolated-data-dir chain-write gate: preSponsor opens a server-side sponsor
+  // order and reserves sponsor UTXOs / ME or traffic credits, and
+  // commitSponsor hands ABS a signed tx to broadcast. Fail closed before
+  // preSponsor so isolated runs never create orders or freeze balances; draft
+  // builds and preflight above stay available.
+  assertChainWriteAllowed();
+
   let pre: {
     preparedTxHex: string;
     orderId: string;
@@ -728,13 +735,6 @@ export async function uploadMvcSponsorDirectFile(
     meAmountMilli?: number;
     raw: Record<string, unknown>;
   };
-  // Isolated-data-dir chain-write gate (2026-12-16 review): this sponsor
-  // commit hands ABS a signed transaction that ABS broadcasts — a real chain
-  // write that never passes through a leaf broadcast helper, which is exactly
-  // the gap a leaf-level gate enumeration could not see. Fail closed before the
-  // order is committed; the draft/signing steps above stay available for
-  // preflight.
-  assertChainWriteAllowed();
 
   try {
     commit = await sponsorClient.commitSponsor({

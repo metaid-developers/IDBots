@@ -23,7 +23,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import Module, { createRequire } from 'node:module'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const SRC_MAIN = path.join(ROOT, 'src', 'main')
@@ -52,22 +54,27 @@ const EXPECTED_BROADCAST_EXIT_FILES = [
 const EXPECTED_GATE_IMPORTER_FILES = [
   ...EXPECTED_BROADCAST_EXIT_FILES,
   'services/metaidCore.ts',
-  // 2026-12-16 review gap: ABS-mediated broadcast exits — the sponsor commit
-  // and the chunked-upload workers hand ABS signed transactions that ABS
-  // broadcasts, so they are real chain writes without touching a
+  // 2026-12-16 review gap: ABS-mediated broadcast exits — the sponsor pre/commit
+  // and the chunked-upload workers hand ABS signed transactions or reserve
+  // sponsor orders/balances, so they are real chain writes without touching a
   // /tx/broadcast helper.
   'services/mvcSponsorCreatePin.ts',
   'services/mvcSponsorUpload.ts',
   'services/mvcSponsorChunkedUpload.ts',
   'libs/uploadLargeFileWorker.ts',
+  // Subsidy faucet & buffer-based chunked multipart preflight exits.
+  'services/mvcSubsidyService.ts',
+  'services/metaFileUploadService.ts',
 ]
 
-/** ABS-mediated broadcast exits (no /tx/broadcast string to enumerate from). */
+/** ABS-mediated and faucet exits (no /tx/broadcast string to enumerate from). */
 const EXPECTED_ABS_BROADCAST_EXIT_FILES = [
   'services/mvcSponsorCreatePin.ts',
   'services/mvcSponsorUpload.ts',
   'services/mvcSponsorChunkedUpload.ts',
   'libs/uploadLargeFileWorker.ts',
+  'services/mvcSubsidyService.ts',
+  'services/metaFileUploadService.ts',
 ]
 
 // ---- helpers --------------------------------------------------------------
@@ -370,4 +377,301 @@ test('spawnCreatePinWorker refuses before any worker spawns under isolation', as
       /IDBOTS_ALLOW_CHAIN_WRITES/,
     )
   })
+})
+
+test('serverMode re-exports SERVER_MODE_ENV from runtimeDataPaths (single source of truth)', async () => {
+  const serverMode = await import('../dist-electron/main/server/serverMode.js')
+  assert.equal(serverMode.SERVER_MODE_ENV, gate.SERVER_MODE_ENV)
+})
+
+test('mvcSubsidyService.requestMvcGasSubsidy refuses under isolation without touching fetch and allows opt-in', async () => {
+  const subsidy = await import('../dist-electron/main/services/mvcSubsidyService.js')
+  subsidy.__resetMvcSubsidyStateForTests()
+  const stub = stubFetch(async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => ({ code: 0, message: 'success' }),
+  }))
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(
+        () =>
+          subsidy.requestMvcGasSubsidy({
+            mvcAddress: '1FmTLvrtmnrYhoyx6Rn6MtvoKWepX2UG8W',
+            baseUrl: 'https://subsidy.test/assist-open-api',
+          }),
+        /IDBOTS_ALLOW_CHAIN_WRITES/,
+      )
+    })
+    assert.equal(stub.calls.length, 0, 'refused subsidy must not hit address-init/reward')
+
+    await withEnv(
+      { IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test', IDBOTS_ALLOW_CHAIN_WRITES: '1' },
+      async () => {
+        const res = await subsidy.requestMvcGasSubsidy({
+          mvcAddress: '1FmTLvrtmnrYhoyx6Rn6MtvoKWepX2UG8W',
+          baseUrl: 'https://subsidy.test/assist-open-api',
+        })
+        assert.equal(res.status, 'granted')
+      },
+    )
+    assert.equal(stub.calls.length, 1)
+  } finally {
+    stub.restore()
+    subsidy.__resetMvcSubsidyStateForTests()
+  }
+})
+
+test('mvcSponsorCreatePin refuses before preSponsor under isolation (no locked sponsor order)', async () => {
+  const { runMvcSponsorCreatePin } = await import('../dist-electron/main/services/mvcSponsorCreatePin.js')
+  const { resetSponsorCircuitBreakerForTests } = await import('../dist-electron/main/services/mvcSponsorCircuitBreaker.js')
+  const mvcAddress = '1K9eUW4vED3qfWmr4Fcre64sU7D38QM1tX'
+  const calls = []
+  const fetchImpl = async (url) => {
+    const rawUrl = String(url)
+    calls.push(rawUrl)
+    if (rawUrl.includes('/v2/assist/gas/address/info')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: 0,
+          data: { exists: true, balance: 5000, grantedAmount: 5000, reservedAmount: 0, spentAmount: 0, availableAmount: 5000, status: 'active' },
+        }),
+      }
+    }
+    if (rawUrl.includes('/v2/assist/gas/mvc/challenge')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ code: 0, data: { challengeId: 'challenge-1', message: 'sign me' } }),
+      }
+    }
+    throw new Error(`Unexpected sponsor endpoint under isolation: ${rawUrl}`)
+  }
+
+  resetSponsorCircuitBreakerForTests()
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(
+        () =>
+          runMvcSponsorCreatePin(
+            {
+              metabotId: 1,
+              mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+              walletPath: "m/44'/10001'/0'/0/0",
+              mvcAddress,
+              feeRate: 1,
+              fallbackPolicy: 'selfpay',
+              baseUrl: 'https://sponsor.test',
+              fetchImpl,
+            },
+            {
+              runDraftWorker: async () => ({
+                txids: [],
+                pinId: '',
+                totalCost: 0,
+                spentOutpoints: [],
+                changeUtxo: null,
+                draft: {
+                  unsignedTxHex: '01000000',
+                  userInputs: [{ txId: '11'.repeat(32), outputIndex: 0, satoshis: 50000, address: mvcAddress }],
+                  estimatedTxSize: 200,
+                  changeOutput: null,
+                },
+              }),
+              runBroadcastWorker: async () => {
+                throw new Error('self-paid broadcast must not run on gated preSponsor refusal')
+              },
+              recordSpentOutpoints: () => {},
+              replacePendingFundingUtxos: () => {},
+            },
+          ),
+        /IDBOTS_ALLOW_CHAIN_WRITES/,
+      )
+    })
+    assert.equal(calls.some((u) => u.includes('/pre') || u.includes('/commit')), false)
+  } finally {
+    resetSponsorCircuitBreakerForTests()
+  }
+})
+
+test('mvcSponsorUpload refuses before preSponsor under isolation (no locked sponsor order)', async () => {
+  const { uploadMvcSponsorDirectFile } = await import('../dist-electron/main/services/mvcSponsorUpload.js')
+  const { resetSponsorCircuitBreakerForTests } = await import('../dist-electron/main/services/mvcSponsorCircuitBreaker.js')
+  const mvcAddress = '1K9eUW4vED3qfWmr4Fcre64sU7D38QM1tX'
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-sponsor-upload-'))
+  const filePath = path.join(tempDir, 'probe.bin')
+  fs.writeFileSync(filePath, 'test-file-bytes')
+  const calls = []
+  const fetchImpl = async (url) => {
+    const rawUrl = String(url)
+    calls.push(rawUrl)
+    if (rawUrl.includes('/v2/assist/gas/address/info')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: 0,
+          data: { exists: true, balance: 5000, grantedAmount: 5000, reservedAmount: 0, spentAmount: 0, availableAmount: 5000, status: 'active' },
+        }),
+      }
+    }
+    if (rawUrl.includes('/v2/assist/gas/mvc/challenge')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ code: 0, data: { challengeId: 'challenge-1', message: 'sign me' } }),
+      }
+    }
+    throw new Error(`Unexpected sponsor endpoint under isolation: ${rawUrl}`)
+  }
+
+  resetSponsorCircuitBreakerForTests()
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(
+        () =>
+          uploadMvcSponsorDirectFile({
+            filePath,
+            fileName: 'probe.bin',
+            contentType: 'application/octet-stream;binary',
+            bytes: 15,
+            extension: '.bin',
+            mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+            walletPath: "m/44'/10001'/0'/0/0",
+            mvcAddress,
+            fallbackPolicy: 'selfpay',
+            baseUrl: 'https://sponsor.test',
+            fetchImpl,
+            fetchUtxos: async () => [
+              { txId: '11'.repeat(32), outputIndex: 0, satoshis: 50000, address: mvcAddress, height: 1 },
+            ],
+            selfPaidUpload: async () => {
+              throw new Error('self-paid upload must not run on gated preSponsor refusal')
+            },
+          }),
+        /IDBOTS_ALLOW_CHAIN_WRITES/,
+      )
+    })
+    assert.equal(calls.some((u) => u.includes('/pre') || u.includes('/commit')), false)
+  } finally {
+    resetSponsorCircuitBreakerForTests()
+    try { fs.rmSync(tempDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+})
+
+test('mvcSponsorChunkedUpload refuses before uploadMultipart under isolation (no wasted 50 MiB upload)', async () => {
+  const { uploadMvcSponsorChunkedFile } = await import('../dist-electron/main/services/mvcSponsorChunkedUpload.js')
+  const { resetSponsorCircuitBreakerForTests } = await import('../dist-electron/main/services/mvcSponsorCircuitBreaker.js')
+  const mvcAddress = '1K9eUW4vED3qfWmr4Fcre64sU7D38QM1tX'
+  const calls = []
+  let multipartCalled = false
+  const fetchImpl = async (url) => {
+    const rawUrl = String(url)
+    calls.push(rawUrl)
+    if (rawUrl.includes('/v2/assist/gas/address/info')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: 0,
+          data: { exists: true, balance: 5000, grantedAmount: 5000, reservedAmount: 0, spentAmount: 0, availableAmount: 5000, status: 'active' },
+        }),
+      }
+    }
+    throw new Error(`Unexpected chunked sponsor endpoint under isolation: ${rawUrl}`)
+  }
+
+  resetSponsorCircuitBreakerForTests()
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(
+        () =>
+          uploadMvcSponsorChunkedFile({
+            data: Buffer.alloc(6 * 1024 * 1024, 0x41),
+            fileName: 'big.bin',
+            uploadPath: '/file/big.bin',
+            contentType: 'application/octet-stream',
+            bytes: 6 * 1024 * 1024,
+            feeRate: 1,
+            mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+            walletPath: "m/44'/10001'/0'/0/0",
+            mvcAddress,
+            metaId: 'a'.repeat(64),
+            fallbackPolicy: 'selfpay',
+            baseUrl: 'https://sponsor.test',
+            fetchImpl,
+            uploadMultipart: async () => {
+              multipartCalled = true
+              throw new Error('multipart upload must not run under isolation')
+            },
+            selfPaidChunkedUpload: async () => {
+              throw new Error('self-paid chunked fallback must not run')
+            },
+          }),
+        /IDBOTS_ALLOW_CHAIN_WRITES/,
+      )
+    })
+    assert.equal(multipartCalled, false, 'multipart storage upload must not execute under isolation')
+    assert.equal(calls.some((u) => u.includes('chunked-upload')), false)
+  } finally {
+    resetSponsorCircuitBreakerForTests()
+  }
+})
+
+test('metaFileUploadService self-paid buffer chunked upload refuses before multipart upload under isolation', async () => {
+  const require = createRequire(import.meta.url)
+  const originalLoad = Module._load
+  let uploadMetaFile
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        app: {
+          getAppPath: () => ROOT,
+          getPath: () => os.tmpdir(),
+        },
+      }
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  try {
+    ;({ uploadMetaFile } = require('../dist-electron/main/services/metaFileUploadService.js'))
+  } finally {
+    Module._load = originalLoad
+  }
+
+  const stub = stubFetch(() => {
+    throw new Error('network must not be reached by a refused chunked upload')
+  })
+  const fakeMetabotStore = {
+    getMetabotById: () => ({
+      id: 1,
+      metaid: 'a'.repeat(64),
+      mvc_address: '1K9eUW4vED3qfWmr4Fcre64sU7D38QM1tX',
+    }),
+    getMetabotWalletByMetabotId: () => ({
+      mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+      path: "m/44'/10001'/0'/0/0",
+    }),
+    getMetabotSetting: (_id, key) => (key === 'chain.mvcSponsorUploadEnabled' ? 'false' : null),
+  }
+  try {
+    await withEnv({ IDBOTS_USER_DATA_PATH: '/tmp/idbots-gate-test' }, async () => {
+      await assert.rejects(
+        () =>
+          uploadMetaFile(fakeMetabotStore, {
+            metabotId: 1,
+            data: Buffer.alloc(5 * 1024 * 1024, 0x41),
+            dataFileName: 'big.bin',
+            network: 'mvc',
+          }),
+        /IDBOTS_ALLOW_CHAIN_WRITES/,
+      )
+    })
+    assert.equal(stub.calls.length, 0, 'multipart initiate must not fire under isolation')
+  } finally {
+    stub.restore()
+  }
 })
