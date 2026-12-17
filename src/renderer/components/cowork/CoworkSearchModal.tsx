@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
+import { isImeComposing } from '../../utils/ime';
 import type { CoworkSessionSummary } from '../../types/cowork';
 import type { SessionSidebarSection } from '../../utils/sessionAutoGrouping';
 import CoworkSessionList from './CoworkSessionList';
@@ -68,7 +69,7 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented && !isImeComposing(event)) {
         onClose();
       }
     };
