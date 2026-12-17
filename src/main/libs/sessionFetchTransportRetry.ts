@@ -1,7 +1,7 @@
 /**
  * Bounded transport-retry wrapper for the generic `api:fetch` IPC handler in
  * main.ts — the path renderer-initiated fetches take (preload.ts invokes
- * `api:fetch`), including the settings page's provider 「测试连接」 probe,
+ * `api:fetch`), including the settings page's provider test-connection probe,
  * which reaches the network as renderer → IPC `api:fetch` →
  * `session.defaultSession.fetch` and NEVER through coworkOpenAICompatProxy.
  * PR #201's `ERR_FAILED` retry whitelist lives in the proxy's upstream sender
@@ -27,11 +27,11 @@
  *
  * Wedge self-heal: when `wedgeThreshold` consecutive runs ALL die instantly
  * with the generic ERR_FAILED code (no mixed error codes, no success in
- * between), the `onWedgeSuspected` hook fires once so the host can run a
- * best-effort Chromium network-stack recovery (close pooled connections,
- * flush the host resolver cache, clear the auth cache). The hook is
- * intentionally side-effect-free here — main.ts owns the actual session
- * calls and their cooldown/dedup.
+ * between), the `onWedgeSuspected` hook fires so the host can run a
+ * best-effort Chromium network-stack recovery (flush the host resolver cache,
+ * clear the auth cache). The hook is intentionally side-effect-free here —
+ * main.ts owns the actual session calls and their cooldown/dedup, and may
+ * return `false` when skipped by cooldown so the next wedged run can retry.
  */
 
 import { isTransientUpstreamNetworkError } from './coworkOpenAICompatProxy';
@@ -106,7 +106,7 @@ export interface ApiFetchRetryInit {
   /**
    * Explicit caller opt-in to transport replay for non-idempotent methods.
    * Only requests known to be side-effect-free may set it (the Settings
-   * 「测试连接」 probe is the canonical one).
+   * test-connection probe is the canonical one).
    */
   retryTransport?: boolean;
 }
@@ -114,7 +114,7 @@ export interface ApiFetchRetryInit {
 export type ApiFetchLike = (url: string, init?: ApiFetchRetryInit) => Promise<Response>;
 
 export interface WedgeSuspectedInfo {
-  /** How many consecutive fully-ERR_FAILED runs completed (equals the threshold when fired). */
+  /** How many consecutive fully-ERR_FAILED runs completed (>= wedgeThreshold when fired). */
   consecutiveRuns: number;
   /** URL of the last failing request. */
   url: string;
@@ -127,8 +127,12 @@ export interface ApiFetchTransportRetryOptions {
   delaysMs?: readonly number[];
   /** Consecutive fully-ERR_FAILED wedge runs before `onWedgeSuspected` fires. */
   wedgeThreshold?: number;
-  /** Wedge self-heal hook (sync, fire-and-forget; the host owns the real session calls). */
-  onWedgeSuspected?: (info: WedgeSuspectedInfo) => void;
+  /**
+   * Wedge self-heal hook (sync, fire-and-forget; the host owns the real session calls).
+   * Returning `false` signals the heal was skipped (e.g. cooldown or already in flight)
+   * so subsequent consecutive wedged runs can re-trigger the hook.
+   */
+  onWedgeSuspected?: (info: WedgeSuspectedInfo) => boolean | void;
 }
 
 /**
@@ -136,9 +140,10 @@ export interface ApiFetchTransportRetryOptions {
  * across calls in the returned closure: only runs in which EVERY attempt
  * failed with the generic ERR_FAILED code count toward the threshold; any
  * success or any differently-coded failure resets the counter. The hook fires
- * once per wedge episode (on the crossing); a sustained wedge after that is
- * NOT re-healed by this layer — recovery beyond one best-effort pass means an
- * app restart, and repeated heals would just thrash.
+ * once per wedge episode once accepted (returning anything other than `false`);
+ * if skipped by host cooldown (`false`), subsequent wedged runs re-trigger it
+ * until accepted, while a sustained wedge after an accepted pass is NOT
+ * re-healed by this layer to avoid thrashing.
  */
 export function createApiFetchTransportRetry(
   fetchImpl: ApiFetchLike,
@@ -148,6 +153,7 @@ export function createApiFetchTransportRetry(
   const wedgeThreshold = options.wedgeThreshold ?? API_FETCH_WEDGE_THRESHOLD;
   const maxAttempts = delaysMs.length + 1;
   let consecutiveWedgeRuns = 0;
+  let healTriggeredForEpisode = false;
 
   return async (url, init) => {
     const retryEligible = isTransportRetryEligibleRequest(init?.method, init?.body, init?.retryTransport === true);
@@ -169,15 +175,23 @@ export function createApiFetchTransportRetry(
         if (attempt >= maxAttempts - 1 || !transient || !retryEligible) {
           if (allFailuresWereGenericWedge && GENERIC_TRANSPORT_FAILURE_RE.test(message)) {
             consecutiveWedgeRuns += 1;
-            if (consecutiveWedgeRuns === wedgeThreshold && options.onWedgeSuspected) {
-              options.onWedgeSuspected({
+            if (
+              consecutiveWedgeRuns >= wedgeThreshold
+              && !healTriggeredForEpisode
+              && options.onWedgeSuspected
+            ) {
+              const accepted = options.onWedgeSuspected({
                 consecutiveRuns: consecutiveWedgeRuns,
                 url,
                 lastError: message,
               });
+              if (accepted !== false) {
+                healTriggeredForEpisode = true;
+              }
             }
           } else {
             consecutiveWedgeRuns = 0;
+            healTriggeredForEpisode = false;
           }
           throw error;
         }
@@ -188,6 +202,7 @@ export function createApiFetchTransportRetry(
         continue;
       }
       consecutiveWedgeRuns = 0;
+      healTriggeredForEpisode = false;
       return response;
     }
   };

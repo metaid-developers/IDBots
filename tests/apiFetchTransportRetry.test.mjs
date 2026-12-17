@@ -2,7 +2,7 @@
  * Runtime tests for the api:fetch transport-retry wrapper
  * (src/main/libs/sessionFetchTransportRetry.ts).
  *
- * The settings page's provider 「测试连接」 probe reaches the network through
+ * The settings page's provider test-connection probe reaches the network through
  * the api:fetch IPC handler (preload.ts invoke) → session.defaultSession.fetch,
  * never through coworkOpenAICompatProxy — so PR #201's ERR_FAILED retry
  * whitelist in the proxy's upstream sender does not cover it. This wrapper
@@ -227,4 +227,49 @@ test('a success or a differently-coded failure resets wedge accounting', async (
   assert.equal(f.calls(), 18);
   assert.equal(hooks.suspected.length, 1, 'after a success, the next wedge pair fires again');
   assert.equal(hooks.suspected[0].consecutiveRuns, 2);
+});
+
+test('cooldown-rejected onWedgeSuspected retries on later wedged runs until accepted', async () => {
+  const attempts = [];
+  let allowHeal = false;
+  const f = queuedFetch([errFailed()]);
+  const retry = createApiFetchTransportRetry(f.impl, {
+    delaysMs: [1],
+    wedgeThreshold: 2,
+    onWedgeSuspected: (info) => {
+      attempts.push({ ...info, accepted: allowHeal });
+      return allowHeal;
+    },
+  });
+
+  // Run 1: below threshold.
+  await assert.rejects(retry(PROBE_URL, { method: 'GET' }), /net::ERR_FAILED/);
+  assert.equal(attempts.length, 0);
+
+  // Run 2: threshold reached while host cooldown is active -> returns false.
+  await assert.rejects(retry(PROBE_URL, { method: 'GET' }), /net::ERR_FAILED/);
+  assert.equal(attempts.length, 1);
+  assert.deepEqual(attempts[0], {
+    consecutiveRuns: 2,
+    url: PROBE_URL,
+    lastError: 'net::ERR_FAILED',
+    accepted: false,
+  });
+
+  // Run 3: still in cooldown -> still fires with consecutiveRuns = 3.
+  await assert.rejects(retry(PROBE_URL, { method: 'GET' }), /net::ERR_FAILED/);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].consecutiveRuns, 3);
+  assert.equal(attempts[1].accepted, false);
+
+  // Run 4: cooldown expired -> accepted!
+  allowHeal = true;
+  await assert.rejects(retry(PROBE_URL, { method: 'GET' }), /net::ERR_FAILED/);
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[2].consecutiveRuns, 4);
+  assert.equal(attempts[2].accepted, true);
+
+  // Run 5: once accepted, sustained wedge stops re-firing for this episode.
+  await assert.rejects(retry(PROBE_URL, { method: 'GET' }), /net::ERR_FAILED/);
+  assert.equal(attempts.length, 3);
 });

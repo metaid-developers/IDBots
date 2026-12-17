@@ -25944,15 +25944,15 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   });
 
   // Transport-retry wrapper for the api:fetch handler below. The settings
-  // page's provider 「测试连接」 probe reaches the network through THIS IPC
+  // page's provider test-connection probe reaches the network through THIS IPC
   // handler (preload.ts invoke → session.defaultSession.fetch), never through
-  // coworkOpenAICompatProxy, so the proxy's transient-retry whitelist —
-  // including PR #201's ERR_FAILED addition — does not cover these requests.
-  // See libs/sessionFetchTransportRetry.ts for the bounded 1s/2s/4s ladder and
-  // the wedge accounting that drives the self-heal pass below.
+  // coworkOpenAICompatProxy, so the proxy's transient-retry whitelist does
+  // not cover these requests. See libs/sessionFetchTransportRetry.ts for the
+  // bounded 1s/2s/4s ladder and the wedge accounting that drives the self-heal
+  // pass below.
   let apiSessionHealInFlight = false;
   let apiSessionLastHealAtMs = 0;
-  const healWedgedApiSession = async (info: { consecutiveRuns: number; url: string; lastError: string }): Promise<void> => {
+  const tryHealWedgedApiSession = (info: { consecutiveRuns: number; url: string; lastError: string }): boolean => {
     // Best-effort self-heal of a wedged Chromium network service: consecutive
     // api:fetch runs in which every attempt died instantly with the generic
     // net::ERR_FAILED (the 2026-12-14 signature: deterministic across every
@@ -25963,35 +25963,37 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // the cowork proxy's upstream leg, and that API terminates/fails all
     // requests currently in flight (Electron docs) — a heal triggered while
     // legitimate traffic flows would kill live turns and downloads
-    // (2026-12-16 review). A stack that stays wedged after this pass still
-    // needs an app restart — this is recovery, not a fix.
+    // (2026-12-16 review). Return false when skipped by cooldown/in-flight so
+    // the retry wrapper can re-attempt after the cooldown expires. A stack
+    // that stays wedged after this pass still needs an app restart.
     if (apiSessionHealInFlight || Date.now() - apiSessionLastHealAtMs < 30_000) {
-      return;
+      return false;
     }
     apiSessionHealInFlight = true;
-    try {
-      const ses = session.defaultSession;
-      const actions: string[] = [];
-      if (typeof ses.clearHostResolverCache === 'function') {
-        await ses.clearHostResolverCache();
-        actions.push('clearHostResolverCache');
+    void (async () => {
+      try {
+        const ses = session.defaultSession;
+        const actions: string[] = [];
+        if (typeof ses.clearHostResolverCache === 'function') {
+          await ses.clearHostResolverCache();
+          actions.push('clearHostResolverCache');
+        }
+        if (typeof ses.clearAuthCache === 'function') {
+          await ses.clearAuthCache();
+          actions.push('clearAuthCache');
+        }
+        apiSessionLastHealAtMs = Date.now();
+        console.error('[api:fetch] session self-heal after consecutive ERR_FAILED wedge runs', info, 'actions:', actions.join(','));
+      } catch (healError) {
+        console.error('[api:fetch] session self-heal pass failed', healError);
+      } finally {
+        apiSessionHealInFlight = false;
       }
-      if (typeof ses.clearAuthCache === 'function') {
-        await ses.clearAuthCache();
-        actions.push('clearAuthCache');
-      }
-      apiSessionLastHealAtMs = Date.now();
-      console.error('[api:fetch] session self-heal after consecutive ERR_FAILED wedge runs', info, 'actions:', actions.join(','));
-    } catch (healError) {
-      console.error('[api:fetch] session self-heal pass failed', healError);
-    } finally {
-      apiSessionHealInFlight = false;
-    }
+    })();
+    return true;
   };
   const apiFetchWithRetry = createApiFetchTransportRetry((url, init) => session.defaultSession.fetch(url, init), {
-    onWedgeSuspected: (info) => {
-      void healWedgedApiSession(info);
-    },
+    onWedgeSuspected: (info) => tryHealWedgedApiSession(info),
   });
 
   // API 代理处理程序 - 解决 CORS 问题
