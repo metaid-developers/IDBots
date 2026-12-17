@@ -94,8 +94,9 @@ test('quota-dead DSH turns name the provider and model in the transcript error',
 });
 
 test('the quota notice names the route that actually ran the last attempt', () => {
-  const fallbackLoop = runnerSource.indexOf('let lastAttemptRoute = route;');
-  assert.ok(fallbackLoop !== -1);
+  const fallbackLoopMatch = /let lastAttemptRoute = (?:quotaBypassRoute \?\? )?route;/.exec(runnerSource);
+  assert.ok(fallbackLoopMatch, 'fallback loop must initialize lastAttemptRoute from the effective route');
+  const fallbackLoop = fallbackLoopMatch.index;
   const fallbackSwitch = runnerSource.indexOf('lastAttemptRoute = fallbackRoute;');
   assert.ok(fallbackSwitch !== -1, 'fallback-route resumes must update the notice route');
   assert.ok(fallbackSwitch > fallbackLoop);
