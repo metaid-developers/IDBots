@@ -12,6 +12,7 @@ import {
 } from '../src/renderer/components/cowork/coworkConversationSearchUtils';
 import { CoworkConversationSearchBar } from '../src/renderer/components/cowork/CoworkConversationSearch';
 import { i18nService } from '../src/renderer/services/i18n';
+import { matchesShortcut } from '../src/renderer/services/shortcuts';
 import { isImeComposing } from '../src/renderer/utils/ime';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -135,11 +136,15 @@ test('search controller supports keyboard navigation and non-mutating CSS highli
   assert.match(stylesheetSource, /::highlight\(cowork-conversation-search-active\)/);
 });
 
-test('IME candidate selection takes priority over conversation search shortcuts', () => {
+test('IME candidate selection takes priority over conversation search and global shortcuts', () => {
   for (const state of [{ isComposing: true }, { keyCode: 229 }]) {
     const event = shortcut({ ctrlKey: true, ...state });
     assert.equal(isCoworkConversationSearchShortcut(event), false);
+    assert.equal(matchesShortcut(event as unknown as KeyboardEvent, 'Ctrl+F'), false);
   }
+  assert.equal(matchesShortcut(shortcut({ ctrlKey: true }) as unknown as KeyboardEvent, 'Ctrl+F'), true);
+  const appSource = fs.readFileSync(path.join(projectRoot, 'src', 'renderer', 'App.tsx'), 'utf8');
+  assert.match(appSource, /if \(event\.repeat \|\| isImeComposing\(event\) \|\| isShortcutInputActive\(\)\) return;/);
 });
 
 test('Enter and Escape stay with the IME until composition finishes', () => {

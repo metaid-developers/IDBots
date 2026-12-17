@@ -81,6 +81,9 @@ export const monthOptionLabel = (month: number, language: string): string => {
     .format(new Date(Date.UTC(2000, month, 15)));
 };
 
+const isValidActivityTimestamp = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0;
+
 /** The month view the panel opens on: the newest scoped session's month; today when empty. */
 export const initialMonthView = (
   sessions: ReadonlyArray<{ updatedAt: number }>,
@@ -88,7 +91,7 @@ export const initialMonthView = (
 ): PanelHistoryMonthView => {
   let newest = -Infinity;
   for (const { updatedAt } of sessions) {
-    if (updatedAt > newest && Number.isFinite(new Date(updatedAt).getTime())) newest = updatedAt;
+    if (isValidActivityTimestamp(updatedAt) && updatedAt > newest) newest = updatedAt;
   }
   const date = new Date(newest === -Infinity ? nowMs : newest);
   return { year: date.getFullYear(), month: date.getMonth() };
@@ -106,6 +109,7 @@ export const yearOptions = (
 ): number[] => {
   const years = new Set<number>([view.year, new Date(nowMs).getFullYear()]);
   for (const session of sessions) {
+    if (!isValidActivityTimestamp(session.updatedAt)) continue;
     const year = new Date(session.updatedAt).getFullYear();
     if (Number.isFinite(year)) years.add(year);
   }
@@ -123,6 +127,7 @@ export const activeDayKeysOfMonth = (
 ): Set<string> => {
   const keys = new Set<string>();
   for (const session of sessions) {
+    if (!isValidActivityTimestamp(session.updatedAt)) continue;
     const key = sessionDayKey(session);
     const [keyYear, keyMonth] = key.split('-').map(Number);
     if (keyYear === year && keyMonth - 1 === month) keys.add(key);

@@ -18,7 +18,10 @@ import {
   TextInputContextMenuView,
 } from '../src/renderer/components/ui/useTextInputContextMenu';
 import { i18nService } from '../src/renderer/services/i18n';
-import { captureClipboardEdit } from '../src/renderer/components/ui/pendingClipboardEdit';
+import {
+  captureClipboardEdit,
+  restoreClipboardMenuFocus,
+} from '../src/renderer/components/ui/pendingClipboardEdit';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readSource = (...segments: string[]) => fs.readFileSync(path.join(projectRoot, ...segments), 'utf8');
@@ -134,4 +137,34 @@ test('clipboard edits stay with the original focused, editable control', () => {
   input.readOnly = false;
   ownerDocument.activeElement = null;
   assert.equal(canApply(input), false);
+});
+
+test('keyboard menu activation restores control focus before snapshotting and cowork composer handles CRLF drafts', () => {
+  const { input, ownerDocument } = focusedInput();
+  let focusedCount = 0;
+  (input as unknown as { focus: () => void }).focus = () => {
+    focusedCount += 1;
+    ownerDocument.activeElement = input;
+  };
+  const menuItem = {} as HTMLElement;
+  const menu = { contains: (node: Node | null) => node === (menuItem as unknown as Node) };
+  ownerDocument.activeElement = menuItem as unknown as HTMLInputElement;
+  restoreClipboardMenuFocus(input, menu);
+  assert.equal(focusedCount, 1);
+  assert.equal(ownerDocument.activeElement, input);
+  assert.ok(captureClipboardEdit(input)(input));
+
+  // Unrelated active element outside the menu is not forcibly overridden.
+  const external = {} as HTMLInputElement;
+  ownerDocument.activeElement = external;
+  restoreClipboardMenuFocus(input, menu);
+  assert.equal(focusedCount, 1);
+  assert.equal(ownerDocument.activeElement, external);
+
+  // CoworkPromptInput focuses on contextmenu, slices DOM value, and normalizes \r\n against textarea.value.
+  const promptInput = readSource('src', 'renderer', 'components', 'cowork', 'CoworkPromptInput.tsx');
+  assert.match(promptInput, /handleTextareaContextMenu[\s\S]*?textarea\.focus\(\)/);
+  assert.match(promptInput, /restoreClipboardMenuFocus\(textarea, contextMenuRef\.current\)/);
+  assert.match(promptInput, /draftFieldRef\.current\?\.get\(\) \?\? ''\)\.replace\(\/\\r\\n\?\/g, '\\n'\) === textarea\.value/);
+  assert.match(promptInput, /const selectedText = textarea\.value\.slice\(start, end\)/);
 });

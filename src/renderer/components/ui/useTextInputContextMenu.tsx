@@ -15,7 +15,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { i18nService } from '../../services/i18n';
-import { captureClipboardEdit } from './pendingClipboardEdit';
+import { captureClipboardEdit, restoreClipboardMenuFocus } from './pendingClipboardEdit';
 
 type TextInputElement = HTMLInputElement | HTMLTextAreaElement;
 
@@ -218,8 +218,9 @@ export const useTextInputContextMenu = (disabled = false): TextInputContextMenuC
   };
 
   const runCut = () => {
-    close();
     const el = targetRef.current;
+    if (el) restoreClipboardMenuFocus(el, menuRef.current);
+    close();
     if (!el || disabled) return;
     const { start, end } = readLiveSelection();
     const selectedText = el.value.slice(start, end);
@@ -238,8 +239,9 @@ export const useTextInputContextMenu = (disabled = false): TextInputContextMenuC
   };
 
   const runPaste = () => {
-    close();
     const el = targetRef.current;
+    if (el) restoreClipboardMenuFocus(el, menuRef.current);
+    close();
     if (!el || disabled) return;
     const canApply = captureClipboardEdit(el);
     const { start, end } = readLiveSelection();

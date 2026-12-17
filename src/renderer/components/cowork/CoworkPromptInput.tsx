@@ -19,7 +19,7 @@ import {
 } from './composerCommands';
 import { SkillsPopover, ActiveSkillBadge } from '../skills';
 import { i18nService } from '../../services/i18n';
-import { captureClipboardEdit } from '../ui/pendingClipboardEdit';
+import { captureClipboardEdit, restoreClipboardMenuFocus } from '../ui/pendingClipboardEdit';
 import { configService } from '../../services/config';
 import { skillService } from '../../services/skill';
 import { RootState } from '../../store';
@@ -1380,6 +1380,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     if (!textarea) return;
     event.preventDefault();
     event.stopPropagation();
+    textarea.focus();
     setContextMenuSelection({
       start: textarea.selectionStart,
       end: textarea.selectionEnd,
@@ -1446,8 +1447,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
   const runContextMenuCopy = () => {
     closeContextMenu();
+    const textarea = textareaRef.current;
+    if (!textarea) return;
     const { start, end } = readLiveSelection();
-    const selectedText = (draftFieldRef.current?.get() ?? '').slice(start, end);
+    const selectedText = textarea.value.slice(start, end);
     if (!selectedText) return;
     void navigator.clipboard.writeText(selectedText).catch((error) => {
       console.error('Failed to copy from cowork input:', error);
@@ -1457,16 +1460,19 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
   const captureDraftEdit = (textarea: HTMLTextAreaElement) => {
     const canApply = captureClipboardEdit(textarea);
     return () => activeScopeKeyRef.current === scopeKey
-      && draftFieldRef.current?.get() === textarea.value
+      // HTMLTextAreaElement normalizes \r\n and \r to \n in .value, while
+      // programmatic prefill (setValue / cowork:focus-input) keeps raw text in draftFieldRef.
+      && (draftFieldRef.current?.get() ?? '').replace(/\r\n?/g, '\n') === textarea.value
       && canApply(textareaRef.current);
   };
 
   const runContextMenuCut = () => {
-    closeContextMenu();
     const textarea = textareaRef.current;
+    if (textarea) restoreClipboardMenuFocus(textarea, contextMenuRef.current);
+    closeContextMenu();
     if (!textarea) return;
     const { start, end } = readLiveSelection();
-    const selectedText = (draftFieldRef.current?.get() ?? '').slice(start, end);
+    const selectedText = textarea.value.slice(start, end);
     if (!selectedText) return;
     const canApply = captureDraftEdit(textarea);
     void (async () => {
@@ -1482,8 +1488,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
   };
 
   const runContextMenuPaste = () => {
-    closeContextMenu();
     const textarea = textareaRef.current;
+    if (textarea) restoreClipboardMenuFocus(textarea, contextMenuRef.current);
+    closeContextMenu();
     if (!textarea) return;
     const { start, end } = readLiveSelection();
     const canApply = captureDraftEdit(textarea);

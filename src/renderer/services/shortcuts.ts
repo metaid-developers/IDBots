@@ -1,3 +1,5 @@
+import { isImeComposing } from '../utils/ime';
+
 type ParsedShortcut = {
   key: string;
   alt: boolean;
@@ -106,6 +108,7 @@ export const parseShortcut = (shortcut?: string): ParsedShortcut | null => {
 };
 
 export const matchesShortcut = (event: KeyboardEvent, shortcut?: string): boolean => {
+  if (isImeComposing(event)) return false;
   const parsed = parseShortcut(shortcut);
   if (!parsed) return false;
 

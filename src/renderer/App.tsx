@@ -67,6 +67,7 @@ import type { GroupTaskDetail } from './types/groupTask';
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
 import { i18nService } from './services/i18n';
 import { matchesShortcut } from './services/shortcuts';
+import { isImeComposing } from './utils/ime';
 import { metaAppService } from './services/metaApp';
 import AppUpdateBadge from './components/update/AppUpdateBadge';
 import RailUpdateModule from './components/update/RailUpdateModule';
@@ -1748,7 +1749,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || isShortcutInputActive()) return;
+      if (event.repeat || isImeComposing(event) || isShortcutInputActive()) return;
 
       const { shortcuts } = configService.getConfig();
       const activeShortcuts = {

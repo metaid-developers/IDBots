@@ -284,8 +284,16 @@ test('a quiet bot opens on its last active month across a year boundary', () => 
 
 test('invalid activity timestamps cannot hide a valid month or break the empty fallback', () => {
   const now = NOV_2026(1);
-  const invalid = [{ updatedAt: NaN }, { updatedAt: Infinity }];
+  const invalid = [
+    { updatedAt: NaN },
+    { updatedAt: Infinity },
+    { updatedAt: 0 },
+    { updatedAt: null as unknown as number },
+  ];
   assert.deepEqual(initialMonthView(invalid, now), { year: 2026, month: 10 });
+  assert.deepEqual(yearOptions(invalid, { year: 2026, month: 10 }, now), [2026]);
+  assert.equal(activeDayKeysOfMonth(invalid, 1970, 0).size, 0);
+  assert.equal(activeDayKeysOfMonth(invalid, 1969, 11).size, 0);
   const rows = [...invalid, { updatedAt: new Date(2025, 6, 1).getTime() }];
   const view = initialMonthView(rows, now);
   assert.deepEqual(view, { year: 2025, month: 6 });
