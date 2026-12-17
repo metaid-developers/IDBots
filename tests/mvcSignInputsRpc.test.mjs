@@ -941,6 +941,45 @@ test('enforces Bearer auth (401), A2A lockdown (403), and scoped metabot_id bind
   assert.equal(okRes.json.signatures.length, 1);
 });
 
+test('session-scoped token refuses signing transactions that pay an external address (master token still may)', async () => {
+  const own = mvc.Script.buildPublicKeyHashOut(addr1).toBuffer();
+  const external = mvc.Script.buildPublicKeyHashOut(addr2).toBuffer();
+  const tx = buildUnsignedMvcV10Tx({
+    inputs: [{ txid: '99'.repeat(32), vout: 0, scriptBuf: own, satoshis: 10000 }],
+    outputs: [{ scriptBuf: external, satoshis: 9000 }],
+  });
+  const payload = {
+    metabot_id: 1,
+    sign_requests: [
+      {
+        txIndex: 0,
+        inputIndex: 0,
+        txHex: tx.uncheckedSerialize(),
+        scriptHex: own.toString('hex'),
+        satoshis: 10000,
+        sigtype: SIG_ALL_FORKID,
+        address: addr1,
+        kind: 'p2pkh',
+      },
+    ],
+  };
+
+  const sessionToken = issueScopedMetaidRpcToken({
+    sessionId: 'sess-std-external-wo06a',
+    metabotId: 1,
+    sessionType: 'standard',
+  });
+  const sessionRes = await postSignInputs(payload, sessionToken);
+  assert.equal(sessionRes.status, 400);
+  assert.equal(sessionRes.json.success, false);
+  assert.match(String(sessionRes.json.error || ''), /session-scoped sign-inputs may only sign transactions paying the bound address/i);
+
+  const masterRes = await postSignInputs(payload, MASTER_TOKEN);
+  assert.equal(masterRes.status, 200);
+  assert.equal(masterRes.json.success, true);
+  assert.equal(masterRes.json.signatures.length, 1);
+});
+
 test('signMvcInputsWithPrivateKey rejects corrupted WIF without leaking WIF string', () => {
   const p2pkhScriptBuf = mvc.Script.buildPublicKeyHashOut(addr1).toBuffer();
   const tx = buildUnsignedMvcV10Tx({

@@ -18,6 +18,7 @@
 import { mvc } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
 import { getMvcWalletFromPath } from './metabotWalletService';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const DEFAULT_MVC_DERIVATION_PATH = "m/44'/10001'/0'/0/0";
 const HEX_PATTERN = /^[0-9a-fA-F]+$/;
@@ -189,11 +190,45 @@ function validateExpectedAddress(
   }
 }
 
+/**
+ * Session-scoped RPC tokens are available to any shell/skill command in an
+ * agent session. To keep this signer from becoming an owner-confirmation
+ * bypass for outbound value transfers, a session-scoped call may only sign
+ * transactions whose outputs return to the bound MetaBot's own P2PKH address
+ * (change) or are OP_RETURN data outputs. Moving value to any other output is
+ * an external transfer and requires the interactive owner-confirmation path.
+ * The master token (host-owned) keeps full contract-signing capability.
+ */
+function assertSessionScopedOutputsAllowed(
+  tx: mvc.Transaction,
+  walletAddress: string,
+  prefix: string,
+): void {
+  if (!Array.isArray(tx.outputs) || tx.outputs.length === 0) {
+    throw new Error(`${prefix}.txHex has no outputs; session-scoped signing is refused`);
+  }
+  const ownP2pkh = mvc.Script.buildPublicKeyHashOut(walletAddress).toBuffer();
+  for (let i = 0; i < tx.outputs.length; i += 1) {
+    const scriptBuf = tx.outputs[i]?.script?.toBuffer?.();
+    if (!scriptBuf) {
+      throw new Error(`${prefix}.txHex output ${i} has an unreadable script; session-scoped signing is refused`);
+    }
+    const isOpReturn = scriptBuf.length > 0 && scriptBuf[0] === 0x6a;
+    if (isOpReturn || scriptBuf.equals(ownP2pkh)) continue;
+    throw new Error(
+      `${prefix}.txHex output ${i} does not return to the bound MetaBot address: ` +
+      'session-scoped sign-inputs may only sign transactions paying the bound address (or OP_RETURN data). ' +
+      'External transfers require interactive owner confirmation via the wallet_transfer tool.',
+    );
+  }
+}
+
 function normalizeSignRequests(
   rawRequests: unknown,
   walletAddress: string,
   expectedAddress?: unknown,
   metabotId?: number,
+  sessionScoped = false,
 ): NormalizedSignRequest[] {
   validateExpectedAddress(expectedAddress, walletAddress, 'address', metabotId);
 
@@ -252,6 +287,10 @@ function normalizeSignRequests(
 
     validateExpectedAddress(item.address, walletAddress, `${prefix}.address`, metabotId);
 
+    if (sessionScoped) {
+      assertSessionScopedOutputsAllowed(tx, walletAddress, prefix);
+    }
+
     if (item.kind !== undefined && item.kind !== null) {
       if (typeof item.kind !== 'string' || !item.kind.trim()) {
         throw new Error(`${prefix}.kind must be a non-empty string when provided`);
@@ -279,6 +318,7 @@ export function signMvcInputsWithPrivateKey(params: {
   signRequests: unknown;
   expectedAddress?: unknown;
   metabotId?: number;
+  sessionScoped?: boolean;
 }): SignMvcInputsResult {
   const walletAddress = String(params.walletAddress || '').trim();
   if (!walletAddress) {
@@ -291,6 +331,7 @@ export function signMvcInputsWithPrivateKey(params: {
     walletAddress,
     params.expectedAddress,
     params.metabotId,
+    params.sessionScoped === true,
   );
 
   let privateKey: mvc.PrivateKey;
@@ -347,8 +388,12 @@ export async function signMetabotMvcInputs(
     metabotId: unknown;
     signRequests: unknown;
     address?: unknown;
+    sessionScoped?: boolean;
   },
 ): Promise<SignMvcInputsResult> {
+  // Real signing exit: an isolated data directory must not produce broadcastable
+  // signatures unless the operator opted in (same gate as every broadcast site).
+  assertChainWriteAllowed();
   const metabotId = normalizePositiveMetabotId(params.metabotId);
 
   const walletRecord = store.getMetabotWalletByMetabotId(metabotId);
@@ -376,5 +421,6 @@ export async function signMetabotMvcInputs(
     signRequests: params.signRequests,
     expectedAddress: params.address,
     metabotId,
+    sessionScoped: params.sessionScoped === true,
   });
 }

@@ -1109,6 +1109,9 @@ export function startMetaidRpcServer(
           metabotId: parsed.metabot_id,
           signRequests: parsed.sign_requests,
           address: parsed.address,
+          // Session tokens reach agent shells; only the host-held master token
+          // may sign arbitrary external-output contracts.
+          sessionScoped: rpcAuth.scope === 'session',
         });
 
         res.writeHead(200);
