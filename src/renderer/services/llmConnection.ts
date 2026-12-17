@@ -176,6 +176,7 @@ export async function testProviderConnection(
           messages: [{ role: 'user', content: 'Hi' }],
           ...buildAnthropicModelRequestOptions(providerKey, firstModel.options),
         }),
+        retryTransport: true,
       });
     } else {
       // Responses API when the provider defaults to it (openai / deepseek flash)
@@ -220,6 +221,7 @@ export async function testProviderConnection(
         method: 'POST',
         headers,
         body: JSON.stringify(openAIRequestBody),
+        retryTransport: true,
       });
     }
 

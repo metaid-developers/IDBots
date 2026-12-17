@@ -1378,6 +1378,7 @@ interface IElectronAPI {
       method: string;
       headers: Record<string, string>;
       body?: string;
+      retryTransport?: boolean;
     }) => Promise<ApiResponse>;
     stream: (options: {
       url: string;

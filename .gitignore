@@ -1282,3 +1282,6 @@ blob-report/
 
 # /v1/me request binding: the client side of the server request digest
 !tests/meRequestBinding.test.mjs
+
+# api:fetch bounded transport retry + wedge self-heal (PR #202)
+!tests/apiFetchTransportRetry.test.mjs

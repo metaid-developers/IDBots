@@ -37,6 +37,7 @@ test('anthropic-format probe targets the DeepSeek anthropic compat endpoint with
     'deepseek-flash'
   );
   assert.equal(probe.method, 'POST');
+  assert.equal(probe.retryTransport, true);
   assert.equal(probe.url, 'https://api.deepseek.com/anthropic/v1/messages');
   assert.equal(probe.headers['x-api-key'], 'sk-test-key');
   assert.equal(probe.headers['anthropic-version'], '2023-06-01');
@@ -66,6 +67,7 @@ test('openai-format probe targets the DeepSeek chat completions endpoint with Be
     'deepseek-flash'
   );
   assert.equal(probe.method, 'POST');
+  assert.equal(probe.retryTransport, true);
   // https://api.deepseek.com/v1/chat/completions — verified live on
   // 2026-12-14: the endpoint answers a well-formed auth error (401), not 404.
   assert.equal(probe.url, 'https://api.deepseek.com/v1/chat/completions');
