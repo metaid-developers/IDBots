@@ -42,6 +42,7 @@ interface TaskDetailProps {
 const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
   const dispatch = useDispatch();
   const runs = useSelector((state: RootState) => state.scheduledTask.runs[task.id] ?? EMPTY_RUNS);
+  const hasMoreRuns = useSelector((state: RootState) => state.scheduledTask.hasMoreRuns[task.id] ?? false);
   const sessions = useSelector((state: RootState) => state.cowork.sessions);
   const [metabots, setMetabots] = useState<Metabot[]>([]);
 
@@ -345,7 +346,7 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
       {/* Run History */}
       <div className={sectionClass}>
         <h3 className={sectionTitleClass}>{i18nService.t('scheduledTasksRunHistory')}</h3>
-        <TaskRunHistory taskId={task.id} runs={runs} />
+        <TaskRunHistory key={task.id} taskId={task.id} runs={runs} hasMore={hasMoreRuns} />
       </div>
     </div>
   );

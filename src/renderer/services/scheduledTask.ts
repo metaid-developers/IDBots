@@ -165,14 +165,15 @@ class ScheduledTaskService {
     }
   }
 
-  async loadRuns(taskId: string, limit?: number, offset?: number): Promise<void> {
+  async loadRuns(taskId: string, limit = 50, offset = 0): Promise<void> {
     const api = window.electron?.scheduledTasks;
     if (!api) return;
 
     try {
-      const result = await api.listRuns(taskId, limit, offset);
+      // One lookahead row distinguishes a full final page from a page with more history.
+      const result = await api.listRuns(taskId, limit + 1, offset);
       if (result.success && result.runs) {
-        store.dispatch(setRuns({ taskId, runs: result.runs }));
+        store.dispatch(setRuns({ taskId, runs: result.runs, limit, offset }));
       }
     } catch (err: unknown) {
       store.dispatch(setError(err instanceof Error ? err.message : String(err)));

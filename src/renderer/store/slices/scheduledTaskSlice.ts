@@ -12,6 +12,7 @@ interface ScheduledTaskState {
   selectedTaskId: string | null;
   viewMode: ScheduledTaskViewMode;
   runs: Record<string, ScheduledTaskRun[]>;
+  hasMoreRuns: Record<string, boolean>;
   allRuns: ScheduledTaskRunWithName[];
   loading: boolean;
   error: string | null;
@@ -22,6 +23,7 @@ const initialState: ScheduledTaskState = {
   selectedTaskId: null,
   viewMode: 'list',
   runs: {},
+  hasMoreRuns: {},
   allRuns: [],
   loading: false,
   error: null,
@@ -57,6 +59,7 @@ const scheduledTaskSlice = createSlice({
         state.viewMode = 'list';
       }
       delete state.runs[action.payload];
+      delete state.hasMoreRuns[action.payload];
       state.allRuns = state.allRuns.filter((r) => r.taskId !== action.payload);
     },
     updateTaskState(
@@ -77,9 +80,25 @@ const scheduledTaskSlice = createSlice({
     },
     setRuns(
       state,
-      action: PayloadAction<{ taskId: string; runs: ScheduledTaskRun[] }>
+      action: PayloadAction<{ taskId: string; runs: ScheduledTaskRun[]; offset: number; limit: number }>
     ) {
-      state.runs[action.payload.taskId] = action.payload.runs;
+      const { taskId, runs, offset, limit } = action.payload;
+      const page = runs.slice(0, limit);
+      const current = state.runs[taskId];
+      if (offset === 0) {
+        state.runs[taskId] = page;
+      } else {
+        // Ignore a late page after deletion. A live insert can also shift
+        // the page boundary: keep the fresher copy already in the list.
+        if (!current || offset > current.length) return;
+        const seen = new Set(current.map(run => run.id));
+        for (const run of page) {
+          if (seen.has(run.id)) continue;
+          seen.add(run.id);
+          current.push(run);
+        }
+      }
+      state.hasMoreRuns[taskId] = runs.length > limit;
     },
     addOrUpdateRun(state, action: PayloadAction<ScheduledTaskRun>) {
       const { taskId } = action.payload;
