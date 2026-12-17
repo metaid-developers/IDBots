@@ -19,6 +19,8 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { apply as applySections } from '../plugins/idbots-prompt-sections.mjs'
 
@@ -37,6 +39,8 @@ const INCIDENT_PAYLOAD =
 
 const bootApp = async (sections) => {
   const app = new Context()
+  await app.plugin(SessionDataService, {})
+  await app.plugin(SessionProjectionRegistry, {})
   await app.plugin(SystemPrompt, {})
   applySections(app, { sections })
   return app

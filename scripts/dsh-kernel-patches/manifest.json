@@ -2,7 +2,7 @@
   "$comment": "Fingerprints proving each committed kernel patch really landed in an installed or PACKAGED dsh-runtime. scripts/verify-dsh-kernel-patches.cjs consumes this file: it fails when a patch file has no entry (adding a patch without a fingerprint is the silent-drop class of the v0.9.3 incident), when a listed patch file is gone, or when the marker count in the target file does not match. Keep `count` exact so a partially applied patch also fails. Paths are package-root relative, so the same entry works for a checkout and for an unpacked app's resources directory.",
   "patches": [
     {
-      "patch": "@earendil-works+pi-ai+1.5.0.patch",
+      "patch": "@earendil-works+pi-ai+1.10.0.patch",
       "why": "silent-overflow Case 3 slack (cw-636ddce2, 2026-11-19): the length-stop overflow detection required usage.output === 0, but gateways spend a few reasoning tokens before the window boundary stops the stream (opencode zen: output=16, 128,988 input+cacheRead vs a 128,000 window) — the classification missed and the turn died as a silent max-tokens truncation; a <=64-token output slack restores the designed CONTEXT_WINDOW_EXCEEDED classification with its compact-and-retry recovery",
       "targets": [
         {
@@ -18,7 +18,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-agent-loop+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-agent-loop+0.3.0-rc.2.patch",
       "why": "empty-length-stop overflow recovery (cw-636ddce2, 2026-11-19): a `length` stop with zero content blocks and <=64 output tokens means the INPUT filled the context window — the stock path returned max-tokens, the host burned its auto-continuation on a doomed request and the turn died silently; the patch diverts to the agent/request-error waterfall so compaction-basic compacts and retries, and failing that raises a real CONTEXT_WINDOW_EXCEEDED error every surface can show",
       "targets": [
         {
@@ -39,7 +39,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-win32-process+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-win32-process+0.3.0-rc.2.patch",
       "why": "CREATE_NO_WINDOW on all three raw CreateProcess spawn sites — a dropped patch silently brings back the Windows bash.exe console flash",
       "platforms": [
         "win32"
@@ -53,7 +53,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-tool-ask-user+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-tool-ask-user+0.3.0-rc.2.patch",
       "why": "ask_user_question declares and forwards the per-question `detail` context (bare-question incident f3ec66dc) and ignores model timeouts so the panel waits for a person",
       "targets": [
         {
@@ -69,7 +69,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-subprocess-local+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-subprocess-local+0.3.0-rc.2.patch",
       "why": "spill self-heal: recreate an externally deleted private spill directory instead of degrading to the bounded tail — matters on every platform",
       "targets": [
         {
@@ -80,7 +80,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-session-persistence-jsonl+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-session-persistence-jsonl+0.3.0-rc.2.patch",
       "why": "ENOTSUP fallback for the V4 log's hard-link publish — invisible on APFS/NTFS, fatal on exFAT/FAT32/SMB userData and every dev loop on the SSD worktrees",
       "targets": [
         {
@@ -91,7 +91,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-attachment-local+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-attachment-local+0.3.0-rc.2.patch",
       "why": "same ENOTSUP fallback for the attachment store's hard-link publish",
       "targets": [
         {
@@ -102,7 +102,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-experimental-browser-use-runtime+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-experimental-browser-use-runtime+0.3.0-rc.2.patch",
       "why": "automation approval (TICKET-2026-09-04): mutating Playwright-MCP browser tools ask through ctx.approval, fail-closed; lazy-browser-mount v2 (2026-10-16): agent/created defers the Playwright MCP spawn + Chromium to 8s after creation (background, Session-owned) — the memory spike of the spawn used to swap-stall memory-exhausted hosts for ~15s inside every new session's first turn; tools/execute still acquires on demand via resources.run(entry.ready)",
       "targets": [
         {
@@ -118,18 +118,34 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-experimental-computer-use-cua-driver-native+0.2.2-rc.1.patch",
-      "why": "automation approval (TICKET-2026-09-04): mutating cua-driver desktop tools ask through ctx.approval, fail-closed — desktop input cannot be rolled back",
+      "patch": "@deepseek-ai+dsh-experimental-computer-use-cua-driver-native+0.3.0-rc.2.patch",
+      "why": "automation approval (TICKET-2026-09-04): mutating cua-driver desktop tools ask through ctx.approval, fail-closed — desktop input cannot be rolled back; lazy-cua-mount: defer @trycua/cua-driver native DLL import + catalog load out of Cordis boot so Windows Defender / cold I/O cannot stall JSON-RPC initialize past 60s, while still mounting before the first agent step via agent/created",
       "targets": [
         {
           "file": "dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js",
           "match": "mutating desktop tools need the approval service",
           "count": 1
+        },
+        {
+          "file": "dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js",
+          "match": "IDBots patch (lazy-cua-mount)",
+          "count": 1
         }
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-llm-deepseek+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-sdk-client+0.3.0-rc.2.patch",
+      "why": "windowsHide: true on HarnessClient.start() spawn so launching the DSH runtime child process under Windows Electron does not allocate or flash a console window",
+      "targets": [
+        {
+          "file": "dsh-runtime/node_modules/@deepseek-ai/dsh-sdk-client/lib/index.js",
+          "match": "IDBots patch (windows-hide)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "patch": "@deepseek-ai+dsh-llm-deepseek+0.3.0-rc.2.patch",
       "why": "truncated tool-call input JSON: conservative structural repair at tool-call settle (drop the incomplete tail member, close open containers, never complete a cut scalar) instead of a turn-fatal MALFORMED_RESPONSE; unrepairable input still throws so the host one-shot continue fallback applies, and every repair is reported through onToolInputRepaired",
       "targets": [
         {
@@ -140,7 +156,7 @@
       ]
     },
     {
-      "patch": "@deepseek-ai+dsh-compaction-basic+0.2.2-rc.1.patch",
+      "patch": "@deepseek-ai+dsh-compaction-basic+0.3.0-rc.2.patch",
       "why": "context-overflow recovery shrinks the summarized region (older half per rung, including 413 body-cap overflows) when summarization itself overflows; model-switch pressure compaction shrinks retainTokens progressively, skips lone-checkpoint re-summarization (`1784 >= 1784` incident 23d32653), and falls back to the target model when the previous route's summarizer fails",
       "targets": [
         {

@@ -1,7 +1,6 @@
-index 67a78a0b..6076363c 100644
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-browser-use-runtime/lib/types/mcp.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-browser-use-runtime/lib/types/mcp.js
-@@ -52,6 +52,9 @@ export function mountSessionMcp(ctx, options) {
+@@ -70,6 +70,9 @@
      const clients = new Map();
      const toolPrefix = `mcp__${options.name}__`;
      const resourceTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
@@ -11,7 +10,7 @@ index 67a78a0b..6076363c 100644
      let stopping = false;
      let refreshingMasks = false;
      const refreshBlockedMasks = () => {
-@@ -130,9 +133,12 @@ export function mountSessionMcp(ctx, options) {
+@@ -154,9 +157,12 @@
              clients.clear();
          };
      }, `${options.name}.sessions`);
@@ -25,11 +24,11 @@ index 67a78a0b..6076363c 100644
              clients.delete(agent);
              await state.mask?.dispose();
          }, `${options.name}.activation`);
-@@ -141,7 +147,31 @@ export function mountSessionMcp(ctx, options) {
+@@ -165,7 +171,26 @@
              refreshBlockedMasks();
              return;
          }
--        await resources.get(agent, signal);
+-        state.client = (await resources.get(agent, signal)).client;
 +        // IDBots patch (lazy-browser-mount): defer even the BACKGROUND mount
 +        // past the opening window of a chat turn. Agent creation used to
 +        // await the Playwright MCP spawn + headless Chromium (~1-4s plus a
@@ -38,19 +37,14 @@ index 67a78a0b..6076363c 100644
 +        // memory-exhausted host the allocation spike alone swap-storms the
 +        // whole app for ~15s (IDBots sessions 8d797eb5/c562e576, main-process
 +        // event-loop freezes during every new session's first turn). Now the
-+        // mount starts MOUNT_DELAY_MS after creation: a chat turn's first
-+        // sentence never pays the spike, while a turn that actually calls a
-+        // browser tool still spawns on demand — tools/execute dispatches
-+        // through resources.run, whose entry(agent) acquires the resource
-+        // lazily and awaits entry.ready, so browser turns work with the
-+        // spawn cost paid at the call site. A background spawn failure marks
-+        // the client blocked instead of failing agent creation. Accepted
-+        // trade-off: an agent disposed before the delay elapses never spawns
-+        // (a win), and a first turn that browses inside the delay window
-+        // pays spawn+sync at its first tool call (same total as upstream).
++        // mount starts 8s after creation: a chat turn's first sentence never
++        // pays the spike, while a turn that actually calls a browser tool
++        // still spawns on demand via resources.run.
 +        state.mountTimer = setTimeout(() => {
 +            state.mountTimer = undefined;
-+            void resources.get(agent).catch((error) => {
++            void resources.get(agent).then((opened) => {
++                state.client = opened.client;
++            }).catch((error) => {
 +                state.status = 'blocked';
 +                ctx.logger?.warn?.(`${options.name}: background browser mount failed: ${String(error)}`);
 +            });
@@ -58,10 +52,16 @@ index 67a78a0b..6076363c 100644
          clients.set(agent, state);
      }, { prepend: true });
      ctx.on('tools/change', refreshBlockedMasks);
-@@ -155,6 +185,33 @@ export function mountSessionMcp(ctx, options) {
-         if (agent === undefined || clients.get(agent)?.status !== 'ready') {
-             throw new Error(`${options.name}: browser tool belongs to another Session`);
+@@ -178,13 +203,43 @@
+         const agent = exec.agent;
+         if (agent === undefined)
+             throw new ToolContextUnavailableError(`${options.name}: browser tools require a calling Agent`);
+-        if (clients.get(agent)?.status !== 'ready') {
++        const state = clients.get(agent);
++        if (state?.status !== 'ready') {
+             throw new BrowserSessionError(`${options.name}: browser tool belongs to another Session`, 'BROWSER_FOREIGN_SESSION');
          }
+-        return resources.run(agent, exec.signal, async (_scope, combined) => {
 +        // IDBots patch (automation-approval): mutating browser actions require
 +        // one-shot user approval through the kernel's fail-closed seam;
 +        // observation tools (snapshot/screenshot/console/network/wait) pass.
@@ -79,16 +79,22 @@ index 67a78a0b..6076363c 100644
 +            if (outcome !== 'allowed-once')
 +                throw new Error(`${options.name}: browser action "${exec.name}" was not approved (${outcome})`);
 +        }
-+        // IDBots patch (lazy-browser-mount): 0.2.2 resolves each step's tool
-+        // set BEFORE the request and dispatch/normalize resolve claimed calls
-+        // against that frozen set. A browser tool mounted lazily mid-turn is
-+        // absent from it (it was not registered when the step resolved), so
-+        // both the body dispatch and the success normalize would throw
-+        // ToolNotFoundError even though the registry has the tool by now.
-+        // Drop the frozen set for this exec: resolution falls back to the
-+        // live registry, which resources.run has just populated via the
-+        // on-demand mount.
-+        delete exec.toolSet;
-         return resources.run(agent, exec.signal, async (_scope, combined) => {
++        // IDBots patch (lazy-browser-mount): bind state.client on demand when
++        // tools/execute acquires the browser before the deferred timer fires.
++        return resources.run(agent, exec.signal, async (opened, combined) => {
++            state.client ??= opened.client;
              const original = exec.signal;
              exec.signal = combined;
+             try {
++                if (exec.definition === undefined) {
++                    // ToolExecutionPipeline captures exec.definition before tools/execute runs;
++                    // resolve the freshly mounted tool when on-demand mount happened above.
++                    const lateTool = ctx.tools.get(exec.name, agent);
++                    if (lateTool !== undefined) {
++                        exec.definition = lateTool;
++                        return { isError: false, value: await lateTool.execute(exec.arguments, exec) };
++                    }
++                }
+                 return await next();
+             }
+             finally {

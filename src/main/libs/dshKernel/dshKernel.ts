@@ -37,6 +37,7 @@ import type {
   DshRuntimeConfigInput,
   DshSessionEventEnvelope,
   DshStreamSlot,
+  DshSubagentSummary,
 } from './types'
 
 const dynamicImport = new Function('specifier', 'return import(specifier)') as (
@@ -254,6 +255,9 @@ export class DshKernel {
     const generatorUrl = pathToFileURL(join(runtimeDir, 'lib', 'generate-runtime-config.mjs')).href
     const { generateRuntimeConfig } = await dynamicImport(generatorUrl)
     mkdirSync(config.sessionRoot, { recursive: true })
+    if (config.storageRoot) {
+      mkdirSync(config.storageRoot, { recursive: true })
+    }
     // 0.1.2 persistence encoding: the jsonl backend refuses a root that mixes
     // physical encodings, so existing plaintext session.jsonl artifacts are
     // migrated onto zstd (atomic per artifact, crash-recoverable) before the
@@ -320,8 +324,12 @@ export class DshKernel {
       const runtimeKey = config.runtimeId ?? first?.key ?? 'unknown'
       const detail = error instanceof Error ? error.message : String(error)
       await client.close().catch(() => undefined)
+      const isInitializeTimeout = /\btimed out after \d+ms\b/i.test(detail)
+      const diagnosis = isInitializeTimeout
+        ? 'The runtime process did not finish startup before the initialize deadline (often caused by heavy automation plugin loading, antivirus scanning native binaries, or high system load).'
+        : 'This is usually a provider/model configuration problem (a reasoning or compat setting this wire rejects) or broken runtime dependencies, not a transient network issue.'
       throw new DshRuntimeBootError(
-        `DSH runtime for provider "${runtimeKey}" failed to boot. This is usually a provider/model configuration problem (a reasoning or compat setting this wire rejects) or broken runtime dependencies, not a transient network issue. Original error: ${detail}`,
+        `DSH runtime for provider "${runtimeKey}" failed to boot. ${diagnosis} Original error: ${detail}`,
       )
     }
 
@@ -435,7 +443,7 @@ export class DshKernel {
   }
 
   /** Subagent panel: children of a DSH session. */
-  async listSubagents(dshSessionId: string): Promise<{ agents: Array<{ agentId: string; status: string; startedAt: number }> }> {
+  async listSubagents(dshSessionId: string): Promise<{ agents: DshSubagentSummary[] }> {
     this.requireClient()
     return this.client.request('idbots/subagents/list', { sessionId: dshSessionId })
   }

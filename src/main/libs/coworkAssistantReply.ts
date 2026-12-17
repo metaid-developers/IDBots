@@ -129,7 +129,9 @@ export const CONFIG_HARD_FALLBACK_RESUME_PROMPT =
  *  provider/adapter defects and never enter the auto-continue path. */
 export function isMalformedToolCallDshTurnError(outcome: { kind?: string; error?: { code?: string; message?: string } }): boolean {
   if (outcome?.kind !== 'error') return false;
-  if (String(outcome.error?.code ?? '').toUpperCase() !== 'MALFORMED_RESPONSE') return false;
+  const code = String(outcome.error?.code ?? '').toUpperCase();
+  if (code === 'INVALID_TOOL_ARGUMENTS') return true;
+  if (code !== 'MALFORMED_RESPONSE') return false;
   return /tool input is invalid JSON/i.test(String(outcome.error?.message ?? ''));
 }
 

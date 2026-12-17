@@ -1,9 +1,9 @@
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js
 @@ -11,6 +11,24 @@
- import { joinContextSections, renderContextSections, renderPrompt } from "@deepseek-ai/dsh-system-prompt";
- import { ToolActivationError, ToolBatchExecutionError } from "@deepseek-ai/dsh-tools";
+ import { DEFAULT_MAX_PARALLEL_TOOL_CALLS, ToolStep } from "@deepseek-ai/dsh-tools/pipeline";
  import { z as z$1 } from "zod";
+ import { brandString } from "@deepseek-ai/dsh-brand";
 +/**
 +* IDBots patch (empty-length-stop overflow recovery): output-token ceiling
 +* under which a content-less `length` stop can only mean the INPUT hit the
@@ -25,7 +25,7 @@
  //#region lib/types/inbox.js
  /**
  * Driver-owned durable agent inbox projection and command facade.
-@@ -946,6 +964,37 @@
+@@ -957,6 +975,37 @@
  						...live.replayState !== void 0 ? { replayState: live.replayState } : {}
  					}
  				});

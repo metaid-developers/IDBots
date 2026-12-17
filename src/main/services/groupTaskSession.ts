@@ -423,7 +423,9 @@ export function rebuildGroupTaskSession(input: {
     input.botId,
   );
   const replacedParent = replacedMapping
-    ? input.coworkStore.getSession(replacedMapping.coworkSessionId)?.parentSessionId ?? null
+    ? (typeof input.coworkStore.getSessionWithoutMessages === 'function'
+        ? input.coworkStore.getSessionWithoutMessages(replacedMapping.coworkSessionId)
+        : input.coworkStore.getSession(replacedMapping.coworkSessionId))?.parentSessionId ?? null
     : null;
   const session = input.coworkStore.createSession(
     `Group Task #${input.task.id} (${input.botName}) [rebuilt]`,

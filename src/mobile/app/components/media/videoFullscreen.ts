@@ -8,6 +8,10 @@
  *      where only a video can go fullscreen;
  *   3. the video itself through the Fullscreen API — newer iOS grants the
  *      standard method to <video> only.
+ * On iOS the order flips (`webkitVideoFirst`): the video request goes first,
+ * while the tap's user activation still holds, because element fullscreen in
+ * WKWebView is unreliable and every awaited timeout before the WebKit request
+ * spends that activation.
  *
  * Android shells older than the fullscreen-capable build dismiss every custom
  * view inside `onShowCustomView`: the request is granted and revoked in the
@@ -127,6 +131,13 @@ export type VideoFullscreenMethod = 'root' | 'video-webkit' | 'video';
 export interface VideoFullscreenDeps {
   /** False skips every Fullscreen API attempt (old Android shells). */
   allowStandard: boolean;
+  /**
+   * True tries `webkitEnterFullscreen` before the stage's Fullscreen API. iOS
+   * WKWebView is why: element fullscreen there is unreliable, and every await
+   * the standard request spends hanging or timing out burns the tap's user
+   * activation, which the WebKit video request needs to still hold.
+   */
+  webkitVideoFirst?: boolean;
   /** Resolves once the video has metadata — `webkitEnterFullscreen` throws before that. */
   waitForVideoMetadata?(): Promise<void>;
   /** A request that neither resolves nor rejects inside this window counts as refused. */
@@ -166,17 +177,19 @@ export async function requestVideoFullscreen(
   deps: VideoFullscreenDeps,
 ): Promise<VideoFullscreenMethod | null> {
   const timeoutMs = deps.timeoutMs ?? 1500;
-  if (deps.allowStandard && (await requestStandard(targets.root, timeoutMs))) return 'root';
-  const enterWebkit = targets.video?.webkitEnterFullscreen;
-  if (typeof enterWebkit === 'function') {
-    const video = targets.video;
+  const enterWebkit = async (): Promise<boolean> => {
+    const request = targets.video?.webkitEnterFullscreen;
+    if (typeof request !== 'function') return false;
     try {
       await deps.waitForVideoMetadata?.();
     } catch {
       // No metadata: let the enter call below report the refusal.
     }
-    if (await accepted(() => enterWebkit.call(video), timeoutMs)) return 'video-webkit';
-  }
+    return accepted(() => request.call(targets.video), timeoutMs);
+  };
+  if (deps.webkitVideoFirst && (await enterWebkit())) return 'video-webkit';
+  if (deps.allowStandard && (await requestStandard(targets.root, timeoutMs))) return 'root';
+  if (!deps.webkitVideoFirst && (await enterWebkit())) return 'video-webkit';
   if (deps.allowStandard && (await requestStandard(targets.video, timeoutMs))) return 'video';
   return null;
 }

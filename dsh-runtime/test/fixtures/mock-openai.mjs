@@ -26,9 +26,19 @@ export function startMockServer(port = 48787) {
       let parsed = {}
       try { parsed = JSON.parse(body) } catch { /* ignore */ }
       seen.push({ method: req.method, url: req.url, auth: req.headers.authorization ?? '(none)', body: parsed, finished: false })
+      const extractMsgText = (m) => {
+        if (typeof m?.content === 'string') return m.content
+        if (Array.isArray(m?.content)) {
+          return m.content
+            .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+            .map((part) => part.text)
+            .join('\n')
+        }
+        return ''
+      }
       // RETRY_ME prompts: fail the first attempt with a transient 503 so retry
       // policies are exercised end to end.
-      const isRetryProbe = (parsed.messages ?? []).some((m) => typeof m.content === 'string' && m.content.includes('RETRY_ME'))
+      const isRetryProbe = (parsed.messages ?? []).some((m) => extractMsgText(m).includes('RETRY_ME'))
       if (isRetryProbe && !startMockServer.retryServed) {
         startMockServer.retryServed = true
         res.writeHead(503, { 'content-type': 'application/json' })
@@ -108,14 +118,23 @@ export function startMockServer(port = 48787) {
       const INJECTED_USER_PREFIXES = [
         'Current runtime context.',
         'Time sampled while preparing turn ',
+        '<system-reminder>\nCurrent runtime context.',
+        '<system-reminder>\nCurrent runtime context:',
+        '<system-reminder>\nThe following information describes your current session:',
+        // 0.3.0 runtime-context replacement snapshots (later turns).
+        '<system-reminder>\nThe following information describes your current session. It replaces earlier versions of this context',
+        '<system-reminder>\nTime sampled while preparing turn ',
         '<system-reminder>\nThe following workspace instructions',
         '<system-reminder>\nThis complete workspace instruction baseline',
         '<system-reminder>\nWorkspace instructions were omitted',
       ]
-      const isRealUserMessage = (m) => m.role === 'user'
-        && !INJECTED_USER_PREFIXES.some((prefix) => String(m.content).startsWith(prefix))
+      const isRealUserMessage = (m) => {
+        if (m.role !== 'user') return false
+        const text = extractMsgText(m)
+        return !INJECTED_USER_PREFIXES.some((prefix) => text.startsWith(prefix))
+      }
       const lastUser = [...(parsed.messages ?? [])].reverse().find(isRealUserMessage)
-      const lastUserText = typeof lastUser?.content === 'string' ? lastUser.content : ''
+      const lastUserText = extractMsgText(lastUser)
       // A tool result rides as role 'tool'; only the FIRST request of a
       // CALL_BIG_TOOL turn asks for the tool — afterwards answer in plain text
       // so the turn terminates.
@@ -145,9 +164,9 @@ export function startMockServer(port = 48787) {
       // REVIEW_POLICY. Verdicts are scripted off the marker inside the
       // PENDING_ACTION payload; the malformed probe returns prose so the
       // parser's fail-closed path is exercised.
-      const reviewSystem = (parsed.messages ?? []).find((m) => m?.role === 'system' && String(m.content ?? '').includes('REVIEW_POLICY'))
+      const reviewSystem = (parsed.messages ?? []).find((m) => m?.role === 'system' && extractMsgText(m).includes('REVIEW_POLICY'))
       if (reviewSystem) {
-        const reviewText = (parsed.messages ?? []).map((m) => `${m?.role}:${typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? '')}`).join('\n')
+        const reviewText = (parsed.messages ?? []).map((m) => `${m?.role}:${extractMsgText(m) || JSON.stringify(m?.content ?? '')}`).join('\n')
         const verdict = reviewText.includes('PRIOR_REQ_OK')
           ? (reviewText.includes('priorInstructions') && reviewText.includes('matchedIdentifiers') && reviewText.includes('3833e598-f987-4b89-90af-aef68aa9d65a')
             ? '{"risk":"medium","decision":"allow"}'
@@ -171,10 +190,11 @@ export function startMockServer(port = 48787) {
       // answers with a send_message tool call reporting CHILD_REPORT_BG_DONE;
       // after delivery it wraps the turn in plain text.
       const raw = JSON.stringify(parsed.messages ?? [])
-      // The instruction text quotes the parent id, which JSON.stringify escapes
-      // as \"...\" — match the escaped form.
-      const childParentId = /Your parent agent id is \\"([^"\\]+)\\"/.exec(raw)?.[1]
-      const isChildRequest = childParentId !== undefined
+      // The instruction text quotes the parent name (0.3.0 named agents) or id,
+      // which JSON.stringify escapes as \"...\" — match the escaped form.
+      const childParentName = /You are a subagent delegated by agent \\"([^"\\]+)\\"/.exec(raw)?.[1]
+        ?? /Your parent agent id is \\"([^"\\]+)\\"/.exec(raw)?.[1]
+      const isChildRequest = childParentName !== undefined
       // send_message's tool result renders as "message delivered to agent X";
       // once visible in history the child has reported and must wrap up.
       const childHasDelivered = raw.includes('message delivered')
@@ -182,7 +202,7 @@ export function startMockServer(port = 48787) {
         frame({
           ...base, choices: [{
             index: 0,
-            delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_send_message_1', type: 'function', function: { name: 'send_message', arguments: JSON.stringify({ agent_id: childParentId, message: 'CHILD_REPORT_BG_DONE' }) } }] },
+            delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_send_message_1', type: 'function', function: { name: 'send_message', arguments: JSON.stringify({ agent: childParentName, message: 'CHILD_REPORT_BG_DONE' }) } }] },
             finish_reason: null,
           }],
         })
@@ -237,6 +257,7 @@ export function startMockServer(port = 48787) {
         : lastUserText.includes('RUN_LONG_BASH') ? 'bash'
         : lastUserText.includes('RUN_BASH_WRITE') ? 'bash'
         : lastUserText.includes('RUN_BASH') ? 'bash'
+        : lastUserText.includes('FORK_DELEGATE') ? 'subagent_fork'
         : lastUserText.includes('DELEGATE_BAD_MODEL') ? 'subagent'
         : lastUserText.includes('DELEGATE_MODEL') ? 'subagent'
         : lastUserText.includes('DELEGATE_FG') ? 'subagent'
@@ -271,9 +292,9 @@ export function startMockServer(port = 48787) {
         // FOLLOWUP_AGENT:<childId> — the parent sends a follow-up to an
         // existing (possibly dematerialized) continuable child; drives the
         // cold-resume path (subagent-cold-resume test).
-        const followupMatch = /FOLLOWUP_AGENT:([A-Za-z0-9-]+)/.exec(lastUserText)
+        const followupMatch = /FOLLOWUP_AGENT:([A-Za-z0-9_/-]+)/.exec(lastUserText)
         const args = JSON.stringify(toolCallFor === 'dangerous_tool' ? { payload: 5 } : toolCallFor === 'wallet_token_card' ? { token: 'METAID', mode: 'simple' } : toolCallFor === 'owner_update' ? { message: 'Owner milestone from runtime', kind: 'milestone' } : toolCallFor === 'host_echo_tool' ? { message: 'ping the host' } : toolCallFor === 'mcp__playwright-mcp__browser_navigate' ? { url: 'data:text/html,<h1>BROWSER_SMOKE_OK</h1>' } : toolCallFor === 'mcp__playwright-mcp__browser_network_requests' ? {} : cuaFgCall ? { delivery_mode: 'foreground' } : toolCallFor?.startsWith('cua_driver_native__') ? {} : toolCallFor === 'mcp__echo__echo' ? { note: 'hello mcp' }
-          : toolCallFor === 'send_message' ? { agent_id: followupMatch?.[1] ?? 'unknown-agent', message: 'FOLLOWUP_PING please answer this' }
+          : toolCallFor === 'send_message' ? { agent: followupMatch?.[1] ?? 'unknown-agent', message: 'FOLLOWUP_PING please answer this' }
           : toolCallFor === 'ask_user_question' ? (() => {
             const timedMatch = /CALL_ASK_TOOL_TIMED:(\d+)/.exec(lastUserText)
             return {
@@ -300,6 +321,8 @@ export function startMockServer(port = 48787) {
             : writeMatch
               ? { command: `echo ${writeMatch[1]} > marker.txt`, description: 'write workspace marker' }
               : { command: 'echo BASH_WORKS && date', description: 'echo test' })
+          : toolCallFor === 'subagent_fork'
+            ? { prompt: 'FORK_CHILD_DONE summarize inherited context', description: 'fork analysis', name: 'analyst' }
           : toolCallFor === 'subagent' ? (lastUserText.includes('DELEGATE_BAD_MODEL')
             ? { prompt: 'say SUBAGENT_DONE', description: 'unauthorized route', provider: 'mockgw', model: 'mock-9' }
             : lastUserText.includes('DELEGATE_MODEL')
@@ -339,7 +362,7 @@ export function startMockServer(port = 48787) {
       }
       // Realistic usage so token-meter accounting can cross compaction
       // thresholds: ~4 chars per token over the actual payload sizes.
-      const requestChars = (parsed.messages ?? []).reduce((sum, m) => sum + String(m.content ?? '').length + String(JSON.stringify(m.tool_calls ?? '')).length, 0)
+      const requestChars = (parsed.messages ?? []).reduce((sum, m) => sum + (extractMsgText(m).length || String(JSON.stringify(m.content ?? '')).length) + String(JSON.stringify(m.tool_calls ?? '')).length, 0)
       const rawPromptTokens = Math.max(1, Math.ceil(requestChars / 4))
       // Compaction AUX calls (the summarization replay, identified by the
       // upstream instruction) report a capped usage instead: pi-ai 0.1.7
@@ -349,7 +372,7 @@ export function startMockServer(port = 48787) {
       // models a provider that accepts the summary request; conversation
       // calls keep their honest (threshold-driving, eventually overflowing)
       // sizes.
-      const isCompactionAux = (parsed.messages ?? []).some((m) => String(m?.content ?? '').includes('summarization request'))
+      const isCompactionAux = (parsed.messages ?? []).some((m) => extractMsgText(m).includes('summarization request'))
       const promptTokens = isCompactionAux ? Math.min(rawPromptTokens, 64) : rawPromptTokens
       const usage = { prompt_tokens: promptTokens, completion_tokens: Math.max(1, Math.ceil(reply.length / 4)) }
       // CACHE_HIT marker: report half the prompt as served from cache so

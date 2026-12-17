@@ -1,6 +1,6 @@
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js
-@@ -25,6 +25,33 @@
+@@ -43,6 +43,33 @@
  })) });
  /** DeepSeek's function-name alphabet and maximum length are protocol constants. */
  const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/u;
@@ -34,7 +34,105 @@
  const GUIDANCE = `Cua Driver native computer-use tools operate the host desktop. Discover the exact app and window, then get a fresh window snapshot before acting. Use element_token from that snapshot, or coordinates from its screenshot. A new snapshot of that window invalidates its earlier element tokens. Select either target or the legacy pid/window_id fields; do not combine them.
  
  Prefer background delivery. A refusal does not authorize a foreground retry. Verify the requested outcome from fresh state after an action; a delivered click alone does not prove the outcome. After cancellation, inspect current state before retrying because completed input is not rolled back. Other sessions and applications may change the same desktop.
-@@ -79,7 +106,7 @@
+@@ -62,42 +89,84 @@
+ 	ctx.on("internal/plugin", (fiber) => {
+ 		if (fiber === ctx.fiber && fiber.uid === null) lifetime.abort();
+ 	}, { global: true });
+-	let ready = Promise.resolve();
+-	const dispose = ctx.effect(function* () {
++	// IDBots patch (lazy-cua-mount): do not block Cordis boot / JSON-RPC
++	// `initialize` on loading `@trycua/cua-driver` (a ~49 MB native binary
++	// whose DLL load + UniFFI init routinely stalls Windows 11 Defender past
++	// the 60s initialize timeout). Register the exclusive provider handle
++	// synchronously, warm-load in the background after boot settles, and
++	// await readiness in `agent/created` so every session has the full tool
++	// catalog before its first step.
++	let child;
++	let mountTask;
++	let warmTimer;
++	const teardownDriver = async () => {
++		if (driver === void 0) return;
++		const activeDriver = driver;
++		driver = void 0;
++		try {
++			await activeDriver.shutdown();
++		} finally {
++			activeDriver.uniffiDestroy();
++		}
++	};
++	const ensureMounted = () => {
++		if (mountTask !== void 0) return mountTask;
++		if (lifetime.signal.aborted) return Promise.resolve();
++		mountTask = (async () => {
++			try {
++				child = ctx.plugin({
++					name: "computer-use-cua-driver-native-runtime",
++					inject: ["tools", "systemPrompt"],
++					apply: mountRuntime
++				});
++				await Promise.resolve(child);
++			} catch (error) {
++				const failedChild = child;
++				child = void 0;
++				await Promise.resolve(failedChild?.dispose?.()).catch(() => {});
++				await teardownDriver().catch(() => {});
++				if (lifetime.signal.aborted) return;
++				const msg = error instanceof Error ? error.message : String(error);
++				ctx.logger?.warn?.(`[cua-driver-native] deferred mount failed; continuing without native desktop tools: ${msg}`);
++			}
++		})();
++		return mountTask;
++	};
++	ctx.effect(function* () {
+ 		yield ctx.computerUse.register(brandString("cua-driver-native"));
+ 		yield async () => {
++			if (warmTimer !== void 0) {
++				clearTimeout(warmTimer);
++				warmTimer = void 0;
++			}
+ 			lifetime.abort();
+-			await ready.catch(() => {});
++			await mountTask?.catch(() => {});
+ 			await Promise.allSettled(pending);
+-			if (driver !== void 0) {
+-				await driver.shutdown();
+-				driver.uniffiDestroy();
+-			}
++			const activeChild = child;
++			child = void 0;
++			await Promise.resolve(activeChild?.dispose?.()).catch(() => {});
++			await teardownDriver().catch(() => {});
+ 		};
+-		const child = ctx.plugin({
+-			name: "computer-use-cua-driver-native-runtime",
+-			inject: ["tools", "systemPrompt"],
+-			apply: mountRuntime
+-		});
+-		yield child.dispose;
+-		ready = Promise.resolve(child).then(() => {});
++		yield ctx.on("agent/created", async () => {
++			await ensureMounted();
++		}, { prepend: true });
++		warmTimer = setTimeout(() => {
++			warmTimer = void 0;
++			void ensureMounted();
++		}, 2000);
++		warmTimer.unref?.();
+ 	}, "computer-use-cua-driver-native.runtime");
+-	try {
+-		await ready;
+-	} catch (error) {
+-		await dispose();
+-		throw error;
+-	}
+ 	/** The child owns tool registrations; the outer effect owns native teardown. */
+ 	async function mountRuntime(inner) {
+ 		const { CuaDriver } = await import("@trycua/cua-driver");
+ 		lifetime.signal.throwIfAborted();
+ 		const activeDriver = driver = CuaDriver.create(void 0);
+-		const catalog = ToolCatalog.parse(JSON.parse(await activeDriver.listToolsJson({ signal: lifetime.signal })));
++		const catalogSignal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(45_000)]);
++		const catalog = ToolCatalog.parse(JSON.parse(await activeDriver.listToolsJson({ signal: catalogSignal })));
  		lifetime.signal.throwIfAborted();
  		const names = /* @__PURE__ */ new Set();
  		for (const tool of catalog.tools) {
@@ -43,7 +141,7 @@
  			if (!TOOL_NAME.test(publicName)) throw new Error(`Cua Driver tool "${tool.name}" exceeds the supported function-name format`);
  			if (names.has(publicName)) throw new Error(`Cua Driver listed tool "${tool.name}" more than once`);
  			names.add(publicName);
-@@ -101,6 +128,25 @@
+@@ -126,6 +195,25 @@
  		}
  		inner.on("tools/execute", async (exec, next) => {
  			if (!names.has(exec.name)) return next();

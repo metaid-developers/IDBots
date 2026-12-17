@@ -132,7 +132,7 @@ import type { PermissionResult } from './libs/coworkPermissionTypes';
 import { getCurrentApiConfig, resolveCurrentApiConfig, resolveCurrentModelLimits, setStoreGetter, getPersistedAutoApproveTools, getPersistedCoworkPermissionMode, getPersistedCoworkEffortLevel, setPersistedCoworkPreference, getAppConfigProviders } from './libs/claudeSettings';
 import { getOsLocale, getPersistedAppLanguage, setAppLanguageStoreGetter, tApp } from './libs/appLanguage';
 import { setGroupTaskCopyLanguageGetter } from './libs/groupTaskCopy';
-import { mapDshSubagentList, mapDshSubagentMessages, sessionUsesDshSubagents } from './libs/coworkSubagentTranscript';
+import { mapDshSubagentDetails, mapDshSubagentList, mapDshSubagentMessages, sessionUsesDshSubagents } from './libs/coworkSubagentTranscript';
 import { buildSessionTranscriptMarkdown, transcriptExportFileName } from './libs/coworkTranscriptExport';
 import { saveCoworkApiConfig } from './libs/coworkConfigStore';
 import { computeCoworkContextUsage } from './libs/coworkContextUsage';
@@ -210,7 +210,11 @@ import {
   SKIPPED_CANDIDATES_KV_KEY,
 } from './services/dataRecoveryService';
 import { scheduleStartupBackupProgress } from './libs/startupBackupProgress';
-import { shouldAcquireSingleInstanceLock, shouldRefuseSharedUserData } from './libs/singleInstanceLock';
+import {
+  acquireSingleInstanceLockWithRetry,
+  shouldAcquireSingleInstanceLock,
+  shouldRefuseSharedUserData,
+} from './libs/singleInstanceLock';
 import { mockCreateWalletAndFund, mockPushConfigToChain } from './services/chainActionMock';
 import { createMetaBotWallet, getPrivateKeyBufferForEcdh } from './services/metabotWalletService';
 import { PaymentInfoStore } from './services/paymentInfoStore';
@@ -7789,7 +7793,7 @@ const executeDelegationPipeline = async (
   // -----------------------------------------------------------------------
   // Step 0: Resolve session context (metabotId, wallet, etc.)
   // -----------------------------------------------------------------------
-  const session = coworkStoreInst.getSession(sessionId);
+  const session = coworkStoreInst.getSessionWithoutMessages(sessionId);
   if (!session) {
     console.error(LOG_TAG, 'Session not found:', sessionId);
     return;
@@ -8505,7 +8509,7 @@ const getCoworkRunner = () => {
     coworkRunner = new CoworkRunner(getCoworkStore(), {
       crossSessionDeliveryStore: new CrossSessionDeliveryStore(getStore().getDatabase(), getStore().getSaveFunction()),
       getSkillSessionEnvOverrides: async (sessionId: string): Promise<Record<string, string>> => {
-        const session = getCoworkStore().getSession(sessionId);
+        const session = getCoworkStore().getSessionWithoutMessages(sessionId);
         const overrides: Record<string, string> = {};
         // P1/P4 (v1.1): the session's own id rides the subprocess env so skill
         // scripts (metabot-group-task create) can stamp source_session_id and
@@ -8774,7 +8778,7 @@ const getCoworkRunner = () => {
         } : null;
       },
       listLocalWorkers: (sessionId: string) => buildTwinWorkerDirectory(sessionId, {
-        getSession: (id) => getCoworkStore().getSession(id),
+        getSession: (id) => getCoworkStore().getSessionWithoutMessages(id),
         listMetabots: () => getMetabotStore().listMetabots(),
         getOwnerGlobalMetaId: () => getUserIdentityStore().getPublic()?.globalmetaid ?? null,
         listCapabilityEvidence: (metabotId) => getDreamStore().listDailySummaries(metabotId, 3),
@@ -8997,7 +9001,7 @@ const getCoworkRunner = () => {
         screenshot: (input) => getBotBrowserCaptureBridge().capture(input ?? {}),
         act: (input) => executeBotBrowserAct(input),
         forkMetaApp: async ({ sessionId, uri }) => {
-          const session = getCoworkStore().getSession(sessionId);
+          const session = getCoworkStore().getSessionWithoutMessages(sessionId);
           if (!session?.cwd) throw new Error('Session workspace is not available.');
           const pinId = parseMetaAppPinIdFromUri(uri);
           if (!pinId) throw new Error(`Invalid metaapp URI: ${uri}`);
@@ -9017,7 +9021,7 @@ const getCoworkRunner = () => {
           return resolveRenderUrlSource(url);
         },
         publishMetaApp: async ({ sessionId, dir, title, intro, prompt, tags, learningMode, learnedFrom }) => {
-          const session = getCoworkStore().getSession(sessionId);
+          const session = getCoworkStore().getSessionWithoutMessages(sessionId);
           if (!session?.cwd) throw new Error('Session workspace is not available.');
           const metabotId = session.metabotId ?? getCoworkStore().getDefaultMetabotId();
           if (metabotId == null) throw new Error('No MetaBot identity is available to publish under.');
@@ -9442,7 +9446,7 @@ const getCoworkRunner = () => {
           const metabotId = getCoworkStore().getMetabotIdForSession(sid);
           const bot = metabotId != null ? getMetabotStore().getMetabotById(metabotId) : null;
           const isTwin = Boolean(bot && bot.enabled && bot.metabot_type === 'twin');
-          const session = getCoworkStore().getSession(sid);
+          const session = getCoworkStore().getSessionWithoutMessages(sid);
           const sourceCtx = getCoworkStore().getConversationSourceContextBySession(sid);
           const srcChannelLower = String(sourceCtx.sourceChannel ?? '').toLowerCase();
           const extIdLower = String(sourceCtx.externalConversationId ?? '').toLowerCase();
@@ -9905,7 +9909,7 @@ const getCoworkRunner = () => {
         };
       },
       getActiveTasksRadarPrompt: (sid) => {
-        const session = getCoworkStore().getSession(sid);
+        const session = getCoworkStore().getSessionWithoutMessages(sid);
         if (!session || session.sessionType === 'a2a') return '';
         const metabotId = session.metabotId ?? getCoworkStore().getMetabotIdForSession(sid);
         const bot = metabotId != null ? getMetabotStore().getMetabotById(metabotId) : null;
@@ -9986,7 +9990,7 @@ const getCoworkRunner = () => {
               enabled: Boolean(bot.enabled),
             })),
         resolveSessionMetabotId: (sid) => {
-          const sess = getCoworkStore().getSession(sid);
+          const sess = getCoworkStore().getSessionWithoutMessages(sid);
           return sess?.metabotId ?? getCoworkStore().getMetabotIdForSession(sid) ?? null;
         },
         listTasks: (filter) => {
@@ -10083,7 +10087,7 @@ const getCoworkRunner = () => {
             workingDirectory = resolveExistingTaskWorkingDirectory(defaultRoot);
           }
           if (input.targetSessionId) {
-            const boundSession = getCoworkStore().getSession(input.targetSessionId);
+            const boundSession = getCoworkStore().getSessionWithoutMessages(input.targetSessionId);
             if (boundSession && boundSession.metabotId != null && boundSession.metabotId !== input.metabotId) {
               throw new Error(
                 `Target session ${input.targetSessionId} belongs to MetaBot #${boundSession.metabotId}, not #${input.metabotId}.`,
@@ -11537,7 +11541,7 @@ const getCoworkRunner = () => {
       getBrowserGuidePrompt: async (sessionId: string): Promise<string | null> => {
         if (isServerMode()) return null;
         const coworkStoreInstance = getCoworkStore();
-        const session = coworkStoreInstance.getSession(sessionId);
+        const session = coworkStoreInstance.getSessionWithoutMessages(sessionId);
         if (session?.sessionType !== 'browser') return null;
         // The Playwright MCP guidance is truthful only when this bot's switch
         // is actually on (default OFF since 2026-11-12; pre-existing bots
@@ -11596,7 +11600,7 @@ const getCoworkRunner = () => {
       getBrowserTabsPrompt: async (sessionId: string): Promise<string | null> => {
         if (isServerMode()) return null;
         const coworkStoreInstance = getCoworkStore();
-        const session = coworkStoreInstance.getSession(sessionId);
+        const session = coworkStoreInstance.getSessionWithoutMessages(sessionId);
         if (session?.sessionType !== 'browser') return null;
         try {
           const result = await getBotBrowserTabBridge().execute({ action: 'get-tabs', sessionId, background: true });
@@ -12751,7 +12755,7 @@ const getStudioGenesisStageService = (): StudioGenesisStageService => {
       executeTabCommand: (command: BotBrowserTabCommand) => getBotBrowserTabBridge().execute(command, { focusWindow: false }),
     };
     studioGenesisStageService = createStudioGenesisStageService({
-      getSession: (sessionId) => getCoworkStore().getSession(sessionId),
+      getSession: (sessionId) => getCoworkStore().getSessionWithoutMessages(sessionId),
       getMetabotById: (id) => getMetabotStore().getMetabotById(id),
       getSettings: () => readStudioLiveStageSettings(getStoreOrNull()),
       getLanguage: () => getPersistedAppLanguage(),
@@ -12903,7 +12907,7 @@ function collectPanoramicTaskRadarSlices(nowMs = Date.now()): PanoramicTaskRadar
   const activeDelegations = rawDelegations
     .filter((del) => {
       const workerSession = del.workerSessionId
-        ? getCoworkStore().getSession(del.workerSessionId)
+        ? getCoworkStore().getSessionWithoutMessages(del.workerSessionId)
         : null;
       const workerSessionRunning = workerSession?.status === 'running';
       if (del.attemptStatus === 'timed_out' && !workerSessionRunning) {
@@ -13661,7 +13665,7 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
   if (!sessionId) throw new Error('A2A session id is required');
 
   const coworkStoreInst = getCoworkStore();
-  const session = coworkStoreInst.getSession(sessionId);
+  const session = coworkStoreInst.getSessionWithoutMessages(sessionId);
   if (!session) throw new Error('A2A session not found');
   if (session.sessionType !== 'a2a') throw new Error('Only A2A sessions support guided dialogue');
   if (typeof session.metabotId !== 'number') throw new Error('A2A session has no local MetaBot id');
@@ -13971,17 +13975,23 @@ const getProactiveWorldPerceptionService = () => {
         const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
         return twin?.id ?? null;
       },
-      getSession: (sid) => getCoworkStore().getSession(sid),
+      getSession: (sid) => getCoworkStore().getSessionWithoutMessages(sid),
       getLatestWorkerAssistantText: (workerSid) => {
-        const session = getCoworkStore().getSession(workerSid);
-        if (!session) return null;
-        for (let i = session.messages.length - 1; i >= 0; i -= 1) {
-          const msg = session.messages[i];
-          if (msg?.type === 'assistant' && !msg.metadata?.isThinking && msg.content.trim()) {
-            return msg.content.trim();
+        const store = getCoworkStore();
+        const page = store.getSessionMessagesPage(workerSid, { limit: 30 });
+        const scan = (messages: typeof page.messages): string | null => {
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const msg = messages[i];
+            if (msg?.type === 'assistant' && !msg.metadata?.isThinking && msg.content.trim()) {
+              return msg.content.trim();
+            }
           }
-        }
-        return null;
+          return null;
+        };
+        const found = scan(page.messages);
+        if (found !== null || !page.hasMoreBefore) return found;
+        const fullSession = store.getSession(workerSid);
+        return fullSession ? scan(fullSession.messages) : null;
       },
       hasActiveWorkerDelegationForSourceSession: (sourceSid) =>
         listRawOpenStudioDelegations(sourceSid).length > 0,
@@ -14246,7 +14256,7 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
     }
   },
   directory: {
-    getSession: (id) => getCoworkStore().getSession(id),
+    getSession: (id) => getCoworkStore().getSessionWithoutMessages(id),
     listMetabots: () => getMetabotStore().listMetabots(),
     getOwnerGlobalMetaId: () => getUserIdentityStore().getPublic()?.globalmetaid ?? null,
   },
@@ -16526,7 +16536,22 @@ if (shouldRefuseSharedUserData()) {
   app.exit(1);
 }
 
-const gotTheLock = shouldUseSingleInstanceLock ? app.requestSingleInstanceLock() : true;
+const singleInstanceLockResult = shouldUseSingleInstanceLock
+  ? acquireSingleInstanceLockWithRetry({
+      requestLock: () => app.requestSingleInstanceLock(),
+      onRetry: (attempt, elapsedMs) => {
+        if (attempt === 1 || attempt % 8 === 0) {
+          console.log(
+            `[Main] Waiting for previous instance to release single-instance lock (attempt=${attempt}, elapsedMs=${elapsedMs})`,
+          );
+        }
+      },
+    })
+  : { acquired: true, attempts: 0 };
+const gotTheLock = singleInstanceLockResult.acquired;
+if (shouldUseSingleInstanceLock && singleInstanceLockResult.acquired && singleInstanceLockResult.attempts > 1) {
+  console.log(`[Main] Acquired single-instance lock after ${singleInstanceLockResult.attempts} attempts`);
+}
 
 if (!gotTheLock) {
   // Another live instance already owns this data directory. Production keeps
@@ -16545,6 +16570,9 @@ if (!gotTheLock) {
   if (shouldUseSingleInstanceLock) {
     app.on('second-instance', (_event, commandLine, workingDirectory) => {
       console.log('[Main] second-instance event', { commandLine, workingDirectory });
+      if (isQuitting) {
+        return;
+      }
       const liveWindows = BrowserWindow.getAllWindows().filter(
         (win) => !win.isDestroyed() && appMainWindows.has(win),
       );
@@ -18089,7 +18117,7 @@ if (!gotTheLock) {
     return withSqliteRecovery('cowork:session:continue', async () => {
     try {
       const runner = getCoworkRunner();
-      const session = getCoworkStore().getSession(options.sessionId);
+      const session = getCoworkStore().getSessionWithoutMessages(options.sessionId);
       // CR-WSA-007: the App Store iOS shell cannot continue a cross-user conversation.
       if (crossUserLocked && isCrossUserSession(session)) {
         return { success: false, error: CROSS_USER_SESSION_MESSAGE };
@@ -18387,15 +18415,19 @@ if (!gotTheLock) {
   registerIpcHandler('cowork:session:getSubagents', async (_event, sessionId: string) => {
     try {
       if (!sessionId) throw new Error('Session id is required');
-      const session = getCoworkStore().getSession(sessionId);
+      const session = getCoworkStore().getSessionWithoutMessages(sessionId);
       if (!session?.claudeSessionId) {
-        return { success: true, agents: [] };
+        return { success: true, agents: [], subagents: [] };
       }
       if (sessionUsesDshSubagents(session.claudeSessionId)) {
         const rows = await getCoworkRunner().dshListSubagents(sessionId);
-        return { success: true, agents: mapDshSubagentList(rows) };
+        return {
+          success: true,
+          agents: mapDshSubagentList(rows),
+          subagents: mapDshSubagentDetails(rows),
+        };
       }
-      return { success: true, agents: [] };
+      return { success: true, agents: [], subagents: [] };
     } catch (error) {
       return {
         success: false,
@@ -18413,7 +18445,7 @@ if (!gotTheLock) {
       const { sessionId, agentId, limit } = payload;
       if (!sessionId) throw new Error('Session id is required');
       if (!agentId) throw new Error('Agent id is required');
-      const session = getCoworkStore().getSession(sessionId);
+      const session = getCoworkStore().getSessionWithoutMessages(sessionId);
       if (!session?.claudeSessionId) {
         return { success: true, messages: [] };
       }
@@ -18519,7 +18551,7 @@ if (!gotTheLock) {
         }
 
         const coworkStoreInst = getCoworkStore();
-        const session = coworkStoreInst.getSession(sessionId);
+        const session = coworkStoreInst.getSessionWithoutMessages(sessionId);
         if (!session) throw new Error('A2A session not found');
         if (session.sessionType !== 'a2a') throw new Error('Only A2A sessions support owner chat');
         if (typeof session.metabotId !== 'number') throw new Error('A2A session has no local MetaBot id');
@@ -18678,7 +18710,7 @@ if (!gotTheLock) {
         return { success: false, error: result.error || 'Failed to end A2A private chat' };
       }
 
-      const session = coworkStoreInst.getSession(sessionId);
+      const session = coworkStoreInst.getSessionWithoutMessages(sessionId);
       const metabotId = session?.metabotId;
       const peerGlobalMetaId = toSafeString(result.peerGlobalMetaId || session?.peerGlobalMetaId).trim();
       let noticeSent = false;

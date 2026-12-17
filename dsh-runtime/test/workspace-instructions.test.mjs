@@ -203,7 +203,7 @@ const main = async () => {
 
   // The LLM actually saw the baseline: the mock gateway records every request.
   const probeRequests = seen.filter((r) => (r.body?.messages ?? []).some((m) =>
-    typeof m.content === 'string' && m.content.includes('PROBE:')))
+    JSON.stringify(m.content ?? '').includes('PROBE:')))
   const llmSawA = probeRequests.some((r) => JSON.stringify(r.body.messages).includes('Current AGENTS rule.'))
   record('LLM request carried the injected baseline', llmSawA)
 

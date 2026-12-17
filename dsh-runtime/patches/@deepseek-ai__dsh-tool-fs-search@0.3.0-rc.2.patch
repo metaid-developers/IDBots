@@ -1,8 +1,6 @@
-diff --git a/lib/index.js b/lib/index.js
-index d1edf17749338cb8bf1222f8d7b3272c2d45532e..2e4d2bae429ce529f0c963b277e4d5c07be858ad 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -933,6 +933,12 @@ function parseGrepArgs(args) {
+@@ -1084,6 +1084,12 @@
  function buildGrepCommand(input) {
  	const parts = ["--json", `--regexp=${input.pattern}`];
  	if (input.include !== void 0) parts.push(`--glob=${input.include}`);

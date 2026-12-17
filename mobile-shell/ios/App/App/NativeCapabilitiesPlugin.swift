@@ -25,7 +25,14 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
     private let maxFileBytes = 25 * 1024 * 1024
     private var photoCall: CAPPluginCall?
     private var filesCall: CAPPluginCall?
+    /// Guards the two collections below: picker callbacks write them on the
+    /// main thread while `readFile`/`readFileChunk` read them on plugin queues.
+    private let pickedFilesLock = NSLock()
     private var temporaryCameraFiles: [String: URL] = [:]
+    /// `file://` URLs the user picked in this session (photo library, document
+    /// picker). They are not camera temporaries, but they are just as much
+    /// user-consented input, so `readFile` may load them by path.
+    private var pickedFileUrls: Set<String> = []
     private var readyImpactGenerator: UIImpactFeedbackGenerator?
     private var locationManager: CLLocationManager?
     private var pendingLocationCalls: [CAPPluginCall] = []
@@ -89,23 +96,50 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         }
     }
 
+    // Capacitor invokes plugin methods on a background queue, and the
+    // already-authorized permission paths call back synchronously: every
+    // UIKit presentation must hop to the main thread itself.
     private func presentCamera(_ call: CAPPluginCall) {
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            photoCall = nil
-            call.reject("The camera is unavailable", "UNAVAILABLE")
-            return
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let viewController = self.bridge?.viewController else {
+                self?.photoCall = nil
+                call.reject("The camera is unavailable", "UNAVAILABLE")
+                return
+            }
+            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                self.photoCall = nil
+                call.reject("The camera is unavailable", "UNAVAILABLE")
+                return
+            }
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.delegate = self
+            picker.modalPresentationStyle = .fullScreen
+            viewController.present(picker, animated: true)
         }
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate = self
-        bridge?.viewController?.present(picker, animated: true)
     }
 
     private func presentPhotoLibrary(_ call: CAPPluginCall) {
-        let picker = UIImagePickerController()
-        picker.sourceType = .photoLibrary
-        picker.delegate = self
-        bridge?.viewController?.present(picker, animated: true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let viewController = self.bridge?.viewController else {
+                self?.photoCall = nil
+                call.reject("The photo library is unavailable", "UNAVAILABLE")
+                return
+            }
+            let picker = UIImagePickerController()
+            picker.sourceType = .photoLibrary
+            picker.delegate = self
+            // iPad presents the photo picker as a popover and crashes without an anchor.
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                picker.modalPresentationStyle = .popover
+                if let popover = picker.popoverPresentationController, let view = viewController.view {
+                    popover.sourceView = view
+                    popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 1, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
+            }
+            viewController.present(picker, animated: true)
+        }
     }
 
     @objc func pickFiles(_ call: CAPPluginCall) {
@@ -114,10 +148,18 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
             return
         }
         filesCall = call
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data])
-        picker.allowsMultipleSelection = call.getBool("allowMultiple", true)
-        picker.delegate = self
-        bridge?.viewController?.present(picker, animated: true)
+        let allowMultiple = call.getBool("allowMultiple", true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let viewController = self.bridge?.viewController else {
+                self?.filesCall = nil
+                call.reject("The file picker is unavailable", "UNAVAILABLE")
+                return
+            }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data])
+            picker.allowsMultipleSelection = allowMultiple
+            picker.delegate = self
+            viewController.present(picker, animated: true)
+        }
     }
 
     public func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -141,13 +183,20 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
                 }
                 let target = FileManager.default.temporaryDirectory.appendingPathComponent("camera-\(UUID().uuidString).jpg")
                 try data.write(to: target, options: .atomic)
+                pickedFilesLock.lock()
                 temporaryCameraFiles[target.absoluteString] = target
+                pickedFilesLock.unlock()
                 temporary = true
                 url = target
             }
             guard let selected = url else {
                 call.resolve()
                 return
+            }
+            if !temporary {
+                pickedFilesLock.lock()
+                pickedFileUrls.insert(selected.absoluteString)
+                pickedFilesLock.unlock()
             }
             call.resolve(["file": try descriptor(for: selected, temporary: temporary)])
         } catch {
@@ -164,6 +213,9 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         guard let call = filesCall else { return }
         filesCall = nil
         do {
+            pickedFilesLock.lock()
+            pickedFileUrls.formUnion(urls.map { $0.absoluteString })
+            pickedFilesLock.unlock()
             let files = try urls.map { try descriptor(for: $0, temporary: false) }
             call.resolve(["files": files])
         } catch {
@@ -183,8 +235,8 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         let temporary = call.getBool("temporary", false)
         defer { if temporary { deleteTemporaryCameraFile(raw) } }
         do {
-            if url.isFileURL && !isOwnedCameraFile(url) {
-                call.reject("Only temporary camera files can be read by path", "NATIVE_FAILED")
+            if url.isFileURL && !isReadablePickedFile(url) {
+                call.reject("Only files picked in this session can be read by path", "NATIVE_FAILED")
                 return
             }
             let accessing = url.startAccessingSecurityScopedResource()
@@ -217,8 +269,8 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
             var end = false
             defer { if temporary && end { self.deleteTemporaryCameraFile(url.absoluteString) } }
             do {
-                if url.isFileURL && !self.isOwnedCameraFile(url) {
-                    call.reject("Only temporary camera files can be read by path", "NATIVE_FAILED")
+                if url.isFileURL && !self.isReadablePickedFile(url) {
+                    call.reject("Only files picked in this session can be read by path", "NATIVE_FAILED")
                     return
                 }
                 if requestedLength <= 0 || offset > self.maxFileBytes {
@@ -270,20 +322,28 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
             return
         }
         let filename = call.getString("filename", "File")
-        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        activity.setValue(filename, forKey: "subject")
-        if let popover = activity.popoverPresentationController, let view = bridge?.viewController?.view {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 1, width: 1, height: 1)
-        }
-        activity.completionWithItemsHandler = { _, completed, _, error in
-            if let error {
-                call.reject("System sharing failed", "NATIVE_FAILED", error)
-            } else {
-                call.resolve(["result": completed ? "shared" : "cancelled"])
+        // The activity view is UIKit: it must be built and presented on the
+        // main thread, not on Capacitor's background plugin queue.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let viewController = self.bridge?.viewController else {
+                call.reject("System sharing is unavailable", "UNAVAILABLE")
+                return
             }
+            let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            activity.setValue(filename, forKey: "subject")
+            if let popover = activity.popoverPresentationController, let view = viewController.view {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 1, width: 1, height: 1)
+            }
+            activity.completionWithItemsHandler = { _, completed, _, error in
+                if let error {
+                    call.reject("System sharing failed", "NATIVE_FAILED", error)
+                } else {
+                    call.resolve(["result": completed ? "shared" : "cancelled"])
+                }
+            }
+            viewController.present(activity, animated: true)
         }
-        bridge?.viewController?.present(activity, animated: true)
     }
 
     // MARK: saveMedia
@@ -748,8 +808,20 @@ public class NativeCapabilitiesPlugin: CAPPlugin, CAPBridgedPlugin, UIImagePicke
         return url.standardizedFileURL.path.hasPrefix(root + "/") && url.lastPathComponent.hasPrefix("camera-")
     }
 
+    /// Reads by path are limited to files the user handed us themselves: the
+    /// camera temporaries we wrote, and the photo/document picker URLs.
+    private func isReadablePickedFile(_ url: URL) -> Bool {
+        if isOwnedCameraFile(url) { return true }
+        pickedFilesLock.lock()
+        defer { pickedFilesLock.unlock() }
+        return pickedFileUrls.contains(url.absoluteString) || pickedFileUrls.contains(url.standardizedFileURL.absoluteString)
+    }
+
     private func deleteTemporaryCameraFile(_ raw: String) {
-        guard let url = temporaryCameraFiles.removeValue(forKey: raw), isOwnedCameraFile(url) else { return }
+        pickedFilesLock.lock()
+        let url = temporaryCameraFiles.removeValue(forKey: raw)
+        pickedFilesLock.unlock()
+        guard let url, isOwnedCameraFile(url) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 }

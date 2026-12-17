@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
+import { XMarkIcon } from '@heroicons/react/24/outline';
 import MarkdownContent from '@/components/MarkdownContent';
 import { useLocalFileUrl } from '@/hooks/useLocalFileUrl';
-import { artifactFilename, artifactKind, shareArtifactUrl } from '../artifacts';
+import {
+  artifactDownloadMode,
+  artifactFilename,
+  artifactKind,
+  artifactOpensInAppViewer,
+  shareArtifactUrl,
+} from '../artifacts';
 import { useArtifactText } from '../hooks/useArtifactText';
+import { useNativeBackHandler } from '../hooks/useNativeBackHandler';
 import { BottomSheet } from './BottomSheet';
 import { feedbackKeyForMediaSaveError } from './media/useMediaSaveFeedback';
 import { getNativeAdapter } from '../../native/nativeAdapter';
@@ -28,14 +36,31 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
   const [shareState, setShareState] = useState<'shared' | 'copied' | 'failed' | null>(null);
   const [savingImage, setSavingImage] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
   const savingImageRef = useRef(false);
+  const downloadingRef = useRef(false);
   useEffect(() => setImageFailed(false), [path, inline.url]);
   useEffect(() => setShareState(null), [path, download.url]);
   useEffect(() => setSaveFeedback(null), [path, download.url]);
+  useEffect(() => setViewerOpen(false), [path, inline.url]);
 
-  const canNativeSaveImage = kind === 'image'
-    && typeof window !== 'undefined'
-    && getNativeAdapter().getCapabilities().saveMedia === true;
+  const adapter = typeof window !== 'undefined' ? getNativeAdapter() : null;
+  const capabilities = adapter?.getCapabilities();
+  const downloadMode = artifactDownloadMode({
+    kind,
+    isNative: adapter?.isNative === true,
+    saveMedia: capabilities?.saveMedia === true,
+    share: capabilities?.share === true,
+  });
+  const inAppViewer = artifactOpensInAppViewer(adapter?.isNative === true);
+
+  // The viewer sits above this sheet; Android back dismisses it before the sheet.
+  useNativeBackHandler(() => {
+    if (!viewerOpen) return false;
+    setViewerOpen(false);
+    return true;
+  }, viewerOpen, 300);
 
   const saveImageToPhone = async (): Promise<void> => {
     if (!download.url || savingImageRef.current) return;
@@ -60,6 +85,27 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
     } finally {
       savingImageRef.current = false;
       setSavingImage(false);
+    }
+  };
+
+  // WebViews ignore <a download>; on a native shell the system share sheet's
+  // "Save to Files" action is how the file gets onto the phone.
+  const downloadNatively = async (): Promise<void> => {
+    if (!download.url || downloadingRef.current) return;
+    downloadingRef.current = true;
+    setDownloading(true);
+    setSaveFeedback(null);
+    try {
+      const absoluteUrl = new URL(download.url, window.location.origin).toString();
+      const outcome = await getNativeAdapter().shareArtifact({ url: absoluteUrl, filename });
+      if (outcome !== 'cancelled') {
+        setSaveFeedback({ kind: 'ok', text: t('mobile.artifact.shareSucceeded') });
+      }
+    } catch {
+      setSaveFeedback({ kind: 'err', text: t('mobile.artifact.shareFailed') });
+    } finally {
+      downloadingRef.current = false;
+      setDownloading(false);
     }
   };
 
@@ -95,7 +141,7 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
     <BottomSheet title={filename} onClose={onClose}>
       <div data-testid="artifact-preview" data-artifact-kind={kind}>
         <div className="mb-3 flex flex-wrap gap-2">
-          {canNativeSaveImage ? (
+          {downloadMode === 'save-media' ? (
             <button
               type="button"
               onClick={() => void saveImageToPhone()}
@@ -105,6 +151,17 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
               className={`twin-button twin-button-primary ${download.url ? '' : 'opacity-40'}`}
             >
               {savingImage ? t('mobile.media.saving') : t('mobile.media.save')}
+            </button>
+          ) : downloadMode === 'native-share' ? (
+            <button
+              type="button"
+              onClick={() => void downloadNatively()}
+              disabled={!download.url || downloading}
+              aria-busy={downloading}
+              data-testid="artifact-download"
+              className={`twin-button twin-button-primary ${download.url ? '' : 'opacity-40'}`}
+            >
+              {downloading ? t('mobile.artifact.downloading') : t('mobile.artifact.download')}
             </button>
           ) : (
             <a
@@ -128,17 +185,29 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
             {t('mobile.artifact.share')}
           </button>
           {kind !== 'other' ? (
-            <a
-              href={inline.url ?? undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(event) => { if (!inline.url) event.preventDefault(); }}
-              aria-disabled={!inline.url}
-              data-testid="artifact-open-new-tab"
-              className={`twin-button twin-button-secondary ${inline.url ? '' : 'opacity-40'}`}
-            >
-              {t('mobile.artifact.openNewTab')}
-            </a>
+            inAppViewer ? (
+              <button
+                type="button"
+                onClick={() => { if (inline.url) setViewerOpen(true); }}
+                disabled={!inline.url}
+                data-testid="artifact-open-new-tab"
+                className={`twin-button twin-button-secondary ${inline.url ? '' : 'opacity-40'}`}
+              >
+                {t('mobile.artifact.openNewTab')}
+              </button>
+            ) : (
+              <a
+                href={inline.url ?? undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(event) => { if (!inline.url) event.preventDefault(); }}
+                aria-disabled={!inline.url}
+                data-testid="artifact-open-new-tab"
+                className={`twin-button twin-button-secondary ${inline.url ? '' : 'opacity-40'}`}
+              >
+                {t('mobile.artifact.openNewTab')}
+              </a>
+            )
           ) : null}
         </div>
         {saveFeedback ? (
@@ -189,6 +258,48 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
           <p className="py-4 text-sm text-[var(--text-secondary)]">{t('mobile.artifact.otherBody')}</p>
         ) : null}
         {download.error ? <p className="mt-2 text-xs text-red-600" role="alert">{t('mobile.artifact.downloadFailed')}</p> : null}
+        {viewerOpen && inline.url ? (
+          <div
+            className="fixed inset-0 z-[70] flex flex-col bg-black"
+            role="dialog"
+            aria-modal="true"
+            aria-label={filename}
+            data-testid="artifact-viewer"
+          >
+            <div
+              className="flex items-center gap-2 px-2 pb-2"
+              style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}
+            >
+              <span className="min-w-0 flex-1 truncate px-2 text-[13px] leading-[18px] text-white/90">
+                {filename}
+              </span>
+              <button
+                type="button"
+                onClick={() => setViewerOpen(false)}
+                aria-label={t('mobile.artifact.close')}
+                data-testid="artifact-viewer-close"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white active:bg-white/10"
+              >
+                <XMarkIcon className="h-6 w-6" aria-hidden />
+              </button>
+            </div>
+            {kind === 'image' ? (
+              <img
+                src={inline.url}
+                alt={filename}
+                className="min-h-0 w-full flex-1 object-contain"
+                data-testid="artifact-viewer-image"
+              />
+            ) : (
+              <iframe
+                src={inline.url}
+                title={filename}
+                className="min-h-0 w-full flex-1 border-0 bg-white"
+                data-testid="artifact-viewer-frame"
+              />
+            )}
+          </div>
+        ) : null}
       </div>
     </BottomSheet>
   );

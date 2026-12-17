@@ -5729,6 +5729,37 @@ export class CoworkStore implements MemoryBackend {
     return rows.length > 1;
   }
 
+  getFirstUserMessageContent(sessionId: string): string | null {
+    const row = this.getOne<{ content: string }>(
+      "SELECT content FROM cowork_messages WHERE session_id = ? AND type = 'user' ORDER BY created_at ASC, COALESCE(sequence, 0) ASC, ROWID ASC LIMIT 1",
+      [sessionId],
+    );
+    return row?.content ?? null;
+  }
+
+  hasVisibleAssistantMessage(sessionId: string): boolean {
+    const rows = this.getAll<{ content: string; metadata: string | null }>(
+      "SELECT content, metadata FROM cowork_messages WHERE session_id = ? AND type = 'assistant' AND LENGTH(TRIM(COALESCE(content, ''))) > 0 ORDER BY created_at DESC, COALESCE(sequence, 0) DESC, ROWID DESC LIMIT 20",
+      [sessionId],
+    );
+    const isVisibleRow = (row: { content: string; metadata: string | null }): boolean => {
+      if (!row.content.trim()) return false;
+      if (!row.metadata) return true;
+      try {
+        return !JSON.parse(row.metadata)?.isThinking;
+      } catch {
+        return true;
+      }
+    };
+    if (rows.some(isVisibleRow)) return true;
+    if (rows.length < 20) return false;
+    const allAssistantRows = this.getAll<{ content: string; metadata: string | null }>(
+      "SELECT content, metadata FROM cowork_messages WHERE session_id = ? AND type = 'assistant' AND LENGTH(TRIM(COALESCE(content, ''))) > 0",
+      [sessionId],
+    );
+    return allAssistantRows.some(isVisibleRow);
+  }
+
   /**
    * Engagement signals for one session — the long-term heartbeat's
    * owner-presence / twin-activity probe over the task's related sessions.

@@ -90,7 +90,7 @@ const main = async () => {
 
   const list = await clientA.request('idbots/subagents/list', { sessionId })
   assert.ok(list.agents.length >= 1, 'subagent lineage recorded in phase A')
-  const childId = list.agents[0].agentId
+  const childName = list.agents[0].name ?? list.agents[0].agentId
   // The child's report round-trip proves it ran AND settled before the exit.
   assert.ok(seen.some((r) => JSON.stringify(r.body?.messages ?? []).includes('CHILD_REPORT_BG_DONE')),
     'phase A child reported through send_message')
@@ -111,7 +111,7 @@ const main = async () => {
   const seenBeforeFollowup = seen.length
   const followupEnded = waitFor((n) => n.method === 'session.event' && n.params.sessionId === sessionId
     && n.params.event.type === 'turn/end', 40000, 'parent follow-up turn end')
-  await clientB.prompt(sessionId, [{ type: 'text', text: `FOLLOWUP_AGENT:${childId} continue please` }])
+  await clientB.prompt(sessionId, [{ type: 'text', text: `FOLLOWUP_AGENT:${childName} continue please` }])
   await followupEnded
 
   // The cold-resumed CHILD ran a real provider turn: its request carries the
@@ -123,7 +123,7 @@ const main = async () => {
   for (;;) {
     childFollowupRequest = seen.slice(seenBeforeFollowup)
       .find((r) => JSON.stringify(r.body?.messages ?? []).includes('FOLLOWUP_PING')
-        && JSON.stringify(r.body?.messages ?? []).includes('Your parent agent id is'))
+        && JSON.stringify(r.body?.messages ?? []).includes('You are a subagent delegated by agent'))
     if (childFollowupRequest !== undefined || Date.now() > deadline) break
     await sleep(500)
   }

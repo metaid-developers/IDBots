@@ -213,3 +213,10 @@ test('formatWaitSuffix: quiet for short waits, seconds then minutes', () => {
   assert.equal(formatWaitSuffix(8_000, 'en'), ' · 8s');
   assert.equal(formatWaitSuffix(125_000, 'en'), ' · 2m5s');
 });
+
+test('describeToolUseStatus classifies subagent_fork alongside subagent as delegation', () => {
+  const spawnStatus = describeToolUseStatus('subagent', { description: 'analyze' }, 'en');
+  const forkStatus = describeToolUseStatus('subagent_fork', { description: 'analyze' }, 'en');
+  assert.equal(forkStatus, spawnStatus);
+  assert.ok(forkStatus && forkStatus.length > 0);
+});

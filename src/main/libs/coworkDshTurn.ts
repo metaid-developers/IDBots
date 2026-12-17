@@ -62,6 +62,7 @@ import type {
   DshProviderRoute,
   DshRuntimeConfigInput,
   DshStreamSlot,
+  DshSubagentSummary,
   DshUsageSnapshot,
 } from './dshKernel/types'
 
@@ -184,6 +185,10 @@ export interface DshTurnCallbacks {
     agentId: string
     summary?: string
     status?: string
+    name?: string
+    label?: string
+    provider?: string
+    mode?: string
   }) => void
   onError?: (error: Error) => void
 }
@@ -312,6 +317,8 @@ export interface DshHubOptions {
   runtimeDir?: string
   /** Session-root directory under userData (versioned per format). */
   sessionRoot: string
+  /** Durable KV storage root for dsh-session-projection-cache (defaults to <userData>/dsh-home/storages). */
+  storageRoot?: string
   /** Execute a host-bridged tool call; resolves {ok,text,images?} or rejects. */
   executeTool?: (coworkSessionId: string, name: string, args: Record<string, unknown>) => Promise<{ ok: true; text: string; images?: DshHostToolImagePayload[] } | { ok: false; error: string }>
   /** Host permission chain for runtime-native tools (bash/write/edit…). */
@@ -1438,7 +1445,7 @@ export class DshTurnHub {
   async listSubagents(
     coworkSessionId: string,
     opts?: { dshSessionId?: string; provider?: DshTurnProviderRoute },
-  ): Promise<Array<{ agentId: string; status: string; startedAt: number; mode?: string; label?: string }>> {
+  ): Promise<DshSubagentSummary[]> {
     // Resolution order: live turn mapping → pinned mapping → the host's
     // persisted handle hint (post-restart, every in-memory map is empty).
     const dshId = this.dshByCowork.get(coworkSessionId)
@@ -2034,6 +2041,7 @@ export class DshTurnHub {
     }
     return {
       sessionRoot: this.opts.sessionRoot,
+      storageRoot: this.opts.storageRoot ?? join(app.getPath('userData'), 'dsh-home', 'storages'),
       runtimeId: slot.key,
       providers: [...slot.providersSeen.values()],
       // sections/hostTools are PER-SESSION and ride session/ensure (agent-

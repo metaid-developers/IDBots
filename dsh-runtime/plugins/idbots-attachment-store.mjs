@@ -198,8 +198,14 @@ export default class IdbotsAttachmentStore extends AttachmentStore {
     return { ref: canonical, data: new Uint8Array(bytes) }
   }
 
-  async readImageRequest(ref, policy, signal) {
+  async readImageRequest(ref, target, signal) {
     const stored = await this.readImage(ref, signal)
-    return readRequestImageFile(this.root, stored, policy, signal)
+    return readRequestImageFile(
+      this.root,
+      stored,
+      target,
+      { minShrinkFactor: 1.1, byteHeadroom: 0.95 },
+      signal,
+    )
   }
 }

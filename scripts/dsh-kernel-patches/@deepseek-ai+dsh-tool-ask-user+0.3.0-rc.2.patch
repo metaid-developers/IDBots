@@ -1,8 +1,6 @@
 --- a/dsh-runtime/node_modules/@deepseek-ai/dsh-tool-ask-user/lib/index.js
 +++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-tool-ask-user/lib/index.js
---- a/dsh-runtime/node_modules/@deepseek-ai/dsh-tool-ask-user/lib/index.js
-+++ b/dsh-runtime/node_modules/@deepseek-ai/dsh-tool-ask-user/lib/index.js
-@@ -16,7 +16,7 @@ function validateQuestionIds(questions) {
+@@ -16,7 +16,7 @@
  		ids.add(question.id);
  	}
  }
@@ -11,7 +9,7 @@
  /**
  * Instruction the pending result carries in its `message` field. It is a field
  * of the result value rather than prose beside it because the recorded result
-@@ -37,6 +37,7 @@ function questionRequest(questions, exec) {
+@@ -37,6 +37,7 @@
  			id: question.id,
  			question: question.question,
  			...question.header !== void 0 ? { header: question.header } : {},
@@ -19,7 +17,7 @@
  			...question.options !== void 0 ? { options: question.options.map((option) => ({ ...option })) } : {},
  			...question.multi_select !== void 0 ? { multiSelect: question.multi_select } : {}
  		})),
-@@ -89,6 +90,10 @@ function registerTimedAskUser(ctx, timeout = 120) {
+@@ -90,6 +91,10 @@
  							type: "string",
  							description: "Optional short heading for the question, such as \"Confirm\" or \"Choose Mode\"."
  						},
@@ -30,7 +28,7 @@
  						options: {
  							type: "array",
  							description: "Optional choices to show the user. If you recommend one, put it first and append \"(Recommended)\" to that label.",
-@@ -178,7 +183,9 @@ function registerTimedAskUser(ctx, timeout = 120) {
+@@ -179,7 +184,9 @@
  			}]
  		},
  		async execute(args, exec) {
@@ -41,7 +39,7 @@
  			validateQuestionIds(args.questions);
  			const request = questionRequest(args.questions, exec);
  			if (timeout !== -1) {
-@@ -214,7 +221,7 @@ const Config = z.object({
+@@ -215,7 +222,7 @@
  });
  const name = "tool-ask-user";
  const inject = ["tools", "userQuestions"];
@@ -50,7 +48,7 @@
  function apply(ctx, config = {}) {
  	if (config.mode === "timed") {
  		registerTimedAskUser(ctx, config.timeout);
-@@ -245,6 +252,10 @@ function apply(ctx, config = {}) {
+@@ -247,6 +254,10 @@
  						type: "string",
  						description: "Optional short heading for the question, such as \"Confirm\" or \"Choose Mode\"."
  					},
@@ -61,7 +59,7 @@
  					options: {
  						type: "array",
  						description: "Optional choices to show the user. If you recommend one, put it first and append \"(Recommended)\" to that label.",
-@@ -307,6 +318,7 @@ function apply(ctx, config = {}) {
+@@ -309,6 +320,7 @@
  					id: question.id,
  					question: question.question,
  					...question.header !== void 0 ? { header: question.header } : {},

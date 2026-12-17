@@ -757,6 +757,7 @@ man_base_data_pebble/
 !tests/coworkMemoryTurnExtraction.test.mjs
 !tests/commandCodeProvider.test.ts
 !tests/providerModels.test.ts
+!tests/subagentNamedUi.test.tsx
 !tests/providerModelMigrations.test.ts
 !tests/dshModelReasoning.test.mjs
 !tests/groupTaskDeliverableBackfill.test.mjs

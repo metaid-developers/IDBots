@@ -366,7 +366,7 @@ const SHELL_TOOLS = new Set(['bash', 'pwsh', 'bash_persistent', 'pwsh_persistent
 const MEMORY_TOOLS_PREFIX = 'memory_';
 const KNOWLEDGE_TOOLS_PREFIX = 'knowledge_';
 const SKILL_TOOLS_PREFIX = 'skill';
-const DELEGATE_TOOLS = new Set(['task', 'agent', 'subagent', 'spawn_agent', 'agent_team']);
+const DELEGATE_TOOLS = new Set(['task', 'agent', 'subagent', 'subagent_fork', 'spawn_agent', 'agent_team']);
 const ONCHAIN_TOOLS = new Set([
   'omni_read',
   'mrc721_collection_create',

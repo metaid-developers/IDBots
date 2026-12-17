@@ -82,7 +82,7 @@ record('generator: native vision catalog emits inputModalities + image budgets',
   Array.isArray(visionNative?.config?.models?.[0]?.inputModalities)
   && visionNative.config.models[0].inputModalities.includes('image')
   && visionNative.config.models[0].imagePixelBudget === 640000
-  && visionNative.config.models[0].imageMaxBytes === 1048576)
+  && visionNative.config.models[0].imageTargetBytes === 1048576)
 // 0.1.7 Messages-API migration: every historical chat-completions-era base
 // URL shape collapses onto the `<origin>/anthropic` Messages root; an empty
 // base URL omits the key so the adapter default applies.
@@ -200,8 +200,10 @@ record('generator: webSearch selects the 0.2.1 Search/Fetch API providers (legac
     && e.config?.searchProvider === 'deepseek-search-api'
     && e.config?.fetchProvider === 'deepseek-fetch-api')
   && withWeb.some((e) => e.id === 'web-deepseek-api' && e.name === '@deepseek-ai/dsh-web-deepseek-api'
-    && e.config?.apiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
-    && e.config?.baseURL === 'https://api.deepseek.com/v1/tools')
+    && e.config?.searchApiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
+    && e.config?.fetchApiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
+    && e.config?.searchBaseURL === 'https://api.deepseek.com/v1/tools'
+    && e.config?.fetchBaseURL === 'https://api.deepseek.com/v1/tools')
   && withWeb.some((e) => e.id === 'web-search-deepseek' && e.name === '@deepseek-ai/dsh-web-search-deepseek'
     && e.config?.apiKeyEnv === 'IDBOTS_DSH_DEEPSEEK_WEBSEARCH_KEY'
     && e.config?.baseURL === 'https://api.deepseek.com/anthropic/v1'
@@ -219,6 +221,36 @@ const withWorkspace = generateRuntimeConfig({
 record('generator: the 0.2.1 working-directory service is unconditional (subagent hard requirement)',
   withWorkspace.some((e) => e.id === 'working-directory' && e.name === '@deepseek-ai/dsh-working-directory' && e.config?.defaultDirectory === '/tmp/ws')
   && unit.some((e) => e.name === '@deepseek-ai/dsh-working-directory' && e.config?.defaultDirectory === '/tmp/x'))
+
+// 0.3.0-rc.2 subagent-fork-in-process + projection cache composition
+const forkIdx = unit.findIndex((e) => e.id === 'subagent-fork-in-process' && e.name === '@deepseek-ai/dsh-subagent-fork-in-process')
+const spawnIdx = unit.findIndex((e) => e.id === 'subagent-spawn-in-process' && e.name === '@deepseek-ai/dsh-subagent-spawn-in-process')
+record('generator: subagent-fork-in-process is mounted after subagent-spawn with providerName fork',
+  spawnIdx !== -1 && forkIdx > spawnIdx && unit[forkIdx].config?.providerName === 'fork')
+record('generator: projection cache is omitted when storageRoot is not configured (hermetic tests)',
+  !unit.some((e) => e.id === 'session-projection-cache' || e.id === 'storage-json'))
+
+const withCache = generateRuntimeConfig({
+  sessionRoot: '/tmp/x',
+  storageRoot: '/tmp/storages',
+  projectionCache: { writeEveryEvents: 50, writeIntervalMs: 1000 },
+  providers: [{ key: 'p', apiFormat: 'openai', baseUrl: 'http://x', apiKeyEnv: 'K', models: [{ id: 'm', contextWindow: 8192 }] }],
+})
+const projIdx = withCache.findIndex((e) => e.id === 'session-projection')
+const storageIdx = withCache.findIndex((e) => e.id === 'storage' && e.name === '@deepseek-ai/dsh-storage')
+const storageJsonIdx = withCache.findIndex((e) => e.id === 'storage-json' && e.name === '@deepseek-ai/dsh-storage-json')
+const storageDomainIdx = withCache.findIndex((e) => e.id === 'storage-domain' && e.name === '@deepseek-ai/dsh-storage-domain')
+const cacheIdx = withCache.findIndex((e) => e.id === 'session-projection-cache' && e.name === '@deepseek-ai/dsh-session-projection-cache')
+record('generator: storage + session-projection-cache mount in order when storageRoot is configured',
+  projIdx !== -1
+  && storageIdx > projIdx
+  && storageJsonIdx > storageIdx
+  && storageDomainIdx > storageJsonIdx
+  && cacheIdx > storageDomainIdx
+  && withCache[storageJsonIdx].config?.root === '/tmp/storages'
+  && withCache[storageDomainIdx].config?.backend === 'json'
+  && withCache[cacheIdx].config?.writeEveryEvents === 50
+  && withCache[cacheIdx].config?.writeIntervalMs === 1000)
 try {
   generateRuntimeConfig({ sessionRoot: '/tmp/x', providers: [{ key: 'bad', apiFormat: 'grpc', baseUrl: 'x', apiKeyEnv: 'K', models: [{ id: 'm', contextWindow: 1 }] }] })
   record('generator: unsupported apiFormat rejected', false)

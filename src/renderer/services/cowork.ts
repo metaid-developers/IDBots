@@ -75,6 +75,7 @@ import type {
   CoworkSubmitInput,
   CoworkSubmitInputResult,
   CoworkMessage,
+  CoworkSubagentSummary,
   MessageFeedbackRating,
   SubagentTaskState,
   SubagentTaskStatus,
@@ -253,16 +254,20 @@ class CoworkService {
 
         if (!subagentEvent.taskId) return;
         const taskId = String(subagentEvent.taskId);
-        const task: SubagentTaskState = {
+        const task: Partial<SubagentTaskState> & { taskId: string } = {
           taskId,
           sessionId,
           toolUseId: typeof subagentEvent.toolUseId === 'string' ? subagentEvent.toolUseId : undefined,
           subagentType: typeof subagentEvent.subagentType === 'string' ? subagentEvent.subagentType : undefined,
+          name: typeof subagentEvent.name === 'string' ? subagentEvent.name : undefined,
+          label: typeof subagentEvent.label === 'string' ? subagentEvent.label : undefined,
+          provider: typeof subagentEvent.provider === 'string' ? subagentEvent.provider : undefined,
+          mode: typeof subagentEvent.mode === 'string' ? subagentEvent.mode : undefined,
           taskType: typeof subagentEvent.taskType === 'string' ? subagentEvent.taskType : undefined,
           workflowName: typeof subagentEvent.workflowName === 'string' ? subagentEvent.workflowName : undefined,
           description: typeof subagentEvent.description === 'string' ? subagentEvent.description : undefined,
           prompt: typeof subagentEvent.prompt === 'string' ? subagentEvent.prompt : undefined,
-          status: (subagentEvent.status as SubagentTaskStatus) ?? 'running',
+          status: typeof subagentEvent.status === 'string' ? (subagentEvent.status as SubagentTaskStatus) : undefined,
           isBackgrounded: typeof subagentEvent.isBackgrounded === 'boolean'
             ? subagentEvent.isBackgrounded
             : undefined,
@@ -1133,12 +1138,16 @@ class CoworkService {
     return null;
   }
 
-  /** Lists subagent transcript ids for a session (post-hoc, from disk). */
-  async getSubagents(sessionId: string): Promise<string[]> {
+  /** Lists durable subagents (with names/labels/providers) for a session. */
+  async getSubagents(sessionId: string): Promise<CoworkSubagentSummary[]> {
     const cowork = window.electron?.cowork;
     if (!cowork?.getSubagents) return [];
     const result = await cowork.getSubagents(sessionId);
-    return result.success ? result.agents ?? [] : [];
+    if (!result.success) return [];
+    if (Array.isArray(result.subagents) && result.subagents.length > 0) {
+      return result.subagents;
+    }
+    return (result.agents ?? []).map((agentId) => ({ agentId }));
   }
 
   /** Reads and flattens a subagent's transcript into CoworkMessages. */

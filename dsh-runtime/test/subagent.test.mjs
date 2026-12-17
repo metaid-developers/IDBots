@@ -95,10 +95,10 @@ const main = async () => {
   // The child's first request carries the kernel-injected send_message
   // reporting instruction naming the parent agent id (checked after the
   // notice turn: the background child starts asynchronously).
-  const childRequestSeen = seen.find((r) => JSON.stringify(r.body?.messages ?? []).includes('Your parent agent id is'))
+  const childRequestSeen = seen.find((r) => JSON.stringify(r.body?.messages ?? []).includes('You are a subagent delegated by agent'))
   assert.ok(childRequestSeen, 'child request carries the send_message reporting instruction')
   const parentSawReport = seen.some((r) => JSON.stringify(r.body?.messages ?? []).includes('CHILD_REPORT_BG_DONE')
-    && !JSON.stringify(r.body?.messages ?? []).includes('Your parent agent id is'))
+    && !JSON.stringify(r.body?.messages ?? []).includes('You are a subagent delegated by agent'))
   assert.ok(parentSawReport, 'child send_message report reached the parent context')
   console.log('PASS  continuable delegation: background handle + send_message report round-trip')
 
@@ -108,7 +108,11 @@ const main = async () => {
   const list = await client.request('idbots/subagents/list', { sessionId })
   console.log('[list]', JSON.stringify(list))
   assert.ok(list.agents.length >= 1, 'subagent lineage recorded')
-  const agentId = list.agents[0].agentId
+  const firstChild = list.agents[0]
+  assert.equal(firstChild.name, 'agent-1', 'default subagent name recorded in list')
+  assert.equal(firstChild.label, 'delegation test', 'subagent label recorded in list')
+  assert.equal(firstChild.provider, 'spawn', 'subagent provider recorded in list')
+  const agentId = firstChild.agentId
   let messages = { messages: [] }
   for (let attempt = 0; attempt < 20 && !messages.messages.some((m) => m.type === 'assistant'); attempt += 1) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 500))
@@ -129,6 +133,9 @@ const main = async () => {
   // re-materializes it (a fresh started notification).
   const idle = lifecycle.find((n) => n.method === 'idbots/subagent/progress' && n.params.status === 'idle' && n.params.agentId === started.params.agentId)
   assert.ok(idle, 'subagent idle progress notification after the child turn settled')
+  const namedLifecycle = lifecycle.find((n) => n.params.agentId === started.params.agentId && n.params.name === 'agent-1')
+  assert.ok(namedLifecycle, 'live subagent notifications propagate child name')
+  assert.equal(namedLifecycle.params.provider, 'spawn', 'live subagent notifications propagate provider')
   // (Dematerialization-driven finished notifications are kernel-GC-timed and
   // may lag arbitrarily; idle is the deterministic residency signal, and a
   // later send_message re-materializes the child with a fresh started.)
@@ -183,7 +190,7 @@ const main = async () => {
     && JSON.stringify(r.body?.messages ?? []).includes('say SUBAGENT_DONE'), 'mock-2 child')
   assert.ok(childRequest, 'model-selected child request ran on mockgw/mock-2')
   const modelSelChildInjected = await waitSeen((r) => r.body?.model === 'mock-2'
-    && JSON.stringify(r.body?.messages ?? []).includes('Your parent agent id is'), 'mock-2 child injection')
+    && JSON.stringify(r.body?.messages ?? []).includes('You are a subagent delegated by agent'), 'mock-2 child injection')
   assert.ok(modelSelChildInjected, 'model-selected child still gets the send_message reporting instruction')
   console.log('PASS  delegation with provider/model runs the child on the selected route')
 
@@ -209,13 +216,13 @@ const main = async () => {
     }
   }
   const fgChild = await waitSeenFrom(fgSeenBefore)((r) => JSON.stringify(r.body?.messages ?? []).includes('say SUBAGENT_DONE')
-    && JSON.stringify(r.body?.messages ?? []).includes('Your parent agent id is'))
+    && JSON.stringify(r.body?.messages ?? []).includes('You are a subagent delegated by agent'))
   assert.ok(fgChild, 'child request ran as a managed activation (legacy run_in_background arg stripped)')
   // The FG child's send_message report reaches the parent through the
-  // completion-notice turn — a parent request (no parent-id instruction)
+  // completion-notice turn — a parent request (no child identity instruction)
   // recorded after this delegation began.
   const fgNotice = await waitSeenFrom(fgSeenBefore)((r) => JSON.stringify(r.body?.messages ?? []).includes('CHILD_REPORT_BG_DONE')
-    && JSON.stringify(r.body?.messages ?? []).includes('Your parent agent id is') === false)
+    && JSON.stringify(r.body?.messages ?? []).includes('You are a subagent delegated by agent') === false)
   assert.ok(fgNotice, 'completion notice carried the child report into a parent turn')
   console.log('PASS  0.2.1 activation semantics (run_in_background stripped, completion-notice delivery)')
 
