@@ -73,19 +73,57 @@ function main() {
   // pin, which pnpm rejected with ERR_PNPM_IGNORED_BUILDS).
   const lines = yamlText.split('\n');
   let inOverrides = false;
+  let inReleaseAgeExclude = false;
+  let releaseAgeChanged = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\S/.test(line)) inOverrides = line.trim() === 'overrides:';
-    if (!inOverrides) continue;
-    const match = line.match(/^(\s*'(@deepseek-ai\/[a-z0-9.-]+)':\s*)(\S+)\s*$/);
-    if (match && match[3] !== target) {
-      lines[i] = `${match[1]}${target}`;
-      yamlChanged += 1;
+    if (/^\S/.test(line)) {
+      inOverrides = line.trim() === 'overrides:';
+      inReleaseAgeExclude = line.trim() === 'minimumReleaseAgeExclude:';
+    }
+    if (inOverrides) {
+      const match = line.match(/^(\s*'(@deepseek-ai\/[a-z0-9.-]+)':\s*)(\S+)\s*$/);
+      if (match && match[3] !== target) {
+        lines[i] = `${match[1]}${target}`;
+        yamlChanged += 1;
+      }
+      continue;
+    }
+    if (!inReleaseAgeExclude) continue;
+    // Keep the release-age exclusions in step with the target so a global or
+    // CI minimumReleaseAge gate never blocks the freshly bumped rc line.
+    const match = line.match(/^(\s*-\s*'(@deepseek-ai\/[a-z0-9.-]+)@)([^']+)('\s*)$/);
+    if (!match) continue;
+    const versions = match[3].split('||').map((value) => value.trim()).filter(Boolean);
+    if (!versions.includes(target)) {
+      versions.push(target);
+      lines[i] = `${match[1]}${versions.join(' || ')}${match[4]}`;
+      releaseAgeChanged += 1;
+    }
+  }
+  // A newly introduced root @deepseek-ai package has no exclusion line yet:
+  // add one so a minimumReleaseAge gate cannot block the freshly pinned line.
+  const blockStart = lines.findIndex((line) => line.trim() === 'minimumReleaseAgeExclude:');
+  if (blockStart >= 0) {
+    let blockEnd = blockStart + 1;
+    while (blockEnd < lines.length && !/^\S/.test(lines[blockEnd])) blockEnd += 1;
+    const blockText = lines.slice(blockStart + 1, blockEnd).join('\n');
+    const additions = [];
+    for (const [name, spec] of Object.entries(pkg.dependencies ?? {})) {
+      if (!name.startsWith('@deepseek-ai/') || spec !== target) continue;
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!new RegExp(`^\\s*-\\s*'${escaped}@`, 'm').test(blockText)) {
+        additions.push(`  - '${name}@${target}'`);
+      }
+    }
+    if (additions.length > 0) {
+      lines.splice(blockEnd, 0, ...additions);
+      releaseAgeChanged += additions.length;
     }
   }
   yamlText = lines.join('\n');
   fs.writeFileSync(yamlPath, yamlText);
-  console.log(`[upgrade:dsh] bumped ${yamlChanged} override line(s) in dsh-runtime/pnpm-workspace.yaml to ${target}`);
+  console.log(`[upgrade:dsh] bumped ${yamlChanged} override line(s) and ${releaseAgeChanged} release-age exclusion line(s) in dsh-runtime/pnpm-workspace.yaml to ${target}`);
 
   console.log('[upgrade:dsh] regenerating dsh-runtime/pnpm-lock.yaml via pnpm install ...');
   // Regenerate from a clean slate: the existing node_modules/lockfile pin the
