@@ -6,6 +6,7 @@ import type { ScheduledTaskRun } from '../../types/scheduledTask';
 interface TaskRunHistoryProps {
   taskId: string;
   runs: ScheduledTaskRun[];
+  hasMore: boolean;
 }
 
 function formatDuration(ms: number | null): string {
@@ -35,9 +36,16 @@ const skipReasonLabels: Record<string, string> = {
   stuck_running: 'scheduledTasksSkipReasonStuckRunning',
 };
 
-const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({ taskId, runs }) => {
+const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({ taskId, runs, hasMore }) => {
+  const [loadingMore, setLoadingMore] = React.useState(false);
   const handleLoadMore = async () => {
-    await scheduledTaskService.loadRuns(taskId, 50, runs.length);
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      await scheduledTaskService.loadRuns(taskId, 50, runs.length);
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   if (runs.length === 0) {
@@ -106,10 +114,11 @@ const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({ taskId, runs }) => {
           );
         })}
       </div>
-      {runs.length >= 20 && (
+      {hasMore && (
         <button
           type="button"
           onClick={handleLoadMore}
+          disabled={loadingMore}
           className="w-full py-2 mt-2 text-sm text-claude-accent hover:text-claude-accentHover transition-colors"
         >
           {i18nService.t('scheduledTasksLoadMore')}
