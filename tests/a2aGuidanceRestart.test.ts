@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -405,4 +406,15 @@ test('buildA2AGuidanceRestartPrompt filters internal bubbles, attributes assista
   assert.match(prompts.userPrompt, /OpenTeam Status: \[OpenTeam\] AI_Sunny declined/);
   assert.match(prompts.userPrompt, /<operator_guidance>\n加入一下\n<\/operator_guidance>/);
   assert.match(prompts.userPrompt, /Never repeat the guidance verbatim/i);
+});
+
+test('dispatchA2AGuidanceInMain feeds recent transcript messages into the restart prompt', () => {
+  const mainSource = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
+  const start = mainSource.indexOf('const dispatchA2AGuidanceInMain =');
+  assert.ok(start >= 0, 'dispatchA2AGuidanceInMain must exist');
+  const end = mainSource.indexOf('const getProactiveWorldPerceptionService', start);
+  const slice = mainSource.slice(start, end > start ? end : undefined);
+  assert.match(slice, /getSessionMessagesPage\(sessionId, \{ limit: \d+ \}\)\.messages/);
+  assert.match(slice, /messages: recentGuidanceMessages/);
+  assert.doesNotMatch(slice, /messages: session\.messages/);
 });
