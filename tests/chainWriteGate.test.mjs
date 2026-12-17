@@ -637,7 +637,8 @@ test('metaFileUploadService self-paid buffer chunked upload refuses before multi
     return originalLoad.call(this, request, parent, isMain)
   }
   try {
-    ;({ uploadMetaFile } = require('../dist-electron/main/services/metaFileUploadService.js'))
+    const mod = require('../dist-electron/main/services/metaFileUploadService.js')
+    uploadMetaFile = mod.uploadMetaFile
   } finally {
     Module._load = originalLoad
   }
