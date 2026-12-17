@@ -80,6 +80,52 @@ const DEEPSEEK_V4_CHAT_COMPLETIONS_DECLARATION: DshModelReasoningDeclaration = {
   },
 };
 
+// DeepSeek V4 on an Anthropic-Messages-compatible route — the official
+// https://api.deepseek.com/anthropic Messages endpoint and third-party
+// deepseek-serving gateways alike. Official compatibility contract
+// (api-docs.deepseek.com/zh-cn/guides/anthropic_api, fetched 2026-12-14):
+// `thinking` supports type enabled/disabled (adaptive → enabled,
+// budget_tokens ignored) and `output_config` only supports `effort` — the
+// Claude adaptive dialect carries the effort, and off IS expressible. The
+// pi-ai writer only emits output_config.effort under
+// compat.forceAdaptiveThinking; without that flag the writer falls back to
+// budget_tokens thinking, which DeepSeek ignores, and the effort would
+// silently never ride (the exact silence undeclaredReasoningRouteWarning
+// guards against). off:null keeps off in the writer's "supported — send
+// nothing" bucket so an off turn emits the explicit
+// thinking:{type:'disabled'} DeepSeek honors. The official /models ladder
+// for deepseek-flash is low/high/max with default high — no medium — matching
+// this map (the app's four-step ladder never emits medium either).
+const DEEPSEEK_V4_ANTHROPIC_DECLARATION: DshModelReasoningDeclaration = {
+  reasoningEfforts: { off: null, low: 'low', high: 'high', max: 'max' },
+  compat: {
+    forceAdaptiveThinking: true,
+  },
+};
+
+// DeepSeek V4 on the OpenAI-Responses wire (api.deepseek.com/responses and
+// responses-format gateways). Official contract (api-docs.deepseek.com
+// guides/thinking_mode + api/create-response, fetched 2026-12-15) and live
+// probes against the official endpoint the same day: `reasoning.effort`
+// none|low|high|max all ride — 'none' fully disables thinking (zero reasoning
+// tokens, no reasoning item in the output), omitting the field leaves thinking
+// ON at the server default (effort high). Every shape pi-ai's responses writer
+// emits once this declaration lands returned 200: an off turn sends the
+// minimal reasoning:{effort:'none'} (off:null keeps off out of the
+// thinkingLevelMap) and enabled rungs send reasoning:{effort, summary:'auto'}
+// plus the reasoning.encrypted_content include, streaming as separate
+// reasoning_text deltas (response.reasoning_text.delta/.done observed,
+// streamed and non-streamed). supportsDeveloperRole stays false so the
+// instruction role keeps the existing "system" spelling — the "developer"
+// role is also accepted, but keeping it false scopes this change to the
+// reasoning surface only, matching the GLM responses declarations.
+const DEEPSEEK_V4_RESPONSES_DECLARATION: DshModelReasoningDeclaration = {
+  reasoningEfforts: { off: null, low: 'low', high: 'high', max: 'max' },
+  compat: {
+    supportsDeveloperRole: false,
+  },
+};
+
 // GLM-4.5+ / GLM-5.x OpenAI-compatible endpoints use Z.AI's thinking wire:
 // `thinking: { type: 'enabled' | 'disabled', clear_thinking: false }`. They
 // do not use DeepSeek's reasoning_content replay contract and should not be
@@ -215,8 +261,12 @@ export function dshModelReasoningDeclaration(
 ): DshModelReasoningDeclaration | null {
   const bare = bareModelIdOf(modelId);
   if (isDeepSeekV4FamilyModelId(bare)) {
-    if (apiFormat !== 'openai') return null;
-    return DEEPSEEK_V4_CHAT_COMPLETIONS_DECLARATION;
+    // Chat-completions carries reasoning_effort, Anthropic Messages carries
+    // output_config.effort on the adaptive-thinking dialect, and OpenAI
+    // Responses carries reasoning.effort none|low|high|max.
+    if (apiFormat === 'openai') return DEEPSEEK_V4_CHAT_COMPLETIONS_DECLARATION;
+    if (apiFormat === 'anthropic') return DEEPSEEK_V4_ANTHROPIC_DECLARATION;
+    return DEEPSEEK_V4_RESPONSES_DECLARATION;
   }
   if (GLM_PATTERN.test(bare)) {
     // GLM-5.x always thinks and cannot express off on any wire (zhipu 400
