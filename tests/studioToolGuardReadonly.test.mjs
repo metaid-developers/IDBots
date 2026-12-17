@@ -94,6 +94,54 @@ test('H2 guard: arithmetic-context << is not a heredoc operator (2026-12-16 revi
   expectAllow(`(( 6 << 1 ))`);
   // Real heredocs inside command substitution still scan normally.
   expectAllow(`x=$(cat <<EOF\nfoo > bar\nEOF)`);
+  // Arithmetic loop increments must not skip trailing `;` or `>` right after
+  // `$[...]`, `$((...))`, or `((...))`, and inner grouping parens must not
+  // close arithmetic prematurely.
+  expectDeny(`((1<<2));rm -rf /tmp/idbots-arith-trailing-rm`, /rm/);
+  expectDeny(`echo $((1<<2))>/tmp/idbots-arith-trailing-redirect`, /redirection to "\/tmp\/idbots-arith-trailing-redirect"/);
+  expectDeny(`echo $[1<<2];rm -rf /tmp/idbots-bracket-trailing-rm`, /rm/);
+  expectDeny(`echo $((1+(2+3)))>/tmp/idbots-nested-paren-redirect`, /redirection to "\/tmp\/idbots-nested-paren-redirect"/);
+  expectDeny(`echo $(( (1 + 2) << 1 ))\necho hi > /tmp/idbots-nested-paren-shift`, /redirection to "\/tmp\/idbots-nested-paren-shift"/);
+  expectAllow(`echo $(( (1 + 2) << 1 ))`);
+  expectAllow(`echo $(( ((1 + 2) + 3) << 1 ))`);
+  expectAllow(`echo $[ a[0] << 1 ]`);
+});
+
+test('H2 guard: unquoted heredocs scan $(...) and backticks while quoted heredocs stay literal', () => {
+  // Unquoted heredoc executes command substitutions even inside single quotes.
+  expectDeny(`cat <<EOF\n$(rm -rf /tmp/idbots-unquoted-heredoc-cmdsub)\nEOF`, /rm/);
+  expectDeny(`cat <<EOF\n'$(rm -rf /tmp/idbots-unquoted-heredoc-sq-cmdsub)'\nEOF`, /rm/);
+  expectDeny(`cat <<EOF\n\`rm -rf /tmp/idbots-unquoted-heredoc-backtick\`\nEOF`, /rm/);
+  expectDeny(`cat <<EOF\n$(echo hi > /tmp/idbots-unquoted-heredoc-redir)\nEOF`, /redirection to "\/tmp\/idbots-unquoted-heredoc-redir"/);
+  // Backslash-newline continuation on delimiter leaves heredoc unquoted in bash.
+  expectDeny(`cat <<EO\\\nF\n$(rm -rf /tmp/idbots-cont-unquoted-cmdsub)\nEOF`, /rm/);
+  // Double-escaped backslash before $(...) still executes the command substitution.
+  expectDeny(`cat <<EOF\n\\\\$(rm -rf /tmp/idbots-double-bs-cmdsub)\nEOF`, /rm/);
+  // Escaped `$` / backtick and quoted delimiters suppress command substitution.
+  expectAllow(`cat <<EOF\n\\$(rm -rf /tmp/idbots-escaped-cmdsub)\n\\\`rm -rf /tmp/idbots-escaped-bt\\\`\nEOF`);
+  expectAllow(`cat <<'EOF'\n$(rm -rf /tmp/idbots-quoted-heredoc)\nEOF`);
+  expectAllow(`cat <<E"OF"\n$(rm -rf /tmp/idbots-partial-quoted-heredoc)\nEOF`);
+  expectAllow(`cat <<\\EOF\n$(rm -rf /tmp/idbots-bs-quoted-heredoc)\nEOF`);
+  expectAllow(`cat <<EOF\n$(( (1 + 2) << 1 ))\nEOF`);
+  expectDeny(`cat <<EOF\nhello\\\nEOF\n$(rm -rf /tmp/idbots-linecont-body)\nEOF`, /rm/);
+});
+
+test('H2 guard: shell # comments do not trigger heredocs and multiple heredocs queue FIFO', () => {
+  // Commented-out heredoc operator must not swallow the following command line.
+  expectDeny(`# <<'EOF'\nrm -rf /tmp/idbots-comment-heredoc`, /rm/);
+  expectDeny(`git status # <<'EOF'\nrm -rf /tmp/idbots-inline-comment-heredoc`, /rm/);
+  // Comment after a real heredoc operator still lets `\n` consume the body.
+  expectAllow(`cat <<'EOF' # start comment\nhello > world\nEOF`);
+  // Mid-word `#` is NOT a comment (`foo#bar`, `$((16#ff))`, `<<EOF#1`).
+  expectAllow(`echo foo#bar`);
+  expectAllow(`echo $((16#ff))`);
+  expectAllow(`cat <<EOF#1\nhello > world\nEOF#1`);
+  // `#` comment inside `$(...)` with `)` does not close `$(...)` prematurely.
+  expectDeny(`x=$(\n  # comment with )\n  rm -rf /tmp/idbots-cmdsub-comment\n)`, /rm/);
+  // Multiple heredocs on the same operator line consume bodies in FIFO order.
+  expectAllow(`cat <<'A' <<'B'\nfirst > body\nA\nsecond > body\nB`);
+  expectDeny(`cat <<'A' <<B\n$(echo safe)\nA\n$(rm -rf /tmp/idbots-fifo-second)\nB`, /rm/);
+  expectDeny(`cat <<A <<B\nfirst\nB\nsecond\nA`, /heredoc delimiter line not found/);
 });
 
 test('H2 guard: real redirections remain denied (the heredoc skip must not leak them)', () => {

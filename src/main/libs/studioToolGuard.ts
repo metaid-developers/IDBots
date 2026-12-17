@@ -127,21 +127,27 @@ function isWhitelistedBashTarget(targetPath: string, workspaceRoot: string, allo
 function parseHeredocDelimiter(
   command: string,
   opIndex: number,
-): { delim: string; stripTabs: boolean; delimEnd: number } | null {
+): { delim: string; stripTabs: boolean; quoted: boolean; delimEnd: number } | null {
   let j = opIndex + 2; // past `<<`
   const stripTabs = command[j] === '-'; // `<<-` strips leading tabs from body lines
   if (stripTabs) j += 1;
   while (j < command.length && command[j] !== '\n' && /\s/.test(command[j])) j += 1;
   if (j >= command.length || command[j] === '\n') return null;
   let delim = '';
+  let quoted = false;
   while (j < command.length) {
     const ch = command[j];
     if (ch === '\n') break;
+    // Unquoted `#` at the start of the delimiter word starts a shell comment
+    // (`cat <<#EOF` / `cat << #EOF`), leaving no delimiter. Mid-word `#`
+    // (`cat <<EOF#1`) stays part of the delimiter.
+    if (ch === '#' && delim.length === 0 && !quoted) return null;
     if (ch === '\'') {
       // Single-quoted segment: literal up to the closing quote; a quote run may
       // not span a newline (the delimiter word lives on the operator line).
       const end = command.indexOf('\'', j + 1);
-      if (end === -1 || command.indexOf('\n', j + 1) !== -1 && command.indexOf('\n', j + 1) < end) return null;
+      if (end === -1 || (command.indexOf('\n', j + 1) !== -1 && command.indexOf('\n', j + 1) < end)) return null;
+      quoted = true;
       delim += command.slice(j + 1, end);
       j = end + 1;
       continue;
@@ -164,15 +170,17 @@ function parseHeredocDelimiter(
         delim += c2; k += 1;
       }
       if (!closed) return null;
+      quoted = true;
       j = k;
       continue;
     }
     if (ch === '\\') {
       // Backslash outside quotes: escapes the next character; backslash-newline
-      // is a line continuation — consume it and let the word carry on.
+      // is a line continuation and does not quote the delimiter in bash.
       const n2 = command[j + 1];
       if (n2 === '\n') { j += 2; continue; }
-      if (n2 === undefined || n2 === '\n') return null;
+      if (n2 === undefined) return null;
+      quoted = true;
       delim += n2;
       j += 2;
       continue;
@@ -182,34 +190,169 @@ function parseHeredocDelimiter(
     delim += ch;
     j += 1;
   }
-  if (!delim) return null;
-  return { delim, stripTabs, delimEnd: j };
+  if (!delim && !quoted) return null;
+  return { delim, stripTabs, quoted, delimEnd: j };
+}
+
+function parseBacktickSub(
+  input: string,
+  start: number,
+): { inner: string; end: number } | null {
+  let j = start + 1;
+  let btEscaped = false;
+  let inner = '';
+  while (j < input.length) {
+    const bc = input[j];
+    if (btEscaped) {
+      if (bc === '$' || bc === '`' || bc === '\\') {
+        inner += bc;
+      } else {
+        inner += `\\${bc}`;
+      }
+      btEscaped = false;
+    } else if (bc === '\\') {
+      btEscaped = true;
+    } else if (bc === '`') {
+      return { inner: inner.trim(), end: j };
+    } else {
+      inner += bc;
+    }
+    j += 1;
+  }
+  return null;
+}
+
+/**
+ * Scan an unquoted heredoc body (`<<EOF` / `<<-EOF`) for command substitutions
+ * (`$(...)` and backticks). Quotes inside an unquoted heredoc body are literal
+ * characters and do not suppress `$(...)`, while backslash escapes (`\$`, `` \` ``,
+ * `\\`) do suppress expansion at the top level of the body.
+ */
+function scanUnquotedHeredocSubstitutions(
+  body: string,
+  nestedShellScripts: string[],
+): void {
+  let escaped = false;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    const next = body[i + 1] ?? '';
+
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+
+    // Arithmetic `$((...))` inside an unquoted heredoc is not itself a command
+    // substitution, though `$(...)` / backticks nested inside it still execute.
+    if (ch === '$' && next === '(' && body[i + 2] === '(') {
+      i += 2;
+      continue;
+    }
+
+    if (ch === '$' && next === '(') {
+      let depth = 1;
+      let j = i + 2;
+      let subQuote: '\'' | '"' | null = null;
+      let subEscaped = false;
+      let subAtWordStart = true;
+      while (j < body.length && depth > 0) {
+        const sc = body[j];
+        if (subEscaped) {
+          subEscaped = false;
+          if (sc !== '\n') subAtWordStart = false;
+        } else if (sc === '\\' && subQuote !== '\'') {
+          subEscaped = true;
+          if (body[j + 1] !== '\n') subAtWordStart = false;
+        } else if (subQuote) {
+          if (sc === subQuote) subQuote = null;
+          subAtWordStart = false;
+        } else if (sc === '\'' || sc === '"') {
+          subQuote = sc;
+          subAtWordStart = false;
+        } else if (subAtWordStart && sc === '#') {
+          const nl = body.indexOf('\n', j + 1);
+          if (nl === -1) {
+            j = body.length;
+            break;
+          }
+          j = nl;
+          subAtWordStart = true;
+          continue;
+        } else if (sc === '(') {
+          depth += 1;
+          subAtWordStart = true;
+        } else if (sc === ')') {
+          depth -= 1;
+          subAtWordStart = true;
+        } else {
+          subAtWordStart = /[\s;&|<>]/.test(sc);
+        }
+        j += 1;
+      }
+      const inner = body.slice(i + 2, depth === 0 ? j - 1 : j).trim();
+      if (inner) nestedShellScripts.push(inner);
+      i = j - 1;
+      continue;
+    }
+
+    if (ch === '`') {
+      const bt = parseBacktickSub(body, i);
+      if (bt) {
+        if (bt.inner) nestedShellScripts.push(bt.inner);
+        i = bt.end;
+        continue;
+      }
+    }
+  }
 }
 
 /**
  * Skip a heredoc body: `newlineIndex` is the `\n` that ends the operator line; the
  * body runs until the line that equals the delimiter (leading tabs stripped for
- * `<<-`). Returns the index the main loop should resume from — the newline after
- * the delimiter line — or **-1 when the delimiter line does not exist**. The
- * caller turns a -1 into a hard deny (fail closed): a delimiter line that the
- * shell would find but this parser does not is exactly the divergence class the
- * 2026-12-16 review identified, and silently swallowing the rest of the command
- * is what hid the bypassing redirects.
+ * `<<-`). Unquoted bodies are still scanned for `$(...)` and backtick command
+ * substitutions. Returns the index the main loop should resume from — the
+ * newline after the delimiter line — or **-1 when the delimiter line does not
+ * exist**. The caller turns a -1 into a hard deny (fail closed): a delimiter line
+ * that the shell would find but this parser does not is exactly the divergence
+ * class the 2026-12-16 review identified, and silently swallowing the rest of
+ * the command is what hid the bypassing redirects.
  */
 function skipHeredocBody(
   command: string,
   newlineIndex: number,
-  heredoc: { delim: string; stripTabs: boolean },
+  heredoc: { delim: string; stripTabs: boolean; quoted: boolean },
+  nestedShellScripts: string[],
 ): number {
   let pos = newlineIndex + 1;
+  const bodyStart = pos;
+  let lineContinued = false;
   while (pos < command.length) {
     let lineEnd = command.indexOf('\n', pos);
     if (lineEnd === -1) lineEnd = command.length;
     let line = command.slice(pos, lineEnd);
     if (line.endsWith('\r')) line = line.slice(0, -1);
-    const candidate = heredoc.stripTabs ? line.replace(/^\t+/, '') : line;
-    if (candidate === heredoc.delim) {
-      return lineEnd;
+    if (!lineContinued) {
+      const candidate = heredoc.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === heredoc.delim) {
+        if (!heredoc.quoted && pos > bodyStart) {
+          scanUnquotedHeredocSubstitutions(command.slice(bodyStart, pos), nestedShellScripts);
+        }
+        return lineEnd;
+      }
+    }
+    if (!heredoc.quoted && lineEnd < command.length) {
+      let trailingBackslashes = 0;
+      for (let k = line.length - 1; k >= 0 && line[k] === '\\'; k -= 1) {
+        trailingBackslashes += 1;
+      }
+      lineContinued = trailingBackslashes % 2 === 1;
+    } else {
+      lineContinued = false;
     }
     pos = lineEnd + 1;
   }
@@ -232,15 +375,15 @@ function scanBashSegmentsAndRedirects(command: string): {
   let current = '';
   let quote: '\'' | '"' | null = null;
   let escaped = false;
-  let pendingHeredoc: { delim: string; stripTabs: boolean } | null = null;
+  let atWordStart = true;
+  const pendingHeredocs: Array<{ delim: string; stripTabs: boolean; quoted: boolean }> = [];
   let unterminatedHeredoc = false;
   // Arithmetic contexts ($[...], $((...)), ((...)): `<<` there is a left shift,
-  // not a heredoc operator (2026-12-16 review fix). Depth > 0 means every `<<`
-  // encountered is arithmetic and must flow as plain text. Only these three
-  // spellings open a context; `(` alone keeps the existing command-substitution
-  // / subshell handling so heredocs inside `$( ... )` still scan normally.
-  let arithParenDepth = 0;
-  let arithBracketDepth = 0;
+  // not a heredoc operator (2026-12-16 review fix). Each entry tracks inner
+  // grouping depth so nested `(1 + 2)` or `a[0]` inside arithmetic does not
+  // close the outer arithmetic frame prematurely.
+  const arithParenGroupStack: Array<{ groupDepth: number; isCmd: boolean }> = [];
+  const arithBracketGroupStack: number[] = [];
 
   const pushSegment = () => {
     const trimmed = current.trim();
@@ -255,59 +398,112 @@ function scanBashSegmentsAndRedirects(command: string): {
     if (escaped) {
       current += ch;
       escaped = false;
+      if (ch !== '\n') atWordStart = false;
       continue;
     }
 
     if (ch === '\\' && quote !== '\'') {
       current += ch;
       escaped = true;
+      if (next !== '\n') atWordStart = false;
       continue;
     }
 
     if (quote) {
       if (ch === quote) quote = null;
       current += ch;
+      atWordStart = false;
       continue;
     }
 
     if (ch === '\'' || ch === '"') {
       quote = ch;
       current += ch;
+      atWordStart = false;
       continue;
     }
 
-    // Arithmetic openers (outside quotes): `$[`, `$((`, `((`. Inside one of
-    // these, `<<` is the left-shift operator and must never open a heredoc.
+    // Shell `#` comments (outside quotes, outside arithmetic, at word start):
+    // skip up to—but not including—the newline so operator-line heredoc bodies
+    // still trigger at `\n` and `# <<'EOF'` never opens a heredoc.
+    if (
+      ch === '#'
+      && atWordStart
+      && arithParenGroupStack.length === 0
+      && arithBracketGroupStack.length === 0
+    ) {
+      const nl = command.indexOf('\n', i + 1);
+      i = nl === -1 ? command.length - 1 : nl - 1;
+      continue;
+    }
+
+    // Arithmetic openers/closers (outside quotes): `$[`, `$((`, `((`. Inside
+    // one of these, `<<` is the left-shift operator and must never open a heredoc.
     if (ch === '$' && next === '[') {
-      arithBracketDepth += 1;
+      arithBracketGroupStack.push(0);
       current += '$[';
-      i += 2;
+      atWordStart = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '[' && arithBracketGroupStack.length > 0) {
+      arithBracketGroupStack[arithBracketGroupStack.length - 1] += 1;
+      current += ch;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === ']' && arithBracketGroupStack.length > 0) {
+      const topIdx = arithBracketGroupStack.length - 1;
+      if (arithBracketGroupStack[topIdx] > 0) {
+        arithBracketGroupStack[topIdx] -= 1;
+      } else {
+        arithBracketGroupStack.pop();
+      }
+      current += ch;
+      atWordStart = false;
       continue;
     }
     if (ch === '$' && next === '(' && command[i + 2] === '(') {
-      arithParenDepth += 1;
+      arithParenGroupStack.push({ groupDepth: 0, isCmd: false });
       current += '$((';
-      i += 3;
+      atWordStart = true;
+      i += 2;
       continue;
     }
-    if (ch === '(' && next === '(') {
-      arithParenDepth += 1;
+    if (ch === '(' && next === '(' && arithParenGroupStack.length === 0) {
+      arithParenGroupStack.push({ groupDepth: 0, isCmd: true });
       current += '((';
-      i += 2;
+      atWordStart = true;
+      i += 1;
       continue;
     }
-    // Arithmetic closers (outside quotes): `]` closes `$[`, `))` closes the
-    // paren form. A lone `)` inside arithmetic is grouping and stays text.
-    if (ch === ']' && arithBracketDepth > 0) {
-      arithBracketDepth -= 1;
+    if (ch === '(' && arithParenGroupStack.length > 0) {
+      arithParenGroupStack[arithParenGroupStack.length - 1].groupDepth += 1;
       current += ch;
+      atWordStart = true;
       continue;
     }
-    if (ch === ')' && next === ')' && arithParenDepth > 0) {
-      arithParenDepth -= 1;
-      current += '))';
-      i += 2;
-      continue;
+    if (ch === ')' && arithParenGroupStack.length > 0) {
+      const top = arithParenGroupStack[arithParenGroupStack.length - 1];
+      if (top.groupDepth > 0) {
+        top.groupDepth -= 1;
+        current += ch;
+        atWordStart = false;
+        continue;
+      }
+      if (next === ')') {
+        arithParenGroupStack.pop();
+        current += '))';
+        atWordStart = top.isCmd;
+        i += 1;
+        continue;
+      }
+      if (top.isCmd) {
+        arithParenGroupStack.pop();
+        current += ch;
+        atWordStart = true;
+        continue;
+      }
     }
 
     // Subshell / command substitution $(...)
@@ -316,20 +512,38 @@ function scanBashSegmentsAndRedirects(command: string): {
       let j = i + 2;
       let subQuote: '\'' | '"' | null = null;
       let subEscaped = false;
+      let subAtWordStart = true;
       while (j < command.length && depth > 0) {
         const sc = command[j];
         if (subEscaped) {
           subEscaped = false;
+          if (sc !== '\n') subAtWordStart = false;
         } else if (sc === '\\' && subQuote !== '\'') {
           subEscaped = true;
+          if (command[j + 1] !== '\n') subAtWordStart = false;
         } else if (subQuote) {
           if (sc === subQuote) subQuote = null;
+          subAtWordStart = false;
         } else if (sc === '\'' || sc === '"') {
           subQuote = sc;
+          subAtWordStart = false;
+        } else if (subAtWordStart && sc === '#') {
+          const nl = command.indexOf('\n', j + 1);
+          if (nl === -1) {
+            j = command.length;
+            break;
+          }
+          j = nl;
+          subAtWordStart = true;
+          continue;
         } else if (sc === '(') {
           depth += 1;
+          subAtWordStart = true;
         } else if (sc === ')') {
           depth -= 1;
+          subAtWordStart = true;
+        } else {
+          subAtWordStart = /[\s;&|<>]/.test(sc);
         }
         j += 1;
       }
@@ -337,38 +551,51 @@ function scanBashSegmentsAndRedirects(command: string): {
       if (inner) nestedShellScripts.push(inner);
       current += command.slice(i, j);
       i = j - 1;
+      atWordStart = false;
       continue;
     }
 
     // Backtick command substitution
     if (ch === '`') {
-      const end = command.indexOf('`', i + 1);
-      if (end !== -1) {
-        const inner = command.slice(i + 1, end).trim();
-        if (inner) nestedShellScripts.push(inner);
-        current += command.slice(i, end + 1);
-        i = end;
+      const bt = parseBacktickSub(command, i);
+      if (bt) {
+        if (bt.inner) nestedShellScripts.push(bt.inner);
+        current += command.slice(i, bt.end + 1);
+        i = bt.end;
+        atWordStart = false;
         continue;
       }
     }
 
     // Heredoc operator `<<[-]DELIM` (unquoted): the body that follows is literal
-    // text — no redirect detection, no segments, no quote-state updates inside it.
-    // Inside an arithmetic context ($[...] / $((...)) / ((...))) `<<` is the
-    // left-shift operator, never a heredoc — fall through as plain text.
-    if (ch === '<' && next === '<' && arithParenDepth === 0 && arithBracketDepth === 0) {
+    // text — no redirect detection, no segments, no quote-state updates inside it
+    // (unquoted bodies still scan `$(...)` and backticks). Inside an arithmetic
+    // context ($[...] / $((...)) / ((...))) `<<` is the left-shift operator,
+    // never a heredoc — fall through as plain text.
+    if (
+      ch === '<'
+      && next === '<'
+      && arithParenGroupStack.length === 0
+      && arithBracketGroupStack.length === 0
+    ) {
       // `<<<` here-string (and longer `<` runs) is not a heredoc; let it flow.
       if (command[i + 2] === '<') {
         let runEnd = i + 2;
         while (command[runEnd] === '<') runEnd += 1;
         current += command.slice(i, runEnd);
+        atWordStart = true;
         i = runEnd - 1;
         continue;
       }
       const heredoc = parseHeredocDelimiter(command, i);
       if (heredoc) {
         current += command.slice(i, heredoc.delimEnd);
-        pendingHeredoc = { delim: heredoc.delim, stripTabs: heredoc.stripTabs };
+        pendingHeredocs.push({
+          delim: heredoc.delim,
+          stripTabs: heredoc.stripTabs,
+          quoted: heredoc.quoted,
+        });
+        atWordStart = false;
         i = heredoc.delimEnd - 1;
         continue;
       }
@@ -377,12 +604,22 @@ function scanBashSegmentsAndRedirects(command: string): {
     // Segment separators: ;, \n, &&, ||, |
     if (ch === '\n' || ch === ';') {
       pushSegment();
-      if (ch === '\n' && pendingHeredoc) {
-        // The body starts after this newline; redirects on the operator line
-        // itself were still scanned above.
-        const skipped = skipHeredocBody(command, i, pendingHeredoc);
-        pendingHeredoc = null;
-        if (skipped === -1) {
+      atWordStart = true;
+      if (ch === '\n' && pendingHeredocs.length > 0) {
+        // Bodies follow in FIFO order after this newline; redirects on the
+        // operator line itself were already scanned above.
+        let bodyStart = i;
+        const queued = pendingHeredocs.splice(0, pendingHeredocs.length);
+        let failed = false;
+        for (const heredoc of queued) {
+          const skipped = skipHeredocBody(command, bodyStart, heredoc, nestedShellScripts);
+          if (skipped === -1) {
+            failed = true;
+            break;
+          }
+          bodyStart = skipped;
+        }
+        if (failed) {
           // Fail closed (2026-12-16 review fix): no delimiter line anywhere in
           // the remainder. Either the command is genuinely unterminated, or
           // this parser computed a different delimiter than the shell — both
@@ -391,17 +628,19 @@ function scanBashSegmentsAndRedirects(command: string): {
           unterminatedHeredoc = true;
           continue;
         }
-        i = skipped;
+        i = bodyStart;
       }
       continue;
     }
     if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
       pushSegment();
+      atWordStart = true;
       i += 1;
       continue;
     }
     if (ch === '|') {
       pushSegment();
+      atWordStart = true;
       continue;
     }
 
@@ -415,6 +654,7 @@ function scanBashSegmentsAndRedirects(command: string): {
         const afterAmp = command.slice(targetStart + 1).match(/^\d+/);
         if (afterAmp) {
           current += command.slice(i, targetStart + 1 + afterAmp[0].length);
+          atWordStart = false;
           i = targetStart + afterAmp[0].length;
           continue;
         }
@@ -449,11 +689,13 @@ function scanBashSegmentsAndRedirects(command: string): {
       }
       const rawTarget = command.slice(targetStart, targetEnd).replace(/^['"]|['"]$/g, '');
       if (rawTarget) redirectTargets.push(rawTarget);
+      atWordStart = false;
       i = Math.max(i, targetEnd - 1);
       continue;
     }
 
     current += ch;
+    atWordStart = /[\s;&|<>()]/.test(ch);
   }
   pushSegment();
   return { segments, redirectTargets, nestedShellScripts, unterminatedHeredoc };
