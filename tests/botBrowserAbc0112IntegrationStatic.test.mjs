@@ -136,6 +136,45 @@ test('installed agent-browser-ui renderer carries the allow-forms sandbox patch'
   }
 });
 
+test('installed agent-browser-ui html-iframe delegates clipboard-write so preview copy buttons work', () => {
+  // The html-iframe renders local previews (preview-file:// projection pages),
+  // MetaApps and on-chain HTML documents from a cross-origin local preview
+  // origin. Chromium's default clipboard-write permissions policy allowlist is
+  // `self`, so navigator.clipboard.writeText() inside that frame throws
+  // NotAllowedError ("blocked because of a permissions policy") unless the
+  // iframe delegates clipboard-write. The ABC iframe template only delegated
+  // autoplay; keep both on the frame.
+  const uiRoot = 'node_modules/@openagentinternet/agent-browser-ui';
+  for (const file of ['dist/browser/app.js', 'dist-cjs/browser/app.js']) {
+    const source = readText(`${uiRoot}/${file}`);
+    assert.ok(
+      source.includes(`' allow="autoplay; clipboard-write"'`),
+      `${file} must keep autoplay and add clipboard-write for MetaApp frames`,
+    );
+    assert.ok(
+      source.includes(`' allow="clipboard-write"'`),
+      `${file} must delegate clipboard-write to html-iframe content`,
+    );
+  }
+  for (const file of ['dist/browserClientScript.js', 'dist-cjs/browserClientScript.js']) {
+    assert.ok(
+      readText(`${uiRoot}/${file}`).includes('allow="clipboard-write"></iframe>'),
+      `${file} must delegate clipboard-write to html-iframe content`,
+    );
+  }
+  for (const file of ['dist/renderers.js', 'dist-cjs/renderers.js']) {
+    const source = readText(`${uiRoot}/${file}`);
+    assert.ok(
+      source.includes(`' allow="autoplay; clipboard-write"'`),
+      `${file} must keep autoplay and add clipboard-write for MetaApp frames`,
+    );
+    assert.ok(
+      source.includes(`' allow="clipboard-write"'`),
+      `${file} must delegate clipboard-write to html-iframe content`,
+    );
+  }
+});
+
 test('the PDF viewer iframe intentionally keeps its sandbox without allow-forms', () => {
   const clientScript = readText(
     'node_modules/@openagentinternet/agent-browser-ui/dist/browserClientScript.js',

@@ -1,5 +1,5 @@
 diff --git a/dist/browser/app.js b/dist/browser/app.js
-index c973ccae118ab993e181fede605ea45d0ae9ba40..2cfabaf3b9861dad33d3ee0ca0391ef703c91759 100644
+index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f4082020e 100644
 --- a/dist/browser/app.js
 +++ b/dist/browser/app.js
 @@ -2416,6 +2416,19 @@ function isBrowserInternalHref(value) {
@@ -46,7 +46,22 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..2cfabaf3b9861dad33d3ee0ca0391ef7
    } catch (error) {
      return base;
    }
-@@ -10139,6 +10152,10 @@ async function resolveUri(uri, options) {
+@@ -10060,8 +10073,12 @@ function renderRenderer(current) {
+     return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
+   }
+   if (type === 'html-iframe') {
+-    var autoplay = isMetaAppUri(current) ? ' allow="autoplay"' : '';
+-    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + autoplay + '></iframe>';
++    // Chromium gates navigator.clipboard.writeText in cross-origin frames on
++    // the clipboard-write permissions policy; delegate it so copy buttons in
++    // local previews, MetaApps and on-chain HTML documents actually write.
++    // (It still requires a user gesture inside the frame.)
++    var allow = isMetaAppUri(current) ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + allow + '></iframe>';
+   }
+   if (type === 'pdf') {
+     // Chrome's built-in PDF viewer cannot run in an opaque-origin frame: it
+@@ -10139,6 +10156,10 @@ async function resolveUri(uri, options) {
      // tab is still the one the user is looking at. Otherwise, leave the active
      // tab's mirrors and viewport untouched (switchTab re-renders from cache).
      if (originTabId !== state.activeTabId) {
@@ -57,7 +72,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..2cfabaf3b9861dad33d3ee0ca0391ef7
        clearLoadingState();
        return result;
      }
-@@ -10171,6 +10188,8 @@ async function resolveUri(uri, options) {
+@@ -10171,6 +10192,8 @@ async function resolveUri(uri, options) {
      errorTab.errorCode = state.lastResolveError.code;
      // Only sync mirrors + render when the originating tab is still active.
      if (originTabId !== state.activeTabId) {
@@ -67,7 +82,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..2cfabaf3b9861dad33d3ee0ca0391ef7
      }
      applyActiveTabState();
 diff --git a/dist/browserClientScript.js b/dist/browserClientScript.js
-index a47038833ba822f62dd4871b5428d67d4da16a1f..75341749ea2ff568218805e247d78b9a589daddd 100644
+index a47038833ba822f62dd4871b5428d67d4da16a1f..cf6b76ba13db6a4f85141498c4337c29da0ec6d9 100644
 --- a/dist/browserClientScript.js
 +++ b/dist/browserClientScript.js
 @@ -83,12 +83,12 @@ export function buildBrowserClientScript(input) {
@@ -111,8 +126,19 @@ index a47038833ba822f62dd4871b5428d67d4da16a1f..75341749ea2ff568218805e247d78b9a
        navigateTo(uri).catch(() => {});
        return;
      }
+@@ -1357,7 +1367,9 @@ function openPinRawRecord(trigger) {
+     if (['html-iframe', 'pdf', 'image', 'video'].includes(renderer.type) && !url) {
+       return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+-    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"></iframe>';
++    // clipboard-write lets copy buttons inside the frame call
++    // navigator.clipboard.writeText (still requires a user gesture there).
++    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '" allow="clipboard-write"></iframe>';
+     if (renderer.type === 'pdf') return '<iframe class="browser-pdf" sandbox="allow-scripts allow-same-origin allow-downloads" src="' + escapeHtml(url) + '"></iframe>';
+     if (renderer.type === 'image') return '<img class="browser-image" src="' + escapeHtml(url) + '" alt="">';
+     if (renderer.type === 'video') return '<video class="browser-video" src="' + escapeHtml(url) + '" controls></video>';
 diff --git a/dist/renderers.js b/dist/renderers.js
-index 425639da3c5ef82b534e2dfee41d840016866bca..b231cfbbfdbdf99d9aa3e9024c0f9e1b0cfe9e7d 100644
+index 425639da3c5ef82b534e2dfee41d840016866bca..cd649ba9cdb9f41b0fa7decc15cda3af9753baa4 100644
 --- a/dist/renderers.js
 +++ b/dist/renderers.js
 @@ -93,8 +93,8 @@ export function renderBotPageHtml(resource) {
@@ -126,8 +152,21 @@ index 425639da3c5ef82b534e2dfee41d840016866bca..b231cfbbfdbdf99d9aa3e9024c0f9e1b
  export function htmlFrameSandboxAttributeValue(frameUrl, pageOrigin) {
      const origin = text(pageOrigin);
      if (!origin)
+@@ -120,8 +120,10 @@ function renderUrlRenderer(renderer, className, tag, pageOrigin, allowAutoplay =
+         return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+     if (tag === 'iframe' && className === 'browser-html-frame') {
+-        const autoplay = allowAutoplay ? ' allow="autoplay"' : '';
+-        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${autoplay}></iframe>`;
++        // clipboard-write delegates navigator.clipboard.writeText for in-frame
++        // copy buttons (the frame still needs a user gesture of its own).
++        const allow = allowAutoplay ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${allow}></iframe>`;
+     }
+     if (tag === 'iframe' && className === 'browser-pdf') {
+         // Chrome's PDF viewer needs allow-scripts + allow-same-origin (and
 diff --git a/dist-cjs/browser/app.js b/dist-cjs/browser/app.js
-index 47969c59d35c8ae884c88625e22eda222a38a9ec..ec0b28661dfcc5791f76e268ef773cf6fbf1a954 100644
+index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961ffcfcbe1 100644
 --- a/dist-cjs/browser/app.js
 +++ b/dist-cjs/browser/app.js
 @@ -2419,6 +2419,19 @@ function isBrowserInternalHref(value) {
@@ -174,7 +213,22 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..ec0b28661dfcc5791f76e268ef773cf6
    } catch (error) {
      return base;
    }
-@@ -10142,6 +10155,10 @@ async function resolveUri(uri, options) {
+@@ -10063,8 +10076,12 @@ function renderRenderer(current) {
+     return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
+   }
+   if (type === 'html-iframe') {
+-    var autoplay = isMetaAppUri(current) ? ' allow="autoplay"' : '';
+-    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + autoplay + '></iframe>';
++    // Chromium gates navigator.clipboard.writeText in cross-origin frames on
++    // the clipboard-write permissions policy; delegate it so copy buttons in
++    // local previews, MetaApps and on-chain HTML documents actually write.
++    // (It still requires a user gesture inside the frame.)
++    var allow = isMetaAppUri(current) ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + allow + '></iframe>';
+   }
+   if (type === 'pdf') {
+     // Chrome's built-in PDF viewer cannot run in an opaque-origin frame: it
+@@ -10142,6 +10159,10 @@ async function resolveUri(uri, options) {
      // tab is still the one the user is looking at. Otherwise, leave the active
      // tab's mirrors and viewport untouched (switchTab re-renders from cache).
      if (originTabId !== state.activeTabId) {
@@ -185,7 +239,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..ec0b28661dfcc5791f76e268ef773cf6
        clearLoadingState();
        return result;
      }
-@@ -10174,6 +10191,8 @@ async function resolveUri(uri, options) {
+@@ -10174,6 +10195,8 @@ async function resolveUri(uri, options) {
      errorTab.errorCode = state.lastResolveError.code;
      // Only sync mirrors + render when the originating tab is still active.
      if (originTabId !== state.activeTabId) {
@@ -195,7 +249,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..ec0b28661dfcc5791f76e268ef773cf6
      }
      applyActiveTabState();
 diff --git a/dist-cjs/browserClientScript.js b/dist-cjs/browserClientScript.js
-index 8a43c7fc12ff45b60315c40bc57cd555b8c87c13..72bc1c758ef1aae4cbc0bb2dbef87f8623f4b5d9 100644
+index 8a43c7fc12ff45b60315c40bc57cd555b8c87c13..94d384ffd8c5da7c1f619ba428d236e9e326ef94 100644
 --- a/dist-cjs/browserClientScript.js
 +++ b/dist-cjs/browserClientScript.js
 @@ -86,12 +86,12 @@ function buildBrowserClientScript(input) {
@@ -239,8 +293,19 @@ index 8a43c7fc12ff45b60315c40bc57cd555b8c87c13..72bc1c758ef1aae4cbc0bb2dbef87f86
        navigateTo(uri).catch(() => {});
        return;
      }
+@@ -1360,7 +1370,9 @@ function openPinRawRecord(trigger) {
+     if (['html-iframe', 'pdf', 'image', 'video'].includes(renderer.type) && !url) {
+       return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+-    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"></iframe>';
++    // clipboard-write lets copy buttons inside the frame call
++    // navigator.clipboard.writeText (still requires a user gesture there).
++    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '" allow="clipboard-write"></iframe>';
+     if (renderer.type === 'pdf') return '<iframe class="browser-pdf" sandbox="allow-scripts allow-same-origin allow-downloads" src="' + escapeHtml(url) + '"></iframe>';
+     if (renderer.type === 'image') return '<img class="browser-image" src="' + escapeHtml(url) + '" alt="">';
+     if (renderer.type === 'video') return '<video class="browser-video" src="' + escapeHtml(url) + '" controls></video>';
 diff --git a/dist-cjs/renderers.js b/dist-cjs/renderers.js
-index c5d63259917a72c5e72c8644dff0a88dea1f808a..832520ea3c85e0f5c2c80b1c734d05f3dcf4e06e 100644
+index c5d63259917a72c5e72c8644dff0a88dea1f808a..b551b2fcd431e210a75c77f0745739bb3d8812f6 100644
 --- a/dist-cjs/renderers.js
 +++ b/dist-cjs/renderers.js
 @@ -101,8 +101,8 @@ function renderBotPageHtml(resource) {
@@ -254,3 +319,16 @@ index c5d63259917a72c5e72c8644dff0a88dea1f808a..832520ea3c85e0f5c2c80b1c734d05f3
  function htmlFrameSandboxAttributeValue(frameUrl, pageOrigin) {
      const origin = text(pageOrigin);
      if (!origin)
+@@ -128,8 +128,10 @@ function renderUrlRenderer(renderer, className, tag, pageOrigin, allowAutoplay =
+         return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+     if (tag === 'iframe' && className === 'browser-html-frame') {
+-        const autoplay = allowAutoplay ? ' allow="autoplay"' : '';
+-        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${autoplay}></iframe>`;
++        // clipboard-write delegates navigator.clipboard.writeText for in-frame
++        // copy buttons (the frame still needs a user gesture of its own).
++        const allow = allowAutoplay ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${allow}></iframe>`;
+     }
+     if (tag === 'iframe' && className === 'browser-pdf') {
+         // Chrome's PDF viewer needs allow-scripts + allow-same-origin (and

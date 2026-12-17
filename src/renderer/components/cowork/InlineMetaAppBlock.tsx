@@ -594,6 +594,7 @@ const InlineMetaAppBlock: React.FC<InlineMetaAppBlockProps> = ({ uri, title }) =
             title={displayTitle}
             src={frameUrl ?? undefined}
             sandbox={sandbox}
+            allow="clipboard-write"
             className="block h-full w-full border-0 bg-white"
           />
           {/* A busy frame swallows pointer events; while resizing, a shield keeps the drag on the host. */}
