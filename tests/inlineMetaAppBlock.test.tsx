@@ -373,6 +373,7 @@ test('the block frames the app by src with ABC-equivalent sandbox and strict mes
   assert.match(blockSource, /src=\{frameUrl \?\? undefined\}/);
   assert.doesNotMatch(blockSource, /srcDoc=/);
   assert.match(blockSource, /sandbox=\{sandbox\}/);
+  assert.match(blockSource, /allow="clipboard-write"/);
   assert.match(blockSource, /inlineMetaAppSandbox\(frameUrl, hostOrigin\)/);
   assert.match(blockSource, /parseInlineMetaAppBridgeMessage\(event\.data, event\.source, iframeWindow\)/);
   assert.match(blockSource, /if \(expectedMessageOrigin && event\.origin !== expectedMessageOrigin\) return;/);
