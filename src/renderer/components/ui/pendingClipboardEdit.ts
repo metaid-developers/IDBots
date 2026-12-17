@@ -14,3 +14,14 @@ export function captureClipboardEdit(control: TextControl) {
     && control.selectionStart === selectionStart
     && control.selectionEnd === selectionEnd;
 }
+
+// Keyboard activation (Tab + Enter/Space) leaves focus on the menu item;
+// return it to the target control before closing the menu and snapshotting.
+export function restoreClipboardMenuFocus(
+  control: TextControl,
+  menu: Pick<HTMLElement, 'contains'> | null,
+): void {
+  if (menu?.contains(control.ownerDocument.activeElement)) {
+    control.focus();
+  }
+}
