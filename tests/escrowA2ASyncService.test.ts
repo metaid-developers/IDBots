@@ -579,8 +579,78 @@ test('handleIncomingWireMessage: forged actor consumes the message but records t
   assert.equal(stored?.state, 'ITEM_ESCROWED', 'state untouched');
   const records = stored?.negativeRecords ?? [];
   assert.equal(records[records.length - 1]?.kind, 'a2a_actor_forgery');
-  const ack = sent.find((send) => send.msg?.type === ESCROW_ACK_V1_TYPE);
-  assert.equal((ack?.msg as Extract<EscrowWireMessageV1, { type: typeof ESCROW_ACK_V1_TYPE }>)?.applied, false);
+  assert.equal(
+    sent.filter((send) => send.msg?.type === ESCROW_ACK_V1_TYPE).length,
+    0,
+    'refused events must not send an on-chain ACK',
+  );
+});
+
+test('handleIncomingWireMessage: forged bootstrap from an unauthenticated sender is refused without ACK', async () => {
+  const { service, sent, fake } = makeService();
+  let doc = makeDoc();
+  [doc] = actLocally(doc, { actor: 'seller', action: 'escrow_goods', proof: HASH('a'), at: T0 + 1000 });
+  const event = wireEventFrom(doc, doc.timeline[doc.timeline.length - 1]);
+  // The buyer's globalMetaId ships a bootstrap claiming the seller acted as seller.
+  const handled = await service.handleIncomingWireMessage({ metabotId: 3, fromGlobalMetaId: GLOBAL_BUYER, plaintext: encodeEscrowWireMessage(event) });
+  assert.equal(handled.handled, true);
+  assert.equal(handled.outcome, 'refused');
+  assert.equal(fake.byId.get(doc.orderId), undefined, 'forged bootstrap must not create a projection');
+  assert.equal(sent.filter((send) => send.msg?.type === ESCROW_ACK_V1_TYPE).length, 0);
+});
+
+test('handleIncomingWireMessage: malformed bootstrap is refused without persisting or throwing', async () => {
+  const { service, sent, fake } = makeService();
+  let doc = makeDoc();
+  [doc] = actLocally(doc, { actor: 'seller', action: 'escrow_goods', proof: HASH('a'), at: T0 + 1000 });
+  const event = wireEventFrom(doc, doc.timeline[doc.timeline.length - 1]);
+  // Minimal bootstrap missing roles/goodsKind (the old validation accepted this).
+  event.bootstrap = { orderId: doc.orderId, timeline: [...doc.timeline], state: doc.state, stateEnteredAt: doc.stateEnteredAt } as never;
+  const handled = await service.handleIncomingWireMessage({ metabotId: 3, fromGlobalMetaId: GLOBAL_SELLER, plaintext: encodeEscrowWireMessage(event) });
+  assert.equal(handled.handled, true);
+  assert.equal(handled.outcome, 'refused');
+  assert.equal(fake.byId.get(doc.orderId), undefined);
+  assert.equal(sent.filter((send) => send.msg?.type === ESCROW_ACK_V1_TYPE).length, 0);
+});
+
+test('handleIncomingWireMessage: snapshot fork from a non-party cannot force DISPUTED', async () => {
+  const { service, sent, fake } = makeService();
+  let doc = makeDoc();
+  [doc] = actLocally(doc, { actor: 'seller', action: 'escrow_goods', proof: HASH('a'), at: T0 + 1000 });
+  [doc] = actLocally(doc, { actor: 'buyer', action: 'upload_payment_evidence', proof: 'receipt://mock-1', basisMemo: 'memo esc-g2-001', at: T0 + 2000 });
+  const localDoc = {
+    ...doc,
+    creatorMetabotId: 3,
+    parties: { ...doc.parties, buyer: { ...doc.parties.buyer, metabotId: 3 } },
+  } as EscrowOrder;
+  fake.byId.set(doc.orderId, { payload: localDoc });
+  const outsider = makeAddress('g2-outsider');
+  const outsiderGlobal = convertToGlobalMetaId(outsider);
+  const fork: EscrowSnapshotWireV1 = {
+    type: ESCROW_SNAPSHOT_V1_TYPE, orderId: doc.orderId,
+    stateVersion: escrowStateVersionOf(localDoc), orderJsonHash: HASH('d'), at: T0 + 3000,
+  };
+  const handled = await service.handleIncomingWireMessage({ metabotId: 3, fromGlobalMetaId: outsiderGlobal, plaintext: encodeEscrowWireMessage(fork) });
+  assert.equal(handled.handled, true);
+  assert.equal(handled.outcome, 'snapshot_unauthorized');
+  assert.equal(fake.byId.get(doc.orderId)?.payload.state, 'PAID_EVIDENCE_UPLOADED', 'state must not move to DISPUTED');
+  assert.equal(sent.filter((send) => send.msg?.type === ESCROW_EVENT_V1_TYPE).length, 0);
+});
+
+test('handleIncomingWireMessage: inbound event flood from one peer is rate-limited', async () => {
+  const { service, sent, fake } = makeService();
+  let doc = makeDoc();
+  [doc] = actLocally(doc, { actor: 'seller', action: 'escrow_goods', proof: HASH('a'), at: T0 + 1000 });
+  const event = wireEventFrom(doc, doc.timeline[doc.timeline.length - 1]);
+  const payload = encodeEscrowWireMessage(event);
+  let limited = 0;
+  for (let i = 0; i < 40; i += 1) {
+    const res = await service.handleIncomingWireMessage({ metabotId: 3, fromGlobalMetaId: GLOBAL_SELLER, plaintext: payload });
+    if (res.outcome === 'rate_limited') limited += 1;
+  }
+  assert.ok(limited > 0, 'a peer flooding escrow events must hit the rate limit');
+  assert.ok(fake.byId.get(doc.orderId), 'first events still bootstrap the projection');
+  assert.ok(sent.length <= 40, 'rate-limited messages never trigger extra sends');
 });
 
 test('handleIncomingWireMessage: out-of-order delivery buffers then replays in at-order', async () => {

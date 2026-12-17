@@ -5942,14 +5942,24 @@ async function processOne(
     // sender) and must NEVER reach the LLM reply path. Same interception
     // pattern as the swap/claim/trade daemons above.
     if (plaintext.trim() && escrowA2ASync) {
-      const escrowHandled = await escrowA2ASync.handleIncomingWireMessage({
-        metabotId: metabot.id,
-        fromGlobalMetaId,
-        plaintext,
-      });
-      if (escrowHandled.handled) {
+      try {
+        const escrowHandled = await escrowA2ASync.handleIncomingWireMessage({
+          metabotId: metabot.id,
+          fromGlobalMetaId,
+          plaintext,
+        });
+        if (escrowHandled.handled) {
+          emitLog(
+            `[PrivateChat] Handled ${escrowHandled.type || 'escrow'} message ${row.id} (order=${escrowHandled.orderId ?? 'unknown'}, outcome=${escrowHandled.outcome ?? 'ok'})`,
+          );
+          markProcessed(db, row.id, saveDb);
+          return;
+        }
+      } catch (escrowError) {
+        // Malformed protocol payloads must never wedge the inbound row in a
+        // permanent retry loop: log and consume it.
         emitLog(
-          `[PrivateChat] Handled ${escrowHandled.type || 'escrow'} message ${row.id} (order=${escrowHandled.orderId ?? 'unknown'}, outcome=${escrowHandled.outcome ?? 'ok'})`,
+          `[PrivateChat] Escrow message ${row.id} failed and was dropped: ${escrowError instanceof Error ? escrowError.message : String(escrowError)}`,
         );
         markProcessed(db, row.id, saveDb);
         return;

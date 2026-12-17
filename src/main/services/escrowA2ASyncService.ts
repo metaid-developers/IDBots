@@ -53,6 +53,9 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  ESCROW_ACTIONS,
+  ESCROW_ACTORS,
+  ESCROW_STATES,
   applyEscrowTransition,
   escrowActiveTimerOf,
   type EscrowAction,
@@ -364,13 +367,85 @@ const stampEventId = (order: EscrowOrder, msg: EscrowEventWireV1): EscrowOrder =
  *  are re-resolved against the LOCAL roster (wire metabotIds are sender-local
  *  numbers that may collide with unrelated local bots) and creatorMetabotId
  *  rebinds to the adopting bot. */
+const ESCROW_GOODS_KINDS = new Set(['mrc721', 'metacontract', 'digital', 'service']);
+const trimmedAddressOf = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
 const adoptBootstrap = (msg: EscrowEventWireV1, opts: IncomingEventOpts): { order: EscrowOrder } | { error: string } => {
-  const bootstrap = msg.bootstrap;
-  if (!bootstrap || typeof bootstrap !== 'object') return { error: 'no local order and no bootstrap document on the wire event' };
+  const bootstrap = msg.bootstrap as Partial<EscrowOrder> | undefined;
+  if (!bootstrap || typeof bootstrap !== 'object' || Array.isArray(bootstrap)) return { error: 'no local order and no bootstrap document on the wire event' };
   if (bootstrap.orderId !== msg.orderId) return { error: 'bootstrap document orderId mismatch' };
-  if (!Array.isArray(bootstrap.timeline) || typeof bootstrap.state !== 'string') return { error: 'bootstrap document is not a well-formed escrow order' };
+  if (typeof bootstrap.state !== 'string' || !(ESCROW_STATES as readonly string[]).includes(bootstrap.state)) {
+    return { error: 'bootstrap document has an invalid state' };
+  }
+  if (typeof bootstrap.goodsKind !== 'string' || !ESCROW_GOODS_KINDS.has(bootstrap.goodsKind)) {
+    return { error: 'bootstrap document has an invalid goodsKind' };
+  }
+  if (typeof bootstrap.amountCents !== 'number' || !Number.isInteger(bootstrap.amountCents) || bootstrap.amountCents < 0) {
+    return { error: 'bootstrap document has an invalid amountCents' };
+  }
+  const roles = bootstrap.roles as Record<'seller' | 'buyer' | 'escrowAgent', unknown> | undefined;
+  if (
+    !roles
+    || typeof roles !== 'object'
+    || !isNonEmptyString(roles.seller)
+    || !isNonEmptyString(roles.buyer)
+    || !isNonEmptyString(roles.escrowAgent)
+  ) {
+    return { error: 'bootstrap document has invalid roles' };
+  }
+  if (typeof bootstrap.stateEnteredAt !== 'number' || !Number.isFinite(bootstrap.stateEnteredAt)) {
+    return { error: 'bootstrap document has an invalid stateEnteredAt' };
+  }
+  if (typeof bootstrap.createdAt !== 'number' || !Number.isFinite(bootstrap.createdAt)) {
+    return { error: 'bootstrap document has an invalid createdAt' };
+  }
+  if (!Array.isArray(bootstrap.timeline)) return { error: 'bootstrap document is not a well-formed escrow order' };
+  for (const entry of bootstrap.timeline) {
+    if (
+      !entry
+      || typeof entry !== 'object'
+      || !(ESCROW_STATES as readonly string[]).includes(String(entry.from))
+      || !(ESCROW_STATES as readonly string[]).includes(String(entry.to))
+      || !(ESCROW_ACTORS as readonly string[]).includes(String(entry.actor))
+      || !(ESCROW_ACTIONS as readonly string[]).includes(String(entry.action))
+      || typeof entry.at !== 'number'
+      || !Number.isFinite(entry.at)
+    ) {
+      return { error: 'bootstrap document contains an invalid timeline entry' };
+    }
+  }
+  // Authenticity: a cold peer has no local order to check against, so the
+  // transport sender must match the claimed actor's role inside the bootstrap
+  // itself (fail closed when the sender address cannot be resolved).
+  const senderAddress = trimmedAddressOf(opts.senderAddress);
+  if (!senderAddress) return { error: 'sender address unresolved: cannot verify bootstrap authenticity' };
+  const roleKey = ROLE_KEY_OF_ACTOR[msg.actor];
+  if (roleKey) {
+    if (trimmedAddressOf(roles[roleKey]) !== senderAddress) {
+      return { error: `forged actor: sender ${senderAddress} is not the ${msg.actor} of the bootstrap document` };
+    }
+  } else {
+    const partyAddresses = [roles.seller, roles.buyer, roles.escrowAgent].map(trimmedAddressOf);
+    if (!partyAddresses.includes(senderAddress)) {
+      return { error: `forged actor: sender ${senderAddress} is not a party of the bootstrap document` };
+    }
+  }
+  const carriedEventMatches = bootstrap.timeline.some((entry) => (
+    !entry.reminder
+    && entry.from === msg.prevState
+    && entry.to === msg.nextState
+    && entry.actor === msg.actor
+    && entry.action === msg.action
+    && entry.at === msg.at
+  ));
+  if (!carriedEventMatches) {
+    return { error: 'bootstrap document does not contain the carried event' };
+  }
+  if (msg.stateVersion !== escrowStateVersionOf(bootstrap as EscrowOrder)) {
+    return { error: 'bootstrap document stateVersion does not match the carried event' };
+  }
   const adopted: EscrowOrder = {
-    ...bootstrap,
+    ...(bootstrap as EscrowOrder),
     timeline: bootstrap.timeline.map((entry) => ({ ...entry })),
   };
   if (opts.resolveLocalMetabotIdByAddress) {
@@ -415,28 +490,37 @@ export function applyIncomingEscrowEvent(
     return { outcome: 'bootstrap', order: adopted.order, ack: ackFor(msg, adopted.order, true, now) };
   }
 
-  // 1. eventId idempotency (dedup scans the timeline itself — restart-safe).
-  if ((local.timeline ?? []).some((entry) => entry.eventId === msg.eventId)) {
-    return { outcome: 'duplicate', order: local, ack: ackFor(msg, local, true, now) };
-  }
-
-  // 2. actor authenticity: the transport sender must BE the claimed actor.
+  // 1. actor authenticity (before every other branch so duplicate/superseded
+  //    acks can never be driven by a forged sender). Fail closed when the
+  //    sender address is unresolved.
+  const senderAddress = trimmedAddressOf(opts.senderAddress);
   const roleKey = ROLE_KEY_OF_ACTOR[msg.actor];
-  if (roleKey && opts.senderAddress && local.roles[roleKey] !== opts.senderAddress) {
+  const localRoles = local.roles ?? ({} as EscrowOrder['roles']);
+  const partyAddresses = [localRoles.seller, localRoles.buyer, localRoles.escrowAgent].map(trimmedAddressOf).filter(Boolean);
+  const authorized = roleKey
+    ? senderAddress !== '' && senderAddress === trimmedAddressOf(localRoles[roleKey])
+    : senderAddress !== '' && partyAddresses.includes(senderAddress);
+  if (!authorized) {
+    const subject = senderAddress || 'unresolved';
     const order: EscrowOrderDocument = {
       ...(local as EscrowOrderDocument),
       negativeRecords: [
         ...(local.negativeRecords ?? []),
         ...(local.negativeRecords.length < 64
-          ? [{ subject: opts.senderAddress, kind: 'a2a_actor_forgery', note: `claimed actor ${msg.actor} (${msg.action}) but transport sender is ${opts.senderAddress} (eventId ${msg.eventId})`, at: now }]
+          ? [{ subject, kind: 'a2a_actor_forgery', note: `claimed actor ${msg.actor} (${msg.action}) but transport sender is ${subject} (eventId ${msg.eventId})`, at: now }]
           : []),
       ],
     };
     return {
       outcome: 'refused',
       order,
-      ack: ackFor(msg, order, false, now, `forged actor: sender ${opts.senderAddress} is not the ${msg.actor} of this order`),
+      ack: ackFor(msg, order, false, now, `forged actor: sender ${subject} is not the ${msg.actor} of this order`),
     };
+  }
+
+  // 2. eventId idempotency (dedup scans the timeline itself — restart-safe).
+  if ((local.timeline ?? []).some((entry) => entry.eventId === msg.eventId)) {
+    return { outcome: 'duplicate', order: local, ack: ackFor(msg, local, true, now) };
   }
 
   const localVersion = escrowStateVersionOf(local);
@@ -564,10 +648,37 @@ interface RecentAck {
 
 const BUFFER_CAP_PER_ORDER = 32;
 const RECENT_ACKS_CAP = 128;
+/** Inbound escrow-message rate limit per peer (sliding window). */
+const INBOUND_RATE_WINDOW_MS = 60_000;
+const INBOUND_RATE_MAX_PER_PEER = 30;
+const INBOUND_RATE_MAX_PEERS = 512;
 
 export class EscrowA2ASyncService {
   private readonly outOfOrder = new Map<string, BufferedEvent[]>();
   private readonly recentAcks: RecentAck[] = [];
+  /** peer globalMetaId → recent inbound timestamps inside the rate window. */
+  private readonly inboundRateByPeer = new Map<string, number[]>();
+
+  /** Returns false when the peer exceeded the inbound escrow-message budget. */
+  private allowInboundFromPeer(fromGlobalMetaId: string): boolean {
+    const now = this.now;
+    const key = (fromGlobalMetaId || '').trim().toLowerCase() || 'unknown';
+    const cutoff = now - INBOUND_RATE_WINDOW_MS;
+    const recent = (this.inboundRateByPeer.get(key) ?? []).filter((ts) => Number.isFinite(ts) && ts > cutoff);
+    if (recent.length >= INBOUND_RATE_MAX_PER_PEER) {
+      this.inboundRateByPeer.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    this.inboundRateByPeer.delete(key);
+    this.inboundRateByPeer.set(key, recent);
+    while (this.inboundRateByPeer.size > INBOUND_RATE_MAX_PEERS) {
+      const oldest = this.inboundRateByPeer.keys().next().value;
+      if (oldest === undefined) break;
+      this.inboundRateByPeer.delete(oldest);
+    }
+    return true;
+  }
   private readonly bufferCap: number;
 
   constructor(private readonly deps: EscrowA2ASyncDeps) {
@@ -752,7 +863,16 @@ export class EscrowA2ASyncService {
     replies: Array<{ toGlobalMetaId: string; ack: EscrowAckWireV1 }>,
     ackTargetGlobalMetaId: string,
   ): void {
-    if ('ack' in outcome && outcome.ack) replies.push({ toGlobalMetaId: ackTargetGlobalMetaId, ack: outcome.ack });
+    // Refused / forged / malformed events never get an on-chain ACK: each ACK
+    // is a paid pin, and an unauthenticated peer must not be able to drive one.
+    const ackOutcome =
+      outcome.outcome === 'bootstrap'
+      || outcome.outcome === 'applied'
+      || outcome.outcome === 'duplicate'
+      || outcome.outcome === 'superseded';
+    if (ackOutcome && 'ack' in outcome && outcome.ack) {
+      replies.push({ toGlobalMetaId: ackTargetGlobalMetaId, ack: outcome.ack });
+    }
     switch (outcome.outcome) {
       case 'bootstrap':
       case 'applied':
@@ -790,6 +910,11 @@ export class EscrowA2ASyncService {
     const msg = parseEscrowWireMessage(input.plaintext);
     if (!msg) return { handled: false };
 
+    if (!this.allowInboundFromPeer(input.fromGlobalMetaId)) {
+      this.log(`[EscrowA2A] rate_limited sender=${input.fromGlobalMetaId.slice(0, 12)}… type=${msg.type} order=${msg.orderId}`);
+      return { handled: true, type: msg.type, orderId: msg.orderId, outcome: 'rate_limited' };
+    }
+
     const senderAddress = convertGlobalMetaIdToAddresses(input.fromGlobalMetaId)?.mvcAddress ?? null;
     const now = this.now;
 
@@ -812,6 +937,18 @@ export class EscrowA2ASyncService {
     if (msg.type === ESCROW_SNAPSHOT_V1_TYPE) {
       const row = this.deps.orders.get(msg.orderId);
       const local = row?.payload ?? null;
+      // Only a party of the order may drive reconciliation: an arbitrary peer
+      // must never be able to force DISPUTED via a fabricated hash fork.
+      if (local) {
+        const sender = trimmedAddressOf(senderAddress);
+        const parties = [local.roles?.seller, local.roles?.buyer, local.roles?.escrowAgent]
+          .map(trimmedAddressOf)
+          .filter(Boolean);
+        if (!sender || !parties.includes(sender)) {
+          this.log(`[EscrowA2A] snapshot_unauthorized order=${msg.orderId} sender=${sender || 'unresolved'}`);
+          return { handled: true, type: msg.type, orderId: msg.orderId, outcome: 'snapshot_unauthorized' };
+        }
+      }
       const verdict = evaluateIncomingEscrowSnapshot(local, msg);
       if (!verdict) return { handled: true, type: msg.type, orderId: msg.orderId, outcome: 'snapshot_unknown_order' };
       if (verdict.verdict !== 'fork') {
