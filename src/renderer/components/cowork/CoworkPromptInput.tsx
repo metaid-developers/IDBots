@@ -19,6 +19,7 @@ import {
 } from './composerCommands';
 import { SkillsPopover, ActiveSkillBadge } from '../skills';
 import { i18nService } from '../../services/i18n';
+import { captureClipboardEdit } from '../ui/pendingClipboardEdit';
 import { configService } from '../../services/config';
 import { skillService } from '../../services/skill';
 import { RootState } from '../../store';
@@ -1453,6 +1454,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     });
   };
 
+  const captureDraftEdit = (textarea: HTMLTextAreaElement) => {
+    const canApply = captureClipboardEdit(textarea);
+    return () => activeScopeKeyRef.current === scopeKey
+      && draftFieldRef.current?.get() === textarea.value
+      && canApply(textareaRef.current);
+  };
+
   const runContextMenuCut = () => {
     closeContextMenu();
     const textarea = textareaRef.current;
@@ -1460,12 +1468,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const { start, end } = readLiveSelection();
     const selectedText = (draftFieldRef.current?.get() ?? '').slice(start, end);
     if (!selectedText) return;
+    const canApply = captureDraftEdit(textarea);
     void (async () => {
       try {
         // Only remove the text after the clipboard write succeeds, otherwise
         // a failed copy would silently delete the selection.
         await navigator.clipboard.writeText(selectedText);
-        applyTextareaChange(start, end, '');
+        if (canApply()) applyTextareaChange(start, end, '');
       } catch (error) {
         console.error('Failed to cut from cowork input:', error);
       }
@@ -1477,6 +1486,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const textarea = textareaRef.current;
     if (!textarea) return;
     const { start, end } = readLiveSelection();
+    const canApply = captureDraftEdit(textarea);
     void (async () => {
       let text: string;
       try {
@@ -1487,7 +1497,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       }
       // Clipboard items without text (e.g. copied files) must not replace
       // the current selection with nothing.
-      if (!text) return;
+      if (!text || !canApply()) return;
       applyTextareaChange(start, end, text);
     })();
   };
