@@ -50,3 +50,37 @@ test('keeps standard daily cron schedules editable as fixed daily times', () => 
     expression: '0 9 * * *',
   });
 });
+
+test('editing a task keeps cron constraints the presets cannot express', () => {
+  for (const expression of [
+    '0 9 * * 1-5', '0 9 * * 1,3,5', '0 9 * * MON', '0 9 * * 7',
+    '0 9 1,15 * *', '0 9 1 1 *', '0 9 * 6 *', '0 9 1 * 1',
+  ]) {
+    const schedule = { type: 'cron' as const, expression };
+    const parsed = parseScheduleToFormState(schedule);
+    assert.equal(parsed.mode, 'cron', expression);
+    assert.deepEqual(buildScheduleFromFormState(parsed), schedule);
+  }
+});
+
+test('simple weekly and monthly schedules stay editable at the range boundaries', () => {
+  for (const [expression, mode] of [
+    ['5 0 * * 0', 'weekly'], ['59 23 * * 6', 'weekly'],
+    ['0 9 1 * *', 'monthly'], ['30 12 31 * *', 'monthly'],
+  ]) {
+    const schedule = { type: 'cron' as const, expression };
+    const parsed = parseScheduleToFormState(schedule);
+    assert.equal(parsed.mode, mode, expression);
+    assert.deepEqual(buildScheduleFromFormState(parsed), schedule);
+  }
+});
+
+test('leaving a cron step untouched does not turn it into an elapsed interval', () => {
+  for (const expression of ['*/7 * * * *', '0 */5 * * *']) {
+    const schedule = { type: 'cron' as const, expression };
+    const parsed = parseScheduleToFormState(schedule);
+    assert.deepEqual(buildScheduleFromFormState(parsed, schedule), schedule);
+    assert.equal(buildScheduleFromFormState({ ...parsed, intervalUnit: 'days' }, schedule).type, 'interval');
+    assert.equal(buildScheduleFromFormState({ ...parsed, intervalValue: 3 }, schedule).type, 'interval');
+  }
+});

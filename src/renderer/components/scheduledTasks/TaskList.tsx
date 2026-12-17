@@ -36,20 +36,16 @@ function formatScheduleLabel(schedule: Schedule): string {
   }
 
   if (schedule.type === 'cron' && schedule.expression) {
-    const parts = schedule.expression.trim().split(/\s+/);
-    if (parts.length >= 5) {
-      const [min, hour, dom, , dow] = parts;
-      const timeStr = `${hour.padStart(2, '0')}:${min.padStart(2, '0')}`;
-
-      if (dow !== '*' && dom === '*') {
-        const dayNum = parseInt(dow) || 0;
-        return `${i18nService.t('scheduledTasksFormScheduleModeWeekly')} · ${i18nService.t(weekdayKeys[dayNum] ?? 'scheduledTasksFormWeekSun')} ${timeStr}`;
-      }
-      if (dom !== '*' && dow === '*') {
-        return `${i18nService.t('scheduledTasksFormScheduleModeMonthly')} · ${dom}${i18nService.t('scheduledTasksFormMonthDaySuffix')} ${timeStr}`;
-      }
-      return `${i18nService.t('scheduledTasksFormScheduleModeDaily')} · ${timeStr}`;
+    if (parsed.mode === 'weekly') {
+      return `${i18nService.t('scheduledTasksFormScheduleModeWeekly')} · ${i18nService.t(weekdayKeys[parsed.weekday])} ${parsed.time}`;
     }
+    if (parsed.mode === 'monthly') {
+      return `${i18nService.t('scheduledTasksFormScheduleModeMonthly')} · ${parsed.monthDay}${i18nService.t('scheduledTasksFormMonthDaySuffix')} ${parsed.time}`;
+    }
+    if (parsed.mode === 'daily') {
+      return `${i18nService.t('scheduledTasksFormScheduleModeDaily')} · ${parsed.time}`;
+    }
+    return `${i18nService.t('scheduledTasksScheduleCronLabel')}: ${schedule.expression}`;
   }
 
   return '';
