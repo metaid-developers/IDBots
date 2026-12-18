@@ -25,6 +25,7 @@ import {
   type LongTermSubtaskStatus,
 } from '../../types/longTermTask';
 import { formatRelativeTime } from './LongTermTaskCard';
+import { taskHtmlOpenHandler } from './taskHtmlPreview';
 import CopyIdChip from './CopyIdChip';
 import LocalFileLink from '../ui/LocalFileLink';
 import NftAvatarFrame from '../metabots/NftAvatarFrame';
@@ -516,6 +517,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     ) : (
                       <LocalFileLink
                         filePath={detail.planArtifactUri}
+                        onOpen={taskHtmlOpenHandler(detail.planArtifactUri)}
                         className="inline-flex items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
                       >
                         <span>{detail.planArtifactUri.split('/').pop() || detail.planArtifactUri}</span>
@@ -670,6 +672,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                               {art.kind === 'dir' || art.kind === 'file' ? (
                                 <LocalFileLink
                                   filePath={art.uri}
+                                  onOpen={taskHtmlOpenHandler(art.uri, art.kind === 'dir')}
                                   isDirectory={art.kind === 'dir'}
                                   className="inline-flex items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
                                 >
@@ -761,6 +764,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                                 {isLocal ? (
                                   <LocalFileLink
                                     filePath={item.uri}
+                                    onOpen={taskHtmlOpenHandler(item.uri, item.kind === 'dir')}
                                     isDirectory={item.kind === 'dir'}
                                     className="inline-flex items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
                                   >
