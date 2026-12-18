@@ -105,6 +105,7 @@ import {
   isA2ALiveWorkMessage,
   isA2ANoReplyMessage,
   isA2ASystemErrorMessage,
+  isA2AOwnerVisibleLocalNotice,
   shouldHideA2AInternalMessage,
   type A2AHideContext,
 } from './shared/a2aInternalMessageFilter';
@@ -6704,7 +6705,10 @@ export class CoworkStore implements MemoryBackend {
   /**
    * A2A UI window: walk newest→oldest skipping hidden internals so a flood of
    * system errors cannot empty the conversation. Keeps trailing live work
-   * (tools/thinking) and at most one latest system error for banners.
+   * (tools/thinking) and at most one latest system error for banners — even
+   * when a visible owner-facing local notice (e.g. the brain-failure notice)
+   * sits after that error, since such notices are not conversation bubbles
+   * and would otherwise hide the only error detail the banner can show.
    */
   private getA2ADisplayMessagesPage(
     sessionId: string,
@@ -6717,6 +6721,7 @@ export class CoworkStore implements MemoryBackend {
     let visibleCount = 0;
     let latestErrorKept = false;
     let latestNoReplyKept = false;
+    let sawConversationBubble = false;
     let cursor = options.beforeSequence;
     let inTrailingHidden = true;
 
@@ -6735,10 +6740,11 @@ export class CoworkStore implements MemoryBackend {
           selected.push({ message, sequence: normalizedSequence });
           visibleCount += 1;
           inTrailingHidden = false;
+          if (!isA2AOwnerVisibleLocalNotice(message)) sawConversationBubble = true;
         } else if (inTrailingHidden && isA2ALiveWorkMessage(message)) {
           selected.push({ message, sequence: normalizedSequence });
         } else if (
-          inTrailingHidden
+          !sawConversationBubble
           && isA2ASystemErrorMessage(message)
           && !latestErrorKept
         ) {
