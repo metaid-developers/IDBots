@@ -624,6 +624,15 @@ test('completion with open delegations waits on the workers, then completes when
   assert.equal(state.phaseStartedAt, startedAt, 'the elapsed clock measures from the earliest worker start');
   assert.equal(run.awaitingDelegation, true);
 
+  open = [{ ...open[0], workerStatus: 'wrapping_up' }, open[1]];
+  await sleep(90);
+  await run.queue;
+  assert.match(service.getState('s').headline, /Pixel was asked to wrap up/);
+  open = [open[0], { ...open[1], workerStatus: 'recovering' }];
+  await sleep(90);
+  await run.queue;
+  assert.match(service.getState('s').headline, /Builder阿码 timed out but is still running/);
+  assert.equal(service.getState('s').phaseStartedAt, startedAt);
   open = [];
   await sleep(90);
   await run.queue;
@@ -659,6 +668,8 @@ test('listStudioOpenDelegations keeps timed-out-but-running workers and enforces
   const list = listStudioOpenDelegations(deps, 'src-session', NOW);
   assert.deepEqual(list.map((entry) => entry.attemptId), ['att-timeout', 'att-run'], 'sorted by startedAt; the timed-out-but-running worker stays open');
   const timeout = list[0];
+  assert.equal(timeout.workerStatus, 'recovering');
+  assert.equal(list[1].workerStatus, undefined);
   assert.equal(timeout.workerName, 'Bot3');
   assert.equal(timeout.workerAvatar, undefined, 'non-http(s)/data avatars are dropped');
   assert.equal(timeout.title, 'First line of intent for step-2');

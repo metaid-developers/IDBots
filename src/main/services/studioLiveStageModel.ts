@@ -1400,6 +1400,8 @@ export type LiveStageDelegationWait = {
   total?: number;
   /** Distinguish waiting on Worker execution vs back-office Twin verification. */
   phase?: 'worker_running' | 'back_office_verifying';
+  workerStatus?: 'wrapping_up' | 'recovering';
+  delayedWorker?: string;
   /** Earliest delegation start (epoch ms) — the elapsed clock measures from here. */
   startedAt?: number;
   nowMs?: number;
@@ -1426,6 +1428,8 @@ export function waitingLiveStage(state: LiveStageState, wait: LiveStageDelegatio
       : node);
     scene.participants = scene.participants.map((participant, index) => index === 1 ? workerLabel : participant);
   }
+  const delayed = wait.delayedWorker?.trim().slice(0, 80) || TEAMMATE_FALLBACK[language];
+  const recovering = wait.workerStatus === 'recovering';
   const verifying = wait.phase === 'back_office_verifying';
   const title = wait.title?.replace(/\s+/g, ' ').trim();
   const headline = verifying
@@ -1446,9 +1450,14 @@ export function waitingLiveStage(state: LiveStageState, wait: LiveStageDelegatio
   return withResolvedPlace({
     ...state,
     ...scene,
-    kicker,
-    headline,
-    caption,
+    kicker: !wait.workerStatus ? kicker : recovering
+      ? (language === 'zh' ? '等待恢复' : 'Awaiting recovery')
+      : (language === 'zh' ? '正在收尾' : 'Wrapping up'),
+    headline: !wait.workerStatus ? headline : recovering
+      ? (language === 'zh' ? delayed + ' 已超时，仍在后台运行' : delayed + ' timed out but is still running')
+      : (language === 'zh' ? delayed + ' 已收到收尾提醒' : delayed + ' was asked to wrap up'),
+    caption: !wait.workerStatus ? caption : language === 'zh'
+      ? '仍在等待交付结果，暂时无需重复派单。' : 'Waiting for the handoff. No need to dispatch again yet.',
     captionSource: 'specific',
     speechRest: undefined,
     family: 'waiting',

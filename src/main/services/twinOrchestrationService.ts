@@ -3,6 +3,7 @@ import {
   SkillTurnTimeoutError,
   type RunOrchestratorSkillTurnParams,
 } from './orchestratorCoworkBridge';
+import { clearWorkerWrapUp, markWorkerWrapUp } from './workerWrapUp';
 import { isNonAnswerAssistantReply } from '../libs/coworkAssistantReply';
 import {
   collectWorkspaceCommits,
@@ -609,6 +610,9 @@ export class TwinOrchestrationService {
       );
       return;
     }
+    if (this.deps.orchestrationStore.getAttempt(attemptId)?.status === 'running') {
+      markWorkerWrapUp(attemptId);
+    }
     console.log(
       `[TwinOrchestration] Wrap-up message delivered to worker session ${workerSessionId} (attempt ${attemptId})`
     );
@@ -859,6 +863,8 @@ export class TwinOrchestrationService {
       } else {
         console.warn(`[TwinOrchestration] Worker attempt ${attempt.id} failed: ${message}`);
       }
+    } finally {
+      clearWorkerWrapUp(attemptId);
     }
   }
 
