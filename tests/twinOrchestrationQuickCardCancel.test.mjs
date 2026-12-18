@@ -259,3 +259,24 @@ test('WTL3-H3 follow-up: a stale cancel must not close a card another live run s
     disposeTempStore(h.sqliteStore, h.dir);
   }
 });
+
+test('invalid Studio steps neither create quick cards nor supersede running work', async () => {
+  const h = await makeHarness();
+  try {
+    const dispatch = input => h.orchService.delegateLocalWorker('studio-main', {
+      workerMetabotId: 22, objective: 'Draft', ...input,
+    });
+    await assert.rejects(dispatch({ stepId: 'missing' }), /ORCHESTRATION_STEP_NOT_FOUND/);
+    assert.equal(h.ltStore.listBoard().cards.length, 0);
+    const first = await dispatch({ idempotencyKey: 'original' });
+    await assert.rejects(dispatch({ stepId: 'missing' }), /ORCHESTRATION_STEP_NOT_FOUND/);
+    await assert.rejects(dispatch({ taskId: first.task.id, stepId: 'missing' }), /ORCHESTRATION_STEP_NOT_FOUND/);
+    const replay = await dispatch({ idempotencyKey: 'original' });
+    assert.equal(replay.attempt.id, first.attempt.id);
+    assert.equal(h.ltStore.listBoard().cards.length, 1);
+    assert.deepEqual(h.stoppedSessions, []);
+  } finally {
+    await h.settle();
+    disposeTempStore(h.sqliteStore, h.dir);
+  }
+});
