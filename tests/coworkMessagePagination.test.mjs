@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Module from 'node:module';
+
+const require = Module.createRequire(import.meta.url);
 
 import {
   createCoworkStore,
@@ -510,6 +513,51 @@ test('A2A display window keeps at most one trailing [NO_REPLY] sentinel for the 
     const contents = view?.messages.map((message) => message.content) ?? [];
     assert.equal(contents.includes('closing reconciliation summary'), true);
     assert.equal(contents.filter((content) => content === '[NO_REPLY]').length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('A2A display window keeps the latest system error even when an owner-visible brain notice follows it', async () => {
+  const { db, cleanup } = await createSqliteStore();
+  try {
+    const store = createCoworkStore(db);
+    const session = store.createSession('brain failure A2A', '/tmp/a2a', '', 'local', [], 1, 'a2a');
+    store.addMessage(session.id, {
+      type: 'user',
+      content: 'peer request',
+      metadata: { sourceChannel: 'metaweb_private', direction: 'incoming', txid: '1'.repeat(64) },
+    });
+    store.addMessage(session.id, {
+      type: 'system',
+      content: 'Error: DSH turn failed: 主模型 glm-5.3-flash（zhipu）额度不足；备用模型 deepseek-flash（deepseek）也额度不足。',
+      metadata: { error: 'DSH turn failed: 主模型 glm-5.3-flash（zhipu）额度不足；备用模型 deepseek-flash（deepseek）也额度不足。' },
+    });
+    // The owner notice is visible in the A2A view (not a hidden internal state)
+    // and lands AFTER the error row, like the real auto-reply failure path.
+    store.addMessage(session.id, {
+      type: 'system',
+      content: '（系统提示：本次自动回复失败——主模型 glm-5.3-flash（zhipu）与备用模型 deepseek-flash（deepseek）当前都不可用（额度耗尽）。）',
+      metadata: { sourceChannel: 'metaweb_private', privateChatBrainNotice: true, suppressRunningStatus: true },
+    });
+
+    const view = store.getSessionView(session.id, 20);
+    const messages = view?.messages ?? [];
+    assert.ok(
+      messages.some((message) => message.type === 'system' && typeof message.metadata?.error === 'string'),
+      'the latest hidden system error must ride the display window for the error banner',
+    );
+    assert.equal(
+      messages.some((message) => message.metadata?.privateChatBrainNotice === true),
+      true,
+      'the owner-visible brain notice stays in the window too',
+    );
+
+    const { lastA2AErrorDetail } = require('../dist-electron/main/shared/a2aInternalMessageFilter.js');
+    const detail = lastA2AErrorDetail(messages);
+    assert.ok(detail);
+    assert.match(detail, /主模型 glm-5\.3-flash（zhipu）额度不足/);
+    assert.match(detail, /备用模型 deepseek-flash（deepseek）也额度不足/);
   } finally {
     cleanup();
   }

@@ -520,3 +520,47 @@ test('isUpstreamUnavailableDshTurnError classifies 503 upstream_unavailable payl
     'coworkRunner must record upstream-unavailable routes into the short-lived bypass cache',
   );
 });
+
+test('Zhipu weekly/monthly usage cap classifies as quota, not transient RATE_LIMIT', async () => {
+  const { isQuotaDshTurnError, isTransientDshTurnError } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
+  const { classifyOneShotLlmTerminalError } = await import('../dist-electron/main/libs/llmTerminalError.js');
+  const outcome = {
+    kind: 'error',
+    error: {
+      code: 'RATE_LIMIT',
+      message: 'zhipu API error (429): {"code":"rate_limit_exceeded","message":"您已达到每周/每月使用上限，您的限额将在 2026-12-09 12:32:19 重置。","param":null,"type":"rate_limit_exceeded"}',
+    },
+  };
+  assert.equal(isQuotaDshTurnError(outcome), true, 'the usage-cap body is an exhausted quota');
+  assert.equal(isTransientDshTurnError(outcome), false, 'quota wins over the RATE_LIMIT code so no same-route resumes run');
+  assert.equal(
+    classifyOneShotLlmTerminalError(new Error(outcome.error.message)),
+    'quota',
+    'one-shot calls also treat the usage cap as a terminal quota death',
+  );
+});
+
+test('buildRouteChainFailureNotice summarizes both exhausted brains and preserves the single-route empty result', async () => {
+  const { buildRouteChainFailureNotice } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
+  const zh = (z, _e) => z;
+  const en = (_z, e) => e;
+  const entries = [
+    { providerLabel: 'ID.Bots', model: 'glm-5.3-flash', kind: 'quota' },
+    { providerLabel: 'deepseek', model: 'deepseek-flash', kind: 'quota', skipped: true },
+  ];
+  const zhText = buildRouteChainFailureNotice(entries, zh);
+  assert.match(zhText, /主模型 glm-5\.3-flash（ID\.Bots）额度不足/);
+  assert.match(zhText, /备用模型 deepseek-flash（deepseek）此前也已额度不足（本轮未重复请求）/);
+  assert.match(zhText, /当前没有可用的模型/);
+  const enText = buildRouteChainFailureNotice(entries, en);
+  assert.match(enText, /primary model glm-5\.3-flash \(ID\.Bots\) is out of credit/);
+  assert.match(enText, /fallback model deepseek-flash \(deepseek\) was already out of credit earlier/);
+  assert.equal(buildRouteChainFailureNotice([entries[0]], zh), '', 'a single failed route keeps the existing copy');
+  const boot = buildRouteChainFailureNotice([
+    { providerLabel: 'idbots', model: 'glm-5.3-flash', kind: 'runtime-boot' },
+    { providerLabel: 'deepseek', model: 'deepseek-flash', kind: 'runtime-boot' },
+  ], zh);
+  assert.match(boot, /主模型 glm-5\.3-flash（idbots）未能启动（DSH 运行时依赖不匹配）/);
+  assert.match(boot, /运行时依赖问题/);
+  assert.match(boot, /备用模型 deepseek-flash（deepseek）也未能启动（DSH 运行时依赖不匹配）/);
+});

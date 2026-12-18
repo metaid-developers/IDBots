@@ -130,7 +130,7 @@ import {
   parseFollowUpDeclaration,
   resolveFollowUpAction,
 } from '../cerebellum/sessionFollowUpGate';
-import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TOOL_REMOVAL_WEDGE_RESUME_PROMPT, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli } from './coworkAssistantReply';
+import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TOOL_REMOVAL_WEDGE_RESUME_PROMPT, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli, buildRouteChainFailureNotice, classifyDshRouteFailure, type DshRouteFailureEntry } from './coworkAssistantReply';
 // §9 session-level visibility for a fallback-brain turn (see the module doc):
 // the runner records WHICH rung is serving the turn and clears it at settle;
 // route selection itself is untouched.
@@ -15249,6 +15249,12 @@ export class CoworkRunner extends EventEmitter {
       // fallback brain route after a provider-outage switch, or the quota
       // bypass route from the pre-gate above, not `route`.
       let lastAttemptRoute = quotaBypassRoute ?? route;
+      // Every model route that failed (or was skipped as already quota-dry)
+      // during this turn's quota/outage ladder, in attempt order. The terminal
+      // error settlement turns this into one plain-language chain summary so
+      // the owner sees that the primary AND the fallback are both unusable,
+      // instead of only the last route's raw provider error.
+      const failedRouteChain: DshRouteFailureEntry[] = [];
       // Upstream "unknown variant `tool_removal`" deserialization wedge
       // (isToolRemovalDeserializationWedgeError): the gateway rejects the
       // tool-registry developer events that are DURABLE session history, so
@@ -15350,6 +15356,19 @@ export class CoworkRunner extends EventEmitter {
       // as the localized "no usable model configured" message ('未配置可用模型',
       // a configuration error), never the raw 429 body.
       let ladderNoTargetKind: 'no-alternative' | null = null;
+      if (
+        outcome.kind === 'error'
+        && !activeSession.abortController.signal.aborted
+        && !gateWedge
+        && (gateTransient || gateQuota || gateOverflow || gateConfigHard || gateRuntimeBoot)
+        && failedRouteChain.length === 0
+      ) {
+        failedRouteChain.push({
+          providerLabel: isFreeQuotaProvider(lastAttemptRoute.provider) ? FREE_PROVIDER_DISPLAY_NAME : lastAttemptRoute.provider,
+          model: lastAttemptRoute.model,
+          kind: classifyDshRouteFailure(outcome),
+        });
+      }
       // The HTTP 413 body-limit family (kernel REQUEST_TOO_LARGE /
       // "413 request too large") is deliberately NOT in this chain
       // (2026-10-04 metaid-free incident): 413 fires on the request's
@@ -15424,6 +15443,12 @@ export class CoworkRunner extends EventEmitter {
               provider: fallbackRoute.provider,
               model: fallbackRoute.model,
             });
+            failedRouteChain.push({
+              providerLabel: isFreeQuotaProvider(fallbackRoute.provider) ? FREE_PROVIDER_DISPLAY_NAME : fallbackRoute.provider,
+              model: fallbackRoute.model,
+              kind: 'quota',
+              skipped: true,
+            });
             fallbackRoute = null;
           }
           if (fallbackRoute && gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(fallbackRoute)) {
@@ -15433,6 +15458,24 @@ export class CoworkRunner extends EventEmitter {
               model: fallbackRoute.model,
             });
             fallbackRoute = null;
+          }
+          // The resolver above hides quota-dead candidates when skipQuotaDead is
+          // set (hopQuota). Record them for the terminal summary so the owner
+          // still sees that the configured fallback WAS tried earlier / is known
+          // to be out of credit, rather than reading a primary-only error.
+          if (!fallbackRoute && hopQuota) {
+            const quotaDeadCandidates = this.resolveSessionBrainCandidateRoutes(
+              sessionId,
+              [gateSourceRoute, ...triedFallbackRoutes],
+            ).filter((candidate) => this.isQuotaDeadAlternative(candidate.route));
+            for (const candidate of quotaDeadCandidates) {
+              failedRouteChain.push({
+                providerLabel: isFreeQuotaProvider(candidate.route.provider) ? FREE_PROVIDER_DISPLAY_NAME : candidate.route.provider,
+                model: candidate.route.model,
+                kind: 'quota',
+                skipped: true,
+              });
+            }
           }
           let fallbackIsBotPrimary = false;
           let fallbackIsCurrentDefault = false;
@@ -15449,6 +15492,19 @@ export class CoworkRunner extends EventEmitter {
                 || (gateUpstreamUnavailable && this.isUpstreamUnavailableAlternative(rescue.route)))
               ? null
               : rescue.route;
+            if (
+              rescue.route
+              && !fallbackRoute
+              && hopQuota
+              && this.isQuotaDeadAlternative(rescue.route)
+            ) {
+              failedRouteChain.push({
+                providerLabel: isFreeQuotaProvider(rescue.route.provider) ? FREE_PROVIDER_DISPLAY_NAME : rescue.route.provider,
+                model: rescue.route.model,
+                kind: 'quota',
+                skipped: true,
+              });
+            }
             fallbackIsCurrentDefault = fallbackRoute != null && rescue.source === 'default';
             fallbackIsSystemRescue = fallbackRoute != null && rescue.source === 'system-rescue';
             if (!fallbackRoute && fallbackHop === 0) {
@@ -15566,6 +15622,13 @@ export class CoworkRunner extends EventEmitter {
               { sessionId, code: outcome.error?.code, message: outcome.error?.message, fallbackAttempt, maxResumes: DSH_FALLBACK_TURN_MAX_RESUMES }
             );
             outcome = await runGuardedTurn(TRANSIENT_TURN_RESUME_PROMPT, undefined, fallbackRoute);
+          }
+          if (outcome.kind === 'error') {
+            failedRouteChain.push({
+              providerLabel: fallbackProviderLabel,
+              model: fallbackRoute.model,
+              kind: classifyDshRouteFailure(outcome),
+            });
           }
           if (!fallbackIsBotPrimary) break;
         }
@@ -15877,9 +15940,26 @@ export class CoworkRunner extends EventEmitter {
               ` (The upstream gateway cannot deserialize this session's stored tool-registry change history: 422 unknown variant \`tool_removal\`. Replaying the same history reproduces the failure on every turn, so this turn settled as a terminal failure; switch this session to a model/gateway that supports that content block before continuing.)`
             )}`
           : '';
+        // Multi-route failure summary (A2A lead): when the primary route AND
+        // its fallback/default alternatives all failed on this turn, lead with
+        // one plain-language sentence naming every model tried and why, while
+        // keeping the raw provider detail afterwards for diagnosis (callers
+        // still key machine codes such as insufficient_me / free_quota_exhausted
+        // off the raw detail). A single failed route keeps the long-standing
+        // per-class copy below untouched.
+        const legacyFailureMessage = `DSH turn failed: ${ladderSemantics}${quotaNotice}${noModelConfiguredNotice}${freeRelayQuotaNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`;
+        const routeChainNotice = failedRouteChain.length >= 2
+          ? buildRouteChainFailureNotice(failedRouteChain, tApp)
+          : '';
+        const settledErrorMessage = routeChainNotice
+          ? `DSH turn failed: ${tApp(
+              `${routeChainNotice}（最后错误码 ${outcome.error?.code ?? 'UNKNOWN'}） 原始错误：${failureDetail}`,
+              `${routeChainNotice} (last error code ${outcome.error?.code ?? 'UNKNOWN'}) Original error: ${failureDetail}`,
+            )}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`
+          : legacyFailureMessage;
         this.handleError(
           sessionId,
-          `DSH turn failed: ${ladderSemantics}${quotaNotice}${noModelConfiguredNotice}${freeRelayQuotaNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`,
+          settledErrorMessage,
           // REQ-A-25: stamp a stable machine code on the stream error for
           // both relay quota codes so the desktop banner and the mobile
           // recharge notice can key off it without parsing the text.

@@ -1192,3 +1192,58 @@ test('non-ME relay upstream 400 parks only that relay route so turn 2 bypasses d
     'non-ME upstream 400 must not emit a false ME-credit quotaBypass notice',
   )
 })
+
+test('a Zhipu weekly/monthly usage cap switches to the fallback brain immediately (no transient resumes)', async () => {
+  const zhipuUsageCap = () => ({
+    kind: 'error',
+    error: {
+      code: 'RATE_LIMIT',
+      message: 'zhipu API error (429): {"code":"rate_limit_exceeded","message":"您已达到每周/每月使用上限，您的限额将在 2026-12-09 12:32:19 重置。","param":null,"type":"rate_limit_exceeded"}',
+    },
+  })
+  const result = await driveTurn({
+    sessionId: 'gt02-zhipu-weekly-cap-fallback',
+    metabot: BOT_WITH_FALLBACK,
+    script: (_input, callNo) => (callNo === 1 ? zhipuUsageCap() : { kind: 'completed' }),
+  })
+
+  assert.equal(result.runTurnCalls.length, 2, '1 primary usage-cap death + 1 single fallback attempt, no same-route resumes')
+  assert.equal(result.runTurnCalls[0].provider.key, 'gw-a')
+  assert.equal(result.runTurnCalls[1].provider.key, 'gw-b')
+  assert.equal(result.sessionRow?.status, 'completed')
+  assert.equal(result.errors.length, 0)
+  await result.completed
+})
+
+test('both primary and fallback quota deaths settle with a combined notice naming both routes', async () => {
+  const result = await driveTurn({
+    sessionId: 'gt02-quota-both-routes-combined-notice',
+    metabot: BOT_WITH_FALLBACK,
+    script: () => quotaError(),
+  })
+
+  assert.equal(result.runTurnCalls.length, 2, '1 initial + 1 single fallback attempt')
+  assert.equal(result.sessionRow?.status, 'error')
+  assert.equal(result.errors.length, 1)
+  const errorText = String(result.errors[0].error)
+  assert.match(errorText, /主模型 mock-a1（gw-a）额度不足|primary model mock-a1 \(gw-a\) is out of credit/)
+  assert.match(errorText, /备用模型 mock-b1（gw-b）也额度不足|fallback model mock-b1 \(gw-b\) is also out of credit/)
+  assert.match(errorText, /当前没有可用的模型|No model is available right now/)
+  assert.match(errorText, /GoUsageLimitError/, 'the raw provider detail stays available for diagnosis')
+})
+
+test('a later turn with a quota-dead fallback still names the skipped fallback in the combined notice', async () => {
+  const ctx = await driveSequence({
+    sessionId: 'gt02-quota-dead-fallback-skipped-notice',
+    metabot: BOT_WITH_FALLBACK,
+    script: () => quotaError(),
+    invocations: 2,
+  })
+
+  assert.equal(ctx.runTurnCalls.length, 3, 'turn 1: primary + fallback; turn 2: primary only (fallback skipped as quota-dead)')
+  assert.equal(ctx.errors.length, 2)
+  const errorText = String(ctx.errors[1].error)
+  assert.match(errorText, /主模型 mock-a1（gw-a）额度不足|primary model mock-a1 \(gw-a\) is out of credit/)
+  assert.match(errorText, /备用模型 mock-b1（gw-b）此前也已额度不足（本轮未重复请求）|fallback model mock-b1 \(gw-b\) was already out of credit earlier/)
+  assert.match(errorText, /当前没有可用的模型|No model is available right now/)
+})

@@ -18,7 +18,7 @@
 // produces for the Claude kernel.
 
 import { app } from 'electron'
-import { existsSync, mkdirSync } from 'fs'
+import { existsSync, mkdirSync, statSync } from 'fs'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { writeFileAtomicSync } from '../atomicFile'
@@ -43,6 +43,23 @@ import type {
 const dynamicImport = new Function('specifier', 'return import(specifier)') as (
   specifier: string
 ) => Promise<any>
+
+/** File URL with an mtime+size cache-buster. Node caches ESM modules by URL
+ *  for the lifetime of the process, and the runtime modules under dsh-runtime/
+ *  are re-read from disk on every boot: an in-place upgrade (dev checkout,
+ *  hot-patched install) replaces dsh-runtime/lib/*.mjs and node_modules while
+ *  this process stays alive, so a plain URL would keep the OLD composition
+ *  generator cached and pair it with NEW packages (startup failed: required
+ *  plugin modules gone/renamed). Re-import once per changed file instead. */
+function dshRuntimeModuleUrl(filePath: string): string {
+  const base = pathToFileURL(filePath).href
+  try {
+    const info = statSync(filePath)
+    return `${base}?v=${Math.trunc(info.mtimeMs)}-${info.size}`
+  } catch {
+    return base
+  }
+}
 
 export const DSH_PUMP_YIELD_EVERY = 8
 
@@ -252,7 +269,7 @@ export class DshKernel {
       throw new Error(`DshKernel: runtime bin not found at ${binPath} (run pnpm --dir dsh-runtime install)`)
     }
 
-    const generatorUrl = pathToFileURL(join(runtimeDir, 'lib', 'generate-runtime-config.mjs')).href
+    const generatorUrl = dshRuntimeModuleUrl(join(runtimeDir, 'lib', 'generate-runtime-config.mjs'))
     const { generateRuntimeConfig } = await dynamicImport(generatorUrl)
     mkdirSync(config.sessionRoot, { recursive: true })
     if (config.storageRoot) {
@@ -264,7 +281,7 @@ export class DshKernel {
     // runtime boots a zstd composition. A migration failure propagates — the
     // rollback keeps the root uniformly plaintext, but booting 'none' after
     // an fs-level failure would be a silent lie about durability instead.
-    const migrationUrl = pathToFileURL(join(runtimeDir, 'lib', 'migrate-session-root-zstd.mjs')).href
+    const migrationUrl = dshRuntimeModuleUrl(join(runtimeDir, 'lib', 'migrate-session-root-zstd.mjs'))
     const { migrateSessionRootToZstd } = await dynamicImport(migrationUrl)
     this.rootMigration = { sessionRoot: config.sessionRoot, migrate: migrateSessionRootToZstd }
     await migrateSessionRootToZstd(config.sessionRoot, {
@@ -277,7 +294,7 @@ export class DshKernel {
     // turn was steered/cancelled on an old kernel. Sanitize those events in
     // place (original bytes backed up, one-time marker-gated sweep) before
     // the runtime's persistence layer ever opens the root.
-    const sanitizerUrl = pathToFileURL(join(runtimeDir, 'lib', 'sanitize-v0-abort-cause.mjs')).href
+    const sanitizerUrl = dshRuntimeModuleUrl(join(runtimeDir, 'lib', 'sanitize-v0-abort-cause.mjs'))
     const { sanitizeV0AbortCauses } = await dynamicImport(sanitizerUrl)
     await sanitizeV0AbortCauses(config.sessionRoot, {
       log: (level, event, data) => this.opts.log?.(level, `dshKernel.${event}`, data),
@@ -291,7 +308,7 @@ export class DshKernel {
     writeFileAtomicSync(configPath, Buffer.from(JSON.stringify(generateRuntimeConfig(config), null, 2), 'utf8'), { mode: 0o600 })
     this.runtimeConfig = config
 
-    const clientUrl = pathToFileURL(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client', 'lib', 'index.js')).href
+    const clientUrl = dshRuntimeModuleUrl(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client', 'lib', 'index.js'))
     const { HarnessClient } = await dynamicImport(clientUrl)
     // dsh-sdk-client 0.1.2 dropped `command`/`args` from HarnessClient options
     // (one-arg construction now resolves and spawns the same-version `dsh`
@@ -325,9 +342,13 @@ export class DshKernel {
       const detail = error instanceof Error ? error.message : String(error)
       await client.close().catch(() => undefined)
       const isInitializeTimeout = /\btimed out after \d+ms\b/i.test(detail)
+      const isRuntimeDependencyFailure = !isInitializeTimeout
+        && /Cannot find module|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|failed to import|required plugin did not activate|startup failed/i.test(detail)
       const diagnosis = isInitializeTimeout
         ? 'The runtime process did not finish startup before the initialize deadline (often caused by heavy automation plugin loading, antivirus scanning native binaries, or high system load).'
-        : 'This is usually a provider/model configuration problem (a reasoning or compat setting this wire rejects) or broken runtime dependencies, not a transient network issue.'
+        : isRuntimeDependencyFailure
+          ? 'The DSH runtime dependencies are out of sync with the composition it was started with (a required plugin module is missing or failed to import). This is not a provider/model configuration or network problem: reinstall the DSH runtime dependencies (or restart the app so the bundled runtime matches its packages), then retry.'
+          : 'This is usually a provider/model configuration problem (a reasoning or compat setting this wire rejects) or broken runtime dependencies, not a transient network issue.'
       throw new DshRuntimeBootError(
         `DSH runtime for provider "${runtimeKey}" failed to boot. ${diagnosis} Original error: ${detail}`,
       )
