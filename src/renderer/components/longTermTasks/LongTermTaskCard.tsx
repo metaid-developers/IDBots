@@ -73,6 +73,7 @@ const LongTermTaskCard: React.FC<LongTermTaskCardProps> = ({
   const sessionCount = card.sessionCount ?? (card.decisionSessionIds.length || (card.originSessionId ? 1 : 0));
 
   const focusLine = (() => {
+    if (card.blockage) return i18nService.t('longTermTask.blocked') + ' · ' + (card.currentSubtaskTitle || card.title);
     if (card.currentProgressNote && card.currentSubtaskStatus === 'in_progress') {
       return card.currentProgressNote;
     }
@@ -161,7 +162,7 @@ const LongTermTaskCard: React.FC<LongTermTaskCardProps> = ({
       {focusLine && (
         <p
           className={`mt-1.5 truncate text-[11.5px] leading-snug ${
-            isWaitingOwner
+            isWaitingOwner || card.blockage
               ? 'text-amber-700 dark:text-amber-300/95'
               : card.currentProgressNote && card.currentSubtaskStatus === 'in_progress'
                 ? 'text-sky-700 dark:text-sky-300/95'
