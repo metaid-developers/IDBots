@@ -49,9 +49,15 @@ one-time graphical challenge in addition to all existing limits.
   - A valid challenge is consumed atomically before `issueSmsCode` runs, so
     replay cannot send a second SMS. Failed/abandoned captcha requests never
     touch `sms_codes` and therefore never consume the global SMS budget.
-  - All existing gates stay in place: kill switch, global rolling budget
-    (20/h, 100/day by default), per-phone 60 s / 10 per day / lock,
-    per-IP 30 per day, phone network-churn guard.
+  - On the `main` feature branch all existing gates stay in place: kill switch,
+    global rolling budget (20/h, 100/day by default), per-phone 60 s / 10 per
+    day / lock, per-IP 30 per day, and the main-only phone network-churn guard.
+    The production hotfix is built on `c0a390f`, which already has the kill
+    switch, global budget, and per-phone/per-IP limits but predates the
+    main-only network-churn guard and trusted-proxy client-IP resolution (its
+    `X-Forwarded-For` handling takes the first entry). The one-time
+    server-verified graphical challenge is the primary anti-automation control
+    on the hotfix, and the global + per-phone + per-IP budgets still cap cost.
 
 ## 3. Desktop change
 
