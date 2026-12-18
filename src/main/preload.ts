@@ -1733,7 +1733,10 @@ contextBridge.exposeInMainWorld('electron', {
   },
   remoteAccess: {
     getStatus: () => ipcRenderer.invoke('remoteAccess:getStatus'),
-    sendBindSms: (phone: string) => ipcRenderer.invoke('remoteAccess:sendBindSms', { phone }),
+    requestBindSmsCaptcha: (phone: string) =>
+      ipcRenderer.invoke('remoteAccess:requestBindSmsCaptcha', { phone }),
+    sendBindSms: (phone: string, captcha: { challengeId: string; captchaAnswer: string } | null) =>
+      ipcRenderer.invoke('remoteAccess:sendBindSms', { phone, ...(captcha ?? {}) }),
     verifyBindSms: (input: { phone: string; code: string; deviceName?: string }) =>
       ipcRenderer.invoke('remoteAccess:verifyBindSms', input),
     unbind: () => ipcRenderer.invoke('remoteAccess:unbind'),

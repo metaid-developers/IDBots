@@ -7,7 +7,15 @@ import { after, before, describe, test } from 'node:test';
 import type Database from 'better-sqlite3';
 import { WebSocket } from 'ws';
 import { FakeDocker } from './fake-docker/index.mjs';
-import { api, freshDb, sessionCookieFrom, startTestApp, waitFor, type TestApp } from './helpers.js';
+import {
+  api,
+  freshDb,
+  insertDesktopBindCaptcha,
+  sessionCookieFrom,
+  startTestApp,
+  waitFor,
+  type TestApp,
+} from './helpers.js';
 
 const require = createRequire(import.meta.url);
 /**
@@ -152,8 +160,18 @@ describe('user journey: phone binds on Desktop, then Mobile controls that Deskto
       assert.equal(service.getStatus().state, 'unbound');
       assert.equal(service.setControlPlaneOrigin(app.baseUrl).success, true);
 
-      // 1. Desktop: user types a loosely formatted mainland number.
-      const sent = await service.sendBindSms('139 0000-9201');
+      // 1. Desktop: user types a loosely formatted mainland number. The
+      // renderer first requests the graphical human-verification challenge,
+      // then submits its answer with the send request. The bitmap answer is
+      // server-side only, so the journey seeds a known challenge row.
+      const challenge = await service.requestBindSmsCaptcha('13900009201');
+      assert.equal(challenge.success, true, `captcha request failed: ${challenge.error ?? ''}`);
+      assert.match(challenge.challenge?.imageDataUrl ?? '', /^data:image\/png;base64,/);
+      const captcha = insertDesktopBindCaptcha(db, app.config, { phone: PHONE, code: 'K7M2' });
+      const sent = await service.sendBindSms('139 0000-9201', {
+        challengeId: captcha.challengeId,
+        captchaAnswer: captcha.code,
+      });
       assert.equal(sent.success, true, `bind sms failed: ${sent.error ?? ''}`);
 
       const bound = await service.verifyBindSms({

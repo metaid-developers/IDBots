@@ -90,9 +90,22 @@ export interface DesktopRemoteServiceOptions {
   jitterFraction?: number;
 }
 
+export interface BindSmsChallenge {
+  challengeId: string;
+  imageDataUrl: string;
+  expiresInSec: number;
+}
+
+export interface HumanVerificationInput {
+  challengeId: string;
+  captchaAnswer: string;
+}
+
 export interface SendBindSmsResult {
   success: boolean;
   resendAfterSec?: number;
+  /** Present on a successful requestBindSmsCaptcha call. */
+  challenge?: BindSmsChallenge;
   error?: string;
   code?: string;
 }
@@ -428,7 +441,68 @@ export class DesktopRemoteService {
     }
   }
 
-  async sendBindSms(phone: string): Promise<SendBindSmsResult> {
+  /**
+   * Fetch a fresh one-time graphical human-verification challenge from the
+   * control plane. The returned PNG data URL is shown in the binding form and
+   * its answer is submitted together with sendBindSms.
+   */
+  async requestBindSmsCaptcha(phone: string): Promise<SendBindSmsResult> {
+    const trimmedPhone = normalizeDesktopBindPhone(phone);
+    if (!trimmedPhone) {
+      return { success: false, code: 'INVALID_PHONE', error: 'Phone number is required.' };
+    }
+
+    const origin = this.getEffectiveOrigin();
+    try {
+      const res = await this.fetchImpl(`${origin}/api/v1/desktop/bind/sms/captcha`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phone: trimmedPhone }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const parsed = parseControlPlaneError(res.status, json, 'Failed to load human verification');
+        return { success: false, code: parsed.code, error: parsed.message };
+      }
+      const payload = json as {
+        challengeId?: unknown;
+        imageDataUrl?: unknown;
+        expiresInSec?: unknown;
+      };
+      if (
+        typeof payload?.challengeId !== 'string'
+        || payload.challengeId.length === 0
+        || typeof payload?.imageDataUrl !== 'string'
+        || !payload.imageDataUrl.startsWith('data:image/png;base64,')
+      ) {
+        return {
+          success: false,
+          code: 'MALFORMED_RESPONSE',
+          error: 'Unexpected response from control plane.',
+        };
+      }
+      const expiresInSec =
+        typeof payload.expiresInSec === 'number' && payload.expiresInSec > 0
+          ? payload.expiresInSec
+          : 300;
+      return {
+        success: true,
+        challenge: {
+          challengeId: payload.challengeId,
+          imageDataUrl: payload.imageDataUrl,
+          expiresInSec,
+        },
+      };
+    } catch (err) {
+      return {
+        success: false,
+        code: 'NETWORK_ERROR',
+        error: `Unable to reach control plane: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  async sendBindSms(phone: string, humanVerification?: HumanVerificationInput): Promise<SendBindSmsResult> {
     const trimmedPhone = normalizeDesktopBindPhone(phone);
     if (!trimmedPhone) {
       return { success: false, code: 'INVALID_PHONE', error: 'Phone number is required.' };
@@ -446,7 +520,15 @@ export class DesktopRemoteService {
       const res = await this.fetchImpl(`${origin}/api/v1/desktop/bind/sms/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ phone: trimmedPhone }),
+        body: JSON.stringify({
+          phone: trimmedPhone,
+          ...(humanVerification
+            ? {
+                captchaId: humanVerification.challengeId,
+                captchaAnswer: humanVerification.captchaAnswer,
+              }
+            : {}),
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
