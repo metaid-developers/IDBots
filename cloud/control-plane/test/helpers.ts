@@ -11,6 +11,7 @@ import { FakeSmsProvider } from '../src/sms.js';
 import { createMetricsServer, createPublicServer } from '../src/server.js';
 import { MetricsRegistry } from '../src/metrics.js';
 import { encryptSecret } from '../src/crypto.js';
+import { hashCaptchaAnswer, HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND } from '../src/humanVerification.js';
 import type { AppContext } from '../src/context.js';
 import { PushDeliveryService } from '../src/services/pushDelivery.js';
 import { RolloutManager } from '../src/rollout/manager.js';
@@ -339,6 +340,52 @@ export function insertSmsSend(db: Database.Database, seed: SmsSeed): number {
       seed.now,
     );
   return Number(info.lastInsertRowid);
+}
+
+let captchaCounter = 0;
+
+export interface FixedCaptcha {
+  challengeId: string;
+  code: string;
+}
+
+/**
+ * Seeds a desktop_bind human-verification challenge with a known answer so
+ * HTTP tests can pass the server-side gate without solving a bitmap.
+ */
+export function insertDesktopBindCaptcha(
+  db: Database.Database,
+  config: ControlPlaneConfig,
+  seed: {
+    phone: string;
+    ip?: string;
+    now?: number;
+    code?: string;
+    challengeId?: string;
+    expiresAt?: number;
+    attempts?: number;
+  },
+): FixedCaptcha {
+  captchaCounter += 1;
+  const challengeId = seed.challengeId ?? `cap_test_${captchaCounter}`;
+  const code = seed.code ?? 'ABCD';
+  const now = seed.now ?? Date.now();
+  const ip = seed.ip ?? '127.0.0.1';
+  db.prepare(
+    `INSERT INTO human_challenges
+       (id, purpose, phone_e164, ip, answer_hash, attempts, expires_at, consumed_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+  ).run(
+    challengeId,
+    HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+    seed.phone,
+    ip,
+    hashCaptchaAnswer(config.masterKey, challengeId, code),
+    seed.attempts ?? 0,
+    seed.expiresAt ?? now + 300_000,
+    now,
+  );
+  return { challengeId, code };
 }
 
 export function insertInvite(

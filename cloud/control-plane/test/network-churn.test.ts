@@ -5,6 +5,7 @@ import { FakeDocker } from './fake-docker/index.mjs';
 import {
   api,
   freshDb,
+  insertDesktopBindCaptcha,
   insertSmsSend,
   startAlertSink,
   startTestApp,
@@ -204,9 +205,13 @@ describe('SMS send network-churn refusal', () => {
       const phone = '+8613900000605';
       insertUser(fixture.db, phone);
       seedRecentSends(fixture.db, phone, ['203.0.101.1', '203.0.102.1', '203.0.103.1', '203.0.104.1']);
+      const captcha = insertDesktopBindCaptcha(fixture.db, fixture.app.config, {
+        phone,
+        ip: '203.0.105.1',
+      });
       const refused = await api(fixture.app.baseUrl, '/api/v1/desktop/bind/sms/send', {
         method: 'POST',
-        body: { phone },
+        body: { phone, captchaId: captcha.challengeId, captchaAnswer: captcha.code },
         origin: null,
         headers: { 'x-forwarded-for': '203.0.105.1' },
       });

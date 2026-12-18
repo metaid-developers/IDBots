@@ -12,6 +12,12 @@ import { newDesktopNodeId, newDeviceToken, newGatewaySecret, newUserId } from '.
 import { consumeSmsCode, issueSmsCode, publicUser, validateSmsCode } from './auth.js';
 import { checkSmsPurposeBudget } from '../rateLimit.js';
 import { maybeAlertSmsBudgetExhausted } from '../smsBudgetAlert.js';
+import {
+  createDesktopBindChallenge,
+  humanVerificationMarker,
+  verifyAndConsumeDesktopBindChallenge,
+  type HumanVerificationRefusal,
+} from '../humanVerification.js';
 import { DESKTOP_TUNNEL_WS_PATH, type DesktopPlatform } from '../services/desktopTunnelProtocol.js';
 import type { DesktopNodeRow } from '../services/nodes.js';
 
@@ -62,6 +68,45 @@ function relayWsUrlForOrigin(publicOrigin: string): string {
   return `${wsOrigin}${DESKTOP_TUNNEL_WS_PATH}`;
 }
 
+function humanVerificationRefusal(reason: HumanVerificationRefusal): HttpError {
+  return new HttpError(429, 'RATE_LIMITED', `sms send refused: ${humanVerificationMarker(reason)}`);
+}
+
+async function bindSmsCaptcha(app: AppContext, reqCtx: RequestCtx, body: unknown): Promise<void> {
+  const phone = requireStringField(body, 'phone');
+  if (!PHONE_RE.test(phone)) {
+    throw new HttpError(400, 'INVALID_PHONE', 'expected a mainland China number like +861xxxxxxxxxx');
+  }
+  const existing = app.db.prepare('SELECT id, status FROM users WHERE phone_e164 = ?').get(phone) as
+    | { id: string; status: string }
+    | undefined;
+  if (existing?.status === 'disabled') {
+    throw new HttpError(403, 'USER_DISABLED', 'this account is disabled');
+  }
+  if (!app.config.desktopBindSms.enabled) {
+    reqCtx.log('warn', 'desktop bind sms disabled by operator switch', { purpose: DESKTOP_BIND_PURPOSE });
+    throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_DESKTOP_BIND_DISABLED');
+  }
+  const result = createDesktopBindChallenge(app.db, app.config.masterKey, {
+    phone,
+    ip: reqCtx.ip,
+    now: Date.now(),
+  });
+  if (!result.ok) {
+    reqCtx.log('warn', 'desktop bind captcha rate limited', {
+      purpose: DESKTOP_BIND_PURPOSE,
+      phone: maskPhone(phone),
+    });
+    throw new HttpError(
+      429,
+      'RATE_LIMITED',
+      `human verification refused: ${humanVerificationMarker(result.reason)}`,
+    );
+  }
+  reqCtx.res.setHeader('Cache-Control', 'no-store');
+  writeJson(reqCtx.res, 200, result.challenge);
+}
+
 async function bindSmsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Promise<void> {
   const phone = requireStringField(body, 'phone');
   if (!PHONE_RE.test(phone)) {
@@ -89,6 +134,32 @@ async function bindSmsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): 
     await maybeAlertSmsBudgetExhausted(app, DESKTOP_BIND_PURPOSE, now);
     throw new HttpError(429, 'RATE_LIMITED', 'sms send refused: SMS_GLOBAL_BUDGET');
   }
+
+  const captchaId = optionalStringField(body, 'captchaId');
+  const captchaAnswer = optionalStringField(body, 'captchaAnswer');
+  if (!captchaId || !captchaAnswer || captchaId.trim().length === 0 || captchaAnswer.trim().length === 0) {
+    reqCtx.log('info', 'desktop bind sms refused without human verification', {
+      purpose: DESKTOP_BIND_PURPOSE,
+      phone: maskPhone(phone),
+    });
+    throw humanVerificationRefusal('REQUIRED');
+  }
+  const verification = verifyAndConsumeDesktopBindChallenge(app.db, app.config.masterKey, {
+    challengeId: captchaId,
+    answer: captchaAnswer,
+    phone,
+    ip: reqCtx.ip,
+    now,
+  });
+  if (!verification.ok) {
+    reqCtx.log('info', 'desktop bind sms refused by human verification', {
+      purpose: DESKTOP_BIND_PURPOSE,
+      phone: maskPhone(phone),
+      reason: verification.reason,
+    });
+    throw humanVerificationRefusal(verification.reason);
+  }
+
   await issueSmsCode(app, reqCtx, phone, DESKTOP_BIND_PURPOSE);
   writeJson(reqCtx.res, 200, { resendAfterSec: 60 });
 }
@@ -251,6 +322,7 @@ async function unbindDesktop(app: AppContext, reqCtx: RequestCtx): Promise<void>
 }
 
 export const desktopRoutes: Route[] = [
+  { method: 'POST', path: '/api/v1/desktop/bind/sms/captcha', skipOriginCheck: true, handler: bindSmsCaptcha },
   { method: 'POST', path: '/api/v1/desktop/bind/sms/send', skipOriginCheck: true, handler: bindSmsSend },
   { method: 'POST', path: '/api/v1/desktop/bind/sms/verify', skipOriginCheck: true, handler: bindSmsVerify },
   { method: 'POST', path: '/api/v1/desktop/tunnel-ticket', skipOriginCheck: true, handler: issueTunnelTicket },

@@ -15,6 +15,7 @@ import { FakeDocker } from './fake-docker/index.mjs';
 import {
   api,
   freshDb,
+  insertDesktopBindCaptcha,
   insertInvite,
   sessionCookieFrom,
   startTestApp,
@@ -210,10 +211,11 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
     assert.equal(unboundVerify.setCookie.length, 0);
 
     // 2. Bind Desktop #1 (Home Mac) for PHONE_A without any invite code or Origin header
+    const captcha1 = insertDesktopBindCaptcha(db, app.config, { phone: PHONE_A });
     const bindSend1 = await api(app.baseUrl, '/api/v1/desktop/bind/sms/send', {
       method: 'POST',
       origin: null,
-      body: { phone: PHONE_A },
+      body: { phone: PHONE_A, captchaId: captcha1.challengeId, captchaAnswer: captcha1.code },
     });
     assert.equal(bindSend1.status, 200);
 
@@ -247,10 +249,11 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
     // 3. Bind Desktop #2 (Office PC) to the same phone (1 : N from day one)
     // Clear 60 s SMS cooldown for PHONE_A in test DB to immediately bind second machine.
     db.prepare('DELETE FROM sms_codes WHERE phone_e164 = ?').run(PHONE_A);
+    const captcha2 = insertDesktopBindCaptcha(db, app.config, { phone: PHONE_A });
     const bindSend2 = await api(app.baseUrl, '/api/v1/desktop/bind/sms/send', {
       method: 'POST',
       origin: null,
-      body: { phone: PHONE_A },
+      body: { phone: PHONE_A, captchaId: captcha2.challengeId, captchaAnswer: captcha2.code },
     });
     assert.equal(bindSend2.status, 200);
     const bindVerify2 = await api(app.baseUrl, '/api/v1/desktop/bind/sms/verify', {
@@ -525,10 +528,11 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
     assert.equal(overStatus, 413);
 
     // 10. Cross-user isolation: User B cannot reach User A's desktop via WS, files, upload, or node API
+    const captchaB = insertDesktopBindCaptcha(db, app.config, { phone: PHONE_B });
     const bindSendB = await api(app.baseUrl, '/api/v1/desktop/bind/sms/send', {
       method: 'POST',
       origin: null,
-      body: { phone: PHONE_B },
+      body: { phone: PHONE_B, captchaId: captchaB.challengeId, captchaAnswer: captchaB.code },
     });
     assert.equal(bindSendB.status, 200);
     const bindVerifyB = await api(app.baseUrl, '/api/v1/desktop/bind/sms/verify', {
@@ -690,10 +694,15 @@ describe('CR-DESK-001 end-to-end: Desktop bind, C5 tunnel, multi-node routing & 
     // 2. Bind a fresh desktop node on a new phone that ALSO has a hibernated cloud tenant.
     const phoneHybrid = '+8613900008101'; // PHONE_A already has a cloud tenant from test 1 (provisioning/not ready)
     db.prepare('DELETE FROM sms_codes WHERE phone_e164 = ?').run(phoneHybrid);
+    const captchaHybrid = insertDesktopBindCaptcha(db, app.config, { phone: phoneHybrid });
     const bindSend = await api(app.baseUrl, '/api/v1/desktop/bind/sms/send', {
       method: 'POST',
       origin: null,
-      body: { phone: phoneHybrid },
+      body: {
+        phone: phoneHybrid,
+        captchaId: captchaHybrid.challengeId,
+        captchaAnswer: captchaHybrid.code,
+      },
     });
     assert.equal(bindSend.status, 200);
     const bindVerify = await api(app.baseUrl, '/api/v1/desktop/bind/sms/verify', {

@@ -6,6 +6,7 @@ import { setupProxyTest } from './proxyHarness.js';
 import {
   api,
   freshDb,
+  insertDesktopBindCaptcha,
   insertInvite,
   insertSmsSend,
   startAlertSink,
@@ -95,9 +96,16 @@ describe('desktop_bind global SMS budget', () => {
         now: Date.now() - 10_000,
         purpose: 'desktop_bind',
       });
+      const okCaptcha = insertDesktopBindCaptcha(fixture.db, fixture.app.config, {
+        phone: '+8613900000202',
+      });
       const ok = await api(fixture.app.baseUrl, '/api/v1/desktop/bind/sms/send', {
         method: 'POST',
-        body: { phone: '+8613900000202' },
+        body: {
+          phone: '+8613900000202',
+          captchaId: okCaptcha.challengeId,
+          captchaAnswer: okCaptcha.code,
+        },
         origin: null,
       });
       assert.equal(ok.status, 200);
