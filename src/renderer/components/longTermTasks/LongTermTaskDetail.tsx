@@ -56,11 +56,59 @@ const SUBTASK_GLYPH: Record<LongTermSubtaskStatus, string> = {
   skipped: '—',
 };
 
+// Keep the live feed separate from the paged audit trail so polling cannot
+// shift the page while the owner is reading older events.
+function TaskHistory({ taskId, participants }: {
+  taskId: string;
+  participants: import('../../types/longTermTask').LongTermParticipant[];
+}) {
+  const [cursors, setCursors] = useState<number[]>([]);
+  const [page, setPage] = useState<Awaited<ReturnType<typeof window.electron.longtermTask.eventPage>>>();
+  const [retry, setRetry] = useState(0);
+  const beforeId = cursors[cursors.length - 1];
+  useEffect(() => {
+    let active = true;
+    setPage(undefined);
+    window.electron.longtermTask.eventPage({ taskId, beforeId })
+      .then(result => { if (active) setPage(result); })
+      .catch(() => { if (active) setPage({ success: false }); });
+    return () => { active = false; };
+  }, [taskId, beforeId, retry]);
+
+  if (!page) return <p role="status">{i18nService.t('loading')}</p>;
+  if (!page.success) return <button type="button" onClick={() => setRetry(n => n + 1)}>{i18nService.t('retry')}</button>;
+  return (
+    <div className="text-xs">
+      <div className="mb-3 flex items-center justify-between text-sky-600 dark:text-sky-400">
+        <button type="button" className="disabled:opacity-40" disabled={!cursors.length}
+          onClick={() => setCursors(ids => ids.slice(0, -1))}>{i18nService.t('longTermTask.history.newer')}</button>
+        <span>{cursors.length + 1}</span>
+        <button type="button" className="disabled:opacity-40" disabled={!page.hasMore}
+          onClick={() => setCursors(ids => [...ids, page.events[page.events.length - 1].id])}>
+          {i18nService.t('longTermTask.history.older')}
+        </button>
+      </div>
+      <ol className="space-y-3">
+        {page.events.map(event => (
+          <li key={event.id}>
+            <time className="block text-[11px] opacity-70" dateTime={event.createdAt}>
+              {new Date(event.createdAt).toLocaleString()}
+            </time>
+            <strong>{formatActorLabel(event.actor, participants)} · {formatEventKindBadge(event.kind).label}</strong>
+            <p className="whitespace-pre-wrap break-words">{event.detail}</p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
   const dispatch = useDispatch();
   const detail = useSelector((state: RootState) => state.longTermTask.details[taskId]);
   const boardCards = useSelector((state: RootState) => state.longTermTask.board?.cards ?? []);
 
+  const [browseHistory, setBrowseHistory] = useState(false);
   const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectText, setRejectText] = useState('');
@@ -70,6 +118,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
+    setBrowseHistory(false);
     setSelectedSubtaskId(null);
     setRejectingId(null);
     setSkippingId(null);
@@ -1092,7 +1141,15 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
               <h3 className="mb-2 text-[11.5px] font-semibold text-[#475569] dark:text-[#9cb0c9]">
                 {i18nService.t('longTermTask.detail.liveActivity')}
               </h3>
-              {detail.events.length === 0 ? (
+              {detail.events.length > 40 && (
+                <button type="button" className="mb-2 text-xs text-sky-600 dark:text-sky-400"
+                  onClick={() => setBrowseHistory(value => !value)}>
+                  {i18nService.t(browseHistory ? 'longTermTask.history.live' : 'longTermTask.history.all')}
+                </button>
+              )}
+              {browseHistory && detail.events.length > 40 ? (
+                <TaskHistory key={taskId} taskId={taskId} participants={detail.participants} />
+              ) : detail.events.length === 0 ? (
                 <div className="text-[11.5px] text-[#94a3b8] dark:text-[#6f849f]">
                   {i18nService.t('longTermTask.detail.eventsEmpty')}
                 </div>

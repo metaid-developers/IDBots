@@ -2383,6 +2383,14 @@
       ]
     },
     {
+      "path": "longtermTask.eventPage",
+      "kind": "invoke",
+      "channel": "longtermTask:eventPage",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "longtermTask.forSession",
       "kind": "invoke",
       "channel": "longtermTask:forSession",
