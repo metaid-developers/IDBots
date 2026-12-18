@@ -160,10 +160,11 @@ test('selectEffortWithCerebellum aborts at the timeout and returns null', async 
 });
 
 test('selectEffortWithCerebellum default timeout is the solo-call budget', () => {
-  // 2500ms: production relay latency (cowork.log 2026-11-04..09) put the
-  // success median at 701ms with 72% of calls exceeding the old 1s budget;
-  // the runner's race budget still bounds the turn-start wait.
-  assert.equal(CEREBELLUM_EFFORT_TIMEOUT_MS, 2500);
+  // 8000ms: the December 2026 relay logs put successful calls at a ~1.2s
+  // median with ~16% landing in 2-2.5s and timeouts at the old 2500ms edge,
+  // so the family-wide budget is now 8s; the runner's race budget still
+  // bounds the turn-start wait.
+  assert.equal(CEREBELLUM_EFFORT_TIMEOUT_MS, 8000);
 });
 
 // ---- session stickiness ------------------------------------------------------

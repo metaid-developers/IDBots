@@ -178,7 +178,7 @@ test('askCerebellumIntuition: a hanging endpoint is aborted at the deadline', as
     null,
   );
   assert.ok(Date.now() - startedAt < 1000, 'abort deadline honored');
-  assert.equal(CEREBELLUM_INTUITION_TIMEOUT_MS, 3000, 'explicit tool calls get a 3s budget');
+  assert.equal(CEREBELLUM_INTUITION_TIMEOUT_MS, 8000, 'explicit tool calls ride the family-wide 8s budget');
 });
 
 // ---------------------------------------------------------------------------
