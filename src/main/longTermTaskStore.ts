@@ -1047,9 +1047,9 @@ export class LongTermTaskStore {
     const parentRow = task.parentTaskId
       ? this.getOne<{ id: string; title: string }>('SELECT id, title FROM long_term_tasks WHERE id = ?', [task.parentTaskId])
       : null;
-    const decisionSessionIds = subtasks
-      .filter((sub) => sub.status === 'waiting_owner' && sub.sessionId)
-      .map((sub) => sub.sessionId as string);
+    const decisionSessionIds = task.stage === 'done' || task.stage === 'cancelled' ? [] :
+      [...new Set(subtasks.flatMap(sub =>
+        sub.status === 'waiting_owner' && sub.sessionId ? [sub.sessionId] : []))];
     const { sessionCount, primarySessionId } = this.summarizeTaskSessions(taskRow, subtasks, current, decisionSessionIds);
     return {
       id: task.id,
