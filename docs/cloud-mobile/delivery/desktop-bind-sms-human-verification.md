@@ -110,3 +110,44 @@ one-time graphical challenge in addition to all existing limits.
 > Note: `assist-base-service` is not involved in this flow. SMS sending lives
 > in the IDBots control plane (`cloud/control-plane`), routed at
 > `app.idbots.world/api/v1/desktop/bind/sms/*`.
+
+## 6. Production rollout record (2026-12-18)
+
+- **Artifact:** minimal hotfix built on production baseline commit `c0a390fa6`
+  (branch `fix/desktop-bind-sms-captcha-hotfix`, commit `7e500045f`), image
+  tag `0.1.0-7e50004`. It contains only the desktop-bind human-verification
+  code, migration 13, and the matching tests; main-only invite-gate,
+  trusted-proxy, network-churn and 30-day-trial changes were NOT included.
+- **Production config delta:** only two lines changed relative to the backup:
+  `CP_DESKTOP_BIND_SMS_ENABLED=0 -> 1` in the production control-plane env,
+  and `CP_IMAGE_TAG=0.1.0-c0a390f -> 0.1.0-7e50004` in the production
+  deploy env. Only the production control-plane container was recreated;
+  staging and Caddy were untouched.
+- **Pre-switch backup on the production host:** env files, compose file,
+  container inspect/logs, online SQLite backup, and a backup tag of the
+  previous image. Rollback = restore the two env files (old image tag and
+  switch `0`) and recreate the control-plane container.
+- **Verification evidence:**
+  - Isolated canary on the same image (fresh temp volume, fake SMS provider,
+    loopback origin): migration 13 applied; captcha endpoint returned a
+    168x56 PNG; missing/wrong answers returned 429
+    `HUMAN_VERIFICATION_REQUIRED`/`HUMAN_VERIFICATION_INVALID`; a solved
+    captcha returned 200 on send, 200 on verify (nodeId/deviceToken/
+    gatewaySecret), replaying the same challenge returned
+    `HUMAN_VERIFICATION_EXPIRED`, DB had exactly one `sms_codes` row and
+    one `desktop_nodes` row; zero panic/fatal logs.
+  - Production public endpoint: `/health` 200; captcha issue 200 with PNG;
+    send without captcha 429 `HUMAN_VERIFICATION_REQUIRED`; send with wrong
+    answer 429 `HUMAN_VERIFICATION_INVALID` with zero `sms_codes` rows
+    created; probe challenge row cleaned up.
+  - Real-SMS verification on production: solved captcha, SMS send 200; the
+    SMS code verified 200 and created a desktop node; the test node was then
+    unbound (204) and is recorded as `revoked`, leaving zero active desktop
+    nodes for the test phone. No panic/fatal logs after switch.
+- **Known follow-up:** installed Desktop builds older than this change still
+  send `{ phone }` without a challenge and will receive
+  `HUMAN_VERIFICATION_REQUIRED`; a Desktop release containing the settings
+  captcha UI from `feat/desktop-bind-sms-verification` is required before
+  end users can bind from the app. The feature branch (based on `main`) is
+  still awaiting merge to `main`; the production image is the explicitly
+  requested minimal hotfix on `c0a390f`.
