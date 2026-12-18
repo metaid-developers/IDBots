@@ -67,11 +67,22 @@ export function buildPanelDelegationStatusCopy(
 ): PanelDelegationStatusCopy | null {
   if (delegations.length === 0) return null;
   const sorted = [...delegations].sort((a, b) => a.startedAt - b.startedAt);
-  const primary = sorted[0];
+  const running = sorted.filter(entry => entry.phase !== 'back_office_verifying');
+  const reviewing = sorted.filter(entry => entry.phase === 'back_office_verifying');
+  const primary = running[0] ?? sorted[0];
   const twin = (twinName ?? '').trim()
     || (language === 'zh' ? '你的 Twin' : 'your Twin');
   const workerName = (primary.workerName ?? '').trim()
     || (language === 'zh' ? '协作 Bot' : 'a teammate bot');
+  if (running.length && reviewing.length) {
+    const names = (items: PanelOpenDelegation[]) => items.map(item =>
+      item.workerName?.trim() || 'Bot #' + item.workerMetabotId).join(language === 'zh' ? '、' : ', ');
+    return {
+      line1: language === 'zh' ? names(running) + ' 正在执行' : 'Working: ' + names(running),
+      line2: language === 'zh' ? twin + ' 正在核验 ' + names(reviewing) + ' 的交付' : twin + ' reviewing: ' + names(reviewing),
+      primary,
+    };
+  }
   if (primary.phase === 'back_office_verifying') {
     const elapsed = formatPanelDelegationElapsed(nowMs - primary.startedAt, language);
     return {
@@ -81,6 +92,15 @@ export function buildPanelDelegationStatusCopy(
       line2: language === 'zh'
         ? `请稍候，${twin} 核验整理完毕后立即向你汇报`
         : `Hang tight — ${twin} will report as soon as verification finishes`,
+      primary,
+    };
+  }
+  const workers = new Set(sorted.map(entry => entry.workerMetabotId)).size;
+  if (workers < sorted.length) {
+    return {
+      line1: language === 'zh' ? workers + ' 位 Bot 正在处理 ' + sorted.length + ' 项任务'
+        : workers + (workers === 1 ? ' bot working on ' : ' bots working on ') + sorted.length + ' tasks',
+      line2: i18nService.tIn(language, 'panelDelegationWorkingSecond').replace('{twin}', twin),
       primary,
     };
   }

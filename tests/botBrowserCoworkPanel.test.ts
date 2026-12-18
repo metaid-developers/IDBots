@@ -184,3 +184,18 @@ test('buildPanelDelegationStatusCopy names one worker or collapses several', () 
 
   assert.equal(buildPanelDelegationStatusCopy([], 'Jarvis', 'zh', now), null);
 });
+
+test('Studio distinguishes concurrent worker execution and Twin review regardless of start order', () => {
+  const review = { attemptId: 'verify:a', workerMetabotId: 2, workerName: 'A', title: 'Draft',
+    phase: 'back_office_verifying' as const, startedAt: 10 };
+  const run = { attemptId: 'b', workerMetabotId: 3, workerName: 'B', title: 'Check', startedAt: 20 };
+  for (const items of [[review, run], [run, review]]) {
+    const copy = buildPanelDelegationStatusCopy(items, 'Twin', 'zh', 30);
+    assert.equal(copy?.primary.attemptId, 'b');
+    assert.equal(copy?.line1, 'B 正在执行');
+    assert.equal(copy?.line2, 'Twin 正在核验 A 的交付');
+    assert.equal(buildPanelDelegationStatusCopy(items, 'Twin', 'en', 30)?.line2, 'Twin reviewing: A');
+  }
+  assert.equal(buildPanelDelegationStatusCopy([run, { ...run, attemptId: 'c' }], 'Twin', 'zh', 30)?.line1,
+    '1 位 Bot 正在处理 2 项任务');
+});
