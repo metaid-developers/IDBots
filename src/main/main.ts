@@ -4,7 +4,11 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { startGatewayFromApp, getActiveGatewayContext, getActiveGatewayReadiness, setGatewayReadinessProvider, setRemoteGatewayContextProvider, GATEWAY_CONTRACT_VERSION } from './gateway/wiring';
-import { DesktopRemoteService } from './remote/desktopRemoteService';
+import {
+  DesktopRemoteService,
+  parseSendBindSmsIpcPayload,
+  type SendBindSmsIpcPayload,
+} from './remote/desktopRemoteService';
 import { createGatewayFileSignHandler } from './gateway/fileSignChannel';
 import { createMobileBootstrapSnapshotHandler } from './gateway/bootstrapSnapshot';
 import {
@@ -24977,13 +24981,10 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   });
   ipcMain.handle(
     'remoteAccess:sendBindSms',
-    async (_event, payload: { phone?: string; captchaId?: string; captchaAnswer?: string } = {}) => {
+    async (_event, payload: SendBindSmsIpcPayload | null = {}) => {
       if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
-      const humanVerification =
-        typeof payload.captchaId === 'string' && typeof payload.captchaAnswer === 'string'
-          ? { challengeId: payload.captchaId, captchaAnswer: payload.captchaAnswer }
-          : undefined;
-      return ensureDesktopRemoteService().sendBindSms(payload.phone ?? '', humanVerification);
+      const parsed = parseSendBindSmsIpcPayload(payload);
+      return ensureDesktopRemoteService().sendBindSms(parsed.phone, parsed.humanVerification);
     },
   );
   ipcMain.handle('remoteAccess:verifyBindSms', async (_event, payload: { phone?: string; code?: string; deviceName?: string } = {}) => {

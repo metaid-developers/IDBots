@@ -110,6 +110,32 @@ export interface SendBindSmsResult {
   code?: string;
 }
 
+export interface SendBindSmsIpcPayload {
+  phone?: unknown;
+  challengeId?: unknown;
+  captchaAnswer?: unknown;
+}
+
+/**
+ * Normalizes the `remoteAccess:sendBindSms` IPC payload sent by the preload:
+ * `{ phone, challengeId, captchaAnswer }`. Keeping this parser shared between
+ * main.ts and tests prevents a field-name mismatch from silently dropping the
+ * human-verification answer before the control-plane request.
+ */
+export function parseSendBindSmsIpcPayload(
+  payload: SendBindSmsIpcPayload | null | undefined,
+): { phone: string; humanVerification?: HumanVerificationInput } {
+  const phone = typeof payload?.phone === 'string' ? payload.phone : '';
+  const challengeId = typeof payload?.challengeId === 'string' ? payload.challengeId : '';
+  const captchaAnswer = typeof payload?.captchaAnswer === 'string' ? payload.captchaAnswer : '';
+  return {
+    phone,
+    ...(challengeId.length > 0 && captchaAnswer.length > 0
+      ? { humanVerification: { challengeId, captchaAnswer } }
+      : {}),
+  };
+}
+
 export interface VerifyBindSmsInput {
   phone: string;
   code: string;

@@ -26,6 +26,7 @@ const {
 const {
   DesktopRemoteService,
   normalizeDesktopBindPhone,
+  parseSendBindSmsIpcPayload,
 } = require('../dist-electron/main/remote/desktopRemoteService.js');
 const {
   parseTunnelTextFrame,
@@ -774,6 +775,44 @@ test('normalizeDesktopBindPhone normalizes mainland China phone formats and send
   });
   assert.equal(sentBodies[2].pathname, '/api/v1/desktop/bind/sms/verify');
   assert.equal(sentBodies[2].body.phone, '+8613800138000');
+});
+
+test('remoteAccess sendBindSms IPC forwards the human-verification answer from preload to main', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const preloadSrc = fs.readFileSync(path.join(repoRoot, 'src/main/preload.ts'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8');
+
+  assert.ok(
+    preloadSrc.includes('challengeId: captcha?.challengeId ?? null'),
+    'preload must forward captcha.challengeId to the main process',
+  );
+  assert.ok(
+    preloadSrc.includes('captchaAnswer: captcha?.captchaAnswer ?? null'),
+    'preload must forward captcha.captchaAnswer to the main process',
+  );
+  assert.ok(
+    mainSrc.includes('parseSendBindSmsIpcPayload(payload)'),
+    'main sendBindSms handler must use the shared IPC payload parser',
+  );
+
+  const parsed = parseSendBindSmsIpcPayload({
+    phone: '+8613800138000',
+    challengeId: 'cap_regression',
+    captchaAnswer: 'K7M2',
+  });
+  assert.equal(parsed.phone, '+8613800138000');
+  assert.deepEqual(parsed.humanVerification, {
+    challengeId: 'cap_regression',
+    captchaAnswer: 'K7M2',
+  });
+  assert.equal(
+    parseSendBindSmsIpcPayload({
+      phone: '+8613800138000',
+      challengeId: null,
+      captchaAnswer: null,
+    }).humanVerification,
+    undefined,
+  );
 });
 
 test('RemoteAccessSettings never nests a <form> or submit button inside Settings.tsx outer form', () => {
