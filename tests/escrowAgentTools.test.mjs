@@ -34,17 +34,18 @@ const {
   escrowOrderJsonHashOf,
   escrowStateVersionOf,
 } = require('../dist-electron/main/services/escrowA2ASyncService.js');
+const { convertToGlobalMetaId } = require('../dist-electron/main/services/globalMetaid.js');
 
 // ---------------------------------------------------------------------------
-// Fixture bots (base58-safe addresses: no 0 O I l)
+// Fixture bots (valid MVC P2PKH addresses so GlobalMetaID round-trips)
 // ---------------------------------------------------------------------------
 
 // Addresses stay ≤40 chars so the renderer's party label validation never
 // truncates them out of the card.
-const ADDR_AGENT = 'AddrAgentBot11111111111111';
-const ADDR_SELLER = 'AddrSellerBot1111111111111';
-const ADDR_BUYER = 'AddrBuyerBot11111111111111';
-const ADDR_FOURTH = 'AddrFourthBot1111111111111';
+const ADDR_AGENT = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+const ADDR_SELLER = '1BNesCuvJeW2DAF42xkyCU1ifZVuNZ61mv';
+const ADDR_BUYER = '1Mw6q8iZ2dYXd6vYwdYfd3ybUKNnWKj8ET';
+const ADDR_FOURTH = '1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za';
 
 const METABOT_IDS = { 1: ADDR_AGENT, 2: ADDR_SELLER, 3: ADDR_BUYER, 4: ADDR_FOURTH };
 const METABOT_NAMES = { 1: 'agentBot', 2: 'sellerBot', 3: 'buyerBot', 4: 'outsiderBot' };
@@ -528,7 +529,11 @@ test('EscrowOrderStore roundtrip: create/get/update/listByCreator/listByParticip
 test('G2 A2A sync: tool hook → wire → peer projection converges, stale refused, fork disputes', async () => {
   const a = await openStore('esc-a2a-a-');
   const b = await openStore('esc-a2a-b-');
-  const GLOBAL_IDS = { 1: 'idq1-agent-g2', 2: 'idq1-seller-g2', 3: 'idq1-buyer-g2' };
+  const GLOBAL_IDS = {
+    1: convertToGlobalMetaId(ADDR_AGENT),
+    2: convertToGlobalMetaId(ADDR_SELLER),
+    3: convertToGlobalMetaId(ADDR_BUYER),
+  };
   const wireAtoB = [];
   const wireBtoA = [];
   const svcA = new EscrowA2ASyncService({
