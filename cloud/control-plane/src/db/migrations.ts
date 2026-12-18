@@ -479,6 +479,29 @@ function migration12(db: Database.Database): void {
   `);
 }
 
+/**
+ * Migration 13 — server-issued human verification challenges for the
+ * unauthenticated desktop-bind SMS route. New table only; no existing rows
+ * are touched.
+ */
+function migration13(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE human_challenges (
+      id           TEXT PRIMARY KEY,
+      purpose      TEXT NOT NULL,
+      phone_e164   TEXT NOT NULL,
+      ip           TEXT NOT NULL,
+      answer_hash  TEXT NOT NULL,
+      attempts     INTEGER NOT NULL DEFAULT 0,
+      expires_at   INTEGER NOT NULL,
+      consumed_at  INTEGER,
+      created_at   INTEGER NOT NULL
+    );
+    CREATE INDEX idx_human_challenges_ip_created ON human_challenges(purpose, ip, created_at);
+    CREATE INDEX idx_human_challenges_expires ON human_challenges(expires_at);
+  `);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'initial-schema', up: migration1 },
   { version: 2, name: 'asr-usage', up: migration2 },
@@ -492,4 +515,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 10, name: 'admin-rbac-mfa-approvals', up: migration10 },
   { version: 11, name: 'host-agent-identity', up: migration11 },
   { version: 12, name: 'desktop-remote-nodes', up: migration12 },
+  { version: 13, name: 'human-verification-challenges', up: migration13 },
 ];
