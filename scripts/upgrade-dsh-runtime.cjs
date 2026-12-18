@@ -160,6 +160,12 @@ function main() {
     fail('check:dsh-deps failed after the upgrade — resolve before committing.');
   }
 
+  console.log('[upgrade:dsh] running the composition reference gate ...');
+  const compositionGate = spawnSync(process.execPath, [path.join(__dirname, 'check-dsh-compositions.cjs')], { stdio: 'inherit' });
+  if (compositionGate.status !== 0) {
+    fail('check:dsh-compositions failed after the upgrade — update the stale composition/plugin mounts before committing.');
+  }
+
   console.log('[upgrade:dsh] done. Commit ALL THREE files together in one commit:');
   console.log('  dsh-runtime/package.json');
   console.log('  dsh-runtime/pnpm-workspace.yaml');
