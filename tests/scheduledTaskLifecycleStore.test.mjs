@@ -137,6 +137,34 @@ test('getDueTasks and getNextDueTimeMs exclude tasks whose fire budget is exhaus
   }
 });
 
+test('listAllRunsByMetabotId returns a bot\'s older runs that the global 200-row window hides', async () => {
+  const { store, db, cleanup } = await createLifecycleStore();
+  try {
+    const bot1Task = store.createTask(createTaskInput({ name: 'bot1 task', metabotId: 1 }));
+    const bot2Task = store.createTask(createTaskInput({ name: 'bot2 task', metabotId: 2 }));
+    const bot1Run = store.createRun(bot1Task.id, 'scheduled');
+    store.completeRun(bot1Run.id, 'success', null, 10, null);
+    db.run("UPDATE scheduled_task_runs SET started_at = '2026-01-01T00:00:00.000Z' WHERE id = ?", [bot1Run.id]);
+    for (let i = 0; i < 205; i += 1) {
+      const run = store.createRun(bot2Task.id, 'scheduled');
+      db.run("UPDATE scheduled_task_runs SET started_at = ? WHERE id = ?", [
+        new Date(Date.UTC(2026, 1, 1, 0, 0, i)).toISOString(),
+        run.id,
+      ]);
+    }
+
+    const globalWindow = store.listAllRuns(200);
+    assert.ok(!globalWindow.some((run) => run.taskId === bot1Task.id), 'fixture: older bot1 run is outside the global window');
+
+    const scoped = store.listAllRunsByMetabotId(1, 20);
+    assert.equal(scoped.length, 1);
+    assert.equal(scoped[0].taskId, bot1Task.id);
+    assert.equal(scoped[0].taskName, 'bot1 task');
+  } finally {
+    cleanup();
+  }
+});
+
 test('updateTask can revise the exit clause and budget without touching provenance', async () => {
   const { store, cleanup } = await createLifecycleStore();
   try {

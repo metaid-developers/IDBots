@@ -4664,7 +4664,7 @@ export class CoworkRunner extends EventEmitter {
       return;
     }
 
-    let recentPage = this.getRecentSessionMessages(sessionId, 80);
+    const recentPage = this.getRecentSessionMessages(sessionId, 80);
     let candidateMessages = recentPage.messages;
     if (candidateMessages.length === 0) {
       return;
@@ -11294,11 +11294,13 @@ export class CoworkRunner extends EventEmitter {
         this.pendingStudioKernelCompactionBySession.delete(sessionId);
         return;
       }
-      const chapterMessageCount = (this.store.getSession(sessionId)?.messages ?? [])
-        .filter((message) => (message.timestamp ?? 0) >= chapter.startedAt)
-        .filter((message) => message.type === 'user' || message.type === 'assistant')
-        .filter((message) => String(message.content ?? '').trim().length > 0)
-        .length;
+      const chapterMessageCount = typeof this.store.countSubstantiveChapterMessages === 'function'
+        ? this.store.countSubstantiveChapterMessages(sessionId, chapter.startedAt)
+        : (this.store.getSession(sessionId)?.messages ?? [])
+          .filter((message) => (message.timestamp ?? 0) >= chapter.startedAt)
+          .filter((message) => message.type === 'user' || message.type === 'assistant')
+          .filter((message) => String(message.content ?? '').trim().length > 0)
+          .length;
       const usage = this.getRealContextUsage(sessionId);
       const decision = resolveStudioChapterAutoClose({
         isStudioOwnerSession: true,
@@ -21208,25 +21210,30 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private extractLatestSubstantiveAssistantText(sessionId: string): string | null {
-    const messages = this.store.getSession(sessionId)?.messages;
-    if (!Array.isArray(messages) || messages.length === 0) return null;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const msg = messages[i];
-      if (!msg || msg.type !== 'assistant') continue;
-      if (
-        msg.metadata?.isThinking
-        || msg.metadata?.turnAckReply
-        || msg.metadata?.waitingReassurance
-        || msg.metadata?.isDelegationInternal
-        || msg.metadata?.narration === true
-      ) {
-        continue;
+    const scan = (messages: CoworkMessage[] | undefined): string | null => {
+      if (!Array.isArray(messages) || messages.length === 0) return null;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const msg = messages[i];
+        if (!msg || msg.type !== 'assistant') continue;
+        if (
+          msg.metadata?.isThinking
+          || msg.metadata?.turnAckReply
+          || msg.metadata?.waitingReassurance
+          || msg.metadata?.isDelegationInternal
+          || msg.metadata?.narration === true
+        ) {
+          continue;
+        }
+        const cleaned = String(msg.content ?? '').trim();
+        if (!cleaned) continue;
+        return cleaned.slice(-600);
       }
-      const cleaned = String(msg.content ?? '').trim();
-      if (!cleaned) continue;
-      return cleaned.slice(-600);
-    }
-    return null;
+      return null;
+    };
+    const recent = this.getRecentSessionMessages(sessionId, 30);
+    const found = scan(recent.messages);
+    if (found !== null || !recent.hasMoreBefore) return found;
+    return scan(this.store.getSession(sessionId)?.messages);
   }
 
   private extractRecentAssistantWaitContext(messages: CoworkMessage[] | undefined): string | null {

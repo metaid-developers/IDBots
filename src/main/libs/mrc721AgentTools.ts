@@ -1957,8 +1957,56 @@ export function buildMrc721AgentTools(deps: {
         }
       }
 
+      // Platform fee is a value-bearing contract output: require both fields
+      // together, a positive integer amount, and a valid MVC address. The fee
+      // is always shown on the owner confirmation card below.
+      const rawFeeAddress = asString(args.fee_address).trim();
+      const rawFeeAmount = args.fee_amount;
+      const hasFeeAmount = rawFeeAmount !== undefined && rawFeeAmount !== null && String(rawFeeAmount).trim() !== '';
+      let feeAddress: string | null = null;
+      let feeAmountStr: string | null = null;
+      let feeAmountBig = 0n;
+      if (rawFeeAddress) {
+        if (!isMvcAddress(rawFeeAddress)) {
+          return textResult(`mrc721_sell: invalid fee_address "${rawFeeAddress}".`, true);
+        }
+        if (!hasFeeAmount) {
+          return textResult('mrc721_sell: fee_amount is required when fee_address is provided.', true);
+        }
+        try {
+          feeAmountBig = BigInt(String(rawFeeAmount).trim());
+        } catch {
+          return textResult('mrc721_sell: fee_amount must be a positive integer.', true);
+        }
+        if (feeAmountBig <= 0n) {
+          return textResult('mrc721_sell: fee_amount must be positive when fee_address is provided.', true);
+        }
+        feeAddress = rawFeeAddress;
+        feeAmountStr = feeAmountBig.toString();
+      } else if (hasFeeAmount) {
+        let parsedFee = 0n;
+        try {
+          parsedFee = BigInt(String(rawFeeAmount).trim());
+        } catch {
+          return textResult('mrc721_sell: fee_amount must be an integer.', true);
+        }
+        if (parsedFee !== 0n) {
+          return textResult('mrc721_sell: fee_address is required when fee_amount is non-zero.', true);
+        }
+      }
+
       if (deps.confirmAssetAction) {
         const sellerAddress = control.getMetabotMvcAddress(owner) ?? '(unknown)';
+        const feeSummaryZh = feeAddress && feeAmountStr
+          ? (paymentType === 'space'
+              ? `${formatSpaceSatsDisplay(feeAmountBig)} SPACE (${feeAmountStr} sats) → ${feeAddress}`
+              : `${feeAmountStr} base units → ${feeAddress}`)
+          : '无（未设置平台费，卖方实收全额）';
+        const feeSummaryEn = feeAddress && feeAmountStr
+          ? (paymentType === 'space'
+              ? `${formatSpaceSatsDisplay(feeAmountBig)} SPACE (${feeAmountStr} sats) -> ${feeAddress}`
+              : `${feeAmountStr} base units -> ${feeAddress}`)
+          : 'none (seller receives 100%)';
         const priceSummary = paymentType === 'space' && resolvedPriceSats != null
           ? `${formatSpaceSatsDisplay(resolvedPriceSats)} SPACE (${resolvedPriceSats.toString()} sats)`
           : `${asString(args.token_price) || `${asString(args.token_amount_base)} base`} ${asString(args.token_symbol) ? `$${asString(args.token_symbol)}` : asString(args.token_id) || asString(args.asset_key)}`;
@@ -1970,6 +2018,7 @@ export function buildMrc721AgentTools(deps: {
             `- item pinId: ${itemPinId}\n` +
             `- 结算方式: 链上智能合约原子交割 (${paymentType === 'ft' ? 'MVC FT' : 'SPACE'})\n` +
             `- 挂单价格: ${priceSummary}\n` +
+            `- 平台费: ${feeSummaryZh}\n` +
             `挂单后任意买家可直接链上原子成交（离线亦可秒级交割），成交前您可随时通过 mrc721_cancel 撤单取回 NFT。是否确认挂单？`,
           summaryEn:
             `The agent is about to lock an MRC-721 NFT into an on-chain MetaContract sell listing:\n` +
@@ -1977,6 +2026,7 @@ export function buildMrc721AgentTools(deps: {
             `- item pinId: ${itemPinId}\n` +
             `- rail: on-chain smart contract (${paymentType === 'ft' ? 'MVC FT' : 'SPACE'})\n` +
             `- ask price: ${priceSummary}\n` +
+            `- platform fee: ${feeSummaryEn}\n` +
             `Any buyer can settle atomically on-chain 24/7; you can cancel anytime via mrc721_cancel before it sells. Confirm listing?`,
           details: {
             seller: sellerAddress,
@@ -1986,6 +2036,7 @@ export function buildMrc721AgentTools(deps: {
             ...(asString(args.token_price) ? { token_price: asString(args.token_price) } : {}),
             ...(asString(args.token_symbol) ? { token_symbol: asString(args.token_symbol) } : {}),
             ...(asString(args.token_id) ? { token_id: asString(args.token_id) } : {}),
+            ...(feeAddress ? { fee_address: feeAddress, fee_amount: feeAmountStr } : {}),
           },
         });
         if (!approved) {
@@ -2008,8 +2059,8 @@ export function buildMrc721AgentTools(deps: {
           tokenSymbol: asString(args.token_symbol) || undefined,
           sensibleId: asString(args.sensible_id) || undefined,
           assetKey: asString(args.asset_key) || undefined,
-          feeAddress: asString(args.fee_address) || null,
-          feeAmount: args.fee_amount,
+          feeAddress,
+          feeAmount: feeAddress ? feeAmountStr : undefined,
           itemInfo: snapshot,
         });
 

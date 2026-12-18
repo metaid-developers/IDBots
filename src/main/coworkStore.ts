@@ -5721,6 +5721,24 @@ export class CoworkStore implements MemoryBackend {
     return Number(row?.count ?? 0);
   }
 
+  /**
+   * Substantive user/assistant message count since a chapter boundary — the
+   * Studio auto-chapter trigger. SQL-side so the per-turn evaluation never
+   * loads the whole transcript into the main process.
+   */
+  countSubstantiveChapterMessages(sessionId: string, startedAt: number): number {
+    const row = this.getOne<{ count: number }>(
+      `SELECT COUNT(*) AS count
+         FROM cowork_messages
+        WHERE session_id = ?
+          AND created_at >= ?
+          AND type IN ('user', 'assistant')
+          AND LENGTH(TRIM(REPLACE(REPLACE(REPLACE(COALESCE(content, ''), char(10), ' '), char(13), ' '), char(9), ' '))) > 0`,
+      [sessionId, startedAt],
+    );
+    return Number(row?.count ?? 0);
+  }
+
   hasMultipleUserMessages(sessionId: string): boolean {
     const rows = this.getAll<{ found: number }>(
       "SELECT 1 AS found FROM cowork_messages WHERE session_id = ? AND type = 'user' LIMIT 2",

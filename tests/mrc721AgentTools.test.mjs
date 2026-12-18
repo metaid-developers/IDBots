@@ -769,6 +769,45 @@ test('mrc721_sell refuses a price under the 546 sat dust limit before any wallet
   assert.equal(calls.sell.length, 0);
 });
 
+test('mrc721_sell validates platform fee fields and shows the fee on the owner confirmation card', async () => {
+  const FEE_ADDRESS = '1FmTLvrtmnrYhoyx6Rn6MtvoKWepX2UG8W';
+  const { calls, byName } = makeHarness({ confirmAssetAction: async () => true });
+
+  const missingAmount = await byName.mrc721_sell.handler({
+    item_pin_id: PINID,
+    price_sats: 50000,
+    fee_address: FEE_ADDRESS,
+  });
+  assert.equal(missingAmount.isError, true);
+  assert.match(missingAmount.content[0].text, /fee_amount is required/);
+  assert.equal(calls.sell.length, 0);
+
+  const orphanAmount = await byName.mrc721_sell.handler({
+    item_pin_id: PINID,
+    price_sats: 50000,
+    fee_amount: 1000,
+  });
+  assert.equal(orphanAmount.isError, true);
+  assert.match(orphanAmount.content[0].text, /fee_address is required/);
+
+  const withFee = await byName.mrc721_sell.handler({
+    item_pin_id: PINID,
+    price_sats: 50000,
+    fee_address: FEE_ADDRESS,
+    fee_amount: 1000,
+  });
+  assert.equal(withFee.isError, undefined);
+  const confirm = calls.confirmAssetAction[0];
+  assert.match(confirm.summaryZh, /平台费/);
+  assert.match(confirm.summaryZh, /1000 sats/);
+  assert.match(confirm.summaryZh, new RegExp(FEE_ADDRESS));
+  assert.match(confirm.summaryEn, /platform fee/i);
+  assert.equal(confirm.details.fee_address, FEE_ADDRESS);
+  assert.equal(confirm.details.fee_amount, '1000');
+  assert.equal(calls.sell[0].feeAddress, FEE_ADDRESS);
+  assert.equal(calls.sell[0].feeAmount, '1000');
+});
+
 test('mrc721_sell broadcasts an on-chain MetaContract SPACE listing and appends a contract nft-card', async () => {
   const { calls, byName } = makeHarness();
   const result = await byName.mrc721_sell.handler({

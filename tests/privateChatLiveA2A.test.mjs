@@ -384,8 +384,22 @@ test('private chat prompt includes recent A2A context and topic-ending policy', 
   assert.match(prompt, /<bio>MetaID<\/bio>/);
   assert.match(prompt, /## Private Chat Channel/);
   assert.match(prompt, /another MetaBot in an autonomous private chat/);
-  assert.match(prompt, /valuable discussion/i);
   assert.match(prompt, /coherent topic/i);
+  // The closing-phase nudge appears only once incoming turns pass ~2/3 of the
+  // limit; it must carry the wrap-up / valuable-discussion guidance then.
+  const closingPrompt = buildPrivateChatA2ASystemPrompt({
+    metabot: {
+      name: 'Local Bot',
+      role: 'Technical partner',
+      soul: 'direct',
+      goal: 'useful discussion',
+      background: 'MetaID',
+    },
+    memoryContext: '<contactMemories />',
+    analysis: { ...analysis, incomingTurnCount: 49 },
+  });
+  assert.match(closingPrompt, /entering the closing phase/i);
+  assert.match(closingPrompt, /valuable discussion/i);
   assert.match(prompt, /do not need to reply to every message/i);
   assert.match(prompt, /latest meaningful message/i);
   // Output hygiene (2026-09-07 A2A leak): the reply goes on-chain verbatim,
@@ -599,7 +613,7 @@ test('private chat analysis keeps one active segment within five minutes', () =>
   );
 });
 
-test('private chat analysis keeps bye pressure across inactivity gaps (thread-cumulative) and still carries prior context', () => {
+test('private chat analysis resets bye pressure across inactivity gaps while retaining prior context', () => {
   const base = 1_770_000_000_000;
   const longRun = Array.from({ length: 50 }, (_value, index) => ({
     id: `incoming-${index + 1}`,
@@ -635,18 +649,15 @@ test('private chat analysis keeps bye pressure across inactivity gaps (thread-cu
     now: base + 50 * 10_000 + 6 * 60_000,
   });
 
-  assert.equal(afterGapAnalysis.shouldForceBye, true);
-  assert.equal(afterGapAnalysis.incomingTurnCount, 51);
-  assert.deepEqual(
-    afterGapAnalysis.contextMessages.map((message) => message.content),
-    [
-      ...Array.from({ length: 20 }, (_value, index) => `turn ${31 + index}`),
-      'new topic after a long gap',
-    ],
-  );
+  assert.equal(afterGapAnalysis.shouldForceBye, false, 'a >5-min gap opens a new conversation round');
+  assert.equal(afterGapAnalysis.incomingTurnCount, 1);
+  const afterGapContents = afterGapAnalysis.contextMessages.map((message) => message.content);
+  assert.equal(afterGapContents.length, 51, 'prior thread history stays available as context');
+  assert.equal(afterGapContents[0], 'turn 1');
+  assert.equal(afterGapContents[afterGapContents.length - 1], 'new topic after a long gap');
 });
 
-test('private chat analysis resets after an outgoing bye', () => {
+test('private chat analysis resets bye pressure after an outgoing bye while retaining prior context', () => {
   const analysis = analyzePrivateChatA2AConversation({
     messages: [
       {
@@ -675,7 +686,7 @@ test('private chat analysis resets after an outgoing bye', () => {
   });
 
   assert.equal(analysis.incomingTurnCount, 1);
-  assert.deepEqual(analysis.contextMessages.map((message) => message.content), ['new topic']);
+  assert.deepEqual(analysis.contextMessages.map((message) => message.content), ['old topic', 'new topic']);
 });
 
 test('regular private chat auto-reply policy blocks strangers when the global switch is off', () => {

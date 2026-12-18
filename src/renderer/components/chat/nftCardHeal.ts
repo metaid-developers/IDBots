@@ -24,10 +24,19 @@ const inflight = new Map<string, Promise<NftCardHealFields | null>>();
 const STATIC_CACHE_TTL_MS = 30 * 60 * 1000;
 const CONTRACT_CACHE_TTL_MS = 15 * 1000;
 
+const liveCacheKey = (key: string): string => `${key}:live`;
+
+/** Cache key for one request: contract-liveness lookups never share an entry
+ *  with the static artwork/issuer lookup for the same card. */
+const resolveCacheKey = (baseKey: string, checkContractListing: boolean): string =>
+  checkContractListing ? liveCacheKey(baseKey) : baseKey;
+
 export const invalidateNftCardHealKey = (pinIdOrKey: string): void => {
   const trimmed = String(pinIdOrKey || '').trim().toLowerCase();
   if (!trimmed) return;
-  healCache.delete(trimmed.startsWith('mrc721:') ? trimmed : `mrc721:${trimmed}`);
+  const base = trimmed.startsWith('mrc721:') ? trimmed : `mrc721:${trimmed}`;
+  healCache.delete(base);
+  healCache.delete(liveCacheKey(base));
 };
 
 /** Stable identity key for one card (the fence identity, minus codehash: genesis implies series). */
@@ -77,15 +86,15 @@ const sanitizeHealedAddress = (value: unknown): string | undefined => {
 };
 
 export const resolveNftCardHeal = (data: NftCardData): Promise<NftCardHealFields | null> => {
-  const key = nftCardHealKey(data);
-  if (!key) return Promise.resolve(null);
+  const baseKey = nftCardHealKey(data);
+  if (!baseKey) return Promise.resolve(null);
+  const checkContractListing = cardTracksContractLiveness(data);
+  const key = resolveCacheKey(baseKey, checkContractListing);
   const now = Date.now();
   const cached = healCache.get(key);
   if (cached && cached.expiresAt > now) return Promise.resolve(cached.fields);
   const pending = inflight.get(key);
   if (pending) return pending;
-
-  const checkContractListing = cardTracksContractLiveness(data);
 
   const request = (async (): Promise<NftCardHealFields | null> => {
     try {
@@ -137,8 +146,9 @@ export const resolveNftCardHeal = (data: NftCardData): Promise<NftCardHealFields
 };
 
 export const useNftCardHeal = (data: NftCardData): NftCardData => {
-  const key = nftCardHealKey(data);
+  const baseKey = nftCardHealKey(data);
   const needsHeal = nftCardNeedsHeal(data);
+  const key = baseKey ? resolveCacheKey(baseKey, cardTracksContractLiveness(data)) : null;
   const [healed, setHealed] = useState<NftCardHealFields | null>(() => {
     if (!key || !needsHeal) return null;
     const entry = healCache.get(key);

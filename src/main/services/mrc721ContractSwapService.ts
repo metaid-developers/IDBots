@@ -259,6 +259,18 @@ export interface Mrc721ContractOrderRecord {
   updatedAt: number;
 }
 
+/**
+ * Checkpoint stages whose deposited FT may still be refundable. A crash right
+ * after broadcasting DepositTx (before the stage update persists) leaves the
+ * row at `prepared` or `prep_broadcast`, so recovery must include those too.
+ */
+export const RECOVERABLE_FT_SWAP_STAGES: readonly Mrc721FtSwapCheckpointStage[] = [
+  'prepared',
+  'prep_broadcast',
+  'deposit_broadcast',
+  'settle_failed',
+];
+
 export type Mrc721FtSwapCheckpointStage =
   | 'prepared'
   | 'prep_broadcast'
@@ -1665,8 +1677,35 @@ export async function listMrc721ContractItem(
   if (feeAddress && !isMvcAddress(feeAddress)) {
     throw new Error(`Invalid feeAddress: ${feeAddress}`);
   }
-  const feeAmountBig =
-    feeAddress && input.feeAmount !== undefined ? BigInt(input.feeAmount) : 0n;
+  const rawFeeAmount = input.feeAmount;
+  const hasFeeAmount = rawFeeAmount !== undefined && rawFeeAmount !== null && String(rawFeeAmount).trim() !== '';
+  let feeAmountBig = 0n;
+  if (feeAddress) {
+    if (!hasFeeAmount) throw new Error('feeAmount is required when feeAddress is provided');
+    try {
+      feeAmountBig = BigInt(String(rawFeeAmount).trim());
+    } catch {
+      throw new Error('feeAmount must be a positive integer');
+    }
+    if (feeAmountBig <= 0n) throw new Error('feeAmount must be positive when feeAddress is provided');
+  } else if (hasFeeAmount) {
+    try {
+      feeAmountBig = BigInt(String(rawFeeAmount).trim());
+    } catch {
+      throw new Error('feeAmount must be an integer');
+    }
+    if (feeAmountBig !== 0n) throw new Error('feeAddress is required when feeAmount is non-zero');
+  }
+  const assertFeeWithinCap = (priceBig: bigint, unit: string): void => {
+    if (feeAddress && feeAmountBig > 0n) {
+      if (feeAmountBig >= priceBig) {
+        throw new Error(`feeAmount must be less than the listing price (${unit})`);
+      }
+      if (feeAmountBig * 100n > priceBig * 20n) {
+        throw new Error(`feeAmount exceeds 20% of the listing price (${unit})`);
+      }
+    }
+  };
 
   if (input.paymentType === 'space') {
     const priceSatsBig =
@@ -1676,6 +1715,7 @@ export async function listMrc721ContractItem(
     if (priceSatsBig < BigInt(MRC721_CONTRACT_DUST_LIMIT)) {
       throw new Error(`SPACE listing price must be at least ${MRC721_CONTRACT_DUST_LIMIT} sats`);
     }
+    assertFeeWithinCap(priceSatsBig, 'SPACE');
     if (priceSatsBig + feeAmountBig > MRC721_CONTRACT_MAX_SPACE_SATS) {
       throw new Error('SPACE listing price exceeds maximum supply');
     }
@@ -1799,6 +1839,7 @@ export async function listMrc721ContractItem(
   if (tokenAmountBig <= 0n) {
     throw new Error('FT listing tokenAmount must be > 0');
   }
+  assertFeeWithinCap(tokenAmountBig, 'FT');
 
   const built = await buildRawTx(deps.metabotStore, {
     metabotId: input.metabotId,
@@ -2547,13 +2588,15 @@ export async function refundMrc721FtSwapCheckpoint(
     if (input.checkpointId?.trim()) {
       cp = getMrc721FtSwapCheckpoint(db, input.checkpointId.trim());
     } else {
-      cp =
-        listMrc721FtSwapCheckpoints(db, {
-          metabotId: input.metabotId,
-          itemPinId: input.itemPinId,
-          stages: ['settle_failed', 'deposit_broadcast'],
-          limit: 1,
-        })[0] ?? null;
+      const candidates = listMrc721FtSwapCheckpoints(db, {
+        metabotId: input.metabotId,
+        itemPinId: input.itemPinId,
+        stages: [...RECOVERABLE_FT_SWAP_STAGES],
+        limit: 10,
+      });
+      // Prefer a checkpoint whose broadcast progress is known; fall back to a
+      // prepared one (deposit broadcast may have landed before the stage write).
+      cp = candidates.find((candidate) => candidate.stage !== 'prepared') ?? candidates[0] ?? null;
     }
   }
 
@@ -2763,7 +2806,7 @@ export async function listMyMrc721ContractOrders(
   const recoverableFtCheckpoints = db
     ? listMrc721FtSwapCheckpoints(db, {
         metabotId: params.metabotId,
-        stages: ['settle_failed', 'deposit_broadcast'],
+        stages: [...RECOVERABLE_FT_SWAP_STAGES],
         limit: 20,
       })
     : [];

@@ -1162,7 +1162,16 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
       }
     }
     if (changed || !this.idbotsSubagentMeta.has(id)) {
+      // Bounded metadata cache: refresh insertion order and evict the oldest
+      // entry past the cap so a long-lived runtime cannot grow this map forever.
+      if (this.idbotsSubagentMeta.has(id)) this.idbotsSubagentMeta.delete(id)
       this.idbotsSubagentMeta.set(id, next)
+      const maxMetaEntries = 1024
+      while (this.idbotsSubagentMeta.size > maxMetaEntries) {
+        const oldest = this.idbotsSubagentMeta.keys().next().value
+        if (oldest === undefined) break
+        this.idbotsSubagentMeta.delete(oldest)
+      }
     }
     for (const children of this.idbotsSubagentChildren.values()) {
       const row = children.find((c) => c.agentId === id)
