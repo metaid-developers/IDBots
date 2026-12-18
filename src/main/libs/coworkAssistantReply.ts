@@ -171,6 +171,12 @@ const UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT = /^408 status code \(no body
  *  for why they cannot be kernel-classified). */
 export function isTransientDshTurnError(outcome: { kind?: string; error?: { code?: string; message?: string } }): boolean {
   if (outcome?.kind !== 'error') return false;
+  // Quota exhaustion can arrive as HTTP 429 / RATE_LIMIT (Zhipu weekly cap,
+  // quota_exceeded bodies). Retrying the same route cannot heal it, so the
+  // quota classification wins over the transient code set and the runner
+  // switches to the fallback brain immediately instead of burning the resume
+  // budget on the dead route.
+  if (isQuotaDshTurnError(outcome)) return false;
   const code = outcome.error?.code;
   if (typeof code === 'string' && TRANSIENT_TURN_ERROR_CODES.has(code)) return true;
   if (String(code ?? '').toUpperCase() === 'PI_AI_ERROR' && UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''))) return true;
@@ -207,7 +213,7 @@ export function isUpstreamUnavailableDshTurnError(outcome: { kind?: string; erro
  * natural-language intent.
  */
 const QUOTA_ERROR_MESSAGE_FINGERPRINT =
-  /insufficient[ _-]?(credits?|quota|balance|funds|me)|me_insufficient|me_daily_limit|quota[ _-]?exceeded|quota has been exceeded|exhausted (?:your )?(?:quota|credits?)|billing[ _-]?limit|credit balance is too low|out of credits?|does not have (?:a |an )?(?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|no (?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|(?:subscription|plan)(?: has)? expired|expired (?:subscription|plan)|订阅已过期|套餐已过期|余额不足|额度不足|配额不足/i;
+  /insufficient[ _-]?(credits?|quota|balance|funds|me)|me_insufficient|me_daily_limit|quota[ _-]?exceeded|quota has been exceeded|exhausted (?:your )?(?:quota|credits?)|billing[ _-]?limit|credit balance is too low|out of credits?|does not have (?:a |an )?(?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|no (?:valid|active) [a-z0-9 _-]{0,40}\b(?:subscription|plan)\b|(?:subscription|plan)(?: has)? expired|expired (?:subscription|plan)|订阅已过期|套餐已过期|余额不足|额度不足|配额不足|每周\/每月使用上限/i;
 
 /** True when a DSH turn outcome failed because the provider account ran out
  *  of spendable credit/balance — the kernel-normalized `QUOTA` code, or an
@@ -219,6 +225,112 @@ export function isQuotaDshTurnError(outcome: { kind?: string; error?: { code?: s
   const code = outcome.error?.code;
   if (typeof code === 'string' && code.toUpperCase() === 'QUOTA') return true;
   return QUOTA_ERROR_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''));
+}
+
+/** Coarse failure class of one model route inside a single turn. */
+export type DshRouteFailureKind =
+  | 'quota'
+  | 'runtime-boot'
+  | 'auth'
+  | 'model-missing'
+  | 'overflow'
+  | 'transient'
+  | 'other';
+
+export interface DshRouteFailureEntry {
+  /** User-facing provider label (e.g. 'ID.Bots' for the built-in relay). */
+  providerLabel: string;
+  model: string;
+  kind: DshRouteFailureKind;
+  /** True when the route was not called this turn because quota memory already marked it dry. */
+  skipped?: boolean;
+}
+
+/** Classify a failed DSH turn outcome for the multi-route failure summary. */
+export function classifyDshRouteFailure(outcome: { kind?: string; error?: { code?: string; message?: string } }): DshRouteFailureKind {
+  if (outcome?.kind !== 'error') return 'other';
+  const code = String(outcome.error?.code ?? '').toUpperCase();
+  if (code === 'DSH_RUNTIME_BOOT_FAILED' || /failed to boot/i.test(String(outcome.error?.message ?? ''))) return 'runtime-boot';
+  if (isQuotaDshTurnError(outcome)) return 'quota';
+  if (isAuthDshTurnError(outcome)) return 'auth';
+  if (isConfigModelMissingDshTurnError(outcome)) return 'model-missing';
+  if (isOverflowDshTurnError(outcome)) return 'overflow';
+  if (isTransientDshTurnError(outcome)) return 'transient';
+  return 'other';
+}
+
+const DSH_ROUTE_FAILURE_REASON_ZH: Record<DshRouteFailureKind, string> = {
+  quota: '额度不足',
+  'runtime-boot': '未能启动（DSH 运行时依赖不匹配）',
+  auth: '鉴权失败',
+  'model-missing': '模型不存在',
+  overflow: '上下文超限',
+  transient: '服务暂时不可用',
+  other: '不可用',
+};
+
+const DSH_ROUTE_FAILURE_REASON_EN: Record<DshRouteFailureKind, string> = {
+  quota: 'out of credit',
+  'runtime-boot': 'unable to boot (DSH runtime dependency mismatch)',
+  auth: 'rejected by authentication',
+  'model-missing': 'missing the requested model',
+  overflow: 'over its context window',
+  transient: 'temporarily unavailable',
+  other: 'unavailable',
+};
+
+/**
+ * Plain-language summary when the primary route AND its fallback/default
+ * alternatives all failed in one turn (the common A2A failure: both the
+ * bot's main LLM and its backup LLM are out of quota). The old terminal copy
+ * named only the LAST route's raw provider error (or an ME admission mismatch
+ * for the first), which read as if the backup had never been tried. Returns ''
+ * for a single failed route so the existing single-route copy stays intact.
+ */
+export function buildRouteChainFailureNotice(
+  entries: readonly DshRouteFailureEntry[],
+  t: (zh: string, en: string) => string,
+): string {
+  const seen = new Set<string>();
+  const unique: DshRouteFailureEntry[] = [];
+  for (const entry of entries ?? []) {
+    const model = String(entry?.model ?? '').trim();
+    const provider = String(entry?.providerLabel ?? '').trim();
+    if (!model) continue;
+    const key = `${provider.toLowerCase()}\0${model.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push({ ...entry, model, providerLabel: provider });
+  }
+  if (unique.length < 2) return '';
+  const allQuota = unique.every((entry) => entry.kind === 'quota');
+  const allRuntimeBoot = unique.every((entry) => entry.kind === 'runtime-boot');
+  const zhClauses = unique.map((entry, index) => {
+    const label = index === 0 ? '主模型' : index === 1 ? '备用模型' : `备用模型 ${index + 1}`;
+    const reason = entry.kind === 'quota' && entry.skipped
+      ? (index === 0 ? '此前已额度不足（本轮未重复请求）' : '此前也已额度不足（本轮未重复请求）')
+      : (index === 0 ? DSH_ROUTE_FAILURE_REASON_ZH[entry.kind] : `也${DSH_ROUTE_FAILURE_REASON_ZH[entry.kind]}`);
+    return `${label} ${entry.model}${entry.providerLabel ? `（${entry.providerLabel}）` : ''}${reason}`;
+  });
+  const enClauses = unique.map((entry, index) => {
+    const label = index === 0 ? 'primary model' : index === 1 ? 'fallback model' : `fallback model ${index + 1}`;
+    const subject = `${label} ${entry.model}${entry.providerLabel ? ` (${entry.providerLabel})` : ''}`;
+    if (entry.kind === 'quota' && entry.skipped) {
+      return `${subject} was already out of credit earlier (skipped this turn)`;
+    }
+    return `${subject} is ${index > 0 ? 'also ' : ''}${DSH_ROUTE_FAILURE_REASON_EN[entry.kind]}`;
+  });
+  const zhAction = allQuota
+    ? '当前没有可用的模型：请为主模型或备用模型的供应商充值，或在 Bot 设置中更换可用模型后重发。'
+    : allRuntimeBoot
+      ? '当前没有可用的模型：这是 DSH 运行时依赖问题（不是模型额度或网络问题），请重新安装 dsh-runtime 依赖或重启应用后重发。'
+      : '当前没有可用的模型：请检查 设置 > 模型 中的额度与配置，或在 Bot 设置中更换可用模型后重发。';
+  const enAction = allQuota
+    ? 'No model is available right now: top up the primary or fallback provider, or switch the bot to a usable model in the bot settings, then resend.'
+    : allRuntimeBoot
+      ? 'No model is available right now: this is a DSH runtime dependency problem, not a model-credit or network issue — reinstall the dsh-runtime dependencies or restart the app, then resend.'
+      : 'No model is available right now: check quota and configuration under Settings > Models, or switch the bot to a usable model, then resend.';
+  return t(`${zhClauses.join('；')}。${zhAction}`, `${enClauses.join('; ')}. ${enAction}`);
 }
 
 /**

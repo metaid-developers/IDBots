@@ -7894,14 +7894,35 @@ async function processOne(
           const noticeKey = `${metabot.id}:${externalConversationId}`;
           if (shouldEmitPrivateChatBrainNotice(noticeKey, 'terminal')) {
             const kindLabel = describeBrainFailureKind(terminalKind);
+            const providerDisplay = (provider: string | null | undefined): string => {
+              const trimmed = String(provider ?? '').trim();
+              return trimmed === 'idbots' || trimmed === 'metaid-free' ? 'ID.Bots' : trimmed;
+            };
+            const primaryZh = llmId
+              ? `${llmId}${brain.llmProvider ? `（${providerDisplay(brain.llmProvider)}）` : ''}`
+              : '默认模型';
+            const primaryEn = llmId
+              ? `${llmId}${brain.llmProvider ? ` (${providerDisplay(brain.llmProvider)})` : ''}`
+              : 'the default model';
+            const fallbackZh = fallbackLlmId
+              ? `${fallbackLlmId}${brain.fallbackLlmProvider ? `（${providerDisplay(brain.fallbackLlmProvider)}）` : ''}`
+              : '';
+            const fallbackEn = fallbackLlmId
+              ? `${fallbackLlmId}${brain.fallbackLlmProvider ? ` (${providerDisplay(brain.fallbackLlmProvider)})` : ''}`
+              : '';
             appendPrivateChatBrainNotice({
               coworkStore,
               sessionId,
               externalConversationId,
-              content: tApp(
-                `（系统提示：本次自动回复失败——主大脑${llmId ? `（${llmId}）` : ''}不可用（${kindLabel.zh}），备用大脑未设置或同样不可用。请到 设置 > 模型 检查 API Key 与额度，或在 Bot 设置中调整主大脑/备用大脑。）`,
-                ` (System notice: this auto-reply failed — the primary brain${llmId ? ` (${llmId})` : ''} is unavailable (${kindLabel.en}) and no backup brain or other configured provider could take over. Check API keys and quota in Settings > Models, or adjust the main/backup brain in the bot settings.)`,
-              ),
+              content: fallbackLlmId
+                ? tApp(
+                  `（系统提示：本次自动回复失败——主模型 ${primaryZh} 与备用模型 ${fallbackZh} 当前都不可用（${kindLabel.zh}）。请到 设置 > 模型 为主模型或备用模型的供应商充值、检查 API Key，或在 Bot 设置中更换可用模型。）`,
+                  ` (System notice: this auto-reply failed — both the primary model ${primaryEn} and the fallback model ${fallbackEn} are unavailable (${kindLabel.en}). Check quota and API keys for the primary or fallback provider in Settings > Models, or switch the bot to a usable model in the bot settings.)`,
+                )
+                : tApp(
+                  `（系统提示：本次自动回复失败——主模型 ${primaryZh} 不可用（${kindLabel.zh}），且该 Bot 未配置备用模型。请到 设置 > 模型 检查额度与 API Key，或在 Bot 设置中为该 Bot 设置备用模型。）`,
+                  ` (System notice: this auto-reply failed — the primary model ${primaryEn} is unavailable (${kindLabel.en}) and this bot has no fallback model configured. Check quota and API keys in Settings > Models, or configure a fallback model for this bot in the bot settings.)`,
+                ),
               emitToRenderer,
             });
           }
