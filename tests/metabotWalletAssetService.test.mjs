@@ -90,7 +90,7 @@ test('getMetabotWalletAssets returns native, mrc20, and mvc ft sections with dis
       symbol: 'MC',
       tokenName: 'MC',
       genesis: 'mc-genesis',
-      codeHash: 'mc-code',
+      codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
       address: 'mvc-1',
       decimal: 8,
       balance: {
