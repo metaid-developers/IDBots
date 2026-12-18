@@ -3,8 +3,8 @@
 // deepseek-harness-shaped composition, same kernel, same model + effort,
 // same scripted tasks, same driver.
 //
-// Both sides spawn THIS repo's dsh-runtime (kernel 0.2.0-rc.1, the same
-// packages deepseek-harness builds) and are driven over the same SDK client,
+// Both sides spawn THIS repo's dsh-runtime (same DSH kernel packages this repo
+// pins) and are driven over the same SDK client,
 // so the only variable is the composition (prompt surface + tool catalog):
 //
 //   side "idbots":  this repo's generateRuntimeConfig composition with the
@@ -205,9 +205,18 @@ function makeWorkspace(task) {
 // tool schemas, no sandbox wrapper) so both sides execute tools the same way.
 function stockEntries({ sessionRoot, ws }) {
   return [
-    { id: 'sessions', name: '@deepseek-ai/dsh-session' },
+    // 0.3.0 split session data and live session management out of dsh-session
+    // (now a pure library): session-data provides ctx.sessionData and sessions
+    // provides ctx.sessions.
+    { id: 'session-data', name: '@deepseek-ai/dsh-session-data-persisted' },
+    { id: 'sessions', name: '@deepseek-ai/dsh-session-store' },
     { id: 'tools', name: '@deepseek-ai/dsh-tools' },
+    // 0.3.0 renamed dsh-tool-executor-native to dsh-tool-registry-native.
+    { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native' },
     { id: 'llm', name: '@deepseek-ai/dsh-llm' },
+    // 0.3.0 unified DeepSeek request-auth service (required peer of the
+    // deepseek web-search and llm-deepseek-api-key plugins mounted below).
+    { id: 'deepseek-auth', name: '@deepseek-ai/dsh-deepseek-auth' },
     // Stock deployment keeps the harness identity section ON (one sentence);
     // the IDBots composition turns it off and ships personas instead.
     { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', config: { personaPrefix: '' } },
@@ -255,6 +264,11 @@ function stockEntries({ sessionRoot, ws }) {
     { id: 'spill-policy', name: '@deepseek-ai/dsh-spill-policy', config: { maxInlineTokens: 12500 } },
     { id: 'bash', name: '@deepseek-ai/dsh-bash-local', config: { cwd: ws, timeoutMs: 60000 } },
     { id: 'fs-local', name: '@deepseek-ai/dsh-fs-local', config: { cwd: ws } },
+    // 0.2.1/0.3.0: the workspace tools, subagent and agent-instructions
+    // hard-require the workingDirectory service; 0.3.0 split the runtime cwd
+    // context line + pre-request validation into working-directory-context.
+    { id: 'working-directory', name: '@deepseek-ai/dsh-working-directory', config: { defaultDirectory: ws } },
+    { id: 'working-directory-context', name: '@deepseek-ai/dsh-working-directory-context' },
     { id: 'fs-observation-policy', name: '@deepseek-ai/dsh-fs-observation-policy' },
     { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash' },
     { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' },
