@@ -190,3 +190,122 @@ test('ensureRuntime names the provider when the runtime process dies at boot', {
     },
   )
 })
+
+test('ensureRuntime reloads an updated config generator without restarting the app', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
+  const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
+
+  const fakeRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-reload-runtime-'))
+  fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
+  // Echo the generated composition JSON (argv[2]) to stderr and die, so the
+  // wrapped boot error reveals which generator version produced the config.
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'bin.mjs'),
+    "import fs from 'node:fs';\nconsole.error('CONFIG:' + fs.readFileSync(process.argv[2], 'utf8'));\nprocess.exit(1);\n")
+  const generatorPath = path.join(fakeRuntimeDir, 'lib', 'generate-runtime-config.mjs')
+  fs.writeFileSync(generatorPath, 'export const generateRuntimeConfig = () => ({ marker: "GEN_A" });\n')
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'migrate-session-root-zstd.mjs'),
+    'export const migrateSessionRootToZstd = async () => undefined;\n')
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'sanitize-v0-abort-cause.mjs'),
+    'export const sanitizeV0AbortCauses = async () => undefined;\n')
+  fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
+
+  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-reload-root-'))
+  const kernel = new DshKernel({
+    runtimeDir: fakeRuntimeDir,
+    nodePath: process.execPath,
+    handlers: {
+      onMessage: () => 'unused',
+      onMessageUpdate: () => undefined,
+      onMessageFinalize: () => undefined,
+      onTurnEnd: () => undefined,
+      onUsage: () => undefined,
+      onApprovalRequest: () => undefined,
+      onApprovalCancelled: () => undefined,
+      onError: () => undefined,
+    },
+    log: () => undefined,
+  })
+  const config = {
+    sessionRoot,
+    runtimeId: 'reload-test',
+    providers: [{
+      key: 'custom-reload',
+      apiFormat: 'openai',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      apiKeyEnv: 'DSH_BOOT_RELOAD_CREDENTIAL',
+      models: [{ id: 'fake-model', contextWindow: 1_000 }],
+    }],
+  }
+
+  await assert.rejects(kernel.ensureRuntime(config), (error) => {
+    assert.match(error.message, /GEN_A/)
+    return true
+  })
+  // Simulate an in-place runtime upgrade: same process, new generator on disk.
+  fs.writeFileSync(generatorPath, 'export const generateRuntimeConfig = () => ({ marker: "GEN_B" });\n')
+  const future = new Date(Date.now() + 5_000)
+  fs.utimesSync(generatorPath, future, future)
+  await assert.rejects(kernel.ensureRuntime(config), (error) => {
+    assert.match(error.message, /GEN_B/, 'the second boot must import the updated generator')
+    assert.doesNotMatch(error.message, /GEN_A/, 'the cached old generator must not be reused')
+    return true
+  })
+})
+
+test('ensureRuntime classifies missing plugin modules as a runtime dependency mismatch, not provider config', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
+  const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
+
+  const fakeRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-dep-runtime-'))
+  fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'bin.mjs'), [
+    "console.error('StartupError: idbots-dsh-runtime: startup failed: 1 required plugin did not activate');",
+    "console.error('Failed plugins (1):');",
+    "console.error('  tool-executor');",
+    "console.error('    Package: @deepseek-ai/dsh-tool-executor-native');",
+    "console.error(\"    failed to import: Error: Cannot find module '@deepseek-ai/dsh-tool-executor-native'\");",
+    'process.exit(1);',
+  ].join('\n'))
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'generate-runtime-config.mjs'),
+    'export const generateRuntimeConfig = () => [];\n')
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'migrate-session-root-zstd.mjs'),
+    'export const migrateSessionRootToZstd = async () => undefined;\n')
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'sanitize-v0-abort-cause.mjs'),
+    'export const sanitizeV0AbortCauses = async () => undefined;\n')
+  fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
+
+  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-dep-root-'))
+  const kernel = new DshKernel({
+    runtimeDir: fakeRuntimeDir,
+    nodePath: process.execPath,
+    handlers: {
+      onMessage: () => 'unused',
+      onMessageUpdate: () => undefined,
+      onMessageFinalize: () => undefined,
+      onTurnEnd: () => undefined,
+      onUsage: () => undefined,
+      onApprovalRequest: () => undefined,
+      onApprovalCancelled: () => undefined,
+      onError: () => undefined,
+    },
+    log: () => undefined,
+  })
+
+  await assert.rejects(
+    kernel.ensureRuntime({
+      sessionRoot,
+      runtimeId: 'custom-zai',
+      providers: [{
+        key: 'custom-zai',
+        apiFormat: 'responses',
+        baseUrl: 'http://127.0.0.1:9/v1',
+        apiKeyEnv: 'DSH_BOOT_DEP_CREDENTIAL',
+        models: [{ id: 'glm-fake', contextWindow: 1_000 }],
+      }],
+    }),
+    (error) => {
+      assert.match(error.message, /runtime dependencies are out of sync/i)
+      assert.doesNotMatch(error.message, /provider\/model configuration problem/)
+      assert.match(error.message, /Cannot find module '@deepseek-ai\/dsh-tool-executor-native'/)
+      return true
+    },
+  )
+})
