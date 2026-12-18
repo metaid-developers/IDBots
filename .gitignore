@@ -224,6 +224,7 @@ tests/*
 !tests/localIndexerProxyRemoteTimeout.test.mjs
 !tests/dshClientTimeZone.test.mjs
 !tests/dshRuntimeDepsCheck.test.mjs
+!tests/dshCompositionReferences.test.mjs
 !tests/dshKernelEventMapper.test.mjs
 !tests/chainIdentifierPrompt.test.mjs
 !tests/agentGameTwoPhaseStart.test.mjs
