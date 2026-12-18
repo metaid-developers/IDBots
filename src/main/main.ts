@@ -24971,10 +24971,21 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     }
     return { success: true, status: ensureDesktopRemoteService().getStatus() };
   });
-  ipcMain.handle('remoteAccess:sendBindSms', async (_event, payload: { phone?: string } = {}) => {
+  ipcMain.handle('remoteAccess:requestBindSmsCaptcha', async (_event, payload: { phone?: string } = {}) => {
     if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
-    return ensureDesktopRemoteService().sendBindSms(payload.phone ?? '');
+    return ensureDesktopRemoteService().requestBindSmsCaptcha(payload.phone ?? '');
   });
+  ipcMain.handle(
+    'remoteAccess:sendBindSms',
+    async (_event, payload: { phone?: string; captchaId?: string; captchaAnswer?: string } = {}) => {
+      if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
+      const humanVerification =
+        typeof payload.captchaId === 'string' && typeof payload.captchaAnswer === 'string'
+          ? { challengeId: payload.captchaId, captchaAnswer: payload.captchaAnswer }
+          : undefined;
+      return ensureDesktopRemoteService().sendBindSms(payload.phone ?? '', humanVerification);
+    },
+  );
   ipcMain.handle('remoteAccess:verifyBindSms', async (_event, payload: { phone?: string; code?: string; deviceName?: string } = {}) => {
     if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
     return ensureDesktopRemoteService().verifyBindSms({

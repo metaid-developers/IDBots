@@ -3286,11 +3286,20 @@
       ]
     },
     {
+      "path": "remoteAccess.requestBindSmsCaptcha",
+      "kind": "invoke",
+      "channel": "remoteAccess:requestBindSmsCaptcha",
+      "args": [
+        "phone"
+      ]
+    },
+    {
       "path": "remoteAccess.sendBindSms",
       "kind": "invoke",
       "channel": "remoteAccess:sendBindSms",
       "args": [
-        "phone"
+        "phone",
+        "captcha"
       ]
     },
     {

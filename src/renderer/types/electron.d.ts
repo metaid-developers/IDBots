@@ -3165,7 +3165,8 @@ interface IElectronAPI {
   };
   remoteAccess: {
     getStatus: () => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string }>;
-    sendBindSms: (phone: string) => Promise<{ success: boolean; resendAfterSec?: number; error?: string; code?: string }>;
+    requestBindSmsCaptcha: (phone: string) => Promise<{ success: boolean; challenge?: { challengeId: string; imageDataUrl: string; expiresInSec: number }; error?: string; code?: string }>;
+    sendBindSms: (phone: string, captcha: { challengeId: string; captchaAnswer: string } | null) => Promise<{ success: boolean; resendAfterSec?: number; error?: string; code?: string }>;
     verifyBindSms: (input: { phone: string; code: string; deviceName?: string }) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
     unbind: () => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;
     setEnabled: (enabled: boolean) => Promise<{ success: boolean; status?: DesktopRemoteStatus; error?: string; code?: string }>;

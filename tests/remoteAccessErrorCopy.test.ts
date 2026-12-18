@@ -43,6 +43,11 @@ test('kill switch refusal maps to actionable copy, never the raw sentence', () =
 
 test('every rate-limit sub-reason of the bind send maps to its own key', () => {
   const cases: Array<[string, string]> = [
+    ['HUMAN_VERIFICATION_REQUIRED', 'remoteAccessErrHumanVerificationRequired'],
+    ['HUMAN_VERIFICATION_INVALID', 'remoteAccessErrHumanVerificationInvalid'],
+    ['HUMAN_VERIFICATION_EXPIRED', 'remoteAccessErrHumanVerificationExpired'],
+    ['HUMAN_VERIFICATION_ATTEMPTS_EXCEEDED', 'remoteAccessErrHumanVerificationAttempts'],
+    ['HUMAN_VERIFICATION_RATE_LIMITED', 'remoteAccessErrHumanVerificationRateLimited'],
     ['SMS_DESKTOP_BIND_DISABLED', 'remoteAccessErrSmsDisabled'],
     ['SMS_GLOBAL_BUDGET', 'remoteAccessErrSmsBudget'],
     ['PHONE_LOCKED', 'remoteAccessErrPhoneLocked'],
@@ -85,6 +90,18 @@ test('every mapped key exists in both renderer languages', () => {
     'remoteAccessErrSmsDailyPhone',
     'remoteAccessErrSmsDailyIp',
     'remoteAccessErrRateLimited',
+    'remoteAccessErrHumanVerificationRequired',
+    'remoteAccessErrHumanVerificationInvalid',
+    'remoteAccessErrHumanVerificationExpired',
+    'remoteAccessErrHumanVerificationAttempts',
+    'remoteAccessErrHumanVerificationRateLimited',
+    'remoteAccessCaptchaTitle',
+    'remoteAccessCaptchaHint',
+    'remoteAccessCaptchaPlaceholder',
+    'remoteAccessCaptchaConfirm',
+    'remoteAccessCaptchaRefresh',
+    'remoteAccessCaptchaCancel',
+    'remoteAccessCaptchaLoading',
     'remoteAccessErrInvalidPhone',
     'remoteAccessErrSmsSendFailed',
     'remoteAccessErrNetwork',
@@ -101,6 +118,15 @@ test('every mapped key exists in both renderer languages', () => {
   for (const key of keys) {
     assert.equal(rendererKeyCount(key), 2, `${key} must be declared in zh and en`);
   }
+});
+
+test('desktop binding requests a graphical human-verification challenge before sending SMS', () => {
+  assert.match(settingsSource, /requestBindSmsCaptcha\(/);
+  assert.match(settingsSource, /data-testid="remote-access-captcha"/);
+  assert.match(settingsSource, /challengeId: captchaChallenge\.challengeId/);
+  assert.match(settingsSource, /captchaAnswer: trimmedAnswer/);
+  assert.match(settingsSource, /HUMAN_VERIFICATION_ATTEMPTS_EXCEEDED/);
+  assert.doesNotMatch(settingsSource, /sendBindSms\(trimmedPhone\)/);
 });
 
 test('settings panel renders friendly copy plus a muted technical detail', () => {

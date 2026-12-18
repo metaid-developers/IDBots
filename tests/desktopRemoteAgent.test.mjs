@@ -316,6 +316,7 @@ test('DesktopRemoteService full lifecycle: bind, C5 tunnel, dynamic roots, sleep
   const GATEWAY_SECRET = 'gw_live_test_secret_67890';
   let revoked = false;
   let ticketCalls = 0;
+  let lastBindSmsBody = null;
   let lastSyncedDeviceName = null;
   let unbindCalled = false;
   let activeTunnelWs = null;
@@ -338,7 +339,19 @@ test('DesktopRemoteService full lifecycle: bind, C5 tunnel, dynamic roots, sleep
 
   relayServer = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/api/v1/desktop/bind/sms/captcha') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          challengeId: 'cap_lifecycle',
+          imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+          expiresInSec: 300,
+        }),
+      );
+      return;
+    }
     if (req.method === 'POST' && url.pathname === '/api/v1/desktop/bind/sms/send') {
+      lastBindSmsBody = await readJsonBody(req);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ resendAfterSec: 45 }));
       return;
@@ -465,9 +478,21 @@ test('DesktopRemoteService full lifecycle: bind, C5 tunnel, dynamic roots, sleep
   const setOriginRes = service.setControlPlaneOrigin(origin);
   assert.equal(setOriginRes.success, true);
 
-  const smsRes = await service.sendBindSms('+8613800138000');
+  const captchaRes = await service.requestBindSmsCaptcha('+8613800138000');
+  assert.equal(captchaRes.success, true);
+  assert.equal(captchaRes.challenge?.challengeId, 'cap_lifecycle');
+  assert.match(captchaRes.challenge?.imageDataUrl ?? '', /^data:image\/png;base64,/);
+  const smsRes = await service.sendBindSms('+8613800138000', {
+    challengeId: 'cap_lifecycle',
+    captchaAnswer: 'K7M2',
+  });
   assert.equal(smsRes.success, true);
   assert.equal(smsRes.resendAfterSec, 45);
+  assert.deepEqual(lastBindSmsBody, {
+    phone: '+8613800138000',
+    captchaId: 'cap_lifecycle',
+    captchaAnswer: 'K7M2',
+  });
 
   // Verify bind -> encrypted storage + auto-connect C5 outbound tunnel.
   const bindRes = await service.verifyBindSms({
@@ -689,6 +714,16 @@ test('normalizeDesktopBindPhone normalizes mainland China phone formats and send
   const fetchImpl = async (url, init) => {
     const pathname = new URL(String(url)).pathname;
     sentBodies.push({ pathname, body: JSON.parse(String(init?.body ?? '{}')) });
+    if (pathname === '/api/v1/desktop/bind/sms/captcha') {
+      return new Response(
+        JSON.stringify({
+          challengeId: 'cap_test',
+          imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+          expiresInSec: 300,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
     if (pathname === '/api/v1/desktop/bind/sms/send') {
       return new Response(JSON.stringify({ resendAfterSec: 60 }), {
         status: 200,
@@ -715,18 +750,30 @@ test('normalizeDesktopBindPhone normalizes mainland China phone formats and send
     fetchImpl,
   });
 
-  const sendRes = await service.sendBindSms('138 0013 8000');
+  const captchaRes = await service.requestBindSmsCaptcha('138 0013 8000');
+  assert.equal(captchaRes.success, true);
+  assert.equal(captchaRes.challenge?.challengeId, 'cap_test');
+  const sendRes = await service.sendBindSms('138 0013 8000', {
+    challengeId: 'cap_test',
+    captchaAnswer: 'K7M2',
+  });
   assert.equal(sendRes.success, true);
 
   const verifyRes = await service.verifyBindSms({ phone: '138-0013-8000', code: '000000' });
   assert.equal(verifyRes.success, false);
   assert.equal(verifyRes.code, 'INVALID_CODE');
 
-  assert.equal(sentBodies.length, 2);
-  assert.equal(sentBodies[0].pathname, '/api/v1/desktop/bind/sms/send');
-  assert.equal(sentBodies[0].body.phone, '+8613800138000');
-  assert.equal(sentBodies[1].pathname, '/api/v1/desktop/bind/sms/verify');
-  assert.equal(sentBodies[1].body.phone, '+8613800138000');
+  assert.equal(sentBodies.length, 3);
+  assert.equal(sentBodies[0].pathname, '/api/v1/desktop/bind/sms/captcha');
+  assert.deepEqual(sentBodies[0].body, { phone: '+8613800138000' });
+  assert.equal(sentBodies[1].pathname, '/api/v1/desktop/bind/sms/send');
+  assert.deepEqual(sentBodies[1].body, {
+    phone: '+8613800138000',
+    captchaId: 'cap_test',
+    captchaAnswer: 'K7M2',
+  });
+  assert.equal(sentBodies[2].pathname, '/api/v1/desktop/bind/sms/verify');
+  assert.equal(sentBodies[2].body.phone, '+8613800138000');
 });
 
 test('RemoteAccessSettings never nests a <form> or submit button inside Settings.tsx outer form', () => {

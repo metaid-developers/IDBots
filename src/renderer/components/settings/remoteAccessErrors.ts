@@ -27,6 +27,11 @@ export interface RemoteAccessErrorCopy {
  * specific operator-level refusal to the ordinary per-phone/per-IP limits.
  */
 const SEND_RATE_LIMIT_MARKERS: ReadonlyArray<readonly [string, string]> = [
+  ['HUMAN_VERIFICATION_ATTEMPTS_EXCEEDED', 'remoteAccessErrHumanVerificationAttempts'],
+  ['HUMAN_VERIFICATION_REQUIRED', 'remoteAccessErrHumanVerificationRequired'],
+  ['HUMAN_VERIFICATION_INVALID', 'remoteAccessErrHumanVerificationInvalid'],
+  ['HUMAN_VERIFICATION_EXPIRED', 'remoteAccessErrHumanVerificationExpired'],
+  ['HUMAN_VERIFICATION_RATE_LIMITED', 'remoteAccessErrHumanVerificationRateLimited'],
   ['SMS_DESKTOP_BIND_DISABLED', 'remoteAccessErrSmsDisabled'],
   ['SMS_GLOBAL_BUDGET', 'remoteAccessErrSmsBudget'],
   ['PHONE_LOCKED', 'remoteAccessErrPhoneLocked'],
