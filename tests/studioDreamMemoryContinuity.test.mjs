@@ -566,7 +566,11 @@ test('Long-Studio anti-degradation static & unit checks: compaction clears volat
 
   // 2) Turn memory extraction skips autoOrigin sessions and synthetic internal user messages.
   assert.ok(runnerSrc.includes('if (session.autoOrigin)'));
-  assert.ok(runnerSrc.includes('if (this.isSyntheticInternalUserMessage(message))'));
+  assert.match(
+    runnerSrc,
+    /if\s*\(this\.isSyntheticInternalUserMessage\([A-Za-z_$][\w$]*\)\)\s*\{\s*return;/,
+    'memory extraction skips synthetic internal user messages',
+  );
 
   // 3) Unwrapping buildOwnerTurnInputPrompt recovers exact terse rulings ("A，gogo", "继续").
   const wrapped = buildOwnerTurnInputPrompt('A，gogo');
