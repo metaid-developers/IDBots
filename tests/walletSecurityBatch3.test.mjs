@@ -48,6 +48,7 @@ const ADDR_SELLER = '1BNesCuvJeW2DAF42xkyCU1ifZVuNZ61mv';
 const ADDR_BUYER = '1Mw6q8iZ2dYXd6vYwdYfd3ybUKNnWKj8ET';
 const ADDR_EXTERNAL = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
 const CODEHASH_40 = 'e205939ad9956673ce7da9fbd40514b30f66dc35';
+const MVC_FT_V3_CODEHASH = 'f3bf58064d4a814149df16fea71d3f69c30460ee';
 const GENESIS_40 = '005d69cba8c80e6978157e146f998c21288a9d49';
 const TXID_64 = 'aa'.repeat(32);
 const ITEM_PIN_ID = `${'11'.repeat(32)}i0`;
@@ -147,7 +148,7 @@ test('Batch3 #1: wallet_nft_* and wallet_token_* require owner confirmation and 
       return { txId: TXID_64, fundingTxIds: [] };
     },
     listTokens: async () => ({
-      list: [{ codeHash: CODEHASH_40, genesis: GENESIS_40, symbol: 'TEST', decimal: 0, confirmed: '1000', unconfirmed: '0' }],
+      list: [{ codeHash: MVC_FT_V3_CODEHASH, genesis: GENESIS_40, symbol: 'TEST', decimal: 0, confirmed: '1000', unconfirmed: '0' }],
     }),
   };
 
@@ -194,13 +195,13 @@ test('Batch3 #1: wallet_nft_* and wallet_token_* require owner confirmation and 
   assert.equal(nftBuyCalls, 0);
 
   // External FT transfer denied -> 0 calls; local FT transfer skips prompt
-  assert.equal((await handlers.wallet_token_transfer({ genesis: GENESIS_40, codehash: CODEHASH_40, receiver_address: ADDR_EXTERNAL })).isError, true);
+  assert.equal((await handlers.wallet_token_transfer({ genesis: GENESIS_40, codehash: MVC_FT_V3_CODEHASH, receiver_address: ADDR_EXTERNAL })).isError, true);
   assert.equal(tokenTransferCalls, 0);
-  assert.notEqual((await handlers.wallet_token_transfer({ genesis: GENESIS_40, codehash: CODEHASH_40, receiver_address: '2' })).isError, true);
+  assert.notEqual((await handlers.wallet_token_transfer({ genesis: GENESIS_40, codehash: MVC_FT_V3_CODEHASH, receiver_address: '2' })).isError, true);
   assert.equal(tokenTransferCalls, 1);
 
   // FT sell (even with partial amount requiring split) denied -> 0 split calls, 0 sell calls
-  assert.equal((await handlers.wallet_token_sell({ genesis: GENESIS_40, codehash: CODEHASH_40, amount: '100', price_sats: 50000 })).isError, true);
+  assert.equal((await handlers.wallet_token_sell({ genesis: GENESIS_40, codehash: MVC_FT_V3_CODEHASH, amount: '100', price_sats: 50000 })).isError, true);
   assert.equal(tokenSplitCalls, 0);
   assert.equal(tokenSellCalls, 0);
 
