@@ -25,6 +25,7 @@ import {
   type LongTermSubtaskStatus,
 } from '../../types/longTermTask';
 import { formatRelativeTime } from './LongTermTaskCard';
+import { visibleTaskEvents } from '../../utils/taskEventHistory';
 import CopyIdChip from './CopyIdChip';
 import LocalFileLink from '../ui/LocalFileLink';
 import NftAvatarFrame from '../metabots/NftAvatarFrame';
@@ -1098,7 +1099,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                 </div>
               ) : (
                 <ol className="space-y-2.5 border-l border-[#e2e8f0] pl-3 dark:border-[#223248]">
-                  {detail.events.slice(0, 40).map((ev) => {
+                  {visibleTaskEvents(detail.events).slice(0, 40).map((ev) => {
                     const badge = formatEventKindBadge(ev.kind);
                     const actorName = formatActorLabel(ev.actor, detail.participants);
                     return (
