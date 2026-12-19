@@ -1876,6 +1876,19 @@ export class LongTermTaskStore {
     return { generatedAtMs: Date.now(), columns, cards };
   }
 
+  // Stable cursor even if a worker appends new events between page requests.
+  eventPage(taskId: string, beforeId?: number): { events: LongTermEvent[]; hasMore: boolean } {
+    if (beforeId !== undefined && (!Number.isSafeInteger(beforeId) || beforeId < 1)) {
+      throw new Error('Invalid task event cursor');
+    }
+    const page = this.getAll<EventRow>(
+      'SELECT * FROM long_term_events WHERE task_id = ?' +
+        (beforeId === undefined ? '' : ' AND id < ?') + ' ORDER BY id DESC LIMIT 41',
+      beforeId === undefined ? [taskId] : [taskId, beforeId],
+    );
+    return { events: page.slice(0, 40).map(row => this.mapEvent(row)), hasMore: page.length > 40 };
+  }
+
   listEvents(taskId: string, limit = 200): LongTermEvent[] {
     return this.getAll<EventRow>('SELECT * FROM long_term_events WHERE task_id = ? ORDER BY id DESC LIMIT ?', [
       taskId,
