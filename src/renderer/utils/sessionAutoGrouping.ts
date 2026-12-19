@@ -74,15 +74,21 @@ export const shouldFoldIntoAutonomousTasks = (
 /**
  * FOLLOW-UP MEMBERSHIP: a session belongs in the "Follow-Up Tasks" section
  * when main has persisted followUpState 'pending' on the row (cerebellum
- * turn-end gate, AskUserQuestion bridge, or a manual owner move) OR when the
+ * turn-end gate on human chats, AskUserQuestion bridge, or a manual owner move) OR when the
  * caller reports a live decision owed on it (`decisionPending` — the
  * board-derived waiting_owner verdicts). The live set is what covers existing
  * sessions that predate the persisted column.
  */
 export const isInFollowUpSection = (
-  session: Pick<CoworkSessionSummary, 'followUpState'>,
+  session: Pick<CoworkSessionSummary, 'followUpState' | 'followUpSource' | 'autoOrigin'>,
   decisionPending: boolean,
-): boolean => session.followUpState === 'pending' || decisionPending;
+): boolean => {
+  if (decisionPending) return true;
+  if (session.followUpState !== 'pending') return false;
+  // A classifier hint on a background run is not an explicit request.
+  // Keep manual moves, AskUserQuestion and legacy markers visible.
+  return session.followUpSource !== 'cerebellum' || !shouldFoldIntoAutonomousTasks(session);
+};
 
 /**
  * Three-way split of the local-chats list, in placement precedence order
@@ -132,7 +138,7 @@ export type SessionSidebarSection = 'autonomous' | 'follow-up' | 'normal';
  * target) and what the move handler compares against.
  */
 export const resolveSessionSidebarSection = (
-  session: Pick<CoworkSessionSummary, 'autoOrigin' | 'foldOverride' | 'followUpState'>,
+  session: Pick<CoworkSessionSummary, 'autoOrigin' | 'foldOverride' | 'followUpState' | 'followUpSource'>,
   decisionPending: boolean,
 ): SessionSidebarSection => {
   if (session.foldOverride === 'in') return 'autonomous';
