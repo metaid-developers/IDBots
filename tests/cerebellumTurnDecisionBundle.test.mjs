@@ -447,3 +447,23 @@ test('runCerebellumTurnDecisions: payload accounting counts every decision once'
     selection.memories.length + selection.knowledge.length + 5 + 2);
   assert.ok(stat.totalChars > 0);
 });
+
+test('Studio chapter boundary shadow adds one bounded context and an independent question', () => {
+  const input = {
+    currentUserText: 'Switching to a separate question about dinner ideas',
+    memories: [], knowledge: [], skills: [], services: [], includeGate: true,
+    studioChapterBoundary: {
+      chapterIndex: 4,
+      title: 'Studio context management',
+      recentExchanges: 'Owner: We reviewed compaction behavior.',
+    },
+  };
+  const selection = selectTurnDecisionCandidates(input);
+  const request = buildTurnDecisionRequest({ selection, model: 'jev-latest' });
+  assert.equal(request.questions.studio_chapter_new_topic.type, 'noul');
+  assert.match(request.state.studio_chapter_context, /Studio context management/);
+  const parsed = parseTurnDecisionAnswers({
+    answers: { studio_chapter_new_topic: { noul: 0.93 } },
+  }, selection);
+  assert.equal(parsed.studioChapterBoundaryProbability, 0.93);
+});

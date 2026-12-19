@@ -98,6 +98,12 @@ import {
   selectPendingMobileToolExpansions,
 } from './mobileToolIntent';
 import type { MobileToolExpansion } from '../libs/toolCapabilityRegistry';
+import {
+  buildStudioChapterBoundaryQuestion,
+  formatStudioChapterBoundaryContext,
+  parseStudioChapterBoundaryProbability,
+  type StudioChapterBoundaryContext,
+} from './studioChapterBoundary';
 
 export const CEREBELLUM_TURN_DECISION_TIMEOUT_MS = 8000;
 export const CEREBELLUM_BUNDLE_MAX_MEMORIES = 15;
@@ -129,6 +135,7 @@ export interface CerebellumTurnDecisionSet {
   includeTaskIntent?: boolean;
   /** Optional parameter overrides for the 5-factor Task vs. Dialogue rubric. */
   taskIntentConfig?: Partial<TaskIntentRubricConfig> | null;
+  studioChapterBoundary?: StudioChapterBoundaryContext | null;
   /** Whether to classify Mobile tool-domain expansions in this bundle (Mobile owner chats only). */
   includeMobileToolExpansions?: boolean;
   /** Already-expanded Mobile tool domains (sticky); omitted from new questions. */
@@ -150,6 +157,7 @@ export interface CerebellumTurnDecisionSelection {
   includeEffort: boolean;
   includeTaskIntent?: boolean;
   taskIntentConfig?: Partial<TaskIntentRubricConfig> | null;
+  studioChapterBoundary?: StudioChapterBoundaryContext | null;
   pendingMobileExpansions?: MobileToolExpansion[];
 }
 
@@ -164,6 +172,7 @@ export type CerebellumTurnQuestion =
 export interface CerebellumTurnDecisionRequest {
   state: {
     current_message: string;
+    studio_chapter_context?: string;
     memories?: CerebellumMemoryCandidate[];
     knowledge?: Array<{ id: string; text: string }>;
   };
@@ -181,6 +190,7 @@ export interface CerebellumTurnDecisionResults {
   gateVerdicts: Record<string, boolean> | null;
   effortDistribution?: CerebellumEffortDistribution | null;
   taskIntentAssessment?: TaskIntentAssessment | null;
+  studioChapterBoundaryProbability?: number | null;
   mobileToolExpansions?: MobileToolExpansion[] | null;
 }
 
@@ -305,6 +315,7 @@ export function selectTurnDecisionCandidates(
   const includeGate = decisions.includeGate;
   const includeEffort = decisions.includeEffort === true;
   const includeTaskIntent = decisions.includeTaskIntent === true;
+  const studioChapterBoundary = decisions.studioChapterBoundary ?? null;
   const pendingMobileExpansions = decisions.includeMobileToolExpansions === true
     ? selectPendingMobileToolExpansions(decisions.currentMobileExpansions)
     : [];
@@ -316,6 +327,7 @@ export function selectTurnDecisionCandidates(
     && !includeGate
     && !includeEffort
     && !includeTaskIntent
+    && !studioChapterBoundary
     && pendingMobileExpansions.length === 0
   ) {
     return null;
@@ -329,6 +341,7 @@ export function selectTurnDecisionCandidates(
     includeGate,
     includeEffort,
     ...(includeTaskIntent ? { includeTaskIntent: true } : {}),
+    ...(studioChapterBoundary ? { studioChapterBoundary } : {}),
     ...(decisions.taskIntentConfig ? { taskIntentConfig: decisions.taskIntentConfig } : {}),
     ...(pendingMobileExpansions.length > 0 ? { pendingMobileExpansions } : {}),
   };
@@ -380,6 +393,9 @@ export function buildTurnDecisionRequest(input: {
   return {
     state: {
       current_message: truncateUtf16Prefix(selection.currentUserText, messageCap),
+      ...(selection.studioChapterBoundary
+        ? { studio_chapter_context: formatStudioChapterBoundaryContext(selection.studioChapterBoundary) }
+        : {}),
       ...(selection.memories.length > 0 ? { memories: selection.memories } : {}),
       ...(selection.knowledge.length > 0 ? { knowledge: selection.knowledge } : {}),
     },
@@ -392,6 +408,9 @@ export function buildTurnDecisionRequest(input: {
       ...(selection.includeGate ? buildVolatileGateQuestions() : {}),
       ...(selection.includeEffort ? buildBundledEffortQuestion() : {}),
       ...(selection.includeTaskIntent ? buildBundledTaskIntentQuestions() : {}),
+      ...(selection.studioChapterBoundary
+        ? { studio_chapter_new_topic: buildStudioChapterBoundaryQuestion() }
+        : {}),
       ...(selection.pendingMobileExpansions?.length
         ? buildMobileToolIntentQuestions(selection.pendingMobileExpansions)
         : {}),
@@ -437,6 +456,9 @@ export function parseTurnDecisionAnswers(
       { userText: selection.currentUserText },
       selection.taskIntentConfig,
     );
+  }
+  if (selection.studioChapterBoundary) {
+    baseResults.studioChapterBoundaryProbability = parseStudioChapterBoundaryProbability(payload);
   }
   if (selection.pendingMobileExpansions && selection.pendingMobileExpansions.length > 0) {
     baseResults.mobileToolExpansions = parseMobileToolIntentAnswers(

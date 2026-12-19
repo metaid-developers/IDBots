@@ -16,7 +16,6 @@ import {
   STUDIO_CHAPTER_BUDGET_TOKENS,
   STUDIO_CHAPTER_BUDGET_WINDOW_RATIO,
   STUDIO_CHAPTER_AUTOCLOSE_MIN_INTERVAL_MS,
-  STUDIO_TASK_BOUNDARY_MIN_MESSAGES,
 } from '../src/main/libs/studioChapterTriggers';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,6 +23,7 @@ const readSource = (relative: string): string => readFileSync(join(here, relativ
 const runnerSource = readSource('../src/main/libs/coworkRunner.ts');
 const taskToolsSource = readSource('../src/main/libs/longTermTaskAgentTools.ts');
 const mainSource = readSource('../src/main/main.ts');
+const assistantModeSource = readSource('../src/main/libs/assistantModePrompt.ts');
 
 const baseInput = {
   isStudioOwnerSession: true,
@@ -69,30 +69,14 @@ test('non-studio sessions and rate-limited sessions never auto-close', () => {
   }), 'past the interval the budget fires again');
 });
 
-test('a task boundary wins when the chapter has substance, and falls through when it does not', () => {
-  const both = resolveStudioChapterAutoClose({
+test('task completion alone does not split a Studio conversation', () => {
+  const result = resolveStudioChapterAutoClose({
     ...baseInput,
     pendingTaskBoundary: true,
-    chapterMessageCount: STUDIO_TASK_BOUNDARY_MIN_MESSAGES,
-    usage: { usedTokens: 900_000, contextWindow: 1_048_576, isRealUsage: true },
-  });
-  assert.deepEqual(both, { reason: 'task_boundary' }, 'task boundary outranks budget');
-
-  const thin = resolveStudioChapterAutoClose({
-    ...baseInput,
-    pendingTaskBoundary: true,
-    chapterMessageCount: STUDIO_TASK_BOUNDARY_MIN_MESSAGES - 1,
+    chapterMessageCount: 50,
     usage: { usedTokens: 100_000, contextWindow: 1_048_576, isRealUsage: true },
   });
-  assert.equal(thin, null, 'a thin chapter does not close on the boundary alone');
-
-  const thinButOverBudget = resolveStudioChapterAutoClose({
-    ...baseInput,
-    pendingTaskBoundary: true,
-    chapterMessageCount: 1,
-    usage: { usedTokens: 400_000, contextWindow: 1_048_576, isRealUsage: true },
-  });
-  assert.ok(thinButOverBudget && thinButOverBudget.reason === 'budget', 'an over-budget thin chapter still closes on budget');
+  assert.equal(result, null, 'completed tasks do not imply the conversation context is obsolete');
 });
 
 test('the budget trigger needs REAL usage at or above the threshold', () => {
@@ -117,6 +101,12 @@ test('the budget trigger needs REAL usage at or above the threshold', () => {
     ...baseInput,
     usage: { usedTokens: 900_000, contextWindow: 32_000, isRealUsage: true },
   }), null, 'an un-chapterable window never budget-fires');
+});
+
+test('Studio prompt prioritizes continuous conversation and the live focus after compaction', () => {
+  assert.ok(assistantModeSource.includes('continuing conversation'));
+  assert.ok(assistantModeSource.includes('does not by itself mean the conversation chapter should change'));
+  assert.ok(assistantModeSource.includes('After context compaction, continue naturally from the latest exchange and the chapter handoff'));
 });
 
 test('the runner evaluates at turn end, keeps flags while busy, and rate-limits only real attempts', () => {
@@ -196,10 +186,10 @@ test('pendingKernelCompaction forces a chapter-card sync even inside the cooldow
     lastAutoCloseAt: recentClose,
     pendingKernelCompaction: true,
     pendingTaskBoundary: true,
-    chapterMessageCount: STUDIO_TASK_BOUNDARY_MIN_MESSAGES,
+    chapterMessageCount: 8,
     usage: { usedTokens: 45_000, contextWindow: 1_048_576, isRealUsage: true },
   });
-  assert.deepEqual(syncWithTaskBoundary, { reason: 'task_boundary' });
+  assert.deepEqual(syncWithTaskBoundary, { reason: 'compaction' }, 'kernel compaction sync takes precedence over task completion');
 
   const emptyAfterCompaction = resolveStudioChapterAutoClose({
     ...baseInput,

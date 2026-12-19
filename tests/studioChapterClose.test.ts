@@ -303,6 +303,7 @@ test('formatStudioChaptersPromptBlock and formatStudioChapterRecallBlock surface
   ]);
 
   assert.ok(block.includes('[open_loop] 补齐移动端图标规范'), 'carried open loop is pinned');
+  assert.ok(block.includes('The current owner message and latest exchange define the live focus'), 'old chapter context must not displace the live request');
   assert.ok(block.includes('[open_loop] 等主人拍板主网发布时间'), 'latest open loop is pinned');
   assert.ok(block.includes('Latest closed chapter handoff — #2 "链上合约部署"'), 'latest closed chapter handoff is pinned');
   assert.ok(block.includes('手续费上限设为 2000 sat'), 'latest chapter decisions are injected');

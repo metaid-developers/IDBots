@@ -4341,6 +4341,7 @@ const createCerebellumTurnDecisionCaller = () =>
     knowledge: ReadonlyArray<{ id: string; topic: string; summary: string; kind: string }>;
     includeEffort?: boolean;
     includeTaskIntent?: boolean;
+    studioChapterBoundary?: import('./cerebellum/studioChapterBoundary').StudioChapterBoundaryContext | null;
     includeMobileToolExpansions?: boolean;
     currentMobileExpansions?: readonly MobileToolExpansion[];
   }): Promise<{
@@ -4351,6 +4352,7 @@ const createCerebellumTurnDecisionCaller = () =>
     gateVerdicts: Record<string, boolean> | null;
     effortDistribution?: Record<'off' | 'low' | 'high' | 'max', number> | null;
     taskIntentAssessment?: TaskIntentAssessment | null;
+    studioChapterBoundaryProbability?: number | null;
     mobileToolExpansions?: MobileToolExpansion[] | null;
   } | null> => {
     const context = await resolveCerebellumCallContext();
@@ -4402,6 +4404,7 @@ const createCerebellumTurnDecisionCaller = () =>
         includeGate: true,
         includeEffort: input.includeEffort === true,
         includeTaskIntent: input.includeTaskIntent === true,
+        studioChapterBoundary: input.studioChapterBoundary ?? null,
         includeMobileToolExpansions: input.includeMobileToolExpansions === true,
         currentMobileExpansions: input.currentMobileExpansions,
       },
@@ -4455,6 +4458,7 @@ const createCerebellumTurnDecisionCaller = () =>
       gateVerdicts: outcome.gateVerdicts,
       effortDistribution: outcome.effortDistribution ?? null,
       taskIntentAssessment: outcome.taskIntentAssessment ?? null,
+      studioChapterBoundaryProbability: outcome.studioChapterBoundaryProbability ?? null,
       mobileToolExpansions: outcome.mobileToolExpansions ?? null,
     };
   };
