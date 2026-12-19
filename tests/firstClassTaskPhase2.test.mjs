@@ -260,6 +260,54 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
   }
 });
 
+test('DC-48: accepting a report promotes the final HTML over draft evidence without replacing other files', async () => {
+  const world = await createTestWorld();
+  try {
+    const { taskStore, dir } = world;
+    const tools = makeToolHarness({ store: () => taskStore }, 'studio');
+    const report = path.join(dir, 'DC-48 终稿.html');
+    const draft = path.join(dir, 'draft.html');
+    fs.writeFileSync(report, '<h1>Accepted B</h1>');
+    fs.writeFileSync(draft, '<h1>A or B?</h1>');
+    for (const tool of ['task_subtask_accept', 'longterm_subtask_accept']) {
+      const task = taskStore.createUnifiedTask({
+        title: 'DC-48', goal: 'Publish the consolidated report', subtasks: [{ title: 'Publish' }],
+      }, 'twin').value;
+      const subtaskId = task.subtasks[0].id;
+      if (task.subtasks[0].status === 'pending') taskStore.beginSubtask(subtaskId, 'twin');
+      const evidence = [{ kind: 'file', uri: draft, note: 'Decision options' }];
+      if (tool === 'longterm_subtask_accept') evidence.push({ kind: 'file', uri: report, note: 'Existing link' });
+      assert.ok(taskStore.proposeSubtask(subtaskId, { evidence, summary: 'Ready' }, 'twin').ok);
+      const input = { subtaskId, reportHtmlPath: report, note: 'Approved B' };
+      const worker = makeToolHarness({
+        store: () => taskStore, resolveSessionIdentity: () => ({ isTwin: false, actor: 'worker:15', metabotId: 15 }),
+      }, 'worker');
+      assert.match((await worker.call(tool, { ...input, ownerApprovedInChat: true })).text, /FORBIDDEN/);
+      if (tool === 'task_subtask_accept') {
+        assert.match((await tools.call(tool, input)).text, /OWNER_RULING_REQUIRED/);
+      }
+      for (const reportHtmlPath of ['../result.html', 'https://example.org/file.html', '//server/x.html',
+        path.join(dir, 'absent.html'), path.join(dir, 'not-html.md'), dir]) {
+        const bad = await tools.call(tool, { ...input, reportHtmlPath, ownerApprovedInChat: true });
+        assert.equal(bad.isError, true, reportHtmlPath);
+        assert.equal(taskStore.getTask(task.id).stage, 'active');
+        assert.deepEqual(taskStore.getSubtask(subtaskId).evidence, evidence);
+      }
+      const accepted = await tools.call(tool, { ...input, ownerApprovedInChat: true });
+      assert.equal(accepted.isError, false, accepted.text);
+      const saved = taskStore.getTask(task.id);
+      assert.equal(saved.stage, 'done');
+      const files = saved.subtasks[0].evidence;
+      assert.deepEqual(files.map(file => file.uri), [report, draft]);
+      assert.equal(files[0].acceptedReport, true);
+      if (evidence.length === 2) assert.equal(files[0].note, 'Existing link');
+      assert.deepEqual(files[1], evidence[0]);
+    }
+  } finally {
+    world.dispose();
+  }
+});
+
 test('Phase 2 orchestration guards: blocks cross-session G1 duplicate-subtask lease collision AND prevents Studio second-Worker quick-card hijack', async () => {
   const world = await createTestWorld();
   try {
