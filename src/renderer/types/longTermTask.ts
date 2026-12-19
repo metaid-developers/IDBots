@@ -252,6 +252,8 @@ export interface LongTermParticipant {
 
 /** Board card (summary projection; column/progress/current derived by main). */
 export interface LongTermTaskSummary {
+  /** Read-only desktop signal, independent of the execution state. */
+  blockage?: 'model_quota' | 'supervision_failed';
   id: string;
   title: string;
   goal: string;

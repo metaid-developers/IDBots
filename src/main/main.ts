@@ -674,6 +674,7 @@ import { TwinOrchestrationService } from './services/twinOrchestrationService';
 import { GroupTaskOrchestrationBridge } from './services/groupTaskOrchestrationBridge';
 import { deriveOrchestrationAttention } from './services/orchestrationProgress';
 import { CrossSessionDeliveryStore } from './crossSessionDeliveryStore';
+import { annotateTaskBlockage } from './services/taskBlockage';
 import { LongTermTaskStore } from './longTermTaskStore';
 import { MetaTaskProjectionStore } from './services/metatask/projectionStore';
 import { MetaTaskRefresher } from './services/metatask/refresher';
@@ -20855,7 +20856,9 @@ if (!gotTheLock) {
 
   registerIpcHandler('longtermTask:board', async () => {
     try {
-      return { success: true, board: getLongTermTaskStore().listBoard() };
+      const board = getLongTermTaskStore().listBoard();
+      annotateTaskBlockage(getStore().getDatabase(), board.cards);
+      return { success: true, board };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read the long-term task board' };
     }
@@ -20901,6 +20904,7 @@ if (!gotTheLock) {
     try {
       const detail = getLongTermTaskStore().getTask(input?.taskId);
       if (!detail) return { success: false, error: 'Task not found' };
+      annotateTaskBlockage(getStore().getDatabase(), [detail]);
       return { success: true, detail };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read the task' };

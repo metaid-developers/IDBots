@@ -529,6 +529,14 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
               </p>
             </section>
 
+            {detail.blockage && (
+              <section role="status" className="rounded-lg bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
+                <strong>{i18nService.t('longTermTask.blocked')} · {detail.currentSubtaskTitle}</strong>
+                <p>{i18nService.t(detail.blockage === 'model_quota'
+                  ? 'longTermTask.blockedQuota' : 'longTermTask.blockedSupervisor')}</p>
+              </section>
+            )}
+
             {/* Selected Subtask Deep Canvas Card */}
             {!selectedSubtask ? (
               <div className="rounded-[10px] border border-dashed border-[#d5dde8] bg-white/70 p-8 text-center text-[13px] text-[#64748b] dark:border-[#233349] dark:bg-[#162234]/60 dark:text-[#8fa3bc]">
