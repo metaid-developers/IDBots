@@ -229,6 +229,45 @@ const coworkSessionActivityAtMessageSql = (sessionRef: string): string => `(
           ORDER BY m.created_at DESC
           LIMIT 1
         )`;
+
+/**
+ * Task origin anchors and heartbeat routing must agree on the latest human
+ * turn. Worker dispatches carry only sourceChannel, and a scheduled turn can
+ * carry a submissionId, so check machine provenance before composer fields.
+ * Only unmarked legacy rows need the session and prompt-envelope fallbacks.
+ * Walk the transcript index backwards until a match, even after a long run
+ * of internal messages. Never load the transcript into the main process.
+ */
+const LATEST_HUMAN_MESSAGE_SQL = `
+  SELECT id, created_at
+  FROM (
+    SELECT id, session_id, created_at, sequence, ROWID AS rid, metadata,
+           lower(trim(content, char(9, 10, 13, 32))) AS body
+    FROM cowork_messages WHERE session_id = ? AND type = 'user'
+  ) AS m
+  WHERE CASE
+    WHEN metadata IS NOT NULL AND NOT json_valid(metadata) THEN 0
+    WHEN json_extract(metadata, '$.isDelegationInternal') = 1
+      OR json_extract(metadata, '$.sourceChannel') IN (
+        'orchestrator', 'idbots_cross_session', 'metaweb_group', 'metaweb_private', 'metaweb_order_execution'
+      ) THEN 0
+    WHEN json_extract(metadata, '$.origin') IS NOT NULL
+      THEN json_extract(metadata, '$.origin') IN ('user', 'quick_action')
+    WHEN json_extract(metadata, '$.source') = 'quick_action'
+      OR length(trim(json_extract(metadata, '$.submissionId'))) > 0 THEN 1
+    ELSE body <> ''
+      AND body NOT GLOB '<twin_delegation[ >]*'
+      AND body NOT GLOB '<studio_proactive_briefing[ >]*'
+      AND body NOT GLOB '<studio_back_office_supervision[ >]*'
+      AND body NOT GLOB '<longterm_heartbeat[ >]*'
+      AND instr(body, '<cross_session_message') = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM cowork_sessions s WHERE s.id = m.session_id
+          AND (s.auto_origin IS NOT NULL OR s.session_type IN ('longterm', 'group_task'))
+      )
+  END
+  ORDER BY created_at DESC, sequence DESC, rid DESC LIMIT 1`;
+
 const MEMORY_ROW_SELECT_COLUMNS = `
   id, text, fingerprint, confidence, is_explicit, status,
   created_at, updated_at, last_used_at, scope_kind, scope_key, usage_class, visibility, origin, archived_at, importance, occurred_at
@@ -5782,23 +5821,14 @@ export class CoworkStore implements MemoryBackend {
   /**
    * Engagement signals for one session — the long-term heartbeat's
    * owner-presence / twin-activity probe over the task's related sessions.
-   * "Owner" rows are user-typed messages: heartbeat escalation prompts
-   * (metadata.origin="heartbeat") and bot-to-bot cross-session relays
-   * (metadata.sourceChannel="idbots_cross_session") are both excluded —
-   * neither is the owner talking.
+   * Assistant activity remains independent of who initiated the turn.
    */
   getSessionEngagement(sessionId: string): { lastOwnerMessageAtMs: number | null; lastAssistantMessageAtMs: number | null } {
     const row = this.getOne<{ last_owner: number | null; last_assistant: number | null }>(
       `SELECT
-         MAX(CASE WHEN type = 'user' AND (
-           metadata IS NULL OR (
-             instr(metadata, '"origin":"heartbeat"') = 0
-             AND instr(metadata, '"sourceChannel":"idbots_cross_session"') = 0
-           )
-         ) THEN created_at END) AS last_owner,
-         MAX(CASE WHEN type = 'assistant' THEN created_at END) AS last_assistant
-       FROM cowork_messages WHERE session_id = ?`,
-      [sessionId],
+         (SELECT created_at FROM (${LATEST_HUMAN_MESSAGE_SQL})) AS last_owner,
+         (SELECT MAX(created_at) FROM cowork_messages WHERE session_id = ? AND type = 'assistant') AS last_assistant`,
+      [sessionId, sessionId],
     );
     return {
       lastOwnerMessageAtMs: row?.last_owner != null ? Number(row.last_owner) : null,
@@ -6520,26 +6550,7 @@ export class CoworkStore implements MemoryBackend {
   getLatestHumanMessageId(sessionId: string): string | null {
     const sid = String(sessionId ?? '').trim();
     if (!sid) return null;
-    const rows = this.getAll<{ id: string; content: string; metadata: string | null }>(
-      `SELECT id, content, metadata
-         FROM cowork_messages
-        WHERE session_id = ? AND type = 'user'
-        ORDER BY created_at DESC, sequence DESC, ROWID DESC
-        LIMIT 12`,
-      [sid],
-    );
-    for (const row of rows) {
-      const text = String(row.content ?? '').trim();
-      if (!text) continue;
-      if (
-        /^<(?:studio_proactive_briefing|studio_back_office_supervision|longterm_heartbeat|cross_session_message)\b/i.test(text)
-        || text.includes('<cross_session_message')
-      ) {
-        continue;
-      }
-      return row.id;
-    }
-    return null;
+    return this.getOne<{ id: string }>(LATEST_HUMAN_MESSAGE_SQL, [sid])?.id ?? null;
   }
 
   /**
