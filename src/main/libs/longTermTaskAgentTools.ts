@@ -297,6 +297,29 @@ export function buildLongTermTaskAgentTools(deps: {
     return { actor: 'twin', metabotId: null, isTwin: true, originChannel: null };
   };
 
+  // Studio can commit the owner's verdict before the Twin calls either
+  // acceptance tool. Retries read that verdict without revising it or
+  // triggering unlocks or completion hooks. Keep both tool response shapes.
+  const terminalAcceptance = (
+    args: { subtaskId?: string; note?: string },
+    target: LongTermSubtask | null,
+    taskToolDetail?: LongTermTaskDetail,
+  ) => {
+    if (target?.status !== 'accepted' || !target.acceptedBy || !target.acceptedAt) return null;
+    const task = taskToolDetail ?? store().getTask(target.taskId);
+    if (task?.stage !== 'done') return null;
+    if (!task.acceptanceDelegate) return textResult('Refused (FORBIDDEN): Acceptance is owner-only.', true);
+    if (Object.entries(args).some(([key, value]) =>
+      value !== undefined && !['subtaskId', 'note', 'ownerApprovedInChat'].includes(key))) {
+      return textResult('Refused (TASK_ALREADY_DONE): Additional acceptance data was not recorded. Do not retry closure.', true);
+    }
+    const receipt = { alreadyAccepted: true, taskStage: 'done', noteRecorded: false };
+    const subtask = toAgentSubtaskView(target);
+    return jsonResult(taskToolDetail
+      ? { ...receipt, subtask, unlockedSubtasks: [] }
+      : { ...receipt, ...subtask });
+  };
+
   const resolveOriginAnchors = (explicitSessionId?: string) => {
     const identity = callerIdentity();
     const originSessionId = String(explicitSessionId ?? '').trim() || mountedSessionId || null;
@@ -455,11 +478,25 @@ export function buildLongTermTaskAgentTools(deps: {
     },
     async (args: { taskId?: string; summary?: string; evidence?: unknown[] }) => {
       try {
+        if (!callerIdentity().isTwin) return textResult('Refused (FORBIDDEN): Twin only.', true);
+        const taskId = String(args.taskId ?? '');
         const result = store().completeTask(
-          String(args.taskId ?? ''),
+          taskId,
           'twin',
           { note: String(args.summary ?? ''), evidence: (args.evidence ?? []) as never[] },
         );
+        if (!result.ok && result.code === 'VALIDATION') {
+          const task = store().getTask(taskId);
+          if (task?.stage === 'done') {
+            if (!task.acceptanceDelegate) return textResult('Refused (FORBIDDEN): Task completion is owner-only.', true);
+            // A goal verdict always carries evidence. Never imply that a
+            // second verdict was persisted by a previous owner decision.
+            return textResult(
+              'Refused (TASK_ALREADY_DONE): Task already completed. The new summary and evidence were not recorded. Do not retry closure.',
+              true,
+            );
+          }
+        }
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         try {
           if (mountedSessionId) control.onTaskCompleted?.(mountedSessionId, result.value.id);
@@ -617,7 +654,11 @@ export function buildLongTermTaskAgentTools(deps: {
     { subtaskId: z.string().min(1), note: z.string().optional() },
     async (args: { subtaskId?: string; note?: string }) => {
       try {
-        const result = store().acceptSubtask(String(args.subtaskId ?? ''), 'twin', args.note ?? '');
+        if (!callerIdentity().isTwin) return textResult('Refused (FORBIDDEN): Twin only.', true);
+        const subtaskId = String(args.subtaskId ?? '');
+        const receipt = terminalAcceptance(args, store().getSubtask(subtaskId));
+        if (receipt) return receipt;
+        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '');
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         try {
           const detailAfter = store().getTask(result.value.taskId);
@@ -1102,6 +1143,8 @@ export function buildLongTermTaskAgentTools(deps: {
             true,
           );
         }
+        const receipt = terminalAcceptance(args, target, detailBefore);
+        if (receipt) return receipt;
         const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '');
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         const detailAfter = store().getTask(target.taskId);
