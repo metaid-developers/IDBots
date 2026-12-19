@@ -13580,6 +13580,11 @@ const getMetaTaskWatchService = () => {
 let longTermTaskUpdateSeq = 0;
 /** Long-term board refresh push; the seq is a process-local monotonic counter. */
 const broadcastLongTermTaskUpdate = (taskIds: string[], reason: string): void => {
+  try {
+    twinTodoStore?.reconcileTaskCompletions();
+  } catch (error) {
+    console.warn('[TwinTodo] Task reconciliation failed', error);
+  }
   longTermTaskUpdateSeq += 1;
   const payload = { seq: longTermTaskUpdateSeq, taskIds, reason };
   broadcastToRenderers('longtermTask:update', payload);
