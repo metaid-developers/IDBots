@@ -83,6 +83,9 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     options?: { limit?: number },
   ): StudioUnifiedInboxToolSnapshot;
+  acceptJointDecision?(
+    sid: string, id: string, label: string, note: string,
+  ): { ok: true; item: StudioDecisionQueueItem; acceptedTaskIds: string[] } | { ok: false; error: string };
   resolveDecision(
     sessionId: string,
     queueItemId: string,
@@ -124,6 +127,9 @@ const OPTION_SCHEMA = z.object({
   label: z.string().min(1),
   description: z.string().optional(),
   recommended: z.boolean().optional(),
+  acceptSubtaskIds: z.array(z.string().min(1)).min(2).max(12).optional().describe(
+    'For a single owner sign-off covering multiple reviewed deliveries, list every covered managed subtask ID including the primary one on the acceptance option only. Name each deliverable in the option label. Never include unrelated or unfinished work.',
+  ),
 });
 
 const EVIDENCE_SCHEMA = z.object({
@@ -221,6 +227,8 @@ export function buildStudioChiefOfStaffAgentTools(params: {
           kind: item.kind,
           title: item.title,
           question: item.question,
+          jointOptions: item.options?.filter(o => o.acceptSubtaskIds)
+            .map(({ label, acceptSubtaskIds }) => ({ label, acceptSubtaskIds })),
           recommendation: item.recommendation,
           longtermTaskId: item.longtermTaskId,
           orchestrationTaskId: item.orchestrationTaskId,
@@ -285,9 +293,20 @@ export function buildStudioChiefOfStaffAgentTools(params: {
     'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
     {
       queueItemId: z.string().min(1),
+      acceptedOptionLabel: z.string().min(1).optional().describe(
+        'Only when the owner explicitly accepts a joint delivery option, pass its exact label here. Never use for revision or a partial approval.',
+      ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
     async (args) => {
+      if (args.acceptedOptionLabel) {
+        const joint = control.acceptJointDecision?.(sessionId, args.queueItemId, args.acceptedOptionLabel, args.resolutionNote);
+        if (!joint) return textResult('Joint acceptance unavailable', true);
+        if ('error' in joint) return textResult(joint.error, true);
+        return textResult(JSON.stringify({
+          ok: true, id: joint.item.id, status: joint.item.status, acceptedTaskIds: joint.acceptedTaskIds,
+        }));
+      }
       const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote);
       if ('error' in res) return textResult(`studio_decision_resolve refused: ${res.error}`, true);
       return textResult(JSON.stringify({
