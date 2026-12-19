@@ -1736,7 +1736,11 @@ contextBridge.exposeInMainWorld('electron', {
     requestBindSmsCaptcha: (phone: string) =>
       ipcRenderer.invoke('remoteAccess:requestBindSmsCaptcha', { phone }),
     sendBindSms: (phone: string, captcha: { challengeId: string; captchaAnswer: string } | null) =>
-      ipcRenderer.invoke('remoteAccess:sendBindSms', { phone, ...(captcha ?? {}) }),
+      ipcRenderer.invoke('remoteAccess:sendBindSms', {
+        phone,
+        challengeId: captcha?.challengeId ?? null,
+        captchaAnswer: captcha?.captchaAnswer ?? null,
+      }),
     verifyBindSms: (input: { phone: string; code: string; deviceName?: string }) =>
       ipcRenderer.invoke('remoteAccess:verifyBindSms', input),
     unbind: () => ipcRenderer.invoke('remoteAccess:unbind'),
