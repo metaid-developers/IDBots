@@ -30,8 +30,8 @@ const {
 
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const WALLET_PATH = "m/44'/10001'/0'/0/0";
-const BOT_ADDRESS = '1C24mA4h5W8zG9sN9c8z9B3L7P8fQ6bJ3H';
-const METAID = 'a'.repeat(64);
+const BOT_ADDRESS = '15Lofqw6Kpa6P8WnTYXKvmPyw3UZvvQWrB';
+const METAID = '1dde986762a582142fa908419eed375c76d683c0414ed67bb08cbea8c0fe2b4f';
 const INDEX_TXID = '1'.repeat(64);
 
 function createFakeStore() {
@@ -141,8 +141,11 @@ test('uploadFileToMetaFsMultipart streams multi-part file from disk cleanly', as
       address: BOT_ADDRESS,
       uploaderBaseUrl: 'https://metafs.test',
       fetchImpl,
+      mnemonic: MNEMONIC,
+      walletPath: WALLET_PATH,
     });
     assert.equal(result.storageKey, 'storage/key-1');
+    assert.ok(Number.isFinite(result.completedAt), 'multipart complete timestamp must be recorded');
     assert.deepEqual(uploadedParts, [
       { partNumber: 1, byteLen: 1024 * 1024 },
       { partNumber: 2, byteLen: 512 },

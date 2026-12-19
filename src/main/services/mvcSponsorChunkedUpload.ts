@@ -53,6 +53,7 @@ import type {
   MvcSponsorFeeAssistStage,
 } from './mvcSponsorUpload';
 import { uploadFileToMetaFsMultipart } from './metaFsMultipartUpload';
+import { assertMetaFsStorageKeyFresh } from './metaFsRequestSigning';
 import type { TrafficFallbackPolicy } from './trafficSettings';
 
 const DEFAULT_CHUNKED_RECONCILE_POLL_INTERVAL_MS = 2_000;
@@ -76,6 +77,7 @@ export interface MvcSponsorChunkedUploadInput {
   selfPaidChunkedUpload: (
     feeAssist: MvcSponsorFeeAssistMetadata,
     storageKey?: string,
+    storageKeyCompletedAt?: number,
   ) => Promise<Record<string, unknown>>;
   fallbackPolicy?: TrafficFallbackPolicy;
   baseUrl?: string;
@@ -129,6 +131,7 @@ async function fallbackSelfPaidChunked(input: {
   error: unknown;
   selfPaidChunkedUpload: MvcSponsorChunkedUploadInput['selfPaidChunkedUpload'];
   storageKey?: string;
+  storageKeyCompletedAt?: number;
   fallbackPolicy?: TrafficFallbackPolicy;
   fallbackReason: MvcSponsorFeeAssistReason;
   stage: MvcSponsorFeeAssistStage;
@@ -232,7 +235,11 @@ async function fallbackSelfPaidChunked(input: {
   };
 
   try {
-    return await input.selfPaidChunkedUpload(feeAssist, input.storageKey);
+    return await input.selfPaidChunkedUpload(
+      feeAssist,
+      input.storageKey,
+      input.storageKeyCompletedAt,
+    );
   } catch (error) {
     const rawMessage = getErrorMessage(error, 'unknown error');
     const failedError = error instanceof Error
@@ -340,8 +347,12 @@ export async function uploadMvcSponsorChunkedFile(
     maxSizeBytes: input.maxSizeBytes,
     uploaderBaseUrl: input.uploaderBaseUrl,
     fetchImpl: input.fetchImpl,
+    mnemonic: input.mnemonic,
+    walletPath: input.walletPath,
   });
   const storageKey = multipartResult.storageKey;
+  const storageKeyCompletedAt = multipartResult.completedAt;
+  assertMetaFsStorageKeyFresh(storageKeyCompletedAt);
 
   let challenge: { challengeId: string; message: string; expiresAt?: string; raw: Record<string, unknown> };
   try {
@@ -351,6 +362,7 @@ export async function uploadMvcSponsorChunkedFile(
       error,
       selfPaidChunkedUpload: input.selfPaidChunkedUpload,
       storageKey,
+      storageKeyCompletedAt,
       fallbackPolicy: input.fallbackPolicy,
       fallbackReason: normalizeSponsorReason((error as { reason?: unknown })?.reason, 'service_unavailable'),
       stage: 'challenge',
@@ -382,6 +394,7 @@ export async function uploadMvcSponsorChunkedFile(
       error: { reason: 'insufficient_quota', serviceMessage: 'Sponsor quota insufficient for chunked upload' },
       selfPaidChunkedUpload: input.selfPaidChunkedUpload,
       storageKey,
+      storageKeyCompletedAt,
       fallbackPolicy: input.fallbackPolicy,
       fallbackReason: 'insufficient_quota',
       stage: 'address_info',
@@ -406,6 +419,7 @@ export async function uploadMvcSponsorChunkedFile(
   let commitChunkTxIds: string[] = [];
   let commitRecovered = false;
 
+  assertMetaFsStorageKeyFresh(storageKeyCompletedAt);
   try {
     const res = await sponsorClient.chunkedUploadSponsor({
       address: input.mvcAddress,
@@ -462,6 +476,7 @@ export async function uploadMvcSponsorChunkedFile(
           error: reconciliation.failureReason ? new Error(reconciliation.failureReason) : error,
           selfPaidChunkedUpload: input.selfPaidChunkedUpload,
           storageKey,
+          storageKeyCompletedAt,
           fallbackPolicy: input.fallbackPolicy,
           fallbackReason: 'commit_failed',
           stage: 'commit',
@@ -490,6 +505,7 @@ export async function uploadMvcSponsorChunkedFile(
         error,
         selfPaidChunkedUpload: input.selfPaidChunkedUpload,
         storageKey,
+        storageKeyCompletedAt,
         fallbackPolicy: input.fallbackPolicy,
         fallbackReason: normalizeSponsorReason((error as { reason?: unknown })?.reason, 'commit_failed'),
         stage: 'commit',
