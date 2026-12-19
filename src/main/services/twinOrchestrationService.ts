@@ -1017,6 +1017,10 @@ export class TwinOrchestrationService {
         if (existingAttempt.workerMetabotId !== workerMetabotId) {
           throw new Error('ORCHESTRATION_ATTEMPT_ASSIGNEE_MISMATCH');
         }
+        if ((effectiveOrchTaskId && existingTask.id !== effectiveOrchTaskId)
+          || (effectiveOrchStepId && existingStep.id !== effectiveOrchStepId)) {
+          throw new Error('ORCHESTRATION_IDEMPOTENCY_TARGET_MISMATCH');
+        }
         const previousResult = existingAttempt.result && typeof existingAttempt.result === 'object'
           ? (existingAttempt.result as { replyText?: unknown }).replyText
           : null;
@@ -1071,7 +1075,7 @@ export class TwinOrchestrationService {
               ? detail.subtasks.find((item) => item.id === explicitSubtaskId)
               : detail.subtasks.find((item) => item.id === detail.currentSubtaskId) ?? detail.subtasks[0])
           : null;
-        if ((task || explicitSubtaskId) && !sub) throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+        if (!sub) throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
         if (detail && sub) {
           // Guard 1 (Studio separate-Worker quick card protection): if the Twin
           // accidentally passed a 1-subtask `quick` card onto an unrelated
@@ -1229,13 +1233,25 @@ export class TwinOrchestrationService {
     const courseCorrection = isStudioSession && input.parallelSameWorker !== true && !effectiveOrchTaskId;
     const store = this.deps.orchestrationStore;
     const supersededTaskIds = new Set<string>();
+    const replaces = (attempt: OrchestrationAttempt) =>
+      mode === 'reassign' && attempt.id === step?.activeAttemptId && attempt.stepId === step.id;
     // Resolve all explicit, inherited and session-bound targets before changing
     // the old run. Keep validation, cancellation and the new claim synchronous.
+    if (!longtermContext && step && store.listAttempts(step.id).some(attempt =>
+      ['queued', 'running', 'timed_out'].includes(attempt.status) && !replaces(attempt))) {
+      throw new Error('ORCHESTRATION_STEP_ALREADY_RUNNING: Use a separate step for parallel work or twin_task_reassign to replace the Worker.');
+    }
     if (ltStore && longtermContext) {
       const { taskId, subtaskId } = longtermContext;
       const sub = ltStore.getSubtask(subtaskId);
       if (!sub || sub.taskId !== taskId || sub.status === 'accepted' || sub.status === 'skipped') {
         throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+      }
+      // Accepting or rejecting an outstanding proposal clears its lease. Even
+      // an explicit retry must wait until the owner returns the work.
+      if (sub.status === 'waiting_owner'
+        && ltStore.getLatestSubtaskEventOfKinds(taskId, subtaskId, ['proposed', 'waiting'])?.kind === 'proposed') {
+        throw new Error(`SUBTASK_AWAITING_REVIEW: Subtask ${sub.id} is awaiting owner approval. Wait for a decision before retrying. For parallel work, create a separate subtask with longterm_subtask_add.`);
       }
       const guidance = `Call task_get("${taskId}") to inspect the current work. `
         + 'For parallel work, use longterm_subtask_add to create a separate subtask and pass its longtermSubtaskId. '
@@ -1244,7 +1260,7 @@ export class TwinOrchestrationService {
       // Inspect the live attempts too, including recoverable timeouts.
       const live = store.listLiveAttemptsForLongTermSubtask(taskId, subtaskId);
       for (const attempt of live) {
-        if (mode === 'reassign' && attempt.id === step?.activeAttemptId && attempt.stepId === step.id) continue;
+        if (replaces(attempt)) continue;
         const owner = store.getTaskForStep(attempt.stepId);
         if (courseCorrection && owner?.sourceSessionId === sourceSessionId
           && attempt.workerMetabotId === workerMetabotId && ['planning', 'running'].includes(owner.status)) {
@@ -1298,7 +1314,17 @@ export class TwinOrchestrationService {
     if (mode === 'reassign' && step) {
       const activeAttempt = step.activeAttemptId ? store.getAttempt(step.activeAttemptId) : null;
       if (activeAttempt && ['queued', 'running', 'timed_out'].includes(activeAttempt.status)) {
+        // stopSession emits 'stopped' synchronously, including for a timed-out
+        // turn. Fence the old callbacks before stopping it or moving the lease.
         store.updateAttempt(activeAttempt.id, 'cancelled', { error: 'REASSIGNED_TO_ANOTHER_WORKER' });
+        const sessionId = activeAttempt.workerSessionId?.trim();
+        if (sessionId && (this.deps.coworkRunner.isSessionActive?.(sessionId)
+          || this.deps.coworkStore.getSession?.(sessionId)?.status === 'running')) {
+          this.deps.coworkRunner.stopSession(sessionId, {
+            finalStatus: 'stopped',
+            reason: 'orchestration step reassigned by Twin',
+          });
+        }
         if (longtermContext) ltStore?.releaseSubtaskLease(longtermContext.subtaskId, activeAttempt.id);
       }
       if (step.status !== 'ready' && step.status !== 'waiting_input') {
