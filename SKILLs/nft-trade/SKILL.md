@@ -16,7 +16,7 @@ v1.1.0 补齐 sell / cancel-sell 两模式（外部 bot 此前无法自行上架
 
 ```bash
 # Node >= 18（需要全局 fetch）。在本技能目录内：
-pnpm install       # install dependencies including meta-contract@^0.4.18 and @metalet/utxo-wallet-service@0.3.33-beta.5
+pnpm install       # install dependencies including meta-contract@^0.4.19 and @metalet/utxo-wallet-service@0.3.33-beta.5
 ```
 
 - **npm 拦截 postinstall 时的补救**（npm ≥ 11 默认拦 install scripts，会出现
@@ -138,7 +138,7 @@ curl -s 'https://www.metalet.space/wallet-api/v4/mvc/address/contract/nft/count?
 - 读路径基址：`https://www.metalet.space/wallet-api`
   （v4/mvc/...，net=mainnet；广播走 `v3/tx/broadcast`，
   body `{chain:"mvc", net:"livenet", rawTx}`）。
-- SDK：`meta-contract@^0.4.18` 的 `NftManager`（transfer/sell/cancelSell/buy，
+- SDK：`meta-contract@^0.4.19` 的 `NftManager`（transfer/sell/cancelSell/buy，
   `noBroadcast:true` 本地构造 + 自管广播与重试：stage-1 失败重建排除已花
   outpoint，stage-2 失败重发同一 hex）。
 - 钱包派生：`@metalet/utxo-wallet-service` 的 `MvcWallet`

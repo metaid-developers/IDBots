@@ -94,7 +94,7 @@ minimumReleaseAgeExclude:
   - '@openagentinternet/agent-browser-renderers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
   - '@openagentinternet/agent-browser-ui@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
   - 'cross-spawn@6.0.10 || 7.1.2'
-  - meta-contract@0.4.17 || 0.4.18
+  - meta-contract@0.4.17 || 0.4.18 || 0.4.19
 
 # pnpm 11 hard-errors when a patchedDependencies key stops matching any
 # installed package (ERR_PNPM_UNUSED_PATCH). The previous allow-forms patch
