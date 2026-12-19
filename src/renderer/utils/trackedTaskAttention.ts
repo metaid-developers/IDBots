@@ -33,9 +33,12 @@ export interface TrackedTasksAttentionInput {
   longTermTask: { board: LongTermBoard | null };
 }
 
-/** Cards parked in the owner-decision column. */
+/** A parallel step may need the owner while the pinned step keeps running. */
 export const countLongTermTasksAwaitingOwner = (board: LongTermBoard | null): number =>
-  (board?.cards ?? []).filter((card) => card.column === 'waiting_owner').length;
+  (board?.cards ?? []).filter(card =>
+    card.stage !== 'done' && card.stage !== 'cancelled' &&
+    (card.column === 'waiting_owner' || (card.stage === 'active' && card.counts?.waiting_owner > 0))
+  ).length;
 
 /**
  * The combined "needs the owner" count. Callers memoize on the board identity
