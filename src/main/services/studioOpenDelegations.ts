@@ -7,6 +7,8 @@
  * case where the attempt watchdog timed out but the worker session itself is
  * still running (the worker keeps working after its attempt row went stale).
  */
+import { isWorkerWrappingUp } from './workerWrapUp';
+
 export type StudioOpenDelegationAttempt = {
   id: string;
   stepId: string;
@@ -54,6 +56,7 @@ export type StudioOpenDelegation = {
   workerAvatarRef?: string;
   workerSessionId?: string;
   title: string;
+  workerStatus?: 'wrapping_up' | 'recovering';
   /** Optional stage phase ('worker_running' default; 'back_office_verifying' during Twin supervision). */
   phase?: 'worker_running' | 'back_office_verifying';
   /** Epoch ms; `startedAt` when known, otherwise `queuedAt`. */
@@ -121,6 +124,8 @@ export function listStudioOpenDelegations(
     const startedMs = Date.parse(attempt.startedAt ?? '') || queuedMs;
     entries.push({
       attemptId: attempt.id,
+      ...(status === 'timed_out' ? { workerStatus: 'recovering' as const }
+        : isWorkerWrappingUp(attempt.id) ? { workerStatus: 'wrapping_up' as const } : {}),
       workerMetabotId: attempt.workerMetabotId,
       ...(name ? { workerName: name } : {}),
       ...(avatar ? { workerAvatar: avatar } : {}),

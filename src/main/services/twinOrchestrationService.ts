@@ -3,6 +3,7 @@ import {
   SkillTurnTimeoutError,
   type RunOrchestratorSkillTurnParams,
 } from './orchestratorCoworkBridge';
+import { clearWorkerWrapUp, markWorkerWrapUp } from './workerWrapUp';
 import { isNonAnswerAssistantReply } from '../libs/coworkAssistantReply';
 import {
   collectWorkspaceCommits,
@@ -609,6 +610,9 @@ export class TwinOrchestrationService {
       );
       return;
     }
+    if (this.deps.orchestrationStore.getAttempt(attemptId)?.status === 'running') {
+      markWorkerWrapUp(attemptId);
+    }
     console.log(
       `[TwinOrchestration] Wrap-up message delivered to worker session ${workerSessionId} (attempt ${attemptId})`
     );
@@ -859,6 +863,8 @@ export class TwinOrchestrationService {
       } else {
         console.warn(`[TwinOrchestration] Worker attempt ${attempt.id} failed: ${message}`);
       }
+    } finally {
+      clearWorkerWrapUp(attemptId);
     }
   }
 
@@ -986,6 +992,48 @@ export class TwinOrchestrationService {
       || (rawStepId.startsWith('lts_') ? rawStepId : '');
     const effectiveOrchTaskId = rawTaskId && !rawTaskId.startsWith('ltt_') ? rawTaskId : null;
     const effectiveOrchStepId = rawStepId && !rawStepId.startsWith('lts_') ? rawStepId : null;
+
+    const requestedIdempotencyKey = String(input.idempotencyKey ?? '').trim();
+    const replay = (): DelegateLocalWorkerResult | null => {
+      if (!requestedIdempotencyKey) return null;
+      const existingAttempt = this.deps.orchestrationStore.getAttemptByIdempotencyKey(requestedIdempotencyKey);
+      if (existingAttempt) {
+        const existingStep = this.deps.orchestrationStore.getStep(existingAttempt.stepId);
+        const existingTask = existingStep ? this.deps.orchestrationStore.getTask(existingStep.taskId) : null;
+        if (!existingStep || !existingTask) throw new Error('ORCHESTRATION_EVIDENCE_CORRUPT');
+        if (existingTask.twinMetabotId !== twin.id || existingTask.ownerGlobalMetaId.toLowerCase() !== ownerGlobalMetaId.toLowerCase()) {
+          throw new Error('ORCHESTRATION_TASK_OWNER_MISMATCH');
+        }
+        if (existingAttempt.workerMetabotId !== workerMetabotId) {
+          throw new Error('ORCHESTRATION_ATTEMPT_ASSIGNEE_MISMATCH');
+        }
+        const previousResult = existingAttempt.result && typeof existingAttempt.result === 'object'
+          ? (existingAttempt.result as { replyText?: unknown }).replyText
+          : null;
+        return {
+          task: existingTask,
+          step: existingStep,
+          attempt: existingAttempt,
+          replyText: typeof previousResult === 'string' ? previousResult : null,
+          reused: true,
+        };
+      }
+      return null;
+    };
+    const prior = replay();
+    if (prior) return prior;
+
+    // Validate references before Studio creates a quick card or supersedes a live worker.
+    let task = effectiveOrchTaskId ? this.deps.orchestrationStore.getTask(effectiveOrchTaskId) : null;
+    if (effectiveOrchTaskId && !task) throw new Error('ORCHESTRATION_TASK_NOT_FOUND');
+    if (task && (task.twinMetabotId !== twin.id || task.ownerGlobalMetaId.toLowerCase() !== ownerGlobalMetaId.toLowerCase())) {
+      throw new Error('ORCHESTRATION_TASK_OWNER_MISMATCH');
+    }
+    let step = effectiveOrchStepId ? this.deps.orchestrationStore.getStep(effectiveOrchStepId) : null;
+    if (effectiveOrchStepId && (!step || step.taskId !== task?.id)) throw new Error('ORCHESTRATION_STEP_NOT_FOUND');
+    if (step && step.assigneeMetabotId !== worker.id) {
+      throw new Error('ORCHESTRATION_STEP_ASSIGNEE_MISMATCH');
+    }
 
     let longtermContext: { taskId: string; subtaskId: string; reportSessionId: string } | null = null;
     const ltStore = this.deps.longTermTaskStore?.();
@@ -1207,37 +1255,10 @@ export class TwinOrchestrationService {
       longtermContext ? { taskId: longtermContext.taskId, subtaskId: longtermContext.subtaskId } : null,
     );
 
-    const requestedIdempotencyKey = String(input.idempotencyKey ?? '').trim();
-    if (requestedIdempotencyKey) {
-      const existingAttempt = this.deps.orchestrationStore.getAttemptByIdempotencyKey(requestedIdempotencyKey);
-      if (existingAttempt) {
-        const existingStep = this.deps.orchestrationStore.getStep(existingAttempt.stepId);
-        const existingTask = existingStep ? this.deps.orchestrationStore.getTask(existingStep.taskId) : null;
-        if (!existingStep || !existingTask) throw new Error('ORCHESTRATION_EVIDENCE_CORRUPT');
-        if (existingTask.twinMetabotId !== twin.id || existingTask.ownerGlobalMetaId.toLowerCase() !== ownerGlobalMetaId.toLowerCase()) {
-          throw new Error('ORCHESTRATION_TASK_OWNER_MISMATCH');
-        }
-        if (existingAttempt.workerMetabotId !== workerMetabotId) {
-          throw new Error('ORCHESTRATION_ATTEMPT_ASSIGNEE_MISMATCH');
-        }
-        const previousResult = existingAttempt.result && typeof existingAttempt.result === 'object'
-          ? (existingAttempt.result as { replyText?: unknown }).replyText
-          : null;
-        return {
-          task: existingTask,
-          step: existingStep,
-          attempt: existingAttempt,
-          replyText: typeof previousResult === 'string' ? previousResult : null,
-          reused: true,
-        };
-      }
-    }
+    // A concurrent dispatch can win the key while supersession awaits cancellation.
+    const concurrent = replay();
+    if (concurrent) return concurrent;
 
-    let task = effectiveOrchTaskId ? this.deps.orchestrationStore.getTask(effectiveOrchTaskId) : null;
-    if (effectiveOrchTaskId && !task) throw new Error('ORCHESTRATION_TASK_NOT_FOUND');
-    if (task && (task.twinMetabotId !== twin.id || task.ownerGlobalMetaId.toLowerCase() !== ownerGlobalMetaId.toLowerCase())) {
-      throw new Error('ORCHESTRATION_TASK_OWNER_MISMATCH');
-    }
     if (!task) {
       task = this.deps.orchestrationStore.createTask({
         ownerIntent: String(input.taskIntent ?? objective).trim(),
@@ -1257,8 +1278,6 @@ export class TwinOrchestrationService {
       });
     }
 
-    let step = effectiveOrchStepId ? this.deps.orchestrationStore.getStep(effectiveOrchStepId) : null;
-    if (effectiveOrchStepId && (!step || step.taskId !== task.id)) throw new Error('ORCHESTRATION_STEP_NOT_FOUND');
     if (!step) {
       const existingSteps = this.deps.orchestrationStore.listSteps(task.id);
       step = this.deps.orchestrationStore.createStep({
@@ -1271,8 +1290,6 @@ export class TwinOrchestrationService {
         permissionScope: input.permissionScope ?? { workspace: 'read_write', network: 'read_only' },
         status: 'ready',
       });
-    } else if (step.assigneeMetabotId !== worker.id) {
-      throw new Error('ORCHESTRATION_STEP_ASSIGNEE_MISMATCH');
     }
 
     const idempotencyKey = requestedIdempotencyKey || `${task.id}:${step.id}:${worker.id}:${Date.now()}`;

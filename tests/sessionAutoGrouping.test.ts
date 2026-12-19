@@ -516,3 +516,16 @@ test('follow-up pending sessions light the unread dot even for heartbeat turns',
   assert.equal((slice.match(/!isHeartbeatOrigin\((?:message\.metadata|metadata)\) \|\| isSessionFollowUpPending\(state, sessionId\)/g) ?? []).length, 2,
     'both addMessage and updateMessageContent apply the carve-out');
 });
+
+test('automatic hints stay with their runs while explicit requests and live decisions surface', () => {
+  for (const origin of ['schedule','orchestration','longterm'] as const) {
+    const hint = { ...mkSession('run', origin, undefined, 'pending'), followUpSource: 'cerebellum' as const };
+    assert.deepEqual(splitSessionsWithFollowUp([hint]).autoSessions, [hint]);
+    assert.equal(resolveSessionSidebarSection(hint, false), 'autonomous');
+    assert.equal(resolveSessionSidebarSection(hint, true), 'follow-up');
+    for (const followUpSource of ['ask_user','manual',undefined] as const) {
+      assert.equal(resolveSessionSidebarSection({ ...hint, followUpSource }, false), 'follow-up');
+    }
+    assert.equal(resolveSessionSidebarSection({ ...hint, autoOrigin: null }, false), 'follow-up');
+  }
+});

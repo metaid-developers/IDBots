@@ -145,6 +145,8 @@ test('wiring: delegateLocalWorker hands wrapUpSignal to the worker turn and the 
   };
   const crossService = new CoworkCrossSessionService(crossStore);
 
+  const { isWorkerWrappingUp } = require('../dist-electron/main/services/workerWrapUp.js');
+  let markedWhileRunning = false;
   let capturedParams = null;
   const service = new TwinOrchestrationService({
     orchestrationStore,
@@ -157,6 +159,9 @@ test('wiring: delegateLocalWorker hands wrapUpSignal to the worker turn and the 
     runWorkerTurn: async (params) => {
       capturedParams = params;
       await params.onSessionCreated('worker-session-2');
+      const [attempt] = orchestrationStore.listAttemptsForSourceSessions(['twin-session']);
+      await params.wrapUpSignal.injectMessage('ACTIVE WRAP-UP');
+      markedWhileRunning = isWorkerWrappingUp(attempt.id);
       return 'WRAP_UP: handoff for the wiring test.';
     },
   });
@@ -179,6 +184,8 @@ test('wiring: delegateLocalWorker hands wrapUpSignal to the worker turn and the 
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(attempt?.status, 'completed', 'worker attempt must complete');
+    assert.equal(markedWhileRunning, true);
+    assert.equal(isWorkerWrappingUp(result.attempt.id), false, 'completion clears the signal');
     assert.equal(attempt?.result?.replyText, 'WRAP_UP: handoff for the wiring test.');
 
     // The delegation opts in with the pinned twin values.
@@ -191,6 +198,7 @@ test('wiring: delegateLocalWorker hands wrapUpSignal to the worker turn and the 
     // The injector resolves the worker session at call time and delivers with
     // Twin-session attribution ("哪里发起哪里结束").
     await capturedParams.wrapUpSignal.injectMessage('WRAP-UP CONTRACT PROBE');
+    assert.equal(isWorkerWrappingUp(result.attempt.id), false, 'late injection cannot revive the signal');
     const probe = inserted.find((entry) => entry.message.content.includes('WRAP-UP CONTRACT PROBE'));
     assert.ok(probe, 'the wrap-up message must land in the worker session');
     assert.equal(probe.targetSessionId, 'worker-session-2');

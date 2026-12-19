@@ -782,3 +782,23 @@ test('listTasksResolvedSince: terminal tasks after the watermark, newest first; 
     // ignore Windows EPERM cleanup
   }
 });
+
+test('event pages reach beyond detail history and stay task-scoped under concurrent appends', async () => {
+  const { store } = await openStore();
+  const id = await createActive(store);
+  const other = await createActive(store);
+  for (let i = 0; i < 211; i++) store.addNote(id, null, 'Note ' + i, 'owner');
+  store.addNote(other, null, 'Other task', 'owner');
+  const expected = store.listEvents(id, 500);
+  assert.ok(expected.length > 200);
+  let page = store.eventPage(id);
+  assert.equal(page.events.length, 40);
+  const events = [...page.events];
+  store.addNote(id, null, 'New arrival', 'owner');
+  while (page.hasMore) {
+    page = store.eventPage(id, events.at(-1).id);
+    events.push(...page.events);
+  }
+  assert.deepEqual(events, expected);
+  assert.throws(() => store.eventPage(id, -1), /cursor/);
+});

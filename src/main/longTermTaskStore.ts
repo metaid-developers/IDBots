@@ -1047,9 +1047,9 @@ export class LongTermTaskStore {
     const parentRow = task.parentTaskId
       ? this.getOne<{ id: string; title: string }>('SELECT id, title FROM long_term_tasks WHERE id = ?', [task.parentTaskId])
       : null;
-    const decisionSessionIds = subtasks
-      .filter((sub) => sub.status === 'waiting_owner' && sub.sessionId)
-      .map((sub) => sub.sessionId as string);
+    const decisionSessionIds = task.stage === 'done' || task.stage === 'cancelled' ? [] :
+      [...new Set(subtasks.flatMap(sub =>
+        sub.status === 'waiting_owner' && sub.sessionId ? [sub.sessionId] : []))];
     const { sessionCount, primarySessionId } = this.summarizeTaskSessions(taskRow, subtasks, current, decisionSessionIds);
     return {
       id: task.id,
@@ -1876,6 +1876,19 @@ export class LongTermTaskStore {
     return { generatedAtMs: Date.now(), columns, cards };
   }
 
+  // Stable cursor even if a worker appends new events between page requests.
+  eventPage(taskId: string, beforeId?: number): { events: LongTermEvent[]; hasMore: boolean } {
+    if (beforeId !== undefined && (!Number.isSafeInteger(beforeId) || beforeId < 1)) {
+      throw new Error('Invalid task event cursor');
+    }
+    const page = this.getAll<EventRow>(
+      'SELECT * FROM long_term_events WHERE task_id = ?' +
+        (beforeId === undefined ? '' : ' AND id < ?') + ' ORDER BY id DESC LIMIT 41',
+      beforeId === undefined ? [taskId] : [taskId, beforeId],
+    );
+    return { events: page.slice(0, 40).map(row => this.mapEvent(row)), hasMore: page.length > 40 };
+  }
+
   listEvents(taskId: string, limit = 200): LongTermEvent[] {
     return this.getAll<EventRow>('SELECT * FROM long_term_events WHERE task_id = ? ORDER BY id DESC LIMIT ?', [
       taskId,
@@ -2421,6 +2434,18 @@ export class LongTermTaskStore {
       : { ok: false, code: 'NOT_FOUND', error: 'session link failed' };
   }
 
+  // A dedicated supervision session exists before the first subtask binding.
+  // Only the task-scoped mapping establishes ownership, never a title or Studio scope.
+  private supervisedTaskId(sessionId: string): string | null {
+    if (!this.getOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv'")) return null;
+    const prefix = 'studio_supervision_session:ltt:';
+    const match = this.getOne<{ key: string }>(
+      "SELECT key FROM kv WHERE key GLOB 'studio_supervision_session:ltt:*' AND value = ? LIMIT 1",
+      [JSON.stringify(sessionId)],
+    );
+    return match?.key.slice(prefix.length) || null;
+  }
+
   listSessionLinks(taskId: string): TaskSessionLink[] {
     return this.getAll<SessionLinkRow>(
       'SELECT * FROM task_session_links WHERE task_id = ? ORDER BY updated_at DESC',
@@ -2436,6 +2461,8 @@ export class LongTermTaskStore {
     const sid = asText(sessionId).trim();
     if (!sid) return [];
     const matchedIds = new Set<string>();
+    const supervisorTask = this.supervisedTaskId(sid);
+    if (supervisorTask) matchedIds.add(supervisorTask);
     for (const r of this.getAll<{ task_id: string }>('SELECT task_id FROM task_session_links WHERE session_id = ?', [sid])) {
       if (r.task_id) matchedIds.add(r.task_id);
     }
@@ -3109,7 +3136,13 @@ export class LongTermTaskStore {
       'SELECT * FROM long_term_subtasks WHERE instr(session_history_json, ?) > 0 ORDER BY updated_at DESC',
       [trimmed],
     ).find((row) => parseJsonArray<string>(row.session_history_json).includes(trimmed));
-    if (!historyRow) return null;
+    if (!historyRow) {
+      const id = this.supervisedTaskId(trimmed);
+      const task = id ? this.getTaskRow(id) : null;
+      if (!task) return null;
+      const subtasks = this.listSubtaskRows(task.id).map(row => this.mapSubtask(row));
+      return { task: this.toSummary(task, subtasks), subtask: null };
+    }
     const historyTaskRow = this.getTaskRow(historyRow.task_id);
     if (!historyTaskRow) return null;
     const historySubtasks = this.listSubtaskRows(historyTaskRow.id).map((row) => this.mapSubtask(row));

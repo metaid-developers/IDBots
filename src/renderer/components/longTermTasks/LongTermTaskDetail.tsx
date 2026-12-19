@@ -25,6 +25,8 @@ import {
   type LongTermSubtaskStatus,
 } from '../../types/longTermTask';
 import { formatRelativeTime } from './LongTermTaskCard';
+import { visibleTaskEvents } from '../../utils/taskEventHistory';
+import { taskHtmlOpenHandler } from './taskHtmlPreview';
 import CopyIdChip from './CopyIdChip';
 import LocalFileLink from '../ui/LocalFileLink';
 import NftAvatarFrame from '../metabots/NftAvatarFrame';
@@ -56,11 +58,59 @@ const SUBTASK_GLYPH: Record<LongTermSubtaskStatus, string> = {
   skipped: '—',
 };
 
+// Keep the live feed separate from the paged audit trail so polling cannot
+// shift the page while the owner is reading older events.
+function TaskHistory({ taskId, participants }: {
+  taskId: string;
+  participants: import('../../types/longTermTask').LongTermParticipant[];
+}) {
+  const [cursors, setCursors] = useState<number[]>([]);
+  const [page, setPage] = useState<Awaited<ReturnType<typeof window.electron.longtermTask.eventPage>>>();
+  const [retry, setRetry] = useState(0);
+  const beforeId = cursors[cursors.length - 1];
+  useEffect(() => {
+    let active = true;
+    setPage(undefined);
+    window.electron.longtermTask.eventPage({ taskId, beforeId })
+      .then(result => { if (active) setPage(result); })
+      .catch(() => { if (active) setPage({ success: false }); });
+    return () => { active = false; };
+  }, [taskId, beforeId, retry]);
+
+  if (!page) return <p role="status">{i18nService.t('loading')}</p>;
+  if (!page.success) return <button type="button" onClick={() => setRetry(n => n + 1)}>{i18nService.t('retry')}</button>;
+  return (
+    <div className="text-xs">
+      <div className="mb-3 flex items-center justify-between text-sky-600 dark:text-sky-400">
+        <button type="button" className="disabled:opacity-40" disabled={!cursors.length}
+          onClick={() => setCursors(ids => ids.slice(0, -1))}>{i18nService.t('longTermTask.history.newer')}</button>
+        <span>{cursors.length + 1}</span>
+        <button type="button" className="disabled:opacity-40" disabled={!page.hasMore}
+          onClick={() => setCursors(ids => [...ids, page.events[page.events.length - 1].id])}>
+          {i18nService.t('longTermTask.history.older')}
+        </button>
+      </div>
+      <ol className="space-y-3">
+        {page.events.map(event => (
+          <li key={event.id}>
+            <time className="block text-[11px] opacity-70" dateTime={event.createdAt}>
+              {new Date(event.createdAt).toLocaleString()}
+            </time>
+            <strong>{formatActorLabel(event.actor, participants)} · {formatEventKindBadge(event.kind).label}</strong>
+            <p className="whitespace-pre-wrap break-words">{event.detail}</p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
   const dispatch = useDispatch();
   const detail = useSelector((state: RootState) => state.longTermTask.details[taskId]);
   const boardCards = useSelector((state: RootState) => state.longTermTask.board?.cards ?? []);
 
+  const [browseHistory, setBrowseHistory] = useState(false);
   const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectText, setRejectText] = useState('');
@@ -70,6 +120,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
+    setBrowseHistory(false);
     setSelectedSubtaskId(null);
     setRejectingId(null);
     setSkippingId(null);
@@ -516,6 +567,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     ) : (
                       <LocalFileLink
                         filePath={detail.planArtifactUri}
+                        onOpen={taskHtmlOpenHandler(detail.planArtifactUri)}
                         className="inline-flex items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
                       >
                         <span>{detail.planArtifactUri.split('/').pop() || detail.planArtifactUri}</span>
@@ -528,6 +580,14 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                 {detail.goal || detail.title}
               </p>
             </section>
+
+            {detail.blockage && (
+              <section role="status" className="rounded-lg bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
+                <strong>{i18nService.t('longTermTask.blocked')} · {detail.currentSubtaskTitle}</strong>
+                <p>{i18nService.t(detail.blockage === 'model_quota'
+                  ? 'longTermTask.blockedQuota' : 'longTermTask.blockedSupervisor')}</p>
+              </section>
+            )}
 
             {/* Selected Subtask Deep Canvas Card */}
             {!selectedSubtask ? (
@@ -670,6 +730,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                               {art.kind === 'dir' || art.kind === 'file' ? (
                                 <LocalFileLink
                                   filePath={art.uri}
+                                  onOpen={taskHtmlOpenHandler(art.uri, art.kind === 'dir')}
                                   isDirectory={art.kind === 'dir'}
                                   className="inline-flex items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
                                 >
@@ -761,6 +822,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                                 {isLocal ? (
                                   <LocalFileLink
                                     filePath={item.uri}
+                                    onOpen={taskHtmlOpenHandler(item.uri, item.kind === 'dir')}
                                     isDirectory={item.kind === 'dir'}
                                     className="inline-flex items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
                                   >
@@ -1092,13 +1154,21 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
               <h3 className="mb-2 text-[11.5px] font-semibold text-[#475569] dark:text-[#9cb0c9]">
                 {i18nService.t('longTermTask.detail.liveActivity')}
               </h3>
-              {detail.events.length === 0 ? (
+              {detail.events.length > 40 && (
+                <button type="button" className="mb-2 text-xs text-sky-600 dark:text-sky-400"
+                  onClick={() => setBrowseHistory(value => !value)}>
+                  {i18nService.t(browseHistory ? 'longTermTask.history.live' : 'longTermTask.history.all')}
+                </button>
+              )}
+              {browseHistory && detail.events.length > 40 ? (
+                <TaskHistory key={taskId} taskId={taskId} participants={detail.participants} />
+              ) : detail.events.length === 0 ? (
                 <div className="text-[11.5px] text-[#94a3b8] dark:text-[#6f849f]">
                   {i18nService.t('longTermTask.detail.eventsEmpty')}
                 </div>
               ) : (
                 <ol className="space-y-2.5 border-l border-[#e2e8f0] pl-3 dark:border-[#223248]">
-                  {detail.events.slice(0, 40).map((ev) => {
+                  {visibleTaskEvents(detail.events).slice(0, 40).map((ev) => {
                     const badge = formatEventKindBadge(ev.kind);
                     const actorName = formatActorLabel(ev.actor, detail.participants);
                     return (

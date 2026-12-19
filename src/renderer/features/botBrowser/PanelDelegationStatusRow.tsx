@@ -6,6 +6,7 @@ import NftAvatarFrame from '../../components/metabots/NftAvatarFrame';
 import { parseNftAvatarReference } from '../../components/metabots/nftAvatarPresentation.js';
 import {
   buildPanelDelegationStatusCopy,
+  formatPanelDelegationElapsed,
   type PanelOpenDelegation,
 } from './panelDelegationStatus';
 
@@ -50,13 +51,13 @@ export const PanelDelegationStatusRow: React.FC<{
 
   const body = (
     <>
-      <div className="assistant-activity-avatar-ring relative h-8 w-8 shrink-0">
+      <span className="assistant-activity-avatar-ring relative h-8 w-8 shrink-0">
         <NftAvatarFrame
           avatar={avatarSrc}
           frameClassName="h-8 w-8 rounded-full"
           fallback={<img src={fallbackImgSrc} alt="" className="h-8 w-8 rounded-full object-cover" />}
         />
-      </div>
+      </span>
       <span className="min-w-0">
         <span className="assistant-status-shimmer dark:text-claude-darkText text-claude-text block truncate text-sm">
           {copy.line1}
@@ -69,6 +70,29 @@ export const PanelDelegationStatusRow: React.FC<{
   );
 
   const rowClassName = `flex items-start gap-2.5 pt-2 pb-1 ${clickable ? 'w-full cursor-pointer rounded-lg text-left hover:bg-claude-surfaceHover/60 dark:hover:bg-claude-darkSurfaceHover/60' : ''}`;
+  if (delegations.length > 1) {
+    const language = i18nService.getLanguage();
+    const zh = language === 'zh';
+    return (
+      <details className="min-w-0" data-activity="delegation-waiting">
+        <summary className="flex cursor-pointer items-center gap-2 rounded-lg hover:bg-claude-surfaceHover/60 dark:hover:bg-claude-darkSurfaceHover/60">
+          <span className="flex min-w-0 flex-1 items-start gap-2.5 py-2">{body}</span>
+          <span className="shrink-0 text-xs opacity-70">{zh ? '分工' : 'Details'} ⌄</span>
+        </summary>
+        <ul className="max-h-44 space-y-2 overflow-y-auto pb-2 pl-10 text-xs">
+          {delegations.map(item => (
+            <li key={item.attemptId}>
+              <strong>{item.workerName || 'Bot #' + item.workerMetabotId}</strong>
+              {' · '}{item.phase === 'back_office_verifying'
+                ? (zh ? '核验中' : 'In review') : (zh ? '执行中' : 'Working')}
+              {' · '}{formatPanelDelegationElapsed(now - item.startedAt, language)}
+              <p className="break-words opacity-75">{item.title}</p>
+            </li>
+          ))}
+        </ul>
+      </details>
+    );
+  }
   if (clickable && workerSessionId && onOpenWorkerSession) {
     return (
       <button

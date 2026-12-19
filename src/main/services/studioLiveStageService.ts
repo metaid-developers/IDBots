@@ -1077,7 +1077,9 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       };
     }
     const phase = first.phase === 'back_office_verifying' ? 'back_office_verifying' : 'worker_running';
-    const signature = JSON.stringify([delegations.length, first.workerName ?? '', workerAvatar ?? '', first.title ?? '', startedAt, phase]);
+    const delayed = delegations.find(item => item.workerStatus === 'recovering')
+      ?? delegations.find(item => item.workerStatus === 'wrapping_up');
+    const signature = JSON.stringify([delayed?.workerStatus, delayed?.workerName, delegations.length, first.workerName ?? '', workerAvatar ?? '', first.title ?? '', startedAt, phase]);
     if (run.state.family === 'waiting' && run.waitingSignature === signature) return;
     run.waitingSignature = signature;
     // The delegation clock starts at the earliest worker start, not at the
@@ -1088,6 +1090,8 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       workerAvatar,
       title: first.title,
       total: delegations.length,
+      workerStatus: delayed?.workerStatus,
+      delayedWorker: delayed?.workerName,
       phase,
       startedAt,
       nowMs: now(),

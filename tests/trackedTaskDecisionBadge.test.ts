@@ -165,3 +165,12 @@ test('the wait-note panel renders the brief as multiple lines', () => {
   const detail = readSource('src/renderer/components/longTermTasks/LongTermTaskDetail.tsx');
   assert.match(detail, /whitespace-pre-line[\s\S]{0,400}waitingOn/);
 });
+
+test('parallel owner waits count once per task and disappear on resolution or closure', () => {
+  const active = card('parallel', 'in_progress');
+  active.counts.waiting_owner = 2;
+  const board = { cards: [active, { ...active, id:'closed', stage:'done', column:'done' }] } as LongTermBoard;
+  assert.equal(countLongTermTasksAwaitingOwner(board), 1);
+  active.counts.waiting_owner = 0;
+  assert.equal(countLongTermTasksAwaitingOwner(board), 0);
+});
