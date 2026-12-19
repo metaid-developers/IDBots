@@ -1020,13 +1020,13 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     deliverPatch(run);
   }
 
-  function openDelegationsFor(run: LiveStageRun): StudioOpenDelegation[] {
+  function openDelegationsFor(run: LiveStageRun): StudioOpenDelegation[] | null {
     if (!deps.listOpenDelegations) return [];
     try {
       return deps.listOpenDelegations(run.state.sessionId) ?? [];
     } catch (error) {
       console.warn(`[StudioLiveStage] delegation lookup failed for ${run.state.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-      return [];
+      return null; // A failed lookup cannot confirm that a wait has ended.
     }
   }
 
@@ -1113,21 +1113,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
         clearDelegationTimer(run);
         return;
       }
-      const delegations = openDelegationsFor(run);
-      if (delegations.length === 0) {
-        clearDelegationWait(run);
-        if (!run.errored) {
-          const nextState = completeLiveStage(run.state, now());
-          if (nextState !== run.state) {
-            commitRunState(run, nextState);
-            run.directorGeneration += 1;
-            schedulePatch(run);
-          }
-        }
-        return;
-      }
-      applyDelegationWait(run, delegations);
-      schedulePatch(run);
+      if (refreshRunHud(run)) schedulePatch(run);
     }, recheckMs);
     run.delegationTimer.unref?.();
   }
@@ -1354,7 +1340,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     const nowMs = now();
     const saved = loadPersistedSessionStageState(sessionId);
     const persistedReportUri = showcaseReportUriFromSession(session, saved);
-    const delegations = openDelegationsFor(run);
+    const delegations = openDelegationsFor(run) ?? [];
 
     if (persistedReportUri) {
       run.state = { ...run.state, reportUri: persistedReportUri };
@@ -1514,6 +1500,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     if (deps.isSessionClaimed?.(sessionId)) return;
     const existing = runs.get(sessionId);
     if (existing) {
+      if (existing.finished && hasBackgroundWork(existing)) refreshRunHud(existing);
       existing.deliveredRevision = -1;
       projectStage(existing);
       return;
@@ -1660,7 +1647,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       if (run.lastWorker) {
         effectiveWorker = run.lastWorker;
       } else if (toolName === 'twin_task_status' || toolName === 'twin_task_accept' || toolName === 'longterm_subtask_wait') {
-        const openFirst = openDelegationsFor(run)[0];
+        const openFirst = openDelegationsFor(run)?.[0];
         if (openFirst) {
           const openAvatar = stageAvatarFor(
             run,
@@ -1749,10 +1736,10 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     run.finished = true;
     cancelDirector(run);
     clearDelegationWait(run);
-    // Freeze the resting screen: no periodic rail refresh, no HUD churn, no
-    // re-delivery of this scene onto the shared per-Bot page after this.
+    // Stop the periodic chat refresh. Delegated work can still update the
+    // visible HUD from ledger changes and the existing delegation recheck.
     syncCompanionsTimer(run);
-    const delegations = openDelegationsFor(run);
+    const delegations = openDelegationsFor(run) ?? [];
     if (!run.errored && delegations.length > 0) {
       // The twin's turn ended but delegated workers are still running: the
       // stage waits on them honestly instead of claiming completion.
@@ -2069,6 +2056,42 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     }
   }
 
+  function hasBackgroundWork(run: LiveStageRun): boolean {
+    return !run.errored && (run.awaitingDelegation || run.state.taskHud?.hasSessionTasks === true);
+  }
+
+  function refreshRunHud(run: LiveStageRun): boolean {
+    // Reconcile the waiting scene with the same source on both board updates
+    // and periodic checks. A changed scene already refreshes the HUD on commit.
+    if (run.awaitingDelegation) {
+      const delegations = openDelegationsFor(run);
+      if (delegations?.length === 0) {
+        clearDelegationWait(run);
+        if (run.state.family === 'waiting') {
+          commitRunState(run, completeLiveStage(run.state, now()));
+          run.directorGeneration += 1;
+          return true;
+        }
+      } else if (delegations && run.state.family === 'waiting') {
+        const previous = run.state;
+        applyDelegationWait(run, delegations);
+        if (run.state !== previous) return true;
+      }
+      // The wait headline may be unchanged even as dispatch becomes work.
+      if (revealedSessionId && revealedSessionId !== run.state.sessionId) return false;
+    }
+    run.companionsCache = null;
+    const refreshed = enrichChiefOfStaffState(run, run.state);
+    const signature = companionsSignatureFor(refreshed);
+    const changed = signature !== run.companionsSignature;
+    if (changed) {
+      run.companionsSignature = signature;
+      run.state = { ...refreshed, revision: run.state.revision + 1 };
+    }
+    syncCompanionsTimer(run);
+    return changed;
+  }
+
   function refreshChiefOfStaffHud(targetSessionId?: string): void {
     currentSettings = deps.getSettings();
     if (!currentSettings.enabled) return;
@@ -2077,27 +2100,10 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       : [...runs.values()];
     for (const run of targets) {
       if (!run.state.enabled) continue;
-      // A finished run's resting screen belongs to a past turn: refreshing it
-      // only churns revisions and re-delivers a stale scene onto the shared
-      // per-Bot page, overwriting the session the owner is looking at
-      // (2026-11-20 cross-session bleed). Its HUD refreshes when the next
-      // turn revives the run; showSession re-delivers the frozen state.
-      if (run.finished) continue;
-      // Explicit refreshes (10s timer, chat persistence) bypass the 2.5s
-      // lister cache and refill it with fresh rows.
-      run.companionsCache = null;
-      const refreshed = enrichChiefOfStaffState(run, run.state);
-      const signature = companionsSignatureFor(refreshed);
-      // Patch only when the companion/HUD block actually changed — chat
-      // polling must not churn stage revisions for a static rail.
-      if (signature === run.companionsSignature) {
-        syncCompanionsTimer(run);
-        continue;
-      }
-      run.companionsSignature = signature;
-      run.state = { ...refreshed, revision: run.state.revision + 1 };
-      syncCompanionsTimer(run);
-      schedulePatch(run);
+      // A completed chat turn may still own work in the background. Only its
+      // revealed session may refresh the shared page; hidden runs catch up on reveal.
+      if (run.finished && (revealedSessionId !== run.state.sessionId || !hasBackgroundWork(run))) continue;
+      if (refreshRunHud(run)) schedulePatch(run);
     }
   }
 

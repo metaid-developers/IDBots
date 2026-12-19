@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = Module.createRequire(import.meta.url);
+const { buildStudioLiveTaskHud } = require('../dist-electron/main/services/studioLiveStageModel.js');
 const { createStudioLiveStageService } = require('../dist-electron/main/services/studioLiveStageService.js');
 const { readStudioLiveStageSettings, writeStudioLiveStageSettings, STUDIO_LIVE_STAGE_KEY, STUDIO_LIVE_STAGE_DIRECTOR_KEY } = require('../dist-electron/main/services/studioLiveStageSettings.js');
 
@@ -789,4 +790,132 @@ test('background session patches hold while another session is revealed and deli
   await Promise.all([runA.queue, runB.queue]);
   assert.ok(patches.slice(afterReveal).some((p) => p.state.sessionId === 'b'), 'reveal delivers the held background state');
   assert.ok(patches.slice(afterReveal).every((p) => ['a', 'b'].includes(p.state.sessionId)), 'only revealed sessions ever deliver');
+});
+
+function taskProgress(accepted, owned = true) {
+  return buildStudioLiveTaskHud({
+    cards: [{
+      id: 'task', title: 'Review the handoff', stage: 'active', managedState: 'in_progress',
+      progress: { accepted, total: 8 },
+    }],
+    sessionOwnedTaskIds: new Set(owned ? ['task'] : []),
+    rawQueuedDecisions: 0,
+    studioBusy: false,
+  });
+}
+
+test('the ledger keeps a delegated HUD live after the Studio turn ends, including a failed Director turn', async (t) => {
+  const SQL = await require('sql.js')();
+  const db = new SQL.Database();
+  t.after(() => db.close());
+  const { LongTermTaskStore } = require('../dist-electron/main/longTermTaskStore.js');
+  const store = new LongTermTaskStore(db, () => {});
+  const task = store.createTask({
+    title: 'Handoff', goal: 'Review two revisions',
+    subtasks: Array.from({ length: 8 }, (_, i) => ({ title: 'Step ' + i, acceptanceCriteria: ['reviewed'] })),
+  }, 'owner').value;
+  const { subtasks } = store.activateTask(task.id, 'owner').value;
+  const accept = ({ id }) => {
+    assert.ok(store.beginSubtask(id, 'twin').ok);
+    assert.ok(store.acceptSubtask(id, 'twin', 'reviewed').ok);
+  };
+  subtasks.slice(0, 5).forEach(accept);
+  let open = [{ attemptId: 'a', workerMetabotId: 2, workerName: 'Worker', startedAt: 1 }];
+  const { service, patches } = fixture(t, true, 7, async () => {
+    throw new Error('Director returned an empty scene');
+  }, {
+    listOpenDelegations: () => open,
+    listCollaboratingWorkers: () => open.map(item => ({ id: item.attemptId, name: item.workerName, direction: 'dispatch' })),
+    getLiveTaskHud: () => buildStudioLiveTaskHud({
+      cards: store.listBoard().cards, sessionOwnedTaskIds: new Set([task.id]), rawQueuedDecisions: 0, studioBusy: false,
+    }),
+  });
+  service.observeMessage('s', message('u', 'user'));
+  service.observeMessage('s', message('tool', 'tool_use', { toolName: 'conversation_search', toolUseId: 'search' }));
+  const run = service.getRunInternals('s');
+  await waitFor(() => run.state.metrics.fallbackCount === 1, 3000);
+  assert.equal(run.state.metrics.fallbackCount, 1);
+  service.observeComplete('s');
+  await run.queue;
+  assert.equal(run.state.family, 'waiting');
+  assert.equal(run.state.activeWorkers[0].direction, 'dispatch');
+
+  assert.equal(run.state.taskHud.tasks[0].accepted, 5);
+  const unsubscribe = store.onTaskChanged(() => service.refreshChiefOfStaffHud());
+  open = [];
+  subtasks.slice(5, 7).forEach(accept);
+  unsubscribe();
+  await run.queue;
+  assert.equal(patches.at(-1).state.taskHud.tasks[0].accepted, 7);
+  assert.deepEqual(patches.at(-1).state.activeWorkers, []);
+  assert.equal(run.awaitingDelegation, false);
+  assert.equal(run.delegationTimer, null);
+  assert.notEqual(run.state.family, 'waiting', 'closed workers no longer own the wait headline');
+  const count = patches.length;
+  service.refreshChiefOfStaffHud('s');
+  await run.queue;
+  assert.equal(patches.length, count, 'unchanged progress never churns revisions');
+  assert.equal(run.state.metrics.directorCalls, 1);
+});
+
+test('an unchanged wait headline does not freeze dispatch on the worker recheck', async (t) => {
+  let direction = 'dispatch';
+  let lookupFailed = false;
+  const { service, patches } = fixture(t, false, 7, null, {
+    delegationRecheckMs: 20,
+    listOpenDelegations: () => {
+      if (lookupFailed) throw new Error('unavailable');
+      return [{ attemptId: 'a', workerMetabotId: 2, workerName: 'Worker', startedAt: 1 }];
+    },
+    listCollaboratingWorkers: () => [{ id: 'a', name: 'Worker', direction }],
+  });
+  service.observeMessage('s', message('u', 'user'));
+  service.observeComplete('s');
+  const run = service.getRunInternals('s');
+  await run.queue;
+  assert.equal(run.state.activeWorkers[0].direction, 'dispatch');
+  lookupFailed = true;
+  service.refreshChiefOfStaffHud('s');
+  assert.equal(run.awaitingDelegation, true, 'a failed lookup cannot announce completion');
+  lookupFailed = false;
+  direction = 'working';
+  await waitFor(() => patches.at(-1)?.state.activeWorkers[0].direction === 'working');
+  assert.equal(patches.at(-1).state.activeWorkers[0].direction, 'working');
+  assert.equal(run.state.family, 'waiting');
+  assert.equal(run.state.phaseStartedAt, 1);
+});
+
+test('only an open session task can refresh the visible resting HUD, and closing it clears the row', async (t) => {
+  let hud = taskProgress(5);
+  const { service, patches } = fixture(t, false, 7, null, {
+    getLiveTaskHud: (id) => id === 'owner' ? hud : taskProgress(0, false),
+  });
+  for (const id of ['owner', 'other']) {
+    service.observeMessage(id, message('u', 'user'));
+    service.observeComplete(id);
+    await service.getRunInternals(id).queue;
+  }
+  const owner = service.getRunInternals('owner');
+  const before = patches.length;
+  hud = taskProgress(6);
+  service.refreshChiefOfStaffHud();
+  await owner.queue;
+  assert.equal(patches.length, before, 'hidden task activity cannot capture a sibling stage');
+  service.showSession('owner');
+  await waitFor(() => patches.at(-1)?.state.sessionId === 'owner');
+  assert.equal(patches.at(-1).state.sessionId, 'owner');
+  assert.equal(patches.at(-1).state.taskHud.tasks[0].accepted, 6, 'revealing catches up with the board');
+  hud = taskProgress(7);
+  service.refreshChiefOfStaffHud();
+  await owner.queue;
+  assert.equal(patches.at(-1).state.taskHud.tasks[0].accepted, 7, 'review can continue after all workers exit');
+  hud = null;
+  service.refreshChiefOfStaffHud('owner');
+  await owner.queue;
+  assert.equal(patches.at(-1).state.taskHud, null);
+  const settled = patches.length;
+  hud = taskProgress(1, false);
+  service.refreshChiefOfStaffHud();
+  await owner.queue;
+  assert.equal(patches.length, settled, 'a machine-wide task alone does not restart a resting HUD');
 });
