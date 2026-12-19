@@ -147,6 +147,8 @@ export type LiveStageTaskHudEntry = {
 };
 
 export type LiveStageTaskHud = {
+  /** Session-owned work may outlive a Studio turn. isCurrent also includes unrelated machine-wide tasks. */
+  hasSessionTasks?: boolean;
   queuedDecisions: number;
   tasks: LiveStageTaskHudEntry[];
 };
@@ -277,7 +279,8 @@ export function buildStudioLiveTaskHud(params: {
   }
 
   const activeTasks = [...synthesizedCurrent, ...treeOrdered].slice(0, maxTasks);
-  return { queuedDecisions, tasks: activeTasks };
+  const hasSessionTasks = synthesizedCurrent.length > 0 || candidates.some(card => sessionOwnedTaskIds.has(card.id));
+  return { queuedDecisions, tasks: activeTasks, hasSessionTasks };
 }
 
 export type LiveStageState = {
