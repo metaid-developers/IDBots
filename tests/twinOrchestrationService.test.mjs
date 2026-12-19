@@ -1307,3 +1307,84 @@ test('invalid standalone step IDs leave no orphan planning tasks on retry', asyn
     sqliteStore.close();
   }
 });
+
+test('cancelled managed task freezes progress and keeps a late submission as history only', async t => {
+  const { sqliteStore, longTermTaskStore: tasks } = await makeService(async () => '', { withLongTermTaskStore: true });
+  t.after(() => sqliteStore.close());
+  const task = tasks.createUnifiedTask({ title: 'Review', goal: 'Check output' }, 'twin').value;
+  const sub = task.subtasks[0].id;
+  tasks.claimSubtaskLease(sub, { assigneeMetabotId: 2, attemptId: 'first' }, 'twin');
+  assert.ok(tasks.cancelTask(task.id, 'owner').ok);
+  const snapshot = tasks.getSubtask(sub);
+  assert.equal(snapshot.leaseAttemptId, null);
+  const transitions = [];
+  tasks.onSubtaskStatusChange(e => transitions.push(e));
+  assert.equal(tasks.touchSubtaskActivity(sub, undefined, 'late pulse'), false);
+  assert.equal(tasks.recordSubtaskProgress(sub, { note: 'still running' }, 'worker:2').ok, false);
+  for (let i = 0; i < 2; i++) {
+    const result = tasks.submitSubtaskWork(sub, {
+      attemptId: 'first', workerMetabotId: 2, summary: 'old handoff', outcome: 'waiting_external',
+      artifacts: [{ kind: 'file', uri: '/tmp/report.html' }],
+    }, 'worker:2');
+    assert.equal(result.ok, false);
+  }
+  assert.deepEqual(tasks.getSubtask(sub), snapshot);
+  assert.deepEqual(transitions, []);
+  const history = tasks.listEvents(task.id).filter(e => e.kind === 'late_submission');
+  assert.equal(history.length, 1);
+  assert.match(history[0].detail, /first.*old handoff.*report.html/);
+  assert.equal(tasks.getTask(task.id).stage, 'cancelled');
+});
+
+test('late result from a cancelled turn is recoverable without settling or notifying twice', async t => {
+  let release, late;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { sqliteStore, service, orchestrationStore, longTermTaskStore: tasks } = await makeService(async params => {
+    params.onSessionCreated('cancelled-session');
+    late = params.onLateCompletion;
+    return gate;
+  }, { withLongTermTaskStore: true });
+  t.after(() => sqliteStore.close());
+  const task = tasks.createUnifiedTask({ title: 'Report', goal: 'Prepare report' }, 'twin').value;
+  const sub = task.subtasks[0].id;
+  const run = await service.delegateLocalWorker('twin-session', {
+    workerMetabotId: 2, objective: 'Write report', longtermTaskId: task.id, longtermSubtaskId: sub,
+  });
+  service.cancelTask('twin-session', run.task.id);
+  const snapshot = tasks.getSubtask(sub);
+  const replyText = handoffReply('ready', { summary: 'late report', deliverables: ['/tmp/late.html'] });
+  release(replyText);
+  await new Promise(resolve => setImmediate(resolve));
+  late({ replyText });
+  await new Promise(resolve => setImmediate(resolve));
+  const events = tasks.listEvents(task.id).filter(e => e.kind === 'late_submission');
+  assert.equal(events.length, 1);
+  assert.ok(events[0].detail.includes(run.attempt.id));
+  assert.match(events[0].detail, /late report.*late.html/);
+  assert.deepEqual(tasks.getSubtask(sub), snapshot);
+  assert.equal(orchestrationStore.getAttempt(run.attempt.id).status, 'cancelled');
+});
+
+test('cancelling the parent before normal handoff does not send the task back to Twin review', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { sqliteStore, service, orchestrationStore, longTermTaskStore: tasks, defaultRunnerCalls } =
+    await makeService(async params => {
+      params.onSessionCreated('parent-cancelled');
+      return gate;
+    }, { withLongTermTaskStore: true });
+  t.after(() => sqliteStore.close());
+  const task = tasks.createUnifiedTask({ title: 'Inspect', goal: 'Inspect report' }, 'twin').value;
+  const sub = task.subtasks[0].id;
+  const run = await service.delegateLocalWorker('twin-session', {
+    workerMetabotId: 2, objective: 'Inspect report', longtermTaskId: task.id, longtermSubtaskId: sub,
+  });
+  assert.ok(tasks.cancelTask(task.id, 'owner').ok);
+  const snapshot = tasks.getSubtask(sub);
+  const before = defaultRunnerCalls.length;
+  release(handoffReply('ready', { summary: 'superseded report' }));
+  await waitFor(() => assert.equal(orchestrationStore.getTask(run.task.id).status, 'cancelled'));
+  assert.equal(defaultRunnerCalls.length, before);
+  assert.equal(tasks.listEvents(task.id).filter(e => e.kind === 'late_submission').length, 1);
+  assert.deepEqual(tasks.getSubtask(sub), snapshot);
+});

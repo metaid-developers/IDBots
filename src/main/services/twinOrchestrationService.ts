@@ -618,6 +618,20 @@ export class TwinOrchestrationService {
     );
   }
 
+  private archiveLateReply(task: OrchestrationTask, attempt: OrchestrationAttempt, reply: string): void {
+    if (!task.longtermSubtaskId || attempt.status === 'completed' || isNonAnswerAssistantReply(reply)) return;
+    try {
+      const handoff = parseWorkerHandoff(reply);
+      this.deps.longTermTaskStore?.()?.recordLateWorkerResult(task.longtermSubtaskId, {
+        attemptId: attempt.id, workerMetabotId: attempt.workerMetabotId,
+        workerSessionId: attempt.workerSessionId, summary: handoff.summary || reply,
+        artifacts: handoff.deliverables.map(uri => ({ uri: String(uri) })),
+      });
+    } catch (error) {
+      console.warn('[TwinOrchestration] Could not archive late reply', error);
+    }
+  }
+
   private settleWorkerHandoff(
     task: OrchestrationTask,
     step: OrchestrationStep,
@@ -629,14 +643,27 @@ export class TwinOrchestrationService {
     const handoff = parseWorkerHandoff(replyText);
     const result = { replyText: replyText.trim(), verified: false, handoff };
     const currentTask = store.getTask(task.id);
-    if (!currentTask || currentTask.status === 'completed' || currentTask.status === 'cancelled') return;
+    if (!currentTask || currentTask.status === 'completed' || currentTask.status === 'cancelled') {
+      this.archiveLateReply(task, attempt, replyText);
+      return;
+    }
 
     const latestAttemptBeforeSettle = store.getAttempt(attempt.id) ?? attempt;
     const ltStore = this.deps.longTermTaskStore?.();
+    // The owner may have cancelled the managed parent directly while the
+    // worker was running. Do not route this handoff back into Twin review.
+    if (ltStore && currentTask.longtermTaskId && ltStore.getTask(currentTask.longtermTaskId)?.stage === 'cancelled') {
+      store.cancelTaskCascade(currentTask.id);
+      this.archiveLateReply(currentTask, latestAttemptBeforeSettle, replyText);
+      return;
+    }
     if (ltStore && currentTask.longtermSubtaskId) {
       try {
         const ltSub = ltStore.getSubtask(currentTask.longtermSubtaskId);
-        if (ltSub && ltSub.status !== 'accepted' && ltSub.status !== 'skipped') {
+        if (ltSub && (ltSub.status === 'accepted' || ltSub.status === 'skipped'
+            || (ltSub.leaseAttemptId && ltSub.leaseAttemptId !== attempt.id))) {
+          this.archiveLateReply(currentTask, latestAttemptBeforeSettle, replyText);
+        } else if (ltSub) {
           const alreadySelfRegistered = Boolean(
             ltSub.submission
             && latestAttemptBeforeSettle.workerSessionId
@@ -815,8 +842,9 @@ export class TwinOrchestrationService {
       // never resurrects it, and the step/task must not move either.
       const fresh = this.deps.orchestrationStore.getAttempt(attempt.id);
       if (!fresh || !['queued', 'running', 'timed_out'].includes(fresh.status)) {
+        if (fresh) this.archiveLateReply(task, fresh, replyText);
         console.log(
-          `[TwinOrchestration] Worker attempt ${attempt.id} reply arrived after terminal state ${fresh?.status ?? 'missing'}; discarded`,
+          `[TwinOrchestration] Worker attempt ${attempt.id} reply arrived after terminal state ${fresh?.status ?? 'missing'}; skipped live settlement`,
         );
         return;
       }
@@ -878,9 +906,13 @@ export class TwinOrchestrationService {
   private async applyLateAttemptResult(task: OrchestrationTask, step: OrchestrationStep, attemptId: string, replyText: string): Promise<void> {
     const store = this.deps.orchestrationStore;
     const currentAttempt = store.getAttempt(attemptId);
-    if (!currentAttempt || !['queued', 'running', 'timed_out'].includes(currentAttempt.status)) return;
+    if (!currentAttempt) return;
     const currentStep = store.getStep(step.id);
-    if (!currentStep || currentStep.activeAttemptId !== attemptId || !['queued', 'running'].includes(currentStep.status)) return;
+    if (!['queued', 'running', 'timed_out'].includes(currentAttempt.status)
+        || !currentStep || currentStep.activeAttemptId !== attemptId || !['queued', 'running'].includes(currentStep.status)) {
+      this.archiveLateReply(task, currentAttempt, replyText);
+      return;
+    }
     if (isNonAnswerAssistantReply(replyText ?? '')) {
       // 清单 #10 P-A (late-completion path): same activity-aware judgment as
       // executeAttempt — a late session that worked but ended empty fails with
