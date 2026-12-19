@@ -63,6 +63,128 @@ async function createTestWorld() {
   return { dir, sqliteStore, coworkStore, orchestrationStore, taskStore, bots, dispose };
 }
 
+async function ownerReview(t) {
+  const { taskStore: store, dispose } = await createTestWorld();
+  t.after(dispose);
+  const task = store.createTask({
+    title: 'Offline handoff', goal: 'Deliver the reviewed page', subtasks: [{ title: 'Final page' }],
+  }, 'owner').value;
+  const taskId = task.id;
+  const subtaskId = task.subtasks[0].id;
+  const evidence = [{ kind: 'file', uri: '/reports/final.html' }];
+  assert.ok(store.activateTask(taskId, 'owner').ok);
+  assert.ok(store.beginSubtask(subtaskId, 'twin').ok);
+  assert.ok(store.proposeSubtask(subtaskId, { summary: 'Review the page', evidence }, 'twin').ok);
+  const effects = [];
+  const tools = (sessionId, isTwin = true) => makeToolHarness({
+    store: () => store,
+    resolveSessionIdentity: () => ({ isTwin, actor: isTwin ? 'twin' : 'worker:15' }),
+    onTaskCompleted: () => effects.push('chapter'),
+    onTaskStageChanged: () => effects.push('stage'),
+  }, sessionId);
+  return { store, tools, taskId, subtaskId, evidence, effects };
+}
+
+test('DC-49: after the owner closes the task, repeated accepts only read the original verdict', async (t) => {
+  const { store, tools, taskId, subtaskId, effects } = await ownerReview(t);
+  assert.ok(store.acceptSubtask(subtaskId, 'owner', 'Approved in Studio').ok);
+  const before = store.getTask(taskId);
+  assert.equal(before.stage, 'done');
+  store.onTaskChanged(() => effects.push('store'));
+
+  const legacy = await tools('studio').call('longterm_subtask_accept', { subtaskId, note: 'Follow-up' });
+  assert.equal(legacy.isError, false, legacy.text);
+  assert.equal(legacy.json.alreadyAccepted, true);
+  assert.equal(legacy.json.taskStage, 'done');
+  assert.equal(legacy.json.acceptedBy, 'owner');
+  assert.equal(legacy.json.acceptedAt, before.subtasks[0].acceptedAt);
+  assert.equal(legacy.json.noteRecorded, false);
+
+  const next = await tools('resumed').call('task_subtask_accept', { subtaskId, ownerApprovedInChat: true });
+  assert.equal(next.isError, false, next.text);
+  assert.equal(next.json.alreadyAccepted, true);
+  assert.equal(next.json.subtask.acceptedBy, 'owner');
+  assert.deepEqual(next.json.unlockedSubtasks, []);
+  assert.deepEqual(store.getTask(taskId), before);
+  assert.deepEqual(effects, []);
+});
+
+test('a cancelled parent never produces a completion receipt for an earlier acceptance', async (t) => {
+  const { store, tools, taskId, subtaskId, evidence, effects } = await ownerReview(t);
+  assert.ok(store.addSubtask(taskId, { title: 'Remaining work' }, 'owner').ok);
+  assert.ok(store.acceptSubtask(subtaskId, 'owner').ok);
+  assert.ok(store.cancelTask(taskId, 'owner').ok);
+  const twin = tools('studio');
+  const accept = await twin.call('longterm_subtask_accept', { subtaskId });
+  const complete = await twin.call('longterm_task_complete', { taskId, summary: 'Archive', evidence });
+  assert.equal(accept.isError, true);
+  assert.equal(complete.isError, true);
+  assert.match(complete.text, /cannot complete from stage cancelled/);
+  assert.deepEqual(effects, []);
+});
+
+test('DC-49: an additional goal verdict cannot claim that new evidence was saved after owner acceptance', async (t) => {
+  const { store, tools, taskId, subtaskId, evidence, effects } = await ownerReview(t);
+  assert.ok(store.acceptSubtask(subtaskId, 'owner').ok);
+  const before = store.getTask(taskId);
+  const twin = tools('studio');
+  const goal = await twin.call('longterm_task_complete', {
+    taskId, summary: 'Archive', evidence: [...evidence, { kind: 'dir', uri: '/reports' }],
+  });
+  assert.equal(goal.isError, true);
+  assert.match(goal.text, /TASK_ALREADY_DONE.*evidence.*not recorded.*do not retry/i);
+  for (const name of ['task_subtask_accept', 'longterm_subtask_accept']) {
+    const changed = await twin.call(name, { subtaskId, ownerApprovedInChat: true, reportHtmlPath: '/reports/new.html' });
+    assert.equal(changed.isError, true);
+  }
+  assert.deepEqual(store.getTask(taskId), before);
+  assert.deepEqual(effects, []);
+});
+
+test('terminal receipts do not relax the Twin, delegation or final approval gates', async (t) => {
+  const { store, tools, taskId, subtaskId, evidence, effects } = await ownerReview(t);
+  const calls = [
+    ['task_subtask_accept', { subtaskId, ownerApprovedInChat: true }],
+    ['longterm_subtask_accept', { subtaskId }],
+    ['longterm_task_complete', { taskId, summary: 'Archive', evidence }],
+  ];
+  const worker = tools('worker', false);
+  const twin = tools('studio');
+  for (const [name, args] of calls) {
+    assert.match((await worker.call(name, args)).text, /FORBIDDEN/);
+  }
+  assert.ok(store.updateTask({ taskId, acceptanceDelegate: false }, 'owner').ok);
+  assert.ok(store.acceptSubtask(subtaskId, 'owner').ok);
+  assert.match((await twin.call('task_subtask_accept', { subtaskId })).text, /OWNER_RULING_REQUIRED/);
+  for (const [name, args] of calls) {
+    assert.match((await twin.call(name, args)).text, /FORBIDDEN/);
+    assert.match((await worker.call(name, args)).text, /FORBIDDEN/);
+  }
+  assert.deepEqual(effects, []);
+});
+
+test('only completed tasks with an accepted target can return an acceptance receipt', async (t) => {
+  const { store, tools, taskId, subtaskId, effects } = await ownerReview(t);
+  const next = store.addSubtask(taskId, { title: 'Extra work' }, 'owner').value;
+  assert.ok(store.acceptSubtask(subtaskId, 'owner').ok);
+  const twin = tools('studio');
+  const checkRefusal = async (id) => {
+    const before = store.getTask(taskId);
+    for (const name of ['longterm_subtask_accept', 'task_subtask_accept']) {
+      const result = await twin.call(name, { subtaskId: id, ownerApprovedInChat: true });
+      assert.equal(result.isError, true, result.text);
+    }
+    assert.deepEqual(store.getTask(taskId), before);
+    assert.deepEqual(effects, []);
+  };
+  assert.equal(store.getTask(taskId).stage, 'active');
+  await checkRefusal(subtaskId);
+  assert.equal(store.getSubtask(next.id).status, 'pending');
+  assert.ok(store.completeTask(taskId, 'owner').ok);
+  assert.equal(store.getSubtask(next.id).status, 'skipped');
+  await checkRefusal(next.id);
+});
+
 test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbatim context & self-submits, Twin unlocks serial DAG & respects owner-ruling gate', async () => {
   const world = await createTestWorld();
   try {
