@@ -21,6 +21,7 @@ export interface PanelOpenDelegation {
   workerAvatarRef?: string;
   workerSessionId?: string;
   title: string;
+  workerStatus?: 'wrapping_up' | 'recovering';
   phase?: 'worker_running' | 'back_office_verifying';
   /** Epoch ms (delegation start, queuedAt fallback). */
   startedAt: number;
@@ -66,6 +67,20 @@ export function buildPanelDelegationStatusCopy(
   nowMs: number,
 ): PanelDelegationStatusCopy | null {
   if (delegations.length === 0) return null;
+  const delayed = delegations.find(item => item.workerStatus === 'recovering')
+    ?? delegations.find(item => item.workerStatus === 'wrapping_up');
+  if (delayed) {
+    const name = delayed.workerName || 'Bot #' + delayed.workerMetabotId;
+    const elapsed = formatPanelDelegationElapsed(nowMs - delayed.startedAt, language);
+    const recovering = delayed.workerStatus === 'recovering';
+    return {
+      primary: delayed,
+      line1: name + (language === 'zh'
+        ? (recovering ? ' 已超时，仍在后台运行' : ' 已收到收尾提醒')
+        : (recovering ? ' timed out but is still running' : ' was asked to wrap up')),
+      line2: elapsed + (language === 'zh' ? ' · 正在等待交付，暂时无需重复派单' : ' · Waiting for handoff, no need to dispatch again yet'),
+    };
+  }
   const sorted = [...delegations].sort((a, b) => a.startedAt - b.startedAt);
   const running = sorted.filter(entry => entry.phase !== 'back_office_verifying');
   const reviewing = sorted.filter(entry => entry.phase === 'back_office_verifying');
