@@ -76,7 +76,7 @@ export interface DelegateLocalWorkerInput {
   parentTaskId?: string | null;
   /**
    * When false/omitted in Studio mode, re-delegating to the SAME Worker on the
-   * SAME Managed Task automatically cancels & stops that Worker's obsolete
+   * SAME managed subtask automatically cancels & stops that Worker's obsolete
    * in-flight attempt so mid-flight direction updates never spawn colliding
    * parallel runs. Set true ONLY when the same Worker must genuinely execute
    * two independent parallel tasks simultaneously.
@@ -758,6 +758,9 @@ export class TwinOrchestrationService {
           injectMessage: (message) => this.injectWorkerWrapUpMessage(task, attemptId, message),
         },
         onSessionCreated: (sessionId) => {
+          if (this.deps.orchestrationStore.getAttempt(attempt.id)?.status === 'cancelled') {
+            throw new Error('WORKER_ATTEMPT_CANCELLED');
+          }
           this.deps.orchestrationStore.updateStepStatus(step.id, 'running', { activeAttemptId: attempt.id });
           this.deps.orchestrationStore.updateAttempt(attempt.id, 'running', { workerSessionId: sessionId });
           if (task.longtermTaskId && task.longtermSubtaskId) {
@@ -825,6 +828,8 @@ export class TwinOrchestrationService {
       const message = error instanceof Error ? error.message : String(error);
       const isTimeout = isSkillTurnTimeoutError(error);
       const currentAttempt = this.deps.orchestrationStore.getAttempt(attempt.id);
+      // A reassigned attempt can report a late error on its replacement's step.
+      if (currentAttempt?.status === 'cancelled') return;
       if (currentAttempt && ['queued', 'running'].includes(currentAttempt.status)) {
         if (isTimeout) {
           // Watchdog fired but the worker session is still alive: park the
@@ -964,7 +969,15 @@ export class TwinOrchestrationService {
     return `${buildDelegationAnchorBlock(detail, hit.subtask, getPersistedAppLanguage())}\n\n${objective}`;
   }
 
-  async delegateLocalWorker(sourceSessionId: string, input: DelegateLocalWorkerInput): Promise<DelegateLocalWorkerResult> {
+  delegateLocalWorker(sourceSessionId: string, input: DelegateLocalWorkerInput): Promise<DelegateLocalWorkerResult> {
+    return this.dispatchLocalWorker(sourceSessionId, input, 'delegate');
+  }
+
+  private async dispatchLocalWorker(
+    sourceSessionId: string,
+    input: DelegateLocalWorkerInput,
+    mode: 'delegate' | 'reassign',
+  ): Promise<DelegateLocalWorkerResult> {
     const { twin, ownerGlobalMetaId } = authorizeTwinSession(sourceSessionId, this.deps.directory);
     const workerMetabotId = Math.trunc(Number(input.workerMetabotId));
     const worker = this.deps.getMetabotById(workerMetabotId);
@@ -986,16 +999,13 @@ export class TwinOrchestrationService {
     // `longtermTaskId` / `longtermSubtaskId` (prevents wasted retry turns).
     const rawTaskId = String(input.taskId ?? '').trim();
     const rawStepId = String(input.stepId ?? '').trim();
-    const coercedLongtermTaskId = String(input.longtermTaskId ?? '').trim()
-      || (rawTaskId.startsWith('ltt_') ? rawTaskId : '');
     const coercedLongtermSubtaskId = String(input.longtermSubtaskId ?? '').trim()
       || (rawStepId.startsWith('lts_') ? rawStepId : '');
     const effectiveOrchTaskId = rawTaskId && !rawTaskId.startsWith('ltt_') ? rawTaskId : null;
     const effectiveOrchStepId = rawStepId && !rawStepId.startsWith('lts_') ? rawStepId : null;
 
     const requestedIdempotencyKey = String(input.idempotencyKey ?? '').trim();
-    const replay = (): DelegateLocalWorkerResult | null => {
-      if (!requestedIdempotencyKey) return null;
+    if (requestedIdempotencyKey) {
       const existingAttempt = this.deps.orchestrationStore.getAttemptByIdempotencyKey(requestedIdempotencyKey);
       if (existingAttempt) {
         const existingStep = this.deps.orchestrationStore.getStep(existingAttempt.stepId);
@@ -1018,12 +1028,16 @@ export class TwinOrchestrationService {
           reused: true,
         };
       }
-      return null;
-    };
-    const prior = replay();
-    if (prior) return prior;
+    }
 
     // Validate references before Studio creates a quick card or supersedes a live worker.
+    const ltStore = this.deps.longTermTaskStore?.();
+    const coercedLongtermTaskId = String(input.longtermTaskId ?? '').trim()
+      || (rawTaskId.startsWith('ltt_') ? rawTaskId : '')
+      || (coercedLongtermSubtaskId ? ltStore?.getSubtask(coercedLongtermSubtaskId)?.taskId : null);
+    if (ltStore && coercedLongtermSubtaskId && !coercedLongtermTaskId) {
+      throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+    }
     let task = effectiveOrchTaskId ? this.deps.orchestrationStore.getTask(effectiveOrchTaskId) : null;
     if (effectiveOrchTaskId && !task) throw new Error('ORCHESTRATION_TASK_NOT_FOUND');
     if (task && (task.twinMetabotId !== twin.id || task.ownerGlobalMetaId.toLowerCase() !== ownerGlobalMetaId.toLowerCase())) {
@@ -1031,16 +1045,25 @@ export class TwinOrchestrationService {
     }
     let step = effectiveOrchStepId ? this.deps.orchestrationStore.getStep(effectiveOrchStepId) : null;
     if (effectiveOrchStepId && (!step || step.taskId !== task?.id)) throw new Error('ORCHESTRATION_STEP_NOT_FOUND');
-    if (step && step.assigneeMetabotId !== worker.id) {
+    if (step && mode !== 'reassign' && step.assigneeMetabotId !== worker.id) {
       throw new Error('ORCHESTRATION_STEP_ASSIGNEE_MISMATCH');
+    }
+    if (task && ((coercedLongtermTaskId && coercedLongtermTaskId !== task.longtermTaskId)
+      || (coercedLongtermSubtaskId && coercedLongtermSubtaskId !== task.longtermSubtaskId))) {
+      throw new Error('ORCHESTRATION_TASK_BINDING_MISMATCH');
+    }
+    if (task?.status === 'cancelled' || task?.status === 'completed') {
+      throw new Error('ORCHESTRATION_TASK_CLOSED');
     }
 
     let longtermContext: { taskId: string; subtaskId: string; reportSessionId: string } | null = null;
-    const ltStore = this.deps.longTermTaskStore?.();
     const isStudioSession = Boolean(this.deps.isStudioSourceSession?.(sourceSessionId));
     if (ltStore) {
-      const explicitTaskId = coercedLongtermTaskId;
-      const explicitSubtaskId = coercedLongtermSubtaskId;
+      // Reassignments reference the orchestration step only. Keep its original
+      // managed task binding so the replacement claims the correct lease.
+      const explicitTaskId = coercedLongtermTaskId || task?.longtermTaskId;
+      const explicitSubtaskId = coercedLongtermSubtaskId
+        || (task?.longtermTaskId === explicitTaskId ? task?.longtermSubtaskId : null);
       if (explicitTaskId) {
         const detail = ltStore.getTask(explicitTaskId);
         const sub = detail && detail.stage !== 'done' && detail.stage !== 'cancelled'
@@ -1048,6 +1071,7 @@ export class TwinOrchestrationService {
               ? detail.subtasks.find((item) => item.id === explicitSubtaskId)
               : detail.subtasks.find((item) => item.id === detail.currentSubtaskId) ?? detail.subtasks[0])
           : null;
+        if ((task || explicitSubtaskId) && !sub) throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
         if (detail && sub) {
           // Guard 1 (Studio separate-Worker quick card protection): if the Twin
           // accidentally passed a 1-subtask `quick` card onto an unrelated
@@ -1071,23 +1095,6 @@ export class TwinOrchestrationService {
             && (activeLeaseRunning || sub.submission != null),
           );
           if (!hijackingOtherWorkersQuickCard) {
-            // Guard 2 (Cross-session Subtask Lease Lock — prevents 2026-11-17
-            // G1 two-session duplicate-branch merge collision): refuse if
-            // ANOTHER session actively holds a running lease on this subtask.
-            const leaseOwnerTask =
-              activeLeaseRunning && activeLeaseAttempt
-                ? this.deps.orchestrationStore.getTaskForStep(activeLeaseAttempt.stepId)
-                : null;
-            if (
-              activeLeaseRunning
-              && activeLeaseAttempt
-              && leaseOwnerTask?.sourceSessionId
-              && leaseOwnerTask.sourceSessionId !== sourceSessionId
-            ) {
-              throw new Error(
-                `SUBTASK_ALREADY_LEASED: Subtask "${sub.title}" (${sub.id}) is already actively leased by attempt ${activeLeaseAttempt.id} in session ${leaseOwnerTask.sourceSessionId} (Worker #${activeLeaseAttempt.workerMetabotId}). Call task_get("${detail.id}") to inspect its progress instead of launching a duplicate branch.`,
-              );
-            }
             longtermContext = {
               taskId: detail.id,
               subtaskId: sub.id,
@@ -1122,7 +1129,7 @@ export class TwinOrchestrationService {
           }
         }
       }
-      if (!longtermContext) {
+      if (!longtermContext && !task) {
         const hit = ltStore.findBySessionId(sourceSessionId);
         if (hit?.subtask) {
           const detail = ltStore.getTask(hit.task.id);
@@ -1146,7 +1153,7 @@ export class TwinOrchestrationService {
           }
         }
       }
-      if (!longtermContext && isStudioSession) {
+      if (!longtermContext && isStudioSession && !task) {
         const quickTitle = String(input.taskIntent ?? objective).split('\n')[0].trim().slice(0, 80) || objective.slice(0, 80);
         const originMessageId =
           (this.deps.coworkStore as unknown as { getLatestHumanMessageId?: (sid: string) => string | null })
@@ -1219,34 +1226,67 @@ export class TwinOrchestrationService {
       }
     }
 
-    // Mid-flight course-correction supersede (Issue 5, session 23d32653):
-    // when the owner adjusts direction mid-flight ("可以让他出三个版本") and the
-    // Twin re-dispatches the SAME Worker on the SAME Studio task without
-    // `parallelSameWorker: true`, automatically cancel & stop that Worker's
-    // obsolete in-flight run so two colliding runs never execute side-by-side.
-    if (
-      this.deps.isStudioSourceSession?.(sourceSessionId)
-      && input.parallelSameWorker !== true
-      && !effectiveOrchTaskId
-    ) {
-      const targetLtId = longtermContext?.taskId ?? null;
-      const priorAttempts = this.deps.orchestrationStore.listAttemptsForSourceSessions([sourceSessionId]) ?? [];
-      const supersededTaskIds = new Set<string>();
-      for (const priorAttempt of priorAttempts) {
-        if (priorAttempt.workerMetabotId !== workerMetabotId) continue;
-        if (!['queued', 'running', 'timed_out'].includes(priorAttempt.status)) continue;
-        const priorTask = this.deps.orchestrationStore.getTaskForStep(priorAttempt.stepId);
-        if (!priorTask || !['planning', 'running'].includes(priorTask.status)) continue;
-        if (targetLtId && priorTask.longtermTaskId && priorTask.longtermTaskId !== targetLtId) continue;
-        if (supersededTaskIds.has(priorTask.id)) continue;
-        supersededTaskIds.add(priorTask.id);
-        try {
-          await this.cancelTask(sourceSessionId, priorTask.id);
-          console.log(`[TwinOrchestration] Auto-superseded in-flight task ${priorTask.id} for Worker #${workerMetabotId} on updated Studio instruction`);
-        } catch (cancelErr) {
-          console.warn(`[TwinOrchestration] Auto-supersede cancel failed for ${priorTask.id}: ${cancelErr instanceof Error ? cancelErr.message : String(cancelErr)}`);
+    const courseCorrection = isStudioSession && input.parallelSameWorker !== true && !effectiveOrchTaskId;
+    const store = this.deps.orchestrationStore;
+    const supersededTaskIds = new Set<string>();
+    // Resolve all explicit, inherited and session-bound targets before changing
+    // the old run. Keep validation, cancellation and the new claim synchronous.
+    if (ltStore && longtermContext) {
+      const { taskId, subtaskId } = longtermContext;
+      const sub = ltStore.getSubtask(subtaskId);
+      if (!sub || sub.taskId !== taskId || sub.status === 'accepted' || sub.status === 'skipped') {
+        throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+      }
+      const guidance = `Call task_get("${taskId}") to inspect the current work. `
+        + 'For parallel work, use longterm_subtask_add to create a separate subtask and pass its longtermSubtaskId. '
+        + 'To replace a Worker, use twin_task_reassign on the original step.';
+      // A Worker can self-submit (releasing its lease) before its turn ends.
+      // Inspect the live attempts too, including recoverable timeouts.
+      const live = store.listLiveAttemptsForLongTermSubtask(taskId, subtaskId);
+      for (const attempt of live) {
+        if (mode === 'reassign' && attempt.id === step?.activeAttemptId && attempt.stepId === step.id) continue;
+        const owner = store.getTaskForStep(attempt.stepId);
+        if (courseCorrection && owner?.sourceSessionId === sourceSessionId
+          && attempt.workerMetabotId === workerMetabotId && ['planning', 'running'].includes(owner.status)) {
+          supersededTaskIds.add(owner.id);
+          continue;
+        }
+        throw new Error(
+          `SUBTASK_ALREADY_LEASED: Subtask "${sub.title}" (${sub.id}) is in use by attempt ${attempt.id} (Worker #${attempt.workerMetabotId}). ${guidance}`,
+        );
+      }
+      // Assignment and rejection both reopen the subtask while preserving the
+      // old submission as evidence. A new dispatch must not erase pending work.
+      if (sub.submission?.outcome === 'ready_for_review'
+        && ltStore.getLatestSubtaskEventOfKinds(taskId, subtaskId, ['submitted', 'assigned', 'rejected'])?.kind === 'submitted') {
+        const previous = step?.activeAttemptId ? store.getAttempt(step.activeAttemptId) : null;
+        if (!previous || previous.workerSessionId !== sub.submission.workerSessionId
+          || previous.workerMetabotId !== sub.submission.workerMetabotId) {
+          throw new Error(`SUBTASK_AWAITING_REVIEW: Subtask "${sub.title}" (${sub.id}) has a result awaiting review. ${guidance}`);
         }
       }
+      // Recovery after a host restart can leave a failed attempt's lease.
+      if (sub.leaseAttemptId && !live.some(attempt => attempt.id === sub.leaseAttemptId)) {
+        const lease = store.getAttempt(sub.leaseAttemptId);
+        if (!lease || !['completed', 'failed', 'cancelled'].includes(lease.status)) {
+          throw new Error(`SUBTASK_ALREADY_LEASED: Subtask ${sub.id} holds an unresolved lease ${sub.leaseAttemptId}. ${guidance}`);
+        }
+        ltStore.releaseSubtaskLease(subtaskId, lease.id);
+      }
+    } else if (courseCorrection) {
+      // Studio can also run without the managed task store.
+      for (const priorAttempt of store.listAttemptsForSourceSessions([sourceSessionId])) {
+        if (priorAttempt.workerMetabotId !== workerMetabotId) continue;
+        if (!['queued', 'running', 'timed_out'].includes(priorAttempt.status)) continue;
+        const priorTask = store.getTaskForStep(priorAttempt.stepId);
+        if (!priorTask || !['planning', 'running'].includes(priorTask.status)) continue;
+        if (priorTask.longtermSubtaskId) continue;
+        supersededTaskIds.add(priorTask.id);
+      }
+    }
+    for (const priorTaskId of supersededTaskIds) {
+      this.cancelTask(sourceSessionId, priorTaskId);
+      console.log(`[TwinOrchestration] Auto-superseded in-flight task ${priorTaskId} for Worker #${workerMetabotId} on updated Studio instruction`);
     }
 
     const delegatedObjective = this.withLongTermAnchor(
@@ -1255,9 +1295,17 @@ export class TwinOrchestrationService {
       longtermContext ? { taskId: longtermContext.taskId, subtaskId: longtermContext.subtaskId } : null,
     );
 
-    // A concurrent dispatch can win the key while supersession awaits cancellation.
-    const concurrent = replay();
-    if (concurrent) return concurrent;
+    if (mode === 'reassign' && step) {
+      const activeAttempt = step.activeAttemptId ? store.getAttempt(step.activeAttemptId) : null;
+      if (activeAttempt && ['queued', 'running', 'timed_out'].includes(activeAttempt.status)) {
+        store.updateAttempt(activeAttempt.id, 'cancelled', { error: 'REASSIGNED_TO_ANOTHER_WORKER' });
+        if (longtermContext) ltStore?.releaseSubtaskLease(longtermContext.subtaskId, activeAttempt.id);
+      }
+      if (step.status !== 'ready' && step.status !== 'waiting_input') {
+        store.updateStepStatus(step.id, 'ready', { activeAttemptId: null });
+      }
+      step = store.updateStepAssignee(step.id, worker.id);
+    }
 
     if (!task) {
       task = this.deps.orchestrationStore.createTask({
@@ -1310,15 +1358,15 @@ export class TwinOrchestrationService {
       prompt: delegatedObjective,
     });
     if (ltStore && longtermContext) {
-      ltStore.claimSubtaskLease(
+      const claimed = ltStore.claimSubtaskLease(
         longtermContext.subtaskId,
         {
           assigneeMetabotId: worker.id,
           attemptId: attempt.id,
-          forceSupersede: true,
         },
         'twin',
       );
+      if (!claimed.ok) throw new Error(`SUBTASK_LEASE_FAILED: ${claimed.error}`);
       ltStore.linkSession(longtermContext.taskId, sourceSessionId, {
         subtaskId: longtermContext.subtaskId,
         role: isStudioSession ? 'origin' : 'discussion',
@@ -1663,22 +1711,15 @@ export class TwinOrchestrationService {
     const status = this.getTaskStatus(sourceSessionId, this.deps.orchestrationStore.getTaskForStep(input.stepId)?.id ?? '');
     const step = status.steps.find((candidate) => candidate.id === input.stepId);
     if (!step) throw new Error('ORCHESTRATION_STEP_NOT_FOUND');
-    const activeAttempt = step.attempts.find((attempt) => attempt.id === step.activeAttemptId);
-    if (activeAttempt && ['queued', 'running', 'timed_out'].includes(activeAttempt.status)) {
-      this.deps.orchestrationStore.updateAttempt(activeAttempt.id, 'cancelled', { error: 'REASSIGNED_TO_ANOTHER_WORKER' });
-    }
-    if (step.status !== 'ready') this.deps.orchestrationStore.updateStepStatus(step.id, 'ready', { activeAttemptId: null });
-    this.deps.orchestrationStore.updateStepAssignee(step.id, Math.trunc(Number(input.workerMetabotId)));
-    const updated = this.deps.orchestrationStore.getStep(step.id)!;
-    return this.delegateLocalWorker(sourceSessionId, {
+    return this.dispatchLocalWorker(sourceSessionId, {
       workerMetabotId: input.workerMetabotId,
-      objective: input.objective?.trim() || updated.objective,
-      acceptanceCriteria: input.acceptanceCriteria ?? updated.acceptanceCriteria,
+      objective: input.objective?.trim() || step.objective,
+      acceptanceCriteria: input.acceptanceCriteria ?? step.acceptanceCriteria,
       context: input.context,
-      permissionScope: input.permissionScope ?? (updated.permissionScope as Record<string, unknown>),
-      taskId: updated.taskId,
-      stepId: updated.id,
+      permissionScope: input.permissionScope ?? (step.permissionScope as Record<string, unknown>),
+      taskId: step.taskId,
+      stepId: step.id,
       idempotencyKey: input.idempotencyKey,
-    });
+    }, 'reassign');
   }
 }
