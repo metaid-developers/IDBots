@@ -102,6 +102,7 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
 
     const focusedCalls = [];
     const buildControl = () => ({
+      readInspectionMessages: sid => world.coworkStore.getSessionMessagesPage(sid, { limit: 120 }).messages,
       store: () => world.taskStore,
       getAppLanguage: () => 'zh',
       resolveSessionIdentity: (sid) => {
@@ -213,6 +214,53 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
     const radar = await twinTools.call('task_list_active', {});
     assert.equal(radar.json.count, 1);
     assert.match(radar.json.tasks[0].progressNote, /29\/29/);
+
+    // The worker report alone is insufficient, even if it claims passing tests.
+    const request = { subtaskId: sub1Id };
+    const premature = await twinTools.call('task_subtask_accept', request);
+    assert.match(premature.text, /TWIN_VERIFICATION_REQUIRED/);
+    assert.equal((await workerTools.call('task_subtask_verify', request)).isError, true);
+    const inspect = (sessionId, toolName, output, isError = false) => {
+      const toolUseId = sessionId + toolName + output;
+      world.coworkStore.addMessage(sessionId, {
+        type: 'tool_use', content: toolName, metadata: { toolName, toolUseId },
+      });
+      return world.coworkStore.addMessage(sessionId, {
+        type: 'tool_result', content: output, metadata: { toolUseId, isError, toolResult: output },
+      }).id;
+    };
+    await new Promise(resolve => setTimeout(resolve, 5));
+    inspect(workerSession.id, 'bash', 'green');
+    inspect(studioSession.id, 'task_get', 'worker claims green');
+    const failedId = inspect(studioSession.id, 'bash', 'green but errored', true);
+    const guardId = inspect(studioSession.id, 'read', 'guard checked');
+    const testId = inspect(studioSession.id, 'bash', '29 tests passed');
+    const discovered = await twinTools.call('task_subtask_verify', request);
+    assert.equal(discovered.isError, false, discovered.text);
+    const { token, results } = discovered.json;
+    assert.deepEqual(results.map(r => r.resultId), [failedId, guardId, testId]);
+    assert.ok(!discovered.text.includes('green but errored'), 'do not echo raw output');
+    const checks = [
+      { criterion: 1, resultId: guardId, expectedText: 'guard checked', verdict: 'pass', observation: 'Reviewed guard' },
+      { criterion: 2, resultId: testId, expectedText: '29 tests passed', verdict: 'pass', observation: 'Reproduced locally' },
+    ];
+    const verify = (items, key = token) => twinTools.call('task_subtask_verify', { ...request, token: key, checks: items });
+    assert.equal((await verify([checks[0]])).isError, true);
+    assert.equal((await verify(checks, 'old')).isError, true);
+    assert.equal((await verify([checks[0], { ...checks[1], resultId: 'invented' }])).isError, true);
+    const bad = await verify([checks[0], { ...checks[1], resultId: failedId, expectedText: 'green' }]);
+    assert.equal(bad.json.next, 'rework');
+    assert.equal(world.taskStore.getSubtask(sub1Id).status, 'in_progress');
+    const mismatch = await verify([checks[0], { ...checks[1], expectedText: '30 tests' }]);
+    assert.equal(mismatch.json.report.passed, false);
+    assert.equal((await twinTools.call('task_subtask_propose', {
+      ...request, summary: 'please approve', evidence: [{ kind: 'file', uri: '/report' }],
+    })).isError, true);
+    const passed = await verify(checks);
+    assert.equal(passed.json.report.passed, true);
+    assert.equal(world.taskStore.getSubtask(sub1Id).submission.twinVerification.checks.length, 2);
+    assert.equal(world.taskStore.getSubtask(sub1Id).status, 'in_progress');
+    assert.equal(world.taskStore.getTask(createdTask.id).stage, 'active');
 
     const acceptSub1 = await twinTools.call('task_subtask_accept', {
       subtaskId: sub1Id,
