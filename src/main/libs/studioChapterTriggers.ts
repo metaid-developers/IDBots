@@ -10,10 +10,9 @@
 // working-set cap and a fraction of the route's real context window, so a
 // 128K-window model triggers proportionally earlier instead of never.
 //
-// Task-boundary trigger: when a task completes to done in the owning
-// conversation, the chapter closes with it (章节 = 任务) — but only when the
-// chapter actually has substance, or a burst of tiny tasks would churn
-// chapters (each close costs an LLM card + a compaction + a cache reset).
+// Task completion is not itself a conversational boundary. Several tasks may
+// belong to one ongoing Studio conversation, so chapters close on explicit
+// user action or context pressure instead of task completion.
 
 /**
  * Fixed working-set cap for Studio chapters. Chosen from the incident
@@ -33,13 +32,6 @@ export const STUDIO_CHAPTER_BUDGET_WINDOW_RATIO = 0.55;
  * re-trigger — the interval bounds the retry storm and the divider spam.
  */
 export const STUDIO_CHAPTER_AUTOCLOSE_MIN_INTERVAL_MS = 30 * 60 * 1000;
-
-/**
- * A task boundary alone only closes a chapter with at least this many
- * substantive messages — otherwise the budget trigger catches it later and
- * tiny chapters are not worth a compaction.
- */
-export const STUDIO_TASK_BOUNDARY_MIN_MESSAGES = 6;
 
 /** Windows below this are too small to benefit from chaptering (kernel compaction owns them). */
 const MIN_CHAPTERABLE_WINDOW_TOKENS = 48_000;
@@ -95,16 +87,10 @@ export type StudioChapterAutoCloseDecision =
 export function resolveStudioChapterAutoClose(input: StudioChapterAutoCloseInput): StudioChapterAutoCloseDecision {
   if (!input.isStudioOwnerSession) return null;
   if (input.pendingKernelCompaction && input.chapterMessageCount >= 2) {
-    if (input.pendingTaskBoundary && input.chapterMessageCount >= STUDIO_TASK_BOUNDARY_MIN_MESSAGES) {
-      return { reason: 'task_boundary' };
-    }
     return { reason: 'compaction' };
   }
   if (input.lastAutoCloseAt != null && input.now - input.lastAutoCloseAt < STUDIO_CHAPTER_AUTOCLOSE_MIN_INTERVAL_MS) {
     return null;
-  }
-  if (input.pendingTaskBoundary && input.chapterMessageCount >= STUDIO_TASK_BOUNDARY_MIN_MESSAGES) {
-    return { reason: 'task_boundary' };
   }
   if (input.usage && input.usage.isRealUsage) {
     const threshold = studioChapterBudgetThreshold(input.usage.contextWindow);
