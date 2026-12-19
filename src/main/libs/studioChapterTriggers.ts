@@ -1,5 +1,5 @@
-// Studio chapter auto-close triggers (Phase 1 slice 3, owner ruling
-// 三者叠加: budget + task boundary + manual). Pure decision logic — the
+// Studio chapter auto-close triggers (Phase 1 slice 3): context budget, kernel
+// compaction sync, and manual close. Pure decision logic — the
 // runner feeds it the turn-end state and acts on the verdict, so the policy
 // is unit-testable without a live session.
 //

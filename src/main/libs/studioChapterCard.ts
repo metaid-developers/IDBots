@@ -579,6 +579,7 @@ export function formatStudioChaptersPromptBlock(chapters: StudioChapterRecordLik
   const lines: string[] = [
     '<session_chapters>',
     'This Studio conversation is organized into chapters. Closed chapter cards preserve decisions, artifacts, and open loops across compactions — search any chapter or earlier verbatim message with `conversation_recall` (chapter hits lead).',
+    'The current owner message and latest exchange define the live focus. Treat older open loops and chapter summaries as background, surface them only when relevant, and never let an unrelated pending item displace the current request.',
   ];
 
   const activeOpenLoops = resolveActiveChapterOpenLoops(closed);

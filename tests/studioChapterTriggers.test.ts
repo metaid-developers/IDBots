@@ -23,6 +23,7 @@ const readSource = (relative: string): string => readFileSync(join(here, relativ
 const runnerSource = readSource('../src/main/libs/coworkRunner.ts');
 const taskToolsSource = readSource('../src/main/libs/longTermTaskAgentTools.ts');
 const mainSource = readSource('../src/main/main.ts');
+const assistantModeSource = readSource('../src/main/libs/assistantModePrompt.ts');
 
 const baseInput = {
   isStudioOwnerSession: true,
@@ -100,6 +101,12 @@ test('the budget trigger needs REAL usage at or above the threshold', () => {
     ...baseInput,
     usage: { usedTokens: 900_000, contextWindow: 32_000, isRealUsage: true },
   }), null, 'an un-chapterable window never budget-fires');
+});
+
+test('Studio prompt prioritizes continuous conversation and the live focus after compaction', () => {
+  assert.ok(assistantModeSource.includes('continuing conversation'));
+  assert.ok(assistantModeSource.includes('does not by itself mean the conversation chapter should change'));
+  assert.ok(assistantModeSource.includes('After context compaction, continue naturally from the latest exchange and the chapter handoff'));
 });
 
 test('the runner evaluates at turn end, keeps flags while busy, and rate-limits only real attempts', () => {

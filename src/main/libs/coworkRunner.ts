@@ -11266,10 +11266,10 @@ export class CoworkRunner extends EventEmitter {
   }
 
   /**
-   * Turn-end chapter evaluation (Phase 1 slice 3, owner ruling 三者叠加):
-   * after each turn's usage settles, decide whether the ACTIVE chapter of a
-   * Studio owner conversation auto-closes (task boundary first, then the
-   * working-set budget). Fire-and-forget — the close itself guards busy
+   * Turn-end chapter evaluation (Phase 1 slice 3): after each turn's usage
+   * settles, decide whether working-set pressure should close the ACTIVE
+   * Studio chapter. Task completion alone does not imply a conversation
+   * boundary. Fire-and-forget — the close itself guards busy
    * state, rate limits itself, and must never affect the turn that ended.
    */
   private maybeAutoCloseStudioChapter(sessionId: string): void {
