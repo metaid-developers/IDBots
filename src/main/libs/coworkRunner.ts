@@ -12025,6 +12025,7 @@ export class CoworkRunner extends EventEmitter {
             taskId: typeof toolInput.taskId === 'string' ? toolInput.taskId : null,
             evidence: toolInput.evidence,
             note: typeof toolInput.note === 'string' ? toolInput.note : null,
+            recheck: toolInput.recheck === true,
           });
           if (accepted.taskAutoCompleted) {
             const boundarySessionId =
@@ -17149,12 +17150,13 @@ export class CoworkRunner extends EventEmitter {
       memoryTools.push(
         tool(
           'twin_task_accept',
-          'Record YOUR acceptance of a delegated step as an APPEND-ONLY event: who accepted, when, the evidence list, and an optional note. Twin Bot only. Use after you have actually verified a Worker step against its acceptance criteria, so the record stops claiming "awaiting verification". This does NOT rewrite history: the step row keeps the Worker claim (status / acceptedResult), a second accept is a separate later event, and nothing is ever overwritten. When this acceptance completes the LAST open step of a card you delegated (twin_delegate), the card auto-completes with a self-closure — the result carries taskAutoCompleted: true, and no further close action is needed. Evidence is mandatory — at least one { kind: "dir"|"file"|"metaapp"|"pin"|"url"|"other", uri } entry (dir/file carry a local absolute path), mirroring long-term-task acceptance evidence. When NOT to use: do not accept work you have not verified, and do not use this to change a step status (there is no such action here). Refused with a readable code for an unknown step, a task mismatch, or empty/invalid evidence.',
+          'Record YOUR acceptance of a delegated step as an APPEND-ONLY event: who accepted, when, the evidence list, and an optional note. Twin Bot only. Use after you have actually verified a Worker step against its acceptance criteria, so the record stops claiming "awaiting verification". This does NOT rewrite history: the step row keeps the Worker claim (status / acceptedResult), nothing is ever overwritten. A closed twin_delegate card returns its last verdict with alreadyAccepted=true and does not add the supplied evidence again. Set recheck=true only to record a deliberate new review. When this acceptance completes the LAST open step of a card you delegated (twin_delegate), the card auto-completes with a self-closure — the result carries taskAutoCompleted: true, and no further close action is needed. Evidence is mandatory — at least one { kind: "dir"|"file"|"metaapp"|"pin"|"url"|"other", uri } entry (dir/file carry a local absolute path), mirroring long-term-task acceptance evidence. When NOT to use: do not accept work you have not verified, and do not use this to change a step status (there is no such action here). Refused with a readable code for an unknown step, a task mismatch, or empty/invalid evidence.',
           {
             stepId: z.string().min(1),
             taskId: z.string().optional(),
             evidence: z.array(z.unknown()),
             note: z.string().optional(),
+            recheck: z.boolean().optional(),
           },
           async (args) => {
             const result = await this.handleHostToolExecution({ toolName: 'twin_task_accept', toolInput: args }, sessionId);
