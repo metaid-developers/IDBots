@@ -110,6 +110,10 @@ import {
   STUDIO_CHAPTER_CARD_TIMEOUT_MS,
 } from './studioChapterCard';
 import { resolveStudioChapterAutoClose } from './studioChapterTriggers';
+import {
+  STUDIO_CHAPTER_BOUNDARY_SHADOW_THRESHOLD,
+  type StudioChapterBoundaryContext,
+} from '../cerebellum/studioChapterBoundary';
 import { performChatCompletionForOrchestrator } from '../services/cognitiveChatCompletion';
 import {
   CoworkDshSteerWindowClosedError,
@@ -3002,6 +3006,7 @@ export interface CoworkRunnerOptions {
     includeEffort?: boolean;
     /** Coalesce 5-factor Task vs. Dialogue intent scoring into the same /v1/systemone call. */
     includeTaskIntent?: boolean;
+    studioChapterBoundary?: StudioChapterBoundaryContext | null;
     /** Coalesce Mobile tool-domain intent classification into the same /v1/systemone call. */
     includeMobileToolExpansions?: boolean;
     /** Already-expanded Mobile tool domains (sticky); omitted from new questions. */
@@ -3024,6 +3029,7 @@ export interface CoworkRunnerOptions {
     gateVerdicts: Record<string, boolean> | null;
     effortDistribution?: Record<'off' | 'low' | 'high' | 'max', number> | null;
     taskIntentAssessment?: TaskIntentAssessment | null;
+    studioChapterBoundaryProbability?: number | null;
     mobileToolExpansions?: MobileToolExpansion[] | null;
   } | null>;
   /**
@@ -8334,6 +8340,38 @@ export class CoworkRunner extends EventEmitter {
     return formatStudioChaptersPromptBlock(this.store.listStudioChapters(sessionId));
   }
 
+  /** Build a bounded, recent-only context for shadow chapter-boundary scoring. */
+  private buildStudioChapterBoundaryContext(
+    sessionId: string,
+    currentPrompt: string,
+  ): StudioChapterBoundaryContext | null {
+    const session = this.store.getSessionWithoutMessages(sessionId);
+    if (
+      isServerMode()
+      || session?.sessionType !== 'browser'
+      || !this.isAssistantModeOwnerChatSession(sessionId)
+      || currentPrompt.includes('<studio_proactive_briefing>')
+      || currentPrompt.includes('<studio_back_office_supervision>')
+      || currentPrompt.includes('<cross_session_message')
+    ) return null;
+    const chapter = this.store.getActiveStudioChapter(sessionId);
+    if (!chapter || chapter.chapterIndex < 1) return null;
+    const page = this.store.getSessionMessagesPage(sessionId, { limit: 16 });
+    const recentExchanges = [...page.messages].reverse()
+      .filter((message) => (message.type === 'user' || message.type === 'assistant')
+        && (message.timestamp ?? 0) >= chapter.startedAt)
+      .filter((message) => String(message.content ?? '').trim() !== currentPrompt.trim())
+      .slice(-8)
+      .map((message) => `${message.type === 'user' ? 'Owner' : 'Assistant'}: ${String(message.content ?? '').replace(/\s+/g, ' ').slice(0, 500)}`)
+      .join('\n');
+    if (!recentExchanges) return null;
+    return {
+      chapterIndex: chapter.chapterIndex,
+      title: chapter.title,
+      recentExchanges,
+    };
+  }
+
   private async buildVolatileContextPrompt(
     sessionId: string,
     prompt: string,
@@ -8382,6 +8420,12 @@ export class CoworkRunner extends EventEmitter {
       && !trustSuppressed
       && !isSyntheticSystemTurn,
     );
+    let studioChapterBoundary: StudioChapterBoundaryContext | null = null;
+    try {
+      studioChapterBoundary = this.buildStudioChapterBoundaryContext(sessionId, prompt);
+    } catch {
+      // Boundary telemetry is optional and must never block a Studio turn.
+    }
     const decisionsStartedAt = Date.now();
     const pendingDecisions =
       activeForDecisions?.pendingTurnDecisions?.prompt === prompt
@@ -8417,6 +8461,7 @@ export class CoworkRunner extends EventEmitter {
             })),
             ...(includeBundledEffort ? { includeEffort: true } : {}),
             ...(includeBundledTaskIntent ? { includeTaskIntent: true } : {}),
+            ...(studioChapterBoundary ? { studioChapterBoundary } : {}),
           }).then((res) => {
             activeForDecisions?.bundledEffortResolver?.(res?.effortDistribution ?? null);
             return res;
@@ -8428,6 +8473,18 @@ export class CoworkRunner extends EventEmitter {
             activeForDecisions?.bundledEffortResolver?.(null);
             return null;
           })();
+    if (studioChapterBoundary && decisionsPromise) {
+      void decisionsPromise.then((result) => {
+        const probability = result?.studioChapterBoundaryProbability;
+        if (probability == null) return;
+        coworkLog('INFO', 'studio:chapterBoundaryShadow', 'Studio chapter boundary shadow verdict', {
+          sessionId,
+          chapterIndex: studioChapterBoundary.chapterIndex,
+          probability: Math.round(probability * 100) / 100,
+          wouldSuggestNewChapter: probability >= STUDIO_CHAPTER_BOUNDARY_SHADOW_THRESHOLD,
+        });
+      }).catch(() => undefined);
+    }
     let turnDecisions: Awaited<ReturnType<NonNullable<CoworkRunnerOptions['cerebellumTurnDecisions']>>> = null;
     let decisionsSettled = false;
     const awaitTurnDecisions = async () => {
