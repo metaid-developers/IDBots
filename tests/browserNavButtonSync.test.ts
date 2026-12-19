@@ -39,6 +39,19 @@ test('shipped ABC page script re-syncs the toolbar after every history mutation'
   );
 });
 
+test('shipped ABC openTab seeds the welcome page as history origin for URI-opened tabs', () => {
+  // Mobile open-uri/newTab flows open a MetaApp in a fresh tab; without a
+  // welcome-page origin the harness Back button is dead-ended on the MetaApp
+  // itself and the user cannot exit it.
+  const definition = buildBrowserPageDefinition();
+  const body = extractFunctionBody(definition.script || '', 'openTab');
+  assert.match(
+    body,
+    /if \(textValue\(uri\)\) \{\s*tab\.history = \[''\];\s*tab\.historyIndex = 0;\s*\}/,
+    'openTab must seed tab.history with the welcome origin before navigateTo',
+  );
+});
+
 test('shipped ABC background navigation repaints the cleared target pane on the next reveal', () => {
   const definition = buildBrowserPageDefinition();
   const body = extractFunctionBody(definition.script || '', 'resolveUri');

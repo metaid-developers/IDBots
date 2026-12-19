@@ -1,4 +1,5 @@
 import { resolveMetaAppPinToRecord } from '@openagentinternet/agent-browser-core';
+import { browserFailure, browserSuccess } from '@openagentinternet/agent-browser-host-contract';
 import { createBrowserEndpointShim, type BrowserEndpointShimResponse } from '@/features/botBrowser/browserEndpointShim';
 import { createIdbotsBrowserHostAdapter } from '@/features/botBrowser/idbotsBrowserHostAdapter';
 import { getMobileElectron } from '../appBridge';
@@ -10,6 +11,40 @@ import {
   nftShowcaseTitle,
 } from './metaAppShopTitles';
 import { installLegacyWebViewUrlCompatibility } from '@/features/botBrowser/legacyWebViewUrl';
+
+export const MOBILE_PACKAGE_FILE_ENDPOINT = '/api/browser/mobile-package-file';
+
+/**
+ * Mobile-only endpoint: resolve a package-relative MetaApp file path (e.g.
+ * `read.html`) to its published preview URL. Sibling HTML pages are published
+ * under independent signed URLs, so the page link bridge asks the host instead
+ * of letting a relative href resolve against the entry file's signed URL.
+ */
+export function handleMobilePackageFileRequest(
+  preview: { resolvePublishedFileUrl: (pinId: string, path: string) => string | undefined },
+  request: { url: string; method?: string },
+): BrowserEndpointShimResponse | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(request.url, 'http://mobile.local');
+  } catch {
+    return null;
+  }
+  if (parsed.pathname !== MOBILE_PACKAGE_FILE_ENDPOINT) return null;
+  if ((request.method || 'GET').toUpperCase() !== 'GET') {
+    return { status: 405, body: browserFailure('method_not_allowed', 'Method not allowed.') };
+  }
+  const pinId = (parsed.searchParams.get('pinId') || '').trim();
+  const filePath = (parsed.searchParams.get('path') || '').trim();
+  const url = pinId && filePath ? preview.resolvePublishedFileUrl(pinId, filePath) : undefined;
+  if (!url) {
+    return {
+      status: 404,
+      body: browserFailure('not_found', 'Published MetaApp file was not found.'),
+    };
+  }
+  return { status: 200, body: browserSuccess({ url }) };
+}
 
 export function createMobileBrowserHost(): {
   handle: (request: { url: string; method?: string; body?: unknown }) => Promise<BrowserEndpointShimResponse>;
@@ -74,7 +109,11 @@ export function createMobileBrowserHost(): {
   });
   const endpoint = createBrowserEndpointShim(adapter);
   return {
-    handle: (request) => endpoint(request),
+    handle: (request) => {
+      const packageFile = handleMobilePackageFileRequest(preview, request);
+      if (packageFile) return Promise.resolve(packageFile);
+      return endpoint(request);
+    },
     dispose: preview.dispose,
   };
 }

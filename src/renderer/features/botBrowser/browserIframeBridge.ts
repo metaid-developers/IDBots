@@ -129,6 +129,50 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
     }
   });
 
+  // Mobile multi-page MetaApp links: sibling package pages are published under
+  // independent signed URLs, so a relative <a href="read.html"> in the sandboxed
+  // MetaApp frame cannot resolve on its own. The page's injected link bridge
+  // asks its parent (this Browser page) for the published URL; we resolve it
+  // through the host's mobile-only endpoint over the same endpoint-request pipe
+  // as every other browser API call.
+  window.addEventListener('message', function (event) {
+    var data = event && event.data;
+    if (!data || typeof data !== 'object' || data.type !== 'idbots-mobile-package-link-request') return;
+    var sourceWindow = typeof globalThis.currentBrowserHtmlFrameWindow === 'function'
+      ? globalThis.currentBrowserHtmlFrameWindow()
+      : null;
+    if (!sourceWindow || event.source !== sourceWindow) return;
+    var requestId = textValue(data.requestId);
+    var pinId = textValue(data.pinId);
+    var targetPath = textValue(data.path);
+    var source = event.source;
+    if (!requestId || !pinId || !targetPath) return;
+    var responded = false;
+    function respond(url) {
+      if (responded) return;
+      responded = true;
+      try {
+        source.postMessage({
+          type: 'idbots-mobile-package-link-response',
+          requestId: requestId,
+          url: typeof url === 'string' ? url : ''
+        }, '*');
+      } catch (error) {
+        // Source frame went away mid-request.
+      }
+    }
+    try {
+      fetchBrowserEndpoint('/api/browser/mobile-package-file?pinId=' + encodeURIComponent(pinId) + '&path=' + encodeURIComponent(targetPath), { method: 'GET' })
+        .then(function (response) { return response.json(); })
+        .then(function (payload) {
+          respond(payload && payload.ok === true && payload.data && typeof payload.data.url === 'string' ? payload.data.url : '');
+        })
+        .catch(function () { respond(''); });
+    } catch (error) {
+      respond('');
+    }
+  });
+
   // Window dragging: CSS -webkit-app-region is not honored inside this srcDoc
   // iframe, so emulate it. Blank areas of the ABC tabstrip/toolbar forward drag
   // deltas to the host, which moves the window. Interactive children (tabs,

@@ -1,8 +1,23 @@
 diff --git a/dist/browser/app.js b/dist/browser/app.js
-index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f4082020e 100644
+index c973ccae118ab993e181fede605ea45d0ae9ba40..23473bc209b21a695259d88e1ba9492fc23a63dd 100644
 --- a/dist/browser/app.js
 +++ b/dist/browser/app.js
-@@ -2416,6 +2416,19 @@ function isBrowserInternalHref(value) {
+@@ -1137,6 +1137,14 @@ function openTab(uri, actorIdOrOptions, options) {
+   }
+   var previousTabId = state.activeTabId;
+   var tab = createTab();
++  // Seed the welcome page as this tab's history origin when the tab is opened
++  // directly at a resource, matching the boot tab (see initialize()). Without
++  // it, Back is dead-ended on the resource itself (e.g. the mobile Browser's
++  // open-uri/newTab flow opens a MetaApp with no way back to the start page).
++  if (textValue(uri)) {
++    tab.history = [''];
++    tab.historyIndex = 0;
++  }
+   var requestedActorId = textValue(actorId);
+   if (!requestedActorId && tabOptions) requestedActorId = textValue(tabOptions.actorId);
+   if (requestedActorId) {
+@@ -2416,6 +2424,19 @@ function isBrowserInternalHref(value) {
    return /^(metaid|metaapp|metafile|map|pin):\\/\\/[^\\x00-\\x20"'<>()\\[\\]{}\\u007f-\\uffff]/i.test(textValue(value));
  }
  
@@ -22,7 +37,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f
  function currentBrowserHtmlFrameWindow() {
    // Resolve the frame inside the ACTIVE tab's pane only. Hidden tab panes keep
    // running their (untrusted) apps, so a viewport-wide lookup could attribute a
-@@ -4655,7 +4668,7 @@ function handleBrowserBridgeMessage(event) {
+@@ -4655,7 +4676,7 @@ function handleBrowserBridgeMessage(event) {
    if (!sourceWindow || event.source !== sourceWindow) return;
    if (data.type === 'agent-browser:navigate') {
      var uri = textValue(data.uri);
@@ -31,7 +46,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f
      navigateTo(uri);
      return;
    }
-@@ -9997,12 +10010,12 @@ function htmlFrameSandbox(url) {
+@@ -9997,12 +10018,12 @@ function htmlFrameSandbox(url) {
    // safe only because it is NOT the Browser page origin, so the app can never
    // script the UI or call its same-origin API — plus downloads. Frames served
    // same-origin with the page stay fully opaque (no allow-same-origin).
@@ -46,7 +61,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f
    } catch (error) {
      return base;
    }
-@@ -10060,8 +10073,12 @@ function renderRenderer(current) {
+@@ -10060,8 +10081,12 @@ function renderRenderer(current) {
      return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
    }
    if (type === 'html-iframe') {
@@ -61,7 +76,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f
    }
    if (type === 'pdf') {
      // Chrome's built-in PDF viewer cannot run in an opaque-origin frame: it
-@@ -10139,6 +10156,10 @@ async function resolveUri(uri, options) {
+@@ -10139,6 +10164,10 @@ async function resolveUri(uri, options) {
      // tab is still the one the user is looking at. Otherwise, leave the active
      // tab's mirrors and viewport untouched (switchTab re-renders from cache).
      if (originTabId !== state.activeTabId) {
@@ -72,7 +87,7 @@ index c973ccae118ab993e181fede605ea45d0ae9ba40..8d7394f54b4def8dfefc49044132f97f
        clearLoadingState();
        return result;
      }
-@@ -10171,6 +10192,8 @@ async function resolveUri(uri, options) {
+@@ -10171,6 +10200,8 @@ async function resolveUri(uri, options) {
      errorTab.errorCode = state.lastResolveError.code;
      // Only sync mirrors + render when the originating tab is still active.
      if (originTabId !== state.activeTabId) {
@@ -166,10 +181,25 @@ index 425639da3c5ef82b534e2dfee41d840016866bca..cd649ba9cdb9f41b0fa7decc15cda3af
      if (tag === 'iframe' && className === 'browser-pdf') {
          // Chrome's PDF viewer needs allow-scripts + allow-same-origin (and
 diff --git a/dist-cjs/browser/app.js b/dist-cjs/browser/app.js
-index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961ffcfcbe1 100644
+index 47969c59d35c8ae884c88625e22eda222a38a9ec..96f8551ad333178626dd59b20833d0cb73c29c3f 100644
 --- a/dist-cjs/browser/app.js
 +++ b/dist-cjs/browser/app.js
-@@ -2419,6 +2419,19 @@ function isBrowserInternalHref(value) {
+@@ -1140,6 +1140,14 @@ function openTab(uri, actorIdOrOptions, options) {
+   }
+   var previousTabId = state.activeTabId;
+   var tab = createTab();
++  // Seed the welcome page as this tab's history origin when the tab is opened
++  // directly at a resource, matching the boot tab (see initialize()). Without
++  // it, Back is dead-ended on the resource itself (e.g. the mobile Browser's
++  // open-uri/newTab flow opens a MetaApp with no way back to the start page).
++  if (textValue(uri)) {
++    tab.history = [''];
++    tab.historyIndex = 0;
++  }
+   var requestedActorId = textValue(actorId);
+   if (!requestedActorId && tabOptions) requestedActorId = textValue(tabOptions.actorId);
+   if (requestedActorId) {
+@@ -2419,6 +2427,19 @@ function isBrowserInternalHref(value) {
    return /^(metaid|metaapp|metafile|map|pin):\\/\\/[^\\x00-\\x20"'<>()\\[\\]{}\\u007f-\\uffff]/i.test(textValue(value));
  }
  
@@ -189,7 +219,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961
  function currentBrowserHtmlFrameWindow() {
    // Resolve the frame inside the ACTIVE tab's pane only. Hidden tab panes keep
    // running their (untrusted) apps, so a viewport-wide lookup could attribute a
-@@ -4658,7 +4671,7 @@ function handleBrowserBridgeMessage(event) {
+@@ -4658,7 +4679,7 @@ function handleBrowserBridgeMessage(event) {
    if (!sourceWindow || event.source !== sourceWindow) return;
    if (data.type === 'agent-browser:navigate') {
      var uri = textValue(data.uri);
@@ -198,7 +228,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961
      navigateTo(uri);
      return;
    }
-@@ -10000,12 +10013,12 @@ function htmlFrameSandbox(url) {
+@@ -10000,12 +10021,12 @@ function htmlFrameSandbox(url) {
    // safe only because it is NOT the Browser page origin, so the app can never
    // script the UI or call its same-origin API — plus downloads. Frames served
    // same-origin with the page stay fully opaque (no allow-same-origin).
@@ -213,7 +243,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961
    } catch (error) {
      return base;
    }
-@@ -10063,8 +10076,12 @@ function renderRenderer(current) {
+@@ -10063,8 +10084,12 @@ function renderRenderer(current) {
      return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
    }
    if (type === 'html-iframe') {
@@ -228,7 +258,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961
    }
    if (type === 'pdf') {
      // Chrome's built-in PDF viewer cannot run in an opaque-origin frame: it
-@@ -10142,6 +10159,10 @@ async function resolveUri(uri, options) {
+@@ -10142,6 +10167,10 @@ async function resolveUri(uri, options) {
      // tab is still the one the user is looking at. Otherwise, leave the active
      // tab's mirrors and viewport untouched (switchTab re-renders from cache).
      if (originTabId !== state.activeTabId) {
@@ -239,7 +269,7 @@ index 47969c59d35c8ae884c88625e22eda222a38a9ec..6cf716ebca18a74d5b979c90a32e3961
        clearLoadingState();
        return result;
      }
-@@ -10174,6 +10195,8 @@ async function resolveUri(uri, options) {
+@@ -10174,6 +10203,8 @@ async function resolveUri(uri, options) {
      errorTab.errorCode = state.lastResolveError.code;
      // Only sync mirrors + render when the originating tab is still active.
      if (originTabId !== state.activeTabId) {
