@@ -1,3 +1,4 @@
+import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 import type {
@@ -480,7 +481,7 @@ export class LongTermTaskStore {
     },
   ) {
     this.db = db;
-    this.saveDb = saveDb;
+    this.saveDb = decisionAwareSave(db, saveDb);
     this.resolveParticipants = options?.resolveParticipants ?? ((ids) => ids.map((id) => ({ id, name: `#${id}`, avatar: null })));
     this.badgeThresholds = {
       ...DEFAULT_LONG_TERM_BADGE_THRESHOLDS,
@@ -531,6 +532,7 @@ export class LongTermTaskStore {
     reason: string,
   ): void {
     if (!updated) return;
+    if (deferDecisionEvent(this.db, () => this.emitStatusChange(previous, updated, reason))) return;
     const previousStatus = previous?.status ?? null;
     if (previousStatus === updated.status) return;
     const change: LongTermSubtaskStatusChange = {
@@ -558,6 +560,7 @@ export class LongTermTaskStore {
    */
   private emitTaskChanged(taskId: string, subtaskId: string | null, entity: 'task' | 'subtask', reason: string): void {
     if (!taskId) return;
+    if (deferDecisionEvent(this.db, () => this.emitTaskChanged(taskId, subtaskId, entity, reason))) return;
     const change: LongTermTaskChange = { taskId, subtaskId, entity, reason };
     for (const listener of [...this.taskChangeListeners]) {
       try {
