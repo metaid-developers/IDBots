@@ -78,6 +78,7 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     input: Omit<EnqueueStudioDecisionInput, 'twinMetabotId'>,
   ): { ok: true; item: StudioDecisionQueueItem; reused: boolean } | { ok: false; error: string };
+  auditClosure?(taskId: string): import('../services/studioClosureAudit').ClosureAudit;
   listOpenDecisions(sessionId: string): StudioDecisionQueueItem[];
   listInbox?(
     sessionId: string,
@@ -282,7 +283,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const resolveTool = tool(
     'studio_decision_resolve',
-    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
+    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Check closureAudit before reporting the whole task complete. If blocked or unknown, distinguish this ruling from outstanding work. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
     {
       queueItemId: z.string().min(1),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
@@ -295,6 +296,9 @@ export function buildStudioChiefOfStaffAgentTools(params: {
         id: res.item.id,
         status: res.item.status,
         resolutionNote: res.item.resolutionNote,
+        ...(res.item.longtermTaskId && control.auditClosure
+          ? { closureAudit: control.auditClosure(res.item.longtermTaskId) }
+          : {}),
         ...(res.linkedTask ? { linkedTask: res.linkedTask } : {}),
       }));
     },
