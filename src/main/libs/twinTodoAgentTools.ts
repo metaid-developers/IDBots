@@ -85,7 +85,12 @@ export function formatCompactTwinTodosPromptBlock(
   ].join('\n');
 }
 
+const completionFlag = z.boolean().optional().describe(
+  'Set true for internal reminders fulfilled by completion of this open managed task and its children. Provide taskId. Leave off for independent promises or work due AFTER completion.',
+);
+
 const ADD_ITEM_SCHEMA = z.object({
+  completeWithTask: completionFlag,
   title: z.string().min(1).describe('Ultra-concise 1-line reminder (prefer <= 40 chars).'),
   taskId: z.string().optional().describe('Optional linked task id (e.g. ltt_... or orchestration taskId); omit for standalone todos.'),
   sessionId: z.string().optional().describe('Optional origin demand conversation id (defaults to the current/origin session).'),
@@ -116,6 +121,7 @@ export function buildTwinTodoAgentTools(params: {
       id: z.string().optional().describe('Single todo id (e.g. "td_a1b2c3") for complete/update/remove.'),
       ids: z.array(z.string().min(1)).optional().describe('Batch todo ids for complete/remove.'),
       title: z.string().optional().describe('Short 1-line reminder for add/update.'),
+      completeWithTask: completionFlag,
       items: z.array(ADD_ITEM_SCHEMA).optional().describe('Optional batch of todos to add in one call.'),
       status: z.enum(['pending', 'done']).optional().describe('Target status when action="update".'),
       taskId: z.string().optional().describe('Optional task id to link (add/update) or filter by (list/clear_done).'),
@@ -160,6 +166,7 @@ export function buildTwinTodoAgentTools(params: {
           ? args.items
           : (args.title?.trim() ? [{
               title: args.title,
+              completeWithTask: args.completeWithTask,
               taskId: args.taskId,
               sessionId: args.sessionId,
               projectKey: args.projectKey,
@@ -173,6 +180,7 @@ export function buildTwinTodoAgentTools(params: {
           const created = store.add({
             metabotId,
             title: entry.title,
+            completeWithTask: entry.completeWithTask ?? args.completeWithTask,
             taskId: entry.taskId ?? args.taskId ?? null,
             sessionId: entry.sessionId ?? args.sessionId ?? defaults.sessionId,
             projectKey: entry.projectKey ?? args.projectKey ?? defaults.projectKey,
