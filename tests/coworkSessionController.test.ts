@@ -6,6 +6,7 @@ import type {
   CoworkPermissionResult,
   CoworkSession,
   CoworkSessionStatus,
+  CoworkSessionSummary,
   CoworkStartOptions,
   CoworkSubmitInput,
 } from '../src/renderer/types/cowork';
@@ -18,6 +19,7 @@ import {
   type PendingPermissionEntry,
 } from '../src/renderer/services/coworkSessionController';
 import { MOBILE_DRAFTS_V2_STORAGE_KEY } from '../src/renderer/services/coworkSessionDrafts';
+import { pickMobileRestoreSessionId } from '../src/main/shared/mobileSessionRestore';
 
 type Listener = (payload: unknown) => void;
 
@@ -58,6 +60,9 @@ function makeHarness() {
   const harness = {
     startOptions: null as CoworkStartOptions | null,
     sessionsEmpty: false,
+    sessionsList: null as CoworkSessionSummary[] | null,
+    sessionsById: new Map<string, CoworkSession>(),
+    greetingCalls: 0,
     submitCalls: [] as CoworkSubmitInput[],
     permissionResults: [] as CoworkPermissionResult[],
     pending: [] as PendingPermissionEntry[],
@@ -82,6 +87,7 @@ function makeHarness() {
       onStreamError: on('error'),
       onStreamSessionTitle: on('title'),
       createGreetingSession: async (options: { title: string; fallbackGreeting: string; metabotId: number }) => {
+        harness.greetingCalls += 1;
         current = session('greeting', 'completed', [
           message('greeting-message', 'assistant', options.fallbackGreeting, { isFinal: true }),
         ]);
@@ -106,13 +112,18 @@ function makeHarness() {
         current.messages.push(persisted);
         return { success: true, mode: 'steer', message: persisted };
       },
-      getSession: async () => {
+      getSession: async (sessionId?: string) => {
         if (harness.getSessionHandler) return harness.getSessionHandler();
-        return { success: true, session: structuredClone(current) };
+        const byId = typeof sessionId === 'string' ? harness.sessionsById.get(sessionId) : undefined;
+        return { success: true, session: structuredClone(byId ?? current) };
       },
       listSessions: async () => ({
         success: true,
-        sessions: harness.sessionsEmpty ? [] : [structuredClone(current)],
+        sessions: harness.sessionsList !== null
+          ? structuredClone(harness.sessionsList)
+          : harness.sessionsEmpty
+            ? []
+            : [structuredClone(current)],
       }),
       getSessionMessagesPage: async () => ({
         success: true,
@@ -411,6 +422,105 @@ describe('cowork session controller', () => {
     assert.equal(controller.getDraft(), 'greeting draft');
     assert.deepEqual(controller.getAttachments().map((attachment) => attachment.name), ['greeting.txt']);
     assert.equal(snapshot.drafts.new, undefined);
+  });
+
+  it('restores the latest desktop Studio session instead of creating a first-run greeting', async (t) => {
+    const { harness, electron } = makeHarness();
+    const studioLatest = {
+      ...session('studio-latest', 'completed', [message('m-studio', 'assistant', 'Latest Studio work')]),
+      title: 'Studio latest',
+      sessionType: 'browser' as const,
+      assistantMode: true,
+      updatedAt: 500,
+    };
+    const studioOlder = {
+      ...session('studio-older', 'completed', [message('m-older', 'assistant', 'Older Studio work')]),
+      title: 'Studio older',
+      sessionType: 'browser' as const,
+      assistantMode: true,
+      updatedAt: 100,
+    };
+    harness.sessionsList = [
+      // A newer standard row (e.g. the stray "Welcome" chat a previous buggy
+      // mobile entry created) must not outrank the Desktop Studio conversation.
+      {
+        id: 'welcome-standard', title: 'Welcome', status: 'completed', pinned: false,
+        createdAt: 1, updatedAt: 999, metabotId: 1, sessionType: 'standard',
+        assistantMode: false, autoOrigin: null,
+      },
+      {
+        id: 'studio-latest', title: 'Studio latest', status: 'completed', pinned: false,
+        createdAt: 1, updatedAt: 500, metabotId: 1, sessionType: 'browser',
+        assistantMode: true, autoOrigin: null,
+      },
+      {
+        id: 'studio-older', title: 'Studio older', status: 'completed', pinned: false,
+        createdAt: 1, updatedAt: 100, metabotId: 1, sessionType: 'browser',
+        assistantMode: true, autoOrigin: null,
+      },
+    ];
+    harness.sessionsById.set('studio-latest', studioLatest);
+    harness.sessionsById.set('studio-older', studioOlder);
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+
+    await controller.restore(1, { title: 'Welcome', fallbackGreeting: 'Hello from Twin' });
+    const snapshot = controller.getSnapshot();
+    assert.equal(snapshot.currentSessionId, 'studio-latest');
+    assert.equal(snapshot.states.get('studio-latest')?.messages[0]?.content, 'Latest Studio work');
+    assert.equal(harness.greetingCalls, 0);
+  });
+
+  it('restores a Studio-only Desktop node without creating a greeting session', async (t) => {
+    const { harness, electron } = makeHarness();
+    const studio = {
+      ...session('studio-only', 'completed', [message('m-studio', 'assistant', 'Studio transcript')]),
+      sessionType: 'browser' as const,
+      assistantMode: true,
+      updatedAt: 300,
+    };
+    harness.sessionsList = [{
+      id: 'studio-only', title: 'Studio only', status: 'completed', pinned: false,
+      createdAt: 1, updatedAt: 300, metabotId: 1, sessionType: 'browser',
+      assistantMode: true, autoOrigin: null,
+    }];
+    harness.sessionsById.set('studio-only', studio);
+    const controller = controllerFor(electron);
+    t.after(() => controller.destroy());
+
+    await controller.restore(1, { title: 'Welcome', fallbackGreeting: 'Hello from Twin' });
+    assert.equal(controller.getSnapshot().currentSessionId, 'studio-only');
+    assert.equal(harness.greetingCalls, 0);
+  });
+
+  it('selects Studio owner sessions before newer standard rows and ignores non-owner rows', () => {
+    const sessions = [
+      { id: 'standard-newest', metabotId: 1, status: 'running', updatedAt: 900, sessionType: 'standard' },
+      { id: 'studio-latest', metabotId: 1, status: 'completed', updatedAt: 500, sessionType: 'browser', assistantMode: true },
+      { id: 'studio-older', metabotId: 1, status: 'completed', updatedAt: 100, sessionType: 'browser', assistantMode: true },
+      { id: 'browser-unattended', metabotId: 1, status: 'running', updatedAt: 9999, sessionType: 'browser', assistantMode: false },
+      { id: 'a2a', metabotId: 1, status: 'running', updatedAt: 9999, sessionType: 'a2a' },
+      { id: 'auto', metabotId: 1, status: 'running', updatedAt: 9999, autoOrigin: 'schedule' },
+      { id: 'hidden', metabotId: 1, status: 'running', updatedAt: 9999, hiddenFromSessionList: true },
+      { id: 'archived', metabotId: 1, status: 'running', updatedAt: 9999, archivedAt: 1 },
+      { id: 'other-bot', metabotId: 2, status: 'running', updatedAt: 9999, sessionType: 'standard' },
+    ];
+    assert.equal(pickMobileRestoreSessionId(sessions, 1), 'studio-latest');
+    assert.equal(
+      pickMobileRestoreSessionId(sessions.filter((entry) => entry.id !== 'studio-latest' && entry.id !== 'studio-older'), 1),
+      'standard-newest',
+    );
+    assert.equal(pickMobileRestoreSessionId([sessions[3]!], 1), null);
+    // Older Desktop nodes may omit assistantMode from summaries; a browser
+    // row without an explicit false stays eligible as Studio, while explicit
+    // false above remains excluded.
+    assert.equal(
+      pickMobileRestoreSessionId([
+        { id: 'legacy-node-studio', metabotId: 1, status: 'completed', updatedAt: 10, sessionType: 'browser' },
+      ], 1),
+      'legacy-node-studio',
+    );
+    assert.equal(pickMobileRestoreSessionId(sessions, null), null);
   });
 
   it('composes attachment-only starts and running-session steers with the desktop manifest', async (t) => {
