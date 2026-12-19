@@ -87,6 +87,7 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     queueItemId: string,
     resolutionNote: string,
+    action?: 'accept' | 'rework' | 'continue' | 'cancel',
   ): { ok: true; item: StudioDecisionQueueItem; linkedTask?: StudioResolvedLinkedTaskSummary | null } | { ok: false; error: string };
   deferDecision(
     sessionId: string,
@@ -285,10 +286,13 @@ export function buildStudioChiefOfStaffAgentTools(params: {
     'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
     {
       queueItemId: z.string().min(1),
+      action: z.enum(['accept', 'rework', 'continue', 'cancel']).optional().describe(
+        'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone.',
+      ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
     async (args) => {
-      const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote);
+      const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote, args.action);
       if ('error' in res) return textResult(`studio_decision_resolve refused: ${res.error}`, true);
       return textResult(JSON.stringify({
         ok: true,

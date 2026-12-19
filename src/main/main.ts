@@ -9556,7 +9556,7 @@ const getCoworkRunner = () => {
             limit: options?.limit,
           });
         },
-        resolveDecision: (sid, queueItemId, resolutionNote) => {
+        resolveDecision: (sid, queueItemId, resolutionNote, action) => {
           const resolved = getStudioDecisionQueueStore().resolve(queueItemId, resolutionNote);
           if (!resolved) return { ok: false, error: 'QUEUE_ITEM_NOT_FOUND' };
           if (resolved.longtermTaskId) {
@@ -9599,7 +9599,7 @@ const getCoworkRunner = () => {
                 const openSubsBefore = ltDetailBefore.subtasks.filter(
                   (s) => s.status !== 'accepted' && s.status !== 'skipped',
                 );
-                const intent = classifyStudioDecisionResolutionIntent(resolved.kind, noteText);
+                const intent = classifyStudioDecisionResolutionIntent(resolved.kind, noteText, action);
                 if (intent === 'cancel') {
                   ltStore.cancelTask(ltDetailBefore.id, 'owner', noteText || 'cancelled via Studio ruling');
                   if (ltSub) {
