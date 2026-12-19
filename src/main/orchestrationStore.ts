@@ -479,6 +479,8 @@ export class OrchestrationStore {
         finished_at TEXT,
         FOREIGN KEY(step_id) REFERENCES orchestration_steps(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS idx_orchestration_attempts_worker_session
+        ON orchestration_attempts(worker_session_id);
       CREATE INDEX IF NOT EXISTS idx_orchestration_attempts_step_status
         ON orchestration_attempts(step_id, status, queued_at DESC);
       CREATE TABLE IF NOT EXISTS orchestration_notifications (

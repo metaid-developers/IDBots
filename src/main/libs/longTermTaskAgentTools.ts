@@ -969,7 +969,7 @@ export function buildLongTermTaskAgentTools(deps: {
         const identity = callerIdentity();
         const result = store().recordSubtaskProgress(
           String(args.subtaskId ?? ''),
-          { note: String(args.note ?? '') },
+          { note: String(args.note ?? ''), workerSessionId: mountedSessionId || null },
           identity.actor,
         );
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);

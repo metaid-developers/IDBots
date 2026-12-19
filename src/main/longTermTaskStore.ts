@@ -2620,19 +2620,47 @@ export class LongTermTaskStore {
     return true;
   }
 
+  // Runtime settlement carries an attempt ID. Worker tools carry only their
+  // host-mounted session, never a model-supplied claim to the current lease.
+  private ownsWorkerWrite(
+    sub: LongTermSubtask, workerId: number, sessionId?: string | null, attemptId?: string | null,
+  ): boolean {
+    if (sub.leaseAttemptId && sub.assigneeMetabotId !== workerId) return false;
+    if (attemptId) return sub.leaseAttemptId === attemptId;
+    if (!sessionId) return !sub.leaseAttemptId;
+    // Standalone task boards may not have initialized orchestration yet.
+    const installed = this.getOne<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_attempts'",
+    );
+    const attempts = installed ? this.getAll<{ id: string; worker_metabot_id: number; status: string }>(
+      'SELECT id, worker_metabot_id, status FROM orchestration_attempts WHERE worker_session_id = ? LIMIT 2',
+      [sessionId],
+    ) : [];
+    if (!attempts.length) return !sub.leaseAttemptId;
+    const [attempt] = attempts;
+    return attempts.length === 1 && attempt.id === sub.leaseAttemptId
+      && attempt.worker_metabot_id === workerId
+      && ['queued', 'running', 'timed_out'].includes(attempt.status);
+  }
+
   /**
    * Worker/Bot self-registered step progress checkpoint (journalled + surfaced
    * live on the Studio HUD and Task Board).
    */
   recordSubtaskProgress(
     subtaskId: string,
-    input: { note: string; activityAtIso?: string },
+    input: { note: string; activityAtIso?: string; workerSessionId?: string | null; attemptId?: string | null },
     actor: LongTermActor,
   ): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
     if (current.status === 'accepted' || current.status === 'skipped') {
       return { ok: false, code: 'VALIDATION', error: `cannot record progress on ${current.status} subtask` };
+    }
+    if (actor.startsWith('worker:') && !this.ownsWorkerWrite(
+      current, Number(actor.slice('worker:'.length)), input.workerSessionId, input.attemptId,
+    )) {
+      return { ok: false, code: 'CONFLICT', error: 'progress is not from the current worker attempt' };
     }
     const note = asText(input.note).trim().slice(0, 280);
     if (!note) return { ok: false, code: 'VALIDATION', error: 'progress note is required' };
@@ -2679,6 +2707,10 @@ export class LongTermTaskStore {
     const summary = asText(input.summary).trim();
     if (!summary) return { ok: false, code: 'VALIDATION', error: 'submission summary is required' };
 
+    if (!this.ownsWorkerWrite(current, input.workerMetabotId, input.workerSessionId, input.attemptId)) {
+      return { ok: false, code: 'CONFLICT', error: 'submission is not from the current worker attempt' };
+    }
+
     const incomingEvidence = (input.evidence ?? []).filter((e) => e && asText(e.uri).trim());
     if (incomingEvidence.length > 0) {
       const evidenceError = this.validateEvidenceInput(incomingEvidence);
@@ -2719,9 +2751,6 @@ export class LongTermTaskStore {
       input.outcome === 'ready_for_review'
         ? `submitted for review: ${summary.slice(0, 180)}`
         : `${input.outcome}: ${(submission.blockers[0] || summary).slice(0, 180)}`;
-    const releaseLease =
-      !input.attemptId || !current.leaseAttemptId || current.leaseAttemptId === input.attemptId;
-
     this.db.run(
       `UPDATE long_term_subtasks
           SET status = ?,
@@ -2729,8 +2758,8 @@ export class LongTermTaskStore {
               submission_json = ?,
               progress_note = ?,
               last_activity_at = ?,
-              lease_attempt_id = CASE WHEN ? = 1 THEN NULL ELSE lease_attempt_id END,
-              lease_claimed_at = CASE WHEN ? = 1 THEN NULL ELSE lease_claimed_at END,
+              lease_attempt_id = NULL,
+              lease_claimed_at = NULL,
               wait_note = CASE WHEN ? = 'waiting_external' THEN ? ELSE wait_note END,
               updated_at = ?
         WHERE id = ?`,
@@ -2740,8 +2769,6 @@ export class LongTermTaskStore {
         JSON.stringify(submission),
         nextProgress,
         now,
-        releaseLease ? 1 : 0,
-        releaseLease ? 1 : 0,
         input.outcome,
         (submission.blockers[0] || summary).slice(0, WAIT_NOTE_MAX_CHARS),
         now,

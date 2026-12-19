@@ -1039,8 +1039,11 @@ export class TwinOrchestrationService {
     const ltStore = this.deps.longTermTaskStore?.();
     const isStudioSession = Boolean(this.deps.isStudioSourceSession?.(sourceSessionId));
     if (ltStore) {
-      const explicitTaskId = coercedLongtermTaskId;
-      const explicitSubtaskId = coercedLongtermSubtaskId;
+      // Reassignments reference the orchestration step only. Keep its original
+      // managed task binding so the replacement claims the correct lease.
+      const explicitTaskId = coercedLongtermTaskId || task?.longtermTaskId;
+      const explicitSubtaskId = coercedLongtermSubtaskId
+        || (task?.longtermTaskId === explicitTaskId ? task?.longtermSubtaskId : null);
       if (explicitTaskId) {
         const detail = ltStore.getTask(explicitTaskId);
         const sub = detail && detail.stage !== 'done' && detail.stage !== 'cancelled'
