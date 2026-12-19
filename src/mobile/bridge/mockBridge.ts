@@ -61,6 +61,7 @@ import type { AgentNotification } from '@/types/notification';
 import type { MetawebSurfRunInfo } from '@/types/metawebSurf';
 import { selectFileOnPhone, type PhoneFileSelectionOptions } from './installShim';
 import { uploadFile, type UploadTransport } from './upload';
+import { pickMobileRestoreSessionId } from '../../main/shared/mobileSessionRestore';
 import { getMockArtifact, getMockMediaFixture, MOCK_ARTIFACT_PATHS } from './mockArtifacts';
 import {
   appendLongTermFixtureEvent,
@@ -2581,14 +2582,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
             }
             if (!activeSession) {
               const defaultBotId = metabots.find((b) => b.metabot_type === 'twin')?.id ?? metabots[0]?.id ?? null;
-              const target = defaultBotId === null
-                ? null
-                : sessionsList
-                    .filter((s) => s.metabotId === defaultBotId && (!s.sessionType || s.sessionType === 'standard') && !s.autoOrigin)
-                    .sort((a, b) => {
-                      if ((a.status === 'running') !== (b.status === 'running')) return a.status === 'running' ? -1 : 1;
-                      return b.updatedAt - a.updatedAt;
-                    })[0]?.id ?? null;
+              const target = pickMobileRestoreSessionId(sessionsList, defaultBotId);
               if (target && target !== requestedId) {
                 activeSession = await fetchSession(target);
               }

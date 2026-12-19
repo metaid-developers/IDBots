@@ -30,6 +30,7 @@ import {
   type CoworkSessionDraft,
   type MobileChatAttachment,
 } from './coworkSessionDrafts';
+import { pickMobileRestoreSessionId } from '../../main/shared/mobileSessionRestore';
 
 export const MOBILE_OPEN_SESSION_STORAGE_KEY = 'idbots.mobile.openSessionId.v1';
 export const MOBILE_DRAFTS_STORAGE_KEY = 'idbots.mobile.sessionDrafts.v1';
@@ -625,16 +626,11 @@ export class CoworkSessionController {
       }
       if (!restored && saved.id) this.newChat();
       if (!restored) {
-        const target = this.sessions
-          .filter((session) => (
-            session.metabotId === metabotId
-            && (!session.sessionType || session.sessionType === 'standard')
-            && !session.autoOrigin
-          ))
-          .sort((a, b) => {
-            if ((a.status === 'running') !== (b.status === 'running')) return a.status === 'running' ? -1 : 1;
-            return b.updatedAt - a.updatedAt;
-          })[0]?.id;
+        // Include Desktop Studio owner sessions (`browser` + `assistantMode`),
+        // not only `standard` rows: a bound Desktop node's primary conversations
+        // live in Studio, and an empty candidate pool would fall through to a
+        // fresh first-run greeting instead of opening the latest conversation.
+        const target = pickMobileRestoreSessionId(this.sessions, metabotId);
         if (target) {
           if (preloaded?.session && preloaded.session.id === target) {
             restored = await this.hydratePreloadedSession(preloaded.session, preloaded.pendingPermissions);

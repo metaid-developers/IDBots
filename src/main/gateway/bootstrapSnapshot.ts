@@ -12,6 +12,7 @@
 
 import { redactAppConfig } from './restrictions';
 import { sanitizeIpcPayload } from '../ipc/sanitize';
+import { pickMobileRestoreSessionId } from '../shared/mobileSessionRestore';
 
 export const DEFAULT_BOOTSTRAP_MESSAGE_LIMIT = 200;
 export const MAX_BOOTSTRAP_MESSAGE_LIMIT = 200;
@@ -68,33 +69,17 @@ function resolveDefaultMetabotIdFromList(metabots: unknown[]): number | null {
 /**
  * Mirrors `CoworkSessionController.restore` default-session selection:
  * pick the default metabot (twin first, else first bot), then pick its
- * highest-priority standard non-auto session (running first, then updatedAt desc).
+ * primary owner session — the latest Desktop Studio conversation
+ * (`browser` + `assistantMode`) when present, otherwise the existing
+ * standard fallback (running first, then updatedAt desc).
  */
 export function pickBootstrapSessionId(sessions: unknown[], metabots: unknown[]): string | null {
   const metabotId = resolveDefaultMetabotIdFromList(metabots);
   if (metabotId === null) return null;
-  let bestId: string | null = null;
-  let bestRunning = false;
-  let bestUpdatedAt = -Infinity;
-  for (const entry of sessions) {
-    if (!isPlainRecord(entry)) continue;
-    if (entry.metabotId !== metabotId) continue;
-    if (entry.sessionType && entry.sessionType !== 'standard') continue;
-    if (entry.autoOrigin) continue;
-    if (typeof entry.id !== 'string' || !entry.id) continue;
-    const isRunning = entry.status === 'running';
-    const updatedAt = typeof entry.updatedAt === 'number' ? entry.updatedAt : 0;
-    if (
-      bestId === null
-      || (isRunning && !bestRunning)
-      || (isRunning === bestRunning && updatedAt > bestUpdatedAt)
-    ) {
-      bestId = entry.id;
-      bestRunning = isRunning;
-      bestUpdatedAt = updatedAt;
-    }
-  }
-  return bestId;
+  return pickMobileRestoreSessionId(
+    (Array.isArray(sessions) ? sessions : []).filter(isPlainRecord) as Array<Record<string, unknown>>,
+    metabotId,
+  );
 }
 
 function extractSession(raw: unknown): Record<string, unknown> | null {

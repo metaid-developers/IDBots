@@ -91,6 +91,37 @@ test('pickBootstrapSessionId prefers twin bot running standard non-auto session'
   assert.equal(pickBootstrapSessionId(sessions, metabots), 's-running');
 });
 
+test('pickBootstrapSessionId prefers the latest desktop Studio session over newer standard rows', () => {
+  const metabots = [
+    { id: 2, metabot_type: 'worker' },
+    { id: 1, metabot_type: 'twin' },
+  ];
+  const sessions = [
+    { id: 's-welcome-new', metabotId: 1, status: 'completed', updatedAt: 900, sessionType: 'standard' },
+    { id: 's-studio-old', metabotId: 1, status: 'completed', updatedAt: 100, sessionType: 'browser', assistantMode: true },
+    { id: 's-studio-latest', metabotId: 1, status: 'completed', updatedAt: 500, sessionType: 'browser', assistantMode: true },
+    { id: 's-browser-unattended', metabotId: 1, status: 'running', updatedAt: 9999, sessionType: 'browser', assistantMode: false },
+  ];
+  assert.equal(pickBootstrapSessionId(sessions, metabots), 's-studio-latest');
+});
+
+test('mobile:bootstrap:snapshot falls back to the latest Studio session on a desktop node', async () => {
+  const { invoke } = makeFixtureInvokeHandler({
+    'cowork:session:list': async () => ({
+      success: true,
+      sessions: [
+        {
+          id: 's-studio', metabotId: 1, status: 'completed', updatedAt: 300,
+          sessionType: 'browser', assistantMode: true,
+        },
+      ],
+    }),
+  });
+  const handler = createMobileBootstrapSnapshotHandler(invoke);
+  const snapshot = await handler({}, {});
+  assert.equal(snapshot.session.id, 's-studio');
+});
+
 test('mobile:bootstrap:snapshot aggregates all cold-start reads and redacts appConfig secrets', async () => {
   const { invoke, calls } = makeFixtureInvokeHandler();
   const handler = createMobileBootstrapSnapshotHandler(invoke);
