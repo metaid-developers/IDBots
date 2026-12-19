@@ -20901,6 +20901,15 @@ if (!gotTheLock) {
     }
   });
 
+  registerIpcHandler('longtermTask:deliveryHistory', async (_event, input: { subtaskId: string; before: number }) => {
+    try {
+      if (!input || typeof input.subtaskId !== 'string' || !input.subtaskId.trim()) return { success: false };
+      return { success: true, ...getLongTermTaskStore().deliveryHistory(input.subtaskId, input.before) };
+    } catch {
+      return { success: false };
+    }
+  });
+
   registerIpcHandler('longtermTask:eventPage', async (_event, input: { taskId: string; beforeId?: number }) => {
     try {
       if (!input?.taskId || typeof input.taskId !== 'string') return { success: false };
