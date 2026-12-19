@@ -300,7 +300,7 @@ export function startMockServer(port = 48787) {
         // cold-resume path (subagent-cold-resume test).
         const followupMatch = /FOLLOWUP_AGENT:([A-Za-z0-9_/-]+)/.exec(lastUserText)
         const args = JSON.stringify(toolCallFor === 'dangerous_tool' ? { payload: 5 } : toolCallFor === 'wallet_token_card' ? { token: 'METAID', mode: 'simple' } : toolCallFor === 'owner_update' ? { message: 'Owner milestone from runtime', kind: 'milestone' } : toolCallFor === 'host_echo_tool' ? { message: 'ping the host' } : toolCallFor === 'mcp__playwright-mcp__browser_navigate' ? { url: 'data:text/html,<h1>BROWSER_SMOKE_OK</h1>' } : toolCallFor === 'mcp__playwright-mcp__browser_network_requests' ? {} : cuaFgCall ? { delivery_mode: 'foreground' } : toolCallFor?.startsWith('cua_driver_native__') ? {} : toolCallFor === 'mcp__echo__echo' ? { note: 'hello mcp' }
-          : toolCallFor === 'local_worker_delegate' ? { workerMetabotId: 2, objective: 'Prepare findings for the final briefing' }
+          : toolCallFor === 'local_worker_delegate' ? { workerMetabotId: 2, objective: 'Prepare findings for the final briefing', acceptanceCriteria: ['Report contains findings'] }
           : toolCallFor === 'wait_agent' ? { timeout_ms: afterDispatch ? 3600000 : 1 }
           : toolCallFor === 'send_message' ? { agent: followupMatch?.[1] ?? 'unknown-agent', message: 'FOLLOWUP_PING please answer this' }
           : toolCallFor === 'ask_user_question' ? (() => {
