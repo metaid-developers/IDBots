@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -11,6 +12,7 @@ const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
 const { OrchestrationStore } = require('../dist-electron/main/orchestrationStore.js');
 const { LongTermTaskStore } = require('../dist-electron/main/longTermTaskStore.js');
 const { TwinOrchestrationService } = require('../dist-electron/main/services/twinOrchestrationService.js');
+const { runOrchestratorSkillTurn } = require('../dist-electron/main/services/orchestratorCoworkBridge.js');
 const { buildLongTermTaskAgentTools } = require('../dist-electron/main/libs/longTermTaskAgentTools.js');
 
 function makeToolHarness(control, sessionId) {
@@ -258,6 +260,252 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
   } finally {
     world.dispose();
   }
+});
+
+async function dispatchWorld(t, firstSessionGate) {
+  const world = await createTestWorld();
+  const { taskStore, orchestrationStore, bots, coworkStore } = world;
+  const workers = new Set();
+  const stopped = [];
+  // Keep the actual orchestration bridge and SQLite sessions. Only the
+  // execution engine is simulated, including its synchronous stopped event.
+  const runner = new EventEmitter();
+  runner.startSession = async id => {
+    coworkStore.updateSession(id, { status: 'running' });
+    workers.add(id);
+  };
+  runner.stopSession = (id, { finalStatus, reason }) => {
+    stopped.push(id);
+    coworkStore.updateSession(id, { status: finalStatus });
+    runner.emit('stopped', id, reason);
+  };
+  const finish = (id, content) => {
+    coworkStore.addMessage(id, { type: 'assistant', content });
+    coworkStore.updateSession(id, { status: 'completed' });
+    runner.emit('complete', id);
+  };
+  const service = new TwinOrchestrationService({
+    orchestrationStore, coworkStore, coworkRunner: runner,
+    directory: {
+      getSession: id => ({ id, metabotId: 1 }), listMetabots: () => bots,
+      getOwnerGlobalMetaId: () => 'owner-gmid',
+    },
+    getMetabotById: id => bots.find(b => b.id === id),
+    getWorkerWorkspace: () => world.dir,
+    longTermTaskStore: () => taskStore,
+    isStudioSourceSession: id => id === 'studio',
+    onStudioWorkerTerminalState: () => true,
+    runWorkerTurn: async params => {
+      if (firstSessionGate) {
+        const gate = firstSessionGate;
+        firstSessionGate = null;
+        await gate;
+      }
+      return runOrchestratorSkillTurn(runner, coworkStore, { ...params, sessionTitle: 'Test Worker' });
+    },
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  t.after(async () => {
+    for (const id of workers) runner.emit('stopped', id, 'test cleanup');
+    await settle();
+    world.dispose();
+  });
+  const project = taskStore.createUnifiedTask({
+    title: 'Parallel project', goal: 'Deliver two independent reports',
+    subtasks: [{ title: 'Analysis' }, { title: 'Review' }], activateImmediately: true,
+  }, 'twin', 'project').value;
+  const [a, b] = project.subtasks.map(sub => sub.id);
+  const dispatch = (workerMetabotId, longtermSubtaskId, idempotencyKey, extra = {}) =>
+    service.delegateLocalWorker('studio', {
+      objective: idempotencyKey, workerMetabotId, idempotencyKey,
+      longtermTaskId: project.id, longtermSubtaskId, ...extra,
+    });
+  return { ...world, workers, stopped, settle, service, runner, finish, project, a, b, dispatch };
+}
+
+test('parallel jobs require distinct subtasks before any Studio cancellation or ledger write', async t => {
+  const { taskStore, orchestrationStore, workers, stopped, project, a, b, dispatch } = await dispatchWorld(t);
+  const [first, sibling] = await Promise.all([dispatch(15, a, 'analysis'), dispatch(22, b, 'review')]);
+  const snapshot = taskStore.getTask(project.id);
+  assert.equal((await dispatch(15, a, 'analysis')).attempt.id, first.attempt.id);
+  await assert.rejects(dispatch(22, a, 'parallel'), /SUBTASK_ALREADY_LEASED.*longterm_subtask_add/);
+  await assert.rejects(dispatch(15, a, 'duplicate', { parallelSameWorker: true }), /SUBTASK_ALREADY_LEASED/);
+  await assert.rejects(dispatch(22, a, 'new-step', { taskId: first.task.id }), /SUBTASK_ALREADY_LEASED/);
+  assert.equal(orchestrationStore.listSteps(first.task.id).length, 1);
+  assert.equal(orchestrationStore.listAttemptsForSourceSessions(['studio']).length, 2);
+  assert.equal(orchestrationStore.listActiveTasks().length, 2);
+  assert.equal(workers.size, 2);
+  assert.deepEqual(stopped, []);
+  assert.deepEqual(taskStore.getTask(project.id), snapshot);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, first.attempt.id);
+  assert.equal(taskStore.getSubtask(b).leaseAttemptId, sibling.attempt.id);
+});
+
+test('Studio course correction only supersedes the same Worker on the same subtask', async t => {
+  const { taskStore, stopped, a, b, dispatch } = await dispatchWorld(t);
+  const first = await dispatch(15, a, 'analysis');
+  const sibling = await dispatch(15, b, 'review');
+  assert.deepEqual(stopped, []);
+  const replacement = await dispatch(15, a, 'revise');
+  assert.deepEqual(stopped, [first.attempt.workerSessionId]);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, replacement.attempt.id);
+  assert.equal(taskStore.getSubtask(b).leaseAttemptId, sibling.attempt.id);
+});
+
+test('a submitted result stays protected after lease release until an explicit retry or reassignment', async t => {
+  const { taskStore, orchestrationStore, service, workers, finish, settle, a, dispatch } = await dispatchWorld(t);
+  const first = await dispatch(15, a, 'draft');
+  finish(first.attempt.workerSessionId, 'Done.\n<worker_handoff>{"state":"ready","summary":"first draft","deliverables":["/tmp/report.md"],"verificationEvidence":["checked"],"blockers":[],"humanAction":null}</worker_handoff>');
+  await settle();
+  const review = taskStore.getSubtask(a);
+  assert.equal(review.leaseAttemptId, null);
+  assert.equal(review.submission?.outcome, 'ready_for_review');
+  assert.equal((await dispatch(15, a, 'draft')).reused, true);
+  await assert.rejects(dispatch(22, a, 'other'), /SUBTASK_AWAITING_REVIEW.*longterm_subtask_add/);
+  await assert.rejects(dispatch(15, a, 'overwrite'), /SUBTASK_AWAITING_REVIEW/);
+  assert.deepEqual(taskStore.getSubtask(a), review);
+  const retry = await service.delegateLocalWorker('studio', {
+    taskId: first.task.id, stepId: first.step.id, workerMetabotId: 15, objective: 'Revise', idempotencyKey: 'retry',
+  });
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, retry.attempt.id);
+  const reassign = () => service.reassignLocalWorker('studio', {
+    stepId: first.step.id, workerMetabotId: 22, idempotencyKey: 'replace',
+  });
+  const replacement = await reassign();
+  assert.equal(orchestrationStore.getAttempt(retry.attempt.id).status, 'cancelled');
+  assert.equal((await reassign()).attempt.id, replacement.attempt.id);
+  await settle();
+  assert.equal(orchestrationStore.getAttempt(replacement.attempt.id).status, 'running');
+  assert.equal(orchestrationStore.getStep(replacement.step.id).status, 'running');
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, replacement.attempt.id);
+  assert.equal(taskStore.getSubtask(a).assigneeMetabotId, 22);
+  assert.equal(taskStore.listBoard().cards.length, 1);
+  assert.equal(workers.size, 3);
+});
+
+test('reassignment stops only the validated old Worker, before the replacement starts and once across replays', async t => {
+  const { taskStore, orchestrationStore, coworkStore, service, runner, workers, stopped, settle, a, b, dispatch } = await dispatchWorld(t);
+  const first = await dispatch(15, a, 'first');
+  const sibling = await dispatch(15, b, 'sibling');
+  const replace = workerMetabotId => service.reassignLocalWorker('studio', {
+    stepId: first.step.id, workerMetabotId, idempotencyKey: 'replace',
+  });
+  await assert.rejects(replace(999), /WORKER_NOT_FOUND/);
+  assert.deepEqual(stopped, []);
+  assert.equal(orchestrationStore.getAttempt(first.attempt.id).status, 'running');
+  const events = [];
+  runner.on('stopped', (id, reason) => events.push({
+    id, reason, started: workers.size, oldStatus: orchestrationStore.getAttempt(first.attempt.id).status,
+  }));
+  const replacement = await replace(22);
+  assert.equal((await replace(22)).reused, true);
+  await settle();
+  assert.deepEqual(stopped, [first.attempt.workerSessionId]);
+  assert.equal(events[0].started, 2);
+  assert.equal(events[0].oldStatus, 'cancelled');
+  assert.match(events[0].reason, /reassigned/i);
+  assert.equal(coworkStore.getSession(first.attempt.workerSessionId).status, 'stopped');
+  assert.equal(coworkStore.getSession(sibling.attempt.workerSessionId).status, 'running');
+  assert.equal(orchestrationStore.getTask(first.task.id).status, 'running');
+  assert.equal(orchestrationStore.getStep(first.step.id).activeAttemptId, replacement.attempt.id);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, replacement.attempt.id);
+  assert.equal(taskStore.getSubtask(b).leaseAttemptId, sibling.attempt.id);
+});
+
+test('session-bound and coerced task IDs enforce the same lease as explicit IDs', async t => {
+  const { taskStore, service, project, a, dispatch } = await dispatchWorld(t);
+  const first = await dispatch(15, a, 'draft');
+  assert.ok(taskStore.bindSession(a, 'bound', 'twin').ok);
+  const input = { workerMetabotId: 22, objective: 'Parallel review' };
+  await assert.rejects(service.delegateLocalWorker('bound', input), /SUBTASK_ALREADY_LEASED/);
+  await assert.rejects(service.delegateLocalWorker('studio', { ...input, longtermSubtaskId: a }), /SUBTASK_ALREADY_LEASED/);
+  await assert.rejects(service.delegateLocalWorker('studio', {
+    ...input, taskId: project.id, stepId: a,
+  }), /SUBTASK_ALREADY_LEASED/);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, first.attempt.id);
+});
+
+test('an invalid explicit target cannot stop an unrelated Studio quick card', async t => {
+  const { service, stopped, taskStore, workers } = await dispatchWorld(t);
+  const input = { workerMetabotId: 15, objective: 'Quick draft' };
+  const first = await service.delegateLocalWorker('studio', input);
+  await assert.rejects(service.delegateLocalWorker('studio', {
+    ...input, objective: 'Other project', longtermTaskId: 'ltt_missing',
+  }), /ORCHESTRATION_TASK_BINDING_UNAVAILABLE/);
+  assert.deepEqual(stopped, []);
+  assert.equal(workers.size, 1);
+  assert.equal(taskStore.getSubtask(first.task.longtermSubtaskId).leaseAttemptId, first.attempt.id);
+});
+
+test('unbound steps allow parallel siblings but reject duplicate attempts and unrelated replay keys', async t => {
+  const { service, stopped, orchestrationStore, workers } = await dispatchWorld(t);
+  const dispatch = extra => service.delegateLocalWorker('plain', { workerMetabotId: 15, objective: 'Draft', ...extra });
+  const first = await dispatch({ idempotencyKey: 'first' });
+  const taskId = first.task.id;
+  const sibling = await dispatch({ taskId, workerMetabotId: 22, idempotencyKey: 'sibling' });
+  assert.notEqual(first.step.id, sibling.step.id);
+  await assert.rejects(dispatch({ taskId, stepId: first.step.id }), /ORCHESTRATION_STEP_ALREADY_RUNNING/);
+  await assert.rejects(service.reassignLocalWorker('plain', {
+    stepId: first.step.id, workerMetabotId: 22, idempotencyKey: 'sibling',
+  }), /ORCHESTRATION_IDEMPOTENCY_TARGET_MISMATCH/);
+  assert.equal(orchestrationStore.getStep(first.step.id).activeAttemptId, first.attempt.id);
+  assert.equal(workers.size, 2);
+  assert.deepEqual(stopped, []);
+});
+
+test('self-submission before the turn ends stays protected through review and reopens on rejection', async t => {
+  const { taskStore, service, finish, settle, stopped, a, dispatch } = await dispatchWorld(t);
+  const first = await dispatch(15, a, 'draft');
+  const submitted = taskStore.submitSubtaskWork(a, {
+    workerMetabotId: 15, workerSessionId: first.attempt.workerSessionId, attemptId: first.attempt.id,
+    outcome: 'ready_for_review', summary: 'draft ready',
+  }, 'worker:15');
+  assert.equal(submitted.value.leaseAttemptId, null);
+  await assert.rejects(dispatch(22, a, 'early'), /SUBTASK_ALREADY_LEASED/);
+  await assert.rejects(dispatch(15, a, 'revise'), /SUBTASK_AWAITING_REVIEW/);
+  assert.deepEqual(stopped, []);
+  finish(first.attempt.workerSessionId, 'Submitted');
+  await settle();
+  assert.ok(taskStore.proposeSubtask(a, {
+    evidence: [{ kind: 'file', uri: '/tmp/report.md' }], summary: 'draft',
+  }, 'twin').ok);
+  await assert.rejects(dispatch(22, a, 'pending'), /SUBTASK_AWAITING_REVIEW/);
+  await assert.rejects(dispatch(15, a, 'retry', {
+    taskId: first.task.id, stepId: first.step.id,
+  }), /SUBTASK_AWAITING_REVIEW/);
+  await assert.rejects(service.reassignLocalWorker('studio', {
+    stepId: first.step.id, workerMetabotId: 22,
+  }), /SUBTASK_AWAITING_REVIEW/);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, null);
+  assert.ok(taskStore.rejectSubtask(a, 'owner', 'Please revise').ok);
+  const next = await dispatch(22, a, 'revision');
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, next.attempt.id);
+});
+
+test('a queued attempt blocks parallel dispatch and cannot reclaim a step after reassignment', async t => {
+  const gate = Promise.withResolvers();
+  const { taskStore, orchestrationStore, service, settle, a, dispatch } = await dispatchWorld(t, gate.promise);
+  const first = await dispatch(15, a, 'queued');
+  assert.equal(first.attempt.status, 'queued');
+  await assert.rejects(dispatch(22, a, 'duplicate'), /SUBTASK_ALREADY_LEASED/);
+  const replacement = await service.reassignLocalWorker('studio', { stepId: first.step.id, workerMetabotId: 22 });
+  gate.resolve();
+  await settle();
+  assert.equal(orchestrationStore.getStep(first.step.id).activeAttemptId, replacement.attempt.id);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, replacement.attempt.id);
+});
+
+test('a recoverable timeout still owns its lease but a restart failure permits a retry', async t => {
+  const { taskStore, orchestrationStore, service, a, dispatch } = await dispatchWorld(t);
+  const first = await dispatch(15, a, 'draft');
+  orchestrationStore.updateAttempt(first.attempt.id, 'timed_out');
+  await assert.rejects(dispatch(22, a, 'duplicate'), /SUBTASK_ALREADY_LEASED/);
+  assert.equal(orchestrationStore.recoverAfterRestart().attempts, 1);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, first.attempt.id);
+  const retry = await service.delegateLocalWorker('studio', {
+    taskId: first.task.id, stepId: first.step.id, workerMetabotId: 15, objective: 'Resume',
+  });
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId, retry.attempt.id);
 });
 
 test('Phase 2 orchestration guards: blocks cross-session G1 duplicate-subtask lease collision AND prevents Studio second-Worker quick-card hijack', async () => {
