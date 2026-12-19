@@ -1287,3 +1287,23 @@ test('closeLinkedReviewDelegationsForSubtask closes lingering review cards for a
     sqliteStore.close();
   }
 });
+
+test('invalid standalone step IDs leave no orphan planning tasks on retry', async () => {
+  let launches = 0;
+  const { sqliteStore, orchestrationStore, service } = await makeService(async () => {
+    launches += 1;
+    return 'unexpected';
+  });
+  try {
+    for (const stepId of ['missing-step', 'another-missing-step']) {
+      await assert.rejects(service.delegateLocalWorker('twin-session', {
+        workerMetabotId: 2, objective: 'Build report', stepId,
+      }), /ORCHESTRATION_STEP_NOT_FOUND/);
+    }
+    assert.equal(launches, 0);
+    assert.deepEqual(orchestrationStore.listActiveTasks(), []);
+    assert.equal(sqliteStore.getDatabase().exec('SELECT count(*) FROM orchestration_tasks')[0].values[0][0], 0);
+  } finally {
+    sqliteStore.close();
+  }
+});
