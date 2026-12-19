@@ -1702,6 +1702,10 @@ export class LongTermTaskStore {
       return { ok: false, code: 'VALIDATION', error: `already ${row.stage}` };
     }
     this.db.run("UPDATE long_term_tasks SET stage = 'cancelled', updated_at = ? WHERE id = ?", [nowIso(), taskId]);
+    this.db.run(
+      'UPDATE long_term_subtasks SET lease_attempt_id = NULL, lease_claimed_at = NULL WHERE task_id = ? AND lease_attempt_id IS NOT NULL',
+      [taskId],
+    );
     this.addEvent(taskId, null, 'note', actor, `cancelled${note ? `: ${note}` : ''}`);
     this.saveDb();
     this.emitTaskChanged(taskId, null, 'task', 'task_cancelled');
@@ -2595,13 +2599,41 @@ export class LongTermTaskStore {
     return updated ? { ok: true, value: updated } : { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
   }
 
+  private isWorkerTargetClosed(sub: LongTermSubtask): boolean {
+    if (sub.status === 'accepted' || sub.status === 'skipped') return true;
+    const task = this.getTaskRow(sub.taskId);
+    return !task || task.stage === 'done' || task.stage === 'cancelled';
+  }
+
+  // Historical output is not a submission, evidence for acceptance, or a
+  // liveness signal. Keep it out of the current snapshot and owner queue.
+  recordLateWorkerResult(subtaskId: string, input: {
+    workerMetabotId: number; attemptId?: string | null; workerSessionId?: string | null;
+    summary: string; artifacts?: Array<{ uri: string }>;
+  }): void {
+    const sub = this.getSubtask(subtaskId);
+    if (!sub || !input.summary.trim()) return;
+    const actor = `worker:${input.workerMetabotId}` as const;
+    const source = input.attemptId || input.workerSessionId || 'unbound';
+    const uris = (input.artifacts ?? []).map(a => a.uri).filter(Boolean).join(', ');
+    const detail = `[${source}] ${input.summary.trim().slice(0, 800)}${uris ? ' — ' + uris : ''}`.slice(0, 2000);
+    const duplicate = this.getOne<{ id: number }>(
+      "SELECT id FROM long_term_events WHERE task_id = ? AND subtask_id = ? AND kind = 'late_submission' AND actor = ? AND detail = ? LIMIT 1",
+      [sub.taskId, subtaskId, actor, detail],
+    );
+    if (duplicate) return;
+    this.addEvent(sub.taskId, subtaskId, 'late_submission', actor, detail);
+    this.saveDb();
+    this.emitTaskChanged(sub.taskId, subtaskId, 'subtask', 'late_submission');
+  }
+
   /**
    * Zero-token runtime liveness pulse: updates `last_activity_at` (and optional
    * short activity summary) while a Worker or Twin session is actively running.
    */
   touchSubtaskActivity(subtaskId: string, activityAtIso: string = nowIso(), progressNote?: string): boolean {
     const current = this.getSubtask(subtaskId);
-    if (!current) return false;
+    if (!current || this.isWorkerTargetClosed(current)) return false;
     if (typeof progressNote === 'string' && progressNote.trim()) {
       const nextNote = progressNote.trim().slice(0, 280);
       this.db.run(
@@ -2631,8 +2663,8 @@ export class LongTermTaskStore {
   ): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
-    if (current.status === 'accepted' || current.status === 'skipped') {
-      return { ok: false, code: 'VALIDATION', error: `cannot record progress on ${current.status} subtask` };
+    if (this.isWorkerTargetClosed(current)) {
+      return { ok: false, code: 'VALIDATION', error: 'cannot record progress on a closed task or subtask' };
     }
     const note = asText(input.note).trim().slice(0, 280);
     if (!note) return { ok: false, code: 'VALIDATION', error: 'progress note is required' };
@@ -2670,8 +2702,9 @@ export class LongTermTaskStore {
   ): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
-    if (current.status === 'accepted' || current.status === 'skipped') {
-      return { ok: false, code: 'VALIDATION', error: `cannot submit work on ${current.status} subtask` };
+    if (this.isWorkerTargetClosed(current)) {
+      this.recordLateWorkerResult(subtaskId, input);
+      return { ok: false, code: 'VALIDATION', error: 'cannot submit work on a closed task or subtask' };
     }
     if (!SUBMISSION_OUTCOMES.includes(input.outcome)) {
       return { ok: false, code: 'VALIDATION', error: `invalid outcome "${String(input.outcome)}"` };
