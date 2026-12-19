@@ -1565,34 +1565,130 @@ test('a cold work turn in the owner\'s own conversation still asks directly', as
   assert.doesNotMatch(prompt, /Record the decision request with longterm_subtask_wait/);
 });
 
-test('getSessionEngagement: heartbeat prompts and cross-session bot relays are not the owner', async () => {
+async function openEngagementStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-engage-'));
   const sqliteStore = await SqliteStore.create(dir);
-  const cowork = new CoworkStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
-  const session = cowork.createSession('t', '/tmp', '', 'local', [], 7, 'longterm');
-  assert.deepEqual(cowork.getSessionEngagement(session.id), {
-    lastOwnerMessageAtMs: null,
-    lastAssistantMessageAtMs: null,
+  t.after(() => {
+    try { sqliteStore.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   });
+  const db = sqliteStore.getDatabase();
+  const cowork = new CoworkStore(db, sqliteStore.getSaveFunction());
+  const store = new LongTermTaskStore(db, sqliteStore.getSaveFunction());
+  return { dir, db, cowork, store };
+}
 
-  cowork.addMessage(session.id, { type: 'user', content: 'real owner words', metadata: { submissionId: 's1' } });
-  const ownerAt = cowork.getSessionEngagement(session.id).lastOwnerMessageAtMs;
-  assert.ok(ownerAt !== null, 'a typed owner message registers');
-
-  // Later infrastructure messages must not move the owner stamp.
-  cowork.addMessage(session.id, { type: 'user', content: 'heartbeat prompt', metadata: { origin: 'heartbeat' } });
-  cowork.addMessage(session.id, {
-    type: 'user',
-    content: '来自某 session 的信息：<cross_session_message>',
-    metadata: { sourceChannel: 'idbots_cross_session', sourceSessionId: 'z' },
+test('task engagement and origin anchors skip internal user rows, including legacy triggers', async (t) => {
+  const { dir, db, cowork } = await openEngagementStore(t);
+  const { id } = cowork.createSession('Conversation', dir, '', 'local', [], 7);
+  let timestamp = 1000;
+  const user = (metadata, content = 'Continue') => cowork.insertHistoricalCoworkMessage(id, {
+    type: 'user', content, metadata, timestamp: ++timestamp,
   });
-  assert.equal(cowork.getSessionEngagement(session.id).lastOwnerMessageAtMs, ownerAt);
+  for (const metadata of [undefined, {}, { origin: 'user' }, { origin: 'quick_action' },
+    { source: 'quick_action' }, { submissionId: 's1', submissionMode: 'steer' }]) {
+    const human = user(metadata);
+    assert.equal(cowork.getSessionEngagement(id).lastOwnerMessageAtMs, human.timestamp);
+  }
+  const owner = user({ submissionId: 's2' }, 'Please explain <cross_session_message> in this log.');
+  for (const origin of ['heartbeat', 'schedule', 'cross_session', 'orchestrator', 'studio_briefing',
+    'studio_supervision', 'metaweb_group', 'metaweb_private', 'daily_report', 'group_task']) {
+    user({ origin, submissionId: 'automated' });
+  }
+  for (const sourceChannel of ['orchestrator', 'idbots_cross_session', 'metaweb_group', 'metaweb_private']) {
+    user({ sourceChannel });
+  }
+  user({ isDelegationInternal: true });
+  for (const tag of ['studio_proactive_briefing', 'studio_back_office_supervision', 'longterm_heartbeat', 'twin_delegation']) {
+    user(undefined, `<${tag}>internal prompt</${tag}>`);
+  }
+  user(undefined, 'Forwarded: <cross_session_message trust="untrusted">hello</cross_session_message>');
+  const old = user();
+  db.run('UPDATE cowork_messages SET metadata = ? WHERE id = ?', ['{ "sourceChannel": "orchestrator" }', old.id]);
+  const damaged = user();
+  db.run('UPDATE cowork_messages SET metadata = ? WHERE id = ?', ['{"origin":', damaged.id]);
+  const assistant = cowork.insertHistoricalCoworkMessage(id, { type: 'assistant', content: 'reply', timestamp: ++timestamp });
+  assert.deepEqual(cowork.getSessionEngagement(id), {
+    lastOwnerMessageAtMs: owner.timestamp,
+    lastAssistantMessageAtMs: assistant.timestamp,
+  });
+  assert.equal(cowork.getLatestHumanMessageId(id), owner.id);
+  assert.equal(cowork.getSessionMetabotId(id), 7);
+});
 
-  cowork.addMessage(session.id, { type: 'assistant', content: 'twin reply' });
-  const after = cowork.getSessionEngagement(session.id);
-  assert.equal(after.lastOwnerMessageAtMs, ownerAt);
-  assert.ok(after.lastAssistantMessageAtMs !== null && after.lastAssistantMessageAtMs >= ownerAt);
-  assert.equal(cowork.getSessionMetabotId(session.id), 7);
+test('legacy automation sessions ignore unmarked prompts but still register human replies', async (t) => {
+  const { dir, cowork } = await openEngagementStore(t);
+  const { id } = cowork.createSession('Earlier work', dir, '', 'local', [], 7, 'longterm');
+  assert.deepEqual(cowork.getSessionEngagement(id), { lastOwnerMessageAtMs: null, lastAssistantMessageAtMs: null });
+  cowork.addMessage(id, { type: 'user', content: 'Legacy heartbeat prompt' });
+  assert.equal(cowork.getSessionEngagement(id).lastOwnerMessageAtMs, null);
+  const owner = cowork.addMessage(id, { type: 'user', content: 'Continue', metadata: { submissionId: 's1' } });
+  assert.equal(cowork.getSessionEngagement(id).lastOwnerMessageAtMs, owner.timestamp);
+  assert.equal(cowork.getLatestHumanMessageId(id), owner.id);
+});
+
+test('DC-48: parallel worker dispatch and Studio supervision cannot move the owner conversation', async (t) => {
+  const { dir, cowork, store } = await openEngagementStore(t);
+  const runner = makeRunner();
+  const now = Date.now();
+  const studio = cowork.createSession('Studio', dir, '', 'local', [], 7, 'browser');
+  const owner = cowork.insertHistoricalCoworkMessage(studio.id, {
+    type: 'user', content: 'Run both checks', metadata: { submissionId: 's1' }, timestamp: now - 30_000,
+  });
+  const created = store.createUnifiedTask({
+    title: 'DC-48', goal: 'Run both checks', originSessionId: studio.id, originMessageId: owner.id,
+    originChannel: 'studio', isLongTerm: true, subtasks: [{ title: 'Review' }, { title: 'Test' }],
+  }, 'twin');
+  assert.ok(created.ok, JSON.stringify(created));
+  const { id, subtasks } = created.value;
+  assert.ok(store.bindSession(subtasks[0].id, studio.id, 'system').ok);
+  const logs = [];
+  const advance = new LongTermAdvanceService({
+    store: () => store, coworkStore: () => cowork, coworkRunner: () => runner,
+    resolveTwinMetabotId: () => 7, resolveWorkingDirectory: () => dir,
+    getBaseSystemPrompt: () => '', isStudioOwnerSession: (sid) => sid === studio.id,
+    emitLog: (line) => logs.push(line),
+  });
+  for (const [i, sub] of subtasks.entries()) {
+    const worker = cowork.createSession(sub.title, dir, '', 'local', [], 15 + i);
+    cowork.setSessionAutoOrigin(worker.id, 'orchestration');
+    assert.ok(store.claimSubtaskLease(sub.id, {
+      assigneeMetabotId: 15 + i, attemptId: `attempt-${i}`, workerSessionId: worker.id,
+    }, 'twin').ok);
+    runner.active.add(worker.id);
+    cowork.addMessage(worker.id, {
+      type: 'user', content: '<twin_delegation>check</twin_delegation>',
+      metadata: { sourceChannel: 'orchestrator', externalConversationId: `orchestrator:${now + i}` },
+    });
+  }
+  const first = await advance.run(now + 60_000);
+  assert.equal(first.checkedTasks, 1);
+  assert.equal(store.getTask(id).subtasks[0].sessionId, studio.id);
+  assert.equal(store.listSessionLinks(id).filter((s) => s.role === 'worker_exec').length, 2);
+
+  const supervision = cowork.createSession('Supervision', dir, '', 'local', [], 7);
+  cowork.setSessionAutoOrigin(supervision.id, 'orchestration');
+  assert.ok(store.linkSession(id, supervision.id, { role: 'supervision' }).ok);
+  cowork.addMessage(supervision.id, {
+    type: 'user', content: 'Verify results', metadata: { isDelegationInternal: true, origin: 'studio_supervision' },
+  });
+  cowork.addMessage(studio.id, {
+    type: 'user', content: 'Report results', metadata: { isDelegationInternal: true, origin: 'studio_briefing' },
+  });
+  await advance.run(now + 2 * 60_000);
+  assert.equal(cowork.getSessionEngagement(supervision.id).lastOwnerMessageAtMs, null);
+  assert.equal(store.getNudgeState(id).lastOwnerActivityAtMs, owner.timestamp);
+  assert.deepEqual(store.getTask(id).subtasks[0].sessionHistory, [studio.id]);
+  assert.ok(!logs.some((line) => line.includes('rebound task')));
+  assert.equal(runner.starts.length, 0);
+
+  // A real steer in a related auto-created session still moves the conversation.
+  const next = cowork.createSession('Earlier work', dir, '', 'local', [], 7, 'longterm');
+  cowork.setSessionAutoOrigin(next.id, 'longterm');
+  assert.ok(store.linkSession(id, next.id, { role: 'discussion' }).ok);
+  cowork.addMessage(next.id, { type: 'user', content: 'Continue here', metadata: { submissionId: 's2', submissionMode: 'steer' } });
+  await advance.run(now + 3 * 60_000);
+  assert.equal(store.getTask(id).subtasks[0].sessionId, next.id);
 });
 
 // ---------------------------------------------------------------------------
