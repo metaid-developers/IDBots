@@ -127,9 +127,15 @@ test('MetaFS request signer builds the canonical string and low-S DER signature'
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = 'nonce-12345678';
   const url = 'https://file.metaid.io/metafile-uploader/api/v1/files/multipart/initiate?x=1';
+  // The public gateway strips /metafile-uploader before forwarding; the uploader
+  // verifies the API-relative URI it actually receives.
   assert.equal(
     extractMetaFsPathWithQuery(url),
-    '/metafile-uploader/api/v1/files/multipart/initiate?x=1',
+    '/api/v1/files/multipart/initiate?x=1',
+  );
+  assert.equal(
+    extractMetaFsPathWithQuery('https://files.test/api/v1/files/multipart/initiate?x=1'),
+    '/api/v1/files/multipart/initiate?x=1',
   );
   const body = JSON.stringify({ address: BOT_ADDRESS, metaId: METAID });
   const headers = signer.signRequest({ method: 'post', url, body, timestamp, nonce });
@@ -140,7 +146,7 @@ test('MetaFS request signer builds the canonical string and low-S DER signature'
 
   const canonical = buildMetaFsCanonicalString({
     method: 'POST',
-    pathWithQuery: '/metafile-uploader/api/v1/files/multipart/initiate?x=1',
+    pathWithQuery: '/api/v1/files/multipart/initiate?x=1',
     timestamp,
     nonce,
     bodyHashHex: sha256Hex(body),
@@ -190,7 +196,7 @@ test('MetaFS signer rejects address mismatches and honors the 236 coin-type path
   );
 });
 
-test('uploadFileToMetaFsMultipart signs every request with a fresh nonce (including deployment path prefix)', async () => {
+test('uploadFileToMetaFsMultipart signs every request with a fresh nonce and strips the gateway prefix', async () => {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     const rawUrl = String(url);
@@ -242,7 +248,8 @@ test('uploadFileToMetaFsMultipart signs every request with a fresh nonce (includ
     assert.equal(nonces.has(verified.nonce), false, 'nonce must be unique per request');
     nonces.add(verified.nonce);
     assert.equal(headerValue(call.init.headers, 'Content-Type'), 'application/json');
-    assert.match(extractMetaFsPathWithQuery(call.url), /^\/metafile-uploader\/api\/v1\/files\/multipart\//);
+    assert.match(extractMetaFsPathWithQuery(call.url), /^\/api\/v1\/files\/multipart\//);
+    assert.equal(extractMetaFsPathWithQuery(call.url).startsWith('/metafile-uploader/'), false);
   }
 
   const initiateCall = signedCalls.find((call) => call.url.endsWith('/multipart/initiate'));
@@ -363,8 +370,13 @@ test('MetaFS server enforce-mode simulation verifies signatures over real HTTP r
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const rawBody = Buffer.concat(chunks);
-    const urlPath = req.url || '/';
-    if (req.method === 'GET' && urlPath === '/metafile-uploader/api/v1/config') {
+    const rawRequestPath = req.url || '/';
+    // Simulate the public nginx gateway stripping /metafile-uploader before
+    // forwarding to the uploader: signature verification sees /api/v1/...
+    const urlPath = rawRequestPath.startsWith('/metafile-uploader/')
+      ? rawRequestPath.slice('/metafile-uploader'.length)
+      : rawRequestPath;
+    if (req.method === 'GET' && urlPath === '/api/v1/config') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         code: 0,
@@ -384,7 +396,8 @@ test('MetaFS server enforce-mode simulation verifies signatures over real HTTP r
       assert.ok(Number.isInteger(timestamp));
       assert.ok(Math.abs(Math.floor(Date.now() / 1000) - timestamp) <= 300);
       assert.match(nonce, /^[\x21-\x7e]{8,128}$/);
-      assert.match(urlPath, /^\/metafile-uploader\/api\/v1\/files\//);
+      assert.match(rawRequestPath, /^\/metafile-uploader\/api\/v1\/files\//);
+      assert.match(urlPath, /^\/api\/v1\/files\//);
       const publicKeyObj = new mvc.PublicKey(publicKey);
       assert.equal(publicKeyObj.toAddress('livenet').toString(), address);
       const canonical = buildMetaFsCanonicalString({
@@ -403,7 +416,7 @@ test('MetaFS server enforce-mode simulation verifies signatures over real HTTP r
       if (payload.metaId !== undefined) {
         assert.equal(String(payload.metaId).toLowerCase(), crypto.createHash('sha256').update(address).digest('hex'));
       }
-      verifiedRequests.push({ path: urlPath, nonce });
+      verifiedRequests.push({ path: urlPath, rawPath: rawRequestPath, nonce });
       let data = { key: 'storage/wire-key' };
       if (urlPath.endsWith('/multipart/initiate')) data = { uploadId: 'up-wire', key: 'storage/wire-key' };
       else if (urlPath.endsWith('/multipart/upload-part')) data = { partNumber: payload.partNumber, etag: 'etag-' + payload.partNumber };
@@ -469,6 +482,8 @@ test('MetaFS server enforce-mode simulation verifies signatures over real HTTP r
     assert.equal(chunked.status, 'success');
     assert.equal(verifiedRequests.length, 6, 'initiate + 2 parts + complete + estimate + chunked-upload');
     assert.equal(new Set(verifiedRequests.map((item) => item.nonce)).size, 6);
+    assert.ok(verifiedRequests.every((item) => item.rawPath.startsWith('/metafile-uploader/api/v1/files/')));
+    assert.ok(verifiedRequests.every((item) => item.path.startsWith('/api/v1/files/')));
     assert.ok(verifiedRequests.some((item) => item.path.endsWith('/api/v1/files/estimate-chunked-upload')));
     assert.ok(verifiedRequests.some((item) => item.path.endsWith('/api/v1/files/chunked-upload')));
   } finally {

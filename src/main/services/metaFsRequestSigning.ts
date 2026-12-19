@@ -8,9 +8,11 @@
  * SHA256(canonical) and canonical is:
  *   METHOD + "\n" + PATH_WITH_QUERY + "\n" + TIMESTAMP + "\n" + NONCE + "\n" + HEX(SHA256(RAW_BODY))
  *
- * PATH_WITH_QUERY is the actual request URI (including any deployment prefix
- * and query string), RAW_BODY is the exact bytes sent on the wire, and each
- * request (including every multipart part) uses a fresh timestamp + nonce.
+ * PATH_WITH_QUERY is the uploader-facing request URI: the public gateway
+ * (e.g. https://file.metaid.io/metafile-uploader) strips its deployment prefix
+ * before forwarding, so the uploader sees /api/v1/... and that is what must be
+ * signed. RAW_BODY is the exact bytes sent on the wire, and each request
+ * (including every multipart part) uses a fresh timestamp + nonce.
  */
 
 import { createHash, randomBytes } from 'crypto';
@@ -18,6 +20,7 @@ import { mvc } from 'meta-contract';
 import { getMvcWalletFromPath } from './metabotWalletService';
 
 const DEFAULT_MVC_WALLET_PATH = "m/44'/10001'/0'/0/0";
+const METAFS_API_PATH_PREFIX = '/api/v1/';
 const AUTH_NONCE_BYTES = 16;
 const VISIBLE_ASCII_NONCE_RE = /^[\x21-\x7e]{8,128}$/;
 
@@ -75,7 +78,12 @@ export function createMetaFsRequestNonce(): string {
 
 export function extractMetaFsPathWithQuery(url: string): string {
   const parsed = new URL(String(url || ''), 'http://localhost');
-  return `${parsed.pathname}${parsed.search}`;
+  const pathname = parsed.pathname || '/';
+  // Gateways (nginx /metafile-uploader/) strip their deployment prefix before
+  // forwarding; the uploader verifies the relative API path it actually sees.
+  const apiIndex = pathname.indexOf(METAFS_API_PATH_PREFIX);
+  const signedPathname = apiIndex >= 0 ? pathname.slice(apiIndex) : pathname;
+  return `${signedPathname}${parsed.search}`;
 }
 
 export function buildMetaFsCanonicalString(input: {
