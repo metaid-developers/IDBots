@@ -113,6 +113,33 @@ export const name = 'idbots-sdk-server'
 // so no other service dependency is added here.
 export const inject = ['agents', 'tools', 'llm']
 
+// DC-48: wait_agent listens only to the caller's DSH inbox. Local Worker
+// settlements go to Studio supervision. Bind each successful host receipt to
+// the exact root and open turn even if the Worker finishes before the wait.
+export function createStudioWorkerWaitGuard(ctx, hasRunningSubagents) {
+  const handoffs = new WeakMap()
+  ctx.on('tools/result', (exec, result) => {
+    if (exec.name !== 'local_worker_delegate' && exec.name !== 'twin_task_reassign') return
+    const agent = exec.agent
+    if (!agent || agent.session.header.origin === 'subagent' || result.isError) return
+    let receipt
+    try { receipt = JSON.parse(result.value?.text) } catch { return }
+    if (receipt?.ok !== true || typeof receipt.studioWorkerHandoff !== 'string') return
+    const turn = ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq
+    if (turn != null) handoffs.set(agent, { turn, reason: receipt.studioWorkerHandoff })
+  }, { global: true })
+  ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+    // A steer can start a different owner request within the same turn.
+    if (message.source?.kind === 'user') handoffs.delete(agent)
+  }, { global: true })
+  return (agent) => {
+    const handoff = handoffs.get(agent)
+    if (!handoff || handoff.turn !== ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq) return
+    if (agent.inbox.nextStep.length || hasRunningSubagents(agent)) return
+    return handoff.reason
+  }
+}
+
 class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
   constructor(ctx, transport, options) {
     super(ctx, transport, options)
@@ -1071,7 +1098,12 @@ class IdbotsSdkServer extends HarnessSdkJsonRpcServer {
     // (non-vision image block, unchanged-file re-read dedup).
     const gated = new Set(policyTools ?? ['bash', 'write', 'edit', 'read', 'read_image'])
     const server = this
+    const studioWaitGuard = createStudioWorkerWaitGuard(this.ctx, (agent) => this.idbotsSubagents?.capacityOf(agent).running > 0)
     this.ctx.on('tools/pre-execute', async (exec, next) => {
+      if (exec?.name === 'wait_agent') {
+        const reason = studioWaitGuard(exec.agent)
+        if (reason) return { kind: 'deny', reason }
+      }
       if (!gated.has(exec?.name)) return next()
       const id = `policy-${Date.now().toString(36)}-${++server.idbotsPolicySeq}`
       const pending = new Promise((resolve) => {

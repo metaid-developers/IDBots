@@ -384,6 +384,8 @@ test('Studio delegation completion suppresses [ORCH-NOTIFY] in Studio chat, runs
     assert.equal(sessions.get('studio-main').messages.length, 0, 'Studio transcript stays completely clean');
     assert.equal(runnerCalls.length, 1, 'silent back-office supervision session ran instead');
     assert.match(runnerCalls[0].sid, /^sup-/);
+    assert.match(runnerCalls[0].prompt, /Never wait for the front office to assemble the final report/);
+    assert.match(runnerCalls[0].prompt, /consolidate the verified findings here.*studio_decision_enqueue/);
     assert.equal(decisionQueueStore.listOpen(1).length, 1, 'supervision enqueued 1 owner decision');
 
     // While owner is still busy shaping Task #2 in Studio, heartbeat MUST hold silent!

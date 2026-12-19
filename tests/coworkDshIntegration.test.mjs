@@ -103,31 +103,26 @@ class RecordingStore {
     if (updates.metadata !== undefined) entry.metadata = { ...(entry.metadata ?? {}), ...updates.metadata }
   }
   getSessionUsageStats() { return null }
+  recentSessionPulse() { return [] }
   // Proven-techniques injection (a6f7d570) reads capability drafts every turn;
   // none exist in this fixture.
   listCapabilityDrafts() { return [] }
   listInjectableTechniques() { return [] }
 }
 
-test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
-  const { runner: runnerModule, claudeSettings } = loadModules()
-  const { CoworkRunner } = runnerModule
-  const { startMockServer } = await import(path.join(runtimeDir, 'test', 'fixtures', 'mock-openai.mjs'))
-  const { server, seen } = await startMockServer(48791)
-
-  // Inject a fake provider table: one OpenAI-compatible provider aimed at the
-  // mock gateway, and enable the DSH rollout flag.
-  const fakeStore = {
+function mockProviderStore(port) {
+  const baseUrl = `http://127.0.0.1:${port}/v1`
+  return {
     get: (key) => {
       if (key !== 'app_config') return undefined
       return {
-        api: { key: 'sk-test', baseUrl: 'http://127.0.0.1:48791/v1' },
+        api: { key: 'sk-test', baseUrl },
         model: { availableModels: [{ id: 'mock-1', name: 'mock-1' }], defaultModel: 'mock-1', defaultProvider: 'mockgw' },
         providers: {
           mockgw: {
             enabled: true,
             apiKey: 'sk-integration-test',
-            baseUrl: 'http://127.0.0.1:48791/v1',
+            baseUrl,
             apiFormat: 'openai',
             models: [{ id: 'mock-1', name: 'mock-1', contextWindow: 32768 }],
           },
@@ -136,6 +131,14 @@ test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime
       }
     },
   }
+}
+
+test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
+  const { runner: runnerModule, claudeSettings } = loadModules()
+  const { CoworkRunner } = runnerModule
+  const { startMockServer } = await import(path.join(runtimeDir, 'test', 'fixtures', 'mock-openai.mjs'))
+  const { server, seen } = await startMockServer(48791)
+  const fakeStore = mockProviderStore(server.address().port)
   claudeSettings.setStoreGetter(() => fakeStore)
 
   const store = new RecordingStore()
@@ -357,4 +360,131 @@ test('CoworkRunner DSH integration', { skip: runtimeReady ? false : 'dsh-runtime
     await runner.dshTurnHub?.close().catch(() => undefined)
     server.close()
   }
+})
+
+test('DC-48: a Studio local Worker handoff cannot strand the dispatch turn in wait_agent', {
+  skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed',
+}, async () => {
+  const { runner: { CoworkRunner }, claudeSettings } = loadModules()
+  const { startMockServer } = await import(path.join(runtimeDir, 'test', 'fixtures', 'mock-openai.mjs'))
+  const { server, seen } = await startMockServer(0)
+  const fakeStore = mockProviderStore(server.address().port)
+  claudeSettings.setStoreGetter(() => fakeStore)
+  const store = new RecordingStore()
+  const sessionId = `dc48-${process.pid}-${Date.now()}`
+  store.updateSession(sessionId, { assistantMode: true, sessionType: 'browser', metabotId: 1 })
+  const active = {
+    sessionId, claudeSessionId: null, workspaceRoot: process.cwd(), executionMode: 'local',
+    permissionMode: 'bypassPermissions', abortController: new AbortController(), localTurnState: 'none',
+  }
+  let dispatches = 0
+  const runner = new CoworkRunner(store, {
+    getMetabotById: () => ({ id: 1, metabot_type: 'twin', enabled: true }),
+    delegateLocalWorker: async (sourceSessionId) => {
+      dispatches++
+      return {
+        task: { id: 'task-48', sourceSessionId },
+        attempt: { id: 'attempt-48', status: 'running' },
+        step: { id: 'step-48' }, reused: false, replyText: null,
+      }
+    },
+  })
+  const completions = []
+  runner.on('complete', (sid) => completions.push(sid))
+  const errors = []
+  runner.on('error', (_sid, message) => errors.push(message))
+  // A regression should fail promptly without leaving a sleeping subprocess.
+  const watchdog = setTimeout(() => active.abortController.abort(), 20000)
+  try {
+    runner.activeSessions.set(sessionId, active)
+    await runner.runDshSessionLocal(active, 'DC48_DISPATCH', process.cwd(), 'You are the Studio Twin.')
+    assert.deepEqual(errors, [])
+    assert.equal(active.abortController.signal.aborted, false, 'turn exited without cancellation or steering')
+    assert.equal(dispatches, 1)
+    assert.deepEqual(completions, [sessionId])
+    assert.equal(store.messages.some((m) => m.type === 'user'), false, 'no injected owner messages')
+    const delegate = seen.flatMap(({ body }) => body.tools ?? []).find((t) => t.function?.name === 'local_worker_delegate')
+    assert.match(delegate?.function.description, /final synthesis requirements in taskIntent/)
+    const toolUses = store.messages.filter((m) => m.type === 'tool_use')
+    assert.deepEqual(toolUses.map((m) => m.metadata.toolName), ['local_worker_delegate', 'wait_agent'])
+    assert.equal(toolUses[1].metadata.toolInput.timeout_ms, 3600000)
+    const lastTool = () => store.messages.findLast((m) => m.type === 'tool_result')?.content
+    assert.match(lastTool(), /attempt-48.*running/)
+    assert.match(lastTool(), /twin_task_status.*task-48/)
+    assert.match(lastTool(), /end this turn/)
+    const waitResultSeen = seen.some(({ body }) => body.messages?.some((m) =>
+      m.role === 'tool' && m.tool_call_id === 'call_wait_agent_1' && messageText(m).includes('end this turn')))
+    assert.ok(waitResultSeen, 'the wait denial reaches the model as a tool result')
+
+    // The same Studio agent on a later request retains the native tool.
+    runner.activeSessions.set(sessionId, active)
+    await runner.runDshSessionLocal(active, 'DC48_NATIVE_WAIT', process.cwd(), 'You are the Studio Twin.')
+    assert.match(lastTool(), /timeout_ms must be an integer/)
+  } finally {
+    clearTimeout(watchdog)
+    await runner.dshTurnHub?.close().catch(() => undefined)
+    claudeSettings.setStoreGetter(() => null)
+    server.close()
+  }
+})
+
+test('DC-48: only the matching Studio front office opts a Worker receipt into the wait guard', async () => {
+  const { runner: { CoworkRunner } } = loadModules()
+  const store = new RecordingStore()
+  const studio = { assistantMode: true, sessionType: 'browser', metabotId: 1 }
+  store.updateSession('studio', studio)
+  store.updateSession('other', studio)
+  store.updateSession('botworks', { metabotId: 1, sessionType: 'standard' })
+  store.updateSession('supervision', { ...studio, autoOrigin: 'orchestration' })
+  const runner = new CoworkRunner(store, {
+    getMetabotById: () => ({ id: 1, metabot_type: 'twin', enabled: true }),
+    twinTaskReassign: async (sid) => ({
+      task: { id: 'ot-48', sourceSessionId: sid === 'other' ? 'studio' : sid },
+      attempt: { id: 'attempt-48', status: 'completed' },
+      reused: true,
+    }),
+  })
+  const reassign = async (sid) => {
+    const result = await runner.handleHostToolExecution({ toolName: 'twin_task_reassign', toolInput: { stepId: 's' } }, sid)
+    assert.equal(result.success, true)
+    return JSON.parse(result.text)
+  }
+  assert.match((await reassign('studio')).studioWorkerHandoff, /completed.*twin_task_status.*ot-48/)
+  for (const sid of ['other', 'botworks', 'supervision']) {
+    assert.equal((await reassign(sid)).studioWorkerHandoff, undefined, sid)
+  }
+})
+
+test('DC-48: native children, pending inbox input and independent requests keep their own waits', {
+  skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed',
+}, async () => {
+  const { createStudioWorkerWaitGuard } = await import('../dsh-runtime/plugins/idbots-sdk-server.mjs')
+  const listeners = new Map()
+  const guard = createStudioWorkerWaitGuard({
+    on: (name, fn) => listeners.set(name, fn),
+    agents: { turnBoundaryOf: (session) => ({ openTurnStartSeq: session.turn }) },
+  }, (agent) => agent.runningChild)
+  const root = { session: { header: {}, turn: 1 }, inbox: { nextStep: [] } }
+  const child = { ...root, session: { header: { origin: 'subagent' }, turn: 1 } }
+  const result = { value: { text: JSON.stringify({ ok: true, studioWorkerHandoff: 'end this turn' }) } }
+  const dispatch = (agent, outcome = result) => listeners.get('tools/result')({ agent, name: 'twin_task_reassign' }, outcome)
+  dispatch(root, { ...result, isError: true })
+  assert.equal(guard(root), undefined)
+  dispatch(root)
+  assert.equal(guard(root), 'end this turn')
+  assert.equal(guard({ ...root }), undefined, 'replacement agent')
+  dispatch(child)
+  assert.equal(guard(child), undefined)
+  root.runningChild = true
+  assert.equal(guard(root), undefined)
+  root.runningChild = false
+  root.inbox.nextStep.push({ id: 'pending' })
+  assert.equal(guard(root), undefined)
+  root.inbox.nextStep.pop()
+  assert.equal(guard(root), 'end this turn')
+  listeners.get('agent/inbox/claimed')({ agent: root, message: { source: { kind: 'user' } } })
+  assert.equal(guard(root), undefined, 'owner steer')
+  dispatch(root)
+  root.session.turn++
+  assert.equal(guard(root), undefined, 'new turn')
 })
