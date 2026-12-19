@@ -1,8 +1,15 @@
 import fs from 'fs';
 import { TxComposer, mvc } from 'meta-contract';
-import { getMvcWallet, parseAddressIndexFromPath } from '../services/metabotWalletService';
+import { getMvcWalletFromPath } from '../services/metabotWalletService';
 import { getUtxoOutpointKey } from './mvcSpend';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
+import { uploadFileToMetaFsMultipart } from '../services/metaFsMultipartUpload';
+import {
+  assertMetaFsStorageKeyFresh,
+  createMetaFsRequestSigner,
+  postMetaFsJsonRequest,
+  readMetaFsJsonEnvelope,
+} from '../services/metaFsRequestSigning';
 import {
   CHUNKED_UPLOAD_CHUNK_SIZE_BYTES,
   estimateChunkedUploadFundingSats,
@@ -19,7 +26,6 @@ const {
 } = require('../services/metaFileUploadShared');
 
 const DEFAULT_PATH = "m/44'/10001'/0'/0/0";
-const DEFAULT_MULTIPART_PART_SIZE = 1024 * 1024;
 const RETRYABLE_CHUNKED_UPLOAD_ATTEMPTS = 3;
 const RETRYABLE_CHUNKED_UPLOAD_DELAY_MS = 750;
 const METALET_HOST = 'https://www.metalet.space';
@@ -39,26 +45,8 @@ interface WorkerPayload {
   maxSizeBytes: number;
   uploaderBaseUrl?: string;
   storageKey?: string;
-}
-
-interface JsonEnvelope<T> {
-  code?: number;
-  message?: string;
-  data?: T;
-}
-
-interface MultipartInitiateData {
-  uploadId: string;
-  key: string;
-}
-
-interface MultipartUploadPartData {
-  etag: string;
-  partNumber: number;
-}
-
-interface MultipartCompleteData {
-  key: string;
+  /** Epoch ms of the completed multipart session that produced storageKey. */
+  storageKeyCompletedAt?: number;
 }
 
 interface UploaderConfigData {
@@ -94,91 +82,8 @@ function logStep(message: string, details?: Record<string, unknown>): void {
   }
 }
 
-async function readJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
-  const text = await response.text();
-  let parsed: JsonEnvelope<T> | null = null;
-  if (text.trim()) {
-    try {
-      parsed = JSON.parse(text) as JsonEnvelope<T>;
-    } catch {
-      parsed = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new Error(parsed?.message || text || `HTTP ${response.status}`);
-  }
-  if (parsed?.code != null && parsed.code !== 0) {
-    throw new Error(parsed.message || 'Uploader request failed');
-  }
-  return (parsed?.data ?? (parsed as unknown)) as T;
-}
-
-async function uploadToMultipartStorage(
-  uploaderBaseUrl: string,
-  fileBuffer: Buffer,
-  fileName: string,
-  metaId: string,
-  address: string,
-): Promise<string> {
-  logStep('Initiating multipart upload');
-  const initiate = await readJson<MultipartInitiateData>(`${uploaderBaseUrl}/api/v1/files/multipart/initiate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName,
-      fileSize: fileBuffer.length,
-      metaId,
-      address,
-    }),
-  });
-  if (!initiate?.uploadId || !initiate?.key) {
-    throw new Error('multipart initiate did not return uploadId/key');
-  }
-
-  const parts: Array<{ partNumber: number; etag: string; size: number }> = [];
-  const totalParts = Math.ceil(fileBuffer.length / DEFAULT_MULTIPART_PART_SIZE);
-  for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
-    const start = (partNumber - 1) * DEFAULT_MULTIPART_PART_SIZE;
-    const end = Math.min(start + DEFAULT_MULTIPART_PART_SIZE, fileBuffer.length);
-    const partBuffer = fileBuffer.subarray(start, end);
-    logStep(`Uploading multipart chunk ${partNumber}/${totalParts}`);
-    const part = await readJson<MultipartUploadPartData>(`${uploaderBaseUrl}/api/v1/files/multipart/upload-part`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uploadId: initiate.uploadId,
-        key: initiate.key,
-        partNumber,
-        content: partBuffer.toString('base64'),
-      }),
-    });
-    if (!part?.etag) {
-      throw new Error(`multipart upload-part ${partNumber} did not return etag`);
-    }
-    parts.push({
-      partNumber,
-      etag: part.etag,
-      size: end - start,
-    });
-  }
-
-  logStep('Completing multipart upload');
-  const complete = await readJson<MultipartCompleteData>(`${uploaderBaseUrl}/api/v1/files/multipart/complete`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      uploadId: initiate.uploadId,
-      key: initiate.key,
-      parts,
-    }),
-  });
-  return String(complete?.key || initiate.key).trim();
-}
-
 async function fetchUploaderLimits(uploaderBaseUrl: string): Promise<{ maxFileSize: number; feeRate: number; chunkSize: number }> {
-  const config = await readJson<UploaderConfigData>(`${uploaderBaseUrl}/api/v1/config`);
+  const config = await readMetaFsJsonEnvelope<UploaderConfigData>(fetch, `${uploaderBaseUrl}/api/v1/config`);
   const mvcConfig = config?.chains?.mvc ?? {};
   const chunkSize = Number(mvcConfig.chunkSize ?? 0);
   return {
@@ -307,6 +212,7 @@ async function main(): Promise<void> {
   const maxSizeBytes = Number(payload.maxSizeBytes);
   const uploaderBaseUrl = normalizeUploaderBaseUrl(payload.uploaderBaseUrl);
   const preUploadedStorageKey = String(payload.storageKey || '').trim();
+  const preUploadedStorageKeyCompletedAt = Number(payload.storageKeyCompletedAt);
 
   if ((!filePath && !preUploadedStorageKey) || !fileName || !metaId || !address || !Number.isFinite(size) || size <= 0) {
     console.log(JSON.stringify({ success: false, error: 'Invalid worker payload for large file upload' }));
@@ -351,31 +257,57 @@ async function main(): Promise<void> {
     spendableUtxos: preflightUtxos.length,
   });
 
-  // Isolated-data-dir chain-write gate: uploadToMultipartStorage streams up
-  // to 50 MiB to MetaFS storage immediately before /files/chunked-upload hands
+  // Isolated-data-dir chain-write gate: the multipart upload streams up to
+  // 50 MiB to MetaFS storage immediately before /files/chunked-upload hands
   // ABS signed txs with isBroadcast: true. Fail closed before any upload begins
   // while leaving limits/funding preflight above intact.
   assertChainWriteAllowed();
 
-  const storageKey = preUploadedStorageKey || await uploadToMultipartStorage(
-    uploaderBaseUrl,
-    fileBuffer as Buffer,
-    fileName,
-    metaId,
+  // Every MetaFS write request needs its own fresh signature, so derive the
+  // bot signing key once here (getMvcWalletFromPath honors the 236 coin segment).
+  const metaFsSigner = await createMetaFsRequestSigner({
+    mnemonic,
+    walletPath: pathStr,
     address,
-  );
+  });
+  let storageKeyCompletedAt = Number.isFinite(preUploadedStorageKeyCompletedAt)
+    ? preUploadedStorageKeyCompletedAt
+    : undefined;
+
+  let storageKey = preUploadedStorageKey;
+  if (storageKey) {
+    assertMetaFsStorageKeyFresh(storageKeyCompletedAt);
+  } else {
+    logStep('Uploading file to MetaFS multipart storage');
+    const multipart = await uploadFileToMetaFsMultipart({
+      data: fileBuffer as Buffer,
+      fileName,
+      size,
+      metaId,
+      address,
+      maxSizeBytes,
+      uploaderBaseUrl,
+      limits: uploaderLimits,
+      signer: metaFsSigner,
+    });
+    storageKey = multipart.storageKey;
+    storageKeyCompletedAt = multipart.completedAt;
+    assertMetaFsStorageKeyFresh(storageKeyCompletedAt);
+    logStep('MetaFS multipart complete', { storageKey });
+  }
 
   logStep('Estimating chunked upload fee');
-  const estimate = await readJson<ChunkedEstimateData>(`${uploaderBaseUrl}/api/v1/files/estimate-chunked-upload`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const estimate = await postMetaFsJsonRequest<ChunkedEstimateData>({
+    signer: metaFsSigner,
+    fetchImpl: fetch,
+    url: `${uploaderBaseUrl}/api/v1/files/estimate-chunked-upload`,
+    payload: {
       fileName,
       path: uploadPath,
       contentType,
       feeRate,
       storageKey,
-    }),
+    },
   });
   const chunkPreTxFee = Number(estimate?.chunkPreTxFee ?? 0);
   const indexPreTxFee = Number(estimate?.indexPreTxFee ?? 0);
@@ -386,8 +318,7 @@ async function main(): Promise<void> {
   const chunkPreTxOutputAmount = chunkPreTxFee + Math.ceil((200 + 150) * feeRate);
   const indexPreTxOutputAmount = indexPreTxFee + Math.ceil((200 + 150) * feeRate);
 
-  const addressIndex = parseAddressIndexFromPath(pathStr);
-  const mvcWallet = await getMvcWallet(mnemonic, addressIndex);
+  const mvcWallet = await getMvcWalletFromPath(mnemonic, pathStr);
   const senderWif = mvcWallet.getPrivateKey();
   const excludedOutpoints = new Set<string>();
   let indexTxId = '';
@@ -445,11 +376,13 @@ async function main(): Promise<void> {
         privateKey: merge.privateKey,
       });
 
+      assertMetaFsStorageKeyFresh(storageKeyCompletedAt);
       logStep('Submitting chunked upload to MetaFS');
-      const uploadResult = await readJson<ChunkedUploadData>(`${uploaderBaseUrl}/api/v1/files/chunked-upload`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const uploadResult = await postMetaFsJsonRequest<ChunkedUploadData>({
+        signer: metaFsSigner,
+        fetchImpl: fetch,
+        url: `${uploaderBaseUrl}/api/v1/files/chunked-upload`,
+        payload: {
           metaId,
           address,
           fileName,
@@ -462,7 +395,7 @@ async function main(): Promise<void> {
           feeRate,
           isBroadcast: true,
           storageKey,
-        }),
+        },
       });
 
       if (uploadResult?.status && uploadResult.status !== 'success') {

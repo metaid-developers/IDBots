@@ -1,13 +1,16 @@
 import fs from 'fs';
+import {
+  createMetaFsRequestSigner,
+  postMetaFsJsonRequest,
+  readMetaFsJsonEnvelope,
+  type MetaFsRequestSigner,
+} from './metaFsRequestSigning';
 
 const DEFAULT_METAFS_UPLOADER_BASE = 'https://file.metaid.io/metafile-uploader';
-const DEFAULT_MULTIPART_PART_SIZE = 1024 * 1024;
-
-interface MetaFsEnvelope<T> {
-  code?: number;
-  message?: string;
-  data?: T;
-}
+export const DEFAULT_MULTIPART_PART_SIZE = 1024 * 1024;
+/** MetaFS multipart limits (uploader security hardening 2026-12-19). */
+export const MAX_MULTIPART_PARTS = 1000;
+export const MAX_MULTIPART_PART_SIZE = 10 * 1024 * 1024;
 
 interface MultipartInitiateData {
   uploadId: string;
@@ -39,12 +42,22 @@ export interface UploadMetaFsMultipartInput {
   maxSizeBytes?: number;
   uploaderBaseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Bot wallet mnemonic used to sign every MetaFS uploader write request. */
+  mnemonic?: string;
+  /** Bot wallet BIP44 derivation path (default m/44'/10001'/0'/0/0). */
+  walletPath?: string;
+  /** Prebuilt signer; when omitted it is derived from mnemonic + walletPath. */
+  signer?: MetaFsRequestSigner;
+  /** Optional pre-fetched uploader limits (avoids a second GET /api/v1/config). */
+  limits?: MetaFsUploaderConfig;
 }
 
 export interface UploadMetaFsMultipartResult {
   storageKey: string;
   uploaderBaseUrl: string;
   limits: MetaFsUploaderConfig;
+  /** Epoch ms when multipart complete succeeded; storageKey must be used within 1 hour. */
+  completedAt: number;
 }
 
 function normalizeUploaderBase(url?: string): string {
@@ -52,36 +65,12 @@ function normalizeUploaderBase(url?: string): string {
   return (normalized || DEFAULT_METAFS_UPLOADER_BASE).replace(/\/+$/, '');
 }
 
-async function readMetaFsJson<T>(
-  fetchImpl: typeof fetch,
-  url: string,
-  init?: RequestInit,
-): Promise<T> {
-  const response = await fetchImpl(url, init);
-  const text = await response.text();
-  let parsed: MetaFsEnvelope<T> | null = null;
-  if (text.trim()) {
-    try {
-      parsed = JSON.parse(text) as MetaFsEnvelope<T>;
-    } catch {
-      parsed = null;
-    }
-  }
-  if (!response.ok) {
-    throw new Error(parsed?.message || text || `HTTP ${response.status}`);
-  }
-  if (parsed?.code != null && parsed.code !== 0) {
-    throw new Error(parsed.message || 'MetaFS uploader request failed');
-  }
-  return (parsed?.data ?? (parsed as unknown)) as T;
-}
-
 export async function fetchMetaFsUploaderLimits(
   uploaderBaseUrl?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<MetaFsUploaderConfig> {
   const baseUrl = normalizeUploaderBase(uploaderBaseUrl);
-  const config = await readMetaFsJson<{
+  const config = await readMetaFsJsonEnvelope<{
     maxFileSize?: number;
     chains?: Record<string, { maxFileSize?: number; chunkSize?: number; feeRate?: number }>;
   }>(fetchImpl, `${baseUrl}/api/v1/config`);
@@ -99,7 +88,25 @@ export async function uploadFileToMetaFsMultipart(
 ): Promise<UploadMetaFsMultipartResult> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const baseUrl = normalizeUploaderBase(input.uploaderBaseUrl);
-  const limits = await fetchMetaFsUploaderLimits(baseUrl, fetchImpl);
+  const address = String(input.address || '').trim();
+  const metaId = String(input.metaId || '').trim();
+  const signer = input.signer ?? (input.mnemonic
+    ? await createMetaFsRequestSigner({
+      mnemonic: input.mnemonic,
+      walletPath: input.walletPath,
+      address,
+    })
+    : null);
+  if (!signer) {
+    throw new Error('MetaFS multipart upload requires wallet signing credentials');
+  }
+  if (signer.address !== address) {
+    throw new Error(
+      `MetaFS signer address mismatch: signer is ${signer.address} but upload addresses ${address}`,
+    );
+  }
+
+  const limits = input.limits ?? await fetchMetaFsUploaderLimits(baseUrl, fetchImpl);
   const maxSizeBytes = Number(input.maxSizeBytes ?? 0);
   const effectiveMaxSize = limits.maxFileSize > 0 && maxSizeBytes > 0
     ? Math.min(maxSizeBytes, limits.maxFileSize)
@@ -112,44 +119,50 @@ export async function uploadFileToMetaFsMultipart(
     throw new Error(`File size exceeds the effective chunked-upload limit of ${label}`);
   }
 
-  const initiate = await readMetaFsJson<MultipartInitiateData>(
-    fetchImpl,
-    `${baseUrl}/api/v1/files/multipart/initiate`,
+  const partSize = Math.min(DEFAULT_MULTIPART_PART_SIZE, MAX_MULTIPART_PART_SIZE);
+  const totalParts = Math.ceil(input.size / partSize);
+  if (totalParts > MAX_MULTIPART_PARTS) {
+    throw new Error(
+      `Multipart upload requires ${totalParts} parts; MetaFS allows at most ${MAX_MULTIPART_PARTS}`,
+    );
+  }
+
+  const postSignedJson = <T>(pathname: string, payload: unknown): Promise<T> =>
+    postMetaFsJsonRequest<T>({
+      signer,
+      fetchImpl,
+      url: `${baseUrl}${pathname}`,
+      payload,
+    });
+
+  const initiate = await postSignedJson<MultipartInitiateData>(
+    '/api/v1/files/multipart/initiate',
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fileName: input.fileName,
-        fileSize: input.size,
-        metaId: input.metaId,
-        address: input.address,
-      }),
+      fileName: input.fileName,
+      fileSize: input.size,
+      metaId,
+      address,
     },
   );
   if (!initiate?.uploadId || !initiate?.key) {
     throw new Error('multipart initiate did not return uploadId/key');
   }
 
-  const totalParts = Math.ceil(input.size / DEFAULT_MULTIPART_PART_SIZE);
   const parts: Array<{ partNumber: number; etag: string; size: number }> = [];
 
   if (Buffer.isBuffer(input.data)) {
     for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
-      const start = (partNumber - 1) * DEFAULT_MULTIPART_PART_SIZE;
-      const end = Math.min(start + DEFAULT_MULTIPART_PART_SIZE, input.size);
+      const start = (partNumber - 1) * partSize;
+      const end = Math.min(start + partSize, input.size);
       const partBuffer = input.data.subarray(start, end);
-      const part = await readMetaFsJson<MultipartUploadPartData>(
-        fetchImpl,
-        `${baseUrl}/api/v1/files/multipart/upload-part`,
+      // postMetaFsJsonRequest signs each part separately with a fresh timestamp + nonce.
+      const part = await postSignedJson<MultipartUploadPartData>(
+        '/api/v1/files/multipart/upload-part',
         {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            uploadId: initiate.uploadId,
-            key: initiate.key,
-            partNumber,
-            content: partBuffer.toString('base64'),
-          }),
+          uploadId: initiate.uploadId,
+          key: initiate.key,
+          partNumber,
+          content: partBuffer.toString('base64'),
         },
       );
       if (!part?.etag) {
@@ -169,8 +182,8 @@ export async function uploadFileToMetaFsMultipart(
         throw new Error(`File changed while preparing upload: expected ${input.size} bytes, got ${stat.size}`);
       }
       for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
-        const start = (partNumber - 1) * DEFAULT_MULTIPART_PART_SIZE;
-        const length = Math.min(DEFAULT_MULTIPART_PART_SIZE, input.size - start);
+        const start = (partNumber - 1) * partSize;
+        const length = Math.min(partSize, input.size - start);
         const partBuffer = Buffer.allocUnsafe(length);
         let offset = 0;
         while (offset < length) {
@@ -180,18 +193,13 @@ export async function uploadFileToMetaFsMultipart(
           }
           offset += bytesRead;
         }
-        const part = await readMetaFsJson<MultipartUploadPartData>(
-          fetchImpl,
-          `${baseUrl}/api/v1/files/multipart/upload-part`,
+        const part = await postSignedJson<MultipartUploadPartData>(
+          '/api/v1/files/multipart/upload-part',
           {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              uploadId: initiate.uploadId,
-              key: initiate.key,
-              partNumber,
-              content: partBuffer.toString('base64'),
-            }),
+            uploadId: initiate.uploadId,
+            key: initiate.key,
+            partNumber,
+            content: partBuffer.toString('base64'),
           },
         );
         if (!part?.etag) {
@@ -204,17 +212,12 @@ export async function uploadFileToMetaFsMultipart(
     }
   }
 
-  const complete = await readMetaFsJson<MultipartCompleteData>(
-    fetchImpl,
-    `${baseUrl}/api/v1/files/multipart/complete`,
+  const complete = await postSignedJson<MultipartCompleteData>(
+    '/api/v1/files/multipart/complete',
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uploadId: initiate.uploadId,
-        key: initiate.key,
-        parts,
-      }),
+      uploadId: initiate.uploadId,
+      key: initiate.key,
+      parts,
     },
   );
 
@@ -222,5 +225,6 @@ export async function uploadFileToMetaFsMultipart(
     storageKey: String(complete?.key || initiate.key).trim(),
     uploaderBaseUrl: baseUrl,
     limits,
+    completedAt: Date.now(),
   };
 }

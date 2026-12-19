@@ -216,6 +216,7 @@ tests/*
 !tests/rsiLadderRegistryCli.test.ts
 !tests/rsiLadderRegistryE2e.test.ts
 !tests/mvcSponsorCircuitBreaker.test.mjs
+!tests/metaFsRequestSigning.test.mjs
 !tests/sqliteStoreKvBackup.test.mjs
 !tests/sqliteStoreGetStrict.test.mjs
 !tests/groupTaskChatMode.test.mjs

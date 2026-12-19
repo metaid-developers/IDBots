@@ -434,6 +434,7 @@ export async function uploadMetaFile(
   const selfPaidChunked = async (
     feeAssist?: MvcSponsorFeeAssistMetadata,
     preUploadedStorageKey?: string,
+    preUploadedStorageKeyCompletedAt?: number,
   ): Promise<Record<string, unknown>> => {
     // Isolated-data-dir chain-write gate: self-paid chunked upload streams up to
     // 50 MiB to MetaFS multipart storage (when uploading from a Buffer) before
@@ -441,6 +442,7 @@ export async function uploadMetaFile(
     assertChainWriteAllowed();
 
     let storageKey = preUploadedStorageKey;
+    let storageKeyCompletedAt = preUploadedStorageKeyCompletedAt;
     if (!storageKey && useData && dataBuffer) {
       const multipart = await uploadFileToMetaFsMultipart({
         data: dataBuffer,
@@ -450,8 +452,11 @@ export async function uploadMetaFile(
         address: mvcAddress,
         maxSizeBytes,
         uploaderBaseUrl: params.uploaderBaseUrl,
+        mnemonic,
+        walletPath,
       });
       storageKey = multipart.storageKey;
+      storageKeyCompletedAt = multipart.completedAt;
     }
 
     const workerResult = await getMvcSpendCoordinator().runMvcSpendJob({
@@ -469,6 +474,7 @@ export async function uploadMetaFile(
           maxSizeBytes,
           uploaderBaseUrl: params.uploaderBaseUrl,
           ...(storageKey ? { storageKey } : {}),
+          ...(storageKeyCompletedAt ? { storageKeyCompletedAt } : {}),
         },
         {
           IDBOTS_METABOT_MNEMONIC: mnemonic,
@@ -507,7 +513,8 @@ export async function uploadMetaFile(
       metaId: globalMetaId,
       fallbackPolicy: getConfiguredTrafficFallbackPolicy(),
       baseUrl: getConfiguredTrafficApiBase(),
-      selfPaidChunkedUpload: (feeAssist, storageKey) => selfPaidChunked(feeAssist, storageKey),
+      selfPaidChunkedUpload: (feeAssist, storageKey, storageKeyCompletedAt) =>
+        selfPaidChunked(feeAssist, storageKey, storageKeyCompletedAt),
     });
     if (chunkedSponsorResult.feeAssist && typeof chunkedSponsorResult.feeAssist === 'object') {
       const normalized = normalizeRpcUploadResult({
