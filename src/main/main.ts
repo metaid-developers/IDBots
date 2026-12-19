@@ -167,9 +167,9 @@ import { ScheduledTaskStore, DEFAULT_AGENT_MAX_FIRES, SCHEDULED_TASK_SESSION_MOD
 import { dshPluginsDirFor, resolveDshPluginEntries } from './libs/dshPluginManager';
 import { GroupTaskStore, setGroupTaskStoreStatusBroadcaster, type GroupTaskStatus } from './groupTaskStore';
 import { OpenTeamMembershipStore } from './openTeamMembershipStore';
+import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
-import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { StudioDecisionQueueStore } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
