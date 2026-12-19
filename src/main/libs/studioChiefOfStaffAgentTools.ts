@@ -87,6 +87,7 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     queueItemId: string,
     resolutionNote: string,
+    action?: 'accept' | 'rework' | 'continue' | 'cancel',
   ): { ok: true; item: StudioDecisionQueueItem; linkedTask?: StudioResolvedLinkedTaskSummary | null } | { ok: false; error: string };
   deferDecision(
     sessionId: string,
@@ -127,6 +128,7 @@ const OPTION_SCHEMA = z.object({
 });
 
 const EVIDENCE_SCHEMA = z.object({
+  primaryDeliverable: z.boolean().optional().describe('Mark exactly one verified local HTML file for final owner sign-off. Supply longtermTaskId and longtermSubtaskId. Never mark a decision brief, draft, or fragment.'),
   kind: z.enum(['dir', 'file', 'metaapp', 'pin', 'url', 'other']),
   uri: z.string().min(1),
   note: z.string().optional(),
@@ -285,10 +287,13 @@ export function buildStudioChiefOfStaffAgentTools(params: {
     'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
     {
       queueItemId: z.string().min(1),
+      action: z.enum(['accept', 'rework', 'continue', 'cancel']).optional().describe(
+        'Required for a marked HTML delivery. Use accept only for explicit final sign-off, rework for corrections, continue to advance without acceptance or cancel to stop the task.',
+      ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
     async (args) => {
-      const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote);
+      const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote, args.action);
       if ('error' in res) return textResult(`studio_decision_resolve refused: ${res.error}`, true);
       return textResult(JSON.stringify({
         ok: true,

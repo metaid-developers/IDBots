@@ -169,7 +169,7 @@ import { GroupTaskStore, setGroupTaskStoreStatusBroadcaster, type GroupTaskStatu
 import { OpenTeamMembershipStore } from './openTeamMembershipStore';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
-import { StudioDecisionQueueStore } from './studioDecisionQueueStore';
+import { StudioDecisionQueueStore, reviewStudioDelivery } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
 import { TwinTodoStore } from './twinTodoStore';
@@ -9502,11 +9502,23 @@ const getCoworkRunner = () => {
           if (!twin) return { ok: false, error: 'TWIN_NOT_FOUND' };
           const originSid = input.originStudioSessionId
             ?? (getStudioChiefOfStaffService().isStudioOwnerSession(sid) ? sid : getStudioChiefOfStaffService().resolveActiveStudioSessionId(twin.id));
-          const enqueued = getStudioDecisionQueueStore().enqueue({
-            ...input,
-            twinMetabotId: twin.id,
-            originStudioSessionId: originSid,
-          });
+          let enqueued: ReturnType<StudioDecisionQueueStore['enqueue']>;
+          try {
+            if (input.evidence?.some(e => e.primaryDeliverable === true)) {
+              const task = getLongTermTaskStore().getTask(input.longtermTaskId ?? '');
+              const target = task?.subtasks.find(step => step.id === input.longtermSubtaskId);
+              if (task?.stage !== 'active' || !target || !['in_progress', 'waiting_owner'].includes(target.status)) {
+                return { ok: false, error: 'STUDIO_DELIVERY_TARGET_NOT_FOUND' };
+              }
+            }
+            enqueued = getStudioDecisionQueueStore().enqueue({
+              ...input,
+              twinMetabotId: twin.id,
+              originStudioSessionId: originSid,
+            });
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
           if (originSid && enqueued.item.longtermTaskId) {
             getStudioChiefOfStaffService().focusTask(originSid, enqueued.item.longtermTaskId);
           }
@@ -9556,8 +9568,17 @@ const getCoworkRunner = () => {
             limit: options?.limit,
           });
         },
-        resolveDecision: (sid, queueItemId, resolutionNote) => {
-          const resolved = getStudioDecisionQueueStore().resolve(queueItemId, resolutionNote);
+        resolveDecision: (sid, queueItemId, resolutionNote, action) => {
+          const queue = getStudioDecisionQueueStore();
+          const pending = queue.getById(queueItemId);
+          let delivery: string | undefined;
+          const marked = pending?.evidence.some(e => e?.primaryDeliverable === true);
+          if (pending && marked) {
+            try { delivery = reviewStudioDelivery(pending, sid, action, getLongTermTaskStore()); } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
+          }
+          const resolved = queue.resolve(queueItemId, resolutionNote);
           if (!resolved) return { ok: false, error: 'QUEUE_ITEM_NOT_FOUND' };
           if (resolved.longtermTaskId) {
             const rootParent = getLongTermTaskStore().resolveRootParentTaskId(resolved.longtermTaskId);
@@ -9599,7 +9620,7 @@ const getCoworkRunner = () => {
                 const openSubsBefore = ltDetailBefore.subtasks.filter(
                   (s) => s.status !== 'accepted' && s.status !== 'skipped',
                 );
-                const intent = classifyStudioDecisionResolutionIntent(resolved.kind, noteText);
+                const intent = marked ? action : classifyStudioDecisionResolutionIntent(resolved.kind, noteText);
                 if (intent === 'cancel') {
                   ltStore.cancelTask(ltDetailBefore.id, 'owner', noteText || 'cancelled via Studio ruling');
                   if (ltSub) {
@@ -9611,7 +9632,7 @@ const getCoworkRunner = () => {
                   }
                 } else if (ltSub?.status === 'waiting_owner') {
                   if (intent === 'accept') {
-                    ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
+                    ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling', delivery);
                     getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
                       ltDetailBefore.id,
                       ltSub.id,
