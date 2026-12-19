@@ -12226,14 +12226,15 @@ const resolveMetabotStageAvatarBundle = (bot: { avatar?: string | null; avatar_f
 
 const listRawOpenStudioDelegations = (sessionId: string) =>
   listStudioOpenDelegations(studioDelegationLookupDeps, sessionId);
-const listOpenStudioDelegations = (sessionId: string) => {
+const listOpenStudioDelegations = (sessionId: string, includeConcurrentReview = false) => {
   const open = listRawOpenStudioDelegations(sessionId);
-  if (open.length > 0) return open;
+  if (open.length > 0 && !includeConcurrentReview) return open;
   const verifying = studioChiefOfStaffService?.getActiveSupervisionForSession(sessionId) ?? null;
-  if (!verifying) return open;
+  if (!verifying || open.some(entry => entry.attemptId === verifying.attemptId ||
+    (entry.workerSessionId && entry.workerSessionId === verifying.workerSessionId))) return open;
   const bot = getMetabotStore().getMetabotById(verifying.workerMetabotId);
   const { avatar, avatarRef } = resolveMetabotStageAvatarBundle(bot);
-  return [{
+  return [...open, {
     attemptId: `verify:${verifying.attemptId}`,
     workerMetabotId: verifying.workerMetabotId,
     workerName: verifying.workerName,
@@ -19967,7 +19968,7 @@ if (!gotTheLock) {
         ? payload.trim()
         : toSafeString(payload?.sessionId).trim();
       if (!sessionId) return { success: true, delegations: [] };
-      return { success: true, delegations: listOpenStudioDelegations(sessionId) };
+      return { success: true, delegations: listOpenStudioDelegations(sessionId, true) };
     } catch {
       return { success: false, delegations: [] };
     }
