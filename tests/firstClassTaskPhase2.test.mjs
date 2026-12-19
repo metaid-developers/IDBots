@@ -354,3 +354,56 @@ test('Phase 2 orchestration guards: blocks cross-session G1 duplicate-subtask le
     world.dispose();
   }
 });
+
+test('same-bot reassignment fences old sessions, including tool writes after lease release', async t => {
+  const world = await createTestWorld();
+  t.after(world.dispose);
+  const { taskStore, orchestrationStore, bots, coworkStore } = world;
+  let serial = 0;
+  const service = new TwinOrchestrationService({
+    orchestrationStore, coworkStore, coworkRunner: { stopSession() {} },
+    directory: {
+      getSession: id => ({ id, metabotId: 1 }), listMetabots: () => bots,
+      getOwnerGlobalMetaId: () => 'owner-gmid',
+    },
+    getMetabotById: id => bots.find(b => b.id === id),
+    getWorkerWorkspace: () => world.dir,
+    longTermTaskStore: () => taskStore,
+    runWorkerTurn: async params => {
+      params.onSessionCreated('run-' + (++serial));
+      return new Promise(() => {});
+    },
+  });
+  const task = taskStore.createUnifiedTask({ title: 'Audit', goal: 'Review results' }, 'twin').value;
+  const subtaskId = task.subtasks[0].id;
+  const first = await service.delegateLocalWorker('studio', {
+    workerMetabotId: 15, objective: 'Audit', longtermTaskId: task.id, longtermSubtaskId: subtaskId,
+    idempotencyKey: 'first',
+  });
+  const second = await service.reassignLocalWorker('studio', {
+    stepId: first.step.id, workerMetabotId: 15, objective: 'Audit again', idempotencyKey: 'second',
+  });
+  const tools = session => makeToolHarness({
+    store: () => taskStore, getAppLanguage: () => 'en',
+    resolveSessionIdentity: () => ({ actor: 'worker:15', metabotId: 15, isTwin: false }),
+  }, session);
+  const submit = { subtaskId, outcome: 'ready_for_review', summary: 'final' };
+  const stale = tools('run-1');
+  const active = tools('run-2');
+  const progress = { subtaskId, note: 'working' };
+  assert.equal(taskStore.getSubtask(subtaskId).leaseAttemptId, second.attempt.id);
+  assert.equal((await stale.call('task_subtask_progress', progress)).isError, true);
+  assert.equal((await stale.call('task_subtask_submit', submit)).isError, true);
+  assert.equal(taskStore.submitSubtaskWork(subtaskId, {
+    ...submit, workerMetabotId: 15, attemptId: first.attempt.id,
+  }, 'worker:15').ok, false);
+  assert.equal(taskStore.submitSubtaskWork(subtaskId, {
+    ...submit, workerMetabotId: 22, attemptId: second.attempt.id,
+  }, 'worker:22').ok, false);
+  assert.equal(taskStore.getSubtask(subtaskId).leaseAttemptId, second.attempt.id);
+  assert.equal((await active.call('task_subtask_progress', progress)).isError, false);
+  assert.equal((await active.call('task_subtask_submit', submit)).isError, false);
+  assert.equal(taskStore.getSubtask(subtaskId).leaseAttemptId, null);
+  assert.equal((await stale.call('task_subtask_submit', { ...submit, summary: 'late' })).isError, true);
+  assert.equal(taskStore.getSubtask(subtaskId).submission.summary, 'final');
+});

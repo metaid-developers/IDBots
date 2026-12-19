@@ -139,7 +139,7 @@ test('Phase 3 cross-channel radar + zero-token Worker liveness pulse + 5s SQLite
     // Worker writes progress note directly into SQLite from background process
     world.taskStore.recordSubtaskProgress(
       subId,
-      { note: '2/3: 已完成广播门禁排查，正在跑 29 条回归测试' },
+      { attemptId: 'att-1', note: '2/3: 已完成广播门禁排查，正在跑 29 条回归测试' },
       'worker:15',
     );
     // Next 5s tick detects SQLite watermark change AND injects the concrete checkpoint into waiting reassurance!
