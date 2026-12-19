@@ -1128,6 +1128,7 @@ contextBridge.exposeInMainWorld('electron', {
     // Long-term task board (first-class redesign): board read + owner actions.
     // The Twin's channel is the longterm_* agent tools; these are the owner's.
     board: () => ipcRenderer.invoke('longtermTask:board'),
+    deliveryHistory: (input: { subtaskId: string; before: number }) => ipcRenderer.invoke('longtermTask:deliveryHistory', input),
     eventPage: (input: { taskId: string; beforeId?: number }) => ipcRenderer.invoke('longtermTask:eventPage', input),
     studioStatus: (input?: { activeSessionId?: string | null }) =>
       ipcRenderer.invoke('longtermTask:studioStatus', input),
