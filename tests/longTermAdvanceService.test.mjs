@@ -513,7 +513,7 @@ test('supervision: a leading streak of failed worker dispatches trips a supervis
   assert.equal(runner.starts.length, 3, 'three turns total: supervise, quiet push, re-supervise');
 });
 
-test('supervision: duration overrun past the expected budget trips a supervise turn, re-armed once per budget window', async () => {
+test('supervision: duration overrun survives a repeated begin and re-arms once per budget window', async (t) => {
   const { store, deps } = await openWorld();
   const taskId = await createActive(store);
   const now = Date.now();
@@ -521,6 +521,11 @@ test('supervision: duration overrun past the expected budget trips a supervise t
   assert.ok(store.beginSubtask(subtask.id, 'twin').ok);
   assert.ok(store.updateSubtask({ subtaskId: subtask.id, expectedMinutes: 60 }, 'twin').ok);
   const supervisor = new LongTermAdvanceService(deps);
+
+  // A delayed retry 55 minutes in must not buy another hour of quiet.
+  t.mock.timers.enable({ apis: ['Date'], now: now + 55 * 60_000 });
+  assert.ok(store.beginSubtask(subtask.id, 'twin').ok);
+  t.mock.timers.reset();
 
   const first = await supervisor.run(now + 90 * 60_000); // 1.5x the budget
   assert.equal(first.escalated.length, 1, JSON.stringify(first));
