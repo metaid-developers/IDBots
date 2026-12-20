@@ -74,6 +74,17 @@ authoritative table.
 
 The additive device routes are `POST /api/v1/devices/register`, `POST /api/v1/devices/unregister`, and `GET/PUT /api/v1/notification-preferences`. Tenant notification ingest is `POST /internal/v1/tenants/:tenantId/notifications` using the existing tenant gateway bearer credential. Delivery is persisted per `(eventId, deviceId)` with retries and invalid-token revocation. See `docs/cloud-mobile/change-requests/CR-WSE-004-device-push-delivery.md`. Fake push is not a production delivery implementation; Chinese OEM and APNs acceptance remain separate launch gates.
 
+Unauthenticated SMS routes (`POST /api/v1/auth/sms/send` for mobile login and
+`POST /api/v1/desktop/bind/sms/send` for desktop phone binding) always require
+a server-issued graphical human-verification challenge before an SMS is sent:
+`POST /api/v1/auth/sms/captcha` and `POST /api/v1/desktop/bind/sms/captcha`
+return a one-time PNG challenge (5-minute TTL, 5 attempts, bound to phone and
+client IP), and the matching `sms/send` route must carry its `captchaId` and
+`captchaAnswer`. Missing/invalid challenges answer `429 RATE_LIMITED` with
+`HUMAN_VERIFICATION_*` markers and never insert an `sms_codes` row or call the
+SMS provider. See `docs/cloud-mobile/delivery/desktop-bind-sms-human-verification.md`
+and `docs/cloud-mobile/delivery/mobile-login-sms-human-verification.md`.
+
 `CP_SMS_MODE=fake` refuses to start unless `CP_PUBLIC_ORIGIN` is
 `localhost`, `127.0.0.1`, `[::1]`, or a `*.staging` origin.
 

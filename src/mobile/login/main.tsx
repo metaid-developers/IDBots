@@ -23,10 +23,12 @@ import {
   getMe,
   logout,
   previewInvite,
+  requestSmsCaptcha,
   sendCode,
   verifyCode,
   type GetMeResult,
   type InvitePreviewResult,
+  type SmsCaptchaChallenge,
 } from './loginApi';
 import {
   probeSessionRecoveryDetailed,
@@ -99,7 +101,21 @@ function readErrorCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
 }
 
-function authErrorText(code: string | undefined): string {
+/** Raw control-plane `error.message`, used only to classify `429 RATE_LIMITED`. */
+function readErrorDetail(error: unknown): string | undefined {
+  const detail = (error as { detail?: unknown } | null)?.detail;
+  return typeof detail === 'string' ? detail : undefined;
+}
+
+function authErrorText(code: string | undefined, detail?: string): string {
+  if (code === 'RATE_LIMITED') {
+    const upper = (detail ?? '').toUpperCase();
+    if (upper.includes('HUMAN_VERIFICATION_REQUIRED')) return t('mobile.login.humanVerificationRequired');
+    if (upper.includes('HUMAN_VERIFICATION_INVALID')) return t('mobile.login.humanVerificationInvalid');
+    if (upper.includes('HUMAN_VERIFICATION_EXPIRED')) return t('mobile.login.humanVerificationExpired');
+    if (upper.includes('HUMAN_VERIFICATION_ATTEMPTS_EXCEEDED')) return t('mobile.login.humanVerificationAttempts');
+    if (upper.includes('HUMAN_VERIFICATION_RATE_LIMITED')) return t('mobile.login.humanVerificationRateLimited');
+  }
   switch (code) {
     case 'INVALID_PHONE':
       return t('mobile.login.invalidPhone');
@@ -159,7 +175,10 @@ function LoginPage(): JSX.Element {
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [countdown, setCountdown] = useState(0);
-  const [sendingCode, setSendingCode] = useState(false);
+  const [requestingCaptcha, setRequestingCaptcha] = useState(false);
+  const [submittingCaptcha, setSubmittingCaptcha] = useState(false);
+  const [captchaChallenge, setCaptchaChallenge] = useState<SmsCaptchaChallenge | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState('');
   const [errorField, setErrorField] = useState<ErrorField>('general');
@@ -254,8 +273,14 @@ function LoginPage(): JSX.Element {
     setErrorField(field);
   };
 
+  const resetCaptcha = () => {
+    setCaptchaChallenge(null);
+    setCaptchaAnswer('');
+  };
+
   const switchTab = (tab: LoginTab) => {
     setActiveTab(tab);
+    resetCaptcha();
     clearError();
     if (tab !== 'signup') {
       setCapFullAlert(false);
@@ -279,56 +304,143 @@ function LoginPage(): JSX.Element {
   };
 
   const normalizedPhone = normalizePhone(phone);
-  const busy = sendingCode || verifying;
+  const busy = requestingCaptcha || submittingCaptcha || verifying;
   const capacityBlocked = activeTab === 'signup' && capFullAlert;
-  const sendDisabled = busy || !phone || countdown > 0 || capacityBlocked;
-  const canSubmit = !busy && Boolean(phone) && code.length > 0 && agreed && !capacityBlocked;
+  const sendDisabled =
+    busy || !phone || countdown > 0 || capacityBlocked || Boolean(captchaChallenge);
+  const canSubmit =
+    !busy && !captchaChallenge && Boolean(phone) && code.length > 0 && agreed && !capacityBlocked;
+  const captchaSubmitDisabled =
+    requestingCaptcha || submittingCaptcha || captchaAnswer.trim().length !== 4;
 
-  const onSendCode = async () => {
+  const isHumanVerificationError = (
+    errCode: string | undefined,
+    errDetail: string | undefined,
+  ): boolean => {
+    if (errCode !== 'RATE_LIMITED') return false;
+    const upper = (errDetail ?? '').toUpperCase();
+    return (
+      upper.includes('HUMAN_VERIFICATION_REQUIRED')
+      || upper.includes('HUMAN_VERIFICATION_INVALID')
+      || upper.includes('HUMAN_VERIFICATION_EXPIRED')
+      || upper.includes('HUMAN_VERIFICATION_ATTEMPTS_EXCEEDED')
+    );
+  };
+
+  const loadCaptcha = async (
+    phoneValue: string,
+    options?: { keepError?: boolean },
+  ): Promise<void> => {
+    if (!options?.keepError) clearError();
+    setRequestingCaptcha(true);
+    try {
+      const challenge = await requestSmsCaptcha(phoneValue);
+      setCaptchaChallenge(challenge);
+      setCaptchaAnswer('');
+    } catch (captchaError) {
+      if (!options?.keepError) {
+        const errCode = readErrorCode(captchaError);
+        const errDetail = readErrorDetail(captchaError);
+        const isCaptchaRefusal =
+          errCode === 'RATE_LIMITED'
+          && (errDetail ?? '').toUpperCase().includes('HUMAN_VERIFICATION_');
+        showError(
+          authErrorText(errCode, errDetail),
+          errCode === 'INVALID_PHONE' ? 'phone' : isCaptchaRefusal ? 'code' : 'general',
+        );
+      }
+      resetCaptcha();
+    } finally {
+      setRequestingCaptcha(false);
+    }
+  };
+
+  const handleSendFailure = (sendError: unknown, fromCaptchaSubmit: boolean): void => {
+    const errCode = readErrorCode(sendError);
+    const errDetail = readErrorDetail(sendError);
+    if (errCode === 'NO_DESKTOP_BOUND') {
+      setNoDesktopAlert(true);
+      showError(authErrorText(errCode), 'general');
+      resetCaptcha();
+      return;
+    }
+    if (errCode === 'INVITE_DAILY_CAP_FULL') {
+      setActiveTab('signup');
+      setCapFullAlert(true);
+      resetCaptcha();
+      return;
+    }
+    if (errCode === 'INVITE_REQUIRED') {
+      setActiveTab('signup');
+      showError(authErrorText(errCode), 'invite');
+      resetCaptcha();
+      return;
+    }
+    if (errCode?.startsWith('INVITE_')) {
+      setActiveTab('signup');
+      showError(authErrorText(errCode), 'invite');
+      resetCaptcha();
+      return;
+    }
+    if (isHumanVerificationError(errCode, errDetail)) {
+      showError(authErrorText(errCode, errDetail), 'code');
+      if (fromCaptchaSubmit) {
+        // Keep the localized error visible while fetching a fresh image.
+        void loadCaptcha(normalizedPhone, { keepError: true });
+      } else {
+        resetCaptcha();
+      }
+      return;
+    }
+    showError(authErrorText(errCode, errDetail), errCode === 'INVALID_PHONE' ? 'phone' : 'general');
+    resetCaptcha();
+  };
+
+  const onRequestCaptcha = async () => {
     if (sendDisabled) return;
     clearError();
     if (activeTab === 'signup' && !inviteCode.trim()) {
       showError(t('mobile.login.inviteRequired'), 'invite');
       return;
     }
-    setSendingCode(true);
+    await loadCaptcha(normalizedPhone);
+  };
+
+  const onRefreshCaptcha = async () => {
+    if (requestingCaptcha || submittingCaptcha || !phone) return;
+    clearError();
+    await loadCaptcha(normalizedPhone);
+  };
+
+  const onSubmitCaptcha = async () => {
+    if (!captchaChallenge || requestingCaptcha || submittingCaptcha) return;
+    const trimmedAnswer = captchaAnswer.trim();
+    if (!trimmedAnswer) {
+      showError(t('mobile.login.humanVerificationRequired'), 'code');
+      return;
+    }
+    clearError();
+    setSubmittingCaptcha(true);
     try {
-      const result = await sendCode(
-        normalizedPhone,
-        'login',
-        activeTab === 'desktop'
-          ? { mode: 'desktop' }
+      const result = await sendCode(normalizedPhone, 'login', {
+        ...(activeTab === 'desktop'
+          ? { mode: 'desktop' as const }
           : activeTab === 'signup'
-            ? { inviteCode: inviteCode.trim(), mode: 'cloud' }
-            : undefined,
-      );
+            ? { inviteCode: inviteCode.trim(), mode: 'cloud' as const }
+            : {}),
+        captcha: {
+          captchaId: captchaChallenge.challengeId,
+          captchaAnswer: trimmedAnswer,
+        },
+      });
+      resetCaptcha();
       setCountdown(result.resendAfterSec);
     } catch (sendError) {
-      const errCode = readErrorCode(sendError);
-      if (errCode === 'NO_DESKTOP_BOUND') {
-        setNoDesktopAlert(true);
-        showError(authErrorText(errCode), 'general');
-        return;
-      }
-      if (errCode === 'INVITE_DAILY_CAP_FULL') {
-        setActiveTab('signup');
-        setCapFullAlert(true);
-        return;
-      }
-      if (errCode === 'INVITE_REQUIRED') {
-        setActiveTab('signup');
-        showError(authErrorText(errCode), 'invite');
-        return;
-      }
-      if (errCode?.startsWith('INVITE_')) {
-        setActiveTab('signup');
-        showError(authErrorText(errCode), 'invite');
-        return;
-      }
-      showError(authErrorText(errCode), errCode === 'INVALID_PHONE' ? 'phone' : 'general');
-    } finally {
-      setSendingCode(false);
+      setSubmittingCaptcha(false);
+      handleSendFailure(sendError, true);
+      return;
     }
+    setSubmittingCaptcha(false);
   };
 
   const onVerify = async () => {
@@ -595,6 +707,7 @@ function LoginPage(): JSX.Element {
                 value={phone}
                 onChange={(event) => {
                   setPhone(event.target.value.replace(/\D/g, '').slice(0, 11));
+                  resetCaptcha();
                   clearError();
                 }}
                 placeholder={t('mobile.login.phonePlaceholder')}
@@ -632,7 +745,7 @@ function LoginPage(): JSX.Element {
                 type="button"
                 data-testid="login-send-code"
                 onClick={() => {
-                  void onSendCode();
+                  void onRequestCaptcha();
                 }}
                 disabled={sendDisabled}
                 style={{
@@ -640,13 +753,145 @@ function LoginPage(): JSX.Element {
                   ...(sendDisabled ? styles.inlineActionDisabled : null),
                 }}
               >
-                {sendingCode
+                {requestingCaptcha
                   ? t('mobile.login.sendingShort')
                   : countdown > 0
                     ? t('mobile.login.countdownSec', { sec: countdown })
-                    : t('mobile.login.sendCode')}
+                    : captchaChallenge
+                      ? t('mobile.login.captchaPending')
+                      : t('mobile.login.sendCode')}
               </button>
             </div>
+            {captchaChallenge ? (
+              <div
+                className="login-ui-captcha"
+                data-testid="login-captcha-panel"
+                role="group"
+                aria-label={t('mobile.login.captchaTitle')}
+                style={{ ...styles.captchaPanel, marginTop: 10 }}
+              >
+                <div style={styles.captchaHead}>
+                  <span style={styles.captchaShield} aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z" />
+                      <path d="M9 12l2 2 4-4" />
+                    </svg>
+                  </span>
+                  <span style={styles.captchaTitle}>{t('mobile.login.captchaTitle')}</span>
+                  <span style={styles.captchaHint}>{t('mobile.login.captchaHint')}</span>
+                  <button
+                    type="button"
+                    data-testid="login-captcha-refresh"
+                    className="login-ui-captcha-action"
+                    onClick={() => {
+                      void onRefreshCaptcha();
+                    }}
+                    disabled={requestingCaptcha || submittingCaptcha}
+                    style={{
+                      ...styles.captchaHeadAction,
+                      ...(requestingCaptcha || submittingCaptcha
+                        ? styles.captchaHeadActionDisabled
+                        : null),
+                    }}
+                  >
+                    {requestingCaptcha ? (
+                      <span className="login-ui-spinner" aria-hidden="true" />
+                    ) : (
+                      <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M20 11a8 8 0 10-2.3 6.3" />
+                        <path d="M20 5v6h-6" />
+                      </svg>
+                    )}
+                    {requestingCaptcha
+                      ? t('mobile.login.captchaRefreshing')
+                      : t('mobile.login.captchaRefresh')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="login-captcha-close"
+                    className="login-ui-captcha-close"
+                    aria-label={t('mobile.login.captchaCancel')}
+                    onClick={resetCaptcha}
+                    disabled={submittingCaptcha}
+                    style={styles.captchaClose}
+                  >
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6L6 18" />
+                    </svg>
+                  </button>
+                </div>
+                <div style={styles.captchaRow}>
+                  <input
+                    id="login-captcha"
+                    data-testid="login-captcha-input"
+                    aria-label={t('mobile.login.captchaInputLabel')}
+                    type="text"
+                    inputMode="text"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    maxLength={4}
+                    value={captchaAnswer}
+                    onChange={(event) => {
+                      setCaptchaAnswer(
+                        event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4),
+                      );
+                      clearError();
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        void onSubmitCaptcha();
+                      }
+                    }}
+                    placeholder={t('mobile.login.captchaInputPlaceholder')}
+                    className="login-ui-captcha-input"
+                    style={styles.captchaInput}
+                    aria-invalid={errorField === 'code' && Boolean(error)}
+                  />
+                  <div style={styles.captchaActionGroup}>
+                    <button
+                      type="button"
+                      data-testid="login-captcha-image"
+                      className="login-ui-captcha-image"
+                      aria-label={t('mobile.login.captchaRefresh')}
+                      onClick={() => {
+                        void onRefreshCaptcha();
+                      }}
+                      disabled={requestingCaptcha || submittingCaptcha}
+                      style={styles.captchaImageButton}
+                    >
+                      <img
+                        src={captchaChallenge.imageDataUrl}
+                        alt={t('mobile.login.captchaImageAlt')}
+                        draggable={false}
+                        style={{
+                          ...styles.captchaImage,
+                          ...(requestingCaptcha ? styles.captchaImageRefreshing : null),
+                        }}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="login-captcha-submit"
+                      onClick={() => {
+                        void onSubmitCaptcha();
+                      }}
+                      disabled={captchaSubmitDisabled}
+                      style={{
+                        ...styles.captchaSubmit,
+                        ...(captchaSubmitDisabled ? styles.captchaSubmitDisabled : null),
+                      }}
+                    >
+                      {submittingCaptcha
+                        ? t('mobile.login.sendingShort')
+                        : t('mobile.login.captchaSubmit')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
             {errorField === 'code' && error ? (
               <p style={{ ...styles.errorLeft, marginTop: 6 }} role="alert">
                 {error}

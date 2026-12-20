@@ -6,12 +6,13 @@ import { generateCaptchaPng, type RandomFn } from './captchaImage.js';
  * Server-issued human verification for unauthenticated SMS routes.
  *
  * History: the desktop bind SMS endpoint was flooded from ~1,900 distributed
- * IPs on 2026-12-08 (2,000 codes to 1,871 random numbers), exhausting the
- * Aliyun daily quota. Per-phone/per-IP limits and a global budget bounded the
- * cost but did not stop a script from consuming the whole budget. Every
- * desktop-bind SMS send therefore now requires a one-time graphical challenge
- * issued by this module and consumed atomically before any sms_codes row is
- * created or the SMS provider is called.
+ * IPs on 2026-12-08 (2,000 codes to 1,871 random numbers), and the mobile
+ * login SMS endpoint was bombed on 2026-12-13 (6,751 codes to 6,663 numbers),
+ * exhausting the Aliyun daily quota. Per-phone/per-IP limits and global
+ * budgets bounded the cost but did not stop a script from consuming the whole
+ * budget. Every desktop-bind and login SMS send therefore now requires a
+ * one-time graphical challenge issued by this module and consumed atomically
+ * before any sms_codes row is created or the SMS provider is called.
  *
  * Security properties:
  * - The answer never leaves the server as text; only a PNG bitmap is sent.
@@ -22,6 +23,10 @@ import { generateCaptchaPng, type RandomFn } from './captchaImage.js';
  */
 
 export const HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND = 'desktop_bind';
+export const HUMAN_VERIFICATION_PURPOSE_LOGIN = 'login';
+export type HumanVerificationPurpose =
+  | typeof HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND
+  | typeof HUMAN_VERIFICATION_PURPOSE_LOGIN;
 export const CAPTCHA_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const CAPTCHA_CODE_LENGTH = 4;
 export const CAPTCHA_TTL_MS = 5 * 60_000;
@@ -63,11 +68,14 @@ export function hashCaptchaAnswer(masterKey: Buffer, challengeId: string, answer
     .digest('hex');
 }
 
-export interface CreatedDesktopBindChallenge {
+export interface CreatedHumanChallenge {
   challengeId: string;
   imageDataUrl: string;
   expiresInSec: number;
 }
+
+/** Backwards-compatible alias used by the desktop-bind route/tests. */
+export type CreatedDesktopBindChallenge = CreatedHumanChallenge;
 
 export type CreateChallengeResult =
   | { ok: true; challenge: CreatedDesktopBindChallenge }
@@ -84,17 +92,23 @@ interface ChallengeRow {
   consumed_at: number | null;
 }
 
-export function createDesktopBindChallenge(
+export function createHumanChallenge(
   db: Database.Database,
   masterKey: Buffer,
-  input: { phone: string; ip: string; now: number; rng?: RandomFn },
+  input: {
+    purpose: HumanVerificationPurpose;
+    phone: string;
+    ip: string;
+    now: number;
+    rng?: RandomFn;
+  },
 ): CreateChallengeResult {
   const recent = db
     .prepare(
       `SELECT COUNT(*) AS n FROM human_challenges
        WHERE purpose = ? AND ip = ? AND created_at > ?`,
     )
-    .get(HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND, input.ip, input.now - CAPTCHA_ISSUE_WINDOW_MS) as {
+    .get(input.purpose, input.ip, input.now - CAPTCHA_ISSUE_WINDOW_MS) as {
     n: number;
   };
   if (recent.n >= CAPTCHA_MAX_ISSUES_PER_IP) {
@@ -116,7 +130,7 @@ export function createDesktopBindChallenge(
      VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?)`,
   ).run(
     challengeId,
-    HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+    input.purpose,
     input.phone,
     input.ip,
     answerHash,
@@ -134,14 +148,32 @@ export function createDesktopBindChallenge(
   };
 }
 
+export function createDesktopBindChallenge(
+  db: Database.Database,
+  masterKey: Buffer,
+  input: { phone: string; ip: string; now: number; rng?: RandomFn },
+): CreateChallengeResult {
+  return createHumanChallenge(db, masterKey, {
+    ...input,
+    purpose: HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+  });
+}
+
 export type VerifyChallengeResult =
   | { ok: true }
   | { ok: false; reason: Exclude<HumanVerificationRefusal, 'REQUIRED' | 'RATE_LIMITED'> };
 
-export function verifyAndConsumeDesktopBindChallenge(
+export function verifyAndConsumeHumanChallenge(
   db: Database.Database,
   masterKey: Buffer,
-  input: { challengeId: string; answer: string; phone: string; ip: string; now: number },
+  input: {
+    purpose: HumanVerificationPurpose;
+    challengeId: string;
+    answer: string;
+    phone: string;
+    ip: string;
+    now: number;
+  },
 ): VerifyChallengeResult {
   const challengeId = input.challengeId.trim();
   const answer = normalizeCaptchaAnswer(input.answer);
@@ -155,7 +187,7 @@ export function verifyAndConsumeDesktopBindChallenge(
        FROM human_challenges WHERE id = ?`,
     )
     .get(challengeId) as ChallengeRow | undefined;
-  if (!row || row.purpose !== HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND) {
+  if (!row || row.purpose !== input.purpose) {
     return { ok: false, reason: 'EXPIRED' };
   }
   if (row.consumed_at !== null || row.expires_at <= input.now) {
@@ -192,4 +224,15 @@ export function verifyAndConsumeDesktopBindChallenge(
     return { ok: false, reason: 'EXPIRED' };
   }
   return { ok: true };
+}
+
+export function verifyAndConsumeDesktopBindChallenge(
+  db: Database.Database,
+  masterKey: Buffer,
+  input: { challengeId: string; answer: string; phone: string; ip: string; now: number },
+): VerifyChallengeResult {
+  return verifyAndConsumeHumanChallenge(db, masterKey, {
+    ...input,
+    purpose: HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+  });
 }

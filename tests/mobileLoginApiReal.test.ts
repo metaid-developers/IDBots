@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getMe, logout, previewInvite, requestAccountDeletion, sendCode, verifyCode } from '../src/mobile/login/loginApi';
+import { getMe, logout, previewInvite, requestAccountDeletion, requestSmsCaptcha, sendCode, verifyCode } from '../src/mobile/login/loginApi';
 
 /**
  * Real-C3-mode loginApi tests (no VITE_MOBILE_MOCK): every fetch is stubbed,
@@ -78,6 +78,71 @@ test('real sendCode honours the purpose argument', async () => {
     async (calls) => {
       await sendCode(PHONE, 'login');
       assert.deepEqual(calls[0].init?.body, JSON.stringify({ phone: PHONE, purpose: 'login' }));
+    },
+  );
+});
+
+test('real sendCode forwards the captcha challenge fields when provided', async () => {
+  await withStubbedFetch(
+    () => jsonResponse(200, { resendAfterSec: 60 }),
+    async (calls) => {
+      await sendCode(PHONE, 'login', {
+        captcha: { captchaId: 'cap_1', captchaAnswer: 'K7M2' },
+      });
+      assert.deepEqual(
+        calls[0].init?.body,
+        JSON.stringify({ phone: PHONE, purpose: 'login', captchaId: 'cap_1', captchaAnswer: 'K7M2' }),
+      );
+    },
+  );
+});
+
+test('real requestSmsCaptcha POSTs phone to /api/v1/auth/sms/captcha and returns the challenge', async () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  await withStubbedFetch(
+    () => jsonResponse(200, { challengeId: 'cap_123', imageDataUrl: png, expiresInSec: 300 }),
+    async (calls) => {
+      const result = await requestSmsCaptcha(PHONE);
+      assert.deepEqual(result, { challengeId: 'cap_123', imageDataUrl: png, expiresInSec: 300 });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].input, '/api/v1/auth/sms/captcha');
+      assert.equal(calls[0].init?.method, 'POST');
+      assert.equal(calls[0].init?.credentials, 'same-origin');
+      assert.deepEqual(calls[0].init?.body, JSON.stringify({ phone: PHONE }));
+    },
+  );
+});
+
+test('real requestSmsCaptcha rejects malformed challenge payloads', async () => {
+  await withStubbedFetch(
+    () => jsonResponse(200, { challengeId: 'cap_123', imageDataUrl: 'not-a-png' }),
+    async () => {
+      await assert.rejects(requestSmsCaptcha(PHONE), (error: Error & { code?: string }) => {
+        assert.equal(error.code, 'MALFORMED_RESPONSE');
+        return true;
+      });
+    },
+  );
+});
+
+test('real requestSmsCaptcha maps 429 RATE_LIMITED markers to error.detail', async () => {
+  await withStubbedFetch(
+    () =>
+      jsonResponse(429, {
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'human verification refused: HUMAN_VERIFICATION_RATE_LIMITED',
+        },
+      }),
+    async () => {
+      await assert.rejects(
+        requestSmsCaptcha(PHONE),
+        (error: Error & { code?: string; detail?: string }) => {
+          assert.equal(error.code, 'RATE_LIMITED');
+          assert.match(error.detail ?? '', /HUMAN_VERIFICATION_RATE_LIMITED/);
+          return true;
+        },
+      );
     },
   );
 });
@@ -332,9 +397,22 @@ test('real loginApi logs never contain the phone number, SMS code, or invite cod
   };
   try {
     await withStubbedFetch(
-      (call) => (call.input === '/api/v1/auth/logout' ? new Response(null, { status: 204 }) : jsonResponse(200, { user: { id: 'u_1' }, tenant: TENANT_READY })),
+      (call) => {
+        if (call.input === '/api/v1/auth/logout') return new Response(null, { status: 204 });
+        if (call.input === '/api/v1/auth/sms/captcha') {
+          return jsonResponse(200, {
+            challengeId: 'cap_log',
+            imageDataUrl: 'data:image/png;base64,AAAA',
+            expiresInSec: 300,
+          });
+        }
+        return jsonResponse(200, { user: { id: 'u_1' }, tenant: TENANT_READY });
+      },
       async () => {
-        await sendCode(PHONE);
+        await requestSmsCaptcha(PHONE);
+        await sendCode(PHONE, 'login', {
+          captcha: { captchaId: 'cap_log', captchaAnswer: 'SECRETCAP' },
+        });
         await verifyCode(PHONE, '246810', { inviteCode: 'INVITE-TOKEN', displayName: 'Secret Name' });
         await getMe();
         await logout();
@@ -345,6 +423,7 @@ test('real loginApi logs never contain the phone number, SMS code, or invite cod
     console.info = original;
   }
   const all = lines.join('\n');
+  assert.ok(all.includes('[loginApi] requestSmsCaptcha'));
   assert.ok(all.includes('[loginApi] sendCode'));
   assert.ok(all.includes('[loginApi] verifyCode'));
   assert.ok(all.includes('[loginApi] getMe'));
@@ -352,6 +431,7 @@ test('real loginApi logs never contain the phone number, SMS code, or invite cod
   assert.ok(!all.includes(PHONE), 'phone number must not be logged');
   assert.ok(!all.includes('13800000000'), 'phone digits must not be logged');
   assert.ok(!all.includes('246810'), 'SMS code must not be logged');
+  assert.ok(!all.includes('SECRETCAP'), 'captcha answer must not be logged');
   assert.ok(!all.includes('INVITE-TOKEN'), 'invite code must not be logged');
   assert.ok(!all.includes('Secret Name'), 'display name value must not be logged');
   assert.ok(!all.includes('a reason'), 'deletion reason must not be logged');

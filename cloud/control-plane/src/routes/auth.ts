@@ -12,6 +12,13 @@ import {
 import { maskPhone, sha256Hex } from '../crypto.js';
 import { checkPhoneLock, checkSmsSend, checkUnregisteredLoginSmsBudget, incrementCodeAttempts } from '../rateLimit.js';
 import { generateSmsCode, hashSmsCode, type SmsPurpose } from '../sms.js';
+import {
+  createHumanChallenge,
+  humanVerificationMarker,
+  verifyAndConsumeHumanChallenge,
+  HUMAN_VERIFICATION_PURPOSE_LOGIN,
+  type HumanVerificationRefusal,
+} from '../humanVerification.js';
 import { isDailySignupCapReached, signup } from '../services/signup.js';
 import { listActiveDesktopNodes, listUserNodes } from '../services/nodes.js';
 import {
@@ -409,6 +416,33 @@ function parseLoginMode(raw: string | null): 'cloud' | 'desktop' {
   throw new HttpError(400, 'INVALID_ARGS', 'mode must be "cloud" or "desktop"');
 }
 
+function loginHumanVerificationRefusal(reason: HumanVerificationRefusal): HttpError {
+  return new HttpError(429, 'RATE_LIMITED', `sms send refused: ${humanVerificationMarker(reason)}`);
+}
+
+async function smsCaptcha(app: AppContext, reqCtx: RequestCtx, body: unknown): Promise<void> {
+  const phone = requireStringField(body, 'phone');
+  if (!PHONE_RE.test(phone)) {
+    throw new HttpError(400, 'INVALID_PHONE', `expected a mainland China number like +861xxxxxxxxxx`);
+  }
+  const result = createHumanChallenge(app.db, app.config.masterKey, {
+    purpose: HUMAN_VERIFICATION_PURPOSE_LOGIN,
+    phone,
+    ip: reqCtx.ip,
+    now: Date.now(),
+  });
+  if (!result.ok) {
+    reqCtx.log('warn', 'login captcha rate limited', { phone: maskPhone(phone) });
+    throw new HttpError(
+      429,
+      'RATE_LIMITED',
+      `human verification refused: ${humanVerificationMarker(result.reason)}`,
+    );
+  }
+  reqCtx.res.setHeader('Cache-Control', 'no-store');
+  writeJson(reqCtx.res, 200, result.challenge);
+}
+
 async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Promise<void> {
   const phone = requireStringField(body, 'phone');
   const purpose = requireStringField(body, 'purpose');
@@ -419,6 +453,31 @@ async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Prom
   }
   if (!PHONE_RE.test(phone)) {
     throw new HttpError(400, 'INVALID_PHONE', `expected a mainland China number like +861xxxxxxxxxx`);
+  }
+
+  // Require the one-time graphical challenge before any account lookup,
+  // invite precheck or SMS attempt, so no unauthenticated caller can send
+  // login SMS (or probe bound/disabled accounts) without solving it.
+  const captchaId = optionalStringField(body, 'captchaId');
+  const captchaAnswer = optionalStringField(body, 'captchaAnswer');
+  if (!captchaId || !captchaAnswer || captchaId.trim().length === 0 || captchaAnswer.trim().length === 0) {
+    reqCtx.log('info', 'login sms refused without human verification', { phone: maskPhone(phone) });
+    throw loginHumanVerificationRefusal('REQUIRED');
+  }
+  const verification = verifyAndConsumeHumanChallenge(app.db, app.config.masterKey, {
+    purpose: HUMAN_VERIFICATION_PURPOSE_LOGIN,
+    challengeId: captchaId,
+    answer: captchaAnswer,
+    phone,
+    ip: reqCtx.ip,
+    now: Date.now(),
+  });
+  if (!verification.ok) {
+    reqCtx.log('info', 'login sms refused by human verification', {
+      phone: maskPhone(phone),
+      reason: verification.reason,
+    });
+    throw loginHumanVerificationRefusal(verification.reason);
   }
 
   const existing = app.db.prepare('SELECT id, status FROM users WHERE phone_e164 = ?').get(phone) as
@@ -716,6 +775,7 @@ async function logout(app: AppContext, reqCtx: RequestCtx): Promise<void> {
 
 export const authRoutes: Route[] = [
   { method: 'GET', path: '/api/v1/auth/invite/preview', handler: invitePreview },
+  { method: 'POST', path: '/api/v1/auth/sms/captcha', handler: smsCaptcha },
   { method: 'POST', path: '/api/v1/auth/sms/send', handler: smsSend },
   { method: 'POST', path: '/api/v1/auth/sms/verify', handler: smsVerify },
   { method: 'GET', path: '/api/v1/me', auth: true, handler: me },

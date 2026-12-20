@@ -43,6 +43,18 @@ export interface SendCodeResult {
   resendAfterSec: number;
 }
 
+/** One-time graphical challenge issued before a login SMS can be sent. */
+export interface SmsCaptchaChallenge {
+  challengeId: string;
+  imageDataUrl: string;
+  expiresInSec: number;
+}
+
+export interface SendCodeCaptchaInput {
+  captchaId: string;
+  captchaAnswer: string;
+}
+
 export type LoginMode = 'cloud' | 'desktop';
 
 export type NodeKind = 'cloud' | 'desktop';
@@ -62,6 +74,7 @@ export interface NodeSummary {
 export interface SendCodeOptions {
   inviteCode?: string;
   mode?: LoginMode;
+  captcha?: SendCodeCaptchaInput;
 }
 
 export interface InvitePreviewResult {
@@ -112,19 +125,27 @@ interface ApiErrorBody {
   error?: { code?: string; message?: string };
 }
 
-function errorWithCode(code: string): Error & { code: string } {
-  const error = new Error(`loginApi: ${code}`) as Error & { code: string };
+function errorWithCode(code: string, detail?: string): Error & { code: string; detail?: string } {
+  const error = new Error(`loginApi: ${code}`) as Error & { code: string; detail?: string };
   error.code = code;
+  // The control plane keeps the C3 error-code contract and carries the precise
+  // sub-reason in `error.message` (e.g. `sms send refused: SMS_TOO_FREQUENT`),
+  // so the page can classify on the stable marker without changing the contract.
+  if (detail) error.detail = detail;
   return error;
 }
 
 /** Maps a C3 error response to a page-dispatchable error code. */
 async function responseError(response: Response): Promise<Error & { code: string }> {
   let code = '';
+  let detail: string | undefined;
   try {
     const body = (await response.json()) as ApiErrorBody;
     if (typeof body?.error?.code === 'string' && body.error.code) {
       code = body.error.code;
+    }
+    if (typeof body?.error?.message === 'string' && body.error.message) {
+      detail = body.error.message;
     }
   } catch {
     // Non-JSON error body: fall through to the status-derived code.
@@ -135,7 +156,7 @@ async function responseError(response: Response): Promise<Error & { code: string
   if (!code) {
     code = `HTTP_${response.status}`;
   }
-  return errorWithCode(code);
+  return errorWithCode(code, detail);
 }
 
 async function requestJson<T>(
@@ -185,6 +206,7 @@ export async function sendCode(
 ): Promise<SendCodeResult> {
   const inviteCode = options?.inviteCode?.trim();
   const mode = options?.mode;
+  const captcha = options?.captcha;
   if (MOCK_LOGIN_API) {
     return mockSendCode(phone, purpose, inviteCode, mode);
   }
@@ -192,6 +214,7 @@ export async function sendCode(
     purpose,
     ...(inviteCode ? { hasInviteCode: true } : {}),
     ...(mode ? { mode } : {}),
+    ...(captcha ? { hasCaptcha: true } : {}),
   });
   if (!/^\+86\d{11}$/.test(phone)) {
     throw errorWithCode('INVALID_PHONE');
@@ -199,10 +222,48 @@ export async function sendCode(
   const jsonBody: Record<string, unknown> = { phone, purpose };
   if (inviteCode) jsonBody.inviteCode = inviteCode;
   if (mode) jsonBody.mode = mode;
+  if (captcha) {
+    jsonBody.captchaId = captcha.captchaId;
+    jsonBody.captchaAnswer = captcha.captchaAnswer;
+  }
   return requestJson<SendCodeResult>('/api/v1/auth/sms/send', {
     method: 'POST',
     jsonBody,
   });
+}
+
+/**
+ * Additive `POST /api/v1/auth/sms/captcha` with `{ phone }` -> one-time
+ * graphical human-verification challenge (PNG data URL, 5-minute TTL).
+ */
+export async function requestSmsCaptcha(phone: string): Promise<SmsCaptchaChallenge> {
+  if (!/^\+86\d{11}$/.test(phone)) {
+    throw errorWithCode('INVALID_PHONE');
+  }
+  if (MOCK_LOGIN_API) {
+    return mockRequestSmsCaptcha();
+  }
+  console.info('[loginApi] requestSmsCaptcha');
+  const result = await requestJson<Partial<SmsCaptchaChallenge>>('/api/v1/auth/sms/captcha', {
+    method: 'POST',
+    jsonBody: { phone },
+  });
+  if (
+    typeof result?.challengeId !== 'string'
+    || result.challengeId.length === 0
+    || typeof result?.imageDataUrl !== 'string'
+    || !result.imageDataUrl.startsWith('data:image/png;base64,')
+  ) {
+    throw errorWithCode('MALFORMED_RESPONSE');
+  }
+  return {
+    challengeId: result.challengeId,
+    imageDataUrl: result.imageDataUrl,
+    expiresInSec:
+      typeof result.expiresInSec === 'number' && result.expiresInSec > 0
+        ? result.expiresInSec
+        : 300,
+  };
 }
 
 /**
@@ -434,6 +495,23 @@ function validateMockInviteCode(inviteCode: string): void {
 }
 
 const mockDesktopNodes: NodeSummary[] = [];
+
+async function mockRequestSmsCaptcha(): Promise<SmsCaptchaChallenge> {
+  console.info('[loginApi] requestSmsCaptcha called (mock)');
+  await wait(MOCK_LATENCY_MS);
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="168" height="56" viewBox="0 0 168 56">',
+    '<rect width="168" height="56" rx="8" fill="#f5f6f8"/>',
+    '<text x="18" y="38" font-family="monospace" font-size="30" font-weight="700" fill="#20232a">4A7K</text>',
+    '<path d="M20 22 C60 10 96 44 150 26" stroke="#8aa0bf" stroke-width="2" fill="none" opacity="0.55"/>',
+    '</svg>',
+  ].join('');
+  return {
+    challengeId: `mock_captcha_${Date.now().toString(36)}`,
+    imageDataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+    expiresInSec: 300,
+  };
+}
 
 async function mockSendCode(
   phone: string,

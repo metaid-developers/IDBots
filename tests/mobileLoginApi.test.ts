@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getMe, logout, previewInvite, requestAccountDeletion, sendCode, verifyCode } from '../src/mobile/login/loginApi';
+import { getMe, logout, previewInvite, requestAccountDeletion, requestSmsCaptcha, sendCode, verifyCode } from '../src/mobile/login/loginApi';
 
 // Distinct phones per scenario keep the mock's "new vs returning phone"
 // state deterministic (node:test runs a file's tests sequentially).
@@ -15,6 +15,24 @@ const PHONE_DISPLAY_NAME = '+8613900000006';
 test('loginApi.sendCode returns the C3 resendAfterSec shape', async () => {
   const result = await sendCode(PHONE);
   assert.deepEqual(result, { resendAfterSec: 60 });
+});
+
+test('loginApi.requestSmsCaptcha returns a challenge and sendCode accepts captcha fields', async () => {
+  const captcha = await requestSmsCaptcha(PHONE);
+  assert.match(captcha.challengeId, /^mock_captcha_/);
+  assert.ok(captcha.imageDataUrl.startsWith('data:image/svg+xml'));
+  assert.equal(captcha.expiresInSec, 300);
+  const result = await sendCode(PHONE, 'login', {
+    captcha: { captchaId: captcha.challengeId, captchaAnswer: '4A7K' },
+  });
+  assert.deepEqual(result, { resendAfterSec: 60 });
+});
+
+test('loginApi.requestSmsCaptcha rejects invalid phone numbers with INVALID_PHONE', async () => {
+  await assert.rejects(requestSmsCaptcha('123'), (error: Error & { code?: string }) => {
+    assert.equal(error.code, 'INVALID_PHONE');
+    return true;
+  });
 });
 
 test('loginApi.sendCode rejects invalid phone numbers with INVALID_PHONE', async () => {
@@ -150,7 +168,10 @@ test('loginApi logs never contain the phone number, SMS code, or invite code (SE
     lines.push(args.map(String).join(' '));
   };
   try {
-    await sendCode(PHONE);
+    await requestSmsCaptcha(PHONE);
+    await sendCode(PHONE, 'login', {
+      captcha: { captchaId: 'mock_cap', captchaAnswer: 'SECRETCAP' },
+    });
     await verifyCode(PHONE, '123456', { inviteCode: 'invite-token', displayName: 'Secret Name' });
     await getMe();
     await logout();
@@ -158,11 +179,13 @@ test('loginApi logs never contain the phone number, SMS code, or invite code (SE
     console.info = original;
   }
   const all = lines.join('\n');
+  assert.ok(all.includes('[loginApi] requestSmsCaptcha'));
   assert.ok(all.includes('[loginApi] sendCode'));
   assert.ok(all.includes('[loginApi] verifyCode'));
   assert.ok(!all.includes(PHONE), 'phone number must not be logged');
   assert.ok(!all.includes('13800000000'), 'phone digits must not be logged');
   assert.ok(!all.includes('123456'), 'SMS code must not be logged');
+  assert.ok(!all.includes('SECRETCAP'), 'captcha answer must not be logged');
   assert.ok(!all.includes('invite-token'), 'invite code must not be logged');
   assert.ok(!all.includes('Secret Name'), 'display name value must not be logged');
 });

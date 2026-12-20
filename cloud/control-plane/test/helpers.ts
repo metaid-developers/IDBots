@@ -11,7 +11,12 @@ import { FakeSmsProvider } from '../src/sms.js';
 import { createMetricsServer, createPublicServer } from '../src/server.js';
 import { MetricsRegistry } from '../src/metrics.js';
 import { encryptSecret } from '../src/crypto.js';
-import { hashCaptchaAnswer, HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND } from '../src/humanVerification.js';
+import {
+  hashCaptchaAnswer,
+  HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+  HUMAN_VERIFICATION_PURPOSE_LOGIN,
+  type HumanVerificationPurpose,
+} from '../src/humanVerification.js';
 import type { AppContext } from '../src/context.js';
 import { PushDeliveryService } from '../src/services/pushDelivery.js';
 import { RolloutManager } from '../src/rollout/manager.js';
@@ -48,6 +53,11 @@ export interface TestApp {
   metricsUrl: string;
   close: () => Promise<void>;
 }
+
+const testAppRegistry = new Map<
+  string,
+  { db: Database.Database; config: ControlPlaneConfig }
+>();
 
 /** In-process control plane (ephemeral port) over a caller-owned database. */
 export async function startTestApp(options: {
@@ -144,15 +154,20 @@ export async function startTestApp(options: {
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
   const metricsServer = createMetricsServer(app);
   await new Promise<void>((resolve) => metricsServer.listen(metricsPort, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${port}`;
+  testAppRegistry.set(baseUrl, { db: options.db, config });
   return {
     app,
     config,
-    baseUrl: `http://127.0.0.1:${port}`,
+    baseUrl,
     metricsUrl: `http://127.0.0.1:${metricsPort}`,
     close: async () => {
       await app.desktopRelay?.close();
       await new Promise<void>((resolve) =>
-        server.close(() => metricsServer.close(() => resolve())),
+        server.close(() => metricsServer.close(() => {
+          testAppRegistry.delete(baseUrl);
+          resolve();
+        })),
       );
     },
   };
@@ -175,10 +190,47 @@ export async function api(
     origin?: string | null;
     cookie?: string | null;
     headers?: Record<string, string>;
+    /**
+     * Legacy tests that focus on a different SMS gate pass a valid login
+     * captcha automatically. Dedicated human-verification tests set this to
+     * false (or provide explicit captcha fields) to exercise the refusal paths.
+     */
+    autoCaptcha?: boolean;
   } = {},
 ): Promise<ApiResponse> {
+  let body = options.body;
+  if (
+    path === '/api/v1/auth/sms/send' &&
+    options.autoCaptcha !== false &&
+    body !== null &&
+    typeof body === 'object' &&
+    !Array.isArray(body)
+  ) {
+    const record = body as Record<string, unknown>;
+    if (
+      typeof record.phone === 'string' &&
+      record.captchaId === undefined &&
+      record.captchaAnswer === undefined
+    ) {
+      const registered = testAppRegistry.get(new URL(baseUrl).origin);
+      if (registered) {
+        const xffHeader = Object.entries(options.headers ?? {}).find(
+          ([name]) => name.toLowerCase() === 'x-forwarded-for',
+        )?.[1];
+        const ip =
+          typeof xffHeader === 'string' && xffHeader.trim().length > 0
+            ? xffHeader.split(',').map((part) => part.trim()).filter(Boolean).pop() ?? '127.0.0.1'
+            : '127.0.0.1';
+        const captcha = insertLoginCaptcha(registered.db, registered.config, {
+          phone: record.phone,
+          ip,
+        });
+        body = { ...record, captchaId: captcha.challengeId, captchaAnswer: captcha.code };
+      }
+    }
+  }
   const headers: Record<string, string> = { ...(options.headers ?? {}) };
-  if (options.body !== undefined) {
+  if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
   if (options.origin !== null) {
@@ -190,7 +242,7 @@ export async function api(
   const res = await fetch(`${baseUrl}${path}`, {
     method: options.method ?? 'GET',
     headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   let json: unknown = null;
   const text = await res.text();
@@ -342,10 +394,11 @@ export interface FixedCaptcha {
  * Seeds a desktop_bind human-verification challenge with a known answer so
  * HTTP tests can pass the server-side gate without solving a bitmap.
  */
-export function insertDesktopBindCaptcha(
+export function insertHumanChallenge(
   db: Database.Database,
   config: ControlPlaneConfig,
   seed: {
+    purpose: HumanVerificationPurpose;
     phone: string;
     ip?: string;
     now?: number;
@@ -366,7 +419,7 @@ export function insertDesktopBindCaptcha(
      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
   ).run(
     challengeId,
-    HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+    seed.purpose,
     seed.phone,
     ip,
     hashCaptchaAnswer(config.masterKey, challengeId, code),
@@ -375,6 +428,44 @@ export function insertDesktopBindCaptcha(
     now,
   );
   return { challengeId, code };
+}
+
+export function insertDesktopBindCaptcha(
+  db: Database.Database,
+  config: ControlPlaneConfig,
+  seed: {
+    phone: string;
+    ip?: string;
+    now?: number;
+    code?: string;
+    challengeId?: string;
+    expiresAt?: number;
+    attempts?: number;
+  },
+): FixedCaptcha {
+  return insertHumanChallenge(db, config, {
+    ...seed,
+    purpose: HUMAN_VERIFICATION_PURPOSE_DESKTOP_BIND,
+  });
+}
+
+export function insertLoginCaptcha(
+  db: Database.Database,
+  config: ControlPlaneConfig,
+  seed: {
+    phone: string;
+    ip?: string;
+    now?: number;
+    code?: string;
+    challengeId?: string;
+    expiresAt?: number;
+    attempts?: number;
+  },
+): FixedCaptcha {
+  return insertHumanChallenge(db, config, {
+    ...seed,
+    purpose: HUMAN_VERIFICATION_PURPOSE_LOGIN,
+  });
 }
 
 export function insertInvite(
