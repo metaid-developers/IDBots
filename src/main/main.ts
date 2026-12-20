@@ -169,6 +169,7 @@ import { GroupTaskStore, setGroupTaskStoreStatusBroadcaster, type GroupTaskStatu
 import { OpenTeamMembershipStore } from './openTeamMembershipStore';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
+import { applyStudioRuling } from './services/studioRuling';
 import { StudioDecisionQueueStore } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
@@ -177,7 +178,6 @@ import { inferProjectKeyFromWorkspace } from './libs/twinTodoAgentTools';
 import {
   StudioChiefOfStaffService,
   STUDIO_CHIEF_OF_STAFF_INTERVAL_MS,
-  classifyStudioDecisionResolutionIntent,
 } from './services/studioChiefOfStaffService';
 import { DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS } from './services/studioPresenceState';
 import { MetabotStore } from './metabotStore';
@@ -9536,8 +9536,25 @@ const getCoworkRunner = () => {
           });
         },
         resolveDecision: (sid, queueItemId, resolutionNote) => {
-          const resolved = getStudioDecisionQueueStore().resolve(queueItemId, resolutionNote);
-          if (!resolved) return { ok: false, error: 'QUEUE_ITEM_NOT_FOUND' };
+          let ruling: ReturnType<typeof applyStudioRuling>;
+          try {
+            const sqlite = getStore();
+            ruling = applyStudioRuling(sqlite.getDatabase(), sqlite.getSaveFunction(),
+              getStudioDecisionQueueStore(), getLongTermTaskStore(), queueItemId, resolutionNote);
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+          const resolved = ruling.item;
+          if (ruling.replay) return { ok: true, item: resolved };
+          if (ruling.closeReview) {
+            try {
+              getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
+                ruling.closeReview.taskId, ruling.closeReview.subtaskId, 'owner',
+              );
+            } catch (error) {
+              console.warn('[Studio] Could not close linked reviews after ruling', error);
+            }
+          }
           if (resolved.longtermTaskId) {
             const rootParent = getLongTermTaskStore().resolveRootParentTaskId(resolved.longtermTaskId);
             if (rootParent) {
@@ -9547,12 +9564,6 @@ const getCoworkRunner = () => {
               }
             }
           }
-          getStudioDecisionQueueStore().cancelSiblingQueuedForTask(
-            resolved.twinMetabotId,
-            resolved.longtermTaskId,
-            resolved.id,
-            `superseded by resolution of ${resolved.id}`,
-          );
           let linkedTask: {
             id: string;
             title: string;
@@ -9565,54 +9576,6 @@ const getCoworkRunner = () => {
           try {
             if (resolved.longtermTaskId) {
               const ltStore = getLongTermTaskStore();
-              const ltDetailBefore = ltStore.getTask(resolved.longtermTaskId);
-              if (ltDetailBefore) {
-                const waitingSubs = ltDetailBefore.subtasks.filter((s) => s.status === 'waiting_owner');
-                const targetSubId = resolved.longtermSubtaskId
-                  || ltDetailBefore.currentSubtaskId
-                  || (waitingSubs.length === 1 ? waitingSubs[0].id : null);
-                const ltSub = targetSubId
-                  ? ltDetailBefore.subtasks.find((s) => s.id === targetSubId) ?? null
-                  : null;
-                const noteText = String(resolutionNote ?? '').trim();
-                const openSubsBefore = ltDetailBefore.subtasks.filter(
-                  (s) => s.status !== 'accepted' && s.status !== 'skipped',
-                );
-                const intent = classifyStudioDecisionResolutionIntent(resolved.kind, noteText);
-                if (intent === 'cancel') {
-                  ltStore.cancelTask(ltDetailBefore.id, 'owner', noteText || 'cancelled via Studio ruling');
-                  if (ltSub) {
-                    getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
-                      ltDetailBefore.id,
-                      ltSub.id,
-                      'owner',
-                    );
-                  }
-                } else if (ltSub?.status === 'waiting_owner') {
-                  if (intent === 'accept') {
-                    ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
-                    getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
-                      ltDetailBefore.id,
-                      ltSub.id,
-                      'owner',
-                    );
-                  } else {
-                    ltStore.unblockSubtask(ltSub.id, 'owner', noteText || 'ruling received in Studio');
-                  }
-                } else if (
-                  ltSub?.status === 'in_progress'
-                  && intent === 'accept'
-                  && (resolved.kind === 'acceptance' || openSubsBefore.length === 1)
-                ) {
-                  ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
-                  getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
-                    ltDetailBefore.id,
-                    ltSub.id,
-                    'owner',
-                  );
-                }
-              }
-
               const ltDetailAfter = ltStore.getTask(resolved.longtermTaskId);
               if (ltDetailAfter) {
                 if (ltDetailAfter.stage === 'done' && sid) {

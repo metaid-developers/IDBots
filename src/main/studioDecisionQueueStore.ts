@@ -1,3 +1,4 @@
+import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 
@@ -129,6 +130,7 @@ export class StudioDecisionQueueStore {
     private readonly db: Database,
     private readonly saveDb: () => void,
   ) {
+    this.saveDb = decisionAwareSave(db, saveDb);
     this.ensureTables();
   }
 
@@ -180,6 +182,7 @@ export class StudioDecisionQueueStore {
   }
 
   private emitChange(twinMetabotId: number, reason: string, itemId: string): void {
+    if (deferDecisionEvent(this.db, () => this.emitChange(twinMetabotId, reason, itemId))) return;
     for (const listener of this.listeners) {
       try {
         listener({ twinMetabotId, reason, itemId });
@@ -315,7 +318,7 @@ export class StudioDecisionQueueStore {
     // the same task (e.g. a security-review merge ruling queued behind a
     // cover-image pick).
     const siblings = this.queryAll(
-      `SELECT id, dedupe_key FROM studio_decision_queue
+      `SELECT id, dedupe_key, longterm_subtask_id FROM studio_decision_queue
         WHERE twin_metabot_id = ?
           AND longterm_task_id = ?
           AND id != ?
@@ -324,6 +327,9 @@ export class StudioDecisionQueueStore {
     );
     let cancelled = 0;
     for (const row of siblings) {
+      // A fallback for a different parallel step is still actionable.
+      const siblingSubtask = asString(row.longterm_subtask_id);
+      if (siblingSubtask && siblingSubtask !== resolvedItem?.longtermSubtaskId) continue;
       const siblingDedupe = asString(row.dedupe_key);
       const isAutoFallback = isStudioDecisionAutoFallbackDedupeKey(siblingDedupe);
       const isSameDedupe = Boolean(resolvedItem?.dedupeKey && siblingDedupe === resolvedItem.dedupeKey);
@@ -460,8 +466,9 @@ export class StudioDecisionQueueStore {
   ): number {
     const taskId = asString(longtermTaskId);
     if (!taskId) return 0;
+    const replacement = this.getById(exceptId);
     const rows = this.queryAll(
-      `SELECT id, dedupe_key FROM studio_decision_queue
+      `SELECT id, dedupe_key, longterm_subtask_id FROM studio_decision_queue
         WHERE twin_metabot_id = ?
           AND longterm_task_id = ?
           AND id != ?
@@ -470,6 +477,8 @@ export class StudioDecisionQueueStore {
     );
     let cancelled = 0;
     for (const row of rows) {
+      const target = asString(row.longterm_subtask_id);
+      if (target && target !== replacement?.longtermSubtaskId) continue;
       if (!isStudioDecisionAutoFallbackDedupeKey(asString(row.dedupe_key))) continue;
       this.cancel(String(row.id ?? ''), reason, atIso);
       cancelled += 1;
