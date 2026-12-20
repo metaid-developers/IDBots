@@ -1,6 +1,8 @@
 import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
+import { reviewBlocker } from './services/twinVerification';
+import type { TwinVerification } from '../renderer/types/longTermTask';
 import type {
   LongTermActor,
   LongTermBadgeThresholds,
@@ -2096,6 +2098,7 @@ export class LongTermTaskStore {
     if (changes.length === 0) return { ok: false, code: 'VALIDATION', error: 'nothing to update' };
     this.db.run('UPDATE long_term_subtasks SET updated_at = ? WHERE id = ?', [nowIso(), current.id]);
     this.touch(current.taskId);
+    this.invalidateTwinReview(current);
     this.addEvent(current.taskId, current.id, 'replanned', actor, `redefined: ${changes.join(', ')}`);
     this.saveDb();
     this.emitTaskChanged(current.taskId, current.id, 'subtask', 'subtask_updated');
@@ -2231,10 +2234,49 @@ export class LongTermTaskStore {
     return null;
   }
 
+  private invalidateTwinReview(sub: LongTermSubtask): void {
+    const report = sub.submission?.twinVerification;
+    if (!report || report.invalidatedAt) return;
+    this.db.run('UPDATE long_term_subtasks SET submission_json = ? WHERE id = ?', [
+      JSON.stringify({ ...sub.submission, twinVerification: { ...report, invalidatedAt: nowIso() } }), sub.id,
+    ]);
+  }
+
+  verificationTarget(subtaskId: string) {
+    const sub = this.getSubtask(subtaskId);
+    if (!sub?.submission || sub.submission.outcome !== 'ready_for_review' || sub.leaseAttemptId
+        || sub.status !== 'in_progress' || this.getTaskRow(sub.taskId)?.stage !== 'active') {
+      throw new Error('WORKER_DELIVERY_NOT_READY');
+    }
+    if (!sub.acceptanceCriteria.length) throw new Error('DEFINE_ACCEPTANCE_CRITERIA_FIRST');
+    const event = this.getLatestSubtaskEventOfKinds(sub.taskId, sub.id, ['submitted', 'assigned', 'rejected']);
+    if (event?.kind !== 'submitted') throw new Error('FRESH_DELIVERY_REQUIRED');
+    const plan = this.getLatestSubtaskEventOfKinds(sub.taskId, sub.id, ['replanned']);
+    return { sub, token: `${sub.id}/${event.id}/${plan?.id ?? 0}`, after: Math.max(Date.parse(sub.submission.submittedAt), Date.parse(plan?.createdAt ?? sub.submission.submittedAt)) };
+  }
+
+  recordTwinVerification(subtaskId: string, token: string, report: TwinVerification): void {
+    const target = this.verificationTarget(subtaskId);
+    if (target.token !== token) throw new Error('STALE_DELIVERY');
+    const sub = target.sub;
+    const submission = { ...sub.submission!, twinVerification: report };
+    this.db.run('UPDATE long_term_subtasks SET submission_json = ?, updated_at = ? WHERE id = ?',
+      [JSON.stringify(submission), nowIso(), sub.id]);
+    this.addEvent(sub.taskId, sub.id, 'note', 'twin',
+      `Twin review ${token}: ${report.passed ? 'passed' : 'rework'} · ${report.checks.map(c => c.resultId).join(', ')}`);
+    this.touch(sub.taskId);
+    this.saveDb();
+    this.emitTaskChanged(sub.taskId, sub.id, 'subtask', 'twin_verification');
+  }
+
   /** Twin presents evidence against the acceptance criteria and asks the owner to accept. */
   proposeSubtask(subtaskId: string, input: { evidence: LongTermEvidence[]; summary: string }, actor: LongTermActor): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
+    if (actor === 'twin') {
+      const blocker = reviewBlocker(current);
+      if (blocker) return { ok: false, code: 'VALIDATION', error: blocker };
+    }
     if (current.status !== 'in_progress' && current.status !== 'waiting_external') {
       return { ok: false, code: 'VALIDATION', error: `cannot propose acceptance from status ${current.status}` };
     }
@@ -2268,6 +2310,10 @@ export class LongTermTaskStore {
   acceptSubtask(subtaskId: string, actor: LongTermActor, note = ''): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
+    if (actor === 'twin') {
+      const blocker = reviewBlocker(current);
+      if (blocker) return { ok: false, code: 'VALIDATION', error: blocker };
+    }
     const task = this.getTaskRow(current.taskId);
     if (!task) return { ok: false, code: 'NOT_FOUND', error: 'task not found' };
     if (actor === 'twin' && task.acceptance_delegate !== 1) {
@@ -2366,6 +2412,7 @@ export class LongTermTaskStore {
       "UPDATE long_term_subtasks SET status = 'in_progress', lease_attempt_id = NULL, lease_claimed_at = NULL, updated_at = ? WHERE id = ?",
       [nowIso(), subtaskId],
     );
+    this.invalidateTwinReview(current);
     this.addEvent(current.taskId, subtaskId, 'rejected', actor, text.slice(0, 1000));
     this.touch(current.taskId);
     this.saveDb();
@@ -2602,6 +2649,7 @@ export class LongTermTaskStore {
         now,
       );
     }
+    this.invalidateTwinReview(current);
     this.addEvent(
       current.taskId,
       subtaskId,

@@ -27,6 +27,7 @@ import {
 import { formatRelativeTime } from './LongTermTaskCard';
 import { visibleTaskEvents } from '../../utils/taskEventHistory';
 import { taskHtmlOpenHandler } from './taskHtmlPreview';
+import TwinReview from './TwinReview';
 import CopyIdChip from './CopyIdChip';
 import DeliveryHistory from './DeliveryHistory';
 import LocalFileLink from '../ui/LocalFileLink';
@@ -767,6 +768,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {selectedSubtask.submission && selectedSubtask.acceptanceCriteria.length > 0 && (
+                    <TwinReview submission={selectedSubtask.submission} />
                   )}
 
                   {/* Acceptance Criteria Checklist */}

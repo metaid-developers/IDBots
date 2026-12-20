@@ -1,3 +1,4 @@
+import { reviewBlocker } from './twinVerification';
 import {
   runOrchestratorSkillTurn,
   SkillTurnTimeoutError,
@@ -1459,6 +1460,11 @@ export class TwinOrchestrationService {
     const requestedTaskId = String(input.taskId ?? '').trim();
     if (requestedTaskId && requestedTaskId !== task.id) {
       throw new StepAcceptanceRefusal('ACCEPTANCE_TASK_MISMATCH', `Step ${stepId} belongs to task ${task.id}, not ${requestedTaskId}.`);
+    }
+    if (task.longtermSubtaskId) {
+      const linked = this.deps.longTermTaskStore?.()?.getSubtask(task.longtermSubtaskId);
+      const blocker = linked && reviewBlocker(linked);
+      if (blocker) throw new StepAcceptanceRefusal('TWIN_REVIEW_REQUIRED', blocker);
     }
     const acceptance = this.deps.orchestrationStore.recordStepAcceptance({
       stepId: step.id,

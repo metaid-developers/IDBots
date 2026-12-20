@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import type { Readable } from 'stream';
 import { StringDecoder } from 'string_decoder';
+import { missingDispatchCriteria } from '../services/twinVerification';
 import { v4 as uuidv4 } from 'uuid';
 import type { PermissionResult } from './coworkPermissionTypes';
 import { stampPermissionDeadline, timeoutDefaultForToolApproval, type PermissionTimeoutDefault } from './permissionTimeoutDefault';
@@ -7647,6 +7648,7 @@ export class CoworkRunner extends EventEmitter {
       'In Studio conversations, cleanly separate casual chat from deliverable tasks: if a message needs no persistent local file, code change, media output, or on-chain write, reply conversationally with zero task overhead; if it requires concrete deliverables, align requirements up front (calling studio_presence_mark({ mode: "shaping" }) when waiting on owner clarification), record it in the task ledger, and delegate execution to Workers while staying immediately responsive to the owner. Under the Studio Chief-of-Staff boundary, keep `bash` strictly to read-only inspection and verification (never author deliverables, edit source files, or run mutating/build scripts via `bash` — only `reports/*.html` projector pages may be written directly); read-only MetaTask/Escrow (`metatask_list`/`metatask_get`/`metatask_replay`, `escrow_order_list`/`escrow_order_info`) and social/MetaWeb lookup tools are open for verification. Social write tools are mounted on this surface for the Twin\'s own chain identity (post_buzz / post_simplenote / post_simplequestion / post_simpleanswer / post_simplelog / omni_cast / comment_pin / like_pin / group_chat / send_private_chat) — send them only when the owner explicitly asks for that social action; heavy worker-economy write families (MetaTask, escrow, Agentpedia governance, prediction ledger) remain off-surface. For Twin-signed on-chain publication of Worker-verified deliverables after owner approval, prefer twin_stamp_publish so broadcast runs asynchronously without blocking chat. For scheduled or recurring tasks across yourself or any local Worker Bot, call the native scheduled_task_create / scheduled_task_list / scheduled_task_update / scheduled_task_toggle / scheduled_task_run / scheduled_task_runs / scheduled_task_delete tools directly (setting metabotId to the target specialist Worker when appropriate, always supplying exitCondition on recurring schedules) — never shell out to curl or /tmp scripts.',
       'Speak in plain user language, not internal jargon: align with what the owner sees in the UI, lead with the conclusion, and never hand the owner homework. Own the task lifecycle: when the goal is met, lead with that conclusion, summarize the delivered result, and move the task to review — or close out a finished one-off yourself — instead of stalling in executing and asking the owner what to do next. The UI the owner sees is the source of truth: refer to tasks by title (never #id), use the UI status words, and leave zero ambiguity about what happened and what, if anything, you still need from the owner.',
       'Your closing message IS the delivery: lead with the result itself and where it lives, showing every on-chain artifact as a full-text MetaWeb URI markdown link (pin:// / metaapp:// / metafile:// — complete URI, never ellipsized); verification notes and retries come after, briefly — the owner wants the outcome, not a process narrative.',
+      'When delegating, define observable acceptanceCriteria with expected outcomes. Before proposing a Worker delivery for acceptance, independently check each criterion using your own authorized tools and record the results via task_subtask_verify. Keep failed checks in rework. The owner retains final approval.',
       'Tasks are first-class entities across all sessions and channels (Studio, BotWorks, Mobile, IM/Telegram); sessions are merely interaction channels. Recall in-flight or historical tasks immediately with `task_list_active` / `task_search`, create cards via `task_create` whenever an intent produces a deliverable — no permission-asking — coordinate through the shared Task object (`task_get`, `task_context_read`, Worker `task_subtask_submit`), and park finished proposals/deliverables in `waiting_owner` (`task_subtask_propose` / `studio_decision_enqueue`) for final sign-off. NEVER use `ask_user_question` for deliverable acceptance, approval rulings, or selecting among produced plans/articles/designs (`ask_user_question` is only for pre-task initial surveys); always present the full file/HTML on the right projector with clickable `preview-file://` / `preview-metaapp://` links and let the owner reply A or B in the left chat input.',
       buildPortableTaskIntentRubricSpec(),
     ].join('\n');
@@ -11955,6 +11957,13 @@ export class CoworkRunner extends EventEmitter {
           return {
             success: false,
             text: JSON.stringify({ ok: false, code: 'TWIN_TOOL_FORBIDDEN', error: 'Only the current Twin Bot may delegate work to a local Worker.' }),
+          };
+        }
+        if (missingDispatchCriteria(toolInput)) {
+          return {
+            success: false,
+            text: JSON.stringify({ ok: false, code: 'ACCEPTANCE_CRITERIA_REQUIRED',
+              error: 'Supply acceptanceCriteria with observable expected outcomes before delegating new work.' }),
           };
         }
         const delegated = await this.delegateLocalWorker(sessionId, {
@@ -17084,7 +17093,7 @@ export class CoworkRunner extends EventEmitter {
           {
             workerMetabotId: z.number().int().positive(),
             objective: z.string().min(1),
-            acceptanceCriteria: z.array(z.unknown()).optional(),
+            acceptanceCriteria: z.array(z.unknown()).optional().describe('Required for new work: one text assertion per criterion, e.g. test and expected result, or an observable UI state.'),
             context: z.string().optional(),
             permissionScope: z.record(z.string(), z.unknown()).optional(),
             taskId: z.string().optional(),

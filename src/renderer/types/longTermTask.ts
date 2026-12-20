@@ -162,6 +162,24 @@ export type TaskWorkerSubmissionOutcome =
   | 'waiting_external'
   | 'failed';
 
+export interface TwinVerification {
+  sessionId: string;
+  metabotId: number;
+  reviewedAt: string;
+  invalidatedAt?: string;
+  passed: boolean;
+  checks: Array<{
+    criterion: string;
+    tool: string;
+    resultId: string;
+    checkedAt: number;
+    observation: string;
+    passed: boolean;
+    matched: boolean;
+    toolError: boolean;
+  }>;
+}
+
 export interface TaskWorkerSubmission {
   /** Per-step submission sequence, independent of file contents. */
   revision?: number;
@@ -173,6 +191,7 @@ export interface TaskWorkerSubmission {
   evidence: LongTermEvidence[];
   blockers: string[];
   submittedAt: string;
+  twinVerification?: TwinVerification;
 }
 
 export interface LongTermEvidence {

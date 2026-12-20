@@ -1,3 +1,5 @@
+import type { CoworkMessage } from '../coworkStore';
+import { assessDelivery, inspectionResults, type VerificationCheck } from '../services/twinVerification';
 import { z } from 'zod';
 import type { LongTermTaskStore } from '../longTermTaskStore';
 import { WAIT_UNTIL_STRICT_ISO } from '../longTermTaskStore';
@@ -234,6 +236,7 @@ export interface TaskOriginContextMessage {
 }
 
 export interface LongTermTaskAgentControl {
+  readInspectionMessages?: (sessionId: string) => CoworkMessage[];
   store: () => LongTermTaskStore;
   /** Owner's UI language ('zh' | 'en') — delegation anchors follow it. */
   getAppLanguage?: () => string;
@@ -1039,6 +1042,50 @@ export function buildLongTermTaskAgentTools(deps: {
     },
   );
 
+  const taskSubtaskVerify = tool(
+    'task_subtask_verify',
+    'Twin only. After a Worker handoff, run your own authorized checks. Call with subtaskId alone for the current delivery token, numbered criteria and eligible tool result IDs in this session. Then pass the token and one check per criterion. expectedText is a short literal expected in your own tool output, observation is an owner-safe explanation. A missing match or tool error cannot pass. Rework failures privately. This never approves or notifies the owner.',
+    {
+      subtaskId: z.string().min(1),
+      token: z.string().optional(),
+      checks: z.array(z.object({
+        criterion: z.number().int().positive(), resultId: z.string().min(1),
+        expectedText: z.string().trim().min(1).max(300),
+        observation: z.string().trim().min(1).max(400),
+        verdict: z.enum(['pass', 'fail']),
+      })).optional(),
+    },
+    async (args: { subtaskId: string; token?: string; checks?: VerificationCheck[] }) => {
+      try {
+        const identity = callerIdentity();
+        if (!mountedSessionId || !identity.isTwin || !identity.metabotId || !control.readInspectionMessages) {
+          return textResult('Refused (FORBIDDEN): independent Twin session required', true);
+        }
+        const target = store().verificationTarget(args.subtaskId);
+        if (target.sub.submission?.workerSessionId === mountedSessionId
+            || target.sub.submission?.workerMetabotId === identity.metabotId) {
+          return textResult('Refused (INDEPENDENT_TWIN_REQUIRED)', true);
+        }
+        const results = inspectionResults(control.readInspectionMessages(mountedSessionId), target.after);
+        if (!args.checks) {
+          return jsonResult({
+            token: target.token,
+            criteria: target.sub.acceptanceCriteria.map((text, i) => ({ criterion: i + 1, text })),
+            results: results.map(({ output: _output, ...receipt }) => receipt),
+          });
+        }
+        if (args.token !== target.token) return textResult('Refused (STALE_DELIVERY)', true);
+        const report = assessDelivery(target.sub, {
+          sessionId: mountedSessionId, metabotId: identity.metabotId,
+        }, results, args.checks);
+        store().recordTwinVerification(args.subtaskId, target.token, report);
+        return jsonResult({ report, next: report.passed ? 'eligible_for_owner_review' : 'rework' });
+      } catch (error) {
+        return textResult('Verification refused: ' + (error instanceof Error ? error.message : String(error)), true);
+      }
+    },
+  );
+
   const taskSubtaskPropose = tool(
     'task_subtask_propose',
     'Park a completed deliverable, plan, or candidate slate in `waiting_owner` (等你拍板) with verifiable evidence and a clear summary so the owner can inspect the detailed result before final sign-off. REQUIRED when you finish a 1–2 turn plan/deliverable yourself or when presenting the final stage of a task to the owner.',
@@ -1156,6 +1203,7 @@ export function buildLongTermTaskAgentTools(deps: {
     taskCreate,
     taskSubtaskProgress,
     taskSubtaskSubmit,
+    taskSubtaskVerify,
     taskSubtaskPropose,
     taskSubtaskAccept,
     createTask,

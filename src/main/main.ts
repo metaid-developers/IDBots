@@ -167,6 +167,7 @@ import { ScheduledTaskStore, DEFAULT_AGENT_MAX_FIRES, SCHEDULED_TASK_SESSION_MOD
 import { dshPluginsDirFor, resolveDshPluginEntries } from './libs/dshPluginManager';
 import { GroupTaskStore, setGroupTaskStoreStatusBroadcaster, type GroupTaskStatus } from './groupTaskStore';
 import { OpenTeamMembershipStore } from './openTeamMembershipStore';
+import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
 import { applyStudioRuling } from './services/studioRuling';
@@ -9418,6 +9419,7 @@ const getCoworkRunner = () => {
       // Long-term task board (redesign): the Twin's create/drive/accept tools.
       // The store handle is injected so the agent layer holds no db handle.
       longTermTaskTools: {
+        readInspectionMessages: sid => getCoworkStore().getSessionMessagesPage(sid, { limit: 120 }).messages,
         store: () => getLongTermTaskStore(),
         getAppLanguage: () => getPersistedAppLanguage(),
         // Whole-task completion closes the owning conversation's chapter at
@@ -9481,6 +9483,16 @@ const getCoworkRunner = () => {
           if (!twin) return { ok: false, error: 'TWIN_NOT_FOUND' };
           const originSid = input.originStudioSessionId
             ?? (getStudioChiefOfStaffService().isStudioOwnerSession(sid) ? sid : getStudioChiefOfStaffService().resolveActiveStudioSessionId(twin.id));
+          // Validate before enqueue: the queue can raise a desktop notification immediately.
+          if (input.kind === 'acceptance' && input.longtermTaskId) {
+            const task = getLongTermTaskStore().getTask(input.longtermTaskId);
+            const targetId = input.longtermSubtaskId || task?.currentSubtaskId;
+            const target = task?.subtasks.find(sub => sub.id === targetId);
+            if (!target) return { ok: false, error: 'ACCEPTANCE_TARGET_NOT_FOUND' };
+            const blocker = reviewBlocker(target);
+            if (blocker) return { ok: false, error: blocker };
+            input = { ...input, longtermSubtaskId: target.id, progressSummary: reviewSummary(target, input.progressSummary) };
+          }
           const enqueued = getStudioDecisionQueueStore().enqueue({
             ...input,
             twinMetabotId: twin.id,
@@ -13190,7 +13202,7 @@ const getLongTermTaskStore = () => {
               kind: change.reason === 'proposed' ? 'acceptance' : 'decision',
               title,
               backgroundSummary: detail.goal,
-              progressSummary: `已完成核验子项 ${detail.progress.accepted} / ${detail.progress.total}`,
+              progressSummary: reviewSummary(subtask, `已完成核验子项 ${detail.progress.accepted} / ${detail.progress.total}`),
               question: note,
               recommendation: '',
               nextStep: '按你的拍板结论立即执行或归档结项',
