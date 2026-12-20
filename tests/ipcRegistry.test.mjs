@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const ts = require('typescript');
 
 /**
  * REQ-A-12: every main-process invoke channel must be registered through
@@ -47,6 +48,7 @@ const preloadModulePath = path.join(srcMainDir, 'preload.ts');
  */
 const DESKTOP_ONLY_INVOKE_CHANNELS = new Set([
   'remoteAccess:getStatus',
+  'remoteAccess:requestBindSmsCaptcha',
   'remoteAccess:sendBindSms',
   'remoteAccess:verifyBindSms',
   'remoteAccess:unbind',
@@ -59,29 +61,72 @@ const DESKTOP_ONLY_INVOKE_CHANNELS = new Set([
   'remoteAccess:setControlPlaneOrigin',
 ]);
 
-/** Channel literals one line registers through a bare `ipcMain.handle(...)`. */
-const bareHandleChannels = (line) =>
-  [...line.matchAll(/ipcMain\.handle(?:<[^>]*>)?\(\s*(['"])([^'"]+)\1/g)].map((match) => match[2]);
+function isIpcCall(node, receiver, method) {
+  return ts.isCallExpression(node)
+    && ts.isPropertyAccessExpression(node.expression)
+    && ts.isIdentifier(node.expression.expression)
+    && node.expression.expression.text === receiver
+    && node.expression.name.text === method;
+}
+
+// Only the first argument of the exact call is exempt, even for multiline
+// registrations. A reference inside the handler body is checked separately.
+function inspectInvokeChannels(file, source) {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const result = { bare: [], misplaced: [], registered: [] };
+  const location = (node) => {
+    const { line } = tree.getLineAndCharacterOfPosition(node.getStart(tree));
+    return `${path.relative(process.cwd(), file)}:${line + 1}`;
+  };
+
+  function visit(node) {
+    if (file !== registryModulePath && isIpcCall(node, 'ipcMain', 'handle')) {
+      const arg = node.arguments[0];
+      if (arg && ts.isStringLiteralLike(arg) && DESKTOP_ONLY_INVOKE_CHANNELS.has(arg.text)) {
+        result.registered.push(arg.text);
+      } else {
+        result.bare.push(location(node));
+      }
+    }
+
+    if (ts.isStringLiteralLike(node) && DESKTOP_ONLY_INVOKE_CHANNELS.has(node.text)) {
+      const call = node.parent;
+      const permitted = (file !== registryModulePath && isIpcCall(call, 'ipcMain', 'handle'))
+        || (file === preloadModulePath && isIpcCall(call, 'ipcRenderer', 'invoke'));
+      if (!permitted || call.arguments[0] !== node) result.misplaced.push(location(node));
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  return result;
+}
+
+const invokeChecks = listTsFiles(srcMainDir).flatMap((file) => {
+  const source = fs.readFileSync(file, 'utf8');
+  if (!source.includes('ipcMain') && !source.includes('remoteAccess:')) return [];
+  return [inspectInvokeChannels(file, source)];
+});
+
+test('multiline IPC registrations exempt only the pinned channel argument', () => {
+  const file = path.join(srcMainDir, 'fixture.ts');
+  const source = [
+    'ipcMain.handle(',
+    "  'remoteAccess:sendBindSms',",
+    "  () => registerIpcHandler('remoteAccess:sendBindSms', callback),",
+    ');',
+    'ipcMain.handle(dynamicChannel, callback);',
+    "ipcMain.handle('unlisted', callback);",
+  ].join('\n');
+  const relative = path.relative(process.cwd(), file);
+  assert.deepEqual(inspectInvokeChannels(file, source), {
+    registered: ['remoteAccess:sendBindSms'],
+    misplaced: [`${relative}:3`],
+    bare: [`${relative}:5`, `${relative}:6`],
+  });
+});
 
 test('no ipcMain.handle outside src/main/ipc/registry.ts', () => {
-  const offenders = [];
-  for (const file of listTsFiles(srcMainDir)) {
-    if (file === registryModulePath) continue;
-    const source = fs.readFileSync(file, 'utf8');
-    const lines = source.split('\n');
-    lines.forEach((line, index) => {
-      if (line.includes('ipcMain.handle(') || line.includes('ipcMain.handle<')) {
-        // Only a pinned desktop-only channel is exempt, and only when its
-        // channel literal is readable on this line — a registration the test
-        // cannot resolve fails closed like any other bare handle.
-        const channels = bareHandleChannels(line);
-        const exempt = channels.length > 0 && channels.every((channel) => DESKTOP_ONLY_INVOKE_CHANNELS.has(channel));
-        if (!exempt) {
-          offenders.push(`${path.relative(process.cwd(), file)}:${index + 1}`);
-        }
-      }
-    });
-  }
+  const offenders = invokeChecks.flatMap((check) => check.bare);
   assert.deepEqual(
     offenders,
     [],
@@ -92,44 +137,20 @@ test('no ipcMain.handle outside src/main/ipc/registry.ts', () => {
 test('desktop-only channels stay out of the gateway: tier N, registered nowhere but bare ipcMain.handle', () => {
   const { lookupInvokeChannelWithSource } = require('../dist-electron/main/gateway/allowlist.js');
   for (const channel of DESKTOP_ONLY_INVOKE_CHANNELS) {
-    assert.equal(
-      lookupInvokeChannelWithSource(channel).entry.tier,
-      'N',
-      `${channel} must stay tier N (never exposed to remote mobile clients)`,
-    );
+    const { entry, matched } = lookupInvokeChannelWithSource(channel);
+    assert.notEqual(matched, 'default', `${channel} must have an explicit tier rule`);
+    assert.equal(entry.tier, 'N', `${channel} must stay tier N (never exposed to remote mobile clients)`);
   }
-
-  // Under src/main a pinned channel may appear in exactly two shapes: its
-  // bare ipcMain.handle registration, or the desktop preload wrapper that
-  // invokes it from the renderer. Anything else — a registerIpcHandler call
-  // in particular — would put the channel within the gateway's reach.
-  const offenders = [];
-  const bareRegistered = new Set();
-  for (const file of listTsFiles(srcMainDir)) {
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
-    lines.forEach((line, index) => {
-      const pinned = [...DESKTOP_ONLY_INVOKE_CHANNELS].filter(
-        (channel) => line.includes(`'${channel}'`) || line.includes(`"${channel}"`),
-      );
-      if (pinned.length === 0) return;
-      const bare = bareHandleChannels(line);
-      if (file !== registryModulePath && bare.length > 0 && bare.every((channel) => pinned.includes(channel))) {
-        for (const channel of bare) bareRegistered.add(channel);
-        return;
-      }
-      if (file === preloadModulePath && line.includes('ipcRenderer.invoke(')) return;
-      offenders.push(`${path.relative(process.cwd(), file)}:${index + 1}`);
-    });
-  }
+  const offenders = invokeChecks.flatMap((check) => check.misplaced);
   assert.deepEqual(
     offenders,
     [],
     `pinned desktop-only channels referenced outside their bare ipcMain.handle registration and the preload wrapper:\n${offenders.join('\n')}`,
   );
   assert.deepEqual(
-    [...bareRegistered].sort(),
+    invokeChecks.flatMap((check) => check.registered).sort(),
     [...DESKTOP_ONLY_INVOKE_CHANNELS].sort(),
-    'every pinned desktop-only channel must be registered through bare ipcMain.handle; drop the pin when a channel is removed',
+    'every pinned desktop-only channel must be registered exactly once through bare ipcMain.handle',
   );
 });
 

@@ -23,6 +23,7 @@ import type { MetabotStore } from '../metabotStore';
 import { fetchFromLocalOrFallback } from './localIndexerProxy';
 import {
   fetchMrc721AddressItems,
+  fetchMrc721AddressItemsPage,
   fetchMrc721ItemInfo,
   getMetasoApiBase,
   isMrc721PinId,
@@ -72,6 +73,8 @@ const CONTRACT_CONFIG_TTL_MS = 10 * 60 * 1000;
 const FT_META_CACHE_TTL_MS = 15 * 60 * 1000;
 const SETTLE_BROADCAST_ATTEMPTS = 4;
 const SETTLE_BROADCAST_DELAY_MS = 800;
+const PROTECTED_MRC721_PAGE_SIZE = 100;
+const MAX_PROTECTED_MRC721_PAGES = 250;
 
 // ============================================================================
 // Types
@@ -324,7 +327,7 @@ export interface Mrc721ContractSwapServiceDeps {
   ) => Promise<BuildMrc721ContractSwapRawTxResult>;
   broadcastTx?: (rawTx: string) => Promise<string>;
   fetchItemInfo?: (pinId: string) => Promise<Mrc721ItemSummary | null>;
-  fetchAddressItems?: (address: string) => Promise<Mrc721ItemSummary[]>;
+  fetchAddressItemsPage?: typeof fetchMrc721AddressItemsPage;
   fetchContractListingInfo?: (itemPinId: string) => Promise<Mrc721ContractListing | null>;
   fetchContractConfig?: () => Promise<Mrc721ContractConfig | null>;
   listWalletFtAssets?: (address: string) => Promise<Awaited<ReturnType<typeof listMvcFtAssets>>>;
@@ -1529,16 +1532,44 @@ async function collectProtectedMrc721Outpoints(
   deps: Mrc721ContractSwapServiceDeps,
   walletAddress: string,
 ): Promise<string[]> {
-  try {
-    const fetchHeld =
-      deps.fetchAddressItems ?? ((address: string) => fetchMrc721AddressItems({ address }));
-    const held = await fetchHeld(walletAddress);
-    return (held ?? [])
-      .map((item) => String(item.output || '').trim().toLowerCase())
-      .filter((out) => /^[0-9a-f]{64}:\d+$/.test(out));
-  } catch {
-    return [];
+  const fetchPage = deps.fetchAddressItemsPage ?? fetchMrc721AddressItemsPage;
+  const protectedOutpoints = new Set<string>();
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  for (let pageNumber = 0; pageNumber < MAX_PROTECTED_MRC721_PAGES; pageNumber += 1) {
+    const page = await fetchPage({
+      address: walletAddress,
+      cursor,
+      size: PROTECTED_MRC721_PAGE_SIZE,
+      requireValidPage: true,
+    });
+    if (!page || !Array.isArray(page.items)) {
+      throw new Error('Unable to verify held MRC-721 items before selecting transaction funding UTXOs.');
+    }
+
+    for (const item of page.items) {
+      if (item?.burned === true) continue;
+      const outpoint = typeof item?.output === 'string' ? item.output.trim().toLowerCase() : '';
+      const match = /^([0-9a-f]{64}):(\d+)$/.exec(outpoint);
+      if (!match || Number(match[2]) > 0xffffffff) {
+        throw new Error('Cannot verify a held MRC-721 outpoint. Retry before selecting transaction funding.');
+      }
+      protectedOutpoints.add(`${match[1]}:${Number(match[2])}`);
+    }
+
+    const nextCursor = page.cursor;
+    if (nextCursor == null || nextCursor === '') return [...protectedOutpoints];
+    if (typeof nextCursor !== 'string' || !nextCursor.trim() || seenCursors.has(nextCursor)) {
+      throw new Error('MRC-721 holdings pagination did not advance. Retry before selecting transaction funding.');
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
   }
+
+  throw new Error(
+    `MRC-721 holdings exceeded the ${MAX_PROTECTED_MRC721_PAGES}-page protection limit. Cannot select transaction funding.`,
+  );
 }
 
 // ============================================================================

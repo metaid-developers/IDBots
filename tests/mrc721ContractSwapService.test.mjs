@@ -320,6 +320,7 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
   try {
     const itemPin = `${'81'.repeat(32)}i0`;
     const otherHeldPinOut = `${'82'.repeat(32)}:0`;
+    const thirdHeldPinOut = `${'84'.repeat(32)}:2`;
     const listDummy = makeDummyRawTxHex(0x81);
     const cancelDummy = makeDummyRawTxHex(0x82);
     const capturedWorkerCalls = [];
@@ -345,10 +346,25 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
         outputValue: 1,
         genesisChainName: 'mvc',
       }),
-      fetchAddressItems: async () => [
-        { itemPinId: itemPin, output: `${'81'.repeat(32)}:0`, outputValue: 1 },
-        { itemPinId: `${'82'.repeat(32)}i0`, output: otherHeldPinOut, outputValue: 546 },
-      ],
+      fetchAddressItemsPage: async ({ cursor, size }) => {
+        assert.equal(size, 100);
+        if (!cursor) {
+          return {
+            items: [{ itemPinId: itemPin, output: `${'81'.repeat(32)}:0`, outputValue: 1 }],
+            cursor: 'held-page-2',
+          };
+        }
+        if (cursor === 'held-page-2') {
+          return {
+            items: [{ itemPinId: `${'82'.repeat(32)}i0`, output: otherHeldPinOut, outputValue: 546 }],
+            cursor: 'held-page-3',
+          };
+        }
+        assert.equal(cursor, 'held-page-3');
+        return {
+          items: [{ itemPinId: `${'84'.repeat(32)}i2`, output: thirdHeldPinOut, outputValue: 1000 }],
+        };
+      },
       fetchContractListingInfo: async () => null, // simulate 0-conf lag before indexer catches up
       fetchImpl: async () => ({ ok: true, json: async () => ({ code: 1, data: { list: [] } }) }),
       buildRawTx: async (_store, params) => {
@@ -402,6 +418,10 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
       capturedWorkerCalls[0].excludeOutpoints.includes(otherHeldPinOut),
       'Other held MRC-721 outpoints must be excluded from funding UTXOs',
     );
+    assert.ok(
+      capturedWorkerCalls[0].excludeOutpoints.includes(thirdHeldPinOut),
+      'Held MRC-721 outpoints beyond the first page must be excluded from funding UTXOs',
+    );
 
     // 0-conf listMyMrc721ContractOrders surfaces local listed row immediately
     const myOrdersBeforeCancel = await listMyMrc721ContractOrders(deps, {
@@ -427,6 +447,46 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
   } finally {
     disposeStore(env.sqliteStore, env.dir);
   }
+});
+
+test('MRC-721 funding stops before building or broadcasting if the holdings scan is incomplete', async (t) => {
+  const itemPinId = `${'85'.repeat(32)}i0`;
+  const itemInfo = { itemPinId, output: `${'85'.repeat(32)}:0`, outputValue: 546 };
+  const buildRawTx = t.mock.fn();
+  const broadcastTx = t.mock.fn();
+  const list = (fetchAddressItemsPage) => listMrc721ContractItem({
+    metabotStore: { getMetabotById: () => ({ mvc_address: 'seller' }) },
+    fetchContractConfig: async () => null,
+    fetchAddressItemsPage,
+    buildRawTx,
+    broadcastTx,
+  }, { metabotId: 7, itemPinId, itemInfo, paymentType: 'space', priceSpace: '0.25' });
+
+  await assert.rejects(list(async () => { throw new Error('holdings index unavailable'); }),
+    /holdings index unavailable/);
+  await assert.rejects(list(async ({ cursor }) => {
+    if (!cursor) return { items: [itemInfo], cursor: 'next' };
+    throw new Error('second page unavailable');
+  }), /second page unavailable/);
+  await assert.rejects(list(async () => ({ items: [{ itemPinId }] })), /held MRC-721 outpoint/);
+  await assert.rejects(list(async () => ({ items: [{ output: 'invalid' }] })), /held MRC-721 outpoint/);
+
+  const cycle = t.mock.fn(async ({ cursor }) => ({ items: [], cursor: cursor === 'a' ? 'b' : 'a' }));
+  await assert.rejects(list(cycle), /pagination did not advance/);
+  assert.equal(cycle.mock.callCount(), 3);
+  const endless = t.mock.fn(async ({ cursor }) => ({ items: [], cursor: String(Number(cursor ?? 0) + 1) }));
+  await assert.rejects(list(endless), /page protection limit/);
+  assert.equal(endless.mock.callCount(), 250);
+
+  // Exercise the real page decoder. A malformed success envelope must
+  // never turn into an empty wallet or a premature end of pagination.
+  let data;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 1, data }));
+  for (data of [null, {}, { list: null }, { list: [], cursor: 123 }]) {
+    await assert.rejects(list(), /Invalid MRC-721 holdings page/);
+  }
+  assert.equal(buildRawTx.mock.callCount(), 0);
+  assert.equal(broadcastTx.mock.callCount(), 0);
 });
 
 test('FT Buy crash-safe checkpoint before broadcast + race auto-refund + anti-phishing highFee guard', async () => {
@@ -505,7 +565,7 @@ test('FT Buy crash-safe checkpoint before broadcast + race auto-refund + anti-ph
       getDb: () => env.db,
       saveDb: env.saveDb,
       metabotStore: env.metabotStore,
-      fetchAddressItems: async () => [],
+      fetchAddressItemsPage: async () => ({ items: [] }),
       buildRawTx: async (_store, params) => {
         if (params.action === 'buy_ft') {
           return {
