@@ -1,3 +1,4 @@
+import { auditStudioClosure } from './services/studioClosureAudit';
 import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, powerMonitor, Notification, screen } from 'electron';
 import type { FileFilter, MessageBoxOptions, OpenDialogOptions, Session, WebContents } from 'electron';
 import path from 'path';
@@ -9536,6 +9537,7 @@ const getCoworkRunner = () => {
           }
           return { ok: true, ...enqueued };
         },
+        auditClosure: (taskId) => auditStudioClosure(getStore().getDatabase(), taskId),
         listOpenDecisions: () => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
           if (!twin) return [];
