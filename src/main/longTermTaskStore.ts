@@ -2153,6 +2153,12 @@ export class LongTermTaskStore {
       return { ok: false, code: 'VALIDATION', error: `task is ${task.stage}` };
     }
     const channelClause = channel && CHANNELS.includes(channel) ? channel : current.preferredChannel;
+    if (current.status === 'in_progress') {
+      // DAG unlock can start this step before the Twin explicitly begins it.
+      // A retry must not steal focus or reset the supervisor's start time.
+      if (channelClause === current.preferredChannel) return { ok: true, value: current };
+      return this.updateSubtask({ subtaskId, preferredChannel: channelClause }, actor);
+    }
     this.db.run(
       "UPDATE long_term_subtasks SET status = 'in_progress', preferred_channel = ?, wait_note = '', wait_until = NULL, updated_at = ? WHERE id = ?",
       [channelClause, nowIso(), subtaskId],

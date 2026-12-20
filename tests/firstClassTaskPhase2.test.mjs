@@ -65,6 +65,58 @@ async function createTestWorld() {
   return { dir, sqliteStore, coworkStore, orchestrationStore, taskStore, bots, dispose };
 }
 
+test('replaying begin after a DAG unlock preserves the supervision clock and parallel focus', async (t) => {
+  const world = await createTestWorld();
+  t.after(world.dispose);
+  const store = world.taskStore;
+  const twin = makeToolHarness({ store: () => store }, 'studio');
+  const created = await twin.call('task_create', {
+    title: 'Compare two drafts',
+    subtasks: [
+      { title: 'Review originals' },
+      { title: 'Prepare preview', dependsOnOrdinals: [1], preferredChannel: 'owner_together' },
+      { title: 'Check sources', dependsOnOrdinals: [1] },
+    ],
+  });
+  assert.equal(created.isError, false, created.text);
+  const { id, subtasks: [review, preview, sources] } = created.json;
+  const accepted = await twin.call('task_subtask_accept', { subtaskId: review.id });
+  assert.equal(accepted.isError, false, accepted.text);
+  assert.equal(store.getTask(id).currentSubtaskId, sources.id);
+  const start = store.getLatestSubtaskEventOfKinds(id, preview.id, ['began']);
+  assert.ok(start);
+  const before = store.getSubtask(preview.id);
+
+  for (const channel of ['owner_together', undefined]) {
+    const replay = await twin.call('longterm_subtask_begin', { subtaskId: preview.id, channel });
+    assert.equal(replay.isError, false, replay.text);
+    assert.equal(replay.json.status, 'in_progress');
+  }
+  assert.deepEqual(store.getLatestSubtaskEventOfKinds(id, preview.id, ['began']), start);
+  assert.equal(store.hasTwinWorkAfter(id, preview.id, start.id), false);
+  assert.deepEqual(store.getSubtask(preview.id), before);
+  assert.equal(store.getTask(id).currentSubtaskId, sources.id);
+});
+
+test('begin respects pause and owner waits, and a channel edit after resumption is not a new start', async (t) => {
+  const world = await createTestWorld();
+  t.after(world.dispose);
+  const store = world.taskStore;
+  const { id, subtasks: [step] } = store.createUnifiedTask({ title: 'Verify final copy' }, 'twin').value;
+  assert.ok(store.pauseTask(id, 'owner').ok);
+  assert.equal(store.beginSubtask(step.id, 'twin').ok, false);
+  assert.ok(store.activateTask(id, 'owner').ok);
+  assert.ok(store.waitSubtask(step.id, { kind: 'owner', note: 'Which layout?' }, 'twin').ok);
+  assert.equal(store.beginSubtask(step.id, 'twin').ok, false);
+  assert.ok(store.unblockSubtask(step.id, 'owner', 'Layout B').ok);
+  const changed = store.beginSubtask(step.id, 'twin', 'owner_together');
+  assert.ok(changed.ok);
+  assert.equal(changed.value.preferredChannel, 'owner_together');
+  assert.equal(store.listEvents(id)[0].kind, 'replanned');
+  assert.equal(store.getLatestSubtaskEventOfKinds(id, step.id, ['began', 'unblocked']).kind, 'unblocked');
+  assert.equal(store.listEvents(id).filter(e => e.kind === 'began').length, 1);
+});
+
 test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbatim context & self-submits, Twin unlocks serial DAG & respects owner-ruling gate', async () => {
   const world = await createTestWorld();
   try {
