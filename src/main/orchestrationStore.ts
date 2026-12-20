@@ -1,3 +1,4 @@
+import { decisionAwareSave } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 
@@ -403,7 +404,7 @@ export class OrchestrationStore {
 
   constructor(db: Database, saveDb: () => void) {
     this.db = db;
-    this.saveDb = saveDb;
+    this.saveDb = decisionAwareSave(db, saveDb);
     this.ensureTables();
   }
 

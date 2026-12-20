@@ -84,6 +84,9 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     options?: { limit?: number },
   ): StudioUnifiedInboxToolSnapshot;
+  acceptJointDecision?(
+    sid: string, id: string, label: string, note: string,
+  ): { ok: true; item: StudioDecisionQueueItem; acceptedTaskIds: string[] } | { ok: false; error: string };
   resolveDecision(
     sessionId: string,
     queueItemId: string,
@@ -126,6 +129,9 @@ const OPTION_SCHEMA = z.object({
   label: z.string().min(1),
   description: z.string().optional(),
   recommended: z.boolean().optional(),
+  acceptSubtaskIds: z.array(z.string().min(1)).min(2).max(12).optional().describe(
+    'For a single owner sign-off covering multiple reviewed deliveries, list every covered managed subtask ID including the primary one on the acceptance option only. Name each deliverable in the option label. Never include unrelated or unfinished work.',
+  ),
 });
 
 const EVIDENCE_SCHEMA = z.object({
@@ -223,6 +229,8 @@ export function buildStudioChiefOfStaffAgentTools(params: {
           kind: item.kind,
           title: item.title,
           question: item.question,
+          jointOptions: item.options?.filter(o => o.acceptSubtaskIds)
+            .map(({ label, acceptSubtaskIds }) => ({ label, acceptSubtaskIds })),
           recommendation: item.recommendation,
           longtermTaskId: item.longtermTaskId,
           orchestrationTaskId: item.orchestrationTaskId,
@@ -290,9 +298,25 @@ export function buildStudioChiefOfStaffAgentTools(params: {
       action: z.enum(['accept', 'rework', 'continue', 'cancel']).optional().describe(
         'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone.',
       ),
+      acceptedOptionLabel: z.string().min(1).optional().describe(
+        'Only when the owner explicitly accepts a joint delivery option, pass its exact label here. Never use for revision or a partial approval.',
+      ),
+      ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
     async (args) => {
+      if (args.acceptedOptionLabel) {
+        if (args.action && args.action !== 'accept') return textResult('JOINT_ACCEPTANCE_REQUIRES_ACCEPT_ACTION', true);
+        const joint = control.acceptJointDecision?.(sessionId, args.queueItemId, args.acceptedOptionLabel, args.resolutionNote);
+        if (!joint) return textResult('Joint acceptance unavailable', true);
+        if ('error' in joint) return textResult(joint.error, true);
+        return textResult(JSON.stringify({
+          ok: true, id: joint.item.id, status: joint.item.status, acceptedTaskIds: joint.acceptedTaskIds,
+          ...(joint.item.longtermTaskId && control.auditClosure
+            ? { closureAudit: control.auditClosure(joint.item.longtermTaskId) }
+            : {}),
+        }));
+      }
       const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote, args.action);
       if ('error' in res) return textResult(`studio_decision_resolve refused: ${res.error}`, true);
       return textResult(JSON.stringify({

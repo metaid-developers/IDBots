@@ -16,6 +16,9 @@ export type StudioDecisionStatus =
   | 'cancelled';
 
 export interface StudioDecisionOption {
+  acceptSubtaskIds?: string[];
+  /** Host-generated snapshot. Never accepted from the agent tool schema. */
+  submissionKeys?: string[];
   label: string;
   description?: string;
   recommended?: boolean;
@@ -368,6 +371,14 @@ export class StudioDecisionQueueStore {
 
     if (existingRows[0]) {
       const existing = this.mapRow(existingRows[0]);
+      if (existing.options.some(o => o.acceptSubtaskIds) || input.options?.some(o => o.acceptSubtaskIds)) {
+        // A retry must not silently substitute different work under the same card.
+        if (optionsJson !== JSON.stringify(existing.options) || existing.longtermTaskId !== input.longtermTaskId
+          || existing.longtermSubtaskId !== input.longtermSubtaskId || existing.question !== question) {
+          throw new Error('JOINT_ACCEPTANCE_SCOPE_CHANGED');
+        }
+        return { item: existing, reused: true };
+      }
       this.db.run(
         `UPDATE studio_decision_queue
             SET title = ?,

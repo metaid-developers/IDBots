@@ -1,4 +1,5 @@
 import { auditStudioClosure } from './services/studioClosureAudit';
+import { bindJointOptions, acceptJointDecision } from './services/studioJointAcceptance';
 import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, powerMonitor, Notification, screen } from 'electron';
 import type { FileFilter, MessageBoxOptions, OpenDialogOptions, Session, WebContents } from 'electron';
 import path from 'path';
@@ -180,6 +181,7 @@ import { inferProjectKeyFromWorkspace } from './libs/twinTodoAgentTools';
 import {
   StudioChiefOfStaffService,
   STUDIO_CHIEF_OF_STAFF_INTERVAL_MS,
+  classifyStudioDecisionResolutionIntent,
 } from './services/studioChiefOfStaffService';
 import { DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS } from './services/studioPresenceState';
 import { MetabotStore } from './metabotStore';
@@ -9494,8 +9496,17 @@ const getCoworkRunner = () => {
             if (blocker) return { ok: false, error: blocker };
             input = { ...input, longtermSubtaskId: target.id, progressSummary: reviewSummary(target, input.progressSummary) };
           }
+          let options = input.options;
+          if (options?.some(o => o.acceptSubtaskIds)) {
+            try {
+              options = bindJointOptions(getLongTermTaskStore(), input);
+            } catch (error) {
+              return { ok: false, error: String(error) };
+            }
+          }
           const enqueued = getStudioDecisionQueueStore().enqueue({
             ...input,
+            options,
             twinMetabotId: twin.id,
             originStudioSessionId: originSid,
           });
@@ -9550,6 +9561,11 @@ const getCoworkRunner = () => {
           });
         },
         resolveDecision: (sid, queueItemId, resolutionNote, action) => {
+          const card = getStudioDecisionQueueStore().getById(queueItemId);
+          if (card?.options.some(o => o.acceptSubtaskIds)
+            && classifyStudioDecisionResolutionIntent(card.kind, resolutionNote, action) === 'accept') {
+            return { ok: false, error: 'JOINT_ACCEPTANCE_REQUIRES_EXPLICIT_OPTION' };
+          }
           let ruling: ReturnType<typeof applyStudioRuling>;
           try {
             const sqlite = getStore();
@@ -9626,6 +9642,22 @@ const getCoworkRunner = () => {
             'studio_decision_resolved',
           );
           return { ok: true, item: resolved, ...(linkedTask ? { linkedTask } : {}) };
+        },
+        acceptJointDecision: (sid, id, label, note) => {
+          const twin = getCoworkStore().getMetabotIdForSession(sid);
+          if (!twin || !getStudioChiefOfStaffService().isStudioOwnerSession(sid)) {
+            return { ok: false, error: 'OWNER_STUDIO_REQUIRED' };
+          }
+          try {
+            const result = acceptJointDecision({
+              db: getStore().getDatabase(), save: getStore().getSaveFunction(),
+              queue: getStudioDecisionQueueStore(), tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(),
+            }, { id, label, note, sid, twin });
+            broadcastLongTermTaskUpdate(result.acceptedTaskIds, 'studio_joint_acceptance');
+            return { ok: true, ...result };
+          } catch (error) {
+            return { ok: false, error: String(error) };
+          }
         },
         deferDecision: (_sid, queueItemId) => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
