@@ -8810,29 +8810,8 @@ const getCoworkRunner = () => {
         try {
           const cos = getStudioChiefOfStaffService();
           if (cos.isStudioOwnerSession(sessionId)) {
-            const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
-            if (twin) {
-              for (const openItem of getStudioDecisionQueueStore().listOpen(twin.id)) {
-                if (openItem.status !== 'presenting') continue;
-                const belongsToSession = openItem.presentedSessionId === sessionId
-                  || (openItem.originStudioSessionId === sessionId && openItem.presentedAt != null);
-                if (belongsToSession) {
-                  getStudioDecisionQueueStore().resolve(
-                    openItem.id,
-                    'auto-resolved: owner issued revision or follow-up delegation in Studio',
-                  );
-                }
-              }
-            }
-            const focusedId = cos.getFocusedTaskId(sessionId);
-            if (focusedId) {
-              const ltDetail = getLongTermTaskStore().getTask(focusedId);
-              for (const sub of ltDetail?.subtasks ?? []) {
-                if (sub.status === 'waiting_owner') {
-                  getLongTermTaskStore().unblockSubtask(sub.id, 'system', 'owner issued follow-up delegation in Studio');
-                }
-              }
-            }
+            // Dispatch (including an idempotent replay) carries no owner ruling.
+            // Only the explicit decision path knows which question was answered.
             broadcastLongTermTaskUpdate([], 'studio_delegation_dispatched');
           } else if (cos.getOriginStudioSessionForSupervision(sessionId)) {
             broadcastLongTermTaskUpdate([], 'studio_supervision_redelegated');
@@ -8840,7 +8819,7 @@ const getCoworkRunner = () => {
             broadcastLongTermTaskUpdate([res.task.longtermTaskId], 'delegation_dispatched');
           }
         } catch {
-          // Best-effort Studio queue/status convergence.
+          // Best-effort Studio status broadcast.
         }
         return res;
       },
