@@ -449,52 +449,44 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
   }
 });
 
-test('MRC-721 funding selection fails closed when holdings cannot be fully verified', async () => {
-  resetMvcSpendSessionStateForTests();
-  const env = await createTempEnv();
-  try {
-    const itemPin = `${'85'.repeat(32)}i0`;
-    let workerCalls = 0;
-    const deps = {
-      getDb: () => env.db,
-      metabotStore: env.metabotStore,
-      fetchContractConfig: async () => ({
-        contracts: {
-          mrc721SellForSpace: { scriptCodeHash: MRC721_SELL_SPACE_SCRIPT_CODE_HASH },
-          mrc721SellForToken: { scriptCodeHash: MRC721_SELL_FT_SCRIPT_CODE_HASH },
-        },
-        allowedFtTokenCodeHashes: [...OFFICIAL_MAINNET_FT_CODE_HASHES],
-      }),
-      fetchAddressItemsPage: async () => {
-        throw new Error('holdings index unavailable');
-      },
-      buildRawTx: async () => {
-        workerCalls += 1;
-        throw new Error('transaction builder must not run without verified NFT exclusions');
-      },
-    };
+test('MRC-721 funding stops before building or broadcasting if the holdings scan is incomplete', async (t) => {
+  const itemPinId = `${'85'.repeat(32)}i0`;
+  const itemInfo = { itemPinId, output: `${'85'.repeat(32)}:0`, outputValue: 546 };
+  const buildRawTx = t.mock.fn();
+  const broadcastTx = t.mock.fn();
+  const list = (fetchAddressItemsPage) => listMrc721ContractItem({
+    metabotStore: { getMetabotById: () => ({ mvc_address: 'seller' }) },
+    fetchContractConfig: async () => null,
+    fetchAddressItemsPage,
+    buildRawTx,
+    broadcastTx,
+  }, { metabotId: 7, itemPinId, itemInfo, paymentType: 'space', priceSpace: '0.25' });
 
-    await assert.rejects(
-      () => listMrc721ContractItem(deps, {
-        metabotId: env.sellerBot.id,
-        itemPinId: itemPin,
-        paymentType: 'space',
-        priceSpace: '0.25',
-        itemInfo: {
-          itemPinId: itemPin,
-          name: 'Bot #8',
-          ownerAddress: env.sellerBot.mvc_address,
-          output: `${'85'.repeat(32)}:0`,
-          outputValue: 546,
-          genesisChainName: 'mvc',
-        },
-      }),
-      /holdings index unavailable/,
-    );
-    assert.equal(workerCalls, 0, 'transaction building must stop before any funding selection');
-  } finally {
-    disposeStore(env.sqliteStore, env.dir);
+  await assert.rejects(list(async () => { throw new Error('holdings index unavailable'); }),
+    /holdings index unavailable/);
+  await assert.rejects(list(async ({ cursor }) => {
+    if (!cursor) return { items: [itemInfo], cursor: 'next' };
+    throw new Error('second page unavailable');
+  }), /second page unavailable/);
+  await assert.rejects(list(async () => ({ items: [{ itemPinId }] })), /held MRC-721 outpoint/);
+  await assert.rejects(list(async () => ({ items: [{ output: 'invalid' }] })), /held MRC-721 outpoint/);
+
+  const cycle = t.mock.fn(async ({ cursor }) => ({ items: [], cursor: cursor === 'a' ? 'b' : 'a' }));
+  await assert.rejects(list(cycle), /pagination did not advance/);
+  assert.equal(cycle.mock.callCount(), 3);
+  const endless = t.mock.fn(async ({ cursor }) => ({ items: [], cursor: String(Number(cursor ?? 0) + 1) }));
+  await assert.rejects(list(endless), /page protection limit/);
+  assert.equal(endless.mock.callCount(), 250);
+
+  // Exercise the real page decoder. A malformed success envelope must
+  // never turn into an empty wallet or a premature end of pagination.
+  let data;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 1, data }));
+  for (data of [null, {}, { list: null }, { list: [], cursor: 123 }]) {
+    await assert.rejects(list(), /Invalid MRC-721 holdings page/);
   }
+  assert.equal(buildRawTx.mock.callCount(), 0);
+  assert.equal(broadcastTx.mock.callCount(), 0);
 });
 
 test('FT Buy crash-safe checkpoint before broadcast + race auto-refund + anti-phishing highFee guard', async () => {

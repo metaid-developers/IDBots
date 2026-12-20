@@ -531,13 +531,23 @@ export async function fetchMrc721AddressItemsPage(params: {
   pinId?: string;
   cursor?: string | number;
   size?: number;
+  requireValidPage?: boolean;
 }): Promise<Mrc721Page<Mrc721ItemSummary>> {
-  return fetchMrc721List<Mrc721ItemSummary>('/api/mrc721/address/item', {
+  const data = await fetchMrc721Json('/api/mrc721/address/item', {
     address: params.address,
     pinId: params.pinId,
     cursor: params.cursor,
     size: params.size,
   });
+  // Display reads tolerate missing fields. Funding needs an explicit list
+  // and a valid continuation before normalization can discard those fields.
+  if (params.requireValidPage && !Array.isArray(data)) {
+    if (!data || typeof data !== 'object' || !('list' in data) || !Array.isArray(data.list)
+        || ('cursor' in data && data.cursor != null && typeof data.cursor !== 'string')) {
+      throw new Error('Invalid MRC-721 holdings page. Retry before selecting transaction funding.');
+    }
+  }
+  return normalizeMrc721List<Mrc721ItemSummary>(data);
 }
 
 /** NFT 详情 (output/outputValue 为当前 UTXO,转移与交易构建直接使用). */

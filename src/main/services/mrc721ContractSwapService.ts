@@ -1534,6 +1534,7 @@ async function collectProtectedMrc721Outpoints(
 ): Promise<string[]> {
   const fetchPage = deps.fetchAddressItemsPage ?? fetchMrc721AddressItemsPage;
   const protectedOutpoints = new Set<string>();
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
 
   for (let pageNumber = 0; pageNumber < MAX_PROTECTED_MRC721_PAGES; pageNumber += 1) {
@@ -1541,28 +1542,33 @@ async function collectProtectedMrc721Outpoints(
       address: walletAddress,
       cursor,
       size: PROTECTED_MRC721_PAGE_SIZE,
+      requireValidPage: true,
     });
     if (!page || !Array.isArray(page.items)) {
       throw new Error('Unable to verify held MRC-721 items before selecting transaction funding UTXOs.');
     }
 
     for (const item of page.items) {
-      const outpoint = String(item.output || '').trim().toLowerCase();
-      if (/^[0-9a-f]{64}:\d+$/.test(outpoint)) {
-        protectedOutpoints.add(outpoint);
+      if (item?.burned === true) continue;
+      const outpoint = typeof item?.output === 'string' ? item.output.trim().toLowerCase() : '';
+      const match = /^([0-9a-f]{64}):(\d+)$/.exec(outpoint);
+      if (!match || Number(match[2]) > 0xffffffff) {
+        throw new Error('Cannot verify a held MRC-721 outpoint. Retry before selecting transaction funding.');
       }
+      protectedOutpoints.add(`${match[1]}:${Number(match[2])}`);
     }
 
-    const nextCursor = typeof page.cursor === 'string' ? page.cursor.trim() : '';
-    if (!nextCursor) return [...protectedOutpoints];
-    if (nextCursor === cursor) {
-      throw new Error('MRC-721 holdings pagination did not advance; refusing to select transaction funding UTXOs.');
+    const nextCursor = page.cursor;
+    if (nextCursor == null || nextCursor === '') return [...protectedOutpoints];
+    if (typeof nextCursor !== 'string' || !nextCursor.trim() || seenCursors.has(nextCursor)) {
+      throw new Error('MRC-721 holdings pagination did not advance. Retry before selecting transaction funding.');
     }
+    seenCursors.add(nextCursor);
     cursor = nextCursor;
   }
 
   throw new Error(
-    `MRC-721 holdings exceeded the ${MAX_PROTECTED_MRC721_PAGES}-page protection limit; refusing to select transaction funding UTXOs.`,
+    `MRC-721 holdings exceeded the ${MAX_PROTECTED_MRC721_PAGES}-page protection limit. Cannot select transaction funding.`,
   );
 }
 
