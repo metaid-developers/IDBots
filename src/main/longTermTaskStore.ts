@@ -432,6 +432,7 @@ interface SubtaskRow {
   last_activity_at?: string | null;
   progress_note?: string | null;
   submission_json?: string | null;
+  delivery_revision?: number;
   origin_session_id?: string | null;
   origin_message_id?: string | null;
   accepted_by: string | null;
@@ -692,6 +693,26 @@ export class LongTermTaskStore {
     if (!subtaskColumns.includes('submission_json')) {
       this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN submission_json TEXT');
     }
+    // Existing installations have only the latest submission. Treat it as
+    // revision one and retain it atomically on the first replacement.
+    if (!subtaskColumns.includes('delivery_revision')) {
+      this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN delivery_revision INTEGER NOT NULL DEFAULT 1');
+    }
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS long_term_delivery_history (
+        subtask_id TEXT NOT NULL REFERENCES long_term_subtasks(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        submission_json TEXT NOT NULL,
+        PRIMARY KEY (subtask_id, revision)
+      );
+      CREATE TRIGGER IF NOT EXISTS archive_long_term_delivery
+      BEFORE UPDATE OF delivery_revision ON long_term_subtasks
+      WHEN OLD.submission_json IS NOT NULL AND NEW.delivery_revision > OLD.delivery_revision
+      BEGIN
+        INSERT INTO long_term_delivery_history (subtask_id, revision, submission_json)
+        VALUES (OLD.id, OLD.delivery_revision, OLD.submission_json);
+      END;
+    `);
     if (!subtaskColumns.includes('origin_session_id')) {
       this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN origin_session_id TEXT');
     }
@@ -963,7 +984,7 @@ export class LongTermTaskStore {
       leaseClaimedAt: (row.lease_claimed_at ?? '').trim() || null,
       lastActivityAt: (row.last_activity_at ?? '').trim() || null,
       progressNote: row.progress_note ?? '',
-      submission,
+      submission: submission ? { ...submission, revision: row.delivery_revision ?? 1 } : null,
       originSessionId: (row.origin_session_id ?? '').trim() || null,
       originMessageId: (row.origin_message_id ?? '').trim() || null,
       acceptedBy: row.accepted_by === 'owner' || row.accepted_by === 'twin' ? row.accepted_by : null,
@@ -1978,6 +1999,23 @@ export class LongTermTaskStore {
     return created ? { ok: true, value: created } : { ok: false, code: 'NOT_FOUND', error: 'creation failed' };
   }
 
+  /** Fetch older handoffs only on explicit request. Never inflate board or agent snapshots. */
+  deliveryHistory(subtaskId: string, before: number): { revisions: TaskWorkerSubmission[]; hasMore: boolean } {
+    if (!Number.isSafeInteger(before) || before < 1) throw new Error('Invalid delivery revision');
+    const limit = 10;
+    const rows = this.getAll<{ revision: number; submission_json: string }>(
+      `SELECT revision, submission_json FROM long_term_delivery_history
+       WHERE subtask_id = ? AND revision < ? ORDER BY revision DESC LIMIT ?`,
+      [subtaskId, before, limit + 1],
+    );
+    return {
+      revisions: rows.slice(0, limit).map(row => ({
+        ...JSON.parse(row.submission_json) as TaskWorkerSubmission, revision: row.revision,
+      })),
+      hasMore: rows.length > limit,
+    };
+  }
+
   getSubtask(subtaskId: string): LongTermSubtask | null {
     const row = this.getOne<SubtaskRow>('SELECT * FROM long_term_subtasks WHERE id = ?', [subtaskId]);
     return row ? this.mapSubtask(row) : null;
@@ -2791,6 +2829,7 @@ export class LongTermTaskStore {
       `UPDATE long_term_subtasks
           SET status = ?,
               evidence_json = ?,
+              delivery_revision = CASE WHEN submission_json IS NULL THEN 1 ELSE delivery_revision + 1 END,
               submission_json = ?,
               progress_note = ?,
               last_activity_at = ?,

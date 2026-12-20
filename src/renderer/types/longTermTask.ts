@@ -163,6 +163,8 @@ export type TaskWorkerSubmissionOutcome =
   | 'failed';
 
 export interface TaskWorkerSubmission {
+  /** Per-step submission sequence, independent of file contents. */
+  revision?: number;
   outcome: TaskWorkerSubmissionOutcome;
   workerMetabotId: number;
   workerSessionId: string | null;
