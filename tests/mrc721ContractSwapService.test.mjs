@@ -320,6 +320,7 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
   try {
     const itemPin = `${'81'.repeat(32)}i0`;
     const otherHeldPinOut = `${'82'.repeat(32)}:0`;
+    const thirdHeldPinOut = `${'84'.repeat(32)}:2`;
     const listDummy = makeDummyRawTxHex(0x81);
     const cancelDummy = makeDummyRawTxHex(0x82);
     const capturedWorkerCalls = [];
@@ -345,10 +346,25 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
         outputValue: 1,
         genesisChainName: 'mvc',
       }),
-      fetchAddressItems: async () => [
-        { itemPinId: itemPin, output: `${'81'.repeat(32)}:0`, outputValue: 1 },
-        { itemPinId: `${'82'.repeat(32)}i0`, output: otherHeldPinOut, outputValue: 546 },
-      ],
+      fetchAddressItemsPage: async ({ cursor, size }) => {
+        assert.equal(size, 100);
+        if (!cursor) {
+          return {
+            items: [{ itemPinId: itemPin, output: `${'81'.repeat(32)}:0`, outputValue: 1 }],
+            cursor: 'held-page-2',
+          };
+        }
+        if (cursor === 'held-page-2') {
+          return {
+            items: [{ itemPinId: `${'82'.repeat(32)}i0`, output: otherHeldPinOut, outputValue: 546 }],
+            cursor: 'held-page-3',
+          };
+        }
+        assert.equal(cursor, 'held-page-3');
+        return {
+          items: [{ itemPinId: `${'84'.repeat(32)}i2`, output: thirdHeldPinOut, outputValue: 1000 }],
+        };
+      },
       fetchContractListingInfo: async () => null, // simulate 0-conf lag before indexer catches up
       fetchImpl: async () => ({ ok: true, json: async () => ({ code: 1, data: { list: [] } }) }),
       buildRawTx: async (_store, params) => {
@@ -402,6 +418,10 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
       capturedWorkerCalls[0].excludeOutpoints.includes(otherHeldPinOut),
       'Other held MRC-721 outpoints must be excluded from funding UTXOs',
     );
+    assert.ok(
+      capturedWorkerCalls[0].excludeOutpoints.includes(thirdHeldPinOut),
+      'Held MRC-721 outpoints beyond the first page must be excluded from funding UTXOs',
+    );
 
     // 0-conf listMyMrc721ContractOrders surfaces local listed row immediately
     const myOrdersBeforeCancel = await listMyMrc721ContractOrders(deps, {
@@ -424,6 +444,54 @@ test('Service SPACE list -> 0-conf listMyOrders -> 0-conf cancel + protected NFT
 
     const spendSnap = getMvcSpendSessionSnapshot(env.sellerBot.id);
     assert.ok(spendSnap.excludeOutpoints.includes(`${listDummy.txId}:0`));
+  } finally {
+    disposeStore(env.sqliteStore, env.dir);
+  }
+});
+
+test('MRC-721 funding selection fails closed when holdings cannot be fully verified', async () => {
+  resetMvcSpendSessionStateForTests();
+  const env = await createTempEnv();
+  try {
+    const itemPin = `${'85'.repeat(32)}i0`;
+    let workerCalls = 0;
+    const deps = {
+      getDb: () => env.db,
+      metabotStore: env.metabotStore,
+      fetchContractConfig: async () => ({
+        contracts: {
+          mrc721SellForSpace: { scriptCodeHash: MRC721_SELL_SPACE_SCRIPT_CODE_HASH },
+          mrc721SellForToken: { scriptCodeHash: MRC721_SELL_FT_SCRIPT_CODE_HASH },
+        },
+        allowedFtTokenCodeHashes: [...OFFICIAL_MAINNET_FT_CODE_HASHES],
+      }),
+      fetchAddressItemsPage: async () => {
+        throw new Error('holdings index unavailable');
+      },
+      buildRawTx: async () => {
+        workerCalls += 1;
+        throw new Error('transaction builder must not run without verified NFT exclusions');
+      },
+    };
+
+    await assert.rejects(
+      () => listMrc721ContractItem(deps, {
+        metabotId: env.sellerBot.id,
+        itemPinId: itemPin,
+        paymentType: 'space',
+        priceSpace: '0.25',
+        itemInfo: {
+          itemPinId: itemPin,
+          name: 'Bot #8',
+          ownerAddress: env.sellerBot.mvc_address,
+          output: `${'85'.repeat(32)}:0`,
+          outputValue: 546,
+          genesisChainName: 'mvc',
+        },
+      }),
+      /holdings index unavailable/,
+    );
+    assert.equal(workerCalls, 0, 'transaction building must stop before any funding selection');
   } finally {
     disposeStore(env.sqliteStore, env.dir);
   }
@@ -505,7 +573,7 @@ test('FT Buy crash-safe checkpoint before broadcast + race auto-refund + anti-ph
       getDb: () => env.db,
       saveDb: env.saveDb,
       metabotStore: env.metabotStore,
-      fetchAddressItems: async () => [],
+      fetchAddressItemsPage: async () => ({ items: [] }),
       buildRawTx: async (_store, params) => {
         if (params.action === 'buy_ft') {
           return {
