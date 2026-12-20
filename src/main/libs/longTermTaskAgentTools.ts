@@ -614,13 +614,18 @@ export function buildLongTermTaskAgentTools(deps: {
     },
   );
 
+  const reportHtmlPath = z.string().trim().min(1).optional().describe(
+    'If you delivered a consolidated HTML report, pass its absolute local file path here to pin it above earlier evidence. Use the report you verified for this step, never a draft or a decision page.',
+  );
+
   const acceptSubtask = tool(
     'longterm_subtask_accept',
     'Accept a sub-project as the Twin — ONLY when the task\'s acceptance-delegate switch is on (it defaults to on; the owner can switch it off per task) AND you verified every acceptance criterion against the evidence. Otherwise ask the owner to accept. When the last open sub-project is accepted the whole task completes.',
-    { subtaskId: z.string().min(1), note: z.string().optional() },
-    async (args: { subtaskId?: string; note?: string }) => {
+    { subtaskId: z.string().min(1), note: z.string().optional(), reportHtmlPath },
+    async (args: { subtaskId?: string; note?: string; reportHtmlPath?: string }) => {
       try {
-        const result = store().acceptSubtask(String(args.subtaskId ?? ''), 'twin', args.note ?? '');
+        if (!callerIdentity().isTwin) return textResult('Refused (FORBIDDEN): Twin only.', true);
+        const result = store().acceptSubtask(String(args.subtaskId ?? ''), 'twin', args.note ?? '', args.reportHtmlPath);
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         try {
           const detailAfter = store().getTask(result.value.taskId);
@@ -1127,9 +1132,10 @@ export function buildLongTermTaskAgentTools(deps: {
     {
       subtaskId: z.string().min(1),
       note: z.string().optional(),
+      reportHtmlPath,
       ownerApprovedInChat: z.boolean().optional().describe('Set true ONLY when closing the final subtask AFTER the owner explicitly approved/accepted the presented deliverable in chat.'),
     },
-    async (args: { subtaskId?: string; note?: string; ownerApprovedInChat?: boolean }) => {
+    async (args: { subtaskId?: string; note?: string; reportHtmlPath?: string; ownerApprovedInChat?: boolean }) => {
       try {
         const identity = callerIdentity();
         if (!identity.isTwin) {
@@ -1149,7 +1155,7 @@ export function buildLongTermTaskAgentTools(deps: {
             true,
           );
         }
-        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '');
+        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath);
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         const detailAfter = store().getTask(target.taskId);
         const acceptedIds = new Set(

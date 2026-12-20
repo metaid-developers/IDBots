@@ -195,6 +195,8 @@ export interface TaskWorkerSubmission {
 }
 
 export interface LongTermEvidence {
+  /** The consolidated report attached at acceptance. Absent on legacy evidence. */
+  acceptedReport?: true;
   /** dir | file | metaapp | metafile | pin | url | other (dir/file = local absolute path) */
   kind: string;
   uri: string;

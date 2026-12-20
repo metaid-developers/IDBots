@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
@@ -2307,7 +2309,7 @@ export class LongTermTaskStore {
    * flag (owner granted it once, explicitly); otherwise owner-only. When every
    * live sub-project is accepted the task itself completes.
    */
-  acceptSubtask(subtaskId: string, actor: LongTermActor, note = ''): LongTermResult<LongTermSubtask> {
+  acceptSubtask(subtaskId: string, actor: LongTermActor, note = '', reportHtmlPath?: string): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
     if (actor === 'twin') {
@@ -2322,10 +2324,24 @@ export class LongTermTaskStore {
     if (current.status !== 'waiting_owner' && current.status !== 'in_progress') {
       return { ok: false, code: 'VALIDATION', error: `cannot accept from status ${current.status}` };
     }
+    // Attach the Twin's consolidated report to the same transition as the
+    // verdict. Keep proposals and Worker evidence intact for later review.
+    let evidenceJson: string | null = null;
+    if (reportHtmlPath !== undefined) {
+      const uri = asText(reportHtmlPath).trim();
+      let valid = false;
+      if (isAbsolute(uri) && !/^[\\/]{2}/.test(uri) && /\.html?$/i.test(uri)) {
+        try { valid = statSync(uri).isFile(); } catch { /* Missing or unreadable path. */ }
+      }
+      if (!valid) return { ok: false, code: 'VALIDATION', error: 'reportHtmlPath must point to an existing local HTML file (absolute path)' };
+      const existing = current.evidence.find(entry => entry.kind === 'file' && entry.uri === uri);
+      const report: LongTermEvidence = { ...existing, kind: 'file', uri, acceptedReport: true };
+      evidenceJson = JSON.stringify([report, ...current.evidence.filter(entry => entry.kind !== 'file' || entry.uri !== uri)]);
+    }
     const now = nowIso();
     this.db.run(
-      "UPDATE long_term_subtasks SET status = 'accepted', accepted_by = ?, accepted_at = ?, wait_note = '', wait_until = NULL, lease_attempt_id = NULL, lease_claimed_at = NULL, updated_at = ? WHERE id = ?",
-      [actor, now, now, subtaskId],
+      "UPDATE long_term_subtasks SET status = 'accepted', accepted_by = ?, accepted_at = ?, wait_note = '', wait_until = NULL, lease_attempt_id = NULL, lease_claimed_at = NULL, evidence_json = COALESCE(?, evidence_json), updated_at = ? WHERE id = ?",
+      [actor, now, evidenceJson, now, subtaskId],
     );
     // Clear the focus pin when it pointed here so derivation moves on.
     if (task.current_subtask_id === subtaskId) {
