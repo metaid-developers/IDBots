@@ -195,6 +195,26 @@ test('invoke entries forward the channel and positional args to the gateway', as
   });
 });
 
+test('long-term task delivery history forwards through the generated mobile bridge', async () => {
+  const { fake, deps } = makeDeps();
+  const electron = buildElectronFromContract(CONTRACT, deps);
+  const input = { subtaskId: 'subtask-7', before: 4 };
+  const expected = {
+    success: true,
+    revisions: [{ revision: 3, summary: 'Previous delivery' }],
+    hasMore: false,
+  };
+  fake.handle('longtermTask:deliveryHistory', () => expected);
+
+  const result = await electron.longtermTask.deliveryHistory(input);
+
+  assert.deepEqual(result, expected);
+  assert.deepEqual(fake.calls.at(-1), {
+    channel: 'longtermTask:deliveryHistory',
+    args: [input],
+  });
+});
+
 test('on entries subscribe to the event channel and return an unsubscribe function', () => {
   const { fake, deps } = makeDeps();
   const electron = buildElectronFromContract(CONTRACT, deps);

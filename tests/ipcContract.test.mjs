@@ -63,6 +63,16 @@ test('contract shape: versions, sorted unique method paths', () => {
   assert.equal(contract.methods.some((method) => method.kind === 'custom'), false, 'no custom method may survive overrides');
 });
 
+test('longtermTask.deliveryHistory is included in the mobile IPC contract', () => {
+  assert.ok(
+    contract.methods.some((method) =>
+      method.path === 'longtermTask.deliveryHistory'
+      && method.kind === 'invoke'
+      && method.channel === 'longtermTask:deliveryHistory'),
+    'the mobile shim must expose the delivery-history IPC added to the desktop preload',
+  );
+});
+
 test('tier coverage: every contract channel resolves to an exact or prefix allowlist rule (完工判据 2)', () => {
   const seen = new Set();
   for (const method of contract.methods) {

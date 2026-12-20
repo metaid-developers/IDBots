@@ -2383,6 +2383,14 @@
       ]
     },
     {
+      "path": "longtermTask.deliveryHistory",
+      "kind": "invoke",
+      "channel": "longtermTask:deliveryHistory",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "longtermTask.eventPage",
       "kind": "invoke",
       "channel": "longtermTask:eventPage",
