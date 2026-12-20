@@ -87,14 +87,16 @@ On `CP_ENVIRONMENT=staging`, `CP_INVITE_SERVICE_URL` and every
 `CP_STAGING_ALLOWED_UPSTREAM_HOSTS`; a production quota upstream
 (`metaso.network`) is refused with no override.
 
-Desktop phone binding (`POST /api/v1/desktop/bind/sms/*`) always requires a
-server-issued graphical human-verification challenge before an SMS is sent:
-`POST /api/v1/desktop/bind/sms/captcha` returns a one-time PNG challenge
-(5-minute TTL, 5 attempts, bound to phone and client IP), and
-`POST /api/v1/desktop/bind/sms/send` must carry its `captchaId` and
+Unauthenticated SMS routes (`POST /api/v1/auth/sms/send` for mobile login and
+`POST /api/v1/desktop/bind/sms/send` for desktop phone binding) always require
+a server-issued graphical human-verification challenge before an SMS is sent:
+`POST /api/v1/auth/sms/captcha` and `POST /api/v1/desktop/bind/sms/captcha`
+return a one-time PNG challenge (5-minute TTL, 5 attempts, bound to phone and
+client IP), and the matching `sms/send` route must carry its `captchaId` and
 `captchaAnswer`. Missing/invalid challenges answer `429 RATE_LIMITED` with
 `HUMAN_VERIFICATION_*` markers and never insert an `sms_codes` row or call the
-SMS provider. See `docs/cloud-mobile/delivery/desktop-bind-sms-human-verification.md`.
+SMS provider. See `docs/cloud-mobile/delivery/desktop-bind-sms-human-verification.md`
+and `docs/cloud-mobile/delivery/mobile-login-sms-human-verification.md`.
 
 Tenant containers are gated on the account: provisioning, hibernation wake,
 startup recovery, upgrade and rollout recreate, admin start/restart, and the
