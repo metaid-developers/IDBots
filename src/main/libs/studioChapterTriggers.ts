@@ -3,23 +3,24 @@
 // runner feeds it the turn-end state and acts on the verdict, so the policy
 // is unit-testable without a live session.
 //
-// Budget trigger: a Studio working set that outgrows the budget closes its
-// chapter at the NEXT turn boundary (never mid-turn) — the 2026-11-18
+// Budget trigger: a Studio working set that outgrows the budget compacts at
+// the NEXT turn boundary without changing the conversational chapter — the 2026-11-18
 // post-mortem session ran a full day to 530K tokens with zero compaction and
 // degraded on every flash-tier axis. The budget is the SMALLER of a fixed
 // working-set cap and a fraction of the route's real context window, so a
 // 128K-window model triggers proportionally earlier instead of never.
 //
 // Task completion is not itself a conversational boundary. Several tasks may
-// belong to one ongoing Studio conversation, so chapters close on explicit
-// user action or context pressure instead of task completion.
+// belong to one ongoing Studio conversation, so tasks and context pressure do
+// not create visible chapters. High-confidence semantic boundaries or an
+// explicit user action close a chapter.
 
 /**
- * Fixed working-set cap for Studio chapters. Chosen from the incident
+ * Fixed working-set cap for Studio compaction maintenance. Chosen from the incident
  * forensics: flash-tier attention degrades well before provider compaction
  * thresholds fire (0.8 × 1M), and the ME-billed relay prices each turn by
  * input size — ~260K keeps per-turn cost bounded and quality in the
- * comfortable zone.
+ * comfortable zone. It no longer creates a user-visible chapter.
  */
 export const STUDIO_CHAPTER_BUDGET_TOKENS = 260_000;
 
@@ -32,6 +33,9 @@ export const STUDIO_CHAPTER_BUDGET_WINDOW_RATIO = 0.55;
  * re-trigger — the interval bounds the retry storm and the divider spam.
  */
 export const STUDIO_CHAPTER_AUTOCLOSE_MIN_INTERVAL_MS = 30 * 60 * 1000;
+
+/** Avoid turning brief conversational detours into their own chapters. */
+export const STUDIO_SEMANTIC_BOUNDARY_MIN_MESSAGES = 6;
 
 /** Windows below this are too small to benefit from chaptering (kernel compaction owns them). */
 const MIN_CHAPTERABLE_WINDOW_TOKENS = 48_000;
@@ -54,6 +58,8 @@ export interface StudioChapterAutoCloseInput {
   usage: { usedTokens: number; contextWindow: number; isRealUsage: boolean } | null;
   /** A task completed to done in this conversation since the last evaluation. */
   pendingTaskBoundary: boolean;
+  /** A high-confidence, model-classified independent owner topic at turn end. */
+  pendingSemanticBoundary?: boolean;
   /**
    * True when DSH kernel auto-compacted the session mid-turn or during an idle
    * kernel wake without a Studio chapter close having initiated it. In that
@@ -70,6 +76,7 @@ export interface StudioChapterAutoCloseInput {
 }
 
 export type StudioChapterAutoCloseDecision =
+  | { reason: 'semantic_boundary' }
   | { reason: 'task_boundary' }
   | { reason: 'compaction' }
   | { reason: 'budget'; usedTokens: number; threshold: number }
@@ -86,6 +93,9 @@ export type StudioChapterAutoCloseDecision =
  */
 export function resolveStudioChapterAutoClose(input: StudioChapterAutoCloseInput): StudioChapterAutoCloseDecision {
   if (!input.isStudioOwnerSession) return null;
+  if (input.pendingSemanticBoundary && input.chapterMessageCount >= STUDIO_SEMANTIC_BOUNDARY_MIN_MESSAGES) {
+    return { reason: 'semantic_boundary' };
+  }
   if (input.pendingKernelCompaction && input.chapterMessageCount >= 2) {
     return { reason: 'compaction' };
   }
