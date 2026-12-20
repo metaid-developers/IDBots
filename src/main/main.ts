@@ -9577,7 +9577,7 @@ const getCoworkRunner = () => {
           }
           let delivery: string | undefined;
           const marked = pending?.evidence.some(e => e?.primaryDeliverable === true);
-          if (pending && marked) {
+          if (pending && marked && pending.status !== 'resolved' && pending.status !== 'cancelled') {
             try { delivery = reviewStudioDelivery(pending, sid, action, getLongTermTaskStore()); } catch (error) {
               return { ok: false, error: error instanceof Error ? error.message : String(error) };
             }
