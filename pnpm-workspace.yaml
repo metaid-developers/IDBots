@@ -67,9 +67,11 @@ overrides:
 # patch-package writes patched files in place, which would mutate the
 # hard-linked pnpm store; pnpm instead applies the patch to a private store
 # entry, so fresh installs are patched without a postinstall pass. The patch
-# carries the MetaApp html-frame allow-forms rules and the background-tab
-# repaint fix. Regenerate it per ABC release: `pnpm patch
-# @openagentinternet/agent-browser-ui` + reapply both changes +
+# carries the MetaApp html-frame allow-forms rules, the background-tab
+# repaint fix, and the welcome-page history origin for tabs opened directly at
+# a URI (so mobile Back can exit a MetaApp opened from chat). Regenerate it per
+# ABC release: `pnpm patch
+# @openagentinternet/agent-browser-ui` + reapply all changes +
 # `pnpm patch-commit`, then rename the generated file to the
 # patches/<scope>+<name>+<version>.patch convention.
 # Dependencies whose install scripts are allowed to run (pnpm blocks them by

@@ -49,6 +49,14 @@ test('bridge opens user-clicked URIs in a new tab and keeps agent opens in place
   );
 });
 
+test('bridge relays mobile package-page link lookups only from the active MetaApp frame', () => {
+  const script = buildBrowserIframeBridgeScript();
+  assert.match(script, /idbots-mobile-package-link-request/);
+  assert.match(script, /\/api\/browser\/mobile-package-file\?pinId=/);
+  assert.match(script, /if \(!sourceWindow \|\| event\.source !== sourceWindow\) return;/);
+  assert.match(script, /idbots-mobile-package-link-response/);
+});
+
 test('final report navigation keeps the projector active while background updates restore the previous tab', () => {
   const script = buildBrowserIframeBridgeScript();
   const navigateBody = script.slice(

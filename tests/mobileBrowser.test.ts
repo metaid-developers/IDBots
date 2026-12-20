@@ -3,7 +3,13 @@ import test from 'node:test';
 import vm from 'node:vm';
 import JSZip from 'jszip';
 import { parseMapUri, parsePinUri, parsePreviewFileUri } from '@openagentinternet/agent-browser-core';
-import { createMobileBrowserHost } from '../src/mobile/app/browser/mobileBrowserHost.ts';
+import { createMobileBrowserHost, handleMobilePackageFileRequest } from '../src/mobile/app/browser/mobileBrowserHost.ts';
+import {
+  applyMobileBrowserBack,
+  readMobileBrowserBackSnapshot,
+  resolveMobileBrowserBack,
+  type MobileBrowserShellWindow,
+} from '../src/mobile/app/browser/mobileBrowserBack.ts';
 import { clearLocalFileUrlCache } from '../src/renderer/services/localFileUrl.ts';
 import {
   buildLegacyWebViewUrlCompatibilityScript,
@@ -11,6 +17,7 @@ import {
   installLegacyWebViewUrlCompatibility,
 } from '../src/renderer/features/botBrowser/legacyWebViewUrl.ts';
 import {
+  buildMobileMetaAppPageLinksScript,
   buildMobileMetaAppResourceScripts,
   createMobileMetaAppPreviewSession,
   extractMobileMetaAppImportMaps,
@@ -179,6 +186,109 @@ test('ZIP MetaApp previews inline portable code and publish binary assets plus t
   } finally {
     session.dispose();
   }
+});
+
+test('multi-page MetaApp previews inject the page-link bridge and resolve sibling files by package path', async () => {
+  const zip = new JSZip();
+  zip.file('index.html', '<html><head><title>Home</title></head><body><a id="read" href="read.html">Read</a></body></html>');
+  zip.file('read.html', '<html><head><title>Read</title></head><body><a id="home" href="index.html">Home</a></body></html>');
+  zip.file('assets/app.js', 'console.log(1);');
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
+  const pinId = `${'c'.repeat(64)}i0`;
+  let entryHtml = '';
+  let readPageHtml = '';
+  const session = createMobileMetaAppPreviewSession(async () => new Response(bytes, {
+    status: 200,
+    headers: { 'content-type': 'application/zip' },
+  }), async (file) => {
+    const url = `https://preview.test/${file.name}`;
+    if (file.name.endsWith('-index.html')) entryHtml = new TextDecoder().decode(file.data);
+    if (file.name.endsWith('-read.html')) readPageHtml = new TextDecoder().decode(file.data);
+    return url;
+  });
+  try {
+    await session.createPreviewSession({ ...previewInput('https://example.com/multi.zip'), pinId });
+    assert.ok(entryHtml.includes('__idbotsMobileMetaAppPageLinksV1'), 'entry page carries the package link bridge');
+    assert.ok(entryHtml.includes('idbots-mobile-package-link-request'), 'entry page asks the host for sibling URLs');
+    assert.ok(entryHtml.includes('"pagePath":"index.html"'));
+    assert.ok(entryHtml.includes('"read.html"'), 'package manifest lists sibling pages');
+    assert.ok(readPageHtml.includes('"pagePath":"read.html"'));
+    const readUrl = session.resolvePublishedFileUrl(pinId, 'read.html');
+    assert.ok(readUrl && readUrl.endsWith('-read.html'));
+    assert.equal(session.resolvePublishedFileUrl(pinId, 'missing.html'), undefined);
+    assert.equal(session.resolvePublishedFileUrl(`${'d'.repeat(64)}i0`, 'read.html'), undefined);
+
+    const found = handleMobilePackageFileRequest(session, {
+      url: `/api/browser/mobile-package-file?pinId=${pinId}&path=read.html`,
+    });
+    assert.equal(found?.status, 200);
+    assert.equal((found?.body as { ok: boolean; data: { url: string } }).data.url, readUrl);
+    const missing = handleMobilePackageFileRequest(session, {
+      url: `/api/browser/mobile-package-file?pinId=${pinId}&path=missing.html`,
+    });
+    assert.equal(missing?.status, 404);
+    assert.equal((missing?.body as { code: string }).code, 'not_found');
+    const wrongMethod = handleMobilePackageFileRequest(session, {
+      url: `/api/browser/mobile-package-file?pinId=${pinId}&path=read.html`,
+      method: 'POST',
+    });
+    assert.equal(wrongMethod?.status, 405);
+    assert.equal(handleMobilePackageFileRequest(session, { url: '/api/browser/runtime' }), null);
+    assert.equal(handleMobilePackageFileRequest(session, { url: '/api/browser/mobile-package-file' })?.status, 404);
+    const script = buildMobileMetaAppPageLinksScript({
+      pinId,
+      pagePath: 'read.html',
+      packagePaths: ['index.html', 'read.html'],
+    });
+    assert.ok(script.includes('__idbotsMobileMetaAppPageLinksV1'));
+    assert.ok(script.includes('idbots-mobile-package-link-request'));
+  } finally {
+    session.dispose();
+  }
+});
+
+test('mobile Browser system Back pops overlays and tab history before leaving to Chat', () => {
+  const calls: string[] = [];
+  const state: NonNullable<MobileBrowserShellWindow['state']> = {
+    tabsPanelOpen: true,
+    menuOpen: true,
+    historyIndex: 2,
+    current: { uri: 'metaapp://example' },
+  };
+  const shell: MobileBrowserShellWindow = {
+    state,
+    closeTabsPanel: () => calls.push('closeTabsPanel'),
+    closeBrowserMenu: () => calls.push('closeBrowserMenu'),
+    closeOwnerPanel: () => calls.push('closeOwnerPanel'),
+    goBack: () => calls.push('goBack'),
+    navigateTo: (uri) => calls.push(`navigateTo:${uri}`),
+  };
+
+  assert.equal(applyMobileBrowserBack(shell), true);
+  assert.deepEqual(calls, ['closeTabsPanel', 'closeBrowserMenu', 'closeOwnerPanel']);
+
+  calls.length = 0;
+  state.tabsPanelOpen = false;
+  state.menuOpen = false;
+  assert.equal(applyMobileBrowserBack(shell), true, 'a tab with history goes back instead of leaving');
+  assert.deepEqual(calls, ['goBack']);
+
+  calls.length = 0;
+  state.historyIndex = 0;
+  assert.equal(applyMobileBrowserBack(shell), true, 'a resource at the history origin exits to the start page');
+  assert.deepEqual(calls, ['navigateTo:']);
+
+  calls.length = 0;
+  state.current = null;
+  assert.equal(applyMobileBrowserBack(shell), false, 'the start page falls through to the app root Back');
+  assert.deepEqual(calls, []);
+
+  assert.equal(resolveMobileBrowserBack({ overlayOpen: false, canGoBack: false, hasResource: true }), 'show-welcome');
+  assert.equal(resolveMobileBrowserBack({ overlayOpen: false, canGoBack: false, hasResource: false }), 'leave-browser');
+  assert.equal(readMobileBrowserBackSnapshot({ state: { status: 'error' } }).hasResource, true);
+  assert.equal(readMobileBrowserBackSnapshot({ state: { status: 'loading' } }).hasResource, true);
+  assert.equal(readMobileBrowserBackSnapshot({ state: { historyIndex: 1 } }).canGoBack, true);
+  assert.equal(readMobileBrowserBackSnapshot({ state: { drawerOpen: true } }).overlayOpen, true);
 });
 
 test('mobile Browser advertises read-only features and rejects trusted NFT actions', async () => {

@@ -8,6 +8,8 @@ import { injectBrowserIframeBridge } from '@/features/botBrowser/browserIframeBr
 import type { BotBrowserOpenUriInput } from '@/features/botBrowser/types';
 import { mobileI18n, t } from '../../i18n';
 import { extractTurnFailureReason } from '../chatProjection';
+import { useNativeBackHandler } from '../hooks/useNativeBackHandler';
+import { applyMobileBrowserBack, type MobileBrowserShellWindow } from './mobileBrowserBack';
 import { createMobileBrowserHost } from './mobileBrowserHost';
 
 export interface MobileBrowserRequest extends BotBrowserOpenUriInput {
@@ -201,6 +203,16 @@ export default function MobileBrowserScreen(props: {
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   }, [clearReadyTimeout, flushRequests, postTheme, postToIframe]);
+
+  // Android system Back pops the Browser's own surface stack first (overlays,
+  // tab history, then the start page); only at the start page does it fall
+  // through to the app root handler that switches to Chat.
+  useNativeBackHandler(() => {
+    if (!readyRef.current) return false;
+    const shell = iframeRef.current?.contentWindow as unknown as MobileBrowserShellWindow | null;
+    if (!shell) return false;
+    return applyMobileBrowserBack(shell);
+  }, props.visible && ready, 10);
 
   useEffect(() => {
     const observer = new MutationObserver(() => {

@@ -258,9 +258,86 @@ export function extractMobileMetaAppImportMaps(
   return { html: withoutMaps, importMap };
 }
 
+export interface MobileMetaAppPageLinkContext {
+  pinId: string;
+  /** Package-relative path of the document this script is injected into. */
+  pagePath: string;
+  /** Every package-relative path published for this MetaApp preview. */
+  packagePaths: readonly string[];
+}
+
+/**
+ * Click-time bridge for links between files of a multi-page MetaApp package.
+ *
+ * Every package file gets its own signed preview URL, so a relative
+ * <a href="read.html"> inside the sandboxed preview frame would resolve
+ * against the entry file's signed URL and 404. The resource map is injected
+ * into all pages after publishing, so the link resolver asks the host (via the
+ * Browser iframe bridge) for the published URL of the package path instead.
+ */
+export function buildMobileMetaAppPageLinksScript(context: MobileMetaAppPageLinkContext): string {
+  const config = inlineJson({
+    pinId: context.pinId,
+    pagePath: context.pagePath,
+    packagePaths: [...context.packagePaths],
+  });
+  return `<script>(function () {
+  if (globalThis.__idbotsMobileMetaAppPageLinksV1) return;
+  globalThis.__idbotsMobileMetaAppPageLinksV1 = true;
+  var config = ${config};
+  var files = new Set(config.packagePaths || []);
+  function resolvePackageLink(raw) {
+    var value = String(raw || '').trim();
+    if (!value || value.charAt(0) === '#' || value.charAt(0) === '/' || value.slice(0, 2) === '//' || /^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
+    try {
+      var hashIndex = value.indexOf('#');
+      var hash = hashIndex === -1 ? '' : value.slice(hashIndex);
+      var beforeHash = hashIndex === -1 ? value : value.slice(0, hashIndex);
+      var queryIndex = beforeHash.indexOf('?');
+      var pathPart = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+      var query = queryIndex === -1 ? '' : beforeHash.slice(queryIndex);
+      var target = new URL(decodeURIComponent(pathPart), 'https://metaapp.local/' + config.pagePath);
+      var path = decodeURIComponent(target.pathname).replace(/^\\/+/, '');
+      if (!path || path.split('/').some(function (part) { return !part || part === '.' || part === '..'; })) return null;
+      if (!files.has(path)) return null;
+      return { path: path, suffix: query + hash };
+    } catch (error) {
+      return null;
+    }
+  }
+  document.addEventListener('click', function (event) {
+    if (event.defaultPrevented) return;
+    var link = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+    if (!link) return;
+    var hit = resolvePackageLink(link.getAttribute('href'));
+    if (!hit) return;
+    event.preventDefault();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    if (event.stopPropagation) event.stopPropagation();
+    var requestId = 'page-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+    var timer = setTimeout(function () { window.removeEventListener('message', onMessage); }, 8000);
+    function onMessage(messageEvent) {
+      var data = messageEvent && messageEvent.data;
+      if (!data || data.type !== 'idbots-mobile-package-link-response' || data.requestId !== requestId) return;
+      window.removeEventListener('message', onMessage);
+      clearTimeout(timer);
+      if (typeof data.url === 'string' && data.url) window.location.href = data.url + hit.suffix;
+    }
+    window.addEventListener('message', onMessage);
+    window.parent.postMessage({
+      type: 'idbots-mobile-package-link-request',
+      requestId: requestId,
+      pinId: config.pinId,
+      path: hit.path
+    }, '*');
+  }, true);
+})();</script>`;
+}
+
 export function buildMobileMetaAppResourceScripts(
   objectUrls: ReadonlyMap<string, string>,
   appImportMap?: { imports: Record<string, string>; scopes: Record<string, Record<string, string>> },
+  pageLinks?: MobileMetaAppPageLinkContext,
 ): string {
   const imports: Record<string, string> = { ...(appImportMap?.imports ?? {}) };
   for (const [path, url] of objectUrls) {
@@ -269,7 +346,8 @@ export function buildMobileMetaAppResourceScripts(
   const importMap: Record<string, unknown> = { imports };
   if (appImportMap && Object.keys(appImportMap.scopes).length > 0) importMap.scopes = appImportMap.scopes;
   return `<script>globalThis.__idbotsMobileMetaAppResourcesV1 = new Map(${inlineJson([...objectUrls])});</script>`
-    + `<script type="importmap">${inlineJson(importMap)}</script>`;
+    + `<script type="importmap">${inlineJson(importMap)}</script>`
+    + (pageLinks && pageLinks.packagePaths.length > 1 ? buildMobileMetaAppPageLinksScript(pageLinks) : '');
 }
 
 function prepareHtml(html: string, resourceScripts = ''): string {
@@ -357,9 +435,12 @@ export function createMobileMetaAppPreviewSession(
   publish: PublishPreview = publishMobilePreviewFile,
 ): {
   createPreviewSession: MetaAppPreviewSessionFactory;
+  /** Published preview URL for a package-relative file of a resolved pin, when known. */
+  resolvePublishedFileUrl: (pinId: string, path: string) => string | undefined;
   dispose: () => void;
 } {
   const previewPromises = new Map<string, Promise<string>>();
+  const publishedFilesByPin = new Map<string, Map<string, string>>();
 
   const buildPreview = async (input: Parameters<MetaAppPreviewSessionFactory>[0]): Promise<string> => {
     let packageResult: Awaited<ReturnType<typeof fetchPackage>> | null = null;
@@ -433,6 +514,7 @@ export function createMobileMetaAppPreviewSession(
     }
 
     const urlByPath = new Map<string, string>();
+    const packagePaths = normalizedEntries.map((item) => item.path);
     let uncompressedBytes = 0;
     await forEachWithConcurrency(normalizedEntries, 4, async (item) => {
       const path = item.path;
@@ -470,7 +552,11 @@ export function createMobileMetaAppPreviewSession(
             pinId: input.pinId,
             fetchImpl,
             publishEntry,
-          }), buildMobileMetaAppResourceScripts(urlByPath, importMaps.importMap));
+          }), buildMobileMetaAppResourceScripts(urlByPath, importMaps.importMap, {
+            pinId: input.pinId,
+            pagePath: path,
+            packagePaths,
+          }));
         } else if (extension === 'js' || extension === 'mjs') {
           rewritten = rewriteMobileMetaAppJavaScript(text, path, urlByPath, entryPath);
         } else if (extension === 'css') {
@@ -483,6 +569,7 @@ export function createMobileMetaAppPreviewSession(
     }
     const localPreviewUrl = urlByPath.get(entryPath);
     if (!localPreviewUrl) throw new Error('MetaApp preview entry could not be created.');
+    publishedFilesByPin.set(input.pinId, new Map(urlByPath));
     return localPreviewUrl;
   };
 
@@ -498,6 +585,12 @@ export function createMobileMetaAppPreviewSession(
 
   return {
     createPreviewSession,
-    dispose: () => previewPromises.clear(),
+    resolvePublishedFileUrl: (pinId: string, path: string): string | undefined => {
+      return publishedFilesByPin.get(pinId)?.get(path);
+    },
+    dispose: () => {
+      previewPromises.clear();
+      publishedFilesByPin.clear();
+    },
   };
 }
