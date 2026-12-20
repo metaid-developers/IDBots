@@ -23,6 +23,7 @@ import {
 } from './twinWorkerDirectoryService';
 import {
   OrchestrationStore,
+  normalizeAcceptanceEvidence,
   StepAcceptanceRefusal,
   type OrchestrationAttempt,
   type OrchestrationStepAcceptance,
@@ -109,12 +110,16 @@ export interface TwinStepAcceptanceInput {
   stepId: string;
   evidence: unknown;
   note?: string | null;
+  /** Explicitly append a fresh review after a delegated card has closed. */
+  recheck?: boolean;
 }
 
 export interface TwinStepAcceptanceResult {
   task: OrchestrationTask;
   step: OrchestrationStep;
-  /** The row just written (the new event, never a replacement). */
+  /** True for a replay. The supplied evidence has not been appended. */
+  alreadyAccepted?: true;
+  /** The newly recorded acceptance or the previous one on replay. */
   acceptance: OrchestrationStepAcceptance;
   /** All acceptance rows for the step, oldest first. */
   acceptances: OrchestrationStepAcceptance[];
@@ -1436,7 +1441,7 @@ export class TwinOrchestrationService {
   }
 
   /**
-   * Twin-only acceptance of a delegated step. Writes ONE append-only row
+   * Twin-only acceptance of a delegated step. A new verdict writes one row
    * carrying { who, when, evidence[], note }: the step row (the Worker's
    * claim) and any earlier acceptance are left untouched — accepting does not
    * flip `acceptedResult.verified` or move the status.
@@ -1460,6 +1465,16 @@ export class TwinOrchestrationService {
     const requestedTaskId = String(input.taskId ?? '').trim();
     if (requestedTaskId && requestedTaskId !== task.id) {
       throw new StepAcceptanceRefusal('ACCEPTANCE_TASK_MISMATCH', `Step ${stepId} belongs to task ${task.id}, not ${requestedTaskId}.`);
+    }
+    // Studio and its supervisor can finish reviewing the same handoff in
+    // either order. A closed delegation cannot receive another attempt.
+    // Replay the verdict without firing a second closure or chapter boundary.
+    if (task.origin === 'twin_delegate' && task.status === 'completed'
+        && step.status === 'completed' && input.recheck !== true) {
+      normalizeAcceptanceEvidence(input.evidence);
+      const acceptances = this.deps.orchestrationStore.listStepAcceptances(step.id);
+      const acceptance = acceptances[acceptances.length - 1];
+      if (acceptance) return { task, step, acceptance, acceptances, alreadyAccepted: true };
     }
     if (task.longtermSubtaskId) {
       const linked = this.deps.longTermTaskStore?.()?.getSubtask(task.longtermSubtaskId);

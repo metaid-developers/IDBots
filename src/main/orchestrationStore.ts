@@ -290,7 +290,7 @@ const ACCEPTANCE_NOTE_MAX = 2000;
  * refuses the whole call rather than being silently dropped — the acceptance
  * row IS the audit trail.
  */
-function normalizeAcceptanceEvidence(raw: unknown): OrchestrationAcceptanceEvidence[] {
+export function normalizeAcceptanceEvidence(raw: unknown): OrchestrationAcceptanceEvidence[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new StepAcceptanceRefusal(
       'ACCEPTANCE_EVIDENCE_REQUIRED',

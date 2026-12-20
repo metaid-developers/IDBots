@@ -74,7 +74,7 @@ async function makeService(runWorkerTurn, overrides = {}) {
   const orchestrationStore = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const bots = makeBots();
   const directory = {
-    getSession: (id) => id === 'twin-session' ? { id, metabotId: 1 } : id === 'worker-session' ? { id, metabotId: 2 } : null,
+    getSession: (id) => (id === 'twin-session' || id === 'supervision') ? { id, metabotId: 1 } : id === 'worker-session' ? { id, metabotId: 2 } : null,
     listMetabots: () => bots,
     getOwnerGlobalMetaId: () => 'owner-global',
   };
@@ -163,6 +163,44 @@ test('the last accepted step of a twin_delegate card auto-completes it with a se
       'SELECT closure_processed_by FROM orchestration_tasks WHERE id = ?', [task.id],
     );
     assert.equal(processed[0]?.values?.[0]?.[0], 'twin');
+  } finally {
+    sqliteStore.close();
+  }
+});
+
+test('DC-48: a second Twin session cannot silently accept an already closed delegation again', async () => {
+  const { sqliteStore, orchestrationStore, service } = await makeService(async (params) => {
+    await params.onSessionCreated('worker-session-2');
+    return 'Handoff: wrote the notification table.';
+  });
+  try {
+    const { task, step } = await delegateCompletingTask(service, 'dc48-notification');
+    await waitFor(() => assert.equal(orchestrationStore.getTask(task.id).status, 'review'));
+    const first = service.acceptStep('supervision', {
+      stepId: step.id, evidence: EVIDENCE, note: 'Checked the five events',
+    });
+    const mark = orchestrationStore.getClosureMark(task.id);
+    const input = {
+      stepId: step.id, taskId: task.id, note: 'Read the original in Studio',
+      evidence: [{ kind: 'file', uri: '/tmp/notifications.md' }],
+    };
+    const replay = service.acceptStep('twin-session', input);
+    assert.equal(first.taskAutoCompleted, true);
+    assert.equal(replay.alreadyAccepted, true);
+    assert.equal(replay.taskAutoCompleted, undefined);
+    assert.deepEqual(replay.acceptance, first.acceptance);
+    assert.deepEqual(replay.acceptances, [first.acceptance]);
+    assert.throws(() => service.acceptStep('twin-session', { ...input, evidence: [] }), /evidence/i);
+    assert.throws(() => service.acceptStep('twin-session', { ...input, taskId: 'other' }), /belongs/);
+    assert.throws(() => service.acceptStep('worker-session', input));
+    assert.deepEqual(orchestrationStore.listStepAcceptances(step.id), [first.acceptance]);
+
+    const extra = service.acceptStep('twin-session', { ...input, recheck: true });
+    assert.equal(extra.alreadyAccepted, undefined);
+    assert.equal(extra.taskAutoCompleted, undefined);
+    assert.deepEqual(extra.acceptances.map(row => row.note), ['Checked the five events', input.note]);
+    assert.deepEqual(orchestrationStore.getClosureMark(task.id), mark);
+    assert.deepEqual(service.acceptStep('supervision', input).acceptance, extra.acceptance);
   } finally {
     sqliteStore.close();
   }
