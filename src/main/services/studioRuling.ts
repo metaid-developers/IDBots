@@ -8,6 +8,7 @@ export function applyStudioRuling(
   db: SqliteDatabase, save: () => void, queue: StudioDecisionQueueStore,
   tasks: LongTermTaskStore, id: string, note: string,
   action?: 'accept' | 'rework' | 'continue' | 'cancel',
+  delivery?: string,
 ) {
   const item = queue.getById(id);
   if (!item) throw new Error('QUEUE_ITEM_NOT_FOUND');
@@ -40,7 +41,7 @@ export function applyStudioRuling(
         if (sub) closeReview = { taskId: task.id, subtaskId: sub.id };
       } else if (intent === 'accept' && sub && (sub.status === 'waiting_owner'
           || (sub.status === 'in_progress' && (item.kind === 'acceptance' || open.length === 1)))) {
-        const result = tasks.acceptSubtask(sub.id, 'owner', note);
+        const result = tasks.acceptSubtask(sub.id, 'owner', note, delivery);
         if (!result.ok) throw new Error(result.error);
         closeReview = { taskId: task.id, subtaskId: sub.id };
       } else if (sub?.status === 'waiting_owner') {

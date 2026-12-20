@@ -683,6 +683,7 @@ export function buildSupervisionPrompt(params: {
     '   - STRICT SCOPE DISCIPLINE: Respect the owner\'s exact stated scope. If the owner asked for research/drafts only ("先不要上链 / 暂不动代码"), enqueue an `acceptance` briefing of the verified drafts — do NOT invent unrequested code-change options that pressure the owner!',
     '   - DO NOT DOUBLE-ENQUEUE: Once you call `studio_decision_enqueue`, do NOT also call `longterm_subtask_wait(kind="owner")` for the same question.',
     `   - First write ONE clean, self-contained visual HTML briefing page into "${reportsDir}/<descriptive-name>.html" (inline CSS, zero external assets, clear status badge at top, verified deliverables/metrics table, options + your recommendation, and next step; whenever images/covers/icons/screenshots are part of the review or A/B choice, embed every candidate image inline as \`<img src="data:image/...;base64,...">\` preview cards with clear labels because \`read_image\` is model-internal only and invisible to the owner; if any on-chain pin was published, show BOTH the publishing Bot account name/MetaID AND the full verbatim \`pin://...i0\` ID).`,
+    '   - For final approval of a consolidated HTML deliverable, set primaryDeliverable: true on exactly that file in evidence, with the explicit longtermTaskId and longtermSubtaskId. Keep reportHtmlPath for the separate briefing. Do not mark drafts, fragments or choices.',
     `   - Then call \`studio_decision_enqueue\` with \`originStudioSessionId: "${originStudioSessionId}"\`, \`reportHtmlPath\` set to that exact absolute HTML path, \`evidence\` populated with EVERY verified deliverable path (especially generated images .png/.jpg/.webp, reports, drafts, and pin:// IDs), and all six decision-brief fields in ${language === 'zh' ? 'Chinese (中文)' : 'English'}.`,
     '</studio_back_office_supervision>',
   ].join('\n');
@@ -691,7 +692,7 @@ export function buildSupervisionPrompt(params: {
 function formatEvidenceForBriefingPrompt(evidence: readonly StudioDecisionEvidence[]): string[] {
   const lines: string[] = [];
   const seen = new Set<string>();
-  for (const ev of evidence) {
+  for (const ev of [...evidence].sort((a, b) => Number(b.primaryDeliverable === true) - Number(a.primaryDeliverable === true))) {
     if (lines.length >= 12) break;
     const uri = String(ev.uri ?? '').trim();
     if (!uri || seen.has(uri)) continue;
@@ -702,7 +703,7 @@ function formatEvidenceForBriefingPrompt(evidence: readonly StudioDecisionEviden
       const previewUri = ev.kind === 'dir' || /\.html?$/i.test(localPath)
         ? previewMetaappUriForPath(localPath)
         : previewFileUriForPath(localPath);
-      lines.push(`- [${ev.kind}] [${label}](${previewUri}) (${localPath})`);
+      lines.push(`- [${ev.kind}]${ev.primaryDeliverable ? ' [Primary deliverable]' : ''} [${label}](${previewUri}) (${localPath})`);
     } else {
       lines.push(`- [${ev.kind}] ${uri}${ev.note ? ` — ${ev.note}` : ''}`);
     }

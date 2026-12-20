@@ -45,7 +45,7 @@ interface Stores {
 
 export function acceptJointDecision(
   { db, save, tasks, jobs, queue }: Stores,
-  { sid, twin, id, label, note }: { sid: string; twin: number; id: string; label: string; note: string },
+  { sid, twin, id, label, note, delivery }: { sid: string; twin: number; id: string; label: string; note: string; delivery?: string },
 ) {
   return writeDecision(db, save, () => {
     const card = queue.getById(id);
@@ -87,7 +87,8 @@ export function acceptJointDecision(
           jobs.recordClosure(job.id, { by: 'owner', conclusion: note, selfProcessed: { by: 'twin', hash: null } });
         }
       }
-      const accepted = tasks.acceptSubtask(member.id, 'owner', note);
+      const accepted = tasks.acceptSubtask(member.id, 'owner', note,
+        member.id === card.longtermSubtaskId ? delivery : undefined);
       if (!accepted.ok) throw new Error(accepted.error);
     }
     const item = queue.resolve(id, note);

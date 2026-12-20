@@ -173,7 +173,7 @@ import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
 import { applyStudioRuling } from './services/studioRuling';
-import { StudioDecisionQueueStore } from './studioDecisionQueueStore';
+import { StudioDecisionQueueStore, reviewStudioDelivery } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
 import { TwinTodoStore } from './twinTodoStore';
@@ -9496,20 +9496,28 @@ const getCoworkRunner = () => {
             if (blocker) return { ok: false, error: blocker };
             input = { ...input, longtermSubtaskId: target.id, progressSummary: reviewSummary(target, input.progressSummary) };
           }
-          let options = input.options;
-          if (options?.some(o => o.acceptSubtaskIds)) {
-            try {
-              options = bindJointOptions(getLongTermTaskStore(), input);
-            } catch (error) {
-              return { ok: false, error: String(error) };
+          let enqueued: ReturnType<StudioDecisionQueueStore['enqueue']>;
+          try {
+            if (input.evidence?.some(e => e.primaryDeliverable === true)) {
+              const task = getLongTermTaskStore().getTask(input.longtermTaskId ?? '');
+              const target = task?.subtasks.find(step => step.id === input.longtermSubtaskId);
+              if (task?.stage !== 'active' || !target || !['in_progress', 'waiting_owner'].includes(target.status)) {
+                return { ok: false, error: 'STUDIO_DELIVERY_TARGET_NOT_FOUND' };
+              }
             }
+            let options = input.options;
+            if (options?.some(o => o.acceptSubtaskIds)) {
+              options = bindJointOptions(getLongTermTaskStore(), input);
+            }
+            enqueued = getStudioDecisionQueueStore().enqueue({
+              ...input,
+              options,
+              twinMetabotId: twin.id,
+              originStudioSessionId: originSid,
+            });
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
-          const enqueued = getStudioDecisionQueueStore().enqueue({
-            ...input,
-            options,
-            twinMetabotId: twin.id,
-            originStudioSessionId: originSid,
-          });
           if (originSid && enqueued.item.longtermTaskId) {
             getStudioChiefOfStaffService().focusTask(originSid, enqueued.item.longtermTaskId);
           }
@@ -9561,16 +9569,24 @@ const getCoworkRunner = () => {
           });
         },
         resolveDecision: (sid, queueItemId, resolutionNote, action) => {
-          const card = getStudioDecisionQueueStore().getById(queueItemId);
-          if (card?.options.some(o => o.acceptSubtaskIds)
-            && classifyStudioDecisionResolutionIntent(card.kind, resolutionNote, action) === 'accept') {
+          const queue = getStudioDecisionQueueStore();
+          const pending = queue.getById(queueItemId);
+          if (pending?.options.some(o => o.acceptSubtaskIds)
+            && classifyStudioDecisionResolutionIntent(pending.kind, resolutionNote, action) === 'accept') {
             return { ok: false, error: 'JOINT_ACCEPTANCE_REQUIRES_EXPLICIT_OPTION' };
+          }
+          let delivery: string | undefined;
+          const marked = pending?.evidence.some(e => e?.primaryDeliverable === true);
+          if (pending && marked) {
+            try { delivery = reviewStudioDelivery(pending, sid, action, getLongTermTaskStore()); } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
           }
           let ruling: ReturnType<typeof applyStudioRuling>;
           try {
             const sqlite = getStore();
             ruling = applyStudioRuling(sqlite.getDatabase(), sqlite.getSaveFunction(),
-              getStudioDecisionQueueStore(), getLongTermTaskStore(), queueItemId, resolutionNote, action);
+              queue, getLongTermTaskStore(), queueItemId, resolutionNote, action, delivery);
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -9649,10 +9665,15 @@ const getCoworkRunner = () => {
             return { ok: false, error: 'OWNER_STUDIO_REQUIRED' };
           }
           try {
+            const queue = getStudioDecisionQueueStore();
+            const card = queue.getById(id);
+            const delivery = card?.evidence.some(e => e?.primaryDeliverable === true)
+              ? reviewStudioDelivery(card, sid, 'accept', getLongTermTaskStore())
+              : undefined;
             const result = acceptJointDecision({
               db: getStore().getDatabase(), save: getStore().getSaveFunction(),
-              queue: getStudioDecisionQueueStore(), tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(),
-            }, { id, label, note, sid, twin });
+              queue, tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(),
+            }, { id, label, note, sid, twin, delivery });
             broadcastLongTermTaskUpdate(result.acceptedTaskIds, 'studio_joint_acceptance');
             return { ok: true, ...result };
           } catch (error) {

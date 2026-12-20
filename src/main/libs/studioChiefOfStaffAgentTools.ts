@@ -135,6 +135,7 @@ const OPTION_SCHEMA = z.object({
 });
 
 const EVIDENCE_SCHEMA = z.object({
+  primaryDeliverable: z.boolean().optional().describe('Mark exactly one verified local HTML file for final owner sign-off. Supply longtermTaskId and longtermSubtaskId. Never mark a decision brief, draft, or fragment.'),
   kind: z.enum(['dir', 'file', 'metaapp', 'pin', 'url', 'other']),
   uri: z.string().min(1),
   note: z.string().optional(),
@@ -296,11 +297,10 @@ export function buildStudioChiefOfStaffAgentTools(params: {
     {
       queueItemId: z.string().min(1),
       action: z.enum(['accept', 'rework', 'continue', 'cancel']).optional().describe(
-        'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone.',
+        'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone. Required for a marked HTML delivery: use accept only for explicit final sign-off.',
       ),
       acceptedOptionLabel: z.string().min(1).optional().describe(
         'Only when the owner explicitly accepts a joint delivery option, pass its exact label here. Never use for revision or a partial approval.',
-      ),
       ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
