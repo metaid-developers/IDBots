@@ -9547,12 +9547,12 @@ const getCoworkRunner = () => {
             limit: options?.limit,
           });
         },
-        resolveDecision: (sid, queueItemId, resolutionNote) => {
+        resolveDecision: (sid, queueItemId, resolutionNote, action) => {
           let ruling: ReturnType<typeof applyStudioRuling>;
           try {
             const sqlite = getStore();
             ruling = applyStudioRuling(sqlite.getDatabase(), sqlite.getSaveFunction(),
-              getStudioDecisionQueueStore(), getLongTermTaskStore(), queueItemId, resolutionNote);
+              getStudioDecisionQueueStore(), getLongTermTaskStore(), queueItemId, resolutionNote, action);
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }

@@ -7,6 +7,7 @@ import { classifyStudioDecisionResolutionIntent } from './studioChiefOfStaffServ
 export function applyStudioRuling(
   db: SqliteDatabase, save: () => void, queue: StudioDecisionQueueStore,
   tasks: LongTermTaskStore, id: string, note: string,
+  action?: 'accept' | 'rework' | 'continue' | 'cancel',
 ) {
   const item = queue.getById(id);
   if (!item) throw new Error('QUEUE_ITEM_NOT_FOUND');
@@ -25,7 +26,7 @@ export function applyStudioRuling(
     if (task && task.stage !== 'done' && task.stage !== 'cancelled') {
       const waiting = task.subtasks.filter(s => s.status === 'waiting_owner');
       const open = task.subtasks.filter(s => s.status !== 'accepted' && s.status !== 'skipped');
-      const intent = classifyStudioDecisionResolutionIntent(item.kind, note);
+      const intent = classifyStudioDecisionResolutionIntent(item.kind, note, action);
       if (!item.longtermSubtaskId && waiting.length > 1 && intent !== 'cancel') {
         throw new Error('AMBIGUOUS_OWNER_DECISION');
       }

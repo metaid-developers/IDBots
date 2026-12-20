@@ -801,9 +801,13 @@ export type StudioDecisionResolutionIntent = 'accept' | 'cancel' | 'reject' | 'u
 export function classifyStudioDecisionResolutionIntent(
   kind: string,
   resolutionNote: string,
+  action?: 'accept' | 'rework' | 'continue' | 'cancel',
 ): StudioDecisionResolutionIntent {
+  if (action === 'continue') return 'unblock';
+  if (action === 'rework') return 'reject';
+  if (action === 'accept' || action === 'cancel') return action;
   const note = String(resolutionNote ?? '').trim();
-  if (/不验收|退回|否掉|重做|重画|修改|打回|暂不通过|先不验收|reject|rework/i.test(note)) {
+  if (/不验收|退回|否掉|重做|重画|修改|打回|暂不通过|先不验收|再交验收|修正后再验收|reject|rework|revise and resubmit/i.test(note)) {
     return 'reject';
   }
   if (/(?:取消|作废|放弃|终止|撤掉)(?:该|此|这个)?(?:任务|事项|单子|卡片)|不再(?:推进|继续|执行)|主人(?:要求|决定|明确|确认)?(?:直接)?(?:取消|放弃|不做了)|cancel(?:led|ed)?\s+(?:this\s+)?task/i.test(note)) {
