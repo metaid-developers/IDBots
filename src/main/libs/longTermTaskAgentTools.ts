@@ -1,3 +1,5 @@
+import type { CoworkMessage } from '../coworkStore';
+import { assessDelivery, inspectionResults, type VerificationCheck } from '../services/twinVerification';
 import { z } from 'zod';
 import type { LongTermTaskStore } from '../longTermTaskStore';
 import { WAIT_UNTIL_STRICT_ISO } from '../longTermTaskStore';
@@ -234,6 +236,7 @@ export interface TaskOriginContextMessage {
 }
 
 export interface LongTermTaskAgentControl {
+  readInspectionMessages?: (sessionId: string) => CoworkMessage[];
   store: () => LongTermTaskStore;
   /** Owner's UI language ('zh' | 'en') — delegation anchors follow it. */
   getAppLanguage?: () => string;
@@ -295,6 +298,29 @@ export function buildLongTermTaskAgentTools(deps: {
       return control.resolveSessionIdentity(mountedSessionId);
     }
     return { actor: 'twin', metabotId: null, isTwin: true, originChannel: null };
+  };
+
+  // Studio can commit the owner's verdict before the Twin calls either
+  // acceptance tool. Retries read that verdict without revising it or
+  // triggering unlocks or completion hooks. Keep both tool response shapes.
+  const terminalAcceptance = (
+    args: { subtaskId?: string; note?: string },
+    target: LongTermSubtask | null,
+    taskToolDetail?: LongTermTaskDetail,
+  ) => {
+    if (target?.status !== 'accepted' || !target.acceptedBy || !target.acceptedAt) return null;
+    const task = taskToolDetail ?? store().getTask(target.taskId);
+    if (task?.stage !== 'done') return null;
+    if (!task.acceptanceDelegate) return textResult('Refused (FORBIDDEN): Acceptance is owner-only.', true);
+    if (Object.entries(args).some(([key, value]) =>
+      value !== undefined && !['subtaskId', 'note', 'ownerApprovedInChat'].includes(key))) {
+      return textResult('Refused (TASK_ALREADY_DONE): Additional acceptance data was not recorded. Do not retry closure.', true);
+    }
+    const receipt = { alreadyAccepted: true, taskStage: 'done', noteRecorded: false };
+    const subtask = toAgentSubtaskView(target);
+    return jsonResult(taskToolDetail
+      ? { ...receipt, subtask, unlockedSubtasks: [] }
+      : { ...receipt, ...subtask });
   };
 
   const resolveOriginAnchors = (explicitSessionId?: string) => {
@@ -455,11 +481,25 @@ export function buildLongTermTaskAgentTools(deps: {
     },
     async (args: { taskId?: string; summary?: string; evidence?: unknown[] }) => {
       try {
+        if (!callerIdentity().isTwin) return textResult('Refused (FORBIDDEN): Twin only.', true);
+        const taskId = String(args.taskId ?? '');
         const result = store().completeTask(
-          String(args.taskId ?? ''),
+          taskId,
           'twin',
           { note: String(args.summary ?? ''), evidence: (args.evidence ?? []) as never[] },
         );
+        if (!result.ok && result.code === 'VALIDATION') {
+          const task = store().getTask(taskId);
+          if (task?.stage === 'done') {
+            if (!task.acceptanceDelegate) return textResult('Refused (FORBIDDEN): Task completion is owner-only.', true);
+            // A goal verdict always carries evidence. Never imply that a
+            // second verdict was persisted by a previous owner decision.
+            return textResult(
+              'Refused (TASK_ALREADY_DONE): Task already completed. The new summary and evidence were not recorded. Do not retry closure.',
+              true,
+            );
+          }
+        }
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         try {
           if (mountedSessionId) control.onTaskCompleted?.(mountedSessionId, result.value.id);
@@ -526,7 +566,7 @@ export function buildLongTermTaskAgentTools(deps: {
 
   const beginSubtask = tool(
     'longterm_subtask_begin',
-    'Start pushing a sub-project (pins it as the board focus). Refused while its dependencies are not yet accepted. Pick the execution channel you and the owner agreed on. IMPORTANT: After calling this tool, you MUST immediately begin the first work step in the same turn or a follow-up message — do not wait for the heartbeat to trigger work. The heartbeat is only a fallback mechanism.',
+    'Start a pending sub-project and pin it as the board focus. Refused while its dependencies are not yet accepted. Pick the execution channel you and the owner agreed on. If already in progress, only a channel change takes effect. Do not repeat work already underway. IMPORTANT: After starting a sub-project, you MUST immediately begin the first work step in the same turn or a follow-up message — do not wait for the heartbeat to trigger work. The heartbeat is only a fallback mechanism.',
     {
       subtaskId: z.string().min(1),
       channel: z.enum(CHANNEL_ENUM).optional(),
@@ -611,13 +651,21 @@ export function buildLongTermTaskAgentTools(deps: {
     },
   );
 
+  const reportHtmlPath = z.string().trim().min(1).optional().describe(
+    'If you delivered a consolidated HTML report, pass its absolute local file path here to pin it above earlier evidence. Use the report you verified for this step, never a draft or a decision page.',
+  );
+
   const acceptSubtask = tool(
     'longterm_subtask_accept',
     'Accept a sub-project as the Twin — ONLY when the task\'s acceptance-delegate switch is on (it defaults to on; the owner can switch it off per task) AND you verified every acceptance criterion against the evidence. Otherwise ask the owner to accept. When the last open sub-project is accepted the whole task completes.',
-    { subtaskId: z.string().min(1), note: z.string().optional() },
-    async (args: { subtaskId?: string; note?: string }) => {
+    { subtaskId: z.string().min(1), note: z.string().optional(), reportHtmlPath },
+    async (args: { subtaskId?: string; note?: string; reportHtmlPath?: string }) => {
       try {
-        const result = store().acceptSubtask(String(args.subtaskId ?? ''), 'twin', args.note ?? '');
+        if (!callerIdentity().isTwin) return textResult('Refused (FORBIDDEN): Twin only.', true);
+        const subtaskId = String(args.subtaskId ?? '');
+        const receipt = terminalAcceptance(args, store().getSubtask(subtaskId));
+        if (receipt) return receipt;
+        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath);
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         try {
           const detailAfter = store().getTask(result.value.taskId);
@@ -969,7 +1017,7 @@ export function buildLongTermTaskAgentTools(deps: {
         const identity = callerIdentity();
         const result = store().recordSubtaskProgress(
           String(args.subtaskId ?? ''),
-          { note: String(args.note ?? '') },
+          { note: String(args.note ?? ''), workerSessionId: mountedSessionId || null },
           identity.actor,
         );
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
@@ -1039,6 +1087,50 @@ export function buildLongTermTaskAgentTools(deps: {
     },
   );
 
+  const taskSubtaskVerify = tool(
+    'task_subtask_verify',
+    'Twin only. After a Worker handoff, run your own authorized checks. Call with subtaskId alone for the current delivery token, numbered criteria and eligible tool result IDs in this session. Then pass the token and one check per criterion. expectedText is a short literal expected in your own tool output, observation is an owner-safe explanation. A missing match or tool error cannot pass. Rework failures privately. This never approves or notifies the owner.',
+    {
+      subtaskId: z.string().min(1),
+      token: z.string().optional(),
+      checks: z.array(z.object({
+        criterion: z.number().int().positive(), resultId: z.string().min(1),
+        expectedText: z.string().trim().min(1).max(300),
+        observation: z.string().trim().min(1).max(400),
+        verdict: z.enum(['pass', 'fail']),
+      })).optional(),
+    },
+    async (args: { subtaskId: string; token?: string; checks?: VerificationCheck[] }) => {
+      try {
+        const identity = callerIdentity();
+        if (!mountedSessionId || !identity.isTwin || !identity.metabotId || !control.readInspectionMessages) {
+          return textResult('Refused (FORBIDDEN): independent Twin session required', true);
+        }
+        const target = store().verificationTarget(args.subtaskId);
+        if (target.sub.submission?.workerSessionId === mountedSessionId
+            || target.sub.submission?.workerMetabotId === identity.metabotId) {
+          return textResult('Refused (INDEPENDENT_TWIN_REQUIRED)', true);
+        }
+        const results = inspectionResults(control.readInspectionMessages(mountedSessionId), target.after);
+        if (!args.checks) {
+          return jsonResult({
+            token: target.token,
+            criteria: target.sub.acceptanceCriteria.map((text, i) => ({ criterion: i + 1, text })),
+            results: results.map(({ output: _output, ...receipt }) => receipt),
+          });
+        }
+        if (args.token !== target.token) return textResult('Refused (STALE_DELIVERY)', true);
+        const report = assessDelivery(target.sub, {
+          sessionId: mountedSessionId, metabotId: identity.metabotId,
+        }, results, args.checks);
+        store().recordTwinVerification(args.subtaskId, target.token, report);
+        return jsonResult({ report, next: report.passed ? 'eligible_for_owner_review' : 'rework' });
+      } catch (error) {
+        return textResult('Verification refused: ' + (error instanceof Error ? error.message : String(error)), true);
+      }
+    },
+  );
+
   const taskSubtaskPropose = tool(
     'task_subtask_propose',
     'Park a completed deliverable, plan, or candidate slate in `waiting_owner` (等你拍板) with verifiable evidence and a clear summary so the owner can inspect the detailed result before final sign-off. REQUIRED when you finish a 1–2 turn plan/deliverable yourself or when presenting the final stage of a task to the owner.',
@@ -1080,9 +1172,10 @@ export function buildLongTermTaskAgentTools(deps: {
     {
       subtaskId: z.string().min(1),
       note: z.string().optional(),
+      reportHtmlPath,
       ownerApprovedInChat: z.boolean().optional().describe('Set true ONLY when closing the final subtask AFTER the owner explicitly approved/accepted the presented deliverable in chat.'),
     },
-    async (args: { subtaskId?: string; note?: string; ownerApprovedInChat?: boolean }) => {
+    async (args: { subtaskId?: string; note?: string; reportHtmlPath?: string; ownerApprovedInChat?: boolean }) => {
       try {
         const identity = callerIdentity();
         if (!identity.isTwin) {
@@ -1102,7 +1195,9 @@ export function buildLongTermTaskAgentTools(deps: {
             true,
           );
         }
-        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '');
+        const receipt = terminalAcceptance(args, target, detailBefore);
+        if (receipt) return receipt;
+        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath);
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         const detailAfter = store().getTask(target.taskId);
         const acceptedIds = new Set(
@@ -1156,6 +1251,7 @@ export function buildLongTermTaskAgentTools(deps: {
     taskCreate,
     taskSubtaskProgress,
     taskSubtaskSubmit,
+    taskSubtaskVerify,
     taskSubtaskPropose,
     taskSubtaskAccept,
     createTask,

@@ -1,3 +1,5 @@
+import { auditStudioClosure } from './services/studioClosureAudit';
+import { bindJointOptions, acceptJointDecision } from './services/studioJointAcceptance';
 import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, powerMonitor, Notification, screen } from 'electron';
 import type { FileFilter, MessageBoxOptions, OpenDialogOptions, Session, WebContents } from 'electron';
 import path from 'path';
@@ -171,9 +173,11 @@ import { ScheduledTaskStore, DEFAULT_AGENT_MAX_FIRES, SCHEDULED_TASK_SESSION_MOD
 import { dshPluginsDirFor, resolveDshPluginEntries } from './libs/dshPluginManager';
 import { GroupTaskStore, setGroupTaskStoreStatusBroadcaster, type GroupTaskStatus } from './groupTaskStore';
 import { OpenTeamMembershipStore } from './openTeamMembershipStore';
+import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
-import { StudioDecisionQueueStore } from './studioDecisionQueueStore';
+import { applyStudioRuling } from './services/studioRuling';
+import { StudioDecisionQueueStore, reviewStudioDelivery } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
 import { TwinTodoStore } from './twinTodoStore';
@@ -8818,29 +8822,8 @@ const getCoworkRunner = () => {
         try {
           const cos = getStudioChiefOfStaffService();
           if (cos.isStudioOwnerSession(sessionId)) {
-            const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
-            if (twin) {
-              for (const openItem of getStudioDecisionQueueStore().listOpen(twin.id)) {
-                if (openItem.status !== 'presenting') continue;
-                const belongsToSession = openItem.presentedSessionId === sessionId
-                  || (openItem.originStudioSessionId === sessionId && openItem.presentedAt != null);
-                if (belongsToSession) {
-                  getStudioDecisionQueueStore().resolve(
-                    openItem.id,
-                    'auto-resolved: owner issued revision or follow-up delegation in Studio',
-                  );
-                }
-              }
-            }
-            const focusedId = cos.getFocusedTaskId(sessionId);
-            if (focusedId) {
-              const ltDetail = getLongTermTaskStore().getTask(focusedId);
-              for (const sub of ltDetail?.subtasks ?? []) {
-                if (sub.status === 'waiting_owner') {
-                  getLongTermTaskStore().unblockSubtask(sub.id, 'system', 'owner issued follow-up delegation in Studio');
-                }
-              }
-            }
+            // Dispatch (including an idempotent replay) carries no owner ruling.
+            // Only the explicit decision path knows which question was answered.
             broadcastLongTermTaskUpdate([], 'studio_delegation_dispatched');
           } else if (cos.getOriginStudioSessionForSupervision(sessionId)) {
             broadcastLongTermTaskUpdate([], 'studio_supervision_redelegated');
@@ -8848,7 +8831,7 @@ const getCoworkRunner = () => {
             broadcastLongTermTaskUpdate([res.task.longtermTaskId], 'delegation_dispatched');
           }
         } catch {
-          // Best-effort Studio queue/status convergence.
+          // Best-effort Studio status broadcast.
         }
         return res;
       },
@@ -9447,6 +9430,7 @@ const getCoworkRunner = () => {
       // Long-term task board (redesign): the Twin's create/drive/accept tools.
       // The store handle is injected so the agent layer holds no db handle.
       longTermTaskTools: {
+        readInspectionMessages: sid => getCoworkStore().getSessionMessagesPage(sid, { limit: 120 }).messages,
         store: () => getLongTermTaskStore(),
         getAppLanguage: () => getPersistedAppLanguage(),
         // Whole-task completion closes the owning conversation's chapter at
@@ -9510,11 +9494,38 @@ const getCoworkRunner = () => {
           if (!twin) return { ok: false, error: 'TWIN_NOT_FOUND' };
           const originSid = input.originStudioSessionId
             ?? (getStudioChiefOfStaffService().isStudioOwnerSession(sid) ? sid : getStudioChiefOfStaffService().resolveActiveStudioSessionId(twin.id));
-          const enqueued = getStudioDecisionQueueStore().enqueue({
-            ...input,
-            twinMetabotId: twin.id,
-            originStudioSessionId: originSid,
-          });
+          // Validate before enqueue: the queue can raise a desktop notification immediately.
+          if (input.kind === 'acceptance' && input.longtermTaskId) {
+            const task = getLongTermTaskStore().getTask(input.longtermTaskId);
+            const targetId = input.longtermSubtaskId || task?.currentSubtaskId;
+            const target = task?.subtasks.find(sub => sub.id === targetId);
+            if (!target) return { ok: false, error: 'ACCEPTANCE_TARGET_NOT_FOUND' };
+            const blocker = reviewBlocker(target);
+            if (blocker) return { ok: false, error: blocker };
+            input = { ...input, longtermSubtaskId: target.id, progressSummary: reviewSummary(target, input.progressSummary) };
+          }
+          let enqueued: ReturnType<StudioDecisionQueueStore['enqueue']>;
+          try {
+            if (input.evidence?.some(e => e.primaryDeliverable === true)) {
+              const task = getLongTermTaskStore().getTask(input.longtermTaskId ?? '');
+              const target = task?.subtasks.find(step => step.id === input.longtermSubtaskId);
+              if (task?.stage !== 'active' || !target || !['in_progress', 'waiting_owner'].includes(target.status)) {
+                return { ok: false, error: 'STUDIO_DELIVERY_TARGET_NOT_FOUND' };
+              }
+            }
+            let options = input.options;
+            if (options?.some(o => o.acceptSubtaskIds)) {
+              options = bindJointOptions(getLongTermTaskStore(), input);
+            }
+            enqueued = getStudioDecisionQueueStore().enqueue({
+              ...input,
+              options,
+              twinMetabotId: twin.id,
+              originStudioSessionId: originSid,
+            });
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
           if (originSid && enqueued.item.longtermTaskId) {
             getStudioChiefOfStaffService().focusTask(originSid, enqueued.item.longtermTaskId);
           }
@@ -9553,6 +9564,7 @@ const getCoworkRunner = () => {
           }
           return { ok: true, ...enqueued };
         },
+        auditClosure: (taskId) => auditStudioClosure(getStore().getDatabase(), taskId),
         listOpenDecisions: () => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
           if (!twin) return [];
@@ -9564,9 +9576,39 @@ const getCoworkRunner = () => {
             limit: options?.limit,
           });
         },
-        resolveDecision: (sid, queueItemId, resolutionNote) => {
-          const resolved = getStudioDecisionQueueStore().resolve(queueItemId, resolutionNote);
-          if (!resolved) return { ok: false, error: 'QUEUE_ITEM_NOT_FOUND' };
+        resolveDecision: (sid, queueItemId, resolutionNote, action) => {
+          const queue = getStudioDecisionQueueStore();
+          const pending = queue.getById(queueItemId);
+          if (pending?.options.some(o => o.acceptSubtaskIds)
+            && classifyStudioDecisionResolutionIntent(pending.kind, resolutionNote, action) === 'accept') {
+            return { ok: false, error: 'JOINT_ACCEPTANCE_REQUIRES_EXPLICIT_OPTION' };
+          }
+          let delivery: string | undefined;
+          const marked = pending?.evidence.some(e => e?.primaryDeliverable === true);
+          if (pending && marked && pending.status !== 'resolved' && pending.status !== 'cancelled') {
+            try { delivery = reviewStudioDelivery(pending, sid, action, getLongTermTaskStore()); } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
+          }
+          let ruling: ReturnType<typeof applyStudioRuling>;
+          try {
+            const sqlite = getStore();
+            ruling = applyStudioRuling(sqlite.getDatabase(), sqlite.getSaveFunction(),
+              queue, getLongTermTaskStore(), queueItemId, resolutionNote, action, delivery);
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+          const resolved = ruling.item;
+          if (ruling.replay) return { ok: true, item: resolved };
+          if (ruling.closeReview) {
+            try {
+              getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
+                ruling.closeReview.taskId, ruling.closeReview.subtaskId, 'owner',
+              );
+            } catch (error) {
+              console.warn('[Studio] Could not close linked reviews after ruling', error);
+            }
+          }
           if (resolved.longtermTaskId) {
             const rootParent = getLongTermTaskStore().resolveRootParentTaskId(resolved.longtermTaskId);
             if (rootParent) {
@@ -9576,12 +9618,6 @@ const getCoworkRunner = () => {
               }
             }
           }
-          getStudioDecisionQueueStore().cancelSiblingQueuedForTask(
-            resolved.twinMetabotId,
-            resolved.longtermTaskId,
-            resolved.id,
-            `superseded by resolution of ${resolved.id}`,
-          );
           let linkedTask: {
             id: string;
             title: string;
@@ -9594,54 +9630,6 @@ const getCoworkRunner = () => {
           try {
             if (resolved.longtermTaskId) {
               const ltStore = getLongTermTaskStore();
-              const ltDetailBefore = ltStore.getTask(resolved.longtermTaskId);
-              if (ltDetailBefore) {
-                const waitingSubs = ltDetailBefore.subtasks.filter((s) => s.status === 'waiting_owner');
-                const targetSubId = resolved.longtermSubtaskId
-                  || ltDetailBefore.currentSubtaskId
-                  || (waitingSubs.length === 1 ? waitingSubs[0].id : null);
-                const ltSub = targetSubId
-                  ? ltDetailBefore.subtasks.find((s) => s.id === targetSubId) ?? null
-                  : null;
-                const noteText = String(resolutionNote ?? '').trim();
-                const openSubsBefore = ltDetailBefore.subtasks.filter(
-                  (s) => s.status !== 'accepted' && s.status !== 'skipped',
-                );
-                const intent = classifyStudioDecisionResolutionIntent(resolved.kind, noteText);
-                if (intent === 'cancel') {
-                  ltStore.cancelTask(ltDetailBefore.id, 'owner', noteText || 'cancelled via Studio ruling');
-                  if (ltSub) {
-                    getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
-                      ltDetailBefore.id,
-                      ltSub.id,
-                      'owner',
-                    );
-                  }
-                } else if (ltSub?.status === 'waiting_owner') {
-                  if (intent === 'accept') {
-                    ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
-                    getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
-                      ltDetailBefore.id,
-                      ltSub.id,
-                      'owner',
-                    );
-                  } else {
-                    ltStore.unblockSubtask(ltSub.id, 'owner', noteText || 'ruling received in Studio');
-                  }
-                } else if (
-                  ltSub?.status === 'in_progress'
-                  && intent === 'accept'
-                  && (resolved.kind === 'acceptance' || openSubsBefore.length === 1)
-                ) {
-                  ltStore.acceptSubtask(ltSub.id, 'owner', noteText || 'accepted via Studio ruling');
-                  getTwinOrchestrationService().closeLinkedReviewDelegationsForSubtask(
-                    ltDetailBefore.id,
-                    ltSub.id,
-                    'owner',
-                  );
-                }
-              }
-
               const ltDetailAfter = ltStore.getTask(resolved.longtermTaskId);
               if (ltDetailAfter) {
                 if (ltDetailAfter.stage === 'done' && sid) {
@@ -9678,6 +9666,27 @@ const getCoworkRunner = () => {
             'studio_decision_resolved',
           );
           return { ok: true, item: resolved, ...(linkedTask ? { linkedTask } : {}) };
+        },
+        acceptJointDecision: (sid, id, label, note) => {
+          const twin = getCoworkStore().getMetabotIdForSession(sid);
+          if (!twin || !getStudioChiefOfStaffService().isStudioOwnerSession(sid)) {
+            return { ok: false, error: 'OWNER_STUDIO_REQUIRED' };
+          }
+          try {
+            const queue = getStudioDecisionQueueStore();
+            const card = queue.getById(id);
+            const delivery = card?.evidence.some(e => e?.primaryDeliverable === true)
+              ? reviewStudioDelivery(card, sid, 'accept', getLongTermTaskStore())
+              : undefined;
+            const result = acceptJointDecision({
+              db: getStore().getDatabase(), save: getStore().getSaveFunction(),
+              queue, tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(),
+            }, { id, label, note, sid, twin, delivery });
+            broadcastLongTermTaskUpdate(result.acceptedTaskIds, 'studio_joint_acceptance');
+            return { ok: true, ...result };
+          } catch (error) {
+            return { ok: false, error: String(error) };
+          }
         },
         deferDecision: (_sid, queueItemId) => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
@@ -13256,7 +13265,7 @@ const getLongTermTaskStore = () => {
               kind: change.reason === 'proposed' ? 'acceptance' : 'decision',
               title,
               backgroundSummary: detail.goal,
-              progressSummary: `已完成核验子项 ${detail.progress.accepted} / ${detail.progress.total}`,
+              progressSummary: reviewSummary(subtask, `已完成核验子项 ${detail.progress.accepted} / ${detail.progress.total}`),
               question: note,
               recommendation: '',
               nextStep: '按你的拍板结论立即执行或归档结项',
@@ -13588,6 +13597,11 @@ const getMetaTaskWatchService = () => {
 let longTermTaskUpdateSeq = 0;
 /** Long-term board refresh push; the seq is a process-local monotonic counter. */
 const broadcastLongTermTaskUpdate = (taskIds: string[], reason: string): void => {
+  try {
+    twinTodoStore?.reconcileTaskCompletions();
+  } catch (error) {
+    console.warn('[TwinTodo] Task reconciliation failed', error);
+  }
   longTermTaskUpdateSeq += 1;
   const payload = { seq: longTermTaskUpdateSeq, taskIds, reason };
   broadcastToRenderers('longtermTask:update', payload);
@@ -20906,6 +20920,15 @@ if (!gotTheLock) {
         success: false,
         error: error instanceof Error ? error.message : 'Failed to read Studio status',
       };
+    }
+  });
+
+  registerIpcHandler('longtermTask:deliveryHistory', async (_event, input: { subtaskId: string; before: number }) => {
+    try {
+      if (!input || typeof input.subtaskId !== 'string' || !input.subtaskId.trim()) return { success: false };
+      return { success: true, ...getLongTermTaskStore().deliveryHistory(input.subtaskId, input.before) };
+    } catch {
+      return { success: false };
     }
   });
 

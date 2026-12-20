@@ -2107,6 +2107,9 @@ interface IElectronAPI {
    * Main-process implementation: src/main/longTermTaskStore.ts.
    */
   longtermTask: {
+    deliveryHistory: (input: { subtaskId: string; before: number }) => Promise<
+      { success: true; revisions: import('./longTermTask').TaskWorkerSubmission[]; hasMore: boolean } | { success: false }
+    >;
     eventPage: (input: { taskId: string; beforeId?: number }) => Promise<
       { success: true; events: import('./longTermTask').LongTermEvent[]; hasMore: boolean } | { success: false }
     >;

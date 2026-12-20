@@ -78,15 +78,20 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     input: Omit<EnqueueStudioDecisionInput, 'twinMetabotId'>,
   ): { ok: true; item: StudioDecisionQueueItem; reused: boolean } | { ok: false; error: string };
+  auditClosure?(taskId: string): import('../services/studioClosureAudit').ClosureAudit;
   listOpenDecisions(sessionId: string): StudioDecisionQueueItem[];
   listInbox?(
     sessionId: string,
     options?: { limit?: number },
   ): StudioUnifiedInboxToolSnapshot;
+  acceptJointDecision?(
+    sid: string, id: string, label: string, note: string,
+  ): { ok: true; item: StudioDecisionQueueItem; acceptedTaskIds: string[] } | { ok: false; error: string };
   resolveDecision(
     sessionId: string,
     queueItemId: string,
     resolutionNote: string,
+    action?: 'accept' | 'rework' | 'continue' | 'cancel',
   ): { ok: true; item: StudioDecisionQueueItem; linkedTask?: StudioResolvedLinkedTaskSummary | null } | { ok: false; error: string };
   deferDecision(
     sessionId: string,
@@ -124,9 +129,13 @@ const OPTION_SCHEMA = z.object({
   label: z.string().min(1),
   description: z.string().optional(),
   recommended: z.boolean().optional(),
+  acceptSubtaskIds: z.array(z.string().min(1)).min(2).max(12).optional().describe(
+    'For a single owner sign-off covering multiple reviewed deliveries, list every covered managed subtask ID including the primary one on the acceptance option only. Name each deliverable in the option label. Never include unrelated or unfinished work.',
+  ),
 });
 
 const EVIDENCE_SCHEMA = z.object({
+  primaryDeliverable: z.boolean().optional().describe('Mark exactly one verified local HTML file for final owner sign-off. Supply longtermTaskId and longtermSubtaskId. Never mark a decision brief, draft, or fragment.'),
   kind: z.enum(['dir', 'file', 'metaapp', 'pin', 'url', 'other']),
   uri: z.string().min(1),
   note: z.string().optional(),
@@ -221,6 +230,8 @@ export function buildStudioChiefOfStaffAgentTools(params: {
           kind: item.kind,
           title: item.title,
           question: item.question,
+          jointOptions: item.options?.filter(o => o.acceptSubtaskIds)
+            .map(({ label, acceptSubtaskIds }) => ({ label, acceptSubtaskIds })),
           recommendation: item.recommendation,
           longtermTaskId: item.longtermTaskId,
           orchestrationTaskId: item.orchestrationTaskId,
@@ -282,19 +293,40 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const resolveTool = tool(
     'studio_decision_resolve',
-    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
+    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. For a revision, resolve the specific answered item before dispatching follow-up work. Dispatch alone leaves pending decisions open. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Check closureAudit before reporting the whole task complete. If blocked or unknown, distinguish this ruling from outstanding work. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
     {
       queueItemId: z.string().min(1),
+      action: z.enum(['accept', 'rework', 'continue', 'cancel']).optional().describe(
+        'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone. Required for a marked HTML delivery: use accept only for explicit final sign-off.',
+      ),
+      acceptedOptionLabel: z.string().min(1).optional().describe(
+        'Only when the owner explicitly accepts a joint delivery option, pass its exact label here. Never use for revision or a partial approval.',
+      ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
     async (args) => {
-      const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote);
+      if (args.acceptedOptionLabel) {
+        if (args.action && args.action !== 'accept') return textResult('JOINT_ACCEPTANCE_REQUIRES_ACCEPT_ACTION', true);
+        const joint = control.acceptJointDecision?.(sessionId, args.queueItemId, args.acceptedOptionLabel, args.resolutionNote);
+        if (!joint) return textResult('Joint acceptance unavailable', true);
+        if ('error' in joint) return textResult(joint.error, true);
+        return textResult(JSON.stringify({
+          ok: true, id: joint.item.id, status: joint.item.status, acceptedTaskIds: joint.acceptedTaskIds,
+          ...(joint.item.longtermTaskId && control.auditClosure
+            ? { closureAudit: control.auditClosure(joint.item.longtermTaskId) }
+            : {}),
+        }));
+      }
+      const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote, args.action);
       if ('error' in res) return textResult(`studio_decision_resolve refused: ${res.error}`, true);
       return textResult(JSON.stringify({
         ok: true,
         id: res.item.id,
         status: res.item.status,
         resolutionNote: res.item.resolutionNote,
+        ...(res.item.longtermTaskId && control.auditClosure
+          ? { closureAudit: control.auditClosure(res.item.longtermTaskId) }
+          : {}),
         ...(res.linkedTask ? { linkedTask: res.linkedTask } : {}),
       }));
     },

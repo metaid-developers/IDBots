@@ -1,3 +1,4 @@
+import { decisionAwareSave } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 
@@ -289,7 +290,7 @@ const ACCEPTANCE_NOTE_MAX = 2000;
  * refuses the whole call rather than being silently dropped — the acceptance
  * row IS the audit trail.
  */
-function normalizeAcceptanceEvidence(raw: unknown): OrchestrationAcceptanceEvidence[] {
+export function normalizeAcceptanceEvidence(raw: unknown): OrchestrationAcceptanceEvidence[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new StepAcceptanceRefusal(
       'ACCEPTANCE_EVIDENCE_REQUIRED',
@@ -403,7 +404,7 @@ export class OrchestrationStore {
 
   constructor(db: Database, saveDb: () => void) {
     this.db = db;
-    this.saveDb = saveDb;
+    this.saveDb = decisionAwareSave(db, saveDb);
     this.ensureTables();
   }
 
@@ -479,6 +480,8 @@ export class OrchestrationStore {
         finished_at TEXT,
         FOREIGN KEY(step_id) REFERENCES orchestration_steps(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS idx_orchestration_attempts_worker_session
+        ON orchestration_attempts(worker_session_id);
       CREATE INDEX IF NOT EXISTS idx_orchestration_attempts_step_status
         ON orchestration_attempts(step_id, status, queued_at DESC);
       CREATE TABLE IF NOT EXISTS orchestration_notifications (
@@ -567,6 +570,17 @@ export class OrchestrationStore {
       `SELECT * FROM orchestration_tasks WHERE longterm_task_id = ? AND longterm_subtask_id = ? ORDER BY created_at ASC, id ASC`,
       [taskId, subtaskId],
     ).map(taskFromRow);
+  }
+
+  listLiveAttemptsForLongTermSubtask(taskId: string, subtaskId: string): OrchestrationAttempt[] {
+    return this.getAll<Row>(
+      `SELECT a.* FROM orchestration_attempts a
+       JOIN orchestration_steps s ON s.id = a.step_id
+       JOIN orchestration_tasks t ON t.id = s.task_id
+       WHERE t.longterm_task_id = ? AND t.longterm_subtask_id = ?
+         AND a.status IN ('queued', 'running', 'timed_out')`,
+      [taskId, subtaskId],
+    ).map(attemptFromRow);
   }
 
   getTaskBySourceSessionId(sourceSessionId: string): OrchestrationTask | null {

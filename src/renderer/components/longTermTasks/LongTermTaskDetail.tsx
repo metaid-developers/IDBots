@@ -27,7 +27,9 @@ import {
 import { formatRelativeTime } from './LongTermTaskCard';
 import { visibleTaskEvents } from '../../utils/taskEventHistory';
 import { taskHtmlOpenHandler } from './taskHtmlPreview';
+import TwinReview from './TwinReview';
 import CopyIdChip from './CopyIdChip';
+import DeliveryHistory from './DeliveryHistory';
 import LocalFileLink from '../ui/LocalFileLink';
 import NftAvatarFrame from '../metabots/NftAvatarFrame';
 import {
@@ -700,7 +702,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     <div className="rounded-[8px] border border-emerald-500/30 bg-emerald-50/50 p-3.5 dark:border-emerald-500/25 dark:bg-emerald-500/[0.06]">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                          {i18nService.t('longTermTask.detail.submissionTitle')}
+                          {i18nService.t('longTermTask.detail.submissionTitle')} · v{selectedSubtask.submission.revision ?? 1}
                           {' · '}
                           {resolveParticipant(detail.participants, selectedSubtask.submission.workerMetabotId)?.name
                             ?? `Bot #${selectedSubtask.submission.workerMetabotId}`}
@@ -749,6 +751,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                           ))}
                         </div>
                       )}
+                      {(selectedSubtask.submission.revision ?? 1) > 1 && (
+                        <DeliveryHistory key={`${selectedSubtask.id}-${selectedSubtask.submission.revision}`}
+                          subtaskId={selectedSubtask.id} current={selectedSubtask.submission} />
+                      )}
                       {selectedSubtask.submission.blockers.length > 0 && (
                         <div className="mt-2.5 space-y-1">
                           <div className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
@@ -762,6 +768,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {selectedSubtask.submission && selectedSubtask.acceptanceCriteria.length > 0 && (
+                    <TwinReview submission={selectedSubtask.submission} />
                   )}
 
                   {/* Acceptance Criteria Checklist */}

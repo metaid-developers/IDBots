@@ -18,6 +18,7 @@ export interface TwinTodoItem {
 }
 
 export interface AddTwinTodoInput {
+  completeWithTask?: boolean;
   metabotId: number;
   title: string;
   taskId?: string | null;
@@ -104,6 +105,39 @@ export class TwinTodoStore {
       CREATE INDEX IF NOT EXISTS idx_metabot_todos_bot_task
         ON metabot_todos(metabot_id, task_id, status);
     `);
+    // Existing task links are context, not permission to drop a reminder.
+    this.db.run(`CREATE TABLE IF NOT EXISTS metabot_todo_task_completion (
+      todo_id TEXT PRIMARY KEY REFERENCES metabot_todos(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL
+    )`);
+    this.db.run(`CREATE TRIGGER IF NOT EXISTS clear_todo_completion_link
+      AFTER UPDATE OF task_id, status ON metabot_todos
+      WHEN NEW.task_id IS NOT OLD.task_id OR NEW.status != 'pending'
+      BEGIN DELETE FROM metabot_todo_task_completion WHERE todo_id = NEW.id; END`);
+  }
+
+  // Also called on prompt hydration so a missed broadcast or restart is recoverable.
+  reconcileTaskCompletions(atIso: string = nowIso()): void {
+    if (!this.queryAll('SELECT 1 FROM metabot_todo_task_completion LIMIT 1').length) return;
+    const ready = this.queryAll(`
+      WITH RECURSIVE family(root, id, stage) AS (
+        SELECT DISTINCT t.id, t.id, t.stage FROM long_term_tasks t
+          JOIN metabot_todo_task_completion c ON c.task_id = t.id WHERE t.stage = 'done'
+        UNION SELECT f.root, t.id, t.stage FROM family f JOIN long_term_tasks t ON t.parent_task_id = f.id
+      )
+      SELECT m.id, m.metabot_id FROM metabot_todos m
+        JOIN metabot_todo_task_completion c ON c.todo_id = m.id AND c.task_id = m.task_id
+        WHERE m.status = 'pending' AND c.task_id IN (
+          SELECT root FROM family GROUP BY root HAVING MIN(stage IN ('done','cancelled')) = 1
+        )
+    `);
+    if (!ready.length) return;
+    for (const row of ready) {
+      this.db.run("UPDATE metabot_todos SET status='done', updated_at=?, completed_at=? WHERE id=? AND status='pending'",
+        [atIso, atIso, row.id]);
+    }
+    for (const bot of new Set(ready.map(row => Number(row.metabot_id)))) this.pruneExcessDone(bot);
+    this.saveDb();
   }
 
   private queryAll(sql: string, params: unknown[] = []): Record<string, unknown>[] {
@@ -153,6 +187,7 @@ export class TwinTodoStore {
   }
 
   list(options: ListTwinTodosOptions): TwinTodoItem[] {
+    this.reconcileTaskCompletions();
     const clauses: string[] = ['metabot_id = ?'];
     const params: unknown[] = [options.metabotId];
     if (!options.includeDone) {
@@ -196,10 +231,18 @@ export class TwinTodoStore {
     const projectKey = cleanNullable(input.projectKey, MAX_KEY_CHARS);
     const note = cleanNullable(input.note, MAX_NOTE_CHARS);
 
+    if (input.completeWithTask && (!taskId || !this.queryAll(
+      "SELECT 1 FROM long_term_tasks WHERE id=? AND stage IN ('active','defining','paused')", [taskId],
+    ).length)) throw new Error('TODO_OPEN_MANAGED_TASK_REQUIRED');
+
     // Deduplicate against an existing open pending todo with the same normalized title.
     const normalizedLower = title.toLowerCase();
     const existingPending = this.list({ metabotId: input.metabotId, includeDone: false, limit: 100 })
-      .find((entry) => entry.title.toLowerCase() === normalizedLower);
+      .find((entry) => entry.title.toLowerCase() === normalizedLower
+        && entry.taskId === taskId
+        && Boolean(input.completeWithTask) === Boolean(this.queryAll(
+          'SELECT 1 FROM metabot_todo_task_completion WHERE todo_id=?', [entry.id],
+        ).length));
     if (existingPending) {
       const updated = this.update(
         input.metabotId,
@@ -223,6 +266,9 @@ export class TwinTodoStore {
       ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, NULL)`,
       [id, input.metabotId, title, taskId, sessionId, projectKey, note, atIso, atIso],
     );
+    if (input.completeWithTask) {
+      this.db.run('INSERT INTO metabot_todo_task_completion(todo_id,task_id) VALUES (?,?)', [id, taskId]);
+    }
     this.saveDb();
     return { item: this.getById(id)!, reused: false };
   }

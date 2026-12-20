@@ -221,7 +221,13 @@ export function startMockServer(port = 48787) {
       const cuaFgCall = /CALL_CUA_FG:([A-Za-z0-9_]+)/.exec(lastUserText)
       const finalizationCandidate = lastUserText.includes('CALL_FINALIZATION')
       const finalizingReply = lastUserText.includes('The execution phase has stopped')
+      // DC-48 reproduces a front-office dispatch followed by a one-hour
+      // native inbox wait. A later turn probes the native timeout validator.
+      const studioDispatch = lastUserText.includes('DC48_DISPATCH')
+      const afterDispatch = studioDispatch && msgs.slice(lastUserIdx).filter((m) => m.role === 'tool').length === 1
       const toolCallFor = isChildRequest ? null
+        : afterDispatch || lastUserText.includes('DC48_NATIVE_WAIT') ? 'wait_agent'
+        : studioDispatch ? 'local_worker_delegate'
         : cuaFgCall ? `cua_driver_native__${cuaFgCall[1]}`
         : finalizationCandidate ? 'owner_update'
         : lastUserText.includes('CALL_BIG_TOOL') ? 'big_output_tool'
@@ -287,13 +293,15 @@ export function startMockServer(port = 48787) {
       // turn terminates.
       const loopRepeating = lastUserText.includes('LOOP_GREP')
         && (parsed.messages ?? []).filter((m) => m?.role === 'tool').length < 4
-      if (toolCallFor !== null && (!alreadyHasToolResult || loopRepeating)) {
+      if (toolCallFor !== null && (!alreadyHasToolResult || loopRepeating || afterDispatch)) {
         const writeMatch = /RUN_BASH_WRITE:([A-Za-z0-9_-]+)/.exec(lastUserText)
         // FOLLOWUP_AGENT:<childId> — the parent sends a follow-up to an
         // existing (possibly dematerialized) continuable child; drives the
         // cold-resume path (subagent-cold-resume test).
         const followupMatch = /FOLLOWUP_AGENT:([A-Za-z0-9_/-]+)/.exec(lastUserText)
         const args = JSON.stringify(toolCallFor === 'dangerous_tool' ? { payload: 5 } : toolCallFor === 'wallet_token_card' ? { token: 'METAID', mode: 'simple' } : toolCallFor === 'owner_update' ? { message: 'Owner milestone from runtime', kind: 'milestone' } : toolCallFor === 'host_echo_tool' ? { message: 'ping the host' } : toolCallFor === 'mcp__playwright-mcp__browser_navigate' ? { url: 'data:text/html,<h1>BROWSER_SMOKE_OK</h1>' } : toolCallFor === 'mcp__playwright-mcp__browser_network_requests' ? {} : cuaFgCall ? { delivery_mode: 'foreground' } : toolCallFor?.startsWith('cua_driver_native__') ? {} : toolCallFor === 'mcp__echo__echo' ? { note: 'hello mcp' }
+          : toolCallFor === 'local_worker_delegate' ? { workerMetabotId: 2, objective: 'Prepare findings for the final briefing', acceptanceCriteria: ['Report contains findings'] }
+          : toolCallFor === 'wait_agent' ? { timeout_ms: afterDispatch ? 3600000 : 1 }
           : toolCallFor === 'send_message' ? { agent: followupMatch?.[1] ?? 'unknown-agent', message: 'FOLLOWUP_PING please answer this' }
           : toolCallFor === 'ask_user_question' ? (() => {
             const timedMatch = /CALL_ASK_TOOL_TIMED:(\d+)/.exec(lastUserText)

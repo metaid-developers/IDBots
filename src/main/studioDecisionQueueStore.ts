@@ -1,5 +1,10 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
+import type { LongTermTaskStore } from './longTermTaskStore';
 
 export type StudioDecisionKind =
   | 'decision'
@@ -15,12 +20,19 @@ export type StudioDecisionStatus =
   | 'cancelled';
 
 export interface StudioDecisionOption {
+  acceptSubtaskIds?: string[];
+  /** Host-generated snapshot. Never accepted from the agent tool schema. */
+  submissionKeys?: string[];
   label: string;
   description?: string;
   recommended?: boolean;
 }
 
 export interface StudioDecisionEvidence {
+  /** Single consolidated HTML offered for approval, separate from the decision brief. */
+  primaryDeliverable?: boolean;
+  /** Set by the queue, never by the tool caller. */
+  deliverySha256?: string;
   /** `dir` / `file` are local absolute paths (directory / single file). */
   kind: 'dir' | 'file' | 'metaapp' | 'pin' | 'url' | 'other';
   uri: string;
@@ -81,6 +93,56 @@ export type StudioDecisionQueueListener = (event: {
   itemId: string;
 }) => void;
 
+/** Missing markers on legacy cards are intentional. Never infer a delivery from filenames or order. */
+function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
+  'kind' | 'longtermTaskId' | 'longtermSubtaskId' | 'evidence' | 'reportHtmlPath'>) {
+  const choices = Array.isArray(item.evidence) ? item.evidence.filter(e => e?.primaryDeliverable === true) : [];
+  if (!choices.length) return;
+  if (choices.length !== 1 || !asString(item.longtermTaskId) || !asString(item.longtermSubtaskId)
+      || (item.kind !== 'decision' && item.kind !== 'acceptance')) {
+    throw new Error('STUDIO_DELIVERY_REQUIRES_ONE_FILE_AND_TARGET');
+  }
+  const uri = asString(choices[0].uri);
+  if (choices[0].kind === 'file' && isAbsolute(uri) && !/^[\\/]{2}/.test(uri) && /\.html?$/i.test(uri)
+      && (!item.reportHtmlPath || resolve(uri) !== resolve(item.reportHtmlPath))) {
+    try {
+      const stat = lstatSync(uri);
+      // Bound synchronous work on the main process. Larger files can still be ordinary evidence.
+      if (stat.isFile() && stat.size <= 16 * 1024 * 1024) {
+        return { uri, sha256: createHash('sha256').update(readFileSync(uri)).digest('hex') };
+      }
+    } catch { /* A removed file must not be promoted. */ }
+  }
+  throw new Error('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF');
+}
+
+export function studioDeliveryPath(item: StudioDecisionQueueItem): string | undefined {
+  const file = inspectDelivery(item);
+  if (!file) return;
+  if (file.sha256 !== item.evidence.find(e => e?.primaryDeliverable === true)?.deliverySha256) {
+    throw new Error('STUDIO_DELIVERY_CHANGED_REVIEW_AGAIN');
+  }
+  return file.uri;
+}
+
+// A rework request must still be possible after the proposed file disappears.
+export function reviewStudioDelivery(
+  item: StudioDecisionQueueItem, sid: string, action: 'accept' | 'rework' | 'continue' | 'cancel' | undefined,
+  tasks: Pick<LongTermTaskStore, 'getTask'>,
+): string | undefined {
+  if (item.status !== 'presenting' || item.presentedSessionId !== sid) {
+    throw new Error('STUDIO_DELIVERY_NOT_PRESENTED');
+  }
+  if (!action) throw new Error('STUDIO_DELIVERY_EXPLICIT_ACTION_REQUIRED');
+  if (action !== 'accept') return;
+  const task = tasks.getTask(item.longtermTaskId ?? '');
+  const target = task?.subtasks.find(step => step.id === item.longtermSubtaskId);
+  if (task?.stage !== 'active' || target?.status !== 'waiting_owner') {
+    throw new Error('STUDIO_DELIVERY_TARGET_NOT_WAITING');
+  }
+  return studioDeliveryPath(item);
+}
+
 const VALID_KINDS = new Set<StudioDecisionKind>([
   'decision',
   'acceptance',
@@ -129,6 +191,7 @@ export class StudioDecisionQueueStore {
     private readonly db: Database,
     private readonly saveDb: () => void,
   ) {
+    this.saveDb = decisionAwareSave(db, saveDb);
     this.ensureTables();
   }
 
@@ -180,6 +243,7 @@ export class StudioDecisionQueueStore {
   }
 
   private emitChange(twinMetabotId: number, reason: string, itemId: string): void {
+    if (deferDecisionEvent(this.db, () => this.emitChange(twinMetabotId, reason, itemId))) return;
     for (const listener of this.listeners) {
       try {
         listener({ twinMetabotId, reason, itemId });
@@ -315,7 +379,7 @@ export class StudioDecisionQueueStore {
     // the same task (e.g. a security-review merge ruling queued behind a
     // cover-image pick).
     const siblings = this.queryAll(
-      `SELECT id, dedupe_key FROM studio_decision_queue
+      `SELECT id, dedupe_key, longterm_subtask_id FROM studio_decision_queue
         WHERE twin_metabot_id = ?
           AND longterm_task_id = ?
           AND id != ?
@@ -324,6 +388,9 @@ export class StudioDecisionQueueStore {
     );
     let cancelled = 0;
     for (const row of siblings) {
+      // A fallback for a different parallel step is still actionable.
+      const siblingSubtask = asString(row.longterm_subtask_id);
+      if (siblingSubtask && siblingSubtask !== resolvedItem?.longtermSubtaskId) continue;
       const siblingDedupe = asString(row.dedupe_key);
       const isAutoFallback = isStudioDecisionAutoFallbackDedupeKey(siblingDedupe);
       const isSameDedupe = Boolean(resolvedItem?.dedupeKey && siblingDedupe === resolvedItem.dedupeKey);
@@ -356,12 +423,33 @@ export class StudioDecisionQueueStore {
         LIMIT 1`,
       [input.twinMetabotId, dedupeKey],
     );
+    const existing = existingRows[0] ? this.mapRow(existingRows[0]) : null;
+    const delivery = inspectDelivery({
+      ...input, reportHtmlPath: asNullableString(input.reportHtmlPath) ?? existing?.reportHtmlPath,
+    });
     const optionsJson = JSON.stringify(Array.isArray(input.options) ? input.options : []);
-    const evidenceJson = JSON.stringify(Array.isArray(input.evidence) ? input.evidence : []);
+    const evidenceJson = JSON.stringify(Array.isArray(input.evidence) ? input.evidence.map(e =>
+      delivery && e?.primaryDeliverable === true ? { ...e, uri: delivery.uri, deliverySha256: delivery.sha256 } : e) : []);
     const priority = Number.isFinite(input.priority) ? Math.trunc(input.priority!) : 100;
 
-    if (existingRows[0]) {
-      const existing = this.mapRow(existingRows[0]);
+    if (existing) {
+      if (existing.options.some(o => o.acceptSubtaskIds) || input.options?.some(o => o.acceptSubtaskIds)) {
+        // A retry must not silently substitute different work under the same card.
+        if (optionsJson !== JSON.stringify(existing.options) || existing.longtermTaskId !== input.longtermTaskId
+          || existing.longtermSubtaskId !== input.longtermSubtaskId || existing.question !== question) {
+          throw new Error('JOINT_ACCEPTANCE_SCOPE_CHANGED');
+        }
+        return { item: existing, reused: true };
+      }
+      const prior = existing.evidence.find(e => e?.primaryDeliverable === true);
+      if (delivery || prior) {
+        if (existing.longtermTaskId !== asString(input.longtermTaskId)
+            || existing.longtermSubtaskId !== asString(input.longtermSubtaskId) || existing.kind !== kind
+            || (existing.status === 'presenting'
+              && (prior?.uri !== delivery?.uri || prior?.deliverySha256 !== delivery?.sha256))) {
+          throw new Error('STUDIO_DELIVERY_TARGET_CHANGED');
+        }
+      }
       this.db.run(
         `UPDATE studio_decision_queue
             SET title = ?,
@@ -460,8 +548,9 @@ export class StudioDecisionQueueStore {
   ): number {
     const taskId = asString(longtermTaskId);
     if (!taskId) return 0;
+    const replacement = this.getById(exceptId);
     const rows = this.queryAll(
-      `SELECT id, dedupe_key FROM studio_decision_queue
+      `SELECT id, dedupe_key, longterm_subtask_id FROM studio_decision_queue
         WHERE twin_metabot_id = ?
           AND longterm_task_id = ?
           AND id != ?
@@ -470,6 +559,8 @@ export class StudioDecisionQueueStore {
     );
     let cancelled = 0;
     for (const row of rows) {
+      const target = asString(row.longterm_subtask_id);
+      if (target && target !== replacement?.longtermSubtaskId) continue;
       if (!isStudioDecisionAutoFallbackDedupeKey(asString(row.dedupe_key))) continue;
       this.cancel(String(row.id ?? ''), reason, atIso);
       cancelled += 1;

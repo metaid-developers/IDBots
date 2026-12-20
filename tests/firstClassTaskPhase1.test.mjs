@@ -305,7 +305,7 @@ test('Worker blackboard + Subtask lease lock: prevents G1-style parallel collisi
     // Worker #15 writes live progress checkpoint directly to SQLite
     const prog = store.recordSubtaskProgress(
       subId,
-      { note: '2/3: tool wired, running 28 unit tests' },
+      { attemptId: 'att-line-a', note: '2/3: tool wired, running 28 unit tests' },
       'worker:15',
     );
     assert.ok(prog.ok);

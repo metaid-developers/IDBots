@@ -84,6 +84,7 @@ export type LongTermEventKind =
   | 'assigned'
   | 'progress'
   | 'submitted'
+  | 'late_submission'
   | 'proposed'
   | 'accepted'
   | 'rejected'
@@ -161,7 +162,27 @@ export type TaskWorkerSubmissionOutcome =
   | 'waiting_external'
   | 'failed';
 
+export interface TwinVerification {
+  sessionId: string;
+  metabotId: number;
+  reviewedAt: string;
+  invalidatedAt?: string;
+  passed: boolean;
+  checks: Array<{
+    criterion: string;
+    tool: string;
+    resultId: string;
+    checkedAt: number;
+    observation: string;
+    passed: boolean;
+    matched: boolean;
+    toolError: boolean;
+  }>;
+}
+
 export interface TaskWorkerSubmission {
+  /** Per-step submission sequence, independent of file contents. */
+  revision?: number;
   outcome: TaskWorkerSubmissionOutcome;
   workerMetabotId: number;
   workerSessionId: string | null;
@@ -170,9 +191,12 @@ export interface TaskWorkerSubmission {
   evidence: LongTermEvidence[];
   blockers: string[];
   submittedAt: string;
+  twinVerification?: TwinVerification;
 }
 
 export interface LongTermEvidence {
+  /** The consolidated report attached at acceptance. Absent on legacy evidence. */
+  acceptedReport?: true;
   /** dir | file | metaapp | metafile | pin | url | other (dir/file = local absolute path) */
   kind: string;
   uri: string;

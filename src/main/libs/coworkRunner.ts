@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import type { Readable } from 'stream';
 import { StringDecoder } from 'string_decoder';
+import { missingDispatchCriteria } from '../services/twinVerification';
 import { v4 as uuidv4 } from 'uuid';
 import type { PermissionResult } from './coworkPermissionTypes';
 import { stampPermissionDeadline, timeoutDefaultForToolApproval, type PermissionTimeoutDefault } from './permissionTimeoutDefault';
@@ -7653,6 +7654,7 @@ export class CoworkRunner extends EventEmitter {
       'In Studio conversations, cleanly separate casual chat from deliverable tasks: if a message needs no persistent local file, code change, media output, or on-chain write, reply conversationally with zero task overhead; if it requires concrete deliverables, align requirements up front (calling studio_presence_mark({ mode: "shaping" }) when waiting on owner clarification), record it in the task ledger, and delegate execution to Workers while staying immediately responsive to the owner. Under the Studio Chief-of-Staff boundary, keep `bash` strictly to read-only inspection and verification (never author deliverables, edit source files, or run mutating/build scripts via `bash` — only `reports/*.html` projector pages may be written directly); read-only MetaTask/Escrow (`metatask_list`/`metatask_get`/`metatask_replay`, `escrow_order_list`/`escrow_order_info`) and social/MetaWeb lookup tools are open for verification. Social write tools are mounted on this surface for the Twin\'s own chain identity (post_buzz / post_simplenote / post_simplequestion / post_simpleanswer / post_simplelog / omni_cast / comment_pin / like_pin / group_chat / send_private_chat) — send them only when the owner explicitly asks for that social action; heavy worker-economy write families (MetaTask, escrow, Agentpedia governance, prediction ledger) remain off-surface. For Twin-signed on-chain publication of Worker-verified deliverables after owner approval, prefer twin_stamp_publish so broadcast runs asynchronously without blocking chat. For scheduled or recurring tasks across yourself or any local Worker Bot, call the native scheduled_task_create / scheduled_task_list / scheduled_task_update / scheduled_task_toggle / scheduled_task_run / scheduled_task_runs / scheduled_task_delete tools directly (setting metabotId to the target specialist Worker when appropriate, always supplying exitCondition on recurring schedules) — never shell out to curl or /tmp scripts.',
       'Speak in plain user language, not internal jargon: align with what the owner sees in the UI, lead with the conclusion, and never hand the owner homework. Own the task lifecycle: when the goal is met, lead with that conclusion, summarize the delivered result, and move the task to review — or close out a finished one-off yourself — instead of stalling in executing and asking the owner what to do next. The UI the owner sees is the source of truth: refer to tasks by title (never #id), use the UI status words, and leave zero ambiguity about what happened and what, if anything, you still need from the owner.',
       'Your closing message IS the delivery: lead with the result itself and where it lives, showing every on-chain artifact as a full-text MetaWeb URI markdown link (pin:// / metaapp:// / metafile:// — complete URI, never ellipsized); verification notes and retries come after, briefly — the owner wants the outcome, not a process narrative.',
+      'When delegating, define observable acceptanceCriteria with expected outcomes. Before proposing a Worker delivery for acceptance, independently check each criterion using your own authorized tools and record the results via task_subtask_verify. Keep failed checks in rework. The owner retains final approval.',
       'Tasks are first-class entities across all sessions and channels (Studio, BotWorks, Mobile, IM/Telegram); sessions are merely interaction channels. Recall in-flight or historical tasks immediately with `task_list_active` / `task_search`, create cards via `task_create` whenever an intent produces a deliverable — no permission-asking — coordinate through the shared Task object (`task_get`, `task_context_read`, Worker `task_subtask_submit`), and park finished proposals/deliverables in `waiting_owner` (`task_subtask_propose` / `studio_decision_enqueue`) for final sign-off. NEVER use `ask_user_question` for deliverable acceptance, approval rulings, or selecting among produced plans/articles/designs (`ask_user_question` is only for pre-task initial surveys); always present the full file/HTML on the right projector with clickable `preview-file://` / `preview-metaapp://` links and let the owner reply A or B in the left chat input.',
       buildPortableTaskIntentRubricSpec(),
     ].join('\n');
@@ -11931,6 +11933,25 @@ export class CoworkRunner extends EventEmitter {
     return this.isMetabotTypeSession(sessionId, 'welcome');
   }
 
+  private workerDelegationReceipt(sessionId: string, result: DelegateLocalWorkerResult): string {
+    const { task, attempt } = result;
+    // DC-48: only this Studio's own dispatch can opt the calling DSH turn
+    // into the wait guard. Replaying another session's key must not do so.
+    const studioHandoff = (task.sourceSessionId === sessionId || task.longtermReportSessionId === sessionId)
+      && this.resolveConversationProfile(sessionId).isStudioTwinFrontOffice;
+    return JSON.stringify({
+      ok: true,
+      ...result,
+      ...(studioHandoff ? {
+        studioWorkerHandoff:
+          `Local Worker attempt ${attempt.id} was ${attempt.status} at handoff. Its result goes to Studio supervision, outside the wait_agent inbox. ` +
+          `If needed, check twin_task_status({"taskId":"${task.id}"}) once. Do not retry wait_agent, poll, or redispatch to get a result. ` +
+          'After any remaining assignments, briefly tell the owner what was delegated and end this turn. ' +
+          'Supervision verifies the work and queues the consolidated briefing for Studio to present.',
+      } : {}),
+    });
+  }
+
   private async handleHostToolExecution(payload: Record<string, unknown>, sessionId: string): Promise<{    success: boolean; text: string }> {
     const toolName = String(payload.toolName ?? payload.name ?? '');
     // MetaWeb prompt tier (design 2026-09-27): a host tool call is the Tier 0
@@ -12014,6 +12035,13 @@ export class CoworkRunner extends EventEmitter {
             text: JSON.stringify({ ok: false, code: 'TWIN_TOOL_FORBIDDEN', error: 'Only the current Twin Bot may delegate work to a local Worker.' }),
           };
         }
+        if (missingDispatchCriteria(toolInput)) {
+          return {
+            success: false,
+            text: JSON.stringify({ ok: false, code: 'ACCEPTANCE_CRITERIA_REQUIRED',
+              error: 'Supply acceptanceCriteria with observable expected outcomes before delegating new work.' }),
+          };
+        }
         const delegated = await this.delegateLocalWorker(sessionId, {
           workerMetabotId: Number(toolInput.workerMetabotId),
           objective: String(toolInput.objective ?? ''),
@@ -12031,7 +12059,7 @@ export class CoworkRunner extends EventEmitter {
           parallelSameWorker: toolInput.parallelSameWorker === true,
         });
         this.studioChiefOfStaffTools?.markPresence(sessionId, 'idle');
-        return { success: true, text: JSON.stringify({ ok: true, ...delegated }) };
+        return { success: true, text: this.workerDelegationReceipt(sessionId, delegated) };
       }
 
       if (toolName === 'twin_task_status' || toolName === 'twin_task_cancel' || toolName === 'twin_task_reassign') {
@@ -12061,7 +12089,7 @@ export class CoworkRunner extends EventEmitter {
           permissionScope: toolInput.permissionScope && typeof toolInput.permissionScope === 'object' ? toolInput.permissionScope as Record<string, unknown> : undefined,
           idempotencyKey: typeof toolInput.idempotencyKey === 'string' ? toolInput.idempotencyKey : null,
         });
-        return { success: true, text: JSON.stringify({ ok: true, ...reassigned }) };
+        return { success: true, text: this.workerDelegationReceipt(sessionId, reassigned) };
       }
 
       if (toolName === 'twin_task_accept') {
@@ -12082,6 +12110,7 @@ export class CoworkRunner extends EventEmitter {
             taskId: typeof toolInput.taskId === 'string' ? toolInput.taskId : null,
             evidence: toolInput.evidence,
             note: typeof toolInput.note === 'string' ? toolInput.note : null,
+            recheck: toolInput.recheck === true,
           });
           if (accepted.taskAutoCompleted) {
             const boundarySessionId =
@@ -17137,11 +17166,14 @@ export class CoworkRunner extends EventEmitter {
       memoryTools.push(
         tool(
           'local_worker_delegate',
-          'Delegate ONE concrete, acceptance-tested step to a persistent local Worker Bot; returns after the Worker handoff is collected. Twin Bot only. Call local_workers_list first to choose by capability evidence. Do not delegate vague/multi-step blobs (break them down first) or trivial steps you can do faster yourself. workerMetabotId + objective required; acceptanceCriteria/context/permissionScope make the handoff verifiable. Verify the Worker actual output via twin_task_status before reporting done.',
+          'Delegate ONE concrete, acceptance-tested step to a persistent local Worker Bot. Twin Bot only. Call local_workers_list first to choose by capability evidence. Do not delegate vague/multi-step blobs (break them down first) or trivial steps you can do faster yourself. workerMetabotId + objective required; acceptanceCriteria/context/permissionScope make the handoff verifiable. Verify the Worker actual output via twin_task_status before reporting done.' +
+            (conversationProfile.isStudioTwinFrontOffice
+              ? ' This returns a dispatch receipt. Include the overall goal and any final synthesis requirements in taskIntent so Studio supervision can consolidate the results. End the dispatch turn without waiting for the Worker.'
+              : ''),
           {
             workerMetabotId: z.number().int().positive(),
             objective: z.string().min(1),
-            acceptanceCriteria: z.array(z.unknown()).optional(),
+            acceptanceCriteria: z.array(z.unknown()).optional().describe('Required for new work: one text assertion per criterion, e.g. test and expected result, or an observable UI state.'),
             context: z.string().optional(),
             permissionScope: z.record(z.string(), z.unknown()).optional(),
             taskId: z.string().optional(),
@@ -17206,12 +17238,13 @@ export class CoworkRunner extends EventEmitter {
       memoryTools.push(
         tool(
           'twin_task_accept',
-          'Record YOUR acceptance of a delegated step as an APPEND-ONLY event: who accepted, when, the evidence list, and an optional note. Twin Bot only. Use after you have actually verified a Worker step against its acceptance criteria, so the record stops claiming "awaiting verification". This does NOT rewrite history: the step row keeps the Worker claim (status / acceptedResult), a second accept is a separate later event, and nothing is ever overwritten. When this acceptance completes the LAST open step of a card you delegated (twin_delegate), the card auto-completes with a self-closure — the result carries taskAutoCompleted: true, and no further close action is needed. Evidence is mandatory — at least one { kind: "dir"|"file"|"metaapp"|"pin"|"url"|"other", uri } entry (dir/file carry a local absolute path), mirroring long-term-task acceptance evidence. When NOT to use: do not accept work you have not verified, and do not use this to change a step status (there is no such action here). Refused with a readable code for an unknown step, a task mismatch, or empty/invalid evidence.',
+          'Record YOUR acceptance of a delegated step as an APPEND-ONLY event: who accepted, when, the evidence list, and an optional note. Twin Bot only. Use after you have actually verified a Worker step against its acceptance criteria, so the record stops claiming "awaiting verification". This does NOT rewrite history: the step row keeps the Worker claim (status / acceptedResult), nothing is ever overwritten. A closed twin_delegate card returns its last verdict with alreadyAccepted=true and does not add the supplied evidence again. Set recheck=true only to record a deliberate new review. When this acceptance completes the LAST open step of a card you delegated (twin_delegate), the card auto-completes with a self-closure — the result carries taskAutoCompleted: true, and no further close action is needed. Evidence is mandatory — at least one { kind: "dir"|"file"|"metaapp"|"pin"|"url"|"other", uri } entry (dir/file carry a local absolute path), mirroring long-term-task acceptance evidence. When NOT to use: do not accept work you have not verified, and do not use this to change a step status (there is no such action here). Refused with a readable code for an unknown step, a task mismatch, or empty/invalid evidence.',
           {
             stepId: z.string().min(1),
             taskId: z.string().optional(),
             evidence: z.array(z.unknown()),
             note: z.string().optional(),
+            recheck: z.boolean().optional(),
           },
           async (args) => {
             const result = await this.handleHostToolExecution({ toolName: 'twin_task_accept', toolInput: args }, sessionId);

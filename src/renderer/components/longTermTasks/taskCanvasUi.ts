@@ -114,6 +114,8 @@ export function formatEventKindBadge(kind: LongTermEventKind): { label: string; 
     case 'submitted':
     case 'assigned':
       return { label: kind, dotClass: 'bg-sky-400' };
+    case 'late_submission':
+      return { label: i18nService.t('longTermTask.lateSubmission'), dotClass: 'bg-slate-400' };
     case 'paused':
     case 'skipped':
       return { label: kind, dotClass: 'bg-zinc-400' };

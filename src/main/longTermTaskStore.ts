@@ -1,5 +1,10 @@
+import { statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
+import { reviewBlocker } from './services/twinVerification';
+import type { TwinVerification } from '../renderer/types/longTermTask';
 import type {
   LongTermActor,
   LongTermBadgeThresholds,
@@ -431,6 +436,7 @@ interface SubtaskRow {
   last_activity_at?: string | null;
   progress_note?: string | null;
   submission_json?: string | null;
+  delivery_revision?: number;
   origin_session_id?: string | null;
   origin_message_id?: string | null;
   accepted_by: string | null;
@@ -480,7 +486,7 @@ export class LongTermTaskStore {
     },
   ) {
     this.db = db;
-    this.saveDb = saveDb;
+    this.saveDb = decisionAwareSave(db, saveDb);
     this.resolveParticipants = options?.resolveParticipants ?? ((ids) => ids.map((id) => ({ id, name: `#${id}`, avatar: null })));
     this.badgeThresholds = {
       ...DEFAULT_LONG_TERM_BADGE_THRESHOLDS,
@@ -531,6 +537,7 @@ export class LongTermTaskStore {
     reason: string,
   ): void {
     if (!updated) return;
+    if (deferDecisionEvent(this.db, () => this.emitStatusChange(previous, updated, reason))) return;
     const previousStatus = previous?.status ?? null;
     if (previousStatus === updated.status) return;
     const change: LongTermSubtaskStatusChange = {
@@ -558,6 +565,7 @@ export class LongTermTaskStore {
    */
   private emitTaskChanged(taskId: string, subtaskId: string | null, entity: 'task' | 'subtask', reason: string): void {
     if (!taskId) return;
+    if (deferDecisionEvent(this.db, () => this.emitTaskChanged(taskId, subtaskId, entity, reason))) return;
     const change: LongTermTaskChange = { taskId, subtaskId, entity, reason };
     for (const listener of [...this.taskChangeListeners]) {
       try {
@@ -689,6 +697,26 @@ export class LongTermTaskStore {
     if (!subtaskColumns.includes('submission_json')) {
       this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN submission_json TEXT');
     }
+    // Existing installations have only the latest submission. Treat it as
+    // revision one and retain it atomically on the first replacement.
+    if (!subtaskColumns.includes('delivery_revision')) {
+      this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN delivery_revision INTEGER NOT NULL DEFAULT 1');
+    }
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS long_term_delivery_history (
+        subtask_id TEXT NOT NULL REFERENCES long_term_subtasks(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        submission_json TEXT NOT NULL,
+        PRIMARY KEY (subtask_id, revision)
+      );
+      CREATE TRIGGER IF NOT EXISTS archive_long_term_delivery
+      BEFORE UPDATE OF delivery_revision ON long_term_subtasks
+      WHEN OLD.submission_json IS NOT NULL AND NEW.delivery_revision > OLD.delivery_revision
+      BEGIN
+        INSERT INTO long_term_delivery_history (subtask_id, revision, submission_json)
+        VALUES (OLD.id, OLD.delivery_revision, OLD.submission_json);
+      END;
+    `);
     if (!subtaskColumns.includes('origin_session_id')) {
       this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN origin_session_id TEXT');
     }
@@ -960,7 +988,7 @@ export class LongTermTaskStore {
       leaseClaimedAt: (row.lease_claimed_at ?? '').trim() || null,
       lastActivityAt: (row.last_activity_at ?? '').trim() || null,
       progressNote: row.progress_note ?? '',
-      submission,
+      submission: submission ? { ...submission, revision: row.delivery_revision ?? 1 } : null,
       originSessionId: (row.origin_session_id ?? '').trim() || null,
       originMessageId: (row.origin_message_id ?? '').trim() || null,
       acceptedBy: row.accepted_by === 'owner' || row.accepted_by === 'twin' ? row.accepted_by : null,
@@ -1702,6 +1730,10 @@ export class LongTermTaskStore {
       return { ok: false, code: 'VALIDATION', error: `already ${row.stage}` };
     }
     this.db.run("UPDATE long_term_tasks SET stage = 'cancelled', updated_at = ? WHERE id = ?", [nowIso(), taskId]);
+    this.db.run(
+      'UPDATE long_term_subtasks SET lease_attempt_id = NULL, lease_claimed_at = NULL WHERE task_id = ? AND lease_attempt_id IS NOT NULL',
+      [taskId],
+    );
     this.addEvent(taskId, null, 'note', actor, `cancelled${note ? `: ${note}` : ''}`);
     this.saveDb();
     this.emitTaskChanged(taskId, null, 'task', 'task_cancelled');
@@ -1971,6 +2003,23 @@ export class LongTermTaskStore {
     return created ? { ok: true, value: created } : { ok: false, code: 'NOT_FOUND', error: 'creation failed' };
   }
 
+  /** Fetch older handoffs only on explicit request. Never inflate board or agent snapshots. */
+  deliveryHistory(subtaskId: string, before: number): { revisions: TaskWorkerSubmission[]; hasMore: boolean } {
+    if (!Number.isSafeInteger(before) || before < 1) throw new Error('Invalid delivery revision');
+    const limit = 10;
+    const rows = this.getAll<{ revision: number; submission_json: string }>(
+      `SELECT revision, submission_json FROM long_term_delivery_history
+       WHERE subtask_id = ? AND revision < ? ORDER BY revision DESC LIMIT ?`,
+      [subtaskId, before, limit + 1],
+    );
+    return {
+      revisions: rows.slice(0, limit).map(row => ({
+        ...JSON.parse(row.submission_json) as TaskWorkerSubmission, revision: row.revision,
+      })),
+      hasMore: rows.length > limit,
+    };
+  }
+
   getSubtask(subtaskId: string): LongTermSubtask | null {
     const row = this.getOne<SubtaskRow>('SELECT * FROM long_term_subtasks WHERE id = ?', [subtaskId]);
     return row ? this.mapSubtask(row) : null;
@@ -2051,6 +2100,7 @@ export class LongTermTaskStore {
     if (changes.length === 0) return { ok: false, code: 'VALIDATION', error: 'nothing to update' };
     this.db.run('UPDATE long_term_subtasks SET updated_at = ? WHERE id = ?', [nowIso(), current.id]);
     this.touch(current.taskId);
+    this.invalidateTwinReview(current);
     this.addEvent(current.taskId, current.id, 'replanned', actor, `redefined: ${changes.join(', ')}`);
     this.saveDb();
     this.emitTaskChanged(current.taskId, current.id, 'subtask', 'subtask_updated');
@@ -2103,6 +2153,12 @@ export class LongTermTaskStore {
       return { ok: false, code: 'VALIDATION', error: `task is ${task.stage}` };
     }
     const channelClause = channel && CHANNELS.includes(channel) ? channel : current.preferredChannel;
+    if (current.status === 'in_progress') {
+      // DAG unlock can start this step before the Twin explicitly begins it.
+      // A retry must not steal focus or reset the supervisor's start time.
+      if (channelClause === current.preferredChannel) return { ok: true, value: current };
+      return this.updateSubtask({ subtaskId, preferredChannel: channelClause }, actor);
+    }
     this.db.run(
       "UPDATE long_term_subtasks SET status = 'in_progress', preferred_channel = ?, wait_note = '', wait_until = NULL, updated_at = ? WHERE id = ?",
       [channelClause, nowIso(), subtaskId],
@@ -2186,10 +2242,49 @@ export class LongTermTaskStore {
     return null;
   }
 
+  private invalidateTwinReview(sub: LongTermSubtask): void {
+    const report = sub.submission?.twinVerification;
+    if (!report || report.invalidatedAt) return;
+    this.db.run('UPDATE long_term_subtasks SET submission_json = ? WHERE id = ?', [
+      JSON.stringify({ ...sub.submission, twinVerification: { ...report, invalidatedAt: nowIso() } }), sub.id,
+    ]);
+  }
+
+  verificationTarget(subtaskId: string) {
+    const sub = this.getSubtask(subtaskId);
+    if (!sub?.submission || sub.submission.outcome !== 'ready_for_review' || sub.leaseAttemptId
+        || sub.status !== 'in_progress' || this.getTaskRow(sub.taskId)?.stage !== 'active') {
+      throw new Error('WORKER_DELIVERY_NOT_READY');
+    }
+    if (!sub.acceptanceCriteria.length) throw new Error('DEFINE_ACCEPTANCE_CRITERIA_FIRST');
+    const event = this.getLatestSubtaskEventOfKinds(sub.taskId, sub.id, ['submitted', 'assigned', 'rejected']);
+    if (event?.kind !== 'submitted') throw new Error('FRESH_DELIVERY_REQUIRED');
+    const plan = this.getLatestSubtaskEventOfKinds(sub.taskId, sub.id, ['replanned']);
+    return { sub, token: `${sub.id}/${event.id}/${plan?.id ?? 0}`, after: Math.max(Date.parse(sub.submission.submittedAt), Date.parse(plan?.createdAt ?? sub.submission.submittedAt)) };
+  }
+
+  recordTwinVerification(subtaskId: string, token: string, report: TwinVerification): void {
+    const target = this.verificationTarget(subtaskId);
+    if (target.token !== token) throw new Error('STALE_DELIVERY');
+    const sub = target.sub;
+    const submission = { ...sub.submission!, twinVerification: report };
+    this.db.run('UPDATE long_term_subtasks SET submission_json = ?, updated_at = ? WHERE id = ?',
+      [JSON.stringify(submission), nowIso(), sub.id]);
+    this.addEvent(sub.taskId, sub.id, 'note', 'twin',
+      `Twin review ${token}: ${report.passed ? 'passed' : 'rework'} · ${report.checks.map(c => c.resultId).join(', ')}`);
+    this.touch(sub.taskId);
+    this.saveDb();
+    this.emitTaskChanged(sub.taskId, sub.id, 'subtask', 'twin_verification');
+  }
+
   /** Twin presents evidence against the acceptance criteria and asks the owner to accept. */
   proposeSubtask(subtaskId: string, input: { evidence: LongTermEvidence[]; summary: string }, actor: LongTermActor): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
+    if (actor === 'twin') {
+      const blocker = reviewBlocker(current);
+      if (blocker) return { ok: false, code: 'VALIDATION', error: blocker };
+    }
     if (current.status !== 'in_progress' && current.status !== 'waiting_external') {
       return { ok: false, code: 'VALIDATION', error: `cannot propose acceptance from status ${current.status}` };
     }
@@ -2220,9 +2315,13 @@ export class LongTermTaskStore {
    * flag (owner granted it once, explicitly); otherwise owner-only. When every
    * live sub-project is accepted the task itself completes.
    */
-  acceptSubtask(subtaskId: string, actor: LongTermActor, note = ''): LongTermResult<LongTermSubtask> {
+  acceptSubtask(subtaskId: string, actor: LongTermActor, note = '', reportHtmlPath?: string): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
+    if (actor === 'twin') {
+      const blocker = reviewBlocker(current);
+      if (blocker) return { ok: false, code: 'VALIDATION', error: blocker };
+    }
     const task = this.getTaskRow(current.taskId);
     if (!task) return { ok: false, code: 'NOT_FOUND', error: 'task not found' };
     if (actor === 'twin' && task.acceptance_delegate !== 1) {
@@ -2231,10 +2330,24 @@ export class LongTermTaskStore {
     if (current.status !== 'waiting_owner' && current.status !== 'in_progress') {
       return { ok: false, code: 'VALIDATION', error: `cannot accept from status ${current.status}` };
     }
+    // Attach the Twin's consolidated report to the same transition as the
+    // verdict. Keep proposals and Worker evidence intact for later review.
+    let evidenceJson: string | null = null;
+    if (reportHtmlPath !== undefined) {
+      const uri = asText(reportHtmlPath).trim();
+      let valid = false;
+      if (isAbsolute(uri) && !/^[\\/]{2}/.test(uri) && /\.html?$/i.test(uri)) {
+        try { valid = statSync(uri).isFile(); } catch { /* Missing or unreadable path. */ }
+      }
+      if (!valid) return { ok: false, code: 'VALIDATION', error: 'reportHtmlPath must point to an existing local HTML file (absolute path)' };
+      const existing = current.evidence.find(entry => entry.kind === 'file' && entry.uri === uri);
+      const report: LongTermEvidence = { ...existing, kind: 'file', uri, acceptedReport: true };
+      evidenceJson = JSON.stringify([report, ...current.evidence.filter(entry => entry.kind !== 'file' || entry.uri !== uri)]);
+    }
     const now = nowIso();
     this.db.run(
-      "UPDATE long_term_subtasks SET status = 'accepted', accepted_by = ?, accepted_at = ?, wait_note = '', wait_until = NULL, lease_attempt_id = NULL, lease_claimed_at = NULL, updated_at = ? WHERE id = ?",
-      [actor, now, now, subtaskId],
+      "UPDATE long_term_subtasks SET status = 'accepted', accepted_by = ?, accepted_at = ?, wait_note = '', wait_until = NULL, lease_attempt_id = NULL, lease_claimed_at = NULL, evidence_json = COALESCE(?, evidence_json), updated_at = ? WHERE id = ?",
+      [actor, now, evidenceJson, now, subtaskId],
     );
     // Clear the focus pin when it pointed here so derivation moves on.
     if (task.current_subtask_id === subtaskId) {
@@ -2321,6 +2434,7 @@ export class LongTermTaskStore {
       "UPDATE long_term_subtasks SET status = 'in_progress', lease_attempt_id = NULL, lease_claimed_at = NULL, updated_at = ? WHERE id = ?",
       [nowIso(), subtaskId],
     );
+    this.invalidateTwinReview(current);
     this.addEvent(current.taskId, subtaskId, 'rejected', actor, text.slice(0, 1000));
     this.touch(current.taskId);
     this.saveDb();
@@ -2557,6 +2671,7 @@ export class LongTermTaskStore {
         now,
       );
     }
+    this.invalidateTwinReview(current);
     this.addEvent(
       current.taskId,
       subtaskId,
@@ -2595,13 +2710,41 @@ export class LongTermTaskStore {
     return updated ? { ok: true, value: updated } : { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
   }
 
+  private isWorkerTargetClosed(sub: LongTermSubtask): boolean {
+    if (sub.status === 'accepted' || sub.status === 'skipped') return true;
+    const task = this.getTaskRow(sub.taskId);
+    return !task || task.stage === 'done' || task.stage === 'cancelled';
+  }
+
+  // Historical output is not a submission, evidence for acceptance, or a
+  // liveness signal. Keep it out of the current snapshot and owner queue.
+  recordLateWorkerResult(subtaskId: string, input: {
+    workerMetabotId: number; attemptId?: string | null; workerSessionId?: string | null;
+    summary: string; artifacts?: Array<{ uri: string }>;
+  }): void {
+    const sub = this.getSubtask(subtaskId);
+    if (!sub || !input.summary.trim()) return;
+    const actor = `worker:${input.workerMetabotId}` as const;
+    const source = input.attemptId || input.workerSessionId || 'unbound';
+    const uris = (input.artifacts ?? []).map(a => a.uri).filter(Boolean).join(', ');
+    const detail = `[${source}] ${input.summary.trim().slice(0, 800)}${uris ? ' — ' + uris : ''}`.slice(0, 2000);
+    const duplicate = this.getOne<{ id: number }>(
+      "SELECT id FROM long_term_events WHERE task_id = ? AND subtask_id = ? AND kind = 'late_submission' AND actor = ? AND detail = ? LIMIT 1",
+      [sub.taskId, subtaskId, actor, detail],
+    );
+    if (duplicate) return;
+    this.addEvent(sub.taskId, subtaskId, 'late_submission', actor, detail);
+    this.saveDb();
+    this.emitTaskChanged(sub.taskId, subtaskId, 'subtask', 'late_submission');
+  }
+
   /**
    * Zero-token runtime liveness pulse: updates `last_activity_at` (and optional
    * short activity summary) while a Worker or Twin session is actively running.
    */
   touchSubtaskActivity(subtaskId: string, activityAtIso: string = nowIso(), progressNote?: string): boolean {
     const current = this.getSubtask(subtaskId);
-    if (!current) return false;
+    if (!current || this.isWorkerTargetClosed(current)) return false;
     if (typeof progressNote === 'string' && progressNote.trim()) {
       const nextNote = progressNote.trim().slice(0, 280);
       this.db.run(
@@ -2620,19 +2763,47 @@ export class LongTermTaskStore {
     return true;
   }
 
+  // Runtime settlement carries an attempt ID. Worker tools carry only their
+  // host-mounted session, never a model-supplied claim to the current lease.
+  private ownsWorkerWrite(
+    sub: LongTermSubtask, workerId: number, sessionId?: string | null, attemptId?: string | null,
+  ): boolean {
+    if (sub.leaseAttemptId && sub.assigneeMetabotId !== workerId) return false;
+    if (attemptId) return sub.leaseAttemptId === attemptId;
+    if (!sessionId) return !sub.leaseAttemptId;
+    // Standalone task boards may not have initialized orchestration yet.
+    const installed = this.getOne<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_attempts'",
+    );
+    const attempts = installed ? this.getAll<{ id: string; worker_metabot_id: number; status: string }>(
+      'SELECT id, worker_metabot_id, status FROM orchestration_attempts WHERE worker_session_id = ? LIMIT 2',
+      [sessionId],
+    ) : [];
+    if (!attempts.length) return !sub.leaseAttemptId;
+    const [attempt] = attempts;
+    return attempts.length === 1 && attempt.id === sub.leaseAttemptId
+      && attempt.worker_metabot_id === workerId
+      && ['queued', 'running', 'timed_out'].includes(attempt.status);
+  }
+
   /**
    * Worker/Bot self-registered step progress checkpoint (journalled + surfaced
    * live on the Studio HUD and Task Board).
    */
   recordSubtaskProgress(
     subtaskId: string,
-    input: { note: string; activityAtIso?: string },
+    input: { note: string; activityAtIso?: string; workerSessionId?: string | null; attemptId?: string | null },
     actor: LongTermActor,
   ): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
-    if (current.status === 'accepted' || current.status === 'skipped') {
-      return { ok: false, code: 'VALIDATION', error: `cannot record progress on ${current.status} subtask` };
+    if (this.isWorkerTargetClosed(current)) {
+      return { ok: false, code: 'VALIDATION', error: 'cannot record progress on a closed task or subtask' };
+    }
+    if (actor.startsWith('worker:') && !this.ownsWorkerWrite(
+      current, Number(actor.slice('worker:'.length)), input.workerSessionId, input.attemptId,
+    )) {
+      return { ok: false, code: 'CONFLICT', error: 'progress is not from the current worker attempt' };
     }
     const note = asText(input.note).trim().slice(0, 280);
     if (!note) return { ok: false, code: 'VALIDATION', error: 'progress note is required' };
@@ -2670,14 +2841,19 @@ export class LongTermTaskStore {
   ): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
-    if (current.status === 'accepted' || current.status === 'skipped') {
-      return { ok: false, code: 'VALIDATION', error: `cannot submit work on ${current.status} subtask` };
+    if (this.isWorkerTargetClosed(current)) {
+      this.recordLateWorkerResult(subtaskId, input);
+      return { ok: false, code: 'VALIDATION', error: 'cannot submit work on a closed task or subtask' };
     }
     if (!SUBMISSION_OUTCOMES.includes(input.outcome)) {
       return { ok: false, code: 'VALIDATION', error: `invalid outcome "${String(input.outcome)}"` };
     }
     const summary = asText(input.summary).trim();
     if (!summary) return { ok: false, code: 'VALIDATION', error: 'submission summary is required' };
+
+    if (!this.ownsWorkerWrite(current, input.workerMetabotId, input.workerSessionId, input.attemptId)) {
+      return { ok: false, code: 'CONFLICT', error: 'submission is not from the current worker attempt' };
+    }
 
     const incomingEvidence = (input.evidence ?? []).filter((e) => e && asText(e.uri).trim());
     if (incomingEvidence.length > 0) {
@@ -2719,18 +2895,16 @@ export class LongTermTaskStore {
       input.outcome === 'ready_for_review'
         ? `submitted for review: ${summary.slice(0, 180)}`
         : `${input.outcome}: ${(submission.blockers[0] || summary).slice(0, 180)}`;
-    const releaseLease =
-      !input.attemptId || !current.leaseAttemptId || current.leaseAttemptId === input.attemptId;
-
     this.db.run(
       `UPDATE long_term_subtasks
           SET status = ?,
               evidence_json = ?,
+              delivery_revision = CASE WHEN submission_json IS NULL THEN 1 ELSE delivery_revision + 1 END,
               submission_json = ?,
               progress_note = ?,
               last_activity_at = ?,
-              lease_attempt_id = CASE WHEN ? = 1 THEN NULL ELSE lease_attempt_id END,
-              lease_claimed_at = CASE WHEN ? = 1 THEN NULL ELSE lease_claimed_at END,
+              lease_attempt_id = NULL,
+              lease_claimed_at = NULL,
               wait_note = CASE WHEN ? = 'waiting_external' THEN ? ELSE wait_note END,
               updated_at = ?
         WHERE id = ?`,
@@ -2740,8 +2914,6 @@ export class LongTermTaskStore {
         JSON.stringify(submission),
         nextProgress,
         now,
-        releaseLease ? 1 : 0,
-        releaseLease ? 1 : 0,
         input.outcome,
         (submission.blockers[0] || summary).slice(0, WAIT_NOTE_MAX_CHARS),
         now,

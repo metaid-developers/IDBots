@@ -406,6 +406,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'task_subtask_accept',
     'task_subtask_propose',
     'task_subtask_submit',
+    'task_subtask_verify',
   ],
 
   memory_advanced: [

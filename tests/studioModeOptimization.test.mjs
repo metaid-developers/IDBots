@@ -397,7 +397,7 @@ test('Root Cause B: ltt_wait_owner auto-fallback cards are recognized, auto-canc
       nextStep: 'Export icon',
     }).item;
 
-    const fallbackLate = queue.enqueue({
+    const fallbackOtherStep = queue.enqueue({
       dedupeKey: 'ltt_wait_owner:ltt_pilot:lts_2:proposed',
       twinMetabotId: 1,
       longtermTaskId: 'ltt_pilot',
@@ -411,9 +411,16 @@ test('Root Cause B: ltt_wait_owner auto-fallback cards are recognized, auto-canc
       nextStep: 'Close',
     }).item;
 
+    const fallbackLate = queue.enqueue({
+      ...fallbackOtherStep,
+      dedupeKey: 'ltt_wait_owner:ltt_pilot:lts_1:proposed',
+      longtermSubtaskId: 'lts_1',
+    }).item;
+
     queue.resolve(richer.id, 'Owner picked A');
     queue.cancelSiblingQueuedForTask(1, 'ltt_pilot', richer.id);
 
+    assert.equal(queue.getById(fallbackOtherStep.id).status, 'queued', 'a different step still needs owner review');
     assert.equal(queue.getById(fallbackLate.id).status, 'cancelled', 'ltt_wait_owner fallback cancelled by cancelSiblingQueuedForTask');
     assert.equal(queue.getById(sibling.id).status, 'queued', 'independent sibling supervision decision survives intact');
   } finally {

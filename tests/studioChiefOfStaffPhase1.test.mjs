@@ -384,6 +384,8 @@ test('Studio delegation completion suppresses [ORCH-NOTIFY] in Studio chat, runs
     assert.equal(sessions.get('studio-main').messages.length, 0, 'Studio transcript stays completely clean');
     assert.equal(runnerCalls.length, 1, 'silent back-office supervision session ran instead');
     assert.match(runnerCalls[0].sid, /^sup-/);
+    assert.match(runnerCalls[0].prompt, /Never wait for the front office to assemble the final report/);
+    assert.match(runnerCalls[0].prompt, /consolidate the verified findings here.*studio_decision_enqueue/);
     assert.equal(decisionQueueStore.listOpen(1).length, 1, 'supervision enqueued 1 owner decision');
 
     // While owner is still busy shaping Task #2 in Studio, heartbeat MUST hold silent!
@@ -433,4 +435,86 @@ test('Studio delegation completion suppresses [ORCH-NOTIFY] in Studio chat, runs
   } finally {
     disposeTempStore(sqliteStore, dir);
   }
+});
+
+const { applyStudioRuling } = require('../dist-electron/main/services/studioRuling.js');
+const { LongTermTaskStore: RulingTasks } = require('../dist-electron/main/longTermTaskStore.js');
+
+async function rulingFixture(t) {
+  const { dir, sqliteStore, db, saveDb } = await createSqliteHarness();
+  t.after(() => disposeTempStore(sqliteStore, dir));
+  const tasks = new RulingTasks(db, saveDb);
+  const queue = new StudioDecisionQueueStore(db, saveDb);
+  const task = tasks.createTask({
+    title: 'Parallel', goal: 'Two rulings',
+    subtasks: ['A', 'B'].map(title => ({ title, acceptanceCriteria: ['approved'] })),
+  }, 'owner').value;
+  assert.ok(tasks.activateTask(task.id, 'owner').ok);
+  for (const sub of task.subtasks) {
+    assert.ok(tasks.beginSubtask(sub.id, 'twin').ok);
+    assert.ok(tasks.waitSubtask(sub.id, { kind: 'owner', note: sub.title }, 'twin').ok);
+  }
+  const [a, b] = task.subtasks.map(s => s.id);
+  const enqueue = (key, sub) => queue.enqueue({
+    dedupeKey: key, twinMetabotId: 1, longtermTaskId: task.id, longtermSubtaskId: sub,
+    title: key, kind: 'decision', question: 'Choose', recommendation: 'A', nextStep: 'Continue',
+  }).item.id;
+  const rule = (id, note = 'revise') => applyStudioRuling(db, saveDb, queue, tasks, id, note);
+  return { db, tasks, queue, a, b, enqueue, rule };
+}
+
+test('ruling and queue change together, preserve sibling fallback and ignore replay', async t => {
+  const { tasks, queue, a, b, enqueue, rule } = await rulingFixture(t);
+  const other = enqueue('ltt_wait_owner:other', b);
+  const id = enqueue('specific', a);
+  const observed = [];
+  tasks.onSubtaskStatusChange(() => observed.push(queue.getById(id).status));
+  rule(id);
+  assert.deepEqual(observed, ['resolved']);
+  assert.equal(tasks.getSubtask(a).status, 'in_progress');
+  assert.equal(queue.getById(other).status, 'queued');
+  assert.equal(tasks.getSubtask(b).status, 'waiting_owner');
+  tasks.waitSubtask(a, { kind: 'owner', note: 'new question' }, 'twin');
+  assert.equal(rule(id, 'cancel task').replay, true);
+  assert.equal(tasks.getSubtask(a).status, 'waiting_owner');
+  assert.equal(tasks.getTask(tasks.getSubtask(a).taskId).stage, 'active');
+});
+
+test('a failed queue write rolls back task changes and emits no phantom updates', async t => {
+  const { db, tasks, queue, a, enqueue, rule } = await rulingFixture(t);
+  const id = enqueue('specific', a);
+  const events = [];
+  tasks.onSubtaskStatusChange(e => events.push(e));
+  queue.onChange(e => events.push(e));
+  db.run("CREATE TRIGGER fail_resolution BEFORE UPDATE ON studio_decision_queue BEGIN SELECT RAISE(ABORT,'queue offline'); END");
+  assert.throws(() => rule(id), /queue offline/);
+  assert.equal(tasks.getSubtask(a).status, 'waiting_owner');
+  assert.equal(queue.getById(id).status, 'queued');
+  assert.deepEqual(events, []);
+  db.run('DROP TRIGGER fail_resolution');
+  assert.equal(rule(id).item.status, 'resolved');
+});
+
+test('ambiguous targets, cancelled questions and refused task writes do not consume decisions', async t => {
+  const { tasks, queue, a, enqueue, rule } = await rulingFixture(t);
+  const ambiguous = enqueue('unbound', null);
+  assert.throws(() => rule(ambiguous), /AMBIGUOUS/);
+  assert.equal(queue.getById(ambiguous).status, 'queued');
+  queue.cancel(ambiguous, 'obsolete');
+  assert.throws(() => rule(ambiguous), /CANCELLED/);
+  const id = enqueue('specific', a);
+  tasks.unblockSubtask = () => ({ ok: false, error: 'changed target' });
+  assert.throws(() => rule(id), /changed target/);
+  assert.equal(queue.getById(id).status, 'queued');
+});
+
+test('a storage error after RELEASE can retry persistence without applying a second ruling', async t => {
+  const { db, tasks, queue, a, enqueue } = await rulingFixture(t);
+  const id = enqueue('specific', a);
+  let saves = 0;
+  const save = () => { if (++saves === 1) throw new Error('disk full'); };
+  assert.throws(() => applyStudioRuling(db, save, queue, tasks, id, 'revise'), /disk full/);
+  assert.equal(applyStudioRuling(db, save, queue, tasks, id, 'cancel task').replay, true);
+  assert.equal(saves, 2);
+  assert.equal(tasks.getTask(tasks.getSubtask(a).taskId).stage, 'active');
 });
