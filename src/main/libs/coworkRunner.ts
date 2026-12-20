@@ -8359,6 +8359,14 @@ export class CoworkRunner extends EventEmitter {
     const chapter = this.store.getActiveStudioChapter(sessionId);
     if (!chapter || chapter.chapterIndex < 1) return null;
     const page = this.store.getSessionMessagesPage(sessionId, { limit: 16 });
+    const boundaryMessage = page.messages.find((message) =>
+      message.type === 'user' && String(message.content ?? '').trim() === currentPrompt.trim());
+    let activeTasksSummary = '';
+    try {
+      activeTasksSummary = this.getActiveTasksRadarPrompt?.(sessionId) ?? '';
+    } catch {
+      activeTasksSummary = '';
+    }
     const recentExchanges = [...page.messages].reverse()
       .filter((message) => (message.type === 'user' || message.type === 'assistant')
         && (message.timestamp ?? 0) >= chapter.startedAt)
@@ -8371,6 +8379,13 @@ export class CoworkRunner extends EventEmitter {
       chapterIndex: chapter.chapterIndex,
       title: chapter.title,
       recentExchanges,
+      ...(boundaryMessage?.sequence != null
+        ? {
+            boundaryMessageSequence: boundaryMessage.sequence,
+            boundaryMessageTimestamp: boundaryMessage.timestamp,
+          }
+        : {}),
+      ...(activeTasksSummary ? { activeTasksSummary } : {}),
     };
   }
 
@@ -8479,11 +8494,23 @@ export class CoworkRunner extends EventEmitter {
       void decisionsPromise.then((result) => {
         const probability = result?.studioChapterBoundaryProbability;
         if (probability == null) return;
-        coworkLog('INFO', 'studio:chapterBoundaryShadow', 'Studio chapter boundary shadow verdict', {
+        const wouldSuggestNewChapter = probability >= STUDIO_CHAPTER_BOUNDARY_SHADOW_THRESHOLD;
+        if (wouldSuggestNewChapter
+          && studioChapterBoundary.boundaryMessageSequence != null
+          && studioChapterBoundary.boundaryMessageTimestamp != null) {
+          this.pendingStudioSemanticBoundaryBySession.set(sessionId, {
+            beforeSequence: studioChapterBoundary.boundaryMessageSequence,
+            newChapterStartedAt: studioChapterBoundary.boundaryMessageTimestamp,
+            probability,
+          });
+          this.evaluateStudioChapterAutoCloseIfIdle(sessionId);
+        }
+        coworkLog('INFO', 'studio:chapterBoundary', 'Studio semantic chapter boundary verdict', {
           sessionId,
           chapterIndex: studioChapterBoundary.chapterIndex,
           probability: Math.round(probability * 100) / 100,
-          wouldSuggestNewChapter: probability >= STUDIO_CHAPTER_BOUNDARY_SHADOW_THRESHOLD,
+          wouldSuggestNewChapter,
+          mode: 'automatic',
         });
       }).catch(() => undefined);
     }
@@ -11235,6 +11262,13 @@ export class CoworkRunner extends EventEmitter {
   /** Epoch ms of each session's last AUTO chapter close — bounds retry storms when a close's compaction fails. */
   private readonly lastStudioChapterAutoCloseBySession = new Map<string, number>();
 
+  /** High-confidence semantic boundary for the just-completed owner turn. */
+  private readonly pendingStudioSemanticBoundaryBySession = new Map<string, {
+    beforeSequence: number;
+    newChapterStartedAt: number;
+    probability: number;
+  }>();
+
   /**
    * Synchronize host volatile-dedup state and Studio chapter tracking whenever
    * DSH emits a compaction message (during an active host turn OR an idle /
@@ -11345,12 +11379,14 @@ export class CoworkRunner extends EventEmitter {
         // drop the stale flag here instead of letting the set grow.
         this.pendingStudioTaskBoundaryBySession.delete(sessionId);
         this.pendingStudioKernelCompactionBySession.delete(sessionId);
+        this.pendingStudioSemanticBoundaryBySession.delete(sessionId);
         return;
       }
       const chapter = this.store.getActiveStudioChapter(sessionId);
       if (!chapter) {
         this.pendingStudioTaskBoundaryBySession.delete(sessionId);
         this.pendingStudioKernelCompactionBySession.delete(sessionId);
+        this.pendingStudioSemanticBoundaryBySession.delete(sessionId);
         return;
       }
       const chapterMessageCount = typeof this.store.countSubstantiveChapterMessages === 'function'
@@ -11361,16 +11397,27 @@ export class CoworkRunner extends EventEmitter {
           .filter((message) => String(message.content ?? '').trim().length > 0)
           .length;
       const usage = this.getRealContextUsage(sessionId);
+      const pendingSemanticBoundary = this.pendingStudioSemanticBoundaryBySession.get(sessionId) ?? null;
       const decision = resolveStudioChapterAutoClose({
         isStudioOwnerSession: true,
         usage: usage ? { usedTokens: usage.usedTokens, contextWindow: usage.contextWindow, isRealUsage: usage.isRealUsage } : null,
         pendingTaskBoundary: this.pendingStudioTaskBoundaryBySession.has(sessionId),
+        pendingSemanticBoundary: pendingSemanticBoundary != null,
         pendingKernelCompaction: this.pendingStudioKernelCompactionBySession.has(sessionId),
         chapterMessageCount,
         lastAutoCloseAt: this.lastStudioChapterAutoCloseBySession.get(sessionId) ?? null,
         now: Date.now(),
       });
       if (!decision) return;
+      // Context maintenance is not a conversational boundary. The kernel's
+      // own compaction (or the host budget fallback below) may refresh the
+      // working set while the active Studio chapter remains open. A durable
+      // chapter card and visible divider are reserved for semantic/manual
+      // boundaries so background traffic cannot manufacture short chapters.
+      if (decision.reason === 'compaction') {
+        this.pendingStudioKernelCompactionBySession.delete(sessionId);
+        return;
+      }
       // Busy sessions keep their flags: the close would be rejected by its
       // own guard, and stamping the rate limit here would strand the boundary
       // for the whole interval. The next turn-end evaluation picks it up.
@@ -11384,6 +11431,9 @@ export class CoworkRunner extends EventEmitter {
         return;
       }
       const hadTaskBoundary = this.pendingStudioTaskBoundaryBySession.delete(sessionId);
+      if (decision.reason === 'semantic_boundary') {
+        this.pendingStudioSemanticBoundaryBySession.delete(sessionId);
+      }
       const prevAutoCloseAt = this.lastStudioChapterAutoCloseBySession.get(sessionId);
       const stampedAt = Date.now();
       this.lastStudioChapterAutoCloseBySession.set(sessionId, stampedAt);
@@ -11398,9 +11448,42 @@ export class CoworkRunner extends EventEmitter {
         ...(decision.reason === 'budget' ? { usedTokens: decision.usedTokens, threshold: decision.threshold } : {}),
         chapterMessageCount,
       });
-      void this.closeSessionChapter(sessionId, { closeReason: decision.reason })
+      if (decision.reason === 'budget') {
+        void this.requestManualCompaction(sessionId).then((res) => {
+          if (res.success) {
+            coworkLog('INFO', 'maybeAutoCloseStudioChapter', 'Studio context compacted without closing the conversational chapter', {
+              sessionId,
+              usedTokens: decision.usedTokens,
+              threshold: decision.threshold,
+            });
+          } else {
+            coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Studio budget compaction did not complete', {
+              sessionId,
+              error: res.error ?? 'unknown compaction error',
+            });
+          }
+        }).catch((error) => {
+          coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Studio budget compaction failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        return;
+      }
+      void this.closeSessionChapter(sessionId, {
+        closeReason: decision.reason,
+        ...(decision.reason === 'semantic_boundary' && pendingSemanticBoundary
+          ? {
+              boundaryBeforeSequence: pendingSemanticBoundary.beforeSequence,
+              newChapterStartedAt: pendingSemanticBoundary.newChapterStartedAt,
+            }
+          : {}),
+      })
         .then((res) => {
           if (!res.success) {
+            if (decision.reason === 'semantic_boundary' && pendingSemanticBoundary) {
+              this.pendingStudioSemanticBoundaryBySession.set(sessionId, pendingSemanticBoundary);
+            }
             if (hadTaskBoundary) {
               this.pendingStudioTaskBoundaryBySession.add(sessionId);
             }
@@ -11414,6 +11497,9 @@ export class CoworkRunner extends EventEmitter {
           }
         })
         .catch((error) => {
+          if (decision.reason === 'semantic_boundary' && pendingSemanticBoundary) {
+            this.pendingStudioSemanticBoundaryBySession.set(sessionId, pendingSemanticBoundary);
+          }
           if (hadTaskBoundary) {
             this.pendingStudioTaskBoundaryBySession.add(sessionId);
           }
@@ -11453,7 +11539,13 @@ export class CoworkRunner extends EventEmitter {
    * The whole flow is idle-time bookkeeping: the owner's next message starts
    * from a fresh working set that still knows every earlier chapter.
    */
-  async closeSessionChapter(sessionId: string, options: { closeReason?: string } = {}): Promise<{
+  async closeSessionChapter(sessionId: string, options: {
+    closeReason?: string;
+    /** Exclude the triggering new-topic message and its turn from the prior chapter card. */
+    boundaryBeforeSequence?: number;
+    /** Timestamp of the new-topic user message, used as the next chapter start. */
+    newChapterStartedAt?: number;
+  } = {}): Promise<{
     success: boolean;
     error?: string;
     chapterIndex?: number;
@@ -11464,6 +11556,7 @@ export class CoworkRunner extends EventEmitter {
       options.closeReason === 'task_boundary'
       || options.closeReason === 'budget'
       || options.closeReason === 'compaction'
+      || options.closeReason === 'semantic_boundary'
         ? options.closeReason
         : 'manual';
     const session = this.store.getSessionWithoutMessages(sessionId);
@@ -11487,6 +11580,10 @@ export class CoworkRunner extends EventEmitter {
     }
     const chapterMessages = (this.store.getSession(sessionId)?.messages ?? [])
       .filter((message) => (message.timestamp ?? 0) >= chapter.startedAt)
+      .filter((message) => options.boundaryBeforeSequence == null
+        || (message.sequence != null
+          ? message.sequence < options.boundaryBeforeSequence
+          : (message.timestamp ?? 0) < (options.newChapterStartedAt ?? Number.POSITIVE_INFINITY)))
       .filter((message) => message.type === 'user' || message.type === 'assistant');
     if (chapterMessages.filter((message) => String(message.content ?? '').trim().length > 0).length === 0) {
       return { success: false, error: 'This chapter has no conversation to close yet.' };
@@ -11546,11 +11643,13 @@ export class CoworkRunner extends EventEmitter {
         : '';
       const closeReasonZh =
         closeReason === 'manual' ? '手动'
+          : closeReason === 'semantic_boundary' ? '话题切换'
           : closeReason === 'task_boundary' ? '任务交付'
             : closeReason === 'compaction' ? '自动压缩同步'
               : '上下文预算';
       const closeReasonEn =
         closeReason === 'manual' ? 'manual'
+          : closeReason === 'semantic_boundary' ? 'new topic'
           : closeReason === 'task_boundary' ? 'task delivered'
             : closeReason === 'compaction' ? 'auto-compaction sync'
               : 'context budget';
@@ -11592,7 +11691,11 @@ export class CoworkRunner extends EventEmitter {
         }
       }
       // Open the next chapter so the index block and future closes track it.
-      this.store.ensureActiveStudioChapter(sessionId, session.metabotId ?? null);
+      this.store.ensureActiveStudioChapter(
+        sessionId,
+        session.metabotId ?? null,
+        options.newChapterStartedAt ?? Date.now(),
+      );
       coworkLog('INFO', 'closeSessionChapter', 'Studio chapter closed', {
         sessionId,
         chapterIndex: closed.chapterIndex,

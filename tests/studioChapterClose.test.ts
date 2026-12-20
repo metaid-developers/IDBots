@@ -131,11 +131,13 @@ test('the runner close flow guards, closes, compacts, and opens the next chapter
     'busy-turn guard before closing',
   );
   const flow = runnerSource.slice(runnerSource.indexOf('async closeSessionChapter('));
+  assert.ok(flow.includes('message.sequence < options.boundaryBeforeSequence'), 'new topic and response are excluded from the old chapter card');
   const compactionAt = flow.indexOf('this.requestManualCompaction');
   assert.ok(flow.indexOf('this.store.closeStudioChapter') < compactionAt, 'the card is durable BEFORE compaction runs');
   assert.ok(flow.includes('sessionChapterDivider'), 'a divider system message marks the boundary');
+  assert.ok(flow.includes('message.sequence < options.boundaryBeforeSequence'), 'semantic boundary messages stay in the next chapter');
   assert.ok(
-    flow.indexOf('this.store.ensureActiveStudioChapter(sessionId, session.metabotId', compactionAt) > compactionAt,
+    flow.indexOf('this.store.ensureActiveStudioChapter(', compactionAt) > compactionAt,
     'the next chapter opens after compaction (the early ensure is the get-or-create of the CURRENT chapter)',
   );
   assert.ok(flow.includes('buildStudioChapterCardFallback'), 'the deterministic digest backs the LLM card');

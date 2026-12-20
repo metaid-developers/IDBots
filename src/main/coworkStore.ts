@@ -2935,7 +2935,11 @@ export class CoworkStore implements MemoryBackend {
    * the Studio volatile build — one cheap SELECT per turn, one INSERT per
    * session. Returns null only when the write fails (never blocks the turn).
    */
-  ensureActiveStudioChapter(sessionId: string, metabotId: number | null): CoworkSessionChapterRecord | null {
+  ensureActiveStudioChapter(
+    sessionId: string,
+    metabotId: number | null,
+    startedAt = Date.now(),
+  ): CoworkSessionChapterRecord | null {
     const existing = this.getActiveStudioChapter(sessionId);
     if (existing) return existing;
     if (!sessionId || !this.tableExists('cowork_session_chapters')) return null;
@@ -2947,7 +2951,7 @@ export class CoworkStore implements MemoryBackend {
         INSERT INTO cowork_session_chapters
           (id, session_id, metabot_id, chapter_index, title, started_at, ended_at, close_reason, summary_markdown, content_json, token_watermark, llm_id, updated_at)
         VALUES (?, ?, ?, ?, '', ?, NULL, NULL, '', '{}', NULL, NULL, ?)
-      `, [id, sessionId, metabotId, nextIndex, now, now]);
+      `, [id, sessionId, metabotId, nextIndex, startedAt, now]);
       this.saveDb();
       return this.getActiveStudioChapter(sessionId);
     } catch (error) {

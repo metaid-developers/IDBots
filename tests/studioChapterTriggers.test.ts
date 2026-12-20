@@ -109,6 +109,11 @@ test('Studio prompt prioritizes continuous conversation and the live focus after
   assert.ok(assistantModeSource.includes('After context compaction, continue naturally from the latest exchange and the chapter handoff'));
 });
 
+test('semantic shadow context includes the active task radar without changing task execution', () => {
+  assert.ok(runnerSource.includes('activeTasksSummary = this.getActiveTasksRadarPrompt?.(sessionId) ??'));
+  assert.ok(runnerSource.includes('activeTasksSummary ? { activeTasksSummary }'));
+});
+
 test('the runner evaluates at turn end, keeps flags while busy, and rate-limits only real attempts', () => {
   assert.ok(
     runnerSource.includes('this.maybeAutoCloseStudioChapter(sessionId);'),
@@ -120,9 +125,22 @@ test('the runner evaluates at turn end, keeps flags while busy, and rate-limits 
     'busy sessions return BEFORE the rate-limit stamp — a rejected close must not strand the boundary',
   );
   assert.ok(
-    evaluate.includes('void this.closeSessionChapter(sessionId, { closeReason: decision.reason })'),
-    'the decision drives closeSessionChapter fire-and-forget',
+    evaluate.includes('void this.closeSessionChapter(sessionId, {')
+      && evaluate.includes('closeReason: decision.reason'),
+    'non-budget semantic boundaries still drive closeSessionChapter',
   );
+  assert.ok(
+    evaluate.includes('void this.requestManualCompaction(sessionId)')
+      && evaluate.includes('without closing the conversational chapter'),
+    'budget pressure compacts the working set without creating a user-visible chapter',
+  );
+  assert.ok(
+    evaluate.includes("if (decision.reason === 'compaction')")
+      && evaluate.includes('pendingStudioKernelCompactionBySession.delete(sessionId)'),
+    'kernel compaction sync does not create a user-visible chapter',
+  );
+  assert.ok(evaluate.includes('boundaryBeforeSequence: pendingSemanticBoundary.beforeSequence'));
+  assert.ok(evaluate.includes('newChapterStartedAt: pendingSemanticBoundary.newChapterStartedAt'));
   assert.ok(
     runnerSource.includes('noteStudioTaskBoundary(sessionId: string'),
     'coworkRunner: the boundary flag setter exists',
@@ -198,6 +216,21 @@ test('pendingKernelCompaction forces a chapter-card sync even inside the cooldow
     chapterMessageCount: 1,
   });
   assert.equal(emptyAfterCompaction, null);
+});
+
+test('semantic boundaries outrank budget pressure and kernel compaction maintenance', () => {
+  assert.deepEqual(resolveStudioChapterAutoClose({
+    ...baseInput,
+    pendingSemanticBoundary: true,
+    pendingKernelCompaction: true,
+    chapterMessageCount: 12,
+    usage: { usedTokens: 900_000, contextWindow: 1_048_576, isRealUsage: true },
+  }), { reason: 'semantic_boundary' });
+  assert.equal(resolveStudioChapterAutoClose({
+    ...baseInput,
+    pendingSemanticBoundary: true,
+    chapterMessageCount: 5,
+  }), null, 'a short chapter resists a brief semantic detour');
 });
 
 test('idle DSH compaction sync, rejected-close rollback, and origin-session task boundaries are wired', () => {
