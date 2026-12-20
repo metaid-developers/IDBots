@@ -84,6 +84,7 @@ export type LongTermEventKind =
   | 'assigned'
   | 'progress'
   | 'submitted'
+  | 'late_submission'
   | 'proposed'
   | 'accepted'
   | 'rejected'
