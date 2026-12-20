@@ -11876,6 +11876,25 @@ export class CoworkRunner extends EventEmitter {
     return this.isMetabotTypeSession(sessionId, 'welcome');
   }
 
+  private workerDelegationReceipt(sessionId: string, result: DelegateLocalWorkerResult): string {
+    const { task, attempt } = result;
+    // DC-48: only this Studio's own dispatch can opt the calling DSH turn
+    // into the wait guard. Replaying another session's key must not do so.
+    const studioHandoff = (task.sourceSessionId === sessionId || task.longtermReportSessionId === sessionId)
+      && this.resolveConversationProfile(sessionId).isStudioTwinFrontOffice;
+    return JSON.stringify({
+      ok: true,
+      ...result,
+      ...(studioHandoff ? {
+        studioWorkerHandoff:
+          `Local Worker attempt ${attempt.id} was ${attempt.status} at handoff. Its result goes to Studio supervision, outside the wait_agent inbox. ` +
+          `If needed, check twin_task_status({"taskId":"${task.id}"}) once. Do not retry wait_agent, poll, or redispatch to get a result. ` +
+          'After any remaining assignments, briefly tell the owner what was delegated and end this turn. ' +
+          'Supervision verifies the work and queues the consolidated briefing for Studio to present.',
+      } : {}),
+    });
+  }
+
   private async handleHostToolExecution(payload: Record<string, unknown>, sessionId: string): Promise<{    success: boolean; text: string }> {
     const toolName = String(payload.toolName ?? payload.name ?? '');
     // MetaWeb prompt tier (design 2026-09-27): a host tool call is the Tier 0
@@ -11983,7 +12002,7 @@ export class CoworkRunner extends EventEmitter {
           parallelSameWorker: toolInput.parallelSameWorker === true,
         });
         this.studioChiefOfStaffTools?.markPresence(sessionId, 'idle');
-        return { success: true, text: JSON.stringify({ ok: true, ...delegated }) };
+        return { success: true, text: this.workerDelegationReceipt(sessionId, delegated) };
       }
 
       if (toolName === 'twin_task_status' || toolName === 'twin_task_cancel' || toolName === 'twin_task_reassign') {
@@ -12013,7 +12032,7 @@ export class CoworkRunner extends EventEmitter {
           permissionScope: toolInput.permissionScope && typeof toolInput.permissionScope === 'object' ? toolInput.permissionScope as Record<string, unknown> : undefined,
           idempotencyKey: typeof toolInput.idempotencyKey === 'string' ? toolInput.idempotencyKey : null,
         });
-        return { success: true, text: JSON.stringify({ ok: true, ...reassigned }) };
+        return { success: true, text: this.workerDelegationReceipt(sessionId, reassigned) };
       }
 
       if (toolName === 'twin_task_accept') {
@@ -17090,7 +17109,10 @@ export class CoworkRunner extends EventEmitter {
       memoryTools.push(
         tool(
           'local_worker_delegate',
-          'Delegate ONE concrete, acceptance-tested step to a persistent local Worker Bot; returns after the Worker handoff is collected. Twin Bot only. Call local_workers_list first to choose by capability evidence. Do not delegate vague/multi-step blobs (break them down first) or trivial steps you can do faster yourself. workerMetabotId + objective required; acceptanceCriteria/context/permissionScope make the handoff verifiable. Verify the Worker actual output via twin_task_status before reporting done.',
+          'Delegate ONE concrete, acceptance-tested step to a persistent local Worker Bot. Twin Bot only. Call local_workers_list first to choose by capability evidence. Do not delegate vague/multi-step blobs (break them down first) or trivial steps you can do faster yourself. workerMetabotId + objective required; acceptanceCriteria/context/permissionScope make the handoff verifiable. Verify the Worker actual output via twin_task_status before reporting done.' +
+            (conversationProfile.isStudioTwinFrontOffice
+              ? ' This returns a dispatch receipt. Include the overall goal and any final synthesis requirements in taskIntent so Studio supervision can consolidate the results. End the dispatch turn without waiting for the Worker.'
+              : ''),
           {
             workerMetabotId: z.number().int().positive(),
             objective: z.string().min(1),
