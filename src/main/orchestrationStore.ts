@@ -572,6 +572,17 @@ export class OrchestrationStore {
     ).map(taskFromRow);
   }
 
+  listLiveAttemptsForLongTermSubtask(taskId: string, subtaskId: string): OrchestrationAttempt[] {
+    return this.getAll<Row>(
+      `SELECT a.* FROM orchestration_attempts a
+       JOIN orchestration_steps s ON s.id = a.step_id
+       JOIN orchestration_tasks t ON t.id = s.task_id
+       WHERE t.longterm_task_id = ? AND t.longterm_subtask_id = ?
+         AND a.status IN ('queued', 'running', 'timed_out')`,
+      [taskId, subtaskId],
+    ).map(attemptFromRow);
+  }
+
   getTaskBySourceSessionId(sourceSessionId: string): OrchestrationTask | null {
     const row = this.getOne<Row>(
       'SELECT * FROM orchestration_tasks WHERE source_session_id = ? ORDER BY created_at ASC LIMIT 1',
