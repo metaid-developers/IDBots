@@ -1,20 +1,20 @@
 {
-  "date": "2026-12-08",
+  "date": "2026-12-21",
   "minVersionCode": 0,
   "changeLog": {
     "ch": {
       "title": "更新说明",
       "content": [
-        "新增原生定位能力支持，授权后可为 Twin Bot 提供更准确的本地位置感知，并可在「我的 > 通用 > 位置访问」随时管理。",
-        "新增 Android 视频全屏播放支持（自动适配横竖屏与刘海安全区，返回键退出），并优化应用内更新下载稳定性。",
+        "新增 Android 消息推送支持：原生壳接入极光推送（JPush）注册与国内厂商通道，用户授权通知后启用。",
+        "同步最新移动端体验：登录短信增加图形人机验证，并持续修复任务历史、MetaApp 浏览与支付返回流程。",
         "老用户可直接覆盖升级，账号与云端数据保持不变。"
       ]
     },
     "en": {
       "title": "Release Notes",
       "content": [
-        "Adds native device location support so Twin Bot can use accurate local location after permission is granted, configurable in Me > General > Location Access.",
-        "Adds native fullscreen video playback with orientation and cutout safe-area handling, and improves in-app update download reliability.",
+        "Adds native message push support to the Android shell with JPush registration and mainland-China vendor channels, activated after the user grants notification consent.",
+        "Works with the latest mobile experience: image verification for login SMS, plus ongoing fixes for task history, MetaApp browsing and payment return flows.",
         "Existing users can install over the current app while keeping their account and cloud data."
       ]
     }

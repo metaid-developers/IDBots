@@ -27,8 +27,8 @@ android {
         applicationId "com.idbots.world"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 13
-        versionName "0.1.11"
+        versionCode 14
+        versionName "0.1.12"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders.put('JPUSH_PKGNAME', applicationId)
         manifestPlaceholders.put('JPUSH_APPKEY', jpushAppKey)
