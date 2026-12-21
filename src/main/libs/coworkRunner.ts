@@ -446,6 +446,11 @@ import {
   type AssetBridgeToolsControl,
 } from './assetBridgeAgentTools';
 import {
+  buildMvcOrderbookAgentTools,
+  type MvcOrderbookToolsControl,
+  type OrderbookAssetActionConfirmationInfo,
+} from './mvcOrderbookAgentTools';
+import {
   buildGoodsTradeAgentTools,
   type GoodsPurchaseConfirmationInfo,
   type GoodsQuoteAcceptConfirmationInfo,
@@ -2867,8 +2872,10 @@ export interface CoworkRunnerOptions {
    * (nft_swap_verify_official_station, nft_swap_submit_batch, nft_swap_order_status).
    */
   nftSwapTools?: NftSwapToolsControl;
-  /** Built-in Octopus asset bridge quote/status tools. */
+  /** Built-in MetaID Market asset bridge quote/status tools. */
   assetBridgeTools?: AssetBridgeToolsControl;
+  /** Built-in MetaID Market MVC Orderbook V3 DEX tools (metaid.market/book). */
+  mvcOrderbookTools?: MvcOrderbookToolsControl;
   /**
    * WS-D: Digital goods discovery & ME Points Escrow buyer tools
    * (goods_market_summary, goods_market_search, goods_holder_lookup,
@@ -3307,6 +3314,7 @@ export class CoworkRunner extends EventEmitter {
   private mrc721Tools?: Mrc721ToolsControl;
   private nftSwapTools?: NftSwapToolsControl;
   private assetBridgeTools?: AssetBridgeToolsControl;
+  private mvcOrderbookTools?: MvcOrderbookToolsControl;
   private goodsTradeTools?: GoodsTradeToolsControl;
   private escrowTools?: { control: EscrowAgentToolsControl; orders: EscrowOrderStore };
   private meChargeTools?: MeChargeToolsControl;
@@ -3587,6 +3595,7 @@ export class CoworkRunner extends EventEmitter {
     this.mrc721Tools = options?.mrc721Tools;
     this.nftSwapTools = options?.nftSwapTools;
     this.assetBridgeTools = options?.assetBridgeTools;
+    this.mvcOrderbookTools = options?.mvcOrderbookTools;
     this.goodsTradeTools = options?.goodsTradeTools;
     this.escrowTools = options?.escrowTools;
     this.meChargeTools = options?.meChargeTools;
@@ -9667,7 +9676,10 @@ export class CoworkRunner extends EventEmitter {
    */
   private async confirmAssetAction(
     sessionId: string,
-    info: WalletAssetActionConfirmationInfo | Mrc721AssetActionConfirmationInfo,
+    info:
+      | WalletAssetActionConfirmationInfo
+      | Mrc721AssetActionConfirmationInfo
+      | OrderbookAssetActionConfirmationInfo,
   ): Promise<boolean> {
     const activeSession = this.activeSessions.get(sessionId);
     if (!activeSession) {
@@ -18163,6 +18175,17 @@ export class CoworkRunner extends EventEmitter {
           control: this.assetBridgeTools,
           sessionId,
           resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
+        })
+      );
+    }
+    if (this.mvcOrderbookTools && mountFinancialTools) {
+      memoryTools.push(
+        ...buildMvcOrderbookAgentTools({
+          tool,
+          control: this.mvcOrderbookTools,
+          sessionId,
+          resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
+          confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),
         })
       );
     }
