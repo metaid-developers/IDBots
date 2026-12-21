@@ -919,3 +919,33 @@ test('only an open session task can refresh the visible resting HUD, and closing
   await owner.queue;
   assert.equal(patches.length, settled, 'a machine-wide task alone does not restart a resting HUD');
 });
+
+for (const [sessionType, metadata] of [['local', { sourceChannel: 'orchestrator' }], ['local', {}], ['browser', { sourceChannel: 'orchestrator' }]]) {
+  test(`DC-51: ${sessionType} ${metadata.sourceChannel ?? 'unlabelled'} intake cannot strand Studio on dispatch`, async (t) => {
+    let direction = 'dispatch';
+    const { service, session, patches } = fixture(t, false, 7, null, {
+      getSession: (id) => id === 's' ? session : { ...session, sessionType, metabotId: 2 },
+      listOpenDelegations: () => direction ? [{ attemptId: 'a', workerMetabotId: 2, workerName: 'Echo', startedAt: 1 }] : [],
+      listCollaboratingWorkers: () => direction ? [{ id: 'a', name: 'Echo', direction }] : [],
+    });
+    service.observeMessage('s', message('u', 'user'));
+    service.observeMessage('s', message('d', 'tool_use', { toolName: 'local_worker_delegate', toolUseId: 'd' }));
+    const owner = service.getRunInternals('s');
+    await owner.queue;
+    service.observeMessage('worker-session', message('w', 'user', metadata));
+    await service.getRunInternals('worker-session')?.queue;
+    direction = 'working';
+    service.observeComplete('s');
+    await owner.queue;
+    assert.equal(patches.at(-1)?.state.family, 'waiting');
+    direction = 'verifying';
+    service.refreshChiefOfStaffHud('s');
+    await owner.queue;
+    assert.equal(patches.at(-1)?.state.activeWorkers[0]?.direction, 'verifying');
+    direction = null;
+    service.refreshChiefOfStaffHud('s');
+    await owner.queue;
+    assert.equal(patches.at(-1)?.state.family, 'complete');
+    assert.ok(patches.every((patch) => patch.state.sessionId === 's'));
+  });
+}

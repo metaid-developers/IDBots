@@ -1577,12 +1577,8 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       return;
     }
     const humanOrigin = message.type === 'user' && !isLiveStageWorkerReport(message)
+      && message.metadata?.sourceChannel !== 'orchestrator'
       && (!message.metadata?.origin || message.metadata.origin === 'user' || message.metadata.origin === 'quick_action');
-    if (humanOrigin) {
-      // The owner just typed into this session: it owns the shared stage page
-      // from here on, even without an explicit reveal.
-      revealedSessionId = sessionId;
-    }
     let run = runs.get(sessionId);
     const submissionId = humanOrigin ? String(message.metadata?.submissionId ?? message.id) : null;
     if (humanOrigin && submissionId && run?.submissionId !== submissionId) {
@@ -1614,6 +1610,9 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     // reportProjected no longer gates delivery: the report lands on the
     // showcase tab, so the stage keeps receiving live patches after it.
     if (!run || run.seen.has(message.id) || run.finished) return;
+    // Background delegations also arrive as user messages without an origin.
+    // Only a fresh human turn on an eligible Studio run can take the shared page.
+    if (humanOrigin) revealedSessionId = sessionId;
     run.seen.add(message.id);
     if (submissionId) run.submissionId = submissionId;
     if (message.type === 'assistant' && !message.metadata?.isThinking) {
