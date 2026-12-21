@@ -3,6 +3,8 @@
  * Uses Metalet public API (no credential required for these endpoints).
  */
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+import { fetchGatewayJson } from '../libs/metaletGateway';
+import { fetchMvcUtxosResilient } from '../libs/mvcUtxoProvider';
 
 
 const METALET_HOST = 'https://www.metalet.space';
@@ -30,35 +32,19 @@ export async function fetchMVCUtxos(
   address: string,
   useUnconfirmed = true
 ): Promise<MvcUtxo[]> {
-  const allUtxos: MvcUtxo[] = [];
-  let flag: string | undefined;
-  let hasMore = true;
-
-  while (hasMore) {
-    const params = new URLSearchParams({
-      address,
-      net: NET,
-      ...(flag ? { flag } : {}),
-    });
-    const url = `${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`;
-    const res = await fetch(url);
-    const json = (await res.json()) as MetaletV4Response<{ list: MvcUtxo[] }>;
-    if (json.code !== 0) {
-      throw new Error(json.message || 'Failed to fetch UTXOs');
-    }
-    const list = json.data?.list ?? [];
-    if (list.length === 0) {
-      break;
-    }
-    const filtered = list.filter(
-      (u) => u.value >= 600 && (useUnconfirmed || u.height > 0)
-    );
-    allUtxos.push(...filtered);
-    flag = list[list.length - 1]?.flag;
-    if (!flag) hasMore = false;
-  }
-
-  return allUtxos;
+  const normalizedAddress = String(address || '').trim();
+  if (!normalizedAddress) return [];
+  const utxos = await fetchMvcUtxosResilient({ address: normalizedAddress, net: NET });
+  return utxos
+    .filter((utxo) => utxo.satoshis >= 600 && (useUnconfirmed || utxo.height > 0))
+    .map((utxo) => ({
+      ...(utxo.flag ? { flag: utxo.flag } : {}),
+      address: normalizedAddress,
+      txid: utxo.txId,
+      outIndex: utxo.outputIndex,
+      value: utxo.satoshis,
+      height: utxo.height,
+    }));
 }
 
 /**
@@ -67,12 +53,15 @@ export async function fetchMVCUtxos(
 export async function broadcastTx(rawTx: string): Promise<string> {
   assertChainWriteAllowed();
   const url = `${METALET_HOST}/wallet-api/v3/tx/broadcast`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
+  const json = await fetchGatewayJson<MetaletV4Response<string>>({
+    provider: 'Metalet',
+    url,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
+    },
   });
-  const json = (await res.json()) as MetaletV4Response<string>;
   if (json.code !== 0) {
     throw new Error(json.message || 'Broadcast failed');
   }

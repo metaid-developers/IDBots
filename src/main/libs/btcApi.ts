@@ -12,6 +12,7 @@ import {
   isSafePlainBtcUtxo,
 } from '../services/btcSpendPolicy';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
+import { fetchGatewayJson } from './metaletGateway';
 
 const METALET_HOST = 'https://www.metalet.space';
 const MEMPOOL_HOST = 'https://mempool.space';
@@ -117,8 +118,14 @@ async function metaletV3Get<T>(
 ): Promise<T> {
   const search = new URLSearchParams({ ...params, net: NET });
   const url = `${METALET_HOST}/wallet-api/v3${path}?${search}`;
-  const res = await fetchWithTimeout(url, {}, options);
-  const json = (await res.json()) as { code?: number; message?: string; data?: T };
+  const json = await fetchGatewayJson<{ code?: number; message?: string; data?: T }>({
+    provider: 'Metalet',
+    url,
+    attempts: 1,
+    timeoutMs: Math.max(resolveTimeoutMs(options.timeoutMs), 3_000),
+    fetchImpl: ((requestUrl: string, init?: RequestInit) =>
+      fetchWithTimeout(requestUrl, init ?? {}, options)) as typeof fetch,
+  });
   if (json?.code !== 0 && json?.code != null) {
     throw new Error(json?.message || 'Metalet API error');
   }
@@ -127,19 +134,15 @@ async function metaletV3Get<T>(
 
 async function metaletV3Post<T>(path: string, body: Record<string, unknown>): Promise<T> {
   const url = `${METALET_HOST}/wallet-api/v3${path}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...body, net: NET }),
+  const json = await fetchGatewayJson<{ code?: number; message?: string; data?: T }>({
+    provider: 'Metalet',
+    url,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, net: NET }),
+    },
   });
-  const text = await res.text();
-  debugLog(`broadcast response status=${res.status} body=${text.slice(0, 500)}`);
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`Broadcast response not JSON: ${text.slice(0, 200)}`);
-  }
   if (json?.code !== 0 && json?.code != null) {
     throw new Error(json?.message || `Broadcast failed (code=${json?.code})`);
   }

@@ -15,6 +15,8 @@ import {
   type SpendableMvcUtxo,
 } from './mvcSpend';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
+import { fetchGatewayJson, normalizeGatewayErrorForUser } from './metaletGateway';
+import { fetchMvcUtxosResilient } from './mvcUtxoProvider';
 export {
   ensureFreshMvcFundingCandidates,
   isRetryableMvcBroadcastError,
@@ -131,29 +133,28 @@ function computeSpendableSatoshisAfterExclusions(
 }
 
 async function fetchMVCUtxos(address: string): Promise<Array<{ txid: string; outIndex: number; value: number; height: number }>> {
-  const all: Array<{ txid: string; outIndex: number; value: number; height: number }> = [];
-  let flag: string | undefined;
-  while (true) {
-    const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const res = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
-    const json = (await res.json()) as { data?: { list?: Array<{ txid: string; outIndex: number; value: number; height: number; flag?: string }> } };
-    const list = json?.data?.list ?? [];
-    if (!list.length) break;
-    all.push(...list.filter((u) => u.value >= 600));
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
-  }
-  return all;
+  const utxos = await fetchMvcUtxosResilient({ address, net: NET });
+  return utxos
+    .filter((utxo) => utxo.satoshis >= 600)
+    .map((utxo) => ({
+      txid: utxo.txId,
+      outIndex: utxo.outputIndex,
+      value: utxo.satoshis,
+      height: utxo.height,
+    }));
 }
 
 async function broadcastTx(rawTx: string): Promise<string> {
   assertChainWriteAllowed();
-  const res = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
+  const json = await fetchGatewayJson<{ code?: number; message?: string; data?: string }>({
+    provider: 'Metalet',
+    url: `${METALET_HOST}/wallet-api/v3/tx/broadcast`,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
+    },
   });
-  const json = (await res.json()) as { code?: number; message?: string; data?: string };
   return resolveBroadcastTxResult(rawTx, json);
 }
 
@@ -356,7 +357,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const finalError = getMessage(lastError ?? 'Broadcast failed');
+  const finalError = normalizeGatewayErrorForUser(lastError ?? new Error('Broadcast failed'));
   console.error(JSON.stringify({
     success: false,
     error: finalError,
@@ -367,7 +368,7 @@ async function main(): Promise<void> {
 
 if (require.main === module) {
   main().catch((err: unknown) => {
-    console.error(JSON.stringify({ success: false, error: getMessage(err) }));
+    console.error(JSON.stringify({ success: false, error: normalizeGatewayErrorForUser(err) }));
     process.exit(1);
   });
 }

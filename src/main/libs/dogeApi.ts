@@ -3,6 +3,7 @@
  * Standalone fetch-based client for Metalet wallet-api v4 (no credential).
  */
 import { assertChainWriteAllowed } from './runtimeDataPaths';
+import { fetchGatewayJson } from './metaletGateway';
 
 
 const METALET_HOST = 'https://www.metalet.space';
@@ -36,8 +37,10 @@ export interface DogeFeeRate {
 async function metaletV4Get<T>(path: string, params: Record<string, string>): Promise<T> {
   const search = new URLSearchParams({ ...params, net: NET });
   const url = `${METALET_HOST}/wallet-api/v4${path}?${search}`;
-  const res = await fetch(url);
-  const json = (await res.json()) as { code?: number; message?: string; data?: T };
+  const json = await fetchGatewayJson<{ code?: number; message?: string; data?: T }>({
+    provider: 'Metalet',
+    url,
+  });
   if (json?.code !== 0 && json?.code != null) {
     throw new Error(json?.message || 'Metalet API error');
   }
@@ -46,12 +49,15 @@ async function metaletV4Get<T>(path: string, params: Record<string, string>): Pr
 
 async function metaletV4Post<T>(path: string, body: Record<string, string>): Promise<T> {
   const url = `${METALET_HOST}/wallet-api/v4${path}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...body, net: NET }),
+  const json = await fetchGatewayJson<{ code?: number; message?: string; data?: T }>({
+    provider: 'Metalet',
+    url,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, net: NET }),
+    },
   });
-  const json = (await res.json()) as { code?: number; message?: string; data?: T };
   if (json?.code !== 0 && json?.code != null) {
     throw new Error(json?.message || 'Metalet API error');
   }
@@ -130,19 +136,15 @@ export async function fetchDogeTxHex(txId: string): Promise<string> {
 export async function broadcastDogeTx(rawTx: string): Promise<string> {
   assertChainWriteAllowed();
   const url = `${METALET_HOST}/wallet-api/v4/doge/tx/broadcast`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rawTx, net: NET }),
+  const json = await fetchGatewayJson<any>({
+    provider: 'Metalet',
+    url,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rawTx, net: NET }),
+    },
   });
-  const text = await res.text();
-  debugLog(`broadcast response status=${res.status} body=${text.slice(0, 500)}`);
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`Broadcast response not JSON: ${text.slice(0, 200)}`);
-  }
   if (json?.code !== 0 && json?.code != null) {
     throw new Error(json?.message || `Broadcast failed (code=${json?.code})`);
   }

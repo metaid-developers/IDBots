@@ -1,6 +1,7 @@
 import path from 'path';
 import { z } from 'zod';
 import { chainWriteFailureDetail, feeAssistReceiptLines } from './chainFeeAssistReceipt';
+import { normalizeGatewayErrorForUser } from './metaletGateway';
 
 /** Upload result produced by uploadMetaFile (see services/metaFileUploadShared.js buildUploadSuccessPayload). */
 export type MetaFileUploadResult = Record<string, unknown>;
@@ -203,7 +204,7 @@ export function buildMetaFileUploadAgentTools(deps: {
         });
         return textResult(formatUploadResult(result));
       } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = normalizeGatewayErrorForUser(error);
         // Sponsor-path failures carry structured feeAssist diagnostics on
         // error.data (including the self-paid fallback error when BOTH
         // channels failed). Surface them so the bot gets a clear, actionable
