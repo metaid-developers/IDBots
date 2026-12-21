@@ -378,6 +378,24 @@ const countRunTiers = (runs: DailyReportFacts['machineActivity']['scheduledRuns'
 const stripSessionTitlePrefix = (title: string): string =>
   title.replace(/^\[(?:编排任务|Orchestration Task|定时)\]\s*/, '').trim() || title;
 
+// Some legacy worker titles are clipped delegation envelopes. Removing just
+// the tags would still print their internal IDs. Keep the activity totals.
+const briefingTitle = (title: string): string => {
+  if (!title || /(?:<|&lt;)\/?(?:twin_delegation|(?:longterm_)?(?:sub)?task_id|step_id|worker_handoff)\b/i.test(title)) return '';
+  return sanitizeMarkdownLinkText(stripSessionTitlePrefix(title).replace(/[*`<>]/g, ''));
+};
+
+const fallbackHeadline = (facts: DailyReportFacts, strings: DailyReportStrings): string => {
+  const completed = facts.machineActivity.completedTasks;
+  if (!completed || !Number.isSafeInteger(completed.count) || completed.count < 1) return strings.fallbackHeadline;
+  const latest = briefingTitle(completed.latestTitle);
+  if (strings.language === 'zh') {
+    return `本期 ${completed.count} 条任务记录已结束${latest ? `，最近一项是「${latest}」` : ''}。`;
+  }
+  const count = completed.count === 1 ? '1 task was' : `${completed.count} tasks were`;
+  return `${count} marked complete this period.${latest ? ` The latest was “${latest}”.` : ''}`;
+};
+
 /**
  * Deterministic follow-up list — present ONLY when something actually needs
  * the owner (an empty pending set omits the section entirely, in both the
@@ -435,7 +453,7 @@ export const buildDailyReportBotLineText = (
   const parts: string[] = [];
   const titles = [...new Set(bot.sessions
     .slice(0, 3)
-    .map((session) => sanitizeMarkdownLinkText(stripSessionTitlePrefix(session.title)))
+    .map((session) => briefingTitle(session.title))
     .filter(Boolean))].slice(0, 2);
   if (titles.length > 0) {
     parts.push(titles.join(strings.language === 'zh' ? '、' : ', '));
@@ -870,7 +888,7 @@ export const buildDailyReportHtml = (input: {
     || facts.botActivity.some((bot) => bot.scheduledRuns.some((run) => isFailedOrSkippedRun(run.status)));
   const botsTotal = facts.knownBotCount > 0 ? facts.knownBotCount : activeBots;
 
-  const headline = input.headlineText ?? strings.fallbackHeadline;
+  const headline = input.headlineText ?? fallbackHeadline(facts, strings);
 
   const ownerTaskRows = facts.ownerOrchestrations.map((task) => `<tr>
     <td>${escapeHtml(task.title)}</td>
@@ -1172,7 +1190,7 @@ export const generateDailyReport = async (input: {
     const tail = [followUpLinks, agenda].filter(Boolean).join('\n\n');
     briefingMarkdown = tail ? `${proseMarkdown}\n\n${tail}` : proseMarkdown;
   } else {
-    briefingMarkdown = `**${strings.fallbackHeadline}**\n\n${buildDeterministicBriefing(facts, strings)}`;
+    briefingMarkdown = `**${fallbackHeadline(facts, strings)}**\n\n${buildDeterministicBriefing(facts, strings)}`;
   }
 
   const html = buildDailyReportHtml({

@@ -13,10 +13,12 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
   DAILY_REPORT_MAX_FACTS_JSON_BYTES,
   DAILY_REPORT_MAX_HUMAN_SESSIONS,
+  DAILY_REPORT_MAX_LONG_TERM_EVENTS,
   DAILY_REPORT_MAX_PENDING_FOLLOW_UPS,
   chainKindFromPath,
   computeDailyReportHasAnyActivity,
@@ -375,6 +377,35 @@ test('collectDailyReportFacts: full pass over a fake db; broken buckets fail sof
   assert.equal(empty.pendingFollowUps.length, 0);
   assert.equal(empty.humanSessions.length, 0);
   assert.equal(empty.hasAnyActivity, false, 'zero activity → skippable day');
+});
+
+test('completed tasks are distinct, still done and counted beyond the recent event sample', t => {
+  const sql = new DatabaseSync(':memory:');
+  t.after(() => sql.close());
+  sql.exec(`
+    CREATE TABLE long_term_tasks(id TEXT PRIMARY KEY, title TEXT, stage TEXT);
+    CREATE TABLE long_term_events(task_id TEXT, subtask_id TEXT, kind TEXT, actor TEXT, detail TEXT, created_at TEXT);
+    INSERT INTO long_term_tasks VALUES
+      ('a', 'First', 'done'), ('b', 'Latest', 'done'), ('c', 'Reopened', 'active'),
+      ('d', 'Before window', 'done'), ('e', 'At window end', 'done');
+  `);
+  const windowStartMs = Date.UTC(2026, 11, 19);
+  const windowEndMs = windowStartMs + DAY_MS;
+  const insert = sql.prepare('INSERT INTO long_term_events(task_id,kind,created_at) VALUES (?,?,?)');
+  const add = (id, offset, kind = 'completed') => insert.run(id, kind, new Date(windowStartMs + offset).toISOString());
+  add('a', 0);
+  add('b', 1);
+  add('b', 2);
+  add('c', 3);
+  add('d', -1);
+  add('e', DAY_MS);
+  for (let i = 0; i < DAILY_REPORT_MAX_LONG_TERM_EVENTS; i++) add('c', 10 + i, 'updated');
+  const db = { queryAll: (query, params = []) =>
+    query.includes('FROM long_term_events') ? sql.prepare(query).all(...params) : [] };
+  const facts = collectDailyReportFacts({ db, windowStartMs, windowEndMs, twinId: 7 });
+  assert.equal(facts.machineActivity.longTermEvents.length, DAILY_REPORT_MAX_LONG_TERM_EVENTS);
+  assert.ok(facts.machineActivity.longTermEvents.every(e => e.kind === 'updated'));
+  assert.deepEqual(facts.machineActivity.completedTasks, { count: 2, latestTitle: 'Latest' });
 });
 
 test('collectDailyReportFacts: zero activity window sets hasAnyActivity false', () => {

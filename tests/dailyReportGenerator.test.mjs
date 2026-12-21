@@ -573,6 +573,42 @@ test('generateDailyReport: no brain → deterministic fallback ships + HTML writ
   fs.rmSync(reportDir, { recursive: true, force: true });
 });
 
+test('fallback leads with task records and keeps delegation envelopes out of both copies', async t => {
+  const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-report-test-'));
+  t.after(() => {
+    try { fs.rmSync(reportDir, { recursive: true, force: true }); } catch { /* OS cleans temp files */ }
+  });
+  const facts = sampleFacts();
+  facts.machineActivity.completedTasks = { count: 5, latestTitle: 'DC-51R 会场提醒' };
+  facts.botActivity[0].sessions = [
+    { title: '[编排任务] <twin_delegation> <task_id>internal-id' },
+    { title: '[Orchestration Task] &lt;task_id&gt;another-id' },
+    { title: '[编排任务] 会场时间核对' },
+  ];
+  const result = await generateDailyReport({
+    facts, strings: DAILY_REPORT_STRINGS_ZH, dateLabel: '2026-12-20', reportDir, brain: null,
+    performChat: async () => { throw new Error('must not be called'); },
+  });
+  const html = fs.readFileSync(result.htmlFilePath, 'utf8');
+  const headline = '本期 5 条任务记录已结束，最近一项是「DC-51R 会场提醒」。';
+  assert.ok(result.briefingMarkdown.startsWith('**' + headline + '**'));
+  assert.ok(html.includes('<div class="headline">' + headline + '</div>'));
+  for (const text of [result.briefingMarkdown, html]) {
+    assert.doesNotMatch(text, /twin_delegation|task_id|internal-id|another-id/);
+    assert.match(text, /会场时间核对/);
+    assert.match(text, /120 消息/);
+  }
+});
+
+test('fallback suppresses machine titles and retains the default headline without completions', () => {
+  const facts = sampleFacts();
+  const input = { facts, strings: DAILY_REPORT_STRINGS_EN, dateLabel: '2026-12-20' };
+  facts.machineActivity.completedTasks = { count: 1, latestTitle: '<step_id>internal-id' };
+  assert.match(buildDailyReportHtml(input), /<div class="headline">1 task was marked complete this period\.<\/div>/);
+  facts.machineActivity.completedTasks = { count: 0, latestTitle: 'unrelated' };
+  assert.match(buildDailyReportHtml(input), /<div class="headline">Here is your daily briefing\.<\/div>/);
+});
+
 test('generateDailyReport: failing brain degrades to fallback (report never goes missing)', async () => {
   const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-report-test-'));
   const result = await generateDailyReport({
