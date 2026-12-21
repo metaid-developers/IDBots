@@ -739,7 +739,7 @@ export function createSessionTabBinding(): SessionTabBinding {
       // patches. The showcase tab appears with the first report.
       const stageUri = await stageEntryUri();
       if (stageUri) {
-        await ensureSessionTab({
+        const stage = await ensureSessionTab({
           sessionId,
           role: 'stage',
           action: 'open-tab',
@@ -750,6 +750,11 @@ export function createSessionTabBinding(): SessionTabBinding {
           // draft is adopted unconditionally (unowned, blank or on entry).
           draftClaim: true,
         });
+        // The first owner message is stored before the runner starts.
+        // Tell main which conversation now owns the shared stage.
+        if (stage.sessionTab && host?.getOpenSession()?.id === sessionId) {
+          await window.electron?.studioLiveStage?.showSession?.(sessionId);
+        }
         return;
       }
       await ensureSessionTab({
