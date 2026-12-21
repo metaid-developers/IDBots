@@ -438,3 +438,68 @@ test('dynamic document fetches execute against opaque resource maps from a neste
     else delete runtime.__idbotsMobileMetaAppResourcesV1;
   }
 });
+
+test('publishing a MetaApp preview on a desktop node scopes the upload to ?node=', async () => {
+  // A phone connected to a Desktop IDBots (desktop node) loads /app/?node=d_...
+  // The control plane routes POST /upload to the target node only when the
+  // request carries ?node=d_...; without it a desktop-only account gets
+  // NO_TENANT, so every MetaApp preview page upload fails and the MetaApp
+  // cannot open from the phone Browser. Guard that publishMobilePreviewFile
+  // forwards the active node on the upload URL.
+  const host = globalThis as unknown as {
+    window?: unknown;
+    location?: unknown;
+    XMLHttpRequest?: unknown;
+  };
+  const previousWindow = host.window;
+  const previousLocation = host.location;
+  const previousXhr = host.XMLHttpRequest;
+  const uploadedUrls: string[] = [];
+  host.location = { search: '?node=d_mac001', origin: 'https://app.idbots.world' };
+  host.XMLHttpRequest = class {
+    upload = { onprogress: null as null | ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) };
+    status = 0;
+    responseText = '';
+    onload: null | (() => void) = null;
+    onerror: null | (() => void) = null;
+    onabort: null | (() => void) = null;
+    open(_method: string, url: string) { uploadedUrls.push(url); }
+    setRequestHeader() {}
+    send(body: Blob) {
+      setTimeout(() => {
+        this.status = 200;
+        this.responseText = JSON.stringify({ path: '/data/workspace/uploads/2026-12-21/x-index.html', size: body.size, mime: body.type });
+        this.onload?.();
+      }, 1);
+    }
+  };
+  host.window = {
+    location: { search: '?node=d_mac001', origin: 'https://app.idbots.world' },
+    idbotsMobile: { isMobile: true },
+    electron: {
+      gateway: {
+        fileSign: async ({ path }: { path: string }) => ({
+          url: `/gateway/v1/files/signed-token?path=${encodeURIComponent(path)}`,
+          expiresAt: Date.now() + 600_000,
+          size: 12,
+          mime: 'text/html',
+        }),
+      },
+    },
+  };
+  try {
+    const { publishMobilePreviewFile } = await import('../src/mobile/app/browser/mobilePreviewPublisher.ts');
+    const published = await publishMobilePreviewFile({
+      name: 'metaapp-index.html',
+      data: new TextEncoder().encode('<html>ok</html>'),
+      mime: 'text/html',
+    });
+    assert.equal(uploadedUrls.length, 1);
+    assert.equal(uploadedUrls[0], '/upload?node=d_mac001&name=metaapp-index.html');
+    assert.ok(published.startsWith('/files/'), 'signed preview URL is rewritten to the same-origin /files route');
+  } finally {
+    if (previousWindow === undefined) delete host.window; else host.window = previousWindow;
+    if (previousLocation === undefined) delete host.location; else host.location = previousLocation;
+    if (previousXhr === undefined) delete host.XMLHttpRequest; else host.XMLHttpRequest = previousXhr;
+  }
+});

@@ -1,7 +1,8 @@
 import { toBrowserFileUrl } from '../../../renderer/services/localFileUrl';
 import { MOCK_LOGIN_API } from '../../buildFlags';
-import { uploadFile } from '../../bridge/upload';
+import { DEFAULT_UPLOAD_URL, uploadFile } from '../../bridge/upload';
 import { getMobileElectron } from '../appBridge';
+import { buildNodeUploadUrl, getActiveNodeId } from '../nodeContext';
 
 export interface MobilePreviewFile {
   name: string;
@@ -23,7 +24,13 @@ export async function publishMobilePreviewFile(file: MobilePreviewFile): Promise
     if (!result.url) throw new Error('MetaApp preview publish returned no URL.');
     return result.url;
   }
-  const uploaded = await uploadFile(new Blob([bytes], { type: file.mime }), { name: file.name });
+  // Node-scope the upload: the device may be a phone connected to a Desktop
+  // node (`?node=d_...`). Without `?node=`, the control plane routes the
+  // upload to the cloud tenant (or fails with NO_TENANT for desktop-only
+  // accounts), so the MetaApp preview package never lands on the node that
+  // serves gateway:file:sign / the /files token.
+  const uploadUrl = buildNodeUploadUrl(DEFAULT_UPLOAD_URL, getActiveNodeId());
+  const uploaded = await uploadFile(new Blob([bytes], { type: file.mime }), { name: file.name, url: uploadUrl });
   const signed = await getMobileElectron().gateway.fileSign({ path: uploaded.path, disposition: 'inline' });
   if (!('url' in signed) || typeof signed.url !== 'string' || !signed.url) {
     throw new Error(('error' in signed && signed.error) || 'MetaApp preview URL could not be created.');
