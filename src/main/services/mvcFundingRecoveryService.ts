@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
 import { computeMvcTxidFromRawTx } from '../libs/mvcSpend';
+import { fetchGatewayJson } from '../libs/metaletGateway';
+import { fetchMvcUtxosResilient } from '../libs/mvcUtxoProvider';
 import {
   getMvcCachedFundingOutpointKey,
   type MvcCachedFundingUtxo,
@@ -197,14 +199,14 @@ export async function fetchMvcTxHex(txid: string): Promise<string> {
     throw new Error('txid is required');
   }
 
-  const response = await fetch(
-    `${METALET_HOST}/wallet-api/v4/mvc/tx/raw?net=${NET}&txId=${encodeURIComponent(normalizedTxid)}`,
-  );
-  const json = await response.json() as {
+  const json = await fetchGatewayJson<{
     code?: number;
     message?: string;
     data?: { hex?: string; rawTx?: string } | string;
-  };
+  }>({
+    provider: 'Metalet',
+    url: `${METALET_HOST}/wallet-api/v4/mvc/tx/raw?net=${NET}&txId=${encodeURIComponent(normalizedTxid)}`,
+  });
   if (json?.code !== 0 && json?.code !== undefined) {
     throw new Error(json?.message || 'Failed to fetch MVC tx hex');
   }
@@ -238,8 +240,7 @@ export async function fetchMvcAddressTransactions(
       address: normalizedAddress,
       ...(flag ? { flag } : {}),
     });
-    const response = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/tx-list?${params}`);
-    const json = await response.json() as {
+    const json = await fetchGatewayJson<{
       code?: number;
       message?: string;
       data?: {
@@ -250,7 +251,10 @@ export async function fetchMvcAddressTransactions(
           flag?: string;
         }>;
       };
-    };
+    }>({
+      provider: 'Metalet',
+      url: `${METALET_HOST}/wallet-api/v4/mvc/address/tx-list?${params}`,
+    });
     if (json?.code !== 0 && json?.code !== undefined) {
       throw new Error(json?.message || 'Failed to fetch MVC address transactions');
     }
@@ -377,32 +381,16 @@ export async function recoverMvcFundingCandidatesFromAddressHistory(params: {
 export async function fetchMvcAddressUtxos(address: string): Promise<MvcCachedFundingUtxo[]> {
   const normalizedAddress = String(address || '').trim();
   if (!normalizedAddress) return [];
-
-  const all: MvcCachedFundingUtxo[] = [];
-  let flag: string | undefined;
-  while (true) {
-    const params = new URLSearchParams({ address: normalizedAddress, net: NET, ...(flag ? { flag } : {}) });
-    const response = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
-    const json = await response.json() as {
-      code?: number;
-      data?: { list?: Array<{ txid: string; outIndex: number; value: number; height: number; flag?: string }> };
-    };
-    const list = json?.data?.list ?? [];
-    if (!list.length) break;
-    for (const item of list) {
-      const txId = String(item.txid || '').trim().toLowerCase();
-      const outputIndex = Number(item.outIndex);
-      const satoshis = Number(item.value);
-      const height = Number(item.height ?? -1);
-      if (!/^[0-9a-f]{64}$/.test(txId)) continue;
-      if (!Number.isInteger(outputIndex) || outputIndex < 0) continue;
-      if (!Number.isFinite(satoshis) || satoshis < MIN_MVC_FUNDING_SATOSHIS) continue;
-      all.push({ txId, outputIndex, satoshis, address: normalizedAddress, height: Number.isFinite(height) ? height : -1 });
-    }
-    flag = String(list[list.length - 1]?.flag || '').trim();
-    if (!flag) break;
-  }
-  return all;
+  const utxos = await fetchMvcUtxosResilient({ address: normalizedAddress, net: NET });
+  return utxos
+    .filter((utxo) => utxo.satoshis >= MIN_MVC_FUNDING_SATOSHIS)
+    .map((utxo) => ({
+      txId: utxo.txId,
+      outputIndex: utxo.outputIndex,
+      satoshis: utxo.satoshis,
+      address: normalizedAddress,
+      height: utxo.height,
+    }));
 }
 
 /**

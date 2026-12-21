@@ -3,6 +3,7 @@ import { TxComposer, mvc } from 'meta-contract';
 import { getMvcWalletFromPath } from '../services/metabotWalletService';
 import { getUtxoOutpointKey } from './mvcSpend';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
+import { fetchMvcUtxosResilient } from './mvcUtxoProvider';
 import { uploadFileToMetaFsMultipart } from '../services/metaFsMultipartUpload';
 import {
   assertMetaFsStorageKeyFresh,
@@ -28,7 +29,6 @@ const {
 const DEFAULT_PATH = "m/44'/10001'/0'/0/0";
 const RETRYABLE_CHUNKED_UPLOAD_ATTEMPTS = 3;
 const RETRYABLE_CHUNKED_UPLOAD_DELAY_MS = 750;
-const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
 // Match the existing MetaFS frontend flow in this repo: SIGHASH_NONE | SIGHASH_FORKID.
 const PRE_TX_SIGTYPE =
@@ -112,19 +112,18 @@ function buildSignedPreTx(params: {
 }
 
 async function fetchMvcFundingUtxos(address: string): Promise<ChunkedUploadFundingUtxo[]> {
-  const all: Array<{ txid: string; outIndex: number; value: number; height: number }> = [];
-  let flag: string | undefined;
-  while (true) {
-    const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const res = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
-    const json = (await res.json()) as { data?: { list?: Array<{ txid: string; outIndex: number; value: number; height: number; flag?: string }> } };
-    const list = json?.data?.list ?? [];
-    if (!list.length) break;
-    all.push(...list.filter((u) => u.value >= 600));
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
-  }
-  return normalizeChunkedUploadUtxos(all, address);
+  const normalizedAddress = String(address || '').trim();
+  if (!normalizedAddress) return [];
+  const utxos = await fetchMvcUtxosResilient({ address: normalizedAddress, net: NET });
+  const rows = utxos
+    .filter((utxo) => utxo.satoshis >= 600)
+    .map((utxo) => ({
+      txid: utxo.txId,
+      outIndex: utxo.outputIndex,
+      value: utxo.satoshis,
+      height: utxo.height,
+    }));
+  return normalizeChunkedUploadUtxos(rows, normalizedAddress);
 }
 
 export function buildChunkedUploadMergeTxLocally(params: {

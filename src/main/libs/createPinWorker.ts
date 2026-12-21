@@ -17,6 +17,8 @@ import {
   P2PKH_INPUT_SIZE,
 } from './mvcSpend';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
+import { fetchGatewayJson, normalizeGatewayErrorForUser } from './metaletGateway';
+import { fetchMvcUtxosResilient } from './mvcUtxoProvider';
 export {
   computeMvcTxidFromRawTx,
   ensureFreshMvcFundingCandidates,
@@ -42,19 +44,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isRetryableFetchFailure(error: unknown): boolean {
-  const message = getErrorMessage(error).toLowerCase();
-  return (
-    message.includes('fetch failed')
-    || message.includes('network')
-    || message.includes('timeout')
-    || message.includes('econnreset')
-    || message.includes('etimedout')
-    || message.includes('und_err')
-    || message.includes('ssl_error')
-  );
-}
-
 async function fetchJsonWithRetry<T>(
   url: string,
   options: FetchJsonWithRetryOptions = {},
@@ -65,51 +54,36 @@ async function fetchJsonWithRetry<T>(
   const delayMs = Number.isFinite(options.delayMs) && (options.delayMs ?? 0) >= 0
     ? Math.trunc(options.delayMs as number)
     : FETCH_RETRY_DELAY_MS;
-  const fetchImpl = options.fetchImpl ?? fetch;
-  let lastError: unknown = null;
-
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      const response = await fetchImpl(url, options.init);
-      if (!response.ok && response.status >= 500 && attempt < attempts) {
-        lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
-        await sleep(delayMs * attempt);
-        continue;
-      }
-      return await response.json() as T;
-    } catch (error) {
-      lastError = error;
-      if (attempt >= attempts || !isRetryableFetchFailure(error)) {
-        throw error;
-      }
-      logStep('Retrying MVC network request after transient fetch failure', {
+  const retryDelaysMs = Array.from({ length: Math.max(0, attempts - 1) }, (_, index) => delayMs * (index + 1));
+  return fetchGatewayJson<T>({
+    provider: 'Metalet',
+    url,
+    init: options.init,
+    fetchImpl: options.fetchImpl,
+    attempts,
+    retryDelaysMs,
+    sleep,
+    onRetry: ({ attempt, error }) => {
+      logStep('Retrying MVC network request after transient gateway/fetch failure', {
         attempt,
         error: getErrorMessage(error),
       });
-      await sleep(delayMs * attempt);
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'fetch failed'));
+    },
+  });
 }
 
 export const fetchJsonWithRetryForTests = fetchJsonWithRetry;
 
 async function fetchMVCUtxos(address: string): Promise<{ txid: string; outIndex: number; value: number; height: number }[]> {
-  const all: { txid: string; outIndex: number; value: number; height: number }[] = [];
-  let flag: string | undefined;
-  while (true) {
-    const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const json = await fetchJsonWithRetry<{
-      data?: { list?: Array<{ txid: string; outIndex: number; value: number; height: number; flag?: string }> };
-    }>(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
-    const list = json?.data?.list ?? [];
-    if (!list.length) break;
-    all.push(...list.filter((u) => u.value >= 600));
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
-  }
-  return all;
+  const utxos = await fetchMvcUtxosResilient({ address, net: NET });
+  return utxos
+    .filter((utxo) => utxo.satoshis >= 600)
+    .map((utxo) => ({
+      txid: utxo.txId,
+      outIndex: utxo.outputIndex,
+      value: utxo.satoshis,
+      height: utxo.height,
+    }));
 }
 
 async function broadcastTx(rawTx: string): Promise<string> {
@@ -641,7 +615,7 @@ async function main(): Promise<void> {
 
 if (require.main === module) {
   main().catch((err: unknown) => {
-    const msg = getErrorMessage(err);
+    const msg = normalizeGatewayErrorForUser(err);
     const details = err as Error & {
       staleOutpoints?: string[];
       requestedSats?: number;

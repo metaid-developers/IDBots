@@ -1291,3 +1291,6 @@ blob-report/
 
 # api:fetch bounded transport retry + wedge self-heal (PR #202)
 !tests/apiFetchTransportRetry.test.mjs
+
+# Metalet gateway HTML-response resilience and MVC UTXO provider fallback
+!tests/metaletGatewayResilience.test.mjs

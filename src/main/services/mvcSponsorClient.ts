@@ -23,9 +23,9 @@
 import { TxComposer, mvc } from 'meta-contract';
 import { AddressType, BtcWallet, CoinType } from '@metalet/utxo-wallet-service';
 import { resolveMvcDeriveCoinType } from '../libs/createPinWorker';
+import { fetchMvcUtxosResilient } from '../libs/mvcUtxoProvider';
 
 const DEFAULT_ASSIST_OPEN_API_BASE_URL = 'https://www.metaso.network/assist-open-api';
-const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
 const P2PKH_INPUT_SIZE = 148;
 const MIN_MVC_UTXO_SATS = 600;
@@ -1069,52 +1069,22 @@ export function deriveMvcSponsorAddress(input: { mnemonic: string; path: string 
 }
 
 // ---------------------------------------------------------------------------
-// UTXO fetch (Metalet wallet-api, same source as createPinWorker)
+// UTXO fetch (Metalet wallet-api primary + open-api-mvc fallback, same as createPinWorker)
 // ---------------------------------------------------------------------------
 
-async function fetchJsonWithRetry<T>(
-  url: string,
-  options: { init?: RequestInit } = {},
-): Promise<T> {
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const response = await fetch(url, options.init);
-      const json = (await response.json()) as T;
-      return json;
-    } catch (error) {
-      lastError = error;
-      if (attempt < 2) await delay(750);
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
 export async function fetchMvcAddressUtxos(address: string): Promise<SponsorMvcUtxo[]> {
-  const all: SponsorMvcUtxo[] = [];
-  let flag: string | undefined;
-  while (true) {
-    const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const json = await fetchJsonWithRetry<{
-      data?: { list?: Array<{ txid: string; outIndex: number; value: number; height: number; flag?: string }> };
-    }>(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
-    const list = json?.data?.list ?? [];
-    if (!list.length) break;
-    all.push(
-      ...list
-        .filter((u) => u.value >= MIN_MVC_UTXO_SATS)
-        .map((u) => ({
-          txId: String(u.txid).trim().toLowerCase(),
-          outputIndex: Number(u.outIndex),
-          satoshis: Number(u.value),
-          address,
-          height: Number(u.height),
-        })),
-    );
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
-  }
-  return all;
+  const normalizedAddress = String(address || '').trim();
+  if (!normalizedAddress) return [];
+  const utxos = await fetchMvcUtxosResilient({ address: normalizedAddress, net: NET });
+  return utxos
+    .filter((utxo) => utxo.satoshis >= MIN_MVC_UTXO_SATS)
+    .map((utxo) => ({
+      txId: utxo.txId,
+      outputIndex: utxo.outputIndex,
+      satoshis: utxo.satoshis,
+      address: normalizedAddress,
+      height: utxo.height,
+    }));
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { MetaFileUploadControl } from './metaFileUploadAgentTools';
 import { chainWriteFailureDetail, feeAssistReceiptLines } from './chainFeeAssistReceipt';
 import { PIN_REF_TOOL_RULE } from './chainPinRefGuard';
+import { normalizeGatewayErrorForUser } from './metaletGateway';
 
 /**
  * Chain-write surface the host (main.ts) provides for on-chain pin creation.
@@ -214,7 +215,7 @@ export function buildPostBuzzAgentTools(deps: {
           }),
         );
       } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = normalizeGatewayErrorForUser(error);
         return textResult(`Buzz post failed: ${msg}${chainWriteFailureDetail(error)}`, true);
       }
     }
