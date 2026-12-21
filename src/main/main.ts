@@ -11164,6 +11164,7 @@ const getCoworkRunner = () => {
         listOrders: (metabotId) => getSwapOrderTrackerService().listOrders(metabotId),
       },
       assetBridgeTools: {
+        listSupportedAssets: () => getAssetBridgeService().listSupportedAssets(),
         createQuote: (input) => getAssetBridgeService().createQuote(input),
         getJob: (jobId) => getAssetBridgeService().get(jobId),
         listJobs: (metabotId, limit) => getAssetBridgeService().listByMetabot(metabotId, limit),

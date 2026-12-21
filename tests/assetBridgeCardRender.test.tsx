@@ -398,3 +398,25 @@ test('AssetBridgeCardView direction-aware rendering covers all four bridge scena
     assert.equal(html.indexOf(`>${item.sourceChain === 'btc' ? 'BTC' : 'MVC'}<span`) < html.indexOf(`>${item.targetChain === 'btc' ? 'BTC' : 'MVC'}<span`), true);
   }
 });
+
+test('AssetBridgeCardView renders pending_manual_review stage and MetaID Market Bridge support copy', () => {
+  const reviewHtml = renderCard(job({
+    state: 'bridging',
+    stage: 'pending_manual_review',
+    confirmations: 3,
+    requiredConfirmations: 3,
+    broadcastAt: NOW - 30 * 60_000,
+    lastConfirmationAt: NOW - 60_000,
+    sourceTxid: SOURCE_TXID,
+  }));
+  assert.match(reviewHtml, /pending security review/);
+  assert.match(reviewHtml, /MetaID Market Bridge security review/);
+
+  const failedMovedHtml = renderCard(job({
+    state: 'failed',
+    orderId: 'ord_123',
+    sourceTxid: SOURCE_TXID,
+    error: { messageEn: 'Payout failed', messageZh: '打款失败', fundsMoved: true },
+  }));
+  assert.match(failedMovedHtml, /MetaID Market Bridge support/);
+});

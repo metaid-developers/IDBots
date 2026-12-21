@@ -151,7 +151,7 @@ test('quote resolves aliases/units/ETA and composes mint fees and blockers', asy
   const job = await service.createQuote({ sessionId: 's1', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
   assert.equal(job.scenario, 'btc_mint');
   assert.equal(job.symbol, 'BTC');
-  assert.equal(job.targetSymbol, 'WBTC');
+  assert.equal(job.targetSymbol, 'mBTC');
   assert.equal(job.fees.serviceBtcSats, 1000);
   assert.equal(job.fees.walletMinerBtcSats, 300);
   assert.equal(job.eta.blocks, 1);
@@ -164,8 +164,10 @@ test('quote resolves aliases/units/ETA and composes mint fees and blockers', asy
   assert.equal(token.scenario, 'mrc20_mint');
   assert.ok(token.blockers.some((item) => item.code === 'precision'));
   assert.throws(() => service.resolveScenario(assetList() as any, 'NOPE', 'btc'), /Supported/);
-  const redeem = service.resolveScenario(assetList() as any, 'WBTC', 'mvc');
-  assert.equal(redeem.scenario, 'btc_redeem');
+  const redeemLegacy = service.resolveScenario(assetList() as any, 'WBTC', 'mvc');
+  assert.equal(redeemLegacy.scenario, 'btc_redeem');
+  const redeemMbtc = service.resolveScenario(assetList() as any, 'mBTC', 'mvc');
+  assert.equal(redeemMbtc.scenario, 'btc_redeem');
 });
 
 test('mrc20 mint quote dry-runs exact commit/reveal miner fee without broadcast', async () => {
@@ -695,9 +697,9 @@ test('masked asset bridge mounts no agent tools', () => {
     sessionId: 's-masked-tools',
     resolveMetabotId: () => 1,
   });
-  if (ASSET_BRIDGE_ENABLED) assert.equal(tools.length, 2, 'enabled bridge mounts quote + status');
+  if (ASSET_BRIDGE_ENABLED) assert.equal(tools.length, 3, 'enabled bridge mounts assets + quote + status');
   else assert.deepEqual(tools, [], 'masked bridge mounts no tool at all');
-  assert.equal(built, ASSET_BRIDGE_ENABLED ? 2 : 0);
+  assert.equal(built, ASSET_BRIDGE_ENABLED ? 3 : 0);
   // The runner must keep mounting through the gated builder, so the gate above
   // stays the single choke point for both tools.
   const runnerSource = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
@@ -786,8 +788,8 @@ test('asset bridge prompt seams are well-formed in both kill-switch states', () 
     assert.ok(prompt.includes(ASSET_BRIDGE_ENABLED ? enabledText : maskedText), `prompt lacks its ${ASSET_BRIDGE_ENABLED ? 'enabled' : 'masked'} seam text`);
   seam(desktop, '```ft-*-card, ```asset-bridge-card, and ```paybuzz-card render natively', '```ft-*-card, and ```paybuzz-card render natively');
   seam(desktop, '**Token, FT & Asset Bridge card suite (`wallet_token_card`,', '**Token, FT card suite (`wallet_token_card`,');
-  seam(desktop, '`wallet_token_my_orders`, `asset_bridge_quote`, `asset_bridge_status`, `wallet_resolve_global_metaid`).**', '`wallet_token_my_orders`, `wallet_resolve_global_metaid`).**');
-  seam(desktop, 'cancel management; call `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge) and `asset_bridge_status` for bridge job status; use `wallet_resolve_global_metaid`', 'cancel management; use `wallet_resolve_global_metaid`');
+  seam(desktop, '`wallet_token_my_orders`, `asset_bridge_assets`, `asset_bridge_quote`, `asset_bridge_status`, `wallet_resolve_global_metaid`).**', '`wallet_token_my_orders`, `wallet_resolve_global_metaid`).**');
+  seam(desktop, 'cancel management; call `asset_bridge_assets` to check supported MetaID Market Bridge pairs/limits (BTC ⇄ mBTC, MRC-20 ⇄ MVC such as MC and METAID), `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge), and `asset_bridge_status` for bridge job status; use `wallet_resolve_global_metaid`', 'cancel management; use `wallet_resolve_global_metaid`');
   seam(desktop, 'every host-emitted ```token-card, ```ft-*-card, and ```asset-bridge-card fenced block verbatim', 'every host-emitted ```token-card, ```ft-*-card fenced block verbatim');
   seam(mobile, '(except token/FT, NFT/digital goods, and asset bridge queries when financial tools are active', '(except token/FT, NFT/digital goods queries when financial tools are active');
   seam(mobileMode, '```ft-*-card, ```asset-bridge-card, ```nft-*-card', '```ft-*-card, ```nft-*-card');
@@ -798,4 +800,116 @@ test('asset bridge prompt seams are well-formed in both kill-switch states', () 
       ? /```ft-action-card、```asset-bridge-card、```paybuzz-card）|```ft-action-card, ```asset-bridge-card, ```paybuzz-card\)/
       : /```ft-action-card、```paybuzz-card）|```ft-action-card, ```paybuzz-card\)/,
   );
+});
+
+test('metaid.market/bridge client defaults, normalization, frozen token filter, and manual review polling', async () => {
+  const defaultClient = new OctopusBridgeClient({ fetchImpl: async () => response('{}') });
+  assert.equal(defaultClient.getBaseUrl(), 'https://api.metaid.market/api-market/api/v1/bridge');
+
+  const apiClient = new OctopusBridgeClient({
+    baseUrl: 'https://api.metaid.market/api-market/api/v1/bridge',
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/assetList')) {
+        return response(JSON.stringify({
+          success: true,
+          data: {
+            net: 'livenet',
+            feeBtc: 3,
+            feeMvc: 1,
+            amountLimitMinimum: '1000',
+            amountLimitMaximum: '5000000',
+            confirmSequence: [[0, 100000, 1, 1]],
+            assetList: [
+              {
+                network: 'BTC',
+                originSymbol: 'BTC',
+                originTokenId: 'BTC',
+                targetSymbol: 'MBTC',
+                targetTokenId: 'f3bf58064d4a814149df16fea71d3f69c30460ee_b1ce7fc93d7c291b8ac489057d7bfbd126ed2480',
+                targetTokenCodeHash: '',
+                targetTokenGenesis: '',
+                decimals: 8,
+                trimDecimals: 0,
+                isEnableMint: true,
+                isEnableRedeem: true,
+              },
+              {
+                network: 'MRC20',
+                originSymbol: 'LEGACY_MC',
+                originTokenId: 'old',
+                targetSymbol: 'MC',
+                targetTokenId: 'old_07e4c5a9f866164108de005be81d40ccbd2e964c',
+                targetTokenCodeHash: 'old',
+                targetTokenGenesis: '07e4c5a9f866164108de005be81d40ccbd2e964c',
+                decimals: 8,
+                trimDecimals: 0,
+              },
+            ],
+          },
+        }));
+      }
+      return response(JSON.stringify({
+        success: true,
+        data: {
+          orderId: 'aa'.repeat(32),
+          type: 'btcToMvc',
+          status: 'doing',
+          stage: 'pending_manual_review',
+          originTxid: '33'.repeat(32),
+          confirmations: 2,
+          confirmNumber: 2,
+          payoutRetrying: false,
+        },
+      }));
+    },
+  });
+
+  const list = await apiClient.assetList();
+  assert.equal(list.assetList.length, 1, 'frozen legacy genesis should be filtered out');
+  assert.equal(list.assetList[0].targetSymbol, 'mBTC', 'MBTC should normalize to mBTC');
+  assert.equal(list.assetList[0].targetTokenCodeHash, 'f3bf58064d4a814149df16fea71d3f69c30460ee');
+  assert.equal(list.assetList[0].targetTokenGenesis, 'b1ce7fc93d7c291b8ac489057d7bfbd126ed2480');
+
+  const statusRes = await apiClient.getOrderStatus('aa'.repeat(32));
+  assert.equal(statusRes.kind, 'ok');
+  if (statusRes.kind === 'ok') {
+    assert.equal(statusRes.data.stage, 'pending_manual_review');
+    assert.equal(statusRes.data.sourceTxid, '33'.repeat(32));
+    assert.equal(statusRes.data.sourceConfirmations, 2);
+    assert.equal(statusRes.data.requiredConfirmations, 2);
+  }
+
+  // Redeem hot-vault cap blocker
+  const redeemCapClient = fakeClient({
+    feeQuote: async () => feeQuote({ maxSingleRedeemAmount: '0.00005', hotVaultReplenishingMessage: '热钱包补充中' }),
+  });
+  const { service: capSvc } = await makeService(redeemCapClient);
+  const redeemBlocked = await capSvc.createQuote({ sessionId: 's-cap', metabotId: 1, asset: 'mBTC', fromChain: 'mvc', amount: '0.0001' });
+  assert.ok(redeemBlocked.blockers.some((b) => b.code === 'pool_cap'));
+  assert.equal(redeemBlocked.poolCapDisplay, '0.00005');
+
+  // pending_manual_review stage is preserved during pollOnce
+  const reviewClient = fakeClient({
+    getOrderStatus: async () => ({
+      kind: 'ok',
+      data: {
+        status: 'doing',
+        stage: 'pending_manual_review',
+        sourceTxid: '33'.repeat(32),
+        sourceConfirmations: 2,
+        requiredConfirmations: 2,
+        targetTxid: null,
+        targetTxids: [],
+        failureReason: null,
+      },
+    }),
+  });
+  const { service: reviewSvc } = await makeService(reviewClient, {
+    getWalletTxStatus: async () => ({ confirmations: 2 }),
+  });
+  const rq = await reviewSvc.createQuote({ sessionId: 's-rev', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  await reviewSvc.confirm(rq.jobId);
+  await reviewSvc.pollOnce();
+  assert.equal(reviewSvc.get(rq.jobId)?.stage, 'pending_manual_review');
+  reviewSvc.stopPolling();
 });

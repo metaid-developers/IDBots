@@ -543,14 +543,18 @@ export const AssetBridgeCardView: React.FC<AssetBridgeCardViewProps> = ({
       </>
     );
   } else if (effectiveState === 'bridging') {
-    const remainingText = progress.pinned
-      ? ct('waiting for the block', '等待这个区块')
-      : progress.remainingMinutes != null
-        ? ct(`about ${progress.remainingMinutes} min`, `约 ${progress.remainingMinutes} 分钟`)
-        : '—';
-    const stageText = progress.payoutActive
-      ? ct('Bridge is paying out', '桥节点正在目标链入账')
-      : ct(`Waiting for ${chainUpper} block ${progress.currentBlockIndex} of ${job.requiredConfirmations ?? job.eta.blocks}`, `等待 ${chainUpper} 区块 ${progress.currentBlockIndex} / ${job.requiredConfirmations ?? job.eta.blocks}`);
+    const remainingText = progress.manualReview
+      ? ct('pending security review', '等待安全审核')
+      : progress.pinned
+        ? ct('waiting for the block', '等待这个区块')
+        : progress.remainingMinutes != null
+          ? ct(`about ${progress.remainingMinutes} min`, `约 ${progress.remainingMinutes} 分钟`)
+          : '—';
+    const stageText = progress.manualReview
+      ? ct('Source confirmed · pending bridge security review', '源链已确认 · 等待桥安全审核')
+      : progress.payoutActive
+        ? ct('Bridge is paying out', '桥节点正在目标链入账')
+        : ct(`Waiting for ${chainUpper} block ${progress.currentBlockIndex} of ${job.requiredConfirmations ?? job.eta.blocks}`, `等待 ${chainUpper} 区块 ${progress.currentBlockIndex} / ${job.requiredConfirmations ?? job.eta.blocks}`);
     body = (
       <>
         <BridgeArcHero job={job} mode="bridging" now={now} />
@@ -563,7 +567,11 @@ export const AssetBridgeCardView: React.FC<AssetBridgeCardViewProps> = ({
             {stageText}
           </div>
         </div>
-        {progress.pinned && (
+        {progress.manualReview ? (
+          <WarnBox>
+            {ct('Your source transaction is confirmed. Large or flagged bridge transfers undergo a brief MetaID Market Bridge security review before payout.', '源链交易已确认。大额或风控触发的跨链订单正在接受 MetaID Market 跨链桥安全审核，审核通过后将自动入账。')}
+          </WarnBox>
+        ) : progress.pinned && (
           <WarnBox>
             {ct(`${chainUpper} blocks are slower than average right now. This is normal; the bridge continues as soon as the block is found.`, `${chainUpper} 当前出块慢于平均值，这是正常现象；出块后桥接会自动继续。`)}
           </WarnBox>
@@ -634,7 +642,7 @@ export const AssetBridgeCardView: React.FC<AssetBridgeCardViewProps> = ({
         {job.error?.fundsMoved ? (
           <div className={`${TK_INSET_BOX} flex flex-col gap-[6px] text-[12px]`}>
             <div className="leading-[1.45] text-[#5b6472] dark:text-[#9aa3b2]">
-              {ct('Source funds were sent; keep this order id for Octopus support.', '源链资金已转出；请保留这个订单号用于联系 Octopus 支持。')}
+              {ct('Source funds were sent; keep this order id for MetaID Market Bridge support.', '源链资金已转出；请保留这个订单号用于联系 MetaID Market 跨链桥支持。')}
             </div>
             {job.orderId && <LedgerRow label={ct('Order id', '订单号')} value={<span className="font-mono text-[11px]">{job.orderId}</span>} />}
             {job.sourceTxid && <LedgerRow label={ct('Source transaction', '源链交易')} value={<CopyShortHashButton value={job.sourceTxid} />} />}
