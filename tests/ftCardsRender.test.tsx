@@ -341,6 +341,75 @@ test('FtMandateConfirmModal SSR: gates ME escrow confirmation on spendable ME ba
   assert.doesNotMatch(readyHtml, /disabled=""[^>]*>(Approve Mandate|确认单次授权)</);
 });
 
+test('FtMandateConfirmModal SSR: renders Orderbook V3 maker and taker mandates with transfer boundary and TTL', () => {
+  const makerHtml = renderToStaticMarkup(
+    React.createElement(FtMandateConfirmModal, {
+      open: true,
+      prompt: {
+        requestId: 'ftreq_ob_maker_1',
+        draft: {
+          metabotId: 1,
+          action: 'orderbook-maker',
+          assetKey: 'mvc-orderbook:space_mbtc',
+          symbol: 'SPACE/MBTC',
+          pairDisplay: 'SPACE/MBTC',
+          strategySummary: 'Sync 10-level orderbook quotes',
+          rail: 'mvc-orderbook-v3',
+          totalTokenDisplay: 'Up to 25 txs',
+          lotCount: 25,
+          maxSpendDisplay: '50 SPACE',
+          maxSpendAmount: '5000000000',
+          estimatedGasDisplay: '~1,500 sats/tx',
+          ttlMs: 30 * 60 * 1000,
+          allowExternalP2pkh: false,
+        },
+        expiresAt: Date.now() + 120_000,
+        timeoutMs: 120_000,
+      },
+      onResolved: () => {},
+    }),
+  );
+  assert.match(makerHtml, /data-commerce-modal="ft-mandate-confirm"/);
+  assert.match(makerHtml, /SPACE\/MBTC/);
+  assert.match(makerHtml, /Orderbook V3/);
+  assert.match(makerHtml, /Sync 10-level orderbook quotes/);
+  assert.match(makerHtml, /(external P2PKH blocked|禁止外部转账)/);
+  assert.match(makerHtml, /(30 minutes|30 分钟)/);
+  assert.match(makerHtml, /50 SPACE/);
+
+  const takerHtml = renderToStaticMarkup(
+    React.createElement(FtMandateConfirmModal, {
+      open: true,
+      prompt: {
+        requestId: 'ftreq_ob_taker_1',
+        draft: {
+          metabotId: 1,
+          action: 'orderbook-taker',
+          assetKey: 'mvc-orderbook:metaid_space',
+          symbol: 'METAID/SPACE',
+          pairDisplay: 'METAID/SPACE',
+          strategySummary: 'TWAP Buy 6 slices',
+          rail: 'mvc-orderbook-v3',
+          totalTokenDisplay: 'Up to 12 txs',
+          lotCount: 12,
+          maxSpendDisplay: '10 SPACE',
+          maxSpendAmount: '1000000000',
+          estimatedGasDisplay: '~1,500 sats/tx',
+          ttlMs: 2 * 60 * 60 * 1000,
+          allowExternalP2pkh: true,
+        },
+        expiresAt: Date.now() + 120_000,
+        timeoutMs: 120_000,
+      },
+      onResolved: () => {},
+    }),
+  );
+  assert.match(takerHtml, /METAID\/SPACE/);
+  assert.match(takerHtml, /TWAP Buy 6 slices/);
+  assert.match(takerHtml, /(Allows taker settlement|允许在额度上限内吃单结算对手方)/);
+  assert.match(takerHtml, /(2 hours|2 小时)/);
+});
+
 import {
   formatFtActionCardFence,
   formatFtBridgeCardFence,

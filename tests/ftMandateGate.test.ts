@@ -200,6 +200,182 @@ test('FtMandateGate: defaults strictly to DENY on prompt timeout or missing rend
   assert.equal(timeoutResult.reason, 'timeout_denied');
 });
 
+test('FtMandateGate: Orderbook V3 mandates enforce rail/action pairing, TTL bounds, external-P2PKH guard, market binding, BigInt budget, and rollback', async () => {
+  const gate = new FtMandateGate();
+  gate.setDirectApprover(async () => ({ approved: true }));
+  const nowMs = 1_700_100_000_000;
+
+  assert.equal(normalizeFtAssetKey('MVC-ORDERBOOK:SPACE_MBTC'), 'mvc-orderbook:space_mbtc');
+
+  // Cross-rail / cross-action mismatches must be rejected
+  await assert.rejects(
+    () =>
+      gate.requestMandate({
+        metabotId: 1,
+        action: 'orderbook-maker',
+        assetKey: MC_ASSET_KEY,
+        symbol: 'MC',
+        rail: 'mvc-tokensell',
+        totalTokenDisplay: '10 tx',
+        lotCount: 10,
+        maxSpendDisplay: '1 SPACE',
+        maxSpendAmount: '100000000',
+        estimatedGasDisplay: '~1,000 sats',
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'INVALID_DRAFT',
+  );
+
+  // TTL > 24h must be rejected
+  await assert.rejects(
+    () =>
+      gate.requestMandate({
+        metabotId: 1,
+        action: 'orderbook-maker',
+        assetKey: 'mvc-orderbook:space_mbtc',
+        symbol: 'SPACE/MBTC',
+        rail: 'mvc-orderbook-v3',
+        totalTokenDisplay: '20 tx',
+        lotCount: 20,
+        maxSpendDisplay: '10 SPACE',
+        maxSpendAmount: '1000000000',
+        estimatedGasDisplay: '~2,000 sats',
+        ttlMs: 25 * 60 * 60 * 1000,
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'INVALID_DRAFT',
+  );
+
+  // 1. Maker mandate: 2h TTL, 500 lots, external P2PKH strictly forbidden
+  const makerConfirm = await gate.requestMandate(
+    {
+      metabotId: 5,
+      action: 'orderbook-maker',
+      assetKey: 'mvc-orderbook:space_mbtc',
+      symbol: 'SPACE/MBTC',
+      pairDisplay: 'SPACE/MBTC',
+      strategySummary: 'Grid Market Making (SPACE/MBTC)',
+      rail: 'mvc-orderbook-v3',
+      totalTokenDisplay: 'Up to 500 txs',
+      lotCount: 500,
+      maxSpendDisplay: '5 SPACE',
+      maxSpendAmount: '500000000',
+      estimatedGasDisplay: '~2,000 sats/tx',
+      ttlMs: 2 * 60 * 60 * 1000,
+    },
+    { nowMs },
+  );
+  assert.equal(makerConfirm.confirmed, true);
+  assert.equal(makerConfirm.expiresAt, nowMs + 2 * 60 * 60 * 1000);
+  const makerToken = makerConfirm.mandateToken!;
+
+  // Contract-only tx succeeds
+  const makerStep1 = gate.consumeOrderbookSignMandate({
+    mandateToken: makerToken,
+    metabotId: 5,
+    nonSelfOutflowSats: 200_000_000n,
+    txCount: 1,
+    hasExternalP2pkh: false,
+    assetKey: 'mvc-orderbook:space_mbtc',
+    nowMs: nowMs + 1_000,
+  });
+  assert.equal(makerStep1.remainingSpendAmount, '300000000');
+  assert.equal(makerStep1.remainingLots, 499);
+
+  // Maker mandate MUST reject external P2PKH outputs
+  assert.throws(
+    () =>
+      gate.consumeOrderbookSignMandate({
+        mandateToken: makerToken,
+        metabotId: 5,
+        nonSelfOutflowSats: 1_000n,
+        txCount: 1,
+        hasExternalP2pkh: true,
+        assetKey: 'mvc-orderbook:space_mbtc',
+        nowMs: nowMs + 2_000,
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_EXTERNAL_P2PKH_FORBIDDEN',
+  );
+
+  // Market mismatch MUST be rejected
+  assert.throws(
+    () =>
+      gate.consumeOrderbookSignMandate({
+        mandateToken: makerToken,
+        metabotId: 5,
+        nonSelfOutflowSats: 1_000n,
+        txCount: 1,
+        hasExternalP2pkh: false,
+        assetKey: 'mvc-orderbook:metaid_space',
+        nowMs: nowMs + 2_000,
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_ASSET_MISMATCH',
+  );
+
+  // Rollback restores exact spend and tx count
+  gate.rollbackMandate(makerToken, 200_000_000n, 1);
+  const snapAfterRollback = gate.getMandateSnapshot(makerToken);
+  assert.equal(snapAfterRollback?.spentAmount, '0');
+  assert.equal(snapAfterRollback?.usedLots, 0);
+
+  // 2. Wildcard market + taker mandate allows external P2PKH up to ceiling and expires cleanly
+  const takerConfirm = await gate.requestMandate(
+    {
+      metabotId: 5,
+      action: 'orderbook-taker',
+      assetKey: 'mvc-orderbook:all',
+      symbol: 'ALL',
+      pairDisplay: 'All V3 Pairs',
+      rail: 'mvc-orderbook-v3',
+      totalTokenDisplay: '2 txs',
+      lotCount: 2,
+      maxSpendDisplay: '1 SPACE',
+      maxSpendAmount: '100000000',
+      estimatedGasDisplay: '~1,500 sats',
+      ttlMs: 120_000,
+    },
+    { nowMs },
+  );
+  assert.equal(takerConfirm.confirmed, true);
+  const takerToken = takerConfirm.mandateToken!;
+
+  const takerStep1 = gate.consumeOrderbookSignMandate({
+    mandateToken: takerToken,
+    metabotId: 5,
+    nonSelfOutflowSats: 60_000_000n,
+    txCount: 1,
+    hasExternalP2pkh: true,
+    assetKey: 'mvc-orderbook:metaid_space',
+    nowMs: nowMs + 5_000,
+  });
+  assert.equal(takerStep1.remainingSpendAmount, '40000000');
+  assert.equal(takerStep1.remainingLots, 1);
+
+  assert.throws(
+    () =>
+      gate.consumeOrderbookSignMandate({
+        mandateToken: takerToken,
+        metabotId: 5,
+        nonSelfOutflowSats: 40_000_001n,
+        txCount: 1,
+        hasExternalP2pkh: true,
+        nowMs: nowMs + 6_000,
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_BUDGET_EXCEEDED',
+  );
+
+  assert.throws(
+    () =>
+      gate.consumeOrderbookSignMandate({
+        mandateToken: takerToken,
+        metabotId: 5,
+        nonSelfOutflowSats: 1_000n,
+        txCount: 1,
+        hasExternalP2pkh: true,
+        nowMs: nowMs + 120_000,
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_EXPIRED',
+  );
+});
+
 test('ftOrderStore: enforces Contract C1.3 UTXO mutual exclusion between native lock and ME auto-fulfill', async () => {
   const SQL = await initSqlJs();
   const db = new SQL.Database();

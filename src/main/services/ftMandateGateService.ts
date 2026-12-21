@@ -12,8 +12,14 @@
 
 import crypto from 'crypto';
 
-export type FtMandateAction = 'buy-sweep' | 'list-lots' | 'cancel';
-export type FtMandateRail = 'btc-psbt' | 'mvc-tokensell' | 'me-escrow';
+export type FtMandateAction =
+  | 'buy-sweep'
+  | 'list-lots'
+  | 'cancel'
+  | 'orderbook-maker'
+  | 'orderbook-taker';
+export type FtCommerceOrderRail = 'btc-psbt' | 'mvc-tokensell' | 'me-escrow';
+export type FtMandateRail = FtCommerceOrderRail | 'mvc-orderbook-v3';
 
 export interface FtMandateDraft {
   metabotId: number;
@@ -28,6 +34,7 @@ export interface FtMandateDraft {
   /**
    * Exact non-negative integer string in the rail's settlement unit:
    * - `btc-psbt` / `mvc-tokensell` (`buy-sweep`): satoshis
+   * - `mvc-orderbook-v3` (`orderbook-maker` / `orderbook-taker`): max non-self SPACE outflow in satoshis
    * - `me-escrow` (`buy-sweep`): milli-ME
    * - `list-lots` / `cancel`: base token units being listed/canceled (or `'0'`)
    */
@@ -35,6 +42,14 @@ export interface FtMandateDraft {
   estimatedGasDisplay: string;
   caVerified?: boolean;
   sessionId?: string;
+  /** Requested mandate TTL in milliseconds (used by `mvc-orderbook-v3`, capped at 24h). */
+  ttlMs?: number;
+  /** Human-readable market pair label for `mvc-orderbook-v3` (e.g. `SPACE/MBTC`). */
+  pairDisplay?: string;
+  /** Human-readable strategy/action summary shown in the owner confirmation modal. */
+  strategySummary?: string;
+  /** Derived host-side invariant: true only for `orderbook-taker` (never trusted from raw client). */
+  allowExternalP2pkh?: boolean;
 }
 
 export interface FtMandatePromptEvent {
@@ -55,9 +70,22 @@ export interface FtMandateRecord {
   spentAmount: bigint;
   maxLots: number;
   usedLots: number;
+  allowExternalP2pkh: boolean;
+  pairDisplay?: string;
+  strategySummary?: string;
   createdAt: number;
   expiresAt: number;
   revoked: boolean;
+}
+
+export interface ConsumeOrderbookSignMandateParams {
+  mandateToken: string;
+  metabotId: number;
+  nonSelfOutflowSats: string | number | bigint;
+  txCount: number;
+  hasExternalP2pkh: boolean;
+  assetKey?: string;
+  nowMs?: number;
 }
 
 export interface FtMandateConfirmResult {
@@ -91,9 +119,26 @@ export type FtMandatePromptHandler = (
 
 export const DEFAULT_FT_MANDATE_TTL_MS = 5 * 60 * 1000;
 export const DEFAULT_FT_PROMPT_TIMEOUT_MS = 120 * 1000;
+export const DEFAULT_ORDERBOOK_MANDATE_TTL_MS = 30 * 60 * 1000;
+export const MIN_ORDERBOOK_MANDATE_TTL_MS = 60 * 1000;
+export const MAX_ORDERBOOK_MANDATE_TTL_MS = 24 * 60 * 60 * 1000;
+export const MAX_ORDERBOOK_MANDATE_LOTS = 10_000;
 
-const VALID_ACTIONS = new Set<FtMandateAction>(['buy-sweep', 'list-lots', 'cancel']);
-const VALID_RAILS = new Set<FtMandateRail>(['btc-psbt', 'mvc-tokensell', 'me-escrow']);
+const VALID_ACTIONS = new Set<FtMandateAction>([
+  'buy-sweep',
+  'list-lots',
+  'cancel',
+  'orderbook-maker',
+  'orderbook-taker',
+]);
+const VALID_RAILS = new Set<FtMandateRail>([
+  'btc-psbt',
+  'mvc-tokensell',
+  'me-escrow',
+  'mvc-orderbook-v3',
+]);
+const ORDERBOOK_ACTIONS = new Set<FtMandateAction>(['orderbook-maker', 'orderbook-taker']);
+const ORDERBOOK_PAIR_KEY_PATTERN = /^[a-z0-9][a-z0-9_/-]{0,79}$/;
 
 export class FtMandateError extends Error {
   readonly code: string;
@@ -128,9 +173,19 @@ export function normalizeFtAssetKey(assetKey: unknown): string {
     }
     return `mvc-ft:${parts[0].trim()}:${parts[1].trim()}`;
   }
+  if (raw.startsWith('mvc-orderbook:')) {
+    const pairKey = raw.slice('mvc-orderbook:'.length).trim();
+    if (!ORDERBOOK_PAIR_KEY_PATTERN.test(pairKey)) {
+      throw new FtMandateError(
+        'INVALID_ASSET_KEY',
+        `Invalid MVC Orderbook V3 assetKey (expected mvc-orderbook:<pairKey>): ${raw}`,
+      );
+    }
+    return `mvc-orderbook:${pairKey}`;
+  }
   throw new FtMandateError(
     'INVALID_ASSET_KEY',
-    `Unsupported assetKey prefix (expected mrc20: or mvc-ft:): ${raw}`,
+    `Unsupported assetKey prefix (expected mrc20:, mvc-ft:, or mvc-orderbook:): ${raw}`,
   );
 }
 
@@ -164,16 +219,65 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
   if (!VALID_RAILS.has(rail)) {
     throw new FtMandateError('INVALID_DRAFT', `Invalid mandate rail: ${String(raw.rail)}`);
   }
+  const isOrderbookRail = rail === 'mvc-orderbook-v3';
+  const isOrderbookAction = ORDERBOOK_ACTIONS.has(action);
+  if (isOrderbookRail !== isOrderbookAction) {
+    throw new FtMandateError(
+      'INVALID_DRAFT',
+      'rail "mvc-orderbook-v3" must be paired exclusively with action "orderbook-maker" or "orderbook-taker"',
+    );
+  }
   const assetKey = normalizeFtAssetKey(raw.assetKey);
+  if (isOrderbookRail && !assetKey.startsWith('mvc-orderbook:')) {
+    throw new FtMandateError(
+      'INVALID_DRAFT',
+      'rail "mvc-orderbook-v3" requires an mvc-orderbook:<pairKey> assetKey',
+    );
+  }
+  if (!isOrderbookRail && assetKey.startsWith('mvc-orderbook:')) {
+    throw new FtMandateError(
+      'INVALID_DRAFT',
+      `assetKey "${assetKey}" is only valid for rail "mvc-orderbook-v3"`,
+    );
+  }
+
   const symbol = String(raw.symbol ?? '').trim() || 'TOKEN';
   const lotCount = Number(raw.lotCount);
-  if (!Number.isInteger(lotCount) || lotCount <= 0 || lotCount > 100) {
-    throw new FtMandateError('INVALID_DRAFT', 'lotCount must be an integer between 1 and 100');
+  const maxAllowedLots = isOrderbookRail ? MAX_ORDERBOOK_MANDATE_LOTS : 100;
+  if (!Number.isInteger(lotCount) || lotCount <= 0 || lotCount > maxAllowedLots) {
+    throw new FtMandateError(
+      'INVALID_DRAFT',
+      `lotCount must be an integer between 1 and ${maxAllowedLots}`,
+    );
   }
   const maxSpendBigInt = parseNonNegativeBigInt(raw.maxSpendAmount ?? '0', 'maxSpendAmount');
-  if (action === 'buy-sweep' && maxSpendBigInt <= 0n) {
-    throw new FtMandateError('INVALID_DRAFT', 'maxSpendAmount must be > 0 for buy-sweep');
+  if ((action === 'buy-sweep' || action === 'orderbook-taker') && maxSpendBigInt <= 0n) {
+    throw new FtMandateError('INVALID_DRAFT', `maxSpendAmount must be > 0 for ${action}`);
   }
+
+  let resolvedTtlMs: number | undefined;
+  if (isOrderbookRail) {
+    if (raw.ttlMs === undefined || raw.ttlMs === null) {
+      resolvedTtlMs = DEFAULT_ORDERBOOK_MANDATE_TTL_MS;
+    } else {
+      const requestedTtl = Number(raw.ttlMs);
+      if (
+        !Number.isInteger(requestedTtl) ||
+        requestedTtl < MIN_ORDERBOOK_MANDATE_TTL_MS ||
+        requestedTtl > MAX_ORDERBOOK_MANDATE_TTL_MS
+      ) {
+        throw new FtMandateError(
+          'INVALID_DRAFT',
+          `ttlMs for mvc-orderbook-v3 must be an integer between ${MIN_ORDERBOOK_MANDATE_TTL_MS} and ${MAX_ORDERBOOK_MANDATE_TTL_MS}`,
+        );
+      }
+      resolvedTtlMs = requestedTtl;
+    }
+  }
+
+  const pairDisplay = typeof raw.pairDisplay === 'string' ? raw.pairDisplay.trim().slice(0, 120) : '';
+  const strategySummary =
+    typeof raw.strategySummary === 'string' ? raw.strategySummary.trim().slice(0, 200) : '';
 
   return {
     metabotId,
@@ -184,7 +288,9 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
       ? { decimals: Number(raw.decimals) }
       : {}),
     rail,
-    totalTokenDisplay: String(raw.totalTokenDisplay ?? '').trim() || `${lotCount} lots`,
+    totalTokenDisplay:
+      String(raw.totalTokenDisplay ?? '').trim() ||
+      (isOrderbookRail ? `${lotCount} tx(s)` : `${lotCount} lots`),
     lotCount,
     maxSpendDisplay: String(raw.maxSpendDisplay ?? '').trim() || maxSpendBigInt.toString(),
     maxSpendAmount: maxSpendBigInt.toString(),
@@ -193,6 +299,10 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
     ...(typeof raw.sessionId === 'string' && raw.sessionId.trim()
       ? { sessionId: raw.sessionId.trim() }
       : {}),
+    ...(resolvedTtlMs !== undefined ? { ttlMs: resolvedTtlMs } : {}),
+    ...(pairDisplay ? { pairDisplay } : {}),
+    ...(strategySummary ? { strategySummary } : {}),
+    ...(isOrderbookRail ? { allowExternalP2pkh: action === 'orderbook-taker' } : {}),
   };
 }
 
@@ -253,7 +363,9 @@ export class FtMandateGate {
     const draft = validateFtMandateDraft(rawDraft);
     const now = options?.nowMs ?? Date.now();
     const ttlMs =
-      options?.ttlMs && options.ttlMs > 0 ? options.ttlMs : DEFAULT_FT_MANDATE_TTL_MS;
+      options?.ttlMs && options.ttlMs > 0
+        ? options.ttlMs
+        : draft.ttlMs ?? DEFAULT_FT_MANDATE_TTL_MS;
     const promptTimeoutMs =
       options?.promptTimeoutMs && options.promptTimeoutMs > 0
         ? options.promptTimeoutMs
@@ -291,6 +403,9 @@ export class FtMandateGate {
       spentAmount: 0n,
       maxLots: draft.lotCount,
       usedLots: 0,
+      allowExternalP2pkh: draft.action === 'orderbook-taker',
+      ...(draft.pairDisplay ? { pairDisplay: draft.pairDisplay } : {}),
+      ...(draft.strategySummary ? { strategySummary: draft.strategySummary } : {}),
       createdAt: issuedAt,
       expiresAt,
       revoked: false,
@@ -433,6 +548,92 @@ export class FtMandateGate {
 
     record.spentAmount += spend;
     record.usedLots += lots;
+
+    return {
+      mandateToken: record.mandateToken,
+      remainingSpendAmount: (record.maxSpendAmount - record.spentAmount).toString(),
+      remainingLots: record.maxLots - record.usedLots,
+      expiresAt: record.expiresAt,
+    };
+  }
+
+  /**
+   * Atomically verify and consume an owner-approved `mvc-orderbook-v3` mandate
+   * for session-scoped `POST /api/idbots/wallet/mvc/sign-inputs` calls.
+   *
+   * Security invariants enforced host-side from parsed raw tx outputs:
+   * - Mandate must belong to `metabotId`, rail `mvc-orderbook-v3`, and an
+   *   Orderbook V3 action (`orderbook-maker` or `orderbook-taker`).
+   * - External direct payment outputs (P2PKH/P2SH/P2PK to non-owner scripts)
+   *   are strictly forbidden unless the owner approved `orderbook-taker`.
+   * - Cumulative non-self SPACE outflows (satoshis) and signed tx counts are
+   *   enforced against the owner-approved BigInt ceiling and lot limit.
+   */
+  consumeOrderbookSignMandate(params: ConsumeOrderbookSignMandateParams): ConsumeFtMandateResult {
+    const token = String(params.mandateToken ?? '').trim();
+    if (!token) {
+      throw new FtMandateError('MANDATE_REQUIRED', 'mandateToken is required');
+    }
+    const record = this.mandates.get(token);
+    if (!record) {
+      throw new FtMandateError('MANDATE_NOT_FOUND', 'Unknown or expired mandateToken');
+    }
+    if (record.revoked) {
+      throw new FtMandateError('MANDATE_REVOKED', 'mandateToken has been revoked');
+    }
+    const now = params.nowMs ?? Date.now();
+    if (now >= record.expiresAt) {
+      this.mandates.delete(token);
+      throw new FtMandateError('MANDATE_EXPIRED', 'mandateToken has expired');
+    }
+    if (record.metabotId !== Number(params.metabotId)) {
+      throw new FtMandateError(
+        'MANDATE_METABOT_MISMATCH',
+        `mandateToken belongs to metabotId ${record.metabotId}, not ${params.metabotId}`,
+      );
+    }
+    if (record.rail !== 'mvc-orderbook-v3' || !ORDERBOOK_ACTIONS.has(record.action)) {
+      throw new FtMandateError(
+        'MANDATE_RAIL_MISMATCH',
+        `mandateToken rail '${record.rail}' (${record.action}) cannot authorize MVC Orderbook V3 signing`,
+      );
+    }
+    if (params.assetKey !== undefined && params.assetKey !== null && String(params.assetKey).trim()) {
+      const requestedAssetKey = normalizeFtAssetKey(params.assetKey);
+      if (record.assetKey !== 'mvc-orderbook:all' && record.assetKey !== requestedAssetKey) {
+        throw new FtMandateError(
+          'MANDATE_ASSET_MISMATCH',
+          `mandateToken market '${record.assetKey}' cannot authorize '${requestedAssetKey}'`,
+        );
+      }
+    }
+    if (params.hasExternalP2pkh && !record.allowExternalP2pkh) {
+      throw new FtMandateError(
+        'MANDATE_EXTERNAL_P2PKH_FORBIDDEN',
+        `mandateToken action '${record.action}' forbids external direct payment outputs; owner approval for 'orderbook-taker' is required`,
+      );
+    }
+
+    const spend = parseNonNegativeBigInt(params.nonSelfOutflowSats ?? 0n, 'nonSelfOutflowSats');
+    const txCount = Number(params.txCount);
+    if (!Number.isInteger(txCount) || txCount < 0) {
+      throw new FtMandateError('INVALID_LOTS', 'txCount must be a non-negative integer');
+    }
+    if (record.usedLots + txCount > record.maxLots) {
+      throw new FtMandateError(
+        'MANDATE_LOT_LIMIT_EXCEEDED',
+        `Orderbook mandate transaction limit exceeded (${record.usedLots + txCount} > ${record.maxLots})`,
+      );
+    }
+    if (record.spentAmount + spend > record.maxSpendAmount) {
+      throw new FtMandateError(
+        'MANDATE_BUDGET_EXCEEDED',
+        `Orderbook mandate spend ceiling exceeded (${(record.spentAmount + spend).toString()} > ${record.maxSpendAmount.toString()} sats)`,
+      );
+    }
+
+    record.spentAmount += spend;
+    record.usedLots += txCount;
 
     return {
       mandateToken: record.mandateToken,

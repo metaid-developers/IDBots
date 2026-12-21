@@ -386,6 +386,10 @@ export function formatFtAssetBadge(assetKey: string): string {
     const shortCode = codehash.length > 8 ? `${codehash.slice(0, 4)}…` : codehash;
     return shortGenesis ? `ID: ${shortCode}:${shortGenesis}` : `ID: ${rest.slice(0, 14)}`;
   }
+  if (raw.startsWith('mvc-orderbook:')) {
+    const pairKey = raw.slice('mvc-orderbook:'.length);
+    return `Orderbook V3 · ${pairKey.toUpperCase()}`;
+  }
   return raw.length > 16 ? `ID: ${raw.slice(0, 6)}…${raw.slice(-6)}` : `ID: ${raw}`;
 }
 
@@ -393,12 +397,18 @@ export function formatFtAssetBadge(assetKey: string): string {
  * Clean English default rail label (replaces legacy "ME Instant Escrow" jargon;
  * clearly marks ME points trading without emphasizing centralization).
  */
-export function formatFtRailLabel(rail: FtCardRail, locale: 'en' | 'zh' = 'en'): string {
+export function formatFtRailLabel(
+  rail: FtCardRail | 'mvc-orderbook-v3',
+  locale: 'en' | 'zh' = 'en',
+): string {
   if (rail === 'btc-psbt') {
     return locale === 'zh' ? 'BTC · metaid.market (PSBT)' : 'BTC · metaid.market (PSBT)';
   }
   if (rail === 'mvc-tokensell') {
     return locale === 'zh' ? 'MVC · 链上合约挂单' : 'MVC · TokenSell Contract';
+  }
+  if (rail === 'mvc-orderbook-v3') {
+    return locale === 'zh' ? 'MVC · Orderbook V3 链上订单簿' : 'MVC · Orderbook V3 (metaid.market)';
   }
   if (rail === 'mvc-swap') {
     return locale === 'zh' ? 'MVC · MVCSwap 闪兑' : 'MVC · MVCSwap Pool';

@@ -10,7 +10,7 @@
  */
 
 import type { SqliteDatabase as Database } from '../sqliteTypes';
-import { normalizeFtAssetKey, type FtMandateRail } from './ftMandateGateService';
+import { normalizeFtAssetKey, type FtCommerceOrderRail } from './ftMandateGateService';
 
 export type FtActiveOrderStatus = 'active' | 'filled' | 'canceled' | 'expired';
 
@@ -25,7 +25,7 @@ export interface FtActiveOrderRecord {
   codehash?: string;
   genesis?: string;
   mrc20Id?: string;
-  rail: FtMandateRail;
+  rail: FtCommerceOrderRail;
   amountBase: string;
   amountDisplay: string;
   utxoOutpoint: string;
@@ -54,7 +54,7 @@ export interface RegisterFtActiveOrderInput {
   codehash?: string;
   genesis?: string;
   mrc20Id?: string;
-  rail: FtMandateRail;
+  rail: FtCommerceOrderRail;
   amountBase: string;
   amountDisplay: string;
   utxoOutpoint: string;
@@ -73,7 +73,7 @@ export interface FtBatchOrderProgress {
   batchGroupId: string;
   assetKey: string;
   symbol: string;
-  rail: FtMandateRail;
+  rail: FtCommerceOrderRail;
   totalLots: number;
   filledLots: number;
   activeLots: number;
@@ -264,7 +264,7 @@ function rowToActiveOrder(row: unknown[]): FtActiveOrderRecord {
     ...(row[7] ? { codehash: String(row[7]) } : {}),
     ...(row[8] ? { genesis: String(row[8]) } : {}),
     ...(row[9] ? { mrc20Id: String(row[9]) } : {}),
-    rail: String(row[10] ?? 'mvc-tokensell') as FtMandateRail,
+    rail: String(row[10] ?? 'mvc-tokensell') as FtCommerceOrderRail,
     amountBase: String(row[11] ?? '0'),
     amountDisplay: String(row[12] ?? '0'),
     utxoOutpoint: String(row[13] ?? ''),
@@ -458,7 +458,7 @@ export function listFtActiveOrders(
   filter?: {
     metabotId?: number;
     status?: FtActiveOrderStatus;
-    rails?: FtMandateRail[];
+    rails?: FtCommerceOrderRail[];
     batchGroupId?: string;
   },
 ): FtActiveOrderRecord[] {

@@ -201,14 +201,44 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
 
   if (!open || !prompt || !draft) return null;
 
+  const isOrderbookMandate =
+    draft.rail === 'mvc-orderbook-v3' ||
+    draft.action === 'orderbook-maker' ||
+    draft.action === 'orderbook-taker';
+
+  const formatDurationLabel = (ttlMs: number | undefined): { en: string; zh: string } => {
+    const ms = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : 5 * 60 * 1000;
+    const totalMinutes = Math.max(1, Math.round(ms / 60_000));
+    if (totalMinutes >= 60 && totalMinutes % 60 === 0) {
+      const hours = totalMinutes / 60;
+      return {
+        en: `${hours} hour${hours === 1 ? '' : 's'}`,
+        zh: `${hours} 小时`,
+      };
+    }
+    return {
+      en: `${totalMinutes} minute${totalMinutes === 1 ? '' : 's'}`,
+      zh: `${totalMinutes} 分钟`,
+    };
+  };
+
+  const ttlLabel = formatDurationLabel(draft.ttlMs);
+
   const actionTitle =
-    draft.action === 'buy-sweep'
-      ? ct('Approve Token Sweep Mandate', '确认代币扫货授权')
-      : draft.action === 'list-lots'
-        ? ct('Approve Batch Listing Mandate', '确认分批拆包挂单授权')
-        : ct('Approve Order Cancel Mandate', '确认撤单授权');
+    draft.action === 'orderbook-maker'
+      ? ct('Approve Orderbook V3 Maker Mandate', '确认 Orderbook V3 挂单/做市授权')
+      : draft.action === 'orderbook-taker'
+        ? ct('Approve Orderbook V3 Trade Mandate', '确认 Orderbook V3 链上交易授权')
+        : draft.action === 'buy-sweep'
+          ? ct('Approve Token Sweep Mandate', '确认代币扫货授权')
+          : draft.action === 'list-lots'
+            ? ct('Approve Batch Listing Mandate', '确认分批拆包挂单授权')
+            : ct('Approve Order Cancel Mandate', '确认撤单授权');
 
   const assetBadge = formatFtAssetBadge(draft.assetKey);
+  const headerSubject = isOrderbookMandate
+    ? draft.pairDisplay || draft.symbol
+    : `$${draft.symbol}`;
 
   return (
     <div
@@ -244,7 +274,7 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
           <div className="rounded-xl border border-claude-border/80 bg-black/[0.02] p-3 dark:border-claude-darkBorder/80 dark:bg-white/[0.02]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold text-claude-text dark:text-claude-darkText">
-                ${draft.symbol}
+                {headerSubject}
               </span>
               {draft.caVerified ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
@@ -254,13 +284,15 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-700 dark:text-amber-300">
                   <ExclamationTriangleIcon className="h-3.5 w-3.5" />
-                  {ct('Verify Token ID', '请核对代币 ID')} · {assetBadge}
+                  {isOrderbookMandate
+                    ? assetBadge
+                    : `${ct('Verify Token ID', '请核对代币 ID')} · ${assetBadge}`}
                 </span>
               )}
             </div>
 
             <div className="mt-2.5 space-y-1.5 border-t border-claude-border/60 pt-2 text-[11px] dark:border-claude-darkBorder/60">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-claude-textSecondary dark:text-claude-darkTextSecondary">
                   {ct('Settlement Rail', '结算通道')}
                 </span>
@@ -268,25 +300,59 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
                   {ct(formatFtRailLabel(draft.rail, 'en'), formatFtRailLabel(draft.rail, 'zh'))}
                 </span>
               </div>
-              <div className="flex justify-between">
+              {isOrderbookMandate && draft.strategySummary && (
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                    {ct('Action Scope', '操作范围')}
+                  </span>
+                  <span className="text-right font-medium text-claude-text dark:text-claude-darkText">
+                    {draft.strategySummary}
+                  </span>
+                </div>
+              )}
+              {isOrderbookMandate && (
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                    {ct('Transfer Guard', '资金边界')}
+                  </span>
+                  <span className="text-right font-medium text-claude-text dark:text-claude-darkText">
+                    {draft.action === 'orderbook-taker'
+                      ? ct(
+                          'Allows taker settlement up to ceiling',
+                          '允许在额度上限内吃单结算对手方',
+                        )
+                      : ct(
+                          'Contract & self-change only (external P2PKH blocked)',
+                          '仅限订单簿合约与自身找零（禁止外部转账）',
+                        )}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
                 <span className="text-claude-textSecondary dark:text-claude-darkTextSecondary">
-                  {ct('Total Quantity & Lots', '总数量与批次')}
+                  {isOrderbookMandate
+                    ? ct('Max Signed Transactions', '最大签名交易笔数')
+                    : ct('Total Quantity & Lots', '总数量与批次')}
                 </span>
                 <span className="font-mono font-semibold text-claude-text dark:text-claude-darkText">
-                  {draft.totalTokenDisplay} {draft.symbol} ({draft.lotCount} {ct('lot(s)', '份')})
+                  {isOrderbookMandate
+                    ? `${draft.totalTokenDisplay} (${draft.lotCount} ${ct('tx(s)', '笔')})`
+                    : `${draft.totalTokenDisplay} ${draft.symbol} (${draft.lotCount} ${ct('lot(s)', '份')})`}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-claude-textSecondary dark:text-claude-darkTextSecondary">
-                  {draft.action === 'buy-sweep'
-                    ? ct('Max Spend Ceiling', '最高支出上限')
-                    : ct('Authorized Ceiling', '单次授权上限')}
+                  {isOrderbookMandate
+                    ? ct('Max SPACE Outflow Ceiling', '最高 SPACE 流出上限')
+                    : draft.action === 'buy-sweep'
+                      ? ct('Max Spend Ceiling', '最高支出上限')
+                      : ct('Authorized Ceiling', '单次授权上限')}
                 </span>
                 <span className="font-mono text-sm font-semibold text-claude-accent">
                   {draft.maxSpendDisplay}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-claude-textSecondary dark:text-claude-darkTextSecondary">
                   {ct('Estimated Network Fee', '预估网络矿工费')}
                 </span>
@@ -294,6 +360,16 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
                   {draft.estimatedGasDisplay}
                 </span>
               </div>
+              {isOrderbookMandate && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                    {ct('Valid Duration', '授权有效期')}
+                  </span>
+                  <span className="font-mono text-claude-text dark:text-claude-darkText">
+                    {ct(ttlLabel.en, ttlLabel.zh)}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -378,10 +454,15 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
           )}
 
           <p className="text-[11px] text-claude-textSecondary dark:text-claude-darkTextSecondary">
-            {ct(
-              'Single-tap mandate valid for 5 minutes and strictly capped to the asset, lot count, and ceiling above.',
-              '本次单点授权令牌 5 分钟内有效，严格绑定上述代币 ID、批次数量与金额上限，超时或关闭自动拒绝。',
-            )}
+            {isOrderbookMandate
+              ? ct(
+                  `Single-tap mandate valid for ${ttlLabel.en} and strictly capped to the market, transaction count, and SPACE outflow ceiling above.`,
+                  `本次单点授权令牌 ${ttlLabel.zh} 内有效，严格绑定上述交易对、交易笔数与 SPACE 流出上限，超时或关闭自动拒绝。`,
+                )
+              : ct(
+                  'Single-tap mandate valid for 5 minutes and strictly capped to the asset, lot count, and ceiling above.',
+                  '本次单点授权令牌 5 分钟内有效，严格绑定上述代币 ID、批次数量与金额上限，超时或关闭自动拒绝。',
+                )}
           </p>
 
           {errorText && <div className="text-[11px] text-red-500">{errorText}</div>}

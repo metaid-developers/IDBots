@@ -17,6 +17,7 @@ import type { SqliteStore } from '../sqliteStore';
 import type { MetabotStore } from '../metabotStore';
 import type { MemoryBackend } from '../memory/memoryBackend';
 import { handleMemoryCreateRoute, handleMemoryListRoute } from './memoryGatewayRoutes';
+import { FtMandateError, defaultFtMandateGate } from './ftMandateGateService';
 import {
   FT_ESCROW_BUY_PATH,
   FT_ESCROW_ORDER_PREFIX,
@@ -137,7 +138,7 @@ import {
 import { sendBotBrowserOpenUri } from './botBrowserOpenUriService';
 import { uploadMetaFile } from './metaFileUploadService';
 import { buildMvc721SellPartialTx, buildMvcFtTransferRawTx, buildMvcOrderedRawTxBundle, buildMvcTransferRawTx, completeMvc721BuyTx, type BuildMvcTransferRawTxParams } from './walletRawTxService';
-import { signMetabotMvcInputs } from './mvcInputSigner';
+import { SessionScopedMandateRequiredError, signMetabotMvcInputs } from './mvcInputSigner';
 import { getMvcSpendSessionSnapshot } from './mvcSpendSessionState';
 import {
   buyMrc721Listing,
@@ -1083,12 +1084,20 @@ export function startMetaidRpcServer(
         metabot_id?: unknown;
         sign_requests?: unknown;
         address?: unknown;
+        mandate_token?: unknown;
+        mandateToken?: unknown;
+        mandate_asset_key?: unknown;
+        mandateAssetKey?: unknown;
       };
       try {
         parsed = JSON.parse(body) as {
           metabot_id?: unknown;
           sign_requests?: unknown;
           address?: unknown;
+          mandate_token?: unknown;
+          mandateToken?: unknown;
+          mandate_asset_key?: unknown;
+          mandateAssetKey?: unknown;
         };
       } catch {
         res.writeHead(400);
@@ -1104,14 +1113,24 @@ export function startMetaidRpcServer(
         return;
       }
 
+      const rawMandateToken = parsed.mandate_token ?? parsed.mandateToken;
+      const rawMandateAssetKey = parsed.mandate_asset_key ?? parsed.mandateAssetKey;
+
       try {
         const result = await signMetabotMvcInputs(getMetabotStore(), {
           metabotId: parsed.metabot_id,
           signRequests: parsed.sign_requests,
           address: parsed.address,
-          // Session tokens reach agent shells; only the host-held master token
-          // may sign arbitrary external-output contracts.
+          // Session tokens reach agent shells; non-self contract/external outputs
+          // require either the host-held master token or an owner-approved mandate.
           sessionScoped: rpcAuth.scope === 'session',
+          ...(typeof rawMandateToken === 'string' && rawMandateToken.trim()
+            ? { mandateToken: rawMandateToken.trim() }
+            : {}),
+          ...(typeof rawMandateAssetKey === 'string' && rawMandateAssetKey.trim()
+            ? { mandateAssetKey: rawMandateAssetKey.trim() }
+            : {}),
+          mandateGate: defaultFtMandateGate,
         });
 
         res.writeHead(200);
@@ -1120,8 +1139,27 @@ export function startMetaidRpcServer(
           address: result.address,
           publicKey: result.publicKey,
           signatures: result.signatures,
+          ...(result.mandate ? { mandate: result.mandate } : {}),
         }));
       } catch (err) {
+        if (err instanceof FtMandateError) {
+          res.writeHead(403);
+          res.end(JSON.stringify({
+            success: false,
+            errorCode: err.code,
+            error: err.message,
+          }));
+          return;
+        }
+        if (err instanceof SessionScopedMandateRequiredError) {
+          res.writeHead(400);
+          res.end(JSON.stringify({
+            success: false,
+            errorCode: err.code,
+            error: err.message,
+          }));
+          return;
+        }
         res.writeHead(400);
         res.end(JSON.stringify({ success: false, error: String((err as Error)?.message || err) }));
       }

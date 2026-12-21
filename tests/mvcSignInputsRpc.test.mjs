@@ -55,6 +55,9 @@ const {
   isValidMvcSigtype,
   signMvcInputsWithPrivateKey,
 } = require('../dist-electron/main/services/mvcInputSigner.js');
+const {
+  defaultFtMandateGate,
+} = require('../dist-electron/main/services/ftMandateGateService.js');
 
 const MASTER_TOKEN = getMetaidRpcToken();
 
@@ -478,6 +481,7 @@ before(async () => {
 });
 
 after(async () => {
+  defaultFtMandateGate.resetForTesting();
   clearScopedMetaidRpcTokensForTests();
   if (server) {
     await new Promise((resolve) => server.close(resolve));
@@ -978,6 +982,370 @@ test('session-scoped token refuses signing transactions that pay an external add
   assert.equal(masterRes.status, 200);
   assert.equal(masterRes.json.success, true);
   assert.equal(masterRes.json.signatures.length, 1);
+});
+
+async function postFtMandateConfirm(payload, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token !== null) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const response = await fetch(`${baseUrl}/api/idbots/commerce/ft-mandate-confirm`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(5000),
+  });
+  const rawText = await response.text();
+  assertNoSecretLeak(rawText, sensitiveSecrets);
+  return {
+    status: response.status,
+    rawText,
+    json: JSON.parse(rawText),
+  };
+}
+
+test('session-scoped token with owner-approved Orderbook V3 mandate signs contract & taker txs while enforcing maker guard, deduplicated budget, cross-bot/cross-rail/A2A blocks', async () => {
+  defaultFtMandateGate.resetForTesting();
+  defaultFtMandateGate.setDirectApprover(async () => ({ approved: true }));
+
+  try {
+    const ownP2pkh = mvc.Script.buildPublicKeyHashOut(addr1).toBuffer();
+    const externalP2pkh = mvc.Script.buildPublicKeyHashOut(addr2).toBuffer();
+    const tokenScript1 = buildSyntheticTokenLockingScriptBuf(addr1, 500_000n);
+    const tokenOutScript = buildSyntheticTokenLockingScriptBuf(addr1, 400_000n);
+    const opReturnZero = Buffer.from('6a0474657374', 'hex');
+
+    const bot1SessionToken = issueScopedMetaidRpcToken({
+      sessionId: 'sess-obv3-bot1',
+      metabotId: 1,
+      sessionType: 'standard',
+    });
+    const bot2SessionToken = issueScopedMetaidRpcToken({
+      sessionId: 'sess-obv3-bot2',
+      metabotId: 2,
+      sessionType: 'standard',
+    });
+    const a2aToken = issueScopedMetaidRpcToken({
+      sessionId: 'sess-obv3-a2a',
+      metabotId: 1,
+      sessionType: 'a2a',
+    });
+
+    // A2A session token must still be blocked from requesting a mandate
+    const a2aMandateRes = await postFtMandateConfirm(
+      {
+        metabot_id: 1,
+        action: 'orderbook-maker',
+        rail: 'mvc-orderbook-v3',
+        assetKey: 'mvc-orderbook:space_mbtc',
+        symbol: 'SPACE/MBTC',
+        lotCount: 5,
+        maxSpendAmount: '50000',
+        maxSpendDisplay: '0.0005 SPACE',
+      },
+      a2aToken,
+    );
+    assert.equal(a2aMandateRes.status, 403);
+    assert.match(String(a2aMandateRes.json.error || ''), /a2a_session_forbidden/i);
+
+    // 1) Request owner-approved orderbook-maker mandate for Bot 1 on SPACE/MBTC
+    const makerMandateRes = await postFtMandateConfirm(
+      {
+        metabot_id: 1,
+        action: 'orderbook-maker',
+        rail: 'mvc-orderbook-v3',
+        assetKey: 'mvc-orderbook:space_mbtc',
+        symbol: 'SPACE/MBTC',
+        pairDisplay: 'SPACE/MBTC',
+        strategySummary: 'Place Limit Order',
+        lotCount: 3,
+        maxSpendAmount: '50000',
+        maxSpendDisplay: '0.0005 SPACE',
+        ttlMs: 1_800_000,
+      },
+      bot1SessionToken,
+    );
+    assert.equal(makerMandateRes.status, 200);
+    assert.equal(makerMandateRes.json.confirmed, true);
+    assert.ok(makerMandateRes.json.mandateToken.startsWith('ftm_'));
+    const makerMandateToken = makerMandateRes.json.mandateToken;
+
+    // Contract-only multi-input tx (2 inputs on SAME tx, 1,000 sats contract output + own change + 0-sat OP_RETURN)
+    const makerTx = buildUnsignedMvcV10Tx({
+      inputs: [
+        { txid: 'a1'.repeat(32), vout: 0, scriptBuf: tokenScript1, satoshis: 1000 },
+        { txid: 'a2'.repeat(32), vout: 1, scriptBuf: ownP2pkh, satoshis: 25000 },
+      ],
+      outputs: [
+        { scriptBuf: tokenOutScript, satoshis: 1000 },
+        { scriptBuf: ownP2pkh, satoshis: 23500 },
+        { scriptBuf: opReturnZero, satoshis: 0 },
+      ],
+    });
+    const makerTxHex = makerTx.uncheckedSerialize();
+
+    // Without mandate_token -> still refused with HTTP 400 + errorCode MANDATE_REQUIRED
+    const noMandateRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: makerTxHex,
+            scriptHex: tokenScript1.toString('hex'),
+            satoshis: 1000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'token_p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(noMandateRes.status, 400);
+    assert.equal(noMandateRes.json.errorCode, 'MANDATE_REQUIRED');
+
+    // With maker mandate_token -> HTTP 200, valid signatures, and deduplicated 1,000 sats / 1 tx charge (NOT 2,000 / 2)
+    const makerSignRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: makerMandateToken,
+        mandate_asset_key: 'mvc-orderbook:space_mbtc',
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: makerTxHex,
+            scriptHex: tokenScript1.toString('hex'),
+            satoshis: 1000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'token_p2pkh',
+          },
+          {
+            txIndex: 0,
+            inputIndex: 1,
+            txHex: makerTxHex,
+            scriptHex: ownP2pkh.toString('hex'),
+            satoshis: 25000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(makerSignRes.status, 200);
+    assert.equal(makerSignRes.json.success, true);
+    assert.equal(makerSignRes.json.signatures.length, 2);
+    assert.equal(makerSignRes.json.mandate.remainingSpendAmount, '49000');
+    assert.equal(makerSignRes.json.mandate.remainingLots, 2);
+    assertValidMvcSignature({
+      tx: makerTx,
+      inputIndex: 0,
+      scriptBuf: tokenScript1,
+      satoshis: 1000,
+      sigtype: SIG_ALL_FORKID,
+      expectedPublicKeyHex: pubKeyHex1,
+      privateKey: privKey1,
+      returnedSigHex: makerSignRes.json.signatures[0].sig,
+      returnedPublicKeyHex: makerSignRes.json.signatures[0].publicKey,
+    });
+
+    // External P2PKH tx MUST be rejected under orderbook-maker mandate (HTTP 403 MANDATE_EXTERNAL_P2PKH_FORBIDDEN)
+    const externalTx = buildUnsignedMvcV10Tx({
+      inputs: [{ txid: 'b1'.repeat(32), vout: 0, scriptBuf: ownP2pkh, satoshis: 20000 }],
+      outputs: [
+        { scriptBuf: externalP2pkh, satoshis: 9000 },
+        { scriptBuf: tokenOutScript, satoshis: 1000 },
+        { scriptBuf: ownP2pkh, satoshis: 9000 },
+      ],
+    });
+    const makerExtRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: makerMandateToken,
+        mandate_asset_key: 'mvc-orderbook:space_mbtc',
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: externalTx.uncheckedSerialize(),
+            scriptHex: ownP2pkh.toString('hex'),
+            satoshis: 20000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(makerExtRes.status, 403);
+    assert.equal(makerExtRes.json.errorCode, 'MANDATE_EXTERNAL_P2PKH_FORBIDDEN');
+
+    // Cross-market mismatch MUST be rejected (HTTP 403 MANDATE_ASSET_MISMATCH)
+    const wrongMarketRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: makerMandateToken,
+        mandate_asset_key: 'mvc-orderbook:metaid_space',
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: makerTxHex,
+            scriptHex: tokenScript1.toString('hex'),
+            satoshis: 1000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'token_p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(wrongMarketRes.status, 403);
+    assert.equal(wrongMarketRes.json.errorCode, 'MANDATE_ASSET_MISMATCH');
+
+    // 2) Request orderbook-taker mandate with 15,000 sats cap -> allows 10,000 sats taker tx, rejects 6,000 sats overspend
+    const takerMandateRes = await postFtMandateConfirm(
+      {
+        metabot_id: 1,
+        action: 'orderbook-taker',
+        rail: 'mvc-orderbook-v3',
+        assetKey: 'mvc-orderbook:space_mbtc',
+        symbol: 'SPACE/MBTC',
+        lotCount: 2,
+        maxSpendAmount: '15000',
+        maxSpendDisplay: '0.00015 SPACE',
+      },
+      bot1SessionToken,
+    );
+    assert.equal(takerMandateRes.status, 200);
+    const takerMandateToken = takerMandateRes.json.mandateToken;
+
+    const takerSignRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: takerMandateToken,
+        mandate_asset_key: 'mvc-orderbook:space_mbtc',
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: externalTx.uncheckedSerialize(),
+            scriptHex: ownP2pkh.toString('hex'),
+            satoshis: 20000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(takerSignRes.status, 200);
+    assert.equal(takerSignRes.json.mandate.remainingSpendAmount, '5000');
+    assert.equal(takerSignRes.json.mandate.remainingLots, 1);
+
+    const overBudgetTx = buildUnsignedMvcV10Tx({
+      inputs: [{ txid: 'b2'.repeat(32), vout: 0, scriptBuf: ownP2pkh, satoshis: 20000 }],
+      outputs: [
+        { scriptBuf: externalP2pkh, satoshis: 6000 },
+        { scriptBuf: ownP2pkh, satoshis: 13000 },
+      ],
+    });
+    const overBudgetRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: takerMandateToken,
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: overBudgetTx.uncheckedSerialize(),
+            scriptHex: ownP2pkh.toString('hex'),
+            satoshis: 20000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(overBudgetRes.status, 403);
+    assert.equal(overBudgetRes.json.errorCode, 'MANDATE_BUDGET_EXCEEDED');
+
+    // Cross-bot reuse: Bot 2 trying Bot 1's mandate_token -> HTTP 403 MANDATE_METABOT_MISMATCH
+    const bot2Tx = buildUnsignedMvcV10Tx({
+      inputs: [{ txid: 'b3'.repeat(32), vout: 0, scriptBuf: externalP2pkh, satoshis: 10000 }],
+      outputs: [{ scriptBuf: ownP2pkh, satoshis: 1000 }],
+    });
+    const crossBotMandateRes = await postSignInputs(
+      {
+        metabot_id: 2,
+        mandate_token: takerMandateToken,
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: bot2Tx.uncheckedSerialize(),
+            scriptHex: externalP2pkh.toString('hex'),
+            satoshis: 10000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr2,
+            kind: 'p2pkh',
+          },
+        ],
+      },
+      bot2SessionToken,
+    );
+    assert.equal(crossBotMandateRes.status, 403);
+    assert.equal(crossBotMandateRes.json.errorCode, 'MANDATE_METABOT_MISMATCH');
+
+    // Non-Orderbook mandate (mvc-tokensell) must NOT authorize sign-inputs -> HTTP 403 MANDATE_RAIL_MISMATCH
+    const legacyMandateRes = await postFtMandateConfirm(
+      {
+        metabot_id: 1,
+        action: 'buy-sweep',
+        rail: 'mvc-tokensell',
+        assetKey: `mvc-ft:${'aa'.repeat(20)}:${'bb'.repeat(20)}`,
+        symbol: 'MC',
+        lotCount: 1,
+        maxSpendAmount: '50000',
+        maxSpendDisplay: '0.0005 SPACE',
+      },
+      bot1SessionToken,
+    );
+    assert.equal(legacyMandateRes.status, 200);
+    const wrongRailRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: legacyMandateRes.json.mandateToken,
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: makerTxHex,
+            scriptHex: tokenScript1.toString('hex'),
+            satoshis: 1000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'token_p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(wrongRailRes.status, 403);
+    assert.equal(wrongRailRes.json.errorCode, 'MANDATE_RAIL_MISMATCH');
+  } finally {
+    defaultFtMandateGate.resetForTesting();
+  }
 });
 
 test('signMvcInputsWithPrivateKey rejects corrupted WIF without leaking WIF string', () => {

@@ -21,6 +21,7 @@ import {
   FtMandateError,
   defaultFtMandateGate,
   normalizeFtAssetKey,
+  type FtCommerceOrderRail,
   type FtMandateAction,
   type FtMandateDraft,
   type FtMandateGate,
@@ -263,6 +264,15 @@ export async function handleFtMandateConfirmRoute(
       caVerified: Boolean(body.caVerified ?? body.ca_verified),
       ...(typeof (body.sessionId ?? body.session_id) === 'string'
         ? { sessionId: String(body.sessionId ?? body.session_id) }
+        : {}),
+      ...((body.ttlMs ?? body.ttl_ms) !== undefined
+        ? { ttlMs: Number(body.ttlMs ?? body.ttl_ms) }
+        : {}),
+      ...(typeof (body.pairDisplay ?? body.pair_display) === 'string'
+        ? { pairDisplay: String(body.pairDisplay ?? body.pair_display) }
+        : {}),
+      ...(typeof (body.strategySummary ?? body.strategy_summary) === 'string'
+        ? { strategySummary: String(body.strategySummary ?? body.strategy_summary) }
         : {}),
     };
     const result = await gate.requestMandate(draft);
@@ -1076,7 +1086,7 @@ export async function handleFtWatchRegisterRoute(
       String(body.chain ?? firstLot.chain ?? (assetKey.startsWith('mrc20:') ? 'btc' : 'mvc')).toLowerCase() === 'btc'
         ? 'btc'
         : 'mvc';
-    const rail = String(body.rail ?? firstLot.rail ?? '') as FtMandateRail;
+    const rail = String(body.rail ?? firstLot.rail ?? '') as FtCommerceOrderRail;
     const symbol = String(body.symbol ?? firstLot.symbol ?? 'TOKEN').trim();
     const decimals = Number(body.decimals ?? firstLot.decimals ?? 0) || 0;
 

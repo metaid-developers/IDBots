@@ -19,6 +19,11 @@ import { mvc } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
 import { getMvcWalletFromPath } from './metabotWalletService';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+import {
+  defaultFtMandateGate,
+  type ConsumeFtMandateResult,
+  type FtMandateGate,
+} from './ftMandateGateService';
 
 const DEFAULT_MVC_DERIVATION_PATH = "m/44'/10001'/0'/0/0";
 const HEX_PATTERN = /^[0-9a-fA-F]+$/;
@@ -69,11 +74,35 @@ export interface SignMvcInputsResult {
   address: string;
   publicKey: string;
   signatures: MvcSignInputSignature[];
+  mandate?: ConsumeFtMandateResult;
+}
+
+export interface SessionScopedMvcOutputInspection {
+  hasNonSelfOutputs: boolean;
+  hasExternalP2pkh: boolean;
+  nonSelfOutflowSats: bigint;
+  nonSelfTxCount: number;
+  firstBlockedDetail?: {
+    prefix: string;
+    outputIndex: number;
+    isExternalP2pkh: boolean;
+  };
+}
+
+export class SessionScopedMandateRequiredError extends Error {
+  readonly code = 'MANDATE_REQUIRED';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionScopedMandateRequiredError';
+  }
 }
 
 interface NormalizedSignRequest {
   txIndex: number;
   inputIndex: number;
+  txHex: string;
+  prefix: string;
   tx: mvc.Transaction;
   subscript: mvc.Script;
   satoshisBN: mvc.crypto.BN;
@@ -190,37 +219,132 @@ function validateExpectedAddress(
   }
 }
 
+function isOpReturnScript(scriptBuf: Buffer): boolean {
+  return (
+    (scriptBuf.length > 0 && scriptBuf[0] === 0x6a) ||
+    (scriptBuf.length > 1 && scriptBuf[0] === 0x00 && scriptBuf[1] === 0x6a)
+  );
+}
+
 /**
- * Session-scoped RPC tokens are available to any shell/skill command in an
- * agent session. To keep this signer from becoming an owner-confirmation
- * bypass for outbound value transfers, a session-scoped call may only sign
- * transactions whose outputs return to the bound MetaBot's own P2PKH address
- * (change) or are OP_RETURN data outputs. Moving value to any other output is
- * an external transfer and requires the interactive owner-confirmation path.
- * The master token (host-owned) keeps full contract-signing capability.
+ * Detect standard direct-payment output scripts paying a party other than the
+ * bound MetaBot wallet: external P2PKH, P2SH, or bare P2PK.
+ *
+ * Non-standard stateful contract scripts (such as Orderbook V3 OrderBidV3 /
+ * OrderAskV3Guarded / OrderTokenV3 and MCP02 FT v3) return false here so an
+ * `orderbook-maker` mandate can authorize contract locking/cancellation while
+ * still unconditionally blocking direct external wallet transfers.
  */
-function assertSessionScopedOutputsAllowed(
-  tx: mvc.Transaction,
-  walletAddress: string,
-  prefix: string,
-): void {
-  if (!Array.isArray(tx.outputs) || tx.outputs.length === 0) {
-    throw new Error(`${prefix}.txHex has no outputs; session-scoped signing is refused`);
+function isStandardExternalPaymentScript(scriptBuf: Buffer, ownP2pkh: Buffer): boolean {
+  const isP2pkh =
+    scriptBuf.length === 25 &&
+    scriptBuf[0] === 0x76 &&
+    scriptBuf[1] === 0xa9 &&
+    scriptBuf[2] === 0x14 &&
+    scriptBuf[23] === 0x88 &&
+    scriptBuf[24] === 0xac;
+  if (isP2pkh) {
+    return !scriptBuf.equals(ownP2pkh);
   }
-  const ownP2pkh = mvc.Script.buildPublicKeyHashOut(walletAddress).toBuffer();
-  for (let i = 0; i < tx.outputs.length; i += 1) {
-    const scriptBuf = tx.outputs[i]?.script?.toBuffer?.();
-    if (!scriptBuf) {
-      throw new Error(`${prefix}.txHex output ${i} has an unreadable script; session-scoped signing is refused`);
+  const isP2sh =
+    scriptBuf.length === 23 &&
+    scriptBuf[0] === 0xa9 &&
+    scriptBuf[1] === 0x14 &&
+    scriptBuf[22] === 0x87;
+  if (isP2sh) {
+    return true;
+  }
+  const isCompressedP2pk =
+    scriptBuf.length === 35 && scriptBuf[0] === 0x21 && scriptBuf[34] === 0xac;
+  const isUncompressedP2pk =
+    scriptBuf.length === 67 && scriptBuf[0] === 0x41 && scriptBuf[66] === 0xac;
+  return isCompressedP2pk || isUncompressedP2pk;
+}
+
+function readOutputSatoshisBigInt(output: mvc.Transaction.Output, label: string): bigint {
+  const bnVal = (output as unknown as { _satoshisBN?: { toString(base?: number): string } })._satoshisBN;
+  if (bnVal && typeof bnVal.toString === 'function') {
+    const text = bnVal.toString(10);
+    if (!/^\d+$/.test(text)) {
+      throw new Error(`${label} has an invalid satoshis value; session-scoped signing is refused`);
     }
-    const isOpReturn = scriptBuf.length > 0 && scriptBuf[0] === 0x6a;
-    if (isOpReturn || scriptBuf.equals(ownP2pkh)) continue;
-    throw new Error(
-      `${prefix}.txHex output ${i} does not return to the bound MetaBot address: ` +
-      'session-scoped sign-inputs may only sign transactions paying the bound address (or OP_RETURN data). ' +
-      'External transfers require interactive owner confirmation via the wallet_transfer tool.',
-    );
+    return BigInt(text);
   }
+  const num = output.satoshis;
+  if (typeof num !== 'number' || !Number.isSafeInteger(num) || num < 0) {
+    throw new Error(`${label} has an invalid satoshis value; session-scoped signing is refused`);
+  }
+  return BigInt(num);
+}
+
+/**
+ * Inspect all unique transactions in a session-scoped signing batch to measure
+ * actual non-self SPACE outflows and detect direct external-address payments.
+ *
+ * Deduplicating by `txHex` ensures multi-input signing on the same transaction
+ * never double-counts its outputs against an owner-approved mandate budget.
+ */
+export function inspectSessionScopedMvcOutputs(
+  requests: Array<{ txHex: string; prefix: string; tx: mvc.Transaction }>,
+  walletAddress: string,
+): SessionScopedMvcOutputInspection {
+  const ownP2pkh = mvc.Script.buildPublicKeyHashOut(walletAddress).toBuffer();
+  const seenTxHex = new Set<string>();
+  let hasNonSelfOutputs = false;
+  let hasExternalP2pkh = false;
+  let nonSelfOutflowSats = 0n;
+  let nonSelfTxCount = 0;
+  let firstBlockedDetail: SessionScopedMvcOutputInspection['firstBlockedDetail'];
+
+  for (const req of requests) {
+    const canonicalHex = req.txHex.toLowerCase();
+    if (seenTxHex.has(canonicalHex)) continue;
+    seenTxHex.add(canonicalHex);
+
+    const { tx, prefix } = req;
+    if (!Array.isArray(tx.outputs) || tx.outputs.length === 0) {
+      throw new Error(`${prefix}.txHex has no outputs; session-scoped signing is refused`);
+    }
+
+    let txHasNonSelf = false;
+    for (let i = 0; i < tx.outputs.length; i += 1) {
+      const output = tx.outputs[i];
+      const scriptBuf = output?.script?.toBuffer?.();
+      if (!scriptBuf) {
+        throw new Error(`${prefix}.txHex output ${i} has an unreadable script; session-scoped signing is refused`);
+      }
+      const outSats = readOutputSatoshisBigInt(output, `${prefix}.txHex output ${i}`);
+      if (scriptBuf.equals(ownP2pkh)) {
+        continue;
+      }
+      if (isOpReturnScript(scriptBuf) && outSats === 0n) {
+        continue;
+      }
+
+      txHasNonSelf = true;
+      hasNonSelfOutputs = true;
+      nonSelfOutflowSats += outSats;
+      const isExtPay = isStandardExternalPaymentScript(scriptBuf, ownP2pkh);
+      if (isExtPay) {
+        hasExternalP2pkh = true;
+      }
+      if (!firstBlockedDetail) {
+        firstBlockedDetail = { prefix, outputIndex: i, isExternalP2pkh: isExtPay };
+      }
+    }
+
+    if (txHasNonSelf) {
+      nonSelfTxCount += 1;
+    }
+  }
+
+  return {
+    hasNonSelfOutputs,
+    hasExternalP2pkh,
+    nonSelfOutflowSats,
+    nonSelfTxCount,
+    ...(firstBlockedDetail ? { firstBlockedDetail } : {}),
+  };
 }
 
 function normalizeSignRequests(
@@ -228,7 +352,6 @@ function normalizeSignRequests(
   walletAddress: string,
   expectedAddress?: unknown,
   metabotId?: number,
-  sessionScoped = false,
 ): NormalizedSignRequest[] {
   validateExpectedAddress(expectedAddress, walletAddress, 'address', metabotId);
 
@@ -287,10 +410,6 @@ function normalizeSignRequests(
 
     validateExpectedAddress(item.address, walletAddress, `${prefix}.address`, metabotId);
 
-    if (sessionScoped) {
-      assertSessionScopedOutputsAllowed(tx, walletAddress, prefix);
-    }
-
     if (item.kind !== undefined && item.kind !== null) {
       if (typeof item.kind !== 'string' || !item.kind.trim()) {
         throw new Error(`${prefix}.kind must be a non-empty string when provided`);
@@ -304,6 +423,8 @@ function normalizeSignRequests(
     return {
       txIndex,
       inputIndex,
+      txHex,
+      prefix,
       tx,
       subscript,
       satoshisBN,
@@ -319,6 +440,9 @@ export function signMvcInputsWithPrivateKey(params: {
   expectedAddress?: unknown;
   metabotId?: number;
   sessionScoped?: boolean;
+  mandateToken?: string;
+  mandateAssetKey?: string;
+  mandateGate?: FtMandateGate;
 }): SignMvcInputsResult {
   const walletAddress = String(params.walletAddress || '').trim();
   if (!walletAddress) {
@@ -331,8 +455,26 @@ export function signMvcInputsWithPrivateKey(params: {
     walletAddress,
     params.expectedAddress,
     params.metabotId,
-    params.sessionScoped === true,
   );
+
+  // Enforce session-scoped output boundaries before touching key material.
+  let sessionInspection: SessionScopedMvcOutputInspection | null = null;
+  const trimmedMandateToken =
+    typeof params.mandateToken === 'string' ? params.mandateToken.trim() : '';
+  if (params.sessionScoped === true) {
+    sessionInspection = inspectSessionScopedMvcOutputs(normalized, walletAddress);
+    if (sessionInspection.hasNonSelfOutputs && !trimmedMandateToken) {
+      const detail = sessionInspection.firstBlockedDetail;
+      const prefix = detail?.prefix ?? 'sign_requests[0]';
+      const outputIndex = detail?.outputIndex ?? 0;
+      throw new SessionScopedMandateRequiredError(
+        `${prefix}.txHex output ${outputIndex} does not return to the bound MetaBot address: ` +
+        'session-scoped sign-inputs may only sign transactions paying the bound address (or OP_RETURN data). ' +
+        'External transfers require interactive owner confirmation via the wallet_transfer tool ' +
+        'or an owner-approved Orderbook V3 mandate_token via POST /api/idbots/commerce/ft-mandate-confirm.',
+      );
+    }
+  }
 
   let privateKey: mvc.PrivateKey;
   try {
@@ -352,33 +494,64 @@ export function signMvcInputsWithPrivateKey(params: {
   }
   const publicKeyHex = publicKeyBuf.toString('hex');
 
-  const signatures: MvcSignInputSignature[] = normalized.map((req, idx) => {
-    try {
-      const signature = mvc.Transaction.Sighash.sign(
-        req.tx,
-        privateKey,
-        req.sigtype,
-        req.inputIndex,
-        req.subscript,
-        req.satoshisBN,
-        DEFAULT_MVC_SIGN_FLAGS,
-      );
-      const sigHex = signature.toTxFormat().toString('hex');
-      return {
-        txIndex: req.txIndex,
-        inputIndex: req.inputIndex,
-        sig: sigHex,
-        publicKey: publicKeyHex,
-      };
-    } catch {
-      throw new Error(`Failed to sign MVC transaction input at sign_requests[${idx}]`);
+  // Consume mandate budget only after every structural and key check passes,
+  // and roll it back if ECDSA signing throws unexpectedly.
+  let mandateResult: ConsumeFtMandateResult | undefined;
+  const gate = params.mandateGate ?? defaultFtMandateGate;
+  if (params.sessionScoped === true && sessionInspection?.hasNonSelfOutputs) {
+    if (!Number.isInteger(params.metabotId) || (params.metabotId ?? 0) <= 0) {
+      throw new Error('metabot_id must be a positive integer when consuming a signing mandate');
     }
-  });
+    mandateResult = gate.consumeOrderbookSignMandate({
+      mandateToken: trimmedMandateToken,
+      metabotId: params.metabotId!,
+      nonSelfOutflowSats: sessionInspection.nonSelfOutflowSats,
+      txCount: sessionInspection.nonSelfTxCount,
+      hasExternalP2pkh: sessionInspection.hasExternalP2pkh,
+      ...(params.mandateAssetKey ? { assetKey: params.mandateAssetKey } : {}),
+    });
+  }
+
+  let signatures: MvcSignInputSignature[];
+  try {
+    signatures = normalized.map((req, idx) => {
+      try {
+        const signature = mvc.Transaction.Sighash.sign(
+          req.tx,
+          privateKey,
+          req.sigtype,
+          req.inputIndex,
+          req.subscript,
+          req.satoshisBN,
+          DEFAULT_MVC_SIGN_FLAGS,
+        );
+        const sigHex = signature.toTxFormat().toString('hex');
+        return {
+          txIndex: req.txIndex,
+          inputIndex: req.inputIndex,
+          sig: sigHex,
+          publicKey: publicKeyHex,
+        };
+      } catch {
+        throw new Error(`Failed to sign MVC transaction input at sign_requests[${idx}]`);
+      }
+    });
+  } catch (err) {
+    if (mandateResult && sessionInspection) {
+      gate.rollbackMandate(
+        trimmedMandateToken,
+        sessionInspection.nonSelfOutflowSats,
+        sessionInspection.nonSelfTxCount,
+      );
+    }
+    throw err;
+  }
 
   return {
     address: walletAddress,
     publicKey: publicKeyHex,
     signatures,
+    ...(mandateResult ? { mandate: mandateResult } : {}),
   };
 }
 
@@ -389,6 +562,9 @@ export async function signMetabotMvcInputs(
     signRequests: unknown;
     address?: unknown;
     sessionScoped?: boolean;
+    mandateToken?: string;
+    mandateAssetKey?: string;
+    mandateGate?: FtMandateGate;
   },
 ): Promise<SignMvcInputsResult> {
   // Real signing exit: an isolated data directory must not produce broadcastable
@@ -422,5 +598,8 @@ export async function signMetabotMvcInputs(
     expectedAddress: params.address,
     metabotId,
     sessionScoped: params.sessionScoped === true,
+    mandateToken: params.mandateToken,
+    mandateAssetKey: params.mandateAssetKey,
+    mandateGate: params.mandateGate,
   });
 }

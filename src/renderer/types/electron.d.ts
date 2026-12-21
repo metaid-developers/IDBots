@@ -3876,11 +3876,11 @@ interface FtMandatePromptEventPayload {
   requestId: string;
   draft: {
     metabotId: number;
-    action: 'buy-sweep' | 'list-lots' | 'cancel';
+    action: 'buy-sweep' | 'list-lots' | 'cancel' | 'orderbook-maker' | 'orderbook-taker';
     assetKey: string;
     symbol: string;
     decimals?: number;
-    rail: 'btc-psbt' | 'mvc-tokensell' | 'me-escrow';
+    rail: 'btc-psbt' | 'mvc-tokensell' | 'me-escrow' | 'mvc-orderbook-v3';
     totalTokenDisplay: string;
     lotCount: number;
     maxSpendDisplay: string;
@@ -3888,6 +3888,10 @@ interface FtMandatePromptEventPayload {
     estimatedGasDisplay: string;
     caVerified?: boolean;
     sessionId?: string;
+    ttlMs?: number;
+    pairDisplay?: string;
+    strategySummary?: string;
+    allowExternalP2pkh?: boolean;
   };
   expiresAt: number;
   timeoutMs: number;
