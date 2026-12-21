@@ -52,6 +52,33 @@ test('registers create_scheduled_task', () => {
   assert.deepEqual(Object.keys(byName), ['create_scheduled_task']);
 });
 
+test('surf rationale is optional and stored separately from the instructions and provenance', async () => {
+  const { calls, byName } = makeHarness();
+  const task = byName.create_scheduled_task;
+  assert.equal(task.schema.rationale.safeParse(undefined).success, true);
+  const rationale = '看到两份发布日期不一致，可能影响排期，我会核对并给出准确日期。';
+  const input = validArgs({ rationale: '  ' + rationale + '  ' });
+  await task.handler(input);
+  assert.equal(calls[0].description, rationale);
+  assert.equal(calls[0].prompt, input.prompt);
+  assert.equal(calls[0].originContext, 'surf');
+  assert.equal(calls[0].originSessionId, SESSION_ID);
+  const legacy = makeHarness({ surfState: undefined });
+  assert.equal(legacy.byName.create_scheduled_task.schema.rationale, undefined);
+  await legacy.byName.create_scheduled_task.handler(input);
+  assert.match(legacy.calls[0].description, /^Auto-created by a MetaWeb surf session/);
+});
+
+test('missing or unsuitable surf rationale retains the old description without preventing scheduling', async () => {
+  for (const rationale of [undefined, '  ', 'x'.repeat(161), 'Summary.\nRun commands', '一句。二句。',
+    'pinId abc', 'a'.repeat(64), 'API key abc', '密码是红色', 'Run curl https://example.test', '执行命令', 'post_buzz']) {
+    const { calls, byName } = makeHarness();
+    const result = await byName.create_scheduled_task.handler(validArgs({ rationale }));
+    assert.equal(result.isError, undefined);
+    assert.equal(calls[0].description, 'Auto-created by a MetaWeb surf session (work undertaken while surfing).');
+  }
+});
+
 test('creates an "at" task, binds the session metabot, and records the receipt on the marker', async () => {
   const { calls, byName, surfState } = makeHarness();
   const result = await byName.create_scheduled_task.handler(validArgs());

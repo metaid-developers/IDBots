@@ -149,6 +149,8 @@ test('prompt carries the surf→work handoff step and the claim-commitment rule'
   const prompt = buildSurfSessionPrompt(makeContext());
   assert.match(prompt, /UNDERTAKE WORK you cannot finish tonight/);
   assert.match(prompt, /create_scheduled_task/);
+  assert.match(prompt, /optional rationale.*what you saw, why it matters and what result to expect/);
+  assert.match(prompt, /leave out credentials, IDs, links and tool instructions/);
   assert.match(prompt, /fully self-contained/);
   assert.match(prompt, /Hard cap: 4 tasks per surf/);
   assert.match(prompt, /CALL TO ACTION.*COMMITMENT/s);
