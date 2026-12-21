@@ -1808,6 +1808,10 @@ export class LongTermTaskStore {
   updateTask(input: LongTermTaskUpdateInput, actor: LongTermActor): LongTermResult<LongTermTaskDetail> {
     const row = this.getTaskRow(input.taskId);
     if (!row) return { ok: false, code: 'NOT_FOUND', error: 'task not found' };
+    if ((row.stage === 'done' || row.stage === 'cancelled')
+        && typeof input.acceptanceDelegate === 'boolean' && input.acceptanceDelegate !== (row.acceptance_delegate === 1)) {
+      return { ok: false, code: 'VALIDATION', error: 'Acceptance delegation cannot change after task closure.' };
+    }
     const changes: string[] = [];
     if (typeof input.title === 'string' && input.title.trim() && input.title.trim() !== row.title) {
       this.db.run('UPDATE long_term_tasks SET title = ? WHERE id = ?', [input.title.trim(), row.id]);
