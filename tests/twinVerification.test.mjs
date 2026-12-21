@@ -85,3 +85,11 @@ test('a new local dispatch needs explicit criteria while retries can inherit an 
   assert.equal(missingDispatchCriteria({ acceptanceCriteria: ['Exit code is zero'] }), false);
   assert.equal(missingDispatchCriteria({ longtermTaskId: 'existing' }), false);
 });
+
+test('DC-59: a failed inner Python invocation cannot substantiate earlier stdout', () => {
+  const rows = pair('bash',30,'result');
+  rows[1].content += '\n---- python exit: 1 ----\n[stderr]\nTraceback (most recent call last):';
+  assert.equal(inspectionResults(rows,20)[0].error,true);
+  rows[1].content = 'expected title\n---- python exit: 0 ----';
+  assert.equal(inspectionResults(rows,20)[0].error,false);
+});
