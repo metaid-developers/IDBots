@@ -171,6 +171,7 @@ test('delegation creates durable records, launches a dedicated Worker identity, 
     assert.equal(calls[0].autoApprove, false);
     assert.equal(calls[0].disableMemoryUpdates, false);
     assert.match(calls[0].userMessage, /<twin_delegation>/);
+    assert.doesNotMatch(calls[0].userMessage, /longterm_task_id|task_get\(/);
     assert.match(calls[0].userMessage, /index.html exists/);
     assert.match(calls[0].userMessage, /<worker_handoff>/);
     assert.match(calls[0].userMessage, /humanAction/);
@@ -1194,6 +1195,9 @@ test('delegation propagates longterm_task_id and longterm_subtask_id into the wo
     assert.equal(calls.length, 1);
     assert.ok(calls[0].userMessage.includes(`<longterm_task_id>${ltTaskId}</longterm_task_id>`));
     assert.ok(calls[0].userMessage.includes(`<longterm_subtask_id>${ltSubId}</longterm_subtask_id>`));
+    assert.match(calls[0].userMessage, /task_get, longterm_task_get and task_context_read, use <longterm_task_id> as taskId/);
+    assert.ok(calls[0].userMessage.includes(`task_get({"taskId":"${ltTaskId}"})`));
+    assert.match(calls[0].userMessage, /<task_id> identifies only the orchestration/);
     assert.match(calls[0].userMessage, /ALWAYS pass <longterm_subtask_id> as subtaskId — never <step_id>/);
   } finally {
     sqliteStore.close();
