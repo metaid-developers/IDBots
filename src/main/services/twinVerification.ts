@@ -32,9 +32,12 @@ export function inspectionResults(messages: CoworkMessage[], after: number) {
     calls.delete(id);
     const output = meta.toolResult || message.content;
     if (!output?.trim()) continue;
+    // Some shell adapters return success even when their embedded interpreter failed.
+    const failedCommand = /^bash$/i.test(call.metadata!.toolName!)
+      && /^---- [\w.-]+ exit: -?[1-9]\d* ----\s*$/m.test(output);
     results.push({
       resultId: message.id, tool: call.metadata!.toolName!, checkedAt: message.timestamp,
-      error: meta.isError !== false || Boolean(meta.error), output,
+      error: meta.isError !== false || Boolean(meta.error) || failedCommand, output,
     });
   }
   return results;
