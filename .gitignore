@@ -1296,3 +1296,6 @@ blob-report/
 
 # Metalet gateway HTML-response resilience and MVC UTXO provider fallback
 !tests/metaletGatewayResilience.test.mjs
+
+# Cross-kernel session write-lock hand-off: agent prewarm vs. fallback-route turn
+!tests/coworkDshPrewarmWriteHandleRace.test.mjs
