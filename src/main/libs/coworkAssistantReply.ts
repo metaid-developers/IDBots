@@ -164,6 +164,20 @@ const ZHIPU_GATEWAY_NETERR_MESSAGE_FINGERPRINT = /server_error: 网络错误，�
  */
 const UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT = /^408 status code \(no body\)$/;
 
+/** True when a DSH turn outcome is the upstream gateway's HTTP 408
+ *  request-read timeout: the bodiless 408 rides the generic `PI_AI_ERROR`
+ *  code with the kernel's `<status> status code (no body)` template (strict
+ *  pair, same anchoring as the transient check below). Distinct from other
+ *  transient deaths because the gateway gave up reading OUR request: while
+ *  the cause persists (slow upload, oversized request) every identical
+ *  replay times out the same way, so the caller should shrink the request
+ *  (compact the history) before replaying instead of only resending it. */
+export function isGatewayRequestTimeoutDshTurnError(outcome: { kind?: string; error?: { code?: string; message?: string } }): boolean {
+  if (outcome?.kind !== 'error') return false;
+  if (String(outcome.error?.code ?? '').toUpperCase() !== 'PI_AI_ERROR') return false;
+  return UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''));
+}
+
 /** True when a DSH turn outcome is an error whose failure code is transient
  *  (environmental) and therefore worth an automatic turn-level resume — a
  *  kernel-normalized transient code, or a gateway transient-outage fingerprint
@@ -179,7 +193,7 @@ export function isTransientDshTurnError(outcome: { kind?: string; error?: { code
   if (isQuotaDshTurnError(outcome)) return false;
   const code = outcome.error?.code;
   if (typeof code === 'string' && TRANSIENT_TURN_ERROR_CODES.has(code)) return true;
-  if (String(code ?? '').toUpperCase() === 'PI_AI_ERROR' && UPSTREAM_REQUEST_TIMEOUT_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''))) return true;
+  if (isGatewayRequestTimeoutDshTurnError(outcome)) return true;
   return ZHIPU_GATEWAY_NETERR_MESSAGE_FINGERPRINT.test(String(outcome.error?.message ?? ''));
 }
 

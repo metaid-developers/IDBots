@@ -334,6 +334,38 @@ test('coworkRunner auto-continues a malformed-tool-call turn exactly once, befor
   assert.ok(transientIdx > useIdx, 'the continue runs before the transient-resume ladder');
 });
 
+test('isGatewayRequestTimeoutDshTurnError matches only the exact bodiless-408 pair', async () => {
+  const { isGatewayRequestTimeoutDshTurnError } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
+
+  assert.equal(
+    isGatewayRequestTimeoutDshTurnError({ kind: 'error', error: { code: 'PI_AI_ERROR', message: '408 status code (no body)' } }),
+    true,
+  );
+  // Case-insensitive on the code only; everything else is an exact pair.
+  assert.equal(
+    isGatewayRequestTimeoutDshTurnError({ kind: 'error', error: { code: 'pi_ai_error', message: '408 status code (no body)' } }),
+    true,
+  );
+  assert.equal(isGatewayRequestTimeoutDshTurnError({ kind: 'completed' }), false);
+  assert.equal(isGatewayRequestTimeoutDshTurnError(null), false);
+  assert.equal(
+    isGatewayRequestTimeoutDshTurnError({ kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: '408 status code (no body)' } }),
+    false,
+  );
+  assert.equal(
+    isGatewayRequestTimeoutDshTurnError({ kind: 'error', error: { code: 'TRANSPORT', message: '408 status code (no body)' } }),
+    false,
+  );
+  assert.equal(
+    isGatewayRequestTimeoutDshTurnError({ kind: 'error', error: { code: 'PI_AI_ERROR', message: '408 status code (no body) after 30s upstream read' } }),
+    false,
+  );
+  assert.equal(
+    isGatewayRequestTimeoutDshTurnError({ kind: 'error', error: { code: 'PI_AI_ERROR', message: '409 status code (no body)' } }),
+    false,
+  );
+});
+
 test('isTransientDshTurnError classifies the Zhipu gateway network-error template as transient', async () => {
   const { isTransientDshTurnError } = await import('../dist-electron/main/libs/coworkAssistantReply.js');
 

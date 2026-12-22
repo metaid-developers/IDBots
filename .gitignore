@@ -1300,3 +1300,6 @@ blob-report/
 
 # Cross-kernel session write-lock hand-off: agent prewarm vs. fallback-route turn
 !tests/coworkDshPrewarmWriteHandleRace.test.mjs
+
+# Gateway request-read timeout (HTTP 408): compact-and-resume in the transient ladder
+!tests/coworkDshGatewayTimeoutCompact.test.mjs

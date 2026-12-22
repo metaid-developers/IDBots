@@ -1250,6 +1250,16 @@ const TRANSIENT_UPSTREAM_RETRY_DELAYS_MS = [500, 1500];
  */
 const RETRYABLE_UPSTREAM_STATUSES = new Set([408, 502, 503, 504]);
 
+/** Serialized UTF-8 byte size of an upstream payload, for retry diagnostics only; undefined when it cannot be measured. */
+function measureUpstreamPayloadBytes(payload: Record<string, unknown>): number | undefined {
+  try {
+    const serialized = JSON.stringify(payload);
+    return typeof serialized === 'string' ? Buffer.byteLength(serialized, 'utf8') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Send one upstream request, retrying transient failures a bounded number of
  * times. The request body is a plain JSON string rebuilt per attempt, so every
@@ -1262,10 +1272,24 @@ export async function sendUpstreamRequestWithTransientRetry(
   targetURL: string
 ): Promise<Response> {
   const maxAttempts = TRANSIENT_UPSTREAM_RETRY_DELAYS_MS.length + 1;
+  // Retry diagnostics: how long the gateway took to answer and how large the
+  // request was. Together they separate an oversized request on a slow upload
+  // from a stalled connection — a 408 carries no body, so nothing else tells
+  // the two apart. The payload is measured once, on the first retry only.
+  let payloadBytes: number | undefined;
+  let payloadMeasured = false;
+  const retryDiagnostics = (startedAt: number): Record<string, unknown> => {
+    if (!payloadMeasured) {
+      payloadMeasured = true;
+      payloadBytes = measureUpstreamPayloadBytes(payload);
+    }
+    return { targetURL, elapsedMs: Date.now() - startedAt, payloadBytes };
+  };
   for (let attempt = 0; ; attempt += 1) {
     if (attempt > 0) {
       await new Promise((resolve) => setTimeout(resolve, TRANSIENT_UPSTREAM_RETRY_DELAYS_MS[attempt - 1]));
     }
+    const startedAt = Date.now();
     let response: Response;
     try {
       response = await send(payload, targetURL);
@@ -1275,17 +1299,19 @@ export async function sendUpstreamRequestWithTransientRetry(
         throw error;
       }
       coworkLog('WARN', 'upstream-transient-retry', `transient network error on attempt ${attempt + 1}/${maxAttempts}; retrying`, {
-        targetURL,
+        ...retryDiagnostics(startedAt),
         error: message,
       });
       continue;
     }
-    if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && attempt < maxAttempts - 1) {
+    if (RETRYABLE_UPSTREAM_STATUSES.has(response.status)) {
+      if (attempt >= maxAttempts - 1) {
+        coworkLog('WARN', 'upstream-transient-retry', `upstream returned ${response.status} on the final attempt ${attempt + 1}/${maxAttempts}; surfacing it to the caller`, retryDiagnostics(startedAt));
+        return response;
+      }
       // Drain the error body so the socket is released before retrying.
       await response.text().catch(() => undefined);
-      coworkLog('WARN', 'upstream-transient-retry', `upstream returned ${response.status} on attempt ${attempt + 1}/${maxAttempts}; retrying`, {
-        targetURL,
-      });
+      coworkLog('WARN', 'upstream-transient-retry', `upstream returned ${response.status} on attempt ${attempt + 1}/${maxAttempts}; retrying`, retryDiagnostics(startedAt));
       continue;
     }
     return response;

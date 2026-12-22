@@ -588,6 +588,18 @@ test('observeError renders honest owner-facing copy for quota and compaction fai
   assert.equal(describeStudioTurnError('insufficient_me', 'zh').reason, '当前可用 ME 积分不足');
   assert.equal(describeStudioTurnError('quota_exhausted', 'zh').reason, '模型额度或余额不足');
   assert.equal(describeStudioTurnError('mysterious failure', 'zh').reason, '运行时出了点问题');
+  // Gateway request-read timeout (HTTP 408): both the raw SDK detail the
+  // pre-1.1.5 runner produced and the runner's localized notice map to one copy.
+  assert.equal(describeStudioTurnError('DSH turn failed: 408 status code (no body)', 'zh').reason, '模型网关没能及时收到这一轮的请求');
+  assert.equal(describeStudioTurnError('DSH turn failed: 408 status code (no body) （网关读取请求超时：…）', 'zh').hint, '多为网络上传慢或本次请求过大。检查网络或代理后重试，或新开一个对话。');
+  assert.equal(
+    describeStudioTurnError("DSH turn failed: 408 status code (no body) (Gateway request-read timeout: …)", 'en').reason,
+    "The model gateway timed out waiting for this turn's request",
+  );
+  // Runner's no-alternative copy for a transport-class death (localized, so
+  // the English-keyword network rule never saw it).
+  assert.equal(describeStudioTurnError('DSH turn failed: 模型请求因网络或供应商暂时不可达而终止（传输类失败；网络或供应商恢复后重发即可。最后错误码 TRANSPORT）', 'zh').reason, '网络或模型服务暂时连不上');
+  assert.equal(describeStudioTurnError('DSH turn failed: The model request was terminated because the network or provider was unreachable (transport-class failure; …)', 'en').reason, 'The network or model service is temporarily unreachable');
 });
 
 test('completion after an observed error keeps the problem scene', async (t) => {
