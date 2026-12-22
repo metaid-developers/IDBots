@@ -55,5 +55,9 @@ all return 200 HTML (and after the next production deploy, the same on
 ## Versioning
 
 Bump the `版本` line in each page's `.meta` block and this README together.
+`cloud/control-plane/test/invite-partner-hibernation.test.ts` serves this
+directory and asserts `/terms` is at `v2.1` or later (the revision that
+introduced invite registration and hibernation), so routine bumps need no
+test change.
 Keep old drafts for the audit trail (they live at the host's previous
 `srv` location or in the 2026-10-28 workorder attachments).
