@@ -1,2 +1,11 @@
 # Independent native package: do not add it to the root postinstall or Electron package.
 nodeLinker: hoisted
+
+# Dependabot security floors for the @capacitor/cli toolchain.
+overrides:
+  cross-spawn: 7.1.2
+  glob: 14.0.6
+  minimatch: 11.0.8
+  semver: 7.8.6
+  tar: 8.0.2
+  uuid: 11.1.1
