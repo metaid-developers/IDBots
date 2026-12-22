@@ -392,6 +392,11 @@ overrides:
   '@deepseek-ai/dsh-typert-protocol': 0.3.0-rc.2
   # CVE-2026-137199 (CRITICAL, fixed): pin patched cross-spawn in the DSH runtime tree.
   cross-spawn: 7.1.2
+  # Dependabot security floors for transitive packages inside the @deepseek-ai tree.
+  '@modelcontextprotocol/client': 2.3.0
+  '@modelcontextprotocol/server': 2.3.0
+  fflate: 0.8.4
+  tar: 8.0.2
 
 patchedDependencies:
   '@deepseek-ai/dsh-tool-fs-search@0.3.0-rc.2': patches/@deepseek-ai__dsh-tool-fs-search@0.3.0-rc.2.patch

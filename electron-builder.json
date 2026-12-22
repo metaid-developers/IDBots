@@ -146,7 +146,7 @@
     "deleteAppDataOnUninstall": false,
     "include": "scripts/nsis-installer.nsh"
   },
-  "electronVersion": "41.10.5",
+  "electronVersion": "42.11.16",
   "asarUnpack": [
     "node_modules/@img/**",
     "node_modules/sql.js/dist/**"
