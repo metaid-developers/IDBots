@@ -107,6 +107,25 @@ test('long-term subtask lookup returns every delegation for that exact subtask o
   }
 });
 
+test('same-millisecond retries stay in dispatch order even when the retry id sorts first', async () => {
+  const { sqliteStore, orchestration } = await openStore();
+  try {
+    const db = sqliteStore.getDatabase();
+    for (const id of ['z-initial', 'a-retry']) {
+      const task = orchestration.createTask({
+        ownerIntent: id, twinMetabotId: 1, ownerGlobalMetaId: 'owner',
+        longtermTaskId: 'ltt-1', longtermSubtaskId: 'lts-1',
+      });
+      db.run('UPDATE orchestration_tasks SET id=?,created_at=? WHERE id=?',
+        [id, '2026-01-01T00:00:00.000Z', task.id]);
+    }
+    assert.deepEqual(orchestration.listTasksForLongTermSubtask('ltt-1', 'lts-1').map(task => task.id),
+      ['z-initial', 'a-retry']);
+  } finally {
+    sqliteStore.close();
+  }
+});
+
 test('restart recovery fails in-flight attempts and returns steps to ready without touching completed evidence', async () => {
   const { sqliteStore, orchestration } = await openStore();
   try {
