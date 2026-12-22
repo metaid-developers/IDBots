@@ -49,7 +49,8 @@ function makeKv() {
  * into `h.ownerPushes`.
  */
 async function makeHarness({ studioCapture = null } = {}) {
-  const sqliteStore = await SqliteStore.create(makeTempDir());
+  const tempDir = makeTempDir();
+  const sqliteStore = await SqliteStore.create(tempDir);
   const store = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const db = sqliteStore.getDatabase();
   const bots = makeBots();
@@ -115,7 +116,12 @@ async function makeHarness({ studioCapture = null } = {}) {
     warns,
     service,
     restore: () => { console.log = originalLog; console.warn = originalWarn; },
-    close: () => { console.log = originalLog; console.warn = originalWarn; sqliteStore.close(); },
+    close: () => {
+      console.log = originalLog;
+      console.warn = originalWarn;
+      try { sqliteStore.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 }
 

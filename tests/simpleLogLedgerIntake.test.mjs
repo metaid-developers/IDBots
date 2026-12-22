@@ -105,7 +105,8 @@ test('a real SimpleLog record lands its bare URI array in the ledger (idempotent
     assert.equal(ingestSimpleLogRecord(groupTaskStore, task, message).length, 0);
     assert.equal(groupTaskStore.listDeliverables(task.id).length, 1);
   } finally {
-    db.close();
+    try { store.close(); } catch { /* already closed */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
   }
 });
 
@@ -154,6 +155,7 @@ test('Markdown-dressed URIs land clean; a broken target mints NO row', async () 
     assert.equal(rows.length, 1, 'only the cleanly dressed URI becomes a row');
     assert.equal(rows[0].uri, `pin://${dressedPin}`);
   } finally {
-    db.close();
+    try { store.close(); } catch { /* already closed */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
   }
 });

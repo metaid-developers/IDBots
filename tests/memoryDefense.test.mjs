@@ -59,7 +59,8 @@ test('write chokepoints: turn writes count refusals, dream writes drop, UI edits
 
     // End-to-end turn path with the extraction runner stubbed to a leaking fact.
     const { setTurnMemoryExtractionRunner } = loadCompiled('../dist-electron/main/libs/coworkMemoryJudge.js');
-    const app = await SqliteStore.create(fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-defense-')));
+    const defenseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-defense-'));
+    const app = await SqliteStore.create(defenseDir);
     try {
       const d2 = app.getDatabase();
       d2.run('INSERT INTO metabot_wallets (id, mnemonic, path, created_at) VALUES (1, ?, ?, 1)', [MNEMONIC, "m/44'/10001'/0'/0/0"]);
@@ -90,7 +91,8 @@ test('write chokepoints: turn writes count refusals, dream writes drop, UI edits
       assert.ok(!memories.some((entry) => entry.text.includes('abandon ability')), 'the mnemonic never lands');
     } finally {
       setTurnMemoryExtractionRunner(null);
-      app.close();
+      try { app.close(); } catch { /* already closed */ }
+      try { fs.rmSync(defenseDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     }
   } finally {
     cleanup();

@@ -128,11 +128,21 @@ test('a duplicated event (record returns false) never pushes again (重复事件
 // 3. Real NotificationStore: rows land once, duplicates refused, zh/en copy.
 // ---------------------------------------------------------------------------
 async function makeServiceHarness() {
-  const sqliteStore = await SqliteStore.create(makeTempDir());
+  const tempDir = makeTempDir();
+  const sqliteStore = await SqliteStore.create(tempDir);
   const store = new NotificationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const changed = [];
   const service = new NotificationService(store, (event) => changed.push(event));
-  return { sqliteStore, store, service, changed, close: () => sqliteStore.close() };
+  return {
+    sqliteStore,
+    store,
+    service,
+    changed,
+    close: () => {
+      try { sqliteStore.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
+  };
 }
 
 test('attempt-terminal row: deterministic eventId mirrors UNIQUE(attempt_id, outcome)', async () => {

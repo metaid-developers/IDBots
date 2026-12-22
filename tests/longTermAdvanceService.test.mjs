@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -82,9 +82,22 @@ function makeRunner() {
   };
 }
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
+function trackTempStore(sqliteStore, dir) {
+  pendingCleanups.push(() => {
+    try { sqliteStore.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
+}
+
 async function openWorld() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-advance-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const store = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const cowork = makeStubCowork();
   const runner = makeRunner();
@@ -830,6 +843,7 @@ test('action outcome: a legacy action key without resolution gets one result rev
 test('telemetry wiring: real OrchestrationStore attempts sourced from the bound session drive the failure streak', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-telemetry-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const store = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const orchestration = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const cowork = makeStubCowork();
@@ -915,6 +929,7 @@ test('telemetry wiring: real OrchestrationStore attempts sourced from the bound 
 test('session rotation does not blind the failure streak (history spans all bound sessions)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-rotate-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const store = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const orchestration = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const cowork = makeStubCowork();
@@ -1806,6 +1821,7 @@ test('unanswered owner reply self-heal: never stacks onto a turn that is already
 test('CoworkStore turn-outcome markers: record/roundtrip (the self-heal signal store)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-turnout-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const cowork = new CoworkStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const session = cowork.createSession('t', '/tmp', '', 'local', [], 7, 'longterm');
   assert.deepEqual(cowork.getSessionTurnOutcome(session.id), { lastFailedAtMs: null, lastCompletedAtMs: null });

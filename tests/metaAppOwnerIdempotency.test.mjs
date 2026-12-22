@@ -87,7 +87,10 @@ const openHarness = async () => {
       createPinCalls.length = 0;
       pinCounter = 0;
     },
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 
