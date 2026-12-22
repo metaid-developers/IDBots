@@ -300,6 +300,7 @@ import { convertToGlobalMetaId } from './services/globalMetaid';
 import { executeMvcFtIssue, executeMvcFtMint, listMvcFtIssuances } from './services/mvcFtIssueService';
 import { executeMrc20Transfer, listMrc20Assets } from './services/mrc20Service';
 import { AssetBridgeService } from './services/assetBridgeService';
+import { MvcOrderbookService } from './services/mvcOrderbookService';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
   buildPassiveSellFillCardMessage,
@@ -4747,6 +4748,14 @@ function getAssetBridgeService(): AssetBridgeService {
     void assetBridgeService.recoverStartup().catch((error) => console.warn('[AssetBridge] startup recovery failed:', error));
   }
   return assetBridgeService;
+}
+
+let mvcOrderbookService: MvcOrderbookService | null = null;
+function getMvcOrderbookService(): MvcOrderbookService {
+  if (!mvcOrderbookService) {
+    mvcOrderbookService = new MvcOrderbookService({ metabotStore: getMetabotStore() });
+  }
+  return mvcOrderbookService;
 }
 
 let swapOrderTrackerService: SwapOrderTrackerService | null = null;
@@ -11164,9 +11173,20 @@ const getCoworkRunner = () => {
         listOrders: (metabotId) => getSwapOrderTrackerService().listOrders(metabotId),
       },
       assetBridgeTools: {
+        listSupportedAssets: () => getAssetBridgeService().listSupportedAssets(),
         createQuote: (input) => getAssetBridgeService().createQuote(input),
         getJob: (jobId) => getAssetBridgeService().get(jobId),
         listJobs: (metabotId, limit) => getAssetBridgeService().listByMetabot(metabotId, limit),
+      },
+      mvcOrderbookTools: {
+        listPairs: () => getMvcOrderbookService().listPairs(),
+        getPairDetail: (input) => getMvcOrderbookService().getPairDetail(input),
+        quoteTake: (input) => getMvcOrderbookService().quoteTake(input),
+        getMyOrders: (input) => getMvcOrderbookService().getMyOrders(input),
+        placeLimitOrder: (input) => getMvcOrderbookService().placeLimitOrder(input),
+        executeMarketOrder: (input) => getMvcOrderbookService().executeMarketOrder(input),
+        cancelOrder: (input) => getMvcOrderbookService().cancelOrder(input),
+        refundFillers: (input) => getMvcOrderbookService().refundFillers(input),
       },
       goodsTradeTools: {
         getMetabotIdentity: (metabotId) => {

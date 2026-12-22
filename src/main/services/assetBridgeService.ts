@@ -3,7 +3,14 @@
 import { randomUUID } from 'node:crypto';
 import Decimal from 'decimal.js';
 import type { MetabotStore } from '../metabotStore';
-import { OctopusBridgeClient, type OctopusAssetListData, type OctopusAssetPair, type OctopusCreatedOrder, type OctopusOrderStatusView } from './octopusBridgeClient';
+import {
+  OctopusBridgeClient,
+  normalizeBridgeSymbol,
+  type OctopusAssetListData,
+  type OctopusAssetPair,
+  type OctopusCreatedOrder,
+  type OctopusOrderStatusView,
+} from './octopusBridgeClient';
 import { AssetBridgeStore, type AssetBridgeJobRecord } from './assetBridgeStore';
 import { ASSET_BRIDGE_DISABLED_MESSAGE, ASSET_BRIDGE_ENABLED } from './assetBridgeFeature';
 import type { SqliteDatabase } from '../sqliteTypes';
@@ -187,19 +194,30 @@ export class AssetBridgeService {
     return this.store.listByMetabot(metabotId, limit).map((record) => this.applyLazyExpiry(record)?.view).filter(Boolean) as AssetBridgeJobView[];
   }
 
+  async listSupportedAssets(): Promise<OctopusAssetListData> {
+    const disabled = this.disabledResult();
+    if (disabled) throw new Error(disabled.error);
+    return await this.client.assetList();
+  }
+
   resolveScenario(assetList: OctopusAssetListData, assetInput: string, fromChain: 'btc' | 'mvc'): ResolvedScenario {
     const asset = String(assetInput || '').trim().replace(/^\$+/, '');
+    const upper = asset.toUpperCase();
     const pairs = assetList.assetList ?? [];
     const btcPair = pairs.find((pair) => pair.network === 'BTC');
-    if (asset.toUpperCase() === 'BTC' && fromChain === 'btc') {
+    if (upper === 'BTC' && fromChain === 'btc') {
       if (!btcPair) throw new Error(`Unknown asset ${assetInput}. Supported: ${this.supportedSymbols(assetList).join(', ')}`);
       return { scenario: 'btc_mint', pair: btcPair, network: 'BTC', direction: 'mint' };
     }
-    if ((asset.toUpperCase() === 'BTC' || asset.toUpperCase() === 'WBTC') && fromChain === 'mvc') {
+    if ((upper === 'BTC' || upper === 'MBTC' || upper === 'WBTC') && fromChain === 'mvc') {
       if (!btcPair) throw new Error(`Unknown asset ${assetInput}. Supported: ${this.supportedSymbols(assetList).join(', ')}`);
       return { scenario: 'btc_redeem', pair: btcPair, network: 'BTC', direction: 'redeem' };
     }
-    const pair = pairs.find((candidate) => candidate.network === 'MRC20' && candidate.originSymbol.toUpperCase() === asset.toUpperCase());
+    const pair = pairs.find(
+      (candidate) =>
+        candidate.network === 'MRC20'
+        && (candidate.originSymbol.toUpperCase() === upper || candidate.targetSymbol.toUpperCase() === upper),
+    );
     if (!pair) throw new Error(`Unknown asset ${assetInput}. Supported: ${this.supportedSymbols(assetList).join(', ')}`);
     return {
       scenario: fromChain === 'btc' ? 'mrc20_mint' : 'mrc20_redeem',
@@ -212,7 +230,16 @@ export class AssetBridgeService {
   supportedSymbols(assetList: OctopusAssetListData): string[] {
     const symbols = new Set<string>();
     for (const pair of assetList.assetList ?? []) {
-      symbols.add(pair.network === 'BTC' ? 'BTC/WBTC' : pair.originSymbol);
+      if (pair.network === 'BTC') {
+        const mapped = normalizeBridgeSymbol(pair.targetSymbol || 'mBTC', {
+          network: 'BTC',
+          side: 'target',
+          genesis: pair.targetTokenGenesis,
+        });
+        symbols.add(`BTC/${mapped}`);
+      } else {
+        symbols.add(pair.originSymbol);
+      }
     }
     return Array.from(symbols);
   }
@@ -316,9 +343,17 @@ export class AssetBridgeService {
       if (amountSats && amountSats < Math.max(min, BTC_DUST_MIN)) blockers.push(blocker('below_minimum', `Need at least ${Math.max(min, BTC_DUST_MIN)} sats, entered ${amountSats} sats.`, `至少需要 ${Math.max(min, BTC_DUST_MIN)} sats，当前为 ${amountSats} sats。`));
       if (amountSats && amountSats > max) blockers.push(blocker('above_maximum', `Maximum is ${max} sats, entered ${amountSats} sats.`, `最大为 ${max} sats，当前为 ${amountSats} sats。`));
     }
-    const poolCapDisplay = typeof quote.maxSingleMintAmount === 'string' ? quote.maxSingleMintAmount : null;
-    if (resolved.scenario === 'mrc20_mint' && poolCapDisplay && dec(amountDisplay).gt(dec(poolCapDisplay))) {
-      blockers.push(blocker('pool_cap', `Pool liquidity allows at most ${poolCapDisplay}, entered ${amountDisplay}.`, `池子流动性最多支持 ${poolCapDisplay}，当前为 ${amountDisplay}。`));
+    const rawPoolCap = isMint ? quote.maxSingleMintAmount : quote.maxSingleRedeemAmount;
+    const poolCapDisplay = typeof rawPoolCap === 'string' && rawPoolCap.trim() ? rawPoolCap.trim() : null;
+    if (poolCapDisplay && dec(poolCapDisplay).gt(0) && dec(amountDisplay).gt(dec(poolCapDisplay))) {
+      const replenishHint = typeof quote.hotVaultReplenishingMessage === 'string' && quote.hotVaultReplenishingMessage.trim()
+        ? ` (${quote.hotVaultReplenishingMessage.trim()})`
+        : '';
+      blockers.push(blocker(
+        'pool_cap',
+        `Pool liquidity allows at most ${poolCapDisplay}, entered ${amountDisplay}.`,
+        `池子流动性最多支持 ${poolCapDisplay}，当前为 ${amountDisplay}${replenishHint}。`,
+      ));
     }
 
     if ((isMint && resolved.pair.isEnableMint === false) || (!isMint && resolved.pair.isEnableRedeem === false) || (isMint && assetList.mintPaused)) {
@@ -403,8 +438,13 @@ export class AssetBridgeService {
     let blocks = confirmNumberBySeqAndAmount(confirmationAmount, assetList.confirmSequence, seqSide as any);
     if (resolved.scenario === 'mrc20_mint') blocks = Math.max(blocks, 3);
     const metabot = this.metabotStore.getMetabotById(input.metabotId);
-    const symbol = isBtcPair ? (fromChainIsBtc(resolved) ? 'BTC' : 'WBTC') : resolved.pair.originSymbol;
-    const targetSymbol = isBtcPair ? (fromChainIsBtc(resolved) ? 'WBTC' : 'BTC') : resolved.pair.targetSymbol;
+    const btcMappedSymbol = normalizeBridgeSymbol(resolved.pair.targetSymbol || 'mBTC', {
+      network: 'BTC',
+      side: 'target',
+      genesis: resolved.pair.targetTokenGenesis,
+    });
+    const symbol = isBtcPair ? (fromChainIsBtc(resolved) ? 'BTC' : btcMappedSymbol) : resolved.pair.originSymbol;
+    const targetSymbol = isBtcPair ? (fromChainIsBtc(resolved) ? btcMappedSymbol : 'BTC') : resolved.pair.targetSymbol;
     const receiveAmountDisplay = amountDisplay;
     const view: AssetBridgeJobView = {
       jobId,
@@ -833,7 +873,9 @@ export class AssetBridgeService {
       record.view.confirmations = confirmations;
     }
     record.view.targetTxid = status.targetTxid || record.view.targetTxid;
-    if (status.stage === 'paying_out' || (typeof record.view.confirmations === 'number' && record.view.requiredConfirmations != null && record.view.confirmations >= record.view.requiredConfirmations)) {
+    if (status.stage === 'pending_manual_review') {
+      record.view.stage = 'pending_manual_review';
+    } else if (status.stage === 'paying_out' || (typeof record.view.confirmations === 'number' && record.view.requiredConfirmations != null && record.view.confirmations >= record.view.requiredConfirmations)) {
       record.view.stage = 'paying_out';
     }
     if (status.targetTxid || status.stage === 'completed') {

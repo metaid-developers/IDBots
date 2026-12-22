@@ -1,0 +1,712 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import Module from 'node:module';
+
+const require = Module.createRequire(import.meta.url);
+const originalLoad = Module._load;
+Module._load = function patchedLoad(request, parent, isMain) {
+  if (request === 'electron') {
+    return { app: { getPreferredSystemLanguages: () => ['en-US'] } };
+  }
+  return originalLoad.call(this, request, parent, isMain);
+};
+const {
+  DEFAULT_MVC_ORDERBOOK_API_BASE,
+  MvcOrderbookClient,
+  formatHumanPriceFromRaw,
+  formatRawAmount,
+  formatSpreadPct,
+  humanPriceToContractFraction,
+  parseAmountToRaw,
+  resolveCancelContractSide,
+  resolveOrderbookPair,
+  solveHumanPoWSync,
+} = require('../src/main/services/mvcOrderbookClient.ts') as typeof import('../src/main/services/mvcOrderbookClient.ts');
+const { MvcOrderbookService } = require('../src/main/services/mvcOrderbookService.ts') as typeof import('../src/main/services/mvcOrderbookService.ts');
+const { buildMvcOrderbookAgentTools } = require('../src/main/libs/mvcOrderbookAgentTools.ts') as typeof import('../src/main/libs/mvcOrderbookAgentTools.ts');
+const {
+  extractEmittedNftCardFences,
+  selectMissingNftCardFences,
+} = require('../src/main/libs/nftCardTurnBackstop.ts') as typeof import('../src/main/libs/nftCardTurnBackstop.ts');
+const { buildOwnerInteractionPrompt } = require('../src/main/libs/ownerInteractionPrompt.ts') as typeof import('../src/main/libs/ownerInteractionPrompt.ts');
+const { buildProjectorModePrompt } = require('../src/main/libs/assistantModePrompt.ts') as typeof import('../src/main/libs/assistantModePrompt.ts');
+const { buildMobileModePrompt } = require('../src/main/libs/mobileModePrompt.ts') as typeof import('../src/main/libs/mobileModePrompt.ts');
+const {
+  CROSS_USER_FINANCE_OWN_READ_TOOLS,
+  TOOL_CAPABILITY_REGISTRY,
+  detectMobileToolExpansions,
+  isCrossUserTool,
+} = require('../src/main/libs/toolCapabilityRegistry.ts') as typeof import('../src/main/libs/toolCapabilityRegistry.ts');
+const { MVC_FT_V3_TOKEN_CODEHASH } = require('../src/main/libs/mvcFtV3.ts') as typeof import('../src/main/libs/mvcFtV3.ts');
+Module._load = originalLoad;
+
+const BOT_ADDR = '1BotMvcOrderbookAddr1234567890';
+const MC_ID = '871ce05289f5dc9f701bd3d4008c487a6d3e5008';
+const MBTC_ID = 'b1ce7fc93d7c291b8ac489057d7bfbd126ed2480';
+const METAID_ID = 'dfbc332ba68f99f42ac66b3cf058acc17ef7847b';
+
+const PAIR_MC_SPACE = {
+  pairKey: `${MVC_FT_V3_TOKEN_CODEHASH}:${MC_ID}`,
+  tokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+  tokenID: MC_ID,
+  symbol: 'MC',
+  quoteSymbol: 'SPACE',
+  decimals: 8,
+  quoteDecimals: 8,
+  lastPrice: '0.01',
+  bestAsk: '0.0105',
+  bestBid: '0.0095',
+  change24hPct: '5.25',
+  volume24hToken: '150000000000',
+  volume24hSats: '1500000000',
+  askCount: 4,
+  bidCount: 3,
+};
+
+const PAIR_SPACE_MBTC = {
+  pairKey: `space:${MVC_FT_V3_TOKEN_CODEHASH}:${MBTC_ID}`,
+  tokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+  tokenID: MBTC_ID,
+  symbol: 'SPACE',
+  quoteSymbol: 'mBTC',
+  decimals: 8,
+  quoteDecimals: 8,
+  isSpaceBase: true,
+  lastPrice: '0.0000004',
+  bestAsk: '0.00000042',
+  bestBid: '0.00000038',
+  change24hPct: '-1.5',
+  volume24hToken: '50000000000',
+  volume24hSats: '20000',
+  askCount: 2,
+  bidCount: 2,
+};
+
+const PAIR_METAID_MBTC = {
+  pairKey: `${MVC_FT_V3_TOKEN_CODEHASH}:${METAID_ID}/${MVC_FT_V3_TOKEN_CODEHASH}:${MBTC_ID}`,
+  tokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+  tokenID: METAID_ID,
+  quoteTokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+  quoteTokenID: MBTC_ID,
+  symbol: 'METAID',
+  quoteSymbol: 'mBTC',
+  decimals: 8,
+  quoteDecimals: 8,
+  isTokenPair: true,
+  lastPrice: '0.000001',
+  bestAsk: '0.0000011',
+  bestBid: '0.0000009',
+  change24hPct: '0',
+  volume24hToken: '10000000000',
+  volume24hSats: '10000',
+  askCount: 1,
+  bidCount: 1,
+};
+
+function jsonResp(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function fakeStore() {
+  return {
+    getMetabotById(id: number) {
+      if (id !== 1) return null;
+      return { id: 1, name: 'DexBot', mvc_address: BOT_ADDR };
+    },
+  } as any;
+}
+
+test('solveHumanPoWSync solves SHA-256 leading-zero challenges deterministically', () => {
+  const challenge = 'ch_123_abc987';
+  const powNonce = solveHumanPoWSync(challenge, 8);
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${challenge}:${powNonce}`)
+    .digest('hex');
+  assert.ok(digest.startsWith('00'), `expected digest starting with 00 (8 leading zero bits), got ${digest}`);
+});
+
+test('contract math, pair lookup, and cancel contract-side inversion cover all 3 pair orientations', () => {
+  assert.equal(
+    resolveOrderbookPair('space/mbtc', [PAIR_MC_SPACE, PAIR_SPACE_MBTC, PAIR_METAID_MBTC])?.pairKey,
+    PAIR_SPACE_MBTC.pairKey,
+  );
+  assert.equal(
+    resolveOrderbookPair('METAID-mBTC', [PAIR_MC_SPACE, PAIR_SPACE_MBTC, PAIR_METAID_MBTC])?.pairKey,
+    PAIR_METAID_MBTC.pairKey,
+  );
+  assert.equal(
+    resolveOrderbookPair('MC', [PAIR_MC_SPACE, PAIR_SPACE_MBTC, PAIR_METAID_MBTC])?.pairKey,
+    PAIR_MC_SPACE.pairKey,
+  );
+
+  // 0.01 SPACE per 1 MC (8/8 decimals) -> 1/100
+  assert.deepEqual(humanPriceToContractFraction('0.01', 8, 8), { priceNum: '1', priceDen: '100' });
+  // Different decimals: 2 quote (dec 6) per 1 base (dec 8) -> raw ratio = 2 * 10^6 / 10^8 = 1 / 50
+  assert.deepEqual(humanPriceToContractFraction('2', 8, 6), { priceNum: '1', priceDen: '50' });
+  assert.equal(parseAmountToRaw('12.5', 8), 1_250_000_000n);
+  assert.equal(formatRawAmount('1250000000', 8, 4), '12.5');
+  assert.equal(formatHumanPriceFromRaw('0.01', 8, 8), '0.01');
+  assert.equal(formatSpreadPct('0.0105', '0.0095'), '9.52%');
+
+  // FT/SPACE: ask -> ask, bid -> bid
+  assert.equal(resolveCancelContractSide({ pairKey: PAIR_MC_SPACE.pairKey, side: 1, sideName: 'ask' } as any, PAIR_MC_SPACE), 'ask');
+  assert.equal(resolveCancelContractSide({ pairKey: PAIR_MC_SPACE.pairKey, side: 2, sideName: 'bid' } as any, PAIR_MC_SPACE), 'bid');
+  // SPACE/mBTC (isSpaceBase): canonical ask is OrderBidV2 ('bid'); canonical bid is OrderAskV3Guarded ('ask')
+  assert.equal(resolveCancelContractSide({ pairKey: PAIR_SPACE_MBTC.pairKey, side: 1, sideName: 'ask', isSpaceBase: true } as any, PAIR_SPACE_MBTC), 'bid');
+  assert.equal(resolveCancelContractSide({ pairKey: PAIR_SPACE_MBTC.pairKey, side: 2, sideName: 'bid', isSpaceBase: true } as any, PAIR_SPACE_MBTC), 'ask');
+  // FT/FT: always 'token'
+  assert.equal(resolveCancelContractSide({ pairKey: PAIR_METAID_MBTC.pairKey, side: 1, sideName: 'ask', isTokenOrder: true } as any, PAIR_METAID_MBTC), 'token');
+});
+
+test('MvcOrderbookClient defaults to metaid.market/book, filters frozen pairs, and retries 4031 with solved PoW', async () => {
+  const seenHeaders: Array<Record<string, string>> = [];
+  let placeAttempts = 0;
+
+  const client = new MvcOrderbookClient({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/pairs')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            lastSeq: 99,
+            pairs: [
+              PAIR_MC_SPACE,
+              // Frozen legacy MC v1 pair should be filtered out
+              {
+                ...PAIR_MC_SPACE,
+                pairKey: `${MVC_FT_V3_TOKEN_CODEHASH}:07e4c5a9f866164108de005be81d40ccbd2e964c`,
+                tokenID: '07e4c5a9f866164108de005be81d40ccbd2e964c',
+              },
+            ],
+          },
+        });
+      }
+      if (u.endsWith('/auth/human-challenge')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            challenge: placeAttempts === 0 ? 'ch_initial_1' : 'ch_retry_2',
+            difficulty: 8,
+            expiresIn: 120,
+          },
+        });
+      }
+      if (u.endsWith('/place/prepare')) {
+        placeAttempts += 1;
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        seenHeaders.push(hdrs);
+        if (placeAttempts === 1) {
+          return jsonResp({ code: 4031, message: 'human verification required' }, 403);
+        }
+        return jsonResp({
+          code: 0,
+          data: { draftId: 'draft_ok', status: 'awaiting_signature', signRequests: [] },
+        });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+
+  assert.equal(client.getBaseUrl(), DEFAULT_MVC_ORDERBOOK_API_BASE);
+  const { pairs } = await client.fetchPairs();
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].symbol, 'MC');
+
+  const draft = await client.preparePlace({
+    side: 'ask',
+    makerAddress: BOT_ADDR,
+    tokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+    tokenID: MC_ID,
+    tokenAmount: '100000000',
+    priceNum: '1',
+    priceDen: '100',
+    minFillAmount: '100000000',
+  });
+  assert.equal(draft.draftId, 'draft_ok');
+  assert.equal(placeAttempts, 2);
+  assert.equal(seenHeaders[0]['X-PoW-Challenge'], 'ch_initial_1');
+  assert.equal(seenHeaders[1]['X-PoW-Challenge'], 'ch_retry_2');
+  assert.ok(seenHeaders[1]['X-PoW-Nonce']);
+});
+
+test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + resting limit placement & multi-step signing', async () => {
+  const preparedPlaces: any[] = [];
+  const preparedTakes: any[] = [];
+  let finalizeStep = 0;
+
+  const client = new MvcOrderbookClient({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (u.endsWith('/pairs')) {
+        return jsonResp({ code: 0, data: { lastSeq: 10, pairs: [PAIR_MC_SPACE, PAIR_SPACE_MBTC, PAIR_METAID_MBTC] } });
+      }
+      if (u.endsWith('/take/quote')) {
+        if (body.pairKey === PAIR_SPACE_MBTC.pairKey) {
+          return jsonResp({
+            code: 0,
+            data: {
+              side: 'buy',
+              requestedToken: body.targetToken,
+              filledToken: body.targetToken,
+              unfilledToken: 0,
+              totalSats: 400,
+              totalFeeSats: 200000,
+              totalTakerSats: 400,
+              avgPrice: '0.0000004',
+              estimatedMinerFee: 1200,
+              legs: [{ orderOutpoint: 'tx1:0', fillToken: body.targetToken }],
+            },
+          });
+        }
+        // MC/SPACE crossing quote fills 40 MC out of 100 MC on first pass, 0 on second
+        if (preparedTakes.length === 0) {
+          return jsonResp({
+            code: 0,
+            data: {
+              side: 'buy',
+              requestedToken: body.targetToken,
+              filledToken: 4_000_000_000,
+              unfilledToken: 6_000_000_000,
+              totalSats: 40_000_000,
+              totalFeeSats: 80_000,
+              totalTakerSats: 40_080_000,
+              avgPrice: '0.01',
+              estimatedMinerFee: 1500,
+              legs: [{ orderOutpoint: 'ask1:0', fillToken: 4_000_000_000 }],
+            },
+          });
+        }
+        return jsonResp({ code: 400, message: 'no available sell liquidity' }, 400);
+      }
+      if (u.endsWith('/auth/human-challenge')) {
+        return jsonResp({ code: 0, data: { challenge: 'ch_svc_1', difficulty: 8, expiresIn: 120 } });
+      }
+      if (u.endsWith('/take/prepare')) {
+        preparedTakes.push(body);
+        return jsonResp({
+          code: 0,
+          data: {
+            draftId: 'take_draft_1',
+            status: 'awaiting_signature',
+            signRequests: [{ id: 's1', txHex: 'aa', inputIndex: 0 }],
+            routePlan: {
+              filledToken: 4_000_000_000,
+              totalSats: 40_000_000,
+              totalFeeSats: 80_000,
+              totalTakerSats: 40_080_000,
+              avgPrice: '0.01',
+              legs: [{ orderOutpoint: 'ask1:0' }],
+            },
+          },
+        });
+      }
+      if (u.endsWith('/take/submit')) {
+        return jsonResp({
+          code: 0,
+          data: { status: 'completed', txids: ['tx_take_1'], verified: true, broadcasted: true },
+        });
+      }
+      if (u.endsWith('/place/prepare')) {
+        preparedPlaces.push(body);
+        finalizeStep = 0;
+        return jsonResp({
+          code: 0,
+          data: {
+            draftId: 'place_draft_1',
+            status: 'awaiting_signature',
+            signRequests: [{ id: 'p1', txHex: 'bb', inputIndex: 0 }],
+          },
+        });
+      }
+      if (u.endsWith('/place/submit')) {
+        finalizeStep += 1;
+        if (finalizeStep === 1) {
+          return jsonResp({
+            code: 0,
+            data: {
+              status: 'awaiting_signature',
+              signRequests: [{ id: 'p2', txHex: 'cc', inputIndex: 1 }],
+            },
+          });
+        }
+        return jsonResp({
+          code: 0,
+          data: { status: 'completed', txids: ['tx_place_1'], verified: true, broadcasted: true },
+        });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+
+  const signedCalls: number[] = [];
+  const service = new MvcOrderbookService({
+    metabotStore: fakeStore(),
+    client,
+    batchDelayMs: 0,
+    signInputs: async (_store, params) => {
+      const reqs = params.signRequests as any[];
+      signedCalls.push(reqs.length);
+      return {
+        address: BOT_ADDR,
+        signatures: reqs.map((r) => ({ id: r.id, sig: '3044', pubKey: '02ab' })),
+      } as any;
+    },
+  });
+
+  // 1. SPACE/mBTC quote uses SPACE for feeSymbol
+  const spaceQuote = await service.quoteTake({ pair: 'SPACE/mBTC', side: 'buy', amount: '10' });
+  assert.equal(spaceQuote.feeSymbol, 'SPACE');
+  assert.equal(spaceQuote.feeQuote, '0.002');
+  assert.equal(spaceQuote.legsCount, 1);
+
+  // 2. Crossing + resting MC/SPACE limit buy (100 MC @ 0.01 SPACE -> 40 MC matched + 60 MC resting OrderBidV2)
+  const receipt = await service.placeLimitOrder({
+    metabotId: 1,
+    pair: 'MC/SPACE',
+    side: 'buy',
+    price: '0.01',
+    amount: '100',
+    autoMatch: true,
+  });
+  assert.equal(receipt.action, 'place');
+  assert.equal(receipt.contractType, 'OrderBidV2');
+  assert.equal(receipt.matchedAmount, '40');
+  assert.equal(receipt.restingAmount, '60');
+  assert.deepEqual(receipt.txids, ['tx_take_1', 'tx_place_1']);
+  assert.equal(preparedPlaces.length, 1);
+  assert.equal(preparedPlaces[0].side, 'bid');
+  assert.equal(preparedPlaces[0].spendSats, '60000000'); // 60 MC * 0.01 SPACE = 0.6 SPACE
+  assert.equal(signedCalls.length, 3, '1 take sign + 2 multi-step place signs');
+
+  // 3. SPACE/mBTC resting buy (autoMatch=false) -> OrderAskV3Guarded with inverted priceNum/priceDen
+  const spacePlace = await service.placeLimitOrder({
+    metabotId: 1,
+    pair: 'SPACE/mBTC',
+    side: 'buy',
+    price: '0.0000005',
+    amount: '100',
+    autoMatch: false,
+  });
+  assert.equal(spacePlace.contractType, 'OrderAskV3Guarded');
+  const lastSpacePayload = preparedPlaces[preparedPlaces.length - 1];
+  assert.equal(lastSpacePayload.side, 'ask');
+  assert.equal(lastSpacePayload.priceNum, '2000000');
+  assert.equal(lastSpacePayload.priceDen, '1');
+
+  // 4. METAID/mBTC resting buy (autoMatch=false) -> OrderTokenV2 selling quoteToken with inverted priceNum/priceDen
+  const ftPairPlace = await service.placeLimitOrder({
+    metabotId: 1,
+    pair: 'METAID/mBTC',
+    side: 'buy',
+    price: '0.000002',
+    amount: '50',
+    autoMatch: false,
+  });
+  assert.equal(ftPairPlace.contractType, 'OrderTokenV2');
+  const lastFtPayload = preparedPlaces[preparedPlaces.length - 1];
+  assert.equal(lastFtPayload.side, 'token');
+  assert.equal(lastFtPayload.sellTokenID, MBTC_ID);
+  assert.equal(lastFtPayload.buyTokenID, METAID_ID);
+  assert.equal(lastFtPayload.priceNum, '500000');
+  assert.equal(lastFtPayload.priceDen, '1');
+});
+
+test('MvcOrderbookService cancelOrder inverts isSpaceBase side and refundFillers batches 5 escrows into 2 txs', async () => {
+  const cancelBodies: any[] = [];
+  const refundBodies: any[] = [];
+
+  const client = new MvcOrderbookClient({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (u.endsWith('/pairs')) {
+        return jsonResp({ code: 0, data: { lastSeq: 1, pairs: [PAIR_SPACE_MBTC] } });
+      }
+      if (u.includes('/orders?')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            orders: [
+              {
+                txid: 'a'.repeat(64),
+                vout: 0,
+                outpoint: `${'a'.repeat(64)}:0`,
+                pairKey: PAIR_SPACE_MBTC.pairKey,
+                tokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+                tokenID: MBTC_ID,
+                isSpaceBase: true,
+                side: 1,
+                sideName: 'ask',
+                makerAddress: BOT_ADDR,
+                price: '0.0000004',
+                remainToken: '1000000000',
+                remainSats: '400',
+                status: 'open',
+              },
+            ],
+          },
+        });
+      }
+      if (u.includes('/refund/list?')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            items: Array.from({ length: 5 }, (_, idx) => ({
+              kind: idx % 2 === 0 ? 'bid_filler' : 'token_filler',
+              fillerTxid: `${idx}`.repeat(64),
+              fillerVout: 0,
+              tokenTxid: 'f'.repeat(64),
+              tokenVout: 1,
+              tokenCodeHash: MVC_FT_V3_TOKEN_CODEHASH,
+              tokenID: MC_ID,
+              tokenSymbol: 'MC',
+              tokenDecimals: 8,
+              tokenAmount: '100000000',
+            })),
+          },
+        });
+      }
+      if (u.endsWith('/auth/human-challenge')) {
+        return jsonResp({ code: 0, data: { challenge: 'ch_svc_2', difficulty: 8, expiresIn: 120 } });
+      }
+      if (u.endsWith('/cancel/prepare')) {
+        cancelBodies.push(body);
+        return jsonResp({
+          code: 0,
+          data: { draftId: 'c_1', status: 'awaiting_signature', signRequests: [{ id: 'cs1' }] },
+        });
+      }
+      if (u.endsWith('/cancel/submit')) {
+        return jsonResp({ code: 0, data: { status: 'completed', txids: ['tx_cancel_1'], verified: true, broadcasted: true } });
+      }
+      if (u.endsWith('/refund/prepare')) {
+        refundBodies.push(body);
+        return jsonResp({
+          code: 0,
+          data: { draftId: `r_${refundBodies.length}`, status: 'awaiting_signature', signRequests: [{ id: 'rs1' }] },
+        });
+      }
+      if (u.endsWith('/refund/submit')) {
+        return jsonResp({
+          code: 0,
+          data: { status: 'completed', txids: [`tx_refund_${refundBodies.length}`], verified: true, broadcasted: true },
+        });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+
+  const service = new MvcOrderbookService({
+    metabotStore: fakeStore(),
+    client,
+    batchDelayMs: 0,
+    signInputs: async (_s, p) => ({
+      address: BOT_ADDR,
+      signatures: (p.signRequests as any[]).map((r) => ({ id: r.id, sig: '30', pubKey: '02' })),
+    }) as any,
+  });
+
+  const cancelReceipt = await service.cancelOrder({ metabotId: 1, outpoint: `${'a'.repeat(64)}:0` });
+  assert.equal(cancelReceipt.action, 'cancel');
+  assert.equal(cancelBodies[0].side, 'bid', 'SPACE/mBTC canonical ask must cancel via OrderBidV2 side=bid');
+  assert.deepEqual(cancelReceipt.txids, ['tx_cancel_1']);
+
+  const refundReceipt = await service.refundFillers({ metabotId: 1 });
+  assert.equal(refundReceipt.action, 'refund');
+  assert.equal(refundReceipt.refundedItemsCount, 5);
+  assert.equal(refundReceipt.refundSummary, '5 MC');
+  assert.equal(refundBodies.length, 2);
+  assert.equal(refundBodies[0].items.length, 4);
+  assert.equal(refundBodies[1].items.length, 1);
+  assert.deepEqual(refundReceipt.txids, ['tx_refund_1', 'tx_refund_2']);
+});
+
+test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emits backstop-captured cards', async () => {
+  const calls: string[] = [];
+  let confirmDecision = false;
+
+  const mockControl: any = {
+    listPairs: async () => ({ pairs: [PAIR_MC_SPACE, PAIR_SPACE_MBTC], lastSeq: 1, fetchedAt: 1_700_000_000_000 }),
+    getPairDetail: async () => ({
+      pair: PAIR_MC_SPACE,
+      pairLabel: 'MC/SPACE',
+      baseSymbol: 'MC',
+      quoteSymbol: 'SPACE',
+      baseDecimals: 8,
+      quoteDecimals: 8,
+      depth: { pairKey: PAIR_MC_SPACE.pairKey, asks: [], bids: [], updatedAt: 1_700_000_000 },
+      asks: [{ price: '0.0105', tokenAmount: '1000000000', satsTotal: '10500000', orderCount: 1, cumulativeToken: '1000000000', humanPrice: '0.0105', humanBase: '10', humanQuote: '0.105' }],
+      bids: [{ price: '0.0095', tokenAmount: '2000000000', satsTotal: '19000000', orderCount: 1, cumulativeToken: '2000000000', humanPrice: '0.0095', humanBase: '20', humanQuote: '0.19' }],
+      trades: [],
+      lastPriceHuman: '0.01',
+      bestBidHuman: '0.0095',
+      bestAskHuman: '0.0105',
+      spreadPct: '10.53%',
+      volume24hBase: '1500',
+      volume24hQuote: '15',
+    }),
+    quoteTake: async () => ({
+      pair: PAIR_MC_SPACE,
+      pairLabel: 'MC/SPACE',
+      side: 'buy',
+      requestedAmount: '10',
+      plan: {},
+      filledBase: '10',
+      unfilledBase: '0',
+      avgPriceHuman: '0.0105',
+      totalQuote: '0.105',
+      feeQuote: '0.00021',
+      feeSymbol: 'SPACE',
+      netTakerQuote: '0.10521',
+      estimatedMinerFeeSats: 1200,
+      legsCount: 1,
+    }),
+    getMyOrders: async () => ({
+      metabotId: 1,
+      botName: 'DexBot',
+      address: BOT_ADDR,
+      orders: [],
+      refundableFillers: [],
+    }),
+    placeLimitOrder: async () => {
+      calls.push('placeLimitOrder');
+      return {
+        action: 'place',
+        pairKey: PAIR_MC_SPACE.pairKey,
+        pairLabel: 'MC/SPACE',
+        baseSymbol: 'MC',
+        quoteSymbol: 'SPACE',
+        side: 'buy',
+        contractType: 'OrderBidV2',
+        limitPrice: '0.0095',
+        requestedAmount: '10',
+        matchedAmount: '0',
+        restingAmount: '10',
+        totalQuote: '0.095',
+        txids: ['tx_place_approved'],
+        verified: true,
+        broadcasted: true,
+        address: BOT_ADDR,
+        botName: 'DexBot',
+      };
+    },
+    executeMarketOrder: async () => {
+      calls.push('executeMarketOrder');
+      throw new Error('should not be called when declined');
+    },
+    cancelOrder: async () => {
+      calls.push('cancelOrder');
+      throw new Error('should not be called');
+    },
+    refundFillers: async () => {
+      calls.push('refundFillers');
+      throw new Error('should not be called');
+    },
+  };
+
+  const toolsMap = new Map<string, (args: any) => Promise<any>>();
+  buildMvcOrderbookAgentTools({
+    tool: (name, _desc, _schema, handler) => {
+      toolsMap.set(name, handler);
+      return { name };
+    },
+    control: mockControl,
+    sessionId: 'sess-1',
+    resolveMetabotId: () => 1,
+    confirmAssetAction: async () => confirmDecision,
+  });
+
+  assert.deepEqual(
+    [...toolsMap.keys()].sort(),
+    [
+      'orderbook_cancel',
+      'orderbook_depth',
+      'orderbook_my_orders',
+      'orderbook_pairs',
+      'orderbook_place',
+      'orderbook_quote',
+      'orderbook_refund',
+      'orderbook_take',
+    ],
+  );
+
+  // Read tool emits card captured by turn backstop
+  const pairsRes = await toolsMap.get('orderbook_pairs')!({});
+  const pairsText = pairsRes.content.map((c: any) => c.text).join('\n');
+  const pairsFences = extractEmittedNftCardFences('orderbook_pairs', pairsText);
+  assert.equal(pairsFences.length, 1);
+  assert.equal(pairsFences[0].tag, 'orderbook-pairs-card');
+  assert.equal(selectMissingNftCardFences(pairsFences, ['Summary without card']).length, 1);
+
+  // Declined write blocks control execution
+  confirmDecision = false;
+  const declinedTake = await toolsMap.get('orderbook_take')!({ pair: 'MC/SPACE', side: 'buy', amount: '10' });
+  assert.match(declinedTake.content[0].text, /cancelled by the owner/i);
+  assert.equal(calls.length, 0);
+
+  // Approved write executes and emits receipt card captured by backstop
+  confirmDecision = true;
+  const approvedPlace = await toolsMap.get('orderbook_place')!({
+    pair: 'MC/SPACE',
+    side: 'buy',
+    price: '0.0095',
+    amount: '10',
+    auto_match: false,
+  });
+  assert.deepEqual(calls, ['placeLimitOrder']);
+  const receiptText = approvedPlace.content.map((c: any) => c.text).join('\n');
+  const receiptFences = extractEmittedNftCardFences('orderbook_place', receiptText);
+  assert.equal(receiptFences.length, 1);
+  assert.equal(receiptFences[0].tag, 'orderbook-receipt-card');
+});
+
+test('tool capability registry, mobile expansion patterns, and prompts register all MVC Orderbook V3 DEX tools', () => {
+  const reads = ['orderbook_pairs', 'orderbook_depth', 'orderbook_quote', 'orderbook_my_orders'];
+  const writes = ['orderbook_place', 'orderbook_take', 'orderbook_cancel', 'orderbook_refund'];
+
+  for (const name of [...reads, ...writes]) {
+    assert.equal(TOOL_CAPABILITY_REGISTRY.get(name)?.domain, 'financial', `${name} must live in financial domain`);
+  }
+  for (const name of reads) {
+    assert.equal(CROSS_USER_FINANCE_OWN_READ_TOOLS.has(name), true, `${name} stays personal read`);
+    assert.equal(isCrossUserTool(name), false, `${name} is not cross-user`);
+  }
+  for (const name of writes) {
+    assert.equal(isCrossUserTool(name), true, `${name} write is cross-user gated on App Store`);
+  }
+
+  assert.ok(detectMobileToolExpansions('查一下 SPACE/mBTC 深度').includes('financial'));
+  assert.ok(detectMobileToolExpansions('在 DEX 挂个限价买单').includes('financial'));
+
+  const desktopOwner = buildOwnerInteractionPrompt({
+    surface: 'desktop_studio',
+    presentation: 'projector_right_pane',
+    hasOwnerUpdate: true,
+    hasProjector: true,
+    hasDesktopBrowser: true,
+    hasWebSearch: true,
+  });
+  assert.match(desktopOwner, /orderbook_pairs/);
+  assert.match(desktopOwner, /orderbook-depth-card/);
+
+  const slimMobileOwner = buildOwnerInteractionPrompt({
+    surface: 'mobile_cloud',
+    presentation: 'mobile_phone',
+    hasOwnerUpdate: true,
+    hasProjector: false,
+    hasDesktopBrowser: false,
+    hasWebSearch: true,
+    mobileExpansions: [],
+  });
+  assert.doesNotMatch(slimMobileOwner, /orderbook_pairs/);
+
+  assert.match(buildProjectorModePrompt(), /orderbook-receipt-card/);
+  assert.match(buildMobileModePrompt({ includeSharedOwnerRules: false }), /orderbook-\*-card/);
+});

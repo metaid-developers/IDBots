@@ -21,6 +21,7 @@ export interface AssetBridgeProgress {
   pinned: boolean;
   remainingMinutes: number | null;
   payoutActive: boolean;
+  manualReview?: boolean;
 }
 
 function finiteNonNegative(value: number | null | undefined, fallback = 0): number {
@@ -69,6 +70,19 @@ export function computeAssetBridgeProgress(input: AssetBridgeProgressInput): Ass
   const anchor = finiteNonNegative(input.lastConfirmationAt, finiteNonNegative(input.broadcastAt, 0));
   const now = finiteNonNegative(input.now, anchor);
   const elapsedSinceAnchor = anchor > 0 && now > anchor ? now - anchor : 0;
+  if (input.stage === 'pending_manual_review') {
+    const unitPercent = required / (required + 0.5);
+    return {
+      percent: Math.min(99, Math.max(0, unitPercent * 100)),
+      blocksDone: required,
+      currentBlockIndex: required,
+      currentFraction: 1,
+      pinned: true,
+      remainingMinutes: null,
+      payoutActive: false,
+      manualReview: true,
+    };
+  }
   const payoutActive = input.stage === 'paying_out' || blocksDone >= required;
 
   if (payoutActive) {

@@ -9,6 +9,10 @@ import FtPortfolioCard from './FtPortfolioCard';
 import FtBridgeCard from './FtBridgeCard';
 import AssetBridgeCard from './AssetBridgeCard';
 import AssetBridgeNoticeCard from './AssetBridgeNoticeCard';
+import OrderbookPairsCard from './OrderbookPairsCard';
+import OrderbookDepthCard from './OrderbookDepthCard';
+import OrderbookMyOrdersCard from './OrderbookMyOrdersCard';
+import OrderbookReceiptCard from './OrderbookReceiptCard';
 import FtActionCard from './FtActionCard';
 import NftCard, { NftCardGroup } from './NftCard';
 import NftCollectionCard from './NftCollectionCard';
@@ -59,6 +63,14 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <AssetBridgeCard data={segment.data} />;
     case 'asset-bridge-notice':
       return <AssetBridgeNoticeCard data={segment.data} />;
+    case 'orderbook-pairs-card':
+      return <OrderbookPairsCard data={segment.data} />;
+    case 'orderbook-depth-card':
+      return <OrderbookDepthCard data={segment.data} />;
+    case 'orderbook-my-orders-card':
+      return <OrderbookMyOrdersCard data={segment.data} />;
+    case 'orderbook-receipt-card':
+      return <OrderbookReceiptCard data={segment.data} />;
     case 'nft-card':
       return <NftCard data={segment.data} userSide={userSide} />;
     case 'nft-card-group':

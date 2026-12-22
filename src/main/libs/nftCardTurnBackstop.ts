@@ -39,7 +39,11 @@ export type NftCardBackstopTag =
   | 'ft-portfolio-card'
   | 'ft-bridge-card'
   | 'asset-bridge-card'
-  | 'ft-action-card';
+  | 'ft-action-card'
+  | 'orderbook-pairs-card'
+  | 'orderbook-depth-card'
+  | 'orderbook-my-orders-card'
+  | 'orderbook-receipt-card';
 
 export interface CapturedNftCardFence {
   /** Canonical deduplication key (`nft:pin:...`, `col:...`, `token:...`, `ft-...`, `nft-...`). */
@@ -95,13 +99,20 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
   'wallet_token_my_orders',
   'asset_bridge_quote',
   'asset_bridge_status',
+  'orderbook_pairs',
+  'orderbook_depth',
+  'orderbook_my_orders',
+  'orderbook_place',
+  'orderbook_take',
+  'orderbook_cancel',
+  'orderbook_refund',
 ]);
 
 const NFT_CARD_FENCE_RE =
-  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
+  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
 
 const FAST_BACKSTOP_HINT_RE =
-  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card)/i;
+  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card|orderbook-(?:pairs|depth|my-orders|receipt)-card|orderbook(?:pairs|depth|myorders|receipt)card)/i;
 
 const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   tokencard: 'token-card',
@@ -115,6 +126,10 @@ const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   nftswapcard: 'nft-swap-card',
   nftactioncard: 'nft-action-card',
   nftnegotiatecard: 'nft-negotiate-card',
+  orderbookpairscard: 'orderbook-pairs-card',
+  orderbookdepthcard: 'orderbook-depth-card',
+  orderbookmyorderscard: 'orderbook-my-orders-card',
+  orderbookreceiptcard: 'orderbook-receipt-card',
 };
 
 export function normalizeHostToolBaseName(toolName: string): string {
@@ -203,6 +218,32 @@ function deriveCardIdentityKey(
   if (tag === 'asset-bridge-card') {
     const jobId = cleanKeyField(parsed.jobId);
     return jobId ? `asset-bridge:job:${jobId}` : null;
+  }
+
+  if (tag === 'orderbook-pairs-card') {
+    return 'orderbook:pairs';
+  }
+
+  if (tag === 'orderbook-depth-card') {
+    const pairKey = cleanKeyField(parsed.pairKey) || cleanKeyField(parsed.pairLabel);
+    return pairKey ? `orderbook:depth:${pairKey}` : null;
+  }
+
+  if (tag === 'orderbook-my-orders-card') {
+    const addr = cleanKeyField(parsed.address) || 'active';
+    return `orderbook:my-orders:${addr}`;
+  }
+
+  if (tag === 'orderbook-receipt-card') {
+    const action = cleanKeyField(parsed.action) || 'op';
+    const txids = Array.isArray(parsed.txids)
+      ? parsed.txids.map((x) => cleanKeyField(x)).filter(Boolean)
+      : [];
+    if (txids[0]) return `orderbook:receipt:${action}:${txids[0]}`;
+    const outpoint = cleanKeyField(parsed.outpoint);
+    if (outpoint) return `orderbook:receipt:${action}:${outpoint}`;
+    const pairKey = cleanKeyField(parsed.pairKey);
+    return pairKey ? `orderbook:receipt:${action}:${pairKey}` : `orderbook:receipt:${action}`;
   }
 
   if (tag === 'ft-action-card') {

@@ -13,7 +13,7 @@ export type AssetBridgeScenario = 'btc_mint' | 'mrc20_mint' | 'btc_redeem' | 'mr
 export type AssetBridgeChain = 'btc' | 'mvc';
 export type AssetBridgeStandard = 'native' | 'mrc20' | 'mvc-ft';
 export type AssetBridgeState = 'quote' | 'signing' | 'bridging' | 'completed' | 'failed' | 'expired' | 'cancelled';
-export type AssetBridgeStage = 'confirming' | 'paying_out' | null;
+export type AssetBridgeStage = 'confirming' | 'pending_manual_review' | 'paying_out' | null;
 
 export interface AssetBridgeFeeBreakdown {
   serviceBtcSats: number;
