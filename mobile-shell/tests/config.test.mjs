@@ -152,6 +152,25 @@ test('approved warm-orange 3D splash preserves the robot aspect ratio on Android
   assert.match(launchColors, /<color name="idbots_launch">#F46A22<\/color>/);
   const styles = read('../android/app/src/main/res/values/styles.xml');
   assert.match(styles, /<item name="windowSplashScreenBackground">@color\/idbots_launch<\/item>/);
+  // The launch style is also the runtime theme (postSplashScreenTheme is intentionally unset), so
+  // it may only carry splash attributes: a transparent system icon instead of the stock robot.
+  assert.match(styles, /<item name="windowSplashScreenAnimatedIcon">@drawable\/splash_system_icon<\/item>/);
+  assert.doesNotMatch(
+    styles,
+    /<item name="(postSplashScreenTheme|android:windowBackground|android:statusBarColor|android:navigationBarColor)">/
+  );
+  const systemIcon = read('../android/app/src/main/res/drawable/splash_system_icon.xml');
+  assert.match(systemIcon, /@android:color\/transparent/);
+  const activity = read('../android/app/src/main/java/com/idbots/world/MainActivity.java');
+  assert.match(activity, /new NativeLaunchSplash\(this\)/);
+  assert.match(activity, /launchSplash\.show\(\)/);
+  assert.match(activity, /installNativeWebViewClient\(bridge, launchSplash\)/);
+  const launchSplash = read('../android/app/src/main/java/com/idbots/world/NativeLaunchSplash.java');
+  assert.match(launchSplash, /R.drawable.splash_art/);
+  assert.match(launchSplash, /SplashArtPolicy.computeTransform/);
+  assert.doesNotMatch(launchSplash, /console.|System.out|Log./);
+  const webViewClient = read('../android/app/src/main/java/com/idbots/world/NativeShellWebViewClient.java');
+  assert.match(webViewClient, /postVisualStateCallback/);
   const androidSplash = read('../android/app/src/main/res/drawable/splash.xml');
   assert.match(androidSplash, /@drawable\/splash_art/);
   assert.match(androidSplash, /android:gravity="center"/);

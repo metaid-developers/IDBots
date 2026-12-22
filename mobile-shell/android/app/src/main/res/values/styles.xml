@@ -16,9 +16,13 @@
     </style>
 
 
+    <!-- Also the runtime theme: postSplashScreenTheme is intentionally unset, so keep launch-only
+         effects out of this style. Android 12+ shows windowSplashScreenAnimatedIcon in the system
+         starting window; the default is the stock Android robot. -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
         <item name="windowSplashScreenBackground">@color/idbots_launch</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_system_icon</item>
     </style>
 
     <style name="IDBots.Dialog" parent="Theme.AppCompat.DayNight.Dialog.Alert">
