@@ -41,8 +41,8 @@ export default function NotificationsScreen({
 }): JSX.Element {
   const controller = useNotifications(resyncCounter);
   const open = async (item: AgentNotification) => {
-    if (item.readAt === null) await controller.markRead(item.eventId);
-    await onOpenNotification(item);
+    const marked = item.readAt === null ? await controller.markRead(item.eventId) : false;
+    await onOpenNotification(marked ? { ...item, readAt: Date.now() } : item);
   };
 
   return (

@@ -84,22 +84,37 @@ export function useNotifications(resyncCounter = 0) {
   }, [reload, resyncCounter]);
 
   const markRead = useCallback(async (eventId: string): Promise<boolean> => {
-    const result = await getMobileElectron().notification.markRead([eventId]);
-    if (!result?.success) return false;
-    const readAt = Date.now();
-    patchNotif({
-      items: notifSnapshot.items.map((item) => item.eventId === eventId ? { ...item, readAt } : item),
-      unreadCount: Math.max(0, notifSnapshot.unreadCount - 1),
-    });
-    return true;
+    if (!hasAppBridge()) return false;
+    try {
+      const result = await getMobileElectron().notification.markRead([eventId]);
+      if (!result?.success) return false;
+      const readAt = Date.now();
+      const wasUnread = notifSnapshot.items.some((item) => item.eventId === eventId && item.readAt === null);
+      patchNotif({
+        items: notifSnapshot.items.map((item) => item.eventId === eventId ? { ...item, readAt } : item),
+        unreadCount: wasUnread ? Math.max(0, notifSnapshot.unreadCount - 1) : notifSnapshot.unreadCount,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
 
   const markAllRead = useCallback(async (): Promise<boolean> => {
+    if (!hasAppBridge()) return false;
     const category = filter === 'all' || filter === 'unread' ? undefined : filter;
-    const result = await getMobileElectron().notification.markAllRead(category);
-    if (!result?.success) return false;
-    await reload();
-    return true;
+    try {
+      const result = await getMobileElectron().notification.markAllRead(category);
+      if (!result?.success) {
+        setError(result?.error ?? t('mobile.notifications.loadFailed'));
+        return false;
+      }
+      await reload();
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('mobile.notifications.loadFailed'));
+      return false;
+    }
   }, [filter, reload]);
 
   const visibleItems = useMemo(() => store.items.filter((item) => {
@@ -122,23 +137,65 @@ export function useNotifications(resyncCounter = 0) {
   };
 }
 
+export async function safeFetchUnreadNotificationCount(deps: {
+  allowBootstrap: boolean;
+  hasBootstrapSnapshot: () => boolean;
+  awaitBootstrapSnapshot: () => Promise<{ unreadNotificationCount?: number } | null | undefined>;
+  getUnreadCount: () => Promise<{ success?: boolean; count?: number } | null | undefined>;
+}): Promise<number | null> {
+  try {
+    if (deps.allowBootstrap && deps.hasBootstrapSnapshot()) {
+      const bootstrap = await deps.awaitBootstrapSnapshot();
+      if (typeof bootstrap?.unreadNotificationCount === 'number') {
+        return bootstrap.unreadNotificationCount;
+      }
+    }
+    const result = await deps.getUnreadCount();
+    if (result?.success && typeof result.count === 'number') {
+      return result.count;
+    }
+  } catch {
+    // Transient gateway disconnect; next resync or change event will refresh the badge.
+  }
+  return null;
+}
+
+export async function safeReconcileSessionNotifications(
+  sessionId: string,
+  api: {
+    list: (input: { category: 'work'; unreadOnly: true; limit: number }) => Promise<{ success?: boolean; items?: AgentNotification[] } | null | undefined>;
+    markRead: (eventIds: string[]) => Promise<unknown>;
+  },
+): Promise<number> {
+  try {
+    const result = await api.list({ category: 'work', unreadOnly: true, limit: 100 });
+    if (!result?.success || !Array.isArray(result.items)) return 0;
+    const eventIds = result.items
+      .filter((item) => item.target.kind === 'session' && item.target.sessionId === sessionId)
+      .map((item) => item.eventId);
+    if (eventIds.length === 0) return 0;
+    await api.markRead(eventIds);
+    return eventIds.length;
+  } catch {
+    // Best-effort read-through; retries on reconnect or next notification change.
+    return 0;
+  }
+}
+
 export function useNotificationUnreadCount(resyncCounter = 0): number {
   const store = useSyncExternalStore(subscribeNotif, getNotifSnapshot, getNotifSnapshot);
   useEffect(() => {
     if (!hasAppBridge()) return undefined;
     let active = true;
     const reload = async (allowBootstrap: boolean) => {
-      if (allowBootstrap && resyncCounter === 0 && hasPendingOrFreshBootstrapSnapshot()) {
-        const bootstrap = await awaitInitialBootstrapSnapshot();
-        if (!active) return;
-        if (typeof bootstrap?.unreadNotificationCount === 'number') {
-          patchNotif({ unreadCount: bootstrap.unreadNotificationCount });
-          return;
-        }
-      }
-      const result = await getMobileElectron().notification.getUnreadCount();
-      if (active && result?.success && typeof result.count === 'number') {
-        patchNotif({ unreadCount: result.count });
+      const count = await safeFetchUnreadNotificationCount({
+        allowBootstrap: allowBootstrap && resyncCounter === 0,
+        hasBootstrapSnapshot: hasPendingOrFreshBootstrapSnapshot,
+        awaitBootstrapSnapshot: awaitInitialBootstrapSnapshot,
+        getUnreadCount: () => getMobileElectron().notification.getUnreadCount(),
+      });
+      if (active && count !== null) {
+        patchNotif({ unreadCount: count });
       }
     };
     void reload(true);
@@ -151,21 +208,21 @@ export function useNotificationUnreadCount(resyncCounter = 0): number {
   return store.unreadCount;
 }
 
-export function useNotificationReadThrough(sessionId: string | null, active: boolean): void {
+export function useNotificationReadThrough(sessionId: string | null, active: boolean, resyncCounter = 0): void {
   useEffect(() => {
     if (!sessionId || !active || !hasAppBridge()) return undefined;
+    let mounted = true;
     const reconcile = async () => {
-      const result = await getMobileElectron().notification.list({ category: 'work', unreadOnly: true, limit: 100 });
-      if (!result?.success || !Array.isArray(result.items)) return;
-      const eventIds = result.items
-        .filter((item) => item.target.kind === 'session' && item.target.sessionId === sessionId)
-        .map((item) => item.eventId);
-      if (eventIds.length > 0) await getMobileElectron().notification.markRead(eventIds);
+      if (!mounted) return;
+      await safeReconcileSessionNotifications(sessionId, getMobileElectron().notification);
     };
     void reconcile();
     const off = getMobileElectron().notification.onChanged(() => void reconcile());
-    return off;
-  }, [sessionId, active]);
+    return () => {
+      mounted = false;
+      off();
+    };
+  }, [sessionId, active, resyncCounter]);
 }
 
 export type NotificationsController = ReturnType<typeof useNotifications>;

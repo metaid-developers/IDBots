@@ -1,4 +1,4 @@
-import type { AgentNotificationTarget } from '@/types/notification';
+import type { AgentNotification, AgentNotificationTarget } from '@/types/notification';
 
 export type MobileAppRoute =
   | { kind: 'root' }
@@ -80,4 +80,60 @@ export function sanitizeMobileReturnPath(value: unknown): string {
   if (typeof value !== 'string') return '/app/';
   if (!value.startsWith('/app/') || value.startsWith('//') || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '/app/';
   return value;
+}
+
+export interface OpenNotificationDeps {
+  markRead: (eventIds: string[]) => Promise<unknown>;
+  openTarget: (target: AgentNotificationTarget) => Promise<boolean>;
+  setNotificationCenterOpen: (open: boolean) => void;
+  pushTargetPath: (path: string) => void;
+  restoreCenterPath: (path: string) => void;
+}
+
+export async function openNotificationResilient(
+  item: AgentNotification,
+  deps: OpenNotificationDeps,
+): Promise<boolean> {
+  if (item.readAt === null) {
+    try {
+      await deps.markRead([item.eventId]);
+    } catch {
+      // Best-effort read receipt: transient gateway disconnects must not block opening the target.
+    }
+  }
+  deps.setNotificationCenterOpen(false);
+  deps.pushTargetPath(notificationTargetPath(item.target));
+  let opened = false;
+  try {
+    opened = await deps.openTarget(item.target);
+  } catch {
+    opened = false;
+  }
+  if (!opened) {
+    deps.setNotificationCenterOpen(true);
+    deps.restoreCenterPath(notificationCenterPath(item.eventId));
+  }
+  return opened;
+}
+
+export interface ResolveNotificationDeepLinkDeps {
+  getNotification: (eventId: string) => Promise<{ success?: boolean; item?: AgentNotification | null } | null | undefined>;
+  openNotification: (item: AgentNotification) => Promise<boolean>;
+  openNotificationCenter: () => void;
+}
+
+export async function resolveNotificationDeepLink(
+  eventId: string,
+  deps: ResolveNotificationDeepLinkDeps,
+): Promise<boolean> {
+  try {
+    const result = await deps.getNotification(eventId);
+    if (result?.success && result.item) {
+      return await deps.openNotification(result.item);
+    }
+  } catch {
+    // Fall back to the notification center so deep links recover cleanly when the gateway reconnects.
+  }
+  deps.openNotificationCenter();
+  return false;
 }
