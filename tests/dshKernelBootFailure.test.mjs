@@ -32,6 +32,137 @@ const repoRoot = path.resolve(import.meta.dirname, '..')
 const realRuntimeDir = path.join(repoRoot, 'dsh-runtime')
 const runtimeReady = fs.existsSync(path.join(realRuntimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client'))
 
+function makeSessionRootRetryRuntime(mode) {
+  const fakeRuntimeDir = makeTempDir('dsh-boot-rootretry-runtime-')
+  fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'bin.mjs'),
+    "console.error('boot reached runtime spawn');\nprocess.exit(1);\n")
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'generate-runtime-config.mjs'),
+    'export const generateRuntimeConfig = () => ({});\n')
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'sanitize-v0-abort-cause.mjs'),
+    'export const sanitizeV0AbortCauses = async () => undefined;\n')
+  // transient: first two calls fail EPERM, third succeeds; persistent: every
+  // call fails EPERM; enospc: non-retryable disk-full error.
+  fs.writeFileSync(path.join(fakeRuntimeDir, 'lib', 'migrate-session-root-zstd.mjs'), [
+    "import fs from 'node:fs'",
+    "const callsPath = new URL('./migrate-calls.txt', import.meta.url)",
+    "const readCalls = () => fs.existsSync(callsPath) ? Number(fs.readFileSync(callsPath, 'utf8')) : 0",
+    "export const migrateSessionRootToZstd = async (root) => {",
+    '  const calls = readCalls() + 1',
+    '  fs.writeFileSync(callsPath, String(calls))',
+    '  const mode = ' + JSON.stringify(mode),
+    "  if (mode === 'enospc' || mode === 'persistent' || (mode === 'transient' && calls <= 2)) {",
+    "    const code = mode === 'enospc' ? 'ENOSPC' : 'EPERM'",
+    "    const message = code === 'EPERM'",
+    `      ? "EPERM: operation not permitted, scandir '" + root + "'"`,
+    `      : "ENOSPC: no space left on device, write '" + root + "'"`,
+    '    const error = new Error(message)',
+    '    error.code = code',
+    '    throw error',
+    '  }',
+    '}',
+    '',
+  ].join('\n'))
+  fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
+  return fakeRuntimeDir
+}
+
+function makeSessionRootRetryKernel(fakeRuntimeDir, logs = []) {
+  const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
+  return new DshKernel({
+    runtimeDir: fakeRuntimeDir,
+    nodePath: process.execPath,
+    sessionRootRetryDelaysMs: [1, 1, 1],
+    handlers: {
+      onMessage: () => 'unused',
+      onMessageUpdate: () => undefined,
+      onMessageFinalize: () => undefined,
+      onTurnEnd: () => undefined,
+      onUsage: () => undefined,
+      onApprovalRequest: () => undefined,
+      onApprovalCancelled: () => undefined,
+      onError: () => undefined,
+    },
+    log: (level, message, detail) => logs.push({ level, message, detail }),
+  })
+}
+
+function sessionRootRetryConfig(sessionRoot) {
+  return {
+    sessionRoot,
+    runtimeId: 'root-retry-test',
+    providers: [{
+      key: 'custom-retry',
+      apiFormat: 'openai',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      apiKeyEnv: 'DSH_BOOT_RETRY_CREDENTIAL',
+      models: [{ id: 'fake-model', contextWindow: 1_000 }],
+    }],
+  }
+}
+
+test('ensureRuntime retries a transient EPERM on the session root before spawning', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
+  const fakeRuntimeDir = makeSessionRootRetryRuntime('transient')
+  const sessionRoot = makeTempDir('dsh-boot-rootretry-root-')
+  const logs = []
+  const kernel = makeSessionRootRetryKernel(fakeRuntimeDir, logs)
+
+  await assert.rejects(
+    kernel.ensureRuntime(sessionRootRetryConfig(sessionRoot)),
+    (error) => {
+      assert.equal(error.name, 'DshRuntimeBootError')
+      assert.match(error.message, /boot reached runtime spawn/, 'the third migration attempt succeeded and reached runtime spawn')
+      return true
+    },
+  )
+  assert.equal(Number(fs.readFileSync(path.join(fakeRuntimeDir, 'lib', 'migrate-calls.txt'), 'utf8')), 3)
+  assert.equal(logs.filter((entry) => entry.message === 'dshKernel.sessionRootRetry').length, 2)
+})
+
+test('ensureRuntime rethrows the original EPERM after exhausting session-root retries', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
+  const fakeRuntimeDir = makeSessionRootRetryRuntime('persistent')
+  const sessionRoot = makeTempDir('dsh-boot-rootretry-root-')
+  const kernel = makeSessionRootRetryKernel(fakeRuntimeDir)
+
+  await assert.rejects(
+    kernel.ensureRuntime(sessionRootRetryConfig(sessionRoot)),
+    (error) => {
+      assert.equal(error.name, 'Error')
+      assert.equal(error.code, 'EPERM')
+      assert.match(error.message, /EPERM: operation not permitted, scandir/)
+      return true
+    },
+  )
+  assert.equal(Number(fs.readFileSync(path.join(fakeRuntimeDir, 'lib', 'migrate-calls.txt'), 'utf8')), 4, 'initial attempt plus three retries')
+})
+
+test('ensureRuntime does not retry a non-transient session-root failure', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
+  const fakeRuntimeDir = makeSessionRootRetryRuntime('enospc')
+  const sessionRoot = makeTempDir('dsh-boot-rootretry-root-')
+  const kernel = makeSessionRootRetryKernel(fakeRuntimeDir)
+
+  await assert.rejects(
+    kernel.ensureRuntime(sessionRootRetryConfig(sessionRoot)),
+    (error) => {
+      assert.equal(error.code, 'ENOSPC')
+      return true
+    },
+  )
+  assert.equal(Number(fs.readFileSync(path.join(fakeRuntimeDir, 'lib', 'migrate-calls.txt'), 'utf8')), 1, 'ENOSPC fails fast')
+})
+
+test('rollback-failed migration errors are never retried even when their code is transient', () => {
+  const { isRetryableSessionRootFsError } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
+  const eperm = Object.assign(new Error("EPERM: operation not permitted, scandir '/x'"), { code: 'EPERM' })
+  assert.equal(isRetryableSessionRootFsError(eperm), true)
+  const halfMigrated = Object.assign(
+    new Error('session-root zstd migration failed (EPERM: operation not permitted) and rollback also failed (EIO: i/o error); the root is partially migrated — do not boot either encoding until inspected'),
+    { code: 'EPERM' },
+  )
+  assert.equal(isRetryableSessionRootFsError(halfMigrated), false)
+  assert.equal(isRetryableSessionRootFsError(Object.assign(new Error('disk full'), { code: 'ENOSPC' })), false)
+})
+
 test('automation runtimes get a longer initialize budget than a plain route', () => {
   const {
     dshInitializeTimeoutMs,
