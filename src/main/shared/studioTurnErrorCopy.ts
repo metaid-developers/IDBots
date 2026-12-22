@@ -54,6 +54,22 @@ const RULES: StudioTurnErrorRule[] = [
     en: { reason: 'The conversation grew too long and context compaction failed', hint: 'Start a new conversation, or say “continue” and I\'ll try again.' },
   },
   {
+    // Gateway request-read timeout (HTTP 408, no body): matches the raw SDK
+    // template in the settled detail and the runner's localized notice alike.
+    // A plain "say continue" cue is wrong here — it replays the same request.
+    pattern: /\b408 status code\b|gateway request-read timeout|网关读取请求超时/i,
+    zh: { reason: '模型网关没能及时收到这一轮的请求', hint: '多为网络上传慢或本次请求过大。检查网络或代理后重试，或新开一个对话。' },
+    en: { reason: "The model gateway timed out waiting for this turn's request", hint: 'Usually a slow upload or an oversized request. Check your network or proxy and retry, or start a new conversation.' },
+  },
+  {
+    // Runner's no-alternative copy for a transport-class death after the
+    // resume budget (localized, so the English-keyword network rule below
+    // never saw it and these fell through to the generic fallback).
+    pattern: /transport-class failure|暂时不可达/i,
+    zh: { reason: '网络或模型服务暂时连不上', hint: '恢复后说「继续」我就接着做。' },
+    en: { reason: 'The network or model service is temporarily unreachable', hint: 'Once it recovers, say “continue” and I\'ll pick it up.' },
+  },
+  {
     pattern: /timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|network|fetch failed|socket/i,
     zh: { reason: '网络连接断了', hint: '说「继续」我就接着做。' },
     en: { reason: 'The network connection dropped', hint: 'Say “continue” and I\'ll pick it up.' },

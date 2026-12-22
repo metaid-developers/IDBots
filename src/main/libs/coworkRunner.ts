@@ -135,7 +135,7 @@ import {
   parseFollowUpDeclaration,
   resolveFollowUpAction,
 } from '../cerebellum/sessionFollowUpGate';
-import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TOOL_REMOVAL_WEDGE_RESUME_PROMPT, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli, buildRouteChainFailureNotice, classifyDshRouteFailure, type DshRouteFailureEntry } from './coworkAssistantReply';
+import { CONFIG_HARD_FALLBACK_RESUME_PROMPT, CONTINUE_TURN_REASONING_EFFORT, DEEPSEEK_RESPONSES_REASONING_PLACEHOLDER, EMPTY_TERMINAL_TURN_CONTINUE_PROMPT, FINALIZATION_TURN_CONTINUE_PROMPT, isEmptyTerminalSdkResult, isAuthDshTurnError, isBodyLimitDshTurnError, isConfigModelMissingDshTurnError, isGatewayRequestTimeoutDshTurnError, isMalformedToolCallDshTurnError, isModelSwitchCompactionFailedDshTurnError, isOverflowDshTurnError, isQuotaDshTurnError, isRuntimeBootDshTurnError, isTransientDshTurnError, isToolRemovalDeserializationWedgeError, isUpstreamUnavailableDshTurnError, isWontHealDshTurnError, shouldAutoReviewDshToolCall, MALFORMED_TOOL_CALL_TURN_CONTINUE_PROMPT, OVERFLOW_TURN_RESUME_PROMPT, relayQuotaErrorMetadata, extractRelayQuotaExhaustedCode, extractOfficialRelayMeErrorCode, TOOL_REMOVAL_WEDGE_RESUME_PROMPT, TRANSIENT_TURN_RESUME_PROMPT, TRUNCATED_TURN_CONTINUE_PROMPT, buildFreeRelayQuotaNotice, meBalanceSpendableMilli, buildRouteChainFailureNotice, classifyDshRouteFailure, type DshRouteFailureEntry } from './coworkAssistantReply';
 // §9 session-level visibility for a fallback-brain turn (see the module doc):
 // the runner records WHICH rung is serving the turn and clears it at settle;
 // route selection itself is untouched.
@@ -11256,6 +11256,48 @@ export class CoworkRunner extends EventEmitter {
     }
   }
 
+  /**
+   * In-place history compaction before replaying a turn the upstream gateway
+   * kept timing out on (HTTP 408 request-read timeout). Same success
+   * bookkeeping as the manual compaction path above: in-place DSH compaction
+   * shadows earlier turns, including the volatile identity/memory/skills
+   * blocks, so the dedup state is invalidated to let the replay re-anchor
+   * them in the compacted window. Never throws — a busy, unavailable or
+   * no-op compaction just leaves the resume ladder as it was.
+   */
+  private async compactSessionForGatewayTimeout(sessionId: string, hub: DshTurnHub, activeSession: ActiveSession): Promise<boolean> {
+    if (typeof hub?.compact !== 'function') return false;
+    let compactResult: Awaited<ReturnType<DshTurnHub['compact']>>;
+    try {
+      compactResult = await hub.compact(sessionId);
+    } catch (error) {
+      coworkLog('WARN', 'runDshSessionLocal', 'Gateway request-read timeout — history compaction failed; replaying without it', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+    coworkLog('WARN', 'runDshSessionLocal', 'Gateway request-read timeout — history compaction before the replay', {
+      sessionId,
+      ok: compactResult.ok,
+      compacted: compactResult.compacted === true,
+      code: compactResult.code,
+      shadowedItemCount: compactResult.shadowedItemCount,
+      shadowedTokenCount: compactResult.shadowedTokenCount,
+    });
+    if (!compactResult.ok || !compactResult.compacted) return false;
+    this.volatileDedupBySessionId.delete(sessionId);
+    activeSession.pendingCacheBreakReason = 'compaction';
+    this.addSystemMessage(
+      sessionId,
+      tApp(
+        '网关读取请求超时，已压缩本会话的历史后重试本轮。',
+        'The model gateway timed out while reading the request, so this session\'s history was compacted before retrying the turn.'
+      )
+    );
+    return true;
+  }
+
   /** Sessions with a chapter close currently running — double-click guard. */
   private readonly studioChapterCloseInFlight = new Set<string>();
 
@@ -15496,6 +15538,8 @@ export class CoworkRunner extends EventEmitter {
       if (outcome.kind === 'error' && isUpstreamUnavailableDshTurnError(outcome)) {
         this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
       }
+      let gatewayTimeoutCount = isGatewayRequestTimeoutDshTurnError(outcome) ? 1 : 0;
+      let compactedForGatewayTimeout = false;
       for (let resumeAttempt = 1; resumeAttempt <= DSH_TRANSIENT_TURN_MAX_RESUMES; resumeAttempt += 1) {
         if (outcome.kind !== 'error' || activeSession.abortController.signal.aborted || gateWedge || !isTransientDshTurnError(outcome)) break;
         if (
@@ -15510,6 +15554,19 @@ export class CoworkRunner extends EventEmitter {
           );
           break;
         }
+        // Gateway request-read timeout (HTTP 408, no body): once a replay has
+        // reproduced it, the gateway is still timing out while reading the
+        // request (slow upload / oversized request) and another identical
+        // replay has little chance. Compact the session history in place
+        // before the next one — the replay then carries a far smaller request,
+        // and every later turn of this session stays light. Once per turn;
+        // when compaction is unavailable or changes nothing the ladder below
+        // continues exactly as before.
+        if (!compactedForGatewayTimeout && gatewayTimeoutCount >= 2 && isGatewayRequestTimeoutDshTurnError(outcome)) {
+          compactedForGatewayTimeout = true;
+          await this.compactSessionForGatewayTimeout(sessionId, hub, activeSession);
+          if (activeSession.abortController.signal.aborted) break;
+        }
         coworkLog(
           'WARN',
           'runDshSessionLocal',
@@ -15517,6 +15574,9 @@ export class CoworkRunner extends EventEmitter {
           { sessionId, code: outcome.error?.code, message: outcome.error?.message, resumeAttempt, maxResumes: DSH_TRANSIENT_TURN_MAX_RESUMES }
         );
         outcome = await runGuardedTurn(TRANSIENT_TURN_RESUME_PROMPT, undefined, quotaBypassOverride);
+        if (isGatewayRequestTimeoutDshTurnError(outcome)) {
+          gatewayTimeoutCount += 1;
+        }
         if (outcome.kind === 'error' && isUpstreamUnavailableDshTurnError(outcome)) {
           this.markRouteUpstreamUnavailable(lastAttemptRoute.provider, lastAttemptRoute.model);
         }
@@ -16122,10 +16182,12 @@ export class CoworkRunner extends EventEmitter {
                       `Provider ${lastAttemptRoute.provider} model ${lastAttemptRoute.model} is out of credits and the turn was aborted (last error code ${outcome.error?.code ?? 'QUOTA'})`
                     ))
               : transportTerminalDeath
-                ? tApp(
-                    `模型请求因网络或供应商暂时不可达而终止（传输类失败；网络或供应商恢复后重发即可。最后错误码 ${outcome.error?.code ?? 'TRANSPORT'}）`,
-                    `The model request was terminated because the network or provider was unreachable (transport-class failure; resend once the network or provider has recovered. Last error code ${outcome.error?.code ?? 'TRANSPORT'})`
-                  )
+                ? (isGatewayRequestTimeoutDshTurnError(outcome)
+                    ? failureDetail
+                    : tApp(
+                        `模型请求因网络或供应商暂时不可达而终止（传输类失败；网络或供应商恢复后重发即可。最后错误码 ${outcome.error?.code ?? 'TRANSPORT'}）`,
+                        `The model request was terminated because the network or provider was unreachable (transport-class failure; resend once the network or provider has recovered. Last error code ${outcome.error?.code ?? 'TRANSPORT'})`
+                      ))
                 : runtimeBootTerminalDeath
                   ? failureDetail
                   : `未配置可用模型（配置错误：绑定模型与备用/默认降级链均无效；最后错误码 ${outcome.error?.code ?? 'UNKNOWN'}）`)
@@ -16141,6 +16203,17 @@ export class CoworkRunner extends EventEmitter {
               ` (The upstream gateway cannot deserialize this session's stored tool-registry change history: 422 unknown variant \`tool_removal\`. Replaying the same history reproduces the failure on every turn, so this turn settled as a terminal failure; switch this session to a model/gateway that supports that content block before continuing.)`
             )}`
           : '';
+        // Gateway request-read timeout (HTTP 408, no body): the raw SDK
+        // template names no cause. Say it — the gateway did not receive this
+        // turn's request in time (slow upload / oversized request) — because
+        // the generic retry cue just replays the same request. The same
+        // condition selects the matching Studio error copy.
+        const gatewayRequestTimeoutNotice = isGatewayRequestTimeoutDshTurnError(outcome)
+          ? ` ${tApp(
+              `（网关读取请求超时：模型网关在限定时间内没有收完这一轮的请求，通常由网络上传慢或本次请求过大引起。请检查网络或代理后重试，或新开一个对话；原样重发通常会再次失败。）`,
+              ` (Gateway request-read timeout: the model gateway did not receive this turn's request within its time limit, usually because the upload was slow or the request was too large. Check your network or proxy and retry, or start a new conversation; resending the same request usually fails again.)`
+            )}`
+          : '';
         // Multi-route failure summary (A2A lead): when the primary route AND
         // its fallback/default alternatives all failed on this turn, lead with
         // one plain-language sentence naming every model tried and why, while
@@ -16148,7 +16221,7 @@ export class CoworkRunner extends EventEmitter {
         // still key machine codes such as insufficient_me / free_quota_exhausted
         // off the raw detail). A single failed route keeps the long-standing
         // per-class copy below untouched.
-        const legacyFailureMessage = `DSH turn failed: ${ladderSemantics}${quotaNotice}${noModelConfiguredNotice}${freeRelayQuotaNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`;
+        const legacyFailureMessage = `DSH turn failed: ${ladderSemantics}${gatewayRequestTimeoutNotice}${quotaNotice}${noModelConfiguredNotice}${freeRelayQuotaNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`;
         const routeChainNotice = failedRouteChain.length >= 2
           ? buildRouteChainFailureNotice(failedRouteChain, tApp)
           : '';
@@ -16156,7 +16229,7 @@ export class CoworkRunner extends EventEmitter {
           ? `DSH turn failed: ${tApp(
               `${routeChainNotice}（最后错误码 ${outcome.error?.code ?? 'UNKNOWN'}） 原始错误：${failureDetail}`,
               `${routeChainNotice} (last error code ${outcome.error?.code ?? 'UNKNOWN'}) Original error: ${failureDetail}`,
-            )}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`
+            )}${gatewayRequestTimeoutNotice}${bodyLimitNotice}${overflowNotice}${authNotice}${modelSwitchNotice}${wedgeNotice}`
           : legacyFailureMessage;
         this.handleError(
           sessionId,
