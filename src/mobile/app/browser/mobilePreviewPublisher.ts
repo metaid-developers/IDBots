@@ -10,9 +10,16 @@ export interface MobilePreviewFile {
   mime: string;
 }
 
-export async function publishMobilePreviewFile(file: MobilePreviewFile): Promise<string> {
+export interface PublishMobilePreviewOptions {
+  useMockEndpoint?: boolean;
+}
+
+export async function publishMobilePreviewFile(
+  file: MobilePreviewFile,
+  options?: PublishMobilePreviewOptions,
+): Promise<string> {
   const bytes = file.data.buffer.slice(file.data.byteOffset, file.data.byteOffset + file.data.byteLength) as ArrayBuffer;
-  if (MOCK_LOGIN_API) {
+  if (options?.useMockEndpoint ?? MOCK_LOGIN_API) {
     const url = `/__mobile_preview__/${encodeURIComponent(file.name)}`;
     const response = await fetch(url, {
       method: 'POST',

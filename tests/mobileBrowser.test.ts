@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import JSZip from 'jszip';
 import { parseMapUri, parsePinUri, parsePreviewFileUri } from '@openagentinternet/agent-browser-core';
 import { createMobileBrowserHost, handleMobilePackageFileRequest } from '../src/mobile/app/browser/mobileBrowserHost.ts';
@@ -555,11 +558,14 @@ test('publishing a MetaApp preview on a desktop node scopes the upload to ?node=
   };
   try {
     const { publishMobilePreviewFile } = await import('../src/mobile/app/browser/mobilePreviewPublisher.ts');
-    const published = await publishMobilePreviewFile({
-      name: 'metaapp-index.html',
-      data: new TextEncoder().encode('<html>ok</html>'),
-      mime: 'text/html',
-    });
+    const published = await publishMobilePreviewFile(
+      {
+        name: 'metaapp-index.html',
+        data: new TextEncoder().encode('<html>ok</html>'),
+        mime: 'text/html',
+      },
+      { useMockEndpoint: false },
+    );
     assert.equal(uploadedUrls.length, 1);
     assert.equal(uploadedUrls[0], '/upload?node=d_mac001&name=metaapp-index.html');
     assert.ok(published.startsWith('/files/'), 'signed preview URL is rewritten to the same-origin /files route');
@@ -568,4 +574,78 @@ test('publishing a MetaApp preview on a desktop node scopes the upload to ?node=
     if (previousLocation === undefined) delete host.location; else host.location = previousLocation;
     if (previousXhr === undefined) delete host.XMLHttpRequest; else host.XMLHttpRequest = previousXhr;
   }
+});
+
+test('single-file MetaApp previews preserve blocking external script execution order without injecting defer', async () => {
+  let publishedHtml = '';
+  const session = createMobileMetaAppPreviewSession(async (url) => {
+    const target = String(url);
+    if (target.endsWith('/sync-lib.js')) {
+      return new Response('window.SyncLib = { ready: true };', {
+        status: 200,
+        headers: { 'content-type': 'application/javascript' },
+      });
+    }
+    if (target.endsWith('/deferred-lib.js')) {
+      return new Response('window.DeferredLib = true;', {
+        status: 200,
+        headers: { 'content-type': 'application/javascript' },
+      });
+    }
+    return new Response(
+      '<html><head>'
+        + '<script src="https://cdn.example/sync-lib.js"></script>'
+        + '<script src="https://cdn.example/deferred-lib.js" defer></script>'
+        + '</head><body><script>window.boot(window.SyncLib);</script></body></html>',
+      { status: 200, headers: { 'content-type': 'text/html' } },
+    );
+  }, async (file) => {
+    if (file.mime === 'text/html') {
+      publishedHtml = new TextDecoder().decode(file.data);
+    }
+    return previewPublisher(file);
+  });
+  try {
+    await session.createPreviewSession(previewInput('https://example.com/order.html', 'text/html'));
+    assert.ok(publishedHtml.length > 0, 'entry HTML must be published');
+    assert.ok(!publishedHtml.includes('https://cdn.example/'), 'external scripts must be localized');
+    const externalScriptTags = [...publishedHtml.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']data:text\/javascript[^"']*["'][^>]*>/giu)].map((m) => m[0]);
+    assert.equal(externalScriptTags.length, 2, 'both localized external script tags must remain present');
+    assert.ok(!/\bdefer\b/i.test(externalScriptTags[0]), 'blocking external script must not gain an injected defer attribute');
+    assert.ok(/\bdefer\b/i.test(externalScriptTags[1]), 'author-declared defer attribute must be preserved');
+    const syncIndex = publishedHtml.indexOf(externalScriptTags[0]);
+    const inlineIndex = publishedHtml.indexOf('window.boot(window.SyncLib)');
+    assert.ok(syncIndex >= 0 && inlineIndex > syncIndex, 'blocking external script must precede dependent inline script');
+  } finally {
+    session.dispose();
+  }
+});
+
+test('MobileBrowserErrorBanner renders localized retry action and MobileBrowserScreen resets srcDoc on retry', async () => {
+  const { MobileBrowserErrorBanner } = await import('../src/mobile/app/browser/MobileBrowserScreen.tsx');
+  const { mobileI18n } = await import('../src/mobile/i18n.ts');
+  const previousLang = mobileI18n.getLanguage();
+  try {
+    for (const [lang, expectedRetry] of [['en', 'Retry'], ['zh', '重试']] as const) {
+      mobileI18n.setLanguage(lang);
+      const html = renderToStaticMarkup(
+        React.createElement(MobileBrowserErrorBanner, {
+          error: 'Browser failed',
+          errorReason: 'Browser runtime did not signal readiness within 8 seconds.',
+          onRetry: () => {},
+        }),
+      );
+      assert.ok(html.includes('data-testid="mobile-browser-error"'));
+      assert.ok(html.includes('data-testid="mobile-browser-error-reason"'));
+      assert.ok(html.includes('data-testid="mobile-browser-retry"'));
+      assert.ok(html.includes(expectedRetry), `expected ${lang} retry copy ${expectedRetry}`);
+    }
+  } finally {
+    mobileI18n.setLanguage(previousLang);
+  }
+
+  const screenSource = readFileSync(new URL('../src/mobile/app/browser/MobileBrowserScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screenSource, /const retrySurface = useCallback\([\s\S]*srcDocRef\.current = null;[\s\S]*setSrcDoc\(null\);[\s\S]*setRetryNonce\(/);
+  assert.match(screenSource, /<iframe[\s\S]*key=\{retryNonce\}/);
+  assert.match(screenSource, /<MobileBrowserErrorBanner[^>]*onRetry=\{retrySurface\}/);
 });
