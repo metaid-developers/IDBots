@@ -2,6 +2,7 @@ package com.idbots.world;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -11,6 +12,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     static volatile AppUpdateManager appUpdateManager;
     private NativeFullscreenHost fullscreenHost;
+    private NativeLaunchSplash launchSplash;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -38,7 +40,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (launchSplash != null) {
+            launchSplash.onConfigurationChanged();
+        }
+    }
+
+    @Override
     public void onDestroy() {
+        if (launchSplash != null) {
+            launchSplash.destroy();
+            launchSplash = null;
+        }
         appUpdateManager.onDestroy();
         appUpdateManager = null;
         super.onDestroy();
@@ -47,7 +61,11 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void load() {
         super.load();
-        installNativeWebViewClient(bridge);
+        if (launchSplash == null) {
+            launchSplash = new NativeLaunchSplash(this);
+            launchSplash.show();
+        }
+        installNativeWebViewClient(bridge, launchSplash);
         if (fullscreenHost == null) {
             fullscreenHost = new NativeFullscreenHost(this);
             fullscreenHost.install();
@@ -73,8 +91,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     static void installNativeWebViewClient(Bridge bridge) {
+        installNativeWebViewClient(bridge, null);
+    }
+
+    static void installNativeWebViewClient(Bridge bridge, NativeLaunchSplash splash) {
         if (bridge == null) return;
-        bridge.setWebViewClient(new NativeShellWebViewClient(bridge));
+        Runnable onReady = splash != null ? splash::notifyWebViewReady : null;
+        bridge.setWebViewClient(new NativeShellWebViewClient(bridge, onReady));
     }
 
     /** Capacitor's stock chrome client refuses every fullscreen view; swap in the one that shows it. */

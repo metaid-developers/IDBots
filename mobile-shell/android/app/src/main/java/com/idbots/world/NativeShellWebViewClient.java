@@ -10,11 +10,19 @@ import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 
 public class NativeShellWebViewClient extends BridgeWebViewClient {
+    private static final long INITIAL_VISUAL_STATE_REQUEST_ID = 1L;
     private final Bridge bridge;
+    private final Runnable onFirstVisualReady;
+    private boolean firstVisualNotified;
 
     NativeShellWebViewClient(Bridge bridge) {
+        this(bridge, null);
+    }
+
+    NativeShellWebViewClient(Bridge bridge, Runnable onFirstVisualReady) {
         super(bridge);
         this.bridge = bridge;
+        this.onFirstVisualReady = onFirstVisualReady;
     }
 
     @Override
@@ -42,6 +50,7 @@ public class NativeShellWebViewClient extends BridgeWebViewClient {
     @Override
     public void onPageFinished(WebView view, String url) {
         super.onPageFinished(view, url);
+        notifyFirstVisualReady(view);
         String currentUrl = view.getUrl();
         if (BuildConfig.DEBUG && currentUrl != null && NativeOriginPolicy.isTrustedRemote(currentUrl, BuildConfig.NATIVE_REMOTE_ORIGIN)) {
             String proof = "(function(){var n=window.idbotsNative;var p=window.idbotsNativeProof;var f=window.idbotsMobile;if(!n||location.origin!=='" + BuildConfig.NATIVE_REMOTE_ORIGIN + "')return null;return JSON.stringify({origin:location.origin,nativeBridgeVersion:n&&n.nativeBridgeVersion,nativePhase:n&&n.bootstrap&&n.bootstrap.phase,platform:n&&n.bootstrap&&n.bootstrap.platform,proof:p,capabilities:n&&n.getCapabilities(),shell:f&&f.shell,os:f&&f.os});})()";
@@ -50,6 +59,24 @@ public class NativeShellWebViewClient extends BridgeWebViewClient {
                     Log.i("NS0_BOOTSTRAP", value);
                 }
             });
+        }
+    }
+
+    private void notifyFirstVisualReady(WebView view) {
+        if (firstVisualNotified || onFirstVisualReady == null) {
+            return;
+        }
+        firstVisualNotified = true;
+        Runnable callback = onFirstVisualReady;
+        if (view != null) {
+            view.postVisualStateCallback(INITIAL_VISUAL_STATE_REQUEST_ID, new WebView.VisualStateCallback() {
+                @Override
+                public void onComplete(long requestId) {
+                    callback.run();
+                }
+            });
+        } else {
+            callback.run();
         }
     }
 
