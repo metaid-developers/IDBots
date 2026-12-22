@@ -55,6 +55,12 @@ const PASS_HEADERS = new Set([
   'last-modified',
   'x-content-type-options',
   'content-security-policy',
+  // See httpProxy.ts PASS_HEADERS: keep the gateway's CORS headers so a
+  // sandboxed (opaque-origin) MetaApp iframe can fetch /files assets from a
+  // Desktop node through the tunnel.
+  'access-control-allow-origin',
+  'access-control-expose-headers',
+  'vary',
 ]);
 
 export interface DesktopRelayHubOptions {

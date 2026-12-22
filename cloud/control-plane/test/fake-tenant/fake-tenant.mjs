@@ -298,6 +298,9 @@ const server = http.createServer((req, res) => {
         'Content-Range': `bytes ${start}-${end}/${body.length}`,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-store',
+        // Real gateway handleFileDownload sets this on every /files response;
+        // the proxy must forward it for the sandboxed MetaApp iframe.
+        'Access-Control-Allow-Origin': '*',
       });
       res.end(body.subarray(start, end + 1));
       return;
@@ -307,6 +310,7 @@ const server = http.createServer((req, res) => {
       'Content-Length': body.length,
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
     });
     res.end(body);
     return;
