@@ -576,6 +576,9 @@ export const AssetBridgeCardView: React.FC<AssetBridgeCardViewProps> = ({
             {ct(`${chainUpper} blocks are slower than average right now. This is normal; the bridge continues as soon as the block is found.`, `${chainUpper} 当前出块慢于平均值，这是正常现象；出块后桥接会自动继续。`)}
           </WarnBox>
         )}
+        {job.error && (
+          <WarnBox>{ct(job.error.messageEn, job.error.messageZh)}</WarnBox>
+        )}
         <div className="text-[12px] leading-[1.45] text-[#5b6472] dark:text-[#9aa3b2]">
           {ct('You can leave — I will tell you in chat when it arrives.', '你可以离开——到账后我会在聊天里告诉你。')}
         </div>

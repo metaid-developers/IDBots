@@ -44,9 +44,9 @@ export interface FtMandateDraft {
   sessionId?: string;
   /** Requested mandate TTL in milliseconds (used by `mvc-orderbook-v3`, capped at 24h). */
   ttlMs?: number;
-  /** Human-readable market pair label for `mvc-orderbook-v3` (e.g. `SPACE/MBTC`). */
+  /** Human-readable market pair label (for `mvc-orderbook-v3` it is derived host-side from `assetKey`). */
   pairDisplay?: string;
-  /** Human-readable strategy/action summary shown in the owner confirmation modal. */
+  /** Human-readable strategy/action summary (for `mvc-orderbook-v3` it is derived host-side from `action`). */
   strategySummary?: string;
   /** Derived host-side invariant: true only for `orderbook-taker` (never trusted from raw client). */
   allowExternalP2pkh?: boolean;
@@ -203,6 +203,18 @@ function parseNonNegativeBigInt(value: unknown, fieldName: string): bigint {
   return BigInt(text);
 }
 
+function formatSatsAmount(sats: bigint, unit: 'SPACE' | 'BTC'): string {
+  const whole = sats / 100_000_000n;
+  const frac = (sats % 100_000_000n).toString().padStart(8, '0').replace(/0+$/, '');
+  return `${frac ? `${whole}.${frac}` : whole.toString()} ${unit} (${sats.toString()} sats)`;
+}
+
+function formatMeMilliAmount(milli: bigint): string {
+  const whole = milli / 1000n;
+  const frac = (milli % 1000n).toString().padStart(3, '0').replace(/0+$/, '');
+  return `${frac ? `${whole}.${frac}` : whole.toString()} ME (${milli.toString()} milli-ME)`;
+}
+
 export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | undefined): FtMandateDraft {
   if (!raw || typeof raw !== 'object') {
     throw new FtMandateError('INVALID_DRAFT', 'Mandate draft must be an object');
@@ -241,7 +253,8 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
     );
   }
 
-  const symbol = String(raw.symbol ?? '').trim() || 'TOKEN';
+  const symbol =
+    String(raw.symbol ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 24) || 'TOKEN';
   const lotCount = Number(raw.lotCount);
   const maxAllowedLots = isOrderbookRail ? MAX_ORDERBOOK_MANDATE_LOTS : 100;
   if (!Number.isInteger(lotCount) || lotCount <= 0 || lotCount > maxAllowedLots) {
@@ -275,27 +288,58 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
     }
   }
 
-  const pairDisplay = typeof raw.pairDisplay === 'string' ? raw.pairDisplay.trim().slice(0, 120) : '';
-  const strategySummary =
-    typeof raw.strategySummary === 'string' ? raw.strategySummary.trim().slice(0, 200) : '';
+  // The owner's click on the confirmation modal is the security boundary for a
+  // signing mandate, so every owner-visible field describing the mandate scope
+  // is derived host-side from the enforced draft fields (assetKey, action,
+  // rail, lotCount, maxSpendAmount, ttlMs). Client-supplied display hints are
+  // never trusted: an agent could otherwise show a tiny ceiling, a different
+  // asset/symbol, or a green "Verified" badge while requesting a much broader
+  // mandate.
+  const orderbookPairKey = isOrderbookRail ? assetKey.slice('mvc-orderbook:'.length) : '';
+  const pairDisplay = isOrderbookRail
+    ? (orderbookPairKey === 'all'
+      ? 'All Orderbook V3 pairs'
+      : orderbookPairKey.replace(/_/g, '/').toUpperCase())
+    : (typeof raw.pairDisplay === 'string'
+      ? raw.pairDisplay.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
+      : '');
+  const strategySummary = isOrderbookRail
+    ? (action === 'orderbook-maker'
+      ? 'Orderbook V3 maker orders (place / cancel contracts)'
+      : 'Orderbook V3 taker trades (settle against resting orders)')
+    : (typeof raw.strategySummary === 'string'
+      ? raw.strategySummary.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200)
+      : '');
+  const resolvedSymbol = isOrderbookRail ? pairDisplay : symbol;
+  const derivedMaxSpendDisplay = (() => {
+    if (isOrderbookRail) return formatSatsAmount(maxSpendBigInt, 'SPACE');
+    if (action === 'buy-sweep') {
+      if (rail === 'btc-psbt') return formatSatsAmount(maxSpendBigInt, 'BTC');
+      if (rail === 'mvc-tokensell') return formatSatsAmount(maxSpendBigInt, 'SPACE');
+      if (rail === 'me-escrow') return formatMeMilliAmount(maxSpendBigInt);
+    }
+    return `${maxSpendBigInt.toString()} ${symbol} base units`;
+  })();
 
   return {
     metabotId,
     action,
     assetKey,
-    symbol,
+    symbol: resolvedSymbol,
     ...(raw.decimals !== undefined && Number.isInteger(Number(raw.decimals))
       ? { decimals: Number(raw.decimals) }
       : {}),
     rail,
-    totalTokenDisplay:
-      String(raw.totalTokenDisplay ?? '').trim() ||
-      (isOrderbookRail ? `${lotCount} tx(s)` : `${lotCount} lots`),
+    totalTokenDisplay: isOrderbookRail ? `${lotCount} tx(s)` : `${lotCount} lot(s)`,
     lotCount,
-    maxSpendDisplay: String(raw.maxSpendDisplay ?? '').trim() || maxSpendBigInt.toString(),
+    maxSpendDisplay: derivedMaxSpendDisplay,
     maxSpendAmount: maxSpendBigInt.toString(),
-    estimatedGasDisplay: String(raw.estimatedGasDisplay ?? '').trim() || '-',
-    caVerified: raw.caVerified === true,
+    // The fee estimate is informational but still spoofable, so the gate does
+    // not relay agent-provided fee text to the owner confirmation modal.
+    estimatedGasDisplay: '-',
+    // Never trust the requester's "verified" claim; the modal always shows the
+    // asset-ID badge derived from assetKey instead.
+    caVerified: false,
     ...(typeof raw.sessionId === 'string' && raw.sessionId.trim()
       ? { sessionId: raw.sessionId.trim() }
       : {}),
@@ -598,14 +642,21 @@ export class FtMandateGate {
         `mandateToken rail '${record.rail}' (${record.action}) cannot authorize MVC Orderbook V3 signing`,
       );
     }
-    if (params.assetKey !== undefined && params.assetKey !== null && String(params.assetKey).trim()) {
-      const requestedAssetKey = normalizeFtAssetKey(params.assetKey);
-      if (record.assetKey !== 'mvc-orderbook:all' && record.assetKey !== requestedAssetKey) {
-        throw new FtMandateError(
-          'MANDATE_ASSET_MISMATCH',
-          `mandateToken market '${record.assetKey}' cannot authorize '${requestedAssetKey}'`,
-        );
-      }
+    const rawRequestedAssetKey = params.assetKey === undefined || params.assetKey === null
+      ? ''
+      : String(params.assetKey).trim();
+    if (!rawRequestedAssetKey) {
+      throw new FtMandateError(
+        'MANDATE_ASSET_REQUIRED',
+        'mandate_asset_key is required for MVC Orderbook V3 signing (mvc-orderbook:<pairKey>)',
+      );
+    }
+    const requestedAssetKey = normalizeFtAssetKey(rawRequestedAssetKey);
+    if (record.assetKey !== 'mvc-orderbook:all' && record.assetKey !== requestedAssetKey) {
+      throw new FtMandateError(
+        'MANDATE_ASSET_MISMATCH',
+        `mandateToken market '${record.assetKey}' cannot authorize '${requestedAssetKey}'`,
+      );
     }
     if (params.hasExternalP2pkh && !record.allowExternalP2pkh) {
       throw new FtMandateError(

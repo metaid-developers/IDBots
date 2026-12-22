@@ -1,0 +1,73 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -38,57 +38,40 @@
+ 	const seen = /* @__PURE__ */ new Set();
+ 	let root;
+ 	let bytes = 0;
+-	let failure;
+-	const fail = (error) => {
+-		failure ??= error;
+-		archive.destroy(failure);
+-	};
+ 	const { t: list } = await import("tar");
+-	const parser = list({
++	await list({
++		input: archive,
+ 		strict: true,
+-		onReadEntry: (entry) => {
+-			if (failure !== void 0) return;
++		onEntry: async (entry) => {
+ 			const segments = entry.path.replace(/\/$/u, "").split("/");
+ 			if (segments.some((segment) => segment === "" || segment === "." || segment === ".." || segment.includes("\\"))) {
+-				fail(/* @__PURE__ */ new Error(`the archive holds the unsafe path ${entry.path}`));
+-				return;
++				throw new Error(`the archive holds the unsafe path ${entry.path}`);
+ 			}
+ 			const [top, ...rest] = segments;
+ 			root ??= top;
+ 			if (top !== root) {
+-				fail(/* @__PURE__ */ new Error(`the archive holds ${entry.path} outside its top-level directory ${String(root)}`));
+-				return;
++				throw new Error(`the archive holds ${entry.path} outside its top-level directory ${String(root)}`);
+ 			}
+ 			const path = rest.join("/");
+ 			if (rest.length === 0 || !isKept(selection, path) || entry.type === "Directory") return;
+ 			if (!FILE_TYPES.has(entry.type)) {
+-				fail(/* @__PURE__ */ new Error(`the archive holds ${path} as a ${entry.type}, not a regular file`));
+-				return;
++				throw new Error(`the archive holds ${path} as a ${entry.type}, not a regular file`);
+ 			}
+ 			if (seen.has(path)) {
+-				fail(/* @__PURE__ */ new Error(`the archive holds ${path} twice`));
+-				return;
++				throw new Error(`the archive holds ${path} twice`);
+ 			}
+ 			seen.add(path);
+ 			bytes += entry.size;
+ 			if (bytes > maxBytes) {
+-				fail(/* @__PURE__ */ new Error(`the kept files of the archive exceed ${String(maxBytes)} bytes`));
+-				return;
++				throw new Error(`the kept files of the archive exceed ${String(maxBytes)} bytes`);
+ 			}
+-			const chunks = [];
+-			entry.on("data", (chunk) => {
+-				chunks.push(chunk);
+-			});
+-			entry.on("end", () => {
+-				files.set(path, Buffer.concat(chunks));
+-			});
++			const content = Buffer.from(await entry.bytes());
++			if (content.length !== entry.size) {
++				throw new Error(`the archive entry ${path} has an unexpected byte length`);
++			}
++			files.set(path, content);
+ 		}
+ 	});
+-	try {
+-		await pipeline(archive, parser);
+-	} catch (error) {
+-		throw failure ?? error;
+-	}
+ 	if (!files.has(selection.license)) throw new Error(`the archive holds no ${selection.license}`);
+ 	return files;
+ }

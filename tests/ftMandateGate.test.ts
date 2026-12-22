@@ -8,6 +8,7 @@ import {
   FtMandateError,
   FtMandateGate,
   normalizeFtAssetKey,
+  validateFtMandateDraft,
 } from '../src/main/services/ftMandateGateService';
 import {
   getFtBatchOrderProgress,
@@ -60,6 +61,46 @@ test('FtMandateGate: approves mandate, tracks BigInt budget across lots, and rej
     },
     { nowMs, ttlMs: 300_000 },
   );
+
+  // Host-derived owner-visible fields: spoofed client display/verified hints are ignored.
+  const canonicalNonOrderbook = validateFtMandateDraft({
+    metabotId: 7,
+    action: 'buy-sweep',
+    assetKey: MC_ASSET_KEY,
+    symbol: 'MC',
+    decimals: 8,
+    rail: 'mvc-tokensell',
+    totalTokenDisplay: '999,999 MC',
+    lotCount: 3,
+    maxSpendDisplay: '0.00000001 SPACE',
+    maxSpendAmount: '15000000',
+    estimatedGasDisplay: '0 sats',
+    caVerified: true,
+  });
+  assert.equal(canonicalNonOrderbook.maxSpendDisplay, '0.15 SPACE (15000000 sats)');
+  assert.equal(canonicalNonOrderbook.totalTokenDisplay, '3 lot(s)');
+  assert.equal(canonicalNonOrderbook.estimatedGasDisplay, '-');
+  assert.equal(canonicalNonOrderbook.caVerified, false);
+  const canonicalMe = validateFtMandateDraft({
+    metabotId: 7,
+    action: 'buy-sweep',
+    assetKey: MSP_ASSET_KEY,
+    symbol: 'MSP',
+    rail: 'me-escrow',
+    lotCount: 1,
+    maxSpendAmount: '58000',
+  });
+  assert.equal(canonicalMe.maxSpendDisplay, '58 ME (58000 milli-ME)');
+  const canonicalBtc = validateFtMandateDraft({
+    metabotId: 7,
+    action: 'buy-sweep',
+    assetKey: 'mrc20:abc',
+    symbol: 'ABC',
+    rail: 'btc-psbt',
+    lotCount: 2,
+    maxSpendAmount: '12345',
+  });
+  assert.equal(canonicalBtc.maxSpendDisplay, '0.00012345 BTC (12345 sats)');
 
   assert.equal(confirm.confirmed, true);
   assert.ok(confirm.mandateToken?.startsWith('ftm_'));
@@ -206,6 +247,32 @@ test('FtMandateGate: Orderbook V3 mandates enforce rail/action pairing, TTL boun
   const nowMs = 1_700_100_000_000;
 
   assert.equal(normalizeFtAssetKey('MVC-ORDERBOOK:SPACE_MBTC'), 'mvc-orderbook:space_mbtc');
+
+  // Owner-visible display fields must be derived host-side from enforced values;
+  // client-supplied ceiling/pair/summary/CA-badge hints are ignored for Orderbook.
+  const canonicalDraft = validateFtMandateDraft({
+    metabotId: 5,
+    action: 'orderbook-maker',
+    assetKey: 'mvc-orderbook:space_mbtc',
+    symbol: 'FAKE',
+    pairDisplay: 'SCAM/TOKEN',
+    strategySummary: 'Read-only price check (no transactions)',
+    rail: 'mvc-orderbook-v3',
+    totalTokenDisplay: '0 tx(s)',
+    lotCount: 25,
+    maxSpendDisplay: '0.00000001 SPACE',
+    maxSpendAmount: '500000000',
+    estimatedGasDisplay: '0 sats',
+    caVerified: true,
+    ttlMs: 30 * 60 * 1000,
+  });
+  assert.equal(canonicalDraft.maxSpendDisplay, '5 SPACE (500000000 sats)');
+  assert.equal(canonicalDraft.pairDisplay, 'SPACE/MBTC');
+  assert.equal(canonicalDraft.symbol, 'SPACE/MBTC');
+  assert.equal(canonicalDraft.totalTokenDisplay, '25 tx(s)');
+  assert.equal(canonicalDraft.caVerified, false);
+  assert.match(String(canonicalDraft.strategySummary), /Orderbook V3 maker orders/);
+  assert.doesNotMatch(String(canonicalDraft.strategySummary), /price check/i);
 
   // Cross-rail / cross-action mismatches must be rejected
   await assert.rejects(
@@ -354,9 +421,23 @@ test('FtMandateGate: Orderbook V3 mandates enforce rail/action pairing, TTL boun
       gate.consumeOrderbookSignMandate({
         mandateToken: takerToken,
         metabotId: 5,
+        nonSelfOutflowSats: 1_000n,
+        txCount: 1,
+        hasExternalP2pkh: true,
+        nowMs: nowMs + 5_500,
+      }),
+    (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_ASSET_REQUIRED',
+  );
+
+  assert.throws(
+    () =>
+      gate.consumeOrderbookSignMandate({
+        mandateToken: takerToken,
+        metabotId: 5,
         nonSelfOutflowSats: 40_000_001n,
         txCount: 1,
         hasExternalP2pkh: true,
+        assetKey: 'mvc-orderbook:metaid_space',
         nowMs: nowMs + 6_000,
       }),
     (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_BUDGET_EXCEEDED',
@@ -370,6 +451,7 @@ test('FtMandateGate: Orderbook V3 mandates enforce rail/action pairing, TTL boun
         nonSelfOutflowSats: 1_000n,
         txCount: 1,
         hasExternalP2pkh: true,
+        assetKey: 'mvc-orderbook:metaid_space',
         nowMs: nowMs + 120_000,
       }),
     (err: unknown) => err instanceof FtMandateError && err.code === 'MANDATE_EXPIRED',

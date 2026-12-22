@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto';
 import Decimal from 'decimal.js';
 import type { MetabotStore } from '../metabotStore';
 import {
+  OctopusBridgeApiError,
   OctopusBridgeClient,
   normalizeBridgeSymbol,
   type OctopusAssetListData,
   type OctopusAssetPair,
   type OctopusCreatedOrder,
+  type OctopusFeeQuote,
   type OctopusOrderStatusView,
 } from './octopusBridgeClient';
 import { AssetBridgeStore, type AssetBridgeJobRecord } from './assetBridgeStore';
@@ -129,6 +131,15 @@ interface ResolvedScenario {
   pair: OctopusAssetPair;
   network: 'BTC' | 'MRC20';
   direction: 'mint' | 'redeem';
+}
+
+const SUBMIT_RECONCILE_TIMEOUT_MS = 10 * 60 * 1000;
+
+class SubmitOutcomeUnknownError extends Error {
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'SubmitOutcomeUnknownError';
+  }
 }
 
 export class AssetBridgeService {
@@ -255,6 +266,74 @@ export class AssetBridgeService {
     return await this.buildQuoteJob(input, assetList, resolved, `ab_${randomUUID()}`);
   }
 
+  /**
+   * Pool liquidity cap blocker. ANY non-empty numeric cap is authoritative —
+   * including "0", which the bridge API uses for an empty/unavailable vault
+   * while the direction flag still reads enabled. Treating "0" as "no cap"
+   * would let an owner confirm a bridge the backend cannot pay out.
+   */
+  private poolCapBlockerFor(
+    resolved: ResolvedScenario,
+    quote: OctopusFeeQuote,
+    amountDisplay: string,
+  ): AssetBridgeBlocker | null {
+    const isMint = resolved.direction === 'mint';
+    const rawPoolCap = isMint ? quote.maxSingleMintAmount : quote.maxSingleRedeemAmount;
+    const capText = typeof rawPoolCap === 'string' && rawPoolCap.trim() ? rawPoolCap.trim() : null;
+    if (capText === null) return null;
+    const cap = dec(capText);
+    if (!cap.isFinite()) return null;
+    const replenishHint = typeof quote.hotVaultReplenishingMessage === 'string' && quote.hotVaultReplenishingMessage.trim()
+      ? ` (${quote.hotVaultReplenishingMessage.trim()})`
+      : '';
+    if (cap.lte(0)) {
+      return blocker(
+        'pool_cap',
+        `Pool liquidity for this direction is currently unavailable (max ${capText})${replenishHint}.`,
+        `当前方向池子流动性暂不可用（上限 ${capText}）${replenishHint}。`,
+      );
+    }
+    if (dec(amountDisplay).gt(cap)) {
+      return blocker(
+        'pool_cap',
+        `Pool liquidity allows at most ${capText}, entered ${amountDisplay}${replenishHint}.`,
+        `池子流动性最多支持 ${capText}，当前为 ${amountDisplay}${replenishHint}。`,
+      );
+    }
+    return null;
+  }
+
+  private isDefinitiveSubmitRejection(error: unknown): boolean {
+    if (!(error instanceof OctopusBridgeApiError)) return false;
+    if (error.status === 200) return true;
+    return error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+  }
+
+  private markSubmitUncertain(record: AssetBridgeJobRecord): void {
+    record.view.error = {
+      messageEn: 'The bridge submit response was unclear (network timeout or disconnect). The order may still be processing — checking its status before any retry; do not start a second bridge for this amount yet.',
+      messageZh: '桥接提交结果不明确（网络超时或中断），订单可能仍在处理。系统正在核对该订单状态，重试前请勿再次发起同金额桥接。',
+      fundsMoved: true,
+    };
+    this.markBridging(record);
+  }
+
+  private maybeExpireUncertainSubmit(record: AssetBridgeJobRecord): void {
+    if (record.view.state !== 'bridging' || !record.view.error) return;
+    const since = record.view.broadcastAt ?? record.view.updatedAt;
+    if (this.now() - since < SUBMIT_RECONCILE_TIMEOUT_MS) return;
+    if (typeof record.view.confirmations === 'number' && record.view.confirmations > 0) return;
+    record.view.state = 'failed';
+    record.view.stage = null;
+    record.view.error = {
+      messageEn: 'Bridge submit could not be confirmed within 10 minutes. The source transaction may or may not have been broadcast — keep this order id and check with MetaID Market Bridge support before retrying.',
+      messageZh: '桥接提交在 10 分钟内未能确认，源链交易可能已广播也可能未广播。重试前请保留订单号并先向 MetaID Market 跨链桥支持确认。',
+      fundsMoved: true,
+    };
+    this.save(record);
+    void this.notifyOnce(record).catch(() => undefined);
+  }
+
   private async buildQuoteJob(input: CreateAssetBridgeQuoteInput, assetList: OctopusAssetListData, resolved: ResolvedScenario, jobId: string, capture?: AssetBridgeJobRecord[]): Promise<AssetBridgeJobView> {
     const context = await (this.deps.deriveWalletContext ?? deriveAssetBridgeWalletContext)(this.metabotStore, input.metabotId);
     const btcFeeRate = Math.max(1, num(input.btcFeeRate, num(assetList.feeBtc, 2)));
@@ -345,16 +424,8 @@ export class AssetBridgeService {
     }
     const rawPoolCap = isMint ? quote.maxSingleMintAmount : quote.maxSingleRedeemAmount;
     const poolCapDisplay = typeof rawPoolCap === 'string' && rawPoolCap.trim() ? rawPoolCap.trim() : null;
-    if (poolCapDisplay && dec(poolCapDisplay).gt(0) && dec(amountDisplay).gt(dec(poolCapDisplay))) {
-      const replenishHint = typeof quote.hotVaultReplenishingMessage === 'string' && quote.hotVaultReplenishingMessage.trim()
-        ? ` (${quote.hotVaultReplenishingMessage.trim()})`
-        : '';
-      blockers.push(blocker(
-        'pool_cap',
-        `Pool liquidity allows at most ${poolCapDisplay}, entered ${amountDisplay}.`,
-        `池子流动性最多支持 ${poolCapDisplay}，当前为 ${amountDisplay}${replenishHint}。`,
-      ));
-    }
+    const poolCapBlocker = this.poolCapBlockerFor(resolved, quote, amountDisplay);
+    if (poolCapBlocker) blockers.push(poolCapBlocker);
 
     if ((isMint && resolved.pair.isEnableMint === false) || (!isMint && resolved.pair.isEnableRedeem === false) || (isMint && assetList.mintPaused)) {
       const raw = isMint && assetList.mintPaused ? String(assetList.mintPausedMessage || 'Mint is paused') : 'This bridge direction is disabled';
@@ -580,6 +651,26 @@ export class AssetBridgeService {
       if ((resolved.direction === 'mint' && resolved.pair.isEnableMint === false) || (resolved.direction === 'redeem' && resolved.pair.isEnableRedeem === false) || (resolved.direction === 'mint' && assetList.mintPaused)) {
         throw new Error('This bridge direction is no longer enabled');
       }
+      // Re-check live pool liquidity before creating an order / signing: the
+      // quote can be up to 10 minutes old and the hot vault cap may have hit 0.
+      try {
+        const freshQuote = await this.client.feeQuote({
+          network: resolved.network,
+          direction: resolved.direction,
+          originTokenId: resolved.pair.originTokenId,
+          btcFeeRate: record.view.fees.btcFeeRate,
+        });
+        const poolBlocker = this.poolCapBlockerFor(resolved, freshQuote, record.view.amountDisplay);
+        if (poolBlocker) {
+          record.view.state = 'quote';
+          record.view.blockers = [...record.view.blockers.filter((item) => item.code !== 'pool_cap'), poolBlocker];
+          record.view.error = { messageEn: poolBlocker.messageEn, messageZh: poolBlocker.messageZh, fundsMoved: false };
+          this.save(record);
+          return { ok: false, job: structuredClone(record.view), error: poolBlocker.messageEn };
+        }
+      } catch {
+        // Best-effort live check; the quote-time cap check already ran.
+      }
       const isMintScenario = record.view.scenario === 'btc_mint' || record.view.scenario === 'mrc20_mint';
       const btcPublicKey = String(record.quoteJson.publicKey);
       const btcPublicKeySign = String(record.quoteJson.publicKeySign);
@@ -657,9 +748,10 @@ export class AssetBridgeService {
                   return { commitTxId, revealTxId };
                 }
               } catch {
-                // best effort only; rethrow the original submit failure
+                // best effort only
               }
-              throw submitError;
+              if (this.isDefinitiveSubmitRejection(submitError)) throw submitError;
+              throw new SubmitOutcomeUnknownError(errMsg(submitError));
             }
             mrc20Submitted = true;
             return { commitTxId, revealTxId };
@@ -715,14 +807,26 @@ export class AssetBridgeService {
         if (serverTxid) {
           record.view.sourceTxid = serverTxid;
           console.warn(`[assetBridge] submit failed after server persisted source tx ${serverTxid}: ${errMsg(submitError)}`);
+          record.view.error = null;
           this.markBridging(record);
-        } else {
+        } else if (this.isDefinitiveSubmitRejection(submitError)) {
           this.failBeforeBroadcast(record, errMsg(submitError));
+        } else {
+          // Timeout / disconnect / 5xx / unreadable response: the server may
+          // have accepted and broadcast the signed tx. Never claim "No funds
+          // were moved"; reconcile through the poller and stop on timeout.
+          console.warn(`[assetBridge] submit outcome uncertain: ${errMsg(submitError)}`);
+          this.markSubmitUncertain(record);
         }
       }
       const finalState = String(record.view.state);
       return { ok: finalState === 'bridging', job: structuredClone(record.view), error: finalState === 'bridging' ? undefined : record.view.error?.messageEn };
     } catch (error) {
+      if (error instanceof SubmitOutcomeUnknownError) {
+        console.warn(`[assetBridge] MRC-20 submit outcome uncertain: ${errMsg(error)}`);
+        this.markSubmitUncertain(record);
+        return { ok: true, job: structuredClone(record.view) };
+      }
       this.failBeforeBroadcast(record, errMsg(error));
       return { ok: false, job: structuredClone(record.view), error: record.view.error?.messageEn || errMsg(error) };
     }
@@ -813,6 +917,8 @@ export class AssetBridgeService {
   }
 
   private async pollJob(record: AssetBridgeJobRecord): Promise<void> {
+    this.maybeExpireUncertainSubmit(record);
+    if (record.view.state !== 'bridging') return;
     if (!record.orderJson?.orderId) return;
     let status: OctopusOrderStatusView | null = null;
     const result = await this.client.getOrderStatus(String(record.orderJson.orderId));
@@ -823,10 +929,19 @@ export class AssetBridgeService {
         address: record.view.fromAddress,
         size: 50,
       });
-      const row = rows.find((candidate) => String(candidate.originTxid || '') === record.view.sourceTxid);
+      const row = rows.find((candidate) => String(candidate.originTxid || candidate.sourceTxid || '') === record.view.sourceTxid);
       if (row) {
+        const stage = row.stage === 'pending_manual_review'
+          ? 'pending_manual_review'
+          : row.stage === 'failed' || row.status === 'failed'
+            ? 'failed'
+            : row.stage === 'completed' || (row.status === 'success' && row.targetTxid)
+              ? 'completed'
+              : row.stage === 'cancelled' || row.status === 'cancel'
+                ? 'cancelled'
+                : 'confirming';
         status = {
-          stage: row.status === 'success' && row.targetTxid ? 'completed' : row.status === 'failed' ? 'failed' : 'confirming',
+          stage,
           targetTxid: typeof row.targetTxid === 'string' ? row.targetTxid : null,
           targetTxids: typeof row.targetTxid === 'string' ? [row.targetTxid] : [],
           failureReason: null,
@@ -835,7 +950,10 @@ export class AssetBridgeService {
         } as OctopusOrderStatusView;
       }
     }
-    if (!status) return;
+    if (!status) {
+      this.maybeExpireUncertainSubmit(record);
+      return;
+    }
     const fingerprint = () => JSON.stringify({
       sourceTxid: record.view.sourceTxid,
       targetTxid: record.view.targetTxid,
@@ -847,6 +965,15 @@ export class AssetBridgeService {
       error: record.view.error,
     });
     const before = fingerprint();
+    // Server-visible progress resolves an "uncertain submit" warning (changed
+    // after `before` so the cleared error is persisted by the fingerprint check).
+    if (
+      record.view.error
+      && (status.sourceTxid || status.stage === 'confirming' || status.stage === 'paying_out'
+        || status.stage === 'pending_manual_review' || status.stage === 'completed')
+    ) {
+      record.view.error = null;
+    }
     if (!record.view.sourceTxid && status.sourceTxid) record.view.sourceTxid = status.sourceTxid;
     if (typeof status.requiredConfirmations === 'number' && Number.isFinite(status.requiredConfirmations)) {
       record.view.requiredConfirmations = status.requiredConfirmations;

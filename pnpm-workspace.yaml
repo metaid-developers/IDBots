@@ -49,7 +49,10 @@ overrides:
   # (@modelcontextprotocol/sdk -> express@5); pin the patched release.
   proxy-addr: 2.0.8
   'socket.io-parser': 4.2.7
-  undici: 6.29.1
+  # Scope the security floor to the 6.x line: node-gyp 13 declares undici ^8.4.1,
+  # and forcing 6.x under it is out of range (it only needs the patched 6.x for
+  # legacy consumers such as @metalet/utxo-wallet-sdk and @electron/get).
+  'undici@<7': 6.29.1
   ws: 8.23.0
   'mvc-scrypt>tmp': 0.2.7
   # mvc-scrypt `require("rimraf")`s rimraf without declaring it (patch-package@6

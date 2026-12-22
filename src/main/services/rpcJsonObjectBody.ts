@@ -125,8 +125,10 @@ export const RPC_POST_BODY_CONTRACTS: Record<string, Record<string, string>> = {
   },
   '/api/idbots/wallet/mvc/sign-inputs': {
     metabot_id: 'positive integer (required)',
-    sign_requests: 'non-empty array of { txIndex?, inputIndex, txHex, scriptHex, satoshis, sigtype?, address?, kind? } (required)',
+    sign_requests: 'non-empty array of { txIndex?, inputIndex, txHex, scriptHex, satoshis, sigtype?, address?, kind? } (required; session-scoped tokens only accept SIGHASH_ALL variants 0x41/0xc1)',
     address: 'MVC address string (optional; if provided, must match the metabot MVC address)',
+    mandate_token: 'owner-approved Orderbook V3 mandateToken (optional; required for session-scoped non-self outputs)',
+    mandate_asset_key: 'mvc-orderbook:<pairKey> (required for orderbook mandate signing; bounds the mandate to a market)',
   },
   '/api/idbots/wallet/mrc20/transfer': {
     metabot_id: 'positive integer (required)',

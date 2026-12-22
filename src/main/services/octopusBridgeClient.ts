@@ -380,10 +380,10 @@ export class OctopusBridgeClient {
       }
       const envelope = parsed as ApiEnvelope<T>;
       if (envelope && typeof envelope === 'object' && envelope.success === false) {
-        throw new Error(extractOctopusApiErrorMessage(envelope) || 'Bridge API request failed');
+        throw new OctopusBridgeApiError(response.status, text);
       }
       if (envelope && typeof envelope === 'object' && typeof envelope.code === 'number' && envelope.code !== 0 && envelope.success === undefined) {
-        throw new Error(extractOctopusApiErrorMessage(envelope) || `Bridge API error (code ${envelope.code})`);
+        throw new OctopusBridgeApiError(response.status, text);
       }
       if (envelope && typeof envelope === 'object' && 'data' in envelope) {
         return envelope.data as T;

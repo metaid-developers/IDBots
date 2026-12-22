@@ -13,9 +13,12 @@
 
 import { z } from 'zod';
 import {
+  applyRawPriceSlippage,
   formatHumanPriceFromRaw,
   formatRawAmount,
   getPairDisplayLabel,
+  humanPriceToContractFraction,
+  parseAmountToRaw,
   SPACE_DECIMALS,
   type OrderbookPairSummary,
 } from '../services/mvcOrderbookClient';
@@ -35,6 +38,8 @@ import {
   type OrderbookPairsCardData,
   type OrderbookReceiptCardData,
 } from '../../renderer/components/chat/orderbookCardSyntax';
+
+const ORDERBOOK_TAKE_SLIPPAGE_BPS = 300; // ±3% host-enforced price bound on market/taker sweeps
 
 type SdkToolFactory = (
   name: string,
@@ -89,6 +94,8 @@ export interface MvcOrderbookToolsControl {
     amount: string | number;
     limitPrice?: string | number;
     maxLegs?: number;
+    priceBoundRaw?: { kind: 'max' | 'min'; priceNum: string; priceDen: string };
+    maxTotalQuoteRaw?: string;
   }): Promise<OrderbookExecutionReceipt>;
   cancelOrder(input: {
     metabotId: number;
@@ -549,10 +556,71 @@ export function buildMvcOrderbookAgentTools(deps: {
           const sideLabelEn = args.side === 'buy' ? 'MARKET BUY' : 'MARKET SELL';
           const sideLabelZh = args.side === 'buy' ? '市价买入' : '市价卖出';
 
+          // Host-enforced slippage guard: the owner approves a bounded price,
+          // not an open-ended market sweep. An explicit limit_price bounds the
+          // per-unit price directly; otherwise derive ±3% from the live quote.
+          // For buys, also cap cumulative raw quote spend.
+          const baseDecimals = Number.isFinite(quote.pair.decimals)
+            ? quote.pair.decimals
+            : (quote.pair.isSpaceBase ? SPACE_DECIMALS : 8);
+          const quoteDecimals = Number.isFinite(quote.pair.quoteDecimals)
+            ? Number(quote.pair.quoteDecimals)
+            : SPACE_DECIMALS;
+          const sideIsBuy = args.side === 'buy';
+          const hasExplicitLimit = args.limit_price !== undefined && String(args.limit_price).trim() !== '';
+          let priceBoundRaw: { kind: 'max' | 'min'; priceNum: string; priceDen: string };
+          let maxTotalQuoteRaw: string | undefined;
+          if (hasExplicitLimit) {
+            const frac = humanPriceToContractFraction(args.limit_price, baseDecimals, quoteDecimals);
+            if (!frac) return textResult(`Invalid limit price "${args.limit_price}".`, true);
+            priceBoundRaw = sideIsBuy
+              ? { kind: 'max', priceNum: frac.priceNum, priceDen: frac.priceDen }
+              : { kind: 'min', priceNum: frac.priceNum, priceDen: frac.priceDen };
+          } else {
+            const slipped = applyRawPriceSlippage(
+              quote.plan.avgPrice,
+              ORDERBOOK_TAKE_SLIPPAGE_BPS,
+              sideIsBuy ? 'up' : 'down',
+            );
+            if (!slipped) {
+              return textResult('Could not derive a slippage-bounded price from the live quote. Retry or pass limit_price.', true);
+            }
+            priceBoundRaw = sideIsBuy
+              ? { kind: 'max', priceNum: slipped.priceNum, priceDen: slipped.priceDen }
+              : { kind: 'min', priceNum: slipped.priceNum, priceDen: slipped.priceDen };
+          }
+          if (sideIsBuy) {
+            let requestedRaw = BigInt(Math.trunc(Number(quote.plan.requestedToken || 0)));
+            if (requestedRaw <= 0n) {
+              try {
+                requestedRaw = parseAmountToRaw(args.amount, baseDecimals);
+              } catch {
+                requestedRaw = 0n;
+              }
+            }
+            if (requestedRaw > 0n) {
+              const pNum = BigInt(priceBoundRaw.priceNum);
+              const pDen = BigInt(priceBoundRaw.priceDen);
+              maxTotalQuoteRaw = ((requestedRaw * pNum + pDen - 1n) / pDen).toString();
+            }
+          }
+          const priceGuardNoteEn = hasExplicitLimit
+            ? `price capped at limit ${args.limit_price} ${quoteSym}/${baseSym}`
+            : `price bounded ±${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}% around the quoted average`;
+          const priceGuardNoteZh = hasExplicitLimit
+            ? `价格上限 ${args.limit_price} ${quoteSym}/${baseSym}`
+            : `价格受 ±${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}% 滑点保护`;
+          const maxTotalNoteEn = maxTotalQuoteRaw && sideIsBuy
+            ? `; max total ≤ ${formatRawAmount(BigInt(maxTotalQuoteRaw), quoteDecimals, 8)} ${quoteSym}`
+            : '';
+          const maxTotalNoteZh = maxTotalQuoteRaw && sideIsBuy
+            ? `，最高总额 ≤ ${formatRawAmount(BigInt(maxTotalQuoteRaw), quoteDecimals, 8)} ${quoteSym}`
+            : '';
+
           const approved = await confirmAssetAction({
             toolName: 'orderbook_take',
-            summaryZh: `确认在 MVC Orderbook DEX ${sideLabelZh} ${quote.filledBase} ${baseSym}（交易对 ${quote.pairLabel}，预估均价 ${quote.avgPriceHuman} ${quoteSym}，总额 ${quote.totalQuote} ${quoteSym}，手续费 ${quote.feeQuote} ${quote.feeSymbol}，撮合 ${quote.legsCount} 笔挂单）？`,
-            summaryEn: `Confirm MVC Orderbook V3 ${sideLabelEn}: ${quote.filledBase} ${baseSym} on ${quote.pairLabel} @ avg ${quote.avgPriceHuman} ${quoteSym} (total ${quote.totalQuote} ${quoteSym}, protocol fee ${quote.feeQuote} ${quote.feeSymbol}, ${quote.legsCount} leg(s))?`,
+            summaryZh: `确认在 MVC Orderbook DEX ${sideLabelZh} ${quote.filledBase} ${baseSym}（交易对 ${quote.pairLabel}，预估均价 ${quote.avgPriceHuman} ${quoteSym}，总额 ${quote.totalQuote} ${quoteSym}${maxTotalNoteZh}，手续费 ${quote.feeQuote} ${quote.feeSymbol}，撮合 ${quote.legsCount} 笔挂单，${priceGuardNoteZh}）？`,
+            summaryEn: `Confirm MVC Orderbook V3 ${sideLabelEn}: ${quote.filledBase} ${baseSym} on ${quote.pairLabel} @ avg ${quote.avgPriceHuman} ${quoteSym} (total ${quote.totalQuote} ${quoteSym}${maxTotalNoteEn}, protocol fee ${quote.feeQuote} ${quote.feeSymbol}, ${quote.legsCount} leg(s), ${priceGuardNoteEn})?`,
             details: {
               pair: quote.pairLabel,
               side: args.side,
@@ -562,6 +630,10 @@ export function buildMvcOrderbookAgentTools(deps: {
               totalQuote: `${quote.totalQuote} ${quoteSym}`,
               protocolFee: `${quote.feeQuote} ${quote.feeSymbol}`,
               legs: quote.legsCount,
+              priceGuard: hasExplicitLimit ? `limit ${args.limit_price}` : `slippage ±${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}%`,
+              ...(maxTotalQuoteRaw && sideIsBuy
+                ? { maxTotalQuote: `${formatRawAmount(BigInt(maxTotalQuoteRaw), quoteDecimals, 8)} ${quoteSym}` }
+                : {}),
               ...(args.limit_price !== undefined ? { limitPrice: String(args.limit_price) } : {}),
             },
           });
@@ -576,6 +648,8 @@ export function buildMvcOrderbookAgentTools(deps: {
             amount: args.amount,
             limitPrice: args.limit_price,
             maxLegs: args.max_legs,
+            priceBoundRaw,
+            ...(maxTotalQuoteRaw ? { maxTotalQuoteRaw } : {}),
           });
           const card = buildReceiptCardData(receipt);
           const text = [

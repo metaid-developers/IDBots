@@ -984,6 +984,60 @@ test('session-scoped token refuses signing transactions that pay an external add
   assert.equal(masterRes.json.signatures.length, 1);
 });
 
+test('session-scoped token refuses SIGHASH_NONE/SINGLE sigtypes that leave outputs mutable (SIGHASH_ALL variants only)', async () => {
+  const own = mvc.Script.buildPublicKeyHashOut(addr1).toBuffer();
+  const tx = buildUnsignedMvcV10Tx({
+    inputs: [{ txid: '77'.repeat(32), vout: 0, scriptBuf: own, satoshis: 10000 }],
+    outputs: [{ scriptBuf: own, satoshis: 9000 }],
+  });
+  const txHex = tx.uncheckedSerialize();
+  const scriptHex = own.toString('hex');
+  const sessionToken = issueScopedMetaidRpcToken({
+    sessionId: 'sess-std-sighash-wo06a',
+    metabotId: 1,
+    sessionType: 'standard',
+  });
+  const requestFor = (sigtype) => ({
+    metabot_id: 1,
+    sign_requests: [
+      {
+        txIndex: 0,
+        inputIndex: 0,
+        txHex,
+        scriptHex,
+        satoshis: 10000,
+        sigtype,
+        address: addr1,
+        kind: 'p2pkh',
+      },
+    ],
+  });
+
+  for (const sigtype of [
+    SIGHASH_NONE | SIGHASH_FORKID,
+    SIGHASH_SINGLE | SIGHASH_FORKID,
+    SIGHASH_NONE | SIGHASH_FORKID | SIGHASH_ANYONECANPAY,
+    SIGHASH_SINGLE | SIGHASH_FORKID | SIGHASH_ANYONECANPAY,
+  ]) {
+    const res = await postSignInputs(requestFor(sigtype), sessionToken);
+    assert.equal(res.status, 400, `session token must reject sigtype ${sigtype}`);
+    assert.match(String(res.json.error || ''), /SIGHASH_ALL/);
+  }
+
+  for (const sigtype of [
+    SIGHASH_ALL | SIGHASH_FORKID,
+    SIGHASH_ALL | SIGHASH_FORKID | SIGHASH_ANYONECANPAY,
+  ]) {
+    const res = await postSignInputs(requestFor(sigtype), sessionToken);
+    assert.equal(res.status, 200, `session token must accept sigtype ${sigtype}`);
+    assert.equal(res.json.success, true);
+  }
+
+  // Master token retains the full sigtype surface (covered in detail above).
+  const masterNone = await postSignInputs(requestFor(SIGHASH_NONE | SIGHASH_FORKID), MASTER_TOKEN);
+  assert.equal(masterNone.status, 200);
+});
+
 async function postFtMandateConfirm(payload, token) {
   const headers = { 'Content-Type': 'application/json' };
   if (token !== null) {
@@ -1154,6 +1208,29 @@ test('session-scoped token with owner-approved Orderbook V3 mandate signs contra
       returnedPublicKeyHex: makerSignRes.json.signatures[0].publicKey,
     });
 
+    // Omitting mandate_asset_key MUST be rejected for orderbook mandates (no implicit cross-market use)
+    const missingAssetKeyRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: makerMandateToken,
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: makerTxHex,
+            scriptHex: tokenScript1.toString('hex'),
+            satoshis: 1000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'token_p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(missingAssetKeyRes.status, 403);
+    assert.equal(missingAssetKeyRes.json.errorCode, 'MANDATE_ASSET_REQUIRED');
+
     // External P2PKH tx MUST be rejected under orderbook-maker mandate (HTTP 403 MANDATE_EXTERNAL_P2PKH_FORBIDDEN)
     const externalTx = buildUnsignedMvcV10Tx({
       inputs: [{ txid: 'b1'.repeat(32), vout: 0, scriptBuf: ownP2pkh, satoshis: 20000 }],
@@ -1262,6 +1339,7 @@ test('session-scoped token with owner-approved Orderbook V3 mandate signs contra
       {
         metabot_id: 1,
         mandate_token: takerMandateToken,
+        mandate_asset_key: 'mvc-orderbook:space_mbtc',
         sign_requests: [
           {
             txIndex: 0,

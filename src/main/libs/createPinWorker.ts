@@ -91,6 +91,7 @@ async function broadcastTx(rawTx: string): Promise<string> {
   const json = await fetchJsonWithRetry<{ code?: number; message?: string; data?: string }>(
     `${METALET_HOST}/wallet-api/v3/tx/broadcast`,
     {
+      attempts: 1,
       init: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -136,43 +136,60 @@ async function fetchMetaletUtxos(input: FetchMvcUtxosInput, address: string, net
 
 async function fetchOpenApiMvcUtxos(input: FetchMvcUtxosInput, address: string): Promise<MvcUtxoProviderUtxo[]> {
   const baseUrl = normalizeBaseUrl(input.openApiBaseUrl, process.env.IDBOTS_OPEN_API_MVC_BASE || DEFAULT_OPEN_API_MVC_HOST);
-  const url = `${baseUrl}/address/${encodeURIComponent(address)}/utxo`;
-  const json = await fetchGatewayJson<unknown>({
-    provider: 'open-api-mvc',
-    url,
-    fetchImpl: input.fetchImpl,
-    attempts: input.attempts != null ? Math.min(Math.max(1, Math.trunc(Number(input.attempts))), 2) : 2,
-    retryDelaysMs: input.retryDelaysMs,
-    sleep: input.sleep,
-    timeoutMs: input.timeoutMs,
-  });
-  const code = readEnvelopeCode(json);
-  if (code !== undefined && code !== 0) {
-    const message = readApiErrorMessage(json) || `code ${code}`;
-    throw new GatewayJsonError({
-      code: 'GATEWAY_API_ERROR',
+  const all: MvcUtxoProviderUtxo[] = [];
+  const seenOutpoints = new Set<string>();
+  const seenFlags = new Set<string>();
+  let flag: string | undefined;
+  const maxPages = 50;
+  for (let page = 0; page < maxPages; page += 1) {
+    const query = flag ? `?flag=${encodeURIComponent(flag)}` : '';
+    const url = `${baseUrl}/address/${encodeURIComponent(address)}/utxo${query}`;
+    const json = await fetchGatewayJson<unknown>({
       provider: 'open-api-mvc',
       url,
-      retryable: false,
-      message: `open-api-mvc API error (code ${code}) for ${url.replace(/[?#].*$/, '')}: ${message}`,
+      fetchImpl: input.fetchImpl,
+      attempts: input.attempts != null ? Math.min(Math.max(1, Math.trunc(Number(input.attempts))), 2) : 2,
+      retryDelaysMs: input.retryDelaysMs,
+      sleep: input.sleep,
+      timeoutMs: input.timeoutMs,
     });
+    const code = readEnvelopeCode(json);
+    if (code !== undefined && code !== 0) {
+      const message = readApiErrorMessage(json) || `code ${code}`;
+      throw new GatewayJsonError({
+        code: 'GATEWAY_API_ERROR',
+        provider: 'open-api-mvc',
+        url,
+        retryable: false,
+        message: `open-api-mvc API error (code ${code}) for ${url.replace(/[?#].*$/, '')}: ${message}`,
+      });
+    }
+    const data = json && typeof json === 'object' ? (json as { data?: unknown }).data : undefined;
+    const rows = Array.isArray(json)
+      ? json
+      : Array.isArray(data)
+        ? data
+        : data && typeof data === 'object' && Array.isArray((data as { list?: unknown }).list)
+          ? (data as { list: unknown[] }).list
+          : [];
+    for (const row of rows) {
+      const normalized = normalizeUtxoRow(row, address);
+      if (!normalized) continue;
+      const key = `${normalized.txId}:${normalized.outputIndex}`;
+      if (seenOutpoints.has(key)) continue;
+      seenOutpoints.add(key);
+      all.push(normalized);
+    }
+    const lastRow = rows[rows.length - 1];
+    const lastFlag = lastRow && typeof lastRow === 'object'
+      ? textValue((lastRow as Record<string, unknown>).flag)
+      : '';
+    if (!lastFlag || lastFlag === '0' || seenFlags.has(lastFlag)) break;
+    seenFlags.add(lastFlag);
+    flag = lastFlag;
   }
-  const data = json && typeof json === 'object' ? (json as { data?: unknown }).data : undefined;
-  const rows = Array.isArray(json)
-    ? json
-    : Array.isArray(data)
-      ? data
-      : data && typeof data === 'object' && Array.isArray((data as { list?: unknown }).list)
-        ? (data as { list: unknown[] }).list
-        : [];
-  const result: MvcUtxoProviderUtxo[] = [];
-  for (const row of rows) {
-    const normalized = normalizeUtxoRow(row, address);
-    if (normalized) result.push(normalized);
-  }
-  return result;
+  return all;
 }
-
 export async function fetchMvcUtxosResilient(input: FetchMvcUtxosInput): Promise<MvcUtxoProviderUtxo[]> {
   const address = String(input.address || '').trim();
   if (!address) return [];

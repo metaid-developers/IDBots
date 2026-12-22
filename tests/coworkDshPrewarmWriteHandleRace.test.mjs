@@ -204,6 +204,34 @@ test('a fallback-route turn racing an in-flight prewarm ensure on the primary ro
   }
 })
 
+test('kernelForDsh prefers the active turn kernel over a stale kernelByDsh holder', async () => {
+  const { hub, sessionRoot, install, close } = makeHub()
+  const lock = { owner: null }
+  const events = []
+  const primary = makeKernel('primary', lock, events)
+  let observedKernel = null
+  const fallback = makeKernel('fallback', lock, events, {
+    onPrompt: (dshId) => {
+      const controller = hub.controllersByDsh.get(dshId)
+      // Simulate the hand-off window where kernelByDsh still points at the old holder.
+      hub.kernelByDsh.set(dshId, primary)
+      observedKernel = hub.kernelForDsh(dshId)
+      assert.equal(controller?.kernel, fallback, 'controller is bound to the turn kernel')
+      assert.equal(observedKernel, fallback, 'routing prefers the active turn kernel')
+      controller?.handleTurnEnd({ kind: 'completed' })
+    },
+  })
+  install('primary', primary)
+  install('fallback', fallback)
+  try {
+    const outcome = await hub.runTurn(turnInput(route('fallback'), { cwd: sessionRoot }))
+    assert.equal(outcome.kind, 'completed')
+    assert.equal(observedKernel, fallback)
+  } finally {
+    await close()
+  }
+})
+
 test('an agent prewarm arriving after a turn owns the session neither re-pins nor ensures', async () => {
   const { hub, sessionRoot, install, close } = makeHub()
   const lock = { owner: null }

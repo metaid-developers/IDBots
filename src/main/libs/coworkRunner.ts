@@ -11267,16 +11267,56 @@ export class CoworkRunner extends EventEmitter {
    */
   private async compactSessionForGatewayTimeout(sessionId: string, hub: DshTurnHub, activeSession: ActiveSession): Promise<boolean> {
     if (typeof hub?.compact !== 'function') return false;
+    const signal = activeSession.abortController?.signal;
+    if (signal?.aborted) return false;
+    const envTimeout = Number(process.env.IDBOTS_GATEWAY_TIMEOUT_COMPACT_MS);
+    const compactTimeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? Math.trunc(envTimeout) : 30_000;
     let compactResult: Awaited<ReturnType<DshTurnHub['compact']>>;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let onAbort: (() => void) | null = null;
     try {
-      compactResult = await hub.compact(sessionId);
-    } catch (error) {
-      coworkLog('WARN', 'runDshSessionLocal', 'Gateway request-read timeout — history compaction failed; replaying without it', {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
+      const compactPromise = hub.compact(sessionId);
+      // A user Stop or a wedged runtime must not leave the session "running"
+      // inside an unbounded model-backed compaction: race the RPC against the
+      // turn's abort signal and a bounded timeout. The compaction itself stays
+      // best-effort; either guard simply lets the existing resume ladder /
+      // settlement path continue.
+      compactResult = await new Promise<Awaited<ReturnType<DshTurnHub['compact']>>>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new Error('History compaction cancelled (turn aborted)'));
+          return;
+        }
+        onAbort = () => reject(new Error('History compaction cancelled (turn aborted)'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`History compaction timed out after ${compactTimeoutMs}ms`));
+        }, compactTimeoutMs);
+        (timer as { unref?: () => void }).unref?.();
+        Promise.resolve(compactPromise).then(resolve, reject);
       });
+    } catch (error) {
+      coworkLog(
+        'WARN',
+        'runDshSessionLocal',
+        timedOut
+          ? 'Gateway request-read timeout — history compaction timed out; replaying without it'
+          : 'Gateway request-read timeout — history compaction failed; replaying without it',
+        {
+          sessionId,
+          timedOut,
+          aborted: signal?.aborted === true,
+          timeoutMs: compactTimeoutMs,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
       return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     }
+    if (signal?.aborted) return false;
     coworkLog('WARN', 'runDshSessionLocal', 'Gateway request-read timeout — history compaction before the replay', {
       sessionId,
       ok: compactResult.ok,

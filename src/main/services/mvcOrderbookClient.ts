@@ -616,6 +616,32 @@ export function humanPriceToContractFraction(
   return { priceNum: num.toString(), priceDen: den.toString() };
 }
 
+/**
+ * Apply a slippage tolerance to a raw contract price (quote raw per base raw)
+ * and return a reduced rational suitable for max/min price limits.
+ */
+export function applyRawPriceSlippage(
+  rawPrice: string | number | undefined,
+  bps: number,
+  direction: 'up' | 'down',
+): { priceNum: string; priceDen: string } | null {
+  const cleaned = String(rawPrice ?? '').trim();
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const [whole = '0', frac = ''] = cleaned.split('.');
+  const digits = `${whole}${frac}`.replace(/^0+/, '') || '0';
+  if (BigInt(digits) <= 0n) return null;
+  const safeBps = BigInt(Math.max(0, Math.min(5000, Math.floor(Number(bps) || 0))));
+  let num = BigInt(digits) * (direction === 'up' ? 10000n + safeBps : 10000n - safeBps);
+  let den = pow10BigInt(frac.length) * 10000n;
+  if (num <= 0n || den <= 0n) return null;
+  const g = gcdBigInt(num, den);
+  num /= g;
+  den /= g;
+  const MAX_U64 = (1n << 64n) - 1n;
+  if (num > MAX_U64 || den > MAX_U64) return null;
+  return { priceNum: num.toString(), priceDen: den.toString() };
+}
+
 export function formatHumanPriceNumber(num: number): string {
   if (!Number.isFinite(num) || num <= 0) return '—';
   let fixed: string;

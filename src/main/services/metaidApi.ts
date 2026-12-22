@@ -56,6 +56,9 @@ export async function broadcastTx(rawTx: string): Promise<string> {
   const json = await fetchGatewayJson<MetaletV4Response<string>>({
     provider: 'Metalet',
     url,
+    // Submit once: retrying an ambiguous broadcast timeout can double-submit
+    // and turn a successful broadcast into an "already exists" error.
+    attempts: 1,
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -232,6 +232,8 @@ class DshTurnController {
   private settleTurn!: (reason: DshTurnOutcome) => void
   private readonly turnDone: Promise<DshTurnOutcome>
   private steerWaiters: Array<(text: string) => void> = []
+  /** Kernel this active turn is pinned to; wins over a stale holder mapping. */
+  private activeKernel?: DshKernel
   /**
    * Set while a steer's inbox message has not been consumed by a follow-up
    * turn yet. Any turn boundary that arrives in this state — the steer's own
@@ -244,10 +246,19 @@ class DshTurnController {
    */
   private steerFollowUpExpected = false
 
-  constructor(input: DshTurnInput) {
+  constructor(input: DshTurnInput, kernel?: DshKernel) {
     this.dshSessionId = input.dshSessionId
     this.callbacks = input.callbacks
+    this.activeKernel = kernel
     this.turnDone = new Promise((resolve) => { this.settleTurn = resolve })
+  }
+
+  get kernel(): DshKernel | undefined {
+    return this.activeKernel
+  }
+
+  setKernel(kernel: DshKernel | undefined): void {
+    this.activeKernel = kernel
   }
 
   done(): Promise<DshTurnOutcome> {
@@ -1010,7 +1021,7 @@ export class DshTurnHub {
     // route). ensureSessionWithHostTools releases it under the per-session
     // ensure chain — after any in-flight ensure there has settled — so
     // exactly one process owns the JSONL when this kernel takes the lock.
-    const controller = new DshTurnController(input)
+    const controller = new DshTurnController(input, kernel)
     // runTurn's per-session queue guarantees no live controller for this dsh
     // session at this point; the set is a fresh registration, never an
     // overwrite of an in-flight turn.
@@ -1073,6 +1084,7 @@ export class DshTurnHub {
             slot.lastConfigJson = JSON.stringify(config)
             kernel = successor
             this.kernelByDsh.set(input.dshSessionId, successor)
+            controller.setKernel(successor)
             await this.ensureSessionWithHostTools(successor, nextKey, ensureSessionInput)
           }
           await kernel.prompt(input.dshSessionId, input.prompt, input.promptImages)
@@ -1101,6 +1113,7 @@ export class DshTurnHub {
           await kernel.restart(config)
           slot.lastConfigJson = JSON.stringify(config)
           this.kernelByDsh.set(input.dshSessionId, kernel)
+          controller.setKernel(kernel)
         }
       }
       try {
@@ -1608,7 +1621,12 @@ export class DshTurnHub {
 
   private kernelForDsh(dshId: string | undefined): DshKernel | null {
     if (!dshId) return null
-    // Holder first: while a drained kernel and its successor coexist, the
+    // An active turn's kernel wins: during the ensure-chain hand-off window
+    // kernelByDsh may still point at the previous holder, and Stop / steer
+    // must reach the process actually running the turn.
+    const activeKernel = this.controllersByDsh.get(dshId)?.kernel
+    if (activeKernel?.running) return activeKernel
+    // Holder next: while a drained kernel and its successor coexist, the
     // agent (and any in-flight turn) lives on the exact process recorded here.
     const holder = this.kernelByDsh.get(dshId)
     if (holder?.running) return holder

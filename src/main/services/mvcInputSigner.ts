@@ -12,6 +12,10 @@
  * - Strictly enforces address ownership when `address` is provided.
  * - Strictly requires valid MVC `sigtype` values that include `SIGHASH_FORKID`
  *   (0x40), defaulting to `0x41` (`SIGHASH_ALL | SIGHASH_FORKID`).
+ * - Session-scoped calls additionally accept only `SIGHASH_ALL` variants
+ *   (`0x41`, `0xc1`): `SIGHASH_NONE` / `SIGHASH_SINGLE` do not commit all
+ *   outputs, so a caller could rewrite the inspected outputs after signing and
+ *   bypass the self-output guard and the owner-approved mandate budget.
  * - Validates all items atomically before signing any input.
  */
 
@@ -352,6 +356,7 @@ function normalizeSignRequests(
   walletAddress: string,
   expectedAddress?: unknown,
   metabotId?: number,
+  sessionScoped = false,
 ): NormalizedSignRequest[] {
   validateExpectedAddress(expectedAddress, walletAddress, 'address', metabotId);
 
@@ -407,6 +412,18 @@ function normalizeSignRequests(
     const satoshisBN = new mvc.crypto.BN(String(item.satoshis), 10);
 
     const sigtype = validateAndNormalizeSigtype(item.sigtype, `${prefix}.sigtype`);
+    // Session-scoped callers are only ever handed signatures they cannot use
+    // to mutate the inspected outputs. SIGHASH_NONE/SINGLE leave outputs
+    // uncommitted (or only the same-index output committed), so a signed
+    // self-return tx could be rewritten post-signing to pay a third party.
+    // Restrict session-scoped signing to SIGHASH_ALL (with or without
+    // ANYONECANPAY, which still commits the complete output set).
+    if (sessionScoped && (sigtype & 0x1f) !== mvc.crypto.Signature.SIGHASH_ALL) {
+      throw new Error(
+        `${prefix}.sigtype (${sigtype}) is not allowed for session-scoped signing: ` +
+        'outputs must be fully committed (use SIGHASH_ALL | SIGHASH_FORKID)',
+      );
+    }
 
     validateExpectedAddress(item.address, walletAddress, `${prefix}.address`, metabotId);
 
@@ -455,6 +472,7 @@ export function signMvcInputsWithPrivateKey(params: {
     walletAddress,
     params.expectedAddress,
     params.metabotId,
+    params.sessionScoped === true,
   );
 
   // Enforce session-scoped output boundaries before touching key material.
