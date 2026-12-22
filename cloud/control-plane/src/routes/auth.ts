@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import type { AppContext } from '../context.js';
+import { dayStartMs } from '../services/asr/usage.js';
 import {
   HttpError,
   optionalStringField,
@@ -26,7 +28,7 @@ import {
   HUMAN_VERIFICATION_PURPOSE_LOGIN,
   type HumanVerificationRefusal,
 } from '../humanVerification.js';
-import { isDailySignupCapReached, signup } from '../services/signup.js';
+import { countSignupsToday, isDailySignupCapReached, signup } from '../services/signup.js';
 import { listActiveDesktopNodes, listUserNodes } from '../services/nodes.js';
 import {
   consumePartnerInvite,
@@ -66,6 +68,61 @@ const PHONE_RE = /^\+861\d{10}$/;
 const MAX_DISPLAY_NAME = 24;
 const SMS_CODE_TTL_MS = 5 * 60 * 1000;
 const LOGIN_PURPOSE = 'login';
+
+// Tracks in-flight cloud signups per DB and Asia/Shanghai calendar day so
+// concurrent partner-invite requests cannot race past dailySignupCap and burn
+// an irreversible upstream ABS invite seat before the local transaction runs.
+const inFlightSignupsByDb = new WeakMap<Database.Database, Map<number, number>>();
+
+function getInFlightSignupCount(db: Database.Database, dayStart: number): number {
+  return inFlightSignupsByDb.get(db)?.get(dayStart) ?? 0;
+}
+
+function isEffectiveDailySignupCapReached(
+  db: Database.Database,
+  cap: number | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (cap === null || cap === undefined) {
+    return false;
+  }
+  return countSignupsToday(db, now) + getInFlightSignupCount(db, dayStartMs(now)) >= cap;
+}
+
+function tryReserveDailySignupSlot(
+  db: Database.Database,
+  cap: number | null | undefined,
+  now: number,
+): { ok: true; release: () => void } | { ok: false } {
+  const dayStart = dayStartMs(now);
+  if (cap !== null && cap !== undefined) {
+    const committed = countSignupsToday(db, now);
+    const pending = getInFlightSignupCount(db, dayStart);
+    if (committed + pending >= cap) {
+      return { ok: false };
+    }
+  }
+  let perDay = inFlightSignupsByDb.get(db);
+  if (!perDay) {
+    perDay = new Map();
+    inFlightSignupsByDb.set(db, perDay);
+  }
+  perDay.set(dayStart, (perDay.get(dayStart) ?? 0) + 1);
+  let released = false;
+  return {
+    ok: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      const current = perDay.get(dayStart) ?? 0;
+      if (current <= 1) {
+        perDay.delete(dayStart);
+      } else {
+        perDay.set(dayStart, current - 1);
+      }
+    },
+  };
+}
 
 interface SessionRow {
   token_hash: string;
@@ -541,7 +598,7 @@ async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Prom
     // Pre-validate invite + daily cap BEFORE sending SMS for unknown phones or
     // desktop-only accounts activating a cloud tenant for the first time.
     if (!existing || !existingTenant) {
-      if (isDailySignupCapReached(app.db, app.config.dailySignupCap)) {
+      if (isEffectiveDailySignupCapReached(app.db, app.config.dailySignupCap)) {
         throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
       }
       if (app.config.inviteService.baseUrl) {
@@ -553,6 +610,8 @@ async function smsSend(app: AppContext, reqCtx: RequestCtx, body: unknown): Prom
           throw mapInviteReasonToHttpError(precheck.reasonCode);
         }
       } else if (inviteCode !== null) {
+        // Standalone local-invite mode keeps inviteCode optional on /sms/send for
+        // C3 backward compatibility, while pre-validating any code that IS sent.
         if (!inviteCode.trim()) {
           throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
         }
@@ -673,84 +732,140 @@ async function smsVerifyLocked(
         | { id: string }
         | undefined;
 
-      if (isDailySignupCapReached(app.db, app.config.dailySignupCap, now)) {
-        throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
-      }
-
       let tenantCreated = false;
       if (app.config.inviteService.baseUrl) {
         if (!inviteCode?.trim()) {
           throw new HttpError(403, 'INVITE_REQUIRED', 'an invite code is required to sign up');
         }
-        const preUserId = existing ? existing.id : newUserId();
-        const preTenantId = newTenantId();
-        const consumed = await consumePartnerInvite(app.config, {
-          code: inviteCode,
-          cpUserId: preUserId,
-          cpTenantId: preTenantId,
-          phoneMasked: maskPhone(phone),
-        });
-        if (!consumed.allowed) {
-          throw mapInviteReasonToHttpError(consumed.reasonCode);
+        const reservation = tryReserveDailySignupSlot(app.db, app.config.dailySignupCap, now);
+        if (!reservation.ok) {
+          throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
         }
-        const result = signup(app.db, {
-          phone,
-          displayName,
-          locale: 'zh',
-          inviteCode: consumed.code,
-          now,
-          tenantDefaults: {
-            hostId: host?.id ?? 'host-unknown',
-            tenantImage: app.config.tenantImage,
-          },
-          masterKey: app.config.masterKey,
-          dailySignupCap: app.config.dailySignupCap,
-          externalInviteGrant: {
-            userId: preUserId,
-            tenantId: preTenantId,
-            code: consumed.code,
-            redemptionId: consumed.redemptionId ?? null,
-            grantTicket: consumed.grantTicket ?? null,
-            planId: consumed.planId || 'me_pro',
-            planName: consumed.planName ?? null,
-            planNameEn: consumed.planNameEn ?? null,
-            periodDays: consumed.periodDays || 30,
-          },
-        });
-        if (!result.ok) {
-          if (result.code === 'INVITE_DAILY_CAP_FULL') {
-            throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+        try {
+          const preUserId = existing ? existing.id : newUserId();
+          const preTenantId = newTenantId();
+          const consumed = await consumePartnerInvite(app.config, {
+            code: inviteCode,
+            cpUserId: preUserId,
+            cpTenantId: preTenantId,
+            phoneMasked: maskPhone(phone),
+          });
+          if (!consumed.allowed) {
+            throw mapInviteReasonToHttpError(consumed.reasonCode);
           }
-          throw new HttpError(403, result.code, result.message);
+          const recordOrphanedRedemption = (reason: string) => {
+            reqCtx.log('error', 'partner invite consumed but local signup failed', {
+              code: consumed.code,
+              redemptionId: consumed.redemptionId ?? null,
+              cpUserId: preUserId,
+              cpTenantId: preTenantId,
+              reason,
+            });
+            try {
+              app.db
+                .prepare(
+                  'INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)',
+                )
+                .run(
+                  Date.now(),
+                  'system',
+                  'invite.partner.orphaned_redemption',
+                  preUserId,
+                  JSON.stringify({
+                    code: consumed.code,
+                    redemptionId: consumed.redemptionId ?? null,
+                    cpUserId: preUserId,
+                    cpTenantId: preTenantId,
+                    phoneMasked: maskPhone(phone),
+                    reason,
+                  }),
+                );
+            } catch {
+              // Best-effort audit write: do not mask the underlying signup error.
+            }
+            void sendAlert(
+              app.config,
+              `[idbots-cp] orphaned partner invite redemption: code=${consumed.code} redemptionId=${consumed.redemptionId ?? 'none'} user=${preUserId} tenant=${preTenantId} reason=${reason}`,
+            );
+          };
+          let result;
+          try {
+            // The daily cap slot was already reserved before calling ABS, so do
+            // not re-reject on dailySignupCap after an irreversible consume.
+            result = signup(app.db, {
+              phone,
+              displayName,
+              locale: 'zh',
+              inviteCode: consumed.code,
+              now,
+              tenantDefaults: {
+                hostId: host?.id ?? 'host-unknown',
+                tenantImage: app.config.tenantImage,
+              },
+              masterKey: app.config.masterKey,
+              dailySignupCap: null,
+              externalInviteGrant: {
+                userId: preUserId,
+                tenantId: preTenantId,
+                code: consumed.code,
+                redemptionId: consumed.redemptionId ?? null,
+                grantTicket: consumed.grantTicket ?? null,
+                planId: consumed.planId || 'me_pro',
+                planName: consumed.planName ?? null,
+                planNameEn: consumed.planNameEn ?? null,
+                periodDays: consumed.periodDays || 30,
+              },
+            });
+          } catch (err) {
+            recordOrphanedRedemption(err instanceof Error ? err.message : String(err));
+            throw err;
+          }
+          if (!result.ok) {
+            recordOrphanedRedemption(`${result.code}: ${result.message}`);
+            if (result.code === 'INVITE_DAILY_CAP_FULL') {
+              throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+            }
+            throw new HttpError(403, result.code, result.message);
+          }
+          user = result.user;
+          tenant = result.tenant;
+          isNewUser = result.isNewUser;
+          tenantCreated = Boolean(result.tenantCreated ?? result.isNewUser);
+        } finally {
+          reservation.release();
         }
-        user = result.user;
-        tenant = result.tenant;
-        isNewUser = result.isNewUser;
-        tenantCreated = Boolean(result.tenantCreated ?? result.isNewUser);
       } else {
-        const result = signup(app.db, {
-          phone,
-          displayName,
-          locale: 'zh',
-          inviteCode,
-          now,
-          tenantDefaults: {
-            hostId: host?.id ?? 'host-unknown',
-            tenantImage: app.config.tenantImage,
-          },
-          masterKey: app.config.masterKey,
-          dailySignupCap: app.config.dailySignupCap,
-        });
-        if (!result.ok) {
-          if (result.code === 'INVITE_DAILY_CAP_FULL') {
-            throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
-          }
-          throw new HttpError(403, result.code, result.message);
+        const reservation = tryReserveDailySignupSlot(app.db, app.config.dailySignupCap, now);
+        if (!reservation.ok) {
+          throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
         }
-        user = result.user;
-        tenant = result.tenant;
-        isNewUser = result.isNewUser;
-        tenantCreated = Boolean(result.tenantCreated ?? result.isNewUser);
+        try {
+          const result = signup(app.db, {
+            phone,
+            displayName,
+            locale: 'zh',
+            inviteCode,
+            now,
+            tenantDefaults: {
+              hostId: host?.id ?? 'host-unknown',
+              tenantImage: app.config.tenantImage,
+            },
+            masterKey: app.config.masterKey,
+            dailySignupCap: app.config.dailySignupCap,
+          });
+          if (!result.ok) {
+            if (result.code === 'INVITE_DAILY_CAP_FULL') {
+              throw mapInviteReasonToHttpError('INVITE_DAILY_CAP_FULL');
+            }
+            throw new HttpError(403, result.code, result.message);
+          }
+          user = result.user;
+          tenant = result.tenant;
+          isNewUser = result.isNewUser;
+          tenantCreated = Boolean(result.tenantCreated ?? result.isNewUser);
+        } finally {
+          reservation.release();
+        }
       }
 
       if (tenantCreated && tenant) {

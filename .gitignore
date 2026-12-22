@@ -1296,3 +1296,4 @@ blob-report/
 
 # Metalet gateway HTML-response resilience and MVC UTXO provider fallback
 !tests/metaletGatewayResilience.test.mjs
+!tests/mobileTrack1Hardening.test.tsx

@@ -8,6 +8,19 @@ import { useLoginStyles } from './loginStyleHooks';
 
 const PREPARE_POLL_MS = 3000;
 
+export function isPreparingTerminalStatus(status: LoginTenant['status'] | null | undefined): boolean {
+  return status === 'failed' || status === 'stopped' || status === 'suspended';
+}
+
+export function preparingTerminalCopyKey(
+  status: LoginTenant['status'] | null | undefined,
+): string | null {
+  if (status === 'failed') return 'mobile.login.preparingFailedGeneric';
+  if (status === 'stopped') return 'mobile.login.preparingStopped';
+  if (status === 'suspended') return 'mobile.login.preparingSuspended';
+  return null;
+}
+
 function postLoginDestination(): string {
   return sanitizeMobileReturnPath(new URLSearchParams(window.location.search).get('returnTo'));
 }
@@ -18,6 +31,9 @@ export default function PreparingScreen(props: { onSignOut: () => void }): JSX.E
   const [pollFailed, setPollFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  const terminal = isPreparingTerminalStatus(tenant?.status);
+  const terminalCopyKey = preparingTerminalCopyKey(tenant?.status);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,7 +53,7 @@ export default function PreparingScreen(props: { onSignOut: () => void }): JSX.E
           window.location.replace(postLoginDestination());
           return;
         }
-        if (me.tenant?.status === 'failed' && timer !== undefined) {
+        if (isPreparingTerminalStatus(me.tenant?.status) && timer !== undefined) {
           window.clearInterval(timer);
           timer = undefined;
         }
@@ -56,16 +72,17 @@ export default function PreparingScreen(props: { onSignOut: () => void }): JSX.E
   }, [retryNonce]);
 
   useEffect(() => {
+    if (terminal) return;
     const timer = window.setInterval(() => setElapsedSec((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [terminal]);
 
   const retry = () => {
     setTenant(null);
     setPollFailed(false);
+    setElapsedSec(0);
     setRetryNonce((value) => value + 1);
   };
-  const failed = tenant?.status === 'failed';
 
   return (
     <div style={styles.page}>
@@ -74,11 +91,13 @@ export default function PreparingScreen(props: { onSignOut: () => void }): JSX.E
       <p style={styles.statusWord} role="status">
         {t(`mobile.login.preparingStatus.${tenant?.status ?? 'provisioning'}`)}
       </p>
-      {!failed && <p style={styles.note}>{t('mobile.login.preparingNote')}</p>}
-      <p style={styles.noteSmall}>{t('mobile.login.preparingElapsed', { sec: elapsedSec })}</p>
-      {pollFailed && !failed ? <p style={styles.error}>{t('mobile.login.preparingPollFailed')}</p> : null}
-      {failed ? <p style={styles.error}>{t('mobile.login.preparingFailedGeneric')}</p> : null}
-      {failed || pollFailed ? (
+      {!terminal && <p style={styles.note}>{t('mobile.login.preparingNote')}</p>}
+      {!terminal && (
+        <p style={styles.noteSmall}>{t('mobile.login.preparingElapsed', { sec: elapsedSec })}</p>
+      )}
+      {pollFailed && !terminal ? <p style={styles.error}>{t('mobile.login.preparingPollFailed')}</p> : null}
+      {terminalCopyKey ? <p style={styles.error}>{t(terminalCopyKey)}</p> : null}
+      {terminal || pollFailed ? (
         <div style={styles.preparingActions}>
           <button type="button" style={styles.button} onClick={retry}>{t('mobile.common.retry')}</button>
           <a href={mobileLegalUrl('support')} target="_blank" rel="noreferrer" style={styles.link}>
