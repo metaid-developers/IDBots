@@ -53,10 +53,10 @@ test('Android has API 26 and explicit staging and production variants', () => {
   assert.match(backPlugin, /getBridge\(\)\.getActivity\(\)\.finish\(\)/);
 });
 
-test('production startup uses declarative config, safe lifecycle, Android version 0.1.12, and branded launcher assets', () => {
+test('production startup uses declarative config, safe lifecycle, Android version 0.1.13, and branded launcher assets', () => {
   const build = read('../android/app/build.gradle');
-  assert.match(build, /versionCode 14/);
-  assert.match(build, /versionName "0\.1\.12"/);
+  assert.match(build, /versionCode 15/);
+  assert.match(build, /versionName "0\.1\.13"/);
   const iosProject = read('../ios/App/App.xcodeproj/project.pbxproj');
   assert.equal(iosProject.match(/CURRENT_PROJECT_VERSION = 12;/g)?.length, 2);
   assert.equal(iosProject.match(/MARKETING_VERSION = 0\.1\.10;/g)?.length, 2);
