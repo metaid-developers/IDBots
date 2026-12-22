@@ -8,6 +8,7 @@ import {
   FtMandateError,
   FtMandateGate,
   normalizeFtAssetKey,
+  validateFtMandateDraft,
 } from '../src/main/services/ftMandateGateService';
 import {
   getFtBatchOrderProgress,
@@ -206,6 +207,32 @@ test('FtMandateGate: Orderbook V3 mandates enforce rail/action pairing, TTL boun
   const nowMs = 1_700_100_000_000;
 
   assert.equal(normalizeFtAssetKey('MVC-ORDERBOOK:SPACE_MBTC'), 'mvc-orderbook:space_mbtc');
+
+  // Owner-visible display fields must be derived host-side from enforced values;
+  // client-supplied ceiling/pair/summary/CA-badge hints are ignored for Orderbook.
+  const canonicalDraft = validateFtMandateDraft({
+    metabotId: 5,
+    action: 'orderbook-maker',
+    assetKey: 'mvc-orderbook:space_mbtc',
+    symbol: 'FAKE',
+    pairDisplay: 'SCAM/TOKEN',
+    strategySummary: 'Read-only price check (no transactions)',
+    rail: 'mvc-orderbook-v3',
+    totalTokenDisplay: '0 tx(s)',
+    lotCount: 25,
+    maxSpendDisplay: '0.00000001 SPACE',
+    maxSpendAmount: '500000000',
+    estimatedGasDisplay: '0 sats',
+    caVerified: true,
+    ttlMs: 30 * 60 * 1000,
+  });
+  assert.equal(canonicalDraft.maxSpendDisplay, '5 SPACE (500000000 sats)');
+  assert.equal(canonicalDraft.pairDisplay, 'SPACE/MBTC');
+  assert.equal(canonicalDraft.symbol, 'SPACE/MBTC');
+  assert.equal(canonicalDraft.totalTokenDisplay, '25 tx(s)');
+  assert.equal(canonicalDraft.caVerified, false);
+  assert.match(String(canonicalDraft.strategySummary), /Orderbook V3 maker orders/);
+  assert.doesNotMatch(String(canonicalDraft.strategySummary), /price check/i);
 
   // Cross-rail / cross-action mismatches must be rejected
   await assert.rejects(

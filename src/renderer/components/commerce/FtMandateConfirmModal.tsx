@@ -276,7 +276,7 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
               <span className="text-sm font-bold text-claude-text dark:text-claude-darkText">
                 {headerSubject}
               </span>
-              {draft.caVerified ? (
+              {draft.caVerified && !isOrderbookMandate ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                   <CheckBadgeIcon className="h-3.5 w-3.5" />
                   {ct('Verified', '已认证')}
@@ -336,7 +336,7 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
                 </span>
                 <span className="font-mono font-semibold text-claude-text dark:text-claude-darkText">
                   {isOrderbookMandate
-                    ? `${draft.totalTokenDisplay} (${draft.lotCount} ${ct('tx(s)', '笔')})`
+                    ? `${draft.lotCount} ${ct('tx(s)', '笔')}`
                     : `${draft.totalTokenDisplay} ${draft.symbol} (${draft.lotCount} ${ct('lot(s)', '份')})`}
                 </span>
               </div>

@@ -44,9 +44,9 @@ export interface FtMandateDraft {
   sessionId?: string;
   /** Requested mandate TTL in milliseconds (used by `mvc-orderbook-v3`, capped at 24h). */
   ttlMs?: number;
-  /** Human-readable market pair label for `mvc-orderbook-v3` (e.g. `SPACE/MBTC`). */
+  /** Human-readable market pair label (for `mvc-orderbook-v3` it is derived host-side from `assetKey`). */
   pairDisplay?: string;
-  /** Human-readable strategy/action summary shown in the owner confirmation modal. */
+  /** Human-readable strategy/action summary (for `mvc-orderbook-v3` it is derived host-side from `action`). */
   strategySummary?: string;
   /** Derived host-side invariant: true only for `orderbook-taker` (never trusted from raw client). */
   allowExternalP2pkh?: boolean;
@@ -203,6 +203,12 @@ function parseNonNegativeBigInt(value: unknown, fieldName: string): bigint {
   return BigInt(text);
 }
 
+function formatOrderbookSpaceSats(sats: bigint): string {
+  const whole = sats / 100_000_000n;
+  const frac = (sats % 100_000_000n).toString().padStart(8, '0').replace(/0+$/, '');
+  return `${frac ? `${whole}.${frac}` : whole.toString()} SPACE (${sats.toString()} sats)`;
+}
+
 export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | undefined): FtMandateDraft {
   if (!raw || typeof raw !== 'object') {
     throw new FtMandateError('INVALID_DRAFT', 'Mandate draft must be an object');
@@ -275,27 +281,45 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
     }
   }
 
-  const pairDisplay = typeof raw.pairDisplay === 'string' ? raw.pairDisplay.trim().slice(0, 120) : '';
-  const strategySummary =
-    typeof raw.strategySummary === 'string' ? raw.strategySummary.trim().slice(0, 200) : '';
+  // The owner's click on the confirmation modal is the security boundary for a
+  // signing mandate, so every owner-visible field describing the mandate scope
+  // is derived host-side from the enforced draft fields (assetKey, action,
+  // lotCount, maxSpendAmount, ttlMs). Client-supplied display hints are never
+  // trusted for the Orderbook V3 rail: an agent could otherwise show a tiny
+  // ceiling / different market / green "Verified" badge while requesting a
+  // much broader mandate.
+  const orderbookPairKey = isOrderbookRail ? assetKey.slice('mvc-orderbook:'.length) : '';
+  const pairDisplay = isOrderbookRail
+    ? (orderbookPairKey === 'all'
+      ? 'All Orderbook V3 pairs'
+      : orderbookPairKey.replace(/_/g, '/').toUpperCase())
+    : (typeof raw.pairDisplay === 'string' ? raw.pairDisplay.trim().slice(0, 120) : '');
+  const strategySummary = isOrderbookRail
+    ? (action === 'orderbook-maker'
+      ? 'Orderbook V3 maker orders (place / cancel contracts)'
+      : 'Orderbook V3 taker trades (settle against resting orders)')
+    : (typeof raw.strategySummary === 'string' ? raw.strategySummary.trim().slice(0, 200) : '');
+  const resolvedSymbol = isOrderbookRail ? pairDisplay : symbol;
 
   return {
     metabotId,
     action,
     assetKey,
-    symbol,
+    symbol: resolvedSymbol,
     ...(raw.decimals !== undefined && Number.isInteger(Number(raw.decimals))
       ? { decimals: Number(raw.decimals) }
       : {}),
     rail,
-    totalTokenDisplay:
-      String(raw.totalTokenDisplay ?? '').trim() ||
-      (isOrderbookRail ? `${lotCount} tx(s)` : `${lotCount} lots`),
+    totalTokenDisplay: isOrderbookRail
+      ? `${lotCount} tx(s)`
+      : (String(raw.totalTokenDisplay ?? '').trim() || `${lotCount} lots`),
     lotCount,
-    maxSpendDisplay: String(raw.maxSpendDisplay ?? '').trim() || maxSpendBigInt.toString(),
+    maxSpendDisplay: isOrderbookRail
+      ? formatOrderbookSpaceSats(maxSpendBigInt)
+      : (String(raw.maxSpendDisplay ?? '').trim() || maxSpendBigInt.toString()),
     maxSpendAmount: maxSpendBigInt.toString(),
-    estimatedGasDisplay: String(raw.estimatedGasDisplay ?? '').trim() || '-',
-    caVerified: raw.caVerified === true,
+    estimatedGasDisplay: String(raw.estimatedGasDisplay ?? '').trim().slice(0, 80) || '-',
+    caVerified: isOrderbookRail ? false : raw.caVerified === true,
     ...(typeof raw.sessionId === 'string' && raw.sessionId.trim()
       ? { sessionId: raw.sessionId.trim() }
       : {}),
