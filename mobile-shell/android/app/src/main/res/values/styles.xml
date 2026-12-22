@@ -18,6 +18,7 @@
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <item name="windowSplashScreenBackground">@color/idbots_launch</item>
     </style>
 
     <style name="IDBots.Dialog" parent="Theme.AppCompat.DayNight.Dialog.Alert">
