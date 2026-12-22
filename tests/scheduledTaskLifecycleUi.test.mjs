@@ -13,6 +13,7 @@ const i18nSource = read('src', 'renderer', 'services', 'i18n.ts');
 const typesSource = read('src', 'renderer', 'types', 'scheduledTask.ts');
 
 test('the form exposes exit condition and fire budget for recurring schedules only', () => {
+  assert.match(formSource, /description: mode === 'edit' \? task\?\.description/);
   assert.match(formSource, /exitCondition/);
   assert.match(formSource, /maxFires/i);
   // The fields only render for recurring schedules — one-shot tasks retire
