@@ -20,3 +20,7 @@ minimumReleaseAgeExclude:
 overrides:
   # CVE-2026-137199 (CRITICAL, fixed): pin patched cross-spawn in the control-plane image.
   cross-spawn: 7.1.2
+  # Dependabot security floors for the control-plane tree.
+  minimatch: 11.0.8
+  semver: 7.8.6
+  ws: 8.23.0

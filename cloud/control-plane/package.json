@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "better-sqlite3": "^12.2.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
