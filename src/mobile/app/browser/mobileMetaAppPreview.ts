@@ -10,8 +10,24 @@ const METAFILE_CONTENT_BASE = 'https://file.metaid.io/metafile-indexer/api/v1/fi
 const METAFILE_ACCELERATE_CONTENT_BASE = 'https://file.metaid.io/metafile-indexer/api/v1/files/accelerate/content';
 const MAX_PACKAGE_BYTES = 30 * 1024 * 1024;
 const MAX_PACKAGE_FILES = 512;
-const MAX_DATA_URL_BYTES = 512 * 1024;
+// The MetaApp preview runs in a sandboxed iframe without allow-same-origin
+// (opaque origin), so its subresource fetch()/img requests carry no session
+// cookie and the cookie-gated /files route answers 401. Inline package assets
+// as data: URLs instead of publishing them to /files so the preview stays
+// self-contained inside that frame. Text assets (JSON data snapshots, code)
+// get a larger budget than binary ones (images …).
+const MAX_DATA_URL_BYTES = 8 * 1024 * 1024;
+const MAX_BINARY_DATA_URL_BYTES = 2 * 1024 * 1024;
 const DATA_URL_EXTENSIONS = new Set(['css', 'js', 'json', 'markdown', 'md', 'mjs', 'txt', 'xml']);
+
+function encodeBase64(data: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < data.length; i += chunk) {
+    binary += String.fromCharCode(...data.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   css: 'text/css',
@@ -466,6 +482,13 @@ export function createMobileMetaAppPreviewSession(
       if (DATA_URL_EXTENSIONS.has(extension) && data.byteLength <= MAX_DATA_URL_BYTES) {
         const text = new TextDecoder().decode(data);
         return Promise.resolve(`data:${mime};charset=utf-8,${encodeURIComponent(text)}`);
+      }
+      // Binary assets (images …) and the HTML entry. The entry stays on /files
+      // because the frame navigates to it (navigation is same-site and carries
+      // the cookie); other binary assets are inlined so the opaque-origin frame
+      // can load them without a cookie-gated request.
+      if (extension !== 'html' && extension !== 'htm' && data.byteLength <= MAX_BINARY_DATA_URL_BYTES) {
+        return Promise.resolve(`data:${mime};base64,${encodeBase64(data)}`);
       }
       return publish({
         name: `metaapp-${input.pinId.slice(0, 12)}-${path.replace(/[^a-z0-9._-]/gi, '-')}`,

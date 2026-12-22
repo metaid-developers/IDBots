@@ -158,7 +158,7 @@ test('direct content is preferred and accelerate is only a fallback', async () =
   }
 });
 
-test('ZIP MetaApp previews inline portable code and publish binary assets plus the HTML entry', async () => {
+test('ZIP MetaApp previews inline assets as data URLs so the opaque sandbox frame can read them without cookies', async () => {
   const zip = new JSZip();
   zip.file('index.html', '<html><head><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three/build/three.module.js"}}</script><link href="assets/app.css" rel="stylesheet"></head><body><script type="module" src="assets/app.js"></script><h1>ZIP app</h1></body></html>');
   zip.file('assets/app.css', 'body { background: url("./cover.png"); }');
@@ -180,13 +180,47 @@ test('ZIP MetaApp previews inline portable code and publish binary assets plus t
     assert.ok(result.localPreviewUrl.startsWith('https://preview.test/'));
     assert.ok(!published.some((name) => name.endsWith('assets-app.css')));
     assert.ok(!published.some((name) => name.endsWith('assets-app.js')));
-    assert.ok(published.some((name) => name.endsWith('assets-cover.png')));
-    assert.ok(published.some((name) => name.endsWith('index.html')));
+    // Binary assets are inlined too: the preview frame is opaque-origin and its
+    // requests to the cookie-gated /files route carry no session cookie (401).
+    assert.ok(!published.some((name) => name.endsWith('assets-cover.png')));
+    assert.ok(entryHtml.includes('data:image/png;base64,'));
+    // Only the HTML entry is published — the frame navigates to it (navigation
+    // is same-site and does carry the cookie).
+    assert.deepEqual(published.map((name) => name.replace(/^metaapp-[0-9a-f]+-/, '')), ['index.html']);
     assert.equal((entryHtml.match(/type="importmap"/g) ?? []).length, 1, 'published HTML carries exactly one merged importmap');
     assert.ok(entryHtml.includes('cdn.jsdelivr.net/npm/three/build/three.module.js'));
     assert.ok(entryHtml.indexOf('type="importmap"') < entryHtml.indexOf('type="module" src="data:text/javascript'), 'merged importmap precedes the first module script');
     assert.ok(entryHtml.includes('type="module" src="data:text/javascript'));
     assert.ok(entryHtml.includes('globalThis.__idbotsMobileMetaAppResourcesV1'));
+  } finally {
+    session.dispose();
+  }
+});
+
+test('ZIP MetaApp previews inline large JSON snapshots instead of publishing them to cookie-gated /files', async () => {
+  // MetaReel ships data/videos.json at ~850 KB: over the old 512 KiB inline cap
+  // it was published to /files, and the opaque preview frame's fetch() got 401.
+  const big = JSON.stringify({ videos: Array.from({ length: 6000 }, (_, i) => ({ pin_id: `${'a'.repeat(64)}i0`, timestamp: i })) });
+  assert.ok(big.length > 512 * 1024);
+  const zip = new JSZip();
+  zip.file('index.html', '<html><body><script src="app.js"></script></body></html>');
+  zip.file('app.js', 'fetch("data/videos.json").then(r => r.json());');
+  zip.file('data/videos.json', big);
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
+  const published: string[] = [];
+  let entryHtml = '';
+  const session = createMobileMetaAppPreviewSession(async () => new Response(bytes, {
+    status: 200,
+    headers: { 'content-type': 'application/zip' },
+  }), async (file) => {
+    published.push(file.name);
+    if (file.name.endsWith('index.html')) entryHtml = new TextDecoder().decode(file.data);
+    return previewPublisher(file);
+  });
+  try {
+    await session.createPreviewSession(previewInput('https://example.com/app.zip'));
+    assert.deepEqual(published.map((name) => name.replace(/^metaapp-[0-9a-f]+-/, '')), ['index.html']);
+    assert.ok(entryHtml.includes('["data/videos.json","data:application/json;charset=utf-8,'), 'large JSON is inlined in the resource map');
   } finally {
     session.dispose();
   }
