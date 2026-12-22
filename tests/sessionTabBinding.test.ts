@@ -1061,6 +1061,44 @@ test('an old session background projection never adopts the draft without draftC
   }
 });
 
+test('bindNewSession hands the shared stage to the new owner unless selection changed during binding', async () => {
+  const bridge = createFakeTabBridge();
+  const fakeHost = createFakeHost(bridge);
+  const storage = installStageEntry();
+  const shown: string[] = [];
+  const win = (globalThis as { window?: { electron?: { studioLiveStage?: Record<string, unknown> } } }).window;
+  try {
+    assert.ok(win?.electron?.studioLiveStage);
+    win.electron.studioLiveStage.showSession = async (id: string) => { shown.push(id); };
+    const binding = createSessionTabBinding();
+    binding.attach({ ...fakeHost.host, getSessionBotId: () => 1 });
+    for (const id of ['previous', 'fresh', 'delayed']) fakeHost.sessions.set(id, sessionOf(id));
+    fakeHost.setOpen('previous');
+    await binding.revealSessionTab('previous');
+    const shared = bridge.activeTabId;
+
+    fakeHost.setOpen('fresh');
+    await binding.bindNewSession('fresh');
+    assert.equal(bridge.activeTabId, shared);
+    assert.deepEqual(shown, ['previous', 'fresh'], 'the first turn needs no follow-up to receive stage patches');
+
+    fakeHost.setOpen('delayed');
+    binding.attach({
+      ...fakeHost.host,
+      getSessionBotId: () => 1,
+      controlTabs: async (command) => {
+        const result = await bridge.controlTabs(command);
+        fakeHost.setOpen('fresh');
+        return result;
+      },
+    });
+    await binding.bindNewSession('delayed');
+    assert.deepEqual(shown, ['previous', 'fresh'], 'a late binding cannot reclaim the visible stage');
+  } finally {
+    storage.restore();
+  }
+});
+
 test('bindNewSession adopts the pending draft unconditionally for the new session', async () => {
   const bridge = createFakeTabBridge();
   const fakeHost = createFakeHost(bridge);
