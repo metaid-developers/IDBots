@@ -277,6 +277,30 @@ function startMockAbsServer(state: MockAbsState): Promise<{
   });
 }
 
+/** Terms revision that introduced invite registration and the hibernation rules. */
+const INVITE_TERMS_MIN_VERSION = 'v2.1';
+
+/** `a >= b` for `vMAJOR.MINOR` document versions such as `v2.2`. */
+function documentVersionAtLeast(a: string, b: string): boolean {
+  const parse = (version: string): [number, number] => {
+    const parts = version.replace(/^v/, '').split('.').map((part) => Number(part));
+    const [major = 0, minor = 0] = parts;
+    return [major, minor];
+  };
+  const [aMajor, aMinor] = parse(a);
+  const [bMajor, bMinor] = parse(b);
+  return aMajor !== bMajor ? aMajor > bMajor : aMinor >= bMinor;
+}
+
+test('document version floor orders legal revisions numerically', () => {
+  assert.equal(documentVersionAtLeast('v2.2', INVITE_TERMS_MIN_VERSION), true);
+  assert.equal(documentVersionAtLeast('v2.1', INVITE_TERMS_MIN_VERSION), true);
+  assert.equal(documentVersionAtLeast('v3.0', INVITE_TERMS_MIN_VERSION), true);
+  assert.equal(documentVersionAtLeast('v2.0', INVITE_TERMS_MIN_VERSION), false);
+  assert.equal(documentVersionAtLeast('v1.1', INVITE_TERMS_MIN_VERSION), false);
+  assert.equal(documentVersionAtLeast('v10.0', 'v2.9'), true, 'version parts must not compare as text');
+});
+
 describe('ABS partner invite integration, tenant grant claim, hibernation & legal docs', () => {
   let db: Database.Database;
   let fake: FakeDocker;
@@ -535,7 +559,15 @@ describe('ABS partner invite integration, tenant grant claim, hibernation & lega
       assert.match(res.headers.get('content-type') ?? '', /text\/html/);
       const html = await res.text();
       if (legalPath === '/terms') {
-        assert.match(html, /v2\.1/);
+        // Routine legal revisions bump the 版本 header while keeping the invite
+        // and hibernation clauses, so the served page is pinned to a floor rather
+        // than to an exact version.
+        const servedVersion = /版本：(v\d+\.\d+)/.exec(html)?.[1];
+        assert.ok(servedVersion, 'served terms page must declare a 版本 header');
+        assert.ok(
+          documentVersionAtLeast(servedVersion, INVITE_TERMS_MIN_VERSION),
+          `served terms ${servedVersion} predates the invite and hibernation terms (${INVITE_TERMS_MIN_VERSION})`,
+        );
       }
     }
   });
