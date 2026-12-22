@@ -11,16 +11,17 @@ export async function fetchMePaymentCheckout(args: {
   section: MePurchaseSubmitSection;
   orderId: string;
   fallbackAmount?: number;
+  fallbackCurrency?: string;
 }): Promise<MePaymentCheckout | null> {
   if (args.section === 'subscribe') {
     const result = await args.api.getSubscriptionOrder({ orderId: args.orderId });
     if (!result.success || !result.subscriptionOrder) return null;
-    return normalizeMePaymentCheckout(result.subscriptionOrder, args.fallbackAmount ?? 0);
+    return normalizeMePaymentCheckout(result.subscriptionOrder, args.fallbackAmount ?? 0, args.fallbackCurrency);
   }
   const result = await args.api.getTopupOrders();
   if (!result.success) return null;
   const order = result.orders?.find((candidate) => candidate.orderId === args.orderId);
-  return normalizeMePaymentCheckout(order, args.fallbackAmount ?? 0);
+  return normalizeMePaymentCheckout(order, args.fallbackAmount ?? 0, args.fallbackCurrency);
 }
 
 export function mergeMePaymentCheckout(

@@ -127,9 +127,13 @@ export function buildMePurchaseOrderRequest(args: {
   return { kind: 'topup', input: { packageId: subjectId, periodDays: args.periodDays, ...common } };
 }
 
-function successResult(order: MePaymentOrder | null | undefined): MePurchaseSubmitResult {
+function successResult(
+  order: MePaymentOrder | null | undefined,
+  gateway?: MePaymentGateway,
+): MePurchaseSubmitResult {
   const orderId = order?.orderId ?? '';
-  const checkout = normalizeMePaymentCheckout(order, 0);
+  const fallbackCurrency = gateway === 'paypal' ? 'USD' : 'CNY';
+  const checkout = normalizeMePaymentCheckout(order, 0, fallbackCurrency);
   return {
     ok: true,
     orderId,
@@ -150,12 +154,12 @@ async function submitOnce(
   if (request.kind === 'subscribe') {
     const res = await api.submitSubscriptionOrder(request.input);
     return res.success
-      ? successResult(res.subscriptionOrder)
+      ? successResult(res.subscriptionOrder, request.input.gateway)
       : { ok: false, orderId: '', error: res.error, errorCode: res.errorCode };
   }
   const res = await api.submitTopupOrder(request.input);
   return res.success
-    ? successResult(res.submission?.order)
+    ? successResult(res.submission?.order, request.input.gateway)
     : { ok: false, orderId: '', error: res.error, errorCode: res.errorCode };
 }
 

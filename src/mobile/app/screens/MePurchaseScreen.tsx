@@ -4,6 +4,7 @@ import {
   bumpMeOrderGeneration,
   formatMeMoney,
   meCheckoutErrorKey,
+  meGatewayCharge,
   meOrderGenerationSlotKey,
   buildMePaymentReturnContext,
   mePaymentPhase,
@@ -111,6 +112,7 @@ export default function MePurchaseScreen(props: {
   const amountDue = section === 'subscribe'
     ? mePeriodPrice(selectedPlan, period)
     : (typeof selectedPackage?.priceCny === 'number' ? selectedPackage.priceCny : null);
+  const gatewayCharge = amountDue == null ? null : meGatewayCharge(gateway, amountDue);
   const days = mePeriodDays(selectedPlan, period);
   const isUpgrade = Boolean(
     subscribed
@@ -165,6 +167,7 @@ export default function MePurchaseScreen(props: {
         api: getMobileElectron().mePoints,
         section: recovery.section,
         orderId: recovery.orderId,
+        fallbackCurrency: recovery.gateway === 'paypal' ? 'USD' : 'CNY',
       }).then((next) => {
         if (cancelled) return;
         if (!next) {
@@ -215,7 +218,8 @@ export default function MePurchaseScreen(props: {
         api: getMobileElectron().mePoints,
         section,
         orderId: checkout.orderId,
-        fallbackAmount: amountDue ?? 0,
+        fallbackAmount: checkout.payAmount ?? gatewayCharge?.amount ?? 0,
+        fallbackCurrency: checkout.payCurrency || gatewayCharge?.currency || (gateway === 'paypal' ? 'USD' : 'CNY'),
       });
       if (!next) {
         if (showError) setSubmitError(t('mobile.me.purchase.checkFailed'));
@@ -238,7 +242,7 @@ export default function MePurchaseScreen(props: {
     } finally {
       if (showError) setChecking(false);
     }
-  }, [checkout, section, amountDue, finishCredited]);
+  }, [checkout, section, gatewayCharge, gateway, finishCredited]);
 
   const checkOrderRef = useRef(checkOrder);
   checkOrderRef.current = checkOrder;
@@ -510,7 +514,11 @@ export default function MePurchaseScreen(props: {
         {formVisible && !needSubscriptionGate && props.canPurchase ? (
           <section className="twin-panel twin-panel-padded me-checkout-summary" data-testid="me-checkout-summary">
             <span>{t('mobile.me.purchase.amountDueLabel')}</span>
-            <strong>{amountDue == null ? '—' : t('mobile.me.purchase.amountDue', { price: amountDue })}</strong>
+            <strong>
+              {gatewayCharge == null
+                ? '—'
+                : t('mobile.me.purchase.amountDue', { price: formatMeMoney(gatewayCharge.amount, gatewayCharge.currency) })}
+            </strong>
           </section>
         ) : null}
 
