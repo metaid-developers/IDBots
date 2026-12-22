@@ -143,6 +143,7 @@ function makeHub(script, { compactResult = { ok: true, compacted: true, shadowed
       compact: async () => {
         calls.compact += 1
         if (typeof onCompact === 'function') onCompact()
+        if (compactResult === 'hang') return await new Promise(() => {})
         if (compactResult instanceof Error) throw compactResult
         return compactResult
       },
@@ -264,6 +265,30 @@ test('aborting while compaction runs stops the resume loop without issuing anoth
   assert.deepEqual(calls, { turn: 2, compact: 1 }, 'no third turn is issued after abort during compaction')
   assert.equal(events.error.length, 0)
   const aborted = store.messages.find((m) => m.sessionId === sessionId && m.type === 'system' && m.metadata?.turnAborted === true)
+  assert.ok(aborted, 'settles through the normal abort path')
+})
+
+test('a hung compaction times out and the resume ladder continues', async () => {
+  const prev = process.env.IDBOTS_GATEWAY_TIMEOUT_COMPACT_MS
+  process.env.IDBOTS_GATEWAY_TIMEOUT_COMPACT_MS = '25'
+  try {
+    const { calls, events, log } = await driveTurn([GATEWAY_408, GATEWAY_408, DONE], { compactResult: 'hang' })
+    assert.deepEqual(calls, { turn: 3, compact: 1 }, 'timeout must not block the replay')
+    assert.equal(events.complete, 1, 'the turn completes after the timed-out compaction')
+    assert.match(log, /history compaction timed out; replaying without it/)
+  } finally {
+    if (prev === undefined) delete process.env.IDBOTS_GATEWAY_TIMEOUT_COMPACT_MS
+    else process.env.IDBOTS_GATEWAY_TIMEOUT_COMPACT_MS = prev
+  }
+})
+
+test('aborting a hung compaction settles promptly without another turn', async () => {
+  const race = await Promise.race([
+    driveTurn([GATEWAY_408, GATEWAY_408, DONE], { compactResult: 'hang', abortDuringCompact: true }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('abort did not release the hung compaction')), 2000)),
+  ])
+  assert.deepEqual(race.calls, { turn: 2, compact: 1 }, 'no third turn after aborted hung compaction')
+  const aborted = race.store.messages.find((m) => m.sessionId === race.sessionId && m.type === 'system' && m.metadata?.turnAborted === true)
   assert.ok(aborted, 'settles through the normal abort path')
 })
 
