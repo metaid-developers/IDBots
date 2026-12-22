@@ -289,6 +289,9 @@ function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationT
     '  </permission_scope>',
     '  <handoff_contract>',
     'Return a concise structured handoff with summary, deliverables, verification evidence, and blockers. Do not claim an external action succeeded without evidence.',
+    task.longtermTaskId
+      ? `For task_get, longterm_task_get and task_context_read, use <longterm_task_id> as taskId (e.g. task_get(${JSON.stringify({ taskId: task.longtermTaskId })})). <task_id> identifies only the orchestration.`
+      : null,
     task.longtermSubtaskId
       ? 'When calling task_subtask_* or longterm_subtask_* tools (such as task_subtask_submit or task_subtask_progress), ALWAYS pass <longterm_subtask_id> as subtaskId — never <step_id> (which is the orchestration step ID).'
       : null,
