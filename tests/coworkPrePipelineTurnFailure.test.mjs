@@ -1,9 +1,22 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
 
 const require = Module.createRequire(import.meta.url);
 
@@ -103,7 +116,7 @@ function createHarness(cwd) {
 // 'running' forever ("本机 Bot 正在后台处理") with a leaked activeSessions
 // entry, and the daemon deferred to the dead turn on every sweep.
 test('pre-pipeline turn failure settles the session instead of stranding it on running', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-prepipeline-'));
+  const base = makeTempDir('cowork-prepipeline-');
   const { store, runner } = createHarness(base);
   // Exact incident window: a prologue await throws before runClaudeCode runs.
   runner.buildTwinLocalRosterPrompt = async () => {
@@ -124,7 +137,7 @@ test('pre-pipeline turn failure settles the session instead of stranding it on r
 });
 
 test('kernel-body failure takes the same settle path (startSession catch)', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-prepipeline-kernel-'));
+  const base = makeTempDir('cowork-prepipeline-kernel-');
   const { store, runner } = createHarness(base);
   runner.buildTwinLocalRosterPrompt = async () => '';
   runner.runLocalKernel = async () => {
@@ -144,7 +157,7 @@ test('kernel-body failure takes the same settle path (startSession catch)', asyn
 // Shutdown aborts keep their soft contract: rethrown untouched, no error
 // status, no persisted Error bubble (2026-09-12 mass-banner incident).
 test('DSH shutdown abort still rethrows soft without settling to error', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-prepipeline-shutdown-'));
+  const base = makeTempDir('cowork-prepipeline-shutdown-');
   const { store, runner } = createHarness(base);
   runner.buildTwinLocalRosterPrompt = async () => '';
   runner.runLocalKernel = async () => {

@@ -19,7 +19,7 @@
  * `npx tsx --test tests/qqGroupCandidates.test.ts`.
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -51,9 +51,18 @@ const APP_ID = '102000001';
 const PENDING_GROUP = 'D5C5A8FEDB9C07ED3962FC31238BE4EE';
 const ALLOWED_GROUP = 'AAAABBBBCCCCDDDDEEEEFFFF00001111';
 
-/** Unique temp dir per test; intentionally never deleted (task policy: no deletions). */
+const pendingDirs: string[] = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+/** Unique temp dir per test, cleaned up automatically in afterEach. */
 function makeTempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `idbots-qq-cand-${prefix}-`));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `idbots-qq-cand-${prefix}-`));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 function inbound(overrides: Partial<QQInboundLike> = {}): QQInboundLike {

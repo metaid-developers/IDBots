@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,9 +37,24 @@ const mainSource = fs.readFileSync(new URL('../src/main/main.ts', import.meta.ur
  * passed as IDBOTS_ELECTRON_DIST).
  */
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
+function trackTempDir(dir, sqliteStore = null) {
+  pendingCleanups.push(() => {
+    if (sqliteStore) {
+      try { sqliteStore.close(); } catch { /* already closed */ }
+    }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
+}
+
 async function openStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-longterm-livestage-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempDir(dir, sqliteStore);
   const store = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   return { store, dir };
 }
@@ -342,6 +357,8 @@ test('the real Live Stage service reads the new task state from the ledger alone
 
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'livestage-stage-cwd-'));
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'livestage-stage-root-'));
+  trackTempDir(cwd);
+  trackTempDir(stageRoot);
   const session = {
     cwd,
     sessionType: 'browser',

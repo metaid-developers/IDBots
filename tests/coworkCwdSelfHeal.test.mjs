@@ -1,9 +1,22 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
 
 const require = Module.createRequire(import.meta.url);
 
@@ -84,7 +97,7 @@ function createHarness(cwd) {
 }
 
 test('missing session working directory is recreated and the turn continues', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-cwd-selfheal-'));
+  const base = makeTempDir('cowork-cwd-selfheal-');
   // Multiple missing parents: recursive recreation must fill the whole chain.
   const missingCwd = path.join(base, 'project', 'bots', '1', '2026-08-19');
   const { store, runner, kernelCalls } = createHarness(missingCwd);
@@ -101,7 +114,7 @@ test('missing session working directory is recreated and the turn continues', as
 });
 
 test('recreation failure (file on the path) still strands the session with an error', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-cwd-blocked-'));
+  const base = makeTempDir('cowork-cwd-blocked-');
   const blocker = path.join(base, 'blocker');
   fs.writeFileSync(blocker, 'not a directory');
   const blockedCwd = path.join(blocker, 'child');
@@ -117,7 +130,7 @@ test('recreation failure (file on the path) still strands the session with an er
 });
 
 test('existing working directory is used as-is without any notice', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-cwd-existing-'));
+  const base = makeTempDir('cowork-cwd-existing-');
   const { store, runner, kernelCalls } = createHarness(base);
 
   await runner.runClaudeCode(makeActiveSession('s-selfheal'), 'hello', base, 'system');

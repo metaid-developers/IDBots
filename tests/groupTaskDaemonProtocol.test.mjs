@@ -7,7 +7,7 @@
  * additionally keeps the loop deps so a SECOND daemon loop can be created over
  * the SAME kv/store to exercise the driver mutex.
  */
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,7 +45,18 @@ const GROUP_ID = 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff00000000i0';
 const BOSS_GMID = 'gmid-boss';
 const UPSTREAM_PINID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai0';
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-daemon-protocol-'));
+const createdTempDirs = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-daemon-protocol-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 const insertWallet = (db, id) => {
   db.run(
@@ -194,7 +205,10 @@ const createHarness = async (overrides = {}) => {
     loop, chatCalls, sends, routingCalls, skillTurnCalls, logs, ownerReports, sourceReviewReports, state, createTask,
     /** A SECOND daemon loop over the SAME stores/kv (multi-instance mutex). */
     makeSecondLoop: () => drainLoop(createGroupTaskDaemonLoop(loopDeps)),
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 

@@ -20,7 +20,7 @@
 //      rows created at/after start (the live instance's own claims) are
 //      never touched.
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,6 +37,12 @@ const {
 const { isExperimentalAutomationAllowed } = await import('../dist-electron/main/services/coworkAutomationPreference.js');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 // Fixed local "now": 2026-10-22 09:00, hour default 08:00 → fire time passed.
 const NOW_9AM = new Date(2026, 9, 22, 9, 0, 0).getTime();
 const DATE_LABEL = '2026-10-22';
@@ -116,7 +122,11 @@ const setup = (input = {}) => {
     performChat: async () => { throw new Error('performChat must not be called without a brain'); },
     emitCoworkStreamMessage: (sessionId, message) => emitted.push({ sessionId, message }),
     getLocale: () => 'zh',
-    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'daily-report-test-')),
+    reportDir: (() => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-report-test-'));
+      pendingDirs.push(dir);
+      return dir;
+    })(),
     resolveSessionCwd: (base, metabotId) => `/tmp/ws/bots/${metabotId}`,
     now: () => new Date(input.nowMs ?? NOW_9AM),
     serviceStartedAtMs: input.serviceStartedAtMs ?? (input.nowMs ?? NOW_9AM),

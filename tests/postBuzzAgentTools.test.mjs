@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 
 const require = Module.createRequire(import.meta.url);
 const { buildPostBuzzAgentTools, formatBuzzResult } = require('../dist-electron/main/libs/postBuzzAgentTools.js');
@@ -14,8 +14,21 @@ const METABOT_ID = 42;
 
 const SAMPLE_PIN_RESULT = { txids: ['tx-buzz-1'], pinId: 'tx-buzz-1i0', totalCost: 1234 };
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
+
 function makeFixtureFile(name = 'note.txt', contents = 'hello') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-buzz-test-'));
+  const dir = makeTempDir('post-buzz-test-');
   const filePath = path.join(dir, name);
   fs.writeFileSync(filePath, contents);
   return filePath;
@@ -60,7 +73,7 @@ function makeHarness(overrides = {}) {
 test('attachments outside the workspace are blocked when the owner declines', async () => {
   const secret = makeFixtureFile('id_rsa', 'secret');
   const { calls, byName } = makeHarness({
-    workspaceDir: fs.mkdtempSync(path.join(os.tmpdir(), 'buzz-workspace-')),
+    workspaceDir: makeTempDir('buzz-workspace-'),
     confirmExternalUpload: async () => false,
   });
   const result = await byName.post_buzz.handler({ content: 'hello', attachments: [secret] });

@@ -1,3 +1,4 @@
+import { afterEach } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,11 @@ const { PreferenceStore } = require('../../../dist-electron/main/services/prefer
 const { PreferenceService } = require('../../../dist-electron/main/services/preference/service.js');
 const { buildPreferenceAgentTools } = require('../../../dist-electron/main/libs/preferenceAgentTools.js');
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 /**
  * The session bot is MetaBot 7 (globalMetaId H2); the local human user is H1;
  * any other MetaBot id has no identity. `tasks` maps MetaTask root pinIds to
@@ -18,6 +24,10 @@ const { buildPreferenceAgentTools } = require('../../../dist-electron/main/libs/
 export async function toolHarness({ nowSec = ROUND_AT + 1000, events = [], tasks = {}, sessionMetabotId = 7 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-preference-tools-'));
   const sqlite = await SqliteStore.create(dir);
+  pendingCleanups.push(() => {
+    try { sqlite.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   const store = new PreferenceStore(sqlite.getDatabase(), sqlite.getSaveFunction());
   const state = { nowSec, chainEvents: [...events], writes: [], metataskRefreshes: 0 };
   let serial = 7000;

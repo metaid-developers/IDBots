@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,18 @@ const {
   collectGuestDeliverableFiles,
 } = require('../dist-electron/main/services/openTeamGuestDeliverables.js');
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-openteam-deliverables-'));
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-openteam-deliverables-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 const NOW = 1_800_000_000_000;
 

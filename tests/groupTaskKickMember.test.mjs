@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,7 +47,22 @@ const GROUP_ID = 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff00000000i0';
 const REMOTE_GMID = 'idq1remotemember0000000000000000000000000000001';
 const CHAT_PUBKEY_REMOTE = '02' + 'cd'.repeat(32);
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-task-kick-'));
+const createdTempDirs = [];
+const openedStores = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-task-kick-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const store of openedStores) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 const insertWallet = (db, id) => {
   db.run(
@@ -75,6 +90,7 @@ const insertMetabot = (db, { id, walletId, name, type = 'worker', globalmetaid =
 const openStores = async () => {
   const tempDir = makeTempDir();
   const store = await SqliteStore.create(tempDir);
+  openedStores.push(store);
   const groupTaskStore = new GroupTaskStore(store.getDatabase(), store.getSaveFunction());
   return { store, groupTaskStore, db: store.getDatabase() };
 };
@@ -233,7 +249,8 @@ const createHarness = async (overrides = {}) => {
     cleanup: () => {
       setGroupTaskServiceOrchestrationBridgeGetter(null);
       resetGroupTaskServiceTransport();
-      store.close();
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     },
   };
 };

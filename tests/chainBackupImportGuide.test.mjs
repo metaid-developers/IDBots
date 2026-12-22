@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,9 +14,18 @@ const USER_MNEMONIC = 'legal winner thank year wave sausage worth useful legal w
 const USER_GID = 'idqtestuserglobalmetaid0000000000000001';
 const MANIFEST_PATH = '/protocols/metabot-backup/manifest';
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 async function makeUserStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-import-guide-'));
   const sqliteStore = await SqliteStore.create(dir);
+  pendingCleanups.push(() => {
+    try { sqliteStore.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   const store = new UserIdentityStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   store.insert({
     mnemonic: USER_MNEMONIC,

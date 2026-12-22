@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,7 +40,22 @@ const GROUP_ID = 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff00000000i0';
 const GUEST_GMID = 'gmid-guest';
 const OTHER_GMID = 'gmid-other';
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-openteam-guest-daemon-'));
+const createdTempDirs = [];
+const openedStores = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-openteam-guest-daemon-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const store of openedStores.splice(0)) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of createdTempDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Pure gating
@@ -150,6 +165,7 @@ const insertGroupMessage = (db, { pinId, groupId = GROUP_ID, senderMetaId, sende
 const createHarness = async (overrides = {}) => {
   const tempDir = makeTempDir();
   const store = await SqliteStore.create(tempDir);
+  openedStores.push(store);
   const db = store.getDatabase();
   const metabotStore = new MetabotStore(db, store.getSaveFunction());
   const membershipStore = new OpenTeamMembershipStore(db, store.getSaveFunction());

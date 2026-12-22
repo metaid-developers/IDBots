@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 
 const require = Module.createRequire(import.meta.url);
 const { buildOmniCasterAgentTools, formatCastResult } = require('../dist-electron/main/libs/omniCasterAgentTools.js');
@@ -13,8 +13,16 @@ const METABOT_ID = 42;
 
 const SAMPLE_PIN_RESULT = { txids: ['tx-cast-1'], pinId: 'tx-cast-1i0', totalCost: 777 };
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeFixtureFile(name, contents) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-cast-test-'));
+  pendingDirs.push(dir);
   const filePath = path.join(dir, name);
   fs.writeFileSync(filePath, contents);
   return filePath;

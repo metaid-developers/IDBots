@@ -19,7 +19,8 @@ const { evaluateConversationMemoryQuality } = require('../dist-electron/main/lib
 const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-memory-turn-extract-'));
 
 async function createHarness() {
-  const store = await SqliteStore.create(makeTempDir());
+  const tempDir = makeTempDir();
+  const store = await SqliteStore.create(tempDir);
   const db = store.getDatabase();
   // user_memories.metabot_id has a foreign key into metabots (wallet required).
   db.run(
@@ -43,7 +44,8 @@ async function createHarness() {
     sessionId: session.id,
     cleanup: () => {
       setTurnMemoryExtractionRunner(null);
-      store.close();
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     },
   };
 }

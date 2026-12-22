@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -127,9 +127,24 @@ function accountPayload(overrides = {}) {
   };
 }
 
+const pendingCleanups = [];
+afterEach(async () => {
+  for (const cleanup of pendingCleanups.splice(0)) {
+    await cleanup();
+  }
+});
+
+function trackTempStore(store, dir) {
+  pendingCleanups.push(async () => {
+    try { store.close(); } catch { /* already closed */ }
+    try { await fs.rm(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
+}
+
 async function makeServiceFixture(options = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'idbots-traffic-test-'));
   const store = await SqliteStore.create(dir);
+  trackTempStore(store, dir);
   if (options.trafficMode) {
     store.set('traffic.mode', options.trafficMode);
   }
@@ -1217,6 +1232,7 @@ test('traffic service HTTP honors the kv apiBase when no explicit baseUrl is inj
   ]);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'idbots-traffic-apibase-'));
   const store = await SqliteStore.create(dir);
+  trackTempStore(store, dir);
   store.set('traffic.apiBase', kvHost);
   resetTrafficAccountServiceForTests();
   initTrafficAccountService({

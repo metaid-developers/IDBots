@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,9 +17,22 @@ const { buildLongTermTaskAgentTools } = require('../dist-electron/main/libs/long
  * relay. Runs against compiled output (pnpm run compile:electron first).
  */
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
+function trackTempStore(sqliteStore, dir) {
+  pendingCleanups.push(() => {
+    try { sqliteStore.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
+}
+
 async function openWorld(language = 'en') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-anchor-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const store = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const captured = new Map();
   const toolFactory = (name, description, schema, handler) => {
@@ -174,6 +187,7 @@ test('longterm_subtask_skip tool: plan verdict with reason; last-open skip keeps
 async function openWorldWithAvatar() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-avatar-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const db = sqliteStore.getDatabase();
   const definitionSessionId = 'sess_definition_1';
   const now = Date.now();
@@ -527,6 +541,7 @@ test('longterm_task_create echoes the plan page URI; a missing artifact gets an 
 test('longterm_task_create defaults definitionSessionId to the mounted session (2026-11-08 fork incident)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-lt-defsession-'));
   const sqliteStore = await SqliteStore.create(dir);
+  trackTempStore(sqliteStore, dir);
   const store = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   const captured = new Map();
   const toolFactory = (name, description, schema, handler) => {

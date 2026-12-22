@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,7 +7,18 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-sqlite-native-'));
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-sqlite-native-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 const insertWallet = (db, id) => {
   db.run(

@@ -15,7 +15,7 @@
  * Run: npm run test:im-gateway
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,8 +29,17 @@ const CONVERSATION_ID = 'wx-owner-42';
 const SENDER_ID = 'wx-owner-42';
 const SENDER_NAME = 'Owner';
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeWorkspace() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-im-out-of-turn-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-im-out-of-turn-'));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 function makeMockCoworkStore(workingDirectory) {

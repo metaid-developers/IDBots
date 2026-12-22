@@ -3,13 +3,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import Module from 'node:module';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(import.meta.url);
 const projectRoot = path.resolve(import.meta.dirname, '..');
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 /**
  * Agent-Game bot channel (owner directive 2026-09-24):
@@ -227,6 +234,7 @@ function buildHost({
   failFirst = 0,
 } = {}) {
   const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-game-seatjoin-'));
+  pendingDirs.push(artifactDir);
   fs.writeFileSync(path.join(artifactDir, 'adapter.js'), SEAT_FIXTURE_ADAPTER_SOURCE);
   fs.writeFileSync(path.join(artifactDir, 'package.json'), JSON.stringify({ type: 'module' }));
   const adapterHash = `sha256:${crypto.createHash('sha256').update(SEAT_FIXTURE_ADAPTER_SOURCE).digest('hex')}`;
@@ -460,9 +468,11 @@ test('action writes are signed as the session agent bot (mover pays), not the ow
 /* ------------------------------------------------------------------ */
 
 test('rpc agent-game/session: validation, local-bot gate, and dispatch', { timeout: 45_000 }, async () => {
+  const rpcUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-game-rpc-userdata-'));
+  pendingDirs.push(rpcUserDataDir);
   const electronStubRpc = {
     app: {
-      getPath: () => os.tmpdir(),
+      getPath: () => rpcUserDataDir,
       getAppPath: () => process.cwd(),
     },
     BrowserWindow: { getAllWindows: () => [] },

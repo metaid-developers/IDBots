@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -82,8 +82,10 @@ async function startUploadRpcStub() {
 
 test('publish_zip uses an extension-bearing metafile URI for uploaded wiki bundles', async () => {
   const rpc = await startUploadRpcStub();
+  let tempRoot = null;
   try {
-    const rootDir = path.join(await mkdtemp(path.join(os.tmpdir(), 'idbots-wiki-metafile-')), 'kb');
+    tempRoot = await mkdtemp(path.join(os.tmpdir(), 'idbots-wiki-metafile-'));
+    const rootDir = path.join(tempRoot, 'kb');
     const zipPath = path.join(rootDir, 'manifests/wiki.zip');
     await mkdir(path.dirname(zipPath), { recursive: true });
     await writeFile(zipPath, 'zip bytes\n', 'utf8');
@@ -113,5 +115,8 @@ test('publish_zip uses an extension-bearing metafile URI for uploaded wiki bundl
     assert.equal(rpc.received[0].network, 'mvc');
   } finally {
     await rpc.close();
+    if (tempRoot) {
+      try { await rm(tempRoot, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    }
   }
 });

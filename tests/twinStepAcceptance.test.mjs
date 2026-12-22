@@ -13,7 +13,7 @@
 //
 // Requires: pnpm --config.verify-deps-before-run=false run compile:electron
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,8 +32,18 @@ const BOTS = [
 
 const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-twin-step-accept-'));
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 async function openStore() {
-  const sqliteStore = await SqliteStore.create(makeTempDir());
+  const tempDir = makeTempDir();
+  const sqliteStore = await SqliteStore.create(tempDir);
+  pendingCleanups.push(() => {
+    try { sqliteStore.close(); } catch { /* already closed */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   const orchestration = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
   return { sqliteStore, orchestration };
 }

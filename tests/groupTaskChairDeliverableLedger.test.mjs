@@ -159,7 +159,10 @@ const createHarness = async (overrides = {}) => {
 
   return {
     store, db, groupTaskStore, loop, sends, logs, state, createTask,
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,10 +24,19 @@ const { PreferenceStore } = require('../dist-electron/main/services/preference/s
 const { PreferenceService } = require('../dist-electron/main/services/preference/service.js');
 const { createPreferenceIpcHandlers } = require('../dist-electron/main/services/preference/ipc.js');
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 /** The user identity is H1 unless `user` overrides it; MetaBot 7 is H2. */
 async function ipcHarness({ nowSec = COMMIT_CLOSE - 7_200, events = [], user = H1 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-preference-ipc-'));
   const sqlite = await SqliteStore.create(dir);
+  pendingCleanups.push(() => {
+    try { sqlite.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   const store = new PreferenceStore(sqlite.getDatabase(), sqlite.getSaveFunction());
   const state = { nowSec, chainEvents: [...events], writes: [], user };
   let serial = 8000;

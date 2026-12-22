@@ -195,7 +195,8 @@ const createHarness = async ({ withBridge = true } = {}) => {
       setOpenTeamImpressionServiceDepsGetter(null);
       setGroupTaskServiceOrchestrationBridgeGetter(null);
       resetGroupTaskServiceTransport();
-      store.close();
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     },
   };
 };

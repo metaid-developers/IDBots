@@ -46,11 +46,8 @@ function resolveCompiledMetaidRpcEndpointPath() {
   return require.resolve(candidates[0]);
 }
 
-// Pin the bearer token for this process: the RPC server mirrors its token
-// into <userData>/metaid-rpc-token (userData is mocked to os.tmpdir() here)
-// and ADOPTS a leftover mirror from a previous run — which then mismatches
-// this run's freshly generated client token and produces spurious 401s on
-// repeat runs. An env-pinned token always wins and is re-mirrored.
+// Pin the bearer token for this process so the RPC server's mirrored
+// <userData>/metaid-rpc-token matches the test client's Authorization header.
 process.env.IDBOTS_RPC_TOKEN = process.env.IDBOTS_RPC_TOKEN || 'test-rpc-token-group-task-source-session';
 const { getMetaidRpcToken } = require(resolveCompiledMetaidRpcEndpointPath());
 const RPC_TOKEN = getMetaidRpcToken();
@@ -62,7 +59,7 @@ async function startRpcServerForTest() {
   Module._load = function patchedModuleLoad(request, parent, isMain) {
     if (request === 'electron') {
       return {
-        app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: () => os.tmpdir() },
+        app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: () => tempDir },
         BrowserWindow: { getAllWindows: () => [] },
       };
     }
@@ -150,7 +147,8 @@ async function startRpcServerForTest() {
     baseUrl: `http://127.0.0.1:${port}`,
     cleanup: () => {
       server.close();
-      store.close();
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     },
   };
 }

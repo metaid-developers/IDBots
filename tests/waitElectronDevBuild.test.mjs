@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,7 +6,18 @@ import path from 'node:path';
 
 import { getElectronDevBuildStatus } from '../scripts/wait-electron-dev-build.mjs';
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-electron-build-'));
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-electron-build-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 test('electron dev build status waits for the hashed main bundle to parse', () => {
   const distDir = makeTempDir();

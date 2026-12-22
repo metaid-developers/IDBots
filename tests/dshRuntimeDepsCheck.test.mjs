@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,8 +31,16 @@ function writeLock(runtimeDir, deps, { lockTopOverrides = {}, resolvedOverrides 
   );
 }
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeFixture({ deps, installed, lock } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-deps-check-'));
+  pendingDirs.push(root);
   const runtimeDir = path.join(root, 'dsh-runtime');
   fs.mkdirSync(runtimeDir, { recursive: true });
   fs.writeFileSync(

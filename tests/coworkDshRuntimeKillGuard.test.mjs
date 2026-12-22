@@ -23,11 +23,24 @@
 // Requires: pnpm run compile:electron + dsh-runtime/node_modules installed.
 
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import Module from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+const pendingDirs = []
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
+  }
+})
+
+function makeTempRoot(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  pendingDirs.push(dir)
+  return dir
+}
 
 const require = Module.createRequire(import.meta.url)
 const here = import.meta.dirname
@@ -113,13 +126,13 @@ test('a kernel without notifications has no recent activity', {
 
 test('settleDrains retires a drained kernel only after kernel-side silence', {
   skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed',
-}, () => {
+}, async () => {
   const { hub: hubModule } = loadModules()
   const { DshTurnHub } = hubModule
   const logs = []
   const hub = new DshTurnHub({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-killguard-drain-')),
+    sessionRoot: makeTempRoot('idbots-killguard-drain-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     kernelActivityGraceMs: 200,
   })
@@ -148,7 +161,7 @@ test('settleDrains retires a drained kernel only after kernel-side silence', {
     hub.settleDrains('mockgw')
     assert.equal(dead.closeCalls, 1, 'a dead kernel is bookkeeping-closed')
   } finally {
-    void hub.close().catch(() => undefined)
+    await hub.close().catch(() => undefined)
   }
 })
 
@@ -160,7 +173,7 @@ test('reapIdleSlots keeps a slot whose kernel showed recent activity', {
   const logs = []
   const hub = new DshTurnHub({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-killguard-reap-')),
+    sessionRoot: makeTempRoot('idbots-killguard-reap-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     runtimeIdleTtlMs: 100,
     kernelActivityGraceMs: 60_000,
@@ -179,7 +192,7 @@ test('reapIdleSlots keeps a slot whose kernel showed recent activity', {
     assert.equal(hub.slots.has('mockgw'), false, 'silent + idle slot is reaped')
     assert.equal(active.closeCalls, 1)
   } finally {
-    void hub.close().catch(() => undefined)
+    await hub.close().catch(() => undefined)
   }
 })
 
@@ -193,7 +206,7 @@ test('config drift under kernel-side activity takes successor+drain, never an in
   const logs = []
   const hub = new DshTurnHub({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-killguard-flap-')),
+    sessionRoot: makeTempRoot('idbots-killguard-flap-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     kernelActivityGraceMs: 60_000,
   })
@@ -244,7 +257,7 @@ test('config drift on a truly idle kernel restarts in place — explicit and log
   const logs = []
   const hub = new DshTurnHub({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-killguard-idle-')),
+    sessionRoot: makeTempRoot('idbots-killguard-idle-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     kernelActivityGraceMs: 60_000,
   })

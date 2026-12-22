@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -6,6 +6,19 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
 
 const {
   FEATURED_SKILL_ADDRESSES,
@@ -51,7 +64,7 @@ test('extractPinIdFromUri accepts extension-bearing metafile skill archives', ()
 });
 
 test('buildOfficialSkillStatuses prefers the higher remote version for duplicate skill names', () => {
-  const skillsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-skill-sync-'));
+  const skillsRoot = makeTempDir('idbots-skill-sync-');
   const skills = buildOfficialSkillStatuses([
     makeSkillPin({
       name: 'alpha-skill',
@@ -78,7 +91,7 @@ test('buildOfficialSkillStatuses prefers the higher remote version for duplicate
 });
 
 test('buildOfficialSkillStatuses keeps the higher-priority curator record when duplicate versions tie', () => {
-  const skillsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-skill-sync-'));
+  const skillsRoot = makeTempDir('idbots-skill-sync-');
   const skills = buildOfficialSkillStatuses([
     makeSkillPin({
       name: 'beta-skill',

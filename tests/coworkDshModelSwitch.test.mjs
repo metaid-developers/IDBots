@@ -181,5 +181,6 @@ test('live DSH session switches provider/model on the next turn', {
   } finally {
     await hub.close?.().catch(() => undefined)
     await new Promise((resolve) => server.close(resolve))
+    try { fs.rmSync(sessionRoot, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
   }
 })

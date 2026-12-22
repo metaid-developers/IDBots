@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -77,13 +77,22 @@ function writeSkill(root, id, name = id) {
 
 const BOT_ID = 7;
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function createManager(initialStoreValues = {}) {
   // Bundled root: official skills, implicitly visible to every bot.
   const bundledRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-bundled-skills-'));
+  pendingDirs.push(bundledRoot);
   writeSkill(bundledRoot, 'official-core-skill', 'Official Core Skill');
 
   // Writable root: external installs gated by scope/assignment.
   const skillRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-chat-skills-'));
+  pendingDirs.push(skillRoot);
   writeSkill(skillRoot, 'assigned-skill', 'Assigned Skill');
   writeSkill(skillRoot, 'assigned-by-name', 'Friendly Display Skill');
   writeSkill(skillRoot, 'disabled-skill', 'Disabled Skill');

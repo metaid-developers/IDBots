@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,12 +27,18 @@ const {
 
 const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-metabot-manage-'));
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 const openStore = async () => {
   const tempDir = makeTempDir();
   const sqlite = await SqliteStore.create(tempDir);
   const store = new MetabotStore(sqlite.getDatabase(), sqlite.getSaveFunction());
   store.__sqlite = sqlite;
   store.__tempDir = tempDir;
+  pendingCleanups.push(() => closeStore(store));
   return store;
 };
 

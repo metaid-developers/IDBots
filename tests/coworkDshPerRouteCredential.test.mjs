@@ -167,6 +167,7 @@ test('every provider route rides its own credential; A→B→A all succeed', { s
   } finally {
     await hub.close?.().catch(() => undefined)
     await new Promise((resolve) => server.close(resolve))
+    try { fs.rmSync(sessionRoot, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
   }
 })
 

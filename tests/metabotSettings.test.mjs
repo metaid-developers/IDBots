@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,8 +9,17 @@ const require = createRequire(import.meta.url);
 const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const { MetabotStore } = require('../dist-electron/main/metabotStore.js');
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-metabot-settings-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-metabot-settings-test-'));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 async function openStores(tempDir) {

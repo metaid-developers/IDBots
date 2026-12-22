@@ -365,7 +365,8 @@ test('tombstone purge removes a memory\'s revisions along with its sources', asy
 test('turn path: an explicit remember-command stores the supporting sentence as the quote', async () => {
   const { SqliteStore } = loadCompiled('../dist-electron/main/sqliteStore.js');
   const { CoworkStore } = loadCompiled('../dist-electron/main/coworkStore.js');
-  const store = await SqliteStore.create(fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-memory-evidence-turn-')));
+  const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-memory-evidence-turn-'));
+  const store = await SqliteStore.create(evidenceDir);
   try {
     const db = store.getDatabase();
     db.run(
@@ -412,7 +413,8 @@ test('turn path: an explicit remember-command stores the supporting sentence as 
       'the sentence carrying the command is the evidence, not the whole message',
     );
   } finally {
-    store.close();
+    try { store.close(); } catch { /* already closed */ }
+    try { fs.rmSync(evidenceDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
   }
 });
 

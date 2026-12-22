@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after, afterEach } from 'node:test';
 import Module from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +7,20 @@ import path from 'node:path';
 import AdmZip from 'adm-zip';
 
 const require = Module.createRequire(import.meta.url);
+const userDataDirs = [];
+const pendingDirs = [];
+
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+after(() => {
+  for (const dir of userDataDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 function loadCompiledModule(modulePath) {
   const originalLoad = Module._load;
@@ -16,7 +30,11 @@ function loadCompiledModule(modulePath) {
         app: {
           isPackaged: false,
           getAppPath: () => process.cwd(),
-          getPath: () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-publish-test-userdata-')),
+          getPath: () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-publish-test-userdata-'));
+            userDataDirs.push(dir);
+            return dir;
+          },
         },
       };
     }
@@ -36,7 +54,9 @@ const SOURCE_PIN = 'b'.repeat(64) + 'i0';
 const ZIP_PIN = 'c'.repeat(64) + 'i0';
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-publish-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-publish-test-'));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 function writeAppDir(workspace, marker = null) {

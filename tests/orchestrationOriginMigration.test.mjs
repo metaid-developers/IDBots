@@ -82,5 +82,6 @@ test('the origin migration flips unlinked pre-v1.5 cards and spares every linked
   } finally {
     // reopened may already be closed in the idempotency block — closing again is safe here
     try { reopened.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
   }
 });

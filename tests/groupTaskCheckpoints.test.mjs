@@ -192,7 +192,10 @@ const createHarness = async () => {
   return {
     store, db, metabotStore, groupTaskStore, orchestrationStore, coworkStore, loop, deps,
     orchestrationBridge, chatCalls, sends, events, ownerReportCalls, state, createTask,
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 
@@ -212,7 +215,8 @@ test('schema: group_task_checkpoints table and index are created on open', async
     const indexes = (db.exec('PRAGMA index_list(group_task_checkpoints)')[0]?.values || []).map((row) => String(row[1]));
     assert.ok(indexes.includes('idx_group_task_checkpoints_task'), 'idx_group_task_checkpoints_task should exist');
   } finally {
-    store.close();
+    try { store.close(); } catch { /* already closed */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
   }
 });
 

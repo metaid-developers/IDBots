@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
@@ -8,6 +8,19 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { PrivateChatOrderCowork } = require('../dist-electron/main/services/privateChatOrderCowork.js');
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function trackTempDir(prefixPath) {
+  const dir = fs.mkdtempSync(prefixPath);
+  pendingDirs.push(dir);
+  return dir;
+}
 
 class FakeCoworkRunner extends EventEmitter {
   constructor() {
@@ -128,7 +141,7 @@ class FakeMetabotStore {
 }
 
 test('runOrder uploads image output artifacts and returns a metafile delivery summary', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-delivery-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-delivery-'));
   const imagePath = path.join(cwd, 'rocket_launch.png');
   fs.writeFileSync(imagePath, 'png');
 
@@ -212,7 +225,7 @@ test('runOrder uploads image output artifacts and returns a metafile delivery su
 });
 
 test('runOrder uses transmitted acknowledgement and status update chain metadata for local A2A bubbles', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-chain-metadata-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-chain-metadata-'));
   const imagePath = path.join(cwd, 'robot.png');
   fs.writeFileSync(imagePath, 'png');
 
@@ -282,7 +295,7 @@ test('runOrder uses transmitted acknowledgement and status update chain metadata
 });
 
 test('runOrder retries media delivery upload when the first PINID cannot be verified', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-delivery-retry-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-delivery-retry-'));
   const imagePath = path.join(cwd, 'portrait.png');
   fs.writeFileSync(imagePath, 'png');
 
@@ -340,7 +353,7 @@ test('runOrder retries media delivery upload when the first PINID cannot be veri
 });
 
 test('runOrder rejects media delivery after one failed upload retry', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-delivery-failed-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-delivery-failed-'));
   const imagePath = path.join(cwd, 'failed.png');
   fs.writeFileSync(imagePath, 'png');
 
@@ -389,7 +402,7 @@ test('runOrder rejects media delivery after one failed upload retry', async () =
 });
 
 test('runOrder scopes media artifact resolution to the current order metadata', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-delivery-scoped-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-delivery-scoped-'));
   const currentImagePath = path.join(cwd, 'blackhole_spaceship.png');
   const staleImagePath = path.join(cwd, 'rocket_launch.png');
   fs.writeFileSync(currentImagePath, 'current image');
@@ -460,7 +473,7 @@ test('runOrder scopes media artifact resolution to the current order metadata', 
 });
 
 test('runOrder carries active skill ids into execution session creation and runner start options', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-skill-ids-execution-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-skill-ids-execution-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
   const displaySessionId = store.createTestSession(cwd);
@@ -503,7 +516,7 @@ test('runOrder carries active skill ids into execution session creation and runn
 });
 
 test('runOrder carries active skill ids into newly created order sessions', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-skill-ids-order-session-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-skill-ids-order-session-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
 
@@ -545,7 +558,7 @@ test('runOrder carries active skill ids into newly created order sessions', asyn
 });
 
 test('runOrder isolates concurrent same-peer orders into separate execution sessions with one display session', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-concurrent-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-concurrent-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
   const displaySessionId = store.createTestSession(cwd);
@@ -634,7 +647,7 @@ test('runOrder isolates concurrent same-peer orders into separate execution sess
 });
 
 test('runOrder mirrors internal execution messages into the canonical seller display session', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-visible-execution-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-visible-execution-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
   const displaySessionId = store.createTestSession(cwd);
@@ -724,7 +737,7 @@ test('runOrder mirrors internal execution messages into the canonical seller dis
 });
 
 test('runOrder treats completed text orders without a final assistant reply as non-deliverable', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-text-no-final-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-text-no-final-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
   const displaySessionId = store.createTestSession(cwd);
@@ -787,7 +800,7 @@ test('runOrder treats completed text orders without a final assistant reply as n
 });
 
 test('runOrder continues media execution once when the first turn ends before generating an artifact', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-media-continuation-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-media-continuation-'));
   const imagePath = path.join(cwd, 'metabot_avatar.png');
   const runner = new FakeCoworkRunner();
   runner.deferredStartCount = 1;
@@ -877,7 +890,7 @@ test('runOrder continues media execution once when the first turn ends before ge
 });
 
 test('runOrder does not continue media execution when the assistant reports an explicit generation failure', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-media-explicit-failure-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-media-explicit-failure-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
   const displaySessionId = store.createTestSession(cwd);
@@ -924,7 +937,7 @@ test('runOrder does not continue media execution when the assistant reports an e
 });
 
 test('runOrder uploads an existing media artifact when the execution timeout fires before completion', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-timeout-delivery-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-timeout-delivery-'));
   const imagePath = path.join(cwd, 'blackhole_spaceship.png');
   fs.writeFileSync(imagePath, 'png');
 
@@ -979,7 +992,7 @@ test('runOrder uploads an existing media artifact when the execution timeout fir
 });
 
 test('runOrder uploads a generated media artifact from cwd when timeout fires without an explicit path', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-timeout-generated-delivery-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-timeout-generated-delivery-'));
   const imagePath = path.join(cwd, 'nebula_gate.png');
 
   const runner = new FakeCoworkRunner();
@@ -1036,7 +1049,7 @@ test('runOrder uploads a generated media artifact from cwd when timeout fires wi
 });
 
 test('runOrder keeps timeout media delivery when rating invite generation fails', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-timeout-rating-failure-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-timeout-rating-failure-'));
   const imagePath = path.join(cwd, 'blackhole_spaceship.png');
   fs.writeFileSync(imagePath, 'png');
 
@@ -1094,7 +1107,7 @@ test('runOrder keeps timeout media delivery when rating invite generation fails'
 });
 
 test('runOrder keeps timeout fallback for non-media other artifacts', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-timeout-other-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-timeout-other-'));
   const archivePath = path.join(cwd, 'bundle.zip');
   fs.writeFileSync(archivePath, 'zip');
 
@@ -1147,7 +1160,7 @@ test('runOrder keeps timeout fallback for non-media other artifacts', async () =
 });
 
 test('runOrder rejects metaweb_private orders that are missing a canonical peer display session', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-order-missing-display-'));
+  const cwd = trackTempDir(path.join(os.tmpdir(), 'idbots-order-missing-display-'));
   const runner = new FakeCoworkRunner();
   const store = new FakeCoworkStore(cwd);
   const handler = new PrivateChatOrderCowork({

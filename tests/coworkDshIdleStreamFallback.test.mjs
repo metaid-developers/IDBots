@@ -20,10 +20,17 @@
 // Requires: npm run compile:electron.
 
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import Module from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
+
+const pendingDirs = []
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
+  }
+})
 
 const require = Module.createRequire(import.meta.url)
 const here = import.meta.dirname
@@ -54,9 +61,11 @@ function buildHub(DshTurnHub) {
   const idleMessages = []
   const idleUpdates = []
   const idleFinalizes = []
+  const sessionRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'idbots-idle-stream-'))
+  pendingDirs.push(sessionRoot)
   const hub = new DshTurnHub({
     runtimeDir: path.resolve(here, '..', 'dsh-runtime'),
-    sessionRoot: fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'idbots-idle-stream-')),
+    sessionRoot,
     log: () => undefined,
     onIdleSessionMessage: (coworkId, message) => {
       const id = `row-${idleMessages.length + 1}`
