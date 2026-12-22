@@ -98,45 +98,112 @@ test('production startup uses declarative config, safe lifecycle, Android versio
   }
 });
 
-test('approved amber splash preserves the robot aspect ratio on Android, iOS, and PWA', () => {
+function readWebpDimensions(buf) {
+  assert.equal(buf.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(buf.toString('ascii', 8, 12), 'WEBP');
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    return {
+      width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+      height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
+    };
+  }
+  if (chunk === 'VP8 ') {
+    return {
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  if (chunk === 'VP8L') {
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+    };
+  }
+  throw new Error(`Unsupported WebP chunk: ${chunk}`);
+}
+
+function readJpegDimensions(buf) {
+  assert.equal(buf[0], 0xff);
+  assert.equal(buf[1], 0xd8);
+  let offset = 2;
+  while (offset + 4 < buf.length) {
+    if (buf[offset] !== 0xff) break;
+    while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+    const marker = buf[offset];
+    offset += 1;
+    if (marker === 0xd9 || marker === 0xda) break;
+    const len = buf.readUInt16BE(offset);
+    if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+      return { height: buf.readUInt16BE(offset + 3), width: buf.readUInt16BE(offset + 5) };
+    }
+    offset += len;
+  }
+  throw new Error('Could not parse JPEG dimensions');
+}
+
+test('approved warm-orange 3D splash preserves the robot aspect ratio on Android, iOS, and PWA', () => {
+  const generator = read('../scripts/generate-splash-assets.mjs');
+  assert.match(generator, /Resampling\.LANCZOS/);
+  assert.doesNotMatch(generator, /flags=neighbor/);
+
+  const launchColors = read('../android/app/src/main/res/values/launch_colors.xml');
+  assert.match(launchColors, /<color name="idbots_launch">#F46A22<\/color>/);
+  const styles = read('../android/app/src/main/res/values/styles.xml');
+  assert.match(styles, /<item name="windowSplashScreenBackground">@color\/idbots_launch<\/item>/);
   const androidSplash = read('../android/app/src/main/res/drawable/splash.xml');
   assert.match(androidSplash, /@drawable\/splash_art/);
   assert.match(androidSplash, /android:gravity="center"/);
   assert.match(androidSplash, /@color\/idbots_launch/);
+
+  const defaultArt = readWebpDimensions(readFileSync(new URL('../android/app/src/main/res/drawable/splash_art.webp', import.meta.url)));
+  assert.deepEqual(defaultArt, { width: 754, height: 844 });
+  assert.throws(() => readFileSync(new URL('../android/app/src/main/res/drawable/splash_art.png', import.meta.url)), /ENOENT/);
+
   for (const [density, scale] of [['mdpi', 1], ['hdpi', 1.5], ['xhdpi', 2], ['xxhdpi', 3], ['xxxhdpi', 4]]) {
+    const portPath = `../android/app/src/main/res/drawable-port-${density}/splash_art.webp`;
+    const portDims = readWebpDimensions(readFileSync(new URL(portPath, import.meta.url)));
+    assert.deepEqual(portDims, { width: Math.round(754 * scale), height: Math.round(844 * scale) }, portPath);
+
+    const landPath = `../android/app/src/main/res/drawable-land-${density}/splash_art.webp`;
+    const landDims = readWebpDimensions(readFileSync(new URL(landPath, import.meta.url)));
+    assert.deepEqual(landDims, { width: Math.round(844 * scale), height: Math.round(390 * scale) }, landPath);
+
     for (const orientation of ['port', 'land']) {
-      const path = `../android/app/src/main/res/drawable-${orientation}-${density}/splash_art.png`;
-      const png = readFileSync(new URL(path, import.meta.url));
-      assert.equal(png.readUInt32BE(16), 390 * scale, path);
-      assert.equal(png.readUInt32BE(20), 844 * scale, path);
+      const legacyPng = `../android/app/src/main/res/drawable-${orientation}-${density}/splash_art.png`;
+      assert.throws(() => readFileSync(new URL(legacyPng, import.meta.url)), /ENOENT/, legacyPng);
     }
   }
+
   const storyboard = read('../ios/App/App/Base.lproj/LaunchScreen.storyboard');
   assert.match(storyboard, /contentMode="scaleAspectFit"/);
   assert.doesNotMatch(storyboard, /scaleAspectFill/);
-  assert.match(storyboard, /image="LaunchRobot"/);
-  assert.match(storyboard, /image="LaunchTile"/);
+  assert.match(storyboard, /image="LaunchSplash"/);
+  assert.match(storyboard, /text="IDBots"/);
   assert.doesNotMatch(storyboard, /userDefinedRuntimeAttributes/);
-  for (const size of [264, 528, 792]) {
-    const png = readFileSync(new URL(`../ios/App/App/Assets.xcassets/LaunchRobot.imageset/launch-robot-${size}.png`, import.meta.url));
-    assert.equal(png.readUInt32BE(16), size);
-    assert.equal(png.readUInt32BE(20), size);
+  for (const [label, scale] of [['1x', 1], ['2x', 2], ['3x', 3]]) {
+    const path = `../ios/App/App/Assets.xcassets/LaunchSplash.imageset/launch-splash-${label}.jpg`;
+    const dims = readJpegDimensions(readFileSync(new URL(path, import.meta.url)));
+    assert.deepEqual(dims, { width: 754 * scale, height: 844 * scale }, path);
   }
-  for (const size of [296, 592, 888]) {
-    const png = readFileSync(new URL(`../ios/App/App/Assets.xcassets/LaunchTile.imageset/launch-tile-${size}.png`, import.meta.url));
-    assert.equal(png.readUInt32BE(16), size);
-    assert.equal(png.readUInt32BE(20), size);
+  for (const legacy of ['LaunchRobot.imageset/Contents.json', 'LaunchTile.imageset/Contents.json']) {
+    assert.throws(() => readFileSync(new URL(`../ios/App/App/Assets.xcassets/${legacy}`, import.meta.url)), /ENOENT/, legacy);
   }
+
   const pwa = read('../../src/mobile/app/index.html');
   assert.match(pwa, /id="idbots-launch-splash"/);
+  assert.match(pwa, /launch-splash\.webp/);
   assert.match(pwa, /object-fit: contain/);
-  assert.match(pwa, /#FEB338/);
+  assert.match(pwa, /#F46A22/);
+  const pwaArt = readWebpDimensions(readFileSync(new URL('../../src/mobile/app/public/launch-splash.webp', import.meta.url)));
+  assert.deepEqual(pwaArt, { width: 1131, height: 1266 });
   const bootstrap = read('../../src/mobile/app/bootstrap.tsx');
   assert.match(bootstrap, /finally \{/);
   assert.match(bootstrap, /getElementById\('idbots-launch-splash'\)\?\.remove\(\)/);
   const manifest = JSON.parse(read('../../src/mobile/app/public/manifest.webmanifest'));
-  assert.equal(manifest.background_color, '#FEB338');
-  assert.equal(manifest.theme_color, '#FEB338');
+  assert.equal(manifest.background_color, '#F46A22');
+  assert.equal(manifest.theme_color, '#F46A22');
 });
 
 test('launcher icons use the full original artwork without adaptive cropping or added margins', () => {

@@ -263,7 +263,7 @@ function mobileDevEntriesPlugin() {
           // these resolve from the app bundle's public/ source dir.
           req.url = '/src/mobile/app/public/manifest.webmanifest';
         } else {
-          const icon = url.match(/^\/(?:app\/)?(icon-192\.png|icon-512\.png|apple-touch-icon\.png)$/);
+          const icon = url.match(/^\/(?:app\/)?(icon-192\.png|icon-512\.png|apple-touch-icon\.png|launch-splash\.webp)$/);
           const builtinAvatar = url.match(/^\/(?:app\/)?builtin-avatars\/([A-Za-z0-9._-]+\.png)$/);
           if (icon) {
             req.url = `/src/mobile/app/public/${icon[1]}`;
