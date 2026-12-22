@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,22 @@ const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const { MetabotStore } = require('../dist-electron/main/metabotStore.js');
 const { ensureStandingPageSchema } = require('../dist-electron/main/standingPageStore.js');
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-delete-metabot-fk-'));
+const pendingStores = [];
+const pendingDirs = [];
+afterEach(() => {
+  for (const store of pendingStores.splice(0)) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-delete-metabot-fk-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 const insertWallet = (db, id) => {
   db.run(
@@ -154,6 +169,7 @@ const insertStandingPageRevision = (db, { id, pageId }) => {
 
 const openStores = async (tempDir) => {
   const store = await SqliteStore.create(tempDir);
+  pendingStores.push(store);
   const metabotStore = new MetabotStore(store.getDatabase(), store.getSaveFunction());
   return { store, metabotStore, db: store.getDatabase() };
 };

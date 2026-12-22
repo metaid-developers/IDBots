@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,9 +34,18 @@ const BOT2_WALLET = await createMetaBotWallet({ mnemonic: USER_MNEMONIC, path: "
 const BOT_GID = BOT_WALLET.globalmetaid;
 const BOT2_GID = BOT2_WALLET.globalmetaid;
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 async function openStore(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const sqliteStore = await SqliteStore.create(dir);
+  pendingCleanups.push(() => {
+    try { sqliteStore.close(); } catch { /* already closed */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   const db = sqliteStore.getDatabase();
   const save = sqliteStore.getSaveFunction();
   new MetaIDKnowledgeStore(db, save);

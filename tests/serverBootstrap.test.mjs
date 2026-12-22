@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -37,11 +37,27 @@ const {
 
 const VERSION = { version: '0.0.0-test', commit: 'testcommit', contractVersion: '1.0.0' };
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-server-bootstrap-'));
+const pendingStores = [];
+const pendingDirs = [];
+afterEach(() => {
+  for (const store of pendingStores.splice(0)) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-server-bootstrap-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 /** Real SQLite through the production code path. */
 async function openBootstrapStore(tempDir) {
   const sqliteStore = await SqliteStore.create(tempDir);
+  pendingStores.push(sqliteStore);
   return {
     sqliteStore,
     bootstrapStore: new ServerBootstrapStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction()),

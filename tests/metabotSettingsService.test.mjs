@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,12 +34,26 @@ const {
   DAILY_REPORT_HOUR_KEY,
 } = require('../dist-electron/main/services/dailyReportSettings.js');
 
+const pendingStores = [];
+const pendingDirs = [];
+afterEach(() => {
+  for (const store of pendingStores.splice(0)) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-metabot-settings-service-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-metabot-settings-service-test-'));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 async function openStores(tempDir) {
   const store = await SqliteStore.create(tempDir);
+  pendingStores.push(store);
   const metabotStore = new MetabotStore(store.getDatabase(), store.getSaveFunction());
   return { store, metabotStore, db: store.getDatabase() };
 }

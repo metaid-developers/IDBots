@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,12 +17,22 @@ const {
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const SIGNED_PAYLOAD = JSON.stringify({ version: 1, owner: 'idq1owner', ownerPublicKey: '02aa', signedMessage: 'metabot-owner-binding:idq1bot', signature: 'c2ln', algorithm: 'ecdsa-secp256k1-bitcoin-message' });
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-owner-sync-'));
 
 const makeMetabot = async () => {
   const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
   const { MetabotStore } = require('../dist-electron/main/metabotStore.js');
-  const store = await SqliteStore.create(makeTempDir());
+  const tempDir = makeTempDir();
+  const store = await SqliteStore.create(tempDir);
+  pendingCleanups.push(() => {
+    try { store.close(); } catch { /* already closed */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   const metabotStore = new MetabotStore(store.getDatabase(), () => store.save());
   const wallet = metabotStore.insertMetabotWallet({ mnemonic: TEST_MNEMONIC, path: "m/44'/10001'/0'/0/0" });
   const metabot = metabotStore.createMetabot({

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,7 +12,22 @@ const { MetabotStore } = require('../dist-electron/main/metabotStore.js');
 
 const TWIN_BACKFILL_MIGRATION_KEY = 'metabot_twin_backfill_migrated';
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-twin-type-'));
+const pendingStores = [];
+const pendingDirs = [];
+afterEach(() => {
+  for (const store of pendingStores.splice(0)) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-twin-type-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 const insertWallet = (db, id) => {
   db.run(
@@ -81,6 +96,7 @@ const createMetabotInput = (walletId, overrides = {}) => ({
 
 const openStores = async (tempDir) => {
   const store = await SqliteStore.create(tempDir);
+  pendingStores.push(store);
   const metabotStore = new MetabotStore(store.getDatabase(), store.getSaveFunction());
   return { store, metabotStore, db: store.getDatabase() };
 };

@@ -6,7 +6,7 @@
  * the one-click re-sync. Runs against the compiled electron output like the
  * other metabot manage tests.
  */
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,9 +29,18 @@ const {
 
 const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-chain-sync-'));
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 const openStore = async () => {
   const tempDir = makeTempDir();
   const sqlite = await SqliteStore.create(tempDir);
+  pendingCleanups.push(() => {
+    try { sqlite.close(); } catch { /* already closed */ }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  });
   return new MetabotStore(sqlite.getDatabase(), sqlite.getSaveFunction());
 };
 

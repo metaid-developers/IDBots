@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,12 +28,18 @@ const AVATAR_DATA_URL = `data:image/png;base64,${Buffer.from('fake-png').toStrin
 
 const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-user-identity-svc-'));
 
+const pendingCleanups = [];
+afterEach(() => {
+  for (const cleanup of pendingCleanups.splice(0)) cleanup();
+});
+
 const makeStores = async () => {
   const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
   const { UserIdentityStore } = require('../dist-electron/main/userIdentityStore.js');
   const tempDir = makeTempDir();
   const store = await SqliteStore.create(tempDir);
   const userStore = new UserIdentityStore(store.getDatabase(), () => store.save());
+  pendingCleanups.push(() => disposeStores({ store, tempDir }));
   return { store, userStore, tempDir };
 };
 
