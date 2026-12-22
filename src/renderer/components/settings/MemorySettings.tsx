@@ -2,7 +2,7 @@ import ThemedSelect from '../ui/ThemedSelect';
 import MiniMonthCalendar from '../ui/MiniMonthCalendar';
 import Tooltip from '../ui/Tooltip';
 import { InformationCircleIcon } from '@heroicons/react/24/outline';
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { coworkService } from '../../services/cowork';
 import { i18nService } from '../../services/i18n';
 import { useSelector } from 'react-redux';
@@ -78,6 +78,62 @@ type DreamDiaryRun = {
   completedAt: number | null;
   nextRetryAt: number | null;
 };
+
+type DreamControl = {
+  requestedDate?: string;
+  dreaming?: boolean;
+  saving?: boolean;
+  notice?: string | null;
+};
+
+// Subscribe before reading the initial snapshot. A delayed snapshot must
+// never resurrect a Bot whose dream already finished.
+export function watchDreamStatus(
+  api: Pick<Window['electron']['dream'], 'getStatus' | 'onStatusChanged'>,
+  update: (id: number, patch: DreamControl) => void,
+) {
+  let live = true;
+  const changed = new Set<number>();
+  const stop = api?.onStatusChanged?.(({ metabotId, dreaming }) => {
+    if (!live) return;
+    changed.add(metabotId);
+    update(metabotId, { dreaming });
+  });
+  void api?.getStatus?.().then(result => {
+    if (!live || !result?.success) return;
+    for (const id of result.dreamingBotIds ?? []) {
+      if (!changed.has(id)) update(id, { dreaming: true });
+    }
+  }).catch(error => console.warn('Failed to load dream status:', error));
+  return () => { live = false; stop?.(); };
+}
+
+// Commit the diary, run telemetry and capability drafts as one snapshot.
+// Switching Bots or refreshing a finished run invalidates the entire request.
+export function loadDreamDiary(
+  api: Pick<Window['electron']['dream'], 'listDailySummaries' | 'listRuns' | 'listCapabilityDrafts'>,
+  metabotId: number,
+  publish: (summaries: DreamDiarySummary[], runs: DreamDiaryRun[], drafts: CapabilityDraftItem[]) => void,
+) {
+  let live = true;
+  void Promise.all([
+    api?.listDailySummaries({ metabotId, limit: 60 }),
+    api?.listRuns({ metabotId, limit: 60 }),
+    api?.listCapabilityDrafts({ metabotId, limit: 200 }),
+  ]).then(([diary, history, capabilities]) => {
+    if (!live) return;
+    publish(
+      diary?.success && Array.isArray(diary.summaries) ? diary.summaries : [],
+      history?.success && Array.isArray(history.runs) ? history.runs : [],
+      capabilities?.success && Array.isArray(capabilities.drafts) ? capabilities.drafts : [],
+    );
+  }).catch(error => {
+    if (!live) return;
+    console.error('Failed to load dream diary:', error);
+    publish([], [], []);
+  });
+  return () => { live = false; };
+}
 
 type GuardLevel = 'strict' | 'standard' | 'relaxed';
 
@@ -214,9 +270,15 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const now = new Date();
     return formatLocalDateInput(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
   });
-  const [dreamRunning, setDreamRunning] = useState(false);
-  const [dreamNotice, setDreamNotice] = useState<string | null>(null);
-  const [practiceSaving, setPracticeSaving] = useState(false);
+  const [dreamControls, setDreamControls] = useState<Record<number, DreamControl>>({});
+  const patchDream = useCallback((id: number, patch: DreamControl) => {
+    setDreamControls(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  }, []);
+  useEffect(() => watchDreamStatus(window.electron?.dream, patchDream), [patchDream]);
+  const dream = metabotId == null ? undefined : dreamControls[metabotId];
+  const dreamRunning = !!(dream?.dreaming || dream?.requestedDate);
+  const dreamNotice = dream?.notice;
+  const activeBot = useRef(metabotId);
 
   // --- Memory entry editor modal ---
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -567,65 +629,50 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     }
   };
 
-  const loadDream = useCallback(async () => {
-    if (metabotId == null) {
-      setDreamSummaries([]);
-      setDreamRuns([]);
-      setCapabilityDrafts([]);
-      return;
-    }
-    setDreamLoading(true);
-    try {
-      const [summariesResult, runsResult, draftsResult] = await Promise.all([
-        window.electron?.dream?.listDailySummaries({ metabotId, limit: 60 }),
-        window.electron?.dream?.listRuns({ metabotId, limit: 60 }),
-        window.electron?.dream?.listCapabilityDrafts({ metabotId, limit: 200 }),
-      ]);
-      setDreamSummaries(
-        (summariesResult?.success && Array.isArray(summariesResult.summaries) ? summariesResult.summaries : []) as DreamDiarySummary[],
-      );
-      setDreamRuns(
-        (runsResult?.success && Array.isArray(runsResult.runs) ? runsResult.runs : []) as DreamDiaryRun[],
-      );
-      setCapabilityDrafts(
-        (draftsResult?.success && Array.isArray(draftsResult.drafts) ? draftsResult.drafts : []) as CapabilityDraftItem[],
-      );
-    } catch (loadError) {
-      console.error('Failed to load dream diary:', loadError);
-      setDreamSummaries([]);
-      setDreamRuns([]);
-      setCapabilityDrafts([]);
-    } finally {
-      setDreamLoading(false);
-    }
+  useLayoutEffect(() => {
+    activeBot.current = metabotId;
+    setPolicy(null);
+    setDreamSummaries([]);
+    setDreamRuns([]);
+    setCapabilityDrafts([]);
+    setDreamExpandedId(null);
+    setDreamBrowseDate('');
+    setDreamCalOpen(null);
+    setDreamShowAll(false);
   }, [metabotId]);
 
+  // An old run may finish while a different diary is selected. Only this
+  // effect reads the diary, and only its latest request can update the pane.
   useEffect(() => {
-    if (activeSection !== 'dream') return;
-    void loadDream();
-  }, [activeSection, loadDream]);
+    if (metabotId == null || activeSection !== 'dream') return;
+    setDreamLoading(true);
+    return loadDreamDiary(window.electron?.dream, metabotId, (summaries, runs, drafts) => {
+      if (metabotId !== activeBot.current) return;
+      setDreamSummaries(summaries);
+      setDreamRuns(runs);
+      setCapabilityDrafts(drafts);
+      setDreamLoading(false);
+    });
+  }, [activeSection, metabotId, dreamRunning]);
 
   const handleForceDream = async (dateOverride?: string) => {
     const targetDate = dateOverride ?? dreamRunDate;
-    if (metabotId == null || !targetDate || dreamRunning) return;
-    setDreamRunning(true);
-    setDreamNotice(null);
+    if (metabotId == null || !targetDate || dreamRunning || dream?.saving) return;
+    patchDream(metabotId, { requestedDate: targetDate, notice: null });
     try {
       const result = await window.electron?.dream?.runNow({ metabotId, date: targetDate });
       if (!result?.success) {
         throw new Error(result?.error || i18nService.t('dreamDiaryForceFailed'));
       }
       if (result.run?.status === 'failed' || result.run?.status === 'terminal-failed') {
-        setDreamNotice(`${i18nService.t('dreamDiaryForceFailed')}: ${result.run.error || i18nService.t('dreamDiaryForceFailed')}`);
-      } else {
-        setDreamNotice(i18nService.t('dreamDiaryForceCompleted'));
+        throw new Error(result.run.error || i18nService.t('dreamDiaryForceFailed'));
       }
-      await loadDream();
+      patchDream(metabotId, { notice: i18nService.t('dreamDiaryForceCompleted') });
     } catch (runError) {
       console.error('Failed to force dream:', runError);
-      setDreamNotice(`${i18nService.t('dreamDiaryForceFailed')}: ${runError instanceof Error ? runError.message : String(runError)}`);
+      patchDream(metabotId, { notice: `${i18nService.t('dreamDiaryForceFailed')}: ${runError instanceof Error ? runError.message : String(runError)}` });
     } finally {
-      setDreamRunning(false);
+      patchDream(metabotId, { requestedDate: undefined });
     }
   };
 
@@ -649,6 +696,7 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, []);
 
   const loadPolicy = useCallback(async () => {
+    if (metabotId !== activeBot.current) return;
     if (metabotId == null) {
       setPolicy(null);
       return;
@@ -657,6 +705,7 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     setPolicyNotice(null);
     try {
       const nextPolicy = await coworkService.getMemoryPolicy({ metabotId });
+      if (metabotId !== activeBot.current) return;
       if (!nextPolicy) {
         setPolicy(null);
         return;
@@ -665,9 +714,9 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       applyPolicyToDraft(nextPolicy);
     } catch (loadError) {
       console.error('Failed to load memory policy:', loadError);
-      setPolicy(null);
+      if (metabotId === activeBot.current) setPolicy(null);
     } finally {
-      setPolicyLoading(false);
+      if (metabotId === activeBot.current) setPolicyLoading(false);
     }
   }, [metabotId, applyPolicyToDraft]);
 
@@ -739,6 +788,7 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           memoryUserMemoriesMaxItems: normalizedMaxItems,
         });
         if (!saved) throw new Error(i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
+        if (metabotId !== activeBot.current) return;
         setPolicy(saved);
         applyPolicyToDraft(saved);
       } else {
@@ -830,6 +880,7 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     setHygieneSaving(true);
     try {
       const saved = await coworkService.setMemoryPolicy({ metabotId, hygieneEnabled: next });
+      if (metabotId !== activeBot.current) return;
       if (!saved) throw new Error(i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
       setPolicy(saved);
       setHygieneNotice(i18nService.t(next ? 'memoryHygieneBotEnabled' : 'memoryHygieneBotDisabled'));
@@ -840,57 +891,22 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     }
   };
 
-  // Per-bot dream participation: same per-bot policy row as hygiene, surfaced
-  // in the Dream diary section where the owner looks for dream controls.
-  const handleToggleBotDream = async (next: boolean) => {
-    if (metabotId == null) return;
-    setDreamRunning(true);
-    setDreamNotice(null);
+  const saveDreamOption = async (
+    field: 'dreamEnabled' | 'practiceTasksEnabled' | 'practiceAutoApproveReadOnly',
+    next: boolean,
+    notice: string,
+  ) => {
+    if (metabotId == null || dream?.saving) return;
+    patchDream(metabotId, { saving: true, notice: null });
     try {
-      const saved = await coworkService.setMemoryPolicy({ metabotId, dreamEnabled: next });
+      const saved = await coworkService.setMemoryPolicy({ metabotId, [field]: next });
       if (!saved) throw new Error(i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
-      setPolicy(saved);
-      setDreamNotice(i18nService.t(next ? 'memoryDreamBotEnabled' : 'memoryDreamBotDisabled'));
-    } catch (toggleError) {
-      setError(toggleError instanceof Error ? toggleError.message : i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
+      if (metabotId === activeBot.current) setPolicy(saved);
+      patchDream(metabotId, { notice: i18nService.t(notice) });
+    } catch (error) {
+      patchDream(metabotId, { notice: error instanceof Error ? error.message : i18nService.t('coworkMemoryMetabotPolicySaveFailed') });
     } finally {
-      setDreamRunning(false);
-    }
-  };
-
-  // Self-curriculum practice tasks (design 2026-10-10 §3.4): same per-bot
-  // policy row, surfaced next to the dream toggle — practice is a dream
-  // pipeline product. The auto-approve subordinate toggle only matters while
-  // the feature is on.
-  const handleToggleBotPracticeTasks = async (next: boolean) => {
-    if (metabotId == null) return;
-    setPracticeSaving(true);
-    setDreamNotice(null);
-    try {
-      const saved = await coworkService.setMemoryPolicy({ metabotId, practiceTasksEnabled: next });
-      if (!saved) throw new Error(i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
-      setPolicy(saved);
-      setDreamNotice(i18nService.t(next ? 'memoryPracticeBotEnabled' : 'memoryPracticeBotDisabled'));
-    } catch (toggleError) {
-      setError(toggleError instanceof Error ? toggleError.message : i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
-    } finally {
-      setPracticeSaving(false);
-    }
-  };
-
-  const handleToggleBotPracticeAutoApprove = async (next: boolean) => {
-    if (metabotId == null) return;
-    setPracticeSaving(true);
-    setDreamNotice(null);
-    try {
-      const saved = await coworkService.setMemoryPolicy({ metabotId, practiceAutoApproveReadOnly: next });
-      if (!saved) throw new Error(i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
-      setPolicy(saved);
-      setDreamNotice(i18nService.t(next ? 'memoryPracticeAutoApproveEnabled' : 'memoryPracticeAutoApproveDisabled'));
-    } catch (toggleError) {
-      setError(toggleError instanceof Error ? toggleError.message : i18nService.t('coworkMemoryMetabotPolicySaveFailed'));
-    } finally {
-      setPracticeSaving(false);
+      patchDream(metabotId, { saving: false });
     }
   };
 
@@ -1102,10 +1118,10 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, [policyNotice]);
 
   useEffect(() => {
-    if (dreamNotice == null) return;
-    const timer = setTimeout(() => setDreamNotice(null), 4000);
+    if (metabotId == null || dreamNotice == null) return;
+    const timer = setTimeout(() => patchDream(metabotId, { notice: null }), 4000);
     return () => clearTimeout(timer);
-  }, [dreamNotice]);
+  }, [dreamNotice, metabotId, patchDream]);
 
   // ============================================================
   // Render helpers
@@ -1461,22 +1477,22 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         label={i18nService.t('memoryDreamBotToggle')}
         hint={i18nService.t('memoryDreamBotToggleHint')}
         checked={policy?.dreamEnabled ?? true}
-        onChange={(value) => { void handleToggleBotDream(value); }}
-        disabled={metabotId == null || dreamRunning}
+        onChange={v => void saveDreamOption('dreamEnabled', v, v ? 'memoryDreamBotEnabled' : 'memoryDreamBotDisabled')}
+        disabled={metabotId == null || policyLoading || dream?.saving || dreamRunning}
       />
       <ToggleRow
         label={i18nService.t('memoryPracticeBotToggle')}
         hint={i18nService.t('memoryPracticeBotToggleHint')}
         checked={policy?.practiceTasksEnabled ?? false}
-        onChange={(value) => { void handleToggleBotPracticeTasks(value); }}
-        disabled={metabotId == null || practiceSaving}
+        onChange={v => void saveDreamOption('practiceTasksEnabled', v, v ? 'memoryPracticeBotEnabled' : 'memoryPracticeBotDisabled')}
+        disabled={metabotId == null || policyLoading || dream?.saving}
       />
       <ToggleRow
         label={i18nService.t('memoryPracticeAutoApproveToggle')}
         hint={i18nService.t('memoryPracticeAutoApproveToggleHint')}
         checked={policy?.practiceAutoApproveReadOnly ?? true}
-        onChange={(value) => { void handleToggleBotPracticeAutoApprove(value); }}
-        disabled={metabotId == null || practiceSaving || !(policy?.practiceTasksEnabled ?? false)}
+        onChange={v => void saveDreamOption('practiceAutoApproveReadOnly', v, v ? 'memoryPracticeAutoApproveEnabled' : 'memoryPracticeAutoApproveDisabled')}
+        disabled={metabotId == null || policyLoading || dream?.saving || !(policy?.practiceTasksEnabled ?? false)}
       />
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
@@ -1490,7 +1506,7 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               disabled={dreamRunning || metabotId == null}
               className="inline-flex h-[26px] items-center whitespace-nowrap rounded-[var(--shape-radius-sm)] border px-2 text-xs tabular-nums dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface dark:text-claude-darkText text-claude-text transition-colors hover:border-claude-accent/60 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {dreamRunDate}
+              {dream?.requestedDate ?? dreamRunDate}
             </button>
             {dreamCalOpen === 'force' && dreamCalPos && (
               <div
@@ -1512,11 +1528,11 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             type="button"
             onClick={() => { void handleForceDream(); }}
             title={i18nService.t('dreamDiaryForceHint')}
-            disabled={dreamRunning || metabotId == null || !dreamRunDate}
+            disabled={dreamRunning || dream?.saving || metabotId == null || !dreamRunDate}
             className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs dark:border-claude-darkBorder border-claude-border dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:cursor-not-allowed disabled:opacity-50"
           >
             <ArrowPathIcon className={`h-3.5 w-3.5 ${dreamRunning ? 'animate-spin' : ''}`} />
-            <span>{dreamRunning ? i18nService.t('dreamDiaryForceRunning') : i18nService.t('dreamDiaryForceDream')}</span>
+            <span>{i18nService.t(dream?.dreaming ? 'dreamDiaryForceRunning' : dream?.requestedDate ? 'metawebStudyStatusPending' : 'dreamDiaryForceDream')}</span>
           </button>
         </div>
       </div>
@@ -1618,7 +1634,7 @@ const MemorySettings: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                         type="button"
                         onClick={() => { setDreamRunDate(run.dreamDate); void handleForceDream(run.dreamDate); }}
                         title={i18nService.t('dreamDiaryForceHint')}
-                        disabled={dreamRunning}
+                        disabled={dreamRunning || dream?.saving}
                         className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs dark:border-claude-darkBorder border-claude-border dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <ArrowPathIcon className={`h-3.5 w-3.5 ${dreamRunning ? 'animate-spin' : ''}`} />

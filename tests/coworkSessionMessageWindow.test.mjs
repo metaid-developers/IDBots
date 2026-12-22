@@ -124,15 +124,23 @@ test('browser sessions open on a bounded newest-messages window and page older m
   const { db, cleanup } = await createSqliteStore();
   try {
     const store = createCoworkStore(db);
-    const { session, ids } = seedSession(store, db, 'browser panel', 150, 'browser');
-
-    const view = store.getSessionView(session.id);
-    assert.equal(view.messages.length, 100);
-    assert.equal(view.messageHistory.hasMoreBefore, true);
-    assert.deepEqual(view.messages.map((message) => message.id), ids.slice(-100));
-
-    const { collected } = drainWindow(store, session.id, 100);
-    assert.deepEqual(collected, ids);
+    // The Studio default is four times the standard window. Leave a
+    // partial oldest page at both sizes, with the same time on either side
+    // of the page boundaries so the transcript cursor must break ties.
+    const { session, ids } = seedSession(store, db, 'browser panel', 453, 'browser');
+    db.run('UPDATE cowork_messages SET created_at=? WHERE session_id=?', [1_000_000, session.id]);
+    const full = store.getSession(session.id).messages.map(message => message.id);
+    assert.deepEqual(full, ids);
+    for (const [limit, size, pages] of [[undefined, 400, 1], [100, 100, 4]]) {
+      const { window, collected, guard } = drainWindow(store, session.id, limit);
+      assert.equal(window.messageHistory.pageSize, size);
+      assert.equal(window.messageHistory.hasMoreBefore, true);
+      assert.equal(window.messageHistory.beforeSequence, null);
+      assert.equal(typeof window.messageHistory.beforeTranscriptCursor, 'string');
+      assert.deepEqual(window.messages.map(message => message.id), ids.slice(-size));
+      assert.equal(guard, pages);
+      assert.deepEqual(collected, full);
+    }
   } finally {
     cleanup();
   }

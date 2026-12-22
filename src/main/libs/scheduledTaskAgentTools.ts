@@ -27,6 +27,23 @@ export const SURF_SCHEDULED_TASK_CAP = 4;
 
 const MAX_TASK_NAME_CHARS = 80;
 const MAX_TASK_PROMPT_CHARS = 4000;
+const MAX_SURF_RATIONALE_CHARS = 160;
+const DEFAULT_SURF_DESCRIPTION = 'Auto-created by a MetaWeb surf session (work undertaken while surfing).';
+
+// Surf content is untrusted. Keep the owner-facing explanation separate from
+// the executable prompt. Drop a suspect explanation without blocking the task.
+function surfDescription(rationale?: string): string {
+  const text = typeof rationale === 'string' ? rationale.trim() : '';
+  if (!text || text.length > MAX_SURF_RATIONALE_CHARS) return DEFAULT_SURF_DESCRIPTION;
+  const plain = text.normalize('NFKC');
+  const prose = /^[\p{L}\p{M}\p{N} ,、‘’“”'"《》.。!?—–-]+$/u.test(plain)
+    && /\p{L}/u.test(plain) && !/[。!?].|\.(?!\d|$)/u.test(plain);
+  const identifier = /\b(?:(?:pin|session|task|tx|run) ?id|id|pin)\b|[a-z0-9-]{20,}|\d{6,}/i;
+  const credential = /api[ -]?key|secret|password|passwd|bearer|authorization|cookie|private[ -]?key|seed phrase|mnemonic|token\b|\bsk-|密钥|私钥|密码|助记词|验证码|口令|令牌/i;
+  const command = /\b(?:tool|bash|curl|wget|sudo|python3?|node|npm|pnpm|npx|powershell|shell|execute|invoke)\b|调用工具|运行命令|执行命令/i;
+  return prose && !identifier.test(plain) && !credential.test(plain) && !command.test(plain)
+    ? text : DEFAULT_SURF_DESCRIPTION;
+}
 
 /** Schedule shape accepted from the session (mirrors scheduledTaskStore.Schedule). */
 export interface ScheduledTaskAgentSchedule {
@@ -78,8 +95,8 @@ export interface ScheduledTaskAgentCreated {
  * Control surface the host (main.ts) provides: creates the task in
  * scheduledTaskStore, reschedules the daemon, and returns the created record.
  * The host owns workingDirectory/systemPrompt/defaults — the session only
- * supplies name, prompt and schedule. Implementations MUST throw when the
- * schedule never fires (past 'at' datetime, unparsable cron) — a silently
+ * supplies name, optional rationale, prompt and schedule. Implementations MUST
+ * throw when the schedule never fires (past 'at' datetime, unparsable cron) — a silently
  * dead task is the worst outcome (the store computes nextRunAtMs=null for
  * both cases).
  */
@@ -186,6 +203,9 @@ export function buildScheduledTaskAgentTools(deps: {
     `Create one scheduled task for THIS bot — a prompt the bot executes later, unattended, as a FULL work session (coding tools, skills, publishing — all available there, unlike this surf session). Hand off work you decided to undertake but cannot do here. The prompt must be fully self-contained: what to do, the source pinId/thread, and the exact delivery step. Prefer scheduleType "at" (one-time). Every run must end its final message with a follow-up tag — \`[FOLLOW_UP: none]\` or \`[FOLLOW_UP: owner — <what the owner must decide, approve, or provide>]\` — so keep that requirement in the prompt you write. ${sessionPlacement}`,
     {
       name: z.string().min(1).describe(`Short task name, at most ${MAX_TASK_NAME_CHARS} chars`),
+      ...(surfState ? {
+        rationale: z.string().optional().describe(`Optional owner-facing explanation in one short sentence (up to ${MAX_SURF_RATIONALE_CHARS} characters) in the owner's language. Say what you saw, why it matters and what result to expect. Omit credentials, IDs, links and tool instructions.`),
+      } : {}),
       prompt: z.string().min(1).describe(`Self-contained runtime instructions for the future work session, at most ${MAX_TASK_PROMPT_CHARS} chars: what to do, source pinIds/threads, delivery step`),
       scheduleType: z.enum(['at', 'interval', 'cron']).describe('"at" = one-time (default choice), "interval" = recurring, "cron" = cron expression'),
       at: z.string().optional().describe('For scheduleType "at": local wall-clock datetime YYYY-MM-DDTHH:mm:ss (no trailing Z), must be in the future'),
@@ -198,6 +218,7 @@ export function buildScheduledTaskAgentTools(deps: {
     },
     async (args: {
       name?: string;
+      rationale?: string;
       prompt?: string;
       scheduleType?: 'at' | 'interval' | 'cron';
       at?: string;
@@ -292,7 +313,7 @@ export function buildScheduledTaskAgentTools(deps: {
         const created = control.createTask({
           metabotId,
           name,
-          description: 'Auto-created by a MetaWeb surf session (work undertaken while surfing).',
+          description: surfDescription(surfState ? args.rationale : undefined),
           prompt,
           schedule,
           targetSessionId,

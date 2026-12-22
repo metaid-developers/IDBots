@@ -40,6 +40,14 @@ const PASS_HEADERS = [
   'last-modified',
   'x-content-type-options',
   'content-security-policy',
+  // Gateway /files and /pages answers carry `Access-Control-Allow-Origin: *`
+  // so a sandboxed, opaque-origin document (the in-app Browser's MetaApp
+  // iframe) can fetch its own assets — e.g. data/videos.json. Dropping the
+  // header here makes that fetch fail CORS while the same URL works when
+  // opened directly (same-origin) or on the web preview host.
+  'access-control-allow-origin',
+  'access-control-expose-headers',
+  'vary',
 ];
 
 const STATIC_APP_CONTENT_TYPES: Record<string, string> = {

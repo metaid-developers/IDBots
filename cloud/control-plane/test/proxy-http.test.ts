@@ -25,12 +25,17 @@ describe('proxy HTTP routes (REQ-B-14, REQ-B-15)', () => {
     assert.equal(raw.status, 200);
     assert.match(String(raw.headers.get('content-type')), /text\/plain/);
     assert.equal(String(raw.headers.get('cache-control')), 'no-store');
+    // The gateway's CORS header must survive the proxy: a sandboxed (opaque
+    // origin) MetaApp iframe fetches its data through /files and the browser
+    // rejects the response without Access-Control-Allow-Origin.
+    assert.equal(String(raw.headers.get('access-control-allow-origin')), '*');
     assert.equal(await raw.text(), expected);
 
     const ranged = await fetch(`${t.cpBase}/files/report.txt`, {
       headers: { Cookie: t.cookie, Range: 'bytes=0-3' },
     });
     assert.equal(ranged.status, 206);
+    assert.equal(ranged.headers.get('access-control-allow-origin'), '*');
     assert.equal(await ranged.text(), expected.slice(0, 4));
     assert.match(String(ranged.headers.get('content-range')), /bytes 0-3\/\d+/);
   });

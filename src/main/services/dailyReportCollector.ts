@@ -291,6 +291,8 @@ export interface DailyReportFacts {
     scheduledRuns: DailyReportScheduledRun[];
     groupTaskTransitions: DailyReportGroupTaskTransition[];
     longTermEvents: DailyReportLongTermEvent[];
+    /** Distinct tasks marked complete in this window and still done at collection time. */
+    completedTasks?: { count: number; latestTitle: string };
     longTermProgress: DailyReportLongTermProgress[];
     twinDelegateOrchestrationsInWindow: number;
     /** T-B: host-collected overdue facts (forced report section). */
@@ -895,6 +897,7 @@ export const computeDailyReportHasAnyActivity = (facts: {
     scheduledRuns: readonly unknown[];
     groupTaskTransitions: readonly unknown[];
     longTermEvents: readonly unknown[];
+    completedTasks?: { count: number };
     twinDelegateOrchestrationsInWindow: number;
     overdueItems: readonly unknown[];
   };
@@ -907,6 +910,7 @@ export const computeDailyReportHasAnyActivity = (facts: {
   || facts.machineActivity.scheduledRuns.length > 0
   || facts.machineActivity.groupTaskTransitions.length > 0
   || facts.machineActivity.longTermEvents.length > 0
+  || (facts.machineActivity.completedTasks?.count ?? 0) > 0
   || facts.machineActivity.twinDelegateOrchestrationsInWindow > 0
   // T-B: a day whose only signal is an overdue escalation still ships — the
   // forced section must not be hidden by an otherwise-quiet window.
@@ -1196,6 +1200,25 @@ export const collectDailyReportFacts = (input: {
       detail: capDailyReportText(row.detail, 300),
       createdAt: row.created_at ? String(row.created_at) : null,
     })));
+
+  // The recent event sample above can consist entirely of later progress
+  // updates. Count grouped task IDs across the full window before LIMIT.
+  const completedTasks = safeCollect<DailyReportFacts['machineActivity']['completedTasks']>('completedTasks', undefined, () => {
+    const [row] = db.queryAll<{ task_count: number; latest_title: string }>(`
+      SELECT COUNT(*) OVER () AS task_count, lt.title AS latest_title
+      FROM long_term_events e
+      JOIN long_term_tasks lt ON lt.id = e.task_id
+      WHERE e.kind = 'completed' AND lt.stage = 'done'
+        AND e.created_at >= ? AND e.created_at < ?
+      GROUP BY e.task_id, lt.title
+      ORDER BY MAX(e.created_at) DESC, e.task_id DESC
+      LIMIT 1
+    `, [isoStart, isoEnd]);
+    return row && {
+      count: Number(row.task_count),
+      latestTitle: capDailyReportText(row.latest_title, DAILY_REPORT_LONG_TERM_TITLE_MAX_CHARS),
+    };
+  });
 
   const longTermProgress = safeCollect('longTermProgress', [] as DailyReportLongTermProgress[], () =>
     db.queryAll<Record<string, unknown>>(`
@@ -1701,6 +1724,7 @@ export const collectDailyReportFacts = (input: {
       scheduledRuns,
       groupTaskTransitions,
       longTermEvents,
+      completedTasks,
       longTermProgress,
       twinDelegateOrchestrationsInWindow,
       overdueItems,

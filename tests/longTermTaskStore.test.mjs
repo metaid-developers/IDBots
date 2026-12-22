@@ -180,6 +180,10 @@ test('accepting every sub-project completes the task (done column, completed eve
   assert.equal(after.column, 'done');
   assert.equal(after.progress.percent, 100);
   assert.equal(after.events[0].kind, 'completed');
+  const stale = store.updateTask({ taskId, acceptanceDelegate: !after.acceptanceDelegate, title: 'Late edit' }, 'owner');
+  assert.equal(stale.code, 'VALIDATION');
+  assert.equal(store.getTask(taskId).title, after.title);
+  assert.equal(store.getTask(taskId).acceptanceDelegate, after.acceptanceDelegate);
 });
 
 test('updateSubtask redefines an open sub-project and journals replanned; cycles refused', async () => {
@@ -209,6 +213,7 @@ test('pause/cancel: paused column; cancelled leaves the board but keeps its data
 
   assert.ok(store.cancelTask(taskId, 'owner', 'obsolete').ok);
   assert.ok(store.getTask(taskId), 'row stays readable');
+  assert.equal(store.updateTask({taskId, acceptanceDelegate: !store.getTask(taskId).acceptanceDelegate}, 'owner').code, 'VALIDATION');
   const board = store.listBoard();
   assert.ok(!board.cards.some((card) => card.id === taskId), 'cancelled task is off the board');
 });
