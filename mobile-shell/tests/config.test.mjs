@@ -200,6 +200,9 @@ test('both platforms install the adapter before remote application scripts', () 
   assert.match(iosNavigation, /decisionHandler\(\.cancel\)/);
   assert.match(iosNavigation, /navigationAction\.targetFrame\?\.isMainFrame == false[\s\S]*?decisionHandler\(\.allow\)/);
   assert.ok(iosNavigation.indexOf('navigationAction.targetFrame?.isMainFrame == false') < iosNavigation.indexOf('let topLevel'));
+  const androidNavigation = read('../android/app/src/main/java/com/idbots/world/NativeShellWebViewClient.java');
+  assert.match(androidNavigation, /!request\.isForMainFrame\(\)[\s\S]*?NativeOriginPolicy\.isAllowedSubframe\(candidate\)/);
+  assert.ok(androidNavigation.indexOf('!request.isForMainFrame()') < androidNavigation.indexOf('openExternal(candidate)'));
 });
 
 test('offline UI is small, bilingual, and has no cached online application or service worker', () => {

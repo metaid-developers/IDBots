@@ -26,7 +26,14 @@ public class NativeShellWebViewClient extends BridgeWebViewClient {
         if (NativeOriginPolicy.isTrustedRemote(candidate, BuildConfig.NATIVE_REMOTE_ORIGIN) || NativeOriginPolicy.isBundledOffline(candidate)) {
             return false;
         }
-        if (request.isForMainFrame() && NativeOriginPolicy.isApprovedExternal(candidate)) {
+        // WebView invokes shouldOverrideUrlLoading for iframe navigations too.
+        // The Browser surface and MetaApp previews intentionally live in
+        // srcdoc/data/blob/web subframes; blocking those leaves iframes blank.
+        // Keep exact-origin and external-handoff rules main-frame only.
+        if (!request.isForMainFrame()) {
+            return !NativeOriginPolicy.isAllowedSubframe(candidate);
+        }
+        if (NativeOriginPolicy.isApprovedExternal(candidate)) {
             openExternal(candidate);
         }
         return true;

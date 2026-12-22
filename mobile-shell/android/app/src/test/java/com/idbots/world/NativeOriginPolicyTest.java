@@ -35,4 +35,22 @@ public class NativeOriginPolicyTest {
         assertFalse(NativeOriginPolicy.isApprovedExternal("file:///data/user/0/com.idbots.world/private"));
         assertFalse(NativeOriginPolicy.isApprovedExternal("https://user@example.com/"));
     }
+
+    @Test
+    public void allowsBrowserSubframesWhileBlockingLocalAndIntentSchemes() {
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("about:blank"));
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("about:srcdoc"));
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("about:srcdoc#section-1"));
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("data:text/html,<h1>Hello world</h1>"));
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("blob:https://staging.idbots.world/550e8400-e29b-41d4-a716-446655440000"));
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("blob:null/550e8400-e29b-41d4-a716-446655440000"));
+        assertTrue(NativeOriginPolicy.isAllowedSubframe("https://example.com/embed"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("file:///data/user/0/com.idbots.world/private"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("blob:file:///data/user/0/com.idbots.world/private"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("content://com.android.providers.downloads/1"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("intent://scan/#Intent;end"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("javascript:alert(1)"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("alipays://platformapi/startapp?saId=10000007"));
+        assertFalse(NativeOriginPolicy.isAllowedSubframe("https://user@example.com/"));
+    }
 }
