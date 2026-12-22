@@ -11,6 +11,7 @@ import { extractTurnFailureReason } from '../chatProjection';
 import { useNativeBackHandler } from '../hooks/useNativeBackHandler';
 import { applyMobileBrowserBack, type MobileBrowserShellWindow } from './mobileBrowserBack';
 import { createMobileBrowserHost } from './mobileBrowserHost';
+import { createMobileBrowserRequestQueue } from './mobileBrowserRequestQueue';
 
 export interface MobileBrowserRequest extends BotBrowserOpenUriInput {
   nonce: number;
@@ -37,10 +38,8 @@ export default function MobileBrowserScreen(props: {
   const srcDocRef = useRef<string | null>(null);
   const buildPromiseRef = useRef<Promise<void> | null>(null);
   const readyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const readyRef = useRef(false);
   const mountedRef = useRef(true);
-  const pendingRequestsRef = useRef<MobileBrowserRequest[]>([]);
-  const lastRequestNonceRef = useRef(0);
+  const requestQueueRef = useRef(createMobileBrowserRequestQueue<MobileBrowserRequest>());
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -67,7 +66,7 @@ export default function MobileBrowserScreen(props: {
   const armReadyTimeout = useCallback(() => {
     clearReadyTimeout();
     readyTimeoutRef.current = setTimeout(() => {
-      if (!readyRef.current && mountedRef.current) {
+      if (!requestQueueRef.current.isReady() && mountedRef.current) {
         setError(t('mobile.browser.failed'));
         setErrorReason(extractTurnFailureReason('Browser runtime did not signal readiness within 8 seconds.', null));
       }
@@ -75,6 +74,7 @@ export default function MobileBrowserScreen(props: {
   }, [clearReadyTimeout]);
 
   const postRequest = useCallback((request: MobileBrowserRequest): boolean => {
+    if (!requestQueueRef.current.isReady()) return false;
     return postToIframe({
       type: 'open-uri',
       input: {
@@ -87,14 +87,7 @@ export default function MobileBrowserScreen(props: {
   }, [postToIframe]);
 
   const flushRequests = useCallback(() => {
-    if (!readyRef.current) return;
-    const pending = pendingRequestsRef.current.splice(0);
-    for (const request of pending) {
-      if (!postRequest(request)) {
-        pendingRequestsRef.current.push(request);
-        break;
-      }
-    }
+    requestQueueRef.current.flush(postRequest);
   }, [postRequest]);
 
   const ensureSrcDoc = useCallback((): Promise<void> => {
@@ -110,7 +103,7 @@ export default function MobileBrowserScreen(props: {
           { theme: isDarkTheme() ? 'dark' : 'light' },
         );
         if (!mountedRef.current) return;
-        readyRef.current = false;
+        requestQueueRef.current.setReady(false);
         setReady(false);
         srcDocRef.current = html;
         setSrcDoc(html);
@@ -148,11 +141,9 @@ export default function MobileBrowserScreen(props: {
 
   useEffect(() => {
     const request = props.request;
-    if (!request || request.nonce === lastRequestNonceRef.current) return;
-    lastRequestNonceRef.current = request.nonce;
-    if (!postRequest(request)) {
-      pendingRequestsRef.current.push(request);
-      readyRef.current = false;
+    if (!request) return;
+    const outcome = requestQueueRef.current.submit(request, postRequest);
+    if (!outcome.duplicate && !outcome.dispatched) {
       void ensureSrcDoc().catch(() => undefined);
     }
   }, [ensureSrcDoc, postRequest, props.request]);
@@ -163,7 +154,7 @@ export default function MobileBrowserScreen(props: {
       const data = event.data as BrowserMessage | null;
       if (!data || data.source !== 'idbots-browser-iframe-bridge') return;
       if (data.type === 'browser-ready') {
-        readyRef.current = true;
+        requestQueueRef.current.setReady(true);
         clearReadyTimeout();
         setReady(true);
         setError('');
@@ -173,7 +164,7 @@ export default function MobileBrowserScreen(props: {
         return;
       }
       if (data.type === 'browser-runtime-error') {
-        if (!readyRef.current) {
+        if (!requestQueueRef.current.isReady()) {
           setError(t('mobile.browser.failed'));
           setErrorReason(extractTurnFailureReason(data.message, null));
         }
@@ -208,7 +199,7 @@ export default function MobileBrowserScreen(props: {
   // tab history, then the start page); only at the start page does it fall
   // through to the app root handler that switches to Chat.
   useNativeBackHandler(() => {
-    if (!readyRef.current) return false;
+    if (!requestQueueRef.current.isReady()) return false;
     const shell = iframeRef.current?.contentWindow as unknown as MobileBrowserShellWindow | null;
     if (!shell) return false;
     return applyMobileBrowserBack(shell);
@@ -216,12 +207,12 @@ export default function MobileBrowserScreen(props: {
 
   useEffect(() => {
     const observer = new MutationObserver(() => {
-      if (readyRef.current) postTheme();
+      if (requestQueueRef.current.isReady()) postTheme();
     });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
-      if (readyRef.current) postTheme();
+      if (requestQueueRef.current.isReady()) postTheme();
     };
     media.addEventListener('change', onChange);
     return () => {

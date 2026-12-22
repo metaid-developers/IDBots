@@ -115,7 +115,12 @@ const ipcContract = rawIpcContract as unknown as IpcContractFile;
 export function detectMobileOs(): IdbotsMobileOs {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   if (/android/i.test(ua)) return 'android';
-  if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
+  if (
+    /iphone|ipad|ipod/i.test(ua)
+    || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1)
+  ) {
+    return 'ios';
+  }
   return 'web';
 }
 

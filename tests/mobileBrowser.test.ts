@@ -10,6 +10,7 @@ import {
   resolveMobileBrowserBack,
   type MobileBrowserShellWindow,
 } from '../src/mobile/app/browser/mobileBrowserBack.ts';
+import { createMobileBrowserRequestQueue } from '../src/mobile/app/browser/mobileBrowserRequestQueue.ts';
 import { clearLocalFileUrlCache } from '../src/renderer/services/localFileUrl.ts';
 import {
   buildLegacyWebViewUrlCompatibilityScript,
@@ -289,6 +290,71 @@ test('mobile Browser system Back pops overlays and tab history before leaving to
   assert.equal(readMobileBrowserBackSnapshot({ state: { status: 'loading' } }).hasResource, true);
   assert.equal(readMobileBrowserBackSnapshot({ state: { historyIndex: 1 } }).canGoBack, true);
   assert.equal(readMobileBrowserBackSnapshot({ state: { drawerOpen: true } }).overlayOpen, true);
+
+  // agent-browser-ui toggles [data-browser-reload-popover] hidden directly without a state boolean.
+  const reloadCalls: string[] = [];
+  const shellWithReloadPopover: MobileBrowserShellWindow = {
+    state: { historyIndex: 1, current: { uri: 'metaapp://example' } },
+    document: {
+      querySelector: (selector: string) => (selector === '[data-browser-reload-popover]:not([hidden])' ? {} : null),
+    },
+    closeReloadPopover: () => reloadCalls.push('closeReloadPopover'),
+    goBack: () => reloadCalls.push('goBack'),
+  };
+  assert.equal(readMobileBrowserBackSnapshot(shellWithReloadPopover).overlayOpen, true);
+  assert.equal(applyMobileBrowserBack(shellWithReloadPopover), true);
+  assert.deepEqual(reloadCalls, ['closeReloadPopover']);
+});
+
+test('mobile Browser request queue defers open-uri until browser-ready and preserves unsent order', () => {
+  const queue = createMobileBrowserRequestQueue();
+  const sent: string[] = [];
+
+  // Even when a caller could post to a mounted iframe contentWindow, readiness gates dispatch.
+  const early1 = queue.submit({ nonce: 1, uri: 'metaapp://first' }, (req) => {
+    sent.push(req.uri);
+    return true;
+  });
+  assert.deepEqual(early1, { duplicate: false, dispatched: false });
+  assert.equal(sent.length, 0);
+  assert.equal(queue.pendingCount(), 1);
+
+  const dup = queue.submit({ nonce: 1, uri: 'metaapp://first' }, () => true);
+  assert.deepEqual(dup, { duplicate: true, dispatched: false });
+  assert.equal(queue.pendingCount(), 1);
+
+  queue.submit({ nonce: 2, uri: 'metaapp://second' }, () => true);
+  queue.submit({ nonce: 3, uri: 'metaapp://third' }, () => true);
+  assert.equal(queue.pendingCount(), 3);
+
+  // Mid-flush transport failure keeps the failing request and everything behind it in FIFO order.
+  queue.setReady(true);
+  const partialCount = queue.flush((req) => {
+    if (req.uri === 'metaapp://second') return false;
+    sent.push(req.uri);
+    return true;
+  });
+  assert.equal(partialCount, 1);
+  assert.deepEqual(sent, ['metaapp://first']);
+  assert.equal(queue.isReady(), false);
+  assert.equal(queue.pendingCount(), 2);
+
+  queue.setReady(true);
+  const remainingCount = queue.flush((req) => {
+    sent.push(req.uri);
+    return true;
+  });
+  assert.equal(remainingCount, 2);
+  assert.deepEqual(sent, ['metaapp://first', 'metaapp://second', 'metaapp://third']);
+  assert.equal(queue.pendingCount(), 0);
+
+  // Once ready, new requests dispatch immediately.
+  const live = queue.submit({ nonce: 4, uri: 'metaapp://fourth' }, (req) => {
+    sent.push(req.uri);
+    return true;
+  });
+  assert.deepEqual(live, { duplicate: false, dispatched: true });
+  assert.deepEqual(sent, ['metaapp://first', 'metaapp://second', 'metaapp://third', 'metaapp://fourth']);
 });
 
 test('mobile Browser advertises read-only features and rejects trusted NFT actions', async () => {

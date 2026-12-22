@@ -34,7 +34,11 @@ function withGlobals(value: Record<string, unknown>, run: () => void): void {
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'window', { value, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'navigator', {
-    value: { userAgent: value.userAgent },
+    value: {
+      userAgent: value.userAgent,
+      platform: value.navigatorPlatform ?? '',
+      maxTouchPoints: value.navigatorMaxTouchPoints ?? 0,
+    },
     configurable: true,
     writable: true,
   });
@@ -86,6 +90,31 @@ test('iOS accepts a document-start bridge and detects the platform', () => {
     assert.equal((window.idbotsMobile as { shell: string }).shell, 'capacitor');
     assert.equal(detectMobileShell(), 'capacitor');
     assert.equal(detectMobileOs(), 'ios');
+  });
+});
+
+test('iPadOS desktop-mode user agent is recognized as iOS without degrading native bootstrap', () => {
+  const IPAD_DESKTOP_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+  const ipadWindow: Record<string, unknown> = {
+    ...nativeWindow('ios'),
+    userAgent: IPAD_DESKTOP_UA,
+    navigatorPlatform: 'MacIntel',
+    navigatorMaxTouchPoints: 5,
+  };
+  withGlobals(ipadWindow, () => {
+    assert.equal(confirmNativeBootstrap(), ipadWindow.idbotsNative);
+    assert.equal(ipadWindow.idbotsNativeBootstrapError, undefined);
+    assert.equal(detectMobileOs(), 'ios');
+  });
+
+  const macWindow: Record<string, unknown> = {
+    location: { origin: ORIGIN },
+    userAgent: IPAD_DESKTOP_UA,
+    navigatorPlatform: 'MacIntel',
+    navigatorMaxTouchPoints: 0,
+  };
+  withGlobals(macWindow, () => {
+    assert.equal(detectMobileOs(), 'web');
   });
 });
 

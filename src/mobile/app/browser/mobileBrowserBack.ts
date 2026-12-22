@@ -70,6 +70,7 @@ function callQuietly(fn: (() => void) | undefined): void {
 export function readMobileBrowserBackSnapshot(shell: MobileBrowserShellWindow): MobileBrowserBackSnapshot {
   const state = shell.state ?? {};
   const modalOpen = Boolean(shell.document?.querySelector?.('[data-browser-modal-root]:not([hidden])'));
+  const reloadPopoverOpen = Boolean(shell.document?.querySelector?.('[data-browser-reload-popover]:not([hidden])'));
   const overlayOpen = Boolean(
     state.tabsPanelOpen
       || state.menuOpen
@@ -79,6 +80,7 @@ export function readMobileBrowserBackSnapshot(shell: MobileBrowserShellWindow): 
       || state.drawerOpen
       || state.inspectorOpen
       || state.reloadPopoverOpen
+      || reloadPopoverOpen
       || state.tabContextMenuTabId
       || modalOpen,
   );

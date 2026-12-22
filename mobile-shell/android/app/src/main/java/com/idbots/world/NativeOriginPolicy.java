@@ -1,6 +1,7 @@
 package com.idbots.world;
 
 import java.net.URI;
+import java.util.Locale;
 
 public final class NativeOriginPolicy {
     private NativeOriginPolicy() {}
@@ -34,6 +35,34 @@ public final class NativeOriginPolicy {
                 return uri.getHost() != null && uri.getUserInfo() == null;
             }
             return ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) && uri.getHost() != null && uri.getUserInfo() == null;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    public static boolean isAllowedSubframe(String candidate) {
+        if (candidate == null || candidate.isEmpty()) {
+            return false;
+        }
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        if (lower.equals("about:blank")
+                || lower.startsWith("about:blank#")
+                || lower.startsWith("about:blank?")
+                || lower.equals("about:srcdoc")
+                || lower.startsWith("about:srcdoc#")
+                || lower.startsWith("about:srcdoc?")
+                || lower.startsWith("data:")
+                || lower.startsWith("blob:https://")
+                || lower.startsWith("blob:http://")
+                || lower.startsWith("blob:null/")) {
+            return true;
+        }
+        try {
+            URI uri = URI.create(candidate);
+            String scheme = uri.getScheme();
+            return ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null
+                    && uri.getUserInfo() == null;
         } catch (RuntimeException error) {
             return false;
         }

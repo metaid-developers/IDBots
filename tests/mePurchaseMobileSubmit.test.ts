@@ -430,6 +430,28 @@ test('gateway choice is part of the subscription idempotency key', () => {
   assert.notEqual(alipay.input.idempotencyKey, paypal.input.idempotencyKey);
 });
 
+test('paypal checkout fallback currency stays USD when server omits payCurrency', async () => {
+  const api = fakeApi({
+    subscription: {
+      success: true,
+      subscriptionOrder: {
+        orderId: 'sub-paypal-usd',
+        status: 'submitted',
+        payAmount: 9,
+        gatewayParams: { approvalUrl: 'https://paypal.example/approve' },
+      },
+    },
+  });
+  const request = buildMePurchaseOrderRequest({
+    section: 'subscribe', planId: 'me_standard', period: 'month', gateway: 'paypal', now: 1,
+  });
+  assert.ok(request);
+  const result = await submitMePurchaseOrder(api, request);
+  assert.equal(result.ok, true);
+  assert.equal(result.checkout?.payAmount, 9);
+  assert.equal(result.checkout?.payCurrency, 'USD');
+});
+
 test('the screen routes both branches through the helper and persists checkout recovery', () => {
   assert.match(SCREEN_SOURCE, /buildMePurchaseOrderRequest\(\{/);
   assert.match(SCREEN_SOURCE, /submitMePurchaseOrder\(window\.electron\.mePoints, request\)/);

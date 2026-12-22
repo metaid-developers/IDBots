@@ -102,3 +102,29 @@ test('top-up status checks select the requested order rather than a stale previo
   assert.equal(checkout?.qrCode, 'new-qr');
   assert.equal(checkout?.payAmount, 90);
 });
+
+test('status checks and checkout summary keep PayPal USD currency formatting', async () => {
+  const checkout = await fetchMePaymentCheckout({
+    api: {
+      getSubscriptionOrder: async () => ({
+        success: true,
+        subscriptionOrder: {
+          orderId: 'sub-paypal-1',
+          status: 'submitted',
+          payAmount: 9,
+          gatewayParams: { approvalUrl: 'https://paypal.example/checkout' },
+        },
+      }),
+    } as never,
+    section: 'subscribe',
+    orderId: 'sub-paypal-1',
+    fallbackAmount: 9,
+    fallbackCurrency: 'USD',
+  });
+  assert.equal(checkout?.payAmount, 9);
+  assert.equal(checkout?.payCurrency, 'USD');
+
+  const source = fs.readFileSync(new URL('../src/mobile/app/screens/MePurchaseScreen.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const gatewayCharge = amountDue == null \? null : meGatewayCharge\(gateway, amountDue\);/);
+  assert.match(source, /formatMeMoney\(gatewayCharge\.amount, gatewayCharge\.currency\)/);
+});
