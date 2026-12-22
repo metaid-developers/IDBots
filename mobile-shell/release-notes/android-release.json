@@ -1,20 +1,20 @@
 {
-  "date": "2026-12-22",
+  "date": "2026-12-23",
   "minVersionCode": 0,
   "changeLog": {
     "ch": {
       "title": "更新说明",
       "content": [
-        "全新 3D 陶瓷机器人暖橙渐变启动页：全面升级 Android、iOS 与 PWA 竖屏/横屏启动体验，过渡更顺滑细腻。",
-        "持续加固移动端体验：优化通知路由断线恢复、MetaApp 加载与脚本顺序、充值渠道选择及后台唤醒稳定性。",
+        "修复 Android 冷启动画面：不再出现系统默认的安卓机器人图标，改为全屏展示 3D 陶瓷机器人启动图，首屏内容就绪后平滑淡出。",
+        "启动图按竖屏与横屏选择对应素材，并铺满状态栏与导航栏区域，启动过渡更连贯。",
         "老用户可直接覆盖升级，账号与云端数据保持不变。"
       ]
     },
     "en": {
       "title": "Release Notes",
       "content": [
-        "Redesigned 3D ceramic robot splash screen on a warm orange radial glow across portrait and landscape for smoother native-to-PWA launch transitions.",
-        "Ongoing mobile reliability improvements across notification routing recovery, MetaApp loading, top-up payment gateway selection, and wake stability.",
+        "Fixes the Android cold-start screen: the default Android robot icon no longer appears, and the full-screen 3D ceramic robot artwork now shows until the first content is ready, then fades out smoothly.",
+        "The splash picks the portrait or landscape artwork and extends under the status and navigation bars for a smoother launch transition.",
         "Existing users can install over the current app while keeping their account and cloud data."
       ]
     }
