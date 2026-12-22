@@ -54,6 +54,32 @@ const RULES: StudioTurnErrorRule[] = [
     en: { reason: 'The conversation grew too long and context compaction failed', hint: 'Start a new conversation, or say “continue” and I\'ll try again.' },
   },
   {
+    // OS-level permission denial while opening the DSH session storage root
+    // (libuv phrases readdir failures as `scandir <path>`). Seen 2026-12-22:
+    // a dev Electron process outlived the replacement of its
+    // node_modules/electron binary, macOS could no longer attribute the
+    // process and TCC denied the external-volume session root with EPERM.
+    // The generic "say continue" fallback is wrong here — the directory
+    // stays unreadable until the environment is fixed and the app restarted.
+    pattern: /(?:EPERM|EACCES)[^\n]*(?:scandir|readdir|opendir|dsh-sessions)|dsh-sessions[^\n]*(?:EPERM|EACCES)/i,
+    zh: {
+      reason: '会话存储目录打不开',
+      hint: '可能是外接硬盘休眠或断开、系统未授权应用访问该目录（在 系统设置 › 隐私与安全性 › 文件与文件夹 或 完全磁盘访问 中允许），或应用运行期间依赖被重装。确认硬盘已挂载后重启应用，再点「继续」；仍不行请检查上述权限。',
+    },
+    en: {
+      reason: 'The session storage folder cannot be opened',
+      hint: 'The external drive may be asleep or detached, the app may lack permission to read the folder (allow it under System Settings › Privacy & Security › Files and Folders or Full Disk Access), or its dependencies were reinstalled while the app was running. Make sure the drive is mounted, restart the app, then choose Continue; if it still fails, check those permissions.',
+    },
+  },
+  {
+    // The DSH session persistence flock: another runtime handle still owns
+    // the session JSONL (e.g. a leftover prewarm/old process). Retrying after
+    // a short pause works; the generic fallback gave no clue what to do.
+    pattern: /already owned by an active write handle/i,
+    zh: { reason: '这个会话还被另一路运行时占用', hint: '通常是上一轮的运行时还没完全退出：等几秒再点「继续」重试；反复出现请重启应用。' },
+    en: { reason: 'This session is still held by another runtime', hint: 'Usually the previous runtime has not fully exited yet — wait a few seconds and choose Continue again; restart the app if it keeps happening.' },
+  },
+  {
     // Gateway request-read timeout (HTTP 408, no body): matches the raw SDK
     // template in the settled detail and the runner's localized notice alike.
     // A plain "say continue" cue is wrong here — it replays the same request.

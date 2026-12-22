@@ -600,6 +600,22 @@ test('observeError renders honest owner-facing copy for quota and compaction fai
   // the English-keyword network rule never saw it).
   assert.equal(describeStudioTurnError('DSH turn failed: 模型请求因网络或供应商暂时不可达而终止（传输类失败；网络或供应商恢复后重发即可。最后错误码 TRANSPORT）', 'zh').reason, '网络或模型服务暂时连不上');
   assert.equal(describeStudioTurnError('DSH turn failed: The model request was terminated because the network or provider was unreachable (transport-class failure; …)', 'en').reason, 'The network or model service is temporarily unreachable');
+  // Session-root permission denial (2026-12-22 EPERM scandir incident): the
+  // generic fallback told the owner to "say continue", which can never work
+  // until the volume/permissions/app-binary situation is fixed.
+  const eperm = "Error: EPERM: operation not permitted, scandir '/Users/tusm/Library/Application Support/IDBots/dsh-sessions/v0'";
+  assert.equal(describeStudioTurnError(eperm, 'zh').reason, '会话存储目录打不开');
+  assert.match(describeStudioTurnError(eperm, 'zh').hint, /重启应用/);
+  assert.equal(describeStudioTurnError(eperm, 'en').reason, 'The session storage folder cannot be opened');
+  assert.equal(
+    describeStudioTurnError("EACCES: permission denied, open '/tmp/unrelated.txt'", 'zh').reason,
+    '运行时出了点问题',
+    'a non-storage EACCES keeps the generic fallback',
+  );
+  // Session write-handle conflict (the same session's earlier 12:48 / 14:45 crashes).
+  const writeHandle = 'JsonRpcResponseError: session "cw-696cd3f8-08a9-4dcc-aacb-92dd14328496" is already owned by an active write handle';
+  assert.equal(describeStudioTurnError(writeHandle, 'zh').reason, '这个会话还被另一路运行时占用');
+  assert.equal(describeStudioTurnError(writeHandle, 'en').reason, 'This session is still held by another runtime');
 });
 
 test('completion after an observed error keeps the problem scene', async (t) => {

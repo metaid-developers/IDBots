@@ -99,6 +99,27 @@ export function dshInitializeTimeoutMs(
   return DSH_INITIALIZE_TIMEOUT_MS
 }
 
+/** Filesystem error codes that can clear up on their own when the session
+ *  root lives on a removable/network volume that is waking or briefly
+ *  unavailable. Persistent permission denials exhaust the budget quickly and
+ *  surface the original error. */
+const SESSION_ROOT_FS_RETRY_CODES = new Set([
+  'EPERM', 'EACCES', 'EBUSY', 'EAGAIN', 'EIO', 'ENOTCONN', 'ESTALE', 'ETIMEDOUT',
+])
+/** Backoff between session-root preparation attempts (ms). Length + 1 = max attempts. */
+export const DSH_SESSION_ROOT_RETRY_DELAYS_MS: readonly number[] = [150, 400, 1000]
+
+export function isRetryableSessionRootFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  if (typeof code !== 'string' || !SESSION_ROOT_FS_RETRY_CODES.has(code)) return false
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  // A failed rollback leaves the root half-migrated; re-running the sweep
+  // over that state is worse than failing the boot loudly (the migration
+  // contract says do not boot either encoding until inspected).
+  if (message.includes('rollback also failed') || message.includes('partially migrated')) return false
+  return true
+}
+
 export interface DshKernelOptions {
   /** Directory containing bin.mjs + node_modules (defaults: repo dsh-runtime/). */
   runtimeDir?: string
@@ -106,6 +127,8 @@ export interface DshKernelOptions {
   nodePath?: string
   /** Handshake budget override (tests). Production uses {@link dshInitializeTimeoutMs}. */
   initializeTimeoutMs?: number
+  /** Backoff override between session-root preflight retries (tests). */
+  sessionRootRetryDelaysMs?: readonly number[]
   handlers: DshKernelHandlers
   log?: (level: 'info' | 'warn' | 'error', message: string, detail?: unknown) => void
   /**
@@ -260,6 +283,35 @@ export class DshKernel {
     return this.busySessions.has(sessionId)
   }
 
+  /** Run one session-root preflight step with bounded retries on transient
+   *  filesystem errors (external-volume wake, brief permission blips). The
+   *  original error is rethrown once the retry budget is spent. */
+  private async withSessionRootRetry<T>(
+    operation: string,
+    sessionRoot: string,
+    run: () => Promise<T> | T,
+  ): Promise<T> {
+    const delays = this.opts.sessionRootRetryDelaysMs ?? DSH_SESSION_ROOT_RETRY_DELAYS_MS
+    let attempt = 0
+    for (;;) {
+      try {
+        return await run()
+      } catch (error) {
+        if (!isRetryableSessionRootFsError(error) || attempt >= delays.length) throw error
+        const delayMs = Math.max(0, delays[attempt])
+        attempt += 1
+        this.opts.log?.('warn', 'dshKernel.sessionRootRetry', {
+          operation,
+          sessionRoot,
+          attempt,
+          delayMs,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+      }
+    }
+  }
+
   /** Spawn the runtime process and complete the wire handshake — the
    * single-flight body of {@link ensureRuntime}. */
   private async bootRuntime(config: DshRuntimeConfigInput): Promise<void> {
@@ -271,10 +323,6 @@ export class DshKernel {
 
     const generatorUrl = dshRuntimeModuleUrl(join(runtimeDir, 'lib', 'generate-runtime-config.mjs'))
     const { generateRuntimeConfig } = await dynamicImport(generatorUrl)
-    mkdirSync(config.sessionRoot, { recursive: true })
-    if (config.storageRoot) {
-      mkdirSync(config.storageRoot, { recursive: true })
-    }
     // 0.1.2 persistence encoding: the jsonl backend refuses a root that mixes
     // physical encodings, so existing plaintext session.jsonl artifacts are
     // migrated onto zstd (atomic per artifact, crash-recoverable) before the
@@ -284,9 +332,6 @@ export class DshKernel {
     const migrationUrl = dshRuntimeModuleUrl(join(runtimeDir, 'lib', 'migrate-session-root-zstd.mjs'))
     const { migrateSessionRootToZstd } = await dynamicImport(migrationUrl)
     this.rootMigration = { sessionRoot: config.sessionRoot, migrate: migrateSessionRootToZstd }
-    await migrateSessionRootToZstd(config.sessionRoot, {
-      log: (level, event, data) => this.opts.log?.(level, `dshKernel.${event}`, data),
-    })
     // 0.1.x M1 wire wrote turn/end aborts with a bare-string cause ("steer",
     // "cancel"); the 0.1.5 v0→v1 format migration requires an object cause
     // and refuses the WHOLE Session otherwise ("abort cause must be a JSON
@@ -296,16 +341,34 @@ export class DshKernel {
     // the runtime's persistence layer ever opens the root.
     const sanitizerUrl = dshRuntimeModuleUrl(join(runtimeDir, 'lib', 'sanitize-v0-abort-cause.mjs'))
     const { sanitizeV0AbortCauses } = await dynamicImport(sanitizerUrl)
-    await sanitizeV0AbortCauses(config.sessionRoot, {
-      log: (level, event, data) => this.opts.log?.(level, `dshKernel.${event}`, data),
-    })
     const configPath = join(config.sessionRoot, dshRuntimeConfigFileName(config.runtimeId))
-    // Atomic replace (temp + rename): this file lives INSIDE the session root
-    // and the runtime parses it at spawn, so a torn write (crash mid-write, or
-    // a second slot booting over the same runtime id) would leave an
-    // unparseable config behind and wedge the next boot. Never truncate the
-    // live file in place.
-    writeFileAtomicSync(configPath, Buffer.from(JSON.stringify(generateRuntimeConfig(config), null, 2), 'utf8'), { mode: 0o600 })
+    const configBytes = Buffer.from(JSON.stringify(generateRuntimeConfig(config), null, 2), 'utf8')
+    // Session-root preflight: mkdir + encoding migration + v0 abort-cause
+    // sanitize + config write all touch the user's session storage, which may
+    // sit on a removable volume. On 2026-12-22 a dev Electron binary replaced
+    // under a running app lost its macOS TCC attribution and every boot died
+    // with `EPERM: operation not permitted, scandir <root>`; a sleeping or
+    // briefly unavailable external volume produces the same errno. Retry
+    // transient filesystem failures a few times — a real permission denial
+    // still rethrows the original error so the turn card explains it.
+    await this.withSessionRootRetry('sessionRoot.prepare', config.sessionRoot, async () => {
+      mkdirSync(config.sessionRoot, { recursive: true })
+      if (config.storageRoot) {
+        mkdirSync(config.storageRoot, { recursive: true })
+      }
+      await migrateSessionRootToZstd(config.sessionRoot, {
+        log: (level, event, data) => this.opts.log?.(level, `dshKernel.${event}`, data),
+      })
+      await sanitizeV0AbortCauses(config.sessionRoot, {
+        log: (level, event, data) => this.opts.log?.(level, `dshKernel.${event}`, data),
+      })
+      // Atomic replace (temp + rename): this file lives INSIDE the session root
+      // and the runtime parses it at spawn, so a torn write (crash mid-write, or
+      // a second slot booting over the same runtime id) would leave an
+      // unparseable config behind and wedge the next boot. Never truncate the
+      // live file in place.
+      writeFileAtomicSync(configPath, configBytes, { mode: 0o600 })
+    })
     this.runtimeConfig = config
 
     const clientUrl = dshRuntimeModuleUrl(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-sdk-client', 'lib', 'index.js'))
