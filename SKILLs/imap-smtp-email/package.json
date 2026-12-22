@@ -13,7 +13,7 @@
     "imap": "^0.8.19",
     "imap-simple": "^5.1.0",
     "mailparser": "^3.9.3",
-    "nodemailer": "^7.0.13"
+    "nodemailer": "^10.1.4"
   },
   "keywords": [
     "imap",
