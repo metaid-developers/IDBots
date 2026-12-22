@@ -290,6 +290,87 @@ async function proxyFile(
   );
 }
 
+export interface UploadBridgeSource {
+  on(event: 'data', listener: (chunk: Buffer) => void): unknown;
+  on(event: 'end', listener: () => void): unknown;
+  on(event: 'error', listener: (err: Error) => void): unknown;
+  pause(): unknown;
+  resume(): unknown;
+}
+
+export interface UploadBridgeTarget {
+  write(chunk: Buffer): boolean;
+  end(): unknown;
+  destroy(): unknown;
+  once(event: 'drain', listener: () => void): unknown;
+}
+
+/**
+ * Forward an upload stream with an exact byte cap and write backpressure so a
+ * slow tenant container cannot force the control plane to buffer up to 25 MB
+ * per concurrent upload in heap memory.
+ */
+export function attachUploadStreamBridge(
+  source: UploadBridgeSource,
+  target: UploadBridgeTarget,
+  options: {
+    limitBytes: number;
+    isSettled: () => boolean;
+    onLimitExceeded: () => void;
+    onClientError: () => void;
+  },
+): { abort: () => void } {
+  let count = 0;
+  let stopped = false;
+  let pausedForDrain = false;
+
+  const abort = () => {
+    if (stopped) return;
+    stopped = true;
+    pausedForDrain = false;
+    source.resume();
+  };
+
+  source.on('data', (chunk: Buffer) => {
+    if (stopped) return;
+    count += chunk.length;
+    if (count > options.limitBytes) {
+      stopped = true;
+      pausedForDrain = false;
+      target.destroy();
+      options.onLimitExceeded();
+      source.resume(); // drain remaining client bytes without forwarding
+      return;
+    }
+    if (!target.write(chunk) && !pausedForDrain) {
+      pausedForDrain = true;
+      source.pause();
+      target.once('drain', () => {
+        pausedForDrain = false;
+        if (!stopped && !options.isSettled()) {
+          source.resume();
+        }
+      });
+    }
+  });
+
+  source.on('end', () => {
+    if (!stopped) {
+      target.end();
+    }
+  });
+
+  source.on('error', () => {
+    if (stopped) return;
+    stopped = true;
+    pausedForDrain = false;
+    target.destroy();
+    options.onClientError();
+  });
+
+  return { abort };
+}
+
 async function proxyUpload(app: AppContext, reqCtx: RequestCtx): Promise<void> {
   const req = reqCtx.req!;
   const original = new URL(req.url ?? '/upload', 'http://localhost');
@@ -371,43 +452,28 @@ async function proxyUpload(app: AppContext, reqCtx: RequestCtx): Promise<void> {
         upstreamRes.on('error', done);
       },
     );
+    const bridge = attachUploadStreamBridge(req, upstreamReq, {
+      limitBytes: UPLOAD_LIMIT_BYTES,
+      isSettled: () => settled,
+      onLimitExceeded: () => {
+        if (!reqCtx.res.headersSent) {
+          writeError(reqCtx.res, 413, 'PAYLOAD_TOO_LARGE', 'upload over the 25 MB limit');
+        }
+        done();
+      },
+      onClientError: () => {
+        if (!reqCtx.res.headersSent) {
+          writeError(reqCtx.res, 502, 'UPSTREAM_ERROR', 'client upload interrupted');
+        }
+        done();
+      },
+    });
     upstreamReq.on('error', () => {
+      bridge.abort();
       if (!reqCtx.res.headersSent) {
         writeError(reqCtx.res, 502, 'UPSTREAM_ERROR', 'tenant connection failed');
       } else {
         reqCtx.res.end();
-      }
-      done();
-    });
-
-    let count = 0;
-    let over = false;
-    req.on('data', (chunk: Buffer) => {
-      if (over) {
-        return;
-      }
-      count += chunk.length;
-      if (count > UPLOAD_LIMIT_BYTES) {
-        over = true;
-        upstreamReq.destroy();
-        if (!reqCtx.res.headersSent) {
-          writeError(reqCtx.res, 413, 'PAYLOAD_TOO_LARGE', 'upload over the 25 MB limit');
-        }
-        req.resume(); // drain the rest without forwarding
-        done();
-        return;
-      }
-      upstreamReq.write(chunk);
-    });
-    req.on('end', () => {
-      if (!over) {
-        upstreamReq.end();
-      }
-    });
-    req.on('error', () => {
-      upstreamReq.destroy();
-      if (!reqCtx.res.headersSent) {
-        writeError(reqCtx.res, 502, 'UPSTREAM_ERROR', 'client upload interrupted');
       }
       done();
     });

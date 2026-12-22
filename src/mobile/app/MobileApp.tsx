@@ -401,7 +401,26 @@ export default function MobileApp(): JSX.Element {
     return <div className="hidden" data-testid="gateway-unauthorized" />;
   }
   if (terminal === 'tenant-unavailable') {
-    return <TenantUnavailableScreen />;
+    return (
+      <>
+        <TenantUnavailableScreen
+          onSwitchNode={() => {
+            void activeNode.refreshNodes();
+            setNodeSwitcherOpen(true);
+          }}
+        />
+        {nodeSwitcherOpen ? (
+          <NodeSwitcherSheet
+            nodes={activeNode.nodes}
+            activeNodeId={activeNode.activeNodeId}
+            hasCloudNode={activeNode.hasCloudNode}
+            loading={activeNode.loadingNodes}
+            onRefresh={activeNode.refreshNodes}
+            onClose={() => setNodeSwitcherOpen(false)}
+          />
+        ) : null}
+      </>
+    );
   }
   if (terminal === 'desktop-offline') {
     return (

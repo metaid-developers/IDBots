@@ -22,7 +22,9 @@ const ACTION_CLASS = 'twin-button twin-button-primary px-6';
  * Polls the control plane's getMe every 5 s and continues into the app as
  * soon as the tenant reports ready or degraded (C3: degraded still opens).
  */
-export function TenantUnavailableScreen(): JSX.Element {
+export function TenantUnavailableScreen(props: { onSwitchNode?: () => void } = {}): JSX.Element {
+  const [signingOut, setSigningOut] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     let navigated = false;
@@ -46,10 +48,41 @@ export function TenantUnavailableScreen(): JSX.Element {
     };
   }, []);
 
+  const handleSwitch = () => {
+    if (props.onSwitchNode) {
+      props.onSwitchNode();
+      return;
+    }
+    window.location.assign('/login?pick=1');
+  };
+
   return (
     <div className={PAGE_CLASS} data-testid="gateway-tenant-unavailable">
       <h1 className={TITLE_CLASS}>{t('mobile.gateway.tenantUnavailableTitle')}</h1>
       <p className={BODY_CLASS}>{t('mobile.gateway.tenantUnavailableBody')}</p>
+      <div className="mt-2 flex w-full max-w-[320px] flex-col gap-2">
+        <button
+          type="button"
+          data-testid="gateway-tenant-unavailable-switch"
+          onClick={handleSwitch}
+          className={`${ACTION_CLASS} w-full`}
+        >
+          {t('mobile.gateway.desktopOfflineSwitch')}
+        </button>
+        <button
+          type="button"
+          data-testid="gateway-tenant-unavailable-logout"
+          disabled={signingOut}
+          onClick={() => {
+            if (signingOut) return;
+            setSigningOut(true);
+            void exitTooManyDevices().finally(() => setSigningOut(false));
+          }}
+          className="twin-button twin-button-secondary w-full"
+        >
+          {t('mobile.gateway.tooManyDevicesAction')}
+        </button>
+      </div>
     </div>
   );
 }

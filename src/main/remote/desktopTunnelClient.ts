@@ -75,6 +75,8 @@ export interface DesktopTunnelClientOptions {
   pingIntervalMs?: number;
   /** Override client-side inactivity timeout (ms) before declaring tunnel dead. Default 75_000. */
   inactivityTimeoutMs?: number;
+  /** Override wake ping pong timeout (ms) before terminating a half-open socket. Default 5_000. */
+  wakePingTimeoutMs?: number;
   onSnapshotChange?: (snapshot: DesktopTunnelClientSnapshot) => void;
 }
 
@@ -83,6 +85,7 @@ const TICKET_TIMEOUT_MS = 15_000;
 const WS_HANDSHAKE_TIMEOUT_MS = 15_000;
 const DEFAULT_CLIENT_PING_INTERVAL_MS = 25_000;
 const DEFAULT_CLIENT_INACTIVITY_TIMEOUT_MS = 75_000;
+const DEFAULT_WAKE_PING_TIMEOUT_MS = 5_000;
 
 interface TicketResponse {
   relayUrl: string;
@@ -104,12 +107,15 @@ export class DesktopTunnelClient {
   private readonly WebSocketCtor: typeof WebSocket;
   private readonly pingIntervalMs: number;
   private readonly inactivityTimeoutMs: number;
+  private readonly wakePingTimeoutMs: number;
 
   private core: GatewayCore | null = null;
   private ws: WebSocket | null = null;
   private session: DesktopTunnelSessionHandle | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private wakeProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  private wakeProbeCleanup: (() => void) | null = null;
   private connectAbort: AbortController | null = null;
 
   private running = false;
@@ -137,6 +143,7 @@ export class DesktopTunnelClient {
     this.WebSocketCtor = options.WebSocketCtor ?? WebSocket;
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_CLIENT_PING_INTERVAL_MS;
     this.inactivityTimeoutMs = options.inactivityTimeoutMs ?? DEFAULT_CLIENT_INACTIVITY_TIMEOUT_MS;
+    this.wakePingTimeoutMs = options.wakePingTimeoutMs ?? DEFAULT_WAKE_PING_TIMEOUT_MS;
   }
 
   getSnapshot(): DesktopTunnelClientSnapshot {
@@ -215,13 +222,54 @@ export class DesktopTunnelClient {
     if (this.snapshot.state === 'auth_revoked') return;
 
     if (this.snapshot.state === 'online' && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      // Probe live socket with a WS ping; if the underlying TCP link died during
-      // OS sleep, the close/error event will fire and trigger immediate reconnect.
+      // Probe live socket with a WS ping backed by a short pong watchdog: a
+      // half-open TCP socket after OS sleep accepts ping() into the send buffer
+      // without throwing, so we forcefully terminate and reconnect if no pong
+      // or inbound message arrives within wakePingTimeoutMs.
+      const sock = this.ws;
+      const epoch = this.connectEpoch;
+      this.clearWakeProbe();
+      const onAlive = () => {
+        this.clearWakeProbe();
+      };
+      sock.once('pong', onAlive);
+      sock.once('message', onAlive);
+      this.wakeProbeCleanup = () => {
+        sock.off('pong', onAlive);
+        sock.off('message', onAlive);
+      };
+      this.wakeProbeTimer = setTimeout(() => {
+        this.clearWakeProbe();
+        if (!this.running || this.disposed || epoch !== this.connectEpoch || this.ws !== sock) {
+          return;
+        }
+        this.log('warn', 'tunnel wake ping timed out; terminating half-open socket', {
+          nodeId: this.opts.nodeId,
+          reason,
+          timeoutMs: this.wakePingTimeoutMs,
+        });
+        this.connectEpoch += 1;
+        this.teardownActiveSocket('wake_ping_timeout');
+        try {
+          sock.terminate();
+        } catch {
+          // Ignore errors when forcing half-open socket teardown.
+        }
+        this.attempt = 0;
+        void this.connectOnce();
+      }, this.wakePingTimeoutMs);
+      this.wakeProbeTimer.unref?.();
       try {
-        this.ws.ping();
+        sock.ping();
       } catch {
-        // Fall through to reconnect below.
+        this.clearWakeProbe();
+        this.connectEpoch += 1;
         this.teardownActiveSocket(reason);
+        try {
+          sock.terminate();
+        } catch {
+          // Ignore.
+        }
         this.attempt = 0;
         void this.connectOnce();
       }
@@ -269,7 +317,20 @@ export class DesktopTunnelClient {
     this.stop(reason);
   }
 
+  private clearWakeProbe(): void {
+    if (this.wakeProbeTimer) {
+      clearTimeout(this.wakeProbeTimer);
+      this.wakeProbeTimer = null;
+    }
+    if (this.wakeProbeCleanup) {
+      const cleanup = this.wakeProbeCleanup;
+      this.wakeProbeCleanup = null;
+      cleanup();
+    }
+  }
+
   private clearWatchdog(): void {
+    this.clearWakeProbe();
     if (this.watchdogTimer) {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;

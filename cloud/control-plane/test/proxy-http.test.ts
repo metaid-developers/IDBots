@@ -193,4 +193,76 @@ describe('proxy HTTP routes (REQ-B-14, REQ-B-15)', () => {
     assert.equal(appRes.status, 302);
     assert.equal(appRes.headers.get('location'), `/login?returnTo=${encodeURIComponent('/app/')}`);
   });
+
+  test('attachUploadStreamBridge pauses source on upstream backpressure and resumes on drain', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { attachUploadStreamBridge } = await import('../src/services/httpProxy.js');
+
+    let paused = false;
+    let pauseCount = 0;
+    let resumeCount = 0;
+    let writeShouldReturn = false;
+    let ended = false;
+    let destroyed = false;
+    let limitExceeded = false;
+    const written: Buffer[] = [];
+
+    const sourceEmitter = new EventEmitter();
+    const source = {
+      on: (event: 'data' | 'end' | 'error', listener: (...args: unknown[]) => void) => {
+        sourceEmitter.on(event, listener);
+      },
+      pause: () => {
+        paused = true;
+        pauseCount += 1;
+      },
+      resume: () => {
+        paused = false;
+        resumeCount += 1;
+      },
+    };
+
+    const targetEmitter = new EventEmitter();
+    const target = {
+      write: (chunk: Buffer) => {
+        written.push(chunk);
+        return writeShouldReturn;
+      },
+      end: () => {
+        ended = true;
+      },
+      destroy: () => {
+        destroyed = true;
+      },
+      once: (event: 'drain', listener: () => void) => {
+        targetEmitter.once(event, listener);
+      },
+    };
+
+    attachUploadStreamBridge(source, target, {
+      limitBytes: 100,
+      isSettled: () => false,
+      onLimitExceeded: () => {
+        limitExceeded = true;
+      },
+      onClientError: () => {},
+    });
+
+    sourceEmitter.emit('data', Buffer.alloc(16, 1));
+    assert.equal(paused, true, 'source must pause when upstream write returns false');
+    assert.equal(pauseCount, 1);
+
+    targetEmitter.emit('drain');
+    assert.equal(paused, false, 'source must resume on upstream drain');
+    assert.equal(resumeCount, 1);
+
+    writeShouldReturn = true;
+    sourceEmitter.emit('data', Buffer.alloc(16, 2));
+    assert.equal(pauseCount, 1, 'no extra pause when upstream write returns true');
+    sourceEmitter.emit('end');
+    assert.equal(ended, true);
+    assert.equal(written.length, 2);
+    assert.equal(destroyed, false);
+    assert.equal(limitExceeded, false);
+  });
 });
