@@ -184,7 +184,8 @@ const TaskForm: React.FC<TaskFormProps> = ({ mode, task, onCancel, onSaved }) =>
       const parsedMaxFires = Number(maxFires);
       const input: ScheduledTaskInput = {
         name: name.trim(),
-        description: '',
+        // Preserve the Bot's original rationale when editing a schedule.
+        description: mode === 'edit' ? task?.description ?? '' : '',
         schedule,
         prompt: prompt.trim(),
         workingDirectory: workingDirectory.trim() || defaultWorkingDirectory,

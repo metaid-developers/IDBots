@@ -250,6 +250,8 @@ export interface StudioChiefOfStaffSessionStore {
     sessionType?: 'standard' | 'browser' | 'a2a' | 'longterm',
   ): CoworkSession;
   setSessionAutoOrigin?(sessionId: string, origin: 'orchestration' | 'longterm' | 'schedule'): void;
+  setSessionHiddenFromList?(sessionId: string, hidden: boolean): void;
+  isSessionArchived?(sessionId: string): boolean;
   updateSession(sessionId: string, updates: Record<string, unknown>): void;
   addMessage(sessionId: string, message: Omit<CoworkMessage, 'id' | 'timestamp'>): CoworkMessage;
 }
@@ -1835,9 +1837,16 @@ export class StudioChiefOfStaffService {
     const kvKey = `studio_supervision_session:${batch.scopeKey}`;
     const store = this.deps.coworkStore();
     const existingId = this.deps.kv?.get<string>(kvKey);
-    if (existingId && this.getSessionMeta(existingId)) {
+    const existing = typeof existingId === 'string' && existingId ? this.getSessionMeta(existingId) : null;
+    // A stale scope binding must never hide or inject a supervision turn into
+    // an owner's chat, a worker session or another Twin's supervisor.
+    if (existing && existing.id === existingId && existing.metabotId === batch.twinMetabotId
+      && existing.sessionType === 'standard' && existing.autoOrigin === 'orchestration'
+      && existing.title.startsWith('[督办] ') && !existing.imChannel
+      && !store.isSessionArchived?.(existingId)
+      && this.deps.kv?.get<string>(`studio_supervision_origin:${existingId}`) === batch.originStudioSessionId) {
+      if (!existing.hiddenFromSessionList) store.setSessionHiddenFromList?.(existingId, true);
       this.rememberSupervisionLink(existingId, batch.originStudioSessionId);
-      store.updateSession(existingId, { hiddenFromSessionList: true });
       return existingId;
     }
     const workspace = this.deps.resolveTwinWorkspace(batch.twinMetabotId);
@@ -1852,7 +1861,7 @@ export class StudioChiefOfStaffService {
       'standard',
     );
     store.setSessionAutoOrigin?.(session.id, 'orchestration');
-    store.updateSession(session.id, { hiddenFromSessionList: true });
+    store.setSessionHiddenFromList?.(session.id, true);
     this.deps.kv?.set(kvKey, session.id);
     this.rememberSupervisionLink(session.id, batch.originStudioSessionId);
     return session.id;

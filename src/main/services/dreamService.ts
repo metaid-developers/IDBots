@@ -937,6 +937,7 @@ export class DreamService {
   }
 
   private resolveDreamBudgets(brain: DreamBrainPair): {
+    usageAuditTokens: number;
     maxOutputTokens: number;
     fastPathInputTokens: number;
     fragmentInputTokens: number;
@@ -962,7 +963,13 @@ export class DreamService {
     const fragmentCeiling = eitherBrainMayThink
       ? DREAM_FRAGMENT_MAX_TOKENS_THINKING
       : DREAM_FRAGMENT_MAX_TOKENS;
+    // A 2K usage audit on an always-thinking model can exhaust the whole
+    // budget before emitting its first verdict. Include the override ladder,
+    // but keep the original ceiling when every configured rung can opt out.
+    const auditMayThink = [effectiveModelId, brain.botPrimaryRung?.llmId, fallbackModelId]
+      .some((model,i) => (i===0 || !!model) && budgetAssumesThinking(model,'disabled'));
     return {
+      usageAuditTokens: Math.min(maxOutputTokens, auditMayThink ? 8_192 : 2_048),
       maxOutputTokens,
       fastPathInputTokens: Math.min(DREAM_FAST_PATH_MAX_TOKENS, Math.floor(usableInputTokens * 0.5)),
       fragmentInputTokens: Math.min(DREAM_CHUNK_MAX_TOKENS, Math.floor(usableInputTokens * 0.35)),
@@ -2614,7 +2621,7 @@ export class DreamService {
       ].slice(0, USAGE_AUDIT_MAX_ITEMS_TOTAL);
       if (items.length === 0) return zero;
       const prompt = buildHotLayerUsageAuditPrompt({ date, items, excerpts });
-      const raw = await this.callDreamLlm(prompt.system, prompt.user, brain, 2048);
+      const raw = await this.callDreamLlm(prompt.system, prompt.user, brain, this.resolveDreamBudgets(brain).usageAuditTokens);
       const parsed = parseHotLayerUsageAuditOutput(
         raw,
         new Set(items.map((item) => item.ref)),

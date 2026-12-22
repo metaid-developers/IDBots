@@ -567,7 +567,8 @@ export class OrchestrationStore {
 
   listTasksForLongTermSubtask(taskId: string, subtaskId: string): OrchestrationTask[] {
     return this.getAll<Row>(
-      `SELECT * FROM orchestration_tasks WHERE longterm_task_id = ? AND longterm_subtask_id = ? ORDER BY created_at ASC, id ASC`,
+      // UUID order is unrelated to dispatch order when a retry lands in the same millisecond.
+      `SELECT * FROM orchestration_tasks WHERE longterm_task_id = ? AND longterm_subtask_id = ? ORDER BY created_at ASC, rowid ASC`,
       [taskId, subtaskId],
     ).map(taskFromRow);
   }
