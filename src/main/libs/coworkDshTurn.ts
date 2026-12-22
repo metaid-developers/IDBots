@@ -693,7 +693,9 @@ export class DshTurnHub {
   private hostToolSurfaceByDsh = new Map<string, string>()
   /** Per-DSH-session serialization for ensureSessionWithHostTools so a
    *  fire-and-forget prewarmTurnAgent and runTurn never race disposeSessionOnSlot
-   *  when prompt sections or hostTools change. */
+   *  when prompt sections or hostTools change, and so the cross-kernel agent
+   *  release always precedes this kernel's lock acquisition (the runtime drops
+   *  a dispose that lands during an in-flight ensure). */
   private ensureChainsByDsh = new Map<string, Promise<void>>()
   /** Approval / ask ids belong to the kernel that raised them. */
   private askKernelById = new Map<string, DshKernel>()
@@ -872,11 +874,17 @@ export class DshTurnHub {
     workspace?: { cwd: string }
   }): Promise<void> {
     if (this.closed) return
+    // A turn owns the pin from runTurn entry (turnChainsByDsh) until its
+    // finally and re-pins to ITS route inside runTurnExclusive — a prewarm
+    // that re-pinned or disposed here would clobber that decision.
+    if (this.turnChainsByDsh.has(input.dshSessionId)) return
     const automation = this.automationSlotStateOf(input.sessionId)
     const nextKey = dshRuntimeKeyOf(input.provider, automationSlotFlagsOf(automation))
     const prevKey = this.runtimeKeyByDsh.get(input.dshSessionId)
     if (prevKey && prevKey !== nextKey) {
       await this.disposeSessionOnSlot(prevKey, input.dshSessionId)
+      // A turn may have entered while the dispose RPC was in flight.
+      if (this.closed || this.turnChainsByDsh.has(input.dshSessionId)) return
     }
     this.runtimeKeyByDsh.set(input.dshSessionId, nextKey)
     const kernel = await this.ensureKernel({
@@ -897,13 +905,9 @@ export class DshTurnHub {
     // Never re-bind a session whose agent is mid-turn (host turn queued behind
     // a kernel-initiated one, scheduled nudge): the route bind applies to the
     // agent's next request, so it must wait for the turn's own ensureSession.
-    if (this.controllersByDsh.has(input.dshSessionId) || kernel.isSessionBusy(input.dshSessionId)) return
-    const holder = this.kernelByDsh.get(input.dshSessionId)
-    if (holder && holder !== kernel && holder.running) {
-      await holder.disposeSession(input.dshSessionId).catch(() => undefined)
-      this.hostToolSurfaceByDsh.delete(input.dshSessionId)
-    }
-    this.kernelByDsh.set(input.dshSessionId, kernel)
+    // That rule is enforced UNDER the per-session ensure chain (prewarmPin):
+    // by the time this prewarm leaves ensureKernel, a turn may already have
+    // re-pinned the session to another route.
     const ensured = await this.ensureSessionWithHostTools(kernel, nextKey, {
       sessionId: input.dshSessionId,
       provider: input.provider.key,
@@ -912,11 +916,12 @@ export class DshTurnHub {
       sections: input.sections,
       hostTools: input.hostTools,
       ...(input.workspace?.cwd ? { cwd: input.workspace.cwd } : {}),
-    })
+    }, { prewarmPin: nextKey })
     this.opts.log?.('info', 'dshTurnHub.prewarmTurnAgent', {
       runtime: nextKey,
       sessionId: input.sessionId,
-      resumed: ensured?.resumed === true,
+      resumed: ensured.resumed === true,
+      ...(ensured.skipped ? { skipped: ensured.skipped } : {}),
     })
   }
 
@@ -1000,15 +1005,11 @@ export class DshTurnHub {
     const repinPrevious = this.routeByDsh.get(input.dshSessionId) ?? this.readRouteHint(input.dshSessionId)
     const mountProviders = repinPrevious && repinPrevious.key !== input.provider.key ? [repinPrevious] : []
     let kernel = await this.ensureKernel(input, { automation, mountProviders })
-    // The session's live agent may sit on a superseded (draining) kernel when
-    // this turn starts — release it there first so exactly one process owns
-    // the JSONL (same contract as the cross-provider re-pin above).
-    const holder = this.kernelByDsh.get(input.dshSessionId)
-    if (holder && holder !== kernel && holder.running) {
-      await holder.disposeSession(input.dshSessionId).catch(() => undefined)
-      this.hostToolSurfaceByDsh.delete(input.dshSessionId)
-    }
-    this.kernelByDsh.set(input.dshSessionId, kernel)
+    // The session's live agent may sit on another kernel when this turn starts
+    // (a superseded/draining one, or a prewarm that landed on the previous
+    // route). ensureSessionWithHostTools releases it under the per-session
+    // ensure chain — after any in-flight ensure there has settled — so
+    // exactly one process owns the JSONL when this kernel takes the lock.
     const controller = new DshTurnController(input)
     // runTurn's per-session queue guarantees no live controller for this dsh
     // session at this point; the set is a fresh registration, never an
@@ -1641,7 +1642,8 @@ export class DshTurnHub {
     kernel: DshKernel,
     runtimeKey: string,
     input: Parameters<DshKernel['ensureSession']>[0],
-  ): Promise<{ resumed: boolean }> {
+    options?: { prewarmPin?: string },
+  ): Promise<{ resumed: boolean; skipped?: string }> {
     for (;;) {
       const prior = this.ensureChainsByDsh.get(input.sessionId)
       if (prior === undefined) break
@@ -1652,6 +1654,29 @@ export class DshTurnHub {
     const mine = new Promise<void>((resolve) => { releaseEnsure = resolve })
     this.ensureChainsByDsh.set(input.sessionId, mine)
     try {
+      if (options?.prewarmPin !== undefined) {
+        // Re-checked UNDER the chain: a turn that arrived while this prewarm
+        // waited (or sat in ensureKernel) re-pins the session and ensures on
+        // its own route. Ensuring here would take the write-lock on a slot the
+        // session no longer uses and the turn's session/ensure would lose the
+        // flock ("already owned by an active write handle"); disposing the
+        // turn's live agent instead would be worse.
+        const skipped = this.prewarmSkipReason(input.sessionId, kernel, options.prewarmPin)
+        if (skipped) return { resumed: false, skipped }
+      }
+      // Release the session's live agent on any OTHER kernel before this one
+      // takes the write-lock. This has to run under the chain: session/dispose
+      // is a silent no-op in the runtime while that kernel's own ensure for
+      // this session is still in flight (the agent record is registered only
+      // at the end of session/ensure), so a dispose issued outside the chain
+      // can be dropped and the completing ensure then strands the lock on a
+      // process nobody disposes — the turn below dies on the flock.
+      const holder = this.kernelByDsh.get(input.sessionId)
+      if (holder && holder !== kernel && holder.running) {
+        await holder.disposeSession(input.sessionId).catch(() => undefined)
+        this.hostToolSurfaceByDsh.delete(input.sessionId)
+      }
+      this.kernelByDsh.set(input.sessionId, kernel)
       const signature = computeDshAgentSurfaceSignature(input)
       const previous = this.hostToolSurfaceByDsh.get(input.sessionId)
       // The runtime registers prompt sections AND host tools only at agent
@@ -1676,6 +1701,16 @@ export class DshTurnHub {
       }
       releaseEnsure()
     }
+  }
+
+  /** Why an agent prewarm must not ensure: the session was re-pinned to
+   *  another slot after the prewarm pinned it, or a turn now owns it (host
+   *  controller, queued turn chain, or kernel-side activity). */
+  private prewarmSkipReason(dshSessionId: string, kernel: DshKernel, pin: string): string | undefined {
+    if (this.runtimeKeyByDsh.get(dshSessionId) !== pin) return 'repinned'
+    if (this.turnChainsByDsh.has(dshSessionId) || this.controllersByDsh.has(dshSessionId)) return 'turn-in-flight'
+    if (kernel.isSessionBusy(dshSessionId)) return 'kernel-busy'
+    return undefined
   }
 
   private async disposeSessionOnSlot(
