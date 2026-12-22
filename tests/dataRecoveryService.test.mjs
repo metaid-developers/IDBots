@@ -8,7 +8,7 @@
 // NOTE: tests/* is gitignored except a whitelist; this file needs
 // `git add -f tests/dataRecoveryService.test.mjs` when committing.
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,8 +35,17 @@ import {
   DATA_RECOVERY_DIRECTORY_MARKER_FILENAME,
 } from '../dist-electron/main/services/dataRecoveryService.js';
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeTmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 /** Create a real candidate data directory with an idbots.sqlite carrying

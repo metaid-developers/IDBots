@@ -8,7 +8,7 @@
  * Run: npx tsx --test tests/weixinMedia.test.ts
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -82,9 +82,17 @@ function pngBytes(payload = 'weixin-media-test'): Buffer {
   return Buffer.concat([header, Buffer.from(payload, 'utf8')]);
 }
 
+const pendingDirs: string[] = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function tempDir(prefix: string): string {
-  // Intentionally never deleted (task policy: no deletions in this workspace).
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 /** Network double. `downloads` / `uploads` record what the gateway asked for. */

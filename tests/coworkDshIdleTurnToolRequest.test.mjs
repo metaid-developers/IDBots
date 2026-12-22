@@ -21,11 +21,24 @@
 // Requires: pnpm run compile:electron + dsh-runtime/node_modules installed.
 
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import Module from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+const pendingDirs = []
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
+  }
+})
+
+function makeTempRoot(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  pendingDirs.push(dir)
+  return dir
+}
 
 const require = Module.createRequire(import.meta.url)
 const here = import.meta.dirname
@@ -143,7 +156,7 @@ test('kernel-initiated turn still executes host tools after the host turn tore d
   } finally {
     await hub.close().catch(() => undefined)
     server.close()
-    fs.rmSync(sessionRoot, { recursive: true, force: true })
+    try { fs.rmSync(sessionRoot, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
   }
 })
 
@@ -152,7 +165,7 @@ test('a host tool request with NO resolvable mapping is rejected, never silently
   const logs = []
   const hub = new DshTurnHub({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-idle-tool-unit-')),
+    sessionRoot: makeTempRoot('idbots-idle-tool-unit-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     executeTool: async () => ({ ok: true, text: 'unreachable' }),
   })
@@ -201,7 +214,7 @@ test('an approval request with no live turn controller auto-rejects instead of s
   const logs = []
   const hub = new DshTurnHub({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-idle-tool-approval-')),
+    sessionRoot: makeTempRoot('idbots-idle-tool-approval-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
   })
   try {
@@ -241,7 +254,7 @@ test('an approval request with no live turn controller auto-rejects instead of s
 
 const makePolicyHub = (logs, evaluatePolicy) => new (loadModules().DshTurnHub)({
   runtimeDir,
-  sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-idle-policy-')),
+  sessionRoot: makeTempRoot('idbots-idle-policy-'),
   log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
   ...(evaluatePolicy ? { evaluatePolicy } : {}),
 })
@@ -335,7 +348,7 @@ test('a transport death during the reject respondTool never becomes an unhandled
   const logs = []
   const hub = new (loadModules().DshTurnHub)({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-idle-tool-reject-')),
+    sessionRoot: makeTempRoot('idbots-idle-tool-reject-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     executeTool: async () => ({ ok: true, text: 'unreachable' }),
   })
@@ -420,7 +433,7 @@ test('child lineage also routes host tool requests to the parent cowork session'
   const executed = []
   const hub = new (loadModules().DshTurnHub)({
     runtimeDir,
-    sessionRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-idle-tool-lineage-')),
+    sessionRoot: makeTempRoot('idbots-idle-tool-lineage-'),
     log: (level, message, detail) => logs.push({ level, message, detail: detail ?? {} }),
     executeTool: async (coworkId, name) => {
       executed.push({ coworkId, name })

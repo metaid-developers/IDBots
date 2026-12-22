@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -50,25 +50,36 @@ test('GLM Anthropic declaration composes a runtime config the plugin tree can lo
   }
 
   const sessionRoot = mkdtempSync(path.join(tmpdir(), 'dsh-glm-anthropic-boot-smoke-'))
-  const config = generateRuntimeConfig({ sessionRoot, providers: [route] })
-  const configPath = path.join(sessionRoot, 'runtime-config.json')
-  writeFileSync(configPath, JSON.stringify(config, null, 2))
-
-  const child = execFile(process.execPath, [runtimeBin, configPath], {
-    env: { ...process.env, DSH_SMOKE_ARK_CREDENTIAL: 'smoke-credential' },
-    timeout: 0,
-  })
-  let stderr = ''
-  child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+  let child = null
   let exited = null
-  child.on('exit', (code) => { exited = code })
+  try {
+    const config = generateRuntimeConfig({ sessionRoot, providers: [route] })
+    const configPath = path.join(sessionRoot, 'runtime-config.json')
+    writeFileSync(configPath, JSON.stringify(config, null, 2))
 
-  // Plugin load happens at boot, before the JSON-RPC loop: a rejected config
-  // (the compat gate) exits within seconds. Stay-alive past the window means
-  // the plugin tree loaded and the runtime is waiting for input.
-  await new Promise((resolve) => setTimeout(resolve, 12_000))
-  if (exited !== null) {
-    assert.fail(`runtime exited with code ${exited} during boot — plugin load rejected the GLM anthropic declaration:\n${stderr.slice(-1200)}`)
+    child = execFile(process.execPath, [runtimeBin, configPath], {
+      env: { ...process.env, DSH_SMOKE_ARK_CREDENTIAL: 'smoke-credential' },
+      timeout: 0,
+    })
+    let stderr = ''
+    child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+    child.on('exit', (code) => { exited = code })
+
+    // Plugin load happens at boot, before the JSON-RPC loop: a rejected config
+    // (the compat gate) exits within seconds. Stay-alive past the window means
+    // the plugin tree loaded and the runtime is waiting for input.
+    await new Promise((resolve) => setTimeout(resolve, 12_000))
+    if (exited !== null) {
+      assert.fail(`runtime exited with code ${exited} during boot — plugin load rejected the GLM anthropic declaration:\n${stderr.slice(-1200)}`)
+    }
+  } finally {
+    if (child && exited === null) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 2_000)
+        child.once('exit', () => { clearTimeout(timer); resolve() })
+        try { child.kill('SIGKILL') } catch { clearTimeout(timer); resolve() }
+      })
+    }
+    try { rmSync(sessionRoot, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
   }
-  child.kill('SIGKILL')
 })

@@ -17,7 +17,7 @@
  *     client window".
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -82,8 +82,16 @@ function makeTransport(overrides = {}) {
   return { transport, calls };
 }
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeTempFile(name, bytes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-im-outbound-'));
+  pendingDirs.push(dir);
   const file = path.join(dir, name);
   fs.writeFileSync(file, Buffer.alloc(bytes, 1));
   return file;

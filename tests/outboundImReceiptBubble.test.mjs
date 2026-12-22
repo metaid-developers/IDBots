@@ -15,7 +15,7 @@
  * Run: npm run test:im-gateway (builds dist-electron first).
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,8 +34,16 @@ const {
   OUTBOUND_IM_RECEIPT_VERSION,
 } = await import('../src/renderer/components/cowork/outboundImReceiptBubble.js');
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 const makeTempFile = (name, size) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'im-echo-bubble-'));
+  pendingDirs.push(dir);
   const filePath = path.join(dir, name);
   fs.writeFileSync(filePath, Buffer.alloc(size, 7));
   return filePath;

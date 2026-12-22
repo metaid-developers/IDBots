@@ -12,7 +12,7 @@
 //   e. hard constraint: the guard never deletes or rewrites a log file — the
 //     policy constant says so and the filesystem witnesses it.
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -62,8 +62,16 @@ async function encodeArtifact(headerLine, restLines = []) {
   return Buffer.concat([headerFrame, bodyFrame]);
 }
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function tempRoot() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-log-guard-'));
+  pendingDirs.push(dir);
   return dir;
 }
 

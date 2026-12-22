@@ -8,11 +8,24 @@
 // dsh-sdk-client, symlinked from the repo runtime).
 
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import Module from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+const pendingDirs = []
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort Windows cleanup */ }
+  }
+})
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  pendingDirs.push(dir)
+  return dir
+}
 
 const require = Module.createRequire(import.meta.url)
 const repoRoot = path.resolve(import.meta.dirname, '..')
@@ -53,7 +66,7 @@ function pidAlive(pid) {
 test('a timed-out automation boot reaps the runtime process', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
   const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
 
-  const fakeRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-hang-runtime-'))
+  const fakeRuntimeDir = makeTempDir('dsh-boot-hang-runtime-')
   fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
   // Stays up until stdin closes. initialize never returns; close() must EOF
   // stdin so the child exits. Leaving it running is the leak: this.client is
@@ -77,7 +90,7 @@ setInterval(() => {}, 1 << 30)
     'export const sanitizeV0AbortCauses = async () => undefined;\n')
   fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
 
-  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-hang-root-'))
+  const sessionRoot = makeTempDir('dsh-boot-hang-root-')
   const pidPath = path.join(sessionRoot, 'hung-boot.pid')
   const kernel = new DshKernel({
     runtimeDir: fakeRuntimeDir,
@@ -138,7 +151,7 @@ setInterval(() => {}, 1 << 30)
 test('ensureRuntime names the provider when the runtime process dies at boot', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
   const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
 
-  const fakeRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-fail-runtime-'))
+  const fakeRuntimeDir = makeTempDir('dsh-boot-fail-runtime-')
   fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
   fs.writeFileSync(path.join(fakeRuntimeDir, 'bin.mjs'),
     'console.error("plugin tree failed to load: fake rejection for the boot test");\nprocess.exit(1);\n')
@@ -150,7 +163,7 @@ test('ensureRuntime names the provider when the runtime process dies at boot', {
     'export const sanitizeV0AbortCauses = async () => undefined;\n')
   fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
 
-  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-fail-root-'))
+  const sessionRoot = makeTempDir('dsh-boot-fail-root-')
   const kernel = new DshKernel({
     runtimeDir: fakeRuntimeDir,
     nodePath: process.execPath,
@@ -194,7 +207,7 @@ test('ensureRuntime names the provider when the runtime process dies at boot', {
 test('ensureRuntime reloads an updated config generator without restarting the app', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
   const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
 
-  const fakeRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-reload-runtime-'))
+  const fakeRuntimeDir = makeTempDir('dsh-boot-reload-runtime-')
   fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
   // Echo the generated composition JSON (argv[2]) to stderr and die, so the
   // wrapped boot error reveals which generator version produced the config.
@@ -208,7 +221,7 @@ test('ensureRuntime reloads an updated config generator without restarting the a
     'export const sanitizeV0AbortCauses = async () => undefined;\n')
   fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
 
-  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-reload-root-'))
+  const sessionRoot = makeTempDir('dsh-boot-reload-root-')
   const kernel = new DshKernel({
     runtimeDir: fakeRuntimeDir,
     nodePath: process.execPath,
@@ -254,7 +267,7 @@ test('ensureRuntime reloads an updated config generator without restarting the a
 test('ensureRuntime classifies missing plugin modules as a runtime dependency mismatch, not provider config', { skip: runtimeReady ? false : 'dsh-runtime/node_modules not installed' }, async () => {
   const { DshKernel } = require('../dist-electron/main/libs/dshKernel/dshKernel.js')
 
-  const fakeRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-dep-runtime-'))
+  const fakeRuntimeDir = makeTempDir('dsh-boot-dep-runtime-')
   fs.mkdirSync(path.join(fakeRuntimeDir, 'lib'), { recursive: true })
   fs.writeFileSync(path.join(fakeRuntimeDir, 'bin.mjs'), [
     "console.error('StartupError: idbots-dsh-runtime: startup failed: 1 required plugin did not activate');",
@@ -272,7 +285,7 @@ test('ensureRuntime classifies missing plugin modules as a runtime dependency mi
     'export const sanitizeV0AbortCauses = async () => undefined;\n')
   fs.symlinkSync(path.join(realRuntimeDir, 'node_modules'), path.join(fakeRuntimeDir, 'node_modules'))
 
-  const sessionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-boot-dep-root-'))
+  const sessionRoot = makeTempDir('dsh-boot-dep-root-')
   const kernel = new DshKernel({
     runtimeDir: fakeRuntimeDir,
     nodePath: process.execPath,

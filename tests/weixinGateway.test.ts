@@ -7,7 +7,7 @@
  * Run: npx tsx --test tests/weixinGateway.test.ts
  */
 
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -71,8 +71,16 @@ class FakeTransport implements WeixinTransport {
 }
 
 /** Unique state dir per test; intentionally never deleted (task policy: no deletions). */
+const pendingDirs: string[] = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeStore(): WeixinStore {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-weixin-test-'));
+  pendingDirs.push(dir);
   return new WeixinStore(dir);
 }
 

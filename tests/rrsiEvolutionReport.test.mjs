@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -80,8 +80,17 @@ async function buildFixtureDb() {
   return { db, cleanup };
 }
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 const exportDbToFile = (db, suffix) => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rrsi-report-')), `idbots-${suffix}.sqlite`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rrsi-report-'));
+  pendingDirs.push(dir);
+  const file = path.join(dir, `idbots-${suffix}.sqlite`);
   fs.writeFileSync(file, Buffer.from(db.export()));
   return file;
 };
