@@ -3,7 +3,7 @@ import fs from 'fs';
 import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after, afterEach } from 'node:test';
 
 const require = Module.createRequire(import.meta.url);
 const { buildPostSimpleNoteAgentTools, formatSimpleNoteResult } = require('../dist-electron/main/libs/postSimpleNoteAgentTools.js');
@@ -13,8 +13,16 @@ const METABOT_ID = 42;
 
 const SAMPLE_PIN_RESULT = { txids: ['tx-note-1'], pinId: 'tx-note-1i0', totalCost: 2100 };
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeFixtureFile(name = 'cover.png', contents = 'png-bytes') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-simplenote-test-'));
+  pendingDirs.push(dir);
   const filePath = path.join(dir, name);
   fs.writeFileSync(filePath, contents);
   return filePath;
@@ -180,6 +188,9 @@ test('formatSimpleNoteResult minimal and full shapes', () => {
 // ---------------------------------------------------------------------------
 
 const WORKSPACE = fs.mkdtempSync(path.join(os.tmpdir(), 'simplenote-workspace-'));
+after(() => {
+  try { fs.rmSync(WORKSPACE, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+});
 
 test('files outside the workspace are blocked when the owner declines', async () => {
   const secret = makeFixtureFile('id_rsa', 'secret');

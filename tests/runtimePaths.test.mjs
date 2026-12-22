@@ -2,11 +2,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import Module from 'node:module';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
 
 function loadRuntimePathsWithElectronStub(exePath = process.execPath) {
   const originalLoad = Module._load;
@@ -42,7 +55,7 @@ test('resolveMetabotDistModulePath climbs out of a worktree-like directory when 
     'resolveMetabotDistModulePath() should be exported',
   );
 
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-runtime-paths-'));
+  const tempRoot = makeTempDir('idbots-runtime-paths-');
   const repoRoot = path.join(tempRoot, 'IDBots');
   const worktreeRoot = path.join(repoRoot, '.worktrees', 'feature-a');
   const existingMetabotFile = path.join(repoRoot, 'metabot', 'dist', 'core', 'orders', 'orderLifecycle.js');
@@ -69,7 +82,7 @@ function withPlatform(platform, run) {
 }
 
 function createMacAppFixture() {
-  const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-mac-app-'));
+  const appRoot = makeTempDir('idbots-mac-app-');
   const mainExe = path.join(appRoot, 'Contents', 'MacOS', 'IDBots');
   const helperExe = path.join(appRoot, 'Contents', 'Frameworks', 'IDBots Helper.app', 'Contents', 'MacOS', 'IDBots Helper');
   fs.mkdirSync(path.dirname(mainExe), { recursive: true });

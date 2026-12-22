@@ -3,7 +3,7 @@ import fs from 'fs';
 import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 
 const require = Module.createRequire(import.meta.url);
 const {
@@ -24,8 +24,16 @@ const QUESTION_PIN_ID = '5f1e07c4b2a93d8e6f0c1b7a9d3e5f2c8a4b6d0e2f9c3a5b7d1e9f0
 
 const SAMPLE_PIN_RESULT = { txids: ['tx-qa-1'], pinId: 'tx-qa-1i0', totalCost: 1800 };
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeFixtureFile(name = 'error.png', contents = 'png-bytes') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-simpleqa-test-'));
+  pendingDirs.push(dir);
   const filePath = path.join(dir, name);
   fs.writeFileSync(filePath, contents);
   return filePath;

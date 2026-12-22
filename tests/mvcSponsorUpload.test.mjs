@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -21,8 +21,16 @@ const WALLET_PATH = "m/44'/10001'/0'/0/0";
 const TEST_TXID = '11'.repeat(32);
 const COMMIT_TXID = 'aa'.repeat(32);
 
+const pendingDirs = [];
+afterEach(async () => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { await fs.rm(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 async function makeTestFile() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'idbots-sponsor-test-'));
+  pendingDirs.push(dir);
   const filePath = path.join(dir, 'sponsor-test.bin');
   await fs.writeFile(filePath, 'test-file-bytes');
   return { dir, filePath };

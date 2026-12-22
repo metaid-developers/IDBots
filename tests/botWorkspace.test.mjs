@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,7 +29,18 @@ try {
   } = await import('../dist-electron/main/libs/botWorkspace.js'));
 }
 
-const makeTempBase = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-bot-workspace-'));
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+const makeTempBase = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-bot-workspace-'));
+  pendingDirs.push(dir);
+  return dir;
+};
 
 test('formatBotWorkspaceDate pads month and day in local time', () => {
   assert.equal(formatBotWorkspaceDate(new Date(2026, 0, 5)), '2026-01-05');

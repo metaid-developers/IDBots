@@ -3,12 +3,25 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(import.meta.url);
 const projectRoot = path.resolve(import.meta.dirname, '..');
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
 
 /** Electron stub — adapterSandbox only needs app.isPackaged + app.getAppPath(). */
 const electronStub = {
@@ -195,7 +208,7 @@ const GROUP_ID = 'test-group-1';
 const RESOURCE_URI = 'metaapp://fixture-pin-i0';
 
 function buildHost() {
-  const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-game-fixture-'));
+  const artifactDir = makeTempDir('agent-game-fixture-');
   const adapterPath = path.join(artifactDir, 'adapter.js');
   fs.writeFileSync(path.join(artifactDir, 'adapter.js'), FIXTURE_ADAPTER_SOURCE);
   // Real game packages ship ESM adapters; pin the module type for import().
@@ -296,7 +309,7 @@ test('phase 1 rejects invalid payloads with contract error codes', { timeout: 15
 });
 
 test('phase 1 maps manifest failures to adapter_invalid', { timeout: 15_000 }, async () => {
-  const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-game-fixture-'));
+  const artifactDir = makeTempDir('agent-game-fixture-');
   const db = new TestSqliteDb();
   createAgentGameTables(db);
   const { createAgentGameHost } = require('../dist-electron/main/agentGame/index.js');

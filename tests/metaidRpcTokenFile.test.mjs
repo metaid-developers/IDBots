@@ -12,7 +12,7 @@ import http from 'node:http';
 import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const requireFromHere = Module.createRequire(import.meta.url);
@@ -20,6 +20,19 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 const endpoint = requireFromHere('../dist-electron/main/services/metaidRpcEndpoint.js');
 const groupTaskScript = path.join(repoRoot, 'SKILLs/metabot-group-task/scripts/index.js');
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function trackTempDir(prefixPath) {
+  const dir = fs.mkdtempSync(prefixPath);
+  pendingDirs.push(dir);
+  return dir;
+}
 
 test('getMetaidRpcTokenFilePath joins the userData dir with the fixed filename', () => {
   assert.equal(
@@ -30,7 +43,7 @@ test('getMetaidRpcTokenFilePath joins the userData dir with the fixed filename',
 });
 
 test('writeMetaidRpcTokenFile mirrors the pinned token with 0600 perms and rewrites on relaunch', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-rpctoken-'));
+  const dir = trackTempDir(path.join(os.tmpdir(), 'idbots-rpctoken-'));
   const tokenPath = endpoint.getMetaidRpcTokenFilePath(dir);
 
   const first = endpoint.writeMetaidRpcTokenFile(dir, { IDBOTS_RPC_TOKEN: 'token-one' });
@@ -55,7 +68,7 @@ test('writeMetaidRpcTokenFile returns null (no throw) when the directory is unwr
 });
 
 test('writeMetaidRpcTokenFile adopts an existing mirrored token instead of rotating it', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-rpctoken-adopt-'));
+  const dir = trackTempDir(path.join(os.tmpdir(), 'idbots-rpctoken-adopt-'));
   const tokenPath = endpoint.getMetaidRpcTokenFilePath(dir);
   const existing = 'a'.repeat(48); // randomBytes(24) hex shape
   fs.writeFileSync(tokenPath, `${existing}\n`, 'utf8');
@@ -73,7 +86,7 @@ test('writeMetaidRpcTokenFile adopts an existing mirrored token instead of rotat
 });
 
 test('writeMetaidRpcTokenFile: env pin always wins over an existing mirror', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-rpctoken-pin-'));
+  const dir = trackTempDir(path.join(os.tmpdir(), 'idbots-rpctoken-pin-'));
   const tokenPath = endpoint.getMetaidRpcTokenFilePath(dir);
   fs.writeFileSync(tokenPath, `${'b'.repeat(48)}\n`, 'utf8');
 
@@ -83,7 +96,7 @@ test('writeMetaidRpcTokenFile: env pin always wins over an existing mirror', () 
 });
 
 test('writeMetaidRpcTokenFile replaces a mirror whose content is not a generated token', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-rpctoken-invalid-'));
+  const dir = trackTempDir(path.join(os.tmpdir(), 'idbots-rpctoken-invalid-'));
   const tokenPath = endpoint.getMetaidRpcTokenFilePath(dir);
   fs.writeFileSync(tokenPath, 'not-a-generated-token\n', 'utf8');
 
@@ -136,7 +149,7 @@ function runGroupTaskList(env) {
 test('skill RPC client authenticates from the AUTHFILE mirror when the TOKEN env is scrubbed (DSH shape)', async (t) => {
   const rpc = await createCapturingServer();
   t.after(() => rpc.close());
-  const authDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-rpcauthfile-'));
+  const authDir = trackTempDir(path.join(os.tmpdir(), 'idbots-rpcauthfile-'));
   const authFile = path.join(authDir, 'metaid-rpc-token');
   fs.writeFileSync(authFile, 'file-borne-token\n', 'utf8');
 

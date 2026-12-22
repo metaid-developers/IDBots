@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,6 +25,9 @@ const {
 const { loadPdfjs } = await import('../dist-electron/main/libs/knowledgeBaseConverters.js');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-text-test-'));
+after(() => {
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+});
 
 const writeTmp = (name, content) => {
   const filePath = path.join(tmpDir, name);

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import Module from 'node:module';
 import test from 'node:test';
 
@@ -117,11 +117,15 @@ test('getMetaidRpcBase follows the active port and writeMetaidRpcPortFile mirror
   assert.equal(getMetaidRpcBase(), 'http://127.0.0.1:31217');
 
   const dir = path.join(os.tmpdir(), `idbots-rpc-port-test-${process.pid}`);
-  mkdirSync(dir, { recursive: true });
-  writeMetaidRpcPortFile(dir, 31217);
-  assert.equal(readFileSync(getMetaidRpcPortFilePath(dir), 'utf8'), '31217\n');
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeMetaidRpcPortFile(dir, 31217);
+    assert.equal(readFileSync(getMetaidRpcPortFilePath(dir), 'utf8'), '31217\n');
 
-  // A pinned env port still wins when no gateway has reported a bind.
-  setActiveMetaidRpcPort(31218);
-  assert.equal(getMetaidRpcBase({ IDBOTS_METAID_RPC_PORT: '' }), 'http://127.0.0.1:31218');
+    // A pinned env port still wins when no gateway has reported a bind.
+    setActiveMetaidRpcPort(31218);
+    assert.equal(getMetaidRpcBase({ IDBOTS_METAID_RPC_PORT: '' }), 'http://127.0.0.1:31218');
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
 });

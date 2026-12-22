@@ -118,18 +118,22 @@ test('resolveMetaAppVisualFields resolves local MetaApp cover files to data URLs
   assert.equal(typeof resolveMetaAppVisualFields, 'function', 'resolveMetaAppVisualFields() should be exported');
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-metaapp-visual-'));
-  const appRoot = path.join(tempDir, 'buzz');
-  fs.mkdirSync(path.join(appRoot, 'assets'), { recursive: true });
-  fs.writeFileSync(path.join(appRoot, 'assets', 'cover.webp'), Buffer.from([0x52, 0x49, 0x46, 0x46]));
+  try {
+    const appRoot = path.join(tempDir, 'buzz');
+    fs.mkdirSync(path.join(appRoot, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(appRoot, 'assets', 'cover.webp'), Buffer.from([0x52, 0x49, 0x46, 0x46]));
 
-  const result = await resolveMetaAppVisualFields({
-    id: 'buzz',
-    name: 'buzz-app',
-    appRoot,
-    cover: '/buzz/assets/cover.webp',
-  });
+    const result = await resolveMetaAppVisualFields({
+      id: 'buzz',
+      name: 'buzz-app',
+      appRoot,
+      cover: '/buzz/assets/cover.webp',
+    });
 
-  assert.equal(result.cover, 'data:image/webp;base64,UklGRg==');
+    assert.equal(result.cover, 'data:image/webp;base64,UklGRg==');
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
 });
 
 test('resolveMetaAppVisualFields resolves local MetaApp author avatars from MetaID content references', async () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import Module from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,8 +15,17 @@ const {
 
 const PIN_ID = 'a'.repeat(64) + 'i0';
 
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-fork-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-fork-test-'));
+  pendingDirs.push(dir);
+  return dir;
 }
 
 function writeFile(root, relative, content) {

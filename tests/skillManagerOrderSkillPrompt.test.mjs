@@ -2,12 +2,25 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(import.meta.url);
 const { SkillManager } = require('../dist-electron/main/skillManager.js');
+
+const pendingDirs = [];
+afterEach(() => {
+  for (const dir of pendingDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  pendingDirs.push(dir);
+  return dir;
+}
 
 const BUILTIN_SKILLS_ROOT = path.resolve(process.cwd(), 'SKILLs');
 
@@ -92,7 +105,7 @@ test('buildAutoRoutingPromptForOrderSkill narrows seller execution to the ordere
 });
 
 test('buildAutoRoutingPromptForOrderSkill can resolve an ordered skill by exact display name', () => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-skill-order-prompt-'));
+  const tempRoot = makeTempDir('idbots-skill-order-prompt-');
   const skillDir = path.join(tempRoot, 'seller-friendly-skill');
   fs.mkdirSync(skillDir, { recursive: true });
   fs.writeFileSync(
@@ -130,7 +143,7 @@ test('buildAutoRoutingPromptForOrderSkill falls back to the full seller skill li
 });
 
 test('buildAutoRoutingPromptForOrderSkillScope resolves multiple ids and names without order semantics', () => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-skill-order-scope-'));
+  const tempRoot = makeTempDir('idbots-skill-order-scope-');
   const alphaDir = path.join(tempRoot, 'alpha-skill');
   const betaDir = path.join(tempRoot, 'beta-skill');
   fs.mkdirSync(alphaDir, { recursive: true });
