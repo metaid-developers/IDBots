@@ -97,7 +97,37 @@ const setup = async (performChat, extraDeps = {}) => {
   return { db, cleanup, coworkStore, dreamStore, service, events };
 };
 
-test('runNow completes the full dream pipeline and writes all artifacts', async () => {
+// These two cases exercise full-budget synthesis and reasoning headroom.
+// An unconfigured model has a conservative output clamp. Provide an explicit
+// model window, as a configured Twin/Worker does, without changing that clamp.
+function fullBudgetModel(t) {
+  const { setStoreGetter } = require('../dist-electron/main/libs/claudeSettings.js');
+  const model = { id: 'bot-own-llm', contextWindow: 262144, maxOutputTokens: 32768 };
+  setStoreGetter(() => ({ get: key => key === 'app_config'
+    ? { providers: { fixture: { enabled: true, models: [model] } } } : undefined }));
+  t.after(() => setStoreGetter(() => null));
+}
+
+test('usage audit reserves reasoning space only for brains that may need it and respects the model ceiling', async (t) => {
+  const { setStoreGetter } = require('../dist-electron/main/libs/claudeSettings.js');
+  const models = ['deepseek-flash','glm-5.3-flash','limited'].map(id=>({
+    id,contextWindow:262144,maxOutputTokens:id==='limited'?4096:32768,
+  }));
+  setStoreGetter(() => ({ get: key => key === 'app_config'
+    ? { providers: { fixture: { enabled: true, models } } } : undefined }));
+  t.after(() => setStoreGetter(() => null));
+  const { service,cleanup } = await setup(async()=>{throw new Error('No requests expected');});
+  t.after(cleanup);
+  const audit = (llmId,extra={})=>service.resolveDreamBudgets({llmId,...extra}).usageAuditTokens;
+  assert.equal(audit('glm-5.3-flash'),8192);
+  assert.equal(audit('deepseek-flash'),2048);
+  assert.equal(audit('deepseek-flash',{fallbackLlmId:'glm-5.3-flash'}),8192);
+  assert.equal(audit('deepseek-flash',{botPrimaryRung:{llmId:'glm-5.3-flash'}}),8192);
+  assert.equal(audit('limited'),4096);
+});
+
+test('runNow completes the full dream pipeline and writes all artifacts', async (t) => {
+  fullBudgetModel(t);
   const calls = [];
   const { cleanup, coworkStore, dreamStore, service, events } = await setup(async (system, user, llmId, options) => {
     calls.push({
@@ -161,7 +191,8 @@ test('runNow completes the full dream pipeline and writes all artifacts', async 
   }
 });
 
-test('large activity uses resumable map-reduce fragments and reuses completed fragments', async () => {
+test('large activity uses resumable map-reduce fragments and reuses completed fragments', async (t) => {
+  fullBudgetModel(t);
   const calls = [];
   const ctx = await setup(async (system, user, llmId, options) => {
     calls.push({ system, user, llmId, maxTokens: options?.maxTokens, attemptTimeoutMs: options?.attemptTimeoutMs });
@@ -169,7 +200,8 @@ test('large activity uses resumable map-reduce fragments and reuses completed fr
   });
   try {
     const sessionId = firstSessionId(ctx.db);
-    for (let index = 0; index < 70; index += 1) {
+    // Exceed the 96K fast path even at the configured 262K context.
+    for (let index = 0; index < 160; index += 1) {
       ctx.db.run(
         'INSERT INTO cowork_messages (id, session_id, type, content, metadata, created_at, sequence) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [`large-${index}`, sessionId, index % 2 === 0 ? 'user' : 'assistant', `${index % 2 === 0 ? '用户' : '我'}:${'当天的长对话内容'.repeat(140)}`, '{}', DAY_START + 10_000 + index, 10 + index]
