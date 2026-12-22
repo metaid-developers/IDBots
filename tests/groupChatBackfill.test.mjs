@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,7 +17,18 @@ const { encryptGroupMessageECB } = require('../dist-electron/main/services/metaW
 const GROUP_ID = 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff00000000i0';
 const OTHER_GROUP_ID = 'bbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111i0';
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-backfill-'));
+const createdTempDirs = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-backfill-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 const historyItem = (overrides = {}) => ({
   index: 0,
@@ -71,7 +82,16 @@ const createHarness = async (pages, groupIds = [GROUP_ID]) => {
     fetchJson,
     emitLog: () => {},
   });
-  return { store, db, calls, loop, cleanup: () => store.close() };
+  return {
+    store,
+    db,
+    calls,
+    loop,
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
+  };
 };
 
 const getRow = (db, sql, params = []) => {
@@ -287,7 +307,10 @@ const makeBackoffHarness = async (pages, groupIds, clockValue) => {
   return {
     store, db: store.getDatabase(), calls, loop, backoff, logs, clock,
     advance: () => { clock.value += backoff.nextDelayMs() + 1; },
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 

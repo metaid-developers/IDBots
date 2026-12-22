@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,10 +12,26 @@ const { GroupTaskStore } = require('../dist-electron/main/groupTaskStore.js');
 const { OrchestrationStore } = require('../dist-electron/main/orchestrationStore.js');
 const { GroupTaskOrchestrationBridge } = require('../dist-electron/main/services/groupTaskOrchestrationBridge.js');
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-task-orchestration-'));
+const createdTempDirs = [];
+const openedStores = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-task-orchestration-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const store of openedStores) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 async function makeHarness() {
   const sqliteStore = await SqliteStore.create(makeTempDir());
+  openedStores.push(sqliteStore);
   const db = sqliteStore.getDatabase();
   db.run(
     `INSERT INTO metabot_wallets (id, mnemonic, path, created_at)

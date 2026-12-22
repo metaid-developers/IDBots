@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,10 +38,26 @@ const {
 } = groupTaskService;
 const { setTeamCultureDistillationDeps } = require('../dist-electron/main/services/teamCultureDistillation.js');
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-task-rating-'));
+const createdTempDirs = [];
+const openedStores = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-task-rating-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const store of openedStores) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 const openStores = async (tempDir) => {
   const store = await SqliteStore.create(tempDir);
+  openedStores.push(store);
   // CoworkStore owns the cowork_sessions schema (session_type etc.) that the
   // dream activity query reads — instantiate it for its migrations.
   new CoworkStore(store.getDatabase(), store.getSaveFunction());

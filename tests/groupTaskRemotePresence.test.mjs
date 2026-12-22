@@ -185,7 +185,10 @@ const createHarness = async () => {
     store, db, metabotStore, groupTaskStore, coworkStore, loop,
     chatCalls, sends, ownerReportCalls, presenceCalls, state, createTask,
     offlinePresence, onlinePresence,
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 

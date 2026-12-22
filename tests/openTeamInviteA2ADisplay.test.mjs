@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -43,7 +43,22 @@ const GROUP_ID = `${'b'.repeat(64)}i0`;
 const INVITER_GMID = 'idq1inviterabcdef1234567890abcdef1234567890';
 const GUEST_GMID = 'idq1guestabcdef1234567890abcdef1234567890';
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-openteam-a2a-display-'));
+const createdTempDirs = [];
+const openedStores = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-openteam-a2a-display-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const store of openedStores) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 const insertWallet = (db, id) => {
   db.run(
@@ -87,6 +102,7 @@ const guestBot = { id: 7, name: 'Guest Bot', globalmetaid: GUEST_GMID };
 
 const createCoworkStore = async () => {
   const store = await SqliteStore.create(makeTempDir());
+  openedStores.push(store);
   const db = store.getDatabase();
   insertMetabot(db, guestBot);
   return new CoworkStore(db, () => {});

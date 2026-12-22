@@ -128,7 +128,8 @@ const seedChairExperience = (experienceStore, taskId, remoteGmid, messageCount) 
  * each test wires it explicitly.
  */
 const openHarness = async ({ chairHasGmid = true } = {}) => {
-  const store = await SqliteStore.create(makeTempDir());
+  const tempDir = makeTempDir();
+  const store = await SqliteStore.create(tempDir);
   const db = store.getDatabase();
   const metabotStore = new MetabotStore(db, store.getSaveFunction());
   const groupTaskStore = new GroupTaskStore(db, store.getSaveFunction());
@@ -175,7 +176,8 @@ const openHarness = async ({ chairHasGmid = true } = {}) => {
     wireDeps, spyOnAppend, createTask,
     cleanup: () => {
       setOpenTeamImpressionServiceDepsGetter(null);
-      store.close();
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     },
   };
 };

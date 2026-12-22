@@ -121,7 +121,15 @@ const makeStore = async () => {
     groupId: GROUP_ID, title: 'Build MetaApp', goal: 'Build and publish the intro MetaApp',
     acceptanceCriteria: 'Preview URL works', chairMetabotId: 1, createdBy: 'user', createPinId: 'pin-create',
   });
-  return { sqlite, store, task, cleanup: () => sqlite.close() };
+  return {
+    sqlite,
+    store,
+    task,
+    cleanup: () => {
+      try { sqlite.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
+  };
 };
 
 test('store: addPlanChange / listPlanChanges / hasPlanChange dedupe', async () => {
@@ -264,7 +272,10 @@ const createDaemonHarness = async () => {
 
   return {
     store, db, groupTaskStore, loop, chatCalls, sends, logs, state, createTask,
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 

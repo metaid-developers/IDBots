@@ -3,7 +3,7 @@
  * helper) + group-context injection (goal/roster/recent transcript), guest
  * variant binding to the on-chain group id.
  */
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,7 +41,22 @@ const {
 
 Module._load = originalLoad;
 
-const makeTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-session-'));
+const createdTempDirs = [];
+const openedStores = [];
+const makeTempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-group-session-'));
+  createdTempDirs.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const store of openedStores) {
+    try { store.close(); } catch { /* already closed */ }
+  }
+  for (const dir of createdTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+  }
+});
 
 const insertMetabot = (db, { id, name, type = 'worker', globalmetaid }) => {
   db.run(
@@ -69,6 +84,7 @@ const insertWallet = (db, id) => {
 const setup = async () => {
   const tempDir = makeTempDir();
   const store = await SqliteStore.create(tempDir);
+  openedStores.push(store);
   const db = store.getDatabase();
   const groupTaskStore = new GroupTaskStore(db, store.getSaveFunction());
   const coworkStore = new CoworkStore(db, () => {});

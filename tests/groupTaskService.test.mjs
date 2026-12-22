@@ -164,7 +164,8 @@ const createHarness = async (overrides = {}) => {
       setGroupTaskServiceStaffingSessionMessagesLoader(null);
       setGroupTaskServiceStaffingIntentJudge(null);
       resetGroupTaskServiceTransport();
-      store.close();
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
     },
   };
 };
@@ -786,14 +787,18 @@ test('fix-v2 P1-4: summary view honors messageLimit and beforeId paging (with me
 
 test('C-2: getGroupTaskChairMetabotId resolves the task chair; throws for unknown task', async () => {
   const harness = await createHarness();
-  const task = await createGroupTask({
-    title: 'C-2 chair resolution',
-    goal: 'verify chair default',
-    memberMetabotIds: [2],
-    createdBy: 'user',
-  });
-  assert.equal(groupTaskService.getGroupTaskChairMetabotId(task.id), 1);
-  assert.throws(() => groupTaskService.getGroupTaskChairMetabotId(9999), /not found/);
+  try {
+    const task = await createGroupTask({
+      title: 'C-2 chair resolution',
+      goal: 'verify chair default',
+      memberMetabotIds: [2],
+      createdBy: 'user',
+    });
+    assert.equal(groupTaskService.getGroupTaskChairMetabotId(task.id), 1);
+    assert.throws(() => groupTaskService.getGroupTaskChairMetabotId(9999), /not found/);
+  } finally {
+    harness.cleanup();
+  }
 });
 
 test('P0-1: postGroupTaskMessage returns field-level deliverable validation without blocking', async () => {

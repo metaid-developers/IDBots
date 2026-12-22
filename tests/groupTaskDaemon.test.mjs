@@ -294,7 +294,10 @@ const createHarness = async (overrides = {}) => {
     chatCalls, sends, routingCalls, skillTurnCalls, events, ownerReportCalls, state, createTask,
     /** Rebuild a loop over the same stores with extra deps — drained like the harness loop. */
     makeLoop: (extraDeps = {}) => drainLoop(createGroupTaskDaemonLoop({ ...deps, ...extraDeps })),
-    cleanup: () => store.close(),
+    cleanup: () => {
+      try { store.close(); } catch { /* already closed */ }
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort Windows cleanup */ }
+    },
   };
 };
 
