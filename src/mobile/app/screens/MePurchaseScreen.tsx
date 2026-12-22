@@ -15,7 +15,7 @@ import {
 import { t } from '../../i18n';
 import { getMobileElectron } from '../appBridge';
 import { MeTierCards } from '../components/MeTierCards';
-import { fetchMePaymentCheckout, mergeMePaymentCheckout } from '../me/meCheckout';
+import { fetchMePaymentCheckout, mergeMePaymentCheckout, resolveMePaymentUrl } from '../me/meCheckout';
 import {
   clearMeCheckoutRecovery,
   loadMeCheckoutRecovery,
@@ -263,7 +263,7 @@ export default function MePurchaseScreen(props: {
   }, [phase, checkoutOrderId, pollExpired]);
 
   const openPayment = useCallback(async () => {
-    const url = checkout?.approvalUrl || (/^https?:\/\//i.test(checkout?.qrCode ?? '') ? checkout?.qrCode : '');
+    const url = resolveMePaymentUrl(checkout);
     if (!url) return;
     try {
       const result = await getMobileElectron().shell.openExternal(url);
@@ -352,10 +352,14 @@ export default function MePurchaseScreen(props: {
         gateway,
         createdAt: Date.now(),
       });
-      if (result.checkout.approvalUrl) {
-        const url = result.checkout.approvalUrl;
+      const autoOpenUrl = resolveMePaymentUrl(result.checkout);
+      if (autoOpenUrl) {
         window.setTimeout(() => {
-          void getMobileElectron().shell.openExternal(url).catch(() => {
+          void getMobileElectron().shell.openExternal(autoOpenUrl).then((openResult) => {
+            if (openResult && typeof openResult === 'object' && 'success' in openResult && openResult.success === false) {
+              setSubmitError(openResult.error || t('mobile.me.purchase.openFailed'));
+            }
+          }).catch(() => {
             setSubmitError(t('mobile.me.purchase.openFailed'));
           });
         }, 0);
@@ -387,7 +391,7 @@ export default function MePurchaseScreen(props: {
     ? t(`mobile.me.purchase.${submitErrorKey}`, { gateway: t(gateway === 'paypal' ? 'mobile.me.purchase.gatewayPaypal' : 'mobile.me.purchase.gatewayAlipay') })
     : submitError;
   const title = section === 'subscribe' ? t('mobile.me.purchase.subscribeTitle') : t('mobile.me.purchase.topupTitle');
-  const paymentUrl = checkout?.approvalUrl || (/^https?:\/\//i.test(checkout?.qrCode ?? '') ? checkout?.qrCode : '');
+  const paymentUrl = resolveMePaymentUrl(checkout);
   const formVisible = phase === 'form' || phase === 'submitting';
 
   return (
@@ -440,25 +444,6 @@ export default function MePurchaseScreen(props: {
               </div>
               <p className="me-period-note">{t('mobile.me.purchase.periodNote', { days })}</p>
             </section>
-            <section className="twin-panel twin-panel-padded">
-              <h2 className="me-usage-title mb-2">{t('mobile.me.purchase.gatewayTitle')}</h2>
-              <div className="me-segment me-segment-two" role="group" aria-label={t('mobile.me.purchase.gatewayTitle')}>
-                {GATEWAYS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`me-gateway-${item.id}`}
-                    onClick={() => setGateway(item.id)}
-                    className={gateway === item.id ? 'me-segment-item me-segment-active' : 'me-segment-item'}
-                  >
-                    <span className="me-segment-label">{t(item.labelKey)}</span>
-                  </button>
-                ))}
-              </div>
-              {gateway === 'paypal' ? (
-                <p className="me-period-note" data-testid="me-paypal-usd-note">{t('mobile.me.purchase.paypalUsdNote')}</p>
-              ) : null}
-            </section>
           </>
         ) : null}
 
@@ -508,6 +493,28 @@ export default function MePurchaseScreen(props: {
               ) : null}
             </div>
             <p className="me-period-note">{t('mobile.me.purchase.topupPricingNote')}</p>
+          </section>
+        ) : null}
+
+        {formVisible && !needSubscriptionGate ? (
+          <section className="twin-panel twin-panel-padded" data-testid="me-gateway-section">
+            <h2 className="me-usage-title mb-2">{t('mobile.me.purchase.gatewayTitle')}</h2>
+            <div className="me-segment me-segment-two" role="group" aria-label={t('mobile.me.purchase.gatewayTitle')}>
+              {GATEWAYS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`me-gateway-${item.id}`}
+                  onClick={() => setGateway(item.id)}
+                  className={gateway === item.id ? 'me-segment-item me-segment-active' : 'me-segment-item'}
+                >
+                  <span className="me-segment-label">{t(item.labelKey)}</span>
+                </button>
+              ))}
+            </div>
+            {gateway === 'paypal' ? (
+              <p className="me-period-note" data-testid="me-paypal-usd-note">{t('mobile.me.purchase.paypalUsdNote')}</p>
+            ) : null}
           </section>
         ) : null}
 

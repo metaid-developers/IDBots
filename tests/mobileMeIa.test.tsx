@@ -14,7 +14,7 @@ import {
   meEntriesForGroup,
 } from '../src/mobile/app/screens/me/registry.ts';
 import { ProfilePage } from '../src/mobile/app/screens/me/ProfilePage.tsx';
-import { UsageCreditsPage } from '../src/mobile/app/screens/me/UsageCreditsPage.tsx';
+import { formatUsageOrderAmount, UsageCreditsPage } from '../src/mobile/app/screens/me/UsageCreditsPage.tsx';
 import { BotsPage } from '../src/mobile/app/screens/me/BotsPage.tsx';
 import { BotEditPage } from '../src/mobile/app/screens/me/BotEditPage.tsx';
 import { SkillsPage } from '../src/mobile/app/screens/me/SkillsPage.tsx';
@@ -394,4 +394,13 @@ test('delete sheet wiring: gate resets on sheet open; deletion call sequence unt
   assert.match(source, /requestAccountDeletion\(reason\.trim\(\) \|\| undefined\)/);
   // Cancel still just closes the sheet — no deletion side effects on the cancel path.
   assert.match(source, /onCancel=\{\(\) => setSheet\(null\)\}/);
+});
+
+test('UsageCreditsPage formats order amounts using payCurrency (USD vs CNY)', () => {
+  assert.equal(formatUsageOrderAmount({ payAmount: 9, payCurrency: 'USD' }), '$9');
+  assert.equal(formatUsageOrderAmount({ payAmount: 69, payCurrency: 'CNY' }), '¥69');
+  assert.equal(formatUsageOrderAmount({ payAmount: 19.5 }), '¥19.5');
+  assert.equal(formatUsageOrderAmount({ amountCny: 199 }), '¥199');
+  assert.equal(formatUsageOrderAmount({ priceCny: 90 }), '¥90');
+  assert.equal(formatUsageOrderAmount({}), '');
 });

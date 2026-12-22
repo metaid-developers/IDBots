@@ -1,6 +1,6 @@
 import { ArrowLeftIcon, ArrowPathIcon, ChevronDownIcon } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { mePaymentPhase } from '@/components/me/mePayment';
+import { formatMeMoney, mePaymentPhase } from '@/components/me/mePayment';
 import { t } from '../../../i18n';
 import { getMobileElectron } from '../../appBridge';
 import { MePointsHero } from '../../components/MePointsHero';
@@ -130,6 +130,19 @@ function HistoryRow(props: { entry: MobileMeHistoryEntry }): JSX.Element {
   );
 }
 
+export function formatUsageOrderAmount(order: {
+  payAmount?: number;
+  payCurrency?: string;
+  amountCny?: number;
+  priceCny?: number;
+}): string {
+  if (typeof order.payAmount === 'number') {
+    return formatMeMoney(order.payAmount, order.payCurrency || 'CNY');
+  }
+  const fallbackCny = order.amountCny ?? order.priceCny;
+  return typeof fallbackCny === 'number' ? formatMeMoney(fallbackCny, 'CNY') : '';
+}
+
 function OrderRow(props: {
   order: PurchaseOrder;
   kind: 'subscribe' | 'topup';
@@ -148,9 +161,7 @@ function OrderRow(props: {
           ? t('mobile.me.usage.orderMe', { me: formatMe(meFromMilli((order as MobileMeTopupOrder).meMilli)) })
           : '',
       ].filter(Boolean).join(' · ');
-  const amount = order.payAmount
-    ?? ('amountCny' in order ? order.amountCny : undefined)
-    ?? ('priceCny' in order ? order.priceCny : undefined);
+  const formattedAmount = formatUsageOrderAmount(order);
   const rejected = mePaymentPhase(order.status) === 'closed';
   const pending = mePaymentPhase(order.status) === 'pending';
   return (
@@ -160,7 +171,7 @@ function OrderRow(props: {
         <span className="me-order-id">{order.orderId}</span>
         <span className="me-order-meta">
           {detail}
-          {typeof amount === 'number' ? ` · ¥${amount}` : ''}
+          {formattedAmount ? ` · ${formattedAmount}` : ''}
         </span>
         {order.createdAt ? <span className="me-order-time">{timeLabel(order.createdAt)}</span> : null}
         {rejected && order.rejectReason ? (
