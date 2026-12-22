@@ -14,6 +14,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
 const {
   DEFAULT_MVC_ORDERBOOK_API_BASE,
   MvcOrderbookClient,
+  applyRawPriceSlippage,
   formatHumanPriceFromRaw,
   formatRawAmount,
   formatSpreadPct,
@@ -418,6 +419,89 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
   assert.equal(lastFtPayload.priceDen, '1');
 });
 
+test('MvcOrderbookService market order enforces raw price bound and confirmed max total quote cap before signing', async () => {
+  assert.deepEqual(applyRawPriceSlippage('0.01', 300, 'up'), { priceNum: '103', priceDen: '10000' });
+  assert.deepEqual(applyRawPriceSlippage('0.01', 300, 'down'), { priceNum: '97', priceDen: '10000' });
+  assert.equal(applyRawPriceSlippage('not-a-price', 300, 'up'), null);
+
+  let signed = 0;
+  const prepared: any[] = [];
+  const client = new MvcOrderbookClient({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (u.endsWith('/pairs')) {
+        return jsonResp({ code: 0, data: { lastSeq: 1, pairs: [PAIR_MC_SPACE] } });
+      }
+      if (u.endsWith('/auth/human-challenge')) {
+        return jsonResp({ code: 0, data: { challenge: 'ch_cap_1', difficulty: 8, expiresIn: 120 } });
+      }
+      if (u.endsWith('/take/quote')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            side: 'buy',
+            requestedToken: body.targetToken,
+            filledToken: body.targetToken,
+            unfilledToken: 0,
+            totalSats: 100000,
+            totalFeeSats: 1000,
+            totalTakerSats: 100000,
+            avgPrice: '0.01',
+            estimatedMinerFee: 1200,
+            legs: [{ orderOutpoint: 'tx1:0', orderTxid: 'tx1', orderVout: 0, makerAddr: BOT_ADDR, priceNum: 1, priceDen: 100, price: '0.01', fillToken: body.targetToken, satsAmount: 100000, feeSats: 1000, netTakerSats: 100000, isPartial: false, remainAfter: 0 }],
+          },
+        });
+      }
+      if (u.endsWith('/take/prepare')) {
+        prepared.push(body);
+        return jsonResp({
+          code: 0,
+          data: {
+            draftId: 'cap_draft_1',
+            status: 'awaiting_signature',
+            signRequests: [{ id: 's1', txHex: 'aa', inputIndex: 0 }],
+            routePlan: {
+              filledToken: body.targetToken,
+              totalSats: 110000,
+              totalFeeSats: 1000,
+              totalTakerSats: 111000,
+              avgPrice: '0.011',
+              legs: [{ orderOutpoint: 'tx1:0' }],
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected request ${u}`);
+    },
+  });
+  const service = new MvcOrderbookService({
+    metabotStore: fakeStore(),
+    client,
+    getFeeRate: () => 1,
+    signInputs: async () => {
+      signed += 1;
+      return { address: BOT_ADDR, publicKey: '02' + '11'.repeat(32), signatures: [{ txIndex: 0, inputIndex: 0, sig: '30', publicKey: '02' }] };
+    },
+  });
+
+  await assert.rejects(
+    () => service.executeMarketOrder({
+      metabotId: 1,
+      pair: 'MC/SPACE',
+      side: 'buy',
+      amount: '100',
+      priceBoundRaw: { kind: 'max', priceNum: '103', priceDen: '10000' },
+      maxTotalQuoteRaw: '105000',
+    }),
+    /exceed the confirmed max quote total/,
+  );
+  assert.equal(signed, 0, 'an over-cap draft must be rejected before any signature is produced');
+  assert.equal(prepared.length, 1, 'prepare was called with the raw price bound');
+  assert.equal(prepared[0].maxPriceNum, 103);
+  assert.equal(prepared[0].maxPriceDen, 10000);
+});
+
 test('MvcOrderbookService cancelOrder inverts isSpaceBase side and refundFillers batches 5 escrows into 2 txs', async () => {
   const cancelBodies: any[] = [];
   const refundBodies: any[] = [];
@@ -531,6 +615,8 @@ test('MvcOrderbookService cancelOrder inverts isSpaceBase side and refundFillers
 test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emits backstop-captured cards', async () => {
   const calls: string[] = [];
   let confirmDecision = false;
+  let lastMarketOrderInput: any = null;
+  let lastConfirmation: any = null;
 
   const mockControl: any = {
     listPairs: async () => ({ pairs: [PAIR_MC_SPACE, PAIR_SPACE_MBTC], lastSeq: 1, fetchedAt: 1_700_000_000_000 }),
@@ -557,7 +643,7 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
       pairLabel: 'MC/SPACE',
       side: 'buy',
       requestedAmount: '10',
-      plan: {},
+      plan: { avgPrice: '0.01', requestedToken: 1000000000, filledToken: 1000000000 },
       filledBase: '10',
       unfilledBase: '0',
       avgPriceHuman: '0.0105',
@@ -597,9 +683,30 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
         botName: 'DexBot',
       };
     },
-    executeMarketOrder: async () => {
+    executeMarketOrder: async (input: any) => {
       calls.push('executeMarketOrder');
-      throw new Error('should not be called when declined');
+      lastMarketOrderInput = input;
+      return {
+        action: 'take',
+        pairKey: PAIR_MC_SPACE.pairKey,
+        pairLabel: 'MC/SPACE',
+        baseSymbol: 'MC',
+        quoteSymbol: 'SPACE',
+        side: 'buy',
+        contractType: 'OrderAskV3Guarded',
+        avgPrice: '0.0101',
+        requestedAmount: '10',
+        matchedAmount: '10',
+        totalQuote: '0.101',
+        feeQuote: '0.0002',
+        feeSymbol: 'SPACE',
+        legsCount: 1,
+        txids: ['tx_take_approved'],
+        verified: true,
+        broadcasted: true,
+        address: BOT_ADDR,
+        botName: 'DexBot',
+      };
     },
     cancelOrder: async () => {
       calls.push('cancelOrder');
@@ -620,7 +727,7 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
     control: mockControl,
     sessionId: 'sess-1',
     resolveMetabotId: () => 1,
-    confirmAssetAction: async () => confirmDecision,
+    confirmAssetAction: async (info: any) => { lastConfirmation = info; return confirmDecision; },
   });
 
   assert.deepEqual(
@@ -650,6 +757,9 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
   const declinedTake = await toolsMap.get('orderbook_take')!({ pair: 'MC/SPACE', side: 'buy', amount: '10' });
   assert.match(declinedTake.content[0].text, /cancelled by the owner/i);
   assert.equal(calls.length, 0);
+  assert.match(String(lastConfirmation?.summaryEn || ''), /slippage|bounded/i);
+  assert.match(String(lastConfirmation?.summaryEn || ''), /max total/i);
+  assert.equal(lastConfirmation?.details?.priceGuard, 'slippage ±3%');
 
   // Approved write executes and emits receipt card captured by backstop
   confirmDecision = true;
@@ -665,6 +775,16 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
   const receiptFences = extractEmittedNftCardFences('orderbook_place', receiptText);
   assert.equal(receiptFences.length, 1);
   assert.equal(receiptFences[0].tag, 'orderbook-receipt-card');
+
+  // Approved take carries the host-derived slippage bound and max total cap
+  const approvedTake = await toolsMap.get('orderbook_take')!({ pair: 'MC/SPACE', side: 'buy', amount: '10' });
+  assert.deepEqual(calls, ['placeLimitOrder', 'executeMarketOrder']);
+  assert.equal(lastMarketOrderInput?.priceBoundRaw?.kind, 'max');
+  assert.equal(lastMarketOrderInput?.priceBoundRaw?.priceNum, '103');
+  assert.equal(lastMarketOrderInput?.priceBoundRaw?.priceDen, '10000');
+  assert.equal(lastMarketOrderInput?.maxTotalQuoteRaw, '10300000');
+  const takeText = approvedTake.content.map((c: any) => c.text).join('\n');
+  assert.match(takeText, /Filled|Market BUY/i);
 });
 
 test('tool capability registry, mobile expansion patterns, and prompts register all MVC Orderbook V3 DEX tools', () => {

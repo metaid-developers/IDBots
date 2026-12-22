@@ -172,6 +172,20 @@ function getPairSymbolsAndDecimals(pair: OrderbookPairSummary): {
   return { baseSymbol, quoteSymbol, baseDecimals, quoteDecimals, isTokenPair, isSpaceBase };
 }
 
+interface PreparedDraftExecutionResult {
+  draft: OrderbookPrepareResult;
+  txids: string[];
+  verified: boolean;
+  broadcasted: boolean;
+}
+
+class OrderbookQuoteCapError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OrderbookQuoteCapError';
+  }
+}
+
 export class MvcOrderbookService {
   private readonly store: MetabotStore;
   private readonly client: MvcOrderbookClient;
@@ -429,12 +443,8 @@ export class MvcOrderbookService {
     mvcAddress: string,
     kind: 'place' | 'take' | 'cancel' | 'refund',
     prepareFn: () => Promise<OrderbookPrepareResult>,
-  ): Promise<{
-    draft: OrderbookPrepareResult;
-    txids: string[];
-    verified: boolean;
-    broadcasted: boolean;
-  }> {
+    opts?: { validateDraft?: (draft: OrderbookPrepareResult) => void },
+  ): Promise<PreparedDraftExecutionResult> {
     let draft: OrderbookPrepareResult;
     try {
       draft = await prepareFn();
@@ -444,6 +454,9 @@ export class MvcOrderbookService {
         ? `${formatted.summary} (${formatted.detail})`
         : formatted.summary);
     }
+    // Runs BEFORE any input is signed: an over-cap or otherwise rejected draft
+    // never produces a signature (and never consumes a signing mandate).
+    if (typeof opts?.validateDraft === 'function') opts.validateDraft(draft);
 
     let pendingReqs: OrderbookSignRequestItem[] = Array.isArray(draft.signRequests)
       ? draft.signRequests
@@ -501,6 +514,10 @@ export class MvcOrderbookService {
     amount: string | number;
     limitPrice?: string | number;
     maxLegs?: number;
+    /** Raw rational price bound (quote raw per base raw); overrides limitPrice when present. */
+    priceBoundRaw?: { kind: 'max' | 'min'; priceNum: string; priceDen: string };
+    /** Ceiling for cumulative raw quote spend across all batches (buy side slippage guard). */
+    maxTotalQuoteRaw?: string;
   }): Promise<OrderbookExecutionReceipt> {
     const { mvcAddress, botName } = this.resolveBotIdentity(input.metabotId);
     const { pair } = await this.resolvePairOrThrow(input.pair);
@@ -514,12 +531,37 @@ export class MvcOrderbookService {
     }
 
     let priceLimit: { maxPriceNum?: number; maxPriceDen?: number; minPriceNum?: number; minPriceDen?: number } = {};
-    if (input.limitPrice !== undefined && String(input.limitPrice).trim() !== '') {
+    if (input.priceBoundRaw) {
+      const pNum = BigInt(String(input.priceBoundRaw.priceNum || '').trim() || '0');
+      const pDen = BigInt(String(input.priceBoundRaw.priceDen || '').trim() || '0');
+      if (
+        pNum <= 0n || pDen <= 0n
+        || pNum > BigInt(Number.MAX_SAFE_INTEGER) || pDen > BigInt(Number.MAX_SAFE_INTEGER)
+      ) {
+        throw new Error('Orderbook price bound exceeds the supported integer range.');
+      }
+      priceLimit = input.priceBoundRaw.kind === 'max'
+        ? { maxPriceNum: Number(pNum), maxPriceDen: Number(pDen) }
+        : { minPriceNum: Number(pNum), minPriceDen: Number(pDen) };
+    } else if (input.limitPrice !== undefined && String(input.limitPrice).trim() !== '') {
       const frac = humanPriceToContractFraction(input.limitPrice, meta.baseDecimals, meta.quoteDecimals);
       if (!frac) throw new Error(`Invalid limit price "${input.limitPrice}".`);
+      const pNum = BigInt(frac.priceNum);
+      const pDen = BigInt(frac.priceDen);
+      if (pNum > BigInt(Number.MAX_SAFE_INTEGER) || pDen > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error('Limit price rational exceeds the supported integer range.');
+      }
       priceLimit = input.side === 'buy'
-        ? { maxPriceNum: Number(frac.priceNum), maxPriceDen: Number(frac.priceDen) }
-        : { minPriceNum: Number(frac.priceNum), minPriceDen: Number(frac.priceDen) };
+        ? { maxPriceNum: Number(pNum), maxPriceDen: Number(pDen) }
+        : { minPriceNum: Number(pNum), minPriceDen: Number(pDen) };
+    }
+    let maxTotalQuoteCap: bigint | null = null;
+    if (input.maxTotalQuoteRaw !== undefined && input.maxTotalQuoteRaw !== null && String(input.maxTotalQuoteRaw).trim() !== '') {
+      const rawCap = String(input.maxTotalQuoteRaw).trim();
+      if (!/^\d+$/.test(rawCap) || BigInt(rawCap) <= 0n) {
+        throw new Error('maxTotalQuoteRaw must be a positive integer string.');
+      }
+      maxTotalQuoteCap = BigInt(rawCap);
     }
 
     const feeRate = this.getFeeRate?.();
@@ -562,19 +604,40 @@ export class MvcOrderbookService {
       }
 
       const batchTarget = Number(remainingRaw);
-      const res = await this.executePreparedDraft(input.metabotId, mvcAddress, 'take', () =>
-        this.client.prepareTake({
-          takerAddress: mvcAddress,
-          pairKey: pair.pairKey,
-          tokenCodeHash: pair.tokenCodeHash,
-          tokenID: pair.tokenID,
-          side: input.side,
-          targetToken: batchTarget,
-          ...(input.maxLegs ? { maxLegs: input.maxLegs } : {}),
-          ...(feeRate ? { feeRate } : {}),
-          ...priceLimit,
-        }),
-      );
+      let res: PreparedDraftExecutionResult;
+      try {
+        res = await this.executePreparedDraft(input.metabotId, mvcAddress, 'take', () =>
+          this.client.prepareTake({
+            takerAddress: mvcAddress,
+            pairKey: pair.pairKey,
+            tokenCodeHash: pair.tokenCodeHash,
+            tokenID: pair.tokenID,
+            side: input.side,
+            targetToken: batchTarget,
+            ...(input.maxLegs ? { maxLegs: input.maxLegs } : {}),
+            ...(feeRate ? { feeRate } : {}),
+            ...priceLimit,
+          }),
+          {
+            validateDraft: (draft) => {
+              if (maxTotalQuoteCap === null) return;
+              const planned = draft.routePlan ?? freshPlan;
+              const batchQuoteSats = BigInt(Math.max(0, Math.trunc(Number(planned?.totalSats ?? 0))));
+              if (totalQuoteRaw + batchQuoteSats > maxTotalQuoteCap) {
+                throw new OrderbookQuoteCapError(
+                  `Orderbook execution would exceed the confirmed max quote total (${(totalQuoteRaw + batchQuoteSats).toString()} > ${maxTotalQuoteCap.toString()} raw units); nothing was signed for this batch. Please re-confirm the quote.`,
+                );
+              }
+            },
+          },
+        );
+      } catch (err) {
+        if (err instanceof OrderbookQuoteCapError) {
+          if (batchIdx === 0) throw err;
+          break;
+        }
+        throw err;
+      }
 
       const usedPlan = res.draft.routePlan ?? freshPlan;
       const filledRaw = BigInt(usedPlan.filledToken || 0);

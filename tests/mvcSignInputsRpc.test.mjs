@@ -1208,6 +1208,29 @@ test('session-scoped token with owner-approved Orderbook V3 mandate signs contra
       returnedPublicKeyHex: makerSignRes.json.signatures[0].publicKey,
     });
 
+    // Omitting mandate_asset_key MUST be rejected for orderbook mandates (no implicit cross-market use)
+    const missingAssetKeyRes = await postSignInputs(
+      {
+        metabot_id: 1,
+        mandate_token: makerMandateToken,
+        sign_requests: [
+          {
+            txIndex: 0,
+            inputIndex: 0,
+            txHex: makerTxHex,
+            scriptHex: tokenScript1.toString('hex'),
+            satoshis: 1000,
+            sigtype: SIG_ALL_FORKID,
+            address: addr1,
+            kind: 'token_p2pkh',
+          },
+        ],
+      },
+      bot1SessionToken,
+    );
+    assert.equal(missingAssetKeyRes.status, 403);
+    assert.equal(missingAssetKeyRes.json.errorCode, 'MANDATE_ASSET_REQUIRED');
+
     // External P2PKH tx MUST be rejected under orderbook-maker mandate (HTTP 403 MANDATE_EXTERNAL_P2PKH_FORBIDDEN)
     const externalTx = buildUnsignedMvcV10Tx({
       inputs: [{ txid: 'b1'.repeat(32), vout: 0, scriptBuf: ownP2pkh, satoshis: 20000 }],
@@ -1316,6 +1339,7 @@ test('session-scoped token with owner-approved Orderbook V3 mandate signs contra
       {
         metabot_id: 1,
         mandate_token: takerMandateToken,
+        mandate_asset_key: 'mvc-orderbook:space_mbtc',
         sign_requests: [
           {
             txIndex: 0,

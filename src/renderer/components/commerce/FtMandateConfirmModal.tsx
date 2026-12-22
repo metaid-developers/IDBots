@@ -337,7 +337,7 @@ const FtMandateConfirmModal: React.FC<FtMandateConfirmModalProps> = ({
                 <span className="font-mono font-semibold text-claude-text dark:text-claude-darkText">
                   {isOrderbookMandate
                     ? `${draft.lotCount} ${ct('tx(s)', '笔')}`
-                    : `${draft.totalTokenDisplay} ${draft.symbol} (${draft.lotCount} ${ct('lot(s)', '份')})`}
+                    : `${draft.lotCount} ${ct('lot(s)', '份')} · ${draft.symbol}`}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
