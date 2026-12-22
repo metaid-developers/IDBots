@@ -12,10 +12,16 @@ const CAPABILITY_KEYS = [
   'pushNotifications',
 ] as const;
 
+function isIpadDesktopUserAgent(): boolean {
+  return typeof navigator !== 'undefined'
+    && navigator.platform === 'MacIntel'
+    && (navigator.maxTouchPoints ?? 0) > 1;
+}
+
 function detectedPlatform(): 'android' | 'ios' | 'web' {
   const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   if (/android/i.test(userAgent)) return 'android';
-  if (/iphone|ipad|ipod/i.test(userAgent)) return 'ios';
+  if (/iphone|ipad|ipod/i.test(userAgent) || isIpadDesktopUserAgent()) return 'ios';
   return 'web';
 }
 
