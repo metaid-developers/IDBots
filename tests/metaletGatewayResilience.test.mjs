@@ -166,9 +166,10 @@ test('fetchMvcUtxosResilient falls back to open-api-mvc when Metalet returns HTM
     calls.push({ url, init });
     if (String(url).includes('metalet.space')) return htmlResponse(200, { server: 'ESA' });
     if (String(url).includes('open-api-mvc/address/')) {
+      if (String(url).includes('flag=next')) return jsonResponse([]);
       return jsonResponse([
         { txid: TXID.toUpperCase(), outIndex: 1, value: 12345, height: 10, flag: 'next' },
-        { txid: 'not-a-txid', outIndex: 0, value: 999, height: 1 },
+        { txid: 'not-a-txid', outIndex: 0, value: 999, height: 1, flag: 'next' },
       ]);
     }
     throw new Error('unexpected URL ' + url);
@@ -190,14 +191,44 @@ test('fetchMvcUtxosResilient falls back to open-api-mvc when Metalet returns HTM
     height: 10,
     flag: 'next',
   }]);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.match(calls[0].url, /metalet\.space\/wallet-api\/v4\/mvc\/address\/utxo-list/);
-  assert.match(calls[1].url, new RegExp('open-api-mvc/address/' + ADDRESS + '/utxo'));
+  assert.match(calls[1].url, new RegExp('open-api-mvc/address/' + ADDRESS + '/utxo$'));
+  assert.match(calls[2].url, /open-api-mvc\/address\/.*\/utxo\?flag=next$/);
   assert.match(headerValue(calls[0].init.headers, 'User-Agent'), /^IDBots\//);
   assert.match(headerValue(calls[1].init.headers, 'User-Agent'), /^IDBots\//);
   assert.equal(fallbacks.length, 1);
   assert.match(fallbacks[0].message, /HTML page instead of JSON/);
   assert.doesNotMatch(fallbacks[0].message, /Unexpected token/);
+});
+
+test('fetchMvcUtxosResilient paginates the open-api-mvc fallback with the flag cursor and deduplicates outpoints', async () => {
+  const openUrls = [];
+  const fetchImpl = async (url) => {
+    if (String(url).includes('metalet.space')) return htmlResponse(200, { server: 'ESA' });
+    openUrls.push(String(url));
+    if (String(url).includes('flag=page-2')) {
+      return jsonResponse([
+        { txid: TXID, outIndex: 0, value: 5000, height: 3, flag: 'page-2' },
+        { txid: TXID, outIndex: 1, value: 7000, height: 3, flag: 'page-2' },
+      ]);
+    }
+    return jsonResponse([
+      { txid: TXID, outIndex: 0, value: 5000, height: 3, flag: 'page-2' },
+    ]);
+  };
+  const utxos = await fetchMvcUtxosResilient({
+    address: ADDRESS,
+    attempts: 1,
+    sleep: async () => {},
+    fetchImpl,
+    onFallback: () => {},
+  });
+  assert.equal(openUrls.length, 2, 'fallback follows the flag cursor until the page repeats');
+  assert.match(openUrls[0], /\/utxo$/);
+  assert.match(openUrls[1], /\/utxo\?flag=page-2$/);
+  assert.equal(utxos.length, 2, 'duplicate outpoint from the repeated cursor page is deduplicated');
+  assert.deepEqual(utxos.map((u) => u.outputIndex).sort(), [0, 1]);
 });
 
 test('fetchMvcUtxosResilient reports both providers clearly when Metalet and open-api-mvc return HTML', async () => {

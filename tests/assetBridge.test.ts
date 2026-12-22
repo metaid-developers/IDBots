@@ -5,7 +5,7 @@ import initSqlJs from 'sql.js';
 import * as bitcoin from 'bitcoinjs-lib';
 import { BtcWallet, CoinType, AddressType } from '@metalet/utxo-wallet-service';
 import { ensureAssetBridgeSchema, AssetBridgeStore } from '../src/main/services/assetBridgeStore';
-import { OctopusBridgeClient, extractOctopusApiErrorMessage } from '../src/main/services/octopusBridgeClient';
+import { OctopusBridgeApiError, OctopusBridgeClient, extractOctopusApiErrorMessage } from '../src/main/services/octopusBridgeClient';
 import { AssetBridgeService } from '../src/main/services/assetBridgeService';
 import { calculateBtcMintMaxAmount, deriveAssetBridgeWalletContext, signBtcBridgeSend } from '../src/main/services/assetBridgeSigner';
 import { executeMrc20Transfer } from '../src/main/services/mrc20Service';
@@ -313,7 +313,8 @@ test('submit failure with server sourceTxid resumes as bridging; otherwise fails
   a.service.stopPolling();
 
   const failed = fakeClient({
-    submitPrepayOrder: async () => { throw new Error('rejected'); },
+    // An explicit 4xx/API rejection (server answered) is definitively pre-broadcast.
+    submitPrepayOrder: async () => { throw new OctopusBridgeApiError(400, JSON.stringify({ message: 'rejected' })); },
     getOrderStatus: async () => ({ kind: 'ok', data: { sourceTxid: null } }),
   });
   const b = await makeService(failed);
@@ -321,6 +322,94 @@ test('submit failure with server sourceTxid resumes as bridging; otherwise fails
   const result = await b.service.confirm(q2.jobId);
   assert.equal(result.job?.state, 'failed');
   assert.equal(result.job?.error?.fundsMoved, false);
+});
+
+test('bridge treats a zero pool cap as a blocker and re-checks liquidity before confirm', async () => {
+  const zeroClient = fakeClient({
+    feeQuote: async () => feeQuote({ maxSingleRedeemAmount: '0', hotVaultReplenishingMessage: '热钱包补充中' }),
+  });
+  const a = await makeService(zeroClient);
+  const zeroJob = await a.service.createQuote({ sessionId: 's1', metabotId: 1, asset: 'METAID', fromChain: 'mvc', amount: '10' });
+  const blocker = zeroJob.blockers.find((item) => item.code === 'pool_cap');
+  assert.ok(blocker, 'zero cap must block the quote');
+  assert.match(blocker.messageEn, /unavailable|max 0/i);
+  assert.match(blocker.messageZh, /热钱包补充中/);
+
+  // Quote passes while the vault has liquidity; the cap then drops to 0 before confirm.
+  let feeCalls = 0;
+  const flipClient = fakeClient({
+    feeQuote: async () => {
+      feeCalls += 1;
+      return feeCalls === 1
+        ? feeQuote({ maxSingleRedeemAmount: '10' })
+        : feeQuote({ maxSingleRedeemAmount: '0', hotVaultReplenishingMessage: '热钱包补充中' });
+    },
+  });
+  const b = await makeService(flipClient);
+  const quote = await b.service.createQuote({ sessionId: 's1', metabotId: 1, asset: 'METAID', fromChain: 'mvc', amount: '5' });
+  assert.equal(quote.blockers.length, 0);
+  const result = await b.service.confirm(quote.jobId);
+  assert.equal(result.ok, false);
+  assert.equal(result.job?.state, 'quote');
+  assert.equal(result.job?.error?.fundsMoved, false);
+  assert.ok(result.job?.blockers.some((item) => item.code === 'pool_cap'));
+  assert.equal(flipClient.calls.create, 0, 'must not create a bridge order after liquidity vanished');
+});
+
+test('ambiguous submit outcome reconciles instead of claiming funds did not move', async () => {
+  const client = fakeClient({
+    submitPrepayOrder: async () => { throw new Error('Bridge API timeout after 90000ms'); },
+    getOrderStatus: async () => { throw new Error('status timeout'); },
+  });
+  const a = await makeService(client);
+  const q1 = await a.service.createQuote({ sessionId: 's1', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  const r1 = await a.service.confirm(q1.jobId);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.job?.state, 'bridging');
+  assert.equal(r1.job?.error?.fundsMoved, true);
+  assert.match(String(r1.job?.error?.messageEn), /unclear|uncertain|may still/i);
+  a.service.stopPolling();
+
+  // Server-visible progress later resolves the warning.
+  let progressed = false;
+  const resolvingClient = fakeClient({
+    submitPrepayOrder: async () => { throw new Error('network reset'); },
+    getOrderStatus: async () => progressed
+      ? { kind: 'ok', data: { sourceTxid: '33'.repeat(32), stage: 'confirming', sourceConfirmations: 0, requiredConfirmations: 2 } }
+      : { kind: 'ok', data: { sourceTxid: null, stage: 'awaiting_source_tx', sourceConfirmations: null, requiredConfirmations: 2 } },
+  });
+  const b = await makeService(resolvingClient, { getWalletTxStatus: async () => ({ confirmations: 0, confirmed: false }) });
+  const q2 = await b.service.createQuote({ sessionId: 's1', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  const r2 = await b.service.confirm(q2.jobId);
+  assert.equal(r2.job?.error?.fundsMoved, true);
+  b.service.stopPolling();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  b.service.stopPolling();
+  progressed = true;
+  await b.service.pollOnce();
+  assert.equal(b.service.get(q2.jobId)?.state, 'bridging');
+  assert.equal(b.service.get(q2.jobId)?.error, null);
+  b.service.stopPolling();
+
+  // Ten minutes without any server-visible progress fails with fundsMoved=true.
+  let now = 1_700_000_000_000;
+  const timeoutClient = fakeClient({
+    submitPrepayOrder: async () => { throw new Error('socket hang up'); },
+    getOrderStatus: async () => ({ kind: 'ok', data: { sourceTxid: null, stage: 'awaiting_source_tx', sourceConfirmations: null, requiredConfirmations: 2 } }),
+  });
+  const c = await makeService(timeoutClient, {
+    now: () => now,
+    getWalletTxStatus: async () => ({ confirmations: 0, confirmed: false }),
+  });
+  const q3 = await c.service.createQuote({ sessionId: 's1', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  await c.service.confirm(q3.jobId);
+  c.service.stopPolling();
+  now += 10 * 60 * 1000 + 1;
+  await c.service.pollOnce();
+  const expired = c.service.get(q3.jobId);
+  assert.equal(expired?.state, 'failed');
+  assert.equal(expired?.error?.fundsMoved, true);
+  assert.match(String(expired?.error?.messageEn), /could not be confirmed|may or may not/i);
 });
 
 test('poller uses wallet confirmations, falls back to list, completes exactly once, and wakes on_complete', async () => {

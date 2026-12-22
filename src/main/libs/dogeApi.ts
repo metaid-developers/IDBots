@@ -139,6 +139,9 @@ export async function broadcastDogeTx(rawTx: string): Promise<string> {
   const json = await fetchGatewayJson<any>({
     provider: 'Metalet',
     url,
+    // Single submission only: an ambiguous timeout retry can misreport an
+    // already-broadcast DOGE transaction.
+    attempts: 1,
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

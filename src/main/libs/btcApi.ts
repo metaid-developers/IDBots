@@ -137,6 +137,10 @@ async function metaletV3Post<T>(path: string, body: Record<string, unknown>): Pr
   const json = await fetchGatewayJson<{ code?: number; message?: string; data?: T }>({
     provider: 'Metalet',
     url,
+    // Broadcasts are not idempotent at the response level: a retry after an
+    // ambiguous timeout could resubmit an already-accepted tx and surface an
+    // "already known" error. Submit once and let the caller reconcile.
+    attempts: 1,
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

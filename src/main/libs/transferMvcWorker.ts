@@ -149,6 +149,7 @@ async function broadcastTx(rawTx: string): Promise<string> {
   const json = await fetchGatewayJson<{ code?: number; message?: string; data?: string }>({
     provider: 'Metalet',
     url: `${METALET_HOST}/wallet-api/v3/tx/broadcast`,
+    attempts: 1,
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
