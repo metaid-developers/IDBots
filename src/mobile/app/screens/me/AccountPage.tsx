@@ -25,15 +25,23 @@ export function AccountPage(props: {
   const [confirmText, setConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const doLogout = async () => {
     setBusy(true);
+    setActionError(null);
     try {
       if (getNativeAdapter().getCapabilities().pushNotifications) {
-        await unregisterCurrentInstallation(createPushDeviceApi(), window);
+        try {
+          await unregisterCurrentInstallation(createPushDeviceApi(), window);
+        } catch {
+          // Best-effort push unregister: never block signing out.
+        }
       }
       await logout();
       window.location.assign('/login');
+    } catch {
+      setActionError(t('mobile.me.logoutFailed'));
     } finally {
       setBusy(false);
     }
@@ -41,10 +49,25 @@ export function AccountPage(props: {
 
   const doDelete = async () => {
     setBusy(true);
+    setActionError(null);
     try {
       await requestAccountDeletion(reason.trim() || undefined);
       setDone(true);
+      if (getNativeAdapter().getCapabilities().pushNotifications) {
+        try {
+          await unregisterCurrentInstallation(createPushDeviceApi(), window);
+        } catch {
+          // Best-effort push unregister after deletion request succeeds.
+        }
+      }
+      try {
+        await logout();
+      } catch {
+        // Best-effort session clear so /login does not bounce back into a deleted account.
+      }
       setTimeout(() => window.location.assign('/login'), 1200);
+    } catch {
+      setActionError(t('mobile.me.deleteFailed'));
     } finally {
       setBusy(false);
     }
@@ -71,7 +94,10 @@ export function AccountPage(props: {
         <button
           type="button"
           data-testid="account-logout"
-          onClick={() => setSheet('logout')}
+          onClick={() => {
+            setActionError(null);
+            setSheet('logout');
+          }}
           className="twin-list-row"
         >
           {t('mobile.me.logout')}
@@ -82,6 +108,7 @@ export function AccountPage(props: {
             data-testid="account-delete"
             onClick={() => {
               setDone(false);
+              setActionError(null);
               setReason('');
               setConfirmText('');
               setSheet('delete');
@@ -96,6 +123,15 @@ export function AccountPage(props: {
       {sheet === 'logout' ? (
         <BottomSheet title={t('mobile.me.logoutTitle')} onClose={() => setSheet(null)}>
           <p className="mb-4 text-sm text-[var(--text-secondary)]">{t('mobile.me.logoutBody')}</p>
+          {actionError ? (
+            <p
+              role="alert"
+              data-testid="account-logout-error"
+              className="mb-3 text-sm text-[var(--twin-danger)]"
+            >
+              {actionError}
+            </p>
+          ) : null}
           <div className="flex gap-3">
             <button
               type="button"
@@ -120,6 +156,7 @@ export function AccountPage(props: {
           <AccountDeleteSheet
             busy={busy}
             done={done}
+            error={actionError}
             reason={reason}
             confirmText={confirmText}
             onReasonChange={setReason}
@@ -146,6 +183,7 @@ export function AccountPage(props: {
 export function AccountDeleteSheet(props: {
   busy: boolean;
   done: boolean;
+  error?: string | null;
   reason: string;
   confirmText: string;
   onReasonChange: (value: string) => void;
@@ -192,6 +230,15 @@ export function AccountDeleteSheet(props: {
         placeholder={t('mobile.me.deleteReasonPlaceholder')}
         className="twin-input"
       />
+      {props.error ? (
+        <p
+          role="alert"
+          data-testid="account-delete-error"
+          className="text-sm text-[var(--twin-danger)]"
+        >
+          {props.error}
+        </p>
+      ) : null}
       <div className="flex gap-3">
         <button
           type="button"

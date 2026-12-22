@@ -69,13 +69,27 @@ test('TooManyDevicesScreen renders explanation and an enabled exit button in zh 
   }
 });
 
-test('other terminal screens stay exit-free (4013, version mismatch)', () => {
-  mobileI18n.setLanguage('en');
-  const tenant = renderToStaticMarkup(<TenantUnavailableScreen />);
-  assert.ok(tenant.includes('data-testid="gateway-tenant-unavailable"'));
-  assert.ok(!tenant.includes('<button'), '4013 screen must not gain a button');
-  assert.ok(!tenant.includes('too-many-devices-exit'));
+test('TenantUnavailableScreen (4013) renders switch-device and sign-out actions in zh and en', () => {
+  for (const language of ['zh', 'en'] as const) {
+    mobileI18n.setLanguage(language);
+    const tenant = renderToStaticMarkup(<TenantUnavailableScreen />);
+    assert.ok(tenant.includes('data-testid="gateway-tenant-unavailable"'), `${language}: screen testid`);
+    assert.ok(tenant.includes('data-testid="gateway-tenant-unavailable-switch"'), `${language}: switch button`);
+    assert.ok(tenant.includes('data-testid="gateway-tenant-unavailable-logout"'), `${language}: logout button`);
+    assert.ok(
+      tenant.includes(`>${t('mobile.gateway.desktopOfflineSwitch')}</button>`),
+      `${language}: switch button copy`,
+    );
+    assert.ok(
+      tenant.includes(`>${t('mobile.gateway.tooManyDevicesAction')}</button>`),
+      `${language}: logout button copy`,
+    );
+    assert.ok(!tenant.includes('too-many-devices-exit'), `${language}: distinct from 4009 testid`);
+  }
+});
 
+test('VersionMismatchScreen stays button-free', () => {
+  mobileI18n.setLanguage('en');
   const mismatch = renderToStaticMarkup(
     <VersionMismatchScreen mismatch={{ expected: 2, actual: 1 }} />,
   );

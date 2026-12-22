@@ -35,8 +35,9 @@ import type { MobileNftMintRequest } from './me/nftMint';
 import type { MobileBrowserRequest } from './browser/MobileBrowserScreen';
 import {
   notificationCenterPath,
-  notificationTargetPath,
+  openNotificationResilient,
   parseMobileAppRoute,
+  resolveNotificationDeepLink,
   sanitizeMobileReturnPath,
 } from './notifications/notificationRoutes';
 import type { MobileAppRoute } from './notifications/notificationRoutes';
@@ -260,6 +261,7 @@ export default function MobileApp(): JSX.Element {
   useNotificationReadThrough(
     chat.sessionId,
     tab === 'chat' && !notificationCenterOpen && (typeof document === 'undefined' || document.visibilityState === 'visible'),
+    resyncCounter,
   );
 
   const openBotAutomation = useCallback((target: Extract<AgentNotificationTarget, { kind: 'bot_automation' }>): boolean => {
@@ -286,17 +288,22 @@ export default function MobileApp(): JSX.Element {
     return true;
   }, [openBotAutomation, openWorkSession]);
 
-  const openNotification = useCallback(async (item: AgentNotification): Promise<boolean> => {
-    if (item.readAt === null) await getMobileElectron().notification.markRead([item.eventId]);
-    setNotificationCenterOpen(false);
-    window.history.pushState({ mobileDeepLink: true }, '', buildMobileAppPath(notificationTargetPath(item.target)));
-    const opened = await openNotificationTarget(item.target);
-    if (!opened) {
-      setNotificationCenterOpen(true);
-      window.history.replaceState({ notificationCenter: true }, '', buildMobileAppPath(notificationCenterPath(item.eventId)));
-    }
-    return opened;
-  }, [openNotificationTarget]);
+  const openNotification = useCallback(async (item: AgentNotification): Promise<boolean> => (
+    openNotificationResilient(item, {
+      markRead: async (eventIds) => {
+        if (!hasAppBridge()) return;
+        await getMobileElectron().notification.markRead(eventIds);
+      },
+      openTarget: openNotificationTarget,
+      setNotificationCenterOpen,
+      pushTargetPath: (path) => {
+        window.history.pushState({ mobileDeepLink: true }, '', buildMobileAppPath(path));
+      },
+      restoreCenterPath: (path) => {
+        window.history.replaceState({ notificationCenter: true }, '', buildMobileAppPath(path));
+      },
+    })
+  ), [openNotificationTarget]);
 
   const handleRoute = useCallback(async (route: MobileAppRoute): Promise<void> => {
     if (route.kind === 'root') {
@@ -310,9 +317,13 @@ export default function MobileApp(): JSX.Element {
       return;
     }
     if (route.kind === 'notification') {
-      const result = await getMobileElectron().notification.get(route.eventId);
-      if (result?.success && result.item) await openNotification(result.item);
-      else setNotificationCenterOpen(true);
+      await resolveNotificationDeepLink(route.eventId, {
+        getNotification: async (eventId) => (
+          hasAppBridge() ? getMobileElectron().notification.get(eventId) : null
+        ),
+        openNotification,
+        openNotificationCenter: () => setNotificationCenterOpen(true),
+      });
       return;
     }
     setNotificationCenterOpen(false);
@@ -323,7 +334,11 @@ export default function MobileApp(): JSX.Element {
     setAutomationRequest(null);
     if (route.kind === 'session') {
       setTab('chat');
-      await openWorkSession(route.sessionId);
+      try {
+        await openWorkSession(route.sessionId);
+      } catch {
+        // Gateway disconnect during a session deep-link; the Chat tab stays open and the reconnect resync restores state.
+      }
       return;
     }
     if (route.kind === 'task') {
@@ -401,7 +416,26 @@ export default function MobileApp(): JSX.Element {
     return <div className="hidden" data-testid="gateway-unauthorized" />;
   }
   if (terminal === 'tenant-unavailable') {
-    return <TenantUnavailableScreen />;
+    return (
+      <>
+        <TenantUnavailableScreen
+          onSwitchNode={() => {
+            void activeNode.refreshNodes();
+            setNodeSwitcherOpen(true);
+          }}
+        />
+        {nodeSwitcherOpen ? (
+          <NodeSwitcherSheet
+            nodes={activeNode.nodes}
+            activeNodeId={activeNode.activeNodeId}
+            hasCloudNode={activeNode.hasCloudNode}
+            loading={activeNode.loadingNodes}
+            onRefresh={activeNode.refreshNodes}
+            onClose={() => setNodeSwitcherOpen(false)}
+          />
+        ) : null}
+      </>
+    );
   }
   if (terminal === 'desktop-offline') {
     return (

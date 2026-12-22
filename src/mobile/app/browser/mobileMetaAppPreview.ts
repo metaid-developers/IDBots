@@ -389,7 +389,9 @@ async function localizeExternalScripts(args: {
   }));
   let html = args.html;
   for (const replacement of replacements) html = html.split(replacement.url).join(replacement.previewUrl);
-  return html.replace(/<script\b(?![^>]*\bdefer\b)([^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*)>/giu, '<script$1 defer>');
+  // Preserve author-declared script loading attributes: injecting `defer` onto
+  // classic external scripts breaks inline scripts that depend on them synchronously.
+  return html;
 }
 
 function contentUrls(reference: string): string[] {

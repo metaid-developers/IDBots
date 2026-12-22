@@ -13,6 +13,7 @@ import '../native/installNativeBootstrapFirst';
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { mobileI18n, t } from './loginI18n';
+import { normalizeMainlandPhoneInput } from './phoneInput';
 import {
   copyTextToClipboard,
   isInAppBrowser,
@@ -737,10 +738,10 @@ function LoginPage(): JSX.Element {
                 type="tel"
                 inputMode="numeric"
                 autoComplete="tel-national"
-                maxLength={11}
+                maxLength={24}
                 value={phone}
                 onChange={(event) => {
-                  setPhone(event.target.value.replace(/\D/g, '').slice(0, 11));
+                  setPhone(normalizeMainlandPhoneInput(event.target.value));
                   resetCaptcha();
                   clearError();
                 }}

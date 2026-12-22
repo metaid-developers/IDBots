@@ -861,3 +861,106 @@ test('RemoteAccessSettings never nests a <form> or submit button inside Settings
     assert.match(tag, /e\.preventDefault\(\)/, `input onKeyDown missing e.preventDefault(): ${tag}`);
   }
 });
+
+test('DesktopTunnelClient wake pong watchdog terminates half-open sockets and reconnects promptly', async (t) => {
+  const { DesktopTunnelClient } = require('../dist-electron/main/remote/desktopTunnelClient.js');
+
+  let ticketCalls = 0;
+  const serverSockets = [];
+  const relayServer = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/api/v1/desktop/tunnel-ticket') {
+      ticketCalls += 1;
+      const addr = relayServer.address();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          relayUrl: `ws://127.0.0.1:${addr.port}/api/v1/desktop/tunnel`,
+          ticket: `tkt_wake_${ticketCalls}`,
+          expiresAt: Date.now() + 60_000,
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  relayServer.on('upgrade', (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      serverSockets.push(ws);
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        const frame = parseTunnelTextFrame(data.toString('utf8'));
+        if (frame?.op === 'hello') {
+          ws.send(encodeTunnelTextFrame({ v: 1, op: 'hello_ack', serverTime: Date.now() }));
+        }
+      });
+    });
+  });
+
+  await new Promise((resolve) => relayServer.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${relayServer.address().port}`;
+
+  const client = new DesktopTunnelClient({
+    nodeId: 'd_wake_watchdog',
+    deviceToken: 'tok_wake',
+    gatewaySecret: 'sec_wake',
+    deviceName: 'Wake Test Mac',
+    controlPlaneOrigin: origin,
+    appVersion: '1.1.4-test',
+    commit: 'abc1234',
+    contractVersion: '1.0',
+    platform: 'darwin',
+    getPaths: () => ({
+      workspaceRoot: os.tmpdir(),
+      workspaceRoots: [os.tmpdir()],
+      dataRoot: os.tmpdir(),
+      dataRoots: [os.tmpdir()],
+      uploadsRoot: os.tmpdir(),
+    }),
+    readiness: () => ({ phase: 'ready', detail: 'ok' }),
+    invokeHandler: async () => null,
+    hasHandler: () => false,
+    addBroadcastListener: () => () => {},
+    storeGet: () => undefined,
+    backoffScheduleMs: [50],
+    jitterFraction: 0,
+    pingIntervalMs: 60_000,
+    inactivityTimeoutMs: 120_000,
+    wakePingTimeoutMs: 120,
+  });
+
+  t.after(async () => {
+    client.dispose('test_done');
+    for (const ws of serverSockets) {
+      try {
+        ws._socket?.resume();
+        ws.terminate();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    await new Promise((resolve) => wss.close(resolve));
+    await new Promise((resolve) => relayServer.close(resolve));
+  });
+
+  client.start();
+  await waitFor(() => client.getSnapshot().state === 'online' && serverSockets.length === 1);
+  assert.equal(ticketCalls, 1);
+
+  // Pause the server's underlying TCP socket so it stops reading frames and never replies with pong,
+  // simulating a half-open TCP link left behind after OS sleep.
+  const firstServerWs = serverSockets[0];
+  firstServerWs._socket.pause();
+
+  const startedAt = Date.now();
+  client.triggerImmediateReconnect('power_resume');
+
+  // Wake pong watchdog must terminate the half-open socket and reconnect on a fresh ticket well
+  // before the 120s inactivity timeout.
+  await waitFor(() => ticketCalls === 2 && serverSockets.length === 2 && client.getSnapshot().state === 'online', 5_000);
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 3_000, `expected wake reconnect within 3s, took ${elapsedMs}ms`);
+});

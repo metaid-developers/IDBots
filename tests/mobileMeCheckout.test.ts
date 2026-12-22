@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { fetchMePaymentCheckout, mergeMePaymentCheckout } from '../src/mobile/app/me/meCheckout.ts';
+import { fetchMePaymentCheckout, mergeMePaymentCheckout, resolveMePaymentUrl } from '../src/mobile/app/me/meCheckout.ts';
 import {
   clearMeCheckoutRecovery,
   loadMeCheckoutRecovery,
@@ -127,4 +127,32 @@ test('status checks and checkout summary keep PayPal USD currency formatting', a
   const source = fs.readFileSync(new URL('../src/mobile/app/screens/MePurchaseScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /const gatewayCharge = amountDue == null \? null : meGatewayCharge\(gateway, amountDue\);/);
   assert.match(source, /formatMeMoney\(gatewayCharge\.amount, gatewayCharge\.currency\)/);
+});
+
+test('resolveMePaymentUrl supports approvalUrl and HTTPS qrCode URLs and ignores non-HTTP QR strings', () => {
+  assert.equal(
+    resolveMePaymentUrl({ approvalUrl: 'https://paypal.example/pay', qrCode: 'https://qr.alipay.com/abc' }),
+    'https://paypal.example/pay',
+  );
+  assert.equal(
+    resolveMePaymentUrl({ approvalUrl: '', qrCode: 'https://qr.alipay.com/bax000' }),
+    'https://qr.alipay.com/bax000',
+  );
+  assert.equal(
+    resolveMePaymentUrl({ approvalUrl: '', qrCode: 'alipay-raw-token' }),
+    '',
+  );
+  assert.equal(resolveMePaymentUrl(null), '');
+});
+
+test('MePurchaseScreen exposes gateway selector for topup and auto-opens resolved payment URLs', () => {
+  const source = fs.readFileSync(new URL('../src/mobile/app/screens/MePurchaseScreen.tsx', import.meta.url), 'utf8');
+  // Gateway section renders after the topup packages section (not gated on section === 'subscribe').
+  const topupIdx = source.indexOf('data-testid="me-topup-packages"');
+  const gatewayIdx = source.indexOf('data-testid="me-gateway-section"');
+  const summaryIdx = source.indexOf('data-testid="me-checkout-summary"');
+  assert.ok(topupIdx > 0 && gatewayIdx > topupIdx && summaryIdx > gatewayIdx);
+  // Submit auto-opens resolveMePaymentUrl(result.checkout) so Alipay HTTPS qrCode URLs open immediately.
+  assert.match(source, /const autoOpenUrl = resolveMePaymentUrl\(result\.checkout\);/);
+  assert.match(source, /openExternal\(autoOpenUrl\)/);
 });

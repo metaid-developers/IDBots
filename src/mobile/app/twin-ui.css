@@ -2465,6 +2465,23 @@ textarea.twin-input {
   white-space: nowrap;
 }
 
+.mobile-browser-error-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.mobile-browser-error-retry {
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--twin-danger) 38%, transparent);
+  border-radius: 999px;
+  background: var(--twin-surface);
+  color: var(--twin-danger);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 @keyframes mobile-browser-spin {
   to { transform: rotate(360deg); }
 }

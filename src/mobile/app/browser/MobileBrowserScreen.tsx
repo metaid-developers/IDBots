@@ -29,6 +29,29 @@ function isDarkTheme(): boolean {
   return document.documentElement.classList.contains('dark');
 }
 
+export function MobileBrowserErrorBanner(props: {
+  error: string;
+  errorReason: string | null;
+  onRetry: () => void;
+}): JSX.Element {
+  return (
+    <div className="mobile-browser-error" role="alert" data-testid="mobile-browser-error">
+      <div>{props.error}</div>
+      {props.errorReason ? <div className="mobile-browser-error-reason" data-testid="mobile-browser-error-reason">{props.errorReason}</div> : null}
+      <div className="mobile-browser-error-actions">
+        <button
+          type="button"
+          className="mobile-browser-error-retry"
+          data-testid="mobile-browser-retry"
+          onClick={props.onRetry}
+        >
+          {t('mobile.common.retry')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function MobileBrowserScreen(props: {
   visible: boolean;
   request?: MobileBrowserRequest | null;
@@ -37,10 +60,12 @@ export default function MobileBrowserScreen(props: {
   const hostRef = useRef<ReturnType<typeof createMobileBrowserHost> | null>(null);
   const srcDocRef = useRef<string | null>(null);
   const buildPromiseRef = useRef<Promise<void> | null>(null);
+  const buildEpochRef = useRef(0);
   const readyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const requestQueueRef = useRef(createMobileBrowserRequestQueue<MobileBrowserRequest>());
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [errorReason, setErrorReason] = useState<string | null>(null);
@@ -93,6 +118,7 @@ export default function MobileBrowserScreen(props: {
   const ensureSrcDoc = useCallback((): Promise<void> => {
     if (srcDocRef.current) return Promise.resolve();
     if (buildPromiseRef.current) return buildPromiseRef.current;
+    const epoch = ++buildEpochRef.current;
     setError('');
     setErrorReason(null);
     const buildPromise = (async () => {
@@ -102,25 +128,41 @@ export default function MobileBrowserScreen(props: {
           mobileI18n.getLanguage(),
           { theme: isDarkTheme() ? 'dark' : 'light' },
         );
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || epoch !== buildEpochRef.current) return;
         requestQueueRef.current.setReady(false);
         setReady(false);
         srcDocRef.current = html;
         setSrcDoc(html);
         armReadyTimeout();
       } catch (caught) {
-        if (mountedRef.current) {
+        if (mountedRef.current && epoch === buildEpochRef.current) {
           setError(t('mobile.browser.failed'));
           setErrorReason(extractTurnFailureReason(caught instanceof Error ? caught.message : String(caught), null));
         }
         throw caught;
       } finally {
-        buildPromiseRef.current = null;
+        if (epoch === buildEpochRef.current) {
+          buildPromiseRef.current = null;
+        }
       }
     })();
     buildPromiseRef.current = buildPromise;
     return buildPromise;
   }, [armReadyTimeout]);
+
+  const retrySurface = useCallback(() => {
+    clearReadyTimeout();
+    buildEpochRef.current += 1;
+    buildPromiseRef.current = null;
+    srcDocRef.current = null;
+    requestQueueRef.current.setReady(false);
+    setReady(false);
+    setSrcDoc(null);
+    setError('');
+    setErrorReason(null);
+    setRetryNonce((value) => value + 1);
+    void ensureSrcDoc().catch(() => undefined);
+  }, [clearReadyTimeout, ensureSrcDoc]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -231,6 +273,7 @@ export default function MobileBrowserScreen(props: {
     >
       {srcDoc ? (
         <iframe
+          key={retryNonce}
           ref={iframeRef}
           title="IDBots Browser"
           srcDoc={srcDoc}
@@ -244,10 +287,7 @@ export default function MobileBrowserScreen(props: {
         </div>
       )}
       {error ? (
-        <div className="mobile-browser-error" role="alert">
-          <div>{error}</div>
-          {errorReason ? <div className="mobile-browser-error-reason" data-testid="mobile-browser-error-reason">{errorReason}</div> : null}
-        </div>
+        <MobileBrowserErrorBanner error={error} errorReason={errorReason} onRetry={retrySurface} />
       ) : null}
     </section>
   );

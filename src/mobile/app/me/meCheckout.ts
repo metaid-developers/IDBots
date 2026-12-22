@@ -38,3 +38,11 @@ export function mergeMePaymentCheckout(
     creditAppliedCny: next.creditAppliedCny ?? current.creditAppliedCny,
   };
 }
+
+export function resolveMePaymentUrl(
+  checkout: Pick<MePaymentCheckout, 'approvalUrl' | 'qrCode'> | null | undefined,
+): string {
+  if (!checkout) return '';
+  if (checkout.approvalUrl) return checkout.approvalUrl;
+  return /^https?:\/\//i.test(checkout.qrCode ?? '') ? (checkout.qrCode ?? '') : '';
+}
