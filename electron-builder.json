@@ -73,6 +73,23 @@
         "!**/node_modules/@deepseek-ai/dsh-experimental-inspector/**",
         "!**/node_modules/@deepseek-ai/dsh-experimental-inspector-profile/**"
       ]
+    },
+    {
+      "from": "dsh-runtime/node_modules",
+      "to": "dsh-runtime/node_modules",
+      "filter": [
+        "**/*",
+        "!**/*.log",
+        "!**/.DS_Store",
+        "!**/*.d.ts",
+        "!**/*.d.mts",
+        "!**/*.d.cts",
+        "!**/*.map",
+        "!**/__tests__/**",
+        "!**/tests/**",
+        "!@deepseek-ai/dsh-experimental-inspector/**",
+        "!@deepseek-ai/dsh-experimental-inspector-profile/**"
+      ]
     }
   ],
   "mac": {
@@ -110,7 +127,12 @@
       "nsis"
     ],
     "icon": "build/icons/win/icon.ico",
-    "sign": "scripts/windows-sign.cjs",
+    "signtoolOptions": {
+      "sign": "scripts/windows-sign.cjs",
+      "signingHashAlgorithms": [
+        "sha256"
+      ]
+    },
     "extraResources": [
       {
         "from": "resources/mingit",
