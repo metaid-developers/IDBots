@@ -50,6 +50,32 @@ test('forkSession copies history up to the fork point with fresh message ids', a
   }
 });
 
+test('forkSession preserves the Studio assistant-mode marker and picked model', async () => {
+  const { cleanup, store } = await createSqliteStore().then((r) => ({
+    cleanup: r.cleanup, store: createCoworkStore(r.db),
+  }));
+  try {
+    const studio = store.createSession(
+      'Studio chat', '/tmp/studio', 'prompt', 'local', [], 7, 'browser',
+      null, null, null, 'bypassPermissions', 'deepseek-flash', null, 'idbots',
+      null, null, null, true,
+    );
+    const first = store.addMessage(studio.id, { type: 'user', content: 'help me plan this' });
+    const reply = store.addMessage(studio.id, { type: 'assistant', content: 'sure' });
+
+    const forked = store.forkSession(studio.id, reply.id, { title: 'Studio branch' });
+
+    assert.ok(forked, 'the Studio fork succeeds');
+    assert.equal(forked.sessionType, 'browser', 'the Studio session type is copied');
+    assert.equal(forked.assistantMode, true, 'the Studio assistant-mode marker is preserved');
+    assert.equal(forked.model, 'deepseek-flash', 'the picked model is copied');
+    assert.equal(forked.messages.length, 2);
+    void first;
+  } finally {
+    cleanup();
+  }
+});
+
 test('a fork of a fork also succeeds (global id uniqueness holds across copies)', async () => {
   const { cleanup, store } = await createSqliteStore().then((r) => ({
     cleanup: r.cleanup, store: createCoworkStore(r.db),

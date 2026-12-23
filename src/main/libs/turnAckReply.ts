@@ -17,8 +17,104 @@ export const TURN_ACK_REPLY_MAX_CHARS = 160;
 /** Shared wall-clock ceiling across primary, fallback, and one retry. */
 export const TURN_ACK_TOTAL_BUDGET_MS = 6_000;
 
+/**
+ * How long an already-generated first sentence may wait for the cerebellum
+ * turn-ack gate before failing open. The gate is an enhancement (null/true
+ * mean "emit now"; only an explicit false holds the bubble for the
+ * direct-reply grace window), so a pending verdict must never park the first
+ * sentence behind the relay's multi-second family budget — worse, the old
+ * unbounded await let a hung relay/bootstrap burn the whole 6s ack budget and
+ * drop the already-written bubble entirely.
+ */
+export const TURN_ACK_GATE_FAIL_OPEN_WAIT_MS = 800;
+
 export function remainingTurnAckBudgetMs(startedAt: number, now = Date.now()): number {
   return Math.max(0, TURN_ACK_TOTAL_BUDGET_MS - Math.max(0, now - startedAt));
+}
+
+export interface TurnAckBrainLike {
+  llmId?: string | null;
+  llmProvider?: string | null;
+  fallbackLlmId?: string | null;
+  fallbackLlmProvider?: string | null;
+}
+
+export interface TurnAckRouteOverride {
+  llmId?: string | null;
+  llmProvider?: string | null;
+}
+
+export interface TurnAckBrainSelection {
+  llmId: string | null;
+  llmProvider: string | null;
+  fallbackLlmId: string | null;
+  fallbackLlmProvider: string | null;
+}
+
+/**
+ * Pick the brain pair for a one-shot owner-chat call (turn-ack reply / status
+ * goal). The system brain (Twin) stays primary; an explicit session model
+ * override — the model the owner picked for THIS conversation — becomes the
+ * fallback whenever it names a different route than the primary, replacing
+ * the system brain's own fallback. When the system brain has no primary at
+ * all, the session model takes the primary slot. Both terminals of the
+ * fallback chain therefore end at the same working fast model as the main
+ * turn instead of silently dropping the bubble when the system brain is
+ * misconfigured or unavailable.
+ */
+export function resolveTurnAckBrainSelection(
+  brain: TurnAckBrainLike | null | undefined,
+  routeOverride?: TurnAckRouteOverride | null,
+): TurnAckBrainSelection {
+  const trim = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const out = value.trim();
+    return out.length > 0 ? out : null;
+  };
+  const overrideId = trim(routeOverride?.llmId);
+  const overrideProvider = overrideId ? trim(routeOverride?.llmProvider) : null;
+  const brainId = trim(brain?.llmId);
+  const brainProvider = brainId ? trim(brain?.llmProvider) : null;
+  const brainFallbackId = trim(brain?.fallbackLlmId);
+  const brainFallbackProvider = brainFallbackId ? trim(brain?.fallbackLlmProvider) : null;
+  if (!overrideId) {
+    return {
+      llmId: brainId,
+      llmProvider: brainProvider,
+      fallbackLlmId: brainFallbackId,
+      fallbackLlmProvider: brainFallbackProvider,
+    };
+  }
+  if (!brainId) {
+    return {
+      llmId: overrideId,
+      llmProvider: overrideProvider,
+      fallbackLlmId: brainFallbackId,
+      fallbackLlmProvider: brainFallbackProvider,
+    };
+  }
+  // Same model id (and no conflicting explicit providers): the override names
+  // the very same route as the system brain primary — keep the system pair
+  // and its fallback untouched. (A missing provider on either side is not a
+  // conflict: resolveFallbackLlmId cannot treat a same-id/null-provider entry
+  // as a distinct fallback brain, so replacing the fallback there would just
+  // drop it.)
+  const sameModel = brainId === overrideId;
+  const providersConflict = brainProvider != null && overrideProvider != null && brainProvider !== overrideProvider;
+  if (sameModel && !providersConflict) {
+    return {
+      llmId: brainId,
+      llmProvider: brainProvider,
+      fallbackLlmId: brainFallbackId,
+      fallbackLlmProvider: brainFallbackProvider,
+    };
+  }
+  return {
+    llmId: brainId,
+    llmProvider: brainProvider,
+    fallbackLlmId: overrideId,
+    fallbackLlmProvider: overrideProvider,
+  };
 }
 
 /**

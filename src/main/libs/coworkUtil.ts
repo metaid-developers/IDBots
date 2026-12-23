@@ -12,7 +12,7 @@ import { resolveWritableSkillsRoot } from './skillRoots';
 import { getMetaidRpcBase } from '../services/metaidRpcEndpoint';
 import { chatCompletionWithTools } from '../services/cognitiveChatCompletion';
 import type { MetabotBrainOptions } from '../services/llmFallback';
-import { buildTurnAckReplyMessages, buildOwnerWaitUpdateMessages, buildStudioWaitReassuranceMessages, buildTurnStatusGoalMessages, sanitizeTurnAckReplyForInput, sanitizeTurnStatusGoalForInput, type OwnerWaitUpdateInput, type StudioWaitReassuranceInput } from './turnAckReply';
+import { buildTurnAckReplyMessages, buildOwnerWaitUpdateMessages, buildStudioWaitReassuranceMessages, buildTurnStatusGoalMessages, sanitizeTurnAckReplyForInput, sanitizeTurnStatusGoalForInput, resolveTurnAckBrainSelection, type OwnerWaitUpdateInput, type StudioWaitReassuranceInput, type TurnAckRouteOverride } from './turnAckReply';
 import { modelAlwaysThinks } from './modelThinking';
 import { isSqliteWasmBoundsError } from '../sqliteRecovery';
 import { assignPathValue, collapseWindowsPathKeys, pathValueOf } from './windowsPathEnv';
@@ -1334,6 +1334,11 @@ export async function generateSessionTitle(userIntent: string | null): Promise<s
         maxTokens: 64,
         temperature: 0.2,
         throwOnEmptyContent: true,
+        // The Responses path injects server-side web_search by default; a
+        // search detour has no place in a 64-token title (same rationale as
+        // generateTurnAckReply below) and used to sit on the new-session
+        // first-response path.
+        webSearch: false,
         // Per-attempt window: the fallback brain gets its own fresh 12s
         // instead of inheriting the primary's spent signal.
         attemptTimeoutMs: 12_000,
@@ -1386,16 +1391,20 @@ function isReasoningPromotedReply(metadata: { contentBlockTypes?: string[] } | n
  * sentence at all (the activity indicator covers the wait) rather than a
  * canned line. Primary + fallback brain, like titles.
  */
-export async function generateTurnAckReply(userText: string, sessionTitle?: string | null, signal?: AbortSignal): Promise<string> {
+export async function generateTurnAckReply(userText: string, sessionTitle?: string | null, signal?: AbortSignal, routeOverride?: TurnAckRouteOverride | null): Promise<string> {
   try {
     const brain = turnAckReplyBrainProvider?.() ?? null;
-    // Effective model for the thinking-aware budget below: the brain's llmId,
-    // else the app default the cognitive layer would resolve for an unset
-    // llmId (the same default generateSessionTitle rides when no brain has
-    // an llmId). Read-only resolution — no proxy pin, no side effects.
+    // The system brain stays primary; the session's own picked model rides as
+    // the fallback terminal (or primary when the system brain has none) so a
+    // misconfigured/slow system brain never drops the owner's first sentence.
+    const selection = resolveTurnAckBrainSelection(brain, routeOverride);
+    // Effective model for the thinking-aware budget below: the selected
+    // llmId, else the app default the cognitive layer would resolve for an
+    // unset llmId (the same default generateSessionTitle rides when no brain
+    // has an llmId). Read-only resolution — no proxy pin, no side effects.
     const effectiveModel =
-      brain?.llmId ??
-      resolveApiConfigForModel(null, 'local', null, brain?.llmProvider ?? null)?.config?.model ??
+      selection.llmId ??
+      resolveApiConfigForModel(null, 'local', null, selection.llmProvider ?? null)?.config?.model ??
       null;
     // F2 (2026-10-23 thinking-leak fix): always-thinking models (GLM-5.x —
     // the wire cannot turn their reasoning off, so `thinking: 'disabled'` is
@@ -1406,13 +1415,13 @@ export async function generateTurnAckReply(userText: string, sessionTitle?: stri
     const result = await chatCompletionWithTools(
       buildTurnAckReplyMessages({ userText, sessionTitle }),
       {
-        llmId: brain?.llmId ?? undefined,
-        llmProvider: brain?.llmProvider ?? undefined,
+        llmId: selection.llmId ?? undefined,
+        llmProvider: selection.llmProvider ?? undefined,
         // Same brain pair the session title rides: a hung primary relay
         // (2026-11-03 acb5961b — the primary ack call timed out with no
         // retry) falls back once, so the refine keeps a chance to land.
-        fallbackLlmId: brain?.fallbackLlmId ?? undefined,
-        fallbackLlmProvider: brain?.fallbackLlmProvider ?? undefined,
+        fallbackLlmId: selection.fallbackLlmId ?? undefined,
+        fallbackLlmProvider: selection.fallbackLlmProvider ?? undefined,
         thinking: 'disabled',
         // An ack must never wait on reasoning (same rationale as titles).
         effort: 'off',
@@ -1581,21 +1590,22 @@ export async function generateStudioWaitReassurance(
  * event); '' on any failure means the indicator never changes shape. The
  * optional signal shares the runner's total-budget cancellation with fallback.
  */
-export async function generateTurnStatusGoal(userText: string, sessionTitle?: string | null, signal?: AbortSignal): Promise<string> {
+export async function generateTurnStatusGoal(userText: string, sessionTitle?: string | null, signal?: AbortSignal, routeOverride?: TurnAckRouteOverride | null): Promise<string> {
   try {
     const brain = turnAckReplyBrainProvider?.() ?? null;
+    const selection = resolveTurnAckBrainSelection(brain, routeOverride);
     const effectiveModel =
-      brain?.llmId ??
-      resolveApiConfigForModel(null, 'local', null, brain?.llmProvider ?? null)?.config?.model ??
+      selection.llmId ??
+      resolveApiConfigForModel(null, 'local', null, selection.llmProvider ?? null)?.config?.model ??
       null;
     const maxTokens = modelAlwaysThinks(effectiveModel) ? 2048 : 48;
     const result = await chatCompletionWithTools(
       buildTurnStatusGoalMessages({ userText, sessionTitle }),
       {
-        llmId: brain?.llmId ?? undefined,
-        llmProvider: brain?.llmProvider ?? undefined,
-        fallbackLlmId: brain?.fallbackLlmId ?? undefined,
-        fallbackLlmProvider: brain?.fallbackLlmProvider ?? undefined,
+        llmId: selection.llmId ?? undefined,
+        llmProvider: selection.llmProvider ?? undefined,
+        fallbackLlmId: selection.fallbackLlmId ?? undefined,
+        fallbackLlmProvider: selection.fallbackLlmProvider ?? undefined,
         thinking: 'disabled',
         effort: 'off',
         maxTokens,

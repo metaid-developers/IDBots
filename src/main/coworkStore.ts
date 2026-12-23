@@ -181,6 +181,7 @@ const hasFtsTrigramMinLength = (term: string): boolean => Array.from(term).lengt
 const METAWEB_ORDER_SESSION_MIGRATION_KEY = 'cowork.metawebOrderSessionsToPeerConversations.v1.completed';
 const METAWEB_ORDER_SIMPLEMSG_BACKFILL_KEY = 'cowork.backfillMetawebOrderSimplemsgMetadata.v1.completed';
 const METAWEB_PRIVATE_SIMPLEMSG_BACKFILL_KEY = 'cowork.backfillMetawebPrivateSimplemsgMetadata.v1.completed';
+const STUDIO_BROWSER_ASSISTANT_MODE_MIGRATION_KEY = 'cowork.studioBrowserAssistantMode.v1.completed';
 /** Self-curriculum practice proposals (design 2026-10-10 §3.3): a 'pending'
  * proposal the owner never acted on expires after this many days. The sweep is
  * lazy — it runs inside every read/transition of the table. */
@@ -2236,6 +2237,44 @@ export class CoworkStore implements MemoryBackend {
   }
 
   /**
+   * One-time upgrade migration: pre-marker Studio browser sessions (created
+   * before the per-session assistantMode marker existed, or forked before
+   * forkSession copied the flag) still carry assistant_mode = 0. Continuing
+   * one from the Studio face then ran it as a plain desktop browser session —
+   * unattended automation (Auto effort resolves to max → slow replies), no
+   * owner first-sentence bubble, and the professional three-dot indicator in
+   * the Studio panel. The Studio face owns the mode, so human browser
+   * sessions (no auto_origin) are marked once here; unattended runs forked
+   * FROM a Studio session carry auto_origin and stay untouched.
+   * Guarded by a kv marker so it runs once per install; failure leaves the
+   * stored rows as they are and only logs.
+   */
+  private ensureLegacyStudioSessionsMarked(): void {
+    if (this.getKvValue(STUDIO_BROWSER_ASSISTANT_MODE_MIGRATION_KEY) === '1') {
+      return;
+    }
+    try {
+      this.db.run(`
+        UPDATE cowork_sessions
+        SET assistant_mode = 1
+        WHERE session_type = 'browser'
+          AND COALESCE(auto_origin, '') = ''
+          AND COALESCE(assistant_mode, 0) = 0
+      `);
+      const sessionRowsMarked = this.db.getRowsModified?.() ?? 0;
+      if (sessionRowsMarked > 0) {
+        console.log('[CoworkStore] Legacy Studio session assistant-mode migration complete', {
+          sessionRowsMarked,
+        });
+        this.saveDb();
+      }
+      this.setKvValue(STUDIO_BROWSER_ASSISTANT_MODE_MIGRATION_KEY, '1');
+    } catch (error) {
+      console.warn('[CoworkStore] Legacy Studio session assistant-mode migration skipped:', error);
+    }
+  }
+
+  /**
    * One-time upgrade migration (owner ruling 2026-12-06): full trust becomes
    * the out-of-box conversation permission mode for upgraded installs too, so
    * the standing conversations of scheduled tasks and orchestrated turns stop
@@ -2454,6 +2493,9 @@ export class CoworkStore implements MemoryBackend {
       // Runs after the permission_mode column exists. Own try/catch, own kv
       // marker; never blocks the rest of the startup path.
       this.ensurePermissionModeDefault();
+      // Runs after assistant_mode/auto_origin exist. Own try/catch, own kv
+      // marker; never blocks the rest of the startup path.
+      this.ensureLegacyStudioSessionsMarked();
 
       // Ensure partial session indexes before running the startup sweeps so
       // multi-GB databases with large system_prompt overflow chains seek only
@@ -7720,7 +7762,13 @@ export class CoworkStore implements MemoryBackend {
       source.modelProvider ?? null,
       null,
       null,
-      sourceSessionId
+      sourceSessionId,
+      // Preserve the Studio assistant-mode marker: a fork of a Studio
+      // conversation stays a Studio owner chat (assistant prompt, per-turn
+      // effort, first-sentence bubble). Dropping it turned the fork into an
+      // unmarked browser session that ran unattended at Auto=max and showed
+      // the professional three-dot indicator on the Studio face.
+      source.assistantMode === true
     );
 
     // Batch-copy messages with one flush. Timestamps are preserved; ids are

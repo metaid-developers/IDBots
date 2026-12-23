@@ -124,7 +124,7 @@ import {
 } from './coworkSteerChannel';
 import { getEnhancedEnv, getSkillHostEnv, getSkillsRoot, ensureCoworkTempDir, generateSessionTitle, generateTurnAckReply, generateOwnerWaitUpdate, generateTurnStatusGoal } from './coworkUtil';
 import type { OwnerWaitUpdateInput } from './turnAckReply';
-import { buildDeterministicTurnAckOpening, describeOwnerWaitActivity, isGreetingUserInput, remainingTurnAckBudgetMs, resolveTurnAckActivity, shouldSuppressContextualTurnAck, TURN_ACK_TOTAL_BUDGET_MS } from './turnAckReply';
+import { buildDeterministicTurnAckOpening, describeOwnerWaitActivity, isGreetingUserInput, remainingTurnAckBudgetMs, resolveTurnAckActivity, shouldSuppressContextualTurnAck, TURN_ACK_GATE_FAIL_OPEN_WAIT_MS, TURN_ACK_TOTAL_BUDGET_MS } from './turnAckReply';
 import { rewriteWin32McpStdioServer } from './win32StdioCommand';
 import { ensurePythonRuntimeReady } from './pythonRuntime';
 import { resolveBundledSkillsRoot } from './skillRoots';
@@ -8534,6 +8534,12 @@ export class CoworkRunner extends EventEmitter {
             : null;
           turnDecisions = raced === TURN_ENHANCEMENT_RACE_LAPSED ? null : raced;
           if (raced === TURN_ENHANCEMENT_RACE_LAPSED) {
+            // The Auto-effort promise is fed by THIS same bundle (the resolver
+            // is wired at turn entry). Release it with the null verdict now:
+            // otherwise the downstream effort race waits up to its own budget
+            // on a promise whose volatile-context race already lapsed, stacking
+            // two budgets (2.5s + 1.2s = 3.7s) in front of the model request.
+            activeForDecisions?.bundledEffortResolver?.(null);
             coworkLog('INFO', 'cerebellum:turnRace', 'Turn decision race budget lapsed; proceeding with fallback ranking', {
               sessionId,
               budgetMs: CEREBELLUM_TURN_DECISION_RACE_BUDGET_MS,
@@ -21711,6 +21717,24 @@ export class CoworkRunner extends EventEmitter {
     return false;
   }
 
+  /**
+   * The session's explicitly picked model route (composer model picker),
+   * passed to the one-shot owner-chat calls so the first sentence and status
+   * headline can fall back to the same fast model the main turn runs on when
+   * the Twin system brain is unavailable or fails.
+   */
+  private resolveSessionAckRouteOverride(sessionId: string): { llmId: string; llmProvider: string | null } | null {
+    try {
+      const session = this.getSessionMeta(sessionId);
+      const llmId = typeof session?.model === 'string' ? session.model.trim() : '';
+      if (!llmId) return null;
+      const provider = typeof session?.modelProvider === 'string' ? session.modelProvider.trim() : '';
+      return { llmId, llmProvider: provider || null };
+    } catch {
+      return null;
+    }
+  }
+
   private async emitTurnAckReplyBubble(
     sessionId: string,
     rawUserPrompt: string,
@@ -21734,8 +21758,24 @@ export class CoworkRunner extends EventEmitter {
     try {
       const startedAt = Date.now();
       const budgetExpired = () => ackAbort.signal.aborted || remainingTurnAckBudgetMs(startedAt) <= 0;
+      const routeOverride = this.resolveSessionAckRouteOverride(sessionId);
+      // Track when the gate verdict actually lands: the emission path below
+      // waits at most TURN_ACK_GATE_FAIL_OPEN_WAIT_MS once the ack text is in
+      // hand, then fails open (null → emit now). Without the settled flag a
+      // slow/hung relay bootstrap or fetch would park an already-written first
+      // sentence until the whole 6s ack budget expired, and the budget check
+      // then dropped the bubble outright — the "only dots, no 收到/我看看"
+      // regression.
+      let gateSettled = false;
+      let gateVerdict: boolean | null = null;
       const gatePromise = this.cerebellumTurnAckGate
-        ? this.cerebellumTurnAckGate({ currentUserText: userPrompt }).catch(() => null)
+        ? this.cerebellumTurnAckGate({ currentUserText: userPrompt })
+            .catch(() => null)
+            .then((verdict) => {
+              gateSettled = true;
+              gateVerdict = verdict ?? null;
+              return gateVerdict;
+            })
         : null;
       const persistedSession = this.getSessionMeta(sessionId);
       // In a persistent single-conversation Studio stream, `session.title` stays
@@ -21746,11 +21786,33 @@ export class CoworkRunner extends EventEmitter {
         this.isAssistantModeOwnerChatSession(sessionId)
         && this.getSessionMessageCount(sessionId) >= 6;
       const sessionTitle = omitStaleStudioTitle ? null : (persistedSession?.title ?? null);
-      let generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal);
+      let generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal, routeOverride);
       let deferredForDirectReply = false;
       if (gatePromise) {
-        const needsAck = await gatePromise;
-        if (budgetExpired()) return;
+        if (!gateSettled) {
+          const failOpenWaitMs = Math.min(
+            remainingTurnAckBudgetMs(startedAt),
+            TURN_ACK_GATE_FAIL_OPEN_WAIT_MS,
+          );
+          if (failOpenWaitMs > 0) {
+            let failOpenTimer: ReturnType<typeof setTimeout> | null = null;
+            await Promise.race([
+              gatePromise,
+              new Promise<void>((resolve) => {
+                failOpenTimer = setTimeout(resolve, failOpenWaitMs);
+                failOpenTimer.unref?.();
+              }),
+            ]);
+            if (failOpenTimer) clearTimeout(failOpenTimer);
+          }
+          if (!gateSettled) {
+            coworkLog('INFO', 'turn:ack', 'turn-ack gate still pending; failing open with the first sentence', {
+              sessionId,
+              waitedMs: failOpenWaitMs,
+            });
+          }
+        }
+        const needsAck = gateSettled ? gateVerdict : null;
         if (needsAck === false) {
           deferredForDirectReply = true;
           const graceMs = Math.min(
@@ -21764,8 +21826,7 @@ export class CoworkRunner extends EventEmitter {
           if (graceMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, graceMs));
           }
-          if (budgetExpired()
-            || this.activeSessions.get(sessionId) !== turn
+          if (this.activeSessions.get(sessionId) !== turn
             || turn.dshTurnAckSerial !== turnSerial
             || turn.dshTurnAckVisibleTextSeen
             || (turn.dshTurnAckStreamingTextIds?.size ?? 0) > 0
@@ -21795,11 +21856,14 @@ export class CoworkRunner extends EventEmitter {
           || (turn.dshTurnAckStreamingTextIds?.size ?? 0) > 0
           || turn.dshTurnAckOpeningEmitted) return;
         coworkLog('INFO', 'turn:ack', 'retrying first sentence after an empty first attempt', { sessionId });
-        generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal);
+        generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal, routeOverride);
         if (!generatedReply) return;
       }
-      if (budgetExpired()
-        || this.activeSessions.get(sessionId) !== turn
+      // The reply is already in hand: a turn-ack gate or relay that consumed
+      // the wall-clock budget must not discard it. Only turn staleness (a newer
+      // turn, model text already visible, or the opening already emitted) or a
+      // visible reply landing first suppresses the bubble here.
+      if (this.activeSessions.get(sessionId) !== turn
         || turn.dshTurnAckSerial !== turnSerial
         || turn.dshTurnAckVisibleTextSeen
         || (turn.dshTurnAckStreamingTextIds?.size ?? 0) > 0
@@ -21867,7 +21931,8 @@ export class CoworkRunner extends EventEmitter {
         this.isAssistantModeOwnerChatSession(sessionId)
         && this.getSessionMessageCount(sessionId) >= 6;
       const sessionTitle = omitStaleStudioTitle ? null : (persistedSession?.title ?? null);
-      const phrase = await generateTurnStatusGoal(userPrompt, sessionTitle, statusGoalAbort.signal);
+      const routeOverride = this.resolveSessionAckRouteOverride(sessionId);
+      const phrase = await generateTurnStatusGoal(userPrompt, sessionTitle, statusGoalAbort.signal, routeOverride);
       if (statusGoalAbort.signal.aborted || !phrase) return;
       if (this.activeSessions.get(sessionId) !== turn
         || turn.dshTurnAckSerial !== turnSerial

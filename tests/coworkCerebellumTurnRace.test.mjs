@@ -264,6 +264,63 @@ test('effort race: a hung selector lapses inside its budget and the turn dispatc
   )
 })
 
+test('effort race: a lapsed turn-decision bundle releases the bundled effort immediately (no stacked second budget)', async () => {
+  const { CoworkRunner } = loaded.runner
+  installApiConfig(loaded.claudeSettings)
+
+  const store = new RecordingStore()
+  const runner = new CoworkRunner(store, {
+    // Hung enhancement bundle: the volatile-context race budget lapses at
+    // CEREBELLUM_TURN_DECISION_RACE_BUDGET_MS (2500ms).
+    cerebellumTurnDecisions: async () => {
+      await new Promise(() => undefined)
+      return null
+    },
+    // Present so the runner bundles Auto effort into that same promise.
+    cerebellumEffortSelector: async () => ({ off: 0, low: 0, high: 0, max: 0 }),
+  })
+  const runTurnCalls = []
+  runner.dshTurnHub = {
+    runTurn: async (input) => {
+      runTurnCalls.push(input)
+      return { kind: 'final', text: 'done' }
+    },
+    cancel: async () => undefined,
+    cancelAgent: async () => undefined,
+    forceSettle: () => undefined,
+    usageProjection: async () => null,
+    compact: async () => ({ ok: true, compacted: false }),
+  }
+
+  const sessionId = 'race-bundle-effort-sess'
+  const activeSession = {
+    sessionId,
+    claudeSessionId: null,
+    workspaceRoot: process.cwd(),
+    confirmationMode: 'modal',
+    pendingPermission: null,
+    abortController: new AbortController(),
+    executionMode: 'local',
+    localTurnState: 'none',
+    permissionMode: 'default',
+    readFiles: new Map(),
+  }
+  runner.activeSessions.set(sessionId, activeSession)
+  store.sessions.set(sessionId, { id: sessionId, executionMode: 'local', metabotId: null, messages: [] })
+  runner.on('error', () => undefined)
+  runner.on('permissionRequest', () => undefined)
+
+  const startedAt = Date.now()
+  await runner.runDshSessionLocal(activeSession, 'what is the date tomorrow', process.cwd(), 'You are Alice.')
+  const elapsedMs = Date.now() - startedAt
+
+  assert.equal(runTurnCalls.length, 1, 'the model turn dispatched once the bundle budget lapsed')
+  // Pre-fix the effort race then waited its own 1200ms budget on the SAME
+  // hung bundle (2500 + 1200 = 3700ms). The lapsed bundle must release the
+  // bundled effort promise with null, so worst-case pre-turn wait stays 2500ms.
+  assert.ok(elapsedMs < 2500 + 900, `the lapsed bundle released effort immediately, took ${elapsedMs}ms`)
+})
+
 // ---------------------------------------------------------------------------
 // Signal-bounded fetch: the body read rides the same abort race.
 // ---------------------------------------------------------------------------
