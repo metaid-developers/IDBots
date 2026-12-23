@@ -82,12 +82,15 @@ export const CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS: Record<MobileToolExpansio
     'false for unrelated casual chat.',
   social:
     'Does the user message at `current_message` explicitly ask to publish or send an on-chain ' +
-    'social post (buzz, note, Q&A, log, omni cast), like/comment on a pin, or send a private/group ' +
-    'chat message to another bot/user? False when only discussing news, trends, or replying directly.',
+    'social post (buzz, note, Q&A, log, omni cast), like/comment on a pin, send a private/group ' +
+    'chat message to another bot/user, or have another Bot perform a real-world service order ' +
+    '(for example ordering a pickup coffee/drink/food or a booking through a service Bot)? ' +
+    'False when only discussing news, trends, or replying directly.',
   metaweb:
     'Does the user message at `current_message` explicitly ask to search, browse, or query on-chain ' +
     'MetaWeb / AI-Internet content (posts, pins, MetaID identity profiles, online bots/services, on-chain ' +
-    'Q&A, MetaApps, or MetaID protocols)? False for general web search, HTTP/API programming talk, ' +
+    'Q&A, MetaApps, or MetaID protocols), or ask to find a Bot/service/MetaApp on the AI Internet that ' +
+    'can fulfill a real-world request such as ordering Luckin coffee? False for general web search, HTTP/API programming talk, ' +
     'token/coin price, market, trading, or asset-bridge queries (for example "MetaID的价格" belongs to ' +
     'financial, not metaweb), or casual chat.',
   orchestration:

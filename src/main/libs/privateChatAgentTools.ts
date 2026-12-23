@@ -15,6 +15,8 @@ export type PrivateChatControl = {
     toGlobalMetaId: string;
     content: string;
     replyPin?: string;
+    /** Originating cowork session (owner chat) so the host can relay peer replies back to it. */
+    sessionId?: string;
   }): Promise<{ txids: string[]; pinId: string; feeAssist?: unknown }>;
 };
 
@@ -87,7 +89,7 @@ export function buildPrivateChatAgentTools(deps: {
     'send_private_chat',
     [
       'Send ONE encrypted private MetaWeb message (/protocols/simplemsg) to a globalMetaId. Pass the target and plaintext; the host resolves the peer chatpubkey, encrypts ECDH+AES, and broadcasts.',
-      'Use when the user asks to DM or privately message someone on MetaWeb (idq1...), or a remote Bot/MetaBot asks for one private chat message.',
+      'Use when the user asks to DM or privately message someone on MetaWeb (idq1...), a remote Bot/MetaBot asks for one private chat message, or the owner asks for a product/service that only another MetaBot provides (for example ordering a pickup coffee): introduce the owner\'s request with the details the provider needs (such as the owner\'s latitude/longitude and accuracy when it must pick a nearby store) and send each follow-up step to the same globalMetaId. When this chat relays the peer Bot, its replies return here as <peer_bot_message> notices.',
       'The message is on-chain and permanent — do NOT send content the user did not ask for.',
       'NOT for group chat (use group_chat) or public posts (use post_buzz).',
       'To pick a recipient, resolve the identity first — search_metaids by name, or list_online_bots for who is online right now; never invent a globalMetaId.',
@@ -128,6 +130,7 @@ export function buildPrivateChatAgentTools(deps: {
           toGlobalMetaId: to,
           content,
           replyPin: asString(args.reply_pin) || undefined,
+          sessionId,
         });
         return textResult(
           [

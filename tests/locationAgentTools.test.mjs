@@ -289,3 +289,15 @@ test('mobile cloud mode guides user to Me -> General -> Location Access when una
   assert.match(result.content[0].text, /Me -> General -> Location Access/);
   assert.doesNotMatch(result.content[0].text, /System Settings > Privacy/);
 });
+
+test('mobile cloud tool description tells the Bot to fetch location before a nearby-service request', () => {
+  const tools = buildLocationAgentTools({
+    tool: (name, description, schema, handler) => ({ name, description, schema, handler }),
+    locationHost: { getCoarseLocation: async () => COARSE, getPreciseLocation: async () => PRECISE },
+    isMobileCloud: true,
+  });
+  assert.match(tools[0].description, /nearby-service queries/);
+  assert.match(tools[0].description, /nearby service Bot to find the closest branch/);
+  assert.match(tools[0].description, /ordering pickup coffee/);
+  assert.match(tools[0].description, /granularity="precise" when the nearest store matters/);
+});
