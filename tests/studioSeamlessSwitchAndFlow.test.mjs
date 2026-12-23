@@ -106,6 +106,10 @@ test('Back-office [督办] re-delegations route back to StudioChiefOfStaffServic
           const s = sessions.get(id);
           if (s) s.autoOrigin = origin;
         },
+        setSessionHiddenFromList: (id, hidden) => {
+          const s = sessions.get(id);
+          if (s) s.hiddenFromSessionList = Boolean(hidden);
+        },
         updateSession: (id, patch) => {
           const s = sessions.get(id);
           if (s) Object.assign(s, patch);
