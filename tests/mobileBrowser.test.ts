@@ -683,3 +683,42 @@ test('MobileBrowserErrorBanner renders localized retry action and MobileBrowserS
   assert.match(screenSource, /<iframe[\s\S]*key=\{retryNonce\}/);
   assert.match(screenSource, /<MobileBrowserErrorBanner[^>]*onRetry=\{retrySurface\}/);
 });
+
+test('large raster images are downscaled to WebP before inlining so image-heavy packages stay self-contained', async () => {
+  const bigPng = new Uint8Array(600 * 1024);
+  bigPng.set([137, 80, 78, 71]);
+  const zip = new JSZip();
+  zip.file('index.html', '<html><body><img src="assets/fig.png"></body></html>');
+  zip.file('assets/fig.png', bigPng);
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
+  const g = globalThis as any;
+  const prevBitmap = g.createImageBitmap;
+  const prevCanvas = g.OffscreenCanvas;
+  const shrunk = new Uint8Array([82, 73, 70, 70]);
+  g.createImageBitmap = async () => ({ width: 1536, height: 1024, close() {} });
+  g.OffscreenCanvas = class {
+    constructor(public width: number, public height: number) {}
+    getContext() { return { drawImage() {} }; }
+    async convertToBlob() { return { type: 'image/webp', arrayBuffer: async () => shrunk.buffer }; }
+  };
+  const published: string[] = [];
+  let entryHtml = '';
+  const session = createMobileMetaAppPreviewSession(async () => new Response(bytes, {
+    status: 200,
+    headers: { 'content-type': 'application/zip' },
+  }), async (file) => {
+    published.push(file.name);
+    if (file.name.endsWith('index.html')) entryHtml = new TextDecoder().decode(file.data);
+    return previewPublisher(file);
+  });
+  try {
+    await session.createPreviewSession(previewInput('https://example.com/app.zip'));
+    assert.deepEqual(published.map((name) => name.replace(/^metaapp-[0-9a-f]+-/, '')), ['index.html']);
+    assert.ok(entryHtml.includes('data:image/webp;base64,'), 'large figure should be inlined as a shrunk WebP data URL');
+    assert.ok(!entryHtml.includes('data:image/png;base64,'), 'the oversized PNG must not be inlined as-is');
+  } finally {
+    session.dispose();
+    if (prevBitmap === undefined) delete g.createImageBitmap; else g.createImageBitmap = prevBitmap;
+    if (prevCanvas === undefined) delete g.OffscreenCanvas; else g.OffscreenCanvas = prevCanvas;
+  }
+});

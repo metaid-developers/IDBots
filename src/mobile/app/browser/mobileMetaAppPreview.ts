@@ -29,6 +29,44 @@ function encodeBase64(data: Uint8Array): string {
   return btoa(binary);
 }
 
+// Image-heavy packages (e.g. a 20 MB figure book) would blow the 25 MB upload
+// cap once base64-inlined into the entry HTML (base64 adds a third, and the
+// resource map repeats the same value). Large raster images are therefore
+// downscaled and re-encoded to WebP in the browser before inlining: a 1.1 MB
+// PNG figure lands at ~50 KB, so the whole package stays a single, modest
+// self-contained HTML document.
+const INLINE_IMAGE_SHRINK_THRESHOLD_BYTES = 256 * 1024;
+const INLINE_IMAGE_MAX_EDGE = 1600;
+const INLINE_IMAGE_WEBP_QUALITY = 0.82;
+
+async function shrinkImageForInline(data: Uint8Array, mime: string): Promise<{ bytes: Uint8Array; mime: string }> {
+  if (!mime.startsWith('image/') || mime === 'image/svg+xml' || mime === 'image/gif') return { bytes: data, mime };
+  if (data.byteLength <= INLINE_IMAGE_SHRINK_THRESHOLD_BYTES) return { bytes: data, mime };
+  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return { bytes: data, mime };
+  try {
+    const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    const bitmap = await createImageBitmap(new Blob([buffer], { type: mime }));
+    try {
+      const scale = Math.min(1, INLINE_IMAGE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { bytes: data, mime };
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const blob = await canvas.convertToBlob({ type: 'image/webp', quality: INLINE_IMAGE_WEBP_QUALITY });
+      if (!blob || blob.type !== 'image/webp') return { bytes: data, mime };
+      const shrunk = new Uint8Array(await blob.arrayBuffer());
+      if (shrunk.byteLength === 0 || shrunk.byteLength >= data.byteLength) return { bytes: data, mime };
+      return { bytes: shrunk, mime: 'image/webp' };
+    } finally {
+      bitmap.close?.();
+    }
+  } catch {
+    return { bytes: data, mime };
+  }
+}
+
 const MIME_BY_EXTENSION: Record<string, string> = {
   css: 'text/css',
   gif: 'image/gif',
@@ -476,19 +514,30 @@ export function createMobileMetaAppPreviewSession(
     const isZip = input.contentType.includes('zip')
       || packageResult.contentType.includes('zip')
       || (new Uint8Array(bytes, 0, 4).join(',') === '80,75,3,4');
-    const publishEntry = (path: string, data: Uint8Array): Promise<string> => {
+    const publishEntry = async (path: string, data: Uint8Array): Promise<string> => {
       const extension = extensionOf(path);
       const mime = MIME_BY_EXTENSION[extension] ?? 'application/octet-stream';
       if (DATA_URL_EXTENSIONS.has(extension) && data.byteLength <= MAX_DATA_URL_BYTES) {
         const text = new TextDecoder().decode(data);
-        return Promise.resolve(`data:${mime};charset=utf-8,${encodeURIComponent(text)}`);
+        return `data:${mime};charset=utf-8,${encodeURIComponent(text)}`;
       }
       // Binary assets (images …) and the HTML entry. The entry stays on /files
       // because the frame navigates to it (navigation is same-site and carries
       // the cookie); other binary assets are inlined so the opaque-origin frame
       // can load them without a cookie-gated request.
-      if (extension !== 'html' && extension !== 'htm' && data.byteLength <= MAX_BINARY_DATA_URL_BYTES) {
-        return Promise.resolve(`data:${mime};base64,${encodeBase64(data)}`);
+      if (extension !== 'html' && extension !== 'htm') {
+        if (data.byteLength <= MAX_BINARY_DATA_URL_BYTES) {
+          const shrunk = await shrinkImageForInline(data, mime);
+          return `data:${shrunk.mime};base64,${encodeBase64(shrunk.bytes)}`;
+        }
+        if (mime.startsWith('image/')) {
+          // Over-budget raster images (including a >2 MB one) may still fit
+          // once re-encoded; only publish when they stay too large.
+          const shrunk = await shrinkImageForInline(data, mime);
+          if (shrunk.bytes.byteLength <= MAX_BINARY_DATA_URL_BYTES) {
+            return `data:${shrunk.mime};base64,${encodeBase64(shrunk.bytes)}`;
+          }
+        }
       }
       return publish({
         name: `metaapp-${input.pinId.slice(0, 12)}-${path.replace(/[^a-z0-9._-]/gi, '-')}`,
