@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 
 const packageJsonPath = path.join(process.cwd(), 'package.json');
 const mainProcessPath = path.join(process.cwd(), 'src', 'main', 'main.ts');
@@ -871,6 +872,33 @@ test('release packaging wires nested DSH runtime install, extraResources, and pa
     'pnpm-lock.yaml must be committed and package-lock.json removed',
   );
   assert.ok(dshResource, 'electron-builder extraResources must copy dsh-runtime');
+  // electron-builder 26's install-app-deps and packaging rebuild delegate to @electron/rebuild,
+  // whose prebuildify probe only recognises node.napi.node / electron.abi*.node file names. It
+  // misses the N-API prebuilds shipped as bufferutil.node and utf-8-validate.node and falls
+  // through to node-gyp, which needs Visual Studio on the Windows signing runner. Both modules are
+  // N-API prebuilds loaded by node-gyp-build, so packaging skips the source rebuild
+  // (npmRebuild: false) and the postinstall step only verifies the prebuild is present.
+  assert.equal(
+    builder.npmRebuild,
+    false,
+    'packaging must skip the @electron/rebuild source rebuild of the N-API prebuilt native dependencies',
+  );
+  assert.equal(
+    packageJson.scripts.postinstall.includes('install-app-deps'),
+    false,
+    'postinstall must not call electron-builder install-app-deps (requires Visual Studio on Windows)',
+  );
+  const nativeDepsCheck = spawnSync(
+    process.execPath,
+    [path.join(process.cwd(), 'scripts', 'rebuild-electron-native-deps.cjs')],
+    { encoding: 'utf8' },
+  );
+  assert.equal(nativeDepsCheck.status, 0, `native deps check failed: ${nativeDepsCheck.stderr}`);
+  assert.match(
+    nativeDepsCheck.stdout,
+    /N-API prebuilds present/,
+    'the postinstall step must confirm the N-API prebuilds for bufferutil and utf-8-validate are present',
+  );
   assert.equal(
     extraResourceFilterExcludesNodeModules(dshResource.filter),
     false,

@@ -122,6 +122,7 @@
     "sign": false
   },
   "afterSign": "scripts/notarize.js",
+  "npmRebuild": false,
   "win": {
     "target": [
       "nsis"
