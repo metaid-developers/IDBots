@@ -921,6 +921,14 @@ jobs:
           WIN_CERT_SHA1: ${{ secrets.WIN_CERT_SHA1 }}
           WIN_SIGNTOOL_PATH: ${{ vars.WIN_SIGNTOOL_PATH }}
           WIN_TIMESTAMP_URL: ${{ vars.WIN_TIMESTAMP_URL }}
+          # electron-builder 26 caches its legacy Windows toolsets (winCodeSign-2.6.0,
+          # nsis-3.0.4.1, nsis-resources-3.4.1) under a new layout, so the signing
+          # runner fetches them once. Its direct GitHub egress is slow and flaky
+          # (2026-12-23 run 51229665456 died on read ECONNRESET after 13 minutes),
+          # while the npmmirror copy of the same release archives answers in ~2 s
+          # there; electron-builder still verifies every archive against its
+          # pinned SHA-256 checksum.
+          ELECTRON_BUILDER_BINARIES_MIRROR: https://registry.npmmirror.com/-/binary/electron-builder-binaries
         shell: powershell
         run: |
           if (-not $env:WIN_CERT_SHA1) {
