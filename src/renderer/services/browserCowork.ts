@@ -1,5 +1,5 @@
 import { store } from '../store';
-import { setBrowserSession, prependBrowserMessages } from '../store/slices/browserCoworkSlice';
+import { setBrowserSession, prependBrowserMessages, updateBrowserSessionTitle } from '../store/slices/browserCoworkSlice';
 import { setBrowserOpenSessionId } from '../store/slices/coworkSlice';
 import { coworkService } from './cowork';
 import { sessionTabBinding } from './sessionTabBinding';
@@ -140,13 +140,18 @@ class BrowserCoworkService {
     try {
       store.dispatch(setBrowserSession(optimistic));
       const outgoingPrompt = preparePrompt ? await preparePrompt() : prompt;
-      const [generatedTitle, systemPrompt] = await Promise.all([
-        coworkService.generateSessionTitle(titlePrompt).catch(() => null),
-        this.buildCombinedSystemPrompt(skills?.prompt),
-      ]);
+      const systemPrompt = await this.buildCombinedSystemPrompt(skills?.prompt);
+      // First-response latency: the session turn starts IMMEDIATELY on the
+      // placeholder title. The LLM title call used to be awaited before
+      // startSession — a network round trip (up to 12s per attempt, primary +
+      // fallback; with a server-side web_search detour on the DeepSeek
+      // Responses path) sitting in front of every new Studio session's first
+      // response, with no ack bubble possible until it settled. It now runs
+      // in parallel and renames the session once it lands.
+      const titlePromise = coworkService.generateSessionTitle(titlePrompt).catch(() => null);
       const result = await cowork.startSession({
         prompt: outgoingPrompt,
-        title: generatedTitle?.trim() || fallbackTitle,
+        title: fallbackTitle,
         systemPrompt,
         sessionType: 'browser',
         // Bot Internet projector sessions (owner ruling 2026-11-07): stamped
@@ -165,13 +170,33 @@ class BrowserCoworkService {
         ...(modelEffort && modelEffort.effort !== undefined ? { effort: modelEffort.effort } : {}),
       });
       if (result?.success && result.session) {
-        this.applySession(result.session);
+        const startedSession = result.session;
+        this.applySession(startedSession);
         // Every session owns one browser tab: bind the fresh session to the
         // pending draft tab (blank-reuse policy), fire-and-forget.
         void sessionTabBinding.bindNewSession(result.session.id);
+        // Apply the natural title when it lands, unless the session was
+        // already renamed (manual rename / another refinement) in the meantime.
+        void titlePromise.then(async (generatedTitle) => {
+          const nextTitle = generatedTitle?.trim();
+          if (!nextTitle || nextTitle === fallbackTitle) return;
+          try {
+            const listed = store.getState().cowork.sessions.find((entry) => entry.id === startedSession.id);
+            if (listed && typeof listed.title === 'string' && listed.title.trim() && listed.title !== fallbackTitle) return;
+            const panelSession = store.getState().browserCowork.currentSession;
+            if (panelSession && panelSession.id === startedSession.id
+              && panelSession.title && panelSession.title !== fallbackTitle) return;
+            const renamed = await coworkService.renameSession(startedSession.id, nextTitle);
+            if (renamed) {
+              store.dispatch(updateBrowserSessionTitle({ sessionId: startedSession.id, title: nextTitle }));
+            }
+          } catch {
+            // Title refinement is best-effort; the placeholder title stays.
+          }
+        });
         // Refresh the shared session list so the panel history sees the new session.
         await coworkService.loadSessions();
-        return result.session;
+        return startedSession;
       }
       clearOptimistic();
       console.error('Failed to start browser cowork session:', result?.error);

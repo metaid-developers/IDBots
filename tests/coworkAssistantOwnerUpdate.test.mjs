@@ -474,6 +474,70 @@ test('a non-direct verdict still emits the first sentence without waiting for th
   runner.removeActiveSession('s1', active)
 })
 
+test('a hung ack gate fails open after the bounded wait and still emits the generated first sentence', async (t) => {
+  const { runner, store } = setup({ ackGate: () => new Promise(() => undefined) })
+  const active = runner.activeSessions.get('s1')
+  active.dshTurnAckSerial = 1
+  const coworkUtil = loadCoworkUtil()
+  t.mock.method(coworkUtil, 'generateTurnAckReply', async () => '我先看一下这个需求。')
+
+  const startedAt = Date.now()
+  await runner.emitTurnAckReplyBubble('s1', '帮我优化一下 Studio 的响应速度', active, 1)
+  const elapsedMs = Date.now() - startedAt
+
+  assert.ok(elapsedMs >= 700, `the fail-open window is waited out (${elapsedMs}ms)`)
+  assert.ok(elapsedMs < 2500, `a pending gate must not park the ready bubble (${elapsedMs}ms)`)
+  assert.equal(store.messages.length, 1, 'the generated first sentence is emitted despite the pending gate')
+  assert.equal(store.messages[0].content, '我先看一下这个需求。')
+  assert.equal(store.messages[0].metadata.turnAckReply, true)
+  assert.equal(active.dshTurnAckOpeningEmitted, true)
+  runner.removeActiveSession('s1', active)
+})
+
+test('a gate verdict false arriving after the fail-open window cannot retract the emitted first sentence', async (t) => {
+  const { runner, store } = setup({
+    ackGate: () => new Promise((resolve) => setTimeout(() => resolve(false), 2_000)),
+  })
+  const active = runner.activeSessions.get('s1')
+  active.dshTurnAckSerial = 1
+  const coworkUtil = loadCoworkUtil()
+  t.mock.method(coworkUtil, 'generateTurnAckReply', async () => '我先看一下这个需求。')
+
+  const startedAt = Date.now()
+  await runner.emitTurnAckReplyBubble('s1', '帮我优化一下 Studio 的响应速度', active, 1)
+  const elapsedMs = Date.now() - startedAt
+
+  assert.ok(elapsedMs < 1_600, `emit happens at the fail-open edge, not on the late verdict (${elapsedMs}ms)`)
+  assert.equal(store.messages.length, 1, 'the first sentence stays emitted; a late false verdict is ignored')
+  runner.removeActiveSession('s1', active)
+})
+
+test('the ack generator receives the session-picked model route as its fallback override', async (t) => {
+  const { runner, store } = setup({ ackGate: async () => true })
+  store.getSession = () => ({
+    id: 's1',
+    title: 'Studio',
+    model: 'deepseek-flash',
+    modelProvider: 'idbots',
+    messages: [],
+  })
+  const active = runner.activeSessions.get('s1')
+  active.dshTurnAckSerial = 1
+  const coworkUtil = loadCoworkUtil()
+  const calls = []
+  t.mock.method(coworkUtil, 'generateTurnAckReply', async (...args) => {
+    calls.push(args)
+    return '我先看一下这个需求。'
+  })
+
+  await runner.emitTurnAckReplyBubble('s1', '帮我检查这个项目的构建问题', active, 1)
+
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0][3], { llmId: 'deepseek-flash', llmProvider: 'idbots' })
+  assert.equal(store.messages.length, 1)
+  runner.removeActiveSession('s1', active)
+})
+
 test('the finalization stage rejects every tool through the host policy', async () => {
   const { runner } = setup()
   const active = runner.activeSessions.get('s1')

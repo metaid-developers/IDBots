@@ -20,7 +20,7 @@ function deferred<T>() {
 
 const realSession = (): CoworkSession => ({
   id: 'session-real',
-  title: 'Generated title',
+  title: 'first question',
   claudeSessionId: null,
   status: 'running',
   pinned: false,
@@ -45,7 +45,15 @@ function fixture(t: Parameters<typeof test>[1], startSession: (options: unknown)
   resetPanel();
   const previousWindow = globalThis.window;
   const previousLoadSessions = coworkService.loadSessions;
-  const calls = { start: 0, submit: 0, stop: 0 };
+  const calls: {
+    start: number;
+    submit: number;
+    stop: number;
+    rename: Array<{ sessionId: string; title: string }>;
+    startOptions?: unknown;
+  } = {
+    start: 0, submit: 0, stop: 0, rename: [],
+  };
   const values = new Map<string, string>();
   globalThis.window = {
     electron: {
@@ -53,6 +61,7 @@ function fixture(t: Parameters<typeof test>[1], startSession: (options: unknown)
       cowork: {
         startSession: async (options: unknown) => {
           calls.start += 1;
+          calls.startOptions = options;
           return startSession(options);
         },
         submitInput: async () => {
@@ -61,6 +70,10 @@ function fixture(t: Parameters<typeof test>[1], startSession: (options: unknown)
         },
         stopSession: async () => {
           calls.stop += 1;
+          return { success: true };
+        },
+        renameSession: async (options: { sessionId: string; title: string }) => {
+          calls.rename.push(options);
           return { success: true };
         },
       },
@@ -80,7 +93,7 @@ function fixture(t: Parameters<typeof test>[1], startSession: (options: unknown)
   return calls;
 }
 
-test('first send paints an optimistic bubble before title generation and the real session resolve', async (t) => {
+test('first send starts the session immediately without waiting for title generation', async (t) => {
   const title = deferred<string | null>();
   const started = deferred<{ success: boolean; session: CoworkSession }>();
   const calls = fixture(t, () => started.promise, title.promise);
@@ -95,18 +108,19 @@ test('first send paints an optimistic bubble before title generation and the rea
   assert.equal(optimistic.messages[0].content, 'first question');
   assert.equal(store.getState().browserCowork.isStreaming, true, 'activity renders below that bubble');
   assert.equal(store.getState().cowork.browserOpenSessionId, null, 'the optimistic id is never persisted as the open session');
-  assert.equal(calls.start, 0, 'title generation is still pending');
 
   assert.equal(await browserCoworkService.send('too early'), false, 'steering cannot target the optimistic id');
   await browserCoworkService.stop();
   assert.equal(calls.submit, 0);
   assert.equal(calls.stop, 0);
 
-  title.resolve(null);
   for (let index = 0; index < 20 && calls.start === 0; index += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  assert.equal(calls.start, 1);
+  assert.equal(calls.start, 1, 'the session starts while title generation is still pending');
+  const startOptions = calls.startOptions as { title?: string } | null;
+  assert.equal(startOptions?.title, 'first question', 'the turn starts on the placeholder title');
+
   const actual = realSession();
   started.resolve({ success: true, session: actual });
   assert.equal(await pending, actual);
@@ -116,6 +130,17 @@ test('first send paints an optimistic bubble before title generation and the rea
   assert.deepEqual(settled?.messages, actual.messages, 'the real first message replaces rather than duplicates the optimistic one');
   assert.equal(store.getState().cowork.browserOpenSessionId, actual.id);
   assert.equal(store.getState().browserCowork.isStreaming, true);
+
+  title.resolve('Generated title');
+  for (let index = 0; index < 20 && calls.rename.length === 0; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.deepEqual(
+    calls.rename,
+    [{ sessionId: actual.id, title: 'Generated title' }],
+    'the generated title is applied in the background once it lands',
+  );
+  assert.equal(store.getState().browserCowork.currentSession?.title, 'Generated title');
 });
 
 test('prompt enrichment also runs after the optimistic bubble is already visible', async (t) => {

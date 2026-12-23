@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  TURN_ACK_GATE_FAIL_OPEN_WAIT_MS,
   TURN_ACK_REPLY_MAX_CHARS,
   TURN_STATUS_GOAL_MAX_CHARS,
   buildDeterministicTurnAckOpening,
@@ -15,6 +16,7 @@ import {
   isGenericGreetingAckReply,
   isGreetingUserInput,
   resolveTurnAckActivity,
+  resolveTurnAckBrainSelection,
   remainingTurnAckBudgetMs,
   looksLikeLeakedReasoning,
   sanitizeTurnAckReply,
@@ -262,8 +264,8 @@ test('runner: the LLM first sentence CREATES the bubble once, gated on identity/
     'a first sentence landing after real visible text (model, owner_update or an earlier opening) is dropped');
   assert.ok(body.includes('turn.dshTurnAckOpeningEmitted'),
     'at most one opening bubble per turn');
-  assert.ok(body.includes('generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal)'),
-    'the first sentence rides the one-shot cognitive path with session-title context');
+  assert.ok(body.includes('generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal, routeOverride)'),
+    'the first sentence rides the one-shot cognitive path with session-title context and the session-model fallback');
   assert.ok(body.includes("metadata: { turnAckReply: true, isFinal: true }"),
     'the bubble is a final assistant message tagged turnAckReply');
   assert.ok(body.includes("this.store.addMessage(sessionId, {"),
@@ -382,6 +384,15 @@ test('coworkUtil: generateTurnAckReply drops reasoning-promoted / length-truncat
   );
 });
 
+test('coworkUtil: generateSessionTitle opts out of the server-side web_search detour', () => {
+  const source = read('src/main/libs/coworkUtil.ts');
+  const start = source.indexOf('export async function generateSessionTitle(');
+  const body = source.slice(start, source.indexOf('\n}', start) + 2);
+  assert.ok(start > 0, 'generateSessionTitle exists');
+  assert.ok(body.includes('webSearch: false'),
+    'the title call never rides the Responses path default web_search (first-turn latency)');
+});
+
 test('main.ts: the ack brain is wired to the Twin system brain beside the title brain', () => {
   const source = read('src/main/main.ts');
   const titleSite = source.indexOf('setSessionTitleBrainProvider(() => resolveSystemBrainOptions(');
@@ -419,23 +430,29 @@ test('buildTurnAckReplyMessages: the ack never answers content; greetings stay n
     'the old answer-simple-questions line is gone');
 });
 
-test('runner: the cerebellum ack gate races the ack call; a direct-reply verdict defers instead of cancelling', () => {
+test('runner: the cerebellum ack gate races the ack call; a pending verdict fails open after a bounded wait', () => {
   const source = read('src/main/libs/coworkRunner.ts');
   const start = source.indexOf('private async emitTurnAckReplyBubble(');
   const body = source.slice(start, source.indexOf('private emitSdkRuntimeStatus(', start));
   const gateKick = body.indexOf('this.cerebellumTurnAckGate({ currentUserText: userPrompt })');
-  const ackCall = body.indexOf('generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal)');
+  const ackCall = body.indexOf('generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal, routeOverride)');
   assert.ok(gateKick > 0, 'the gate is consulted inside the ack path');
   assert.ok(ackCall > 0, 'the ack generation still starts immediately');
   assert.ok(gateKick < ackCall, 'the gate is KICKED before the ack call — both run in parallel');
   // 2026-11-03 session e2f359d7: the serial wiring stacked the gate budget
   // ahead of every ack emit and nearly doubled the wait under a main-process
   // stall — the gate must not be awaited before generation starts.
-  const gateAwait = body.indexOf('const needsAck = await gatePromise');
-  assert.ok(gateAwait > ackCall, 'the verdict is awaited only at emission time, after generation');
-  const directVerdictBranch = body.slice(body.indexOf('if (needsAck === false)'), body.indexOf('if (!generatedReply)'));
-  assert.ok(!directVerdictBranch.includes('ackAbort.abort()'),
-    'a direct-reply verdict itself does not cancel the ack; only the total-budget timer may abort it');
+  // 2026-12 ack regression: an UNBOUNDED await after generation parked the
+  // ready bubble on a hung relay/bootstrap until the 6s total budget fired
+  // and then DROPPED it. The gate may now hold the ready text only for the
+  // short fail-open window; a still-pending verdict reads as null (emit now).
+  const failOpenAt = body.indexOf('const failOpenWaitMs = Math.min(');
+  assert.ok(failOpenAt > ackCall, 'the fail-open wait is bounded and only applies after generation');
+  assert.ok(body.slice(failOpenAt, failOpenAt + 400).includes('TURN_ACK_GATE_FAIL_OPEN_WAIT_MS'),
+    'the fail-open wait uses the short TURN_ACK_GATE_FAIL_OPEN_WAIT_MS window');
+  assert.ok(body.includes('Promise.race(['), 'the pending gate races the fail-open timer');
+  assert.ok(body.includes('const needsAck = gateSettled ? gateVerdict : null;'),
+    'a pending, failed or timed-out verdict reads as null (fail-open)');
   assert.ok(body.includes('if (needsAck === false)'),
     'only an explicit false verdict defers; true and null both emit immediately (fail-open)');
   assert.ok(body.includes('TURN_ACK_DIRECT_REPLY_GRACE_MS'),
@@ -444,6 +461,57 @@ test('runner: the cerebellum ack gate races the ack call; a direct-reply verdict
     'the emitted-bubble log records whether the grace path released it');
   assert.ok(body.includes('.catch(() => null)'),
     'a throwing gate callback degrades to null, never breaks the ack path');
+  assert.ok(body.includes('resolveSessionAckRouteOverride(sessionId)'),
+    'the session-picked model rides as the ack fallback route');
+});
+
+test('resolveTurnAckBrainSelection: system brain stays primary; the session-picked model becomes the fallback', () => {
+  const brain = {
+    llmId: 'deepseek-flash',
+    llmProvider: 'idbots',
+    fallbackLlmId: 'glm-5.3-flash',
+    fallbackLlmProvider: 'zhipu',
+  };
+  assert.deepEqual(resolveTurnAckBrainSelection(brain, null), {
+    llmId: 'deepseek-flash',
+    llmProvider: 'idbots',
+    fallbackLlmId: 'glm-5.3-flash',
+    fallbackLlmProvider: 'zhipu',
+  }, 'no session pick keeps the system brain pair untouched');
+  assert.deepEqual(
+    resolveTurnAckBrainSelection(brain, { llmId: 'deepseek-flash', llmProvider: 'idbots' }),
+    resolveTurnAckBrainSelection(brain, null),
+    'a session pick identical to the primary keeps the system brain fallback',
+  );
+  assert.deepEqual(
+    resolveTurnAckBrainSelection(brain, { llmId: 'deepseek-flash', llmProvider: null }),
+    resolveTurnAckBrainSelection(brain, null),
+    'a same-id session pick without a provider is not a conflicting route and keeps the system fallback',
+  );
+  assert.deepEqual(
+    resolveTurnAckBrainSelection(brain, { llmId: 'deepseek-pro', llmProvider: 'deepseek' }),
+    {
+      llmId: 'deepseek-flash',
+      llmProvider: 'idbots',
+      fallbackLlmId: 'deepseek-pro',
+      fallbackLlmProvider: 'deepseek',
+    },
+    'a different session pick becomes the fallback terminal (the model the main turn runs on)',
+  );
+  assert.deepEqual(
+    resolveTurnAckBrainSelection(null, { llmId: 'deepseek-flash', llmProvider: 'idbots' }),
+    {
+      llmId: 'deepseek-flash',
+      llmProvider: 'idbots',
+      fallbackLlmId: null,
+      fallbackLlmProvider: null,
+    },
+    'with no system brain primary the session pick takes the primary slot',
+  );
+  assert.ok(
+    TURN_ACK_GATE_FAIL_OPEN_WAIT_MS > 0 && TURN_ACK_GATE_FAIL_OPEN_WAIT_MS < 2000,
+    'the gate fail-open window is short relative to the 6s ack budget',
+  );
 });
 
 test('runner + main.ts: the ack gate is a runner option wired to the cerebellum factory', () => {
@@ -453,8 +521,10 @@ test('runner + main.ts: the ack gate is a runner option wired to the cerebellum 
     'CoworkRunnerOptions declares the gate callback');
   assert.ok(source.includes("this.cerebellumTurnAckGate = options?.cerebellumTurnAckGate;"),
     'the constructor stores it');
-  assert.ok(mainSource.includes("import { classifyTurnAckNeedWithCerebellum } from './cerebellum/ackGate';"),
-    'main.ts imports the gate classifier');
+  assert.match(
+    mainSource,
+    /import \{ classifyTurnAckNeedWithCerebellum, CEREBELLUM_TURN_ACK_GATE_TIMEOUT_MS \} from '\.\/cerebellum\/ackGate';/,
+    'main.ts imports the gate classifier and its timeout budget');
   assert.ok(mainSource.includes('cerebellumTurnAckGate: createCerebellumTurnAckGate(),'),
     'the runner option rides the lazy cerebellum-context factory');
   const factory = mainSource.indexOf('const createCerebellumTurnAckGate =');
@@ -500,8 +570,8 @@ test('runner: an empty first ack attempt gets one retry inside the shared total 
     'the retry logs itself');
   assert.ok(body.includes('Math.min(1500, remainingTurnAckBudgetMs(startedAt))'),
     'the retry wait is capped by the remaining total budget');
-  assert.ok(body.includes('generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal)'),
-    'the retry shares the same total-budget abort signal');
+  assert.ok(body.includes('generatedReply = await generateTurnAckReply(userPrompt, sessionTitle, ackAbort.signal, routeOverride)'),
+    'the retry shares the same total-budget abort signal and session-model fallback');
   assert.ok(body.includes('setTimeout(() => ackAbort.abort(), TURN_ACK_TOTAL_BUDGET_MS)'),
     'primary, fallback and retry share one wall-clock abort timer');
   assert.ok(body.includes('budgetExpired()'), 'an expired budget prevents any further retry or emission');

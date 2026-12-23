@@ -121,6 +121,12 @@ const browserCoworkSlice = createSlice({
       state.isStreaming = status === 'running';
     },
 
+    updateBrowserSessionTitle(state, action: PayloadAction<{ sessionId: string; title: string }>) {
+      const { sessionId, title } = action.payload;
+      if (state.currentSession?.id !== sessionId) return;
+      state.currentSession.title = title;
+    },
+
     updateBrowserSessionModel(
       state,
       action: PayloadAction<{
@@ -169,6 +175,7 @@ export const {
   updateBrowserMessageContent,
   appendBrowserMessageContent,
   updateBrowserSessionStatus,
+  updateBrowserSessionTitle,
   updateBrowserSessionModel,
   setBrowserStreaming,
   clearBrowserSession,
