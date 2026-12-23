@@ -3334,6 +3334,14 @@ export function startMetaidRpcServer(
     const chatGatewayDeps = {
       getWalletMnemonic: (id: number) => getMetabotStore().getMetabotWalletByMetabotId(id)?.mnemonic ?? '',
       resolvePeerChatPubkey: async (peer: string): Promise<string> => {
+        // Local MetaBots: their wallet-derived chat key is the only one they can
+        // decrypt with, so prefer it over the chain /info/chatpubkey record.
+        try {
+          const localBotKey = (getMetabotStore().getMetabotByGlobalMetaId(peer)?.chat_public_key ?? '').trim();
+          if (localBotKey) return localBotKey;
+        } catch {
+          /* local registry unavailable — fall through */
+        }
         const db = getStore().getDatabase();
         try {
           const local = db.exec(

@@ -797,6 +797,7 @@ man_base_data_pebble/
 !tests/privateChatDisplayReconcile.test.mjs
 !tests/privateChatInboundNoReplyTextVisibility.test.mjs
 !tests/privateChatSendGate.test.mjs
+!tests/chatPubkeyHealthService.test.mjs
 !tests/privateChatRowScheduler.test.mjs
 !tests/a2aEpisodeRollover.test.mjs
 !tests/a2aEpisodeHistoryLoad.test.mjs

@@ -457,6 +457,11 @@ import { probeMediaFile, convertMediaFile, grabVideoFrame } from './services/med
 import { startMetaidRpcServer } from './services/metaidRpcServer';
 import { syncMetaBotEditChangesToChain, syncMetaBotToChain } from './services/metaidCore';
 import {
+  auditAllLocalChatPubkeys,
+  formatChatPubkeyHealthWarning,
+  resolveLocalBotChatPubkey,
+} from './services/chatPubkeyHealthService';
+import {
   getFirstInstallVersion,
   setFirstInstallVersion,
   resolveFirstInstallVersion,
@@ -5800,6 +5805,17 @@ const startSqliteDaemons = (): void => {
       if (result.attempted > 0 || result.expired > 0) console.log('[preference] reveal sweep', result);
     },
   });
+  // Chat-key health: a conflicting on-chain /info/chatpubkey pin silently breaks
+  // inbound DMs (2026-12-11 AI_Sunny incident). Cheap read-only audit every 30
+  // min catches a rogue pin published while the app is running.
+  getHeartbeatService().registerHandler({
+    name: 'chatpubkey.health',
+    intervalMs: 30 * 60_000,
+    jitterMs: 60_000,
+    run: async () => {
+      await runChatPubkeyHealthAudit('heartbeat');
+    },
+  });
   // No start() here: the idle tier starts the heartbeat once the window is
   // interactive (see startStartupNightlyServices).
   setGroupChatTransportMetabotStoreGetter(getMetabotStore);
@@ -6884,9 +6900,42 @@ const runDshSessionRetentionSweep = async (): Promise<void> => {
   }
 };
 
+/**
+ * Detect local MetaBots whose on-chain /info/chatpubkey record differs from
+ * the key derivable from their wallet. Peers encrypt new private chats to the
+ * on-chain key, so a mismatch silently breaks inbound DMs (2026-12-11 AI_Sunny
+ * incident). Fail-open, read-only; the repair path is scripts/repair-chatpubkey.mjs.
+ */
+const chatPubkeyHealthWarnedKeys = new Set<string>();
+const runChatPubkeyHealthAudit = async (source: 'startup' | 'heartbeat'): Promise<void> => {
+  try {
+    const results = await auditAllLocalChatPubkeys(getMetabotStore());
+    const mismatched = results.filter((result) => result.needsRepair);
+    for (const result of mismatched) {
+      const warnKey = `${result.metabotId}|${result.chainChatPubkey ?? ''}`;
+      if (chatPubkeyHealthWarnedKeys.has(warnKey)) continue;
+      chatPubkeyHealthWarnedKeys.add(warnKey);
+      console.warn(formatChatPubkeyHealthWarning(result));
+    }
+    if (mismatched.length === 0) chatPubkeyHealthWarnedKeys.clear();
+    if (source === 'startup') {
+      startupLog(
+        `chatpubkey health audit done (checked=${results.length}, mismatched=${mismatched.length})`
+      );
+    }
+  } catch (error) {
+    console.warn(
+      '[ChatPubkeyHealth] audit failed; continuing:',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+};
+const runStartupChatPubkeyHealthAudit = (): Promise<void> => runChatPubkeyHealthAudit('startup');
+
 const startStartupIdleTier = (): void => {
   runIdleStartupSteps([
     { label: 'dsh session retention sweep', run: runDshSessionRetentionSweep },
+    { label: 'chatpubkey health audit', run: runStartupChatPubkeyHealthAudit },
     { label: 'metaid experience backfill', run: runStartupMetaIDExperienceBackfill },
     { label: 'group task deliverable backfill', run: runStartupGroupTaskDeliverableBackfill },
     { label: 'group task comm stats backfill', run: runStartupGroupTaskCommStatsBackfill },
@@ -7753,6 +7802,17 @@ const resolveChatPubkeyForProvider = async (
   providerGlobalMetaId: string,
   providerMetaId?: string
 ): Promise<string | null> => {
+  // Local MetaBots carry a wallet-derived chat key — the only key they can
+  // decrypt with. Prefer it over the chain info record so a stale/conflicting
+  // on-chain /info/chatpubkey pin can never break local bot-to-bot chats.
+  let localBotChatPubkey = '';
+  try {
+    localBotChatPubkey = resolveLocalBotChatPubkey(getMetabotStore(), providerGlobalMetaId);
+  } catch {
+    /* local registry unavailable — fall back to on-chain resolution */
+  }
+  if (localBotChatPubkey) return localBotChatPubkey;
+
   // First try fetching info directly
   let chatPubkey: string | null = null;
   try {
