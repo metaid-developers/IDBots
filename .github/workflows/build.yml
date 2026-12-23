@@ -53,7 +53,7 @@ jobs:
       # machine. Only the tests that need no node_modules run here; the full
       # set runs in each build job.
       - name: Test the gate and the tools that need no dependencies
-        run: node --test tests/ciGate.test.mjs tests/ciReleaseWatch.test.mjs tests/ciWorktreeEol.test.mjs tests/ciWindowsSignOnce.test.mjs tests/ciSourceRestore.test.mjs tests/ciSourceCut.test.mjs
+        run: node --test tests/ciGate.test.mjs tests/ciReleaseWatch.test.mjs tests/ciWorktreeEol.test.mjs tests/ciWindowsSignOnce.test.mjs tests/ciSourceRestore.test.mjs tests/ciSourceCut.test.mjs tests/releaseRunbook.test.mjs tests/releasePreflight.test.mjs
 
       # Two decisions: whether this run is redundant at all, and whether a tag
       # run may leave out its tests because the parent commit's main run

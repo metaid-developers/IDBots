@@ -5,9 +5,26 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
-import { run } from "../scripts/release-runbook.mjs";
+import {
+  run,
+  parseManifestYaml,
+  cdnAssetName,
+  cdnCandidatesFor,
+  yamlCandidatesFor,
+  releaseAssetPlan,
+} from "../scripts/release-runbook.mjs";
 
 const script = resolve(import.meta.dirname, "../scripts/release-runbook.mjs");
+
+// Temp cleanup must never fail a test or red Windows CI (EPERM on files still
+// held by a scanner): try to remove, then carry on.
+function disposeDir(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // best effort
+  }
+}
 
 function runWithState(dir, args) {
   return execFileSync(process.execPath, [script, ...args], {
@@ -36,7 +53,7 @@ test("release-runbook init/status tracks phases and timestamps", () => {
     assert.equal(saved.version, "1.2.3");
     assert.ok(saved.createdAt);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    disposeDir(dir);
   }
 });
 
@@ -47,7 +64,7 @@ test("release-runbook refuses invalid or conflicting versions", () => {
     runWithState(dir, ["init", "2.0.0"]);
     assert.throws(() => runWithState(dir, ["init", "3.0.0"]), /already initialized/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    disposeDir(dir);
   }
 });
 
@@ -67,7 +84,7 @@ test("release-runbook next/mark navigate manual phases", () => {
     assert.equal(status.phases.bump, "done");
     assert.equal(status.phases.local, "not-started");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    disposeDir(dir);
   }
 });
 
@@ -87,4 +104,59 @@ test("release-runbook local gates invoke pnpm rather than npm", () => {
   assert.match(source, /\["pnpm",\s*\["run",\s*"build"\]\]/);
   assert.match(source, /\["pnpm",\s*\["run",\s*"compile:electron"\]\]/);
   assert.match(source, /\["pnpm",\s*\["run",\s*"check:dsh-deps"\]\]/);
+});
+
+test("release-runbook parseManifestYaml reads url/sha512/size/version from latest*.yml", () => {
+  const manifest = parseManifestYaml(`version: 1.1.6
+files:
+  - url: IDBots-1.1.6-arm64.dmg
+    sha512: ttC5UQ26mTbK8Aced7OSbCWqnC84yRHIuS+iI9MEOliIbWMZ9XDVnrGNpCQroQxVNrfEXnaIobIA/BPtB1oBeA==
+    size: 445537403
+path: IDBots-1.1.6-arm64.dmg
+sha512: ttC5UQ26mTbK8Aced7OSbCWqnC84yRHIuS+iI9MEOliIbWMZ9XDVnrGNpCQroQxVNrfEXnaIobIA/BPtB1oBeA==
+releaseDate: '2026-12-23T06:05:40.683Z'
+`);
+  assert.equal(manifest.version, "1.1.6");
+  assert.equal(manifest.url, "IDBots-1.1.6-arm64.dmg");
+  assert.equal(manifest.size, 445537403);
+  assert.match(manifest.sha512, /^ttC5UQ26/);
+  assert.equal(parseManifestYaml("nonsense").sha512, undefined);
+});
+
+test("release-runbook maps GitHub asset names to CDN candidates (Windows dot-name to hyphen-name)", () => {
+  assert.equal(cdnAssetName("1.2.3", "IDBots.Setup.1.2.3.exe"), "IDBots-Setup-1.2.3.exe");
+  assert.equal(cdnAssetName("1.2.3", "IDBots-1.2.3-arm64.dmg"), "IDBots-1.2.3-arm64.dmg");
+  assert.deepEqual(cdnCandidatesFor("1.2.3", "IDBots.Setup.1.2.3.exe"), [
+    "https://dl.idbots.world/IDBots-Setup-1.2.3.exe",
+    "https://download.idbots.ai/IDBots-Setup-1.2.3.exe",
+  ]);
+  assert.deepEqual(cdnCandidatesFor("1.2.3", "IDBots-1.2.3-x64.dmg"), [
+    "https://dl.idbots.world/IDBots-1.2.3-x64.dmg",
+    "https://download.idbots.ai/IDBots-1.2.3-x64.dmg",
+  ]);
+  // latest*.yml is deliberately not mirrored to the mainland bucket (SOP §9.5).
+  assert.deepEqual(yamlCandidatesFor("latest.yml"), ["https://download.idbots.ai/latest.yml"]);
+});
+
+test("release-runbook releaseAssetPlan pairs each installer with its manifest", () => {
+  const plan = releaseAssetPlan("2.3.4");
+  assert.deepEqual(plan.map((entry) => [entry.assetName, entry.destName, entry.manifest, entry.kind]), [
+    ["IDBots-2.3.4-arm64.dmg", "IDBots-2.3.4-arm64.dmg", "latest-mac.yml", "dmg"],
+    ["IDBots-2.3.4-x64.dmg", "IDBots-2.3.4-x64.dmg", "latest-mac-x64.yml", "dmg"],
+    ["IDBots.Setup.2.3.4.exe", "IDBots.Setup.2.3.4.exe", "latest.yml", "exe"],
+  ]);
+});
+
+test("release-runbook tolerates a forwarded -- before the command and wires download --gh-only", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-runbook-test-"));
+  try {
+    const out = runWithState(dir, ["--", "init", "6.7.8"]);
+    assert.match(out, /v6\.7\.8/);
+    const source = readFileSync(script, "utf8");
+    assert.match(source, /rawArgs\.includes\("--gh-only"\)/);
+    assert.match(source, /cdnCandidatesFor\(version, entry\.assetName\)/);
+    assert.match(source, /parseManifestYaml\(readFileSync\(join\(assetDir, yml\), "utf8"\)\)/);
+  } finally {
+    disposeDir(dir);
+  }
 });
