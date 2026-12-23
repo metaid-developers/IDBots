@@ -540,6 +540,7 @@ man_base_data_pebble/
 !tests/botInternetComposerReuse.test.mjs
 !tests/pinnedSkillBackstop.test.mjs
 !tests/releaseRunbook.test.mjs
+!tests/releasePreflight.test.mjs
 !tests/botBrowserSourceLocator.test.mjs
 !tests/metaAppSearchService.test.mjs
 !tests/metaIdSearchService.test.mjs
