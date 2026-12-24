@@ -4646,6 +4646,14 @@ export class SqliteStore {
     return () => this.emitter.off('change', handler);
   }
 
+  /** Keys starting with a literal prefix (used by small prefix-scan lookups). */
+  listKeys(prefix: string): string[] {
+    this.assertOpen();
+    if (!prefix) return [];
+    const result = this.db.exec('SELECT key FROM kv WHERE substr(key, 1, ?) = ?', [prefix.length, prefix]);
+    return (result[0]?.values ?? []).map((row) => String(row[0]));
+  }
+
   get<T = unknown>(key: string): T | undefined {
     this.assertOpen();
     const result = this.db.exec('SELECT value FROM kv WHERE key = ?', [key]);

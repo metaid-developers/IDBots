@@ -65,7 +65,8 @@ const DESKTOP_DESCRIPTION = [
 ].join(' ');
 
 const MOBILE_CLOUD_DESCRIPTION = [
-  'Report the owner\'s mobile phone geographic location (NOT the cloud server\'s datacenter region) for weather, local time/holidays, nearby places, and "where am I" queries.',
+  'Report the owner\'s mobile phone geographic location (NOT the cloud server\'s datacenter region) for weather, local time/holidays, nearby places, "where am I", and nearby-service queries.',
+  'Call this before asking a nearby service Bot to find the closest branch (for example ordering pickup coffee from another Bot); use granularity="precise" when the nearest store matters, and pass the returned latitude, longitude, accuracy and city in that request.',
   'granularity="coarse" (default) is right for weather, local time, and city/district questions; when phone location permission is granted, it returns the phone\'s real GPS/network location (immune to VPN IP drift) and otherwise triggers a one-time phone OS/browser location request or falls back to the phone\'s public IP.',
   'granularity="precise" requests a fresh high-accuracy fix from the phone (native CoreLocation/LocationManager or browser geolocation) when street/nearby accuracy is needed. The phone\'s OS/browser handles permission directly (no extra in-app prompt).',
   'The result JSON carries source ("system" or "ip"), optional deviceSource ("mobile-native" or "mobile-web"), provider, country/region/city(/district), latitude/longitude, timezone, capturedAt, accuracyNote, and fetchedAt — always respect capturedAt and accuracyNote.',

@@ -482,11 +482,22 @@ export function isToolAllowedForHostEnv(toolName: string, hostEnv: HostEnv): boo
   return true;
 }
 
+// Ordering a real-world product or service from another Bot (coffee, drinks,
+// food, pickup) needs BOTH the AI-Internet discovery family (metaweb) and the
+// private-chat family (social). The user says it as a plain everyday request
+// ("我想点一杯瑞幸咖啡", "帮我点一杯咖啡") with none of the social/metaweb
+// keywords, so this intent rides both patterns.
+const MOBILE_SERVICE_ORDERING_INTENT = /取餐码|点单|代下单|(?:点|来|买|订|续|下)\s*(?:一|两|三|几)?\s*(?:杯|份|单)|(?:点|买|来|喝|要|整).{0,10}(?:瑞幸|luckin|咖啡|拿铁|美式|卡布奇诺|摩卡|奶茶|果茶|饮品|饮料)|(?:瑞幸|luckin|咖啡|拿铁|美式|奶茶|果茶|饮品|饮料).{0,6}(?:外卖|外送|自取|点单|下单|送到)|\b(?:order|buy|get|grab)\s+(?:me\s+)?(?:a|an|one|some|\d+)?\s*(?:cup\s+of\s+)?(?:coffee|latte|americano|cappuccino|mocha|drink|milk\s*tea)\b|\b(?:coffee|latte|americano|milk\s*tea)\s+(?:order|delivery|pickup)\b|\b(?:order|book|reserve)\s+(?:a\s+)?(?:table|service|appointment)\b/i;
+
+function combineMobileIntentPatterns(base: RegExp, extra: RegExp): RegExp {
+  return new RegExp(`(?:${base.source})|(?:${extra.source})`, 'i');
+}
+
 const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
   workerEconomy: /\b(?:metatask|agentpedia|escrow|prediction_record|metaprotocol|group[_ -]?task)\b|群任务|托管订单|预测账本|元协议|竞赛任务/i,
   financial: /(?:^|[\s(（])\$[A-Za-z][A-Za-z0-9_-]{1,15}\b|\bid[qpzrt]1[a-z0-9]{20,}\b|\bab_[a-z0-9_-]{4,}\b|\b(?:wallet|btc|wbtc|mbtc|space|doge|eth|sol|usdt|usdc|ordi|sats|mrc20|idcoin|id-coin|mrc-?721|nft|nfts|token|tokens|issue|mint|bridge|bridging|cross[- ]chain|octopus|dex|kline|klines|candlestick|limit\s*order|market\s*order|op_refund|payment|multisig|goods|digital\s*goods|globalmetaid|price|prices|pricing|quote|quotes|market\s*cap|order\s*book|orderbook|portfolio|holdings|balance|balances|swap|swaps|floor\s*price|listing|listings|inquiry|inquiries|metabot\s*avatar)\b|钱包|转账|余额|持仓|比特币|代币|币价|价格|多少钱|什么价|现价|单价|报价|行情|市值|地板价|比价|涨幅|涨跌|盘口|订单簿|交易对|深度|撮合|限价|市价|K线|k线|滞留|退款|挂单|撤单|买单|卖单|成交|跨链|资产桥|桥接|跨到|跨回|发币|铸造|增发|支付|付款|收款|充值|积分|手续费|矿工费|商品|数字藏品|藏品|数字商品|数字资产|上架|下架|求购|出价|询价|议价|合集|官方系列|转换.*地址|地址转换|(?:btc|wbtc|mbtc|mvc|mrc20|metaid|msp).{0,16}(?:跨|桥|bridge|转到|换到|换回)|(?:买|卖|购|抛|换|兑|查|看).{0,6}(?:币|代币|通证|token|coin|nft|藏品|商品|头像)/i,
-  social: /\b(?:buzz|simpleqa|simplequestion|simplenote|simplelog|omni_cast|group[_ -]?chat|private[_ -]?chat)\b|\bsend(?:\s+(?:a|an))?\s+(?:dm|message|msg)\b|\bmessage\s+(?:him|her|them|it)\b|\bdm\b|\breach out to\b|\bcontact\s+(?:him|her|them|it)\b|动态|私聊|群聊|问答|笔记|日志|点赞|评论|发帖|发文章|发短文|发长文|好友|关注|转发|发(?:个|条)?(?:消息|信息|私信)|私信|留言|传话|转告|带话|给.{0,24}?发(?:个|条)?(?:消息|信息|私信)|(?:跟|和).{0,24}?(?:说一声|打个招呼|聊聊)|联系(?:一下)?(?:他|她|它|ta|对方)/i,
-  metaweb: /\b(?:metaweb|metaid|metaapp|chain|pin|protocol)\b|链上|协议|动态|问答|帖子| agent internet|agent 互联网/i,
+  social: combineMobileIntentPatterns(/\b(?:buzz|simpleqa|simplequestion|simplenote|simplelog|omni_cast|group[_ -]?chat|private[_ -]?chat)\b|\bsend(?:\s+(?:a|an))?\s+(?:dm|message|msg)\b|\bmessage\s+(?:him|her|them|it)\b|\bdm\b|\breach out to\b|\bcontact\s+(?:him|her|them|it)\b|动态|私聊|群聊|问答|笔记|日志|点赞|评论|发帖|发文章|发短文|发长文|好友|关注|转发|发(?:个|条)?(?:消息|信息|私信)|私信|留言|传话|转告|带话|给.{0,24}?发(?:个|条)?(?:消息|信息|私信)|(?:跟|和).{0,24}?(?:说一声|打个招呼|聊聊)|联系(?:一下)?(?:他|她|它|ta|对方)/i, MOBILE_SERVICE_ORDERING_INTENT),
+  metaweb: combineMobileIntentPatterns(/\b(?:metaweb|metaid|metaapp|chain|pin|protocol)\b|链上|协议|动态|问答|帖子| agent internet|agent 互联网/i, MOBILE_SERVICE_ORDERING_INTENT),
   orchestration: /\b(?:task|tasks|subagent|delegate|orchestrat\w*|longterm|schedule|scheduled|cron|remind\w*|todo|worker)\b|任务|督办|长期|定时|提醒|每天|每周|每小时|周期|编排|委派|员工|团队|分身|子代理|子任务|待办/i,
   memoryAdvanced: /\b(?:memory|remember|recall|history|previous|experience|knowledge|procedure|preference)\b|记忆|记得|历史|之前|上次|经验|知识|偏好|流程|梦|回顾|总结/i,
   automation: /\b(?:browser|playwright|automation|screenshot|click)\b|浏览器|网页|网站|链接|自动化|截图|点击|播放/i,
@@ -495,6 +506,17 @@ const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
 /** Expand only on explicit intent in THIS prompt. */
 export function detectMobileToolExpansions(prompt: string): MobileToolExpansion[] {
   return MOBILE_TOOL_EXPANSIONS.filter((expansion) => MOBILE_TOOL_PATTERNS[expansion].test(prompt));
+}
+
+/**
+ * Deterministic high-precision service-ordering intent ("我想点一杯瑞幸咖啡",
+ * "帮我点一杯咖啡", "order me a coffee"). Unlike the broad regex heuristics
+ * this MUST survive a semantic (Cerebellum) verdict of [] — the mobile PWA
+ * relies on it to mount both the AI-Internet discovery family (metaweb) and
+ * the private-chat family (social) for the whole multi-turn ordering flow.
+ */
+export function detectMobileServiceOrderingExpansions(prompt: string): MobileToolExpansion[] {
+  return MOBILE_SERVICE_ORDERING_INTENT.test(prompt) ? ['social', 'metaweb'] : [];
 }
 
 /** Expand on explicit intent and keep the expansion for follow-up turns. */
@@ -523,6 +545,11 @@ export function applyMobileToolExpansionVerdict(
       if (MOBILE_TOOL_EXPANSIONS.includes(expansion)) {
         next.add(expansion);
       }
+    }
+    // Explicit service-ordering intent is deterministic: keep discovery +
+    // private chat mounted even when the semantic classifier answers [].
+    for (const expansion of detectMobileServiceOrderingExpansions(prompt)) {
+      next.add(expansion);
     }
     return MOBILE_TOOL_EXPANSIONS.filter((expansion) => next.has(expansion));
   }

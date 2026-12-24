@@ -524,9 +524,18 @@ import {
   startPrivateChatDaemon,
   stopPrivateChatDaemon,
   triggerFriendActionFromGuidance,
+  type RelayInboundToOwnerInput,
 } from './services/privateChatDaemon';
 import { detectMutualFriendInviteIntent } from './services/friendGuidanceIntent';
 import { recordA2AInboundOwnerNotification } from './services/a2aInboundNotification';
+import {
+  buildPeerRelayPrompt,
+  hasActiveMobilePeerRelayForSession,
+  isMobilePeerRelayEligibleOwnerSession,
+  recordMobilePeerRelayBinding,
+  resolveMobilePeerRelayBinding,
+} from './services/mobilePeerRelay';
+import { createMobilePeerRelayTurnQueue } from './services/mobilePeerRelayQueue';
 import {
   startPrivateChatBackfill,
   stopPrivateChatBackfill,
@@ -6095,6 +6104,48 @@ const startStartupMessageTier = (): void => {
       ? (input) => cognitionContextService.buildPromptBlock(input)
       : undefined;
 
+  // Mobile owner-chat ↔ peer-Bot relay (cloud/server mode): a private chat
+  // started from an interactive owner session delivers the peer's replies
+  // back into that same session, so the mobile PWA (which has no A2A screen)
+  // sees the peer's store list, payment QR and pickup code in one conversation.
+  const mobilePeerRelayQueue = createMobilePeerRelayTurnQueue({
+    getSession: (sessionId) => getCoworkStore().getSessionWithoutMessages(sessionId),
+    continueSession: (sessionId, prompt) => getCoworkRunner().continueSession(sessionId, prompt, { skipUserMessage: true }),
+    log: (message, error) => console.warn(message, error),
+  });
+  const relayInboundToMobileOwner = async (input: RelayInboundToOwnerInput): Promise<boolean> => {
+    if (!isServerMode()) return false;
+    const resolved = resolveMobilePeerRelayBinding({
+      store: getStore(),
+      coworkStore: getCoworkStore(),
+      metabotId: input.metabotId,
+      peerGlobalMetaId: input.peerGlobalMetaId,
+    });
+    if (!resolved) return false;
+    const prompt = buildPeerRelayPrompt({
+      peerName: input.peerName,
+      peerGlobalMetaId: input.peerGlobalMetaId,
+      content: input.content,
+      pinId: input.pinId,
+    });
+    mobilePeerRelayQueue.enqueue(resolved.session.id, prompt);
+    return true;
+  };
+  const isOwnerRelayedPeer = (metabotId: number, peerGlobalMetaId: string): boolean => {
+    if (!isServerMode()) return false;
+    try {
+      return Boolean(resolveMobilePeerRelayBinding({
+        store: getStore(),
+        coworkStore: getCoworkStore(),
+        metabotId,
+        peerGlobalMetaId,
+        touch: false,
+      }));
+    } catch {
+      return false;
+    }
+  };
+
   startPrivateChatDaemon(
     getStore().getDatabase(),
     getStore().getSaveFunction(),
@@ -6218,6 +6269,8 @@ const startStartupMessageTier = (): void => {
         log: (message, error) => console.warn(message, error),
       });
     },
+    relayInboundToMobileOwner,
+    isOwnerRelayedPeer,
   );
   getSwapOrderTrackerService().startPolling();
   getSellerAutoFulfillDaemon().startPolling();
@@ -9155,6 +9208,20 @@ const getCoworkRunner = () => {
           };
         },
       },
+      // Mobile service-ordering relay: while an owner session holds a live
+      // private-chat binding to a peer Bot, keep its tool families mounted.
+      isMobilePeerRelayActive: (sessionId: string) => {
+        if (!isServerMode()) return false;
+        try {
+          return hasActiveMobilePeerRelayForSession({
+            store: getStore(),
+            coworkStore: getCoworkStore(),
+            sessionId,
+          });
+        } catch {
+          return false;
+        }
+      },
       // get_host_location tool backend: coarse = IP lookup via the shared
       // service (cached 6h); precise = OS fix from a renderer's
       // navigator.geolocation, reverse-geocoded by the same service. The
@@ -11135,7 +11202,7 @@ const getCoworkRunner = () => {
       // /protocols/simplemsg pin tuple. contentType stays 'text/plain' to
       // match the retired skill (the service default is text/markdown).
       privateChat: {
-        send: async ({ metabotId, toGlobalMetaId, content, replyPin }) => {
+        send: async ({ metabotId, toGlobalMetaId, content, replyPin, sessionId }) => {
           const metabotStore = getMetabotStore();
           // The A2A auto-reply toggle gates the bot's whole A2A private-chat
           // capability (2026-10-29): a bot that cannot answer peer DMs must
@@ -11172,7 +11239,7 @@ const getCoworkRunner = () => {
             throw new Error('target has no chatPublicKey on chain');
           }
           try {
-            return await withChainWriteBudget('send_private_chat', () => sendEncryptedSimplemsg({
+            const sent = await withChainWriteBudget('send_private_chat', () => sendEncryptedSimplemsg({
               metabotId,
               wallet,
               peerGlobalMetaId: toGlobalMetaId,
@@ -11182,6 +11249,34 @@ const getCoworkRunner = () => {
               contentType: 'text/plain',
               createPin: (id, payload) => createPin(metabotStore, id, payload, { feeRate: getGlobalFeeRate('mvc') }),
             }));
+            // Mobile owner-chat relay: remember which owner session started this
+            // private chat so the peer's replies return to that same chat.
+            if (isServerMode() && typeof sessionId === 'string' && sessionId.trim()) {
+              try {
+                const relaySessionId = sessionId.trim();
+                const coworkStoreForRelay = getCoworkStore();
+                const relaySession = coworkStoreForRelay.getSessionWithoutMessages(relaySessionId);
+                const relaySourceChannel =
+                  coworkStoreForRelay.getConversationSourceContextBySession(relaySessionId)?.sourceChannel || 'cowork_ui';
+                if (
+                  relaySession
+                  && isMobilePeerRelayEligibleOwnerSession(relaySession, relaySourceChannel)
+                  && relaySession.metabotId === metabotId
+                ) {
+                  recordMobilePeerRelayBinding({
+                    store: getStore(),
+                    session: relaySession,
+                    sourceChannel: relaySourceChannel,
+                    metabotId,
+                    peerGlobalMetaId: toGlobalMetaId,
+                    sessionId: relaySessionId,
+                  });
+                }
+              } catch (relayError) {
+                console.warn('[MobileRelay] Failed to record owner-chat relay binding:', relayError);
+              }
+            }
+            return sent;
           } catch (error) {
             if (paidChatHold) {
               await releasePaidChatHold(buildPaidChatGateDeps(), paidChatHold, 'send failed');

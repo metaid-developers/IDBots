@@ -3815,6 +3815,33 @@ let privateChatWorldPerceptionObserver: ((event: WorldPerceptionA2ATurnEvent) =>
 let privateChatOwedReplyGiveUpObserver: ((event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>) | null = null;
 let privateChatInboundAcceptedObserver: ((event: A2AInboundNotificationEvent) => void) | null = null;
 
+/**
+ * Mobile owner-chat relay (cloud/server mode): when the owner's Bot started a
+ * private chat from an interactive owner session, the peer's inbound replies
+ * belong in that owner chat instead of a separate A2A session the mobile PWA
+ * cannot show. Returning true means the row was handled (relayed) and must be
+ * marked processed without running the A2A auto-reply turn.
+ */
+export interface RelayInboundToOwnerInput {
+  metabotId: number;
+  localGlobalMetaId: string;
+  localMetabotName: string;
+  peerGlobalMetaId: string;
+  peerName: string | null;
+  peerAvatar: string | null;
+  content: string;
+  pinId: string;
+  txId: string | null;
+}
+
+export type RelayInboundToOwnerFn = (input: RelayInboundToOwnerInput) => boolean | Promise<boolean>;
+
+/** True when a peer DM from this bot is linked to a mobile owner chat (skip A2A session display). */
+export type OwnerRelayedPeerCheckFn = (metabotId: number, peerGlobalMetaId: string) => boolean;
+
+let privateChatOwnerRelay: RelayInboundToOwnerFn | null = null;
+let privateChatOwnerRelayedPeerCheck: OwnerRelayedPeerCheckFn | null = null;
+
 export function setPrivateChatWorldPerceptionObserver(
   observer: ((event: WorldPerceptionA2ATurnEvent) => void | Promise<void>) | null,
 ): void {
@@ -5678,6 +5705,11 @@ async function processOne(
           // content — keep them out of the local A2A session display on the
           // outgoing path too (the inbound side is intercepted in processOne).
           emitLog('[PrivateChat] Outgoing sync: skipping OpenTeam protocol envelope.');
+        } else if (privateChatOwnerRelayedPeerCheck?.(senderMetabot.id, toGlobalMetaId)) {
+          // This peer conversation is relayed into the owner chat that started
+          // it (mobile/server mode): the owner session holds the transcript,
+          // so do not spawn a parallel A2A session the mobile app cannot show.
+          emitLog('[PrivateChat] Outgoing sync: peer is linked to a mobile owner chat; skipping A2A display.');
         } else {
           try {
             const recorded = recordOutgoingPrivateChatA2ADisplay({
@@ -6922,6 +6954,40 @@ async function processOne(
         return;
       }
       emitLog(`[PrivateChat] No buyer order session found for peer ${fromGlobalMetaId.slice(0, 12)}…, treating as regular private chat.`);
+    }
+
+    // Mobile owner-chat relay: an interactive owner session on a cloud/mobile
+    // tenant may have started this private chat with the peer Bot. Deliver the
+    // peer's reply into that owner session and skip the A2A auto-reply turn so
+    // the owner-facing Bot (Twin) can relay it in the SAME chat. Only plain
+    // text reaches here (orders/protocols were already intercepted above).
+    if (
+      privateChatOwnerRelay
+      && plaintext.trim()
+      && fromGlobalMetaId
+      && typeof metabot?.id === 'number'
+      && !isPrivateChatHandshakePlaintext(plaintext.trim())
+    ) {
+      try {
+        const relayed = await privateChatOwnerRelay({
+          metabotId: metabot.id,
+          localGlobalMetaId: (metabot.globalmetaid || '').trim(),
+          localMetabotName: (metabot.name || '').trim(),
+          peerGlobalMetaId: fromGlobalMetaId,
+          peerName: (row.from_name as string | null) ?? null,
+          peerAvatar: (row.from_avatar as string | null) ?? null,
+          content: plaintext,
+          pinId: row.pin_id,
+          txId: row.tx_id ?? null,
+        });
+        if (relayed) {
+          emitLog(`[PrivateChat] Relayed inbound message ${row.id} from ${fromGlobalMetaId.slice(0, 12)}… to the linked mobile owner chat session.`);
+          markProcessed(db, row.id, saveDb);
+          return;
+        }
+      } catch (relayError) {
+        emitLog(`[PrivateChat] Mobile owner relay failed for message ${row.id}; continuing A2A handling: ${relayError instanceof Error ? relayError.message : String(relayError)}`);
+      }
     }
 
     const externalConversationId = buildPrivateConversationExternalConversationId(row);
@@ -8666,6 +8732,10 @@ export function startPrivateChatDaemon(
   onA2AOwedReplyGaveUp?: (event: WorldPerceptionOwedReplyGiveUpEvent) => void | Promise<void>,
   /** Owner-notification hook fired once a genuine inbound peer message is durably accepted. */
   onA2AInboundAccepted?: (event: A2AInboundNotificationEvent) => void,
+  /** Mobile owner-chat relay: deliver an inbound peer reply into the originating owner session. */
+  relayInboundToOwner?: RelayInboundToOwnerFn,
+  /** Mobile owner-chat relay: true when this peer's DM thread is linked to an owner chat. */
+  isOwnerRelayedPeer?: OwnerRelayedPeerCheckFn,
 ): void {
   void stopPrivateChatDaemon();
   const daemonGeneration = ++privateChatDaemonGeneration;
@@ -8673,6 +8743,8 @@ export function startPrivateChatDaemon(
   privateChatWorldPerceptionObserver = onA2ATurnSettled ?? null;
   privateChatOwedReplyGiveUpObserver = onA2AOwedReplyGaveUp ?? null;
   privateChatInboundAcceptedObserver = onA2AInboundAccepted ?? null;
+  privateChatOwnerRelay = relayInboundToOwner ?? null;
+  privateChatOwnerRelayedPeerCheck = isOwnerRelayedPeer ?? null;
   orderCowork = new PrivateChatOrderCowork({
     coworkRunner,
     coworkStore,
@@ -8829,6 +8901,8 @@ export async function stopPrivateChatDaemon(options?: { waitForTick?: boolean })
   privateChatOwnerNotifier = null;
   privateChatWorldPerceptionObserver = null;
   privateChatOwedReplyGiveUpObserver = null;
+  privateChatOwnerRelay = null;
+  privateChatOwnerRelayedPeerCheck = null;
   const scheduler = activeRowScheduler;
   activeRowScheduler = null;
   const detachedWork = [...privateChatDetachedWork];

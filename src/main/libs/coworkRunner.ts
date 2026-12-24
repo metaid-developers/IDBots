@@ -37,6 +37,7 @@ import {
   isCrossUserTool,
   isMobileToolVisible,
   detectMobileToolExpansions,
+  detectMobileServiceOrderingExpansions,
   resolveReadOnlyToolMountPolicy,
   resolveToolMountPolicy,
   type MobileToolExpansion,
@@ -2986,6 +2987,12 @@ export interface CoworkRunnerOptions {
    */
   locationHost?: LocationHost;
   /**
+   * True when this owner session currently holds a live private-chat relay to
+   * a peer Bot (mobile service-ordering flow). Keeps social + metaweb tool
+   * families mounted on every follow-up turn until the relay expires.
+   */
+  isMobilePeerRelayActive?: (sessionId: string) => boolean;
+  /**
    * Optional cerebellum (小脑) per-turn decision bundle: ONE /v1/systemone
    * call per turn covering what used to be five parallel requests — the
    * memory re-rank, the knowledge hot-layer rank, the skill shortlist, the
@@ -3330,6 +3337,7 @@ export class CoworkRunner extends EventEmitter {
   private omniReader?: OmniReaderControl;
   private screenshotHost?: ScreenshotHost;
   private locationHost?: LocationHost;
+  private isMobilePeerRelayActive?: (sessionId: string) => boolean;
   private cerebellumTurnDecisions?: CoworkRunnerOptions['cerebellumTurnDecisions'];
   private cerebellumConversationRanker?: CoworkRunnerOptions['cerebellumConversationRanker'];
   private cerebellumIntuitionAvailable?: CoworkRunnerOptions['cerebellumIntuitionAvailable'];
@@ -3611,6 +3619,7 @@ export class CoworkRunner extends EventEmitter {
     this.omniReader = options?.omniReader;
     this.screenshotHost = options?.screenshotHost;
     this.locationHost = options?.locationHost;
+    this.isMobilePeerRelayActive = options?.isMobilePeerRelayActive;
     this.cerebellumTurnDecisions = options?.cerebellumTurnDecisions;
     this.cerebellumConversationRanker = options?.cerebellumConversationRanker;
     this.cerebellumIntuitionAvailable = options?.cerebellumIntuitionAvailable;
@@ -3703,9 +3712,15 @@ export class CoworkRunner extends EventEmitter {
     // Best-effort pruning: a closed session no longer dispatches host tools,
     // so its registry entry can go (missing entry → safe `unknown host tool`).
     this.dshHostToolRegistry.delete(sessionId);
-    this.mobileToolExpansions.delete(sessionId);
-    this.mobileToolExpansionActivity.delete(sessionId);
-    this.settledMobileExpansionBySession.delete(sessionId);
+    // NOTE: mobileToolExpansions / mobileToolExpansionActivity / settled map
+    // are intentionally KEPT here. The mobile tool-family design keeps an
+    // expanded family mounted for the current owner turn plus the next five
+    // owner turns (mobileToolExpansionLifecycle.ts), so multi-turn flows like
+    // ordering a pickup coffee ("点一杯瑞幸" → peer store list → "1" → …)
+    // still have send_private_chat / MetaWeb tools on the short follow-up
+    // "1". Clearing them on turn settle made every expansion last only one
+    // turn and produced "unknown tool send_private_chat" on the follow-up.
+    // Memory stays bounded by the >128 prune in settleMobileToolExpansionTurn.
     // Drop this session's pinned proxy upstream so the per-session registry
     // does not grow unbounded across the session's lifetime.
     clearCoworkSessionUpstream(sessionId);
@@ -7443,9 +7458,28 @@ export class CoworkRunner extends EventEmitter {
       }
     }
 
-    const intentExpansions = cerebellumExpanded !== null
+    // Explicit service-ordering intent ("点一杯瑞幸咖啡" / "帮我点一杯咖啡")
+    // deterministically mounts BOTH discovery (metaweb) and private chat
+    // (social), even if the semantic classifier returned [] or timed out.
+    const orderingExpansions = detectMobileServiceOrderingExpansions(prompt);
+    // A live peer-relay binding (mobile service ordering, e.g. 瑞幸咖啡) keeps
+    // discovery + private chat mounted for every follow-up ("1", "确认", …),
+    // including after a server restart or a gap beyond the sticky window.
+    let relayExpansions: MobileToolExpansion[] = [];
+    try {
+      if (this.isMobilePeerRelayActive?.(sessionId)) {
+        relayExpansions = ['social', 'metaweb'];
+      }
+    } catch {
+      relayExpansions = [];
+    }
+    const baseExpansions = cerebellumExpanded !== null
       ? cerebellumExpanded
       : detectMobileToolExpansions(prompt);
+    const forcedExpansions = [...orderingExpansions, ...relayExpansions];
+    const intentExpansions = forcedExpansions.length > 0
+      ? Array.from(new Set([...baseExpansions, ...forcedExpansions]))
+      : baseExpansions;
     const expansions = this.settleMobileToolExpansionTurn(sessionId, intentExpansions, crossUserLocked);
     this.settledMobileExpansionBySession.set(sessionId, { prompt, expansions, source });
     coworkLog('INFO', 'mobile:cerebellumIntent', 'Resolved mobile tool expansions', {

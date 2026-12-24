@@ -420,7 +420,7 @@ test('P2-2: coworkRunner and main wire prepareMobileTurnDecisions with single-bu
   // helper itself still lives in toolCapabilityRegistry.ts.
   assert.match(
     runnerSrc,
-    /const intentExpansions = cerebellumExpanded !== null\s*\?\s*cerebellumExpanded\s*:\s*detectMobileToolExpansions\(prompt\);/,
+    /const baseExpansions = cerebellumExpanded !== null\s*\?\s*cerebellumExpanded\s*:\s*detectMobileToolExpansions\(prompt\);/,
     'verdict preferred, regex fallback',
   );
   assert.match(runnerSrc, /this\.settleMobileToolExpansionTurn\(sessionId, intentExpansions, crossUserLocked\)/, 'sticky settle application');
@@ -489,4 +489,64 @@ test('Mobile financial intent expands on bare-ticker prices, NFTs/goods, and ass
   assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.financial, /with or without `\$/);
   assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.financial, /asset bridge/i);
   assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.metaweb, /MetaID的价格/);
+});
+
+test('Mobile service-ordering intent expands AI-Internet discovery (metaweb) and private chat (social) together', () => {
+  const orderingPrompts = [
+    '我想点一杯瑞幸咖啡',
+    '我想喝一杯瑞幸',
+    '看看你能不能帮我点一杯咖啡',
+    '帮我点一杯生椰拿铁，少冰',
+    '来杯冰美式',
+    '我想点单，来一份拿铁',
+    'Can you get me a coffee?',
+    'Order me a latte please',
+    'I want a coffee pickup order',
+  ];
+  for (const prompt of orderingPrompts) {
+    const expanded = toolRegistry.resolveMobileToolExpansions([], prompt);
+    for (const family of ['social', 'metaweb']) {
+      assert.ok(
+        expanded.includes(family),
+        `expected "${prompt}" to expand ${family}, got [${expanded.join(', ')}]`,
+      );
+    }
+  }
+  // Naming the clerk Bot in a plain "send it a message" request must NOT force
+  // the broader ordering-intent expansion (serverMode.test pins ['social']).
+  assert.deepEqual(toolRegistry.detectMobileServiceOrderingExpansions('我让你给一个名字叫做瑞幸店员的 bot 发消息'), []);
+  assert.deepEqual(toolRegistry.detectMobileServiceOrderingExpansions('那你现在能够给这个叫瑞幸店员的 bot 发消息吗？'), []);
+  // Casual mentions that are not ordering requests stay slim.
+  for (const casual of ['今天天气怎么样', '这个电影好看吗', '刚才那杯咖啡太好喝了']) {
+    const expanded = toolRegistry.resolveMobileToolExpansions([], casual);
+    assert.equal(expanded.includes('social'), false, `"${casual}" must not expand social`);
+  }
+  assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.social, /pickup coffee/i);
+  assert.match(mobileToolIntent.CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS.metaweb, /Luckin coffee/i);
+});
+
+test('Explicit service-ordering intent survives an empty cerebellum verdict and sticky expansions survive turn settle', () => {
+  // Deterministic helper ignores the semantic verdict.
+  assert.deepEqual(toolRegistry.detectMobileServiceOrderingExpansions('我想点一杯瑞幸咖啡'), ['social', 'metaweb']);
+  assert.deepEqual(toolRegistry.detectMobileServiceOrderingExpansions('just chatting'), []);
+  assert.deepEqual(
+    toolRegistry.applyMobileToolExpansionVerdict([], '我想点一杯瑞幸咖啡', []),
+    ['social', 'metaweb'],
+  );
+  assert.deepEqual(
+    toolRegistry.applyMobileToolExpansionVerdict(['financial'], '帮我点一杯咖啡', ['financial']),
+    ['financial', 'social', 'metaweb'],
+  );
+
+  const runnerSrc = fs.readFileSync(path.join(repoRoot, 'src/main/libs/coworkRunner.ts'), 'utf8');
+  // removeActiveSession must not wipe the multi-turn sticky expansion state.
+  const removeStart = runnerSrc.indexOf('private removeActiveSession(');
+  const removeEnd = runnerSrc.indexOf('private ', removeStart + 10);
+  const removeBody = runnerSrc.slice(removeStart, removeEnd > removeStart ? removeEnd : removeStart + 2000);
+  assert.doesNotMatch(removeBody, /this\.mobileToolExpansions\.delete\(sessionId\)/, 'sticky expansions must survive turn settle');
+  assert.doesNotMatch(removeBody, /this\.mobileToolExpansionActivity\.delete\(sessionId\)/, 'sticky activity must survive turn settle');
+  // prepareMobileTurnDecisions merges explicit ordering expansions with the cerebellum verdict.
+  assert.match(runnerSrc, /detectMobileServiceOrderingExpansions\(prompt\)/);
+  assert.match(runnerSrc, /Array\.from\(new Set\(\[\.\.\.baseExpansions, \.\.\.forcedExpansions\]\)\)/);
+  assert.match(runnerSrc, /isMobilePeerRelayActive\?\.\(sessionId\)/);
 });

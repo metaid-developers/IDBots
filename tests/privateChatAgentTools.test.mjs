@@ -58,6 +58,7 @@ test('resolves the session metabotId and forwards to/content/replyPin to control
     toGlobalMetaId: 'idq1target',
     content: 'hello there',
     replyPin: 'prevPin1i0',
+    sessionId: SESSION_ID,
   });
   const text = result.content[0].text;
   assert.equal(result.isError, undefined);
