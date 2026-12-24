@@ -58,6 +58,15 @@ COPY SKILLs/web-search/package.json SKILLs/web-search/pnpm-lock.yaml SKILLs/web-
 
 RUN pnpm install --frozen-lockfile
 
+# Electron 42 no longer ships a lifecycle postinstall script (the binary is
+# fetched lazily by require('electron') or the install-electron bin). The
+# runtime stage copies node_modules/electron/dist from this build stage, so
+# download it explicitly here. ELECTRON_MIRROR from the deps-stage ENV above
+# is honoured by @electron/get, and the check turns a silent missing binary
+# into an early, clear build failure.
+RUN node node_modules/electron/install.js \
+ && test -x node_modules/electron/dist/electron
+
 # ---------------------------------------------------------------------------
 # Stage 2: build — sources plus every build-time gate and artifact.
 # ---------------------------------------------------------------------------
