@@ -38,6 +38,7 @@ import {
   isMobileToolVisible,
   detectMobileToolExpansions,
   detectMobileServiceOrderingExpansions,
+  detectStudioFinancialIntent,
   resolveReadOnlyToolMountPolicy,
   resolveToolMountPolicy,
   type MobileToolExpansion,
@@ -48,6 +49,12 @@ import {
   resolveActiveMobileToolExpansions,
   type MobileToolExpansionActivityState,
 } from './mobileToolExpansionLifecycle';
+import {
+  PROVIDER_QUOTA_REPROBE_AFTER_MS as QUOTA_REPROBE_WINDOW_MS,
+  PROVIDER_QUOTA_STATE_KV_KEY,
+  parseProviderQuotaExhaustionState,
+  serializeProviderQuotaExhaustionState,
+} from './providerQuotaMemory';
 import { buildOwnerInteractionPrompt, type OwnerPromptCapabilities } from './ownerInteractionPrompt';
 import { isDshShutdownError } from './dshShutdownError';
 import { DSH_RUNTIME_BOOT_ERROR_CODE, isDshRuntimeBootError } from './dshRuntimeBootError';
@@ -7518,7 +7525,28 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private updateMobileToolExpansions(sessionId: string, currentUserText: string, crossUserLocked = false): MobileToolExpansion[] {
-    if (!this.isMobileOwnerChatSession(sessionId)) return [];
+    if (!this.isMobileOwnerChatSession(sessionId)) {
+      // Studio tool-schema slimming (2026-12-24): the financial family (87
+      // tools, the single largest prompt/tool-schema bucket) stays unmounted
+      // until the owner turn expresses financial intent, then stays sticky
+      // through the shared expansion lifecycle. Same-prompt cache keeps the
+      // two builds inside one turn (runner + buildDshHostTools) from advancing
+      // the sticky turn counter twice.
+      if (!this.isAssistantModeOwnerChatSession(sessionId)) return [];
+      const prompt = String(currentUserText ?? '').trim();
+      const settled = this.settledMobileExpansionBySession.get(sessionId);
+      if (settled && settled.prompt === prompt) {
+        return settled.expansions.filter((expansion) => expansion === 'financial');
+      }
+      if (!prompt) {
+        return (this.mobileToolExpansions.get(sessionId) ?? []).filter((expansion) => expansion === 'financial');
+      }
+      const intentExpansions: MobileToolExpansion[] = detectStudioFinancialIntent(prompt) ? ['financial'] : [];
+      const expansions = this.settleMobileToolExpansionTurn(sessionId, intentExpansions, crossUserLocked)
+        .filter((expansion) => expansion === 'financial');
+      this.settledMobileExpansionBySession.set(sessionId, { prompt, expansions, source: 'regex' });
+      return expansions;
+    }
     const settled = this.settledMobileExpansionBySession.get(sessionId);
     if (settled && settled.prompt === currentUserText) {
       return settled.expansions;
@@ -11170,6 +11198,11 @@ export class CoworkRunner extends EventEmitter {
    * Guards: local mode, idle, compressible history. DSH compact is also busy
    * when a turn is in flight (native ManualCompactionError `busy`).
    */
+  /** True while a native DSH compactNow is running for this session. */
+  isSessionCompacting(sessionId: string): boolean {
+    return this.studioCompactionInFlight.has(sessionId);
+  }
+
   async requestManualCompaction(sessionId: string): Promise<{ success: boolean; error?: string }> {
     const activeSession = this.activeSessions.get(sessionId);
     if (activeSession) {
@@ -11220,6 +11253,7 @@ export class CoworkRunner extends EventEmitter {
         return { success: false, error: 'Session is not active. Send a message first, then try again.' };
       }
       let compactResult: Awaited<ReturnType<DshTurnHub['compact']>>;
+      this.studioCompactionInFlight.add(sessionId);
       try {
         compactResult = await hub.compact(sessionId);
       } catch (error) {
@@ -11227,6 +11261,8 @@ export class CoworkRunner extends EventEmitter {
           success: false,
           error: error instanceof Error ? error.message : String(error),
         };
+      } finally {
+        this.studioCompactionInFlight.delete(sessionId);
       }
       if (!compactResult.ok) {
         return {
@@ -11380,6 +11416,8 @@ export class CoworkRunner extends EventEmitter {
 
   /** Sessions with a chapter close currently running — double-click guard. */
   private readonly studioChapterCloseInFlight = new Set<string>();
+  /** Session ids with a native DSH compactNow in flight (manual or Studio budget). */
+  private readonly studioCompactionInFlight = new Set<string>();
 
   /** Task-completed boundary flags (Phase 1 slice 3): consumed by the turn-end auto-close evaluation. */
   private readonly pendingStudioTaskBoundaryBySession = new Set<string>();
@@ -11576,6 +11614,18 @@ export class CoworkRunner extends EventEmitter {
           if (Date.now() - at >= 24 * 60 * 60 * 1000) this.lastStudioChapterAutoCloseBySession.delete(key);
         }
       }
+      // A FAILED or cancelled budget compaction must not consume the 30-minute
+      // auto-close interval: the context is still above budget, and holding the
+      // stamp let 2026-12-22 inflate from 269,795 to 587,713 tokens before the
+      // next attempt. Roll the stamp back so the next turn-end retries.
+      const restoreAutoCloseInterval = () => {
+        if (this.lastStudioChapterAutoCloseBySession.get(sessionId) !== stampedAt) return;
+        if (prevAutoCloseAt != null) {
+          this.lastStudioChapterAutoCloseBySession.set(sessionId, prevAutoCloseAt);
+        } else {
+          this.lastStudioChapterAutoCloseBySession.delete(sessionId);
+        }
+      };
       coworkLog('INFO', 'maybeAutoCloseStudioChapter', 'Auto-closing studio chapter', {
         sessionId,
         reason: decision.reason,
@@ -11591,15 +11641,21 @@ export class CoworkRunner extends EventEmitter {
               threshold: decision.threshold,
             });
           } else {
-            coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Studio budget compaction did not complete', {
+            restoreAutoCloseInterval();
+            coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Studio budget compaction did not complete; retrying at next turn end', {
               sessionId,
               error: res.error ?? 'unknown compaction error',
+              usedTokens: decision.usedTokens,
+              threshold: decision.threshold,
             });
           }
         }).catch((error) => {
-          coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Studio budget compaction failed', {
+          restoreAutoCloseInterval();
+          coworkLog('WARN', 'maybeAutoCloseStudioChapter', 'Studio budget compaction failed; retrying at next turn end', {
             sessionId,
             error: error instanceof Error ? error.message : String(error),
+            usedTokens: decision.usedTokens,
+            threshold: decision.threshold,
           });
         });
         return;
@@ -12791,10 +12847,14 @@ export class CoworkRunner extends EventEmitter {
   // another window. Any successful turn on the provider clears the memory
   // immediately.
 
-  private static readonly PROVIDER_QUOTA_REPROBE_AFTER_MS = 10 * 60 * 1000;
+  // Re-probe window and restart-persistent state live in providerQuotaMemory
+  // (30 minutes, kv-backed) so a restart or a short gap no longer re-probes
+  // the dead primary route on the next owner turn.
+  private static readonly PROVIDER_QUOTA_REPROBE_AFTER_MS = QUOTA_REPROBE_WINDOW_MS;
   private static readonly ROUTE_UPSTREAM_UNAVAILABLE_REPROBE_AFTER_MS = 5 * 60 * 1000;
 
   private readonly providerQuotaExhausted = new Map<string, { sinceMs: number; lastProbeAt: number }>();
+  private providerQuotaStateHydrated = false;
   /** Sessions already notified about a given exhaustion period — one bypass notice per period per session. */
   private readonly quotaBypassNoticeBySession = new Map<string, { provider: string; sinceMs: number }>();
   /**
@@ -12858,8 +12918,44 @@ export class CoworkRunner extends EventEmitter {
     this.emit('fallbackBrain', sessionId, null);
   }
 
+  private loadPersistedProviderQuotaExhaustion(): void {
+    if (this.providerQuotaStateHydrated) return;
+    this.providerQuotaStateHydrated = true;
+    try {
+      const kv = this.store as unknown as {
+        getKvString?: (key: string) => string | null;
+      };
+      const raw = kv.getKvString?.(PROVIDER_QUOTA_STATE_KV_KEY);
+      if (!raw) return;
+      const hydrated = parseProviderQuotaExhaustionState(raw, Date.now());
+      for (const [provider, entry] of hydrated) {
+        this.providerQuotaExhausted.set(provider, entry);
+      }
+    } catch {
+      // Corrupt/missing kv state is ignored — behaves like no remembered exhaustion.
+    }
+  }
+
+  private persistProviderQuotaExhaustion(): void {
+    try {
+      const kv = this.store as unknown as {
+        setKvString?: (key: string, value: string) => void;
+        deleteKvKey?: (key: string) => void;
+      };
+      const serialized = serializeProviderQuotaExhaustionState(this.providerQuotaExhausted);
+      if (!serialized) {
+        kv.deleteKvKey?.(PROVIDER_QUOTA_STATE_KV_KEY);
+        return;
+      }
+      kv.setKvString?.(PROVIDER_QUOTA_STATE_KV_KEY, serialized);
+    } catch {
+      // Persistence is best-effort; the in-memory map still covers this run.
+    }
+  }
+
   /** The exhaustion entry when the provider should still be bypassed, else null (absent, or the re-probe window is due). */
   private quotaExhaustedBypassEntry(provider: string): { sinceMs: number; lastProbeAt: number } | null {
+    this.loadPersistedProviderQuotaExhaustion();
     const entry = this.providerQuotaExhausted.get(provider);
     if (!entry) return null;
     return Date.now() - entry.lastProbeAt < CoworkRunner.PROVIDER_QUOTA_REPROBE_AFTER_MS ? entry : null;
@@ -12879,6 +12975,7 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private markProviderQuotaExhausted(provider: string): void {
+    this.loadPersistedProviderQuotaExhaustion();
     const now = Date.now();
     const entry = this.providerQuotaExhausted.get(provider);
     if (entry) {
@@ -12886,10 +12983,13 @@ export class CoworkRunner extends EventEmitter {
     } else {
       this.providerQuotaExhausted.set(provider, { sinceMs: now, lastProbeAt: now });
     }
+    this.persistProviderQuotaExhaustion();
   }
 
   private clearProviderQuotaExhausted(provider: string): void {
+    this.loadPersistedProviderQuotaExhaustion();
     this.providerQuotaExhausted.delete(provider);
+    this.persistProviderQuotaExhaustion();
     for (const [sessionId, noticed] of this.quotaBypassNoticeBySession) {
       if (noticed.provider === provider) this.quotaBypassNoticeBySession.delete(sessionId);
     }
@@ -13942,6 +14042,22 @@ export class CoworkRunner extends EventEmitter {
         return;
       }
     }
+    // Early quota-bypass resolution for PREWARM alignment: the pre-gate far
+    // below only runs after prewarmTurnSlot / prewarmTurnAgent have been
+    // kicked, so a remembered-exhausted primary used to boot its dead runtime
+    // slot and dispose the healthy bypass slot every single turn (observed as
+    // per-turn disposeSession churn on 2026-12-24). Resolve the bypass route
+    // here — read-only, the later pre-gate still owns the notice/annotation —
+    // and let the prewarm target the route this turn will actually run on.
+    let earlyQuotaBypassRoute: DshProviderRouteInfo | null = null;
+    try {
+      if (this.quotaExhaustedBypassEntry(route.provider)) {
+        earlyQuotaBypassRoute = this.resolveQuotaBypassDshRoute(sessionId, route)?.route ?? null;
+      }
+    } catch {
+      earlyQuotaBypassRoute = null;
+    }
+    const prewarmTurnRoute = earlyQuotaBypassRoute ?? route;
     // Same per-model OpenCode Go protocol correction dshTurnProviderFromRoute
     // applies — this copy only feeds the "Resolved API config" log line, and it
     // must not name a protocol the turn will not actually ride.
@@ -14002,6 +14118,13 @@ export class CoworkRunner extends EventEmitter {
       }
     }
     const dshSessionId = dshSessionIdOf(activeSession.claudeSessionId) ?? `cw-${sessionId}`;
+    // Studio owner chat: clear the per-turn expansion cache before settling
+    // this turn, so repeating an identical prompt on a later turn still
+    // advances the sticky 6-turn counter (the cache exists only to dedupe the
+    // runner build and the host-tool build inside ONE turn).
+    if (!this.isMobileOwnerChatSession(sessionId) && this.isAssistantModeOwnerChatSession(sessionId)) {
+      this.settledMobileExpansionBySession.delete(sessionId);
+    }
     this.updateMobileToolExpansions(sessionId, prompt, activeSession.crossUserLocked);
     const hub = this.ensureDshTurnHub();
     // Kick the runtime-slot ensure NOW, fire-and-forget: a cold slot's boot
@@ -14016,7 +14139,7 @@ export class CoworkRunner extends EventEmitter {
     if (typeof hub.prewarmTurnSlot === 'function') {
       void hub.prewarmTurnSlot({
         sessionId,
-        provider: this.dshTurnProviderFromRoute(route),
+        provider: this.dshTurnProviderFromRoute(prewarmTurnRoute),
         ...(cwd ? { workspace: { cwd } } : {}),
       }).catch((prewarmError) => {
         coworkLog('WARN', 'runDshSessionLocal', 'Turn-slot prewarm failed; the turn will ensure the runtime itself', {
@@ -14282,7 +14405,7 @@ export class CoworkRunner extends EventEmitter {
         void hub.prewarmTurnAgent?.({
           sessionId,
           dshSessionId,
-          provider: this.dshTurnProviderFromRoute(route),
+          provider: this.dshTurnProviderFromRoute(prewarmTurnRoute),
           sections: [
             // interpolate:false — the base prompt embeds authored/untrusted
             // content (bot persona, A2A peer conversation history); literal

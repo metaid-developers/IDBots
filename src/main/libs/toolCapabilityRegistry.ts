@@ -503,6 +503,25 @@ const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
   automation: /\b(?:browser|playwright|automation|screenshot|click)\b|浏览器|网页|网站|链接|自动化|截图|点击|播放/i,
 };
 
+/** Wider everyday finance/trading wording for Studio owner chat (on top of the mobile pattern). */
+const STUDIO_FINANCIAL_INTENT_EXTRA =
+  /\b(?:asset|assets|account|accounts|trade|trading|buy|sell|exchange|redeem|withdraw|deposit|transfer|funds|coin|coins|crypto|profit|loss|pnl)\b|资产|账户|帐户|订单|交易|买卖|买入|卖出|赎回|提现|转账|出入金|资金|盈亏|收益|涨跌/i;
+
+/**
+ * Studio owner-chat financial intent detector: the financial tool family
+ * (87 tools across wallet/token/NFT/orderbook/bridge/goods) stays unmounted
+ * unless the turn actually needs it. Reuses the broad mobile financial pattern
+ * plus everyday account/trade wording; positive matches are kept mounted for
+ * the current owner turn plus the next five owner turns by the shared
+ * expansion lifecycle, so follow-ups like "那卖一半" stay covered.
+ */
+export function detectStudioFinancialIntent(prompt: string): boolean {
+  const text = String(prompt ?? '').trim();
+  if (!text) return false;
+  if (MOBILE_TOOL_PATTERNS.financial.test(text)) return true;
+  return STUDIO_FINANCIAL_INTENT_EXTRA.test(text);
+}
+
 /** Expand only on explicit intent in THIS prompt. */
 export function detectMobileToolExpansions(prompt: string): MobileToolExpansion[] {
   return MOBILE_TOOL_EXPANSIONS.filter((expansion) => MOBILE_TOOL_PATTERNS[expansion].test(prompt));
@@ -701,7 +720,9 @@ export interface ReadOnlyToolMountPolicy {
  * MetaWeb/social lookups) open for supervisory inspection. Since the
  * 2026-12-15 owner ruling the social write domain also mounts on Studio
  * (posting, comments, likes, group chat, 1:1 private chat on the Twin's own
- * chain identity); this read-only policy itself is unchanged.
+ * chain identity). The financial family (87 tools) is deferred on Studio until
+ * `financial` intent expands it (2026-12-24 tool-schema slimming); this
+ * read-only policy itself is unchanged.
  */
 export function resolveReadOnlyToolMountPolicy(
   profile: Pick<ConversationProfile, 'isStudioOwnerChat' | 'isMobileOwnerChat'>,
@@ -720,7 +741,10 @@ export function resolveToolMountPolicy(
   const effectiveStudioOwnerChat = profile.isStudioOwnerChat && !profile.isMobileOwnerChat;
   return {
     workerEconomy: !effectiveStudioOwnerChat && (!profile.isMobileOwnerChat || expansions.includes('workerEconomy')),
-    financial: !profile.isMobileOwnerChat || expansions.includes('financial'),
+    // Studio starts with the 87-tool financial catalog unmounted and expands
+    // it on explicit financial intent (sticky for six owner turns); mobile
+    // keeps its existing expansion rule; other desktops keep everything.
+    financial: (!profile.isMobileOwnerChat && !effectiveStudioOwnerChat) || expansions.includes('financial'),
     social: !profile.isMobileOwnerChat || expansions.includes('social'),
     metaweb: !profile.isMobileOwnerChat || expansions.includes('metaweb'),
     orchestration: !profile.isMobileOwnerChat || expansions.includes('orchestration'),

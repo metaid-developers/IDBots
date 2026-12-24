@@ -56,7 +56,7 @@ test('P2-1: resolveReadOnlyToolMountPolicy opens socialRead & economyRead for St
     toolRegistry.resolveToolMountPolicy(studioProfile, []),
     {
       workerEconomy: false,
-      financial: true,
+      financial: false,
       social: true,
       metaweb: true,
       orchestration: true,
@@ -64,6 +64,7 @@ test('P2-1: resolveReadOnlyToolMountPolicy opens socialRead & economyRead for St
       automation: true,
     },
   );
+  assert.equal(toolRegistry.resolveToolMountPolicy(studioProfile, ['financial']).financial, true);
 
   // Mobile remains fail-closed until workerEconomy / social / metaweb expand.
   const mobileProfile = { isStudioOwnerChat: false, isMobileOwnerChat: true };

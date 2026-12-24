@@ -140,10 +140,16 @@ test('ToolCapabilityRegistry: fail-closed visibility and desktopOnly derivation'
   assert.equal(isToolAllowedForHostEnv('projection_begin', 'server'), false);
   assert.equal(isToolAllowedForHostEnv('projection_begin', 'desktop'), true);
 
-  // Policy resolution: Studio slims workerEconomy only (2026-12-15: social writes
-  // mount on Studio owner-chat); Mobile slims all 7 unless expanded.
+  // Policy resolution: Studio slims workerEconomy (2026-12-15: social writes
+  // mount on Studio owner-chat) and defers the 87-tool financial family until
+  // explicit financial intent (2026-12-24 tool-schema slimming); Mobile slims
+  // all 7 unless expanded.
   assert.deepEqual(
     resolveToolMountPolicy({ isStudioOwnerChat: true, isMobileOwnerChat: false }, []),
+    { workerEconomy: false, financial: false, social: true, metaweb: true, orchestration: true, memoryAdvanced: true, automation: true },
+  );
+  assert.deepEqual(
+    resolveToolMountPolicy({ isStudioOwnerChat: true, isMobileOwnerChat: false }, ['financial']),
     { workerEconomy: false, financial: true, social: true, metaweb: true, orchestration: true, memoryAdvanced: true, automation: true },
   );
   assert.deepEqual(

@@ -516,6 +516,10 @@ test('mobile tool and effort gates are wired separately from Studio and desktop'
   );
   assert.deepEqual(
     serverMode.resolveMobileToolMountPolicy({ isStudioOwnerChat: true, isMobileOwnerChat: false, expansions: [] }),
+    { workerEconomy: false, financial: false, social: true, metaweb: true, orchestration: true, memoryAdvanced: true, automation: true },
+  );
+  assert.deepEqual(
+    serverMode.resolveMobileToolMountPolicy({ isStudioOwnerChat: true, isMobileOwnerChat: false, expansions: ['financial'] }),
     { workerEconomy: false, financial: true, social: true, metaweb: true, orchestration: true, memoryAdvanced: true, automation: true },
   );
   assert.deepEqual(

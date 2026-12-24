@@ -200,6 +200,48 @@ const LOCAL_REFINEMENT_STEERING_START_RE =
 const ACTIVE_WORKER_PROGRESS_CHECKIN_RE =
   /(?:到哪一步|跑完没|做完没|出结果没|怎么样了|好了没|好了吗|还要多久|卡住没|进展如何|搞定没|status\s+update|how\s+is\s+it\s+going|is\s+it\s+done\s+yet)/i;
 
+/**
+ * A message can only be treated as a DIRECT ruling on the presenting briefing
+ * card (and thus skip the first-sentence bubble) when it actually reads like
+ * one. The old gate suppressed EVERY message <=120 chars whenever a card was
+ * presenting — a follow-up left open overnight therefore swallowed the ack
+ * bubble for unrelated questions and brand-new errands too (2026-12-24: a
+ * card presenting since the previous afternoon muted every owner turn).
+ */
+const BRIEFING_QUESTION_OR_REQUEST_RE =
+  /(?:[?？]|为什么|为何|怎么|怎样|如何|什么|啥|哪个|哪里|哪儿|哪一位|谁|几时|多久|几个|是否|是不是|能不能|可不可以|有没有|帮我|帮忙|给我|去给|请帮|麻烦|试一下|试试|探测|发送|发一条|发个|写|做|查一下|看看|告诉|解释|分析|安装|运行|执行)/i;
+
+const BRIEFING_RULING_WHOLE_RE =
+  /^(?:[A-Da-d1-9]|方案\s*[A-Da-d1-9]|选项\s*[A-Da-d1-9]|第\s*[一二三四五六1-6]\s*(?:个|版|张|条|套|稿|项)|可以|行|好的?|嗯+|是|对|同意|确认|批准|通过|验收|继续|重跑|不跑|关闭?|留(?:着|下)?|保留|删(?:掉)?|赎|批|查|放|补|下|停|推|发|充|退|过|取消|算了|不用(?:了)?|不|否|跳过|暂缓|先放着|收尾|结项|ok(?:ay)?|yes|yep|sure|no|nope|approve(?:d)?|lgtm|go|proceed|continue|retry|stop|cancel|skip|keep|close|drop|defer|ignore|pass|wait|done|ready|status)$/i;
+
+const BRIEFING_RULING_LEADING_OPTION_RE =
+  /^(?:方案\s*[A-Da-d1-9]|选项\s*[A-Da-d1-9]|第\s*[一二三四五六1-6]\s*(?:个|版|张|条|套|稿|项))[\s,，+＋、:：\-—]+/i;
+
+const BRIEFING_RULING_LEADING_WORD_RE =
+  /^(?:可以|行|好的?|嗯+|是|对|同意|确认|批准|通过|验收|继续|重跑|不跑|关闭?|留着?|保留|删(?:掉)?|取消|算了|不用(?:了)?|不|否|跳过|暂缓|先放着|收尾|结项|ok(?:ay)?|yes|yep|sure|no|nope|approve(?:d)?|lgtm|go|proceed|continue|retry|stop|cancel|skip|keep|close|drop|defer|ignore|pass|done|ready)(?=$|[\s,，.。!！、;；:：~～+＋])/i;
+
+const BRIEFING_RULING_SHORTHAND_RE = /^[赎删批查充退停发关闭保留留跑补下推收口结项放行批放]+$/;
+
+/** True when a concise message addressing a presenting briefing reads like a ruling reply. */
+export function isBriefingRulingReply(text: string): boolean {
+  const trimmed = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!trimmed || trimmed.length > 60) return false;
+  if (CONTEXTUAL_OPTION_OR_RULING_RE.test(trimmed)) return true;
+  if (BRIEFING_QUESTION_OR_REQUEST_RE.test(trimmed)) return false;
+  const core = trimmed.replace(/[\s,，.。!！?？~～、;；:：+＋\-—]+$/g, '').trim();
+  if (!core) return false;
+  if (BRIEFING_RULING_WHOLE_RE.test(core)) return true;
+  const coreNoParticle = core.replace(/[吧啊呀哈嘛呢啦的]+$/g, '').trim();
+  if (coreNoParticle && coreNoParticle !== core && BRIEFING_RULING_WHOLE_RE.test(coreNoParticle)) return true;
+  if (BRIEFING_RULING_LEADING_OPTION_RE.test(trimmed)) return true;
+  if (BRIEFING_RULING_LEADING_WORD_RE.test(trimmed)) return true;
+  const shorthand = trimmed.replace(/[\s,，.。!！、;；:：①-⑳]/g, '');
+  if (shorthand.length > 0 && shorthand.length <= 20 && BRIEFING_RULING_SHORTHAND_RE.test(shorthand)) {
+    return true;
+  }
+  return false;
+}
+
 export interface ContextualTurnAckSuppressionInput {
   userText: string;
   hasAssistantHistory: boolean;
@@ -224,11 +266,15 @@ export function shouldSuppressContextualTurnAck(
   if (!trimmed) return true;
 
   // 1. Active Studio Decision or Proactive Follow-Up briefing on screen:
-  //    concise replies are answering TwinBot's open question/options directly.
+  //    only concise messages that actually read like a ruling reply suppress
+  //    the pre-turn ack. A long-lived presenting card must NOT swallow the
+  //    first-sentence bubble for unrelated questions or new errands (e.g.
+  //    "为什么我右下角看不到任务清单的" while a card sat open overnight).
   if (
     input.hasPresentingBriefing
     && trimmed.length <= 120
     && !EXPLICIT_NEW_TASK_PIVOT_RE.test(trimmed)
+    && isBriefingRulingReply(trimmed)
   ) {
     return true;
   }
