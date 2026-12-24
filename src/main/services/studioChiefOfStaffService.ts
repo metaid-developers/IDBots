@@ -51,6 +51,14 @@ export const FOLLOWUP_YIELD_TO_DECISION_SILENCE_MS = 30 * 60_000;
  * never delayed by this cooldown.
  */
 export const DEFAULT_INFORM_BRIEFING_COOLDOWN_MS = 2 * 60_000;
+/**
+ * Minimum spacing between ANY two proactive follow-up briefing turns (all
+ * tiers). The 2026-12-22 Studio session showed 47 light_decision/inform
+ * follow-ups firing every ~15s into the same conversation, ballooning its
+ * working set from 270K to 588K tokens; a modest global gap keeps autonomous
+ * briefings from turning into a context/quota-burning storm.
+ */
+export const DEFAULT_FOLLOWUP_BRIEFING_MIN_GAP_MS = 30_000;
 /** Maximum queued immediate `inform` follow-ups coalesced into one briefing turn. */
 export const MAX_BATCHED_INFORM_FOLLOWUPS = 5;
 /**
@@ -258,6 +266,8 @@ export interface StudioChiefOfStaffSessionStore {
 
 export interface StudioChiefOfStaffRunner {
   isSessionActive(sessionId: string): boolean;
+  /** True while a native DSH compactNow is running for the session (do not start a briefing turn into it). */
+  isSessionCompacting?(sessionId: string): boolean;
   startSession(
     sessionId: string,
     prompt: string,
@@ -329,6 +339,8 @@ export interface StudioChiefOfStaffDeps {
   milestoneUpdateCooldownMs?: number;
   /** Cooldown between consecutive `inform` follow-up briefing turns (default 2 min). */
   informBriefingCooldownMs?: number;
+  /** Minimum spacing between any two proactive follow-up briefing turns, all tiers (default 30s). */
+  followUpBriefingMinGapMs?: number;
   /** Cheap local SQLite watermark of active tasks to broadcast live Worker DB updates on each 5s tick. */
   getTaskWatermark?: () => string;
   /** Live Worker progress checkpoint recorded on a Managed Task (`progress_note`). */
@@ -1007,7 +1019,9 @@ export class StudioChiefOfStaffService {
   private readonly reassuranceIntervalsMs: readonly number[];
   private readonly milestoneCooldownMs: number;
   private readonly informBriefingCooldownMs: number;
+  private readonly followUpBriefingMinGapMs: number;
   private lastInformFollowUpDeliveredAtMs = 0;
+  private lastFollowUpBriefingSettledAtMs = 0;
 
   constructor(private readonly deps: StudioChiefOfStaffDeps) {
     this.now = deps.now ?? Date.now;
@@ -1023,6 +1037,10 @@ export class StudioChiefOfStaffService {
     this.informBriefingCooldownMs = Math.max(
       0,
       deps.informBriefingCooldownMs ?? DEFAULT_INFORM_BRIEFING_COOLDOWN_MS,
+    );
+    this.followUpBriefingMinGapMs = Math.max(
+      0,
+      deps.followUpBriefingMinGapMs ?? DEFAULT_FOLLOWUP_BRIEFING_MIN_GAP_MS,
     );
   }
 
@@ -2592,7 +2610,7 @@ export class StudioChiefOfStaffService {
     const studioSessionId = snapshot.activeStudioSessionId;
     const onlyMatchingOriginSession = Boolean(snapshot.backgroundWorkerActive);
     const decisionCandidate =
-      snapshot.queuedCount > 0 && studioSessionId
+      snapshot.queuedCount > 0 && studioSessionId && !this.deps.coworkRunner().isSessionCompacting?.(studioSessionId)
         ? this.deps.decisionQueueStore().peekNextForPresentation(
             twinId,
             studioSessionId,
@@ -2828,10 +2846,36 @@ export class StudioChiefOfStaffService {
         presence: this.getPresenceSnapshot(nowMs),
       };
     }
+    // A native DSH compactNow in flight must not be interrupted by a
+    // proactive briefing turn: starting one cancels the compaction
+    // ("Compaction cancelled." on 2026-12-22) and leaves the context above
+    // budget. Wait for the idle sweep after compaction settles.
+    if (this.deps.coworkRunner().isSessionCompacting?.(targetSessionId)) {
+      return {
+        presentedItemId: null,
+        ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
+        presence: this.getPresenceSnapshot(nowMs),
+      };
+    }
+    // Global proactive-follow-up pacing (all tiers): one briefing turn per
+    // followUpBriefingMinGapMs. Previously only `inform` was paced (and its
+    // cooldown stamp was skipped whenever the model auto-resolved the item
+    // during the turn), so bursts of light_decision failure cards fired every
+    // ~15s and ballooned the Studio context.
+    if (
+      this.followUpBriefingMinGapMs > 0
+      && this.lastFollowUpBriefingSettledAtMs > 0
+      && nowMs - this.lastFollowUpBriefingSettledAtMs < this.followUpBriefingMinGapMs
+    ) {
+      return {
+        presentedItemId: null,
+        ...(taskWatermarkChanged ? { taskWatermarkChanged: true } : {}),
+        presence: this.getPresenceSnapshot(nowMs),
+      };
+    }
 
     // Pace consecutive zero-turn `inform` follow-ups so a burst of low-urgency
-    // notices never fires 5-7 back-to-back briefing turns. Higher-priority
-    // `task_proposal` / `light_decision` items are never delayed.
+    // notices never fires 5-7 back-to-back briefing turns.
     const openQueuedImmediate = followUpStore
       .listOpen(twinId)
       .filter((item) => item.status === 'queued' && item.reportingGranularity === 'immediate');
@@ -2919,6 +2963,8 @@ export class StudioChiefOfStaffService {
         skipInitialUserMessage: true,
         acknowledgeOwner: false,
       });
+      const briefingSettledAtMs = this.now();
+      this.lastFollowUpBriefingSettledAtMs = briefingSettledAtMs;
 
       const postTurnSession = this.getSessionMeta(targetSessionId) as (CoworkSession & {
         lastTurnFailedAtMs?: number | null;
@@ -2944,6 +2990,14 @@ export class StudioChiefOfStaffService {
         };
       }
 
+      // Stamp the inform cooldown for EVERY completed inform briefing turn,
+      // including ones where the model already resolved the item in-turn via
+      // followup_resolve (status no longer 'presenting' after settle). Before
+      // this fix that branch skipped the stamp entirely, so auto-resolved FYIs
+      // fired back-to-back with no cooldown.
+      if (claimed.tier === 'inform') {
+        this.lastInformFollowUpDeliveredAtMs = briefingSettledAtMs;
+      }
       // Zero-turn FYI (`inform`, including both `handled` and `declined`) must
       // release the presentation lock immediately once spoken so subsequent
       // queued items are never blocked awaiting a redundant owner reply!
@@ -2998,6 +3052,9 @@ export class StudioChiefOfStaffService {
         `[StudioChiefOfStaff] Proactive follow-up briefing turn threw (${claimed.id}); deferring back to queue: ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
+      // Thrown turns still consumed a briefing attempt; hold the all-tier gap
+      // so a repeated failure cannot re-fire on every 5s heartbeat tick.
+      this.lastFollowUpBriefingSettledAtMs = this.now();
       followUpStore.deferPresenting(claimed.id);
       this.presenceTracker.setBriefingTurnRunning(targetSessionId, false);
       return {

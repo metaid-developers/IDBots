@@ -470,7 +470,8 @@ test('wallet_token_card tool, Studio/Mobile governance, prompt contracts, and tu
     executionRole: 'twin',
   });
   assert.equal(studioProfile.isStudioOwnerChat, true);
-  assert.equal(resolveToolMountPolicy(studioProfile, []).financial, true);
+  assert.equal(resolveToolMountPolicy(studioProfile, []).financial, false);
+  assert.equal(resolveToolMountPolicy(studioProfile, ['financial']).financial, true);
 
   // Mobile regex intent expansion triggers on $TICKER / 币价 / 行情, NOT on casual chat
   assert.equal(isMobileToolVisible('wallet_token_card', []), false);

@@ -13,6 +13,7 @@ import {
   buildTurnStatusGoalMessages,
   containsCjk,
   describeOwnerWaitActivity,
+  isBriefingRulingReply,
   isGenericGreetingAckReply,
   isGreetingUserInput,
   resolveTurnAckActivity,
@@ -23,6 +24,7 @@ import {
   sanitizeTurnAckReplyForInput,
   sanitizeTurnStatusGoal,
   sanitizeTurnStatusGoalForInput,
+  shouldSuppressContextualTurnAck,
   stripLeakedReasoningPrefix,
   stripThinkTags,
 } from '../src/main/libs/turnAckReply.ts';
@@ -966,4 +968,52 @@ test('runner: emitOwnerWaitHeartbeat omits stale Studio title, passes recentAssi
   for (const token of ['关', '留', '取消', '结项', '好了吗', 'close', 'keep']) {
     assert.ok(rulingBody.includes(token), `isTerseFollowUpRulingPrompt covers terse follow-up "${token}"`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 2026-12-24 Studio P0-2: a presenting briefing card left open overnight must
+// not swallow the pre-turn ack for unrelated questions and brand-new errands.
+// Only concise replies that actually read like a ruling suppress the ack.
+// ---------------------------------------------------------------------------
+
+test('isBriefingRulingReply: concise rulings pass, questions and new errands fail', () => {
+  for (const ruling of ['A', '方案 B', '选项C', '第二个', '可以', '行的', '同意', '批准', '确认，继续', '继续', '先放着', 'ok', 'lgtm', '删掉', '留']) {
+    assert.equal(isBriefingRulingReply(ruling), true, `expected ruling reply "${ruling}"`);
+  }
+  for (const notRuling of [
+    '为什么我右下角看不到任务清单的',
+    '你去给小峰发一条私信，问他进度',
+    '帮我查一下今天的日程',
+    '看看这个网页是怎么展示的？',
+    'A test message that is not a ruling',
+    '这个先放着吧，我去吃饭了',
+  ]) {
+    assert.equal(isBriefingRulingReply(notRuling), false, `expected non-ruling "${notRuling}"`);
+  }
+});
+
+test('shouldSuppressContextualTurnAck: presenting briefing only suppresses actual ruling replies', () => {
+  const base = {
+    hasAssistantHistory: true,
+    isOwnerFrontOfficeChat: true,
+    hasPresentingBriefing: true,
+  };
+  assert.equal(shouldSuppressContextualTurnAck({ ...base, userText: '选方案 B，不过把大标题改短一点' }), true);
+  assert.equal(shouldSuppressContextualTurnAck({ ...base, userText: '批准' }), true);
+  assert.equal(shouldSuppressContextualTurnAck({ ...base, userText: 'A' }), true);
+
+  assert.equal(
+    shouldSuppressContextualTurnAck({ ...base, userText: '为什么我右下角看不到任务清单的' }),
+    false,
+    'a question asked while a card is presenting must still get its ack bubble',
+  );
+  assert.equal(
+    shouldSuppressContextualTurnAck({ ...base, userText: '你去给小峰发一条私信，问他任务进度' }),
+    false,
+    'a brand-new errand while a card is presenting must still get its ack bubble',
+  );
+  assert.equal(
+    shouldSuppressContextualTurnAck({ ...base, userText: '帮我查一下今天的日程安排' }),
+    false,
+  );
 });

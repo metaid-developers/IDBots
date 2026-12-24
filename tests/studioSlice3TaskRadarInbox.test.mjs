@@ -813,6 +813,10 @@ test('Slice 3 Part C: Unified <studio_inbox>, studio_inbox_list, urgent preempti
       getAppLanguage: () => 'zh',
       getPreferredStudioSessionId: () => studioSessionId,
       informBriefingCooldownMs: 2 * 60_000,
+      // The all-tier 30s follow-up spacing is covered by
+      // studioProactiveBriefingPacing.test.mjs; disable it here so this test
+      // stays focused on inbox ordering, priority and the inform cooldown.
+      followUpBriefingMinGapMs: 0,
       now: () => nowMs,
     });
 

@@ -266,3 +266,49 @@ test('idle DSH compaction sync, rejected-close rollback, and origin-session task
     'main.ts wires origin-session resolution and owner IPC task completion hooks',
   );
 });
+
+test('failed or cancelled budget compaction rolls back the auto-close stamp and in-flight compaction is observable', () => {
+  const manualStart = runnerSource.indexOf('async requestManualCompaction(');
+  assert.ok(manualStart > 0, 'requestManualCompaction exists');
+  const manualBody = runnerSource.slice(manualStart, runnerSource.indexOf('private maybeAutoCloseStudioChapter(', manualStart));
+  assert.ok(
+    manualBody.includes('this.studioCompactionInFlight.add(sessionId);'),
+    'requestManualCompaction marks the session compacting before hub.compact',
+  );
+  assert.ok(
+    manualBody.indexOf('this.studioCompactionInFlight.add(sessionId);') < manualBody.indexOf('await hub.compact(sessionId)'),
+    'compacting flag is set before the native compact call',
+  );
+  assert.ok(
+    manualBody.includes('finally {') && manualBody.includes('this.studioCompactionInFlight.delete(sessionId);'),
+    'compacting flag is always cleared after hub.compact settles',
+  );
+  assert.ok(
+    runnerSource.includes('isSessionCompacting(sessionId: string): boolean {')
+      && runnerSource.includes('return this.studioCompactionInFlight.has(sessionId);'),
+    'runner exposes isSessionCompacting for briefing guards',
+  );
+
+  const evaluateStart = runnerSource.indexOf('private maybeAutoCloseStudioChapter(');
+  const evaluateBody = runnerSource.slice(evaluateStart, runnerSource.indexOf('async closeSessionChapter(', evaluateStart));
+  assert.ok(
+    evaluateBody.includes('const restoreAutoCloseInterval = () => {')
+      && evaluateBody.includes('this.lastStudioChapterAutoCloseBySession.get(sessionId) !== stampedAt')
+      && evaluateBody.includes('this.lastStudioChapterAutoCloseBySession.set(sessionId, prevAutoCloseAt)')
+      && evaluateBody.includes('this.lastStudioChapterAutoCloseBySession.delete(sessionId)'),
+    'rollback restores the previous stamp (or removes it) only if the current attempt stamped it',
+  );
+  const restores = evaluateBody.match(/restoreAutoCloseInterval\(\);/g) ?? [];
+  assert.equal(restores.length, 2, 'both compaction rejection and thrown failure roll the stamp back');
+  assert.ok(
+    evaluateBody.includes('retrying at next turn end'),
+    'failure logs announce the next-turn-end retry',
+  );
+
+  const chiefSource = readSource('../src/main/services/studioChiefOfStaffService.ts');
+  assert.ok(
+    chiefSource.includes('isSessionCompacting?.(studioSessionId)')
+      && chiefSource.includes('isSessionCompacting?.(targetSessionId)'),
+    'chief-of-staff skips both decision candidates and follow-up briefings while a compaction is in flight',
+  );
+});
