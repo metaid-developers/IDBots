@@ -67,7 +67,7 @@ authoritative table.
 | `CP_SMS_MODE` | `aliyun`, `fake`, or `disabled` (no SMS; every send answers `502 SMS_SEND_FAILED`) |
 | `CP_SMS_ACCESS_KEY_ID`, `CP_SMS_ACCESS_KEY_SECRET`, `CP_SMS_SIGN_NAME`, `CP_SMS_TEMPLATE_LOGIN`, `CP_SMS_TEMPLATE_REVERIFY` | Alibaba Cloud SMS |
 | `CP_FAKE_SMS_NUMBERS` | numbers that receive the fixed code `246810`; must be empty on any internet-facing origin or startup fails |
-| `CP_TRUSTED_PROXY_HOPS` | trusted reverse proxies in front of the control plane (default `1` = the Caddy edge); the client address is the `X-Forwarded-For` entry the last trusted hop appended |
+| `CP_TRUSTED_PROXY_HOPS` | trusted reverse proxies in front of the control plane (default `1` = Caddy only; set `2` when a CDN/WAF such as Aliyun ESA sits in front of Caddy, as on `app.idbots.world`); the client address is the `X-Forwarded-For` entry the last trusted hop appended |
 | `CP_PHONE_CHURN_WINDOW_SEC`, `CP_PHONE_CHURN_MAX_IPS`, `CP_PHONE_CHURN_MAX_NETWORKS` | per-phone proxy-pool guard (defaults `600`, `4`, `3`) |
 | `CP_STAGING_ALLOWED_UPSTREAM_HOSTS` | staging only: public upstream hosts staging may reach; a production quota upstream is refused regardless |
 | `CP_DAILY_SIGNUP_CAP` | optional non-negative integer capping new user sign-ups per Asia/Shanghai calendar day (`429 INVITE_DAILY_CAP_FULL`) |
@@ -223,11 +223,16 @@ builds; a root-context build is governed by the repository-root
   and stop expanding on canary/consecutive/threshold failures.
 - **Never expose the control plane directly.** The client address is the
   `X-Forwarded-For` entry the last trusted hop appended
-  (`CP_TRUSTED_PROXY_HOPS`, default 1 = the Caddy edge), never the
+  (`CP_TRUSTED_PROXY_HOPS`, default 1 = the Caddy edge alone), never the
   client-supplied head of the header — so a forged head cannot rotate the
   attributed address to bypass the per-IP SMS limits or the per-phone
   network-churn guard. Keep the WS-C reverse proxy as the single public entry
-  and keep the hop count equal to the number of proxies actually in front.
+  and keep the hop count equal to the number of proxies actually in front:
+  Aliyun ESA in front of Caddy needs `2`. A one-hop value attributes every
+  request to the rotating ESA back-to-origin IP (`163.181.79.x`), so an
+  IP-bound graphical SMS challenge fails with `HUMAN_VERIFICATION_INVALID`
+  even when the user enters the correct code, on both desktop bind and mobile
+  login.
 - **Upgrade recreation failure leaves the tenant `failed` and offline** (the
   old container is already gone; an alert fires). Operator remediation:
   check `tenant show ID` and `tenant logs ID`, then bring it back with
