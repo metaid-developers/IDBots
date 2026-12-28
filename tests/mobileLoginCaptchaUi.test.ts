@@ -19,6 +19,8 @@ test('mobile login zh/en dictionaries keep key parity and include captcha copy',
   const keys = [
     'mobile.login.captchaTitle',
     'mobile.login.captchaHint',
+    'mobile.login.captchaGuide',
+    'mobile.login.captchaImageHint',
     'mobile.login.captchaInputPlaceholder',
     'mobile.login.captchaInputLabel',
     'mobile.login.captchaImageAlt',
@@ -59,18 +61,27 @@ test('mobile login requests the challenge before send and maps captcha errors', 
   }
 });
 
-test('captcha panel places the image beside the verify-and-send button with styled layout', () => {
+test('captcha renders as a top-aligned modal with enlarged image, autofocus, and IME-safe input', () => {
+  assert.match(mainSrc, /data-testid="login-captcha-backdrop"/);
   assert.match(mainSrc, /data-testid="login-captcha-panel"/);
+  assert.match(mainSrc, /role="dialog"/);
+  assert.match(mainSrc, /aria-modal="true"/);
   const panelStart = mainSrc.indexOf('data-testid="login-captcha-panel"');
   assert.ok(panelStart > 0);
   const imagePos = mainSrc.indexOf('data-testid="login-captcha-image"', panelStart);
   const submitPos = mainSrc.indexOf('data-testid="login-captcha-submit"', panelStart);
   assert.ok(
     imagePos > panelStart && submitPos > imagePos,
-    'captcha image should sit before the submit button in the same row',
+    'captcha image should appear before the submit button inside the modal',
   );
+  assert.match(mainSrc, /captchaInputRef\.current\?\.focus\(/);
+  assert.match(mainSrc, /codeInputRef\.current\?\.focus\(/);
+  assert.match(mainSrc, /onCompositionStart=/);
+  assert.match(mainSrc, /onCompositionEnd=/);
+  assert.match(mainSrc, /data-testid="login-code-sent-notice"/);
+  assert.match(stylesSrc, /captchaBackdrop: \{[\s\S]*?position: 'fixed'[\s\S]*?alignItems: 'flex-start'/);
   assert.match(stylesSrc, /captchaPanel: \{/);
-  assert.match(stylesSrc, /captchaImageButton: \{/);
+  assert.match(stylesSrc, /captchaImageButton: \{[\s\S]*?height: 62,[\s\S]*?width: 186,/);
   assert.match(stylesSrc, /captchaSubmit: \{/);
   assert.match(stylesSrc, /@keyframes loginCaptchaIn/);
 });

@@ -35,8 +35,8 @@ const GLYPHS: Readonly<Record<string, readonly string[]>> = {
   S: ['.####', '#....', '#....', '.###.', '....#', '....#', '####.'],
   T: ['#####', '..#..', '..#..', '..#..', '..#..', '..#..', '..#..'],
   U: ['#...#', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
-  V: ['#...#', '#...#', '#...#', '#...#', '#...#', '.#.#.', '..#..'],
-  W: ['#...#', '#...#', '#...#', '#.#.#', '#.#.#', '##.##', '#...#'],
+  V: ['#...#', '#...#', '#...#', '#...#', '.#.#.', '.#.#.', '..#..'],
+  W: ['#...#', '#...#', '#...#', '#.#.#', '#.#.#', '##.##', '.#.#.'],
   X: ['#...#', '#...#', '.#.#.', '..#..', '.#.#.', '#...#', '#...#'],
   Y: ['#...#', '#...#', '.#.#.', '..#..', '..#..', '..#..', '..#..'],
   Z: ['#####', '....#', '...#.', '..#..', '.#...', '#....', '#####'],
@@ -51,18 +51,18 @@ const GLYPHS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const GLYPH_COLORS: ReadonlyArray<readonly [number, number, number]> = [
-  [24, 28, 36],
-  [34, 30, 24],
-  [20, 38, 56],
-  [50, 24, 42],
-  [18, 46, 40],
+  [16, 22, 34],
+  [34, 20, 20],
+  [14, 38, 58],
+  [48, 18, 42],
+  [14, 46, 36],
 ];
 
 const NOISE_COLORS: ReadonlyArray<readonly [number, number, number]> = [
-  [110, 130, 160],
-  [150, 120, 120],
-  [120, 150, 130],
-  [140, 130, 170],
+  [145, 162, 188],
+  [180, 152, 152],
+  [148, 178, 162],
+  [166, 156, 194],
 ];
 
 function clampByte(value: number): number {
@@ -90,22 +90,22 @@ export function generateCaptchaPng(code: string, rng: RandomFn = Math.random): B
 
   // Soft vertical paper gradient.
   for (let y = 0; y < height; y += 1) {
-    const shade = 249 - (y / height) * 12;
+    const shade = 253 - (y / height) * 8;
     for (let x = 0; x < width; x += 1) {
       const i = (y * width + x) * 4;
       pixels[i] = clampByte(shade);
-      pixels[i + 1] = clampByte(shade + 1);
-      pixels[i + 2] = clampByte(shade + 3);
+      pixels[i + 1] = clampByte(shade);
+      pixels[i + 2] = clampByte(shade + 2);
       pixels[i + 3] = 255;
     }
   }
 
-  // Speckle + dots behind the glyphs.
-  for (let i = 0; i < 90; i += 1) {
+  // Subtle background dots keep the canvas textured without masking strokes.
+  for (let i = 0; i < 50; i += 1) {
     const x = Math.floor(rand(0, width));
     const y = Math.floor(rand(0, height));
     const [r, g, b] = pick(NOISE_COLORS);
-    blend(x, y, r, g, b, rand(0.25, 0.55));
+    blend(x, y, r, g, b, rand(0.18, 0.32));
   }
 
   const drawWave = (
@@ -128,36 +128,36 @@ export function generateCaptchaPng(code: string, rng: RandomFn = Math.random): B
     }
   };
 
-  // Background interference strokes.
-  for (let i = 0; i < 3; i += 1) {
+  // Light background interference curves.
+  for (let i = 0; i < 2; i += 1) {
     drawWave(
-      rand(5, 11),
-      rand(0.035, 0.075),
+      rand(5, 10),
+      rand(0.032, 0.068),
       rand(0, Math.PI * 2),
       pick(NOISE_COLORS),
-      rand(0.35, 0.5),
-      rng() > 0.5 ? 1 : 0,
+      rand(0.22, 0.32),
+      0,
     );
   }
 
   const chars = [...code.toUpperCase()];
-  const slotWidth = 36;
-  const startX = 14;
-  const scale = 4;
+  const slotWidth = 37;
+  const startX = 16;
+  const scale = 4.5;
 
   for (let index = 0; index < chars.length; index += 1) {
     const ch = chars[index]!;
     const rows = GLYPHS[ch];
     if (!rows) continue;
-    const angle = rand(-0.3, 0.3);
+    const angle = rand(-0.18, 0.18);
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
-    const cx = startX + index * slotWidth + 10 + rand(-2, 2);
-    const cy = height / 2 + rand(-4, 4);
+    const cx = startX + index * slotWidth + 11 + rand(-1.5, 1.5);
+    const cy = height / 2 + rand(-3, 3);
     const color = pick(GLYPH_COLORS);
 
-    for (let py = Math.floor(cy - 30); py <= Math.ceil(cy + 30); py += 1) {
-      for (let px = Math.floor(cx - 26); px <= Math.ceil(cx + 26); px += 1) {
+    for (let py = Math.floor(cy - 32); py <= Math.ceil(cy + 32); py += 1) {
+      for (let px = Math.floor(cx - 28); px <= Math.ceil(cx + 28); px += 1) {
         let hits = 0;
         // 2x2 supersampling keeps rotated edges readable.
         for (const sx of [-0.25, 0.25]) {
@@ -174,30 +174,28 @@ export function generateCaptchaPng(code: string, rng: RandomFn = Math.random): B
           }
         }
         if (hits > 0) {
-          blend(px, py, color[0], color[1], color[2], (hits / 4) * 0.96);
+          blend(px, py, color[0], color[1], color[2], (hits / 4) * 0.98);
         }
       }
     }
   }
 
-  // Light foreground strokes cross one or two glyphs without hiding them.
-  for (let i = 0; i < 2; i += 1) {
-    drawWave(
-      rand(4, 9),
-      rand(0.03, 0.065),
-      rand(0, Math.PI * 2),
-      pick(NOISE_COLORS),
-      rand(0.22, 0.34),
-      rng() > 0.65 ? 1 : 0,
-    );
-  }
+  // Single light foreground stroke overlaps glyphs without hiding key corners.
+  drawWave(
+    rand(4, 8),
+    rand(0.03, 0.06),
+    rand(0, Math.PI * 2),
+    pick(NOISE_COLORS),
+    rand(0.16, 0.24),
+    0,
+  );
 
-  // A handful of foreground dots.
-  for (let i = 0; i < 24; i += 1) {
+  // A handful of light foreground dots.
+  for (let i = 0; i < 12; i += 1) {
     const x = Math.floor(rand(0, width));
     const y = Math.floor(rand(0, height));
     const [r, g, b] = pick(NOISE_COLORS);
-    blend(x, y, r, g, b, rand(0.15, 0.3));
+    blend(x, y, r, g, b, rand(0.12, 0.22));
   }
 
   return encodePng(width, height, pixels);
