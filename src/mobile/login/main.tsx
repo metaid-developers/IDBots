@@ -10,7 +10,7 @@
  */
 
 import '../native/installNativeBootstrapFirst';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { mobileI18n, t } from './loginI18n';
 import { normalizeMainlandPhoneInput } from './phoneInput';
@@ -96,6 +96,10 @@ function normalizePhone(input: string): string {
     digits = digits.replace(/^\+?86/, '');
   }
   return /^\d{11}$/.test(digits) ? `+86${digits}` : digits;
+}
+
+function sanitizeCaptchaAnswer(input: string): string {
+  return input.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
 }
 
 function readErrorCode(error: unknown): string | undefined {
@@ -198,9 +202,13 @@ function LoginPage(): JSX.Element {
   const [submittingCaptcha, setSubmittingCaptcha] = useState(false);
   const [captchaChallenge, setCaptchaChallenge] = useState<SmsCaptchaChallenge | null>(null);
   const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaComposing, setCaptchaComposing] = useState(false);
+  const [codeSentNotice, setCodeSentNotice] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState('');
   const [errorField, setErrorField] = useState<ErrorField>('general');
+  const captchaInputRef = useRef<HTMLInputElement | null>(null);
+  const codeInputRef = useRef<HTMLInputElement | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [pickerMe, setPickerMe] = useState<GetMeResult | null>(null);
@@ -247,11 +255,31 @@ function LoginPage(): JSX.Element {
 
   useEffect(() => {
     if (countdown <= 0) {
+      setCodeSentNotice(false);
       return undefined;
     }
     const timer = window.setTimeout(() => setCountdown((value) => value - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [countdown]);
+
+  useEffect(() => {
+    if (!captchaChallenge) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      captchaInputRef.current?.focus({ preventScroll: true });
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submittingCaptcha) {
+        setCaptchaChallenge(null);
+        setCaptchaAnswer('');
+        setCaptchaComposing(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [captchaChallenge?.challengeId, submittingCaptcha]);
 
   useEffect(() => {
     const trimmed = inviteCode.trim();
@@ -295,11 +323,13 @@ function LoginPage(): JSX.Element {
   const resetCaptcha = () => {
     setCaptchaChallenge(null);
     setCaptchaAnswer('');
+    setCaptchaComposing(false);
   };
 
   const switchTab = (tab: LoginTab) => {
     setActiveTab(tab);
     resetCaptcha();
+    setCodeSentNotice(false);
     clearError();
     if (tab !== 'signup') {
       setCapFullAlert(false);
@@ -329,8 +359,9 @@ function LoginPage(): JSX.Element {
     busy || !phone || countdown > 0 || capacityBlocked || Boolean(captchaChallenge);
   const canSubmit =
     !busy && !captchaChallenge && Boolean(phone) && code.length > 0 && agreed && !capacityBlocked;
+  const sanitizedCaptchaAnswer = sanitizeCaptchaAnswer(captchaAnswer);
   const captchaSubmitDisabled =
-    requestingCaptcha || submittingCaptcha || captchaAnswer.trim().length !== 4;
+    requestingCaptcha || submittingCaptcha || sanitizedCaptchaAnswer.length !== 4;
 
   const isHumanVerificationError = (
     errCode: string | undefined,
@@ -356,6 +387,7 @@ function LoginPage(): JSX.Element {
       const challenge = await requestSmsCaptcha(phoneValue);
       setCaptchaChallenge(challenge);
       setCaptchaAnswer('');
+      setCaptchaComposing(false);
     } catch (captchaError) {
       if (!options?.keepError) {
         const errCode = readErrorCode(captchaError);
@@ -433,7 +465,7 @@ function LoginPage(): JSX.Element {
 
   const onSubmitCaptcha = async () => {
     if (!captchaChallenge || requestingCaptcha || submittingCaptcha) return;
-    const trimmedAnswer = captchaAnswer.trim();
+    const trimmedAnswer = sanitizeCaptchaAnswer(captchaAnswer);
     if (!trimmedAnswer) {
       showError(t('mobile.login.humanVerificationRequired'), 'code');
       return;
@@ -454,6 +486,10 @@ function LoginPage(): JSX.Element {
       });
       resetCaptcha();
       setCountdown(result.resendAfterSec);
+      setCodeSentNotice(true);
+      window.requestAnimationFrame(() => {
+        codeInputRef.current?.focus({ preventScroll: true });
+      });
     } catch (sendError) {
       setSubmittingCaptcha(false);
       handleSendFailure(sendError, true);
@@ -743,6 +779,7 @@ function LoginPage(): JSX.Element {
                 onChange={(event) => {
                   setPhone(normalizeMainlandPhoneInput(event.target.value));
                   resetCaptcha();
+                  setCodeSentNotice(false);
                   clearError();
                 }}
                 placeholder={t('mobile.login.phonePlaceholder')}
@@ -760,6 +797,7 @@ function LoginPage(): JSX.Element {
           <div>
             <div className="login-ui-field" style={styles.inputRow}>
               <input
+                ref={codeInputRef}
                 id="login-code"
                 data-testid="login-code-input"
                 aria-label={t('mobile.login.codeLabel')}
@@ -797,139 +835,17 @@ function LoginPage(): JSX.Element {
                       : t('mobile.login.sendCode')}
               </button>
             </div>
-            {captchaChallenge ? (
-              <div
-                className="login-ui-captcha"
-                data-testid="login-captcha-panel"
-                role="group"
-                aria-label={t('mobile.login.captchaTitle')}
-                style={{ ...styles.captchaPanel, marginTop: 10 }}
-              >
-                <div style={styles.captchaHead}>
-                  <span style={styles.captchaShield} aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z" />
-                      <path d="M9 12l2 2 4-4" />
-                    </svg>
-                  </span>
-                  <span style={styles.captchaTitle}>{t('mobile.login.captchaTitle')}</span>
-                  <span style={styles.captchaHint}>{t('mobile.login.captchaHint')}</span>
-                  <button
-                    type="button"
-                    data-testid="login-captcha-refresh"
-                    className="login-ui-captcha-action"
-                    onClick={() => {
-                      void onRefreshCaptcha();
-                    }}
-                    disabled={requestingCaptcha || submittingCaptcha}
-                    style={{
-                      ...styles.captchaHeadAction,
-                      ...(requestingCaptcha || submittingCaptcha
-                        ? styles.captchaHeadActionDisabled
-                        : null),
-                    }}
-                  >
-                    {requestingCaptcha ? (
-                      <span className="login-ui-spinner" aria-hidden="true" />
-                    ) : (
-                      <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M20 11a8 8 0 10-2.3 6.3" />
-                        <path d="M20 5v6h-6" />
-                      </svg>
-                    )}
-                    {requestingCaptcha
-                      ? t('mobile.login.captchaRefreshing')
-                      : t('mobile.login.captchaRefresh')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="login-captcha-close"
-                    className="login-ui-captcha-close"
-                    aria-label={t('mobile.login.captchaCancel')}
-                    onClick={resetCaptcha}
-                    disabled={submittingCaptcha}
-                    style={styles.captchaClose}
-                  >
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-                      <path d="M6 6l12 12M18 6L6 18" />
-                    </svg>
-                  </button>
-                </div>
-                <div style={styles.captchaRow}>
-                  <input
-                    id="login-captcha"
-                    data-testid="login-captcha-input"
-                    aria-label={t('mobile.login.captchaInputLabel')}
-                    type="text"
-                    inputMode="text"
-                    autoCapitalize="characters"
-                    autoComplete="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    maxLength={4}
-                    value={captchaAnswer}
-                    onChange={(event) => {
-                      setCaptchaAnswer(
-                        event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4),
-                      );
-                      clearError();
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void onSubmitCaptcha();
-                      }
-                    }}
-                    placeholder={t('mobile.login.captchaInputPlaceholder')}
-                    className="login-ui-captcha-input"
-                    style={styles.captchaInput}
-                    aria-invalid={errorField === 'code' && Boolean(error)}
-                  />
-                  <div style={styles.captchaActionGroup}>
-                    <button
-                      type="button"
-                      data-testid="login-captcha-image"
-                      className="login-ui-captcha-image"
-                      aria-label={t('mobile.login.captchaRefresh')}
-                      onClick={() => {
-                        void onRefreshCaptcha();
-                      }}
-                      disabled={requestingCaptcha || submittingCaptcha}
-                      style={styles.captchaImageButton}
-                    >
-                      <img
-                        src={captchaChallenge.imageDataUrl}
-                        alt={t('mobile.login.captchaImageAlt')}
-                        draggable={false}
-                        style={{
-                          ...styles.captchaImage,
-                          ...(requestingCaptcha ? styles.captchaImageRefreshing : null),
-                        }}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="login-captcha-submit"
-                      onClick={() => {
-                        void onSubmitCaptcha();
-                      }}
-                      disabled={captchaSubmitDisabled}
-                      style={{
-                        ...styles.captchaSubmit,
-                        ...(captchaSubmitDisabled ? styles.captchaSubmitDisabled : null),
-                      }}
-                    >
-                      {submittingCaptcha
-                        ? t('mobile.login.sendingShort')
-                        : t('mobile.login.captchaSubmit')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-            {errorField === 'code' && error ? (
+            {!captchaChallenge && errorField === 'code' && error ? (
               <p style={{ ...styles.errorLeft, marginTop: 6 }} role="alert">
                 {error}
+              </p>
+            ) : !captchaChallenge && codeSentNotice && countdown > 0 ? (
+              <p
+                style={{ ...styles.sentNotice, marginTop: 6 }}
+                role="status"
+                data-testid="login-code-sent-notice"
+              >
+                {t('mobile.login.codeSent', { sec: countdown })}
               </p>
             ) : null}
           </div>
@@ -987,6 +903,168 @@ function LoginPage(): JSX.Element {
         ) : null}
         {demoNote ? <p style={styles.noteSmall}>{demoNote}</p> : null}
       </div>
+      {captchaChallenge ? (
+        <div
+          data-testid="login-captcha-backdrop"
+          style={styles.captchaBackdrop}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !submittingCaptcha) {
+              resetCaptcha();
+            }
+          }}
+        >
+          <div
+            className="login-ui-captcha"
+            data-testid="login-captcha-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('mobile.login.captchaTitle')}
+            style={styles.captchaPanel}
+          >
+            <div style={styles.captchaHead}>
+              <span style={styles.captchaShield} aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z" />
+                  <path d="M9 12l2 2 4-4" />
+                </svg>
+              </span>
+              <span style={styles.captchaTitle}>{t('mobile.login.captchaTitle')}</span>
+              <span style={styles.captchaHint}>{t('mobile.login.captchaHint')}</span>
+              <button
+                type="button"
+                data-testid="login-captcha-close"
+                className="login-ui-captcha-close"
+                aria-label={t('mobile.login.captchaCancel')}
+                onClick={resetCaptcha}
+                disabled={submittingCaptcha}
+                style={styles.captchaClose}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+            <p style={styles.captchaGuide}>{t('mobile.login.captchaGuide')}</p>
+            <div style={styles.captchaImageStage}>
+              <button
+                type="button"
+                data-testid="login-captcha-image"
+                className="login-ui-captcha-image"
+                aria-label={t('mobile.login.captchaRefresh')}
+                onClick={() => {
+                  void onRefreshCaptcha();
+                }}
+                disabled={requestingCaptcha || submittingCaptcha}
+                style={styles.captchaImageButton}
+              >
+                <img
+                  src={captchaChallenge.imageDataUrl}
+                  alt={t('mobile.login.captchaImageAlt')}
+                  draggable={false}
+                  style={{
+                    ...styles.captchaImage,
+                    ...(requestingCaptcha ? styles.captchaImageRefreshing : null),
+                  }}
+                />
+              </button>
+              <div style={styles.captchaImageMeta}>
+                <button
+                  type="button"
+                  data-testid="login-captcha-refresh"
+                  className="login-ui-captcha-action"
+                  onClick={() => {
+                    void onRefreshCaptcha();
+                  }}
+                  disabled={requestingCaptcha || submittingCaptcha}
+                  style={{
+                    ...styles.captchaHeadAction,
+                    ...(requestingCaptcha || submittingCaptcha
+                      ? styles.captchaHeadActionDisabled
+                      : null),
+                  }}
+                >
+                  {requestingCaptcha ? (
+                    <span className="login-ui-spinner" aria-hidden="true" />
+                  ) : (
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M20 11a8 8 0 10-2.3 6.3" />
+                      <path d="M20 5v6h-6" />
+                    </svg>
+                  )}
+                  {requestingCaptcha
+                    ? t('mobile.login.captchaRefreshing')
+                    : t('mobile.login.captchaRefresh')}
+                </button>
+                <span style={styles.captchaImageHint}>{t('mobile.login.captchaImageHint')}</span>
+              </div>
+            </div>
+            <form
+              style={styles.captchaRow}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void onSubmitCaptcha();
+              }}
+            >
+              <input
+                ref={captchaInputRef}
+                id="login-captcha"
+                data-testid="login-captcha-input"
+                aria-label={t('mobile.login.captchaInputLabel')}
+                type="text"
+                // Request an ASCII alphanumeric keyboard on Chinese Android/iOS IMEs
+                // without triggering browser email validation (type remains "text").
+                inputMode="email"
+                enterKeyHint="send"
+                autoCapitalize="characters"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={16}
+                value={captchaAnswer}
+                onCompositionStart={() => {
+                  setCaptchaComposing(true);
+                }}
+                onCompositionEnd={(event) => {
+                  setCaptchaComposing(false);
+                  setCaptchaAnswer(sanitizeCaptchaAnswer(event.currentTarget.value));
+                  clearError();
+                }}
+                onChange={(event) => {
+                  const composing =
+                    captchaComposing
+                    || Boolean((event.nativeEvent as { isComposing?: boolean } | null)?.isComposing);
+                  setCaptchaAnswer(
+                    composing ? event.target.value : sanitizeCaptchaAnswer(event.target.value),
+                  );
+                  clearError();
+                }}
+                placeholder={t('mobile.login.captchaInputPlaceholder')}
+                className="login-ui-captcha-input"
+                style={styles.captchaInput}
+                aria-invalid={errorField === 'code' && Boolean(error)}
+              />
+              <button
+                type="submit"
+                data-testid="login-captcha-submit"
+                disabled={captchaSubmitDisabled}
+                style={{
+                  ...styles.captchaSubmit,
+                  ...(captchaSubmitDisabled ? styles.captchaSubmitDisabled : null),
+                }}
+              >
+                {submittingCaptcha
+                  ? t('mobile.login.sendingShort')
+                  : t('mobile.login.captchaSubmit')}
+              </button>
+            </form>
+            {errorField === 'code' && error ? (
+              <p style={styles.errorLeft} role="alert">
+                {error}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
