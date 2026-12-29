@@ -40,7 +40,6 @@ import type {
 } from './mvcNftMarketClient';
 
 // The SDK's token proto module is the one every other FT reader in the host uses.
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const ftProto = require('meta-contract/dist/mcp02/contract-proto/token.proto.js');
 
 const SIG_HASH_ALL_FORKID = 0x41;
