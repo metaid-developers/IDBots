@@ -306,3 +306,139 @@ export async function refundFixture() {
     ],
   };
 }
+
+// ---------------------------------------------------------------------------
+// Blind box draws (the market's vault builds these payments)
+// ---------------------------------------------------------------------------
+
+/** Sign requests in the blind box vault's shape (`sighashType`, `description`). */
+export function vaultRequests(tx, utxos, address, description = 'Pay blind box draw') {
+  const txHex = unsigned(tx);
+  const values = new Map(utxos.map((u) => [`${String(u.txId).toLowerCase()}:${u.outputIndex}`, u.satoshis]));
+  const requests = [];
+  tx.inputs.forEach((input, inputIndex) => {
+    const satoshis = values.get(outpoint(tx, inputIndex));
+    if (satoshis == null) return;
+    requests.push({ txIndex: 0, inputIndex, txHex, scriptHex: p2pkhHex(address), satoshis, sighashType: 65, address, kind: 'p2pkh', description });
+  });
+  return requests;
+}
+
+/** A real TokenTransferCheck locking script for two token inputs and the given recipients. */
+export function transferCheckScript({ amounts, receivers, tokenCodeHash, tokenId }) {
+  const { TokenTransferCheckFactory, TOKEN_TRANSFER_TYPE } = require('meta-contract/dist/mcp02/contract-factory/tokenTransferCheck.js');
+  const BN = require('meta-contract/dist/bn.js');
+  const inst = TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_3);
+  inst.setFormatedDataPart({
+    nSenders: 2,
+    receiverTokenAmountArray: amounts.map((amount) => new BN(amount.toString())),
+    receiverArray: receivers.map((receiver) => mvc.Address.fromString(receiver)),
+    nReceivers: amounts.length,
+    tokenCodeHash,
+    tokenID: tokenId,
+  });
+  return inst.lockingScript.toBuffer();
+}
+
+/**
+ * A blind box draw paid in SPACE: one payment transaction — the creator's
+ * share, the market's fee, the wallet's change. `feeBps` is the market's
+ * sale fee (500 = 5%), taken out of the price, not added to it.
+ */
+export function blindboxSpaceFixture({ unitPriceSats = 1_000_000n, feeBps = 500n } = {}) {
+  const fx = createMarketV2Fixture();
+  const buyer = fx.addresses.buyer;
+  const creator = fxAddress('idbots-blindbox-creator');
+  const platform = fxAddress('idbots-blindbox-platform');
+  const buyerUtxos = fx.giveSpace(buyer, 1, 3_000_000);
+  const total = unitPriceSats;
+  const feeAmount = (total * feeBps) / 10_000n;
+  const creatorAmount = total - feeAmount;
+  const minerFee = 1_000n;
+  const pay = newTx();
+  Common.addTxInput(pay, buyerUtxos[0].txId, 0, p2pkh(buyer), 3_000_000, true);
+  Common.addTxOutput(pay, p2pkh(creator), Number(creatorAmount));
+  Common.addTxOutput(pay, p2pkh(platform), Number(feeAmount));
+  Common.addTxOutput(pay, p2pkh(buyer), Number(3_000_000n - total - minerFee));
+  const currency = { key: 'SPACE', symbol: 'SPACE', kind: 'space', codeHash: '', tokenId: '', decimals: 8 };
+  return {
+    fx, buyer, creator, platform, buyerUtxos, pay, currency, total, feeAmount, creatorAmount,
+    /** What `draw/prepare` returns. */
+    draft: (drawCount = 1) => ({
+      orderId: 'bb_space_1', boxId: 8, drawCount, ...currencyMeta(currency, 'space'),
+      unitPrice: unitPriceSats.toString(), totalAmount: (total * BigInt(drawCount)).toString(),
+      creatorAmount: (creatorAmount * BigInt(drawCount)).toString(), feeAmount: (feeAmount * BigInt(drawCount)).toString(),
+      saleFeeBps: Number(feeBps), draftId: 'draft-bb-space', step: 1, totalSteps: 1, leaseUntil: 1_700_000_090_000,
+      signRequests: vaultRequests(pay, buyerUtxos, buyer),
+    }),
+  };
+}
+
+function currencyMeta(currency, kind) {
+  return { currencyKey: currency.key, currencyKind: kind, currencySymbol: currency.symbol, currencyDecimals: currency.decimals };
+}
+
+/**
+ * A blind box draw paid in the fixture FT (10 000 units: 9 500 to the
+ * creator, 500 platform fee) as the market's two rounds: a prep that creates
+ * the TokenTransferCheck, then the split transfer that spends it.
+ */
+export async function blindboxFtFixture() {
+  const base = await ftBuyFixture();
+  const { fx, tokenScript, currency } = base;
+  const buyer = base.buyer;
+  const creator = fxAddress('idbots-blindbox-creator');
+  const platform = fxAddress('idbots-blindbox-platform');
+  const buyerHash = hash160Of(buyer);
+  const creatorHash = hash160Of(creator);
+  const feeHash = hash160Of(platform);
+  const total = 10_000n;
+  const feeAmount = 500n;
+  const creatorAmount = total - feeAmount;
+  const ftChange = 13_000n - total;
+  const tokenInA = tokenScript(buyerHash, 6000n);
+  const tokenInB = tokenScript(buyerHash, 7000n);
+  const check = transferCheckScript({
+    amounts: [creatorAmount, feeAmount, ftChange],
+    receivers: [creator, platform, buyer],
+    tokenCodeHash: currency.codeHash,
+    tokenId: currency.tokenId,
+  });
+
+  const buyerUtxos = fx.giveSpace(buyer, 1, 1_000_000);
+  const prep = newTx();
+  Common.addTxInput(prep, buyerUtxos[0].txId, 0, p2pkh(buyer), 1_000_000, true);
+  Common.addTxOutput(prep, new mvc.Script(check), DUST);
+  Common.addTxOutput(prep, p2pkh(buyer), 995_000);
+
+  const pay = newTx();
+  Common.addTxInput(pay, 'a1'.repeat(32), 0, new mvc.Script(tokenInA), DUST, true);
+  Common.addTxInput(pay, 'a2'.repeat(32), 1, new mvc.Script(tokenInB), DUST, true);
+  Common.addTxInput(pay, prep.id, 0, new mvc.Script(check), DUST, true);
+  Common.addTxInput(pay, prep.id, 1, p2pkh(buyer), 995_000, true);
+  Common.addTxOutput(pay, new mvc.Script(tokenScript(creatorHash, creatorAmount)), DUST);
+  Common.addTxOutput(pay, new mvc.Script(tokenScript(feeHash, feeAmount)), DUST);
+  Common.addTxOutput(pay, new mvc.Script(tokenScript(buyerHash, ftChange)), DUST);
+  Common.addTxOutput(pay, p2pkh(buyer), 993_000);
+
+  const prepChange = { txId: prep.id, outputIndex: 1, satoshis: 995_000 };
+  return {
+    ...base, creator, platform, buyerUtxos, check, prep, pay, tokenInA, tokenInB, total, feeAmount, creatorAmount, ftChange,
+    /** What `draw/prepare` returns (round 1). */
+    draft: () => ({
+      orderId: 'bb_ft_1', boxId: 9, drawCount: 1, ...currencyMeta(currency, 'ft'),
+      unitPrice: total.toString(), totalAmount: total.toString(), creatorAmount: creatorAmount.toString(), feeAmount: feeAmount.toString(),
+      saleFeeBps: 500, draftId: 'draft-bb-ft', step: 1, totalSteps: 2, leaseUntil: 1_700_000_090_000,
+      signRequests: vaultRequests(prep, buyerUtxos, buyer, 'Step 1/2: Fund FT v3 transfer check UTXO'),
+    }),
+    /** What `draw/finalize` returns after round 1 is signed (round 2). */
+    awaitingTransfer: () => ({
+      orderId: 'bb_ft_1', boxId: 9, status: 'awaiting_signature', step: 2, totalSteps: 2, draftId: 'draft-bb-ft',
+      signRequests: [
+        { txIndex: 0, inputIndex: 0, txHex: unsigned(pay), scriptHex: hex(tokenInA), satoshis: DUST, sighashType: 65, address: buyer, kind: 'token_transfer' },
+        { txIndex: 0, inputIndex: 1, txHex: unsigned(pay), scriptHex: hex(tokenInB), satoshis: DUST, sighashType: 65, address: buyer, kind: 'token_transfer' },
+        ...vaultRequests(pay, [prepChange], buyer, 'Step 2/2: Pay blind box draw'),
+      ],
+    }),
+  };
+}

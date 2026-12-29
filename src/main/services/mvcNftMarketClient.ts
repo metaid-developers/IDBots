@@ -394,6 +394,143 @@ export function formatNftMarketAmount(raw: bigint | string | number | undefined 
   return text || '0';
 }
 
+// ---------- blind boxes ----------
+
+/** A blind box on the market's NFT section: NFTs a creator deposited, drawn at random for a fixed unit price. */
+export interface NftBlindboxBox {
+  id: number;
+  assetStandard?: string;
+  collectionPinId?: string;
+  collectionName?: string;
+  codeHash?: string;
+  genesis?: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  coverUrl?: string;
+  bannerUrl?: string;
+  creatorAddress?: string;
+  creatorName?: string;
+  /** Where the creator's share of a draw is paid. */
+  payoutAddress?: string;
+  currencyKey: string;
+  currencySymbol: string;
+  currencyKind: 'space' | 'ft';
+  currencyDecimals: number;
+  ftCodeHash?: string;
+  ftTokenId?: string;
+  /** Raw units of the currency. */
+  unitPrice: string;
+  /** Market fee in basis points, taken out of the price. */
+  saleFeeBps: number;
+  totalSupply?: number;
+  soldCount?: number;
+  maxPerWallet?: number;
+  allowMultiDraw?: number | boolean;
+  startAt?: number;
+  endAt?: number;
+  status: string;
+  salePhase?: string;
+  remainingCount?: number;
+  availableCount?: number;
+  featured?: number;
+  createdAt?: number;
+}
+
+export interface NftBlindboxWonItem {
+  itemId?: number;
+  itemIndex?: number;
+  pinId?: string;
+  tokenIndex?: number;
+  name?: string;
+  imageUrl?: string;
+  deliveryVout?: number;
+}
+
+/** One draw order of a wallet: what it paid and what it won. */
+export interface NftBlindboxOrder {
+  orderId: string;
+  boxId: number;
+  buyerAddress?: string;
+  drawCount: number;
+  currencyKey?: string;
+  currencySymbol?: string;
+  currencyDecimals?: number;
+  totalAmount: string;
+  creatorAmount?: string;
+  feeAmount?: string;
+  payTxid?: string;
+  deliveryTxid?: string;
+  status: string;
+  wonItems?: NftBlindboxWonItem[];
+  createdAt?: number;
+}
+
+/** The market's fee / switch settings for blind boxes. */
+export interface NftBlindboxConfig {
+  enabled?: boolean;
+  saleFeeBps?: number;
+  platformFeeAddress?: string;
+  listingFeeEnabled?: boolean;
+  listingFeeAmount?: string;
+  orderLeaseTtlSec?: number;
+}
+
+/** A sign request in the blind box vault's shape (note `sighashType`). */
+export interface NftBlindboxSignRequest {
+  txIndex?: number;
+  txHex: string;
+  inputIndex: number;
+  scriptHex: string;
+  satoshis: number;
+  address?: string;
+  sighashType?: number;
+  kind?: string;
+  description?: string;
+}
+
+/** What `draw/prepare` returns: the payment draft the buyer is asked to sign. */
+export interface NftBlindboxDrawDraft {
+  orderId: string;
+  boxId: number;
+  drawCount: number;
+  currencyKey: string;
+  currencyKind: 'space' | 'ft';
+  currencySymbol: string;
+  currencyDecimals: number;
+  unitPrice: string;
+  totalAmount: string;
+  creatorAmount: string;
+  feeAmount: string;
+  saleFeeBps: number;
+  draftId: string;
+  step: number;
+  totalSteps: number;
+  signRequests?: NftBlindboxSignRequest[];
+  leaseUntil?: number;
+}
+
+export interface NftBlindboxDrawResult {
+  orderId: string;
+  boxId: number;
+  status: 'awaiting_signature' | 'delivered' | 'delivery_pending' | string;
+  step?: number;
+  totalSteps?: number;
+  draftId?: string;
+  signRequests?: NftBlindboxSignRequest[];
+  payTxid?: string;
+  deliveryTxid?: string;
+  wonItems?: NftBlindboxWonItem[];
+  errorMsg?: string;
+}
+
+export interface NftBlindboxUserSignature {
+  txIndex: number;
+  inputIndex: number;
+  sigHex: string;
+  pubKeyHex: string;
+}
+
 export interface MvcNftMarketClientOptions {
   baseUrl?: string;
   timeoutMs?: number;
@@ -732,6 +869,78 @@ export class MvcNftMarketClient {
     signatures: NftMarketUserSignatureInput[];
   }): Promise<NftMarketDraftResult> {
     return this.postWithHumanVerify<NftMarketDraftResult>('/finalize', payload, 90_000);
+  }
+
+  // ---------- blind boxes ----------
+
+  /** Blind boxes on sale (`active` and `sold_out` unless `status` narrows it). */
+  async getBlindboxList(params: { featured?: boolean; page?: number; size?: number } = {}): Promise<{
+    boxes: NftBlindboxBox[];
+    total: number;
+  }> {
+    const page = await this.get<{ list?: NftBlindboxBox[]; total?: number }>('/blindbox/list', {
+      featured: params.featured ? 'true' : undefined,
+      page: params.page,
+      size: params.size,
+    });
+    return { boxes: Array.isArray(page?.list) ? page.list : [], total: Number(page?.total ?? 0) };
+  }
+
+  async getBlindboxConfig(): Promise<NftBlindboxConfig> {
+    return this.get<NftBlindboxConfig>('/blindbox/config');
+  }
+
+  async getBlindboxDetail(boxId: number | string): Promise<NftBlindboxBox> {
+    return this.get<NftBlindboxBox>(`/blindbox/${encodeURIComponent(String(boxId))}`);
+  }
+
+  /** Recent draws of a box: what others paid and won. */
+  async getBlindboxActivity(boxId: number | string, limit = 20): Promise<NftBlindboxOrder[]> {
+    const page = await this.get<{ list?: NftBlindboxOrder[] }>(`/blindbox/${encodeURIComponent(String(boxId))}/activity`, {
+      limit: Math.max(1, Math.min(50, limit)),
+    });
+    return Array.isArray(page?.list) ? page.list : [];
+  }
+
+  async getMyBlindboxOrders(params: {
+    address: string;
+    boxId?: number | string;
+    page?: number;
+    size?: number;
+  }): Promise<{ orders: NftBlindboxOrder[]; total: number }> {
+    const page = await this.get<{ list?: NftBlindboxOrder[]; total?: number }>('/blindbox/orders/mine', {
+      buyerAddress: params.address,
+      boxId: params.boxId,
+      page: params.page,
+      size: params.size,
+    });
+    return { orders: Array.isArray(page?.list) ? page.list : [], total: Number(page?.total ?? 0) };
+  }
+
+  /** Asks the market to reserve `drawCount` draws and build the payment. Reserves stock for ~90 s. */
+  async prepareBlindboxDraw(payload: {
+    boxId: number | string;
+    buyerAddress: string;
+    drawCount: number;
+  }): Promise<NftBlindboxDrawDraft> {
+    return this.postWithHumanVerify<NftBlindboxDrawDraft>(
+      `/blindbox/${encodeURIComponent(String(payload.boxId))}/draw/prepare`,
+      { buyerAddress: payload.buyerAddress, drawCount: payload.drawCount },
+    );
+  }
+
+  async finalizeBlindboxDraw(payload: {
+    orderId: string;
+    buyerAddress: string;
+    draftId: string;
+    signatures: NftBlindboxUserSignature[];
+  }): Promise<NftBlindboxDrawResult> {
+    return this.postWithHumanVerify<NftBlindboxDrawResult>('/blindbox/draw/finalize', payload, 90_000);
+  }
+
+  /** Gives a reserved-but-unpaid draw back. */
+  async cancelBlindboxDraw(payload: { orderId: string; buyerAddress: string }): Promise<{ canceled?: boolean }> {
+    return this.post<{ canceled?: boolean }>('/blindbox/draw/cancel', payload);
   }
 }
 

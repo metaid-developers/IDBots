@@ -289,3 +289,90 @@ test('helpers: buyer fee rule, display-unit conversion and currency / collection
   assert.equal(isAllowedNftCurrency({ key: 'LEGACY:abc', kind: 'ft' }, 'ft'), false);
   assert.equal(isAllowedNftCurrency(null, 'ft'), false);
 });
+
+test('blind boxes: reads hit the public routes; a draw goes prepare → finalize in the vault\'s signature shape and can be released', async () => {
+  const BOX = {
+    id: 8, assetStandard: 'mrc721', collectionName: 'shabi-ufo', title: 'ShaBI UFO', creatorAddress: SELLER, payoutAddress: SELLER,
+    currencyKey: 'SPACE', currencySymbol: 'SPACE', currencyKind: 'space', currencyDecimals: 8,
+    unitPrice: '100000000', saleFeeBps: 500, totalSupply: 100, soldCount: 40, maxPerWallet: 10, allowMultiDraw: 1,
+    startAt: 0, endAt: 0, status: 'active', salePhase: 'live', availableCount: 60, remainingCount: 60,
+  };
+  const ORDER = {
+    orderId: 'bb_1', boxId: 8, buyerAddress: SELLER, drawCount: 1, currencyKey: 'SPACE', currencySymbol: 'SPACE', currencyDecimals: 8,
+    totalAmount: '100000000', creatorAmount: '95000000', feeAmount: '5000000', payTxid: 'ab'.repeat(32), deliveryTxid: 'cd'.repeat(32),
+    status: 'delivered', wonItems: [{ itemId: 1, pinId: `${'x'.repeat(64)}i0`, tokenIndex: 3, name: 'UFO 3', imageUrl: 'https://img/3.png', deliveryVout: 1 }],
+    createdAt: 1_700_000_000_000,
+  };
+  const DRAFT = {
+    orderId: 'bb_2', boxId: 8, drawCount: 5, currencyKey: 'SPACE', currencyKind: 'space', currencySymbol: 'SPACE', currencyDecimals: 8,
+    unitPrice: '100000000', totalAmount: '500000000', creatorAmount: '475000000', feeAmount: '25000000', saleFeeBps: 500,
+    draftId: 'd-1', step: 1, totalSteps: 1, leaseUntil: 1_700_000_090_000,
+    signRequests: [{ txIndex: 0, inputIndex: 0, txHex: '00', scriptHex: '76a9140088ac', satoshis: 1000, address: SELLER, sighashType: 65, kind: 'p2pkh', description: 'Pay blind box draw' }],
+  };
+  const { fetchImpl, calls } = scriptedFetch((call) => {
+    const path = call.url.pathname;
+    if (path.endsWith('/auth/human-challenge')) return ok({ challenge: 'v1.1700000000.8.ip.rand.hmac', difficulty: 8 });
+    if (path.endsWith('/blindbox/list')) return ok({ list: [BOX], total: 1, page: 2, size: 5 });
+    if (path.endsWith('/blindbox/config')) return ok({ enabled: true, saleFeeBps: 500, platformFeeAddress: SELLER });
+    if (path.endsWith('/blindbox/8')) return ok(BOX);
+    if (path.endsWith('/blindbox/8/activity')) return ok({ list: [ORDER] });
+    if (path.endsWith('/blindbox/orders/mine')) return ok({ list: [ORDER], total: 1, page: 1, size: 20 });
+    if (path.endsWith('/blindbox/8/draw/prepare')) return ok(DRAFT);
+    if (path.endsWith('/blindbox/draw/finalize')) return ok({ orderId: 'bb_2', boxId: 8, status: 'delivered', step: 1, totalSteps: 1, payTxid: 'ab'.repeat(32), deliveryTxid: 'cd'.repeat(32), wonItems: ORDER.wonItems });
+    if (path.endsWith('/blindbox/draw/cancel')) return ok({ canceled: true });
+    throw new Error(`unexpected ${path}`);
+  });
+  const client = new MvcNftMarketClient({ fetchImpl });
+  const pathOf = (call) => call.url.pathname.replace('/api-market/api/v1/nft', '');
+
+  const listed = await client.getBlindboxList({ featured: true, page: 2, size: 5 });
+  assert.equal(pathOf(calls[0]), '/blindbox/list');
+  assert.equal(calls[0].url.searchParams.get('featured'), 'true');
+  assert.equal(calls[0].url.searchParams.get('page'), '2');
+  assert.equal(calls[0].url.searchParams.get('size'), '5');
+  assert.equal(listed.total, 1);
+  assert.equal(listed.boxes[0].title, 'ShaBI UFO');
+  await client.getBlindboxList();
+  assert.equal(calls[1].url.searchParams.has('featured'), false);
+
+  assert.equal((await client.getBlindboxConfig()).platformFeeAddress, SELLER);
+  assert.equal((await client.getBlindboxDetail(8)).payoutAddress, SELLER);
+  assert.equal(pathOf(calls.at(-1)), '/blindbox/8');
+  const activity = await client.getBlindboxActivity('8', 99);
+  assert.equal(pathOf(calls.at(-1)), '/blindbox/8/activity');
+  assert.equal(calls.at(-1).url.searchParams.get('limit'), '50', 'the activity limit is clamped to what the route accepts');
+  assert.equal(activity[0].wonItems[0].name, 'UFO 3');
+  const mine = await client.getMyBlindboxOrders({ address: SELLER, boxId: 8 });
+  assert.equal(pathOf(calls.at(-1)), '/blindbox/orders/mine');
+  assert.equal(calls.at(-1).url.searchParams.get('buyerAddress'), SELLER);
+  assert.equal(calls.at(-1).url.searchParams.get('boxId'), '8');
+  assert.equal(mine.total, 1);
+
+  const draft = await client.prepareBlindboxDraw({ boxId: 8, buyerAddress: SELLER, drawCount: 5 });
+  const prepareCall = calls.filter((call) => call.method === 'POST').at(-1);
+  assert.equal(pathOf(prepareCall), '/blindbox/8/draw/prepare');
+  assert.deepEqual(prepareCall.body, { buyerAddress: SELLER, drawCount: 5 });
+  assert.equal(draft.orderId, 'bb_2');
+  assert.equal(draft.signRequests[0].sighashType, 65, 'the vault shape is passed through untouched');
+
+  const signatures = [{ txIndex: 0, inputIndex: 0, sigHex: 'aa', pubKeyHex: '02bb' }];
+  const done = await client.finalizeBlindboxDraw({ orderId: 'bb_2', buyerAddress: SELLER, draftId: 'd-1', signatures });
+  const finalizeCall = calls.filter((call) => call.method === 'POST').at(-1);
+  assert.equal(pathOf(finalizeCall), '/blindbox/draw/finalize');
+  assert.deepEqual(finalizeCall.body, { orderId: 'bb_2', buyerAddress: SELLER, draftId: 'd-1', signatures });
+  assert.equal(done.status, 'delivered');
+  assert.equal(done.wonItems.length, 1);
+
+  const released = await client.cancelBlindboxDraw({ orderId: 'bb_2', buyerAddress: SELLER });
+  assert.equal(released.canceled, true);
+  assert.deepEqual(calls.filter((call) => call.method === 'POST').at(-1).body, { orderId: 'bb_2', buyerAddress: SELLER });
+
+  // Market errors keep their status; a list without rows is simply empty.
+  const missing = new MvcNftMarketClient({
+    fetchImpl: scriptedFetch(() => json({ code: 404, message: 'blindbox not found' }, 404)).fetchImpl,
+  });
+  await assert.rejects(() => missing.getBlindboxDetail(999), (err) => err instanceof MvcNftMarketApiError && err.httpStatus === 404);
+  const sparse = new MvcNftMarketClient({ fetchImpl: scriptedFetch(() => ok({})).fetchImpl });
+  assert.deepEqual(await sparse.getBlindboxList(), { boxes: [], total: 0 });
+  assert.deepEqual(await sparse.getBlindboxActivity(8), []);
+});

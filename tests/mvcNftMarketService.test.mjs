@@ -15,6 +15,8 @@ import { createRequire } from 'node:module';
 import { NFT_V3_CODE_HASH } from './harness/mvcNftMarketV2Fixture.mjs';
 import {
   buyFixture,
+  blindboxFtFixture,
+  blindboxSpaceFixture,
   cancelFixture,
   fxAddress,
   ftBuyFixture,
@@ -48,7 +50,7 @@ const collectionOf = (fx, overrides = {}) => ({
  * Unless `state.collections` says otherwise the market knows exactly one collection — the fixture's.
  */
 function stubMarket(state, fx) {
-  const calls = { prepare: [], finalize: [], sign: [], read: [] };
+  const calls = { prepare: [], finalize: [], sign: [], read: [], cancel: [] };
   const collections = () => state.collections ?? [collectionOf(fx)];
   const market = {
     getHome: async () => ({ banners: [], collections: collections() }),
@@ -78,6 +80,40 @@ function stubMarket(state, fx) {
       const next = state.finalize.shift();
       if (next instanceof Error) throw next;
       return typeof next === 'function' ? next() : next;
+    },
+    // ---- blind boxes ----
+    getBlindboxList: async (params) => {
+      calls.read.push(['getBlindboxList', params]);
+      return { boxes: state.blindboxes ?? [], total: (state.blindboxes ?? []).length };
+    },
+    getBlindboxConfig: async () => ({ enabled: true, saleFeeBps: 500, platformFeeAddress: state.blindbox?.platform ?? '' }),
+    getBlindboxDetail: async (boxId) => {
+      calls.read.push(['getBlindboxDetail', boxId]);
+      const box = (state.blindboxes ?? []).find((entry) => String(entry.id) === String(boxId));
+      if (!box) throw new MvcNftMarketApiError('blindbox not found', { code: 404, httpStatus: 404 });
+      return typeof box === 'function' ? box() : box;
+    },
+    getBlindboxActivity: async (boxId) => {
+      calls.read.push(['getBlindboxActivity', boxId]);
+      return state.blindbox?.activity ?? [];
+    },
+    getMyBlindboxOrders: async (params) => {
+      calls.read.push(['getMyBlindboxOrders', params]);
+      return { orders: state.blindbox?.orders ?? [], total: (state.blindbox?.orders ?? []).length };
+    },
+    prepareBlindboxDraw: async (payload) => {
+      calls.prepare.push(['draw', payload]);
+      return state.blindbox.prepare(payload);
+    },
+    finalizeBlindboxDraw: async (payload) => {
+      calls.finalize.push(payload);
+      const next = state.blindbox.finalize.shift();
+      if (next instanceof Error) throw next;
+      return typeof next === 'function' ? next() : next;
+    },
+    cancelBlindboxDraw: async (payload) => {
+      calls.cancel.push(payload);
+      return { canceled: true };
     },
   };
   for (const action of ['List', 'Buy', 'Cancel', 'Refund']) {
@@ -623,4 +659,224 @@ test('helpers: strict price parsing, outpoint parsing and error humanizing', () 
   );
   assert.equal(formatNftMarketError(new Error('plain')), 'plain');
   assert.equal(formatNftMarketError('text'), 'text');
+});
+
+// ---------------------------------------------------------------------------
+// blind boxes
+// ---------------------------------------------------------------------------
+
+const spaceBox = (m, overrides = {}) => ({
+  id: 8, title: 'ShaBI UFO', collectionName: 'shabi-ufo', assetStandard: 'mrc721', coverUrl: 'https://img/box.png',
+  creatorAddress: m.creator, payoutAddress: m.creator,
+  currencyKey: 'SPACE', currencySymbol: 'SPACE', currencyKind: 'space', currencyDecimals: 8,
+  unitPrice: m.total.toString(), saleFeeBps: 500, totalSupply: 100, soldCount: 40, maxPerWallet: 10, allowMultiDraw: 1,
+  startAt: 0, endAt: 0, status: 'active', salePhase: 'live', availableCount: 60,
+  ...overrides,
+});
+
+test('blind box reads carry the price of 1 / 5 / 10 draws and whether the box is open', async () => {
+  const m = blindboxSpaceFixture();
+  const { service, calls } = makeService({
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    blindboxes: [
+      spaceBox(m),
+      spaceBox(m, { id: 9, status: 'paused', salePhase: 'paused' }),
+      spaceBox(m, { id: 10, endAt: Date.now() - 1_000 }),
+      spaceBox(m, { id: 11, availableCount: 0 }),
+    ],
+    blindbox: {
+      orders: [{ orderId: 'bb_1', boxId: 8, drawCount: 5, currencySymbol: 'SPACE', currencyDecimals: 8, totalAmount: '5000000', feeAmount: '250000', payTxid: 'ab'.repeat(32), deliveryTxid: 'cd'.repeat(32), status: 'delivered', wonItems: [{ tokenIndex: 3, name: 'UFO 3', imageUrl: 'javascript:alert(1)' }], createdAt: 1_700_000_000_000 }],
+      activity: [{ orderId: 'bb_0', boxId: 8, drawCount: 1, currencySymbol: 'SPACE', currencyDecimals: 8, totalAmount: '1000000', status: 'delivered' }],
+    },
+  }, { seller: m.buyer, fx: m.fx, listing: undefined });
+
+  const { boxes, total } = await service.getBlindboxes({ featured: true });
+  assert.equal(total, 4);
+  assert.deepEqual(calls.read[0], ['getBlindboxList', { featured: true, page: 1, size: 20 }]);
+  assert.deepEqual(boxes[0].prices, [
+    { draws: 1, totalRaw: '1000000', total: '0.01' },
+    { draws: 5, totalRaw: '5000000', total: '0.05' },
+    { draws: 10, totalRaw: '10000000', total: '0.1' },
+  ]);
+  assert.equal(boxes[0].open, true);
+  assert.equal(boxes[0].multiDraw, true);
+  assert.equal(boxes[0].saleFeeBps, 500, 'the fee is inside the price');
+  assert.equal(boxes[0].unitPrice, '0.01');
+  assert.equal(boxes[0].coverUrl, 'https://img/box.png');
+  assert.deepEqual(boxes.slice(1).map((box) => box.open), [false, false, false], 'paused, ended and sold-out boxes are closed');
+
+  const detail = await service.getBlindbox(8);
+  assert.equal(detail.box.title, 'ShaBI UFO');
+  assert.deepEqual(calls.read.find(([name]) => name === 'getBlindboxDetail'), ['getBlindboxDetail', 8]);
+  assert.deepEqual(detail.activity, [{ orderId: 'bb_0', boxId: 8, boxTitle: 'ShaBI UFO', drawCount: 1, currencySymbol: 'SPACE', total: '0.01', fee: '0', status: 'delivered', wonItems: [] }]);
+
+  const mine = await service.getMyBlindboxOrders({ metabotId: 7 });
+  assert.equal(mine.address, m.buyer);
+  assert.equal(mine.botName, 'Seven');
+  assert.equal(mine.orders[0].total, '0.05');
+  assert.equal(mine.orders[0].fee, '0.0025');
+  assert.equal(mine.orders[0].wonItems[0].imageUrl, undefined, 'a non-http image never reaches a card');
+  assert.equal(mine.orders[0].wonItems[0].name, 'UFO 3');
+  await assert.rejects(() => service.getMyBlindboxOrders({}), /An MVC address or an active MetaBot wallet is required/);
+  await assert.rejects(() => service.getBlindbox(999), /blindbox not found/, 'raw market errors; the host tools humanize them');
+});
+
+test('draw a SPACE blind box: the box page is checked, the payment audited, signed and finalized', async () => {
+  const m = blindboxSpaceFixture();
+  const delivered = {
+    orderId: 'bb_space_1', boxId: 8, status: 'delivered', payTxid: 'ab'.repeat(32), deliveryTxid: 'cd'.repeat(32),
+    wonItems: [{ tokenIndex: 3, name: 'UFO 3', imageUrl: 'https://img/3.png' }],
+  };
+  const state = {
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    blindboxes: [spaceBox(m)],
+    blindbox: { platform: m.platform, prepare: () => m.draft(), finalize: [delivered] },
+  };
+  const { service, calls } = makeService(state, { seller: m.buyer, fx: m.fx, listing: undefined });
+
+  const receipt = await service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1, maxTotal: '0.01' });
+
+  assert.deepEqual(calls.prepare[0], ['draw', { boxId: 8, buyerAddress: m.buyer, drawCount: 1 }]);
+  assert.equal(calls.sign.length, 1);
+  assert.equal(calls.sign[0].address, m.buyer);
+  assert.equal(calls.sign[0].signRequests[0].sigtype, 65, 'the vault request reaches the signer with a sigtype');
+  assert.deepEqual(calls.finalize[0], {
+    orderId: 'bb_space_1', buyerAddress: m.buyer, draftId: 'draft-bb-space',
+    signatures: [{ txIndex: 0, inputIndex: 0, sigHex: '00', pubKeyHex: PUBLIC_KEY }],
+  });
+  assert.equal(receipt.action, 'draw');
+  assert.equal(receipt.status, 'delivered');
+  assert.equal(receipt.boxTitle, 'ShaBI UFO');
+  assert.equal(receipt.total, '0.01');
+  assert.equal(receipt.fee, '0.0005');
+  assert.equal(receipt.currency.symbol, 'SPACE');
+  assert.equal(receipt.orderId, 'bb_space_1');
+  assert.deepEqual(receipt.txids, ['ab'.repeat(32), 'cd'.repeat(32)]);
+  assert.deepEqual(receipt.wonItems, [{ tokenIndex: 3, name: 'UFO 3', imageUrl: 'https://img/3.png' }]);
+  assert.equal(calls.cancel.length, 0);
+
+  // Refused from the box page alone: no draft is ever requested.
+  const before = calls.prepare.length;
+  await assert.rejects(() => service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 3 }), /takes 1, 5, or 10 draws at a time/);
+  await assert.rejects(() => service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1, maxTotal: '0.009' }), /costs 0\.01 SPACE, above the approved 0\.009 SPACE/);
+  const closed = makeService({
+    ...state,
+    blindboxes: [
+      spaceBox(m, { id: 21, status: 'paused', salePhase: 'paused' }),
+      spaceBox(m, { id: 22, allowMultiDraw: 0 }),
+      spaceBox(m, { id: 23, availableCount: 2 }),
+      spaceBox(m, { id: 24, maxPerWallet: 1 }),
+    ],
+  }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  await assert.rejects(() => closed.service.drawBlindbox({ metabotId: 7, boxId: 21, drawCount: 1 }), /"ShaBI UFO" is not open for draws right now \(paused\)/);
+  await assert.rejects(() => closed.service.drawBlindbox({ metabotId: 7, boxId: 22, drawCount: 5 }), /sells one draw at a time/);
+  await assert.rejects(() => closed.service.drawBlindbox({ metabotId: 7, boxId: 23, drawCount: 5 }), /has only 2 draws left/);
+  await assert.rejects(() => closed.service.drawBlindbox({ metabotId: 7, boxId: 24, drawCount: 5 }), /allows at most 1 draws per wallet/);
+  await assert.rejects(() => closed.service.drawBlindbox({ metabotId: 7, boxId: 99, drawCount: 1 }), /blindbox not found/);
+  assert.equal(closed.calls.prepare.length, 0);
+  assert.equal(calls.prepare.length, before);
+
+  // A payment that pays someone else is refused before signing and the reserved draws go back.
+  const strangerPaid = withOutputScript(m.pay, 0, p2pkh(fxAddress('stranger')));
+  const tampered = makeService({
+    ...state,
+    blindbox: {
+      platform: m.platform,
+      prepare: () => ({ ...m.draft(), signRequests: m.draft().signRequests.map((r) => ({ ...r, txHex: unsigned(strangerPaid) })) }),
+      finalize: [delivered],
+    },
+  }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  await assert.rejects(() => tampered.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /refused to sign: blind box draw payment: must pay the creator exactly 950000 sats once/);
+  assert.equal(tampered.calls.sign.length, 0, 'nothing signed');
+  assert.equal(tampered.calls.finalize.length, 0);
+  assert.deepEqual(tampered.calls.cancel, [{ orderId: 'bb_space_1', buyerAddress: m.buyer }], 'the reservation is released');
+
+  // A draft that asks for more than the box page advertises is refused the same way.
+  const inflated = makeService({
+    ...state,
+    blindbox: { platform: m.platform, prepare: () => m.draft(5), finalize: [delivered] },
+  }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  await assert.rejects(() => inflated.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /does not match the "ShaBI UFO" page \(0\.05 SPACE\)/);
+  assert.equal(inflated.calls.sign.length, 0);
+  assert.equal(inflated.calls.cancel.length, 1);
+
+  // A fee the market cannot name a recipient for.
+  const noFeeAddress = makeService({ ...state, blindbox: { platform: '', prepare: () => m.draft(), finalize: [delivered] } }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  await assert.rejects(() => noFeeAddress.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /does not match the "ShaBI UFO" page/);
+  assert.equal(noFeeAddress.calls.sign.length, 0);
+
+  // Delivery can lag the payment.
+  const pending = makeService({
+    ...state,
+    blindbox: { platform: m.platform, prepare: () => m.draft(), finalize: [{ orderId: 'bb_space_1', boxId: 8, status: 'delivery_pending', payTxid: 'ab'.repeat(32) }] },
+  }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  const later = await pending.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 });
+  assert.equal(later.status, 'delivery_pending');
+  assert.match(later.note, /check nft_blindbox_orders in a minute/);
+  assert.deepEqual(later.txids, ['ab'.repeat(32)]);
+});
+
+test('draw an FT blind box: two rounds — the transfer check created by the prep is carried into the transfer', async () => {
+  const m = await blindboxFtFixture();
+  const box = {
+    id: 9, title: 'MFT Box', collectionName: 'ft-box', payoutAddress: m.creator,
+    currencyKey: m.currency.key, currencySymbol: 'MFT', currencyKind: 'ft', currencyDecimals: 8,
+    ftCodeHash: m.currency.codeHash, ftTokenId: m.currency.tokenId, unitPrice: m.total.toString(), saleFeeBps: 500,
+    allowMultiDraw: 1, status: 'active', salePhase: 'live', availableCount: 5,
+  };
+  const state = {
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    currencies: [m.currency],
+    blindboxes: [box],
+    blindbox: { platform: m.platform, prepare: () => m.draft(), finalize: [m.awaitingTransfer(), { orderId: 'bb_ft_1', boxId: 9, status: 'delivered', payTxid: 'ab'.repeat(32), wonItems: [] }] },
+  };
+  const { service, calls } = makeService(state, { seller: m.buyer, fx: m.fx, listing: m.listing });
+
+  const receipt = await service.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1 });
+
+  assert.equal(calls.sign.length, 2, 'prep, then the transfer');
+  assert.deepEqual(calls.sign.map((params) => params.signRequests.map((r) => r.kind).join(',')), ['p2pkh', 'token_transfer,token_transfer,p2pkh']);
+  assert.equal(calls.finalize.length, 2);
+  assert.ok(calls.finalize.every((payload) => payload.orderId === 'bb_ft_1' && payload.buyerAddress === m.buyer));
+  assert.equal(receipt.status, 'delivered');
+  assert.equal(receipt.currency.symbol, 'MFT');
+  assert.equal(receipt.total, '0.0001');
+  assert.equal(receipt.fee, '0.000005');
+  assert.equal(calls.cancel.length, 0);
+
+  // Without the prep round there is no transfer check to check against.
+  const orphan = makeService({
+    ...state,
+    blindbox: { platform: m.platform, prepare: () => ({ ...m.draft(), signRequests: m.awaitingTransfer().signRequests }), finalize: [] },
+  }, { seller: m.buyer, fx: m.fx, listing: m.listing });
+  await assert.rejects(() => orphan.service.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1 }), /refused to sign: blind box draw payment: the FT transfer round arrived without the transfer check its prep created/);
+  assert.equal(orphan.calls.sign.length, 0);
+  assert.equal(orphan.calls.cancel.length, 1);
+});
+
+test('a draw that fails after signing names its order; a draw that never completes is bounded', async () => {
+  const m = blindboxSpaceFixture();
+  const state = {
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    blindboxes: [spaceBox(m)],
+  };
+  const failed = makeService({ ...state, blindbox: { platform: m.platform, prepare: () => m.draft(), finalize: [new Error('payment rejected')] } }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  await assert.rejects(
+    () => failed.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }),
+    (err) => err instanceof MvcNftMarketTradeFailure
+      && /payment rejected \(draw order bb_space_1: check nft_blindbox_orders before retrying\)/.test(err.message)
+      && err.result.orderId === 'bb_space_1',
+  );
+  assert.equal(failed.calls.sign.length, 1, 'the payment was signed before the market failed');
+  assert.equal(failed.calls.cancel.length, 0, 'a signed payment is not cancelled behind the owner\'s back');
+
+  const stuck = makeService({
+    ...state,
+    blindbox: {
+      platform: m.platform, prepare: () => m.draft(),
+      finalize: Array.from({ length: 10 }, () => ({ orderId: 'bb_space_1', boxId: 8, status: 'awaiting_signature', draftId: 'draft-bb-space', signRequests: m.draft().signRequests })),
+    },
+  }, { seller: m.buyer, fx: m.fx, listing: undefined });
+  await assert.rejects(() => stuck.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /needed more than 4 signing rounds \(draw order bb_space_1\)/);
+  assert.equal(stuck.calls.sign.length, 4);
 });

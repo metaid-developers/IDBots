@@ -17,6 +17,8 @@ import { NFT_V3_CODE_HASH } from './harness/mvcNftMarketV2Fixture.mjs';
 import {
   DUST,
   MAX_FEE,
+  blindboxFtFixture,
+  blindboxSpaceFixture,
   buyFixture,
   cancelFixture,
   fxAddress,
@@ -31,12 +33,14 @@ import {
   p2pkhHex,
   p2pkhRequests,
   refundFixture,
+  transferCheckScript,
   unsigned,
+  vaultRequests,
   withOutputScript,
 } from './harness/mvcNftMarketDraftFixtures.mjs';
 
 const require = createRequire(import.meta.url);
-const { auditNftMarketSignRequests, DEFAULT_NFT_MARKET_MAX_MINER_FEE_SATS } = require('../dist-electron/main/services/mvcNftMarketDraftAudit.js');
+const { auditBlindboxDrawSignRequests, auditNftMarketSignRequests, DEFAULT_NFT_MARKET_MAX_MINER_FEE_SATS } = require('../dist-electron/main/services/mvcNftMarketDraftAudit.js');
 
 const script = (buf) => new mvc.Script(buf);
 const edit = (tx, mutate) => {
@@ -342,4 +346,125 @@ test('the audit fails closed on malformed input', () => {
   );
   assert.equal(DEFAULT_NFT_MARKET_MAX_MINER_FEE_SATS, 2_000_000n);
   assert.equal(DUST, 546);
+});
+
+// ---------------------------------------------------------------------------
+// blind box draws
+// ---------------------------------------------------------------------------
+
+const withAmount = (tx, outputIndex, satoshis) => edit(tx, (copy) => {
+  copy.outputs[outputIndex].satoshis = satoshis;
+});
+const requestsOf = (tx, source) => source.map((r) => ({ ...r, txHex: unsigned(tx) }));
+
+test('blind box SPACE draw: the creator and the platform are paid exactly once and everything else is own change', () => {
+  const m = blindboxSpaceFixture();
+  const exp = {
+    walletAddress: m.buyer, maxMinerFeeSats: MAX_FEE, currencyKind: 'space',
+    creatorAddress: m.creator, creatorAmount: m.creatorAmount, feeAddress: m.platform, feeAmount: m.feeAmount,
+  };
+  assert.deepEqual(auditBlindboxDrawSignRequests(m.draft().signRequests, exp), { transactions: 1, signedInputs: 1 });
+
+  // One sat over the approved split is refused.
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(requestsOf(withAmount(m.pay, 0, Number(m.creatorAmount) + 1), m.draft().signRequests), exp),
+    /must pay the creator exactly 950000 sats once \(found 950001 at output 0\)/,
+  );
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(requestsOf(withOutputScript(m.pay, 1, p2pkh(fxAddress('stranger'))), m.draft().signRequests), exp),
+    /must pay the platform exactly 50000 sats once/,
+  );
+  const strangerPaid = edit(m.pay, (c) => {
+    c.to(fxAddress('stranger'), 1000);
+  });
+  assert.throws(() => auditBlindboxDrawSignRequests(requestsOf(strangerPaid, m.draft().signRequests), exp), /pays output 3 to someone other than the wallet/);
+
+  // The miner fee stays under the ceiling.
+  const tighter = { ...exp, maxMinerFeeSats: 500_000n };
+  auditBlindboxDrawSignRequests(m.draft().signRequests, tighter);
+  // Dropping the change output turns the whole remainder into the miner fee.
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(requestsOf(edit(m.pay, (c) => c.outputs.pop()), m.draft().signRequests), tighter),
+    /burns up to 2000000 sats as miner fee, above the 500000 ceiling/,
+  );
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(requestsOf(withAmount(m.pay, 2, 1_399_000), m.draft().signRequests), tighter),
+    /burns up to 601000 sats as miner fee, above the 500000 ceiling/,
+  );
+
+  // A fee nobody approved, a fee with no address, a platform other than the market's.
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests, { ...exp, feeAmount: 0n, feeAddress: null }), /pays output 1 to someone other than the wallet/);
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests, { ...exp, feeAddress: null }), /carries a platform fee but its address is unknown/);
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests, { ...exp, feeAddress: fxAddress('another-platform') }), /must pay the platform exactly 50000 sats once/);
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests, { ...exp, creatorAmount: 0n }), /must pay the creator$/);
+
+  // Only the wallet's own inputs, always SIGHASH_ALL.
+  // A P2PKH utxo offered as an FT input is refused by the ownership check before the shape check.
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests.map((r) => ({ ...r, kind: 'token_transfer' })), exp), /input 0 is not an FT held by the wallet/);
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests.map((r) => ({ ...r, address: fxAddress('stranger') })), exp), /asked to sign input 0 for another address/);
+  assert.throws(() => auditBlindboxDrawSignRequests(m.draft().signRequests.map((r) => ({ ...r, sighashType: 1 })), exp), /sighash type other than SIGHASH_ALL/);
+
+  assert.throws(() => auditBlindboxDrawSignRequests([], exp), /the draw draft carries no sign requests/);
+  assert.throws(() => auditBlindboxDrawSignRequests([...m.draft().signRequests, { ...m.draft().signRequests[0], txIndex: 1 }], exp), /round carries 2 transactions; expected 1/);
+});
+
+test('blind box FT draw: round 1 pins the approved split in the transfer check, round 2 pays exactly that split', async () => {
+  const m = await blindboxFtFixture();
+  const exp = {
+    walletAddress: m.buyer, maxMinerFeeSats: MAX_FEE, currencyKind: 'ft',
+    token: { codeHash: m.currency.codeHash, tokenId: m.currency.tokenId },
+    creatorAddress: m.creator, creatorAmount: m.creatorAmount, feeAddress: m.platform, feeAmount: m.feeAmount,
+  };
+  const round1 = auditBlindboxDrawSignRequests(m.draft().signRequests, exp);
+  assert.deepEqual(round1.checkOutpoint, { txid: m.prep.id, vout: 0 }, 'the prep hands the transfer round the outpoint of its check');
+  assert.equal(round1.signedInputs, 1);
+  const carried = { ...exp, knownCheckOutpoint: round1.checkOutpoint };
+  const transfer = m.awaitingTransfer().signRequests;
+  assert.deepEqual(auditBlindboxDrawSignRequests(transfer, carried), { transactions: 1, signedInputs: 3 });
+  assert.throws(() => auditBlindboxDrawSignRequests(transfer, exp), /FT transfer round arrived without the transfer check its prep created/);
+
+  // Round 1: a check that moves the split, names another token, or pays a third party.
+  const check = (fields) => new mvc.Script(transferCheckScript({
+    amounts: [m.creatorAmount, m.feeAmount, m.ftChange],
+    receivers: [m.creator, m.platform, m.buyer],
+    tokenCodeHash: m.currency.codeHash,
+    tokenId: m.currency.tokenId,
+    ...fields,
+  }));
+  const crooked = withOutputScript(m.prep, 0, check({ amounts: [m.creatorAmount - 1n, m.feeAmount + 1n, m.ftChange] }));
+  assert.throws(() => auditBlindboxDrawSignRequests(vaultRequests(crooked, m.buyerUtxos, m.buyer), exp), /transfer check pays output 0 to someone other than the approved creator \/ platform split/);
+  const otherToken = withOutputScript(m.prep, 0, check({ tokenId: '11'.repeat(20) }));
+  assert.throws(() => auditBlindboxDrawSignRequests(vaultRequests(otherToken, m.buyerUtxos, m.buyer), exp), /transfer check is for another FT/);
+  const thirdParty = withOutputScript(m.prep, 0, check({ receivers: [m.creator, m.platform, fxAddress('stranger')] }));
+  assert.throws(() => auditBlindboxDrawSignRequests(vaultRequests(thirdParty, m.buyerUtxos, m.buyer), exp), /transfer check pays a third party that is not the wallet/);
+  assert.throws(() => auditBlindboxDrawSignRequests(vaultRequests(withAmount(m.prep, 0, 1000), m.buyerUtxos, m.buyer), exp), /FT prep must create exactly one 546-sat transfer check/);
+  assert.throws(() => auditBlindboxDrawSignRequests(vaultRequests(withOutputScript(m.prep, 1, p2pkh(fxAddress('stranger'))), m.buyerUtxos, m.buyer), exp), /pays output 1 to someone other than the wallet/);
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(vaultRequests(withOutputScript(m.prep, 0, new mvc.Script(m.tokenInA)), m.buyerUtxos, m.buyer), exp),
+    /FT prep must create exactly one 546-sat transfer check/,
+  );
+
+  // Round 2: FT to anyone else, a leaky change, a doubled creator, another contract.
+  const skimmed = withOutputScript(m.pay, 2, new mvc.Script(m.tokenScript(hash160Of(fxAddress('stranger')), m.ftChange)));
+  assert.throws(() => auditBlindboxDrawSignRequests(requestsOf(skimmed, transfer), carried), /pays FT to someone other than the creator, the platform and the wallet/);
+  const leaky = withOutputScript(m.pay, 2, new mvc.Script(m.tokenScript(hash160Of(m.buyer), m.ftChange - 100n)));
+  assert.throws(() => auditBlindboxDrawSignRequests(requestsOf(leaky, transfer), carried), /signs 13000 units in but pays 12900 out/);
+  const doubled = withOutputScript(m.pay, 0, new mvc.Script(m.tokenScript(hash160Of(m.creator), m.creatorAmount * 2n)));
+  assert.throws(() => auditBlindboxDrawSignRequests(requestsOf(doubled, transfer), carried), /must pay the creator exactly 9500 units once/);
+  const noFee = edit(m.pay, (c) => {
+    c.outputs.splice(1, 1);
+  });
+  assert.throws(() => auditBlindboxDrawSignRequests(requestsOf(noFee, transfer), carried), /must pay the creator and the platform once/);
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(transfer, { ...carried, knownCheckOutpoint: { txid: 'ff'.repeat(32), vout: 0 } }),
+    /does not spend the transfer check its prep created/,
+  );
+  assert.throws(
+    () => auditBlindboxDrawSignRequests([...transfer, { ...transfer[2], inputIndex: 2, scriptHex: hex(m.check), kind: 'token_transfer' }], carried),
+    /refused to sign: .*input 2 is not an FT held by the wallet/,
+  );
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(transfer.map((r, index) => (index === 0 ? { ...r, scriptHex: hex(m.tokenScript(hash160Of(fxAddress('stranger')), 6000n)) } : r)), carried),
+    /refused to sign: .*input 0 is not an FT held by the wallet/,
+  );
 });

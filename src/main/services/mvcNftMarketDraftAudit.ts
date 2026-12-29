@@ -36,6 +36,7 @@ import type {
   NftMarketAction,
   NftMarketListingKind,
   NftMarketSignRequestItem,
+  NftBlindboxSignRequest,
 } from './mvcNftMarketClient';
 
 // The SDK's token proto module is the one every other FT reader in the host uses.
@@ -723,5 +724,249 @@ export function auditNftMarketSignRequests(
   }
 
   if (exp.action === 'list' && ctx.listingContractHash) report.listingContractHash = ctx.listingContractHash;
+  return report;
+}
+
+// ---------------------------------------------------------------------------
+// Blind box draws (metaid.market/nft blind boxes)
+// ---------------------------------------------------------------------------
+
+/** What a blind box draw is allowed to cost the wallet, as read from the box page and the market's fee config. */
+export interface BlindboxDrawAuditExpectation {
+  walletAddress: string;
+  maxMinerFeeSats: bigint;
+  currencyKind: 'space' | 'ft';
+  /** The FT v3 the box is priced in (FT payments only). */
+  token?: { codeHash: string; tokenId: string };
+  creatorAddress: string;
+  creatorAmount: bigint;
+  /** Platform fee address; null when the draw carries no fee. */
+  feeAddress: string | null;
+  feeAmount: bigint;
+  /** Second round of an FT payment: the transfer check the first round created. */
+  knownCheckOutpoint?: { txid: string; vout: number };
+}
+
+export interface BlindboxDrawAuditReport {
+  transactions: number;
+  signedInputs: number;
+  /** First round of an FT payment: the transfer-check outpoint it creates. */
+  checkOutpoint?: { txid: string; vout: number };
+}
+
+interface TransferCheckData {
+  receivers: Array<{ hash160: Buffer; amount: bigint }>;
+  tokenCodeHash: string;
+  tokenId: string;
+}
+
+const BLINDBOX_LABEL = 'blind box draw payment';
+/** `data_len(4) ‖ version(1)` that follows every mcp02 data part. */
+const TRANSFER_CHECK_TRAILER = 5;
+
+/**
+ * The recipients, amounts and token a TokenTransferCheck locking script
+ * pins, or null when the script is not one. Its data part is
+ * `OP_RETURN OP_PUSHDATA1 <len>` ‖ nSenders(4) ‖ amounts(8 × n) ‖
+ * hash160s(20 × n) ‖ nReceivers(4) ‖ codeHash(20) ‖ tokenID(20) ‖ trailer(5).
+ */
+function parseTransferCheck(script: Buffer): TransferCheckData | null {
+  for (let start = script.length - TRANSFER_CHECK_TRAILER - 53; start >= 0; start -= 1) {
+    if (script[start] !== 0x6a || script[start + 1] !== 0x4c) continue;
+    const len = script[start + 2];
+    if (start + 3 + len !== script.length) continue;
+    const data = script.subarray(start + 3);
+    const n = (len - 4 - 4 - 40 - TRANSFER_CHECK_TRAILER) / 28;
+    if (!Number.isInteger(n) || n < 1 || n > 100) return null;
+    const nSenders = data.readUInt32LE(0);
+    const nReceivers = data.readUInt32LE(4 + n * 28);
+    if (nReceivers !== n || nSenders < 1 || nSenders > 20) return null;
+    const receivers: TransferCheckData['receivers'] = [];
+    for (let r = 0; r < n; r += 1) {
+      receivers.push({
+        amount: data.readBigUInt64LE(4 + r * 8),
+        hash160: Buffer.from(data.subarray(4 + n * 8 + r * 20, 4 + n * 8 + r * 20 + 20)),
+      });
+    }
+    return {
+      receivers,
+      tokenCodeHash: hex(data.subarray(len - 45, len - 25)),
+      tokenId: hex(data.subarray(len - 25, len - 5)),
+    };
+  }
+  return null;
+}
+
+function toNftMarketSignRequest(request: NftBlindboxSignRequest): NftMarketSignRequestItem {
+  return {
+    txIndex: Number(request?.txIndex ?? 0),
+    inputIndex: Number(request?.inputIndex),
+    txHex: String(request?.txHex || ''),
+    scriptHex: String(request?.scriptHex || ''),
+    satoshis: Number(request?.satoshis ?? 0),
+    sigtype: request?.sighashType,
+    address: request?.address,
+    kind: request?.kind,
+    message: request?.description,
+  };
+}
+
+/**
+ * Audit one signing round of a blind box draw. A draw is a payment: the
+ * buyer signs a transaction that pays the creator and the market's fee, and
+ * the market delivers the NFTs afterwards.
+ *
+ *   - SPACE: one transaction — creator and platform paid exactly once, the
+ *     rest is the wallet's own change.
+ *   - FT: round 1 creates a 546-sat TokenTransferCheck whose pinned
+ *     recipients / amounts / token must be the approved split; round 2 spends
+ *     that check and the wallet's own FT, pays the same split, and returns
+ *     the FT change to the wallet (what is signed in must equal what is paid
+ *     out plus that change).
+ *
+ * Only the wallet's own inputs are ever signed, always SIGHASH_ALL.
+ */
+export function auditBlindboxDrawSignRequests(
+  signRequests: NftBlindboxSignRequest[],
+  exp: BlindboxDrawAuditExpectation,
+): BlindboxDrawAuditReport {
+  const walletAddress = String(exp.walletAddress || '').trim();
+  if (!walletAddress) fail('wallet address is missing');
+  if (!Array.isArray(signRequests) || signRequests.length === 0) fail('the draw draft carries no sign requests');
+  const items = groupTransactions(signRequests.map(toNftMarketSignRequest));
+  if (items.length !== 1) fail(`a ${BLINDBOX_LABEL} round carries ${items.length} transactions; expected 1`);
+  const item = items[0];
+  const ctx: AuditContext = { walletHash160: hash160FromAddress(walletAddress), listingContractHash: null };
+  const bound = { walletAddress, maxMinerFeeSats: exp.maxMinerFeeSats } as NftDraftAuditExpectation;
+  const { signed, tokenIn } = auditSignedInputs(item, ctx, bound);
+  const outputs = classifyOutputs(item.tx);
+  const report: BlindboxDrawAuditReport = { transactions: 1, signedInputs: item.requests.length };
+  const creatorHash = hash160FromAddress(exp.creatorAddress);
+  const hasFee = exp.feeAmount > 0n;
+  if (exp.creatorAmount <= 0n) fail(`${BLINDBOX_LABEL}: must pay the creator`);
+  if (hasFee && !exp.feeAddress) fail(`${BLINDBOX_LABEL}: carries a platform fee but its address is unknown`);
+  const feeHash = hasFee && exp.feeAddress ? hash160FromAddress(exp.feeAddress) : null;
+  const isP2pkhOnly = item.requests.every((r) => String(r.kind || 'p2pkh') === 'p2pkh');
+
+  if (exp.currencyKind === 'space') {
+    if (!isP2pkhOnly) fail(`${BLINDBOX_LABEL}: a SPACE draw payment only signs the wallet's own utxos`);
+    const paid = new Set<number>();
+    const payOnce = (who: string, hash: Buffer, amount: bigint): void => {
+      const hits = outputs.filter((o) => isClass(o, 'p2pkh') && sameBytes(o.cls.hash160, hash));
+      if (hits.length !== 1 || hits[0].satoshis !== amount) {
+        fail(
+          `${BLINDBOX_LABEL}: must pay the ${who} exactly ${amount} sats once`
+          + `${hits.length ? ` (found ${hits.map((h) => `${h.satoshis} at output ${h.index}`).join(', ')})` : ''}`,
+        );
+      }
+      paid.add(hits[0].index);
+    };
+    payOnce('creator', creatorHash, exp.creatorAmount);
+    if (feeHash) payOnce('platform', feeHash, exp.feeAmount);
+    const change = sumOwnChange(outputs, ctx, BLINDBOX_LABEL, (o) => paid.has(o.index));
+    // What leaves for the creator and the platform is the price, not a fee.
+    assertMinerFee(BLINDBOX_LABEL, signed, change + exp.creatorAmount + exp.feeAmount, bound, 0n);
+    return report;
+  }
+
+  // ---- FT payment ----
+  if (!exp.token) fail(`${BLINDBOX_LABEL}: the payment currency is unknown`);
+  for (const input of tokenIn) {
+    if (input.codeHash !== exp.token.codeHash || input.tokenId !== exp.token.tokenId) {
+      fail(`${BLINDBOX_LABEL}: signs an FT other than the box currency`);
+    }
+  }
+  const tokens = allOf(outputs, 'token');
+  const others = outputs.filter((o) => !isClass(o, 'p2pkh') && !isClass(o, 'token') && !isClass(o, 'op_return'));
+
+  if (tokenIn.length === 0) {
+    // Round 1: creates the transfer check at dust; everything else is own change.
+    if (!isP2pkhOnly) fail(`${BLINDBOX_LABEL}: the FT prep only signs the wallet's own utxos`);
+    const checks = outputs.filter((o) => parseTransferCheck(item.tx.outputs[o.index].script.toBuffer()));
+    if (checks.length !== 1 || checks[0].satoshis !== DUST) {
+      fail(`${BLINDBOX_LABEL}: the FT prep must create exactly one ${DUST}-sat transfer check`);
+    }
+    if (tokens.length > 0) fail(`${BLINDBOX_LABEL}: the FT prep must not move FT`);
+    const stray = others.filter((o) => o.index !== checks[0].index);
+    if (stray.length > 0) {
+      fail(`${BLINDBOX_LABEL}: the FT prep carries output ${stray[0].index}, which is neither the transfer check nor the wallet's change`);
+    }
+    const check = parseTransferCheck(item.tx.outputs[checks[0].index].script.toBuffer()) as TransferCheckData;
+    const expected = [
+      { hash160: creatorHash, amount: exp.creatorAmount },
+      ...(feeHash ? [{ hash160: feeHash, amount: exp.feeAmount }] : []),
+    ];
+    if (check.receivers.length < expected.length) {
+      fail(`${BLINDBOX_LABEL}: the transfer check has ${check.receivers.length} recipients, expected at least ${expected.length}`);
+    }
+    check.receivers.forEach((receiver, index) => {
+      const want = expected[index];
+      if (want) {
+        if (!sameBytes(receiver.hash160, want.hash160) || receiver.amount !== want.amount) {
+          fail(`${BLINDBOX_LABEL}: the transfer check pays output ${index} to someone other than the approved creator / platform split`);
+        }
+      } else if (!sameBytes(receiver.hash160, ctx.walletHash160)) {
+        fail(`${BLINDBOX_LABEL}: the transfer check pays a third party that is not the wallet`);
+      }
+    });
+    if (check.tokenCodeHash !== exp.token.codeHash || check.tokenId !== exp.token.tokenId) {
+      fail(`${BLINDBOX_LABEL}: the transfer check is for another FT`);
+    }
+    const change = sumOwnChange(outputs, ctx, BLINDBOX_LABEL, (o) => o.index === checks[0].index);
+    assertMinerFee(BLINDBOX_LABEL, signed, change, bound, DUST);
+    return { ...report, checkOutpoint: { txid: String(item.tx.id).toLowerCase(), vout: checks[0].index } };
+  }
+
+  // Round 2: the FT split transfer itself.
+  if (!exp.knownCheckOutpoint) fail(`${BLINDBOX_LABEL}: the FT transfer round arrived without the transfer check its prep created`);
+  const checkOutpoint = `${exp.knownCheckOutpoint.txid.toLowerCase()}:${exp.knownCheckOutpoint.vout}`;
+  let checkInput = -1;
+  for (let index = 0; index < item.tx.inputs.length; index += 1) {
+    if (outpointOfInput(item.tx, index) === checkOutpoint) {
+      checkInput = index;
+      break;
+    }
+  }
+  if (checkInput < 0) fail(`${BLINDBOX_LABEL}: the FT transfer does not spend the transfer check its prep created`);
+  if (item.requests.some((r) => Number(r.inputIndex) === checkInput)) {
+    fail(`${BLINDBOX_LABEL}: asked to sign the transfer check itself`);
+  }
+  if (others.length > 0) {
+    fail(`${BLINDBOX_LABEL}: the FT transfer carries output ${others[0].index}, which is neither an FT payment nor the wallet's change`);
+  }
+  const paidTo = new Set<string>();
+  let ftChange = 0n;
+  for (const out of tokens) {
+    if (out.cls.codeHash !== exp.token.codeHash || out.cls.tokenId !== exp.token.tokenId) {
+      fail(`${BLINDBOX_LABEL}: the FT transfer pays out another FT`);
+    }
+    if (sameBytes(out.cls.owner, creatorHash)) {
+      if (paidTo.has('creator') || out.cls.amount !== exp.creatorAmount) {
+        fail(`${BLINDBOX_LABEL}: must pay the creator exactly ${exp.creatorAmount} units once`);
+      }
+      paidTo.add('creator');
+    } else if (feeHash && sameBytes(out.cls.owner, feeHash)) {
+      if (paidTo.has('platform') || out.cls.amount !== exp.feeAmount) {
+        fail(`${BLINDBOX_LABEL}: must pay the platform exactly ${exp.feeAmount} units once`);
+      }
+      paidTo.add('platform');
+    } else if (sameBytes(out.cls.owner, ctx.walletHash160)) {
+      ftChange += out.cls.amount;
+    } else {
+      fail(`${BLINDBOX_LABEL}: the FT transfer pays FT to someone other than the creator, the platform and the wallet`);
+    }
+  }
+  if (!paidTo.has('creator') || (feeHash && !paidTo.has('platform'))) {
+    fail(`${BLINDBOX_LABEL}: the FT transfer must pay the creator${feeHash ? ' and the platform' : ''} once`);
+  }
+  const signedIn = tokenIn.reduce((sum, input) => sum + input.amount, 0n);
+  const paidOut = exp.creatorAmount + exp.feeAmount + ftChange;
+  if (signedIn !== paidOut) fail(`${BLINDBOX_LABEL}: the FT transfer signs ${signedIn} units in but pays ${paidOut} out`);
+  const spaceChange = sumOwnChange(outputs, ctx, BLINDBOX_LABEL, (o) => o.cls.kind !== 'p2pkh');
+  const carried = DUST + item.requests
+    .filter((r) => r.kind === 'token_transfer')
+    .reduce((sum, r) => sum + BigInt(Math.floor(Number(r.satoshis))), 0n);
+  const dustOut = tokens.reduce((sum, out) => sum + out.satoshis, 0n);
+  assertMinerFee(BLINDBOX_LABEL, signed + carried, spaceChange + dustOut, bound, 0n);
   return report;
 }
