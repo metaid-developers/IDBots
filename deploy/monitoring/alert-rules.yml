@@ -68,6 +68,13 @@ groups:
         annotations:
           summary: "a tenant is in failed state (control plane)"
 
+      - alert: TenantFirstBootFailure
+        expr: sum(increase(cp_tenant_first_boot_failures_total[15m])) > 0
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "new tenant hit a first-boot failure in the last 15m (even if it self-recovered); inspect control-plane audit_log action=tenant.first_boot.failed"
+
       - alert: TenantOOMKilled
         expr: increase(container_oom_events_total{name=~"idb-t_.*"}[15m]) > 0
         for: 0m

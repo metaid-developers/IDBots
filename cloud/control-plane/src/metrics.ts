@@ -80,6 +80,16 @@ export class MetricsRegistry {
     this.observe('cp_provisioning_duration_seconds', {}, seconds);
   }
 
+  /**
+   * Monotonic counter for first-boot signup failures (app_version IS NULL when
+   * entering `failed`). Unlike the `cp_tenants_by_status{status="failed"}`
+   * gauge, this stays elevated even when the tenant self-recovers seconds later
+   * so transient onboarding regressions never go unnoticed.
+   */
+  firstBootFailure(step: string): void {
+    this.inc('cp_tenant_first_boot_failures_total', { step });
+  }
+
   upgradeDuration(seconds: number, result: 'upgraded' | 'rolled-back'): void {
     this.observe('cp_upgrade_duration_seconds', { result }, seconds);
   }

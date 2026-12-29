@@ -37,6 +37,35 @@ import {
  * recovery runs unconditionally at startup (reconcileAtStartup).
  */
 
+const KNOWN_FIRST_BOOT_STEPS = new Set([
+  'identity',
+  'llmProvider',
+  'twinMetabot',
+  'workspace',
+  'trafficAccount',
+  'redeemCode',
+  'listener',
+]);
+
+/**
+ * Bucket a first-boot failure message into a low-cardinality Prometheus label
+ * (`identity`, `llmProvider`, `twinMetabot`, `workspace`, `timeout`, `exit`,
+ * `provision`, or `other`).
+ */
+export function classifyFirstBootFailureStep(error: string | null | undefined): string {
+  if (!error) return 'other';
+  const stepMatch = /^([a-zA-Z]+):/.exec(error.trim());
+  if (stepMatch && KNOWN_FIRST_BOOT_STEPS.has(stepMatch[1])) {
+    return stepMatch[1];
+  }
+  if (/^container exited/i.test(error)) return 'exit';
+  if (/^timed out/i.test(error)) return 'timeout';
+  if (/^(container create\/start|existing container adopt\/start|volume create|container spec build|provisioning) failed:/i.test(error)) {
+    return 'provision';
+  }
+  return 'other';
+}
+
 export interface PollerOptions {
   tickFastMs?: number;
   tickSlowMs?: number;
@@ -296,6 +325,12 @@ export class TenantPoller {
       if (becameServing) {
         this.app.metrics?.provisioningDuration((now - row.created_at) / 1000);
       }
+      const enteredFirstBootFailed =
+        firstBoot &&
+        row.status !== 'failed' &&
+        row.status !== 'ready' &&
+        row.status !== 'degraded' &&
+        persistedTransition.to === 'failed';
       this.app.db
         .prepare(
           `UPDATE tenants
@@ -311,15 +346,36 @@ export class TenantPoller {
           now,
           row.id,
         );
+      if (enteredFirstBootFailed) {
+        const step = classifyFirstBootFailureStep(persistedTransition.lastError);
+        this.app.metrics?.firstBootFailure(step);
+        this.app.db
+          .prepare('INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)')
+          .run(
+            now,
+            'system',
+            'tenant.first_boot.failed',
+            row.id,
+            JSON.stringify({
+              from: row.status,
+              phase: row.phase,
+              step,
+              error: persistedTransition.lastError,
+            }),
+          );
+      }
       console.log(
         JSON.stringify({
-          level: 'info',
+          level: persistedTransition.to === 'failed' ? 'warn' : 'info',
           component: 'poller',
           tenant: row.id,
           msg: 'status transition',
           from: row.status,
           to: persistedTransition.to,
           phase: persistedTransition.phase,
+          ...(persistedTransition.to === 'failed'
+            ? { firstBoot, lastError: persistedTransition.lastError }
+            : {}),
         }),
       );
       if (row.status === 'failed' && persistedTransition.to !== 'failed') {
@@ -335,7 +391,15 @@ export class TenantPoller {
       }
     }
     if (transition.alert) {
-      await sendAlert(this.app.config, `tenant ${row.id}: ${transition.alert}`);
+      const prefix =
+        firstBoot &&
+        row.status !== 'failed' &&
+        row.status !== 'ready' &&
+        row.status !== 'degraded' &&
+        persistedTransition.to === 'failed'
+          ? `tenant ${row.id} [FIRST-BOOT]`
+          : `tenant ${row.id}`;
+      await sendAlert(this.app.config, `${prefix}: ${transition.alert}`);
     }
   }
 }
