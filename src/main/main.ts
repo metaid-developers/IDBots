@@ -481,6 +481,8 @@ import {
   recordFullSyncOutcome,
   listAutoResyncCandidates,
   resyncPendingChainStepsCore,
+  METABOT_SYNC_BUSY,
+  tryBeginMetabotSync,
   requireMetabotLlmIdForCreate,
   normalizeMetabotLlmEffort,
   resumeMetabotSetupCore,
@@ -22922,9 +22924,13 @@ if (!gotTheLock) {
   });
 
   registerIpcHandler('idbots:syncMetaBot', async (_event, metabotId: number) => {
+    let release: (() => void) | undefined;
     try {
       console.log('[MetaBot] idbots:syncMetaBot requested', { metabotId });
       const store = getMetabotStore();
+      if (!store.getMetabotById(metabotId)) return { success: false, error: `MetaBot ${metabotId} not found` };
+      release = tryBeginMetabotSync(store, metabotId);
+      if (!release) return METABOT_SYNC_BUSY;
       const result = await syncMetaBotToChain(store, metabotId);
       // Keep the persisted pending plan in step with what this full resync
       // confirmed (clears it when everything landed) so the partial badge
@@ -22946,6 +22952,8 @@ if (!gotTheLock) {
       const errMsg = error instanceof Error ? error.message : String(error);
       console.error('[MetaBot] idbots:syncMetaBot failed:', errMsg);
       return { success: false, error: errMsg };
+    } finally {
+      release?.();
     }
   });
 
@@ -22983,15 +22991,16 @@ if (!gotTheLock) {
     syncHomepage?: boolean;
     syncOwner?: boolean;
   }) => {
+    let release: (() => void) | undefined;
     try {
       console.log('[MetaBot] idbots:syncMetaBotEditChanges requested', input);
       const store = getMetabotStore();
+      const metabot = store.getMetabotById(input.metabotId);
+      if (!metabot) return { success: false, error: `MetaBot ${input.metabotId} not found` };
+      release = tryBeginMetabotSync(store, input.metabotId);
+      if (!release) return METABOT_SYNC_BUSY;
       let ownerBindingPayload: string | undefined;
       if (input.syncOwner) {
-        const metabot = store.getMetabotById(input.metabotId);
-        if (!metabot) {
-          return { success: false, error: `MetaBot ${input.metabotId} not found` };
-        }
         const bossGlobalMetaId = (metabot.boss_global_metaid ?? '').trim();
         if (bossGlobalMetaId) {
           const signResult = await signOwnerBindingForLocalUser(bossGlobalMetaId, metabot.globalmetaid);
@@ -23019,6 +23028,8 @@ if (!gotTheLock) {
       const errMsg = error instanceof Error ? error.message : String(error);
       console.error('[MetaBot] idbots:syncMetaBotEditChanges failed:', errMsg);
       return { success: false, error: errMsg };
+    } finally {
+      release?.();
     }
   });
 

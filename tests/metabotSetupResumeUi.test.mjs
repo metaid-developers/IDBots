@@ -46,3 +46,9 @@ test('the bot-list card resync button feeds the routed handler', () => {
   assert.match(managerSource, /onSyncToChain=\{\(\) => void handleResyncPartial\(m\)\}/);
   assert.match(cardSource, /onSyncToChain\(\)/);
 });
+
+test('the full-sync UI never replays a busy request once the active sync may have completed', () => {
+  const source = read('src/renderer/components/metabots/MetabotsManager.tsx');
+  const handler = source.slice(source.indexOf('async function performSyncToChain'), source.indexOf('async function performEditSyncRetry'));
+  assert.match(handler, /if \(!result\.success && !\('busy' in result && result\.busy\)\) \{\s+await delay\(SYNC_RETRY_DELAY_MS\)/);
+});
