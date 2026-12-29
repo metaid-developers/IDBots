@@ -13,7 +13,11 @@ import {
   formatNftMarketListingsCardFence,
   formatNftMarketReceiptCardFence,
   formatNftMarketWalletCardFence,
+  formatNftBlindboxDetailCardFence,
+  formatNftBlindboxListCardFence,
   isAnyNftMarketSuiteFenceLanguage,
+  isNftBlindboxDetailCardFenceLanguage,
+  isNftBlindboxListCardFenceLanguage,
   isNftMarketReceiptCardFenceLanguage,
   isNftMarketWalletCardFenceLanguage,
   parseNftMarketActivityCardFence,
@@ -22,6 +26,10 @@ import {
   parseNftMarketListingsCardFence,
   parseNftMarketReceiptCardFence,
   parseNftMarketWalletCardFence,
+  parseNftBlindboxDetailCardFence,
+  parseNftBlindboxListCardFence,
+  type NftBlindboxDetailCardData,
+  type NftBlindboxListCardData,
   type NftMarketActivityCardData,
   type NftMarketCollectionsCardData,
   type NftMarketItemCardData,
@@ -123,7 +131,45 @@ const RECEIPTS: NftMarketReceiptCardData[] = [
   },
   { action: 'cancel', address: ADDRESS, tokenIndex: 4698, kind: 'space', currencySymbol: 'SPACE', price: '1', listingOutpoint: LISTING_OUTPOINT, txids: ['ab'.repeat(32)], verified: true, broadcasted: true },
   { action: 'refund', address: ADDRESS, currencySymbol: 'mBTC', price: '0.000008', txids: ['cd'.repeat(32)], verified: true, broadcasted: true },
+  {
+    action: 'draw', address: ADDRESS, botName: 'Seven', boxId: 8, boxTitle: 'ShaBI UFO', imageUrl: 'https://img.metaid.market/box.png', drawCount: 5,
+    currencySymbol: 'SPACE', price: '1', buyerFee: '0.25', total: '5', drawStatus: 'delivered', orderId: 'bb_8',
+    wonItems: [{ tokenIndex: 3, name: 'UFO 3', imageUrl: 'https://img.metaid.market/3.png' }, { tokenIndex: 4, name: 'UFO 4' }],
+    txids: ['ef'.repeat(32)], verified: true, broadcasted: true,
+  },
 ];
+
+const BLINDBOX_ROW = {
+  id: 8, title: 'ShaBI UFO', subtitle: '测试版', imageUrl: 'https://img.metaid.market/box.png', collectionName: 'shabi-ufo', creatorName: 'shabi',
+  currencySymbol: 'SPACE', unitPrice: '1', saleFeeBps: 500, availableCount: 60, soldCount: 40, totalSupply: 100, multiDraw: true, open: true, salePhase: 'live',
+};
+
+const withoutKey = <T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> => {
+  const copy = { ...value };
+  delete copy[key];
+  return copy;
+};
+
+const BLINDBOX_LIST: NftBlindboxListCardData = {
+  totalBoxes: 2,
+  featuredOnly: true,
+  // A row without a picture carries no imageUrl key at all (the parser drops blank ones).
+  boxes: [BLINDBOX_ROW, { ...withoutKey(BLINDBOX_ROW, 'imageUrl'), id: 9, title: 'Paused Box', open: false, salePhase: 'paused', multiDraw: false }],
+};
+
+const drawButtons = (markup: string): string[] => markup.match(/<button[^>]*>Draw<\/button>/g) ?? [];
+const disabledDrawButtons = (markup: string): string[] => drawButtons(markup).filter((button) => / disabled=""/.test(button));
+
+const BLINDBOX_DETAIL: NftBlindboxDetailCardData = {
+  box: {
+    ...BLINDBOX_ROW, description: 'ShaBi UFO 测试版', creatorAddress: SELLER, maxPerWallet: 10, assetStandard: 'mrc721',
+  },
+  prices: [{ draws: 1, total: '1' }, { draws: 5, total: '5' }, { draws: 10, total: '10' }],
+  activity: [
+    { orderId: 'bb_1', buyerAddress: ADDRESS, drawCount: 1, total: '1', currencySymbol: 'SPACE', status: 'delivered', createdAt: 1_690_000_000_000 },
+    { orderId: 'bb_2', buyerAddress: SELLER, drawCount: 5, total: '5', currencySymbol: 'SPACE', status: 'delivery_pending' },
+  ],
+};
 
 const CARD_KINDS = [
   'nft-market-collections-card',
@@ -132,6 +178,8 @@ const CARD_KINDS = [
   'nft-market-activity-card',
   'nft-market-wallet-card',
   'nft-market-receipt-card',
+  'nft-blindbox-list-card',
+  'nft-blindbox-detail-card',
 ];
 
 const fences = [
@@ -141,6 +189,8 @@ const fences = [
   formatNftMarketActivityCardFence(ACTIVITY),
   formatNftMarketWalletCardFence(WALLET),
   formatNftMarketReceiptCardFence(RECEIPTS[0]),
+  formatNftBlindboxListCardFence(BLINDBOX_LIST),
+  formatNftBlindboxDetailCardFence(BLINDBOX_DETAIL),
 ];
 
 test('the six NFT market card fences parse what they format and reject junk', () => {
@@ -152,6 +202,11 @@ test('the six NFT market card fences parse what they format and reject junk', ()
   for (const receipt of RECEIPTS) {
     assert.deepEqual(parseNftMarketReceiptCardFence(JSON.stringify(receipt)), receipt);
   }
+  assert.deepEqual(parseNftBlindboxListCardFence(JSON.stringify(BLINDBOX_LIST)), BLINDBOX_LIST);
+  assert.deepEqual(parseNftBlindboxDetailCardFence(JSON.stringify(BLINDBOX_DETAIL)), BLINDBOX_DETAIL);
+  assert.equal(parseNftBlindboxListCardFence('{"boxes":"x"}'), null);
+  assert.equal(parseNftBlindboxDetailCardFence('{"box":{"id":8}}'), null, 'a detail card needs the creator address');
+  assert.equal(parseNftMarketReceiptCardFence('{"action":"draw","address":"1abc","wonItems":"x","boxId":"8"}')?.drawCount, undefined);
   for (const fence of fences) {
     assert.equal(fence.startsWith('```'), true);
     assert.equal(fence.endsWith('\n```'), true);
@@ -181,11 +236,14 @@ test('the six NFT market card fences parse what they format and reject junk', ()
   assert.equal(isNftMarketReceiptCardFenceLanguage('nftmarketreceiptcard'), true);
   assert.equal(isNftMarketWalletCardFenceLanguage('nft-market-wallet-card'), true);
   assert.equal(isAnyNftMarketSuiteFenceLanguage('nftmarketitemcard'), true);
+  assert.equal(isNftBlindboxListCardFenceLanguage(' NFT-Blindbox-List-Card '), true);
+  assert.equal(isNftBlindboxDetailCardFenceLanguage('nftblindboxdetailcard'), true);
+  assert.equal(isAnyNftMarketSuiteFenceLanguage('nft-blindbox-list-card'), true);
   assert.equal(isAnyNftMarketSuiteFenceLanguage('nft-listing-card'), false, "the project's own MRC-721 cards are not ours");
   assert.equal(isAnyNftMarketSuiteFenceLanguage('orderbook-pairs-card'), false);
 });
 
-test('splitTokenCardMessageSegments extracts all six cards from one message and handles a streaming prefix', () => {
+test('splitTokenCardMessageSegments extracts all eight cards from one message and handles a streaming prefix', () => {
   const markdown = ['NFT market overview:', ...fences].join('\n\n');
   const segments = splitTokenCardMessageSegments(markdown);
   assert.deepEqual(segments.map((s) => s.kind), ['markdown', ...CARD_KINDS]);
@@ -200,7 +258,7 @@ test('splitTokenCardMessageSegments extracts all six cards from one message and 
   assert.deepEqual(closed.map((s) => s.kind), ['markdown']);
 });
 
-test('TokenSuiteSegmentCard and MarkdownContent SSR-render all six NFT market cards cleanly', () => {
+test('TokenSuiteSegmentCard and MarkdownContent SSR-render all eight NFT market cards cleanly', () => {
   const segments = splitTokenCardMessageSegments(fences.join('\n\n'));
   const html = segments
     .filter((seg) => seg.kind !== 'markdown')
@@ -255,12 +313,28 @@ test('TokenSuiteSegmentCard and MarkdownContent SSR-render all six NFT market ca
   assert.match(html, /Verified/);
   assert.match(html, /On-chain TxID \(2\)/);
 
+  assert.match(html, /data-nft-market-card="blindbox-list"/);
+  assert.match(html, /2 boxes/);
+  assert.match(html, /per draw/);
+  assert.match(html, /60<!-- --> <!-- -->left|left/, 'stock is shown');
+  assert.match(html, /Closed/, 'a paused box is marked closed');
+
+  assert.match(html, /data-nft-market-card="blindbox-detail"/);
+  assert.match(html, /data-nft-market-open="true"/);
+  assert.match(html, /inside the price/);
+  assert.match(html, /5 draws/);
+  assert.match(html, /Recent draws/);
+  assert.equal(drawButtons(html).length, 3, 'an open box offers every draw size');
+  assert.equal(disabledDrawButtons(html).length, 0);
+
   // Inline MarkdownContent rendering (a fence that reaches the markdown renderer directly).
   const htmlMarkdown = renderToStaticMarkup(
-    React.createElement(MarkdownContent, { content: `${fences[2]}\n\n${fences[5]}` }),
+    React.createElement(MarkdownContent, { content: `${fences[2]}\n\n${fences[5]}\n\n${fences[6]}\n\n${fences[7]}` }),
   );
   assert.match(htmlMarkdown, /data-nft-market-card="item"/);
   assert.match(htmlMarkdown, /data-nft-market-card="receipt"/);
+  assert.match(htmlMarkdown, /data-nft-market-card="blindbox-list"/);
+  assert.match(htmlMarkdown, /data-nft-market-card="blindbox-detail"/);
   assert.doesNotMatch(htmlMarkdown, /data-mobile-card-unavailable/, 'the fence renders as a card, not the mobile fallback');
 });
 
@@ -299,6 +373,21 @@ test('the states an owner meets: an unlisted item, an empty wallet, every receip
   assert.match(settledDeposit, /not refundable/);
   assert.equal(/Refund</.test(settledDeposit), false, 'a settled deposit has no refund button');
 
+  // A closed single-draw box: the 5 / 10 draw buttons are disabled.
+  const single = renderToStaticMarkup(
+    React.createElement(TokenSuiteSegmentCard, {
+      segment: {
+        kind: 'nft-blindbox-detail-card',
+        data: { ...BLINDBOX_DETAIL, box: { ...BLINDBOX_DETAIL.box, open: false, multiDraw: false, availableCount: 3 }, prices: BLINDBOX_DETAIL.prices.slice(0, 1) },
+        rawFence: '',
+      } as any,
+    }),
+  );
+  assert.match(single, /data-nft-market-open="false"/);
+  assert.match(single, /This box is not selling draws right now\./);
+  assert.equal(drawButtons(single).length, 1, 'a single-draw box offers one draw size');
+  assert.equal(disabledDrawButtons(single).length, 1, 'and it is disabled while the box is closed');
+
   const receiptHtml = RECEIPTS.slice(1)
     .map((receipt) => renderToStaticMarkup(React.createElement(TokenSuiteSegmentCard, { segment: { kind: 'nft-market-receipt-card', data: receipt, rawFence: '' } as any })))
     .join('\n');
@@ -312,4 +401,17 @@ test('the states an owner meets: an unlisted item, an empty wallet, every receip
   assert.match(receiptHtml, /data-nft-market-action="refund"/);
   assert.match(receiptHtml, /FT Deposit Reclaimed/);
   assert.match(receiptHtml, /Reclaimed/);
+
+  // A blind box draw receipt shows the price split and what the draws won.
+  const drawHtml = renderToStaticMarkup(
+    React.createElement(TokenSuiteSegmentCard, { segment: { kind: 'nft-market-receipt-card', data: RECEIPTS[4], rawFence: '' } as any }),
+  );
+  assert.match(drawHtml, /data-nft-market-action="draw"/);
+  assert.match(drawHtml, /Drew 5 · ShaBI UFO/);
+  assert.match(drawHtml, /Delivered/);
+  assert.match(drawHtml, /Fee Included/);
+  assert.match(drawHtml, /data-nft-market-won="2"/);
+  assert.match(drawHtml, /UFO 3/);
+  assert.match(drawHtml, /src="https:\/\/img\.metaid\.market\/3\.png"/);
+  assert.match(drawHtml, /Draw order/);
 });

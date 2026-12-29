@@ -119,6 +119,7 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
+  'nft-blindbox-list-card', 'nft-blindbox-detail-card',
   'escrow-card', 'pay-card', 'paybuzz-card', 'mobile-page-card', 'mobile-media-card',
 ]);
 

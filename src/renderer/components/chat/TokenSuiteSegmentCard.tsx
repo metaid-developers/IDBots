@@ -19,6 +19,8 @@ import NftMarketItemCard from './NftMarketItemCard';
 import NftMarketActivityCard from './NftMarketActivityCard';
 import NftMarketWalletCard from './NftMarketWalletCard';
 import NftMarketReceiptCard from './NftMarketReceiptCard';
+import NftBlindboxListCard from './NftBlindboxListCard';
+import NftBlindboxDetailCard from './NftBlindboxDetailCard';
 import FtActionCard from './FtActionCard';
 import NftCard, { NftCardGroup } from './NftCard';
 import NftCollectionCard from './NftCollectionCard';
@@ -89,6 +91,10 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <NftMarketWalletCard data={segment.data} />;
     case 'nft-market-receipt-card':
       return <NftMarketReceiptCard data={segment.data} />;
+    case 'nft-blindbox-list-card':
+      return <NftBlindboxListCard data={segment.data} />;
+    case 'nft-blindbox-detail-card':
+      return <NftBlindboxDetailCard data={segment.data} />;
     case 'nft-card':
       return <NftCard data={segment.data} userSide={userSide} />;
     case 'nft-card-group':

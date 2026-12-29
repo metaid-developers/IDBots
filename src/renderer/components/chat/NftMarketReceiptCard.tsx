@@ -18,10 +18,15 @@ function resolveReceiptTitle(data: NftMarketReceiptCardData): string {
   if (data.action === 'list') return ct(`Listed for Sale · ${head}`, `已挂单出售 · ${head}`);
   if (data.action === 'buy') return ct(`Purchased · ${head}`, `已购买 · ${head}`);
   if (data.action === 'cancel') return ct(`Listing Cancelled · ${head}`, `挂单已撤销 · ${head}`);
+  if (data.action === 'draw') {
+    return ct(`Drew ${data.drawCount ?? 1} · ${data.boxTitle || `Blind box #${data.boxId ?? ''}`}`, `盲盒抽取 ${data.drawCount ?? 1} 次 · ${data.boxTitle || `盲盒 #${data.boxId ?? ''}`}`);
+  }
   return ct('FT Deposit Reclaimed', 'FT 托管存款已取回');
 }
 
 function resolveStatusPill(data: NftMarketReceiptCardData): string {
+  if (data.action === 'draw' && data.drawStatus === 'delivery_pending') return ct('Delivering', '交付中');
+  if (data.action === 'draw' && data.drawStatus === 'delivered') return ct('Delivered', '已交付');
   if (data.verified) return ct('Verified', '已校验广播');
   if (data.broadcasted !== false && data.txids.length > 0) return ct('Broadcasted', '已广播上链');
   return ct('Completed', '已完成');
@@ -47,6 +52,11 @@ const NftMarketReceiptCard: React.FC<NftMarketReceiptCardProps> = ({ data }) => 
   } else if (data.action === 'refund') {
     if (data.price) metrics.push({ label: ct('Reclaimed', '取回金额'), value: `${data.price} ${symbol}`.trim(), accent: true });
     if (data.kind) metrics.push({ label: ct('Deposit', '托管'), value: data.kind === 'ft' ? 'FT' : 'SPACE' });
+  } else if (data.action === 'draw') {
+    metrics.push({ label: ct('Draws', '抽取次数'), value: `${data.drawCount ?? 1}` });
+    if (data.price) metrics.push({ label: ct('Per Draw', '每抽'), value: `${data.price} ${symbol}`.trim() });
+    if (data.buyerFee) metrics.push({ label: ct('Fee Included', '含平台费'), value: `${data.buyerFee} ${symbol}`.trim() });
+    if (data.total) metrics.push({ label: ct('Total Paid', '合计支付'), value: `${data.total} ${symbol}`.trim(), accent: true });
   }
 
   return (
@@ -93,6 +103,25 @@ const NftMarketReceiptCard: React.FC<NftMarketReceiptCardProps> = ({ data }) => 
         </div>
       )}
 
+      {/* What the draws won */}
+      {data.wonItems && data.wonItems.length > 0 && (
+        <div className="mt-[10px]" data-nft-market-won={data.wonItems.length}>
+          <div className="text-[10.5px] font-semibold text-[#8a94a6] dark:text-[#6f7887]">
+            {ct(`Won (${data.wonItems.length})`, `开出 (${data.wonItems.length})`)}
+          </div>
+          <div className="mt-[4px] grid grid-cols-4 gap-[6px]">
+            {data.wonItems.slice(0, 8).map((item, index) => (
+              <div key={`${item.tokenIndex ?? ''}-${index}`} className="min-w-0 rounded-[10px] bg-[#f2f4f7] p-[4px] dark:bg-white/[0.045]">
+                <NftMarketThumb imageUrl={item.imageUrl} name={item.name || `#${item.tokenIndex ?? ''}`} className="h-full w-full aspect-square rounded-[8px]" />
+                <div className="mt-[3px] truncate text-center text-[10px] font-semibold text-[#1f2329] dark:text-[#f4f5f8]">
+                  {item.name || `#${item.tokenIndex ?? '?'}`}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Outpoints / Wallet / TxIDs */}
       <div
         className={`mt-[8px] divide-y divide-slate-900/[0.06] dark:divide-white/[0.06] ${TK_INSET_BOX} [font-variant-numeric:tabular-nums]`}
@@ -101,6 +130,20 @@ const NftMarketReceiptCard: React.FC<NftMarketReceiptCardProps> = ({ data }) => 
           <span className="text-[#5b6472] dark:text-[#9aa3b2]">{ct('Wallet', '钱包地址')}</span>
           <CopyShortHashButton value={data.address} />
         </div>
+
+        {data.action === 'draw' && (
+          <div className="flex items-center justify-between gap-2 py-[5px] text-[11px]">
+            <span className="text-[#5b6472] dark:text-[#9aa3b2]">{ct('Blind box', '盲盒')}</span>
+            <span className="truncate text-[#1f2329] dark:text-[#f4f5f8]">{data.boxTitle || `#${data.boxId ?? ''}`}</span>
+          </div>
+        )}
+
+        {data.orderId && (
+          <div className="flex items-center justify-between gap-2 py-[5px] text-[11px]">
+            <span className="text-[#5b6472] dark:text-[#9aa3b2]">{ct('Draw order', '抽取订单')}</span>
+            <CopyShortHashButton value={data.orderId} />
+          </div>
+        )}
 
         {data.listingOutpoint && (
           <div className="flex items-center justify-between gap-2 py-[5px] text-[11px]">

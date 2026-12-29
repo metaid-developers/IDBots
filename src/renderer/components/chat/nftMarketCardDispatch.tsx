@@ -5,6 +5,8 @@
  */
 import React from 'react';
 import NftMarketActivityCard from './NftMarketActivityCard';
+import NftBlindboxDetailCard from './NftBlindboxDetailCard';
+import NftBlindboxListCard from './NftBlindboxListCard';
 import NftMarketCollectionsCard from './NftMarketCollectionsCard';
 import NftMarketItemCard from './NftMarketItemCard';
 import NftMarketListingsCard from './NftMarketListingsCard';
@@ -12,12 +14,16 @@ import NftMarketReceiptCard from './NftMarketReceiptCard';
 import NftMarketWalletCard from './NftMarketWalletCard';
 import {
   isNftMarketActivityCardFenceLanguage,
+  isNftBlindboxDetailCardFenceLanguage,
+  isNftBlindboxListCardFenceLanguage,
   isNftMarketCollectionsCardFenceLanguage,
   isNftMarketItemCardFenceLanguage,
   isNftMarketListingsCardFenceLanguage,
   isNftMarketReceiptCardFenceLanguage,
   isNftMarketWalletCardFenceLanguage,
   parseNftMarketActivityCardFence,
+  parseNftBlindboxDetailCardFence,
+  parseNftBlindboxListCardFence,
   parseNftMarketCollectionsCardFence,
   parseNftMarketItemCardFence,
   parseNftMarketListingsCardFence,
@@ -50,6 +56,14 @@ export function renderNftMarketCard(fenceLanguage: string, rawBody: string): Rea
   if (isNftMarketReceiptCardFenceLanguage(fenceLanguage)) {
     const data = parseNftMarketReceiptCardFence(rawBody);
     return data ? <NftMarketReceiptCard data={data} /> : null;
+  }
+  if (isNftBlindboxListCardFenceLanguage(fenceLanguage)) {
+    const data = parseNftBlindboxListCardFence(rawBody);
+    return data ? <NftBlindboxListCard data={data} /> : null;
+  }
+  if (isNftBlindboxDetailCardFenceLanguage(fenceLanguage)) {
+    const data = parseNftBlindboxDetailCardFence(rawBody);
+    return data ? <NftBlindboxDetailCard data={data} /> : null;
   }
   return null;
 }

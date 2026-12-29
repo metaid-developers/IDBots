@@ -101,12 +101,16 @@ import {
   isNftMarketListingsCardFenceLanguage,
   isNftMarketItemCardFenceLanguage,
   isNftMarketActivityCardFenceLanguage,
+  isNftBlindboxDetailCardFenceLanguage,
+  isNftBlindboxListCardFenceLanguage,
   isNftMarketWalletCardFenceLanguage,
   isNftMarketReceiptCardFenceLanguage,
   parseNftMarketCollectionsCardFence,
   parseNftMarketListingsCardFence,
   parseNftMarketItemCardFence,
   parseNftMarketActivityCardFence,
+  parseNftBlindboxDetailCardFence,
+  parseNftBlindboxListCardFence,
   parseNftMarketWalletCardFence,
   parseNftMarketReceiptCardFence,
   isAnyNftMarketSuiteFenceLanguage,
@@ -114,6 +118,8 @@ import {
   type NftMarketListingsCardData,
   type NftMarketItemCardData,
   type NftMarketActivityCardData,
+  type NftBlindboxDetailCardData,
+  type NftBlindboxListCardData,
   type NftMarketWalletCardData,
   type NftMarketReceiptCardData,
 } from './nftMarketCardSyntax';
@@ -232,6 +238,8 @@ export type TokenCardMessageSegment =
   | { kind: 'nft-market-activity-card'; data: NftMarketActivityCardData; rawFence: string }
   | { kind: 'nft-market-wallet-card'; data: NftMarketWalletCardData; rawFence: string }
   | { kind: 'nft-market-receipt-card'; data: NftMarketReceiptCardData; rawFence: string }
+  | { kind: 'nft-blindbox-list-card'; data: NftBlindboxListCardData; rawFence: string }
+  | { kind: 'nft-blindbox-detail-card'; data: NftBlindboxDetailCardData; rawFence: string }
   | { kind: 'ft-action-card'; data: FtActionCardData; rawFence: string }
   | { kind: 'ft-orderbook-card'; data: FtOrderBookCardData; rawFence: string }
   | { kind: 'nft-card'; data: NftCardData; rawFence: string }
@@ -453,7 +461,7 @@ export function serializeTokenCardFence(data: TokenCardData): string {
 }
 
 const FAST_HINT_RE =
-  /```[ \t]*(?:token-card|tokencard|ft-(?:quote|order|orderbook|orders|fill|my-orders|portfolio|bridge|action|receipt)(?:-card)?|ft(?:quote|order|orderbook|fill|myorders|portfolio|bridge|action)card|token-(?:orderbook|my-orders|portfolio|bridge|action)-card|nft-card-group|nft-collection-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft|escrow-card|escrowcard|asset-bridge-card|asset-bridge-notice|orderbook-(?:pairs|depth|my-orders|receipt)-card|orderbook(?:pairs|depth|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card)\b/i;
+  /```[ \t]*(?:token-card|tokencard|ft-(?:quote|order|orderbook|orders|fill|my-orders|portfolio|bridge|action|receipt)(?:-card)?|ft(?:quote|order|orderbook|fill|myorders|portfolio|bridge|action)card|token-(?:orderbook|my-orders|portfolio|bridge|action)-card|nft-card-group|nft-collection-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft|escrow-card|escrowcard|asset-bridge-card|asset-bridge-notice|orderbook-(?:pairs|depth|my-orders|receipt)-card|orderbook(?:pairs|depth|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)\b/i;
 
 const STREAMING_CARD_FENCE_TAGS = [
   'token-card', 'tokencard', 'nft-card', 'nft-card-group', 'nft-collection-card',
@@ -465,6 +473,7 @@ const STREAMING_CARD_FENCE_TAGS = [
   'orderbook-my-orders-card', 'orderbook-receipt-card', 'escrow-card', 'pay-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
+  'nft-blindbox-list-card', 'nft-blindbox-detail-card',
   'paybuzz-card', 'mobile-page-card', 'mobile-media-card',
 ];
 
@@ -564,6 +573,14 @@ function parseStandaloneTokenSuiteFence(
   if (isNftMarketActivityCardFenceLanguage(fenceLang)) {
     const data = parseNftMarketActivityCardFence(rawBody);
     return data ? { kind: 'nft-market-activity-card', data, rawFence } : null;
+  }
+  if (isNftBlindboxListCardFenceLanguage(fenceLang)) {
+    const data = parseNftBlindboxListCardFence(rawBody);
+    return data ? { kind: 'nft-blindbox-list-card', data, rawFence } : null;
+  }
+  if (isNftBlindboxDetailCardFenceLanguage(fenceLang)) {
+    const data = parseNftBlindboxDetailCardFence(rawBody);
+    return data ? { kind: 'nft-blindbox-detail-card', data, rawFence } : null;
   }
   if (isNftMarketWalletCardFenceLanguage(fenceLang)) {
     const data = parseNftMarketWalletCardFence(rawBody);
