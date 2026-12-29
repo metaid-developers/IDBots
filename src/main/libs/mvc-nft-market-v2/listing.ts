@@ -1,4 +1,5 @@
 import { NftMarketV2Sdk, NftSellFtV2Proto, NftSellSpaceV2Proto, mvc } from 'meta-contract';
+import type { MarketV2ChainReader } from './nftState';
 import { addressFromHash160, normalizeTxid, sha256ripemd160 } from './tx';
 
 /**
@@ -123,6 +124,23 @@ export function parseMarketV2ListingOutput(tx: mvc.Transaction, outputIndex: num
     throw new Error(`Unsupported NFT codehash ${nftCodeHash}; Market V2 requires NFT v3 (${NftMarketV2Sdk.NFT_V3_CODE_HASH})`);
   }
   return { ...parsed, txId: normalizeTxid(txId), outputIndex, satoshis: Number(output.satoshis) };
+}
+
+/**
+ * Read the listing at `outpoint` from chain data: the parsed fields plus the
+ * tx that carries it. No contract instance is rebuilt, so read-only callers
+ * (price checks) can use it without any signing machinery.
+ */
+export async function readMarketV2Listing(
+  reader: MarketV2ChainReader,
+  outpoint: { txId: string; outputIndex: number },
+): Promise<{ listing: MarketV2Listing; tx: mvc.Transaction }> {
+  const txId = normalizeTxid(String(outpoint.txId).trim());
+  if (!Number.isInteger(outpoint.outputIndex) || outpoint.outputIndex < 0) {
+    throw new Error('Listing output index must be a non-negative integer');
+  }
+  const tx = new mvc.Transaction(await reader.getRawTxHex(txId));
+  return { listing: parseMarketV2ListingOutput(tx, outpoint.outputIndex, txId), tx };
 }
 
 /**

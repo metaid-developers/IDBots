@@ -115,7 +115,6 @@ async function main(): Promise<void> {
   });
   attachResilientMvcNftApi(nftManager, {
     holderAddress: senderAddress,
-    network: API_NET.MAIN,
     logStep,
   });
 

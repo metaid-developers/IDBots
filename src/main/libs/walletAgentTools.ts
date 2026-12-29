@@ -21,7 +21,7 @@ import type {
   WalletQueryChain,
   WalletQueryOptions,
 } from '../services/walletQueryService';
-import type { MvcNftBalance, MvcNftSellOrders, MvcNftSellOrder } from '../services/mvcNftService';
+import type { MvcNftBalance, MvcNftChainListing, MvcNftSellOrders, MvcNftSellOrder } from '../services/mvcNftService';
 import type { Mrc20Asset } from '../services/mrc20Service';
 import type {
   ExecuteMvcFtIssueInput,
@@ -133,21 +133,31 @@ export type WalletToolsControl = {
     codehash: string;
     tokenIndex: string;
     priceSats: number;
-  }): Promise<{ txId: string; fundingTxId: string }>;
+  }): Promise<MvcNftTradeToolResult>;
   cancelNftSell(params: {
     metabotId: number;
     genesis: string;
     codehash: string;
     tokenIndex: string;
-    sellUtxo?: { txId: string; outputIndex: number; sellerAddress?: string; price?: number };
-  }): Promise<{ txId: string; fundingTxId: string }>;
+    /** Listing contract UTXO; omitted = the worker resolves the live listing on chain. */
+    listing?: { txId: string; outputIndex: number };
+    /** Cross-checked against the on-chain listing script before signing. */
+    expectedPriceSats?: number;
+    expectedSellerAddress?: string;
+  }): Promise<MvcNftTradeToolResult>;
   buyNft(params: {
     metabotId: number;
     genesis: string;
     codehash: string;
     tokenIndex: string;
-    sellUtxo?: { txId: string; outputIndex: number; sellerAddress?: string; price?: number };
-  }): Promise<{ txId: string; fundingTxId: string }>;
+    listing?: { txId: string; outputIndex: number };
+    expectedPriceSats?: number;
+    expectedSellerAddress?: string;
+    /** Buyer ceiling for ask + baked-in platform fee. */
+    maxTotalSpendSats?: number;
+  }): Promise<MvcNftTradeToolResult>;
+  /** Live listing of one token read from the listing contract script (null when unlisted). */
+  getMvcNftChainListing?(codehash: string, genesis: string, tokenIndex: string): Promise<MvcNftChainListing | null>;
   listMvcNftSellOrders(input: {
     metabotIds?: number[];
     address?: string;
@@ -701,6 +711,20 @@ export interface WalletAssetActionConfirmationInfo {
  * targets go straight through, external targets ask the owner unless the
  * gate is disabled in settings.
  */
+/** What every MVC NFT trade returns (see MvcNftTradeResult in mvcNftService). */
+interface MvcNftTradeToolResult {
+  /** Stage-2 tx: the NFT lock-in (sell), the cancel, or the purchase. */
+  txId: string;
+  /** Stage-1 tx: the listing funding (sell) or the unlock check (cancelSell/buy). */
+  fundingTxId: string;
+  /** The listing UTXO — created by sell, spent by cancelSell/buy. */
+  listing?: { txId: string; outputIndex: number };
+  listingKind?: 'space' | 'ft';
+  /** SPACE ask and baked-in platform fee in satoshis (decimal strings). */
+  priceSats?: string;
+  feeSats?: string;
+}
+
 export function buildWalletAgentTools(deps: {
   tool: SdkToolFactory;
   control: WalletToolsControl;
@@ -1337,8 +1361,8 @@ export function buildWalletAgentTools(deps: {
     const parts = [
       `#${order.tokenIndex ?? '?'} ${order.name || order.seriesName || ''}`.trim(),
       order.genesis ? `(genesis ${order.genesis})` : '',
-      `sellUtxo ${order.txId}:${order.outputIndex}`,
-      order.priceSats != null ? `price ${order.priceSats} sats` : 'price: embedded in the sell contract (resolved on-chain at buy/cancel)',
+      `listing ${order.txId}:${order.outputIndex}`,
+      order.priceSats != null ? `ask ${order.priceSats} sats` : 'ask: embedded in the listing script (resolved on-chain at buy/cancel)',
     ].filter(Boolean);
     if (order.address) parts.push(`seller ${order.address}`);
     return `  - ${parts.join(' | ')}`;
@@ -1347,9 +1371,9 @@ export function buildWalletAgentTools(deps: {
   const walletNftSellOrders = tool(
     'wallet_nft_sell_orders',
     [
-      'Query on-chain MVC NFT sell orders (MetaContract sell contract UTXOs) for local MetaBots by id or name, or for a raw address.',
+      'Query on-chain MVC NFT sell orders (MetaContract NFT Market V2 listings) for local MetaBots by id or name, or for a raw address.',
       'Use to discover listings before a buy (wallet_nft_buy) or to verify a wallet_nft_sell landed / a wallet_nft_cancel_sell removed the order.',
-      'Returns per address: order count and each order with token index, genesis, sellUtxo (txid:outputIndex), ask price in sats and seller address.',
+      'Returns per address: order count and each order with token index, genesis, listing outpoint (txid:outputIndex — pass it as sell_txid + sell_output_index), ask price in sats and seller address. A listing may also carry a platform fee the buyer pays on top of the ask; wallet_nft_buy reads it from the listing script before signing.',
       'Read-only public chain data via the wallet-api sell utxo-list endpoint. Batch multiple metabot_ids in ONE call.',
     ].join(' '),
     {
@@ -1443,14 +1467,14 @@ export function buildWalletAgentTools(deps: {
   const walletNftSell = tool(
     'wallet_nft_sell',
     [
-      'List ONE MVC NFT (MetaContract token) owned by THIS session MetaBot for sale on-chain.',
-      'The token is identified by genesis + codehash + token_index (see wallet_nft_balance); price_sats is the ask price in satoshis (minimum 22000, e.g. 0.001 SPACE = 100000).',
-      'Signing runs in a subprocess worker; two chained txs broadcast (contract funding, then the listing). Returns both txids.',
+      'List ONE MVC NFT (MetaContract NFT v3 token) owned by THIS session MetaBot for sale on-chain, priced in SPACE (NFT Market V2).',
+      'The token is identified by genesis + codehash + token_index (see wallet_nft_balance); price_sats is the ask price in satoshis (minimum 22000, e.g. 0.001 SPACE = 100000). Only NFT v3 collections are supported.',
+      'Signing runs in a subprocess worker; two chained txs broadcast (listing funding, then the NFT lock-in). Returns both txids and the listing outpoint.',
       'Verify the open order with wallet_nft_sell_orders afterwards; take it down with wallet_nft_cancel_sell. Listing is irreversible until cancelled — confirm the price with the owner when ambiguous.',
     ].join(' '),
     {
-      genesis: z.string().min(1).describe('NFT series genesis id (64 hex).'),
-      codehash: z.string().min(1).describe('NFT series codehash (40 hex).'),
+      genesis: z.string().min(1).describe('NFT collection genesis id (40 hex, as reported by wallet_nft_balance).'),
+      codehash: z.string().min(1).describe('NFT collection codehash (40 hex).'),
       token_index: z.string().regex(/^\d+$/).describe('Token index of the NFT to list, e.g. "5421".'),
       price_sats: z.number().int().positive().describe('Ask price in satoshis, minimum 22000 (0.001 SPACE = 100000).'),
     },
@@ -1472,7 +1496,7 @@ export function buildWalletAgentTools(deps: {
         return textResult('wallet_nft_sell requires genesis, codehash, token_index (digits) and an integer price_sats > 0.', true);
       }
       if (priceSats < 22000) {
-        return textResult('wallet_nft_sell: price_sats must be at least 22000 (the NftManager sell floor; 0.001 SPACE = 100000).', true);
+        return textResult('wallet_nft_sell: price_sats must be at least 22000 (the IDBots listing floor; 0.001 SPACE = 100000).', true);
       }
       if (deps.confirmAssetAction) {
         const sellerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
@@ -1504,10 +1528,15 @@ export function buildWalletAgentTools(deps: {
         const sellerAddress = control.getMetabotMvcAddress(metabotId);
         const facts = await fetchNftCardFacts(control, sellerAddress, genesis, tokenIndex);
         const result = await control.sellNft({ metabotId, genesis, codehash, tokenIndex, priceSats });
+        // The listing is output 0 of its funding tx; use the reported outpoint when present.
+        const listingOutpoint = result.listing
+          ? `${result.listing.txId}:${result.listing.outputIndex}`
+          : `${result.fundingTxId}:0`;
         const lines = [
           'NFT listed for sale on-chain.',
-          `- listing txid: ${result.txId}`,
-          `- funding txid: ${result.fundingTxId}`,
+          `- lock txid: ${result.txId}`,
+          `- listing funding txid: ${result.fundingTxId}`,
+          `- listing outpoint: ${listingOutpoint}`,
           `- token: #${tokenIndex} (genesis ${genesis})`,
           `- ask price: ${priceSats} sats (${(priceSats / 100000000).toFixed(8)} SPACE)`,
           '- Verify with wallet_nft_sell_orders; cancel with wallet_nft_cancel_sell.',
@@ -1530,30 +1559,35 @@ export function buildWalletAgentTools(deps: {
     }
   );
 
-  const buildSellUtxoArg = (args: {
+  type ListingArgs = {
     sell_txid?: string;
     sell_output_index?: number;
     seller_address?: string;
     sell_price_sats?: number;
-  }): { txId: string; outputIndex: number; sellerAddress?: string; price?: number } | null => {
+  };
+  /** The listing outpoint an agent pinned from wallet_nft_sell_orders, plus its optional cross-checks. */
+  const buildListingArg = (args: ListingArgs): {
+    listing: { txId: string; outputIndex: number };
+    expectedPriceSats?: number;
+    expectedSellerAddress?: string;
+  } | null => {
     const txId = asString(args.sell_txid);
     const outputIndex = Number(args.sell_output_index);
     if (!/^[0-9a-fA-F]{64}$/.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) return null;
-    const sellerAddress = asString(args.seller_address);
+    const expectedSellerAddress = asString(args.seller_address);
     const price = Number(args.sell_price_sats);
     return {
-      txId,
-      outputIndex,
-      ...(sellerAddress ? { sellerAddress } : {}),
-      ...(Number.isFinite(price) && price > 0 ? { price } : {}),
+      listing: { txId: txId.toLowerCase(), outputIndex },
+      ...(Number.isInteger(price) && price > 0 ? { expectedPriceSats: price } : {}),
+      ...(expectedSellerAddress ? { expectedSellerAddress } : {}),
     };
   };
 
   const walletNftCancelSell = tool(
     'wallet_nft_cancel_sell',
     [
-      'Take down ONE of THIS session MetaBot\'s on-chain MVC NFT sell orders (cancels the listing, the NFT returns to the bot\'s wallet).',
-      'The order is identified by genesis + codehash + token_index; optionally pass the sell order outpoint from wallet_nft_sell_orders (sell_txid + sell_output_index + seller_address + sell_price_sats) instead of letting the signer resolve it on-chain.',
+      'Take down ONE of THIS session MetaBot\'s on-chain MVC NFT listings (the NFT returns to the bot\'s wallet; SPACE- and FT-priced listings alike).',
+      'The listing is identified by genesis + codehash + token_index; optionally pass the listing outpoint from wallet_nft_sell_orders (sell_txid + sell_output_index, plus seller_address + sell_price_sats as cross-checks) instead of letting the signer resolve it on-chain.',
       'Signing runs in a subprocess worker; two chained txs broadcast (unlock check, then the cancel). Returns both txids.',
       'Verify the order disappeared with wallet_nft_sell_orders afterwards.',
     ].join(' '),
@@ -1566,15 +1600,7 @@ export function buildWalletAgentTools(deps: {
       seller_address: z.string().optional().describe('Seller address of the order (optional, from wallet_nft_sell_orders).'),
       sell_price_sats: z.number().int().positive().optional().describe('Ask price in sats of the order (optional, from wallet_nft_sell_orders).'),
     },
-    async (args: {
-      genesis: string;
-      codehash: string;
-      token_index: string;
-      sell_txid?: string;
-      sell_output_index?: number;
-      seller_address?: string;
-      sell_price_sats?: number;
-    }) => {
+    async (args: ListingArgs & { genesis: string; codehash: string; token_index: string }) => {
       const metabotId = resolveMetabotId(sessionId);
       if (metabotId == null) {
         return textResult('wallet_nft_cancel_sell could not determine which MetaBot owns this session; cancels must spend the session bot\'s own wallet.', true);
@@ -1585,15 +1611,21 @@ export function buildWalletAgentTools(deps: {
       if (!genesis || !codehash || !/^\d+$/.test(tokenIndex)) {
         return textResult('wallet_nft_cancel_sell requires genesis, codehash, and token_index (digits).', true);
       }
-      let sellUtxo: { txId: string; outputIndex: number; sellerAddress?: string; price?: number } | undefined;
+      let pinned: ReturnType<typeof buildListingArg> = null;
       if (args.sell_txid != null || args.sell_output_index != null) {
-        sellUtxo = buildSellUtxoArg(args);
-        if (!sellUtxo) {
+        pinned = buildListingArg(args);
+        if (!pinned) {
           return textResult('wallet_nft_cancel_sell: sell_txid must be 64 hex and sell_output_index a non-negative integer.', true);
         }
       }
       try {
-        const result = await control.cancelNftSell({ metabotId, genesis, codehash, tokenIndex, sellUtxo });
+        const result = await control.cancelNftSell({
+          metabotId,
+          genesis,
+          codehash,
+          tokenIndex,
+          ...(pinned ? pinned : {}),
+        });
         const ownerAddress = control.getMetabotMvcAddress(metabotId);
         const facts = await fetchNftCardFacts(control, ownerAddress, genesis, tokenIndex);
         const lines = [
@@ -1623,29 +1655,22 @@ export function buildWalletAgentTools(deps: {
   const walletNftBuy = tool(
     'wallet_nft_buy',
     [
-      'Buy ONE listed MVC NFT (take an on-chain sell order) with THIS session MetaBot\'s own wallet: pays the ask price + fees, receives the token.',
-      'Look up the open order first with wallet_nft_sell_orders; pass its sell order outpoint (sell_txid + sell_output_index, plus seller_address + sell_price_sats when known) or let the signer resolve the current order on-chain from genesis + codehash + token_index.',
+      'Buy ONE listed MVC NFT (take an on-chain NFT Market V2 SPACE listing) with THIS session MetaBot\'s own wallet: pays the ask + any platform fee baked into the listing + tx fees, receives the token.',
+      'Look up the open order first with wallet_nft_sell_orders; pass its listing outpoint (sell_txid + sell_output_index, plus seller_address + sell_price_sats when known) or let the signer resolve the current listing on-chain from genesis + codehash + token_index.',
+      'The live listing (ask, platform fee, seller) is read from the listing script before signing and cross-checked with the values you pass; the owner is asked to confirm the ask + platform fee total, and that total is the most the signer will pay.',
       'Signing runs in a subprocess worker; two chained txs broadcast (unlock check, then the purchase). Returns both txids.',
-      'The ask price + fees leave the bot\'s wallet irreversibly — confirm the order (price_sats shown by wallet_nft_sell_orders) with the owner before calling when ambiguous.',
+      'The confirmed total leaves the bot\'s wallet irreversibly — confirm the order with the owner before calling when ambiguous.',
     ].join(' '),
     {
-      genesis: z.string().min(1).describe('NFT series genesis id (64 hex).'),
-      codehash: z.string().min(1).describe('NFT series codehash (40 hex).'),
+      genesis: z.string().min(1).describe('NFT collection genesis id (40 hex, as reported by wallet_nft_balance / wallet_nft_sell_orders).'),
+      codehash: z.string().min(1).describe('NFT collection codehash (40 hex).'),
       token_index: z.string().regex(/^\d+$/).describe('Token index of the listed NFT to buy.'),
-      sell_txid: z.string().optional().describe('Sell order txid from wallet_nft_sell_orders (optional; with sell_output_index).'),
-      sell_output_index: z.number().int().nonnegative().optional().describe('Sell order output index from wallet_nft_sell_orders.'),
-      seller_address: z.string().optional().describe('Seller address of the order (optional, from wallet_nft_sell_orders).'),
-      sell_price_sats: z.number().int().positive().optional().describe('Ask price in sats of the order (optional, from wallet_nft_sell_orders).'),
+      sell_txid: z.string().optional().describe('Listing txid from wallet_nft_sell_orders (optional; with sell_output_index).'),
+      sell_output_index: z.number().int().nonnegative().optional().describe('Listing output index from wallet_nft_sell_orders.'),
+      seller_address: z.string().optional().describe('Seller address of the listing (optional cross-check, from wallet_nft_sell_orders).'),
+      sell_price_sats: z.number().int().positive().optional().describe('Ask price in sats of the listing (optional cross-check, from wallet_nft_sell_orders).'),
     },
-    async (args: {
-      genesis: string;
-      codehash: string;
-      token_index: string;
-      sell_txid?: string;
-      sell_output_index?: number;
-      seller_address?: string;
-      sell_price_sats?: number;
-    }) => {
+    async (args: ListingArgs & { genesis: string; codehash: string; token_index: string }) => {
       const metabotId = resolveMetabotId(sessionId);
       if (metabotId == null) {
         return textResult('wallet_nft_buy could not determine which MetaBot owns this session; buys must spend the session bot\'s own wallet.', true);
@@ -1656,40 +1681,84 @@ export function buildWalletAgentTools(deps: {
       if (!genesis || !codehash || !/^\d+$/.test(tokenIndex)) {
         return textResult('wallet_nft_buy requires genesis, codehash, and token_index (digits). Use wallet_nft_sell_orders to find listed tokens.', true);
       }
-      let sellUtxo: { txId: string; outputIndex: number; sellerAddress?: string; price?: number } | undefined;
+      let pinned: NonNullable<ReturnType<typeof buildListingArg>> | undefined;
       if (args.sell_txid != null || args.sell_output_index != null) {
-        sellUtxo = buildSellUtxoArg(args);
-        if (!sellUtxo) {
+        const parsed = buildListingArg(args);
+        if (!parsed) {
           return textResult('wallet_nft_buy: sell_txid must be 64 hex and sell_output_index a non-negative integer.', true);
         }
+        pinned = parsed;
       }
+
+      // Chain truth before the owner dialog: a Market V2 listing may carry a
+      // platform fee the buyer pays on top of the ask, so the owner has to see
+      // the real total — and that total becomes the signer's hard ceiling.
+      let chainListing: MvcNftChainListing | null = null;
+      if (control.getMvcNftChainListing) {
+        try {
+          chainListing = await control.getMvcNftChainListing(codehash, genesis, tokenIndex);
+        } catch (error) {
+          return textResult(`wallet_nft_buy failed: could not read the on-chain listing (${error instanceof Error ? error.message : String(error)})`, true);
+        }
+        if (!chainListing) {
+          return textResult(`wallet_nft_buy failed: no live sell order on chain for NFT #${tokenIndex} (genesis ${genesis}).`, true);
+        }
+        if (chainListing.kind !== 'space') {
+          return textResult(`wallet_nft_buy failed: NFT #${tokenIndex} is priced in an FT token; only SPACE-priced listings can be bought here.`, true);
+        }
+        if (pinned && (chainListing.txId !== pinned.listing.txId || chainListing.outputIndex !== pinned.listing.outputIndex)) {
+          return textResult(`wallet_nft_buy failed: the listing changed since it was read (on-chain listing is ${chainListing.txId}:${chainListing.outputIndex}); refresh with wallet_nft_sell_orders.`, true);
+        }
+        if (pinned?.expectedPriceSats != null && chainListing.price !== pinned.expectedPriceSats) {
+          return textResult(`wallet_nft_buy failed: the ask changed (on-chain ask is ${chainListing.price} sats, expected ${pinned.expectedPriceSats}); refresh with wallet_nft_sell_orders.`, true);
+        }
+        if (pinned?.expectedSellerAddress && chainListing.sellerAddress !== pinned.expectedSellerAddress) {
+          return textResult(`wallet_nft_buy failed: the listing seller changed (on-chain seller is ${chainListing.sellerAddress}); refresh with wallet_nft_sell_orders.`, true);
+        }
+      }
+      const listing = chainListing
+        ? { txId: chainListing.txId, outputIndex: chainListing.outputIndex }
+        : pinned?.listing;
+      const expectedPriceSats = chainListing ? chainListing.price : pinned?.expectedPriceSats;
+      const expectedSellerAddress = pinned?.expectedSellerAddress ?? chainListing?.sellerAddress ?? undefined;
+      const feeSats = chainListing?.feeSats ?? 0;
+      // The owner approves ask + platform fee; the signer never pays more.
+      const maxTotalSpendSats = chainListing ? chainListing.price + feeSats : undefined;
+
       if (deps.confirmAssetAction) {
         const buyerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
-        const priceDesc = sellUtxo?.price
-          ? `${sellUtxo.price} sats (${(sellUtxo.price / SATOSHI_PER_UNIT).toFixed(8)} SPACE)`
-          : 'on-chain order ask price';
+        const space = (sats: number) => `${sats} sats (${(sats / SATOSHI_PER_UNIT).toFixed(8)} SPACE)`;
+        const priceDesc = chainListing
+          ? feeSats > 0
+            ? `${space(chainListing.price)} + platform fee ${space(feeSats)} = ${space(chainListing.price + feeSats)}`
+            : space(chainListing.price)
+          : expectedPriceSats
+            ? space(expectedPriceSats)
+            : 'on-chain listing ask price';
         const approved = await deps.confirmAssetAction({
           toolName: 'wallet_nft_buy',
           summaryZh:
             `Agent 准备使用本机 MetaBot 钱包购买链上 MetaContract NFT（不可撤销）：\n` +
             `- 买家地址: ${buyerAddress}\n` +
             `- NFT: #${tokenIndex} (genesis ${genesis})\n` +
-            `- 价格: ${priceDesc}${sellUtxo?.sellerAddress ? `\n- 卖家: ${sellUtxo.sellerAddress}` : ''}\n` +
+            `- 价格: ${priceDesc}${expectedSellerAddress ? `\n- 卖家: ${expectedSellerAddress}` : ''}\n` +
             `是否允许支付并购买该 NFT？`,
           summaryEn:
             `The agent is about to buy a MetaContract NFT on-chain (irreversible):\n` +
             `- buyer: ${buyerAddress}\n` +
             `- NFT: #${tokenIndex} (genesis ${genesis})\n` +
-            `- price: ${priceDesc}${sellUtxo?.sellerAddress ? `\n- seller: ${sellUtxo.sellerAddress}` : ''}\n` +
+            `- price: ${priceDesc}${expectedSellerAddress ? `\n- seller: ${expectedSellerAddress}` : ''}\n` +
             `Allow spending SPACE to buy this NFT?`,
           details: {
             buyer: buyerAddress,
             genesis,
             codehash,
             token_index: tokenIndex,
-            ...(sellUtxo?.txId ? { sell_txid: sellUtxo.txId, sell_output_index: sellUtxo.outputIndex } : {}),
-            ...(sellUtxo?.price ? { sell_price_sats: sellUtxo.price } : {}),
-            ...(sellUtxo?.sellerAddress ? { seller_address: sellUtxo.sellerAddress } : {}),
+            ...(listing ? { sell_txid: listing.txId, sell_output_index: listing.outputIndex } : {}),
+            ...(expectedPriceSats != null ? { sell_price_sats: expectedPriceSats } : {}),
+            ...(feeSats > 0 ? { platform_fee_sats: feeSats } : {}),
+            ...(maxTotalSpendSats != null ? { max_total_spend_sats: maxTotalSpendSats } : {}),
+            ...(expectedSellerAddress ? { seller_address: expectedSellerAddress } : {}),
           },
         });
         if (!approved) {
@@ -1697,16 +1766,28 @@ export function buildWalletAgentTools(deps: {
         }
       }
       try {
-        const result = await control.buyNft({ metabotId, genesis, codehash, tokenIndex, sellUtxo });
+        const result = await control.buyNft({
+          metabotId,
+          genesis,
+          codehash,
+          tokenIndex,
+          ...(listing ? { listing } : {}),
+          ...(expectedPriceSats != null ? { expectedPriceSats } : {}),
+          ...(expectedSellerAddress ? { expectedSellerAddress } : {}),
+          ...(maxTotalSpendSats != null ? { maxTotalSpendSats } : {}),
+        });
         // Post-action snapshot from the buyer's own wallet doubles as the
         // ownership-change check; indexer lag degrades to identity-only.
         const buyerAddress = control.getMetabotMvcAddress(metabotId);
         const facts = await fetchNftCardFacts(control, buyerAddress, genesis, tokenIndex);
+        const paidFeeSats = Number(result.feeSats ?? feeSats);
         const lines = [
           'NFT purchase broadcast on-chain.',
           `- purchase txid: ${result.txId}`,
           `- check txid: ${result.fundingTxId}`,
           `- token: #${tokenIndex} (genesis ${genesis})`,
+          `- ask paid: ${expectedPriceSats ?? result.priceSats ?? '?'} sats`,
+          ...(Number.isFinite(paidFeeSats) && paidFeeSats > 0 ? [`- platform fee: ${paidFeeSats} sats`] : []),
           '- Verify ownership with wallet_nft_balance and the order closure with wallet_nft_sell_orders after the txs confirm.',
         ];
         const cardFields: NftCardEmitFields = {
@@ -1716,7 +1797,7 @@ export function buildWalletAgentTools(deps: {
           tokenIndex,
           ...facts,
           owner: buyerAddress ?? undefined,
-          priceSats: sellUtxo?.price,
+          priceSats: expectedPriceSats,
           action: 'bought',
         };
         return textResult(appendNftCardBlock(lines.join('\n'), withNftCardHostStamp(cardFields, sessionId)));

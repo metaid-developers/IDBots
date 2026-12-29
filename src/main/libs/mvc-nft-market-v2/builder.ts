@@ -3,7 +3,7 @@ import { API_NET, NftMarketV2Sdk, mvc } from 'meta-contract';
 import {
   instantiateMarketV2Listing,
   isNullAddress,
-  parseMarketV2ListingOutput,
+  readMarketV2Listing,
   type MarketV2Listing,
   type MarketV2ListingKind,
 } from './listing';
@@ -97,6 +97,8 @@ export type LockedNftLocator = (target: {
   codehash: string;
   /** Raw on-chain collection genesisHash (listings do not carry the indexer genesis). */
   genesisHash: string;
+  /** Indexer ("canonical") collection genesis when the caller supplied it in that form, else ''. */
+  queryGenesis: string;
   tokenIndex: string;
 }) => Promise<{ txId: string; outputIndex: number } | null>;
 
@@ -260,12 +262,7 @@ export async function loadMarketV2Listing(
   reader: MarketV2ChainReader,
   outpoint: { txId: string; outputIndex: number },
 ): Promise<MarketV2ListingState> {
-  const txId = String(outpoint.txId).trim().toLowerCase();
-  if (!Number.isInteger(outpoint.outputIndex) || outpoint.outputIndex < 0) {
-    throw new Error('Listing output index must be a non-negative integer');
-  }
-  const tx = new mvc.Transaction(await reader.getRawTxHex(txId));
-  const listing = parseMarketV2ListingOutput(tx, outpoint.outputIndex, txId);
+  const { listing, tx } = await readMarketV2Listing(reader, outpoint);
   return { listing, tx, instance: instantiateMarketV2Listing(listing) };
 }
 
@@ -289,11 +286,13 @@ async function loadLockedNft(
   listing: MarketV2Listing,
   expected: NftIdentityExpectation,
 ): Promise<NftV3UtxoState> {
+  const expectedGenesis = String(expected.genesis || '').trim().toLowerCase();
   const outpoint = await locateLockedNft({
     contractAddress: listing.contractAddress,
     contractHash: listing.contractHash,
     codehash: listing.nftCodeHash.toString('hex'),
     genesisHash: listing.nftGenesis.toString('hex'),
+    queryGenesis: expectedGenesis && expectedGenesis !== listing.nftGenesis.toString('hex') ? expectedGenesis : '',
     tokenIndex: listing.tokenIndex.toString(),
   });
   const nft = outpoint ? await loadNftV3UtxoState(reader, outpoint) : null;

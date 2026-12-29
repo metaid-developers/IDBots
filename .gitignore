@@ -1227,6 +1227,7 @@ blob-report/
 !tests/nftCardTurnBackstop.test.tsx
 !tests/mvcNftWorkerResilience.test.mjs
 !tests/mvcNftMarketV2Builder.test.mjs
+!tests/mvcNftMarketV2Resolver.test.mjs
 !tests/mvcFtWorkerResilience.test.mjs
 
 # P1 ConversationProfile, ToolCapabilityRegistry & idbots:owner-interaction governance

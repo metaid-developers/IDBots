@@ -1,4 +1,4 @@
-import { API_NET, mvc } from 'meta-contract';
+import { mvc } from 'meta-contract';
 
 export const METALET_WALLET_API_HOST = 'https://www.metalet.space';
 export const MVC_OPEN_API_HOST = 'https://api.microvisionchain.com/open-api-mvc';
@@ -39,24 +39,14 @@ export interface MvcNftUnspentDetail {
   metaOutputIndex: number;
 }
 
-export interface MvcNftSellUtxoDetail {
-  codehash: string;
-  genesis: string;
-  tokenIndex: string;
-  txId: string;
-  outputIndex: number;
-  sellerAddress: string;
-  contractAddress?: string;
-  satoshisPrice: number;
-  price: number;
-}
-
 interface RawMetaletNftUtxoRow {
   address?: string;
   txId?: string;
   txIndex?: number | string;
   codeHash?: string;
+  /** Indexer ("canonical") collection genesis: hash160(genesisHash || sensibleID). */
   genesis?: string;
+  sensibleId?: string;
   tokenIndex?: number | string;
   metaTxId?: string;
   metaOutputIndex?: number | string;
@@ -80,8 +70,8 @@ interface RawOpenApiSellUtxoRow {
   txIndex?: number | string;
   address?: string;
   contractAddress?: string;
-  price?: number | string;
-  isReady?: boolean | number | string;
+  satoshi?: number | string;
+  satoshiString?: string;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -312,7 +302,25 @@ export async function fetchMvcFundingUtxos(
 }
 
 /**
+ * Does a Metalet row belong to the collection the caller named? Rows carry the
+ * indexer genesis; the caller may have passed the raw on-chain genesisHash
+ * instead (the form Metalet sell rows and the Market V2 listing scripts use),
+ * which is recognized through the row's sensibleID since
+ * indexerGenesis = hash160(genesisHash || sensibleID).
+ */
+function rowMatchesGenesis(wantedGenesis: string, rowGenesis: string, rowSensibleId: string): boolean {
+  if (!wantedGenesis || wantedGenesis === rowGenesis) return true;
+  if (!/^[0-9a-f]{40}$/.test(wantedGenesis) || !/^[0-9a-f]{72}$/.test(rowSensibleId)) return false;
+  const derived = mvc.crypto.Hash.sha256ripemd160(
+    Buffer.concat([Buffer.from(wantedGenesis, 'hex'), Buffer.from(rowSensibleId, 'hex')]),
+  ).toString('hex');
+  return derived === rowGenesis;
+}
+
+/**
  * Find one unspent NFT UTXO at `holderAddress` via Metalet Wallet API v4.
+ * `genesis` is the collection genesis in either form (indexer or raw on-chain
+ * genesisHash); pass '' to match on codehash + tokenIndex only.
  *
  * IMPORTANT: Do NOT pass `codeHash` or `genesis` query parameters to
  * `/wallet-api/v4/mvc/address/contract/nft/utxo-list` — Metalet v4 returns
@@ -356,7 +364,9 @@ export async function findHeldNftUtxoViaMetalet(
       const rowCodeHash = String(row.codeHash ?? '').trim().toLowerCase();
       const rowGenesis = String(row.genesis ?? '').trim().toLowerCase();
       const rowTokenIndex = String(row.tokenIndex ?? '').trim();
-      if (rowCodeHash !== wantedCodehash || rowGenesis !== wantedGenesis || rowTokenIndex !== wantedTokenIndex) {
+      // An empty `genesis` skips the genesis comparison (the caller then proves
+      // the token identity from the on-chain script itself).
+      if (rowCodeHash !== wantedCodehash || !rowMatchesGenesis(wantedGenesis, rowGenesis, String(row.sensibleId ?? '')) || rowTokenIndex !== wantedTokenIndex) {
         continue;
       }
       const txId = String(row.txId ?? '').trim();
@@ -502,73 +512,63 @@ export async function fetchMvcRawTxHex(
   }
 }
 
-export function deriveSellContractHolderAddress(
-  sellTxHex: string,
-  outputIndex: number,
-  network: string = API_NET.MAIN,
-): string | null {
-  try {
-    const tx = new mvc.Transaction(sellTxHex);
-    const output = tx.outputs?.[outputIndex];
-    if (!output?.script) return null;
-    const scriptBuf = output.script.toBuffer();
-    const hashBuf = Buffer.from(mvc.crypto.Hash.sha256ripemd160(scriptBuf));
-    return new mvc.Address(hashBuf, network).toString();
-  } catch {
-    return null;
-  }
+export interface MvcNftSellOutpoint {
+  /** Listing contract UTXO (NftSellForSpaceV2 / NftSellForTokenV2, proto 107/108). */
+  txId: string;
+  outputIndex: number;
+  satoshis: number;
+  sellerAddress?: string;
 }
 
-export async function fetchNftSellUtxoViaOpenApi(
-  target: { codehash: string; genesis: string; tokenIndex: string; includesNotReady?: boolean },
+/**
+ * Locate the live Market V2 listing of one NFT via open-api-mvc
+ * (GET /contract/nft/sell/genesis/{codehash}/{genesis}/utxo?tokenIndex=).
+ *
+ * The endpoint is keyed by the RAW on-chain genesisHash stored in the NFT and
+ * listing scripts, NOT by the "genesis" indexers expose for the collection
+ * (hash160(genesisHash || sensibleID)): passing the indexer form returns an
+ * empty list for NFT v3 (verified on mainnet 2026-12-29). Market V2 rows carry
+ * no price and no isReady flag; the listing script on chain is the source of
+ * truth for both.
+ */
+export async function fetchNftSellOutpointViaOpenApi(
+  target: { codehash: string; genesisHash: string; tokenIndex: string },
   options: MvcNftUpstreamOptions = {},
-): Promise<MvcNftSellUtxoDetail | undefined> {
+): Promise<MvcNftSellOutpoint | null> {
   const openApiHost = options.openApiHost ?? MVC_OPEN_API_HOST;
   const codehash = String(target.codehash || '').trim();
-  const genesis = String(target.genesis || '').trim();
+  const genesisHash = String(target.genesisHash || '').trim();
   const tokenIndex = String(target.tokenIndex || '').trim();
-  const url = `${openApiHost}/contract/nft/sell/genesis/${encodeURIComponent(codehash)}/${encodeURIComponent(genesis)}/utxo?tokenIndex=${encodeURIComponent(tokenIndex)}`;
+  const url = `${openApiHost}/contract/nft/sell/genesis/${encodeURIComponent(codehash)}/${encodeURIComponent(genesisHash)}/utxo?tokenIndex=${encodeURIComponent(tokenIndex)}`;
   const res = await fetchWithTimeoutAndRetry(url, undefined, options);
   const json = (await res.json()) as RawOpenApiSellUtxoRow[] | { list?: RawOpenApiSellUtxoRow[] };
   const rows = Array.isArray(json) ? json : Array.isArray(json?.list) ? json.list : [];
 
   for (const row of rows) {
-    const ready = row.isReady === true || row.isReady === 1 || String(row.isReady ?? '').toLowerCase() === 'true';
-    if (!target.includesNotReady && !ready) continue;
-    const txId = String(row.txid ?? row.txId ?? '').trim();
+    const txId = String(row.txid ?? row.txId ?? '').trim().toLowerCase();
     const outputIndex = Number(row.txIndex);
-    const price = Number(row.price);
-    if (!/^[0-9a-f]{64}$/i.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0 || !Number.isFinite(price)) {
+    const satoshis = Number(row.satoshi ?? row.satoshiString);
+    if (!/^[0-9a-f]{64}$/.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) {
       continue;
     }
     return {
-      codehash,
-      genesis,
-      tokenIndex,
       txId,
       outputIndex,
-      sellerAddress: String(row.address ?? '').trim(),
-      contractAddress: String(row.contractAddress ?? '').trim() || undefined,
-      satoshisPrice: price,
-      price,
+      satoshis: Number.isFinite(satoshis) && satoshis > 0 ? satoshis : 0,
+      sellerAddress: String(row.address ?? '').trim() || undefined,
     };
   }
 
-  return undefined;
+  return null;
 }
 
 export interface ResilientMvcNftApiConfig extends MvcNftUpstreamOptions {
+  /** Address whose NFT UTXOs Metalet v4 is queried for first. */
   holderAddress?: string;
-  sellUtxo?: {
-    txId: string;
-    outputIndex: number;
-  };
-  network?: string;
 }
 
 export function createResilientMvcNftApiMethods(config: ResilientMvcNftApiConfig = {}) {
   const rawTxCache = new Map<string, string>();
-  const network = config.network ?? API_NET.MAIN;
 
   const getRawTxData = async (txid: string): Promise<string> => {
     return await fetchMvcRawTxHex(txid, {
@@ -577,51 +577,21 @@ export function createResilientMvcNftApiMethods(config: ResilientMvcNftApiConfig
     });
   };
 
-  const getNftSellUtxo = async (
-    codehash: string,
-    genesis: string,
-    tokenIndex: string,
-    includesNotReady?: boolean,
-  ): Promise<MvcNftSellUtxoDetail | undefined> => {
-    return await fetchNftSellUtxoViaOpenApi(
-      { codehash, genesis, tokenIndex, includesNotReady },
-      config,
-    );
-  };
-
+  /**
+   * Resolve where one NFT currently sits. Metalet v4 at the known holder
+   * address first, then the token-scoped open-api-mvc endpoint as fallback.
+   */
   const getNonFungibleTokenUnspentDetail = async (
     codehash: string,
     genesis: string,
     tokenIndex: string,
   ): Promise<MvcNftUnspentDetail> => {
-    const candidateAddresses: string[] = [];
-    const seenAddresses = new Set<string>();
-    const pushCandidate = (addr: string | null | undefined) => {
-      const trimmed = String(addr ?? '').trim();
-      if (!trimmed || seenAddresses.has(trimmed)) return;
-      seenAddresses.add(trimmed);
-      candidateAddresses.push(trimmed);
-    };
-
-    if (config.sellUtxo?.txId && Number.isInteger(config.sellUtxo.outputIndex) && config.sellUtxo.outputIndex >= 0) {
-      try {
-        const sellTxHex = await getRawTxData(config.sellUtxo.txId);
-        pushCandidate(deriveSellContractHolderAddress(sellTxHex, config.sellUtxo.outputIndex, network));
-      } catch (err) {
-        config.logStep?.('Failed to pre-derive sell contract holder address; continuing lookup', {
-          sellTxId: config.sellUtxo.txId,
-          error: getErrorMessage(err),
-        });
-      }
-    }
-
-    pushCandidate(config.holderAddress);
-
+    const holderAddress = String(config.holderAddress || '').trim();
     let metaletError: unknown = null;
-    for (const candidateAddress of candidateAddresses) {
+    if (holderAddress) {
       try {
         const found = await findHeldNftUtxoViaMetalet(
-          candidateAddress,
+          holderAddress,
           { codehash, genesis, tokenIndex },
           config,
         );
@@ -636,8 +606,8 @@ export function createResilientMvcNftApiMethods(config: ResilientMvcNftApiConfig
         }
       } catch (err) {
         metaletError = err;
-        config.logStep?.('Metalet v4 NFT UTXO lookup failed; trying next candidate or open-api-mvc', {
-          candidateAddress,
+        config.logStep?.('Metalet v4 NFT UTXO lookup failed; trying open-api-mvc', {
+          holderAddress,
           tokenIndex: String(tokenIndex),
           error: getErrorMessage(err),
         });
@@ -678,7 +648,6 @@ export function createResilientMvcNftApiMethods(config: ResilientMvcNftApiConfig
     rawTxCache,
     getRawTxData,
     getNonFungibleTokenUnspentDetail,
-    getNftSellUtxo,
   };
 }
 
@@ -691,7 +660,6 @@ export function attachResilientMvcNftApi(
     const apiTarget = nftManager.api as Record<string, unknown>;
     apiTarget.getRawTxData = methods.getRawTxData;
     apiTarget.getNonFungibleTokenUnspentDetail = methods.getNonFungibleTokenUnspentDetail;
-    apiTarget.getNftSellUtxo = methods.getNftSellUtxo;
   }
   return methods;
 }

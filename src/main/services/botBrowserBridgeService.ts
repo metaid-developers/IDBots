@@ -13,7 +13,7 @@ import {
 import type { MetabotStore } from '../metabotStore';
 import type { Metabot } from '../types/metabot';
 import type { MetaidDataPayload } from './metaidCore';
-import type { MvcNftChainSellUtxo } from './mvcNftService';
+import type { MvcNftChainListing } from './mvcNftService';
 import type { Mrc721ItemSummary } from './mrc721Service';
 import type { BuyMrc721ContractResult, Mrc721ContractListing } from './mrc721ContractSwapService';
 import type { PinPathResolution } from './pinPathResolver';
@@ -71,6 +71,7 @@ export type BotBrowserBridgeErrorCode =
   | 'high_fee_listing'
   | 'sell_utxo_changed'
   | 'price_changed'
+  | 'platform_fee_unconfirmed'
   | 'llm_unavailable'
   | 'llm_timeout'
   | 'empty_content'
@@ -192,9 +193,16 @@ export interface BotBrowserNftBuyPayload {
   codehash: string;
   tokenIndex: string;
   priceSats: number;
+  /** Listing contract outpoint of the order the page is offering. */
   sellTxid?: string;
   sellOutputIndex?: number;
   sellerAddress?: string;
+  /**
+   * Platform fee (sats) the page shows the user on top of the ask. A Market
+   * V2 listing may bake one in; the buyer pays ask + fee, so a fee-bearing
+   * listing is only bought when the card carried exactly the on-chain fee.
+   */
+  buyerFeeSats?: number;
   collectionName?: string;
   name?: string;
   imgUrl?: string;
@@ -333,19 +341,24 @@ export interface BotBrowserBridgeServiceDeps {
     genesis: string;
     codehash: string;
     tokenIndex: string;
-    sellUtxo?: { txId: string; outputIndex: number; sellerAddress?: string; price?: number };
+    listing?: { txId: string; outputIndex: number };
+    expectedPriceSats?: number;
+    expectedSellerAddress?: string;
+    /** Buyer ceiling for ask + platform fee. */
+    maxTotalSpendSats?: number;
   }) => Promise<{ txId: string; fundingTxId: string }>;
   /**
-   * Live sell-utxo lookup for one token (same open-api-mvc endpoint the buy
-   * signer consults when no outpoint is supplied). The bridge verifies the
-   * confirmation card's amount against this chain ask before signing; a build
-   * that wires no resolver refuses to execute purchases (fail-closed).
+   * Live listing lookup for one token, read from the listing contract script
+   * (the same resolver the buy signer consults when no outpoint is supplied).
+   * The bridge verifies the confirmation card's amount against this chain
+   * truth before signing; a build that wires no resolver refuses to execute
+   * purchases (fail-closed).
    */
-  fetchNftChainSellUtxo?: (params: {
+  fetchNftChainListing?: (params: {
     codehash: string;
     genesis: string;
     tokenIndex: string;
-  }) => Promise<MvcNftChainSellUtxo | null>;
+  }) => Promise<MvcNftChainListing | null>;
   /**
    * MRC-721 V2.1 on-chain contract purchase backend (`browser.mrc721.buy`).
    * Executes ONLY after user two-phase confirmation AND live contract ask/outpoint
@@ -1004,6 +1017,14 @@ function validateNftBuyPayload(payload: unknown):
 
   const normalized: BotBrowserNftBuyPayload = { genesis, codehash, tokenIndex, priceSats };
 
+  const buyerFeeSats = body.buyerFeeSats;
+  if (buyerFeeSats !== undefined) {
+    if (typeof buyerFeeSats !== 'number' || !Number.isSafeInteger(buyerFeeSats) || buyerFeeSats < 0) {
+      return failure('invalid_params', 'NFT buy buyerFeeSats must be a non-negative integer (sats).');
+    }
+    normalized.buyerFeeSats = buyerFeeSats;
+  }
+
   const rawSellTxid = text(body.sellTxid).toLowerCase();
   const rawSellOutputIndex = body.sellOutputIndex;
   if (rawSellTxid !== '' || rawSellOutputIndex !== undefined) {
@@ -1556,6 +1577,7 @@ export function createBotBrowserBridgeService(
       expiresAt,
     });
 
+    // `sellUtxo` is the page-facing name of the listing outpoint the card was issued for.
     const sellUtxo = validation.sellTxid !== undefined
       ? {
         txId: validation.sellTxid,
@@ -1564,6 +1586,9 @@ export function createBotBrowserBridgeService(
         price: validation.priceSats,
       }
       : undefined;
+    const feeFields = validation.buyerFeeSats
+      ? { buyerFeeSats: validation.buyerFeeSats, totalSats: validation.priceSats + validation.buyerFeeSats }
+      : {};
 
     return browserManualActionRequired(
       'manual_action_required',
@@ -1577,6 +1602,7 @@ export function createBotBrowserBridgeService(
             codehash: validation.codehash,
             priceSats: validation.priceSats,
             ...(sellUtxo ? { sellUtxo } : {}),
+            ...feeFields,
             display: {
               ...(validation.name ? { name: validation.name } : {}),
               ...(validation.collectionName ? { collectionName: validation.collectionName } : {}),
@@ -1765,16 +1791,16 @@ export function createBotBrowserBridgeService(
 
       // Verify the confirmed amount against chain truth before any signature.
       // The card displays the page-supplied priceSats, but without this check
-      // the wallet paid whatever the sell contract locked (with no outpoint
-      // the signer even fetched the utxo itself) — a page could show 1000
+      // the wallet paid whatever the listing contract locked (with no outpoint
+      // the signer even resolved the listing itself) — a page could show 1000
       // sats while the wallet pays a different ask. Fail-closed: no verified
       // ask, no signature.
-      if (!deps.fetchNftChainSellUtxo) {
+      if (!deps.fetchNftChainListing) {
         return failure('unsupported_method', 'NFT purchase price verification is unavailable in this build.');
       }
-      let chainUtxo: MvcNftChainSellUtxo | null = null;
+      let chainListing: MvcNftChainListing | null = null;
       try {
-        chainUtxo = await deps.fetchNftChainSellUtxo({
+        chainListing = await deps.fetchNftChainListing({
           codehash: validation.codehash,
           genesis: validation.genesis,
           tokenIndex: validation.tokenIndex,
@@ -1785,44 +1811,56 @@ export function createBotBrowserBridgeService(
           `Unable to verify the on-chain ask price; purchase cancelled. ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      if (!chainUtxo) {
+      if (!chainListing) {
         return failure(
           'nft_buy_unavailable',
           'The NFT no longer has a live sell order on chain; start a new purchase to refresh the ask.',
         );
       }
+      if (chainListing.kind !== 'space') {
+        return failure(
+          'nft_buy_unavailable',
+          'This listing is priced in an FT token; IDBots can only buy SPACE-priced NFT listings.',
+        );
+      }
       if (
         validation.sellTxid !== undefined
-        && (chainUtxo.txId !== validation.sellTxid || chainUtxo.outputIndex !== validation.sellOutputIndex)
+        && (chainListing.txId !== validation.sellTxid || chainListing.outputIndex !== validation.sellOutputIndex)
       ) {
         return failure(
           'sell_utxo_changed',
           'The sell order changed since the confirmation card was issued; start a new purchase.',
         );
       }
-      if (chainUtxo.price !== validation.priceSats) {
+      if (chainListing.price !== validation.priceSats) {
         return failure(
           'price_changed',
-          `The on-chain ask (${chainUtxo.price} sats) no longer matches the confirmed amount (${validation.priceSats} sats); start a new purchase to confirm the current ask.`,
+          `The on-chain ask (${chainListing.price} sats) no longer matches the confirmed amount (${validation.priceSats} sats); start a new purchase to confirm the current ask.`,
+        );
+      }
+      // A platform fee is paid on top of the ask. It may only be paid when the
+      // card showed exactly that fee; otherwise the user confirmed less than
+      // the wallet would pay.
+      if (chainListing.feeSats > 0 && validation.buyerFeeSats !== chainListing.feeSats) {
+        return failure(
+          'platform_fee_unconfirmed',
+          `This listing carries a platform fee of ${chainListing.feeSats} sats on top of the ${chainListing.price} sats ask, which the confirmation card did not include; start a new purchase that shows the fee.`,
         );
       }
 
-      // Pay exactly the verified ask: always pin the outpoint so the signer
-      // cannot re-resolve a different (pricier) utxo between check and sign.
-      const sellUtxo = {
-        txId: chainUtxo.txId,
-        outputIndex: chainUtxo.outputIndex,
-        sellerAddress: validation.sellerAddress ?? chainUtxo.sellerAddress,
-        price: chainUtxo.price,
-      };
-
+      // Pay exactly the verified ask + fee: always pin the listing outpoint so
+      // the signer cannot resolve a different (pricier) listing between check
+      // and sign, and cap the spend at what was confirmed.
       try {
         const result = await deps.buyNft({
           metabotId: actorResult.metabotId,
           genesis: validation.genesis,
           codehash: validation.codehash,
           tokenIndex: validation.tokenIndex,
-          sellUtxo,
+          listing: { txId: chainListing.txId, outputIndex: chainListing.outputIndex },
+          expectedPriceSats: chainListing.price,
+          expectedSellerAddress: validation.sellerAddress ?? chainListing.sellerAddress,
+          maxTotalSpendSats: chainListing.price + chainListing.feeSats,
         });
         const txid = text(result?.txId);
         const fundingTxid = text(result?.fundingTxId);
