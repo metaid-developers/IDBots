@@ -29,6 +29,7 @@ import type { MetabotStore } from '../metabotStore';
 import { getMetabotAccountSummary } from './metabotAccountService';
 import { freshGetUrlAndInit } from './freshFetch';
 import { BTC_MIN_SPENDABLE_SATS } from './btcSpendPolicy';
+import { btcSameKeyAddressForms } from './globalMetaid';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -84,6 +85,22 @@ export function normalizeWalletQueryChain(value: unknown): WalletQueryChain | nu
   return (WALLET_QUERY_CHAINS as string[]).includes(raw) ? (raw as WalletQueryChain) : null;
 }
 
+export interface WalletBalanceAddressForm {
+  address: string;
+  confirmed_sats: number;
+  unconfirmed_sats: number;
+  total_sats: number;
+  utxo_count: number;
+  /** BTC only: sats locked in sub-1000-sat carrier UTXOs on this form. */
+  carrier_locked_sats?: number;
+  /**
+   * Set when this same-key form's read failed: the merged snapshot continues
+   * with the other form(s) and this entry documents the missing leg instead
+   * of losing the whole read.
+   */
+  error?: string;
+}
+
 export interface WalletBalanceSnapshot {
   chain: WalletQueryChain;
   address: string;
@@ -99,6 +116,13 @@ export interface WalletBalanceSnapshot {
    * inputs. Absent on MVC/DOGE snapshots.
    */
   carrier_locked_sats?: number;
+  /**
+   * BTC only: per-form breakdown of the same-key address forms (P2PKH
+   * `1...` + P2WPKH `bc1q...`) merged into this snapshot (BUG-1). Present
+   * only when the read merged more than one form; single-form reads keep
+   * the pre-BUG-1 shape exactly.
+   */
+  address_forms?: WalletBalanceAddressForm[];
   /**
    * MVC only: the truth layer's verdict over this read (sources, divergence,
    * history verification). Absent on BTC/DOGE snapshots.
@@ -722,6 +746,85 @@ const CHAIN_UNITS: Record<WalletQueryChain, 'SPACE' | 'BTC' | 'DOGE'> = {
   doge: 'DOGE',
 };
 
+/**
+ * BTC: merge the same-key address forms (P2PKH `1...` + P2WPKH `bc1q...`)
+ * into one snapshot (BUG-1). Both forms share the identity key's 20-byte
+ * hash160, so funds can sit on either one; a single-form read strands the
+ * other (Lyra: 52,000 sats parked on bc1qfwa34... while 17uRph... read 0,
+ * so wallet_balance(chain=btc) reported 0).
+ *
+ * Semantics:
+ * - No derivable counterpart (P2SH/Taproot/testnet/invalid): exactly the
+ *   pre-BUG-1 single-form read, no `address_forms` field.
+ * - Counterpart derivable: read both forms in parallel and sum. A failed
+ *   leg degrades to an `error` entry on that form instead of losing the
+ *   whole read; when BOTH legs fail, the primary error throws (pre-BUG-1
+ *   behavior).
+ */
+async function getBtcBalanceSnapshot(
+  address: string,
+  options: WalletQueryOptions,
+): Promise<WalletBalanceSnapshot> {
+  const forms = btcSameKeyAddressForms(address);
+  if (!forms || !forms.segwit || !forms.legacy || forms.segwit === forms.legacy) {
+    const sum = await fetchBtcUtxoBalanceSum(address, options);
+    return { chain: 'btc', address, unit: 'BTC', ...sum };
+  }
+  const formAddresses = [address, address === forms.legacy ? forms.segwit : forms.legacy];
+  const results = await Promise.allSettled(
+    formAddresses.map((formAddress) => fetchBtcUtxoBalanceSum(formAddress, options)),
+  );
+  const addressForms: WalletBalanceAddressForm[] = [];
+  let confirmed = 0;
+  let unconfirmed = 0;
+  let carrierLocked = 0;
+  let utxoCount = 0;
+  let firstError: unknown = null;
+  results.forEach((result, index) => {
+    const formAddress = formAddresses[index];
+    if (result.status === 'fulfilled') {
+      const sum = result.value;
+      confirmed += sum.confirmed_sats;
+      unconfirmed += sum.unconfirmed_sats;
+      utxoCount += sum.utxo_count;
+      carrierLocked += sum.carrier_locked_sats ?? 0;
+      addressForms.push({
+        address: formAddress,
+        confirmed_sats: sum.confirmed_sats,
+        unconfirmed_sats: sum.unconfirmed_sats,
+        total_sats: sum.total_sats,
+        utxo_count: sum.utxo_count,
+        ...(sum.carrier_locked_sats != null ? { carrier_locked_sats: sum.carrier_locked_sats } : {}),
+      });
+    } else {
+      const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      if (firstError == null) firstError = result.reason;
+      addressForms.push({
+        address: formAddress,
+        confirmed_sats: 0,
+        unconfirmed_sats: 0,
+        total_sats: 0,
+        utxo_count: 0,
+        error: message,
+      });
+    }
+  });
+  if (addressForms.every((form) => form.error)) {
+    throw firstError instanceof Error ? firstError : new Error(String(firstError));
+  }
+  return {
+    chain: 'btc',
+    address,
+    unit: 'BTC',
+    confirmed_sats: confirmed,
+    unconfirmed_sats: unconfirmed,
+    total_sats: confirmed + unconfirmed,
+    utxo_count: utxoCount,
+    carrier_locked_sats: carrierLocked,
+    address_forms: addressForms,
+  };
+}
+
 /** One address, one chain: UTXO-sum snapshot with confirmed/unconfirmed split. */
 export async function getWalletBalanceSnapshot(
   chain: WalletQueryChain,
@@ -737,7 +840,7 @@ export async function getWalletBalanceSnapshot(
   }
   const sum =
     chain === 'btc'
-      ? await fetchBtcUtxoBalanceSum(trimmed, options)
+      ? await getBtcBalanceSnapshot(trimmed, options)
       : await fetchV4UtxoBalanceSum(chain, trimmed, options);
   return { chain, address: trimmed, unit: CHAIN_UNITS[chain], ...sum };
 }

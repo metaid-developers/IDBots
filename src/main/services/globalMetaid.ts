@@ -613,3 +613,48 @@ export function convertGlobalMetaIdToAddresses(input: unknown): GlobalMetaIdAddr
   };
 }
 
+// ============= Same-key BTC address forms (P2PKH <-> P2WPKH) =============
+
+export interface BtcSameKeyAddressForms {
+  /** The address as passed (trimmed). */
+  address: string;
+  /** Same-key legacy P2PKH (1...) form, present when derivable. */
+  legacy?: string;
+  /** Same-key native SegWit P2WPKH (bc1q...) form, present when derivable. */
+  segwit?: string;
+}
+
+/**
+ * Derive the same-key BTC address forms (legacy P2PKH `1...` and native
+ * SegWit P2WPKH `bc1q...`) from one address. Both forms share the identical
+ * 20-byte pubkey hash160, so funds can sit on either one (BUG-1: a balance
+ * read that only queries one form strands the other).
+ *
+ * Returns null when no counterpart is determinable: P2SH (3..., script
+ * hash), Taproot (bc1p..., 32-byte key), P2WSH, testnet, or invalid input.
+ */
+export function btcSameKeyAddressForms(input: unknown): BtcSameKeyAddressForms | null {
+  const address = typeof input === 'string' ? input.trim() : '';
+  if (!address) return null;
+
+  try {
+    const { version, payload } = base58CheckDecode(address);
+    if (version === 0x00 && payload.length === 20) {
+      return { address, legacy: address, segwit: bech32EncodeWitness('bc', 0, payload) };
+    }
+    return null;
+  } catch {
+    // fall through to Bech32
+  }
+
+  try {
+    const { hrp, version, program } = bech32Decode(address);
+    if (hrp === 'bc' && version === 0 && program.length === 20) {
+      return { address, segwit: address, legacy: base58CheckEncode(0x00, program) };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+

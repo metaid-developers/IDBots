@@ -740,3 +740,201 @@ test('mvc truth layer: a transient 5xx is retried before the read is abandoned',
   }
 });
 
+
+// ============= BUG-1: same-key BTC form merge (P2PKH <-> P2WPKH) =============
+
+// Lyra's real stranded pair (evidence: idbots-mobile-bug-lyra-20261225.md).
+// Identity idq1fwa34lr44ydk8g7ttcz8eefeqyxqrrnapamu0y pays out to BOTH forms
+// of the same key; the 52,000-sat UTXO f8ca6673…e274:3 sits on the SegWit
+// form while the pre-BUG-1 balance read only queried the legacy form and
+// reported 0.
+const LYRA_LEGACY = '17uRphZoomjP1qDXZLdJeTj2BkBFrPasnk';
+const LYRA_SEGWIT = 'bc1qfwa34lr44ydk8g7ttcz8eefeqyxqrrnaftat2x';
+const LYRA_STRANDED_UTXO = {
+  txId: 'f8ca6673c92e7674efd5c20e481b68456a6742741e8a15cfcf4d479b834ee274',
+  outputIndex: 3,
+  satoshis: 52000,
+  confirmed: true,
+};
+
+function loadGlobalMetaid() {
+  const path = resolveCompiled('services/globalMetaid.js');
+  delete require.cache[path];
+  return require(path);
+}
+
+function addressFromBtcUtxoUrl(href) {
+  return decodeURIComponent(href.split('address=')[1].split('&')[0]);
+}
+
+function mockLyraBtcFetch({ failSegwit = false, failLegacy = false } = {}) {
+  const originalFetch = global.fetch;
+  const fetchedAddresses = [];
+  global.fetch = async (url) => {
+    const href = String(url);
+    if (!href.includes('/wallet-api/v3/address/btc-utxo')) {
+      throw new Error(`unexpected fetch: ${href}`);
+    }
+    const address = addressFromBtcUtxoUrl(href);
+    fetchedAddresses.push(address);
+    if (address === LYRA_SEGWIT) {
+      if (failSegwit) throw new Error('segwit leg index down');
+      return jsonResponse({ code: 0, data: [LYRA_STRANDED_UTXO] });
+    }
+    if (address === LYRA_LEGACY) {
+      if (failLegacy) throw new Error('rate limited');
+      return jsonResponse({ code: 0, data: [] });
+    }
+    throw new Error(`unexpected fetch address: ${address}`);
+  };
+  return {
+    fetchedAddresses,
+    restore() {
+      global.fetch = originalFetch;
+    },
+  };
+}
+
+test('btcSameKeyAddressForms derives the Lyra same-key pair both ways', () => {
+  const { btcSameKeyAddressForms } = loadGlobalMetaid();
+  assert.deepEqual(
+    btcSameKeyAddressForms(LYRA_SEGWIT),
+    { address: LYRA_SEGWIT, segwit: LYRA_SEGWIT, legacy: LYRA_LEGACY },
+  );
+  assert.deepEqual(
+    btcSameKeyAddressForms(LYRA_LEGACY),
+    { address: LYRA_LEGACY, legacy: LYRA_LEGACY, segwit: LYRA_SEGWIT },
+  );
+  assert.equal(btcSameKeyAddressForms('3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy'), null, 'P2SH script hash has no same-key form');
+  assert.equal(btcSameKeyAddressForms('1BtcAddr1'), null, 'invalid address has no counterpart');
+  assert.equal(btcSameKeyAddressForms(''), null);
+  assert.equal(btcSameKeyAddressForms(null), null);
+});
+
+test('BUG-1: btc balance merges the same-key SegWit form (the 52,000 stranded sats become visible)', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const mock = mockLyraBtcFetch();
+  try {
+    const snapshot = await getWalletBalanceSnapshot('btc', LYRA_LEGACY);
+    assert.equal(snapshot.total_sats, 52000, 'pre-BUG-1 this read reported 0');
+    assert.equal(snapshot.confirmed_sats, 52000);
+    assert.equal(snapshot.unconfirmed_sats, 0);
+    assert.equal(snapshot.utxo_count, 1);
+    assert.equal(snapshot.unit, 'BTC');
+    assert.deepEqual(
+      [...mock.fetchedAddresses].sort(),
+      [LYRA_LEGACY, LYRA_SEGWIT].sort(),
+      'both same-key forms are queried',
+    );
+    assert.equal(snapshot.address_forms.length, 2);
+    const segwitForm = snapshot.address_forms.find((form) => form.address === LYRA_SEGWIT);
+    assert.equal(segwitForm.total_sats, 52000);
+    assert.equal(segwitForm.utxo_count, 1);
+    assert.equal(segwitForm.carrier_locked_sats, 0);
+    const legacyForm = snapshot.address_forms.find((form) => form.address === LYRA_LEGACY);
+    assert.equal(legacyForm.total_sats, 0);
+    assert.equal(legacyForm.error, undefined);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('BUG-1: the merge is symmetric — a bc1q… read also sums the legacy mirror', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const mock = mockLyraBtcFetch();
+  try {
+    const snapshot = await getWalletBalanceSnapshot('btc', LYRA_SEGWIT);
+    assert.equal(snapshot.total_sats, 52000);
+    assert.equal(snapshot.address, LYRA_SEGWIT, 'the as-passed form stays the snapshot address');
+    assert.equal(snapshot.address_forms[0].address, LYRA_SEGWIT, 'the as-passed form leads the breakdown');
+    assert.equal(snapshot.address_forms[1].address, LYRA_LEGACY);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('BUG-1 backward compat: an address without a derivable counterpart keeps the single-form shape', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const originalFetch = global.fetch;
+  let btcFetches = 0;
+  global.fetch = async (url) => {
+    const href = String(url);
+    if (!href.includes('/wallet-api/v3/address/btc-utxo')) {
+      throw new Error(`unexpected fetch: ${href}`);
+    }
+    btcFetches += 1;
+    return jsonResponse({
+      code: 0,
+      data: [
+        { txId: 't1', outputIndex: 0, satoshis: 700, confirmed: true },
+        { txId: 't2', outputIndex: 1, value: 300, confirmed: false },
+      ],
+    });
+  };
+  try {
+    const snapshot = await getWalletBalanceSnapshot('btc', '1BtcAddr1');
+    assert.equal(btcFetches, 1, 'no counterpart → exactly one form is queried');
+    assert.equal(snapshot.total_sats, 1000);
+    assert.equal(snapshot.confirmed_sats, 700);
+    assert.equal(snapshot.unconfirmed_sats, 300);
+    assert.equal(snapshot.address_forms, undefined, 'single-form reads keep the pre-BUG-1 shape');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('BUG-1: a failed counterpart leg degrades to an error entry instead of losing the read', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const mock = mockLyraBtcFetch({ failSegwit: true });
+  try {
+    const snapshot = await getWalletBalanceSnapshot('btc', LYRA_LEGACY);
+    assert.equal(snapshot.total_sats, 0, 'the SegWit leg failed, so nothing is counted for it');
+    const segwitForm = snapshot.address_forms.find((form) => form.address === LYRA_SEGWIT);
+    assert.match(segwitForm.error, /segwit leg index down/);
+    assert.equal(segwitForm.total_sats, 0);
+    const legacyForm = snapshot.address_forms.find((form) => form.address === LYRA_LEGACY);
+    assert.equal(legacyForm.error, undefined);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('BUG-1: when both same-key legs fail, the read throws like the single-form path did', async () => {
+  const { getWalletBalanceSnapshot } = loadWalletQueryService();
+  const mock = mockLyraBtcFetch({ failLegacy: true, failSegwit: true });
+  try {
+    await assert.rejects(
+      () => getWalletBalanceSnapshot('btc', LYRA_LEGACY),
+      /rate limited/,
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+test('BUG-1: batched bot balances merge the same-key SegWit form too', async () => {
+  const { getMetabotWalletBalances } = loadWalletQueryService();
+  const mock = mockLyraBtcFetch();
+  const store = {
+    getMetabotById(id) {
+      if (id !== 1) return null;
+      return {
+        id,
+        name: 'LyraLikeBot',
+        mvc_address: LYRA_LEGACY,
+        btc_address: LYRA_LEGACY,
+        doge_address: 'DogeAddr1',
+        public_key: 'pk',
+      };
+    },
+  };
+  try {
+    const result = await getMetabotWalletBalances(store, { metabotIds: [1], chains: ['btc'] });
+    const entry = result.entries[0];
+    assert.equal(entry.balances.btc.total_sats, 52000, 'pre-BUG-1 the batched read also reported 0');
+    assert.equal(entry.addresses.btc, LYRA_LEGACY);
+    assert.equal(entry.balances.btc.address_forms.find((form) => form.address === LYRA_SEGWIT).total_sats, 52000);
+  } finally {
+    mock.restore();
+  }
+});

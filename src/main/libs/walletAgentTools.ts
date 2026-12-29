@@ -393,6 +393,21 @@ function formatSnapshot(snapshot: WalletBalanceSnapshot): string {
         `(MRC20/inscription carriers — NOT plain-spendable; plain-spendable = ${snapshot.total_sats - (snapshot.carrier_locked_sats ?? 0)} sats)`,
     );
   }
+  if (snapshot.address_forms && snapshot.address_forms.length > 1) {
+    // BUG-1 same-key form merge: the headline sums both BTC forms of the
+    // identity key; show where the sats actually sit so the agent can see
+    // (and plan around) funds parked on the SegWit form.
+    for (const form of snapshot.address_forms) {
+      if (form.error) {
+        lines.push(`- address form ${form.address}: read failed (${form.error}) — leg NOT counted in the headline`);
+      } else {
+        lines.push(
+          `- address form ${form.address}: ${form.total_sats} sats, ${form.utxo_count} UTXOs ` +
+            `[confirmed ${form.confirmed_sats} + unconfirmed ${form.unconfirmed_sats}]`,
+        );
+      }
+    }
+  }
   const truth = snapshot.mvc_truth;
   if (truth) {
     if (truth.verdict === 'ok') {
