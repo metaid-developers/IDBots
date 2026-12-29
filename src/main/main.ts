@@ -308,6 +308,7 @@ import {
   type PassiveSellFillCardParams,
 } from './services/tokenOrderWatcher';
 import { defaultFtMandateGate } from './services/ftMandateGateService';
+import { JsonFileFtMandatePersistence } from './services/ftMandatePersistence';
 import {
   getFtBatchOrderProgress,
   listFtActiveOrders,
@@ -3022,6 +3023,9 @@ const migrateLegacyUserData = (): boolean => {
 // on /data/userdata + /data/appdata in server mode. No-op on desktop.
 applyServerModeEnvDefaults();
 configureUserDataPath();
+defaultFtMandateGate.configurePersistence(new JsonFileFtMandatePersistence(
+  path.join(app.getPath('userData'), 'ft-mandates', 'orderbook-v3.json'),
+));
 if (isServerMode()) {
   // REQ-A-10: server mode logs one redacted JSON object per line to
   // stdout/stderr (C1) instead of the electron-log file setup.
