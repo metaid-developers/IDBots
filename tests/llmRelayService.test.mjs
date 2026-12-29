@@ -508,3 +508,28 @@ test('clearLlmRelayQuotaCache drops the 30s snapshot', async () => {
   await getLlmRelayQuota({ apiKey: 'mrk_testkey123' });
   assert.equal(calls.length, 2, 'a cleared cache forces a re-fetch');
 });
+
+test('bootstrap adopts an identity inserted concurrently when createIdentity returns USER_IDENTITY_EXISTS', async () => {
+  resetLlmRelayServiceForTests();
+  let storedIdentity = null;
+  const { calls, fetchImpl } = makeFetchStub(() => ({
+    ok: true,
+    status: 200,
+    body: { code: 0, message: 'success', data: BOOTSTRAP_DATA },
+  }));
+  initLlmRelayService({
+    getStore: () => makeKvStore(),
+    getUserIdentityStore: () => ({ get: () => storedIdentity }),
+    createIdentityImpl: async () => {
+      // Another serialized creator (e.g. server bootstrap) inserted the row first.
+      storedIdentity = makeIdentity();
+      return { success: false, error: 'USER_IDENTITY_EXISTS' };
+    },
+    fetchImpl,
+    baseUrl: 'https://relay.test',
+  });
+  const result = await bootstrapLlmRelay();
+  assert.equal(result.apiKey, 'mrk_testkey123');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.headers['X-Identity-Address'], IDENTITY_ADDRESS);
+});

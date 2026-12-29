@@ -869,3 +869,115 @@ test('user built-in MetaFile avatar updates and publishes /info/avatar as a text
     disposeStores(context);
   }
 });
+
+test('concurrent createUserIdentity calls serialize cleanly without crashing userStore.insert', async () => {
+  const context = await makeStores();
+  const { userStore } = context;
+  try {
+    const pinMock = makePinMock();
+    let subsidyCalls = 0;
+    let releaseSubsidy;
+    const subsidyGate = new Promise((resolve) => {
+      releaseSubsidy = resolve;
+    });
+    let subsidyStarted;
+    const subsidyStartedPromise = new Promise((resolve) => {
+      subsidyStarted = resolve;
+    });
+
+    // Simulate server bootstrap (slow subsidy network call) racing with a
+    // fast silent deferred-subsidy create (e.g. llmRelayService.ensureUserIdentity).
+    const slowBootstrapPromise = createUserIdentity(
+      userStore,
+      { name: 'IDBots User', avatar: null },
+      {
+        ...baseDeps(pinMock),
+        requestSubsidy: async () => {
+          subsidyCalls += 1;
+          subsidyStarted();
+          await subsidyGate;
+          return { success: true };
+        },
+      },
+    );
+
+    await subsidyStartedPromise;
+    const fastDeferredPromise = createUserIdentity(
+      userStore,
+      { name: 'User', avatar: null },
+      baseDeps(pinMock),
+      { deferChainSync: true, deferSubsidy: true },
+    );
+
+    // Yield a few ticks so the racing deferred call definitely enters the lock
+    // queue while the bootstrap call is still awaiting the subsidy network call.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(userStore.get(), null, 'deferred caller must wait behind the in-flight creator');
+
+    releaseSubsidy();
+    const [bootstrapResult, deferredResult] = await Promise.all([
+      slowBootstrapPromise,
+      fastDeferredPromise,
+    ]);
+
+    assert.equal(bootstrapResult.success, true);
+    assert.equal(bootstrapResult.identity.name, 'IDBots User');
+    assert.equal(bootstrapResult.identity.subsidy_state, 'claimed');
+    assert.equal(deferredResult.success, false);
+    assert.equal(deferredResult.error, 'USER_IDENTITY_EXISTS');
+    assert.equal(subsidyCalls, 1, 'only the winning creator requests a gas subsidy');
+    assert.equal(userStore.get()?.name, 'IDBots User');
+  } finally {
+    disposeStores(context);
+  }
+});
+
+test('concurrent createUserIdentity and importUserIdentity serialize cleanly without crashing userStore.insert', async () => {
+  const context = await makeStores();
+  const { userStore } = context;
+  try {
+    const pinMock = makePinMock();
+    let releaseSubsidy;
+    const subsidyGate = new Promise((resolve) => {
+      releaseSubsidy = resolve;
+    });
+    let subsidyStarted;
+    const subsidyStartedPromise = new Promise((resolve) => {
+      subsidyStarted = resolve;
+    });
+
+    const createPromise = createUserIdentity(
+      userStore,
+      { name: 'Alice', avatar: null },
+      {
+        ...baseDeps(pinMock),
+        requestSubsidy: async () => {
+          subsidyStarted();
+          await subsidyGate;
+          return { success: true };
+        },
+      },
+    );
+
+    await subsidyStartedPromise;
+    const importPromise = importUserIdentity(
+      userStore,
+      { mnemonic: TEST_MNEMONIC },
+      {
+        ...baseDeps(pinMock),
+        fetchProfile: async () => { throw new Error('CHAIN_INFO_EMPTY'); },
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    releaseSubsidy();
+
+    const [createResult, importResult] = await Promise.all([createPromise, importPromise]);
+    assert.equal(createResult.success, true);
+    assert.equal(importResult.success, false);
+    assert.equal(importResult.error, 'USER_IDENTITY_EXISTS');
+    assert.equal(userStore.get()?.name, 'Alice');
+  } finally {
+    disposeStores(context);
+  }
+});

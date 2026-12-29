@@ -630,3 +630,23 @@ test('server bootstrap seeds the cerebellum default through the serialized app_c
   assert.match(mainTs, /function startServerModeBootstrap\(\): ServerBootstrapRun \{[\s\S]*?createServerBootstrapStepExecutors/);
   assert.match(mainTs, /if \(isServerMode\(\)\) \{[\s\S]*?serverBootstrapRun = startServerModeBootstrap\(\)/);
 });
+
+test('server-mode relay reconciliation and cerebellum/JEV prewarms wait for serverBootstrapRun.finished before touching user_identity', () => {
+  const warmIdx = mainTs.indexOf('const warmJevRelayCredentials =');
+  assert.ok(warmIdx > 0, 'warmJevRelayCredentials must exist');
+  const warmSlice = mainTs.slice(warmIdx, warmIdx + 400);
+  assert.match(warmSlice, /if \(serverBootstrapRun\)[\s\S]*?await serverBootstrapRun\.finished[\s\S]*?resolveJevRelayCredentials\(\)/);
+
+  const reconcileIdx = mainTs.indexOf('const relayReconciliation =');
+  assert.ok(reconcileIdx > 0, 'relayReconciliation must exist');
+  const reconcileSlice = mainTs.slice(reconcileIdx, reconcileIdx + 700);
+  assert.match(reconcileSlice, /if \(serverBootstrapRun\)[\s\S]*?await serverBootstrapRun\.finished/);
+  assert.match(reconcileSlice, /reconcileRelayCredentialsWithIdentity\(\)/);
+  assert.match(reconcileSlice, /resolveCerebellumRuntimeConfig\(getStore\(\)\.get\('app_config'\)\)/);
+
+  const bootstrapSteps = fs.readFileSync(path.join(srcMainDir, 'server', 'bootstrapSteps.ts'), 'utf8');
+  assert.match(
+    bootstrapSteps,
+    /const existing = store\.get\(\);[\s\S]*?if \(existing\)[\s\S]*?existing\.subsidy_state === 'pending' \|\| existing\.sync_state !== 'synced'[\s\S]*?resumeUserIdentitySetup\(store\)/,
+  );
+});
