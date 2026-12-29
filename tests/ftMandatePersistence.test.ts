@@ -168,9 +168,10 @@ test('FtMandateGate persistence: restores the same token and exact counters acro
 
   if (process.platform !== 'win32') {
     assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(directory, 'orderbook-v3.key')).mode & 0o777, 0o600);
     assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
   }
-  assert.deepEqual(fs.readdirSync(directory), ['orderbook-v3.json']);
+  assert.deepEqual(fs.readdirSync(directory).sort(), ['orderbook-v3.json', 'orderbook-v3.key']);
 });
 
 test('FtMandateGate persistence: expiry, pruning, revocation, and reset never resurrect tokens', async (t) => {
@@ -215,12 +216,21 @@ test('FtMandateGate persistence: corrupted or overscoped records fail closed wit
   gate.configurePersistence(adapter);
   const confirmed = await issueOrderbookMandate(gate, nowMs);
   const token = confirmed.mandateToken!;
-  const original = adapter.load() as FtMandatePersistenceSnapshot;
+  gate.consumeOrderbookSignMandate({
+    mandateToken: token,
+    metabotId: 5,
+    nonSelfOutflowSats: 1000,
+    txCount: 1,
+    hasExternalP2pkh: false,
+    assetKey: 'mvc-orderbook:space_mbtc',
+    nowMs: nowMs + 1000,
+  });
+  const original = JSON.parse(fs.readFileSync(filePath, 'utf8')) as FtMandatePersistenceSnapshot & { integrity: string };
 
   const assertTamperingRejected = (mutate: (record: PersistedFtMandateRecord) => void): void => {
     const tampered = structuredClone(original);
     mutate(tampered.records[0]);
-    adapter.save(tampered);
+    fs.writeFileSync(filePath, `${JSON.stringify(tampered)}\n`, { mode: 0o600 });
     const restored = restoreGate(filePath);
     assert.equal(restored.getMandateSnapshot(token), null);
     assert.throws(
@@ -239,6 +249,7 @@ test('FtMandateGate persistence: corrupted or overscoped records fail closed wit
   assertTamperingRejected(record => { record.allowExternalP2pkh = true; });
   assertTamperingRejected(record => { record.maxLots = 10_001; });
   assertTamperingRejected(record => { record.spentAmount = '10001'; });
+  assertTamperingRejected(record => { record.spentAmount = '0'; record.usedLots = 0; });
   assertTamperingRejected(record => { record.expiresAt = record.createdAt + MAX_ORDERBOOK_MANDATE_TTL_MS + 1; });
   assertTamperingRejected(record => { record.rail = 'mvc-tokensell'; });
   assertTamperingRejected(record => { record.revoked = true; });
