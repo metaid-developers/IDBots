@@ -16,7 +16,7 @@
  */
 
 import { createHash } from 'crypto';
-import { mvc } from 'meta-contract';
+import { BN, mvc } from 'meta-contract';
 import { assertMvcFtV3CodeHash, MVC_FT_V3_TOKEN_CODEHASH } from './mvcFtV3';
 // dist leaf modules required exactly like the live-fire-validated scripts
 // (their .d.ts shapes are unreliable; runtime is what the anchors validated).
@@ -44,13 +44,14 @@ import { assertTokenSellAmountGates, assertTokenTransferAmountGates, decodeToken
 const d256 = (b: Buffer) => createHash('sha256').update(createHash('sha256').update(b).digest()).digest();
 const hexB = (b: Buffer | Uint8Array) => Buffer.from(b).toString('hex');
 
-export const BN_SHIM = (v: bigint | number) => ({
-  toBuffer: ({ size }: { size: number }) => {
-    const b = Buffer.alloc(size);
-    b.writeBigUInt64LE(BigInt(v));
-    return b;
-  },
-});
+/**
+ * Token amount for the MCP02 protos, as the SDK's own BN. meta-contract 0.4.20
+ * encodes proto amounts through TokenUtil.getUInt64BufFromBN, which calls
+ * isNeg()/gt(MAX_UINT64) on the amount before encoding it, so a bare
+ * { toBuffer } stand-in throws `amount.isNeg is not a function`. 0.4.19 only
+ * needed toBuffer and accepts the real BN as well.
+ */
+export const BN_SHIM = (v: bigint | number) => new BN(BigInt(v).toString());
 
 export function p2pkhScript(h160Buf: Buffer): Buffer {
   return Buffer.concat([Buffer.from('76a914', 'hex'), h160Buf, Buffer.from('88ac', 'hex')]);
@@ -341,15 +342,7 @@ export function buildTransferCheckLock(input: {
   const check = (TokenTransferCheckFactory as any).createContract(input.type, ftVersion);
   check.setFormatedDataPart({
     nSenders: 1,
-    receiverTokenAmountArray: [
-      {
-        toBuffer: (o?: { endian?: string }) => {
-          const b = Buffer.alloc(8);
-          b.writeBigUInt64LE(BigInt(input.tokenAmount));
-          return o && o.endian === 'little' ? b : b.reverse();
-        },
-      },
-    ],
+    receiverTokenAmountArray: [BN_SHIM(input.tokenAmount)],
     receiverArray: [{ hashBuffer: input.receiverHash160Buf }],
     nReceivers: 1,
     tokenCodeHash: input.tokenCodeHashHex,
