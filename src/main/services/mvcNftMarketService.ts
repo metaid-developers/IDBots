@@ -40,13 +40,17 @@ import {
   type NftMarketItemDetail,
   type NftMarketListing,
   type NftMarketListingKind,
+  type NftMarketConfig,
   type NftMarketListingSort,
+  type NftMarketOwnedItem,
   type NftMarketSignRequestItem,
   type NftMarketTrade,
-  type NftMarketWalletView,
 } from './mvcNftMarketClient';
 
 const MAX_SIGNING_ROUNDS = 8;
+/** Rows per section returned for a wallet, and item pages read at once to decorate them. */
+const MAX_WALLET_ROWS = 30;
+const ITEM_LOOKUPS_AT_ONCE = 6;
 const FEE_ADDRESS_CACHE_MS = 10 * 60_000;
 const OUTPOINT_RE = /^([0-9a-f]{64}):(\d+)$/;
 
@@ -122,6 +126,56 @@ export interface NftMarketActivityRow {
   createdAt?: number;
 }
 
+export interface NftMarketWalletOwnedRow extends NftMarketOwnedItem {
+  collectionName: string;
+  name: string;
+}
+
+export interface NftMarketWalletListingRow {
+  outpoint: string;
+  genesis: string;
+  collectionName: string;
+  tokenIndex: number;
+  kind: NftMarketListingKind;
+  name: string;
+  imageUrl?: string;
+  currency: NftMarketCurrency;
+  /** Ask, in raw units of `currency`. */
+  priceRaw: string;
+  price: string;
+}
+
+/** An FT buy deposit; only `refundable` ones can be reclaimed. */
+export interface NftMarketDepositRow extends NftMarketDeposit {
+  currency: NftMarketCurrency;
+  /** Deposit in display units of `currency`. */
+  amountDisplay?: string;
+  refundable: boolean;
+}
+
+export interface NftMarketMyWalletResult {
+  address: string;
+  botName?: string;
+  collection?: NftMarketCollection;
+  owned: NftMarketWalletOwnedRow[];
+  listings: NftMarketWalletListingRow[];
+  deposits: NftMarketDepositRow[];
+  refundableCount: number;
+}
+
+export interface NftMarketListingQuote {
+  collection: NftMarketCollection;
+  currency: NftMarketCurrency;
+  kind: NftMarketListingKind;
+  /** Ask and platform fee in raw units of `currency`. */
+  priceRaw: string;
+  buyerFeeRaw: string;
+  totalRaw: string;
+  price: string;
+  buyerFee: string;
+  total: string;
+}
+
 export interface MvcNftMarketTradeReceipt {
   action: 'list' | 'buy' | 'cancel' | 'refund';
   address: string;
@@ -162,6 +216,20 @@ export class MvcNftMarketTradeFailure extends Error {
 }
 
 const hexOf = (buf: Buffer | Uint8Array): string => Buffer.from(buf).toString('hex');
+
+/** `fn` over every item, at most `limit` in flight; keeps the input order. */
+async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await fn(items[index]);
+    }
+  }));
+  return results;
+}
 const isNullHash = (buf: Buffer): boolean => buf.length === 20 && buf.every((byte) => byte === 0);
 
 const SPACE_CURRENCY: NftMarketCurrency = {
@@ -480,30 +548,116 @@ export class MvcNftMarketService {
     });
   }
 
-  async getMyWallet(input: { metabotId?: number; address?: string; collection?: string }): Promise<{
-    address: string;
-    botName?: string;
-    collection?: NftMarketCollection;
-    owned: NftMarketWalletView['owned'];
-    listings: NftMarketWalletView['listings'];
-    deposits: NftMarketDeposit[];
-  }> {
+  /**
+   * A wallet's NFTs, its live listings and its FT buy deposits, with names,
+   * images and display amounts filled in. The wallet endpoint returns bare
+   * outpoints, so each row is decorated from its item page (best effort: a
+   * row the market cannot describe keeps its bare fields).
+   */
+  async getMyWallet(input: { metabotId?: number; address?: string; collection?: string } = {}): Promise<NftMarketMyWalletResult> {
     const identity = input.metabotId != null ? this.resolveBotIdentity(input.metabotId) : null;
     const address = input.address?.trim() || identity?.mvcAddress || '';
     if (!address) throw new Error('An MVC address or an active MetaBot wallet is required.');
     const collection = input.collection ? await this.resolveCollection(input.collection) : undefined;
-    const view = await this.client.getWallet({ address, genesis: collection?.genesis });
+    const [view, { currencies }, { collections }] = await Promise.all([
+      this.client.getWallet({ address, genesis: collection?.genesis }),
+      this.client.getCurrencies(),
+      this.client.getHome(),
+    ]);
+    const collectionName = (genesis: string): string => {
+      const owner = collection && collection.genesis === genesis
+        ? collection
+        : collections.find((col) => col.genesis === genesis);
+      return owner?.name || genesis.slice(0, 12);
+    };
+    const itemOf = async (genesis: string, tokenIndex: number): Promise<NftMarketItemDetail | null> => {
+      try {
+        return await this.client.getItem(genesis, tokenIndex);
+      } catch {
+        return null;
+      }
+    };
+    const [owned, listings] = await Promise.all([
+      mapConcurrent(view.owned.slice(0, MAX_WALLET_ROWS), ITEM_LOOKUPS_AT_ONCE, async (item) => {
+        const genesis = String(item.genesis || '').toLowerCase();
+        const tokenIndex = Number(item.tokenIndex);
+        const detail = await itemOf(genesis, tokenIndex);
+        return {
+          ...item,
+          genesis,
+          tokenIndex,
+          collectionName: collectionName(genesis),
+          name: item.name || detail?.name || `#${tokenIndex}`,
+          ...(item.imageUrl || detail?.imageUrl ? { imageUrl: item.imageUrl || detail?.imageUrl } : {}),
+        };
+      }),
+      mapConcurrent(view.listings.slice(0, MAX_WALLET_ROWS), ITEM_LOOKUPS_AT_ONCE, async (listing) => {
+        const genesis = String(listing.genesis || '').toLowerCase();
+        const tokenIndex = Number(listing.tokenIndex);
+        const detail = await itemOf(genesis, tokenIndex);
+        const outpoint = String(listing.outpoint || '').toLowerCase();
+        // The item page carries the listing's currency; the wallet row may not.
+        const liveCurrency = detail?.listing && detail.listing.outpoint.toLowerCase() === outpoint
+          ? detail.listing.currency
+          : undefined;
+        const currency = listing.currencyKey ? currencyForKey(listing.currencyKey, currencies) : (liveCurrency ?? SPACE_CURRENCY);
+        const priceRaw = String(listing.price ?? detail?.listing?.price ?? '0');
+        return {
+          outpoint,
+          genesis,
+          collectionName: collectionName(genesis),
+          tokenIndex,
+          kind: listing.kind,
+          name: detail?.name || `#${tokenIndex}`,
+          ...(detail?.imageUrl ? { imageUrl: detail.imageUrl } : {}),
+          currency,
+          priceRaw,
+          price: formatNftMarketAmount(priceRaw, currency.decimals),
+        };
+      }),
+    ]);
+    const deposits: NftMarketDepositRow[] = view.deposits.map((deposit) => {
+      const currency = currencyForKey(deposit.currencyKey || 'SPACE', currencies);
+      return {
+        ...deposit,
+        currency,
+        ...(deposit.amount ? { amountDisplay: formatNftMarketAmount(deposit.amount, currency.decimals) } : {}),
+        refundable: deposit.status === 'refundable',
+      };
+    });
     return {
       address,
       ...(identity?.botName ? { botName: identity.botName } : {}),
       ...(collection ? { collection } : {}),
-      owned: view.owned,
-      listings: view.listings,
-      deposits: view.deposits,
+      owned,
+      listings,
+      deposits,
+      refundableCount: deposits.filter((deposit) => deposit.refundable).length,
     };
   }
 
   // ---------- trades ----------
+
+  /** What a listing will ask and cost its buyer — the numbers shown for owner approval. */
+  async quoteListing(input: { collection: string; currency?: string; price: string | number }): Promise<NftMarketListingQuote> {
+    const [collection, { currencies }, config] = await Promise.all([
+      this.resolveCollection(input.collection),
+      this.client.getCurrencies(),
+      this.client.getConfig(),
+    ]);
+    const { currency, kind, price, feeAmount } = this.resolveListingTerms(collection, currencies, config, input.currency, input.price);
+    return {
+      collection,
+      currency,
+      kind,
+      priceRaw: price.toString(),
+      buyerFeeRaw: feeAmount.toString(),
+      totalRaw: (price + feeAmount).toString(),
+      price: formatNftMarketAmount(price, currency.decimals),
+      buyerFee: formatNftMarketAmount(feeAmount, currency.decimals),
+      total: formatNftMarketAmount(price + feeAmount, currency.decimals),
+    };
+  }
 
   async listNft(input: {
     metabotId: number;
@@ -522,22 +676,9 @@ export class MvcNftMarketService {
       this.client.getCurrencies(),
       this.client.getConfig(),
     ]);
-    const currency = pickCurrency(currencies, collection, input.currency ?? 'SPACE');
-    const price = parseNftMarketPriceToRaw(input.price, currency.decimals);
-    if (currency.kind !== 'ft' && price < NFT_MARKET_SPACE_MIN_PRICE_SATS) {
-      throw new Error(`A SPACE listing must be priced at least ${NFT_MARKET_SPACE_MIN_PRICE_SATS} sats (0.00000546 SPACE).`);
-    }
-    if (price <= 0n) throw new Error('The price must be above zero.');
-
-    // The market bakes its buyer fee into the listing at list time.
-    const feeMinRaw = displayUnitsToRaw(config.feeMinUnits, currency.decimals);
-    let feeAmount = calcNftMarketBuyerFee(price, config.feeBps, feeMinRaw);
-    if (currency.kind !== 'ft' && feeAmount > 0n && feeAmount < NFT_MARKET_SPACE_MIN_PRICE_SATS) {
-      feeAmount = NFT_MARKET_SPACE_MIN_PRICE_SATS;
-    }
+    const { currency, kind, price, feeAmount } = this.resolveListingTerms(collection, currencies, config, input.currency, input.price);
     // undefined = the fee address could not be verified (no live listing to learn it from).
     const feeAddress = feeAmount === 0n ? null : await this.resolvePlatformFeeAddress() ?? undefined;
-    const kind: NftMarketListingKind = currency.kind === 'ft' ? 'ft' : 'space';
 
     const outcome = await this.runDraft({
       mvcAddress,
@@ -764,6 +905,32 @@ export class MvcNftMarketService {
   }
 
   // ---------- internals ----------
+
+  /**
+   * The currency, ask and platform fee of a new listing. The market bakes its
+   * buyer fee into the listing at list time: `ceil(price * feeBps / 10000)`,
+   * floored at the configured minimum (and at dust for SPACE).
+   */
+  private resolveListingTerms(
+    collection: NftMarketCollection,
+    currencies: NftMarketCurrency[],
+    config: NftMarketConfig,
+    currencyQuery: string | undefined,
+    priceInput: string | number,
+  ): { currency: NftMarketCurrency; kind: NftMarketListingKind; price: bigint; feeAmount: bigint } {
+    const currency = pickCurrency(currencies, collection, currencyQuery ?? 'SPACE');
+    const price = parseNftMarketPriceToRaw(priceInput, currency.decimals);
+    if (currency.kind !== 'ft' && price < NFT_MARKET_SPACE_MIN_PRICE_SATS) {
+      throw new Error(`A SPACE listing must be priced at least ${NFT_MARKET_SPACE_MIN_PRICE_SATS} sats (0.00000546 SPACE).`);
+    }
+    if (price <= 0n) throw new Error('The price must be above zero.');
+    const feeMinRaw = displayUnitsToRaw(config.feeMinUnits, currency.decimals);
+    let feeAmount = calcNftMarketBuyerFee(price, config.feeBps, feeMinRaw);
+    if (currency.kind !== 'ft' && feeAmount > 0n && feeAmount < NFT_MARKET_SPACE_MIN_PRICE_SATS) {
+      feeAmount = NFT_MARKET_SPACE_MIN_PRICE_SATS;
+    }
+    return { currency, kind: currency.kind === 'ft' ? 'ft' : 'space', price, feeAmount };
+  }
 
   /**
    * The listing script at the outpoint the market API named, cross-checked

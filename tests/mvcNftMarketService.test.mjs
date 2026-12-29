@@ -65,8 +65,13 @@ function stubMarket(state, fx) {
     },
     getItem: async (genesis, tokenIndex) => {
       calls.read.push(['getItem', genesis, tokenIndex]);
-      if (!state.item) throw new MvcNftMarketApiError('item not found', { code: 404, httpStatus: 404 });
-      return state.item;
+      const item = typeof state.item === 'function' ? state.item(genesis, tokenIndex) : state.item;
+      if (!item) throw new MvcNftMarketApiError('item not found', { code: 404, httpStatus: 404 });
+      return item;
+    },
+    getWallet: async (params) => {
+      calls.read.push(['getWallet', params]);
+      return state.wallet ?? { owned: [], listings: [], deposits: [] };
     },
     finalize: async (payload) => {
       calls.finalize.push(payload);
@@ -467,6 +472,90 @@ test('refund: the FT deposit comes back; deposits of another wallet or in SPACE 
   );
   assert.equal(skimmed.calls.sign.length, 1, 'only the dust prep round was signed');
   assert.equal(skimmed.calls.finalize.length, 1);
+});
+
+test('getMyWallet decorates the bare wallet rows with names, images and display amounts', async () => {
+  const m = await refundFixture();
+  const { service, calls } = makeService({
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    currencies: [SPACE, m.currency],
+    wallet: {
+      owned: [{ codeHash: NFT_V3_CODE_HASH, genesis: m.fx.queryGenesis.toUpperCase(), tokenIndex: 802 }],
+      listings: [
+        // The wallet row carries no currency; the item page's live listing does.
+        { outpoint: `${'AA'.repeat(32)}:0`, genesis: m.fx.queryGenesis, tokenIndex: 802, kind: 'ft', price: '800' },
+        { outpoint: `${'bb'.repeat(32)}:0`, genesis: m.fx.queryGenesis, tokenIndex: 7, kind: 'space', price: '100000' },
+      ],
+      deposits: [m.deposit, { ...m.deposit, status: 'settled', contractTxid: 'e1'.repeat(32) }],
+    },
+    item: (genesis, tokenIndex) => ({
+      name: `NFT #${tokenIndex}`, imageUrl: `https://img/${tokenIndex}.png`,
+      ...(tokenIndex === 802 ? { listing: { outpoint: `${'aa'.repeat(32)}:0`, currency: m.currency, price: '800' } } : {}),
+    }),
+  }, { seller: m.buyer, fx: m.fx, listing: m.listing });
+
+  const view = await service.getMyWallet({ metabotId: 7 });
+  assert.equal(view.address, m.buyer);
+  assert.equal(view.botName, 'Seven');
+  assert.deepEqual(view.owned, [{
+    codeHash: NFT_V3_CODE_HASH, genesis: m.fx.queryGenesis, tokenIndex: 802,
+    collectionName: 'Fixture Collection', name: 'NFT #802', imageUrl: 'https://img/802.png',
+  }], 'ids are normalised and the name / image come from the item page');
+  assert.equal(view.listings.length, 2);
+  assert.equal(view.listings[0].outpoint, `${'aa'.repeat(32)}:0`);
+  assert.equal(view.listings[0].currency.symbol, 'MFT', 'the currency is read from the key, else from the live listing');
+  assert.deepEqual([view.listings[0].priceRaw, view.listings[0].price], ['800', '0.000008']);
+  assert.equal(view.listings[0].name, 'NFT #802');
+  assert.equal(view.listings[1].currency.symbol, 'SPACE', 'a SPACE listing without a currency key is SPACE');
+  assert.equal(view.listings[1].price, '0.001');
+  assert.deepEqual(
+    view.deposits.map((deposit) => [deposit.refundable, deposit.amountDisplay ?? null, deposit.currency.symbol]),
+    [[true, '0.00001', 'MFT'], [false, '0.00001', 'MFT']],
+  );
+  assert.equal(view.refundableCount, 1);
+  assert.ok(calls.read.some(([name, params]) => name === 'getWallet' && params.address === m.buyer && params.genesis === undefined));
+
+  // Scoped to one collection the wallet is asked for that collection only.
+  const scoped = makeService({
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    wallet: { owned: [], listings: [], deposits: [] },
+  }, { seller: m.buyer, fx: m.fx, listing: m.listing });
+  await scoped.service.getMyWallet({ metabotId: 7, collection: m.fx.queryGenesis });
+  assert.ok(scoped.calls.read.some(([name, params]) => name === 'getWallet' && params.genesis === m.fx.queryGenesis));
+  assert.equal(scoped.calls.read.filter(([name]) => name === 'getItem').length, 0, 'nothing to decorate');
+
+  // Another wallet can be read without a session bot; no address at all is refused.
+  const other = await service.getMyWallet({ address: fxAddress('someone-else') });
+  assert.equal(other.botName, undefined);
+  await assert.rejects(() => service.getMyWallet({}), /An MVC address or an active MetaBot wallet is required/);
+});
+
+test('quoteListing states the ask and the buyer platform fee the owner will approve', async () => {
+  const { fx } = await listedFixture();
+  const { service } = makeService({
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    collections: [collectionOf(fx, { allowedCurrencies: ['SPACE', `f3bf58064d4a814149df16fea71d3f69c30460ee:${'ab'.repeat(20)}`] })],
+    currencies: [SPACE, { key: `f3bf58064d4a814149df16fea71d3f69c30460ee:${'ab'.repeat(20)}`, symbol: 'mBTC', kind: 'ft', codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee', tokenId: 'ab'.repeat(20), decimals: 8 }],
+  }, { seller: fx.addresses.seller, fx, listing: undefined });
+
+  const space = await service.quoteListing({ collection: fx.queryGenesis, price: '100' });
+  assert.equal(space.currency.symbol, 'SPACE');
+  assert.equal(space.kind, 'space');
+  assert.deepEqual([space.priceRaw, space.buyerFeeRaw, space.totalRaw], ['10000000000', '250000000', '10250000000']);
+  assert.deepEqual([space.price, space.buyerFee, space.total], ['100', '2.5', '102.5']);
+
+  // A tiny ask still pays the market's minimum fee (0.00002 SPACE = 2000 sats).
+  const tiny = await service.quoteListing({ collection: fx.queryGenesis, price: '0.00000546' });
+  assert.deepEqual([tiny.priceRaw, tiny.buyerFeeRaw], ['546', '2000']);
+
+  const ft = await service.quoteListing({ collection: fx.queryGenesis, price: '1', currency: 'mBTC' });
+  assert.equal(ft.kind, 'ft');
+  assert.equal(ft.currency.symbol, 'mBTC');
+  assert.deepEqual([ft.price, ft.buyerFee, ft.total], ['1', '0.025', '1.025']);
+
+  // The same refusals as the trade, before any draft is requested.
+  await assert.rejects(() => service.quoteListing({ collection: fx.queryGenesis, price: '0.000005' }), /at least 546 sats/);
+  await assert.rejects(() => service.quoteListing({ collection: fx.queryGenesis, price: '1', currency: 'DOGE' }), /not a currency the metaid.market NFT market trades in/);
 });
 
 // ---------------------------------------------------------------------------
