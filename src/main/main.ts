@@ -7010,6 +7010,10 @@ const startStartupIdleTier = (): void => {
  */
 const warmJevRelayCredentials = async (): Promise<void> => {
   try {
+    if (serverBootstrapRun) {
+      const outcome = await serverBootstrapRun.finished;
+      if (outcome.phase === 'stopping') return;
+    }
     await resolveJevRelayCredentials();
   } catch {
     // best-effort warm — the on-demand path stays the fallback
@@ -27739,7 +27743,10 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       onChanged: () => broadcastStoreChanged('app_config'),
     });
     const refreshRelayCatalog = async (): Promise<void> => {
-      if (serverBootstrapRun) await serverBootstrapRun.finished;
+      if (serverBootstrapRun) {
+        const outcome = await serverBootstrapRun.finished;
+        if (outcome.phase === 'stopping') return;
+      }
       const result = await relayCatalogRefresh?.();
       if (result) startupLog(`relay catalog refresh: ${result.status}`);
     };
@@ -28208,29 +28215,33 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     startupLog('dsh runtime warmup begin');
     void getCoworkRunner().prewarmDshRuntime();
 
-    // Relay credential <-> identity reconciliation. Installs that split before
-    // the identity closeout existed hold an un-stamped relay key in the caches
-    // (possibly another identity's), and a restored data backup can carry a
-    // stamp naming a different identity; either runs the closeout (clear +
-    // re-issue as the current identity) exactly once, a clean stamp is a
-    // no-op that settles immediately. Fire-and-forget; never rejects.
-    const relayReconciliation = reconcileRelayCredentialsWithIdentity();
+    // Relay credential <-> identity reconciliation + free JEV relay key prewarm.
+    // In server mode, wait for serverBootstrapRun to settle first: on a fresh
+    // tenant, bootstrapSteps enables app_config.cerebellum (idbots-jev-free) at
+    // boot while step 1 (`identity`) is awaiting its gas-subsidy HTTP call;
+    // running resolveCerebellumRuntimeConfig before bootstrap completes would
+    // invoke resolveJevRelayCredentials -> bootstrapLlmRelay -> ensureUserIdentity,
+    // inserting a deferred placeholder identity first and causing step 1's insert
+    // to throw "User identity already exists" (flipping /readyz to `failed`).
+    // Once bootstrap completes, step 2 (`llmProvider`) has already written the
+    // free-provider credentials so the prewarm reads them locally with no extra
+    // bootstrap. On desktop (serverBootstrapRun=null) and already-bootstrapped
+    // tenants this runs immediately as before.
+    const relayReconciliation = (async (): Promise<{ skip: boolean }> => {
+      if (serverBootstrapRun) {
+        const outcome = await serverBootstrapRun.finished.catch(() => null);
+        if (!outcome || outcome.phase === 'stopping') {
+          return { skip: true };
+        }
+      }
+      await reconcileRelayCredentialsWithIdentity().catch(() => null);
+      return { skip: false };
+    })();
 
-    // Pre-resolve the free JEV relay key beside the DSH warmup. When no key is
-    // cached (fresh launch after a kv loss, or a key revoked past the server's
-    // per-identity cap by a newer bootstrap), the first cerebellum call of the
-    // next chat paid an identity-signed re-bootstrap (15s+ observed) inside
-    // the turn's volatile-context build — the 2026-10-15 first-sentence
-    // latency report. Relay keys do NOT expire on idle (assist-base-service,
-    // 2026-10-20); only revocation or cache loss empties the chain. Fire-and-
-    // forget: the resolver never throws, and a warm key simply makes the
-    // first turn's 1.5s-bounded JEV calls answer from cache. Chained behind
-    // the reconciliation so a drifted install resolves the re-issued key
-    // instead of racing the closeout with a second bootstrap of its own; the
-    // aligned case adds no delay.
-    void relayReconciliation
-      .catch(() => null)
-      .then(() => resolveCerebellumRuntimeConfig(getStore().get('app_config')));
+    void relayReconciliation.then(({ skip }) => {
+      if (skip) return;
+      return resolveCerebellumRuntimeConfig(getStore().get('app_config'));
+    });
 
     // A silently provisioned identity whose subsidy is still deferred, on an
     // install that already holds user-created bots, was adopted through a path

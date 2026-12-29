@@ -269,7 +269,17 @@ export function createServerBootstrapStepExecutors(
     identity: async () => {
       await seedBootstrapLocale();
       const store = deps.getUserIdentityStore();
-      if (store.get()) return;
+      const existing = store.get();
+      if (existing) {
+        if (existing.subsidy_state === 'pending' || existing.sync_state !== 'synced') {
+          void resumeUserIdentitySetup(store).catch((error: unknown) => {
+            log('warn', 'background identity chain sync failed', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+        return;
+      }
       const result = await createUserIdentity(store, { name: resolveBootstrapDisplayName(env), avatar: null });
       if (!result.success) {
         throw new Error(result.error || 'failed to provision local user identity');

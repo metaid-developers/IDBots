@@ -471,13 +471,13 @@ async function ensureUserIdentity(): Promise<{ mnemonic: string; path: string; m
       {},
       { deferChainSync: true, deferSubsidy: true },
     );
-    if (!result.success) {
+    identity = store.get();
+    if (!result.success && !(result.error === 'USER_IDENTITY_EXISTS' && identity)) {
       throw new LlmRelayApiError({
         stage: 'bootstrap',
         message: `failed to provision local user identity: ${normalizeText(result.error) || 'unknown error'}`,
       });
     }
-    identity = store.get();
   }
   const mvcAddress = normalizeText(identity?.mvc_address);
   if (!identity?.mnemonic?.trim() || !mvcAddress) {

@@ -328,6 +328,39 @@ export async function syncUserIdentityToChain(
  * identity it discards minutes later. confirmDeferredUserIdentitySetup funds
  * and publishes the identity once the user adopts it. Implies deferChainSync.
  */
+/**
+ * Per-store write serialization for single-row user_identity creation/import.
+ * Both `createUserIdentity` and `importUserIdentity` perform async work
+ * (wallet derivation, profile fetch, gas subsidy) between checking
+ * `userStore.get()` and calling `userStore.insert()`. Serializing writers on
+ * the same store closes that TOCTOU window so concurrent callers cannot race
+ * to create two wallets, burn a duplicate gas subsidy, or throw from
+ * `userStore.insert()` when the loser arrives second.
+ */
+const userIdentityWriteLocks = new WeakMap<UserIdentityStore, Promise<void>>();
+
+async function withUserIdentityWriteLock<T>(
+  userStore: UserIdentityStore,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = userIdentityWriteLocks.get(userStore) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  userIdentityWriteLocks.set(userStore, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (userIdentityWriteLocks.get(userStore) === tail) {
+      userIdentityWriteLocks.delete(userStore);
+    }
+  }
+}
+
 export async function createUserIdentity(
   userStore: UserIdentityStore,
   input: { name: string; avatar?: string | null },
@@ -348,10 +381,54 @@ export async function createUserIdentity(
     return { success: false, error: 'INVALID_AVATAR' };
   }
 
-  const requestSubsidy = deps.requestSubsidy ?? requestMvcGasSubsidy;
-  const wallet = await createMetaBotWallet({});
+  const inserted = await withUserIdentityWriteLock(userStore, async () => {
+    if (userStore.get()) {
+      return { early: { success: false, error: 'USER_IDENTITY_EXISTS' } as UserIdentityResult };
+    }
 
-  if (options.deferSubsidy) {
+    const requestSubsidy = deps.requestSubsidy ?? requestMvcGasSubsidy;
+    const wallet = await createMetaBotWallet({});
+
+    if (options.deferSubsidy) {
+      const identity = userStore.insert({
+        mnemonic: wallet.mnemonic,
+        path: wallet.path,
+        mvc_address: wallet.mvc_address,
+        btc_address: wallet.btc_address,
+        doge_address: wallet.doge_address,
+        public_key: wallet.public_key,
+        chat_public_key: wallet.chat_public_key,
+        chat_public_key_pin_id: null,
+        metaid: wallet.metaid,
+        globalmetaid: wallet.globalmetaid,
+        name,
+        avatar,
+        subsidy_state: 'pending',
+        subsidy_error: null,
+        sync_state: 'pending',
+        sync_error: null,
+      });
+      return {
+        early: {
+          success: true,
+          identity,
+          mnemonic: wallet.mnemonic,
+          profileSource: 'local',
+        } as UserIdentityResult,
+      };
+    }
+
+    // 1. Claim MVC gas subsidy. When it fails, skip on-chain pins: without gas
+    // every pin would fail with "not enough balance" and waste user attempts.
+    const subsidy = await requestSubsidySafe(
+      requestSubsidy,
+      wallet.mvc_address,
+      wallet.mnemonic,
+      wallet.path,
+    );
+
+    const subsidyFunded = isSubsidyFunded(subsidy);
+    const subsidyState: UserSubsidyState = subsidyFunded ? 'claimed' : 'failed';
     const identity = userStore.insert({
       mnemonic: wallet.mnemonic,
       path: wallet.path,
@@ -365,48 +442,20 @@ export async function createUserIdentity(
       globalmetaid: wallet.globalmetaid,
       name,
       avatar,
-      subsidy_state: 'pending',
-      subsidy_error: null,
-      sync_state: 'pending',
-      sync_error: null,
+      subsidy_state: subsidyState,
+      subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
+      sync_state: subsidyFunded ? 'pending' : 'failed',
+      sync_error: subsidyFunded ? null : 'MVC subsidy must be claimed before syncing to chain.',
     });
-    return {
-      success: true,
-      identity,
-      mnemonic: wallet.mnemonic,
-      profileSource: 'local',
-    };
+
+    return { identity, wallet, subsidy, subsidyFunded };
+  });
+
+  if ('early' in inserted) {
+    return inserted.early;
   }
 
-  // 1. Claim MVC gas subsidy. When it fails, skip on-chain pins: without gas
-  // every pin would fail with "not enough balance" and waste user attempts.
-  const subsidy = await requestSubsidySafe(
-    requestSubsidy,
-    wallet.mvc_address,
-    wallet.mnemonic,
-    wallet.path,
-  );
-
-  const subsidyFunded = isSubsidyFunded(subsidy);
-  const subsidyState: UserSubsidyState = subsidyFunded ? 'claimed' : 'failed';
-  const identity = userStore.insert({
-    mnemonic: wallet.mnemonic,
-    path: wallet.path,
-    mvc_address: wallet.mvc_address,
-    btc_address: wallet.btc_address,
-    doge_address: wallet.doge_address,
-    public_key: wallet.public_key,
-    chat_public_key: wallet.chat_public_key,
-    chat_public_key_pin_id: null,
-    metaid: wallet.metaid,
-    globalmetaid: wallet.globalmetaid,
-    name,
-    avatar,
-    subsidy_state: subsidyState,
-    subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
-    sync_state: subsidyFunded ? 'pending' : 'failed',
-    sync_error: subsidyFunded ? null : 'MVC subsidy must be claimed before syncing to chain.',
-  });
+  const { identity, wallet, subsidy, subsidyFunded } = inserted;
 
   if (!subsidyFunded) {
     return {
@@ -466,71 +515,85 @@ export async function importUserIdentity(
   }
   const path = (input.path ?? '').trim() || "m/44'/10001'/0'/0/0";
 
-  const fetchProfile = deps.fetchProfile ?? fetchMetaidRestoreProfile;
-  const wallet = await createMetaBotWallet({ mnemonic, path });
-
-  let profile: Awaited<ReturnType<typeof fetchMetaidRestoreProfile>> | null = null;
-  try {
-    profile = await fetchProfile(wallet.mvc_address);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message !== 'CHAIN_INFO_EMPTY' && message !== 'NAME_EMPTY') {
-      return { success: false, error: message };
+  const inserted = await withUserIdentityWriteLock(userStore, async () => {
+    if (userStore.get()) {
+      return { early: { success: false, error: 'USER_IDENTITY_EXISTS' } as UserIdentityResult };
     }
-  }
 
-  let name: string;
-  let avatar: string | null;
-  let chatPublicKeyPinId: string | null = null;
-  let profileSource: 'chain' | 'local';
-  if (profile) {
-    const onChainChatPubKey = (profile.raw.chatpubkey ?? profile.raw.chatPublicKey ?? '').trim();
-    if (onChainChatPubKey && onChainChatPubKey !== wallet.chat_public_key) {
-      return { success: false, error: 'CHAT_PUBKEY_MISMATCH' };
+    const fetchProfile = deps.fetchProfile ?? fetchMetaidRestoreProfile;
+    const wallet = await createMetaBotWallet({ mnemonic, path });
+
+    let profile: Awaited<ReturnType<typeof fetchMetaidRestoreProfile>> | null = null;
+    try {
+      profile = await fetchProfile(wallet.mvc_address);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== 'CHAIN_INFO_EMPTY' && message !== 'NAME_EMPTY') {
+        return { early: { success: false, error: message } as UserIdentityResult };
+      }
     }
-    name = profile.name;
-    avatar = profile.nftAvatarReference ?? profile.avatarDataUrl ?? null;
-    chatPublicKeyPinId = profile.chatpubkeyPinId ?? null;
-    profileSource = 'chain';
-  } else {
-    // No on-chain profile: import with an empty name; the user sets (and
-    // publishes) it later from the profile panel.
-    name = '';
-    avatar = null;
-    profileSource = 'local';
-  }
 
-  const requestSubsidy = deps.requestSubsidy ?? requestMvcGasSubsidy;
-  const subsidy = await requestSubsidySafe(
-    requestSubsidy,
-    wallet.mvc_address,
-    mnemonic,
-    path,
-  );
-  const subsidyFunded = isSubsidyFunded(subsidy);
-  const subsidyState: UserSubsidyState = subsidyFunded ? 'claimed' : 'failed';
+    let name: string;
+    let avatar: string | null;
+    let chatPublicKeyPinId: string | null = null;
+    let profileSource: 'chain' | 'local';
+    if (profile) {
+      const onChainChatPubKey = (profile.raw.chatpubkey ?? profile.raw.chatPublicKey ?? '').trim();
+      if (onChainChatPubKey && onChainChatPubKey !== wallet.chat_public_key) {
+        return { early: { success: false, error: 'CHAT_PUBKEY_MISMATCH' } as UserIdentityResult };
+      }
+      name = profile.name;
+      avatar = profile.nftAvatarReference ?? profile.avatarDataUrl ?? null;
+      chatPublicKeyPinId = profile.chatpubkeyPinId ?? null;
+      profileSource = 'chain';
+    } else {
+      // No on-chain profile: import with an empty name; the user sets (and
+      // publishes) it later from the profile panel.
+      name = '';
+      avatar = null;
+      profileSource = 'local';
+    }
 
-  const identity = userStore.insert({
-    mnemonic,
-    path,
-    mvc_address: wallet.mvc_address,
-    btc_address: wallet.btc_address,
-    doge_address: wallet.doge_address,
-    public_key: wallet.public_key,
-    chat_public_key: wallet.chat_public_key,
-    chat_public_key_pin_id: chatPublicKeyPinId,
-    metaid: wallet.metaid,
-    globalmetaid: wallet.globalmetaid,
-    name,
-    avatar,
-    avatar_fallback: profile?.avatarDataUrl ?? null,
-    nft_avatar_pin_id: profile?.nftAvatarPinId ?? null,
-    nft_avatar_synced_reference: profile?.nftAvatarReference ?? '',
-    subsidy_state: subsidyState,
-    subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
-    sync_state: subsidyFunded ? 'pending' : 'failed',
-    sync_error: subsidyFunded ? null : 'MVC subsidy must be claimed before syncing to chain.',
+    const requestSubsidy = deps.requestSubsidy ?? requestMvcGasSubsidy;
+    const subsidy = await requestSubsidySafe(
+      requestSubsidy,
+      wallet.mvc_address,
+      mnemonic,
+      path,
+    );
+    const subsidyFunded = isSubsidyFunded(subsidy);
+    const subsidyState: UserSubsidyState = subsidyFunded ? 'claimed' : 'failed';
+
+    const identity = userStore.insert({
+      mnemonic,
+      path,
+      mvc_address: wallet.mvc_address,
+      btc_address: wallet.btc_address,
+      doge_address: wallet.doge_address,
+      public_key: wallet.public_key,
+      chat_public_key: wallet.chat_public_key,
+      chat_public_key_pin_id: chatPublicKeyPinId,
+      metaid: wallet.metaid,
+      globalmetaid: wallet.globalmetaid,
+      name,
+      avatar,
+      avatar_fallback: profile?.avatarDataUrl ?? null,
+      nft_avatar_pin_id: profile?.nftAvatarPinId ?? null,
+      nft_avatar_synced_reference: profile?.nftAvatarReference ?? '',
+      subsidy_state: subsidyState,
+      subsidy_error: subsidyFunded ? null : (subsidy.error ?? 'Traffic subsidy request failed.'),
+      sync_state: subsidyFunded ? 'pending' : 'failed',
+      sync_error: subsidyFunded ? null : 'MVC subsidy must be claimed before syncing to chain.',
+    });
+
+    return { identity, subsidy, subsidyFunded, profileSource };
   });
+
+  if ('early' in inserted) {
+    return inserted.early;
+  }
+
+  const { identity, subsidy, subsidyFunded, profileSource } = inserted;
 
   // Only sync when the subsidy is available; a chain import with a full
   // on-chain profile needs no pins anyway.
