@@ -1,8 +1,8 @@
 {
   "name": "nft-trade-skill",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Standalone MVC MetaContract NFT CLI (sell-orders / transfer / sell / cancel-sell / buy). Dependencies are only needed for the signing modes; mode=sell-orders runs on plain Node >= 18.",
+  "description": "Standalone MVC MetaContract NFT CLI (sell-orders / transfer / sell / cancel-sell / buy) on NFT v3 Market V2. mode=sell-orders runs on plain Node >= 18 with no dependencies; mode=transfer needs these dependencies; sell / cancel-sell / buy spawn the compiled IDBots trade worker and need an IDBots build.",
   "type": "module",
   "dependencies": {
     "meta-contract": "^0.4.20",
