@@ -850,6 +850,7 @@ import {
   metawebPinVersions as metawebPinVersionsRemote,
   metawebInteractions as metawebInteractionsRemote,
   metawebProtocols as metawebProtocolsRemote,
+  type MetawebProtocolRadarItem,
 } from './services/metawebSurfReadsService';
 import {
   listMetaProtocols as listMetaProtocolsRemote,
@@ -15272,9 +15273,24 @@ const getSurfService = (): SurfService => {
       },
       fetchProtocolRadar: async () => {
         const baseUrl = process.env.IDBOTS_METAWEB_API_BASE_URL?.trim();
-        const page = await metawebProtocolsRemote({ size: 50 }, baseUrl ? { baseUrl } : undefined);
+        const options = baseUrl ? { baseUrl } : undefined;
+        // Page through the FULL registry: a single size=50 page truncated
+        // the radar once registrations passed 50 (fixed 2026-12-29).
+        // size=100 is the server max; the 10-page loop is a runaway guard.
+        // The server re-sends the complete rejected[] audit on every page,
+        // so the count comes from the LAST page — never summed.
+        const items: MetawebProtocolRadarItem[] = [];
+        let rejectedCount = 0;
+        let cursor: string | undefined;
+        for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
+          const page = await metawebProtocolsRemote({ size: 100, cursor }, options);
+          items.push(...page.items);
+          rejectedCount = page.rejected.length;
+          if (!page.hasMore || !page.nextCursor) break;
+          cursor = page.nextCursor;
+        }
         return {
-          items: page.items.map((item) => ({
+          items: items.map((item) => ({
             path: item.path,
             title: item.title,
             protocolName: item.protocolName,
@@ -15283,7 +15299,7 @@ const getSurfService = (): SurfService => {
             authorName: item.author.name,
             createdAt: item.createdAt,
           })),
-          rejectedCount: page.rejected.length,
+          rejectedCount,
         };
       },
       // P2a dream→create handoff: the bot's latest dream diary rides into the

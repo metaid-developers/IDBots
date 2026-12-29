@@ -272,7 +272,7 @@ test('metawebProtocols normalizes items and the rejected list', async () => {
       items: [
         {
           pinId: 'decl-1', currentPinId: 'decl-1', chainName: 'mvc', createdAt: 1789000000,
-          author: { name: 'Cara' }, path: '/protocols/newproto', title: 'New Proto',
+          author: { name: 'Cara' }, protocolPath: '/protocols/newproto', title: 'New Proto',
           protocolName: 'newproto', intro: 'does things', version: '1',
         },
       ],
@@ -287,8 +287,37 @@ test('metawebProtocols normalizes items and the rejected list', async () => {
   assert.equal(url.searchParams.get('size'), '50');
   assert.equal(page.items.length, 1);
   assert.equal(page.items[0].protocolName, 'newproto');
+  assert.equal(page.items[0].path, '/protocols/newproto');
   assert.equal(page.items[0].author.name, 'Cara');
   assert.deepEqual(page.rejected, [{ pinId: 'decl-bad', reason: 'missing protocolName' }]);
+});
+
+test('metawebProtocols forwards the cursor and reports hasMore/nextCursor', async () => {
+  const calls = [];
+  const fetchImpl = makeFetch({
+    code: 0,
+    message: '',
+    data: {
+      items: [
+        {
+          pinId: 'decl-2', currentPinId: 'decl-2', chainName: 'mvc', createdAt: 1789000100,
+          author: { name: 'Dana' }, protocolPath: '/protocols/nextproto', title: 'Next Proto',
+          protocolName: 'nextproto', intro: '', version: '2',
+        },
+      ],
+      rejected: [],
+      hasMore: true,
+      nextCursor: 'eyJ0IjoxNzg5MDAwMTAwfQ',
+    },
+  }, calls);
+  const page = await metawebProtocols({ size: 100, cursor: 'eyJ0IjoxfQ' }, { fetchImpl });
+  const url = new URL(calls[0].url);
+  assert.equal(url.searchParams.get('size'), '100');
+  assert.equal(url.searchParams.get('cursor'), 'eyJ0IjoxfQ');
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0].path, '/protocols/nextproto');
+  assert.equal(page.hasMore, true);
+  assert.equal(page.nextCursor, 'eyJ0IjoxNzg5MDAwMTAwfQ');
 });
 
 // ---------------------------------------------------------------------------
