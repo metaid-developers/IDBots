@@ -354,6 +354,46 @@ test('ProfilePage renders User Mnemonic Backup and Chain Backup & Restore sectio
   assert.match(html, /data-testid="chain-backup-last-run"/);
 });
 
+test('Desktop-node connections hide remote reveal and show precise desktop backup guidance (CR-DESK-001)', () => {
+  const prevLang = mobileI18n.getLanguage();
+  mobileI18n.setLanguage('zh');
+  try {
+    const profileHtml = renderToStaticMarkup(
+      React.createElement(ProfilePage, {
+        identity: identityFixture,
+        canRevealMnemonic: false,
+        onBack: () => undefined,
+      }),
+    );
+    // Card stays discoverable; the remote-reveal action is replaced by guidance.
+    assert.match(profileHtml, /data-testid="profile-mnemonic-backup-card"/);
+    assert.doesNotMatch(profileHtml, /data-testid="profile-backup-mnemonic-btn"/);
+    assert.match(profileHtml, /data-testid="profile-mnemonic-desktop-disabled"/);
+    assert.match(profileHtml, /「用户身份」/);
+    assert.match(profileHtml, /「备份助记词」/);
+    assert.doesNotMatch(profileHtml, /data-testid="mnemonic-backup-sheet"/);
+
+    const botHtml = renderToStaticMarkup(
+      React.createElement(BotEditorForm, {
+        state: { bot: botFixture, busy: false, outcome: null },
+        brainOptions,
+        skills: [],
+        getBalance: async () => ({ value: '0.001 SPACE' }),
+        onSave: async () => undefined,
+        initialTab: 'advanced',
+        canRevealMnemonic: false,
+      }),
+    );
+    assert.match(botHtml, /data-testid="bot-mnemonic-backup-card"/);
+    assert.doesNotMatch(botHtml, /data-testid="bot-backup-mnemonic-btn"/);
+    assert.match(botHtml, /data-testid="bot-mnemonic-desktop-disabled"/);
+    assert.match(botHtml, /该 MetaBot 的设置/);
+    assert.doesNotMatch(botHtml, /data-testid="mnemonic-backup-sheet"/);
+  } finally {
+    mobileI18n.setLanguage(prevLang);
+  }
+});
+
 test('MnemonicBackupSheet starts on SMS re-verification step with offline warning for both user and metabot targets', () => {
   const userHtml = renderToStaticMarkup(
     React.createElement(MnemonicBackupSheet, {

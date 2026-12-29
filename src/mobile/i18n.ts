@@ -1224,7 +1224,7 @@ const zhTranslations: MobileDictionary = {
   'mobile.nodes.connectedDesktopBanner': '已连接电脑端',
   'mobile.nodes.empty': '暂无可用设备',
   'mobile.nodes.actionFailed': '操作失败，请稍后重试',
-  'mobile.me.mnemonic.desktopDisabled': '出于安全考虑，电脑端节点不支持在手机上远程查看助记词。请在电脑端 IDBots 应用内直接查看和备份。',
+  'mobile.me.mnemonic.desktopDisabled': '出于安全考虑，电脑端节点的助记词无法在手机上远程查看。请打开电脑端 IDBots：账号助记词在设置的「用户身份」区域，MetaBot 助记词在该 MetaBot 的设置中，均有「备份助记词」入口可查看和备份。',
 };
 
 const enTranslations: MobileDictionary = {
@@ -2432,7 +2432,7 @@ const enTranslations: MobileDictionary = {
   'mobile.nodes.connectedDesktopBanner': 'Connected to Desktop',
   'mobile.nodes.empty': 'No devices found',
   'mobile.nodes.actionFailed': 'Action failed. Please try again.',
-  'mobile.me.mnemonic.desktopDisabled': 'For security, remote mnemonic export is disabled on Desktop nodes. View and back up your mnemonic directly inside Desktop IDBots.',
+  'mobile.me.mnemonic.desktopDisabled': 'For security, mnemonics on a Desktop node cannot be viewed remotely from your phone. Open Desktop IDBots instead: the account mnemonic lives under Settings > User Identity, and a MetaBot mnemonic lives in that MetaBot settings — each has a "Back up mnemonic" action to view and back it up.',
 };
 
 const dictionaries: Record<MobileLanguage, MobileDictionary> = {
