@@ -1002,3 +1002,83 @@ test('metaid.market/bridge client defaults, normalization, frozen token filter, 
   assert.equal(reviewSvc.get(rq.jobId)?.stage, 'pending_manual_review');
   reviewSvc.stopPolling();
 });
+
+// ============= BUG-1: quote availability merges the same-key SegWit form =============
+
+// Lyra's real same-key pair (evidence: idbots-mobile-bug-lyra-20261225.md).
+// The 52,000-sat UTXO f8ca6673…e274:3 sits on the SegWit form; pre-BUG-1 the
+// bridge quote only fetched the legacy form and reported available 0.
+const BUG1_LEGACY = '17uRphZoomjP1qDXZLdJeTj2BkBFrPasnk';
+const BUG1_SEGWIT = 'bc1qfwa34lr44ydk8g7ttcz8eefeqyxqrrnaftat2x';
+
+test('BUG-1: quote availability merges the same-key SegWit form; the dry-run signer stays legacy-only', async () => {
+  const dryRunUtxoSets: Array<Array<{ address?: string }>> = [];
+  const { service } = await makeService(fakeClient(), {
+    deriveWalletContext: async () => ({ ...context(), btcAddress: BUG1_LEGACY }),
+    fetchBtcUtxos: async (address: string) => {
+      if (address === BUG1_SEGWIT) {
+        return [{
+          txId: 'f8ca6673c92e7674efd5c20e481b68456a6742741e8a15cfcf4d479b834ee274',
+          outputIndex: 3,
+          satoshis: 52000,
+          address: BUG1_SEGWIT,
+        } as any];
+      }
+      return [];
+    },
+    signBtc: async (params: any) => {
+      dryRunUtxoSets.push(params.utxos);
+      return { txid: '44'.repeat(32), txHex: '', feeSats: 300, outputs: [], spentUtxos: [] };
+    },
+  });
+  const job = await service.createQuote({ sessionId: 's-bug1', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.0001' });
+  assert.equal(job.balances.sourceAssetDisplay, '0.00052000', 'pre-BUG-1 this read 0.00000000');
+  assert.equal(job.balances.btcSats, 52000);
+  assert.equal(job.blockers.length, 0, 'the merged availability funds the quote — no insufficient blocker');
+  assert.equal(dryRunUtxoSets.length, 1, 'the exact BTC miner-fee dry-run still ran');
+  assert.equal(dryRunUtxoSets[0].length, 0, 'the signer-facing list is legacy-only: no P2WPKH inputs leak into signing');
+});
+
+test('BUG-1: an amount beyond the signer-reachable balance discloses the stranded SegWit leg', async () => {
+  const { service } = await makeService(fakeClient(), {
+    deriveWalletContext: async () => ({ ...context(), btcAddress: BUG1_LEGACY }),
+    fetchBtcUtxos: async (address: string) => {
+      if (address === BUG1_SEGWIT) {
+        return [{
+          txId: 'f8ca6673c92e7674efd5c20e481b68456a6742741e8a15cfcf4d479b834ee274',
+          outputIndex: 3,
+          satoshis: 52000,
+          address: BUG1_SEGWIT,
+        } as any];
+      }
+      return [];
+    },
+  });
+  const job = await service.createQuote({ sessionId: 's-bug1b', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.0006' });
+  const feeBlocker = job.blockers.find((b) => b.code === 'insufficient_btc_fee');
+  assert.ok(feeBlocker, 'an unaffordable amount still blocks');
+  assert.match(feeBlocker!.messageEn, /available 52000 sats/);
+  assert.match(feeBlocker!.messageEn, /52000 sats on same-key SegWit .* not yet signer-spendable/,
+    'the availability line says which part the signer cannot spend yet');
+  assert.match(feeBlocker!.messageZh, /暂不可签名动用/);
+});
+
+test('BUG-1: "max" stays signer-achievable — legacy 0 sats yield a 0 max even with SegWit funds visible', async () => {
+  const { service } = await makeService(fakeClient(), {
+    deriveWalletContext: async () => ({ ...context(), btcAddress: BUG1_LEGACY }),
+    fetchBtcUtxos: async (address: string) => {
+      if (address === BUG1_SEGWIT) {
+        return [{
+          txId: 'f8ca6673c92e7674efd5c20e481b68456a6742741e8a15cfcf4d479b834ee274',
+          outputIndex: 3,
+          satoshis: 52000,
+          address: BUG1_SEGWIT,
+        } as any];
+      }
+      return [];
+    },
+  });
+  const job = await service.createQuote({ sessionId: 's-bug1c', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: 'max' });
+  assert.equal(job.amountDisplay, '0.00000000', 'max never counts the not-yet-signable SegWit leg');
+  assert.ok(job.blockers.some((b) => b.code === 'insufficient_asset'));
+});

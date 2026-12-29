@@ -33,6 +33,7 @@ import { executeMrc20Transfer, listMrc20Assets } from './mrc20Service';
 import { listMvcFtAssets } from './mvcFtService';
 import { fetchMvcAddressUtxos } from './mvcFundingRecoveryService';
 import { fetchBtcUtxosForTransfer } from './transferService';
+import { btcSameKeyAddressForms } from './globalMetaid';
 import { getWalletTxStatus } from './walletTxStatusService';
 import { summarizeRawTx } from './btcMultisigScript';
 
@@ -344,8 +345,21 @@ export class AssetBridgeService {
       btcFeeRate,
     });
     const btcUtxos = await (this.deps.fetchBtcUtxos ?? fetchBtcUtxosForTransfer)(context.btcAddress).catch(() => []);
+    // BUG-1: the transfer wallet addresses the legacy P2PKH form only, but the
+    // identity key's native SegWit (P2WPKH bc1q...) form is the SAME key and
+    // funds can sit there (Lyra: 52,000 sats stranded on bc1qfwa34...). The
+    // quote's AVAILABILITY merges both forms; the signer-facing utxo list
+    // (`btcUtxos`, dry-runs + max math) stays legacy-only because the send
+    // lane signs from the SameAsMvc wallet and cannot spend P2WPKH inputs yet.
+    const segwitForms = btcSameKeyAddressForms(context.btcAddress);
+    const segwitAddress = segwitForms?.segwit && segwitForms.segwit !== context.btcAddress ? segwitForms.segwit : null;
+    const segwitBtcUtxos = segwitAddress
+      ? await (this.deps.fetchBtcUtxos ?? fetchBtcUtxosForTransfer)(segwitAddress).catch(() => [])
+      : [];
     const mvcUtxos = await (this.deps.fetchMvcUtxos ?? fetchMvcAddressUtxos)(context.mvcAddress).catch(() => []);
-    const btcSats = (btcUtxos as any[]).reduce((sum: number, utxo: any) => sum + num(utxo.satoshis), 0);
+    const segwitSats = (segwitBtcUtxos as any[]).reduce((sum: number, utxo: any) => sum + num(utxo.satoshis), 0);
+    const legacyBtcSats = (btcUtxos as any[]).reduce((sum: number, utxo: any) => sum + num(utxo.satoshis), 0);
+    const btcSats = legacyBtcSats + segwitSats;
     const mvcSats = (mvcUtxos as any[]).reduce((sum: number, utxo: any) => sum + num(utxo.satoshis), 0);
     const precisionDecimals = Math.max(0, num(resolved.pair.decimals) - num(resolved.pair.trimDecimals));
     const mrc20Assets = await (this.deps.listMrc20Assets ?? listMrc20Assets)(context.btcAddress).catch(() => []);
@@ -386,7 +400,9 @@ export class AssetBridgeService {
           });
         } catch {
           const roughFee = Math.max(BTC_DUST_MIN, Math.ceil(btcUtxos.length * 148 * btcFeeRate + 2 * 34 * btcFeeRate + 10 * btcFeeRate));
-          amountSats = Math.max(0, btcSats - serviceBtc - roughFee);
+          // Max stays signer-achievable: legacy-form sats only (BUG-1 keeps
+          // the SegWit leg availability-visible, not signer-spendable).
+          amountSats = Math.max(0, legacyBtcSats - serviceBtc - roughFee);
         }
         amountDisplay = dec(amountSats).div(1e8).toFixed(8);
       } else if (resolved.scenario === 'mrc20_mint') {
@@ -442,6 +458,16 @@ export class AssetBridgeService {
       walletMinerMvcEstimated: !isMint,
     });
 
+    // BUG-1: availability includes the same-key SegWit form, but the signer
+    // can only spend the legacy form today — say which part of "available"
+    // is not yet signer-spendable instead of letting the number mislead.
+    const segwitAvailabilityNote = segwitSats > 0 && segwitAddress
+      ? ` (${segwitSats} sats on same-key SegWit ${segwitAddress} not yet signer-spendable)`
+      : '';
+    const segwitAvailabilityNoteZh = segwitSats > 0 && segwitAddress
+      ? `（其中 ${segwitSats} sats 在同钥 SegWit 地址 ${segwitAddress}，暂不可签名动用）`
+      : '';
+
     // Exact BTC miner-fee dry-runs where possible. A funds failure is a quote blocker, not an exception.
     if (blockers.length === 0) {
       try {
@@ -487,7 +513,7 @@ export class AssetBridgeService {
       } catch (error) {
         const message = errMsg(error);
         if (/insufficient|No BTC UTXOs|inscription-carrier|outputs below/i.test(message)) {
-          blockers.push(blocker('insufficient_btc_fee', `Need BTC for fees; available ${btcSats} sats.`, `BTC 手续费不足；当前可用 ${btcSats} sats。`));
+          blockers.push(blocker('insufficient_btc_fee', `Need BTC for fees; available ${btcSats} sats${segwitAvailabilityNote}.`, `BTC 手续费不足；当前可用 ${btcSats} sats${segwitAvailabilityNoteZh}。`));
         } else if (/Not enough MRC20 UTXOs|No MRC20 UTXOs/i.test(message)) {
           blockers.push(blocker('insufficient_asset', `Need ${amountDisplay}, available ${sourceAssetDisplay}.`, `需要 ${amountDisplay}，当前可用 ${sourceAssetDisplay}。`));
         } else {
@@ -498,7 +524,7 @@ export class AssetBridgeService {
     totals(fees);
 
     if (btcSats < fees.totalBtcSats + (resolved.scenario === 'btc_mint' ? amountSats : 0)) {
-      blockers.push(blocker('insufficient_btc_fee', `Need ${fees.totalBtcSats + (resolved.scenario === 'btc_mint' ? amountSats : 0)} sats BTC including source/fees, available ${btcSats} sats.`, `含源资产和费用共需 ${fees.totalBtcSats + (resolved.scenario === 'btc_mint' ? amountSats : 0)} sats BTC，当前可用 ${btcSats} sats。`));
+      blockers.push(blocker('insufficient_btc_fee', `Need ${fees.totalBtcSats + (resolved.scenario === 'btc_mint' ? amountSats : 0)} sats BTC including source/fees, available ${btcSats} sats${segwitAvailabilityNote}.`, `含源资产和费用共需 ${fees.totalBtcSats + (resolved.scenario === 'btc_mint' ? amountSats : 0)} sats BTC，当前可用 ${btcSats} sats${segwitAvailabilityNoteZh}。`));
     }
     if (!isMint && mvcSats < fees.totalMvcSats) {
       blockers.push(blocker('insufficient_mvc_fee', `Need ${fees.totalMvcSats} sats MVC for fees, available ${mvcSats} sats.`, `MVC 手续费共需 ${fees.totalMvcSats} sats，当前可用 ${mvcSats} sats。`));
