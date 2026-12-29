@@ -29,6 +29,7 @@ import {
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+import { extractBroadcastDiagnostics } from '../libs/metaletGateway';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
@@ -146,6 +147,9 @@ async function fallbackSelfPaidChunked(input: {
     message?: unknown;
     serviceMessage?: unknown;
     serviceErrorCode?: unknown;
+    status?: unknown;
+    endpoint?: unknown;
+    elapsedMs?: unknown;
     neededMilli?: unknown;
     availableMilli?: unknown;
     limitMilli?: unknown;
@@ -157,6 +161,15 @@ async function fallbackSelfPaidChunked(input: {
       : '';
   const serviceErrorCode = typeof errObj?.serviceErrorCode === 'string' && errObj.serviceErrorCode.trim()
     ? errObj.serviceErrorCode.trim()
+    : undefined;
+  const sponsorEndpoint = typeof errObj?.endpoint === 'string' && errObj.endpoint.trim()
+    ? errObj.endpoint.trim()
+    : undefined;
+  const sponsorStatus = typeof errObj?.status === 'number' && Number.isFinite(errObj.status) && errObj.status > 0
+    ? Math.trunc(errObj.status)
+    : undefined;
+  const sponsorElapsedMs = typeof errObj?.elapsedMs === 'number' && Number.isFinite(errObj.elapsedMs) && errObj.elapsedMs >= 0
+    ? Math.round(errObj.elapsedMs)
     : undefined;
   const requiredMilli = typeof errObj?.neededMilli === 'number' && Number.isFinite(errObj.neededMilli)
     ? errObj.neededMilli
@@ -173,6 +186,9 @@ async function fallbackSelfPaidChunked(input: {
   const diagnosticFields: Partial<MvcSponsorFeeAssistMetadata> = {
     ...(rawDetail ? { detail: rawDetail } : {}),
     ...(serviceErrorCode ? { serviceErrorCode } : {}),
+    ...(sponsorEndpoint ? { sponsorEndpoint } : {}),
+    ...(sponsorStatus !== undefined ? { sponsorStatus } : {}),
+    ...(sponsorElapsedMs !== undefined ? { sponsorElapsedMs } : {}),
     ...(billedBy ? { billedBy } : {}),
     ...(requiredMilli !== undefined ? { requiredMilli } : {}),
     ...(spendableMilli !== undefined ? { spendableMilli } : {}),
@@ -242,6 +258,7 @@ async function fallbackSelfPaidChunked(input: {
     );
   } catch (error) {
     const rawMessage = getErrorMessage(error, 'unknown error');
+    const broadcastDiag = extractBroadcastDiagnostics(error);
     const failedError = error instanceof Error
       ? error as Error & { code?: string; data?: Record<string, unknown> }
       : new Error(rawMessage) as Error & { code?: string; data?: Record<string, unknown> };
@@ -257,6 +274,13 @@ async function fallbackSelfPaidChunked(input: {
       ...existingData,
       feeAssist: {
         ...feeAssist,
+        ...(broadcastDiag ? {
+          selfPaidEndpoint: broadcastDiag.endpoint,
+          ...(broadcastDiag.status !== undefined ? { selfPaidStatus: broadcastDiag.status } : {}),
+          ...(broadcastDiag.elapsedMs !== undefined ? { selfPaidElapsedMs: broadcastDiag.elapsedMs } : {}),
+          ...(broadcastDiag.attempts !== undefined ? { selfPaidAttempts: broadcastDiag.attempts } : {}),
+          ...(broadcastDiag.timedOut ? { selfPaidTimedOut: true } : {}),
+        } : {}),
         selfPaidError: rawMessage,
       } satisfies MvcSponsorFeeAssistMetadata,
     };

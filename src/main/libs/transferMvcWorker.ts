@@ -15,7 +15,13 @@ import {
   type SpendableMvcUtxo,
 } from './mvcSpend';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
-import { fetchGatewayJson, normalizeGatewayErrorForUser } from './metaletGateway';
+import {
+  extractBroadcastDiagnostics,
+  fetchGatewayJson,
+  normalizeGatewayErrorForUser,
+  resolveBroadcastRetryConfig,
+  resolveBroadcastTimeoutMs,
+} from './metaletGateway';
 import { fetchMvcUtxosResilient } from './mvcUtxoProvider';
 export {
   ensureFreshMvcFundingCandidates,
@@ -146,14 +152,19 @@ async function fetchMVCUtxos(address: string): Promise<Array<{ txid: string; out
 
 async function broadcastTx(rawTx: string): Promise<string> {
   assertChainWriteAllowed();
+  const body = JSON.stringify({ chain: 'mvc', net: NET, rawTx });
+  const timeoutMs = resolveBroadcastTimeoutMs(Buffer.byteLength(body, 'utf8'));
+  const retryConfig = resolveBroadcastRetryConfig();
   const json = await fetchGatewayJson<{ code?: number; message?: string; data?: string }>({
     provider: 'Metalet',
     url: `${METALET_HOST}/wallet-api/v3/tx/broadcast`,
-    attempts: 1,
+    timeoutMs,
+    attempts: retryConfig.attempts,
+    retryDelaysMs: retryConfig.retryDelaysMs,
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
+      body,
     },
   });
   return resolveBroadcastTxResult(rawTx, json);
@@ -353,6 +364,7 @@ async function main(): Promise<void> {
         requestedSats: Number(amountSats),
         spendableSats,
         staleOutpoints,
+        broadcastDiagnostics: extractBroadcastDiagnostics(err),
       }));
       process.exit(1);
     }
@@ -363,13 +375,18 @@ async function main(): Promise<void> {
     success: false,
     error: finalError,
     staleOutpoints: excludedOutpoints.size > 0 ? Array.from(excludedOutpoints) : undefined,
+    broadcastDiagnostics: extractBroadcastDiagnostics(lastError),
   }));
   process.exit(1);
 }
 
 if (require.main === module) {
   main().catch((err: unknown) => {
-    console.error(JSON.stringify({ success: false, error: normalizeGatewayErrorForUser(err) }));
+    console.error(JSON.stringify({
+      success: false,
+      error: normalizeGatewayErrorForUser(err),
+      broadcastDiagnostics: extractBroadcastDiagnostics(err),
+    }));
     process.exit(1);
   });
 }

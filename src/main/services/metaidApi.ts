@@ -3,7 +3,12 @@
  * Uses Metalet public API (no credential required for these endpoints).
  */
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
-import { fetchGatewayJson } from '../libs/metaletGateway';
+import {
+  fetchGatewayJson,
+  resolveBroadcastRetryConfig,
+  resolveBroadcastTimeoutMs,
+} from '../libs/metaletGateway';
+import { resolveBroadcastTxResult } from '../libs/mvcSpend';
 import { fetchMvcUtxosResilient } from '../libs/mvcUtxoProvider';
 
 
@@ -53,20 +58,20 @@ export async function fetchMVCUtxos(
 export async function broadcastTx(rawTx: string): Promise<string> {
   assertChainWriteAllowed();
   const url = `${METALET_HOST}/wallet-api/v3/tx/broadcast`;
+  const body = JSON.stringify({ chain: 'mvc', net: NET, rawTx });
+  const timeoutMs = resolveBroadcastTimeoutMs(Buffer.byteLength(body, 'utf8'));
+  const retryConfig = resolveBroadcastRetryConfig();
   const json = await fetchGatewayJson<MetaletV4Response<string>>({
     provider: 'Metalet',
     url,
-    // Submit once: retrying an ambiguous broadcast timeout can double-submit
-    // and turn a successful broadcast into an "already exists" error.
-    attempts: 1,
+    timeoutMs,
+    attempts: retryConfig.attempts,
+    retryDelaysMs: retryConfig.retryDelaysMs,
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
+      body,
     },
   });
-  if (json.code !== 0) {
-    throw new Error(json.message || 'Broadcast failed');
-  }
-  return json.data;
+  return resolveBroadcastTxResult(rawTx, json);
 }

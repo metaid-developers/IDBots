@@ -9,6 +9,8 @@
  * error pair instead of a bare message.
  */
 
+import { extractBroadcastDiagnostics } from './metaletGateway';
+
 function asString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -81,11 +83,23 @@ export function feeAssistReceiptLines(feeAssist: unknown): string[] {
   const haveParts: string[] = [];
   if (balanceBytes !== undefined) haveParts.push(`balance_bytes=${balanceBytes}`);
   if (availableAmount !== undefined) haveParts.push(`available_amount=${availableAmount}`);
+  const sponsorEndpoint = asString(fa.sponsorEndpoint);
+  const sponsorStatus = typeof fa.sponsorStatus === 'number' && Number.isFinite(fa.sponsorStatus) && fa.sponsorStatus > 0
+    ? Math.trunc(fa.sponsorStatus)
+    : undefined;
+  const sponsorElapsedMs = typeof fa.sponsorElapsedMs === 'number' && Number.isFinite(fa.sponsorElapsedMs) && fa.sponsorElapsedMs >= 0
+    ? Math.round(fa.sponsorElapsedMs)
+    : undefined;
+  const sponsorTelemetryParts: string[] = [];
+  if (sponsorEndpoint) sponsorTelemetryParts.push(`endpoint=${sponsorEndpoint}`);
+  if (sponsorStatus !== undefined) sponsorTelemetryParts.push(`status=${sponsorStatus}`);
+  if (sponsorElapsedMs !== undefined) sponsorTelemetryParts.push(`elapsed_ms=${sponsorElapsedMs}`);
+  const sponsorTelemetrySuffix = sponsorTelemetryParts.length ? ` ${sponsorTelemetryParts.join(' ')}` : '';
   const haveMarkerSuffix = haveParts.length ? ` ${haveParts.join(' ')}` : '';
   const haveProseSuffix = haveParts.length ? `, ${haveParts.join(', ')}` : '';
   const warnMarker =
     `- WARN sponsor_fallback: true (reason=${reason}` +
-    `${stage ? ` stage=${stage}` : ''}${orderId ? ` order=${orderId}` : ''}${outcome ? ` outcome=${outcome}` : ''}${haveMarkerSuffix})`;
+    `${stage ? ` stage=${stage}` : ''}${orderId ? ` order=${orderId}` : ''}${outcome ? ` outcome=${outcome}` : ''}${haveMarkerSuffix}${sponsorTelemetrySuffix})`;
   if (reason === 'circuit_open') {
     return [
       warnMarker,
@@ -108,13 +122,39 @@ export function feeAssistReceiptLines(feeAssist: unknown): string[] {
 export function chainWriteFailureDetail(error: unknown): string {
   const record = error as { code?: unknown; data?: { feeAssist?: unknown } } | null;
   const fa = readFeeAssistRecord(record?.data?.feeAssist);
-  if (!fa) return '';
+  const errorBroadcastDiag = extractBroadcastDiagnostics(error);
+  if (!fa) {
+    if (!errorBroadcastDiag) return '';
+    const broadcastParts: string[] = [`endpoint=${errorBroadcastDiag.endpoint}`];
+    if (errorBroadcastDiag.status !== undefined) {
+      broadcastParts.push(`status=${errorBroadcastDiag.status}`);
+    } else if (errorBroadcastDiag.timedOut) {
+      broadcastParts.push('status=timeout');
+    }
+    if (errorBroadcastDiag.elapsedMs !== undefined) {
+      broadcastParts.push(`elapsed_ms=${errorBroadcastDiag.elapsedMs}`);
+    }
+    if (errorBroadcastDiag.attempts !== undefined) {
+      broadcastParts.push(`attempts=${errorBroadcastDiag.attempts}`);
+    }
+    return ` [broadcast: ${broadcastParts.join('; ')}]`;
+  }
   const parts: string[] = [];
   const code = asString(record?.code);
   if (code) parts.push(`code=${code}`);
   const reason = asString(fa.reason);
   const stage = asString(fa.stage);
   if (reason) parts.push(`sponsor=${reason}${stage ? `@${stage}` : ''}`);
+  const sponsorEndpoint = asString(fa.sponsorEndpoint);
+  if (sponsorEndpoint) parts.push(`sponsor_endpoint=${sponsorEndpoint}`);
+  const sponsorStatus = typeof fa.sponsorStatus === 'number' && Number.isFinite(fa.sponsorStatus) && fa.sponsorStatus > 0
+    ? Math.trunc(fa.sponsorStatus)
+    : undefined;
+  if (sponsorStatus !== undefined) parts.push(`sponsor_status=${sponsorStatus}`);
+  const sponsorElapsedMs = typeof fa.sponsorElapsedMs === 'number' && Number.isFinite(fa.sponsorElapsedMs) && fa.sponsorElapsedMs >= 0
+    ? Math.round(fa.sponsorElapsedMs)
+    : undefined;
+  if (sponsorElapsedMs !== undefined) parts.push(`sponsor_elapsed_ms=${sponsorElapsedMs}`);
   const serviceErrorCode = asString(fa.serviceErrorCode);
   if (serviceErrorCode) parts.push(`service_code=${serviceErrorCode}`);
   const billedBy = asString(fa.billedBy);
@@ -141,7 +181,39 @@ export function chainWriteFailureDetail(error: unknown): string {
   if (orderId) parts.push(`order=${orderId}`);
   const outcome = asString(fa.commitOrderOutcome);
   if (outcome) parts.push(`outcome=${outcome}`);
+  const broadcastEndpoint = asString(fa.selfPaidEndpoint) || errorBroadcastDiag?.endpoint || '';
+  const broadcastStatus = typeof fa.selfPaidStatus === 'number' && Number.isFinite(fa.selfPaidStatus) && fa.selfPaidStatus > 0
+    ? Math.trunc(fa.selfPaidStatus)
+    : errorBroadcastDiag?.status;
+  const broadcastTimedOut = fa.selfPaidTimedOut === true || errorBroadcastDiag?.timedOut === true;
+  const broadcastElapsedMs = typeof fa.selfPaidElapsedMs === 'number' && Number.isFinite(fa.selfPaidElapsedMs) && fa.selfPaidElapsedMs >= 0
+    ? Math.round(fa.selfPaidElapsedMs)
+    : errorBroadcastDiag?.elapsedMs;
+  const broadcastAttempts = typeof fa.selfPaidAttempts === 'number' && Number.isFinite(fa.selfPaidAttempts) && fa.selfPaidAttempts > 0
+    ? Math.trunc(fa.selfPaidAttempts)
+    : errorBroadcastDiag?.attempts;
   const selfPaidError = asString(fa.selfPaidError);
+  const hasStageTelemetry = Boolean(
+    sponsorEndpoint
+    || sponsorStatus !== undefined
+    || sponsorElapsedMs !== undefined
+    || broadcastEndpoint
+    || broadcastStatus !== undefined
+    || broadcastTimedOut
+    || broadcastElapsedMs !== undefined
+    || broadcastAttempts !== undefined,
+  );
+  if (selfPaidError && hasStageTelemetry) {
+    parts.push('fallback=self_paid');
+  }
+  if (broadcastEndpoint) parts.push(`broadcast_endpoint=${broadcastEndpoint}`);
+  if (broadcastStatus !== undefined) {
+    parts.push(`broadcast_status=${broadcastStatus}`);
+  } else if (broadcastTimedOut) {
+    parts.push('broadcast_status=timeout');
+  }
+  if (broadcastElapsedMs !== undefined) parts.push(`broadcast_elapsed_ms=${broadcastElapsedMs}`);
+  if (broadcastAttempts !== undefined) parts.push(`broadcast_attempts=${broadcastAttempts}`);
   if (selfPaidError) parts.push(`selfpay_error=${selfPaidError}`);
   return parts.length ? ` [fee assist: ${parts.join('; ')}]` : '';
 }

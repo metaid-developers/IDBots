@@ -60,6 +60,11 @@ import {
   prepareNftAvatarForIdentity,
 } from './nftAvatarService';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+import {
+  extractBroadcastDiagnostics,
+  normalizeBroadcastDiagnostics,
+  type BroadcastDiagnostics,
+} from '../libs/metaletGateway';
 
 const MANAPI_BASE = 'https://manapi.metaid.io';
 
@@ -275,6 +280,7 @@ function parseCreatePinWorkerResult(output: CreatePinWorkerOutput): CreatePinWor
     requestedSats?: number;
     spendableSats?: number;
     workerReportedFailure?: boolean;
+    broadcastDiagnostics?: BroadcastDiagnostics;
   };
   if (result) {
     // The worker produced structured output (e.g. {"success":false,...}) and
@@ -290,6 +296,10 @@ function parseCreatePinWorkerResult(output: CreatePinWorkerOutput): CreatePinWor
   }
   if (Number.isFinite(Number(result?.spendableSats))) {
     error.spendableSats = Number(result?.spendableSats);
+  }
+  const broadcastDiagnostics = normalizeBroadcastDiagnostics(result?.broadcastDiagnostics);
+  if (broadcastDiagnostics) {
+    error.broadcastDiagnostics = broadcastDiagnostics;
   }
   throw error;
 }
@@ -774,6 +784,7 @@ export async function spawnCreatePinWorker(params: SpawnCreatePinWorkerParams): 
             stdout,
             message: getErrorMessage(error),
             staleOutpoints: getMvcWorkerStaleOutpoints(error) ?? [],
+            broadcastDiagnostics: extractBroadcastDiagnostics(error),
           });
         } else {
           appendMetaidLog('ERROR', 'Worker output parse failed', {
@@ -1016,6 +1027,7 @@ export async function createPin(
               operation: metaidData.operation,
               path: metaidData.path || '',
               staleOutpoints: getMvcWorkerStaleOutpoints(error) ?? [],
+              broadcastDiagnostics: extractBroadcastDiagnostics(error),
             });
             throw error;
           }

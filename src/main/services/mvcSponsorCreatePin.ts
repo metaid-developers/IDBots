@@ -41,6 +41,7 @@ import {
   type SponsorBilling,
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
+import { extractBroadcastDiagnostics } from '../libs/metaletGateway';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import { isPinRefGuardError } from '../libs/chainPinRefGuard';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
@@ -253,12 +254,24 @@ function extractSponsorDiagnosticFields(params: {
   txSize?: number;
 }): Pick<
   CreatePinFeeAssistMetadata,
-  'detail' | 'serviceErrorCode' | 'billedBy' | 'requiredMilli' | 'spendableMilli' | 'limitMilli' | 'txSize'
+  | 'detail'
+  | 'serviceErrorCode'
+  | 'sponsorEndpoint'
+  | 'sponsorStatus'
+  | 'sponsorElapsedMs'
+  | 'billedBy'
+  | 'requiredMilli'
+  | 'spendableMilli'
+  | 'limitMilli'
+  | 'txSize'
 > {
   const errObj = params.error as {
     message?: unknown;
     serviceMessage?: unknown;
     serviceErrorCode?: unknown;
+    status?: unknown;
+    endpoint?: unknown;
+    elapsedMs?: unknown;
     neededMilli?: unknown;
     availableMilli?: unknown;
     limitMilli?: unknown;
@@ -270,6 +283,15 @@ function extractSponsorDiagnosticFields(params: {
       : '';
   const serviceErrorCode = typeof errObj?.serviceErrorCode === 'string' && errObj.serviceErrorCode.trim()
     ? errObj.serviceErrorCode.trim()
+    : undefined;
+  const sponsorEndpoint = typeof errObj?.endpoint === 'string' && errObj.endpoint.trim()
+    ? errObj.endpoint.trim()
+    : undefined;
+  const sponsorStatus = typeof errObj?.status === 'number' && Number.isFinite(errObj.status) && errObj.status > 0
+    ? Math.trunc(errObj.status)
+    : undefined;
+  const sponsorElapsedMs = typeof errObj?.elapsedMs === 'number' && Number.isFinite(errObj.elapsedMs) && errObj.elapsedMs >= 0
+    ? Math.round(errObj.elapsedMs)
     : undefined;
   const requiredMilli = typeof errObj?.neededMilli === 'number' && Number.isFinite(errObj.neededMilli)
     ? errObj.neededMilli
@@ -294,6 +316,9 @@ function extractSponsorDiagnosticFields(params: {
   return {
     ...(rawDetail ? { detail: rawDetail } : {}),
     ...(serviceErrorCode ? { serviceErrorCode } : {}),
+    ...(sponsorEndpoint ? { sponsorEndpoint } : {}),
+    ...(sponsorStatus !== undefined ? { sponsorStatus } : {}),
+    ...(sponsorElapsedMs !== undefined ? { sponsorElapsedMs } : {}),
     ...(billedBy ? { billedBy } : {}),
     ...(requiredMilli !== undefined ? { requiredMilli } : {}),
     ...(spendableMilli !== undefined ? { spendableMilli } : {}),
@@ -395,6 +420,7 @@ export async function runMvcSponsorCreatePin(
       // show the sponsor reason AND the self-paid failure side by side. A
       // broke wallet gets the stable INSUFFICIENT_SELFPAY_FUNDS code (D4).
       const rawMessage = getErrorMessage(error, 'unknown error');
+      const broadcastDiag = extractBroadcastDiagnostics(error);
       const failedError = error instanceof Error
         ? error as Error & { code?: string; data?: Record<string, unknown> }
         : new Error(rawMessage) as Error & { code?: string; data?: Record<string, unknown> };
@@ -406,7 +432,20 @@ export async function runMvcSponsorCreatePin(
       failedError.code = code;
       failedError.message = `Sponsored MVC createPin fell back to self-paid (sponsor ${params.reason} at ${params.stage}) but the self-paid broadcast failed: ${rawMessage}`;
       const existingData = failedError.data && typeof failedError.data === 'object' ? failedError.data : {};
-      failedError.data = { ...existingData, feeAssist: { ...feeAssist, selfPaidError: rawMessage } };
+      failedError.data = {
+        ...existingData,
+        feeAssist: {
+          ...feeAssist,
+          ...(broadcastDiag ? {
+            selfPaidEndpoint: broadcastDiag.endpoint,
+            ...(broadcastDiag.status !== undefined ? { selfPaidStatus: broadcastDiag.status } : {}),
+            ...(broadcastDiag.elapsedMs !== undefined ? { selfPaidElapsedMs: broadcastDiag.elapsedMs } : {}),
+            ...(broadcastDiag.attempts !== undefined ? { selfPaidAttempts: broadcastDiag.attempts } : {}),
+            ...(broadcastDiag.timedOut ? { selfPaidTimedOut: true } : {}),
+          } : {}),
+          selfPaidError: rawMessage,
+        },
+      };
       throw failedError;
     }
   };

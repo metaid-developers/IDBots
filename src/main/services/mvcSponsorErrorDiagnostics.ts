@@ -4,6 +4,8 @@
  */
 export function sponsorErrorLogFields(error: unknown): {
   status?: number;
+  endpoint?: string;
+  elapsedMs?: number;
   code?: string;
   serviceErrorCode?: string;
   serviceMessage?: string;
@@ -11,6 +13,8 @@ export function sponsorErrorLogFields(error: unknown): {
 } {
   const err = error as {
     status?: unknown;
+    endpoint?: unknown;
+    elapsedMs?: unknown;
     code?: unknown;
     serviceErrorCode?: unknown;
     serviceMessage?: unknown;
@@ -24,6 +28,10 @@ export function sponsorErrorLogFields(error: unknown): {
       : '';
   return {
     ...(typeof err?.status === 'number' && Number.isFinite(err.status) ? { status: err.status } : {}),
+    ...(typeof err?.endpoint === 'string' && err.endpoint.trim() ? { endpoint: err.endpoint.trim() } : {}),
+    ...(typeof err?.elapsedMs === 'number' && Number.isFinite(err.elapsedMs) && err.elapsedMs >= 0
+      ? { elapsedMs: Math.round(err.elapsedMs) }
+      : {}),
     ...(typeof err?.code === 'string' && err.code.trim() ? { code: err.code.trim() } : {}),
     ...(typeof err?.serviceErrorCode === 'string' && err.serviceErrorCode.trim()
       ? { serviceErrorCode: err.serviceErrorCode.trim() }

@@ -24,7 +24,12 @@ export function computeMvcTxidFromRawTx(rawTx: string): string {
 
 export function isTxnAlreadyKnownError(message: string): boolean {
   const normalized = String(message || '').toLowerCase();
-  return normalized.includes('txn-already-known') || normalized.includes('already known');
+  return normalized.includes('txn-already-known')
+    || normalized.includes('already known')
+    || normalized.includes('txn-already-in-mempool')
+    || normalized.includes('already in block chain')
+    || normalized.includes('transaction already in block chain')
+    || normalized.includes('already exists');
 }
 
 export function isRetryableMvcBroadcastError(message: string): boolean {
