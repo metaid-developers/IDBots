@@ -459,6 +459,11 @@ import {
   type OrderbookAssetActionConfirmationInfo,
 } from './mvcOrderbookAgentTools';
 import {
+  buildMvcNftMarketAgentTools,
+  type MvcNftMarketToolsControl,
+  type NftMarketAssetActionConfirmationInfo,
+} from './mvcNftMarketAgentTools';
+import {
   buildGoodsTradeAgentTools,
   type GoodsPurchaseConfirmationInfo,
   type GoodsQuoteAcceptConfirmationInfo,
@@ -2884,6 +2889,8 @@ export interface CoworkRunnerOptions {
   assetBridgeTools?: AssetBridgeToolsControl;
   /** Built-in MetaID Market MVC Orderbook V3 DEX tools (metaid.market/book). */
   mvcOrderbookTools?: MvcOrderbookToolsControl;
+  /** Built-in metaid.market NFT market tools (metaid.market/nft). */
+  mvcNftMarketTools?: MvcNftMarketToolsControl;
   /**
    * WS-D: Digital goods discovery & ME Points Escrow buyer tools
    * (goods_market_summary, goods_market_search, goods_holder_lookup,
@@ -3329,6 +3336,7 @@ export class CoworkRunner extends EventEmitter {
   private nftSwapTools?: NftSwapToolsControl;
   private assetBridgeTools?: AssetBridgeToolsControl;
   private mvcOrderbookTools?: MvcOrderbookToolsControl;
+  private mvcNftMarketTools?: MvcNftMarketToolsControl;
   private goodsTradeTools?: GoodsTradeToolsControl;
   private escrowTools?: { control: EscrowAgentToolsControl; orders: EscrowOrderStore };
   private meChargeTools?: MeChargeToolsControl;
@@ -3611,6 +3619,7 @@ export class CoworkRunner extends EventEmitter {
     this.nftSwapTools = options?.nftSwapTools;
     this.assetBridgeTools = options?.assetBridgeTools;
     this.mvcOrderbookTools = options?.mvcOrderbookTools;
+    this.mvcNftMarketTools = options?.mvcNftMarketTools;
     this.goodsTradeTools = options?.goodsTradeTools;
     this.escrowTools = options?.escrowTools;
     this.meChargeTools = options?.meChargeTools;
@@ -9747,7 +9756,8 @@ export class CoworkRunner extends EventEmitter {
     info:
       | WalletAssetActionConfirmationInfo
       | Mrc721AssetActionConfirmationInfo
-      | OrderbookAssetActionConfirmationInfo,
+      | OrderbookAssetActionConfirmationInfo
+      | NftMarketAssetActionConfirmationInfo,
   ): Promise<boolean> {
     const activeSession = this.activeSessions.get(sessionId);
     if (!activeSession) {
@@ -18459,6 +18469,17 @@ export class CoworkRunner extends EventEmitter {
         ...buildMvcOrderbookAgentTools({
           tool,
           control: this.mvcOrderbookTools,
+          sessionId,
+          resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
+          confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),
+        })
+      );
+    }
+    if (this.mvcNftMarketTools && mountFinancialTools) {
+      memoryTools.push(
+        ...buildMvcNftMarketAgentTools({
+          tool,
+          control: this.mvcNftMarketTools,
           sessionId,
           resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
           confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),

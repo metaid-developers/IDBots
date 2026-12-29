@@ -301,6 +301,7 @@ import { executeMvcFtIssue, executeMvcFtMint, listMvcFtIssuances } from './servi
 import { executeMrc20Transfer, listMrc20Assets } from './services/mrc20Service';
 import { AssetBridgeService } from './services/assetBridgeService';
 import { MvcOrderbookService } from './services/mvcOrderbookService';
+import { MvcNftMarketService } from './services/mvcNftMarketService';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
   buildPassiveSellFillCardMessage,
@@ -4791,6 +4792,13 @@ function getMvcOrderbookService(): MvcOrderbookService {
     mvcOrderbookService = new MvcOrderbookService({ metabotStore: getMetabotStore() });
   }
   return mvcOrderbookService;
+}
+let mvcNftMarketService: MvcNftMarketService | null = null;
+function getMvcNftMarketService(): MvcNftMarketService {
+  if (!mvcNftMarketService) {
+    mvcNftMarketService = new MvcNftMarketService({ metabotStore: getMetabotStore() });
+  }
+  return mvcNftMarketService;
 }
 
 let swapOrderTrackerService: SwapOrderTrackerService | null = null;
@@ -11370,6 +11378,18 @@ const getCoworkRunner = () => {
         executeMarketOrder: (input) => getMvcOrderbookService().executeMarketOrder(input),
         cancelOrder: (input) => getMvcOrderbookService().cancelOrder(input),
         refundFillers: (input) => getMvcOrderbookService().refundFillers(input),
+      },
+      mvcNftMarketTools: {
+        getHome: () => getMvcNftMarketService().getHome(),
+        getListings: (input) => getMvcNftMarketService().getListings(input),
+        getItem: (collection, tokenIndex) => getMvcNftMarketService().getItem(collection, tokenIndex),
+        getActivity: (input) => getMvcNftMarketService().getActivity(input),
+        getMyWallet: (input) => getMvcNftMarketService().getMyWallet(input),
+        quoteListing: (input) => getMvcNftMarketService().quoteListing(input),
+        listNft: (input) => getMvcNftMarketService().listNft(input),
+        buyNft: (input) => getMvcNftMarketService().buyNft(input),
+        cancelListing: (input) => getMvcNftMarketService().cancelListing(input),
+        refundDeposit: (input) => getMvcNftMarketService().refundDeposit(input),
       },
       goodsTradeTools: {
         getMetabotIdentity: (metabotId) => {

@@ -1234,6 +1234,7 @@ blob-report/
 !tests/mvcNftMarketClient.test.mjs
 !tests/mvcNftMarketDraftAudit.test.mjs
 !tests/mvcNftMarketService.test.mjs
+!tests/mvcNftMarketAgentTools.test.ts
 !tests/mvcNftMarketCardsRender.test.tsx
 !tests/mvcNftTradeWorkerE2E.test.mjs
 !tests/nftTradeCli.test.mjs
