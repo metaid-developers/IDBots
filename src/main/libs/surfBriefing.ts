@@ -30,8 +30,13 @@ export const SURF_PROTOCOL_FETCH_LIMIT = 50;
 export const SURF_TOTAL_FETCH_LIMIT = 150;
 /** Deterministic inbox items presented per run (newest first). */
 export const SURF_INBOX_PRESENT_LIMIT = 30;
-/** Protocol radar page size (one page, newest first). */
-export const SURF_PROTOCOL_RADAR_LIMIT = 50;
+/**
+ * Radar presentation cap, newest first. The host fetcher pages through the
+ * full registry (a single size=50 page used to truncate the list at 50+
+ * registrations); this cap only guards the briefing against a runaway
+ * backend.
+ */
+export const SURF_PROTOCOL_RADAR_LIMIT = 200;
 
 export interface SurfBriefingProtocolSection {
   key: string;
@@ -366,8 +371,9 @@ export async function buildSurfBriefing(input: {
     }
   }
 
-  // Protocol radar (R6): one newest-first page; isNew flags items the bot
-  // has never surfed over (createdAt after the same baseline as the inbox).
+  // Protocol radar (R6): the fetcher pages through the full registry;
+  // isNew flags items the bot has never surfed over (createdAt after the
+  // same baseline as the inbox).
   let protocolRadar: SurfProtocolRadar | undefined;
   if (input.fetchProtocolRadar) {
     try {

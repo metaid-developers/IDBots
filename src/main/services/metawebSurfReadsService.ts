@@ -460,7 +460,10 @@ function normalizeProtocolRadarItem(raw: unknown): MetawebProtocolRadarItem {
     chainName: text(record.chainName),
     createdAt: Number(record.createdAt) || 0,
     author: normalizeFreshAuthor(record.author),
-    path: text(record.path),
+    // The wire field is `protocolPath` (server protocolItem json tag) —
+    // reading `path` here always produced '' so every radar row rendered
+    // as "unknown path" (field misalignment, fixed 2026-12-29).
+    path: text(record.protocolPath),
     title: text(record.title),
     protocolName: text(record.protocolName),
     intro: text(record.intro),
