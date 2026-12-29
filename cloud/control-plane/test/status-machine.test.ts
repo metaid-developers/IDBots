@@ -12,7 +12,7 @@ import {
 } from './helpers.js';
 import { DockerClient } from '../src/docker/client.js';
 import { nextStatus, recoverFailedTenant, type ProbeResult } from '../src/services/statusMachine.js';
-import { TenantPoller } from '../src/services/poller.js';
+import { classifyFirstBootFailureStep, TenantPoller } from '../src/services/poller.js';
 
 const T = { healthyMs: 60_000, readyFirstMs: 300_000, readyRestartMs: 90_000 };
 const NOW = 1_800_000_000_000;
@@ -196,7 +196,7 @@ describe('status machine against the fake tenant (integration)', () => {
 
   function makePoller(dbRef: Database.Database): TenantPoller {
     return new TenantPoller(
-      { config: app.config, db: dbRef, docker: client },
+      { config: app.config, db: dbRef, docker: client, metrics: app.app.metrics },
       { tickFastMs: 40, tickSlowMs: 80, timeouts: { healthyMs: 400, readyFirstMs: 1000, readyRestartMs: 800 } },
     );
   }
@@ -386,5 +386,80 @@ describe('status machine against the fake tenant (integration)', () => {
     } finally {
       await poller.stop();
     }
+  });
+
+  test('first-boot failure records audit_log, increments cp_tenant_first_boot_failures_total, and survives self-recovery', async () => {
+    assert.equal(classifyFirstBootFailureStep('identity: User identity already exists'), 'identity');
+    assert.equal(classifyFirstBootFailureStep('twinMetabot: sponsor down'), 'twinMetabot');
+    assert.equal(classifyFirstBootFailureStep('timed out after 60000 ms waiting for /healthz'), 'timeout');
+    assert.equal(classifyFirstBootFailureStep('container exited (code 1)'), 'exit');
+    assert.equal(classifyFirstBootFailureStep('container create/start failed: ETIMEDOUT'), 'provision');
+    assert.equal(classifyFirstBootFailureStep('unexpected mystery'), 'other');
+
+    seedUserAndTenant(db, {
+      userId: 'u_sm_fb',
+      phone: '+8613900003199',
+      tenantId: 't_sm_fb',
+      status: 'booting',
+      appVersion: null,
+    });
+    // Start in failed phase for 120ms, then self-recover to ready (mirroring
+    // the 2026-12-29 first-boot race where the tenant failed transiently and
+    // later recovered, leaving no visible trace on tenants.status).
+    await startTenantContainer('t_sm_fb', {
+      FAKE_TENANT_HEALTH_AFTER_MS: '0',
+      FAKE_TENANT_PHASES: 'bootstrapping:30,failed:250,ready:0',
+      FAKE_TENANT_FAIL_STEP: 'identity',
+      FAKE_TENANT_FAIL_MESSAGE: 'simulated first-boot identity race',
+    });
+
+    const poller = makePoller(db);
+    poller.start();
+    try {
+      await waitFor(async () => {
+        const audit = db
+          .prepare("SELECT detail_json FROM audit_log WHERE target = 't_sm_fb' AND action = 'tenant.first_boot.failed'")
+          .get() as { detail_json: string } | undefined;
+        return audit ?? null;
+      }, 10_000);
+
+      await waitFor(async () => {
+        const row = db.prepare("SELECT status FROM tenants WHERE id = 't_sm_fb'").get() as { status: string } | undefined;
+        return row?.status === 'ready' ? row : null;
+      }, 10_000);
+    } finally {
+      await poller.stop();
+    }
+
+    const row = db.prepare("SELECT status, last_error, app_version FROM tenants WHERE id = 't_sm_fb'").get() as {
+      status: string;
+      last_error: string | null;
+      app_version: string | null;
+    };
+    assert.equal(row.status, 'ready');
+    assert.equal(row.last_error, null, 'recovered tenant clears live last_error');
+    assert.equal(row.app_version, '0.12.0');
+
+    // Audit trail and Prometheus counter persist even after recovery.
+    const auditRows = db
+      .prepare("SELECT actor, detail_json FROM audit_log WHERE target = 't_sm_fb' AND action = 'tenant.first_boot.failed'")
+      .all() as Array<{ actor: string; detail_json: string }>;
+    assert.equal(auditRows.length, 1);
+    assert.equal(auditRows[0].actor, 'system');
+    const detail = JSON.parse(auditRows[0].detail_json) as { step: string; error: string };
+    assert.equal(detail.step, 'identity');
+    assert.match(detail.error, /identity:/);
+
+    assert.ok(
+      sink.messages.some((msg) => msg.includes('t_sm_fb') && msg.includes('[FIRST-BOOT]')),
+      'first-boot failure alert carries [FIRST-BOOT] prefix',
+    );
+
+    const metricsText = app.app.metrics.render();
+    assert.match(
+      metricsText,
+      /cp_tenant_first_boot_failures_total\{step="identity"\} [1-9]/,
+      'monotonic first-boot failure counter stays non-zero after recovery',
+    );
   });
 });

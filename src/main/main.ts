@@ -3450,6 +3450,20 @@ function getOrCreateDesktopRemoteService(): DesktopRemoteService {
 }
 /** REQ-A-8: the running server bootstrap state machine (server mode only). */
 let serverBootstrapRun: ServerBootstrapRun | null = null;
+
+/**
+ * Single barrier for server-mode startup warmers/refreshers that touch
+ * `user_identity`, relay credentials, or invite grants. Every such hook must
+ * await this helper before running so nothing can race first-boot Step 1
+ * (`identity`) or Step 2 (`llmProvider`) on an empty volume. Returns `false`
+ * when the tenant is shutting down (`phase === 'stopping'`). On desktop
+ * (`serverBootstrapRun === null`) it resolves `true` immediately.
+ */
+const waitForServerBootstrapReady = async (): Promise<boolean> => {
+  if (!serverBootstrapRun) return true;
+  const outcome = await serverBootstrapRun.finished.catch(() => null);
+  return outcome !== null && outcome.phase !== 'stopping';
+};
 /** REQ-A-10: shutdown-phase logger (component 'shutdown') that bypasses the console. */
 const serverPhaseLog = makeServerLogger({});
 let idchatPresenceService: IdchatPresenceService | null = null;
@@ -7010,10 +7024,7 @@ const startStartupIdleTier = (): void => {
  */
 const warmJevRelayCredentials = async (): Promise<void> => {
   try {
-    if (serverBootstrapRun) {
-      const outcome = await serverBootstrapRun.finished;
-      if (outcome.phase === 'stopping') return;
-    }
+    if (!(await waitForServerBootstrapReady())) return;
     await resolveJevRelayCredentials();
   } catch {
     // best-effort warm — the on-demand path stays the fallback
@@ -27731,7 +27742,9 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       inviteGrantPullLoop = startInviteGrantPullLoop({
         log: (level, msg, extra) => serverPhaseLog(level, 'invite-grant-pull', msg, extra),
       });
-      void serverBootstrapRun.finished.then(() => inviteGrantPullLoop?.runNow()).catch(() => undefined);
+      void waitForServerBootstrapReady()
+        .then((ready) => (ready ? inviteGrantPullLoop?.runNow() : undefined))
+        .catch(() => undefined);
       notificationDeliveryLoop = startNotificationDeliveryLoop(getNotificationService().getStore(), {
         log: (level, msg, extra) => serverPhaseLog(level, 'notification-delivery', msg, extra),
       });
@@ -27743,10 +27756,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       onChanged: () => broadcastStoreChanged('app_config'),
     });
     const refreshRelayCatalog = async (): Promise<void> => {
-      if (serverBootstrapRun) {
-        const outcome = await serverBootstrapRun.finished;
-        if (outcome.phase === 'stopping') return;
-      }
+      if (!(await waitForServerBootstrapReady())) return;
       const result = await relayCatalogRefresh?.();
       if (result) startupLog(`relay catalog refresh: ${result.status}`);
     };
@@ -28227,19 +28237,16 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // free-provider credentials so the prewarm reads them locally with no extra
     // bootstrap. On desktop (serverBootstrapRun=null) and already-bootstrapped
     // tenants this runs immediately as before.
-    const relayReconciliation = (async (): Promise<{ skip: boolean }> => {
-      if (serverBootstrapRun) {
-        const outcome = await serverBootstrapRun.finished.catch(() => null);
-        if (!outcome || outcome.phase === 'stopping') {
-          return { skip: true };
-        }
+    const relayReconciliation = (async (): Promise<boolean> => {
+      if (!(await waitForServerBootstrapReady())) {
+        return false;
       }
       await reconcileRelayCredentialsWithIdentity().catch(() => null);
-      return { skip: false };
+      return true;
     })();
 
-    void relayReconciliation.then(({ skip }) => {
-      if (skip) return;
+    void relayReconciliation.then((ready) => {
+      if (!ready) return;
       return resolveCerebellumRuntimeConfig(getStore().get('app_config'));
     });
 

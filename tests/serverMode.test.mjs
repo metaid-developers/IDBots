@@ -631,22 +631,77 @@ test('server bootstrap seeds the cerebellum default through the serialized app_c
   assert.match(mainTs, /if \(isServerMode\(\)\) \{[\s\S]*?serverBootstrapRun = startServerModeBootstrap\(\)/);
 });
 
-test('server-mode relay reconciliation and cerebellum/JEV prewarms wait for serverBootstrapRun.finished before touching user_identity', () => {
+test('server-mode relay reconciliation and cerebellum/JEV prewarms wait for waitForServerBootstrapReady before touching user_identity', () => {
+  const barrierIdx = mainTs.indexOf('const waitForServerBootstrapReady =');
+  assert.ok(barrierIdx > 0, 'waitForServerBootstrapReady barrier helper must exist');
+  const barrierSlice = mainTs.slice(barrierIdx, barrierIdx + 400);
+  assert.match(barrierSlice, /if \(!serverBootstrapRun\) return true;/);
+  assert.match(barrierSlice, /serverBootstrapRun\.finished/);
+  assert.match(barrierSlice, /outcome\.phase !== 'stopping'/);
+
   const warmIdx = mainTs.indexOf('const warmJevRelayCredentials =');
   assert.ok(warmIdx > 0, 'warmJevRelayCredentials must exist');
   const warmSlice = mainTs.slice(warmIdx, warmIdx + 400);
-  assert.match(warmSlice, /if \(serverBootstrapRun\)[\s\S]*?await serverBootstrapRun\.finished[\s\S]*?resolveJevRelayCredentials\(\)/);
+  assert.match(warmSlice, /waitForServerBootstrapReady\(\)[\s\S]*?resolveJevRelayCredentials\(\)/);
+
+  const refreshIdx = mainTs.indexOf('const refreshRelayCatalog =');
+  assert.ok(refreshIdx > 0, 'refreshRelayCatalog must exist');
+  assert.match(mainTs.slice(refreshIdx, refreshIdx + 300), /waitForServerBootstrapReady\(\)/);
 
   const reconcileIdx = mainTs.indexOf('const relayReconciliation =');
   assert.ok(reconcileIdx > 0, 'relayReconciliation must exist');
-  const reconcileSlice = mainTs.slice(reconcileIdx, reconcileIdx + 700);
-  assert.match(reconcileSlice, /if \(serverBootstrapRun\)[\s\S]*?await serverBootstrapRun\.finished/);
-  assert.match(reconcileSlice, /reconcileRelayCredentialsWithIdentity\(\)/);
+  const reconcileSlice = mainTs.slice(reconcileIdx, reconcileIdx + 500);
+  assert.match(reconcileSlice, /waitForServerBootstrapReady\(\)[\s\S]*?reconcileRelayCredentialsWithIdentity\(\)/);
   assert.match(reconcileSlice, /resolveCerebellumRuntimeConfig\(getStore\(\)\.get\('app_config'\)\)/);
+
+  // Static CI guard over initApp(): no new boot-time warmer/refresher may
+  // directly invoke relay bootstrap or credential resolution before
+  // waitForServerBootstrapReady(). Only the guarded relayReconciliation chain
+  // and lazy request-time callbacks (resolveRelayUpstream) are allowed.
+  const initStart = mainTs.indexOf('const initApp = async () => {');
+  const initEnd = mainTs.indexOf('initApp().catch(', initStart);
+  assert.ok(initStart > 0 && initEnd > initStart, 'initApp() body must be located');
+  const initBody = mainTs.slice(initStart, initEnd);
+  const directRelayCalls = [
+    ...initBody.matchAll(/\b(reconcileRelayCredentialsWithIdentity|resolveCerebellumRuntimeConfig|resolveJevRelayCredentials|resolveVisionRelayCredentials|bootstrapLlmRelay)\s*\(/g),
+  ];
+  assert.equal(
+    directRelayCalls.length,
+    3,
+    `initApp() should only contain the 3 audited relay sites (resolveRelayUpstream callback, guarded relayReconciliation, guarded cerebellum prewarm); found: ${directRelayCalls.map((m) => m[1]).join(', ')}`,
+  );
+  for (const match of directRelayCalls) {
+    const context = initBody.slice(Math.max(0, match.index - 260), match.index + 80);
+    const isLazyProxyCallback = /resolveRelayUpstream:\s*async\s*\(\)\s*=>/.test(context);
+    const isBootstrapGated = /waitForServerBootstrapReady\(\)|relayReconciliation\.then\(/.test(context);
+    assert.ok(
+      isLazyProxyCallback || isBootstrapGated,
+      `initApp() call to ${match[1]}() must be gated behind waitForServerBootstrapReady() or inside a lazy request callback`,
+    );
+  }
 
   const bootstrapSteps = fs.readFileSync(path.join(srcMainDir, 'server', 'bootstrapSteps.ts'), 'utf8');
   assert.match(
     bootstrapSteps,
     /const existing = store\.get\(\);[\s\S]*?if \(existing\)[\s\S]*?existing\.subsidy_state === 'pending' \|\| existing\.sync_state !== 'synced'[\s\S]*?resumeUserIdentitySetup\(store\)/,
   );
+});
+
+test('deploy hardening baselines: verify-image runs empty-volume boot smoke and host bootstrap raises inotify limits', () => {
+  const repoDir = path.resolve(srcMainDir, '..', '..');
+  const verifyImage = fs.readFileSync(path.join(repoDir, 'deploy', 'tenant-image', 'verify-image.sh'), 'utf8');
+  assert.match(verifyImage, /empty-volume boot smoke: Step 1 \(identity\) completed without race collision/);
+  assert.match(verifyImage, /User identity already exists/);
+
+  const inotifyConf = fs.readFileSync(path.join(repoDir, 'deploy', 'hosts', 'sysctl.d', '99-idbots-inotify.conf'), 'utf8');
+  assert.match(inotifyConf, /^fs\.inotify\.max_user_instances\s*=\s*8192$/m);
+  assert.match(inotifyConf, /^fs\.inotify\.max_user_watches\s*=\s*524288$/m);
+
+  const hostBootstrap = fs.readFileSync(path.join(repoDir, 'deploy', 'hosts', 'bootstrap.sh'), 'utf8');
+  assert.match(hostBootstrap, /99-idbots-inotify\.conf/);
+  assert.match(hostBootstrap, /sysctl -q -p \/etc\/sysctl\.d\/99-idbots-inotify\.conf/);
+
+  const alertRules = fs.readFileSync(path.join(repoDir, 'deploy', 'monitoring', 'alert-rules.yml'), 'utf8');
+  assert.match(alertRules, /alert:\s*TenantFirstBootFailure/);
+  assert.match(alertRules, /cp_tenant_first_boot_failures_total/);
 });

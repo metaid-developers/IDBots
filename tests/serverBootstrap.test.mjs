@@ -573,3 +573,142 @@ test('REQ-A-28 ensureServerBootstrapSchema is idempotent and preserves existing 
   reopened.sqliteStore.close();
   sqliteStore.close();
 });
+
+// ---------------------------------------------------------------------------
+// Fresh empty-volume first-boot race regression (2026-12-29 mobile signup
+// incident): cerebellum default enabled + slow identity gas subsidy +
+// concurrent relay bootstrap must never collide on userStore.insert() or
+// transition /readyz to `failed`.
+// ---------------------------------------------------------------------------
+
+test('REQ-A-8 fresh empty-volume bootstrap: slow identity subsidy + concurrent relay bootstrap never enters phase failed', async () => {
+  const { UserIdentityStore } = require('../dist-electron/main/userIdentityStore.js');
+  const { createUserIdentity } = require('../dist-electron/main/services/userIdentityService.js');
+  const {
+    bootstrapLlmRelay,
+    initLlmRelayService,
+    resetLlmRelayServiceForTests,
+  } = require('../dist-electron/main/services/llmRelayService.js');
+  const { applyServerCerebellumDefault } = require('../dist-electron/main/server/cerebellumServerDefault.js');
+
+  const tempDir = makeTempDir();
+  const { sqliteStore, bootstrapStore } = await openBootstrapStore(tempDir);
+  const userStore = new UserIdentityStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
+
+  // Seed app_config.cerebellum at boot exactly like createServerBootstrapStepExecutors.
+  const seeded = applyServerCerebellumDefault(sqliteStore.get('app_config') ?? {});
+  assert.ok(seeded?.cerebellum?.enabled, 'fresh server tenant enables cerebellum default');
+  sqliteStore.set('app_config', seeded);
+
+  let subsidyCalls = 0;
+  let subsidyStarted;
+  const subsidyStartedPromise = new Promise((resolve) => {
+    subsidyStarted = resolve;
+  });
+  let releaseSubsidy;
+  const subsidyGate = new Promise((resolve) => {
+    releaseSubsidy = resolve;
+  });
+
+  const pinCalls = [];
+  const createPin = async (params) => {
+    pinCalls.push(params.metaidData.path);
+    return {
+      txids: [`tx-${pinCalls.length}`],
+      pinId: `pin-${pinCalls.length}`,
+      totalCost: 100,
+      spentOutpoints: [`out-${pinCalls.length}:0`],
+      changeUtxo: null,
+    };
+  };
+
+  resetLlmRelayServiceForTests();
+  initLlmRelayService({
+    getStore: () => sqliteStore,
+    getUserIdentityStore: () => userStore,
+    baseUrl: 'https://relay.test',
+    fetchImpl: async (_url, init = {}) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        code: 0,
+        message: 'success',
+        data: {
+          apiKey: 'mrk_fresh_boot_key',
+          keyPrefix: 'mrk_fresh_',
+          baseUrl: 'https://relay.test/v2/assist/llm/v1',
+          identityAddress: init.headers?.['X-Identity-Address'],
+          models: [{ id: 'deepseek-4.1-flash', contextWindow: 64000, maxOutputTokens: 4096 }],
+          quotaTotal: 5_000_000,
+          quotaUsed: 0,
+          quotaRemaining: 5_000_000,
+        },
+      }),
+      text: async () => '',
+    }),
+  });
+
+  const { phases, observer } = collectPhases();
+  const run = runServerBootstrap({
+    bootstrapStore,
+    version: VERSION,
+    onStateChange: observer,
+    getFacts: () => ({ globalMetaId: userStore.getPublic()?.globalmetaid ?? null, twinMetabotId: 1 }),
+    executors: {
+      identity: async () => {
+        const result = await createUserIdentity(
+          userStore,
+          { name: 'IDBots User', avatar: null },
+          {
+            createPin,
+            sleep: async () => {},
+            requestSubsidy: async () => {
+              subsidyCalls += 1;
+              subsidyStarted();
+              await subsidyGate;
+              return { success: true };
+            },
+          },
+        );
+        if (!result.success) throw new Error(result.error || 'identity failed');
+      },
+      llmProvider: async () => {
+        const info = await bootstrapLlmRelay();
+        assert.equal(info.apiKey, 'mrk_fresh_boot_key');
+      },
+      twinMetabot: async () => {},
+      workspace: async () => {},
+      trafficAccount: async () => {},
+      redeemCode: async () => ({ skipped: true }),
+      listener: async () => {},
+    },
+  });
+
+  run.start();
+  await subsidyStartedPromise;
+
+  // Even if an unexpected background warmer invokes bootstrapLlmRelay() while
+  // Step 1 is still waiting on the gas-subsidy network call, it must serialize
+  // behind Step 1 and adopt the real identity without causing a failure.
+  const racingRelayPromise = bootstrapLlmRelay();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(userStore.get(), null, 'racing relay bootstrap must not insert a placeholder identity ahead of Step 1');
+
+  releaseSubsidy();
+  const [outcome, relayResult] = await Promise.all([run.finished, racingRelayPromise]);
+
+  assert.equal(outcome.phase, 'ready');
+  assert.deepEqual(phases, ['migrating', 'bootstrapping', 'ready'], 'fresh boot must never transiently enter phase failed');
+  assert.equal(subsidyCalls, 1, 'exactly one gas subsidy is claimed (no discarded wallet)');
+  assert.equal(relayResult.apiKey, 'mrk_fresh_boot_key');
+
+  const identity = userStore.get();
+  assert.ok(identity, 'user identity exists');
+  assert.equal(identity.name, 'IDBots User', 'Step 1 display name wins over deferred placeholder "User"');
+  assert.equal(identity.subsidy_state, 'claimed');
+  assert.equal(identity.sync_state, 'synced');
+  assert.ok(run.getReadinessState().onboarding.globalMetaId);
+
+  resetLlmRelayServiceForTests();
+  sqliteStore.close();
+});

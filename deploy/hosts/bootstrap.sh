@@ -195,6 +195,7 @@ fi
 install -m 0755 "$SRC/zram-swap.sh" "$OPT/zram-swap.sh"
 install -m 0644 "$SRC/idbots-zram-swap.service" /etc/systemd/system/idbots-zram-swap.service
 install -m 0644 "$SRC/sysctl.d/99-idbots-zram.conf" /etc/sysctl.d/99-idbots-zram.conf
+install -m 0644 "$SRC/sysctl.d/99-idbots-inotify.conf" /etc/sysctl.d/99-idbots-inotify.conf
 if [ -f /etc/default/earlyoom ] && ! cmp -s "$SRC/earlyoom.default" /etc/default/earlyoom; then
   cp -a /etc/default/earlyoom "/etc/default/earlyoom.bak.$(date +%Y%m%d%H%M%S)"
   warn "existing /etc/default/earlyoom backed up; replaced with the IDBots baseline (-m 8,6 -s 100,100)"
@@ -206,9 +207,10 @@ systemctl daemon-reload
 systemctl enable --now earlyoom
 systemctl restart earlyoom
 systemctl enable --now idbots-zram-swap.service
-# Only the two zram keys. `sysctl --system` would also replay every other file
-# over anything an operator tuned by hand since boot.
+# Only the managed IDBots drop-ins. `sysctl --system` would also replay every
+# other file over anything an operator tuned by hand since boot.
 sysctl -q -p /etc/sysctl.d/99-idbots-zram.conf
+sysctl -q -p /etc/sysctl.d/99-idbots-inotify.conf
 log "zram swap + earlyoom enabled: $(swapon --show=NAME,SIZE,USED --noheadings | tr -s ' ' | tr '\n' ' ')"
 # The file name must keep sorting AFTER the cloud image's 99-apsara-sysctl.conf
 # (vm.swappiness = 0); sysctl.d applies files in lexical order.

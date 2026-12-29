@@ -140,13 +140,38 @@ export function buildContainerSpec(
 }
 
 export function markFailed(
-  app: Pick<AppContext, 'db'>,
+  app: Pick<AppContext, 'db'> & Partial<Pick<AppContext, 'metrics'>>,
   tenantId: string,
   message: string,
 ): void {
+  const now = Date.now();
+  const trimmed = message.slice(0, 512);
+  const previous = app.db
+    .prepare('SELECT status, app_version FROM tenants WHERE id = ?')
+    .get(tenantId) as { status: string; app_version: string | null } | undefined;
   app.db
     .prepare("UPDATE tenants SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?")
-    .run(message.slice(0, 512), Date.now(), tenantId);
+    .run(trimmed, now, tenantId);
+  // Persist a durable audit record + monotonic counter for first-boot
+  // provisioning failures (excluding intentional invite-gate refusals, which
+  // carry their own security.invite_gate.refused audit row).
+  if (
+    previous &&
+    previous.app_version === null &&
+    previous.status !== 'failed' &&
+    !trimmed.startsWith('invite gate refused:')
+  ) {
+    app.metrics?.firstBootFailure('provision');
+    app.db
+      .prepare('INSERT INTO audit_log (at, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)')
+      .run(
+        now,
+        'system',
+        'tenant.first_boot.failed',
+        tenantId,
+        JSON.stringify({ from: previous.status, phase: null, step: 'provision', error: trimmed }),
+      );
+  }
 }
 
 /**
