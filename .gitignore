@@ -130,6 +130,7 @@ tests/*
 !tests/friendGuidanceOverlayChain.test.mjs
 !tests/socialTrustPrompt.test.mjs
 !tests/gatewayCore.test.mjs
+!tests/gatewayBridgeCardConfirm.test.mjs
 !tests/startupTiers.test.mjs
 !tests/webSearchRuntimeDir.test.mjs
 !tests/webSearchOnDemand.test.mjs

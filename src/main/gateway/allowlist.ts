@@ -32,8 +32,8 @@ export interface AllowlistEntry {
   note?: string;
 }
 
-/** Allowlist version after CR-WSE-006, CR-WSE-007 (chainBackup:status), and CR-WSA-007 (App Store client profile). */
-export const ALLOWLIST_VERSION = '1.4.0';
+/** Allowlist version after CR-WSE-008 (asset-bridge card mobile confirmation), CR-WSE-006, CR-WSE-007 (chainBackup:status), and CR-WSA-007 (App Store client profile). */
+export const ALLOWLIST_VERSION = '1.5.0';
 
 /** C2 Limits: default invoke timeout. Channel-specific overrides live on entries. */
 export const DEFAULT_INVOKE_TIMEOUT_MS = 120_000;
@@ -446,6 +446,22 @@ const POST_FREEZE_INVOKE: Record<string, AllowlistEntry> = {
   'ftTrade:mandateRespond': { tier: 'P1', note: 'WS-1 FT single-tap mandate confirmation response.' },
   'ftTrade:getBatchProgress': { tier: 'P1', note: 'WS-1 FT multi-lot batch order progress read.' },
   'ftTrade:cancelBatchOrders': { tier: 'P1', note: 'WS-1 FT batch remaining active orders cancellation.' },
+  // CR-WSE-008 (2026-12-29): the Octopus asset-bridge card joins the mobile
+  // confirmation surface family of `ftTrade:mandateRespond` — one owner tap
+  // confirming an already-priced card. The four channels only operate an
+  // EXISTING job: `confirm` is refused by the service state machine unless
+  // the job is in `quote` state (fees are re-checked before any signing and
+  // fee drift returns the job to `quote` with no funds moved), `refreshQuote`
+  // re-prices the same job without moving funds, `cancel` only prevents
+  // movement, and `get` is a read. Quote CREATION stays a desktop-side
+  // bot-tool flow (`asset_bridge_quote`) with no IPC channel at all, so the
+  // mobile surface cannot open a new bridge commitment — only settle or drop
+  // one the owner-facing quote flow already produced.
+  'assetBridge:get': { tier: 'P1', note: 'CR-WSE-008: read one bridge job view for the chat card snapshot.' },
+  'assetBridge:confirm': { tier: 'P1', note: 'CR-WSE-008: owner tap confirms an existing quote-state bridge job; signing stays desktop-side and the quote state machine gates it.' },
+  'assetBridge:cancel': { tier: 'P1', note: 'CR-WSE-008: cancel an unconfirmed bridge quote; prevents funds movement.' },
+  'assetBridge:refreshQuote': { tier: 'P1', note: 'CR-WSE-008: re-price the same bridge job after expiry or fee drift; no funds move.' },
+  'assetBridge:setFocusedSession': { tier: 'N', note: 'Desktop renderer focus tracking for bridge toasts; meaningless on mobile. Explicit N under CR-WSE-008 so gateway coverage stays exact.' },
   'paybuzz:getItem': { tier: 'P1', note: 'WS-5 PayBuzz article metadata, unlock rules, and VIP eligibility read.' },
   'paybuzz:getUnlocked': { tier: 'P1', note: 'WS-5 PayBuzz local decrypted article cache read.' },
   'paybuzz:unlock': { tier: 'P1', note: 'WS-5 PayBuzz dual-track article unlock (VIP MRC-721 or FT micropayment).' },
@@ -487,7 +503,6 @@ export const INVOKE_ALLOWLIST_PREFIXES: Array<{ prefix: string; entry: Allowlist
   { prefix: 'agentGame:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
   { prefix: 'teamCulture:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
   { prefix: 'powerGuard:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
-  { prefix: 'assetBridge:', entry: { tier: 'N', note: 'Desktop owner-confirmed Octopus bridge card surface; out of mobile v1 scope.' } },
   { prefix: 'permissions:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
   { prefix: 'log:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
   { prefix: 'git:', entry: { tier: 'N', note: '`02`: desktop-only or out of scope for v1.' } },
@@ -589,7 +604,7 @@ export const EVENT_ALLOWLIST: Record<string, AllowlistEntry> = {
   'metabot:dreamStatusChanged': { tier: 'P1' },
   'metabot:surfStatusChanged': { tier: 'P1' },
   'nftSwap:orderCompleted': { tier: 'P1', note: 'WS-A swap order completion notification.' },
-  'assetBridge:jobUpdated': { tier: 'N', note: 'Desktop owner-confirmed Octopus bridge card updates; out of mobile v1 scope.' },
+  'assetBridge:jobUpdated': { tier: 'P1', note: 'CR-WSE-008: live bridge card updates (quote → signing → bridging → completed), the prompt half of the same owner-confirmation family as ftTrade:mandatePrompt.' },
   'goodsTrade:purchaseSettled': { tier: 'P1', note: 'WS-D buyer ME escrow delivery settled notification.' },
   'goodsTrade:autoSold': { tier: 'P1', note: 'WS-D seller auto-fulfill sold notification.' },
   'goodsTrade:orderRejected': { tier: 'P1', note: 'WS-D seller escrow rejection notification.' },
