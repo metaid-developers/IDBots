@@ -1,6 +1,6 @@
 {
   "contractVersion": "1.0.0",
-  "allowlistVersion": "1.4.0",
+  "allowlistVersion": "1.5.0",
   "source": "src/main/preload.ts",
   "methods": [
     {

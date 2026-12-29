@@ -144,7 +144,7 @@ test('clientProfile: only the Capacitor iOS shell resolves to the App Store prof
 
 test('allowlist: CR-WSA-007 cross-user set names real allowlisted channels and leaves personal channels alone', () => {
   const allowlist = require('../dist-electron/main/gateway/allowlist.js');
-  assert.equal(allowlist.ALLOWLIST_VERSION, '1.4.0');
+  assert.equal(allowlist.ALLOWLIST_VERSION, '1.5.0');
   // The exact set is the contract ("Client Profiles" in `02`); keep it explicit so a stray edit fails here.
   assert.deepEqual(
     [...allowlist.CROSS_USER_INVOKE_CHANNELS].sort(),

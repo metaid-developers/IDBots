@@ -1,6 +1,7 @@
 # 02 — IPC Allowlist v1 (Mobile API v1)
 
-Allowlist version: **1.4.0** (CR-WSA-007, 2026-12-02: App Store client profile;
+Allowlist version: **1.5.0** (CR-WSE-008, 2026-12-29: asset-bridge card mobile confirmation;
+1.4.0 was CR-WSA-007, 2026-12-02: App Store client profile;
 1.3.0 was CR-WSE-006; 1.0.4 CR-WSE-001, 2026-11-19: user-owned mobile model
 providers; 1.0.3 included CR-WSA-001 through CR-WSA-004), originally
 frozen at **1.0.0** by the owner on 2026-10-15 (M1); changes
@@ -234,6 +235,11 @@ complete statement.
 | `bundle:createOrder` | P1 | `[{ planId }]` → C4 order (the main process signs with the user identity) |
 | `bundle:getOrder` | P1 | `[{ orderId }]` → C4 order status |
 | `bundle:getMeters` | P1 | `[]` → `{ traffic: <traffic:getBalance value>, llm: <C4 quota object> }` without exposing any API key |
+| `assetBridge:get` | P1 | `[{ jobId }]` → one bridge job view for the chat card (CR-WSE-008) |
+| `assetBridge:confirm` | P1 | `[{ jobId }]` → owner tap settles an existing quote-state bridge job (CR-WSE-008; state machine gates it, signing stays desktop-side) |
+| `assetBridge:cancel` | P1 | `[{ jobId }]` → cancel an unconfirmed quote; prevents funds movement (CR-WSE-008) |
+| `assetBridge:refreshQuote` | P1 | `[{ jobId }]` → re-price the same job after expiry or fee drift; no funds move (CR-WSE-008) |
+| `assetBridge:setFocusedSession` | N | Desktop renderer focus tracking; meaningless on mobile (CR-WSE-008 keeps it denied) |
 
 ## Events
 
@@ -243,6 +249,7 @@ complete statement.
 | `cowork:session:profileRefreshed`, `cowork:delegation:stateChange` | P1 |
 | `scheduledTask:runUpdate`, `scheduledTask:statusUpdate`, `longtermTask:update` | P1 |
 | `skills:changed`, `metabot:dreamStatusChanged`, `metabot:surfStatusChanged` | P1 |
+| `assetBridge:jobUpdated` | P1 (CR-WSE-008: live bridge card updates; prompt half of the ftTrade:mandatePrompt confirmation family) |
 | `store:changed` | P1-R (only key `app_config`, redacted like R-store) |
 | `groupTask:statusChanged`, `groupTask:checkpointChanged`, `groupTask:turnActivityChanged`, `groupTask:ownerReportDelivery` | P2 |
 | `metatask:update`, `knowledgeBase:learnStatus`, `chainBackup:progress`, `providerDiscovery:changed`, `memoryHygiene:statusChanged`, `im:status:change`, `im:message:received` | P2 |
