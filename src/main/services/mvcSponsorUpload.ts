@@ -51,6 +51,7 @@ import {
 } from './mvcSponsorClient';
 import { appendMetaidLog } from './metaidLog';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+import { extractBroadcastDiagnostics } from '../libs/metaletGateway';
 import { sponsorErrorLogFields } from './mvcSponsorErrorDiagnostics';
 import {
   noteMeTrafficBillingLive,
@@ -136,6 +137,22 @@ export interface MvcSponsorFeeAssistMetadata {
   limitMilli?: number;
   /** Estimated or observed transaction byte size. */
   txSize?: number;
+  /** Sponsor HTTP endpoint (host + path) when a sponsor call failed. */
+  sponsorEndpoint?: string;
+  /** Sponsor HTTP status code when available. */
+  sponsorStatus?: number;
+  /** Sponsor request elapsed time in milliseconds when available. */
+  sponsorElapsedMs?: number;
+  /** Self-paid broadcast HTTP endpoint (host + path) when fallback broadcast failed. */
+  selfPaidEndpoint?: string;
+  /** Self-paid broadcast HTTP status code when available. */
+  selfPaidStatus?: number;
+  /** Self-paid broadcast elapsed time in milliseconds when available. */
+  selfPaidElapsedMs?: number;
+  /** Self-paid broadcast attempt count when available. */
+  selfPaidAttempts?: number;
+  /** True when the self-paid broadcast failure was a timeout. */
+  selfPaidTimedOut?: boolean;
 }
 
 export interface MvcSponsorDirectUploadInput {
@@ -324,6 +341,9 @@ async function fallbackSelfPaidForSponsorError(input: {
     message?: unknown;
     serviceMessage?: unknown;
     serviceErrorCode?: unknown;
+    status?: unknown;
+    endpoint?: unknown;
+    elapsedMs?: unknown;
     neededMilli?: unknown;
     availableMilli?: unknown;
     limitMilli?: unknown;
@@ -335,6 +355,15 @@ async function fallbackSelfPaidForSponsorError(input: {
       : '';
   const serviceErrorCode = typeof errObj?.serviceErrorCode === 'string' && errObj.serviceErrorCode.trim()
     ? errObj.serviceErrorCode.trim()
+    : undefined;
+  const sponsorEndpoint = typeof errObj?.endpoint === 'string' && errObj.endpoint.trim()
+    ? errObj.endpoint.trim()
+    : undefined;
+  const sponsorStatus = typeof errObj?.status === 'number' && Number.isFinite(errObj.status) && errObj.status > 0
+    ? Math.trunc(errObj.status)
+    : undefined;
+  const sponsorElapsedMs = typeof errObj?.elapsedMs === 'number' && Number.isFinite(errObj.elapsedMs) && errObj.elapsedMs >= 0
+    ? Math.round(errObj.elapsedMs)
     : undefined;
   const requiredMilli = typeof errObj?.neededMilli === 'number' && Number.isFinite(errObj.neededMilli)
     ? errObj.neededMilli
@@ -351,6 +380,9 @@ async function fallbackSelfPaidForSponsorError(input: {
   const diagnosticFields: Partial<MvcSponsorFeeAssistMetadata> = {
     ...(rawDetail ? { detail: rawDetail } : {}),
     ...(serviceErrorCode ? { serviceErrorCode } : {}),
+    ...(sponsorEndpoint ? { sponsorEndpoint } : {}),
+    ...(sponsorStatus !== undefined ? { sponsorStatus } : {}),
+    ...(sponsorElapsedMs !== undefined ? { sponsorElapsedMs } : {}),
     ...(billedBy ? { billedBy } : {}),
     ...(requiredMilli !== undefined ? { requiredMilli } : {}),
     ...(spendableMilli !== undefined ? { spendableMilli } : {}),
@@ -414,6 +446,7 @@ async function fallbackSelfPaidForSponsorError(input: {
       commitOrderOutcome: input.commitOrderOutcome,
       quotaBefore: input.quotaBefore,
       advisoryFeeEstimate: input.advisoryFeeEstimate,
+      ...diagnosticFields,
     });
   } catch (error) {
     // Both channels failed (R1.3/D3): keep the raw self-paid error as the
@@ -421,6 +454,7 @@ async function fallbackSelfPaidForSponsorError(input: {
     // show the sponsor reason AND the self-paid failure side by side. A
     // broke wallet gets the stable INSUFFICIENT_SELFPAY_FUNDS code (D4).
     const rawMessage = getErrorMessage(error, 'unknown error');
+    const broadcastDiag = extractBroadcastDiagnostics(error);
     const failedError = error instanceof Error
       ? error as Error & { code?: string; data?: Record<string, unknown> }
       : new Error(rawMessage) as Error & { code?: string; data?: Record<string, unknown> };
@@ -445,6 +479,14 @@ async function fallbackSelfPaidForSponsorError(input: {
         commitOrderOutcome: input.commitOrderOutcome,
         quotaBefore: input.quotaBefore,
         advisoryFeeEstimate: input.advisoryFeeEstimate,
+        ...diagnosticFields,
+        ...(broadcastDiag ? {
+          selfPaidEndpoint: broadcastDiag.endpoint,
+          ...(broadcastDiag.status !== undefined ? { selfPaidStatus: broadcastDiag.status } : {}),
+          ...(broadcastDiag.elapsedMs !== undefined ? { selfPaidElapsedMs: broadcastDiag.elapsedMs } : {}),
+          ...(broadcastDiag.attempts !== undefined ? { selfPaidAttempts: broadcastDiag.attempts } : {}),
+          ...(broadcastDiag.timedOut ? { selfPaidTimedOut: true } : {}),
+        } : {}),
         selfPaidError: rawMessage,
       } satisfies MvcSponsorFeeAssistMetadata,
     };

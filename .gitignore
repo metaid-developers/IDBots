@@ -1305,3 +1305,6 @@ blob-report/
 
 # Gateway request-read timeout (HTTP 408): compact-and-resume in the transient ladder
 !tests/coworkDshGatewayTimeoutCompact.test.mjs
+
+# Large-file MVC broadcast timeout, retries, and 3-stage diagnostics
+!tests/largeFileUploadBroadcastResilience.test.mjs

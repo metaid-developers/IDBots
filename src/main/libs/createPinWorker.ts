@@ -17,7 +17,14 @@ import {
   P2PKH_INPUT_SIZE,
 } from './mvcSpend';
 import { assertChainWriteAllowed } from './runtimeDataPaths';
-import { fetchGatewayJson, normalizeGatewayErrorForUser } from './metaletGateway';
+import {
+  extractBroadcastDiagnostics,
+  fetchGatewayJson,
+  normalizeGatewayErrorForUser,
+  resolveBroadcastRetryConfig,
+  resolveBroadcastTimeoutMs,
+  type BroadcastDiagnostics,
+} from './metaletGateway';
 import { fetchMvcUtxosResilient } from './mvcUtxoProvider';
 export {
   computeMvcTxidFromRawTx,
@@ -86,20 +93,63 @@ async function fetchMVCUtxos(address: string): Promise<{ txid: string; outIndex:
     }));
 }
 
-async function broadcastTx(rawTx: string): Promise<string> {
+export async function broadcastTxForTests(
+  rawTx: string,
+  options: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    attempts?: number;
+    retryDelaysMs?: readonly number[];
+    sleep?: (ms: number) => Promise<void>;
+    env?: NodeJS.ProcessEnv;
+    url?: string;
+  } = {},
+): Promise<string> {
   assertChainWriteAllowed();
-  const json = await fetchJsonWithRetry<{ code?: number; message?: string; data?: string }>(
-    `${METALET_HOST}/wallet-api/v3/tx/broadcast`,
-    {
-      attempts: 1,
-      init: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
-      },
+  const url = options.url ?? `${METALET_HOST}/wallet-api/v3/tx/broadcast`;
+  const body = JSON.stringify({ chain: 'mvc', net: NET, rawTx });
+  const payloadBytes = Buffer.byteLength(body, 'utf8');
+  const timeoutMs = resolveBroadcastTimeoutMs(payloadBytes, {
+    env: options.env,
+    overrideTimeoutMs: options.timeoutMs,
+  });
+  const retryConfig = resolveBroadcastRetryConfig({
+    env: options.env,
+    attempts: options.attempts,
+    retryDelaysMs: options.retryDelaysMs,
+  });
+  const json = await fetchGatewayJson<{ code?: number; message?: string; data?: string }>({
+    provider: 'Metalet',
+    url,
+    fetchImpl: options.fetchImpl,
+    timeoutMs,
+    attempts: retryConfig.attempts,
+    retryDelaysMs: retryConfig.retryDelaysMs,
+    sleep: options.sleep ?? sleep,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
     },
-  );
+    onRetry: ({ attempt, delayMs, error }) => {
+      logStep('Retrying MVC broadcast after transient gateway/fetch failure', {
+        attempt,
+        delayMs,
+        payloadBytes,
+        timeoutMs,
+        endpoint: error.endpoint,
+        status: error.status,
+        elapsedMs: error.elapsedMs,
+        timedOut: error.timedOut,
+        error: getErrorMessage(error),
+      });
+    },
+  });
   return resolveBroadcastTxResult(rawTx, json);
+}
+
+async function broadcastTx(rawTx: string): Promise<string> {
+  return broadcastTxForTests(rawTx);
 }
 
 const RETRYABLE_MVC_BROADCAST_ATTEMPTS = 3;
@@ -603,9 +653,16 @@ async function main(): Promise<void> {
         await new Promise((resolve) => setTimeout(resolve, RETRYABLE_MVC_BROADCAST_DELAY_MS));
         continue;
       }
-      const failure = new Error(message);
+      const failure = new Error(message) as Error & {
+        staleOutpoints?: string[];
+        broadcastDiagnostics?: BroadcastDiagnostics;
+      };
       if (isRetryableMvcBroadcastError(message) || excludedOutpoints.size > 0) {
-        (failure as Error & { staleOutpoints?: string[] }).staleOutpoints = Array.from(excludedOutpoints);
+        failure.staleOutpoints = Array.from(excludedOutpoints);
+      }
+      const broadcastDiagnostics = extractBroadcastDiagnostics(err);
+      if (broadcastDiagnostics) {
+        failure.broadcastDiagnostics = broadcastDiagnostics;
       }
       throw failure;
     }
@@ -621,13 +678,16 @@ if (require.main === module) {
       staleOutpoints?: string[];
       requestedSats?: number;
       spendableSats?: number;
+      broadcastDiagnostics?: BroadcastDiagnostics;
     };
+    const broadcastDiagnostics = extractBroadcastDiagnostics(err);
     console.log(JSON.stringify({
       success: false,
       error: msg,
       staleOutpoints: Array.isArray(details?.staleOutpoints) ? details.staleOutpoints : undefined,
       requestedSats: Number.isFinite(details?.requestedSats) ? details.requestedSats : undefined,
       spendableSats: Number.isFinite(details?.spendableSats) ? details.spendableSats : undefined,
+      broadcastDiagnostics,
     }));
     process.exit(1);
   });

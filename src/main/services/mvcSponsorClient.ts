@@ -175,6 +175,15 @@ export type SponsorReason =
   | 'pre_rejected'
   | 'invalid_request';
 
+function describeSponsorEndpoint(url: string): string {
+  try {
+    const parsed = new URL(String(url || ''));
+    return `${parsed.host}${parsed.pathname || '/'}`;
+  } catch {
+    return String(url || '').replace(/[?#].*$/, '').slice(0, 160);
+  }
+}
+
 export interface SponsorClientError extends Error {
   code: string;
   stage: SponsorStage;
@@ -185,14 +194,34 @@ export interface SponsorClientError extends Error {
   availableMilli?: number;
   limitMilli?: number;
   status?: number;
+  endpoint?: string;
+  elapsedMs?: number;
   requestBytes?: number;
   data?: unknown;
   retryable?: boolean;
 }
 
-export function resolveSponsorRequestTimeoutMs(stage: SponsorStage, body?: string): number {
+export function resolveSponsorRequestTimeoutMs(
+  stage: SponsorStage,
+  body?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
   if (stage !== 'pre' && stage !== 'commit') {
+    const rawProbe = String(env?.IDBOTS_SPONSOR_PROBE_TIMEOUT_MS ?? '').trim();
+    if (rawProbe) {
+      const parsed = Number(rawProbe);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.trunc(parsed);
+      }
+    }
     return DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+  const rawRequest = String(env?.IDBOTS_SPONSOR_REQUEST_TIMEOUT_MS ?? '').trim();
+  if (rawRequest) {
+    const parsed = Number(rawRequest);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.trunc(parsed);
+    }
   }
   const bodyBytes = body ? Buffer.byteLength(body, 'utf8') : 0;
   // pre and commit carry full raw transactions (up to ~10 MB JSON hex for 5 MiB files).
@@ -233,6 +262,8 @@ function createSponsorError(
   message: string,
   extra: {
     status?: number;
+    endpoint?: string;
+    elapsedMs?: number;
     data?: unknown;
     reason?: SponsorReason;
     serviceErrorCode?: string;
@@ -255,6 +286,10 @@ function createSponsorError(
   if (available !== undefined) error.availableMilli = available;
   if (limit !== undefined) error.limitMilli = limit;
   if (extra.status !== undefined) error.status = extra.status;
+  if (extra.endpoint) error.endpoint = extra.endpoint;
+  if (typeof extra.elapsedMs === 'number' && Number.isFinite(extra.elapsedMs)) {
+    error.elapsedMs = Math.max(0, Math.round(extra.elapsedMs));
+  }
   if (extra.data !== undefined) error.data = extra.data;
   if (extra.retryable !== undefined) error.retryable = extra.retryable;
   return error;
@@ -316,6 +351,9 @@ async function requestJson(
 ): Promise<Record<string, unknown>> {
   const timeoutMs = Math.max(minTimeoutMs, resolveSponsorRequestTimeoutMs(stage, init.body));
   const retryDelaysMs = retry ? DEFAULT_RETRY_DELAYS_MS : [];
+  const endpoint = describeSponsorEndpoint(url);
+  const overallStartedAt = Date.now();
+  const requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
   for (let attempt = 0; ; attempt += 1) {
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
@@ -328,7 +366,12 @@ async function requestJson(
         throw createSponsorError(
           stage,
           `Sponsor service returned invalid JSON${response.status ? ` (HTTP ${response.status})` : ''}.`,
-          { status: response.status, retryable: isRetryableHttpStatus(response.status) },
+          {
+            status: response.status,
+            endpoint,
+            elapsedMs: Date.now() - overallStartedAt,
+            retryable: isRetryableHttpStatus(response.status),
+          },
         );
       }
       if (!response.ok) {
@@ -344,6 +387,8 @@ async function requestJson(
             : `Sponsor service request failed with HTTP ${response.status}.`,
           {
             status: response.status,
+            endpoint,
+            elapsedMs: Date.now() - overallStartedAt,
             data: record?.data,
             serviceErrorCode: serviceErrorCode || undefined,
             reason: normalizeErrorCodeReason(record?.code)
@@ -355,11 +400,18 @@ async function requestJson(
       }
       return unwrapEnvelope(body, stage);
     } catch (error) {
+      const elapsedMs = Math.max(0, Date.now() - overallStartedAt);
       if (controller.signal.aborted) {
+        // Fast probe degradation: a timed-out address_info/challenge probe must
+        // fall back immediately instead of stalling 3x timeoutMs on an unresponsive
+        // sponsor host. Commit timeouts remain retryable so order recovery runs.
+        const isProbeStage = stage === 'address_info' || stage === 'challenge';
         const err = createSponsorError(stage, `Sponsor service request timed out after ${timeoutMs}ms.`, {
-          retryable: true,
+          endpoint,
+          elapsedMs,
+          retryable: !isProbeStage,
         });
-        err.requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
+        err.requestBytes = requestBytes;
         if (isRetryableSponsorError(err) && attempt < retryDelaysMs.length) {
           await delay(retryDelaysMs[attempt]);
           continue;
@@ -367,7 +419,9 @@ async function requestJson(
         throw err;
       }
       if (isSponsorClientError(error)) {
-        error.requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
+        error.requestBytes = requestBytes;
+        if (!error.endpoint) error.endpoint = endpoint;
+        error.elapsedMs = elapsedMs;
         if (isRetryableSponsorError(error) && attempt < retryDelaysMs.length) {
           await delay(retryDelaysMs[attempt]);
           continue;
@@ -375,9 +429,11 @@ async function requestJson(
         throw error;
       }
       const err = createSponsorError(stage, getErrorMessage(error, 'Sponsor service request failed.'), {
+        endpoint,
+        elapsedMs,
         retryable: true,
       });
-      err.requestBytes = init.body ? Buffer.byteLength(init.body, 'utf8') : 0;
+      err.requestBytes = requestBytes;
       if (isRetryableSponsorError(err) && attempt < retryDelaysMs.length) {
         await delay(retryDelaysMs[attempt]);
         continue;

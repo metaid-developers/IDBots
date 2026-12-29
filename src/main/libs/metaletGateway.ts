@@ -24,10 +24,25 @@ export const DEFAULT_OPEN_API_MVC_HOST = 'https://api.microvisionchain.com/open-
 const DEFAULT_ATTEMPTS = 3;
 const DEFAULT_RETRY_DELAYS_MS = [500, 1000] as const;
 const DEFAULT_TIMEOUT_MS = 15_000;
+export const DEFAULT_BROADCAST_MIN_TIMEOUT_MS = 60_000;
+export const DEFAULT_BROADCAST_MAX_TIMEOUT_MS = 240_000;
+export const DEFAULT_BROADCAST_RETRY_ATTEMPTS = 3;
+export const DEFAULT_BROADCAST_RETRY_DELAYS_MS = [1_500, 3_500] as const;
+const BROADCAST_TIMEOUT_STEP_BYTES = 262_144;
+const BROADCAST_TIMEOUT_STEP_MS = 3_000;
 const MAX_RETRY_AFTER_MS = 5_000;
 const MAX_BODY_PREVIEW_CHARS = 96;
 const HTML_BODY_RE = /^\s*<(?:!doctype\s+html|html[\s>]|head[\s>]|body[\s>]|script[\s>]|meta[\s>]|title[\s>]|\?xml[\s>])/i;
 const RAW_HTML_PARSE_ERROR_RE = /Unexpected token\s*'<'|Unexpected token\s*"<"|<!DOCTYPE[^\n]*is not valid JSON/i;
+
+export interface BroadcastDiagnostics {
+  endpoint: string;
+  status?: number;
+  elapsedMs?: number;
+  attempts?: number;
+  timedOut?: boolean;
+  code?: string;
+}
 
 export type GatewayJsonErrorCode =
   | 'GATEWAY_HTML_RESPONSE'
@@ -40,12 +55,15 @@ export interface GatewayJsonErrorInput {
   code: GatewayJsonErrorCode;
   provider: string;
   url: string;
+  endpoint?: string;
   message: string;
   status?: number;
   contentType?: string;
   bodyPreview?: string;
   retryable?: boolean;
   attempts?: number;
+  elapsedMs?: number;
+  timedOut?: boolean;
   retryAfterMs?: number;
   cause?: unknown;
 }
@@ -54,11 +72,14 @@ export class GatewayJsonError extends Error {
   code: GatewayJsonErrorCode;
   provider: string;
   url: string;
+  endpoint: string;
   status?: number;
   contentType?: string;
   bodyPreview?: string;
   retryable: boolean;
   attempts: number;
+  elapsedMs?: number;
+  timedOut?: boolean;
   retryAfterMs?: number;
   cause?: unknown;
 
@@ -69,11 +90,16 @@ export class GatewayJsonError extends Error {
     this.code = input.code;
     this.provider = input.provider;
     this.url = input.url;
+    this.endpoint = input.endpoint || describeUrl(input.url);
     this.status = input.status;
     this.contentType = input.contentType;
     this.bodyPreview = input.bodyPreview;
     this.retryable = input.retryable === true;
     this.attempts = input.attempts ?? 1;
+    this.elapsedMs = typeof input.elapsedMs === 'number' && Number.isFinite(input.elapsedMs)
+      ? Math.max(0, Math.round(input.elapsedMs))
+      : undefined;
+    this.timedOut = input.timedOut === true ? true : undefined;
     this.retryAfterMs = input.retryAfterMs;
     if (input.cause !== undefined) this.cause = input.cause;
   }
@@ -117,6 +143,10 @@ function getErrorMessage(error: unknown, fallback = 'unknown error'): string {
   return text || fallback;
 }
 
+export function describeGatewayEndpoint(url: string): string {
+  return describeUrl(url);
+}
+
 function describeUrl(url: string): string {
   try {
     const parsed = new URL(String(url || ''));
@@ -124,6 +154,122 @@ function describeUrl(url: string): string {
   } catch {
     return String(url || '').replace(/[?#].*$/, '').slice(0, 140);
   }
+}
+
+/**
+ * Resolve the per-attempt HTTP timeout for MVC raw transaction broadcasts.
+ * Defaults to a payload-size-adaptive budget (>= 60s, up to 240s) so multi-MB
+ * direct uploads do not abort at the 15s read-API timeout, while still honoring
+ * explicit overrides or IDBOTS_BROADCAST_TIMEOUT_MS for testing and ops tuning.
+ */
+export function resolveBroadcastTimeoutMs(
+  payloadBytes: number,
+  options: { env?: NodeJS.ProcessEnv; overrideTimeoutMs?: number } = {},
+): number {
+  if (typeof options.overrideTimeoutMs === 'number' && Number.isFinite(options.overrideTimeoutMs) && options.overrideTimeoutMs > 0) {
+    return Math.trunc(options.overrideTimeoutMs);
+  }
+  const env = options.env ?? process.env;
+  const rawEnv = String(env?.IDBOTS_BROADCAST_TIMEOUT_MS ?? '').trim();
+  if (rawEnv) {
+    const parsed = Number(rawEnv);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.trunc(parsed);
+    }
+  }
+  const safeBytes = Number.isFinite(payloadBytes) && payloadBytes > 0 ? payloadBytes : 0;
+  const scaled = DEFAULT_BROADCAST_MIN_TIMEOUT_MS
+    + Math.ceil(safeBytes / BROADCAST_TIMEOUT_STEP_BYTES) * BROADCAST_TIMEOUT_STEP_MS;
+  return Math.min(DEFAULT_BROADCAST_MAX_TIMEOUT_MS, Math.max(DEFAULT_BROADCAST_MIN_TIMEOUT_MS, scaled));
+}
+
+/**
+ * Resolve bounded backoff retry settings for MVC raw transaction broadcasts.
+ * Retrying the identical signed rawTx on transient timeouts/5xx is idempotent
+ * because resolveBroadcastTxResult treats txn-already-known as success.
+ */
+export function resolveBroadcastRetryConfig(options: {
+  env?: NodeJS.ProcessEnv;
+  attempts?: number;
+  retryDelaysMs?: readonly number[];
+} = {}): { attempts: number; retryDelaysMs: number[] } {
+  const env = options.env ?? process.env;
+  let attempts = DEFAULT_BROADCAST_RETRY_ATTEMPTS;
+  if (typeof options.attempts === 'number' && Number.isFinite(options.attempts) && options.attempts > 0) {
+    attempts = Math.max(1, Math.trunc(options.attempts));
+  } else {
+    const rawAttempts = String(env?.IDBOTS_BROADCAST_RETRY_ATTEMPTS ?? '').trim();
+    if (rawAttempts) {
+      const parsed = Number(rawAttempts);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        attempts = Math.max(1, Math.trunc(parsed));
+      }
+    }
+  }
+
+  let retryDelaysMs: number[] = [...DEFAULT_BROADCAST_RETRY_DELAYS_MS];
+  if (Array.isArray(options.retryDelaysMs) && options.retryDelaysMs.length > 0) {
+    retryDelaysMs = options.retryDelaysMs.map((value) => (Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0));
+  } else {
+    const rawDelays = String(env?.IDBOTS_BROADCAST_RETRY_DELAYS_MS ?? '').trim();
+    if (rawDelays) {
+      const parsed = rawDelays
+        .split(',')
+        .map((part) => Number(part.trim()))
+        .filter((value) => Number.isFinite(value) && value >= 0)
+        .map((value) => Math.trunc(value));
+      if (parsed.length > 0) {
+        retryDelaysMs = parsed;
+      }
+    }
+  }
+
+  return { attempts, retryDelaysMs };
+}
+
+export function normalizeBroadcastDiagnostics(value: unknown): BroadcastDiagnostics | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const endpoint = typeof record.endpoint === 'string' ? record.endpoint.trim() : '';
+  if (!endpoint) return undefined;
+  const diagnostics: BroadcastDiagnostics = { endpoint };
+  if (typeof record.status === 'number' && Number.isFinite(record.status) && record.status > 0) {
+    diagnostics.status = Math.trunc(record.status);
+  }
+  if (typeof record.elapsedMs === 'number' && Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0) {
+    diagnostics.elapsedMs = Math.round(record.elapsedMs);
+  }
+  if (typeof record.attempts === 'number' && Number.isFinite(record.attempts) && record.attempts > 0) {
+    diagnostics.attempts = Math.trunc(record.attempts);
+  }
+  if (record.timedOut === true) {
+    diagnostics.timedOut = true;
+  }
+  if (typeof record.code === 'string' && record.code.trim()) {
+    diagnostics.code = record.code.trim();
+  }
+  return diagnostics;
+}
+
+export function extractBroadcastDiagnostics(error: unknown): BroadcastDiagnostics | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const fromField = normalizeBroadcastDiagnostics(
+    (error as { broadcastDiagnostics?: unknown }).broadcastDiagnostics,
+  );
+  if (fromField) return fromField;
+  if (isGatewayJsonError(error)) {
+    const endpoint = error.endpoint || describeUrl(error.url);
+    if (!endpoint) return undefined;
+    return {
+      endpoint,
+      ...(typeof error.status === 'number' && Number.isFinite(error.status) ? { status: error.status } : {}),
+      ...(typeof error.elapsedMs === 'number' && Number.isFinite(error.elapsedMs) ? { elapsedMs: error.elapsedMs } : {}),
+      ...(typeof error.attempts === 'number' && Number.isFinite(error.attempts) ? { attempts: error.attempts } : {}),
+      ...(error.timedOut === true ? { timedOut: true } : {}),
+      ...(error.code ? { code: error.code } : {}),
+    };
+  }
+  return undefined;
 }
 
 export function previewGatewayBody(body: unknown, maxChars: number = MAX_BODY_PREVIEW_CHARS): string {
@@ -249,6 +395,7 @@ function createHtmlResponseError(input: {
   bodyText: string;
   retryAfterMs?: number;
   attempts: number;
+  elapsedMs?: number;
 }): GatewayJsonError {
   const preview = previewGatewayBody(input.bodyText);
   const contentLabel = `HTTP ${input.status}${input.contentType ? `, ${input.contentType}` : ''}`;
@@ -262,6 +409,7 @@ function createHtmlResponseError(input: {
     bodyPreview: preview || undefined,
     retryable: true,
     attempts: input.attempts,
+    elapsedMs: input.elapsedMs,
     retryAfterMs: input.retryAfterMs,
     message: `${input.provider} gateway returned an HTML page instead of JSON (${contentLabel}) for ${describeUrl(input.url)}. This is usually a gateway/WAF verification page or a local proxy/security-software block page, not a request-format error. Retry later or switch network.${previewLabel}`,
   });
@@ -275,6 +423,7 @@ function createInvalidJsonError(input: {
   bodyText: string;
   retryAfterMs?: number;
   attempts: number;
+  elapsedMs?: number;
   cause?: unknown;
 }): GatewayJsonError {
   const preview = previewGatewayBody(input.bodyText);
@@ -289,6 +438,7 @@ function createInvalidJsonError(input: {
     bodyPreview: preview || undefined,
     retryable: true,
     attempts: input.attempts,
+    elapsedMs: input.elapsedMs,
     retryAfterMs: input.retryAfterMs,
     cause: input.cause,
     message: `${input.provider} gateway returned a non-JSON response (${contentLabel}) for ${describeUrl(input.url)}. Retry later if this persists.${previewLabel}`,
@@ -303,6 +453,7 @@ function createHttpError(input: {
   bodyText: string;
   retryAfterMs?: number;
   attempts: number;
+  elapsedMs?: number;
 }): GatewayJsonError {
   const serviceMessage = extractServiceErrorMessage(input.bodyText);
   const preview = previewGatewayBody(input.bodyText);
@@ -315,6 +466,7 @@ function createHttpError(input: {
     bodyPreview: preview || undefined,
     retryable: isRetryableHttpStatus(input.status),
     attempts: input.attempts,
+    elapsedMs: input.elapsedMs,
     retryAfterMs: input.retryAfterMs,
     message: `${input.provider} API request failed (HTTP ${input.status}) for ${describeUrl(input.url)}${serviceMessage ? `: ${serviceMessage}` : '.'}`,
   });
@@ -328,6 +480,8 @@ async function performGatewayRequest<T>(input: {
   timeoutMs: number;
   attempt: number;
 }): Promise<T> {
+  const startedAt = Date.now();
+  const elapsedMs = (): number => Math.max(0, Date.now() - startedAt);
   const callerInit = (input.init ?? {}) as RequestInit & { signal?: AbortSignal };
   const controller = new AbortController();
   const callerSignal = callerInit.signal;
@@ -365,6 +519,8 @@ async function performGatewayRequest<T>(input: {
       message,
       retryable: !callerAborted,
       attempts: input.attempt,
+      elapsedMs: elapsedMs(),
+      timedOut,
       cause: error,
     });
   } finally {
@@ -393,6 +549,7 @@ async function performGatewayRequest<T>(input: {
         message: `${input.provider} API response body could not be read for ${describeUrl(input.url)}: ${getErrorMessage(error)}`,
         retryable: true,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
         cause: error,
       });
     }
@@ -405,6 +562,7 @@ async function performGatewayRequest<T>(input: {
         bodyText,
         retryAfterMs,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
       });
     }
     if (!ok) {
@@ -416,6 +574,7 @@ async function performGatewayRequest<T>(input: {
         bodyText,
         retryAfterMs,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
       });
     }
     const trimmed = bodyText.replace(/^\uFEFF/, '').trim();
@@ -428,6 +587,7 @@ async function performGatewayRequest<T>(input: {
         bodyText,
         retryAfterMs,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
       });
     }
     try {
@@ -441,6 +601,7 @@ async function performGatewayRequest<T>(input: {
         bodyText,
         retryAfterMs,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
         cause: error,
       });
     }
@@ -459,6 +620,7 @@ async function performGatewayRequest<T>(input: {
         bodyText: '',
         retryAfterMs,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
       });
     }
     try {
@@ -474,6 +636,7 @@ async function performGatewayRequest<T>(input: {
           bodyText: '<!DOCTYPE html>',
           retryAfterMs,
           attempts: input.attempt,
+          elapsedMs: elapsedMs(),
         });
       }
       throw createInvalidJsonError({
@@ -484,6 +647,7 @@ async function performGatewayRequest<T>(input: {
         bodyText: '',
         retryAfterMs,
         attempts: input.attempt,
+        elapsedMs: elapsedMs(),
         cause: error,
       });
     }
@@ -497,6 +661,7 @@ async function performGatewayRequest<T>(input: {
     message: `${input.provider} gateway response is not readable as JSON for ${describeUrl(input.url)}`,
     retryable: true,
     attempts: input.attempt,
+    elapsedMs: elapsedMs(),
   });
 }
 
@@ -519,6 +684,7 @@ export async function fetchGatewayJson<T = unknown>(
     : DEFAULT_TIMEOUT_MS;
   const fetchImpl = (options.fetchImpl ?? fetch) as typeof fetch;
   const sleep = options.sleep ?? defaultSleep;
+  const overallStartedAt = Date.now();
   let lastError: GatewayJsonError | null = null;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -532,6 +698,7 @@ export async function fetchGatewayJson<T = unknown>(
         attempt,
       });
     } catch (error) {
+      const totalElapsedMs = Math.max(0, Date.now() - overallStartedAt);
       const normalized = error instanceof GatewayJsonError
         ? error
         : new GatewayJsonError({
@@ -541,9 +708,11 @@ export async function fetchGatewayJson<T = unknown>(
           message: `${provider} API request failed for ${describeUrl(url)}: ${getErrorMessage(error)}`,
           retryable: true,
           attempts: attempt,
+          elapsedMs: totalElapsedMs,
           cause: error,
         });
       normalized.attempts = attempt;
+      normalized.elapsedMs = Math.max(normalized.elapsedMs ?? 0, totalElapsedMs);
       lastError = normalized;
       const callerSignal = (options.init as { signal?: AbortSignal } | undefined)?.signal;
       const canRetry = normalized.retryable && attempt < attempts && !callerSignal?.aborted;
@@ -564,6 +733,7 @@ export async function fetchGatewayJson<T = unknown>(
     message: `${provider} API request failed for ${describeUrl(url)}`,
     retryable: false,
     attempts,
+    elapsedMs: Math.max(0, Date.now() - overallStartedAt),
   });
 }
 
