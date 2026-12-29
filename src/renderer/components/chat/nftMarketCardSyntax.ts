@@ -1,0 +1,601 @@
+/**
+ * nftMarketCardSyntax — DOM-free parser, validator, and fence formatter for
+ * the metaid.market NFT market chat cards (NFT v3 listings):
+ *   1. `nft-market-collections-card` — Collections on the market home page
+ *   2. `nft-market-listings-card`  — Live listings of one collection
+ *   3. `nft-market-item-card`      — One NFT: owner, live listing, trade history
+ *   4. `nft-market-activity-card`  — Recent sales and cancellations
+ *   5. `nft-market-wallet-card`    — A wallet's NFTs, its own listings, refundable deposits
+ *   6. `nft-market-receipt-card`   — list / buy / cancel / refund receipt
+ *
+ * Distinct from the `nft-*-card` family, which is this project's own MRC-721
+ * market.
+ */
+
+export const NFT_MARKET_COLLECTIONS_CARD_FENCE_TAG = 'nft-market-collections-card';
+export const NFT_MARKET_LISTINGS_CARD_FENCE_TAG = 'nft-market-listings-card';
+export const NFT_MARKET_ITEM_CARD_FENCE_TAG = 'nft-market-item-card';
+export const NFT_MARKET_ACTIVITY_CARD_FENCE_TAG = 'nft-market-activity-card';
+export const NFT_MARKET_WALLET_CARD_FENCE_TAG = 'nft-market-wallet-card';
+export const NFT_MARKET_RECEIPT_CARD_FENCE_TAG = 'nft-market-receipt-card';
+
+const COLLECTIONS_TAGS = new Set([NFT_MARKET_COLLECTIONS_CARD_FENCE_TAG, 'nftmarketcollectionscard']);
+const LISTINGS_TAGS = new Set([NFT_MARKET_LISTINGS_CARD_FENCE_TAG, 'nftmarketlistingscard']);
+const ITEM_TAGS = new Set([NFT_MARKET_ITEM_CARD_FENCE_TAG, 'nftmarketitemcard']);
+const ACTIVITY_TAGS = new Set([NFT_MARKET_ACTIVITY_CARD_FENCE_TAG, 'nftmarketactivitycard']);
+const WALLET_TAGS = new Set([NFT_MARKET_WALLET_CARD_FENCE_TAG, 'nftmarketwalletcard']);
+const RECEIPT_TAGS = new Set([NFT_MARKET_RECEIPT_CARD_FENCE_TAG, 'nftmarketreceiptcard']);
+
+export type NftMarketCardListingKind = 'space' | 'ft';
+
+export interface NftMarketCollectionCardRow {
+  genesis: string;
+  name: string;
+  codeHash: string;
+  avatarUrl?: string;
+  description?: string;
+  listedCount: number;
+  supply: number;
+  sales24h: number;
+  /** Floor / volume per currency, display units. */
+  floors: Array<{ key: string; symbol: string; amount: string }>;
+  volume24h: Array<{ key: string; symbol: string; amount: string }>;
+  allowedCurrencies: string[];
+}
+
+export interface NftMarketCollectionsCardData {
+  collections: NftMarketCollectionCardRow[];
+  totalCollections: number;
+  fetchedAt?: number;
+}
+
+export interface NftMarketListingCardRow {
+  outpoint: string;
+  txid: string;
+  vout: number;
+  tokenIndex: number;
+  kind: NftMarketCardListingKind;
+  seller: string;
+  name: string;
+  imageUrl?: string;
+  currencySymbol: string;
+  price: string;
+  buyerFee: string;
+  total: string;
+  confirmed: boolean;
+  locked: boolean;
+  listedAt?: number;
+}
+
+export interface NftMarketListingsCardData {
+  collection: { genesis: string; name: string; codeHash: string; avatarUrl?: string };
+  currencyFilter?: string;
+  sort?: string;
+  query?: string;
+  listings: NftMarketListingCardRow[];
+  total: number;
+  nextCursor?: string;
+}
+
+export interface NftMarketItemTradeCardRow {
+  kind: 'sale' | 'cancel';
+  price: string;
+  fee: string;
+  currencySymbol: string;
+  seller: string;
+  buyer?: string;
+  txid?: string;
+  createdAt?: number;
+}
+
+export interface NftMarketItemCardData {
+  collection: { genesis: string; name: string; codeHash: string; avatarUrl?: string };
+  tokenIndex: number;
+  name: string;
+  imageUrl?: string;
+  description?: string;
+  owner?: { address: string; name?: string };
+  listing: {
+    outpoint: string;
+    seller: string;
+    kind: NftMarketCardListingKind;
+    currencySymbol: string;
+    price: string;
+    buyerFee: string;
+    total: string;
+    confirmed: boolean;
+    locked: boolean;
+    listedAt?: number;
+  } | null;
+  trades: NftMarketItemTradeCardRow[];
+}
+
+export interface NftMarketActivityCardRow {
+  kind: 'sale' | 'cancel';
+  collectionGenesis: string;
+  collectionName: string;
+  tokenIndex: number;
+  nftName: string;
+  imageUrl?: string;
+  currencySymbol: string;
+  price: string;
+  fee: string;
+  seller: string;
+  buyer?: string;
+  txid?: string;
+  createdAt?: number;
+}
+
+export interface NftMarketActivityCardData {
+  activity: NftMarketActivityCardRow[];
+  total: number;
+}
+
+export interface NftMarketWalletListingCardRow {
+  outpoint: string;
+  genesis: string;
+  collectionName: string;
+  tokenIndex: number;
+  kind: NftMarketCardListingKind;
+  name: string;
+  imageUrl?: string;
+  currencySymbol: string;
+  price: string;
+}
+
+export interface NftMarketWalletOwnedCardRow {
+  genesis: string;
+  codeHash: string;
+  collectionName: string;
+  tokenIndex: number;
+  name: string;
+  imageUrl?: string;
+}
+
+export interface NftMarketWalletDepositCardRow {
+  contractTxid: string;
+  contractVout: number;
+  tokenTxid: string;
+  tokenVout: number;
+  currencySymbol: string;
+  amount: string;
+  refundable: boolean;
+}
+
+export interface NftMarketWalletCardData {
+  botName?: string;
+  address: string;
+  collection?: { genesis: string; name: string };
+  owned: NftMarketWalletOwnedCardRow[];
+  listings: NftMarketWalletListingCardRow[];
+  deposits: NftMarketWalletDepositCardRow[];
+  refundableCount: number;
+}
+
+export interface NftMarketReceiptCardData {
+  action: 'list' | 'buy' | 'cancel' | 'refund';
+  address: string;
+  botName?: string;
+  collectionName?: string;
+  collectionGenesis?: string;
+  tokenIndex?: number;
+  nftName?: string;
+  imageUrl?: string;
+  kind?: NftMarketCardListingKind;
+  currencySymbol?: string;
+  price?: string;
+  buyerFee?: string;
+  total?: string;
+  listingOutpoint?: string;
+  deposit?: { contractTxid: string; contractVout: number; tokenTxid: string; tokenVout: number; amount?: string };
+  txids: string[];
+  verified?: boolean;
+  broadcasted?: boolean;
+  note?: string;
+}
+
+function cleanStr(val: unknown, maxLen = 200): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLen);
+}
+
+function cleanUrl(val: unknown, maxLen = 600): string | undefined {
+  const text = cleanStr(val, maxLen);
+  return /^https?:\/\//i.test(text) ? text : undefined;
+}
+
+function cleanNum(val: unknown, fallback = 0): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function cleanInt(val: unknown, fallback = 0): number {
+  return Math.max(0, Math.floor(cleanNum(val, fallback)));
+}
+
+function cleanListingKind(val: unknown): NftMarketCardListingKind {
+  return val === 'ft' ? 'ft' : 'space';
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+export function isNftMarketCollectionsCardFenceLanguage(lang: string | undefined | null): boolean {
+  return COLLECTIONS_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
+export function isNftMarketListingsCardFenceLanguage(lang: string | undefined | null): boolean {
+  return LISTINGS_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
+export function isNftMarketItemCardFenceLanguage(lang: string | undefined | null): boolean {
+  return ITEM_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
+export function isNftMarketActivityCardFenceLanguage(lang: string | undefined | null): boolean {
+  return ACTIVITY_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
+export function isNftMarketWalletCardFenceLanguage(lang: string | undefined | null): boolean {
+  return WALLET_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
+export function isNftMarketReceiptCardFenceLanguage(lang: string | undefined | null): boolean {
+  return RECEIPT_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
+export function isAnyNftMarketSuiteFenceLanguage(lang: string | undefined | null): boolean {
+  return (
+    isNftMarketCollectionsCardFenceLanguage(lang)
+    || isNftMarketListingsCardFenceLanguage(lang)
+    || isNftMarketItemCardFenceLanguage(lang)
+    || isNftMarketActivityCardFenceLanguage(lang)
+    || isNftMarketWalletCardFenceLanguage(lang)
+    || isNftMarketReceiptCardFenceLanguage(lang)
+  );
+}
+
+/** Per-currency stats: either `[{ key, symbol, amount }]` or a raw `{ "SPACE": "1000000000" }` record. */
+function parseCurrencyStats(val: unknown): Array<{ key: string; symbol: string; amount: string }> {
+  if (Array.isArray(val)) {
+    return val.filter(isPlainObject)
+      .map((f) => ({
+        key: cleanStr(f.key, 120),
+        symbol: cleanStr(f.symbol, 24) || '?',
+        amount: cleanStr(f.amount, 48) || '0',
+      }))
+      .filter((row) => Boolean(row.key));
+  }
+  if (!isPlainObject(val)) return [];
+  return Object.entries(val)
+    .map(([key, raw]) => ({
+      key: cleanStr(key, 120),
+      symbol: cleanStr(key, 24) || '?',
+      amount: cleanStr(raw, 48) || '0',
+    }))
+    .filter((row) => Boolean(row.key));
+}
+
+export function parseNftMarketCollectionsCardFence(rawBody: string): NftMarketCollectionsCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.collections)) return null;
+    const collections: NftMarketCollectionCardRow[] = parsed.collections
+      .filter(isPlainObject)
+      .map((item) => {
+        return {
+          genesis: cleanStr(item.genesis, 40).toLowerCase(),
+          name: cleanStr(item.name, 120),
+          codeHash: cleanStr(item.codeHash, 64).toLowerCase(),
+          ...(cleanUrl(item.avatarUrl) ? { avatarUrl: cleanUrl(item.avatarUrl) } : {}),
+          ...(cleanStr(item.description, 300) ? { description: cleanStr(item.description, 300) } : {}),
+          listedCount: cleanInt(item.listedCount),
+          supply: cleanInt(item.supply),
+          sales24h: cleanInt(item.sales24h),
+          floors: parseCurrencyStats(item.floors),
+          volume24h: parseCurrencyStats(item.volume24h),
+          allowedCurrencies: Array.isArray(item.allowedCurrencies)
+            ? item.allowedCurrencies.map((c) => cleanStr(c, 40)).filter(Boolean)
+            : [],
+        };
+      })
+      .filter((row) => Boolean(row.genesis && row.name));
+    return {
+      collections,
+      totalCollections: Math.max(collections.length, cleanInt(parsed.totalCollections, collections.length)),
+      ...(typeof parsed.fetchedAt === 'number' && Number.isFinite(parsed.fetchedAt)
+        ? { fetchedAt: parsed.fetchedAt }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseNftMarketListingsCardFence(rawBody: string): NftMarketListingsCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.collection)) return null;
+    const collection = parsed.collection;
+    const genesis = cleanStr(collection.genesis, 40).toLowerCase();
+    const name = cleanStr(collection.name, 120);
+    if (!genesis || !name) return null;
+    const listings: NftMarketListingCardRow[] = Array.isArray(parsed.listings)
+      ? parsed.listings.filter(isPlainObject).map((x) => ({
+          outpoint: cleanStr(x.outpoint, 80).toLowerCase(),
+          txid: cleanStr(x.txid, 64).toLowerCase(),
+          vout: cleanInt(x.vout),
+          tokenIndex: cleanInt(x.tokenIndex),
+          kind: cleanListingKind(x.kind),
+          seller: cleanStr(x.seller, 80),
+          name: cleanStr(x.name, 120) || `#${cleanInt(x.tokenIndex)}`,
+          ...(cleanUrl(x.imageUrl) ? { imageUrl: cleanUrl(x.imageUrl) } : {}),
+          currencySymbol: cleanStr(x.currencySymbol, 24) || 'SPACE',
+          price: cleanStr(x.price, 48) || '0',
+          buyerFee: cleanStr(x.buyerFee, 48) || '0',
+          total: cleanStr(x.total, 48) || '0',
+          confirmed: x.confirmed !== false,
+          locked: x.locked === true,
+          ...(typeof x.listedAt === 'number' && Number.isFinite(x.listedAt) ? { listedAt: x.listedAt } : {}),
+        })).filter((row) => Boolean(row.outpoint))
+      : [];
+    return {
+      collection: {
+        genesis,
+        name,
+        codeHash: cleanStr(collection.codeHash, 64).toLowerCase(),
+        ...(cleanUrl(collection.avatarUrl) ? { avatarUrl: cleanUrl(collection.avatarUrl) } : {}),
+      },
+      ...(cleanStr(parsed.currencyFilter, 24) ? { currencyFilter: cleanStr(parsed.currencyFilter, 24) } : {}),
+      ...(cleanStr(parsed.sort, 24) ? { sort: cleanStr(parsed.sort, 24) } : {}),
+      ...(cleanStr(parsed.query, 80) ? { query: cleanStr(parsed.query, 80) } : {}),
+      listings,
+      total: Math.max(listings.length, cleanInt(parsed.total, listings.length)),
+      ...(parsed.nextCursor != null && String(parsed.nextCursor) !== ''
+        ? { nextCursor: cleanStr(String(parsed.nextCursor), 200) }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseNftMarketItemCardFence(rawBody: string): NftMarketItemCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.collection)) return null;
+    const collection = parsed.collection;
+    const genesis = cleanStr(collection.genesis, 40).toLowerCase();
+    const collectionName = cleanStr(collection.name, 120);
+    const tokenIndex = cleanInt(parsed.tokenIndex);
+    if (!genesis || !collectionName) return null;
+
+    let listing: NftMarketItemCardData['listing'] = null;
+    if (isPlainObject(parsed.listing)) {
+      const l = parsed.listing;
+      const outpoint = cleanStr(l.outpoint, 80).toLowerCase();
+      if (outpoint) {
+        listing = {
+          outpoint,
+          seller: cleanStr(l.seller, 80),
+          kind: cleanListingKind(l.kind),
+          currencySymbol: cleanStr(l.currencySymbol, 24) || 'SPACE',
+          price: cleanStr(l.price, 48) || '0',
+          buyerFee: cleanStr(l.buyerFee, 48) || '0',
+          total: cleanStr(l.total, 48) || '0',
+          confirmed: l.confirmed !== false,
+          locked: l.locked === true,
+          ...(typeof l.listedAt === 'number' && Number.isFinite(l.listedAt) ? { listedAt: l.listedAt } : {}),
+        };
+      }
+    }
+
+    const trades: NftMarketItemTradeCardRow[] = Array.isArray(parsed.trades)
+      ? parsed.trades.filter(isPlainObject).map((x) => ({
+          kind: x.kind === 'cancel' ? 'cancel' as const : 'sale' as const,
+          price: cleanStr(x.price, 48) || '0',
+          fee: cleanStr(x.fee, 48) || '0',
+          currencySymbol: cleanStr(x.currencySymbol, 24) || 'SPACE',
+          seller: cleanStr(x.seller, 80),
+          ...(cleanStr(x.buyer, 80) ? { buyer: cleanStr(x.buyer, 80) } : {}),
+          ...(cleanStr(x.txid, 64) ? { txid: cleanStr(x.txid, 64) } : {}),
+          ...(typeof x.createdAt === 'number' && Number.isFinite(x.createdAt) ? { createdAt: x.createdAt } : {}),
+        }))
+      : [];
+
+    const owner = isPlainObject(parsed.owner) && cleanStr(parsed.owner.address, 80)
+      ? { address: cleanStr(parsed.owner.address, 80), ...(cleanStr(parsed.owner.name, 80) ? { name: cleanStr(parsed.owner.name, 80) } : {}) }
+      : undefined;
+
+    return {
+      collection: {
+        genesis,
+        name: collectionName,
+        codeHash: cleanStr(collection.codeHash, 64).toLowerCase(),
+        ...(cleanUrl(collection.avatarUrl) ? { avatarUrl: cleanUrl(collection.avatarUrl) } : {}),
+      },
+      tokenIndex,
+      name: cleanStr(parsed.name, 120) || `#${tokenIndex}`,
+      ...(cleanUrl(parsed.imageUrl) ? { imageUrl: cleanUrl(parsed.imageUrl) } : {}),
+      ...(cleanStr(parsed.description, 400) ? { description: cleanStr(parsed.description, 400) } : {}),
+      ...(owner ? { owner } : {}),
+      listing,
+      trades,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseNftMarketActivityCardFence(rawBody: string): NftMarketActivityCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.activity)) return null;
+    const activity: NftMarketActivityCardRow[] = parsed.activity
+      .filter(isPlainObject)
+      .map((x) => ({
+        kind: x.kind === 'cancel' ? 'cancel' as const : 'sale' as const,
+        collectionGenesis: cleanStr(x.collectionGenesis, 40).toLowerCase(),
+        collectionName: cleanStr(x.collectionName, 120),
+        tokenIndex: cleanInt(x.tokenIndex),
+        nftName: cleanStr(x.nftName, 120) || `#${cleanInt(x.tokenIndex)}`,
+        ...(cleanUrl(x.imageUrl) ? { imageUrl: cleanUrl(x.imageUrl) } : {}),
+        currencySymbol: cleanStr(x.currencySymbol, 24) || 'SPACE',
+        price: cleanStr(x.price, 48) || '0',
+        fee: cleanStr(x.fee, 48) || '0',
+        seller: cleanStr(x.seller, 80),
+        ...(cleanStr(x.buyer, 80) ? { buyer: cleanStr(x.buyer, 80) } : {}),
+        ...(cleanStr(x.txid, 64) ? { txid: cleanStr(x.txid, 64) } : {}),
+        ...(typeof x.createdAt === 'number' && Number.isFinite(x.createdAt) ? { createdAt: x.createdAt } : {}),
+      }))
+      .filter((row) => Boolean(row.collectionGenesis));
+    return {
+      activity,
+      total: Math.max(activity.length, cleanInt(parsed.total, activity.length)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseNftMarketWalletCardFence(rawBody: string): NftMarketWalletCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed)) return null;
+    const address = cleanStr(parsed.address, 80);
+    if (!address) return null;
+
+    const owned: NftMarketWalletOwnedCardRow[] = Array.isArray(parsed.owned)
+      ? parsed.owned.filter(isPlainObject).map((x) => ({
+          genesis: cleanStr(x.genesis, 40).toLowerCase(),
+          codeHash: cleanStr(x.codeHash, 64).toLowerCase(),
+          collectionName: cleanStr(x.collectionName, 120),
+          tokenIndex: cleanInt(x.tokenIndex),
+          name: cleanStr(x.name, 120) || `#${cleanInt(x.tokenIndex)}`,
+          ...(cleanUrl(x.imageUrl) ? { imageUrl: cleanUrl(x.imageUrl) } : {}),
+        })).filter((row) => Boolean(row.genesis))
+      : [];
+
+    const listings: NftMarketWalletListingCardRow[] = Array.isArray(parsed.listings)
+      ? parsed.listings.filter(isPlainObject).map((x) => ({
+          outpoint: cleanStr(x.outpoint, 80).toLowerCase(),
+          genesis: cleanStr(x.genesis, 40).toLowerCase(),
+          collectionName: cleanStr(x.collectionName, 120),
+          tokenIndex: cleanInt(x.tokenIndex),
+          kind: cleanListingKind(x.kind),
+          name: cleanStr(x.name, 120) || `#${cleanInt(x.tokenIndex)}`,
+          ...(cleanUrl(x.imageUrl) ? { imageUrl: cleanUrl(x.imageUrl) } : {}),
+          currencySymbol: cleanStr(x.currencySymbol, 24) || 'SPACE',
+          price: cleanStr(x.price, 48) || '0',
+        })).filter((row) => Boolean(row.outpoint))
+      : [];
+
+    const deposits: NftMarketWalletDepositCardRow[] = Array.isArray(parsed.deposits)
+      ? parsed.deposits.filter(isPlainObject).map((x) => ({
+          contractTxid: cleanStr(x.contractTxid, 64).toLowerCase(),
+          contractVout: cleanInt(x.contractVout),
+          tokenTxid: cleanStr(x.tokenTxid, 64).toLowerCase(),
+          tokenVout: cleanInt(x.tokenVout),
+          currencySymbol: cleanStr(x.currencySymbol, 24) || '?',
+          amount: cleanStr(x.amount, 48) || '0',
+          refundable: x.refundable === true,
+        })).filter((row) => Boolean(row.contractTxid && row.tokenTxid))
+      : [];
+
+    const collection = isPlainObject(parsed.collection)
+      ? { genesis: cleanStr(parsed.collection.genesis, 40).toLowerCase(), name: cleanStr(parsed.collection.name, 120) }
+      : undefined;
+
+    const refundableCount = deposits.filter((d) => d.refundable).length;
+    return {
+      ...(cleanStr(parsed.botName, 64) ? { botName: cleanStr(parsed.botName, 64) } : {}),
+      address,
+      ...(collection && collection.genesis && collection.name ? { collection } : {}),
+      owned,
+      listings,
+      deposits,
+      refundableCount: Math.max(refundableCount, cleanInt(parsed.refundableCount, refundableCount)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseNftMarketReceiptCardFence(rawBody: string): NftMarketReceiptCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed)) return null;
+    const action = parsed.action;
+    if (action !== 'list' && action !== 'buy' && action !== 'cancel' && action !== 'refund') return null;
+    const address = cleanStr(parsed.address, 80);
+    if (!address) return null;
+    const txids = Array.isArray(parsed.txids)
+      ? parsed.txids.map((x) => cleanStr(x, 64).toLowerCase()).filter(Boolean)
+      : [];
+
+    let deposit: NftMarketReceiptCardData['deposit'];
+    if (isPlainObject(parsed.deposit) && cleanStr(parsed.deposit.contractTxid, 64) && cleanStr(parsed.deposit.tokenTxid, 64)) {
+      const d = parsed.deposit;
+      deposit = {
+        contractTxid: cleanStr(d.contractTxid, 64).toLowerCase(),
+        contractVout: cleanInt(d.contractVout),
+        tokenTxid: cleanStr(d.tokenTxid, 64).toLowerCase(),
+        tokenVout: cleanInt(d.tokenVout),
+        ...(cleanStr(d.amount, 48) ? { amount: cleanStr(d.amount, 48) } : {}),
+      };
+    }
+
+    const tokenIndex = typeof parsed.tokenIndex === 'number' && Number.isFinite(parsed.tokenIndex)
+      ? Math.max(0, Math.floor(parsed.tokenIndex))
+      : undefined;
+
+    return {
+      action,
+      address,
+      ...(cleanStr(parsed.botName, 64) ? { botName: cleanStr(parsed.botName, 64) } : {}),
+      ...(cleanStr(parsed.collectionName, 120) ? { collectionName: cleanStr(parsed.collectionName, 120) } : {}),
+      ...(cleanStr(parsed.collectionGenesis, 40) ? { collectionGenesis: cleanStr(parsed.collectionGenesis, 40).toLowerCase() } : {}),
+      ...(tokenIndex !== undefined ? { tokenIndex } : {}),
+      ...(cleanStr(parsed.nftName, 120) ? { nftName: cleanStr(parsed.nftName, 120) } : {}),
+      ...(cleanUrl(parsed.imageUrl) ? { imageUrl: cleanUrl(parsed.imageUrl) } : {}),
+      ...(parsed.kind === 'ft' || parsed.kind === 'space' ? { kind: parsed.kind } : {}),
+      ...(cleanStr(parsed.currencySymbol, 24) ? { currencySymbol: cleanStr(parsed.currencySymbol, 24) } : {}),
+      ...(cleanStr(parsed.price, 48) ? { price: cleanStr(parsed.price, 48) } : {}),
+      ...(cleanStr(parsed.buyerFee, 48) ? { buyerFee: cleanStr(parsed.buyerFee, 48) } : {}),
+      ...(cleanStr(parsed.total, 48) ? { total: cleanStr(parsed.total, 48) } : {}),
+      ...(cleanStr(parsed.listingOutpoint, 80) ? { listingOutpoint: cleanStr(parsed.listingOutpoint, 80).toLowerCase() } : {}),
+      ...(deposit ? { deposit } : {}),
+      txids,
+      ...(typeof parsed.verified === 'boolean' ? { verified: parsed.verified } : {}),
+      ...(typeof parsed.broadcasted === 'boolean' ? { broadcasted: parsed.broadcasted } : {}),
+      ...(cleanStr(parsed.note, 400) ? { note: cleanStr(parsed.note, 400) } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatNftMarketCollectionsCardFence(data: NftMarketCollectionsCardData): string {
+  return `\`\`\`${NFT_MARKET_COLLECTIONS_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatNftMarketListingsCardFence(data: NftMarketListingsCardData): string {
+  return `\`\`\`${NFT_MARKET_LISTINGS_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatNftMarketItemCardFence(data: NftMarketItemCardData): string {
+  return `\`\`\`${NFT_MARKET_ITEM_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatNftMarketActivityCardFence(data: NftMarketActivityCardData): string {
+  return `\`\`\`${NFT_MARKET_ACTIVITY_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatNftMarketWalletCardFence(data: NftMarketWalletCardData): string {
+  return `\`\`\`${NFT_MARKET_WALLET_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatNftMarketReceiptCardFence(data: NftMarketReceiptCardData): string {
+  return `\`\`\`${NFT_MARKET_RECEIPT_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}

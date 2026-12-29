@@ -13,6 +13,12 @@ import OrderbookPairsCard from './OrderbookPairsCard';
 import OrderbookDepthCard from './OrderbookDepthCard';
 import OrderbookMyOrdersCard from './OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './OrderbookReceiptCard';
+import NftMarketCollectionsCard from './NftMarketCollectionsCard';
+import NftMarketListingsCard from './NftMarketListingsCard';
+import NftMarketItemCard from './NftMarketItemCard';
+import NftMarketActivityCard from './NftMarketActivityCard';
+import NftMarketWalletCard from './NftMarketWalletCard';
+import NftMarketReceiptCard from './NftMarketReceiptCard';
 import FtActionCard from './FtActionCard';
 import NftCard, { NftCardGroup } from './NftCard';
 import NftCollectionCard from './NftCollectionCard';
@@ -71,6 +77,18 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <OrderbookMyOrdersCard data={segment.data} />;
     case 'orderbook-receipt-card':
       return <OrderbookReceiptCard data={segment.data} />;
+    case 'nft-market-collections-card':
+      return <NftMarketCollectionsCard data={segment.data} />;
+    case 'nft-market-listings-card':
+      return <NftMarketListingsCard data={segment.data} />;
+    case 'nft-market-item-card':
+      return <NftMarketItemCard data={segment.data} />;
+    case 'nft-market-activity-card':
+      return <NftMarketActivityCard data={segment.data} />;
+    case 'nft-market-wallet-card':
+      return <NftMarketWalletCard data={segment.data} />;
+    case 'nft-market-receipt-card':
+      return <NftMarketReceiptCard data={segment.data} />;
     case 'nft-card':
       return <NftCard data={segment.data} userSide={userSide} />;
     case 'nft-card-group':
