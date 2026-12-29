@@ -1,14 +1,10 @@
 /**
  * Chain-resolution layer of the NFT v3 Market V2 flow, fully offline: the
  * Metalet wallet-api and open-api-mvc endpoints are served from the
- * in-memory fixture chain and mirror the live mainnet behaviour observed on
- * 2026-12-29:
- *  - NFT UTXO lookups are keyed by the indexer genesis only;
- *  - the sell-utxo lookup is keyed by the RAW on-chain genesisHash only and
- *    carries neither a price nor an isReady flag;
- *  - Metalet NFT rows carry the indexer genesis + sensibleId, also for the
- *    NFT locked at a listing contract address.
- * Nothing here touches the network.
+ * in-memory fixture chain by the shared mock (harness/mvcMarketV2MockChain.mjs),
+ * which mirrors the live mainnet behaviour observed on 2026-12-29 — NFT
+ * lookups keyed by the indexer genesis only, the sell lookup keyed by the
+ * RAW on-chain genesisHash only. Nothing here touches the network.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -19,6 +15,7 @@ import {
   mc,
   registerPair,
 } from './harness/mvcNftMarketV2Fixture.mjs';
+import { createMockFetch, snapshotOf } from './harness/mvcMarketV2MockChain.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -47,127 +44,12 @@ function loaded() {
 /** Tx ids of the fixture chain, lower-case as the indexers report them. */
 const txIdOf = (tx) => tx.id.toLowerCase();
 
-/**
- * Metalet + open-api-mvc stand-ins over the fixture chain. Every endpoint is
- * derived from the registered txs, so "unspent" means no registered tx
- * spends the output — the same thing the real indexers report.
- */
+/** Metalet + open-api-mvc stand-ins over the fixture chain (see harness/mvcMarketV2MockChain.mjs). */
 function createUpstream(fx, { failMetalet = false, mixedUpIndex = false } = {}) {
-  const calls = [];
-  const rawGenesis = fx.genesisHash.toString('hex');
-  const parsed = new Map();
-  const spent = new Set();
-  /** Registered txs by lower-case txid, as the indexers report them. */
-  const chain = () => [...fx.txs].map(([txid, hex]) => [txid.toLowerCase(), hex]);
-  const txOf = (txid, hex) => {
-    if (!parsed.has(txid)) parsed.set(txid, new mc.mvc.Transaction(hex));
-    return parsed.get(txid);
-  };
-  const refreshSpent = () => {
-    for (const [txid, hex] of chain()) {
-      for (const input of txOf(txid, hex).inputs) {
-        spent.add(`${Buffer.from(input.prevTxId).toString('hex')}:${Number(input.outputIndex)}`);
-      }
-    }
-  };
-  const nftRows = () => {
-    refreshSpent();
-    const rows = [];
-    for (const [txid, hex] of chain()) {
-      const tx = txOf(txid, hex);
-      tx.outputs.forEach((output, txIndex) => {
-        const script = output.script.toBuffer();
-        if (!mv2.isNftScript(script) || spent.has(`${txid}:${txIndex}`)) return;
-        const data = mv2.parseNftDataPart(script);
-        rows.push({
-          address: mv2.addressFromHash160(Buffer.from(data.nftAddress)),
-          txId: txid,
-          txIndex,
-          codeHash: mv2.getNftScriptCodeHash(script).toString('hex'),
-          genesis: mv2.getNftQueryGenesis(script),
-          sensibleId: data.sensibleID.toString('hex'),
-          tokenIndex: Number(data.tokenIndex),
-          satoshi: Number(output.satoshis),
-        });
-      });
-    }
-    return rows;
-  };
-  const listingRows = () => {
-    refreshSpent();
-    const rows = [];
-    for (const [txid, hex] of chain()) {
-      const tx = txOf(txid, hex);
-      tx.outputs.forEach((output, txIndex) => {
-        const script = output.script.toBuffer();
-        const listing = mv2.parseMarketV2ListingScript(script);
-        if (!listing || spent.has(`${txid}:${txIndex}`)) return;
-        rows.push({
-          txid,
-          txIndex,
-          codeHash: listing.nftCodeHash.toString('hex'),
-          genesis: listing.nftGenesis.toString('hex'),
-          tokenIndex: Number(listing.tokenIndex),
-          // Live rows carry neither a price nor an isReady flag.
-          satoshiString: String(output.satoshis),
-          satoshi: Number(output.satoshis),
-          address: mv2.addressFromHash160(Buffer.from(listing.sellerAddr)),
-        });
-      });
-    }
-    return rows;
-  };
-
-  const fetchImpl = async (url) => {
-    calls.push(String(url));
-    const target = new URL(url);
-    const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-
-    if (target.href.startsWith(`${METALET}/wallet-api/v4/mvc/tx/raw`)) {
-      const wanted = target.searchParams.get('txId').toLowerCase();
-      const hex = chain().find(([txid]) => txid === wanted)?.[1];
-      return hex ? json({ code: 0, message: 'success', data: hex }) : json({ code: 404, message: 'tx not found' });
-    }
-    if (target.href.startsWith(`${METALET}/wallet-api/v4/mvc/address/contract/nft/utxo-list`)) {
-      if (failMetalet) throw new Error('ECONNRESET');
-      const address = target.searchParams.get('address');
-      return json({ code: 0, message: 'success', data: { list: nftRows().filter((row) => row.address === address) } });
-    }
-    const nftMatch = target.pathname.match(/\/contract\/nft\/genesis\/([0-9a-f]+)\/([0-9a-f]+)\/utxo$/);
-    if (nftMatch && target.href.startsWith(OPENAPI)) {
-      const [, codehash, genesis] = nftMatch;
-      const tokenIndex = target.searchParams.get('tokenIndex');
-      // Only the indexer genesis is known here; the raw form returns an empty list.
-      if (genesis !== fx.queryGenesis) return json([]);
-      const rows = nftRows().filter((row) => row.codeHash === codehash
-        && row.genesis === genesis
-        && (mixedUpIndex || String(row.tokenIndex) === tokenIndex));
-      return json(rows.map((row) => ({
-        txid: row.txId,
-        txIndex: row.txIndex,
-        codeHash: row.codeHash,
-        genesis: row.genesis,
-        sensibleId: row.sensibleId,
-        tokenIndex: row.tokenIndex,
-        satoshi: row.satoshi,
-        address: row.address,
-      })));
-    }
-    const sellMatch = target.pathname.match(/\/contract\/nft\/sell\/genesis\/([0-9a-f]+)\/([0-9a-f]+)\/utxo$/);
-    if (sellMatch && target.href.startsWith(OPENAPI)) {
-      const [, codehash, genesisHash] = sellMatch;
-      const tokenIndex = target.searchParams.get('tokenIndex');
-      // Only the RAW on-chain genesisHash is known here; the indexer form returns an empty list.
-      if (genesisHash !== rawGenesis) return json([]);
-      return json(listingRows().filter((row) => row.codeHash === codehash
-        && row.genesis === genesisHash
-        && String(row.tokenIndex) === tokenIndex));
-    }
-    throw new Error(`mock upstream: unexpected request ${url}`);
-  };
-
+  // Served live from the fixture so txs registered during a test are visible.
+  const fetchImpl = createMockFetch(() => snapshotOf(fx), { failMetalet, mixedUpIndex });
   const options = { fetchImpl, maxAttempts: 1, retryDelayMs: 0, maxPages: 5 };
-  return { calls, options, rawGenesis, fetchImpl };
+  return { calls: fetchImpl.calls, options, rawGenesis: fx.genesisHash.toString('hex'), fetchImpl };
 }
 
 /** List the fixture NFT for `priceSats` (optionally with a platform fee) on a fresh chain. */
