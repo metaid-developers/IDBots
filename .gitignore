@@ -937,6 +937,7 @@ man_base_data_pebble/
 !tests/harness/nft-card-evidence.html
 !tests/harness/nft-card-evidence.tsx
 !tests/harness/capture-nft-card-evidence.mjs
+!tests/harness/mvcNftMarketV2Fixture.mjs
 !tests/groupTaskWorkingState.test.mjs
 !tests/groupTaskSkillTurnMemoryReadOnly.test.mjs
 !tests/coworkAssistantModeSessionGate.test.ts
@@ -1225,6 +1226,7 @@ blob-report/
 !tests/nftCardCommerceRender.test.tsx
 !tests/nftCardTurnBackstop.test.tsx
 !tests/mvcNftWorkerResilience.test.mjs
+!tests/mvcNftMarketV2Builder.test.mjs
 !tests/mvcFtWorkerResilience.test.mjs
 
 # P1 ConversationProfile, ToolCapabilityRegistry & idbots:owner-interaction governance
