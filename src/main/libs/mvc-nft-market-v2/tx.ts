@@ -178,13 +178,19 @@ export interface FinalizeTxFeeParams {
   dropChangeOutput?: () => number;
 }
 
-const MAX_FEE_ROUNDS = 16;
+const MAX_FEE_ROUNDS = 32;
 
 /**
  * Size the fee from the real serialized tx and park the remainder in the
- * change output. DER signature length varies by a byte between signings, so
- * value only ever moves FROM change TO fee after the first round, which makes
- * the loop converge instead of oscillating.
+ * change output.
+ *
+ * The signature length depends on the sighash, and the sighash includes the
+ * change amount itself — so a change value recomputed from a fresh size can
+ * produce a longer signature and a tx that is again a byte short. Raising the
+ * change back to that recomputed value would re-create the very tx that was
+ * short (this looped forever for some key / amount pairs). After the first
+ * round the change therefore only ever shrinks: value only moves FROM change
+ * TO fee, and each round that is still short strictly lowers the change.
  */
 export function finalizeTxFee(params: FinalizeTxFeeParams): { fee: number; size: number } {
   const { tx, feeRate } = params;
@@ -211,7 +217,8 @@ export function finalizeTxFee(params: FinalizeTxFeeParams): { fee: number; size:
       );
     }
     if (changeOutputIndex >= 0) {
-      tx.outputs[changeOutputIndex].satoshis = availableForChange;
+      const currentChange = Number(tx.outputs[changeOutputIndex].satoshis);
+      tx.outputs[changeOutputIndex].satoshis = round === 0 ? availableForChange : Math.min(currentChange, availableForChange);
     }
     params.reapplyUnlocking();
 

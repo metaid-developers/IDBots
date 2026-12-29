@@ -525,6 +525,66 @@ async function ftListedFixture() {
 }
 
 // ---------------------------------------------------------------------------
+// fee sizing
+// ---------------------------------------------------------------------------
+
+test('finalizeTxFee converges when the signature length depends on the change amount', () => {
+  loaded();
+  // Regression: the loop used to recompute the change from scratch every
+  // round. A signature that is one byte longer for exactly that recomputed
+  // value made it rebuild the same too-short tx forever.
+  const fx = createMarketV2Fixture();
+  const tx = mv2.newMarketV2Tx();
+  Common.addTxInput(tx, 'ab'.repeat(32), 0, mvc.Script.buildPublicKeyHashOut(fx.addresses.seller), 100_000, false);
+  mv2.addTxOutput(tx, mv2.p2pkhScriptFromAddress(fx.addresses.buyer).toBuffer(), 1000);
+  mv2.addTxOutput(tx, mv2.p2pkhScriptFromAddress(fx.addresses.seller).toBuffer(), 0);
+  const chunk = (bytes) => new mvc.Script().add(Buffer.alloc(bytes));
+  tx.inputs[0].setScript(chunk(71));
+  const baseSize = mv2.txSizeBytes(tx);
+  const poisonedChange = 100_000 - 1000 - baseSize;
+
+  let signings = 0;
+  const result = mv2.finalizeTxFee({
+    tx,
+    changeOutputIndex: 1,
+    feeRate: 1,
+    reapplyUnlocking: () => {
+      signings += 1;
+      tx.inputs[0].setScript(chunk(Number(tx.outputs[1].satoshis) === poisonedChange ? 72 : 71));
+    },
+  });
+
+  const change = Number(tx.outputs[1].satoshis);
+  assert.equal(result.fee, 100_000 - 1000 - change, 'inputs = outputs + fee');
+  assert.equal(result.fee, baseSize + 2);
+  assert.ok(result.fee >= Math.ceil(result.size), 'the fee rate is paid');
+  assert.notEqual(change, poisonedChange, 'the change moved away from the value that grows the signature');
+  assert.ok(signings <= 6, `converged after ${signings} signings`);
+});
+
+test('sell with a platform fee and no minimum still sizes its fee (regression: the fee loop used never to converge)', async () => {
+  loaded();
+  // Reproduces deterministically with the fixture key and these amounts.
+  const fx = createMarketV2Fixture();
+  const sellerUtxos = fx.giveSpace(fx.addresses.seller, 3, 400_000_000);
+  const result = await mv2.buildMarketV2ListTxs({
+    reader: fx.reader,
+    sellerKey: fx.keys.seller,
+    sellerAddress: fx.addresses.seller,
+    nftUtxo: fx.nftUtxo,
+    priceSats: 100_000_000n,
+    feeRate: fx.feeRate,
+    fundingUtxos: sellerUtxos,
+    expected: { codehash: NFT_V3_CODE_HASH, genesis: fx.queryGenesis, tokenIndex: '802' },
+    salt: Buffer.alloc(8, 7),
+    platformFee: { address: fx.addresses.buyer, bps: 250 },
+  });
+  assertValueConserved(result.fundingTx, fx.feeRate, 'listing funding');
+  assertValueConserved(result.tx, fx.feeRate, 'NFT lock-in');
+  assert.equal(result.feeSats, 2_500_000n, 'no minimum: the fee is just 2.5% of the ask');
+});
+
+// ---------------------------------------------------------------------------
 // byte helpers vs the SDK's own nftProto module
 // ---------------------------------------------------------------------------
 
