@@ -35,6 +35,27 @@ function fakePreimage(scriptBuf) {
 const newTx = () => { const tx = new mvc.Transaction(); tx.version = Common.TX_VERSION; return tx; };
 
 /**
+ * Key + address for a wallet derived from a mnemonic exactly the way the host
+ * workers derive theirs (CoinType.MVC, AddressType.LegacyMvc, livenet,
+ * address index 0). Lets a subprocess worker sign for a fixture party.
+ */
+export async function deriveFixtureKey(mnemonic) {
+  const { MvcWallet, CoinType, AddressType } = await import('@metalet/utxo-wallet-service');
+  const wallet = await new MvcWallet({
+    coinType: CoinType.MVC,
+    addressType: AddressType.LegacyMvc,
+    addressIndex: 0,
+    network: 'livenet',
+    mnemonic,
+  });
+  const key = new mvc.PrivateKey(wallet.getPrivateKey());
+  return { key, address: wallet.getAddress() };
+}
+
+/**
+ * `seller` / `buyer` are optional `{ key, address }` parties (see
+ * deriveFixtureKey); by default the parties are derived from fixed labels.
+ *
  * @returns {{
  *   txs: Map<string, string>, reader: object, keys: object, addresses: object,
  *   nftScript: Buffer, nftUtxo: object, queryGenesis: string, register: Function,
@@ -46,6 +67,8 @@ export function createMarketV2Fixture({
   tokenIndex = 802n,
   nftSatoshis = 100000,
   feeRate = 1,
+  seller = keyFor('idbots-mv2-fixture-seller'),
+  buyer = keyFor('idbots-mv2-fixture-buyer'),
 } = {}) {
   const txs = new Map();
   const register = (tx) => {
@@ -60,10 +83,14 @@ export function createMarketV2Fixture({
     },
   };
 
-  const keys = { seller: keyFor('idbots-mv2-fixture-seller'), buyer: keyFor('idbots-mv2-fixture-buyer') };
+  // A party is either a PrivateKey (default) or `{ key, address }` from deriveFixtureKey.
+  const keys = {
+    seller: seller instanceof mvc.PrivateKey ? seller : seller.key,
+    buyer: buyer instanceof mvc.PrivateKey ? buyer : buyer.key,
+  };
   const addresses = {
-    seller: keys.seller.toAddress('livenet').toString(),
-    buyer: keys.buyer.toAddress('livenet').toString(),
+    seller: seller instanceof mvc.PrivateKey ? keys.seller.toAddress('livenet').toString() : seller.address,
+    buyer: buyer instanceof mvc.PrivateKey ? keys.buyer.toAddress('livenet').toString() : buyer.address,
   };
 
   // Values lifted from the live MetaBot Avatar v3 collection (mainnet).

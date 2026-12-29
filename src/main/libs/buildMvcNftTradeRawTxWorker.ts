@@ -255,6 +255,14 @@ async function main(): Promise<void> {
         buyerKey: traderKey,
         buyerAddress: traderAddress,
         ...(maxTotalSpendSats != null ? { maxTotalSpendSats } : {}),
+      }).catch((error: unknown) => {
+        // The SDK's protective check names the amounts; say what the caller can do about it.
+        const message = getMessage(error);
+        const fee = /fee=(\d+)/.exec(message)?.[1];
+        if (!fee || !message.includes('exceeds buyer maxTotalSpend')) throw error;
+        throw new Error(
+          `${message}. The listing carries a platform fee of ${fee} sats on top of the ask; it is only paid when it is accepted explicitly (CLI: platform_fee_sats=${fee}).`,
+        );
       });
     built = {
       pair: result,
