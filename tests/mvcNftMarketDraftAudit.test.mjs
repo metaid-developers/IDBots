@@ -1,0 +1,345 @@
+// tests/mvcNftMarketDraftAudit.test.mjs — the pre-signature audit for
+// metaid.market NFT market drafts (offline, byte-level only).
+//
+// The market service builds every transaction of a trade and asks the wallet
+// to sign its own inputs. Before signing, the host re-reads the UNSIGNED
+// transactions and checks them against facts it gathered itself. These tests
+// feed the audit the canonical Market V2 layouts (see
+// harness/mvcNftMarketDraftFixtures.mjs) and pin both halves: the genuine
+// layouts pass, and every deviation that would move value or an NFT somewhere
+// the owner did not approve is refused.
+//
+// Run: node --test tests/mvcNftMarketDraftAudit.test.mjs   (after compile:electron)
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { NFT_V3_CODE_HASH } from './harness/mvcNftMarketV2Fixture.mjs';
+import {
+  DUST,
+  MAX_FEE,
+  buyFixture,
+  cancelFixture,
+  fxAddress,
+  ftBuyFixture,
+  hash160Of,
+  hex,
+  listRequests,
+  listedFixture,
+  mv2,
+  mvc,
+  p2pkh,
+  p2pkhHex,
+  p2pkhRequests,
+  refundFixture,
+  unsigned,
+  withOutputScript,
+} from './harness/mvcNftMarketDraftFixtures.mjs';
+
+const require = createRequire(import.meta.url);
+const { auditNftMarketSignRequests, DEFAULT_NFT_MARKET_MAX_MINER_FEE_SATS } = require('../dist-electron/main/services/mvcNftMarketDraftAudit.js');
+
+const script = (buf) => new mvc.Script(buf);
+const edit = (tx, mutate) => {
+  const copy = new mvc.Transaction(unsigned(tx));
+  mutate(copy);
+  return copy;
+};
+
+const listExpectation = (fx, overrides = {}) => ({
+  action: 'list',
+  walletAddress: fx.addresses.seller,
+  maxMinerFeeSats: MAX_FEE,
+  nft: { codeHash: NFT_V3_CODE_HASH, genesis: fx.queryGenesis, tokenIndex: 802n },
+  newListing: { kind: 'space', price: 100_000n, feeAddress: null, feeAmount: 0n, currency: null },
+  ...overrides,
+});
+
+// ---------------------------------------------------------------------------
+// list
+// ---------------------------------------------------------------------------
+
+test('list: the one-step draft (fund tx + NFT transfer) passes and reports the listing it creates', async () => {
+  const { fx, listed, sellerUtxos } = await listedFixture();
+  const report = auditNftMarketSignRequests(listRequests(fx, listed, sellerUtxos), listExpectation(fx));
+  assert.equal(report.transactions, 2);
+  assert.equal(report.signedInputs, listed.fundingTx.inputs.length + listed.tx.inputs.length);
+  assert.equal(report.listingContractHash, listed.listing.contractHash.toString('hex'));
+});
+
+test('list: a two-step draft carries the listing hash from round 1 into the transfer round', async () => {
+  const { fx, listed, sellerUtxos } = await listedFixture({ singleUtxo: true });
+  const round1 = auditNftMarketSignRequests(
+    p2pkhRequests(listed.fundingTx, 0, sellerUtxos, fx.addresses.seller),
+    listExpectation(fx),
+  );
+  assert.equal(round1.listingContractHash, listed.listing.contractHash.toString('hex'));
+
+  // The transfer spends the fund tx's signed change.
+  const feeUtxos = [{ txId: listed.fundingTx.id, outputIndex: 1, satoshis: Number(listed.fundingTx.outputs[1].satoshis) }];
+  const transferRequests = listRequests(fx, listed, sellerUtxos, feeUtxos).filter((r) => r.txIndex === 1);
+  assert.ok(transferRequests.length >= 2, 'the transfer round signs the NFT input and its fee input');
+
+  const carried = auditNftMarketSignRequests(
+    transferRequests,
+    listExpectation(fx, { knownListingContractHash: round1.listingContractHash }),
+  );
+  assert.equal(carried.transactions, 1);
+  // Without the carried hash the NFT's destination is unknown and must not be signed.
+  assert.throws(() => auditNftMarketSignRequests(transferRequests, listExpectation(fx)), /arrived without the listing it locks into/);
+});
+
+test('list: the platform fee baked into the listing must match the market rule exactly', async () => {
+  const platformAddress = fxAddress('idbots-market-platform');
+  const { fx, listed, sellerUtxos } = await listedFixture({
+    priceSats: 100_000_000n,
+    platformFee: { address: platformAddress, bps: 250, minSats: 2000n },
+  });
+  const requests = listRequests(fx, listed, sellerUtxos);
+  // 2.5% of 100 SPACE, above the 2000-sat minimum.
+  assert.equal(listed.listing.feeAmount, 2_500_000n);
+  const exact = auditNftMarketSignRequests(requests, listExpectation(fx, {
+    newListing: { kind: 'space', price: 100_000_000n, feeAddress: platformAddress, feeAmount: 2_500_000n, currency: null },
+  }));
+  assert.equal(exact.transactions, 2);
+
+  // Unverifiable address: the amount is still pinned.
+  auditNftMarketSignRequests(requests, listExpectation(fx, {
+    newListing: { kind: 'space', price: 100_000_000n, feeAddress: undefined, feeAmount: 2_500_000n, currency: null },
+  }));
+  assert.throws(
+    () => auditNftMarketSignRequests(requests, listExpectation(fx, {
+      newListing: { kind: 'space', price: 100_000_000n, feeAddress: platformAddress, feeAmount: 2_499_999n, currency: null },
+    })),
+    /bakes a platform fee of 2500000 .* expected 2499999/,
+  );
+  assert.throws(
+    () => auditNftMarketSignRequests(requests, listExpectation(fx, {
+      newListing: { kind: 'space', price: 100_000_000n, feeAddress: fxAddress('someone-else'), feeAmount: 2_500_000n, currency: null },
+    })),
+    /bakes a platform fee of 2500000 .* expected 2500000 to 1/,
+  );
+});
+
+test("list refuses: wrong ask, another NFT, a foreign recipient, and inputs that are not the wallet's", async () => {
+  const { fx, listed, sellerUtxos } = await listedFixture();
+  const requests = listRequests(fx, listed, sellerUtxos);
+
+  assert.throws(
+    () => auditNftMarketSignRequests(requests, listExpectation(fx, {
+      newListing: { kind: 'space', price: 99_999n, feeAddress: null, feeAmount: 0n, currency: null },
+    })),
+    /listing asks 100000 sats, expected 99999/,
+  );
+  assert.throws(
+    () => auditNftMarketSignRequests(requests, listExpectation(fx, { nft: { codeHash: NFT_V3_CODE_HASH, genesis: fx.queryGenesis, tokenIndex: 803n } })),
+    /listing is for another NFT/,
+  );
+  // The raw on-chain genesisHash names the same collection and is accepted too.
+  auditNftMarketSignRequests(requests, listExpectation(fx, { nft: { codeHash: NFT_V3_CODE_HASH, genesis: fx.genesisHash.toString('hex'), tokenIndex: 802n } }));
+
+  // The transfer sends the NFT to some other contract hash.
+  const hijacked = requests.map((r) => (r.txIndex === 1
+    ? { ...r, txHex: unsigned(withOutputScript(listed.tx, 0, script(mv2.getNewNftScript(fx.nftScript, Buffer.alloc(20, 9))))) }
+    : r));
+  assert.throws(() => auditNftMarketSignRequests(hijacked, listExpectation(fx)), /sends the NFT somewhere other than the listing contract/);
+
+  // The fund tx pays change to a stranger.
+  const robbed = requests.map((r) => (r.txIndex === 0
+    ? { ...r, txHex: unsigned(withOutputScript(listed.fundingTx, 1, p2pkh(fxAddress('stranger')))) }
+    : r));
+  assert.throws(() => auditNftMarketSignRequests(robbed, listExpectation(fx)), /list fund tx pays output 1 to someone other than the wallet/);
+
+  // A signing request addressed to someone else, or naming a script that is not ours.
+  assert.throws(
+    () => auditNftMarketSignRequests([{ ...requests[0], address: fxAddress('stranger') }], listExpectation(fx)),
+    /asked to sign input 0 for another address/,
+  );
+  assert.throws(
+    () => auditNftMarketSignRequests([{ ...requests[0], scriptHex: p2pkhHex(fxAddress('stranger')) }], listExpectation(fx)),
+    /is not a P2PKH utxo of the wallet/,
+  );
+  assert.throws(
+    () => auditNftMarketSignRequests([{ ...requests[0], sigtype: 0x43 }], listExpectation(fx)),
+    /sighash type other than SIGHASH_ALL/,
+  );
+  // A miner fee above the ceiling.
+  assert.throws(
+    () => auditNftMarketSignRequests(requests, listExpectation(fx, { maxMinerFeeSats: 1n })),
+    /burns up to \d+ sats as miner fee/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// SPACE buy
+// ---------------------------------------------------------------------------
+
+test('SPACE buy: the prep tx and the purchase tx both pass (ask to the seller, platform fee, NFT to the buyer)', async () => {
+  const { fx, listing, prepRequests, purchaseRequests, result } = await buyFixture({ platformFee: true });
+  const expectation = {
+    action: 'buy', walletAddress: fx.addresses.buyer, maxMinerFeeSats: MAX_FEE,
+    listing, listingOutpoint: { txid: listing.txId, vout: 0 },
+  };
+  assert.equal(auditNftMarketSignRequests(prepRequests, expectation).transactions, 1);
+  assert.equal(Number(result.tx.outputs[5].satoshis), 2_500_000, 'the fixture purchase pays the 2.5% platform fee');
+  assert.equal(auditNftMarketSignRequests(purchaseRequests, expectation).signedInputs, purchaseRequests.length);
+});
+
+test('SPACE buy refuses: overpaying the seller, the fee to a wrong address, the NFT elsewhere, another listing, a leaky prep', async () => {
+  const { fx, listing, prepRequests, purchaseRequests, result } = await buyFixture({ platformFee: true });
+  const expectation = {
+    action: 'buy', walletAddress: fx.addresses.buyer, maxMinerFeeSats: MAX_FEE,
+    listing, listingOutpoint: { txid: listing.txId, vout: 0 },
+  };
+  const buyTx = result.tx;
+  const withBuyTx = (tx) => purchaseRequests.map((r) => ({ ...r, txHex: unsigned(tx) }));
+
+  // Ask output raised by one sat.
+  const overpaid = edit(buyTx, (tx) => { tx.outputs[4].satoshis = Number(tx.outputs[4].satoshis) + 1; });
+  assert.throws(() => auditNftMarketSignRequests(withBuyTx(overpaid), expectation), /neither the seller nor the platform/);
+  // Platform fee redirected.
+  assert.throws(
+    () => auditNftMarketSignRequests(withBuyTx(withOutputScript(buyTx, 5, p2pkh(fxAddress('stranger')))), expectation),
+    /neither the seller nor the platform/,
+  );
+  // NFT delivered to someone else.
+  assert.throws(
+    () => auditNftMarketSignRequests(withBuyTx(withOutputScript(buyTx, 0, script(mv2.getNewNftScript(fx.nftScript, hash160Of(fxAddress('stranger')))))), expectation),
+    /sends the NFT somewhere other than the buyer/,
+  );
+  // Expectations tied to another listing outpoint.
+  assert.throws(
+    () => auditNftMarketSignRequests(purchaseRequests, { ...expectation, listingOutpoint: { txid: '11'.repeat(32), vout: 0 } }),
+    /buy tx does not spend the listing|neither the prep, the purchase nor the settle/,
+  );
+  // A prep tx that sneaks in a payment.
+  const leakyPrep = edit(result.fundingTx, (tx) => tx.outputs[1].setScript(p2pkh(fxAddress('stranger'))));
+  assert.throws(
+    () => auditNftMarketSignRequests(prepRequests.map((r) => ({ ...r, txHex: unsigned(leakyPrep) })), expectation),
+    /buy prep tx pays output 1 to someone other than the wallet/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// cancel
+// ---------------------------------------------------------------------------
+
+test('cancel: the prep tx and the cancellation pass; only the seller, and the NFT must come back', async () => {
+  const { fx, listing, prepRequests, cancelRequests } = await cancelFixture();
+  const expectation = {
+    action: 'cancel', walletAddress: fx.addresses.seller, maxMinerFeeSats: MAX_FEE,
+    listing, listingOutpoint: { txid: listing.txId, vout: 0 },
+  };
+  auditNftMarketSignRequests(prepRequests, expectation);
+  assert.equal(auditNftMarketSignRequests(cancelRequests, expectation).signedInputs, 2);
+
+  // Only the seller may cancel: the listing's seller is checked before any input is looked at.
+  assert.throws(
+    () => auditNftMarketSignRequests(cancelRequests, { ...expectation, walletAddress: fx.addresses.buyer }),
+    /only the seller can cancel a listing/,
+  );
+  // The signed contract input is not the listing.
+  assert.throws(
+    () => auditNftMarketSignRequests(cancelRequests.map((r, i) => (i === 0 ? { ...r, scriptHex: hex(mv2.getNewNftScript(fx.nftScript, Buffer.alloc(20, 1))) } : r)), expectation),
+    /is not the listing being cancelled/,
+  );
+  // The "cancellation" sends the NFT somewhere else.
+  const hijacked = new mvc.Transaction(cancelRequests[0].txHex);
+  hijacked.outputs[0].setScript(script(mv2.getNewNftScript(fx.nftScript, hash160Of(fxAddress('stranger')))));
+  assert.throws(
+    () => auditNftMarketSignRequests(cancelRequests.map((r) => ({ ...r, txHex: hijacked.uncheckedSerialize() })), expectation),
+    /cancel tx must return exactly the listed NFT to the seller/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// FT buy (escrow) and refund
+// ---------------------------------------------------------------------------
+
+test('FT buy: prep creates the escrow, the deposit escrows ask + fee, the settle pays seller and platform', async () => {
+  const m = await ftBuyFixture();
+  const expectation = {
+    action: 'buy', walletAddress: m.buyer, maxMinerFeeSats: MAX_FEE,
+    listing: m.listing, listingOutpoint: { txid: m.listing.txId, vout: 0 },
+  };
+
+  const prepReport = auditNftMarketSignRequests(m.prepRequests(), expectation);
+  assert.equal(prepReport.escrowHash, hex(m.escrowHash), 'the escrow hash is reported for the deposit round');
+
+  const depositRequests = m.depositRequests();
+  assert.throws(() => auditNftMarketSignRequests(depositRequests, expectation), /arrived without the escrow its prep tx created/);
+  auditNftMarketSignRequests(depositRequests, { ...expectation, knownEscrowHash: hex(m.escrowHash) });
+  // One FT unit too much into the escrow.
+  const greedy = edit(m.deposit, (tx) => tx.outputs[0].setScript(script(m.tokenScript(m.escrowHash, 1001n))));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(depositRequests, unsigned(greedy)), { ...expectation, knownEscrowHash: hex(m.escrowHash) }),
+    /somewhere other than the escrow contract or the buyer/,
+  );
+  // The FT change is short.
+  const shortChange = edit(m.deposit, (tx) => tx.outputs[1].setScript(script(m.tokenScript(hash160Of(m.buyer), 199n))));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(depositRequests, unsigned(shortChange)), { ...expectation, knownEscrowHash: hex(m.escrowHash) }),
+    /does not return the FT change/,
+  );
+  // The escrow pays the platform fee to someone else.
+  const roguePrep = edit(m.prep, (tx) => tx.outputs[1].setScript(script(m.escrowPayingFeeTo(hash160Of(fxAddress('stranger'))))));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(m.prepRequests(), unsigned(roguePrep)), expectation),
+    /escrow does not match the listing's seller \/ platform fee \/ currency/,
+  );
+
+  const settleRequests = m.settleRequests();
+  auditNftMarketSignRequests(settleRequests, expectation);
+  const overpay = edit(m.settle, (tx) => tx.outputs[7].setScript(script(m.tokenScript(hash160Of(m.seller), 801n))));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(settleRequests, unsigned(overpay)), expectation),
+    /settle tx sends FT somewhere other than the seller or the platform/,
+  );
+  const nftElsewhere = edit(m.settle, (tx) => tx.outputs[0].setScript(script(mv2.getNewNftScript(m.fx.nftScript, hash160Of(fxAddress('stranger'))))));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(settleRequests, unsigned(nftElsewhere)), expectation),
+    /settle tx sends the NFT somewhere other than the buyer/,
+  );
+  assert.throws(
+    () => auditNftMarketSignRequests(settleRequests, { ...expectation, maxMinerFeeSats: 59_999n }),
+    /settle tx burns up to 62730 sats as miner fee, above the 59999 ceiling/,
+  );
+});
+
+test('refund: the escrow deposit comes back as one FT output to the depositor', async () => {
+  const m = await refundFixture();
+  const expectation = {
+    action: 'refund', walletAddress: m.buyer, maxMinerFeeSats: MAX_FEE,
+    deposit: {
+      contractTxid: m.deposit.contractTxid, contractVout: m.deposit.contractVout, tokenTxid: m.deposit.tokenTxid, tokenVout: m.deposit.tokenVout,
+      currency: { codeHash: m.currency.codeHash, tokenId: m.currency.tokenId }, amount: 1000n,
+    },
+  };
+  auditNftMarketSignRequests(m.prepRequests(), expectation);
+  const refundRequests = m.refundRequests();
+  auditNftMarketSignRequests(refundRequests, expectation);
+
+  const skimmed = edit(m.refund, (tx) => tx.outputs[0].setScript(script(m.tokenScript(hash160Of(m.buyer), 999n))));
+  assert.throws(() => auditNftMarketSignRequests(m.replace(refundRequests, unsigned(skimmed)), expectation), /returns 999 FT units, expected 1000/);
+  const toStranger = edit(m.refund, (tx) => tx.outputs[0].setScript(script(m.tokenScript(hash160Of(fxAddress('stranger')), 1000n))));
+  assert.throws(() => auditNftMarketSignRequests(m.replace(refundRequests, unsigned(toStranger)), expectation), /sends the FT to someone other than the depositor/);
+  // Without the escrow signature the tx is neither a prep nor a refund.
+  assert.throws(
+    () => auditNftMarketSignRequests(refundRequests.map((r, i) => (i === 0 ? { ...r, inputIndex: 2, kind: 'p2pkh', scriptHex: p2pkhHex(m.buyer) } : r)), expectation),
+    /neither the prep nor the refund/,
+  );
+  // The escrow being unlocked is not the deposit's contract outpoint.
+  assert.throws(
+    () => auditNftMarketSignRequests(refundRequests.map((r, i) => (i === 0 ? { ...r, inputIndex: 1 } : r)), expectation),
+    /is not the wallet's own deposit escrow/,
+  );
+});
+
+test('the audit fails closed on malformed input', () => {
+  assert.throws(() => auditNftMarketSignRequests([], { action: 'buy', walletAddress: fxAddress('x'), maxMinerFeeSats: MAX_FEE }), /carries no sign requests/);
+  assert.throws(
+    () => auditNftMarketSignRequests([{ txIndex: 0, inputIndex: 0, txHex: 'zz', scriptHex: '', satoshis: 1 }], { action: 'list', walletAddress: fxAddress('x'), maxMinerFeeSats: MAX_FEE }),
+    /is not a transaction/,
+  );
+  assert.equal(DEFAULT_NFT_MARKET_MAX_MINER_FEE_SATS, 2_000_000n);
+  assert.equal(DUST, 546);
+});
