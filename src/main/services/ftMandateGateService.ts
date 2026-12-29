@@ -78,6 +78,21 @@ export interface FtMandateRecord {
   revoked: boolean;
 }
 
+export type PersistedFtMandateRecord = Omit<FtMandateRecord, 'maxSpendAmount' | 'spentAmount'> & {
+  maxSpendAmount: string;
+  spentAmount: string;
+};
+
+export interface FtMandatePersistenceSnapshot {
+  version: 1;
+  records: PersistedFtMandateRecord[];
+}
+
+export interface FtMandatePersistence {
+  load(): unknown;
+  save(snapshot: FtMandatePersistenceSnapshot): void;
+}
+
 export interface ConsumeOrderbookSignMandateParams {
   mandateToken: string;
   metabotId: number;
@@ -119,7 +134,7 @@ export type FtMandatePromptHandler = (
 
 export const DEFAULT_FT_MANDATE_TTL_MS = 5 * 60 * 1000;
 export const DEFAULT_FT_PROMPT_TIMEOUT_MS = 120 * 1000;
-export const DEFAULT_ORDERBOOK_MANDATE_TTL_MS = 30 * 60 * 1000;
+export const DEFAULT_ORDERBOOK_MANDATE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MIN_ORDERBOOK_MANDATE_TTL_MS = 60 * 1000;
 export const MAX_ORDERBOOK_MANDATE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_ORDERBOOK_MANDATE_LOTS = 10_000;
@@ -350,6 +365,119 @@ export function validateFtMandateDraft(raw: Partial<FtMandateDraft> | null | und
   };
 }
 
+const PERSISTED_ORDERBOOK_KEYS = new Set([
+  'mandateToken',
+  'metabotId',
+  'action',
+  'assetKey',
+  'symbol',
+  'rail',
+  'maxSpendAmount',
+  'spentAmount',
+  'maxLots',
+  'usedLots',
+  'allowExternalP2pkh',
+  'pairDisplay',
+  'strategySummary',
+  'createdAt',
+  'expiresAt',
+  'revoked',
+]);
+
+function parsePersistedAmount(value: unknown, fieldName: string): bigint {
+  if (typeof value !== 'string' || !/^(0|[1-9]\d*)$/.test(value)) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', `${fieldName} must be a canonical integer string`);
+  }
+  return BigInt(value);
+}
+
+function parsePersistedOrderbookMandate(raw: unknown, nowMs: number): FtMandateRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate must be an object');
+  }
+  const value = raw as Record<string, unknown>;
+  if (
+    Object.keys(value).some(key => !PERSISTED_ORDERBOOK_KEYS.has(key))
+    || [...PERSISTED_ORDERBOOK_KEYS].some(key => !Object.prototype.hasOwnProperty.call(value, key))
+  ) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate has an invalid shape');
+  }
+  if (value.revoked === true) return null;
+  if (value.revoked !== false) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate revocation state is invalid');
+  }
+  if (typeof value.mandateToken !== 'string' || !/^ftm_[0-9a-f]{36}$/.test(value.mandateToken)) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate token is invalid');
+  }
+  if (
+    !Number.isSafeInteger(value.createdAt)
+    || !Number.isSafeInteger(value.expiresAt)
+    || (value.createdAt as number) < 0
+    || (value.createdAt as number) > nowMs
+    || (value.expiresAt as number) <= (value.createdAt as number)
+  ) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate timestamps are invalid');
+  }
+  const createdAt = value.createdAt as number;
+  const expiresAt = value.expiresAt as number;
+  const ttlMs = expiresAt - createdAt;
+  if (ttlMs < MIN_ORDERBOOK_MANDATE_TTL_MS || ttlMs > MAX_ORDERBOOK_MANDATE_TTL_MS) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate TTL is outside Orderbook bounds');
+  }
+  if (nowMs >= expiresAt) return null;
+
+  const maxSpendAmount = parsePersistedAmount(value.maxSpendAmount, 'maxSpendAmount');
+  const spentAmount = parsePersistedAmount(value.spentAmount, 'spentAmount');
+  if (spentAmount > maxSpendAmount) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted spent amount exceeds its ceiling');
+  }
+  if (!Number.isInteger(value.usedLots) || (value.usedLots as number) < 0) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted used lot count is invalid');
+  }
+
+  const draft = validateFtMandateDraft({
+    metabotId: value.metabotId as number,
+    action: value.action as FtMandateAction,
+    assetKey: value.assetKey as string,
+    symbol: value.symbol as string,
+    rail: value.rail as FtMandateRail,
+    lotCount: value.maxLots as number,
+    maxSpendAmount: value.maxSpendAmount as string,
+    ttlMs,
+  });
+  if (
+    draft.rail !== 'mvc-orderbook-v3'
+    || value.assetKey !== draft.assetKey
+    || value.symbol !== draft.symbol
+    || value.pairDisplay !== draft.pairDisplay
+    || value.strategySummary !== draft.strategySummary
+    || value.allowExternalP2pkh !== (draft.action === 'orderbook-taker')
+    || !Number.isInteger(value.usedLots)
+    || (value.usedLots as number) > draft.lotCount
+  ) {
+    throw new FtMandateError('INVALID_PERSISTED_MANDATE', 'Persisted mandate scope is inconsistent');
+  }
+
+  return {
+    mandateToken: value.mandateToken,
+    metabotId: draft.metabotId,
+    action: draft.action,
+    assetKey: draft.assetKey,
+    symbol: draft.symbol,
+    rail: draft.rail,
+    maxSpendAmount,
+    spentAmount,
+    maxLots: draft.lotCount,
+    usedLots: value.usedLots as number,
+    allowExternalP2pkh: draft.action === 'orderbook-taker',
+    pairDisplay: draft.pairDisplay,
+    strategySummary: draft.strategySummary,
+    createdAt,
+    expiresAt,
+    revoked: false,
+  };
+}
+
 interface PendingPromptState {
   resolve: (decision: { approved: boolean; reason?: string }) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -362,6 +490,63 @@ export class FtMandateGate {
   private directApprover:
     | ((event: FtMandatePromptEvent) => Promise<{ approved: boolean; reason?: string }>)
     | null = null;
+  private persistence: FtMandatePersistence | null = null;
+
+  /**
+   * Restore only valid, live Orderbook mandates. Invalid persistence input is
+   * ignored fail-closed so a damaged file cannot prevent host startup.
+   */
+  configurePersistence(persistence: FtMandatePersistence | null, nowMs = Date.now()): void {
+    for (const [token, record] of this.mandates.entries()) {
+      if (record.rail === 'mvc-orderbook-v3') this.mandates.delete(token);
+    }
+    this.persistence = persistence;
+    if (!persistence) return;
+
+    let snapshot: unknown;
+    try {
+      snapshot = persistence.load();
+    } catch {
+      return;
+    }
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+    const candidate = snapshot as Record<string, unknown>;
+    if (
+      candidate.version !== 1
+      || !Array.isArray(candidate.records)
+      || Object.keys(candidate).some(key => key !== 'version' && key !== 'records')
+    ) {
+      return;
+    }
+
+    const restoredTokens = new Set<string>();
+    for (const raw of candidate.records) {
+      try {
+        const record = parsePersistedOrderbookMandate(raw, nowMs);
+        if (!record || restoredTokens.has(record.mandateToken) || this.mandates.has(record.mandateToken)) {
+          continue;
+        }
+        restoredTokens.add(record.mandateToken);
+        this.mandates.set(record.mandateToken, record);
+      } catch {
+        // Each malformed or overscoped record is denied without affecting startup.
+      }
+    }
+  }
+
+  private persistOrderbookMandates(): void {
+    if (!this.persistence) return;
+    const records: PersistedFtMandateRecord[] = [];
+    for (const record of this.mandates.values()) {
+      if (record.rail !== 'mvc-orderbook-v3' || record.revoked) continue;
+      records.push({
+        ...record,
+        maxSpendAmount: record.maxSpendAmount.toString(),
+        spentAmount: record.spentAmount.toString(),
+      });
+    }
+    this.persistence.save({ version: 1, records });
+  }
 
   /**
    * Wire a UI broadcast emitter (e.g. BrowserWindow `ftTrade:mandatePrompt`).
@@ -455,6 +640,14 @@ export class FtMandateGate {
       revoked: false,
     };
     this.mandates.set(mandateToken, record);
+    if (record.rail === 'mvc-orderbook-v3') {
+      try {
+        this.persistOrderbookMandates();
+      } catch (error) {
+        this.mandates.delete(mandateToken);
+        throw error;
+      }
+    }
 
     return {
       confirmed: true,
@@ -534,6 +727,7 @@ export class FtMandateGate {
     const now = params.nowMs ?? Date.now();
     if (now >= record.expiresAt) {
       this.mandates.delete(token);
+      if (record.rail === 'mvc-orderbook-v3') this.persistOrderbookMandates();
       throw new FtMandateError('MANDATE_EXPIRED', 'mandateToken has expired');
     }
     if (record.metabotId !== Number(params.metabotId)) {
@@ -590,8 +784,19 @@ export class FtMandateGate {
       );
     }
 
+    const previousSpentAmount = record.spentAmount;
+    const previousUsedLots = record.usedLots;
     record.spentAmount += spend;
     record.usedLots += lots;
+    if (record.rail === 'mvc-orderbook-v3') {
+      try {
+        this.persistOrderbookMandates();
+      } catch (error) {
+        record.spentAmount = previousSpentAmount;
+        record.usedLots = previousUsedLots;
+        throw error;
+      }
+    }
 
     return {
       mandateToken: record.mandateToken,
@@ -628,6 +833,7 @@ export class FtMandateGate {
     const now = params.nowMs ?? Date.now();
     if (now >= record.expiresAt) {
       this.mandates.delete(token);
+      if (record.rail === 'mvc-orderbook-v3') this.persistOrderbookMandates();
       throw new FtMandateError('MANDATE_EXPIRED', 'mandateToken has expired');
     }
     if (record.metabotId !== Number(params.metabotId)) {
@@ -683,8 +889,17 @@ export class FtMandateGate {
       );
     }
 
+    const previousSpentAmount = record.spentAmount;
+    const previousUsedLots = record.usedLots;
     record.spentAmount += spend;
     record.usedLots += txCount;
+    try {
+      this.persistOrderbookMandates();
+    } catch (error) {
+      record.spentAmount = previousSpentAmount;
+      record.usedLots = previousUsedLots;
+      throw error;
+    }
 
     return {
       mandateToken: record.mandateToken,
@@ -702,9 +917,20 @@ export class FtMandateGate {
     const record = this.mandates.get(String(mandateToken || '').trim());
     if (!record) return;
     const spend = parseNonNegativeBigInt(spendAmount, 'spendAmount');
+    const previousSpentAmount = record.spentAmount;
+    const previousUsedLots = record.usedLots;
     record.spentAmount = record.spentAmount > spend ? record.spentAmount - spend : 0n;
     if (Number.isInteger(lots) && lots > 0) {
       record.usedLots = Math.max(0, record.usedLots - lots);
+    }
+    if (record.rail === 'mvc-orderbook-v3') {
+      try {
+        this.persistOrderbookMandates();
+      } catch (error) {
+        record.spentAmount = previousSpentAmount;
+        record.usedLots = previousUsedLots;
+        throw error;
+      }
     }
   }
 
@@ -713,6 +939,15 @@ export class FtMandateGate {
     if (!record) return false;
     record.revoked = true;
     this.mandates.delete(record.mandateToken);
+    if (record.rail === 'mvc-orderbook-v3') {
+      try {
+        this.persistOrderbookMandates();
+      } catch (error) {
+        record.revoked = false;
+        this.mandates.set(record.mandateToken, record);
+        throw error;
+      }
+    }
     return true;
   }
 
@@ -730,9 +965,19 @@ export class FtMandateGate {
   }
 
   pruneExpired(nowMs = Date.now()): void {
+    const removedOrderbookRecords: FtMandateRecord[] = [];
     for (const [token, record] of this.mandates.entries()) {
       if (record.revoked || nowMs >= record.expiresAt) {
         this.mandates.delete(token);
+        if (record.rail === 'mvc-orderbook-v3') removedOrderbookRecords.push(record);
+      }
+    }
+    if (removedOrderbookRecords.length > 0) {
+      try {
+        this.persistOrderbookMandates();
+      } catch (error) {
+        for (const record of removedOrderbookRecords) this.mandates.set(record.mandateToken, record);
+        throw error;
       }
     }
   }
@@ -746,6 +991,7 @@ export class FtMandateGate {
     this.mandates.clear();
     this.promptEmitter = null;
     this.directApprover = null;
+    this.persistOrderbookMandates();
   }
 }
 
