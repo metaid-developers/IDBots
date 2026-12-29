@@ -22,22 +22,29 @@
 import { z } from 'zod';
 import { formatNftMarketAmount, type NftMarketDeposit, type NftMarketListingSort } from '../services/mvcNftMarketClient';
 import type {
+  MvcBlindboxDrawReceipt,
   MvcNftMarketService,
   MvcNftMarketTradeReceipt,
   NftMarketActivityRow,
   NftMarketCollectionView,
   NftMarketListingQuote,
   NftMarketMyWalletResult,
+  NftBlindboxOrderRow,
+  NftBlindboxView,
 } from '../services/mvcNftMarketService';
 import { formatNftMarketError, parseNftMarketPriceToRaw } from '../services/mvcNftMarketService';
 import {
   formatNftMarketActivityCardFence,
+  formatNftBlindboxDetailCardFence,
+  formatNftBlindboxListCardFence,
   formatNftMarketCollectionsCardFence,
   formatNftMarketItemCardFence,
   formatNftMarketListingsCardFence,
   formatNftMarketReceiptCardFence,
   formatNftMarketWalletCardFence,
   type NftMarketActivityCardData,
+  type NftBlindboxDetailCardData,
+  type NftBlindboxListCardData,
   type NftMarketCollectionsCardData,
   type NftMarketItemCardData,
   type NftMarketListingsCardData,
@@ -56,7 +63,12 @@ type ListingsPage = Awaited<ReturnType<MvcNftMarketService['getListings']>>;
 type ItemView = Awaited<ReturnType<MvcNftMarketService['getItem']>>;
 
 export interface NftMarketAssetActionConfirmationInfo {
-  toolName: 'nft_market_list' | 'nft_market_buy' | 'nft_market_cancel' | 'nft_market_refund';
+  toolName:
+    | 'nft_market_list'
+    | 'nft_market_buy'
+    | 'nft_market_cancel'
+    | 'nft_market_refund'
+    | 'nft_blindbox_draw';
   summaryZh: string;
   summaryEn: string;
   details: Record<string, unknown>;
@@ -91,6 +103,20 @@ export interface MvcNftMarketToolsControl {
   }): Promise<MvcNftMarketTradeReceipt>;
   cancelListing(input: { metabotId: number; outpoint: string }): Promise<MvcNftMarketTradeReceipt>;
   refundDeposit(input: { metabotId: number; deposit: NftMarketDeposit }): Promise<MvcNftMarketTradeReceipt>;
+  getBlindboxes(input?: { featured?: boolean; page?: number; size?: number }): Promise<{ boxes: NftBlindboxView[]; total: number }>;
+  getBlindbox(boxId: number | string): Promise<{ box: NftBlindboxView; activity: NftBlindboxOrderRow[] }>;
+  getMyBlindboxOrders(input?: { metabotId?: number; address?: string }): Promise<{
+    address: string;
+    botName?: string;
+    orders: NftBlindboxOrderRow[];
+    total: number;
+  }>;
+  drawBlindbox(input: {
+    metabotId: number;
+    boxId: number | string;
+    drawCount: number;
+    maxTotal?: string;
+  }): Promise<MvcBlindboxDrawReceipt>;
 }
 
 const MAX_LISTING_ROWS = 60;
@@ -292,6 +318,87 @@ function buildNftMarketWalletCardData(view: NftMarketMyWalletResult): NftMarketW
     })),
     deposits,
     refundableCount: view.refundableCount,
+  };
+}
+
+function buildNftBlindboxListCardData(
+  listed: { boxes: NftBlindboxView[]; total: number },
+  featuredOnly: boolean,
+): NftBlindboxListCardData {
+  return {
+    boxes: listed.boxes.slice(0, 12).map((box) => ({
+      id: box.id,
+      title: box.title,
+      ...(box.subtitle ? { subtitle: box.subtitle } : {}),
+      ...(box.coverUrl ? { imageUrl: box.coverUrl } : {}),
+      collectionName: box.collectionName,
+      ...(box.creatorName ? { creatorName: box.creatorName } : {}),
+      currencySymbol: box.currency.symbol,
+      unitPrice: box.unitPrice,
+      saleFeeBps: box.saleFeeBps,
+      availableCount: box.availableCount,
+      soldCount: box.soldCount,
+      totalSupply: box.totalSupply,
+      multiDraw: box.multiDraw,
+      open: box.open,
+      salePhase: box.salePhase,
+    })),
+    totalBoxes: listed.total,
+    ...(featuredOnly ? { featuredOnly: true } : {}),
+  };
+}
+
+function buildNftBlindboxDetailCardData(detail: { box: NftBlindboxView; activity: NftBlindboxOrderRow[] }): NftBlindboxDetailCardData {
+  const { box } = detail;
+  const listRow = buildNftBlindboxListCardData({ boxes: [box], total: 1 }, false).boxes[0];
+  return {
+    box: {
+      ...listRow,
+      ...(box.description ? { description: box.description } : {}),
+      ...(box.bannerUrl ? { bannerUrl: box.bannerUrl } : {}),
+      creatorAddress: box.creatorAddress,
+      maxPerWallet: box.maxPerWallet,
+      ...(box.startAt ? { startAt: box.startAt } : {}),
+      ...(box.endAt ? { endAt: box.endAt } : {}),
+      assetStandard: box.assetStandard,
+    },
+    prices: box.prices.map((price) => ({ draws: price.draws, total: price.total })),
+    activity: detail.activity.slice(0, 8).map((order) => ({
+      ...(order.orderId ? { orderId: order.orderId } : {}),
+      buyerAddress: order.buyerAddress || '',
+      drawCount: order.drawCount,
+      total: order.total,
+      currencySymbol: order.currencySymbol,
+      status: order.status,
+      ...(order.createdAt ? { createdAt: order.createdAt } : {}),
+    })),
+  };
+}
+
+function buildBlindboxDrawReceiptCardData(receipt: MvcBlindboxDrawReceipt): NftMarketReceiptCardData {
+  return {
+    action: 'draw',
+    address: receipt.address,
+    ...(receipt.botName ? { botName: receipt.botName } : {}),
+    boxId: receipt.boxId,
+    boxTitle: receipt.boxTitle,
+    imageUrl: receipt.coverUrl,
+    drawCount: receipt.drawCount,
+    currencySymbol: receipt.currency.symbol,
+    price: receipt.unitPrice,
+    buyerFee: receipt.fee,
+    total: receipt.total,
+    drawStatus: receipt.status,
+    orderId: receipt.orderId,
+    wonItems: receipt.wonItems.map((item) => ({
+      ...(item.tokenIndex !== undefined ? { tokenIndex: item.tokenIndex } : {}),
+      ...(item.name ? { name: item.name } : {}),
+      ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+    })),
+    txids: receipt.txids,
+    verified: receipt.status === 'delivered',
+    broadcasted: receipt.txids.length > 0,
+    ...(receipt.note ? { note: receipt.note } : {}),
   };
 }
 
@@ -813,6 +920,169 @@ export function buildMvcNftMarketAgentTools(deps: {
           return receiptResult(`Reclaimed the FT deposit of ${receipt.price} ${receipt.currency?.symbol || deposit.currency.symbol}`, receipt);
         } catch (err) {
           return fail('nft_market_refund', err);
+        }
+      },
+    ),
+    tool(
+      'nft_blindbox_list',
+      'List the blind boxes on sale on the metaid.market NFT market: title, collection, price per draw, how many are left and whether draws are open. Emits an ```nft-blindbox-list-card block — preserve it verbatim in your reply.',
+      {
+        featured: z.boolean().optional().describe('Only the boxes the market promotes.'),
+        page: z.number().int().min(1).optional().describe('Page number (default 1).'),
+        size: z.number().int().min(1).max(50).optional().describe('Boxes per page (default 20, max 50).'),
+      },
+      async (args) => {
+        try {
+          const listed = await control.getBlindboxes({ featured: args.featured, page: args.page, size: args.size ?? 20 });
+          const card = buildNftBlindboxListCardData(listed, args.featured === true);
+          const text = [
+            `Blind boxes on the metaid.market NFT market (${card.totalBoxes}):`,
+            ...card.boxes.map(
+              (row) =>
+                `- ${row.title} (id ${row.id}): ${row.unitPrice} ${row.currencySymbol} per draw, ${row.availableCount} left${row.soldCount ? `, ${row.soldCount} sold` : ''} · ${row.open ? 'open' : `closed (${row.salePhase || 'n/a'})`}${row.multiDraw ? '' : ' · single draws only'}`,
+            ),
+            'Include the ```nft-blindbox-list-card block verbatim in your reply without repeating the rows in prose.',
+          ].join('\n');
+          return cardResult(text, formatNftBlindboxListCardFence(card));
+        } catch (err) {
+          return fail('nft_blindbox_list', err);
+        }
+      },
+    ),
+
+    tool(
+      'nft_blindbox_detail',
+      'Inspect one blind box on the metaid.market NFT market: stock, the market fee, what 1 / 5 / 10 draws cost, whether it is open, and its recent draws. Call it before nft_blindbox_draw to quote the exact price. Emits an ```nft-blindbox-detail-card block — preserve it verbatim in your reply.',
+      {
+        box_id: z.union([z.number().int().min(1), z.string()]).describe('Blind box id from nft_blindbox_list.'),
+      },
+      async (args) => {
+        try {
+          const boxId = parseNftMarketTokenIndex(String(args.box_id).replace(/^#/, ''));
+          if (boxId == null || boxId < 1) return textResult(`box_id "${args.box_id}" is not a blind box id.`, true);
+          const detail = await control.getBlindbox(boxId);
+          const card = buildNftBlindboxDetailCardData(detail);
+          const feePct = `${Math.round(card.box.saleFeeBps / 10) / 10}%`;
+          const last = card.activity[0];
+          const text = [
+            `${card.box.title} (blind box #${card.box.id}) · ${card.box.open ? 'open' : `closed (${card.box.salePhase || 'n/a'})`} · ${card.box.availableCount} left, ${card.box.soldCount} sold`,
+            `- Per draw: ${card.box.unitPrice} ${card.box.currencySymbol} (market fee ${feePct} inside the price)`,
+            `- Prices: ${card.prices.map((price) => `${price.draws} draw${price.draws > 1 ? 's' : ''} = ${price.total} ${card.box.currencySymbol}`).join(' · ')}`,
+            `- Draw sizes: ${card.box.multiDraw ? '1, 5 or 10' : '1 only (multi-draw disabled)'}${card.box.maxPerWallet > 0 ? ` · at most ${card.box.maxPerWallet} per wallet` : ''}`,
+            `- Recent draws: ${card.activity.length}${last ? ` (last: ${last.buyerAddress.slice(0, 8)}… drew ${last.drawCount} for ${last.total} ${last.currencySymbol})` : ''}`,
+            'Include the ```nft-blindbox-detail-card block verbatim in your reply.',
+          ].join('\n');
+          return cardResult(text, formatNftBlindboxDetailCardFence(card));
+        } catch (err) {
+          return fail('nft_blindbox_detail', err);
+        }
+      },
+    ),
+
+    tool(
+      'nft_blindbox_orders',
+      'Show the blind box draws of the active MetaBot wallet on the metaid.market NFT market: what each order paid, whether the NFTs were delivered, and what it won. Call it when nft_blindbox_draw reports delivery pending.',
+      {},
+      async () => {
+        try {
+          const metabotId = resolveMetabotId(sessionId);
+          if (metabotId == null) {
+            return textResult('No active MetaBot wallet is bound to this session.', true);
+          }
+          const mine = await control.getMyBlindboxOrders({ metabotId });
+          if (mine.orders.length === 0) {
+            return textResult(`${mine.botName || mine.address} has not drawn from any blind box on the metaid.market NFT market.`);
+          }
+          const text = [
+            `Blind box draws of ${mine.botName || mine.address} (${mine.address}) — ${mine.total}:`,
+            ...mine.orders.slice(0, 15).map(
+              (order) =>
+                `- ${order.boxTitle || `box #${order.boxId}`} · ${order.drawCount} draw${order.drawCount > 1 ? 's' : ''} for ${order.total} ${order.currencySymbol} · ${order.status}${order.payTxid ? ` · pay ${order.payTxid}` : ''}${order.deliveryTxid ? ` · delivery ${order.deliveryTxid}` : ''}${order.wonItems.length ? ` · won: ${order.wonItems.map((item) => item.name || `#${item.tokenIndex ?? '?'}`).join(', ')}` : ''}`,
+            ),
+          ].join('\n');
+          return textResult(text);
+        } catch (err) {
+          return fail('nft_blindbox_orders', err);
+        }
+      },
+    ),
+
+    tool(
+      'nft_blindbox_draw',
+      'Draw 1, 5 or 10 NFTs at random from a blind box on the metaid.market NFT market. The price per draw is fixed and already includes the market fee; the NFTs are delivered by the market once the payment is on chain. Quotes the exact total first and requires owner confirmation. Emits an ```nft-market-receipt-card block.',
+      {
+        box_id: z.union([z.number().int().min(1), z.string()]).describe('Blind box id from nft_blindbox_list / nft_blindbox_detail.'),
+        draw_count: z.number().int().describe('Draws to buy: 1, 5 or 10 (more than one only when the box allows it).'),
+        max_total: z.union([z.string(), z.number()]).optional().describe('Optional ceiling in the box currency (human units); the draw is refused without asking if it costs more.'),
+      },
+      async (args) => {
+        const metabotId = resolveMetabotId(sessionId);
+        if (metabotId == null) {
+          return textResult('No active MetaBot wallet is bound to this session.', true);
+        }
+        if (!confirmAssetAction) {
+          return textResult('Owner confirmation is unavailable in this session; refusing to draw from a blind box.', true);
+        }
+        try {
+          const boxId = parseNftMarketTokenIndex(String(args.box_id).replace(/^#/, ''));
+          if (boxId == null || boxId < 1) return textResult(`box_id "${args.box_id}" is not a blind box id.`, true);
+          const drawCount = Number(args.draw_count);
+          if (drawCount !== 1 && drawCount !== 5 && drawCount !== 10) {
+            return textResult('A blind box draw takes 1, 5, or 10 draws at a time.', true);
+          }
+          const { box } = await control.getBlindbox(boxId);
+          const price = box.prices.find((entry) => entry.draws === drawCount);
+          if (!box.open) {
+            return textResult(`"${box.title}" is not open for draws right now (${box.availableCount > 0 ? box.salePhase || 'closed' : 'sold out'}).`, true);
+          }
+          if (drawCount > 1 && !box.multiDraw) return textResult(`"${box.title}" sells one draw at a time.`, true);
+          if (box.availableCount < drawCount) return textResult(`"${box.title}" has only ${box.availableCount} draws left.`, true);
+          const { currency } = box;
+          if (args.max_total !== undefined && String(args.max_total).trim() !== '' && price) {
+            let ceiling: bigint;
+            try {
+              ceiling = parseNftMarketPriceToRaw(args.max_total, currency.decimals);
+            } catch (err) {
+              return textResult(`max_total: ${formatNftMarketError(err)}`, true);
+            }
+            if (BigInt(price.totalRaw) > ceiling) {
+              return textResult(
+                `Drawing ${drawCount} from "${box.title}" costs ${price.total} ${currency.symbol}, above the max_total of ${formatNftMarketAmount(ceiling, currency.decimals)} ${currency.symbol}.`,
+                true,
+              );
+            }
+          }
+          const feePct = `${Math.round(box.saleFeeBps / 10) / 10}%`;
+
+          const approved = await confirmAssetAction({
+            toolName: 'nft_blindbox_draw',
+            summaryZh: `确认在 metaid.market NFT 市场抽取盲盒「${box.title}」${drawCount} 抽：每抽 ${box.unitPrice} ${currency.symbol}，合计 ${price?.total ?? '?'} ${currency.symbol}（已含 ${feePct} 平台费，矿工费另计）？开出什么由市场随机决定，NFT 在付款上链后由市场交付。`,
+            summaryEn: `Confirm drawing ${drawCount} from the blind box "${box.title}" on the metaid.market NFT market: ${box.unitPrice} ${currency.symbol} per draw, ${price?.total ?? '?'} ${currency.symbol} in total (a ${feePct} platform fee is included; miner fees extra)? The NFTs are drawn at random and delivered by the market once the payment is on chain.`,
+            details: {
+              market: 'metaid.market/nft',
+              blindBoxId: box.id,
+              blindBoxTitle: box.title,
+              drawCount,
+              unitPrice: `${box.unitPrice} ${currency.symbol}`,
+              platformFeeIncluded: feePct,
+              total: `${price?.total ?? '?'} ${currency.symbol}`,
+            },
+          });
+          if (!approved) {
+            return textResult('The draw was cancelled by the owner (no transaction signed or broadcast).');
+          }
+
+          // The total the owner just saw is the ceiling handed to the service.
+          const receipt = await control.drawBlindbox({ metabotId, boxId: box.id, drawCount, maxTotal: price?.total });
+          const won = receipt.wonItems.map((item) => item.name || `#${item.tokenIndex ?? '?'}`).join(', ');
+          const lines = [
+            `Drew ${receipt.drawCount} from "${receipt.boxTitle}" for ${receipt.total} ${currency.symbol} · ${receipt.status}${won ? ` · won: ${won}` : ''} · txids=${receipt.txids.join(', ') || '(none)'}`,
+          ];
+          if (receipt.note) lines.push(receipt.note);
+          lines.push('Include the ```nft-market-receipt-card block verbatim in your reply.');
+          return cardResult(lines.join('\n'), formatNftMarketReceiptCardFence(buildBlindboxDrawReceiptCardData(receipt)));
+        } catch (err) {
+          return fail('nft_blindbox_draw', err);
         }
       },
     ),

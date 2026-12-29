@@ -11390,6 +11390,10 @@ const getCoworkRunner = () => {
         buyNft: (input) => getMvcNftMarketService().buyNft(input),
         cancelListing: (input) => getMvcNftMarketService().cancelListing(input),
         refundDeposit: (input) => getMvcNftMarketService().refundDeposit(input),
+        getBlindboxes: (input) => getMvcNftMarketService().getBlindboxes(input),
+        getBlindbox: (boxId) => getMvcNftMarketService().getBlindbox(boxId),
+        getMyBlindboxOrders: (input) => getMvcNftMarketService().getMyBlindboxOrders(input),
+        drawBlindbox: (input) => getMvcNftMarketService().drawBlindbox(input),
       },
       goodsTradeTools: {
         getMetabotIdentity: (metabotId) => {

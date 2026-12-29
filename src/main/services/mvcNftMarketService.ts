@@ -231,6 +231,8 @@ export interface NftBlindboxOrderRow {
   payTxid?: string;
   deliveryTxid?: string;
   status: string;
+  /** Who drew (the market publishes it with a box's recent draws). */
+  buyerAddress?: string;
   wonItems: Array<{ tokenIndex?: number; name?: string; imageUrl?: string }>;
   createdAt?: number;
 }
@@ -402,6 +404,7 @@ function toBlindboxOrderRow(order: NftBlindboxOrder, boxTitle?: string): NftBlin
     ...(optionalText(order.payTxid, 80) ? { payTxid: optionalText(order.payTxid, 80) } : {}),
     ...(optionalText(order.deliveryTxid, 80) ? { deliveryTxid: optionalText(order.deliveryTxid, 80) } : {}),
     status: String(order.status || ''),
+    ...(optionalText(order.buyerAddress, 80) ? { buyerAddress: optionalText(order.buyerAddress, 80) } : {}),
     wonItems: blindboxWonItems(order.wonItems),
     ...(Number(order.createdAt) > 0 ? { createdAt: Number(order.createdAt) } : {}),
   };

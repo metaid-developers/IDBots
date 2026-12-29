@@ -10,7 +10,7 @@
  * `nft-my-listings-card`, `nft-portfolio-card`, `nft-swap-card`,
  * `nft-action-card`, `nft-negotiate-card`, `token-card`, `ft-order-card`,
  * `ft-quote-card`, `ft-fill-card`, `ft-my-orders-card`, `ft-portfolio-card`,
- * `ft-bridge-card`, `ft-action-card`, `nft-market-*-card`) to their tool results and ask the agent
+ * `ft-bridge-card`, `ft-action-card`, `nft-market-*-card`, `nft-blindbox-*-card`) to their tool results and ask the agent
  * to include them verbatim in its reply.
  * In Studio / Projector Mode (or when a model summarizes prose), the model
  * sometimes omits the fenced block from the chat bubble.
@@ -51,7 +51,8 @@ export type NftCardBackstopTag =
   | 'nft-market-activity-card'
   | 'nft-market-wallet-card'
   | 'nft-market-receipt-card'
-;
+  | 'nft-blindbox-list-card'
+  | 'nft-blindbox-detail-card';
 
 export interface CapturedNftCardFence {
   /** Canonical deduplication key (`nft:pin:...`, `col:...`, `token:...`, `ft-...`, `nft-...`). */
@@ -123,13 +124,17 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
   'nft_market_buy',
   'nft_market_cancel',
   'nft_market_refund',
+  'nft_blindbox_list',
+  'nft_blindbox_detail',
+  'nft_blindbox_orders',
+  'nft_blindbox_draw',
 ]);
 
 const NFT_CARD_FENCE_RE =
-  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
+  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
 
 const FAST_BACKSTOP_HINT_RE =
-  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card|orderbook-(?:pairs|depth|my-orders|receipt)-card|orderbook(?:pairs|depth|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card)/i;
+  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card|orderbook-(?:pairs|depth|my-orders|receipt)-card|orderbook(?:pairs|depth|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)/i;
 
 const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   tokencard: 'token-card',
@@ -153,6 +158,8 @@ const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   nftmarketactivitycard: 'nft-market-activity-card',
   nftmarketwalletcard: 'nft-market-wallet-card',
   nftmarketreceiptcard: 'nft-market-receipt-card',
+  nftblindboxlistcard: 'nft-blindbox-list-card',
+  nftblindboxdetailcard: 'nft-blindbox-detail-card',
 };
 
 export function normalizeHostToolBaseName(toolName: string): string {
@@ -278,6 +285,17 @@ function deriveCardIdentityKey(
     return 'nft-market:collections';
   }
 
+  if (tag === 'nft-blindbox-list-card') {
+    const first = nestedFields((parsed.boxes as unknown[] | undefined)?.[0]).id;
+    const scope = parsed.featuredOnly === true ? 'featured' : 'all';
+    return `nft-blindbox:list:${scope}:${typeof first === 'number' && Number.isFinite(first) ? String(first) : ''}`;
+  }
+
+  if (tag === 'nft-blindbox-detail-card') {
+    const boxId = nestedFields(parsed.box).id;
+    return typeof boxId === 'number' && Number.isFinite(boxId) ? `nft-blindbox:detail:${boxId}` : null;
+  }
+
   if (tag === 'nft-market-listings-card') {
     const genesis = cleanKeyField(nestedFields(parsed.collection).genesis);
     if (!genesis) return null;
@@ -318,6 +336,8 @@ function deriveCardIdentityKey(
     if (outpoint) return `nft-market:receipt:${action}:${outpoint}`;
     const depositToken = cleanKeyField(nestedFields(parsed.deposit).tokenTxid);
     if (depositToken) return `nft-market:receipt:${action}:${depositToken}`;
+    const drawOrder = cleanKeyField(parsed.orderId);
+    if (drawOrder) return `nft-market:receipt:${action}:${drawOrder}`;
     const tokenIndex =
       typeof parsed.tokenIndex === 'number' && Number.isFinite(parsed.tokenIndex)
         ? String(parsed.tokenIndex)

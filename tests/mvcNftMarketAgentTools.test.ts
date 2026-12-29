@@ -77,6 +77,20 @@ const OWN_LISTING_ROW = {
   name: '#4698', currency: SPACE, priceRaw: '100000000', price: '1',
 };
 
+/** A blind box: 1 SPACE per draw, 5% market fee inside the price, multi-draw on. */
+const BLINDBOX = {
+  id: 8, title: 'ShaBI UFO', subtitle: '测试版', description: 'ShaBi UFO 测试版', coverUrl: 'https://img.metaid.market/box.png',
+  collectionName: 'shabi-ufo', assetStandard: 'mrc721', creatorAddress: SELLER, creatorName: 'shabi', currency: SPACE,
+  unitPriceRaw: '100000000', unitPrice: '1', saleFeeBps: 500, totalSupply: 100, soldCount: 40, availableCount: 60,
+  maxPerWallet: 10, multiDraw: true, salePhase: 'live', open: true,
+  prices: [
+    { draws: 1, totalRaw: '100000000', total: '1' },
+    { draws: 5, totalRaw: '500000000', total: '5' },
+    { draws: 10, totalRaw: '1000000000', total: '10' },
+  ],
+};
+const WON = [{ tokenIndex: 3, name: 'UFO 3', imageUrl: 'https://img.metaid.market/3.png' }];
+
 const DEPOSIT = {
   buyer: ADDRESS, contractTxid: 'c0'.repeat(32), contractVout: 1, tokenTxid: 'd0'.repeat(32), tokenVout: 0,
   currencyKey: MBTC.key, amount: '800', status: 'refundable', currency: MBTC, amountDisplay: '0.000008', refundable: true,
@@ -137,6 +151,28 @@ function makeControl(overrides: Record<string, unknown> = {}) {
       record('cancelListing')(input);
       return { action: 'cancel', address: ADDRESS, botName: 'Seven', tokenIndex: 4697, kind: 'space', currency: SPACE, priceRaw: '100000000', price: '1', listingOutpoint: LISTING_OUTPOINT, txids: [BUY_TXID], verified: true, broadcasted: true };
     },
+    getBlindboxes: async (input: any) => {
+      record('getBlindboxes')(input);
+      return { boxes: [BLINDBOX, { ...BLINDBOX, id: 9, title: 'Paused Box', open: false, salePhase: 'paused', multiDraw: false, prices: BLINDBOX.prices.slice(0, 1) }], total: 2 };
+    },
+    getBlindbox: async (boxId: number | string) => {
+      record('getBlindbox')(boxId);
+      const box = Number(boxId) === 9 ? { ...BLINDBOX, id: 9, title: 'Paused Box', open: false, salePhase: 'paused', multiDraw: false, prices: BLINDBOX.prices.slice(0, 1) } : BLINDBOX;
+      return { box, activity: [{ orderId: 'bb_1', boxId: 8, boxTitle: 'ShaBi UFO', buyerAddress: SELLER, drawCount: 1, currencySymbol: 'SPACE', total: '1', fee: '0.05', status: 'delivered', wonItems: WON, createdAt: 1_690_000_000_000 }] };
+    },
+    getMyBlindboxOrders: async (input: any) => {
+      record('getMyBlindboxOrders')(input);
+      return { address: ADDRESS, botName: 'Seven', total: 1, orders: [{ orderId: 'bb_7', boxId: 8, boxTitle: 'ShaBI UFO', drawCount: 5, currencySymbol: 'SPACE', total: '5', fee: '0.25', payTxid: BUY_TXID, deliveryTxid: 'ef'.repeat(32), status: 'delivered', wonItems: WON, createdAt: 1_690_000_000_000 }] };
+    },
+    drawBlindbox: async (input: any) => {
+      record('drawBlindbox')(input);
+      return {
+        action: 'draw', address: ADDRESS, botName: 'Seven', boxId: 8, boxTitle: 'ShaBI UFO', coverUrl: BLINDBOX.coverUrl, drawCount: input.drawCount,
+        currency: SPACE, unitPriceRaw: '100000000', totalRaw: String(100_000_000 * input.drawCount), feeRaw: String(5_000_000 * input.drawCount),
+        unitPrice: '1', total: String(input.drawCount), fee: String(0.05 * input.drawCount), status: 'delivered', orderId: 'bb_8',
+        payTxid: BUY_TXID, deliveryTxid: 'ef'.repeat(32), wonItems: WON, txids: [BUY_TXID, 'ef'.repeat(32)],
+      };
+    },
     refundDeposit: async (input: any) => {
       record('refundDeposit')(input);
       return { action: 'refund', address: ADDRESS, botName: 'Seven', currency: MBTC, priceRaw: '800', price: '0.000008', deposit: input.deposit, txids: [BUY_TXID], verified: true, broadcasted: true };
@@ -175,13 +211,17 @@ function buildTools(
 
 const textOf = (result: any): string => result.content.map((item: any) => item.text).join('\n');
 const fenceOf = (result: any): string => result.content[1]?.text ?? '';
-const READ_TOOLS = ['nft_market_collections', 'nft_market_listings', 'nft_market_item', 'nft_market_activity', 'nft_market_my_items'];
-const WRITE_TOOLS = ['nft_market_list', 'nft_market_buy', 'nft_market_cancel', 'nft_market_refund'];
+const READ_TOOLS = [
+  'nft_market_collections', 'nft_market_listings', 'nft_market_item', 'nft_market_activity', 'nft_market_my_items',
+  'nft_blindbox_list', 'nft_blindbox_detail', 'nft_blindbox_orders',
+];
+const WRITE_TOOLS = ['nft_market_list', 'nft_market_buy', 'nft_market_cancel', 'nft_market_refund', 'nft_blindbox_draw'];
 
 test('the 5 read tools each emit one card the backstop captures with a stable identity', async () => {
   const { control, calls, lastArgs } = makeControl();
   const { tools } = buildTools(control);
-  assert.deepEqual([...tools.keys()], [...READ_TOOLS, ...WRITE_TOOLS], 'exactly the nine NFT market tools');
+  // Five market reads, four trades, three blind box reads, one draw.
+  assert.deepEqual([...tools.keys()], [...READ_TOOLS.slice(0, 5), ...WRITE_TOOLS.slice(0, 4), ...READ_TOOLS.slice(5), 'nft_blindbox_draw'], 'exactly the thirteen NFT market tools');
 
   const collections = await tools.get('nft_market_collections')!.handler({});
   const collectionsCard = extractEmittedNftCardFences('nft_market_collections', textOf(collections));
@@ -500,4 +540,79 @@ test('registry, prompts and the backstop register the whole NFT market suite', (
   assert.equal(parseNftMarketTokenIndex('802.0'), null);
   assert.equal(parseNftMarketTokenIndex('-1'), null);
   assert.equal(parseNftMarketTokenIndex(''), null);
+});
+
+test('blind box tools: list and detail carry cards, orders stay text, a draw confirms the exact price first', async () => {
+  const { control, calls, lastArgs } = makeControl();
+  const { tools, confirmations } = buildTools(control);
+
+  const list = await tools.get('nft_blindbox_list')!.handler({ featured: true });
+  assert.deepEqual(lastArgs.getBlindboxes, { featured: true, page: undefined, size: 20 });
+  const listCard = extractEmittedNftCardFences('nft_blindbox_list', textOf(list));
+  assert.equal(listCard.length, 1);
+  assert.equal(listCard[0].tag, 'nft-blindbox-list-card');
+  assert.equal(listCard[0].key, 'nft-blindbox:list:featured:8');
+  assert.match(textOf(list), /- ShaBI UFO \(id 8\): 1 SPACE per draw, 60 left, 40 sold · open/);
+  assert.match(textOf(list), /- Paused Box \(id 9\): 1 SPACE per draw, 60 left, 40 sold · closed \(paused\) · single draws only/);
+
+  const detail = await tools.get('nft_blindbox_detail')!.handler({ box_id: 8 });
+  assert.deepEqual(lastArgs.getBlindbox, 8);
+  assert.equal(extractEmittedNftCardFences('nft_blindbox_detail', textOf(detail))[0]?.key, 'nft-blindbox:detail:8');
+  assert.match(textOf(detail), /ShaBI UFO \(blind box #8\) · open · 60 left, 40 sold/);
+  assert.match(textOf(detail), /- Per draw: 1 SPACE \(market fee 5% inside the price\)/);
+  assert.match(textOf(detail), /- Prices: 1 draw = 1 SPACE · 5 draws = 5 SPACE · 10 draws = 10 SPACE/);
+  assert.match(textOf(detail), /- Draw sizes: 1, 5 or 10 · at most 10 per wallet/);
+  assert.match(textOf(detail), /- Recent draws: 1 \(last: 1SellerM… drew 1 for 1 SPACE\)/);
+
+  const orders = await tools.get('nft_blindbox_orders')!.handler({});
+  assert.deepEqual(lastArgs.getMyBlindboxOrders, { metabotId: BOT_ID });
+  assert.equal(fenceOf(orders), '', 'orders are text only');
+  assert.match(textOf(orders), /Blind box draws of Seven \(1BotMvcNftMarketAddr1234567890\) — 1:/);
+  assert.match(textOf(orders), new RegExp(`- ShaBI UFO · 5 draws for 5 SPACE · delivered · pay ${BUY_TXID} · delivery ${'ef'.repeat(32)} · won: UFO 3`));
+
+  // Refused from the box page alone: nothing is asked of the owner.
+  const badCount = await tools.get('nft_blindbox_draw')!.handler({ box_id: 8, draw_count: 3 });
+  assert.match(textOf(badCount), /takes 1, 5, or 10 draws at a time/);
+  const closed = await tools.get('nft_blindbox_draw')!.handler({ box_id: 9, draw_count: 1 });
+  assert.match(textOf(closed), /"Paused Box" is not open for draws right now \(paused\)/);
+  const single = await tools.get('nft_blindbox_draw')!.handler({ box_id: 9, draw_count: 5 });
+  assert.match(textOf(single), /"Paused Box" is not open for draws right now \(paused\)/);
+  const tooDear = await tools.get('nft_blindbox_draw')!.handler({ box_id: 8, draw_count: 5, max_total: '4' });
+  assert.match(textOf(tooDear), /Drawing 5 from "ShaBI UFO" costs 5 SPACE, above the max_total of 4 SPACE/);
+  const badId = await tools.get('nft_blindbox_draw')!.handler({ box_id: 'eight', draw_count: 1 });
+  assert.match(textOf(badId), /box_id "eight" is not a blind box id/);
+  assert.equal(confirmations.length, 0);
+  assert.equal(calls.includes('drawBlindbox'), false);
+
+  const declined = buildTools(control, { decision: false });
+  const refused = await declined.tools.get('nft_blindbox_draw')!.handler({ box_id: 8, draw_count: 5 });
+  assert.match(textOf(refused), /The draw was cancelled by the owner \(no transaction signed or broadcast\)/);
+  assert.equal(calls.includes('drawBlindbox'), false);
+  assert.equal(declined.confirmations[0].toolName, 'nft_blindbox_draw');
+  assert.deepEqual(declined.confirmations[0].details, {
+    market: 'metaid.market/nft',
+    blindBoxId: 8,
+    blindBoxTitle: 'ShaBI UFO',
+    drawCount: 5,
+    unitPrice: '1 SPACE',
+    platformFeeIncluded: '5%',
+    total: '5 SPACE',
+  });
+  assert.match(declined.confirmations[0].summaryZh, /确认在 metaid\.market NFT 市场抽取盲盒「ShaBI UFO」5 抽：每抽 1 SPACE，合计 5 SPACE（已含 5% 平台费，矿工费另计）/);
+
+  const drawn = await tools.get('nft_blindbox_draw')!.handler({ box_id: 8, draw_count: 5, max_total: '5' });
+  // The total the owner saw is the ceiling handed to the service.
+  assert.deepEqual(lastArgs.drawBlindbox, { metabotId: BOT_ID, boxId: 8, drawCount: 5, maxTotal: '5' });
+  const receipt = extractEmittedNftCardFences('nft_blindbox_draw', fenceOf(drawn));
+  assert.equal(receipt.length, 1);
+  assert.equal(receipt[0].tag, 'nft-market-receipt-card');
+  assert.equal(receipt[0].key, `nft-market:receipt:draw:${BUY_TXID}`);
+  assert.equal(textOf(drawn).split('\n')[0], `Drew 5 from "ShaBI UFO" for 5 SPACE · delivered · won: UFO 3 · txids=${BUY_TXID}, ${'ef'.repeat(32)}`);
+
+  // Without an order id the receipt is still identified.
+  const noTx = parseNftCardFencesFromMarkdown(`\`\`\`nft-market-receipt-card\n${JSON.stringify({ action: 'draw', address: ADDRESS, orderId: 'bb_x', txids: [] })}\n\`\`\``);
+  assert.equal(noTx[0]?.key, 'nft-market:receipt:draw:bb_x');
+  const compact = parseNftCardFencesFromMarkdown(`\`\`\`nftblindboxlistcard\n${JSON.stringify({ boxes: [{ id: 3, title: 'B' }], totalBoxes: 1 })}\n\`\`\``);
+  assert.equal(compact[0]?.tag, 'nft-blindbox-list-card');
+  assert.equal(compact[0]?.key, 'nft-blindbox:list:all:3');
 });
