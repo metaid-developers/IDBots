@@ -140,6 +140,15 @@ test('run-store lifecycle: supersede keeps exactly one active run per bot', asyn
     const db2Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chain-backup-runner-empty-'));
     const sqliteStore2 = await SqliteStore.create(db2Dir);
     try {
+      const db2 = sqliteStore2.getDatabase();
+      const tables = () => db2.exec("SELECT name FROM sqlite_master WHERE name='chain_backup_runs'")[0]?.values ?? [];
+      assert.deepEqual(tables(), []);
+      assert.equal(hasResumableChainBackupRuns(db2, liveBotStore), false);
+      assert.deepEqual(listActiveChainBackupRuns(db2), []);
+      assert.deepEqual(tables(), [], 'the desktop probe must not provision a backup database');
+      db2.run('CREATE TABLE chain_backup_runs (run_id TEXT)');
+      assert.throws(() => hasResumableChainBackupRuns(db2, liveBotStore), /no such column/i);
+      db2.run('DROP TABLE chain_backup_runs');
       ensureChainBackupRunSchema(sqliteStore2.getDatabase());
       assert.equal(hasResumableChainBackupRuns(sqliteStore2.getDatabase(), liveBotStore), false);
     } finally {

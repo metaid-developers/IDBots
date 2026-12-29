@@ -115,6 +115,11 @@ export function listChainBackupRuns(db: SqliteDatabase, botGlobalMetaId: string)
 
 /** All runs whose status is still 'active' (never settled to complete/superseded). */
 export function listActiveChainBackupRuns(db: SqliteDatabase): ChainBackupRunRow[] {
+  // The schema is created by the first backup. A read-only startup probe
+  // before then must neither create tables nor mask real schema errors.
+  if (!queryRows(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chain_backup_runs'").length) {
+    return [];
+  }
   return queryRows(
     db,
     "SELECT * FROM chain_backup_runs WHERE status = 'active' ORDER BY updated_at DESC",
