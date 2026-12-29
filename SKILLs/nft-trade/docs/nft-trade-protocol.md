@@ -16,49 +16,91 @@ commits `3700509e`, `e5e6ed7b`):
 | `wallet_nft_buy` | buyer | takes an on-chain order; pays ask price + fees from the buyer wallet |
 | `wallet_nft_sell_orders` | read | on-chain sell orders per address (wallet-api `sell/utxo-list`) |
 
+**NFT v3 Market V2 (2026-12-29, meta-contract 0.4.20).** Every trade above is
+now built with `NftMarketV2Sdk` (NFT v3 + Market V2, `SIGHASH_ALL`); the old
+`NftManager.sell/cancelSell/buy` calls no longer exist. Consequences for this
+protocol:
+
+- **NFT v3 collections only.** There is no v1/v2 branch: the MetaBot Avatar
+  series quoted in the S2 evidence below (`005d69cb…` / `f3bf5806…`) is a
+  legacy collection and cannot be listed, bought or cancelled any more. The
+  NFT v3 MetaBot Avatar collection on mainnet is codehash
+  `6d21e1b3cfe22730b567489c003e96e22a23388b`, indexer genesis
+  `6aca98fc4cff5ca8890bac9335b56960ec80ae75`.
+- **The listing outpoint is the funding tx, vout 0** (unchanged in shape; the
+  CLIs used to tell you to quote the stage-2 txid, which was never spendable).
+- **The listing script is the source of truth** for seller, ask and platform
+  fee. Callers only supply cross-checks.
+- **Platform fee.** A Market V2 listing may bake a platform fee into its
+  script (metaid.market listings carry 250 bps). The buyer pays ask + fee.
+  IDBots-built listings carry no fee.
+- **SPACE listings only for `buy`.** `cancelSell` also takes down FT-priced
+  listings; buying one needs FT v3 unlock machinery IDBots does not ship.
+
 ## 1. Two-transaction structure (what every party must know)
 
-All three NftManager trade ops (`sell`, `cancelSell`, `buy`) mint TWO chained
-transactions; the signer broadcasts stage 1, then stage 2:
+All three Market V2 trade ops (`sell`, `cancelSell`, `buy`) mint TWO chained
+transactions; the signer builds both offline, verifies every input with the
+full script interpreter, and the caller broadcasts stage 1, then stage 2
+(MVC v10 tx ids commit to the input scripts, so stage 1 must be final before
+stage 2 can be built):
 
-- `sell`: stage 1 funds the sell-contract output (the order itself, ask price
-  embedded in its script); stage 2 moves the NFT into the contract address.
-  The **order utxo is stage 1's output 0** (`<funding_txid>:0`) — that is the
+- `sell`: stage 1 creates the listing contract output (`NftSellForSpaceV2`:
+  the order itself, with seller, ask price and the optional platform fee
+  embedded in its script); stage 2 moves the NFT into the listing contract
+  address.
+  The **listing utxo is stage 1's output 0** (`<funding_txid>:0`) — that is the
   txid the wallet-api sell list reports.
-- `cancelSell`: stage 1 is the unlock-check tx; stage 2 spends the order utxo
-  and returns the NFT to the seller.
-- `buy`: stage 1 is the unlock-check tx; stage 2 spends the order utxo, pays
-  the seller the ask price, and moves the NFT to the buyer.
+  - stage 1 inputs: wallet P2PKH → outputs: `[0]` listing @ 546 sats, `[1]` change
+  - stage 2 inputs: `[0]` NFT, `[1..]` wallet P2PKH → outputs: `[0]` NFT owned
+    by hash160(listing script), `[1]` change
+- `cancelSell`: stage 1 mints the unlock-check UTXO
+  (`NftUnlockContractCheckV3`); stage 2 spends the listing utxo and returns
+  the NFT to the seller. Works for SPACE- and FT-priced listings; only the
+  listing seller's key can sign it.
+  - stage 1 inputs: wallet P2PKH → outputs: `[0]` check @ 546 sats, `[1]` change
+  - stage 2 inputs: `[0]` listing, `[1]` NFT, `[2]` check, `[3..]` wallet P2PKH →
+    outputs: `[0]` NFT → seller, `[1]` change
+- `buy`: stage 1 mints the unlock-check UTXO; stage 2 spends the listing utxo,
+  pays the seller the ask price (and the platform fee to its address when the
+  listing carries one), and moves the NFT to the buyer. SPACE listings only.
+  - stage 1: same shape as cancel
+  - stage 2 inputs: `[0]` listing, `[1]` NFT, `[2]` check, `[3..]` 1..5 buyer
+    P2PKH → outputs: `[0]` NFT → buyer, `[1..N-1]` the padding group the
+    contract hashes (buyer change, then 0-sat `OP_RETURN`), `[N]` ask → seller,
+    `[N+1]` platform fee (only when the listing has one)
+
+Miner fees are much higher than the old NftManager flow because the scripts
+are large. Measured offline at 1 sat/byte: sell ≈ 16.7k sats (6.6k + 10.1k),
+cancel ≈ 40.6k, buy ≈ 48.3k on top of the ask; they scale with the fee rate.
 
 Retry policy implemented in `executeMvcNftTrade` (mvcNftService): stage-1
 stale-input failures rebuild the pair excluding spent wallet utxos; stage-2
 retryable failures re-broadcast the SAME stage-2 hex; a hard stage-2 failure
 surfaces the funding txid + preserved stage-2 hex for manual recovery.
 
-## 2. sellUtxo quadruple (mandatory for an explicit cancel/buy)
+## 2. Listing quadruple (what an explicit cancel/buy passes)
 
-The contract rebuild inside `createCancelSellTx` / `createBuyTx` requires the
-full quadruple — a bare outpoint is NOT enough (`new mvc.Address(undefined)`
-throws, captured in the S2 live-fire log):
+The signer needs nothing but the listing outpoint: it reads the listing script
+and takes seller, ask and platform fee from there. The other three values are
+**cross-checks** — a mismatch refuses to sign — and should always be passed:
 
 ```
-sellUtxo:
-  txId:           <64 hex>  # the sell-contract funding tx (order utxo txid)
-  outputIndex:    0         # NftManager always places the contract output at vout 0
-  sellerAddress:  <mvc addr># seller address (contract parameter)
-  price:          <sats>    # ask price in satoshis (contract parameter)
+listing:
+  txId:           <64 hex>  # the listing FUNDING tx (the listing utxo txid)
+  outputIndex:    0         # IDBots-built listings sit at vout 0
+sellerAddress:   <mvc addr># must equal the seller in the listing script
+price:           <sats>    # must equal the ask in the listing script
 ```
 
-Live wire note (mainnet, 2026-10-28): the wallet-api sell list
-(`/v4/mvc/address/contract/nft/sell/utxo-list?address=<addr>&net=mainnet`)
-answers camelCase rows with NO outputIndex and NO ask price — the tool
-derives `outputIndex: 0` from the NftManager convention (cross-checked
-on-chain against `open-api-mvc /contract/nft/sell/address/<addr>/utxo`,
-`txIndex: 0`) and the ask price travels in ANNOUNCEMENTS (section 3), because
-no indexer endpoint exposes it. Buy/cancel signers resolve the price
-on-chain from the contract when the caller lets them auto-resolve, but the
-explicit quadruple is the recommended path (works even while the order row is
-not yet `isReady` in the indexer).
+Live wire note (mainnet, 2026-12-29): the wallet-api sell list
+(`/v4/mvc/address/contract/nft/sell/utxo-list?address=<addr>&net=mainnet`,
+answered as `{code, message, data:{list}}`) returns camelCase rows with
+`price` (the ask, in sats), `contractAddress`, `satoshi: 546` and **no
+outputIndex** — the tool derives `outputIndex: 0` and the worker then proves
+the output really is a Market V2 listing script. The row's `genesis` is the
+RAW on-chain genesisHash, not the indexer genesis that `wallet_nft_balance`
+reports; both forms are accepted everywhere, so the row can be used as is.
 
 ## 3. Announcement message formats (fixed)
 
@@ -114,10 +156,11 @@ nft:
   codehash: <40 hex>
 price_sats: <int>                # ask price; min 22000
 price_space: <decimal SPACE>     # price_sats / 1e8
-sellUtxo: <txid>:<vout>          # order utxo, vout is 0 for library-built orders
+platform_fee_sats: <int>         # ONLY when the listing carries a platform fee (omit otherwise)
+sellUtxo: <txid>:<vout>          # listing utxo = stage-1 txid, vout 0
 listing_txids:
-  funding: <64 hex>              # stage-1 tx (carries the order utxo)
-  final: <64 hex>                # stage-2 tx (NFT into contract)
+  funding: <64 hex>              # stage-1 tx (creates the listing utxo)
+  final: <64 hex>                # stage-2 tx (NFT into the listing contract)
 status: LISTED
 ```
 
@@ -181,7 +224,8 @@ Steps for the buying bot (in its own cowork session, using its OWN wallet):
 
 1. Verify the order is open:
    `wallet_nft_sell_orders { "address": "<seller mvc address>" }`
-   → expect one row for token_index 5421 with `sellUtxo <txid>:0`.
+   → expect one row for the token with `listing <funding txid>:0` and
+   `ask <price> sats`.
 2. Buy with the explicit quadruple from the announcement (recommended — does
    not depend on the order being flagged ready by the indexer):
    ```
@@ -195,20 +239,35 @@ Steps for the buying bot (in its own cowork session, using its OWN wallet):
      "sell_price_sats": 100000
    }
    ```
-   Two txs broadcast (check, then purchase). The tool returns both txids.
+   Before the owner prompt the tool reads the live listing from its script and
+   refuses — without asking anyone — when the order is gone, the outpoint, the
+   ask or the seller changed, or the listing is FT-priced. The owner then
+   confirms the ask plus any platform fee baked into the listing, and that
+   total is the most the signer will pay. Two txs broadcast (check, then
+   purchase). The tool returns both txids.
 3. Verify:
-   - `wallet_nft_balance` on the buyer → #5421 present under the buyer's
+   - `wallet_nft_balance` on the buyer → the token present under the buyer's
      address once the txs confirm;
    - `wallet_nft_sell_orders` on the seller address → the order is gone;
-   - ask price actually paid = `sell_price_sats` (contract-enforced).
+   - ask price actually paid to the seller = `sell_price_sats`
+     (contract-enforced); a platform fee, if any, went to the listing's fee
+     address.
 4. Announce `NFT_BOUGHT` (section 3.3) with both txids.
 
-Fee/balance notes for the buyer: the purchase consumes the ask price PLUS
-miner fees (two txs, fee tier = the host's global MVC tier); keep a few
-thousand sats above the ask price in the buyer wallet. Wallet UTXO limit:
-the signer accepts at most 3 funding UTXOs per trade op.
+Fee/balance notes for the buyer: the purchase consumes the ask price (plus
+any platform fee) PLUS miner fees for two txs — about 48k sats at 1
+sat/byte, scaling with the host's global MVC fee tier. Confirmed UTXOs are
+spent first; the purchase tx takes at most 5 wallet inputs and the check tx
+in front of it at most 20.
 
 ## 5. Live-fire evidence index (S2 acceptance)
+
+> Historical (2026-10-28/29, the NftManager flow, legacy collection). Kept as
+> the record of that drill; those tx shapes and that collection are not what
+> the Market V2 signer produces or accepts (see the note under the tools
+> table). A Market V2 live-fire run has not been recorded here yet — the
+> offline life cycle (list → buy → cancel) is covered by
+> `tests/mvcNftTradeWorkerE2E.test.mjs`.
 
 All on MVC mainnet, seller = Builder阿码 `1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx`,
 token = #5421 MetaBot Avatar - Legs 8 (genesis `005d69cba8c80e6978157e146f998c21288a9d49`,
@@ -269,9 +328,17 @@ All commands below were verified against the live chain during S2/S3 tooling
 | Builder阿码 | `1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx` | 交易方 / 担保人 / 工具维护 |
 | AI_小新 | `16FKqeX3BzsKgVTHbCvymSDHgwNGDvV9ML` | 交易方 / 担保人 |
 
-系列常量（MetaBot Avatar，mainnet）：
+系列常量（MetaBot Avatar，mainnet，S2/S3 演练用的旧系列）：
 `genesis=005d69cba8c80e6978157e146f998c21288a9d49`
 `codehash=f3bf58064d4a814149df16fea71d3f69c30460ee`
+
+> Since 2026-12-29 trades are built on NFT v3 Market V2 and **only NFT v3
+> collections are accepted** (see the note under the tools table in Part I).
+> The legacy constants above can still be transferred but no longer listed,
+> bought or cancelled. The NFT v3 MetaBot Avatar collection is
+> `codehash=6d21e1b3cfe22730b567489c003e96e22a23388b`
+> `genesis=6aca98fc4cff5ca8890bac9335b56960ec80ae75` (indexer form; the raw
+> on-chain genesisHash `951a8a7ef279d76462e89b8e911e7e55a4682adb` works too).
 
 ### 6.2 工具矩阵（哪条腿用什么）
 
@@ -281,7 +348,7 @@ All commands below were verified against the live chain during S2/S3 tooling
 | SPACE 付款 | bot 会话宿主工具 `wallet_transfer` | `{"to":"<mvc地址>","amount":<SPACE十进制>}`；本机 bot 间亦可用 bot 名 |
 | 卖单查询 | CLI `mode=sell-orders` 或 curl | 只读 |
 | NFT 到账核验 | curl `utxo-list`（§6.3） | 只读；任何人可查 |
-| 上架/吃单/撤单 | CLI `mode=sell` / `mode=buy` / `mode=cancel-sell`（技能包 v1.1.0 起五模式，`dry=1` 先构造自检）；IDBots 宿主 bot 亦可用内置工具 wallet_nft_sell / wallet_nft_buy / wallet_nft_cancel_sell | 见 Part I §3/§4 与 §9.1 |
+| 上架/吃单/撤单 | CLI `mode=sell` / `mode=buy` / `mode=cancel-sell`（技能包 v1.1.0 起五模式，`dry=1` 先构造自检；v1.2.0 起这三个模式 spawn 编译后的 IDBots trade worker，需要 IDBots 构建或 `$IDBOTS_DIST_MAIN_PATH`）；IDBots 宿主 bot 亦可用内置工具 wallet_nft_sell / wallet_nft_buy / wallet_nft_cancel_sell（与 CLI 同一个 worker） | 见 Part I §3/§4 与 §9.1 |
 
 助记词纪律：只从环境变量 `IDBOTS_METABOT_MNEMONIC` 读取（worker 会话已自动注入各自 bot 的）；绝不写入命令行参数、文件或聊天消息。
 
@@ -557,16 +624,21 @@ wallet_transfer { "to": "1GrqX7K9jdnUor8hAoAfDx99uFH2tT75Za", "amount": 0.001 }
 ### 9.1 流程与命令行
 
 ```bash
-# ① 卖方上架（CLI v1.1.0；标价 >= 22000 sats；dry=1 先构造自检，去掉即实弹）
+# The genesis / codehash below are the legacy S2 series kept as placeholders:
+# since v1.2.0 only NFT v3 collections trade (§6.1). Replace them with the
+# v3 collection constants.
+# ① 卖方上架（标价 >= 22000 sats；dry=1 先构造自检，去掉即实弹）
 node scripts/nft-trade-cli.mjs mode=sell \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
   codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
   token_index=5421 \
   price_sats=100000
-# 实弹输出 listing txid —— 即播报四元组的 sellUtxo txid（sell_output_index 恒为 0）
-# （IDBots 宿主 bot 亦可用内置工具 wallet_nft_sell，同一 NftManager 底座）
+# 实弹输出 listing outpoint（`<listing funding txid>:0`）—— 即播报四元组的
+# sell_txid / sell_output_index（恒为 0）。stage-2 的 lock txid 只是把 NFT 锁进挂单合约，
+# 不能当 sell_txid 引用。
+# （IDBots 宿主 bot 亦可用内置工具 wallet_nft_sell，同一个 trade worker）
 
-# ①' 卖方撤单（CLI v1.1.0；显式四元组，价格取 NFT_LISTED 播报值）
+# ①' 卖方撤单（显式四元组，价格取 NFT_LISTED 播报值）
 node scripts/nft-trade-cli.mjs mode=cancel-sell \
   genesis=005d69cba8c80e6978157e146f998c21288a9d49 \
   codehash=f3bf58064d4a814149df16fea71d3f69c30460ee \
@@ -592,15 +664,17 @@ node scripts/nft-trade-cli.mjs mode=buy \
   seller_address=<卖方mvc地址> \
   sell_price_sats=100000
 # dry=1 可先构造自检；实弹输出 purchase + check 两个 txid
+# 挂单带平台费时钱包不会多付：必须追加 platform_fee_sats=<NFT_LISTED 的 platform_fee_sats> 才吃单
 
 # ⑤ 双方播报 NFT_BOUGHT / NFT_SOLD（§3.3）+ 台账（§10）
 ```
 
 ### 9.2 本场景特有约定
 
-- **价格以播报为准**：卖单接口不返回价格字段（Part I §2 实测），吃单方
-  的 `sell_price_sats` 取 NFT_LISTED 播报值；卖方播报价必须与挂单脚本内
-  嵌价一致（不一致吃单会被合约拒绝，属卖方差错）。
+- **价格以链上挂单脚本为准，播报值只是交叉校验**：Market V2 的卖单行带
+  `price`（Part I §2，2026-12-29 实测）；吃单方的 `sell_price_sats` 取
+  NFT_LISTED 播报值或卖单行的 price，worker 读挂单脚本逐项核对，不一致即
+  拒签（属卖方差错：播报价 ≠ 挂单脚本内嵌价）。
 - 撤单播报 NFT_CANCELLED（§3.2）；撤单后卖单行**确认后才消失**，判定以
   确认态为准。
 
@@ -682,8 +756,12 @@ post_simplelog {
 
 ## 11. 已知坑清单（复现者必读）
 
-1. **卖单接口无价格字段**：wallet-api sell/utxo-list 不返回 ask price——
-   吃单必须显式带 `sell_price_sats`（以 NFT_LISTED 播报为价源）。
+1. **挂单脚本是唯一价源**：Market V2 的 wallet-api sell/utxo-list 行带
+   `price`（ask）与 `contractAddress`，`genesis` 是链上原始 genesisHash；
+   吃单仍必须显式带 `sell_price_sats` / `seller_address` 作为交叉校验。
+   挂单可内嵌平台费（metaid.market 实测 250 bps）：买家实付 ask + 平台费，
+   CLI 须 `platform_fee_sats=<费>` 显式接受，宿主 wallet_nft_buy 会先把
+   ask + 平台费的总价给 owner 确认并以此作为支付上限。
 2. **索引器滞后**：撤单/到账判定以确认态为准（height ≥ 0；卖单行确认后
    才消失）。mempool 态的行消失/滞留都不构成结论。
 3. **NFT utxo-list 末页 flag:"0" truthy**：字符串 "0" 为真值，分页循环
@@ -693,10 +771,17 @@ post_simplelog {
    （`[-26] mandatory-script-verify-flag-failed`，2026-10-29 误触发一次，
    节点拒绝=零链上效果）。因此 dry 只证明构造链路，**持有人实弹才算
    全链路证明**；担保人/卖方执行前先 curl 核验自己确实持有该 token。
+   （仅 transfer 模式如此；Market V2 的 sell/cancel/buy 在构造前就核验
+   持有人 / 挂单卖家 / 挂单脚本，非持有人 dry 直接失败。）
+7. **仅支持 NFT v3 系列**：Market V2 没有 v1/v2 分支；旧系列（如 §6.1 的
+   MetaBot Avatar `e205939a…` / `005d69cb…`）上架/吃单会被 worker 直接拒绝。
+8. **挂单 outpoint 是 funding tx 的 vout 0**：sell 的第一笔 tx 创建挂单合约
+   （546 sats），第二笔才把 NFT 转入；撤单/吃单引用第一笔。撤单/吃单各需
+   约 41k / 48k sats 手续费（1 sat/byte），远高于旧流程。
 5. **net 参数**：v4/mvc 端点 net 必填；`mainnet` 与 `livenet` 实测等价，
    文档统一用 `mainnet`。SDK（meta-contract）侧走 `API_NET.MAIN +
    API_TARGET.APIMVC`。
-6. **显式四元组**：裸 outpoint 吃单会被 API 拒绝（"please include address
-   data"）；buy/cancel 一律带全 sell_txid/sell_output_index/seller_address/
-   sell_price_sats（outputIndex 库内置恒为 0）。
+6. **显式四元组**：buy/cancel 一律带全 sell_txid/sell_output_index/
+   seller_address/sell_price_sats（IDBots 构建的挂单 outputIndex 恒为 0）；
+   worker 读挂单脚本逐项核对，不一致即拒签。
 
