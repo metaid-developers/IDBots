@@ -5882,6 +5882,24 @@ export class CoworkStore implements MemoryBackend {
     };
   }
 
+  /**
+   * The browser can still point at a previous chapter or a manually opened
+   * document. Only a projector receipt after the latest human request binds
+   * a report to this turn. No owner history means a legacy snapshot.
+   */
+  currentStudioReportUri(sessionId: string): string | null | undefined {
+    const ownerId = this.getLatestHumanMessageId(sessionId);
+    if (!ownerId) return undefined;
+    const row = this.getOne<{uri: string}>(`
+      SELECT json_extract(r.metadata, '$.projectorReport.uri') AS uri
+      FROM cowork_messages h JOIN cowork_messages r ON r.session_id=h.session_id
+      WHERE h.id=? AND r.type='assistant' AND r.created_at>=h.created_at
+        AND (r.created_at, COALESCE(r.sequence,0), r.ROWID) > (h.created_at, COALESCE(h.sequence,0), h.ROWID)
+        AND CASE WHEN json_valid(r.metadata) THEN json_type(r.metadata, '$.projectorReport.uri')='text' ELSE 0 END
+      ORDER BY r.created_at DESC, r.sequence DESC, r.ROWID DESC LIMIT 1`, [ownerId]);
+    return row?.uri ?? null;
+  }
+
   /** The bot a session belongs to (null = none/unknown) — the heartbeat scopes twin-activity suppression to the twin's own sessions. */
   getSessionMetabotId(sessionId: string): number | null {
     const row = this.getOne<{ metabot_id: number | null }>('SELECT metabot_id FROM cowork_sessions WHERE id = ?', [sessionId]);
