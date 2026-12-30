@@ -187,6 +187,8 @@ const IDENTITY_INVOKE: Record<string, AllowlistEntry> = {
   'userIdentity:revealMnemonic': { tier: 'H', note: '`02`: C2 sensitive route only, never over the WebSocket.' },
   'userIdentity:create': { tier: 'N', note: '`02`: server bootstrap creates the identity.' },
   'userIdentity:import': { tier: 'N', note: '`02`: account changes go through the control plane.' },
+  'userIdentity:getExternalSignChallenge': { tier: 'N', note: 'Desktop account import challenge, scoped to the requesting renderer.' },
+  'userIdentity:importWatchOnly': { tier: 'N', note: '`02`: account changes go through the control plane.' },
   'userIdentity:logout': { tier: 'N', note: '`02`: account changes go through the control plane.' },
   'metaid:getUserInfo': { tier: 'P1' },
   'metaid:resolveAvatarSource': { tier: 'P1' },

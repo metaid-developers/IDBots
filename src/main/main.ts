@@ -238,16 +238,19 @@ import {
   type PaymentReceivingInfo,
 } from './services/paymentInfoCrypto';
 import { UserIdentityStore } from './userIdentityStore';
-import type { UserIdentity, UserIdentityPublic } from './types/userIdentity';
+import { isWatchOnlyUserIdentity, WATCH_ONLY_MNEMONIC_ERROR, type UserIdentity, type UserIdentityPublic } from './types/userIdentity';
 import {
   confirmDeferredUserIdentitySetup,
+  createWatchOnlyLoginSession,
   createUserIdentity,
   importUserIdentity,
+  importWatchOnlyUserIdentity,
   logoutUserIdentity,
   resumeUserIdentitySetup,
   retryUserIdentitySubsidy,
   updateUserIdentityName,
   updateUserIdentityAvatar,
+  type WatchOnlyChallengeInput,
 } from './services/userIdentityService';
 import { signOwnerBinding } from './services/ownerBindingService';
 import { listChainBackupStates, runChainBackup } from './services/chainBackupService';
@@ -453,7 +456,7 @@ import { switchFreePrimaryBrainsToProvider } from './services/brainSwitchService
  * crashes on a not-yet-wired controller.
  */
 let quotaNudgeController: QuotaNudgeController | null = null;
-import { applyRelayIdentityChange, initRelayIdentityCloseoutService, reconcileRelayCredentialsWithIdentity } from './services/relayIdentityCloseout';
+import { applyRelayIdentityChange, clearRelayCredentialCaches, initRelayIdentityCloseoutService, reconcileRelayCredentialsWithIdentity } from './services/relayIdentityCloseout';
 import { initVisionRelayService, recognizeAudioViaRelay, recognizeImageViaRelay, recognizeVideoAudioViaRelay, recognizeVideoViaRelay } from './services/visionRelayService';
 import { probeMediaFile, convertMediaFile, grabVideoFrame } from './services/mediaToolsService';
 import { startMetaidRpcServer } from './services/metaidRpcServer';
@@ -14619,6 +14622,7 @@ const revealUserMnemonicCore = async (): Promise<{ success: boolean; mnemonic?: 
     if (!identity) {
       return { success: false, error: 'USER_IDENTITY_MISSING' };
     }
+    if (isWatchOnlyUserIdentity(identity)) return { success: false, error: WATCH_ONLY_MNEMONIC_ERROR };
     return { success: true, mnemonic: identity.mnemonic };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -22616,6 +22620,39 @@ if (!gotTheLock) {
     }
   });
 
+  const externalLogins = new WeakMap<Electron.WebContents, ReturnType<typeof createWatchOnlyLoginSession>>();
+  registerIpcHandler('userIdentity:getExternalSignChallenge', (event, input?: Omit<WatchOnlyChallengeInput, 'requestId'>) => {
+    if (!event.sender) return { success: false, error: 'Desktop login required.' };
+    try {
+      const session = externalLogins.get(event.sender) ?? createWatchOnlyLoginSession();
+      externalLogins.set(event.sender, session);
+      return { success: true, ...session.issue(input) };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  registerIpcHandler('userIdentity:importWatchOnly', async (event, raw: string | Record<string, unknown>) => {
+    try {
+      const proof = event.sender && externalLogins.get(event.sender)?.consume(raw);
+      if (!proof) return { success: false, error: 'Invalid or expired Metalet response. Refresh the QR code and sign again.' };
+      const result = await importWatchOnlyUserIdentity(getUserIdentityStore(), {
+        globalMetaId: proof.ownerGlobalMetaId,
+        publicKey: proof.ownerPublicKey,
+        mvcAddress: proof.mvcAddress,
+        signedMessage: proof.signedMessage,
+        signature: proof.signature,
+      }, { fetchProfile: fetchMetaidRestoreProfile });
+      if (!result.success) return { success: false, error: result.error };
+      // Invalidate the previous account without attempting a local relay signature or backup probe.
+      clearRelayCredentialCaches();
+      onHumanIdentityChanged();
+      return { success: true, identity: toPublicUserIdentity(result.identity), profileSource: result.profileSource };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
   registerIpcHandler('userIdentity:updateName', async (_event, input: { name: string }) => {
     try {
       const result = await updateUserIdentityName(getUserIdentityStore(), input ?? { name: '' });
@@ -22683,19 +22720,9 @@ if (!gotTheLock) {
   });
 
   registerIpcHandler('userIdentity:revealMnemonic', async () => {
-    try {
-      const identity = getUserIdentityStore().get();
-      if (!identity) {
-        return { success: false, error: 'USER_IDENTITY_MISSING' };
-      }
-      // Backing up the mnemonic means keeping this identity.
-      confirmDeferredIdentityInBackground('mnemonic backup');
-      return { success: true, mnemonic: identity.mnemonic };
-    } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      console.error('[UserIdentity] userIdentity:revealMnemonic failed:', errMsg);
-      return { success: false, error: errMsg };
-    }
+    const result = await revealUserMnemonicCore();
+    if (result.success) confirmDeferredIdentityInBackground('mnemonic backup');
+    return result;
   });
 
   // ── S3 payment receiving-info (owner-device only, encrypted at rest, never on-chain) ──

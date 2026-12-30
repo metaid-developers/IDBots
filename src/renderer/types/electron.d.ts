@@ -562,6 +562,7 @@ interface ApiStreamResponse {
 /** Local human user identity as exposed to the renderer (mnemonic stripped). */
 interface PublicUserIdentity {
   id: number;
+  signer_mode?: 'local-mnemonic' | 'watch-only';
   path: string;
   mvc_address: string;
   btc_address: string;
@@ -2615,6 +2616,18 @@ interface IElectronAPI {
   };
   userIdentity: {
     get: () => Promise<{ success: boolean; identity?: PublicUserIdentity | null; error?: string }>;
+    getExternalSignChallenge: (input?: {
+      subject?: string;
+      botName?: string;
+      app?: 'idbots' | 'idbots-mobile';
+      callback?: string;
+    }) => Promise<{ success: boolean; requestId?: string; message?: string; uri?: string; error?: string }>;
+    importWatchOnly: (raw: string | import('../../main/security/externalSignerProtocol').ExternalSignMessageResponse) => Promise<{
+      success: boolean;
+      identity?: PublicUserIdentity | null;
+      profileSource?: 'chain' | 'local';
+      error?: string;
+    }>;
     getNfts: () => Promise<{ success: boolean; items?: ElectronMetabotNftListItem[]; error?: string }>;
     create: (input: { name: string; avatar?: string | null }) => Promise<{
       success: boolean;

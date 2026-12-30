@@ -3944,6 +3944,14 @@
       "args": []
     },
     {
+      "path": "userIdentity.getExternalSignChallenge",
+      "kind": "invoke",
+      "channel": "userIdentity:getExternalSignChallenge",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "userIdentity.getNfts",
       "kind": "invoke",
       "channel": "userIdentity:getNfts",
@@ -3955,6 +3963,14 @@
       "channel": "userIdentity:import",
       "args": [
         "input"
+      ]
+    },
+    {
+      "path": "userIdentity.importWatchOnly",
+      "kind": "invoke",
+      "channel": "userIdentity:importWatchOnly",
+      "args": [
+        "raw"
       ]
     },
     {
