@@ -685,6 +685,7 @@ import {
 } from './services/completionNotifier';
 import { startNotificationDeliveryLoop, type NotificationDeliveryLoop } from './services/notificationDeliveryService';
 import { startDailyReportService, stopDailyReportService } from './services/dailyReportService';
+import { readBriefingWork } from './services/twinBriefing';
 import { collectDailyReportFacts, createDailyReportDbAccessor } from './services/dailyReportCollector';
 import { MessageFeedbackStore } from './messageFeedbackStore';
 import { computeDreamRetryDelayMs } from './libs/dreamPrompt';
@@ -7372,12 +7373,19 @@ const startStartupNightlyServices = (): void => {
     },
   });
 
-  // Daily Report (每日汇报): the Twin's once-a-day proactive briefing — a new
-  // local Twin chat ("每日汇报 <date>") plus a self-contained HTML report.
+  // Daily Report (每日汇报): the Twin's once-a-day proactive briefing.
   // System-level service (not a scheduled_tasks row) so it owns its run
   // ledger, catch-up and retry semantics; gates ride the global experimental
   // switch + the per-Twin dailyReport.enabled + the fresh-install deferral.
+  const desktopCenter = !isServerMode();
   dailyReportServiceHandle = startDailyReportService({
+    // Cloud/mobile opens the delivered conversation. Desktop owns its briefing in the centers.
+    deliveryMode: desktopCenter ? 'center' : 'session',
+    readWork: (start, end, zh) => {
+      const db = getStore().getDatabase();
+      const snapshot = readActivity(db,app.getPath('userData'),zh);
+      return readBriefingWork(db,snapshot,activityDecisionCount(db),start,end,zh);
+    },
     coworkStore: getCoworkStore(),
     metabotStore: getMetabotStore(),
     dailyReportStore: getDailyReportStore(),
@@ -7387,14 +7395,11 @@ const startStartupNightlyServices = (): void => {
     // on mobile, while Daily Report remains independently toggleable by the user.
     isExperimentalAutomationAllowed: isServerMode() ? () => true : isExperimentalAutomationAllowed,
     collectFacts: async ({ windowStartMs, windowEndMs, twinId }) => {
+      const request = { windowStartMs, windowEndMs, twinId, desktopCenter };
       const readWorker = getStore().getReadWorker();
       if (readWorker) {
         try {
-          const workerFacts = await readWorker.collectDailyReportFacts({
-            windowStartMs,
-            windowEndMs,
-            twinId,
-          });
+          const workerFacts = await readWorker.collectDailyReportFacts(request);
           if (workerFacts) return workerFacts;
         } catch (error) {
           console.warn('[DailyReport] Read-worker collection degraded to main thread:', error);
@@ -7402,9 +7407,7 @@ const startStartupNightlyServices = (): void => {
       }
       return collectDailyReportFacts({
         db: createDailyReportDbAccessor(getStore().getDatabase()),
-        windowStartMs,
-        windowEndMs,
-        twinId,
+        ...request,
       });
     },
     triageCandidates: createDailyReportTriageGate(),

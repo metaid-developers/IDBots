@@ -712,6 +712,43 @@ test('collectDailyReportFacts: exclusions apply BEFORE the 10-item cap; waiting 
   assert.equal(facts.pendingFollowUps[1].ageDays, 5);
 });
 
+test('desktop center keeps schedule hints out of the pending cap without suppressing owner requests', (t) => {
+  const sql = new DatabaseSync(':memory:');
+  t.after(() => sql.close());
+  sql.exec(`CREATE TABLE cowork_sessions (
+    id TEXT, title TEXT, auto_origin TEXT, follow_up_source TEXT, follow_up_at TEXT,
+    updated_at INTEGER, metabot_id INTEGER, follow_up_state TEXT DEFAULT 'pending',
+    hidden_from_session_list INTEGER, archived_at INTEGER
+  );
+  CREATE TABLE metabots (id INTEGER, name TEXT);`);
+  const now = Date.UTC(2026,11,20);
+  const add = sql.prepare('INSERT INTO cowork_sessions(id, auto_origin, follow_up_source, follow_up_at) VALUES (?, ?, ?, ?)');
+  for (let i=0;i<DAILY_REPORT_MAX_PENDING_FOLLOW_UPS;i++) {
+    add.run('hint-'+i,'schedule','cerebellum',new Date(now-2*DAY_MS+i).toISOString());
+  }
+  const other = [
+    ['pin','schedule','manual'], ['question','schedule','ask_user'], ['human',null,'cerebellum'],
+    ['longterm','longterm','cerebellum'], ['legacy','schedule',null],
+  ];
+  other.forEach((row,i) => add.run(...row,new Date(now-DAY_MS+i).toISOString()));
+  const db = {queryAll(query,params=[]) {
+    if (query.includes('s.follow_up_state')) return sql.prepare(query).all(...params);
+    if (query.includes("st.status = 'waiting_owner'")) return [{
+      taskId:'waiting',title:'Waiting for approval',status:'waiting_owner',updated_at:new Date(now-5*DAY_MS).toISOString(),
+    }];
+    return [];
+  }};
+  const input = {db,windowStartMs:now-DAY_MS,windowEndMs:now,twinId:7};
+  const server = collectDailyReportFacts(input);
+  assert.equal(server.pendingFollowUps.length,DAILY_REPORT_MAX_PENDING_FOLLOW_UPS);
+  assert.ok(server.pendingFollowUps.every(item => item.sessionId.startsWith('hint-')));
+  assert.deepEqual(collectDailyReportFacts({...input,desktopCenter:false}).pendingFollowUps,server.pendingFollowUps);
+  const desktop = collectDailyReportFacts({...input,desktopCenter:true});
+  assert.deepEqual(desktop.pendingFollowUps.map(item => item.sessionId),other.map(row => row[0]));
+  assert.equal(desktop.machineActivity.overdueItems[0].taskId,'waiting');
+  assert.deepEqual(desktop.machineActivity.overdueItems,server.machineActivity.overdueItems);
+});
+
 // ── T-B: forced overdue section facts ──────────────────────────────────────
 
 test('shapeOverdueRows T-B: waiting_owner and stalled review cross their thresholds; sorted longest-wait first', () => {

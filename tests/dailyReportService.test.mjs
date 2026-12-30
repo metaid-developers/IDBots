@@ -19,6 +19,8 @@
 //      failed at start/tick and retries to success after the backoff, while
 //      rows created at/after start (the live instance's own claims) are
 //      never touched.
+//   h. center delivery — commit the briefing without a chat. Preserve each
+//      successful version across retries, skips, and manual reruns.
 
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,6 +92,7 @@ const setup = (input = {}) => {
   // (the real instances all read the same CoworkStore database).
   const sessionProbe = input.sessionProbe ?? { deleted: new Set(), archived: new Set(), nextId: 1 };
   const deps = {
+    deliveryMode: input.deliveryMode,
     coworkStore: {
       getConfig: () => ({ workingDirectory: '/tmp/ws' }),
       createSession: (title, cwd, systemPrompt, executionMode, activeSkillIds, metabotId) => {
@@ -135,6 +138,21 @@ const setup = (input = {}) => {
   };
   const service = startDailyReportService(deps);
   return { service, deps, dailyReportStore, createdSessions, addedMessages, emitted, sessionProbe };
+};
+
+const setupCenter = (t) => {
+  const db = createNativeSqliteDatabase(':memory:');
+  const app = setup({ db, deliveryMode: 'center', serviceStartedAtMs: NOW_9AM - 2 * 3_600_000 });
+  t.after(() => {
+    app.service.stop();
+    db.close();
+    try { fs.rmSync(app.deps.reportDir, { recursive: true, force: true }); } catch { /* OS cleans temp files */ }
+  });
+  const deliveries = () => db.exec(
+    'SELECT report_date, attempt, delivered_at, markdown FROM daily_report_deliveries ORDER BY id',
+  )[0]?.values ?? [];
+  const html = attempt => path.join(app.deps.reportDir, DATE_LABEL, 'v' + attempt, DATE_LABEL + '.html');
+  return { ...app, db, deliveries, html };
 };
 
 // ---------------------------------------------------------------------------
@@ -270,6 +288,119 @@ test('scheduled fire: twin session + daily_report message + completed row', asyn
   assert.equal(createdSessions.length, 1, 'no duplicate session');
   service.stop();
   fs.rmSync(deps.reportDir, { recursive: true, force: true });
+});
+
+test('center: a scheduled briefing is committed once at delivery time without a BotWorks session', async t => {
+  const { service, deps, dailyReportStore, deliveries, html, createdSessions, addedMessages, emitted } = setupCenter(t);
+  const completedAt = NOW_9AM + 17_000;
+  deps.collectFacts = () => {
+    deps.now = () => new Date(completedAt);
+    return activeFacts();
+  };
+  const outcomes = [];
+  deps.onResult = result => outcomes.push({ result, count: deliveries().length });
+  await service.tickNow();
+  await service.tickNow();
+  const run = dailyReportStore.getRunForDate(DATE_LABEL);
+  assert.equal(run.status, 'completed');
+  assert.equal(run.sessionId, null);
+  assert.equal(run.windowEndMs, NOW_9AM);
+  assert.equal(run.completedAt, completedAt);
+  assert.equal(JSON.parse(run.factsJson).usedFallback, true);
+  assert.deepEqual(outcomes, [{
+    result: { status: 'completed', sessionId: null, reportDate: DATE_LABEL, completedAt, runId: String(run.id), metabotId: 7 },
+    count: 1,
+  }]);
+  const [delivery] = deliveries();
+  assert.deepEqual(delivery.slice(0, 3), [DATE_LABEL, 1, completedAt]);
+  assert.match(delivery[3], /Decide/);
+  assert.doesNotMatch(delivery[3], /file:\/\//);
+  assert.ok(fs.existsSync(html(1)));
+  assert.deepEqual([createdSessions, addedMessages, emitted], [[], [], []]);
+  assert.equal(dailyReportStore.completeCenterDelivery(run, 'duplicate', '{}', completedAt), false);
+  assert.equal(deliveries().length, 1);
+});
+
+test('center: refresh extends the original window, then the next day starts where the refresh ended', async t => {
+  const { service, deps, dailyReportStore } = setupCenter(t);
+  const windows = [];
+  deps.collectFacts = ({ windowStartMs, windowEndMs }) => {
+    windows.push([windowStartMs, windowEndMs]);
+    return activeFacts();
+  };
+  await service.tickNow();
+  const firstStart = new Date(2026, 9, 21).getTime();
+  const refreshAt = NOW_9AM + 15 * 60_000;
+  deps.now = () => new Date(refreshAt);
+  assert.equal((await service.runNow()).status, 'completed');
+  assert.equal(dailyReportStore.getRunForDate(DATE_LABEL).windowStartMs, firstStart);
+  const tomorrow = new Date(2026, 9, 23, 9).getTime();
+  deps.now = () => new Date(tomorrow);
+  await service.tickNow();
+  assert.deepEqual(windows, [[firstStart, NOW_9AM], [firstStart, refreshAt], [refreshAt, tomorrow]]);
+});
+
+test('center: a failed refresh of a legacy session keeps its original start through automatic retry', async t => {
+  const { service, deps, dailyReportStore } = setupCenter(t);
+  const start = new Date(2026, 9, 21, 19).getTime();
+  const prior = dailyReportStore.claimRun({
+    reportDate: DATE_LABEL, triggerKind: 'manual', windowStartMs: start, windowEndMs: NOW_9AM,
+  }, NOW_9AM);
+  dailyReportStore.markCompleted(prior.id, 'legacy-session', '{}', NOW_9AM);
+  deps.now = () => new Date(NOW_9AM + 60_000);
+  deps.collectFacts = () => { throw new Error('temporary collection failure'); };
+  assert.equal((await service.runNow()).status, 'failed');
+  assert.equal(dailyReportStore.getRunForDate(DATE_LABEL).windowStartMs, start);
+  const retryAt = NOW_9AM + 15 * 60_000;
+  deps.now = () => new Date(retryAt);
+  deps.collectFacts = () => activeFacts();
+  await service.tickNow();
+  const retried = dailyReportStore.getRunForDate(DATE_LABEL);
+  assert.equal(retried.triggerKind, 'retry');
+  assert.equal(retried.status, 'completed');
+  assert.deepEqual([retried.windowStartMs, retried.windowEndMs], [start, retryAt]);
+});
+
+test('center: manual reruns preserve earlier markdown and HTML through skipped and failed attempts', async t => {
+  const { service, deps, deliveries, html, createdSessions, addedMessages, emitted } = setupCenter(t);
+  assert.deepEqual(await service.runNow(), {
+    status: 'completed', sessionId: null, reportDate: DATE_LABEL, completedAt: NOW_9AM,
+  });
+  const first = deliveries();
+  const original = fs.readFileSync(html(1), 'utf8');
+  deps.collectFacts = () => activeFacts({ hasAnyActivity: false });
+  assert.equal((await service.runNow()).status, 'skipped');
+  deps.collectFacts = () => { throw new Error('temporary collection failure'); };
+  assert.equal((await service.runNow()).status, 'failed');
+  assert.deepEqual(deliveries(), first);
+  deps.collectFacts = () => activeFacts({ pendingFollowUps: [] });
+  deps.now = () => new Date(NOW_9AM + 60_000);
+  assert.equal((await service.runNow()).status, 'completed');
+  assert.deepEqual(deliveries().map(row => row[1]), [1, 4]);
+  assert.deepEqual(deliveries()[0], first[0]);
+  assert.equal(fs.readFileSync(html(1), 'utf8'), original);
+  assert.ok(fs.existsSync(html(4)));
+  assert.deepEqual([createdSessions, addedMessages, emitted], [[], [], []]);
+});
+
+test('center: failed delivery rolls back completion and retries into its own version', async t => {
+  const { service, deps, dailyReportStore, db, deliveries, html, createdSessions, addedMessages, emitted } = setupCenter(t);
+  db.run(`CREATE TRIGGER reject_delivery BEFORE INSERT ON daily_report_deliveries
+    BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END`);
+  await service.tickNow();
+  const failed = dailyReportStore.getRunForDate(DATE_LABEL);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.factsJson, null, 'ledger update rolled back with the insert');
+  assert.deepEqual(deliveries(), []);
+  db.run('DROP TRIGGER reject_delivery');
+  deps.now = () => new Date(NOW_9AM + 5 * 60_000);
+  await service.tickNow();
+  const retried = dailyReportStore.getRunForDate(DATE_LABEL);
+  assert.equal(retried.status, 'completed');
+  assert.equal(retried.triggerKind, 'retry');
+  assert.deepEqual(deliveries().map(row => row[1]), [2]);
+  assert.ok(fs.existsSync(html(2)));
+  assert.deepEqual([createdSessions, addedMessages, emitted], [[], [], []]);
 });
 
 test('catch-up fire: nothing before start+15min, catchup trigger after', async () => {
@@ -594,9 +725,10 @@ test('runNow: manual happy path delivers a fresh report with trigger manual', as
 });
 
 test('runNow: re-run same day is allowed — NEW session, no UNIQUE refusal, attempt_count increments', async () => {
-  const { service, dailyReportStore, createdSessions } = setup({ nowMs: NOW_9AM });
+  const { service, deps, dailyReportStore, createdSessions } = setup({ nowMs: NOW_9AM });
   const first = await service.runNow();
   assert.equal(first.status, 'completed');
+  deps.now = () => new Date(NOW_9AM + 60_000);
   const second = await service.runNow();
   assert.equal(second.status, 'completed');
   assert.equal(createdSessions.length, 2, 'each manual run delivers a NEW session');
@@ -605,6 +737,7 @@ test('runNow: re-run same day is allowed — NEW session, no UNIQUE refusal, att
   assert.equal(run.status, 'completed');
   assert.equal(run.triggerKind, 'manual');
   assert.equal(run.attemptCount, 2, 'attempt_count climbs per manual attempt');
+  assert.equal(run.windowStartMs, NOW_9AM, 'session deliveries cover only new work');
   assert.equal(run.sessionId, second.sessionId, 'row points at the latest session');
   service.stop();
 });
@@ -693,4 +826,75 @@ test('runNow: stopped service reports unavailable instead of throwing', async ()
   const { service } = setup({ nowMs: NOW_9AM });
   service.stop();
   assert.deepEqual(await service.runNow(), { status: 'unavailable', reason: 'service_stopped' });
+});
+
+test('task edition distinguishes checks on submissions, local acceptance, manual acceptance and unresolved work', async t => {
+  const {service,deps,deliveries,html,dailyReportStore,createdSessions} = setupCenter(t);
+  deps.metabotStore.listMetabots = () => [{id:7,name:'Atlas',metabot_type:'twin'}];
+  const item = {id:'task:ltt_final', title:'EX-2｜会场变更样稿',at:25, owner:false, skipped:0, gaps:false,
+    criteria:6, unavailable:false, decisions:[],workers:['Nova','Echo']};
+  const context = {count:0, attention:[],ongoing:[],background:[],completed:[
+    item,{...item,id:'task:ltt_first',title:'EX-1｜会场变更样稿',at:20,owner:true,criteria:0,skipped:1},
+    {...item,id:'task:ltt_older',title:'离席通知整理',at:10,criteria:0,decisions:['终稿先看摘要、再看待办。']},
+  ]};
+  deps.readWork = () => context;
+  deps.resolveBrain = () => ({llmId:'test'});
+  let calls=0;
+  deps.performChat = async (_,prompt) => {
+    calls++;
+    assert.doesNotMatch(prompt,/ltt_|sessionId|receipt|\[\[|system_prompt/);
+    return JSON.stringify([{i:0,label:'会场变更样稿'}, {i:1,quote:'虚假结论'}, {i:2,label:'伪造标题',quote:'终稿先看摘要、再看待办'}]);
+  };
+  const result=await service.runNow();
+  assert.equal(result.status,'completed');
+  assert.equal(calls,1);
+  const markdown=deliveries()[0][3];
+  assert.match(markdown,/没有等你拍板/);
+  assert.match(markdown,/其中 1 份终稿/);
+  assert.match(markdown,/上次由人工验收/);
+  assert.match(markdown,/Nova 和 Echo/);
+  assert.match(markdown,/原件与验收记录一致/);
+  assert.match(markdown,/Atlas 自主验收 · 分工核验 6 项/);
+  assert.doesNotMatch(markdown,/按 6 项标准完成了复核|已核对 6 项标准/);
+  assert.match(markdown,/1 步已跳过/);
+  assert.match(markdown,/终稿先看摘要、再看待办/);
+  assert.match(markdown,/idbots:\/\/process\/task:ltt_final/);
+  assert.doesNotMatch(markdown,/虚假结论|伪造标题|昨日总览|会话数/);
+  const report=fs.readFileSync(html(1),'utf8');
+  assert.match(report,/Atlas · 每日简报/);
+  assert.match(report,/分工核验 6 项/);
+  assert.match(report,/<details class="briefing-data">/);
+  assert.doesNotMatch(report,/ltt_final|<script/);
+  const stats=JSON.parse(dailyReportStore.getRunForDate(DATE_LABEL).factsJson);
+  assert.deepEqual(stats.taskBriefing,{closed:3,verified:1,attention:0});
+  assert.equal(stats.usedFallback,false);
+  assert.deepEqual(createdSessions,[]);
+
+  context.count=1;
+  context.attention=[{kind:'action',title:'查看确认',detail:'是否延期？<img src=x onerror=alert(1)>'}];
+  deps.performChat=async()=>'<think>unfinished</think>';
+  await service.runNow();
+  const second=deliveries()[1][3];
+  assert.match(second,/有 1 项需要你处理/);
+  assert.doesNotMatch(second,/没有等你拍板|unfinished/);
+  assert.match(second,/是否延期/);
+  assert.doesNotMatch(fs.readFileSync(html(2),'utf8'),/<img src=x/);
+  assert.equal(JSON.parse(dailyReportStore.getRunForDate(DATE_LABEL).factsJson).usedFallback,true);
+  assert.match(second,/分工核验 6 项/);
+
+  deps.getLocale=()=>'en';
+  deps.resolveBrain=()=>null;
+  await service.runNow();
+  const english=deliveries()[2][3];
+  assert.match(english,/1 local report matches its accepted version/);
+  assert.match(english,/Accepted by Atlas · 6 submission checks/);
+  assert.doesNotMatch(english,/Verified deliveries|verified the later delivery|verified 6 criteria/);
+});
+
+test('missing activity data never implies a cleared inbox and does not drop the report', async t => {
+  const {service,deps,deliveries}=setupCenter(t);
+  deps.readWork=()=>{throw new Error('unavailable')};
+  await service.runNow();
+  assert.equal(deliveries().length,1);
+  assert.doesNotMatch(deliveries()[0][3],/没有等你拍板/);
 });

@@ -1030,6 +1030,8 @@ export const collectDailyReportFacts = (input: {
   windowStartMs: number;
   windowEndMs: number;
   twinId: number;
+  /** Desktop routes automated schedule hints to the activity digest. */
+  desktopCenter?: boolean;
 }): DailyReportFacts => {
   const { db } = input;
   const isoStart = new Date(input.windowStartMs).toISOString();
@@ -1045,11 +1047,17 @@ export const collectDailyReportFacts = (input: {
   const sqlRangeUpper = `${new Date(msEnd + 86_400_000).toISOString().slice(0, 10)}~`;
 
   const pendingFollowUps = safeCollect('pendingFollowUps', [], () => {
+    // Keep the center's hints out of the owner list before lifecycle checks
+    // and capping. IS preserves legacy NULLs as well as explicit requests.
+    const excludeHints = input.desktopCenter
+      ? "AND NOT (s.auto_origin IS 'schedule' AND s.follow_up_source IS 'cerebellum')"
+      : '';
     const rows = db.queryAll<Record<string, unknown>>(`
       SELECT s.id, s.title, s.follow_up_source, s.follow_up_at, s.auto_origin, mb.name AS bot_name
       FROM cowork_sessions s
       LEFT JOIN metabots mb ON mb.id = s.metabot_id
       WHERE s.follow_up_state = 'pending'
+        ${excludeHints}
         AND COALESCE(s.hidden_from_session_list, 0) = 0
         AND s.archived_at IS NULL
       ORDER BY COALESCE(s.follow_up_at, '') ASC, s.updated_at DESC

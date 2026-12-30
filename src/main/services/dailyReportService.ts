@@ -1,6 +1,7 @@
 /**
  * Daily Report (每日汇报) service — the system-level scheduler that fires the
- * Twin's daily briefing (a local Twin chat + a self-contained HTML report).
+ * Twin's daily briefing. Desktop delivers it directly to Notification Center.
+ * Session delivery remains available for clients that open a Twin chat.
  *
  * Dream-service shape: a self-rescheduling setTimeout tick (≤60s) that
  * RECOMPUTES the next fire from LIVE Twin settings every tick, so an
@@ -22,15 +23,15 @@
  *   (the first ~24h window shared by dream/surf/study).
  * - Manual: `runNow()` fires the full pipeline on the owner's demand
  *   (`trigger_kind='manual'`); it re-opens a day that already has a run row
- *   and always delivers a NEW session. `force:true` bypasses ONLY the
+ *   and delivers a fresh version. `force:true` bypasses ONLY the
  *   fresh-install deferral and the empty-window skip — every other gate
  *   (experimental switch, twin exists, per-Twin enabled) always applies.
  * - Skip: a window with literally zero activity (collector's
  *   `hasAnyActivity === false`) records a `skipped` row and sends nothing.
  * - Retry: a failure after the claim records `failed`; the tick re-arms the
  *   row with dream-style bounded backoff (classifyDreamError terminal class
- *   never retries; DREAM_RETRY_MAX_ATTEMPTS caps the attempts) and reuses
- *   the recorded session_id, so a retry never creates a duplicate session —
+ *   never retries; DREAM_RETRY_MAX_ATTEMPTS caps the attempts). Session
+ *   delivery reuses the recorded session_id to avoid duplicate sessions —
  *   unless the user deleted or archived that session inside the backoff
  *   window; delivery then re-checks existence first and falls back to a
  *   fresh report session, repointing the run row via setRunSessionId.
@@ -41,6 +42,8 @@
  * before any generation work.
  */
 
+import path from 'node:path';
+import { composeTwinBriefing, type readBriefingWork } from './twinBriefing';
 import {
   computeDailyReportWindow,
   formatDailyReportLocalDate,
@@ -50,7 +53,6 @@ import {
   generateDailyReport,
   resolveDailyReportStrings,
   type DailyReportBrainOptions,
-  type DailyReportGenerationResult,
   type DailyReportPerformChat,
 } from './dailyReportGenerator';
 import { isDailyReportEnabled, resolveDailyReportHour } from './dailyReportSettings';
@@ -81,6 +83,9 @@ export interface DailyReportTwinLike {
 }
 
 export interface DailyReportServiceDeps {
+  /** Defaults to the existing session protocol for server and mobile clients. */
+  deliveryMode?: 'center' | 'session';
+  readWork?: (start: number, end: number, zh: boolean) => ReturnType<typeof readBriefingWork>;
   coworkStore: {
     getConfig(): { workingDirectory: string };
     createSession(
@@ -101,7 +106,7 @@ export interface DailyReportServiceDeps {
     isSessionArchived(id: string): boolean;
   };
   metabotStore: {
-    listMetabots(): ReadonlyArray<{ id: number; metabot_type?: string }>;
+    listMetabots(): ReadonlyArray<{ id: number; name?: string; metabot_type?: string }>;
     getMetabotSetting(metabotId: number, key: string): string | null;
   };
   dailyReportStore: DailyReportStore;
@@ -164,6 +169,7 @@ export interface DailyReportFireDecision {
  */
 export type DailyReportRunNowResult =
   | { status: 'completed'; sessionId: string }
+  | { status: 'completed'; sessionId: null; reportDate: string; completedAt: number }
   | { status: 'skipped'; reason: string }
   | { status: 'failed'; error: string }
   | { status: 'unavailable'; reason: string };
@@ -279,7 +285,7 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
 
   const resolveTwin = (): DailyReportTwinLike | null => {
     const twin = deps.metabotStore.listMetabots().find((bot) => bot.metabot_type === 'twin');
-    return twin ? { id: twin.id } : null;
+    return twin ? { id: twin.id, name: twin.name } : null;
   };
 
   const fireGatesOpen = (twin: DailyReportTwinLike | null): boolean => {
@@ -290,7 +296,7 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
     return true;
   };
 
-  const deliverReport = (input: {
+  const deliverToSession = (input: {
     run: DailyReportRun;
     twin: DailyReportTwinLike;
     dateLabel: string;
@@ -342,10 +348,19 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
     // The decision already pinned the date (the missed start day for a
     // cross-midnight catch-up); manual runs always claim today.
     const dateLabel = input.reportDate ?? formatDailyReportLocalDate(nowMs);
-    const lastSuccess = deps.dailyReportStore.getLastSuccessfulRun();
+    // A desktop rerun replaces the day's visible edition. Reuse its original
+    // start (also recorded on failed attempts), so earlier work is not lost.
+    // New days and session deliveries remain incremental. The shared window
+    // helper still applies the lookback cap and guards against clock skew.
+    const previousEdition = deps.deliveryMode === 'center'
+      ? input.retryRun ?? (input.trigger === 'manual' ? deps.dailyReportStore.getRunForDate(dateLabel) : null)
+      : null;
+    const start = previousEdition?.windowStartMs;
     const { windowStartMs, windowEndMs } = computeDailyReportWindow({
       nowMs,
-      lastSuccessfulWindowEndMs: lastSuccess?.windowEndMs ?? null,
+      lastSuccessfulWindowEndMs: start != null && start > 0 && start < nowMs
+        ? start
+        : deps.dailyReportStore.getLastSuccessfulRun()?.windowEndMs ?? null,
     });
 
     const claim = { reportDate: dateLabel, windowStartMs, windowEndMs };
@@ -370,7 +385,20 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
 
     try {
       const facts = await deps.collectFacts({ windowStartMs, windowEndMs, twinId: twin.id });
-      if (!facts.hasAnyActivity && input.force !== true) {
+      const center = deps.deliveryMode === 'center';
+      const strings = resolveDailyReportStrings(deps.getLocale());
+      const zh = strings.language === 'zh';
+      let work: ReturnType<typeof readBriefingWork> | undefined;
+      if (center && deps.readWork) {
+        try {
+          work = deps.readWork(windowStartMs,windowEndMs,zh);
+        } catch {
+          // Never announce an empty inbox on a partial or failed read.
+          log('Task snapshot unavailable. Keeping the standard briefing.');
+        }
+      }
+      const relevant = work && (work.count || work.completed.length || work.ongoing.length || work.background.length);
+      if (!facts.hasAnyActivity && !relevant && input.force !== true) {
         deps.dailyReportStore.markSkipped(run.id, nowMs);
         log(`${dateLabel}: window empty — recorded 'skipped', no session created.`);
         return { status: 'skipped', reason: 'no_activity' };
@@ -379,10 +407,10 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
       // Cerebellum triage for narration; must-includes bypass it entirely.
       const mustIncludeSessionIds = facts.pendingFollowUps.map((item) => item.sessionId);
       const mustInclude = new Set(mustIncludeSessionIds);
-      const candidates = facts.humanSessions.filter((session) => !mustInclude.has(session.sessionId));
+      const candidates = relevant ? [] : facts.humanSessions.filter((session) => !mustInclude.has(session.sessionId));
       let verdicts: ReadonlyMap<string, number> | null = null;
       try {
-        verdicts = await deps.triageCandidates({
+        if (!relevant) verdicts = await deps.triageCandidates({
           candidates: candidates.map((session) => ({
             sessionId: session.sessionId,
             sessionTitle: session.title,
@@ -407,22 +435,20 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
         humanSessions: facts.humanSessions.filter((session) => narrated.has(session.sessionId)),
       };
 
-      const strings = resolveDailyReportStrings(deps.getLocale());
+      const brain = deps.resolveBrain();
+      const twinBriefing = relevant && work
+        ? await composeTwinBriefing(work,facts,twin.name || 'Twin',zh,brain,deps.performChat)
+        : undefined;
+      // A manual refresh or retry may fail between writing the HTML and
+      // committing the delivery. Keep the last successful file intact.
       const generated = await generateDailyReport({
+        twinBriefing,
         facts: brainFacts,
         strings,
         dateLabel,
-        reportDir: deps.reportDir,
-        brain: deps.resolveBrain(),
+        reportDir: center ? path.join(deps.reportDir, dateLabel, `v${run.attemptCount}`) : deps.reportDir,
+        brain,
         performChat: deps.performChat,
-      });
-
-      const content = `${generated.briefingMarkdown}\n\n[${strings.viewFullReport}](<${generated.htmlFileUrl}>)`;
-      const sessionId = deliverReport({
-        run,
-        twin,
-        dateLabel,
-        content,
       });
 
       const stats = {
@@ -430,6 +456,9 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
         windowEndMs,
         trigger: input.trigger,
         usedFallback: generated.usedFallback,
+        ...(twinBriefing && work ? { taskBriefing: {
+          closed: work.completed.length, verified: work.completed.filter(r=>r.criteria).length, attention: work.count,
+        } } : {}),
         counts: {
           pendingFollowUps: facts.pendingFollowUps.length,
           ownerOrchestrations: facts.ownerOrchestrations.length,
@@ -444,14 +473,31 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
           newSessions: facts.newSessionCount,
         },
       };
-      deps.dailyReportStore.markCompleted(run.id, sessionId, JSON.stringify(stats), nowMs);
+      const factsJson = JSON.stringify(stats);
+      let result: DailyReportRunNowResult;
+      if (center) {
+        const completedAt = (deps.now?.() ?? new Date()).getTime();
+        if (!deps.dailyReportStore.completeCenterDelivery(run, generated.briefingMarkdown, factsJson, completedAt)) {
+          return { status: 'unavailable', reason: 'claim_lost' };
+        }
+        result = { status: 'completed', sessionId: null, reportDate: dateLabel, completedAt };
+      } else {
+        const sessionId = deliverToSession({
+          run,
+          twin,
+          dateLabel,
+          content: `${generated.briefingMarkdown}\n\n[${strings.viewFullReport}](<${generated.htmlFileUrl}>)`,
+        });
+        deps.dailyReportStore.markCompleted(run.id, sessionId, factsJson, nowMs);
+        result = { status: 'completed', sessionId };
+      }
       try {
-        deps.onResult?.({ status: 'completed', sessionId, runId: String(run.id), metabotId: twin.id });
+        deps.onResult?.({ ...result, runId: String(run.id), metabotId: twin.id });
       } catch (error) {
         log(`${dateLabel}: notification failed soft: ${error instanceof Error ? error.message : String(error)}`);
       }
-      log(`${dateLabel}: report delivered (session ${sessionId}, fallback=${generated.usedFallback}).`);
-      return { status: 'completed', sessionId };
+      log(`${dateLabel}: report delivered (${result.sessionId ? 'session ' + result.sessionId : 'Notification Center'}, fallback=${generated.usedFallback}).`);
+      return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       deps.dailyReportStore.markFailed(run.id, message, nowMs);
@@ -529,8 +575,8 @@ export const startDailyReportService = (deps: DailyReportServiceDeps): DailyRepo
      * for owners testing the report without waiting for the scheduled hour.
      * Same gates as scheduled fires EXCEPT force:true, which bypasses ONLY
      * the fresh-install deferral and the hasAnyActivity gates. May re-open a
-     * day that already has a run row — every manual run delivers a NEW
-     * report session. Never throws.
+     * day that already has a run row. Each successful run delivers a fresh
+     * briefing. Never throws.
      */
     runNow: async (opts?: { force?: boolean }): Promise<DailyReportRunNowResult> => {
       if (stopped) {

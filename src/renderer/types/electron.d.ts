@@ -1885,6 +1885,7 @@ interface IElectronAPI {
   dailyReport: {
     runNow: (opts?: { force?: boolean }) => Promise<
       | { status: 'completed'; sessionId: string }
+      | { status: 'completed'; sessionId: null; reportDate: string; completedAt: number }
       | { status: 'skipped'; reason: string }
       | { status: 'failed'; error: string }
       | { status: 'unavailable'; reason: string }
