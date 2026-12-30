@@ -63,3 +63,13 @@ test('activity snapshots use a pending chapter when available without requiring 
   assert.equal(await read({}), null);
   assert.equal(await read({ since: 120, pendingStudioChapterStart(id) { return id === 'studio' ? this.since : null; } }), 120);
 });
+
+test('desktop task evidence and process logs do not inherit remote task access', async () => {
+  const { lookupInvokeChannelWithSource } = await import('../dist-electron/main/gateway/allowlist.js');
+  for (const channel of ['longtermTask:deliveryHistory', 'longtermTask:eventPage', 'activityCenter:read']) {
+    const lookup = lookupInvokeChannelWithSource(channel);
+    assert.equal(lookup.matched, 'exact', channel);
+    assert.equal(lookup.entry.tier, 'N', channel);
+  }
+  assert.equal(lookupInvokeChannelWithSource('longtermTask:board').entry.tier, 'P1');
+});
