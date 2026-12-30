@@ -614,6 +614,7 @@ man_base_data_pebble/
 !tests/sqliteStoreFreshMigrations.test.mjs
 !tests/userIdentityStore.test.mjs
 !tests/userIdentityService.test.mjs
+!tests/watchOnlyUserIdentity.test.mjs
 !tests/ownerBindingService.test.mjs
 !tests/ownerBindingSyncSteps.test.mjs
 !tests/botWorkspace.test.mjs
