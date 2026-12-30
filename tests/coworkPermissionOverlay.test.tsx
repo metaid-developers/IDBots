@@ -6,10 +6,13 @@ import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import coworkReducer, {
   enqueuePendingPermission,
+  dequeuePendingPermission,
+  setStageInteractionPresented,
   setSessions,
   setCurrentSession,
 } from '../src/renderer/store/slices/coworkSlice';
-import CoworkPermissionOverlay from '../src/renderer/components/cowork/CoworkPermissionOverlay';
+import CoworkQuestionDialog from '../src/renderer/components/cowork/CoworkQuestionDialog';
+import CoworkPermissionOverlay, { buildAllowResult, PermissionOverlayContent } from '../src/renderer/components/cowork/CoworkPermissionOverlay';
 import { i18nService } from '../src/renderer/services/i18n';
 
 /**
@@ -379,4 +382,94 @@ test('generic A2A approval keeps jump, allow and deny actions in the corner away
   assert.ok(markup.includes(i18nService.t('coworkApprovalAllowOnce')));
   assert.ok(markup.includes(i18nService.t('coworkDeny')));
   assert.ok(markup.includes('border-red-300'));
+});
+
+test('background questions have no implicit answer even in hidden, queued and A2A sessions', () => {
+  const ask = permission({
+    toolName: 'AskUserQuestion',
+    toolInput: { questions: [
+      { question: 'Which color?', options: ['Red', 'Blue'] },
+      { question: 'Which sizes?', multiSelect: true, options: ['S', 'M'] },
+      { question: 'Anything else?' },
+    ] },
+  });
+  assert.equal(buildAllowResult(ask), null);
+  for (const markup of [
+    renderOverlay([ask], null),
+    renderOverlay([permission({ requestId: 'earlier' }), ask], ask.sessionId),
+    renderOverlay([ask], ask.sessionId, [sessionSummary({ sessionType: 'a2a' })]),
+  ]) {
+    assert.ok(markup.includes(i18nService.t('coworkQuestionViewAndAnswer')));
+    assert.ok(markup.includes(i18nService.t('coworkDeny')));
+    assert.ok(!markup.includes(i18nService.t('coworkApprovalAllowOnce')));
+    assert.match(markup, /aria-haspopup="dialog"/);
+  }
+  const wizard = renderToStaticMarkup(<CoworkQuestionDialog permission={ask} sessionTitle={null} onClose={() => {}} />);
+  assert.match(wizard, /Which color\?/);
+  assert.match(wizard, /1 \/ 3/);
+  assert.equal(wizard.match(/aria-checked="false"/g)?.length, 2);
+  assert.doesNotMatch(wizard, /aria-checked="true"/);
+  assert.match(wizard, /<button[^>]*disabled=""[^>]*>[^<]+<\/button><\/div><\/section>/);
+});
+
+test('an open question stays mounted when the composer or stage takes its card', () => {
+  const store = configureStore({ reducer: { cowork: coworkReducer } });
+  const ask = permission({
+    toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which date?' }] },
+  });
+  const render = (stage = false) => renderToStaticMarkup(
+    <Provider store={store as never}>
+      <PermissionOverlayContent
+        inlineSessionId={stage ? null : ask.sessionId}
+        stageSessionId={stage ? ask.sessionId : null}
+        answerId={ask.requestId}
+        setAnswerId={() => {}}
+      />
+    </Provider>,
+  );
+  store.dispatch(enqueuePendingPermission(permission({ requestId: 'earlier' }) as never));
+  store.dispatch(enqueuePendingPermission(ask as never));
+  const dialog = render().match(/<dialog[\s\S]*?<\/dialog>/)?.[0];
+  assert.ok(dialog?.includes('Which date?'));
+  store.dispatch(dequeuePendingPermission({ requestId: 'earlier' }));
+  for (const stage of [false, true]) {
+    if (stage) store.dispatch(setStageInteractionPresented({ requestId: ask.requestId, presented: true }));
+    const markup = render(stage);
+    assert.ok(markup.includes(dialog), 'dialog survives an empty corner');
+    assert.doesNotMatch(markup, /data-cowork-permission-card=/);
+  }
+  store.dispatch(dequeuePendingPermission({ requestId: ask.requestId }));
+  assert.equal(render(), '', 'resolution closes the dialog');
+});
+
+test('free text and malformed asks cannot be approved by opening their dialog', () => {
+  for (const questions of [[{ question: 'Enter a name' }], []]) {
+    const ask = permission({ toolName: 'AskUserQuestion', toolInput: { questions } });
+    assert.equal(buildAllowResult(ask), null);
+    const dialog = renderToStaticMarkup(<CoworkQuestionDialog permission={ask} sessionTitle="Work" onClose={() => {}} />);
+    assert.ok(!dialog.includes(i18nService.t('coworkApprovalAllowOnce')));
+    if (questions.length) {
+      assert.ok(dialog.includes(i18nService.t('coworkQuestionWizardOtherPlaceholder')));
+      assert.match(dialog, /<button[^>]*disabled=""[^>]*>[^<]+<\/button><\/div><\/section>/);
+    } else {
+      assert.ok(dialog.includes(i18nService.t('coworkApprovalUnavailableBody')));
+      assert.ok(dialog.includes(i18nService.t('coworkDeny')));
+    }
+  }
+});
+
+test('approval buttons require a recognized host confirmation and never use option order', () => {
+  const make = (context: Record<string, unknown>, options: string[]) => permission({
+    toolName: 'AskUserQuestion', toolInput: { context, questions: [{ question: 'Confirm?', options }] },
+  });
+  const options = ['Deny this operation', 'Allow this operation'];
+  const context = { requestedToolName: 'upload_file', requestedToolInput: {} };
+  assert.equal(buildAllowResult(make({}, options)), null);
+  assert.equal(buildAllowResult(make(context, ['A', 'B'])), null);
+  const gate = make(context, options);
+  assert.deepEqual(buildAllowResult(gate), {
+    behavior: 'allow', updatedInput: { ...gate.toolInput, answers: { 'Confirm?': 'Allow this operation' } },
+  });
+  assert.equal(buildAllowResult(friendInvitePermission())?.behavior, 'allow');
+  assert.equal(buildAllowResult(genericA2AApproval())?.behavior, 'allow');
 });

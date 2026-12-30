@@ -21,6 +21,7 @@ const A2AApprovalBar: React.FC<{ permission: CoworkPermissionRequest }> = ({ per
   const [responding, setResponding] = useState(false);
   if (!approval) return null;
 
+  const allowResult = buildAllowResult(permission);
   const action = approval.friendAction;
   const question = firstQuestion(permission);
   const questionText = typeof question?.question === 'string' ? question.question : '';
@@ -67,8 +68,8 @@ const A2AApprovalBar: React.FC<{ permission: CoworkPermissionRequest }> = ({ per
         </button>
         <button
           type="button"
-          disabled={responding}
-          onClick={() => respond(buildAllowResult(permission))}
+          disabled={responding || !allowResult}
+          onClick={() => { if (allowResult) respond(allowResult); }}
           className="border border-[var(--btn-primary-edge)] bg-claude-accent text-claude-accentInk hover:brightness-[0.96] active:brightness-[0.9] transition-[filter] rounded-lg px-4 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
         >
           {responding ? i18nService.t('processing') : i18nService.t('coworkApprove')}
