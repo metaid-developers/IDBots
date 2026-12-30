@@ -430,7 +430,31 @@ test('deltas for a message the renderer never saw are recovered, not applied bli
   assert.equal(stream.resyncRequests.length, 1, 'the stranded delta does not spin on resync');
 });
 
-test('both main-process send sites go through the encoder, keeping the IPC cap', () => {
+test('a guided A2A restart replaces the live baseline and keeps the full restart marker in both views', async (t) => {
+  const stream = await startStream(t);
+  stream.deliver('interrupted draft');
+  await stream.flushRenderer();
+  const metadata = { a2aConversationRestarted: true, direction: 'outgoing', suppressRunningStatus: true };
+  const replacement = 'fresh answer after restarting the conversation';
+  const update = stream.deliver(replacement, metadata);
+  await stream.flushRenderer();
+  assert.equal(update.content, replacement);
+  assert.equal(update.delta, undefined);
+  assert.equal(stream.encoder.liveContent('s1', 'm1'), replacement);
+  for (const row of [stream.message(), stream.panelMessage()]) {
+    assert.equal(row.content, replacement);
+    assert.equal(row.metadata.a2aConversationRestarted, true);
+  }
+
+  const long = replacement.repeat(4000);
+  stream.deliver(long, metadata);
+  await stream.flushRenderer();
+  assert.equal(stream.encoder.liveContent('s1', 'm1'), truncateIpcString(long));
+  assert.equal(stream.message().content, truncateIpcString(long));
+  assert.equal(stream.panelMessage().content, truncateIpcString(long));
+});
+
+test('all main-process send sites go through the encoder, keeping the IPC cap', () => {
   const mainSource = fs.readFileSync(path.join(projectRoot, 'src/main/main.ts'), 'utf8');
   const sliceFrom = (marker, length) => {
     const index = mainSource.indexOf(marker);
@@ -451,6 +475,10 @@ test('both main-process send sites go through the encoder, keeping the IPC cap',
 
   const emitHelper = sliceFrom('const emitCoworkStreamMessageUpdate = (', 260);
   assert.match(emitHelper, /sendCoworkStreamMessageUpdate\(sessionId, messageId, update\)/);
+
+  const restart = sliceFrom("if (existingAssistantMessage?.type === 'assistant')", 760);
+  assert.match(restart, /emitCoworkStreamMessageUpdate\(sessionId, existingAssistantMessage\.id, \{\s*content: replyText,\s*metadata: mergedMetadata,/);
+  assert.match(restart, /emitCoworkStreamMessage\(sessionId, message\)/, 'a new reply is still sent as a new message');
 
   // Every other send of that channel must have been migrated too.
   const rawSends = mainSource.match(/broadcastToRenderers\('cowork:stream:messageUpdate'/g) ?? [];

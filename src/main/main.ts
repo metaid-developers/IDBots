@@ -14158,9 +14158,7 @@ const dispatchA2AGuidanceInMain = async (rawInput: {
         content: replyText,
         metadata: mergedMetadata,
       });
-      broadcastToRenderers('cowork:stream:messageUpdate', {
-        sessionId,
-        messageId: existingAssistantMessage.id,
+      emitCoworkStreamMessageUpdate(sessionId, existingAssistantMessage.id, {
         content: replyText,
         metadata: mergedMetadata,
       });
