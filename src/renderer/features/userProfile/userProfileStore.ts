@@ -23,6 +23,7 @@
 /** The subset of the main-process PublicUserIdentity the page renders. */
 export interface UserProfileIdentity {
   id: number;
+  signer_mode?: 'local-mnemonic' | 'watch-only';
   name: string;
   avatar: string | null;
   avatar_fallback?: string | null;
@@ -66,6 +67,7 @@ export const subscribeUserProfileIdentity = (listener: () => void): (() => void)
 
 const pickIdentity = (identity: Record<string, unknown>): UserProfileIdentity => ({
   id: typeof identity.id === 'number' ? identity.id : 0,
+  signer_mode: identity.signer_mode === 'watch-only' ? 'watch-only' : 'local-mnemonic',
   name: typeof identity.name === 'string' ? identity.name : '',
   avatar: typeof identity.avatar === 'string' ? identity.avatar : null,
   avatar_fallback: typeof identity.avatar_fallback === 'string' ? identity.avatar_fallback : null,

@@ -35,6 +35,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
 import { dispatchMetabotsChanged } from '../../services/metabotEvents';
+import { getUserProfileIdentity, subscribeUserProfileIdentity } from '../../features/userProfile/userProfileStore';
 import MetaletSignPrompt from '../user/MetaletSignPrompt';
 import { configService } from '../../services/config';
 import {
@@ -268,6 +269,7 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
 }) => {
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [externalOwner, setExternalOwner] = useState('');
+  const { identity } = React.useSyncExternalStore(subscribeUserProfileIdentity, getUserProfileIdentity, getUserProfileIdentity);
   const [values, setValues] = useState<MetaBotEditValues>(() => buildInitialValues(initialValues));
   const [baseline, setBaseline] = useState<MetaBotEditValues>(() => buildInitialValues(initialValues));
   const [activeTab, setActiveTab] = useState<MetaBotEditTabKey>('basic');
@@ -926,7 +928,7 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
                   onClick={() => { void handleGetOwnerMetaId(); }}
                   className={METABOT_BTN_FLAT_CLASS}
                 >
-                  {i18nService.t('metabotGetOwnerMetaId')}
+                  {i18nService.t(identity?.signer_mode === 'watch-only' ? 'metaletBindOwner' : 'metabotGetOwnerMetaId')}
                 </button>
                 {ownerMetaIdTrimmed && (
                   <button
