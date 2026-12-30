@@ -162,21 +162,30 @@ export type TaskWorkerSubmissionOutcome =
   | 'waiting_external'
   | 'failed';
 
+export interface TwinCheckEvidence {
+  tool: string;
+  resultId: string;
+  checkedAt: number;
+  observation: string;
+  passed: boolean;
+  matched: boolean;
+  toolError: boolean;
+}
+
 export interface TwinVerification {
   sessionId: string;
   metabotId: number;
+  /** If present, the final check covers the initiating Studio message. */
+  requestMessageId?: string;
   reviewedAt: string;
   invalidatedAt?: string;
+  /** Optional in persisted JSON. Older failures did not distinguish the cause. */
+  failure?: 'correct_evidence' | 'rework';
   passed: boolean;
-  checks: Array<{
+  checks: Array<TwinCheckEvidence & {
     criterion: string;
-    tool: string;
-    resultId: string;
-    checkedAt: number;
-    observation: string;
-    passed: boolean;
-    matched: boolean;
-    toolError: boolean;
+    /** Multiple first-hand observations still count as one criterion. */
+    evidence?: TwinCheckEvidence[];
   }>;
 }
 

@@ -2275,7 +2275,7 @@ export class LongTermTaskStore {
     this.db.run('UPDATE long_term_subtasks SET submission_json = ?, updated_at = ? WHERE id = ?',
       [JSON.stringify(submission), nowIso(), sub.id]);
     this.addEvent(sub.taskId, sub.id, 'note', 'twin',
-      `Twin review ${token}: ${report.passed ? 'passed' : 'rework'} · ${report.checks.map(c => c.resultId).join(', ')}`);
+      `Twin review ${token}: ${report.passed ? 'passed' : report.failure ?? 'not_verified'} · ${[...new Set(report.checks.flatMap(c => c.evidence ?? [c]).map(e => e.resultId))].join(', ')}`);
     this.touch(sub.taskId);
     this.saveDb();
     this.emitTaskChanged(sub.taskId, sub.id, 'subtask', 'twin_verification');
