@@ -17,7 +17,7 @@ import DailyReportSection from '../metabots/DailyReportSection';
 import type { ActivityLog, ActivityProcess, CenterMode } from '../../types/activityCenter';
 import { i18nService } from '../../services/i18n';
 import { reportPreviewUri } from './reportPreview';
-import { latestDeliveryFirst, localDeliveryFor, primaryReportFor, stepReviewTarget, taskDecisionHint, buildRows, quoteForStudio, type ActivityRow } from './model';
+import { latestDeliveryFirst, localDeliveryFor, primaryReportFor, stepReviewTarget, taskDecisionHint, buildRows, briefingKey, quoteForStudio, type ActivityRow } from './model';
 import type { useActivity } from './useActivity';
 import { findTaskTarget } from './TaskNavigation';
 import { groupTasks, goalScopes, hasTask, taskAliases, taskPhase, taskScope, taskTier, type TaskManager, type TaskScope, type TaskPage } from './taskLens';
@@ -627,7 +627,7 @@ export function ActivityCenter({ activity, onQuote, onPreview, onNewTask }: Prop
         <DailyReportSection key={twin} metabotId={twin} onDelivered={delivery => {
           setSettings(false);
           showBriefings();
-          setDelivered(delivery.sessionId);
+          setDelivered('reportDate' in delivery ? briefingKey(delivery.reportDate, delivery.completedAt) : delivery.sessionId);
           void refresh();
         }}/>}
     </div>}
