@@ -26,6 +26,9 @@
  */
 
 import type { DreamPracticeProposal } from './dreamPrompt';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { practiceTaskScope, type PracticeTaskScope } from './practiceTaskEvidence';
 
 /** Hard cap on evaluated tool calls per practice run (the 60-iteration proxy). */
 export const PRACTICE_MAX_TOOL_CALLS_PER_RUN = 60;
@@ -211,6 +214,8 @@ export const PRACTICE_INTERACT_LOCAL_INLINE_TOOLS: ReadonlySet<string> = new Set
 ]);
 
 export interface PracticeSessionState {
+  /** Present only for an unattended read-only exercise, never an exam or an owner-approved local interaction. */
+  readOnlyProposal?: PracticeTaskScope;
   riskClass: DreamPracticeProposal['riskClass'];
   /** Hard ceiling of side-effecting tool calls for this run (0 for read_only). */
   sideEffectBudget: number;
@@ -226,9 +231,11 @@ export interface PracticeSessionState {
  */
 export function createPracticeSessionState(
   riskClass: DreamPracticeProposal['riskClass'],
+  proposal?: { metabotId: number; prompt: string },
 ): PracticeSessionState {
   return {
     riskClass,
+    ...(riskClass === 'read_only' && proposal && { readOnlyProposal: practiceTaskScope(proposal) }),
     sideEffectBudget: riskClass === 'interact_local' ? PRACTICE_INTERACT_LOCAL_SIDE_EFFECT_BUDGET : 0,
     sideEffectsUsed: 0,
     toolCallsUsed: 0,
@@ -238,6 +245,39 @@ export function createPracticeSessionState(
 export type PracticeToolVerdict =
   | { allow: true; countedSideEffect: boolean }
   | { allow: false; reason: string };
+
+const fileReads = new Set(['read', 'read_image', 'view', 'ls', 'list', 'glob', 'grep',
+  'describe_image', 'describe_video', 'describe_audio', 'media_info']);
+
+function contains(base: string, target: string): boolean {
+  const relative = path.relative(base, target);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+
+// Session spills contain copies of entire tool results. A transcript check
+// alone would still allow a practice run to grep its way through those copies.
+export function practiceFileReadAllowed(
+  tool: string, input: Record<string, unknown>, cwd: string, workspace: string, userData?: string | null,
+): boolean {
+  if (!fileReads.has(tool)) return true;
+  if (!cwd || !workspace) return false;
+  const paths = [input.file_path, input.filePath, input.path, input.directory, input.dir, input.uri,
+    input.image_path, input.video_path, input.audio].filter(value => value !== undefined);
+  if (!paths.length) paths.push('.');
+  try {
+    const root = realpathSync.native(workspace);
+    const sessions = userData && path.join(realpathSync.native(userData), 'dsh-sessions');
+    return paths.every(raw => {
+      if (typeof raw !== 'string' || !raw.trim() || raw.startsWith('~')) return false;
+      if (tool === 'describe_audio' && /^(https?:|data:)/i.test(raw)) return true;
+      const target = realpathSync.native(path.resolve(cwd, raw));
+      if (!contains(root, target) || /(?:^|[\\/])dsh-sessions(?:[\\/]|$)/i.test(target)) return false;
+      return !sessions || (!contains(sessions, target) && !contains(target, sessions));
+    });
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The practice run's single tool-call choke point. `kernelReadOnly` is the

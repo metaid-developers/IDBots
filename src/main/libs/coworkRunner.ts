@@ -281,6 +281,7 @@ import {
 import { resolveMemoryScopes } from '../memory/memoryScopeResolver';
 import {
   CoworkCrossSessionService,
+  normalizeIdbotsSessionId,
   type CoworkCrossSessionInsertResult,
 } from '../services/coworkCrossSession';
 import {
@@ -395,6 +396,7 @@ import { SURF_DEEP_READ_GUIDANCE } from './surfPrompt';
 import {
   PRACTICE_INTERACT_LOCAL_INLINE_TOOLS,
   PRACTICE_READ_ONLY_INLINE_TOOLS,
+  practiceFileReadAllowed,
   evaluatePracticeToolCall,
   type PracticeSessionState,
 } from './practiceInteractionGuard';
@@ -5294,6 +5296,8 @@ export class CoworkRunner extends EventEmitter {
       return this.formatChatSearchOutput([]);
     }
     const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(sessionId);
+    const practice = this.activeSessions.get(sessionId)?.practiceSession?.readOnlyProposal;
+    if (practice && (!metabotId || metabotId !== practice.metabotId)) return this.formatChatSearchOutput([]);
     const chats = this.store.conversationSearch({
       query: args.query,
       maxResults: args.max_results,
@@ -5341,6 +5345,8 @@ export class CoworkRunner extends EventEmitter {
       return this.formatChatSearchOutput([]);
     }
     const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(sessionId);
+    const practice = this.activeSessions.get(sessionId)?.practiceSession?.readOnlyProposal;
+    if (practice && (!metabotId || metabotId !== practice.metabotId)) return this.formatChatSearchOutput([]);
     const chats = this.store.recentChats({
       n: args.n,
       sortOrder: args.sort_order,
@@ -5430,9 +5436,24 @@ export class CoworkRunner extends EventEmitter {
     return JSON.stringify(result, null, 2);
   }
 
+  // Check metadata before readAll loads the transcript. Both the host-tool
+  // adapter and the inline tool handlers pass the actual calling session.
+  private practiceReadDenied(sourceSessionId?: string, target?: string): { success: false; text: string } | null {
+    const scope = sourceSessionId && this.activeSessions.get(sourceSessionId)?.practiceSession?.readOnlyProposal;
+    if (!scope) return null;
+    const parsed = normalizeIdbotsSessionId(target);
+    if (parsed.ok && Number.isSafeInteger(scope.metabotId) && scope.metabotId > 0
+        && this.store.getMetabotIdForSession(sourceSessionId) === scope.metabotId
+        && this.store.getMetabotIdForSession(parsed.sessionId) === scope.metabotId) return null;
+    return { success: false, text: JSON.stringify({ ok: false, code: 'PRACTICE_SESSION_SCOPE',
+      message: 'Read-only practice may recall only this Bot’s own sessions. Use the provided ledger evidence or report the gap.' }) };
+  }
+
   private runIdbotsSessionReadAllTool(args: {
     sessionId?: string;
   }, sourceSessionId?: string): { success: boolean; text: string } {
+    const denied = this.practiceReadDenied(sourceSessionId, args.sessionId);
+    if (denied) return denied;
     const result = this.getCrossSessionService().readAll({
       sessionId: String(args.sessionId ?? ''),
       sourceSessionId,
@@ -5446,6 +5467,8 @@ export class CoworkRunner extends EventEmitter {
   private runIdbotsSessionReadLatestTool(args: {
     sessionId?: string;
   }, sourceSessionId?: string): { success: boolean; text: string } {
+    const denied = this.practiceReadDenied(sourceSessionId, args.sessionId);
+    if (denied) return denied;
     const result = this.getCrossSessionService().readLatest({
       sessionId: String(args.sessionId ?? ''),
       sourceSessionId,
@@ -8507,6 +8530,27 @@ export class CoworkRunner extends EventEmitter {
       profile.includeMemoryPromptBlocks,
     );
     const activeForDecisions = this.activeSessions.get(sessionId);
+    const practice = activeForDecisions?.practiceSession?.readOnlyProposal;
+    if (practice && !trustSuppressed) {
+      let evidence = '';
+      try {
+        if (practice.taskIds.length && this.store.getMetabotIdForSession(sessionId) === practice.metabotId) {
+          evidence = this.longTermTaskTools?.store().getPracticeTaskEvidence(practice) ?? '';
+        }
+      } catch {
+        // Missing or older ledger tables cannot authorize a wider lookup.
+      }
+      sections.push({
+        key: 'practice-evidence',
+        text: [
+          'Unattended read-only practice. For local checks, use your own sessions and workspace evidence only. Do not search session caches or other Bots’ conversations. If proof is unavailable, mark that part unverified.',
+          ...(evidence ? [
+            'Host ledger snapshot for up to six matching attempts or assignments. Cite these structured facts directly. The current submitter, your dispatch receipt and step acceptance are separate. A note count does not establish authorship. Missing evidence is inconclusive. File contents and hashes require independent verification.',
+            evidence,
+          ] : []),
+        ].join('\n'),
+      });
+    }
     const includeBundledEffort = Boolean(activeForDecisions?.needsBundledEffort);
     const isSyntheticSystemTurn =
       prompt.includes('<studio_proactive_briefing>')
@@ -14376,7 +14420,11 @@ export class CoworkRunner extends EventEmitter {
         !this.isRemoteServicesEnabled(activeSession)
       );
       volatileContextPromise.catch(() => undefined);
-      const promptImagesPromise = this.collectDshPromptImages(prompt, cwd, modelLimits?.supportsVision === true);
+      // A dream proposal is generated text. Its attachment markers are not
+      // owner-supplied images and must pass the same workspace gate as reads.
+      const promptImagesPromise = activeSession.practiceSession?.readOnlyProposal
+        ? Promise.resolve<DshHostToolImagePayload[]>([])
+        : this.collectDshPromptImages(prompt, cwd, modelLimits?.supportsVision === true);
       promptImagesPromise.catch(() => undefined);
       await this.syncDshSkillSessionEnv(dshSessionId, sessionId, cwd);
       const conversationProfile = this.resolveConversationProfile(sessionId)
@@ -16846,6 +16894,11 @@ export class CoworkRunner extends EventEmitter {
           sessionTypeForGuard = this.getSessionMeta(sessionId)?.sessionType ?? 'standard';
         } catch {
           sessionTypeForGuard = 'standard';
+        }
+        if (activeSession?.practiceSession?.readOnlyProposal && !practiceFileReadAllowed(
+          normalized, toolInput, sessionMetaForStudio?.cwd, activeSession.workspaceRoot, userDataPath,
+        )) {
+          return { decision: 'deny', reason: 'Practice requires a confirmed workspace file or folder outside session storage.' };
         }
         const sensitiveCheck = evaluateDshSensitiveAccess({
           toolName,

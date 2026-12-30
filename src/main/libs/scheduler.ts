@@ -1260,7 +1260,7 @@ export class Scheduler {
           ? {
               memoryReadOnly: true,
               autoApprove: true,
-              practiceSession: createPracticeSessionState(practiceProposal.riskClass),
+              practiceSession: createPracticeSessionState(practiceProposal.riskClass, practiceProposal),
             }
           : resolveMemoryAccessRunnerOptions(task.memoryAccess)),
         confirmationMode: 'text',
