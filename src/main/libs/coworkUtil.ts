@@ -1347,7 +1347,17 @@ export async function generateSessionTitle(userIntent: string | null): Promise<s
         attemptTimeoutKind: 'idle',
       }
     );
-    return sanitizeGeneratedSessionTitle(result.content ?? '', fallback);
+    // Only the final attempt describes this title. A fallback model can
+    // succeed even if the primary spent its entire budget on reasoning.
+    const metadata = result.responseMetadata;
+    if (isReasoningPromotedReply(metadata) || metadata?.stopReason === 'length' || metadata?.stopReason === 'max_tokens') {
+      return fallback;
+    }
+    const title = sanitizeGeneratedSessionTitle(result.content ?? '', fallback);
+    // A bare number unrelated to the request makes the conversation
+    // unrecognizable. Keep short titles and numbers supplied by the user.
+    if (/^\d+$/.test(title) && !userIntent.includes(title)) return fallback;
+    return title;
   } catch (error) {
     if (isSqliteWasmBoundsError(error)) {
       throw error;
