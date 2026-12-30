@@ -21,6 +21,8 @@
  * reply after flushing stream overlays.
  */
 
+import { parseOrderbookQuoteCardFence, formatOrderbookQuoteCardFence } from '../../renderer/components/chat/orderbookCardSyntax';
+
 export type NftCardBackstopTag =
   | 'nft-card'
   | 'nft-collection-card'
@@ -43,6 +45,7 @@ export type NftCardBackstopTag =
   | 'ft-action-card'
   | 'orderbook-pairs-card'
   | 'orderbook-depth-card'
+  | 'orderbook-quote-card'
   | 'orderbook-my-orders-card'
   | 'orderbook-receipt-card'
   | 'nft-market-collections-card'
@@ -110,6 +113,7 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
   'asset_bridge_status',
   'orderbook_pairs',
   'orderbook_depth',
+  'orderbook_quote',
   'orderbook_my_orders',
   'orderbook_place',
   'orderbook_take',
@@ -131,10 +135,10 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
 ]);
 
 const NFT_CARD_FENCE_RE =
-  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
+  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-quote-card|orderbookquotecard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
 
 const FAST_BACKSTOP_HINT_RE =
-  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card|orderbook-(?:pairs|depth|my-orders|receipt)-card|orderbook(?:pairs|depth|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)/i;
+  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card|orderbook-(?:pairs|depth|quote|my-orders|receipt)-card|orderbook(?:pairs|depth|quote|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)/i;
 
 const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   tokencard: 'token-card',
@@ -150,6 +154,7 @@ const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   nftnegotiatecard: 'nft-negotiate-card',
   orderbookpairscard: 'orderbook-pairs-card',
   orderbookdepthcard: 'orderbook-depth-card',
+  orderbookquotecard: 'orderbook-quote-card',
   orderbookmyorderscard: 'orderbook-my-orders-card',
   orderbookreceiptcard: 'orderbook-receipt-card',
   nftmarketcollectionscard: 'nft-market-collections-card',
@@ -429,6 +434,15 @@ export function parseNftCardFencesFromMarkdown(markdown: string): CapturedNftCar
     const tag: NftCardBackstopTag = COMPACT_TAG_ALIASES[rawTag] ?? (rawTag as NftCardBackstopTag);
     const rawBody = (match[2] ?? '').trim();
     if (!rawBody) continue;
+    if (tag === 'orderbook-quote-card') {
+      // A different snapshot or a rewritten amount must not suppress the host quote.
+      const quote = parseOrderbookQuoteCardFence(rawBody);
+      if (quote) {
+        const fence = formatOrderbookQuoteCardFence(quote);
+        results.push({ key: `orderbook:quote:${JSON.stringify(quote)}`, tag, fence });
+      }
+      continue;
+    }
     try {
       const parsed = JSON.parse(rawBody) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;

@@ -65,6 +65,37 @@ test('detectStudioFinancialIntent matches financial wording without firing on or
   }
 });
 
+test('Studio recognizes quantified MC orders on the first turn without expanding mobile or matching other MC terms', () => {
+  const { buildOwnerTurnInputPrompt } = require('../dist-electron/main/libs/coworkPromptStrategy.js');
+  for (const prompt of [
+    '买 1 MC',
+    '帮我买一个MC',
+    '买1MC',
+    '帮我买 1 个 MC 吧',
+    '买一枚 MC。',
+    '帮我买 0.5 枚 mc 试试',
+    '买 1 MC，完成后告诉我',
+    '卖两枚 MC',
+  ]) {
+    assert.equal(toolRegistry.detectStudioFinancialIntent(prompt), true, prompt);
+    assert.equal(toolRegistry.detectStudioFinancialIntent(buildOwnerTurnInputPrompt(prompt)), true, prompt);
+    assert.equal(toolRegistry.detectMobileToolExpansions(prompt).includes('financial'), false, prompt);
+  }
+  for (const prompt of [
+    '帮我买一个麦克风',
+    '帮我买一杯 McCafe',
+    '买一个MC账号',
+    '买 1 MC 服务器',
+    '买1个MC联名款',
+    '买 1 MCD',
+    'MC 里怎么买一个方块？',
+    '帮我解释一下 MC 模拟',
+    '买一台 Mac',
+  ]) {
+    assert.equal(toolRegistry.detectStudioFinancialIntent(prompt), false, prompt);
+  }
+});
+
 test('Studio financial expansion rides the sticky 6-turn lifecycle and is wired in the runner', () => {
   let state = lifecycle.advanceMobileToolExpansionActivity(null, ['financial']);
   assert.ok(lifecycle.resolveActiveMobileToolExpansions(state).includes('financial'), 'active on the intent turn');

@@ -7,17 +7,19 @@
  * cancel open order, refund stranded escrow fillers via OP_REFUND).
  *
  * Every visual tool appends a validated protocol card fence (`orderbook-pairs-card`,
- * `orderbook-depth-card`, `orderbook-my-orders-card`, `orderbook-receipt-card`)
+ * `orderbook-depth-card`, `orderbook-quote-card`, `orderbook-my-orders-card`, `orderbook-receipt-card`)
  * captured by `nftCardTurnBackstop` so rich cards always reach chat cleanly.
  */
 
 import { z } from 'zod';
+import { isChainWriteAllowed } from './runtimeDataPaths';
 import {
   applyRawPriceSlippage,
   formatHumanPriceFromRaw,
   formatRawAmount,
   getPairDisplayLabel,
   humanPriceToContractFraction,
+  isTokenPairKey,
   parseAmountToRaw,
   SPACE_DECIMALS,
   type OrderbookPairSummary,
@@ -32,7 +34,9 @@ import {
   formatOrderbookDepthCardFence,
   formatOrderbookMyOrdersCardFence,
   formatOrderbookPairsCardFence,
+  formatOrderbookQuoteCardFence,
   formatOrderbookReceiptCardFence,
+  normalizeOrderbookQuote,
   type OrderbookDepthCardData,
   type OrderbookMyOrdersCardData,
   type OrderbookPairsCardData,
@@ -56,6 +60,7 @@ export interface OrderbookAssetActionConfirmationInfo {
 }
 
 export interface MvcOrderbookToolsControl {
+  resolveBotIdentity?(metabotId: number): { botName: string; mvcAddress: string };
   listPairs(): Promise<{ pairs: OrderbookPairSummary[]; lastSeq: number; fetchedAt: number }>;
   getPairDetail(input: {
     pair: string;
@@ -113,6 +118,65 @@ function textResult(text: string, isError = false) {
   return { content: [{ type: 'text' as const, text }], ...(isError ? { isError: true } : {}) };
 }
 
+function readOnlyResult() {
+  return textResult('This instance is read-only. No orderbook transaction was submitted. Use orderbook_quote for a dry-run quote.', true);
+}
+
+// Search also accepts reversed pairs. Directional actions must never silently
+// treat a requested buy of the quote asset as a buy of the base asset.
+function checkPairDirection(input: string, pair: OrderbookPairSummary): void {
+  const text = String(input).trim().toLowerCase();
+  if (text === pair.pairKey.toLowerCase()) return;
+  const normalize = (symbol: string) => symbol.toLowerCase().replace(/^\$+/, '').replace(/^wbtc$/, 'mbtc');
+  const parts = text.split(/[/_\s-]+/).map(normalize).filter(Boolean);
+  const base = normalize(pair.symbol || 'BASE');
+  const quote = normalize(pair.quoteSymbol || 'SPACE');
+  if (parts.length === 2 && parts[0] === base && parts[1] === quote) return;
+  if (parts.length === 1 && (parts[0] === base || (!pair.isSpaceBase && parts[0] === pair.tokenID?.toLowerCase()))) return;
+  throw new Error(`Check the pair direction. Use ${getPairDisplayLabel(pair)} with amount in ${pair.symbol} and confirm the side again.`);
+}
+
+function exactRequestRaw(amount: string | number, decimals: number): bigint {
+  const text = String(amount).trim();
+  const raw = parseAmountToRaw(text, decimals);
+  if (raw <= 0n || (text.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(text))
+    || /[1-9]/.test(text.split('.')[1]?.slice(decimals) ?? '')) {
+    throw new Error('Invalid amount or unsupported token precision.');
+  }
+  return raw;
+}
+
+function fillableRaw(q: OrderbookQuoteResult, side: 'buy' | 'sell', request: bigint): bigint {
+  const plan = q.plan;
+  if (!plan || q.side !== side || (plan.side !== undefined && plan.side !== side)
+    || (plan.pairKey !== undefined && plan.pairKey !== q.pair.pairKey)
+    || (plan.requestedToken !== undefined && (!Number.isSafeInteger(plan.requestedToken) || BigInt(plan.requestedToken) !== request))
+    || !Number.isSafeInteger(plan.filledToken) || plan.filledToken <= 0 || BigInt(plan.filledToken) > request
+    || !Number.isSafeInteger(q.legsCount) || q.legsCount <= 0) {
+    throw new Error('No valid fillable quantity for this request. Obtain a fresh quote.');
+  }
+  return BigInt(plan.filledToken);
+}
+
+function estimateMinerFee(q: OrderbookQuoteResult): string {
+  const { networkSats, networkFeeSpace } = quotePresentation(q);
+  return networkSats !== undefined
+    ? `${networkFeeSpace} SPACE (${networkSats} sats)`
+    : '—';
+}
+
+async function approveFreshOrder(
+  confirm: (info: OrderbookAssetActionConfirmationInfo) => Promise<boolean>,
+  info: OrderbookAssetActionConfirmationInfo,
+): Promise<boolean> {
+  const deadline = Date.now() + 60_000;
+  const approved = await confirm(info);
+  if (approved && Date.now() >= deadline) {
+    throw new Error('Orderbook approval expired. No transaction was submitted. Request a fresh quote and approval.');
+  }
+  return approved;
+}
+
 function cardResult(text: string, fence: string, isError = false) {
   return {
     content: [
@@ -121,6 +185,43 @@ function cardResult(text: string, fence: string, isError = false) {
     ],
     ...(isError ? { isError: true } : {}),
   };
+}
+
+function quotePresentation(q: OrderbookQuoteResult) {
+  // Older service results format missing router fees as zero. Only an
+  // explicit non-negative raw fee (including zero) supports a debit estimate.
+  const { totalFeeSats, estimatedMinerFee } = q.plan;
+  const networkSats = Number.isSafeInteger(estimatedMinerFee) && estimatedMinerFee >= 0
+    ? estimatedMinerFee : undefined;
+  const networkFeeSpace = networkSats === undefined ? undefined : formatRawAmount(networkSats, SPACE_DECIMALS);
+  const feeDecimals = q.pair.isSpaceBase ? SPACE_DECIMALS : q.pair.quoteDecimals ?? SPACE_DECIMALS;
+  const feeQuote = Number.isSafeInteger(totalFeeSats) && totalFeeSats >= 0
+    ? formatRawAmount(totalFeeSats, feeDecimals, feeDecimals) : undefined;
+  const protocolFee = feeQuote !== undefined && q.feeSymbol ? `${feeQuote} ${q.feeSymbol}` : undefined;
+  const baseSymbol = q.pair.symbol;
+  const quoteSymbol = q.pair.quoteSymbol || 'SPACE';
+  // A token's ticker alone cannot identify the native SPACE asset.
+  const ambiguousSpace = quoteSymbol === 'SPACE' && (
+    q.pair.isSpaceBase || q.pair.isTokenPair || q.plan.isSpaceBase || q.plan.isTokenPair || isTokenPairKey(q.pair.pairKey)
+    || q.pair.quoteTokenCodeHash || q.pair.quoteTokenID || feeDecimals !== SPACE_DECIMALS
+    || !Number.isSafeInteger(q.plan.totalSats) || q.totalQuote !== formatRawAmount(q.plan.totalSats, SPACE_DECIMALS)
+  );
+  const card = feeQuote === undefined || ambiguousSpace ? null : normalizeOrderbookQuote({
+    pairLabel: q.pairLabel, baseSymbol, quoteSymbol, side: q.side,
+    requestedAmount: q.requestedAmount, filledBase: q.filledBase, unfilledBase: q.unfilledBase,
+    avgPrice: q.avgPriceHuman, totalQuote: q.totalQuote, feeQuote, feeSymbol: q.feeSymbol,
+    networkFeeSpace, limitPrice: q.limitPrice, legsCount: q.legsCount, fetchedAt: Date.now(),
+  });
+  return { card, protocolFee, networkSats, networkFeeSpace };
+}
+
+function paymentBotLabel(control: MvcOrderbookToolsControl, metabotId: number): string | undefined {
+  const identity = control.resolveBotIdentity?.(metabotId);
+  if (!identity) return undefined;
+  const clean = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
+  const name = Array.from(clean(identity.botName)).slice(0, 64).join('') || `MetaBot #${metabotId}`;
+  const address = clean(identity.mvcAddress);
+  return /^[A-Za-z0-9]{11,}$/.test(address) ? `${name} (${address.slice(0, 6)}…${address.slice(-4)})` : name;
 }
 
 function formatSignedChange(pctStr: string | undefined): {
@@ -152,7 +253,7 @@ function buildPairsCardData(
       pairLabel: getPairDisplayLabel(p),
       baseSymbol,
       quoteSymbol,
-      lastPrice: formatHumanPriceFromRaw(p.lastPrice || p.bestBid || p.bestAsk, baseDecimals, quoteDecimals),
+      lastPrice: formatHumanPriceFromRaw(p.lastPrice, baseDecimals, quoteDecimals),
       bestBid: formatHumanPriceFromRaw(p.bestBid, baseDecimals, quoteDecimals),
       bestAsk: formatHumanPriceFromRaw(p.bestAsk, baseDecimals, quoteDecimals),
       change24hPct: chg.text,
@@ -294,6 +395,7 @@ export function buildMvcOrderbookAgentTools(deps: {
   control: MvcOrderbookToolsControl;
   sessionId: string;
   resolveMetabotId: (sessionId: string) => number | undefined;
+  isStudioOwnerSession?: () => boolean;
   confirmAssetAction?: (info: OrderbookAssetActionConfirmationInfo) => Promise<boolean>;
 }): unknown[] {
   const { tool, control, sessionId, resolveMetabotId, confirmAssetAction } = deps;
@@ -364,7 +466,7 @@ export function buildMvcOrderbookAgentTools(deps: {
 
     tool(
       'orderbook_quote',
-      'Dry-run Smart Order Router quote for buying or selling on MVC Orderbook V3 DEX without signing or spending funds. Returns exact fillable base quantity, weighted average price, quote total, protocol fee, miner fee estimate, and matched UTXO leg count.',
+      'Dry-run Smart Order Router quote for buying or selling on MVC Orderbook V3 DEX without signing or spending funds. Returns exact fillable base quantity, weighted average price, quote total, protocol fee, miner fee estimate, and matched UTXO leg count. Preserve any emitted ```orderbook-quote-card block verbatim in your reply.',
       {
         pair: z.string().min(1).describe('Trading pair (e.g. "MC/SPACE", "SPACE/mBTC", "METAID/mBTC").'),
         side: z.enum(['buy', 'sell']).describe('Order direction in canonical pair orientation ("buy" buys base token with quote; "sell" sells base token for quote).'),
@@ -381,16 +483,19 @@ export function buildMvcOrderbookAgentTools(deps: {
             limitPrice: args.limit_price,
             maxLegs: args.max_legs,
           });
+          checkPairDirection(args.pair, q.pair);
           const baseSym = q.pair.symbol || 'BASE';
           const quoteSym = q.pair.quoteSymbol || 'SPACE';
+          const { card, protocolFee, networkSats } = quotePresentation(q);
           const lines = [
             `Smart Order Router Quote · ${q.pairLabel} (${q.side.toUpperCase()})`,
             `- Requested: ${q.requestedAmount} ${baseSym}${q.limitPrice ? ` (limit ${q.limitPrice} ${quoteSym})` : ''}`,
             `- Fillable: ${q.filledBase} ${baseSym} (unfilled: ${q.unfilledBase} ${baseSym}) across ${q.legsCount} UTXO leg(s)`,
             `- Avg Price: ${q.avgPriceHuman} ${quoteSym}/${baseSym}`,
-            `- Total Quote: ${q.totalQuote} ${quoteSym} · Protocol Fee: ${q.feeQuote} ${q.feeSymbol} · Est. Miner Fee: ${q.estimatedMinerFeeSats} sats`,
+            `- Total Quote: ${q.totalQuote} ${quoteSym} · Protocol Fee: ${protocolFee ?? 'unknown'} · Est. Miner Fee: ${networkSats === undefined ? 'unknown' : networkSats + ' sats'}`,
           ];
-          return textResult(lines.join('\n'));
+          const text = lines.join('\n');
+          return card ? cardResult(text, formatOrderbookQuoteCardFence(card)) : textResult(text);
         } catch (err) {
           return textResult(`orderbook_quote failed: ${err instanceof Error ? err.message : String(err)}`, true);
         }
@@ -451,6 +556,7 @@ export function buildMvcOrderbookAgentTools(deps: {
         auto_match: z.boolean().optional().describe('Whether to auto-match crossing liquidity at/better than limit price before resting the remainder (default true).'),
       },
       async (args) => {
+        if (!isChainWriteAllowed()) return readOnlyResult();
         const metabotId = resolveMetabotId(sessionId);
         if (metabotId == null) {
           return textResult('No active MetaBot wallet is bound to this session.', true);
@@ -460,34 +566,54 @@ export function buildMvcOrderbookAgentTools(deps: {
         }
         try {
           const detail = await control.getPairDetail({ pair: String(args.pair), depthLevels: 1, tradesLimit: 1 });
+          checkPairDirection(args.pair, detail.pair);
           const sideLabelEn = args.side === 'buy' ? 'BUY' : 'SELL';
           const sideLabelZh = args.side === 'buy' ? '买入' : '卖出';
           const priceStr = String(args.price).trim();
-          const amtStr = String(args.amount).trim();
-          const estTotal = Number(priceStr) * Number(amtStr);
-          const estTotalStr = Number.isFinite(estTotal) && estTotal > 0 ? estTotal.toPrecision(6).replace(/\.?0+$/, '') : '—';
-
-          let crossPreview = '';
+          const { baseDecimals, quoteDecimals, baseSymbol, quoteSymbol } = detail;
+          const amount = exactRequestRaw(args.amount, baseDecimals);
+          const amtStr = formatRawAmount(amount, baseDecimals, baseDecimals);
+          const price = humanPriceToContractFraction(priceStr, baseDecimals, quoteDecimals);
+          if (!price || (priceStr.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(priceStr))) {
+            return textResult('Invalid limit price.', true);
+          }
+          const den = BigInt(price.priceDen);
+          const principal = (amount * BigInt(price.priceNum) + den - 1n) / den;
+          const estTotalStr = formatRawAmount(principal, quoteDecimals, quoteDecimals);
+          let crossing: OrderbookQuoteResult | undefined;
           if (args.auto_match !== false) {
             try {
-              const q = await control.quoteTake({
+              crossing = await control.quoteTake({
                 pair: detail.pair.pairKey,
                 side: args.side,
                 amount: amtStr,
                 limitPrice: priceStr,
               });
-              if (q.legsCount > 0 && Number(q.filledBase) > 0) {
-                crossPreview = ` (will immediately match ~${q.filledBase} ${detail.baseSymbol} @ avg ${q.avgPriceHuman} ${detail.quoteSymbol} and rest the remainder)`;
-              }
-            } catch {
-              // No crossing orders at this price — pure resting limit order.
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              if (!/no available (buy|sell) liquidity|no fillable orders satisfy minfill\/dust/i.test(message)) throw err;
             }
           }
+          if (crossing && crossing.pair.pairKey !== detail.pair.pairKey) {
+            throw new Error('Limit preview returned a different trading pair.');
+          }
+          const matched = crossing && (crossing.legsCount !== 0 || crossing.plan?.filledToken !== 0)
+            ? fillableRaw(crossing, args.side, amount) : 0n;
+          const fill = formatRawAmount(matched, baseDecimals, baseDecimals);
+          const rest = formatRawAmount(amount - matched, baseDecimals, baseDecimals);
+          const networkFee = crossing && matched ? estimateMinerFee(crossing) : '—';
+          const protocolFee = crossing && matched ? `${crossing.feeQuote} ${crossing.feeSymbol}` : '0';
+          const previewZh = args.auto_match === false
+            ? '仅挂单，不主动撮合'
+            : `预计立即成交 ${fill} ${baseSymbol}，余量 ${rest} ${baseSymbol} 将尝试挂单。预估撮合协议费 ${protocolFee}，撮合网络费 ${networkFee}`;
+          const previewEn = args.auto_match === false
+            ? 'Resting order only, no automatic matching'
+            : `Estimated immediate fill ${fill} ${baseSymbol}, post remaining ${rest} ${baseSymbol} if possible. Estimated matching protocol fee ${protocolFee}, network fee ${networkFee}`;
 
-          const approved = await confirmAssetAction({
+          const approved = await approveFreshOrder(confirmAssetAction, {
             toolName: 'orderbook_place',
-            summaryZh: `确认在 MVC Orderbook DEX 提交限价${sideLabelZh}单：${amtStr} ${detail.baseSymbol} @ ${priceStr} ${detail.quoteSymbol}（交易对 ${detail.pairLabel}，预计总额 ≈ ${estTotalStr} ${detail.quoteSymbol}）？`,
-            summaryEn: `Confirm placing MVC Orderbook V3 limit ${sideLabelEn} order: ${amtStr} ${detail.baseSymbol} @ ${priceStr} ${detail.quoteSymbol} on ${detail.pairLabel} (est. total ≈ ${estTotalStr} ${detail.quoteSymbol})${crossPreview}?`,
+            summaryZh: `确认限价${sideLabelZh} ${amtStr} ${baseSymbol}（${detail.pairLabel}），单价 ${priceStr} ${quoteSymbol}，按限价计 ${estTotalStr} ${quoteSymbol}？${previewZh}。挂单将锁定资金，网络费另计。`,
+            summaryEn: `Confirm limit ${sideLabelEn} of ${amtStr} ${baseSymbol} on ${detail.pairLabel} at ${priceStr} ${quoteSymbol} (${estTotalStr} ${quoteSymbol} at limit)? ${previewEn}. Resting orders lock funds and incur a separate network fee.`,
             details: {
               pair: detail.pairLabel,
               side: args.side,
@@ -495,12 +621,16 @@ export function buildMvcOrderbookAgentTools(deps: {
               amount: `${amtStr} ${detail.baseSymbol}`,
               estimatedTotal: `${estTotalStr} ${detail.quoteSymbol}`,
               autoMatch: args.auto_match !== false,
+              estimatedFill: `${fill} ${baseSymbol}`,
+              estimatedResting: `${rest} ${baseSymbol}`,
+              ...(crossing && matched ? { protocolFee, estimatedMatchingNetworkFee: networkFee } : {}),
             },
           });
           if (!approved) {
             return textResult('Order placement was cancelled by the owner (no transaction signed or broadcast).');
           }
 
+          if (!isChainWriteAllowed()) return readOnlyResult();
           const receipt = await control.placeLimitOrder({
             metabotId,
             pair: detail.pair.pairKey,
@@ -511,7 +641,7 @@ export function buildMvcOrderbookAgentTools(deps: {
           });
           const card = buildReceiptCardData(receipt);
           const text = [
-            `Limit ${sideLabelEn} executed on ${receipt.pairLabel} · txids=${receipt.txids.join(', ') || '(none)'}`,
+            `Limit ${sideLabelEn} on ${receipt.pairLabel} · matched ${receipt.matchedAmount ?? '—'} ${receipt.baseSymbol}, resting ${receipt.restingAmount ?? 'unconfirmed'} ${receipt.baseSymbol} · txids=${receipt.txids.join(', ') || '(none)'}`,
             receipt.note || '',
             'Include the ```orderbook-receipt-card block verbatim in your reply.',
           ].filter(Boolean).join('\n');
@@ -524,7 +654,7 @@ export function buildMvcOrderbookAgentTools(deps: {
 
     tool(
       'orderbook_take',
-      'Execute a non-custodial market buy/sell (or price-capped taker sweep) on MVC Orderbook V3 DEX via the Smart Order Router with 25s soft-lock protection. Quotes live depth first and requires owner confirmation. Emits an ```orderbook-receipt-card block.',
+      'Execute a non-custodial market buy/sell (or price-capped taker sweep) on MVC Orderbook V3 DEX via the Smart Order Router with 25s soft-lock protection. Quotes live depth first and requires owner confirmation. Approval timeout means this call submitted nothing. A submit error follows approval and does not confirm settlement. Report only this attempt, never infer earlier approval history or repeat a submission. Emits an ```orderbook-receipt-card block.',
       {
         pair: z.string().min(1).describe('Trading pair (e.g. "SPACE/mBTC", "METAID/mBTC", "MC/SPACE").'),
         side: z.enum(['buy', 'sell']).describe('"buy" sweeps lowest asks; "sell" sweeps highest bids.'),
@@ -533,6 +663,7 @@ export function buildMvcOrderbookAgentTools(deps: {
         max_legs: z.number().int().min(1).max(20).optional().describe('Optional max counterparty UTXO legs per batch.'),
       },
       async (args) => {
+        if (!isChainWriteAllowed()) return readOnlyResult();
         const metabotId = resolveMetabotId(sessionId);
         if (metabotId == null) {
           return textResult('No active MetaBot wallet is bound to this session.', true);
@@ -540,6 +671,7 @@ export function buildMvcOrderbookAgentTools(deps: {
         if (!confirmAssetAction) {
           return textResult('Owner confirmation is unavailable in this session; refusing to execute an on-chain trade.', true);
         }
+        let approvedForThisCall = false;
         try {
           const quote = await control.quoteTake({
             pair: String(args.pair),
@@ -548,9 +680,7 @@ export function buildMvcOrderbookAgentTools(deps: {
             limitPrice: args.limit_price,
             maxLegs: args.max_legs,
           });
-          if (quote.legsCount === 0 || Number(quote.filledBase) <= 0) {
-            return textResult(`No fillable ${args.side === 'buy' ? 'Ask' : 'Bid'} liquidity found on ${quote.pairLabel}.`, true);
-          }
+          checkPairDirection(args.pair, quote.pair);
           const baseSym = quote.pair.symbol || 'BASE';
           const quoteSym = quote.pair.quoteSymbol || 'SPACE';
           const sideLabelEn = args.side === 'buy' ? 'MARKET BUY' : 'MARKET SELL';
@@ -566,12 +696,25 @@ export function buildMvcOrderbookAgentTools(deps: {
           const quoteDecimals = Number.isFinite(quote.pair.quoteDecimals)
             ? Number(quote.pair.quoteDecimals)
             : SPACE_DECIMALS;
+          const requested = exactRequestRaw(args.amount, baseDecimals);
+          const fill = fillableRaw(quote, args.side, requested);
+          const requestedAmount = formatRawAmount(requested, baseDecimals, baseDecimals);
+          const approvedAmount = formatRawAmount(fill, baseDecimals, baseDecimals);
+          const remainder = formatRawAmount(requested - fill, baseDecimals, baseDecimals);
+          const remainderEn = fill < requested
+            ? `Requested ${requestedAmount} ${baseSym}. The remaining ${remainder} ${baseSym} will not be submitted.` : '';
+          const remainderZh = fill < requested
+            ? `原请求 ${requestedAmount} ${baseSym}，剩余 ${remainder} ${baseSym} 不提交。` : '';
           const sideIsBuy = args.side === 'buy';
           const hasExplicitLimit = args.limit_price !== undefined && String(args.limit_price).trim() !== '';
           let priceBoundRaw: { kind: 'max' | 'min'; priceNum: string; priceDen: string };
           let maxTotalQuoteRaw: string | undefined;
           if (hasExplicitLimit) {
-            const frac = humanPriceToContractFraction(args.limit_price, baseDecimals, quoteDecimals);
+            const limit = String(args.limit_price).trim();
+            if (limit.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(limit)) {
+              return textResult('Invalid limit price grouping.', true);
+            }
+            const frac = humanPriceToContractFraction(limit, baseDecimals, quoteDecimals);
             if (!frac) return textResult(`Invalid limit price "${args.limit_price}".`, true);
             priceBoundRaw = sideIsBuy
               ? { kind: 'max', priceNum: frac.priceNum, priceDen: frac.priceDen }
@@ -589,51 +732,53 @@ export function buildMvcOrderbookAgentTools(deps: {
               ? { kind: 'max', priceNum: slipped.priceNum, priceDen: slipped.priceDen }
               : { kind: 'min', priceNum: slipped.priceNum, priceDen: slipped.priceDen };
           }
-          if (sideIsBuy) {
-            let requestedRaw = BigInt(Math.trunc(Number(quote.plan.requestedToken || 0)));
-            if (requestedRaw <= 0n) {
-              try {
-                requestedRaw = parseAmountToRaw(args.amount, baseDecimals);
-              } catch {
-                requestedRaw = 0n;
-              }
-            }
-            if (requestedRaw > 0n) {
-              const pNum = BigInt(priceBoundRaw.priceNum);
-              const pDen = BigInt(priceBoundRaw.priceDen);
-              maxTotalQuoteRaw = ((requestedRaw * pNum + pDen - 1n) / pDen).toString();
-            }
+          const pNum = BigInt(priceBoundRaw.priceNum);
+          const pDen = BigInt(priceBoundRaw.priceDen);
+          if (pNum > BigInt(Number.MAX_SAFE_INTEGER) || pDen > BigInt(Number.MAX_SAFE_INTEGER)) {
+            return textResult('Price bound exceeds supported precision. Provide a simpler limit price.', true);
           }
+          const priceTotal = sideIsBuy ? (fill * pNum + pDen - 1n) / pDen : fill * pNum / pDen;
+          const quotedPrincipal = quote.plan.totalSats;
+          if (quotedPrincipal !== undefined && (!Number.isSafeInteger(quotedPrincipal) || quotedPrincipal <= 0
+            || (sideIsBuy ? BigInt(quotedPrincipal) > priceTotal : BigInt(quotedPrincipal) < priceTotal))) {
+            return textResult('The quoted total is inconsistent with the price bound. Obtain a fresh quote.', true);
+          }
+          if (sideIsBuy) maxTotalQuoteRaw = priceTotal.toString();
           const priceGuardNoteEn = hasExplicitLimit
-            ? `price capped at limit ${args.limit_price} ${quoteSym}/${baseSym}`
-            : `price bounded ±${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}% around the quoted average`;
+            ? `${sideIsBuy ? 'maximum' : 'minimum'} price ${args.limit_price} ${quoteSym}/${baseSym}`
+            : `slippage bounded at ${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}% from the quoted average`;
           const priceGuardNoteZh = hasExplicitLimit
-            ? `价格上限 ${args.limit_price} ${quoteSym}/${baseSym}`
-            : `价格受 ±${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}% 滑点保护`;
-          const maxTotalNoteEn = maxTotalQuoteRaw && sideIsBuy
-            ? `; max total ≤ ${formatRawAmount(BigInt(maxTotalQuoteRaw), quoteDecimals, 8)} ${quoteSym}`
-            : '';
-          const maxTotalNoteZh = maxTotalQuoteRaw && sideIsBuy
-            ? `，最高总额 ≤ ${formatRawAmount(BigInt(maxTotalQuoteRaw), quoteDecimals, 8)} ${quoteSym}`
-            : '';
+            ? `价格${sideIsBuy ? '上限' : '下限'} ${args.limit_price} ${quoteSym}/${baseSym}`
+            : `滑点限制 ${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}%`;
+          const maxPrincipal = maxTotalQuoteRaw
+            ? `${formatRawAmount(maxTotalQuoteRaw, quoteDecimals, quoteDecimals)} ${quoteSym}` : '';
+          const maxTotalNoteEn = maxPrincipal ? `, max total principal ${maxPrincipal} before fees` : '';
+          const maxTotalNoteZh = maxPrincipal ? `，本金上限 ${maxPrincipal}（不含费用）` : '';
 
-          const approved = await confirmAssetAction({
+          const { card: quoteCard, protocolFee, networkSats, networkFeeSpace } = quotePresentation(quote);
+          const networkFee = networkSats === undefined ? '—' : `${networkFeeSpace} SPACE (${networkSats} sats)`;
+          const paymentBot = sideIsBuy ? paymentBotLabel(control, metabotId) : undefined;
+          const estimatedDebit = sideIsBuy && !hasExplicitLimit ? quoteCard?.estimatedDebit : undefined;
+          const approved = await approveFreshOrder(confirmAssetAction, {
             toolName: 'orderbook_take',
-            summaryZh: `确认在 MVC Orderbook DEX ${sideLabelZh} ${quote.filledBase} ${baseSym}（交易对 ${quote.pairLabel}，预估均价 ${quote.avgPriceHuman} ${quoteSym}，总额 ${quote.totalQuote} ${quoteSym}${maxTotalNoteZh}，手续费 ${quote.feeQuote} ${quote.feeSymbol}，撮合 ${quote.legsCount} 笔挂单，${priceGuardNoteZh}）？`,
-            summaryEn: `Confirm MVC Orderbook V3 ${sideLabelEn}: ${quote.filledBase} ${baseSym} on ${quote.pairLabel} @ avg ${quote.avgPriceHuman} ${quoteSym} (total ${quote.totalQuote} ${quoteSym}${maxTotalNoteEn}, protocol fee ${quote.feeQuote} ${quote.feeSymbol}, ${quote.legsCount} leg(s), ${priceGuardNoteEn})?`,
+            summaryZh: `${remainderZh}确认${sideLabelZh}最多 ${approvedAmount} ${baseSym}（${quote.pairLabel}）？预估均价 ${quote.avgPriceHuman} ${quoteSym}，${priceGuardNoteZh}，预估金额 ${quote.totalQuote} ${quoteSym}${maxTotalNoteZh}。另计预估协议费 ${protocolFee ?? '未知'}，网络费 ${networkFee}。`,
+            summaryEn: `Confirm ${sideLabelEn} of up to ${approvedAmount} ${baseSym} on ${quote.pairLabel}? ${remainderEn} Estimated average ${quote.avgPriceHuman} ${quoteSym}, ${priceGuardNoteEn}, principal ${quote.totalQuote} ${quoteSym}${maxTotalNoteEn}. Estimated protocol fee ${protocolFee ?? 'unknown'}, network fee ${networkFee}.`,
             details: {
+              ...(paymentBot ? { paymentBot } : {}),
+              ...(estimatedDebit ? { estimatedDebit } : {}),
               pair: quote.pairLabel,
               side: args.side,
-              requestedAmount: `${quote.requestedAmount} ${baseSym}`,
-              estimatedFill: `${quote.filledBase} ${baseSym}`,
+              requestedAmount: `${requestedAmount} ${baseSym}`,
+              estimatedFill: `${approvedAmount} ${baseSym}`,
+              approvedAmount: `${approvedAmount} ${baseSym}`,
+              ...(fill < requested ? { unsubmittedAmount: `${remainder} ${baseSym}` } : {}),
+              estimatedNetworkFee: networkFee,
               avgPrice: `${quote.avgPriceHuman} ${quoteSym}/${baseSym}`,
               totalQuote: `${quote.totalQuote} ${quoteSym}`,
-              protocolFee: `${quote.feeQuote} ${quote.feeSymbol}`,
+              protocolFee: protocolFee ?? '—',
               legs: quote.legsCount,
               priceGuard: hasExplicitLimit ? `limit ${args.limit_price}` : `slippage ±${ORDERBOOK_TAKE_SLIPPAGE_BPS / 100}%`,
-              ...(maxTotalQuoteRaw && sideIsBuy
-                ? { maxTotalQuote: `${formatRawAmount(BigInt(maxTotalQuoteRaw), quoteDecimals, 8)} ${quoteSym}` }
-                : {}),
+              ...(maxPrincipal ? { maxTotalQuote: maxPrincipal } : {}),
               ...(args.limit_price !== undefined ? { limitPrice: String(args.limit_price) } : {}),
             },
           });
@@ -641,25 +786,34 @@ export function buildMvcOrderbookAgentTools(deps: {
             return textResult('Market order execution was cancelled by the owner (no transaction signed or broadcast).');
           }
 
+          if (!isChainWriteAllowed()) return readOnlyResult();
+          approvedForThisCall = true;
           const receipt = await control.executeMarketOrder({
             metabotId,
             pair: quote.pair.pairKey,
             side: args.side,
-            amount: args.amount,
+            amount: approvedAmount,
             limitPrice: args.limit_price,
             maxLegs: args.max_legs,
             priceBoundRaw,
             ...(maxTotalQuoteRaw ? { maxTotalQuoteRaw } : {}),
           });
-          const card = buildReceiptCardData(receipt);
+          const card = buildReceiptCardData(remainderEn
+            ? { ...receipt, note: [receipt.note, remainderEn].filter(Boolean).join(' ') }
+            : receipt);
           const text = [
             `${sideLabelEn} filled ${receipt.matchedAmount} ${receipt.baseSymbol} on ${receipt.pairLabel} @ avg ${receipt.avgPrice} ${receipt.quoteSymbol} · txids=${receipt.txids.join(', ') || '(none)'}`,
-            receipt.note || '',
+            card.note || '',
             'Include the ```orderbook-receipt-card block verbatim in your reply.',
           ].filter(Boolean).join('\n');
           return cardResult(text, formatOrderbookReceiptCardFence(card));
         } catch (err) {
-          return textResult(`orderbook_take failed: ${err instanceof Error ? err.message : String(err)}`, true);
+          // A failed execution is not a failed approval. Keep the machine-readable
+          // error prefix intact for the process timeline and the receipt parser.
+          const approval = approvedForThisCall
+            ? ' The owner approved this call before execution. Approval alone does not establish a fill.'
+            : '';
+          return textResult(`orderbook_take failed: ${err instanceof Error ? err.message : String(err)}${approval}`, true);
         }
       },
     ),
@@ -673,6 +827,7 @@ export function buildMvcOrderbookAgentTools(deps: {
         order_vout: z.number().int().min(0).optional().describe('Order output index (default matched automatically if unambiguous).'),
       },
       async (args) => {
+        if (!isChainWriteAllowed()) return readOnlyResult();
         const metabotId = resolveMetabotId(sessionId);
         if (metabotId == null) {
           return textResult('No active MetaBot wallet is bound to this session.', true);
@@ -699,7 +854,7 @@ export function buildMvcOrderbookAgentTools(deps: {
             );
           }
 
-          const approved = await confirmAssetAction({
+          const approved = await approveFreshOrder(confirmAssetAction, {
             toolName: 'orderbook_cancel',
             summaryZh: `确认撤销 MVC Orderbook 挂单：${matched.pairLabel} ${matched.humanSide === 'buy' ? '买单' : '卖单'} @ ${matched.priceHuman} ${matched.quoteSymbol}（剩余 ${matched.remainBase} ${matched.baseSymbol}，outpoint ${matched.outpoint}）？锁仓资金将原路退回钱包。`,
             summaryEn: `Confirm cancelling MVC Orderbook ${matched.humanSide.toUpperCase()} order on ${matched.pairLabel} @ ${matched.priceHuman} ${matched.quoteSymbol} (remaining ${matched.remainBase} ${matched.baseSymbol}, outpoint ${matched.outpoint})? Locked assets return directly to your wallet.`,
@@ -715,6 +870,7 @@ export function buildMvcOrderbookAgentTools(deps: {
             return textResult('Order cancellation was declined by the owner.');
           }
 
+          if (!isChainWriteAllowed()) return readOnlyResult();
           const receipt = await control.cancelOrder({
             metabotId,
             outpoint: matched.outpoint,
@@ -738,6 +894,7 @@ export function buildMvcOrderbookAgentTools(deps: {
         filler_outpoints: z.array(z.string()).optional().describe('Optional list of specific filler outpoints ("<txid>:<vout>") to reclaim; omit to reclaim all refundable escrows.'),
       },
       async (args) => {
+        if (!isChainWriteAllowed()) return readOnlyResult();
         const metabotId = resolveMetabotId(sessionId);
         if (metabotId == null) {
           return textResult('No active MetaBot wallet is bound to this session.', true);
@@ -761,7 +918,7 @@ export function buildMvcOrderbookAgentTools(deps: {
           }
           const summary = selected.map((f) => `${f.humanAmount} ${f.tokenSymbol}`).join(' + ');
 
-          const approved = await confirmAssetAction({
+          const approved = await approveFreshOrder(confirmAssetAction, {
             toolName: 'orderbook_refund',
             summaryZh: `确认通过非托管 OP_REFUND 取回 ${selected.length} 笔滞留托管资金（${summary}）直接退回钱包 ${myOrders.address}？`,
             summaryEn: `Confirm non-custodial OP_REFUND to reclaim ${selected.length} stranded escrow(s) (${summary}) directly back to wallet ${myOrders.address}?`,
@@ -775,6 +932,7 @@ export function buildMvcOrderbookAgentTools(deps: {
             return textResult('Escrow OP_REFUND was cancelled by the owner.');
           }
 
+          if (!isChainWriteAllowed()) return readOnlyResult();
           const receipt = await control.refundFillers({
             metabotId,
             fillerOutpoints: args.filler_outpoints,

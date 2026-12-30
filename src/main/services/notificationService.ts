@@ -208,6 +208,27 @@ export class NotificationService {
     return changed;
   }
 
+  recordOrderbookOutcome(input: {
+    sessionId: string;
+    attemptId: string;
+    taskId: string | null;
+    metabotId: number | null;
+    status: import('./orderbookTurn').OrderbookTurn['status'];
+    headline: string;
+    caption: string;
+  }): boolean {
+    // Never include wallet addresses, quoted prices or transaction IDs in a push.
+    return this.record({
+      eventId: `orderbook:${input.sessionId}:${input.attemptId}`,
+      type: `orderbook.${input.status}`, category: 'work',
+      metabotId: input.metabotId, sessionId: input.sessionId,
+      taskId: input.taskId, runId: input.attemptId,
+      title: input.headline, body: input.caption,
+      priority: ['unknown', 'partial', 'execution_error'].includes(input.status) ? 'high' : 'normal',
+      target: input.taskId ? {kind: 'task', taskId: input.taskId} : sessionTarget(input.sessionId),
+    });
+  }
+
   recordCoworkTerminal(input: {
     sessionId: string;
     terminalMarker: string | number;

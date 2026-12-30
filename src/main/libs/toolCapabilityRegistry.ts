@@ -520,6 +520,11 @@ const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
 const STUDIO_FINANCIAL_INTENT_EXTRA =
   /\b(?:asset|assets|account|accounts|trade|trading|buy|sell|exchange|redeem|withdraw|deposit|transfer|funds|coin|coins|crypto|profit|loss|pnl)\b|资产|账户|帐户|订单|交易|买卖|买入|卖出|赎回|提现|转账|出入金|资金|盈亏|收益|涨跌/i;
 
+// Require both a quantity and a standalone ticker. A bare MC or a product
+// name such as "买一个 MC 服务器" should not mount the financial family.
+const STUDIO_MC_ORDER =
+  /(?:买|卖|购入|出售)\s*(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿半]+)(?:\s*[个枚])?\s*MC(?:\s*(?:[吧啊呀呢吗]|试试看?|试一下|看看))?\s*(?:$|[\r\n，。！？；、,!?;]|\.(?!\w))/i;
+
 /**
  * Studio owner-chat financial intent detector: the financial tool family
  * (100 tools across wallet/token/NFT/NFT market/orderbook/bridge/goods) stays unmounted
@@ -532,7 +537,7 @@ export function detectStudioFinancialIntent(prompt: string): boolean {
   const text = String(prompt ?? '').trim();
   if (!text) return false;
   if (MOBILE_TOOL_PATTERNS.financial.test(text)) return true;
-  return STUDIO_FINANCIAL_INTENT_EXTRA.test(text);
+  return STUDIO_FINANCIAL_INTENT_EXTRA.test(text) || STUDIO_MC_ORDER.test(text);
 }
 
 /** Expand only on explicit intent in THIS prompt. */
