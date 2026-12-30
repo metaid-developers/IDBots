@@ -1,3 +1,5 @@
+import { inspectLocalReport } from './services/studioReportInspection';
+import { readOwnerHandoff } from './services/studioOwnerHandoff';
 import { auditStudioClosure } from './services/studioClosureAudit';
 import { bindJointOptions, acceptJointDecision } from './services/studioJointAcceptance';
 import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, powerMonitor, Notification, screen } from 'electron';
@@ -7757,6 +7759,9 @@ const recordCoworkTerminalNotification = (sessionId: string, outcome: 'completed
   try {
     const session = getCoworkStore().getSessionWithoutMessages(sessionId);
     if (!session) return;
+    if (outcome === 'completed' && getLongTermTaskStore().isQuietLocalSession(
+      sessionId, () => getCoworkStore().getLatestHumanMessageId(sessionId),
+    )) return;
     const turn = getCoworkStore().getSessionTurnOutcome(sessionId);
     const marker = outcome === 'completed' ? turn.lastCompletedAtMs : turn.lastFailedAtMs;
     const latestMessage = marker === null
@@ -9145,6 +9150,9 @@ const getCoworkRunner = () => {
           }
           return outcome;
         },
+        inspectLocalReport: (sessionId, file) => inspectLocalReport(
+          file, () => getLongTermTaskStore().localReviewWorkspace(sessionId), options => new BrowserWindow(options),
+        ),
         screenshot: (input) => getBotBrowserCaptureBridge().capture(input ?? {}),
         act: (input) => executeBotBrowserAct(input),
         forkMetaApp: async ({ sessionId, uri }) => {
@@ -13642,6 +13650,7 @@ const getLongTermAdvanceService = () => {
           return false;
         }
       },
+      resumeStudioHandoff: (id) => getStudioChiefOfStaffService().resumeOwnerHandoff(id),
       isStudioOwnerSession: (sid) => getStudioChiefOfStaffService().isStudioOwnerSession(sid),
     });
   }
@@ -14321,6 +14330,15 @@ let studioChiefOfStaffService: StudioChiefOfStaffService | null = null;
 const getStudioChiefOfStaffService = () => {
   if (!studioChiefOfStaffService) {
     studioChiefOfStaffService = new StudioChiefOfStaffService({
+      resolveWorkerName: id => getMetabotStore().getMetabotById(id)?.name?.trim(),
+      supervisionRecovery: () => {
+        // Both decision tables are initialized lazily by their stores.
+        getStudioDecisionQueueStore();
+        getProactiveFollowUpStore();
+        return { tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(), db: getStore().getDatabase() };
+      },
+      readOwnerHandoff: (id, stepId) => readOwnerHandoff(getLongTermTaskStore().getTask(id), stepId,
+        taskId => auditStudioClosure(getStore().getDatabase(), taskId)),
       decisionQueueStore: () => getStudioDecisionQueueStore(),
       followUpStore: () => getProactiveFollowUpStore(),
       isServerMode: () => isServerMode(),
@@ -14404,6 +14422,7 @@ const getStudioChiefOfStaffService = () => {
         if (!ltTaskId) return null;
         return getLongTermTaskStore().getTask(ltTaskId)?.currentProgressNote ?? null;
       },
+      isQuietLocalTask: id => getLongTermTaskStore().isQuietLocalTask(id),
       getTaskMilestoneSnapshot: (ltTaskId) => {
         if (!ltTaskId) return null;
         const task = getLongTermTaskStore().getTask(ltTaskId);
@@ -14525,6 +14544,8 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
   // UNIQUE(attempt_id, outcome).
   notifyOwnerCompletion: (event) => {
     try {
+      if (event.outcome === 'completed'
+          && getLongTermTaskStore().isQuietLocalTask(getOrchestrationStore().getTask(event.taskId)?.longtermTaskId)) return;
       notifyOwnerCompletion(
         {
           record: () => getNotificationService().recordOrchestrationAttempt({
@@ -21334,6 +21355,13 @@ if (!gotTheLock) {
       if (result.ok) {
         const taskId = result.value?.taskId ?? '';
         broadcastLongTermTaskUpdate([taskId], 'subtask_accepted');
+        // The verdict is already committed. A failed wake must not invite a
+        // duplicate signing. The ordinary advancement tick can recover it.
+        try {
+          if (taskId) getStudioChiefOfStaffService().resumeOwnerHandoff(taskId, input.subtaskId);
+        } catch (error) {
+          console.warn('[Studio] Could not resume the approved task', error);
+        }
         if (taskId && store.getTask(taskId)?.stage === 'done') {
           try {
             getCoworkRunner().noteStudioTaskBoundary('', taskId);
@@ -27341,6 +27369,13 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   let isCleanupInProgress = false;
 
   const runAppCleanup = async (): Promise<void> => {
+    // Stop the queued private turn before stopping its runner. Neither a
+    // delayed settlement nor a review in flight may start a new turn here.
+    try {
+      studioChiefOfStaffService?.prepareForShutdown();
+    } catch (error) {
+      console.warn('[StudioChiefOfStaff] Could not checkpoint local reviews', error);
+    }
     // Flush Chromium session storage (localStorage / IndexedDB) before
     // before-quit calls app.exit(0), so recent renderer UI preferences (like
     // the active Studio vs BotWorks mode) survive immediate quits.
