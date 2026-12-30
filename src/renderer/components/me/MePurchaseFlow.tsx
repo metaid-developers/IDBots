@@ -738,9 +738,8 @@ const MePurchaseFlow: React.FC<MePurchaseFlowProps> = ({ open, section, onSectio
                         )}
                         {discount && (
                           <span className="rounded-md bg-red-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-red-500 dark:text-red-400">
-                            {i18nService.getLanguage() === 'zh'
-                              ? i18nService.t('mePurchaseDiscountZhe').replace('{zhe}', discount.zhe)
-                              : i18nService.t('mePurchaseDiscountPctOff').replace('{pct}', String(discount.pctOff))}
+                            {i18nService.t('mePurchaseDiscount').replace('{value}',
+                              i18nService.getLanguage() === 'zh' ? discount.zhe : String(discount.pctOff))}
                           </span>
                         )}
                       </span>
