@@ -93,9 +93,13 @@ function localFrameUrl(url: string): boolean {
   }
 }
 
+export function selectedGenesisUri(state: StudioState): string | undefined {
+  const selected = state.frames.find(frame => frame.id === state.selectedId);
+  return selected && genesis(previewPath(selected.uri)) ? selected.uri : undefined;
+}
+
 export function canShowStage(state: StudioState): boolean {
-  return state.enabled || state.frames.some(frame =>
-    frame.id === state.selectedId && genesis(previewPath(frame.uri)));
+  return state.enabled || !!selectedGenesisUri(state);
 }
 
 export function visibleStageSession(state: StudioState, visible: boolean, sessionId: string | null) {

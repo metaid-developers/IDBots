@@ -686,6 +686,50 @@ test('Studio draft, real session and patch lookup never open, navigate or list b
   assert.equal(bridge.tabs[0].uri, null);
 });
 
+test('the first Studio reply keeps the live Genesis frame until main projects the regular stage', async t => {
+  const { binding, fake, stage, bridge } = hostedBinding(t);
+  fake.setOpen('here');
+  const command = { action: 'open-tab', sessionId: 'here', role: 'stage', background: true } as const;
+  const welcome = 'preview-metaapp://localhost/reports/genesis-here.html';
+  const { openedTabId: id } = await binding.controlSessionTab({ ...command, uri: welcome, activate: true });
+  assert.ok(id);
+  stage.ready(id);
+  const lookup = { action: 'get-tab-info', role: 'stage', tabId: id, background: true } as const;
+
+  await binding.revealSessionTab('here', { preserveActiveInteractiveTab: false });
+  assert.equal(stage.getSnapshot().selectedId, id);
+  assert.equal((await stage.frameInfo(lookup)).info?.uri, welcome);
+  stage.showBrowser();
+  await binding.revealSessionTab('here', { preserveActiveInteractiveTab: true });
+  assert.equal(stage.getSnapshot().mode, 'browser');
+  assert.equal(stage.getSnapshot().selectedId, id);
+
+  const live = await binding.controlSessionTab({ ...command, uri: STAGE_ENTRY_URI, activate: false });
+  assert.equal(live.sessionTab?.uri, STAGE_ENTRY_URI);
+  assert.notEqual(live.openedTabId, id);
+  assert.equal((await stage.frameInfo(lookup)).info, null);
+  assert.equal(stage.getSnapshot().mode, 'browser');
+  await binding.revealSessionTab('here');
+  assert.equal(stage.getSnapshot().mode, 'stage');
+  assert.equal(stage.getSnapshot().selectedId, live.openedTabId);
+  assert.deepEqual(bridge.commands, []);
+});
+
+test('a different Studio conversation on the same Twin does not inherit Genesis', async t => {
+  const { binding, fake, stage } = hostedBinding(t);
+  fake.setOpen('here');
+  await binding.controlSessionTab({
+    action: 'open-tab', sessionId: 'here', role: 'stage', background: true, activate: true,
+    uri: 'preview-metaapp://localhost/reports/genesis-here.html',
+  });
+  fake.sessions.set('next', { ...sessionOf('next'), metabotId: 42 });
+  fake.setOpen('next');
+  await binding.revealSessionTab('next');
+  const { sessionId, selectedId, frames } = stage.getSnapshot();
+  assert.equal(sessionId, 'next');
+  assert.equal(frames.find(frame => frame.id === selectedId)?.uri, STAGE_ENTRY_URI);
+});
+
 test('a remounted Studio recovers the selected Twin once without opening its saved report', async t => {
   const { binding, fake, stage, bridge } = hostedBinding(t);
   const delivered: string[] = [];

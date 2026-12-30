@@ -3,7 +3,7 @@ import type {
   BotBrowserTabCommandResult,
   BotBrowserTabInfo,
 } from '../features/botBrowser/types';
-import { isStudioStageUri, type StudioStageHost } from '../features/botBrowser/studioStageHost';
+import { isStudioStageUri, selectedGenesisUri, type StudioStageHost } from '../features/botBrowser/studioStageHost';
 import type { CoworkSession, CoworkSessionSummary } from '../types/cowork';
 import { browserUrisMatch } from '../../main/shared/browserUriMatch';
 import {
@@ -823,11 +823,12 @@ export function createSessionTabBinding(): SessionTabBinding {
     const snapshot = host?.stage ? null : await listTabs();
     const tabs = snapshot?.tabs ?? [];
     const activeBefore = snapshot?.activeTab ?? tabs.find((tab) => tab.isActive) ?? null;
+    const studio = host?.stage?.getSnapshot();
     const keepCurrentInteractiveTab = options?.preserveActiveInteractiveTab === true
-      && (host?.stage ? host.stage.getSnapshot().mode === 'browser' : isInteractiveNonProjectionTab(activeBefore));
+      && (studio ? studio.mode === 'browser' : isInteractiveNonProjectionTab(activeBefore));
     // Submitting another turn reveals the same Studio. Do not silently
     // reopen a closed report or claim a hand-opened copy of a previous URI.
-    const currentStage = host?.stage?.getSnapshot().sessionId === sessionId;
+    const currentStage = studio?.sessionId === sessionId;
     const page = currentStage && !options?.restoreLastActiveRole ? null : pageFor(sessionId);
     const wantShowcaseActive = !host?.stage && options?.restoreLastActiveRole === true
       && page != null
@@ -845,7 +846,10 @@ export function createSessionTabBinding(): SessionTabBinding {
         rememberActiveRole(sessionId, 'stage');
       }
     } else {
-      const stageUri = await stageEntryUri();
+      // Genesis keeps sending patches to its original frame until main hands
+      // off to Live Stage. A chat submit only reveals the current session.
+      const welcome = currentStage ? selectedGenesisUri(studio) : undefined;
+      const stageUri = welcome ?? await stageEntryUri();
       if (stageUri) {
         stageAvailable = true;
         await ensureSessionTab({
