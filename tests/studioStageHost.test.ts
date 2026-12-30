@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createStudioStageHost, isStudioStageUri, stageReportAllowed, readStageMessage, visibleStageSession,
 } from '../src/renderer/features/botBrowser/studioStageHost';
+import { closeCatalog, openCatalog } from '../src/renderer/features/botBrowser/studioCatalog';
 
 const stage = 'preview-metaapp://localhost/app/live-stage/default-123/stage.html';
 const genesis = 'preview-metaapp://localhost/app/reports/genesis-abc.html';
@@ -12,6 +13,32 @@ const url = 'http://127.0.0.1:1234/browser-cache/metaapp-preview/local-preview-1
 const show = { select: true, activate: true };
 const background = { select: false, activate: false };
 const owner = { botId: 7, sessionId: 'studio-a' };
+
+test('the Studio header opens each directory once and keeps separate local browsing positions', () => {
+  const apps = openCatalog([], 'metaapps');
+  apps[0].position.query = 'reader';
+  apps[0].position.scrollTop = 150;
+  const both = openCatalog(apps, 'myBots');
+  assert.deepEqual(both.map(tab => tab.id), ['metaapps', 'myBots']);
+  assert.deepEqual(both[1].position, {});
+  assert.equal(openCatalog(both, 'metaapps'), both);
+  assert.equal(openCatalog(both, 'browser'), both);
+  assert.equal(openCatalog(both, 'tasks'), both);
+  assert.deepEqual(both[0].position, { query: 'reader', scrollTop: 150 });
+});
+
+test('closing a directory selects its neighbour, preserves a background view, and forgets closed state', () => {
+  const both = openCatalog(openCatalog([], 'metaapps'), 'myBots');
+  both[1].position.query = 'example';
+  assert.equal(closeCatalog(both, 'browser', 'myBots').pane, 'browser');
+  assert.equal(closeCatalog(both, 'myBots', 'metaapps').pane, 'myBots');
+  assert.equal(closeCatalog(both, 'metaapps', 'metaapps').pane, 'myBots');
+  const left = closeCatalog(both, 'myBots', 'myBots');
+  assert.equal(left.pane, 'metaapps');
+  assert.equal(closeCatalog(left.tabs, left.pane, 'myBots').tabs, left.tabs);
+  assert.deepEqual(openCatalog(left.tabs, 'myBots')[1].position, {});
+  assert.deepEqual(closeCatalog(left.tabs, left.pane, 'metaapps'), { tabs: [], pane: 'browser' });
+});
 
 test('the Studio frame has a private renderer handle and never appears in the browser list', async () => {
   const host = createStudioStageHost(async () => url);

@@ -37,7 +37,8 @@ import { themeService } from './services/theme';
 import { coworkService } from './services/cowork';
 import { browserCoworkService } from './services/browserCowork';
 import { sessionTabBinding } from './services/sessionTabBinding';
-import { StudioWorkspace } from './features/botBrowser/StudioWorkspace';
+import { StudioWorkspace, StudioWorkspaceHeader } from './features/botBrowser/StudioWorkspace';
+import { StudioCatalogContext } from './features/botBrowser/studioCatalog';
 import { studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
 import { store } from './store';
 import { agentGameService } from './services/agentGame';
@@ -2139,6 +2140,8 @@ const App: React.FC = () => {
   const showInternetCatalog = botBrowserShell.surfaceMode === 'browser' && !botBrowserShell.isBrowserPaneVisible;
   /** The one right-column renderer currently mounted (see `data-pane-view`). */
   const rightPaneKey = showHomeSurface ? homePaneKey : internetPaneKey;
+  const catalog = showInternetCatalog ? botBrowserShell.activeCatalog : null;
+  const showWorkspaceHeader = botBrowserShell.isBrowserPaneVisible || !!catalog;
   // Bot Home's THREE-COLUMN final ruling 2026-11-09 (supersedes the 2026-11-08
   // 14:22 two-column degradation): the Home face now mounts the SAME shell
   // shape as the Internet face — 64px icon rail | user-resizable records
@@ -2433,17 +2436,30 @@ const App: React.FC = () => {
       <div
         data-slot="app-right-column"
         style={{ gridColumn: 4 }}
-        className="relative flex flex-1 min-w-0 min-h-0 overflow-hidden"
+        className="relative flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden"
       >
+        {showWorkspaceHeader && (
+          <StudioWorkspaceHeader
+            state={studioState}
+            pane={botBrowserShell.internetPane}
+            tabs={botBrowserShell.catalogTabs}
+            onSelect={botBrowserShell.selectInternetPane}
+            onClose={botBrowserShell.closeCatalogTab}
+          >
+            {isWindows && <WindowTitleBar inline isOverlayActive={isOverlayActive} />}
+          </StudioWorkspaceHeader>
+        )}
         {showHomeSurface || showInternetCatalog ? (
           <div
             data-pane-view={rightPaneKey}
-            className={`flex-1 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
+            className={catalog ? 'min-h-0 min-w-0 flex-1' : `flex-1 min-h-0 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
           >
-            <div className="h-full rounded-xl dark:bg-claude-darkBg bg-claude-bg overflow-hidden">
+            <div className={`h-full dark:bg-claude-darkBg bg-claude-bg overflow-hidden ${catalog ? '' : 'rounded-xl'}`}>
               <PaneErrorBoundary resetKey={`${showHomeSurface ? 'home' : 'browser'}:${rightPaneKey}`}>
                 <Suspense fallback={<AppLoadingIndicator />}>
-                  {showHomeSurface ? homeContent : internetCatalogContent}
+                  <StudioCatalogContext.Provider value={catalog}>
+                    {showHomeSurface ? homeContent : internetCatalogContent}
+                  </StudioCatalogContext.Provider>
                 </Suspense>
               </PaneErrorBoundary>
             </div>
@@ -2454,11 +2470,6 @@ const App: React.FC = () => {
             data-pane-view={botBrowserShell.isBrowserPaneVisible ? 'botBrowserSurface' : undefined}
             className={botBrowserShell.isBrowserPaneVisible ? 'relative flex flex-1 min-w-0 flex-col' : 'hidden'}
           >
-            {isWindows ? (
-              <div className="draggable relative h-9 shrink-0 dark:bg-claude-darkSurfaceMuted bg-claude-surfaceMuted">
-                <WindowTitleBar isOverlayActive={isOverlayActive} />
-              </div>
-            ) : null}
             <StudioWorkspace
               state={studioState}
               visible={botBrowserShell.isBrowserPaneVisible}

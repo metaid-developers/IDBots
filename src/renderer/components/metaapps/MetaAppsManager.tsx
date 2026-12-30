@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { StudioCatalogContext } from '../../features/botBrowser/studioCatalog';
 import {
   ClipboardDocumentIcon,
   FolderOpenIcon,
@@ -54,28 +55,39 @@ const MetaAppsManager: React.FC<MetaAppsManagerProps> = ({
   onOpenBotInBrowser,
   onPreviewMetaAppByPin,
 }) => {
-  const [activeTab, setActiveTab] = useState<'local' | 'myApps' | 'chainCommunity'>('chainCommunity');
+  const position = React.useContext(StudioCatalogContext)?.position;
+  const [activeTab, setActiveTab] = useState<'local' | 'myApps' | 'chainCommunity'>(position?.section ?? 'chainCommunity');
+  const [communityCursor, setCommunityCursor] = useState(position?.cursor ?? COMMUNITY_ROOT_CURSOR);
   const [apps, setApps] = useState<MetaAppRecord[]>([]);
   // Seed the community root page from the last fetched page (localStorage SWR
   // cache) so reopening the tab renders cards instantly instead of a blank
   // loading placeholder; a fresh fetch always revalidates in the background.
   const [communityApps, setCommunityApps] = useState<CommunityMetaAppRecord[]>(
-    () => readCachedListPage(communityRootCacheKey())?.data?.apps ?? [],
+    () => communityCursor === COMMUNITY_ROOT_CURSOR ? readCachedListPage(communityRootCacheKey())?.data?.apps ?? [] : [],
   );
-  const [communityCursor, setCommunityCursor] = useState(COMMUNITY_ROOT_CURSOR);
-  const [communityCursorStack, setCommunityCursorStack] = useState<string[]>([]);
+  const [communityCursorStack, setCommunityCursorStack] = useState<string[]>(position?.history ?? []);
   const [communityNextCursor, setCommunityNextCursor] = useState<string | null>(
-    () => readCachedListPage(communityRootCacheKey())?.data?.nextCursor ?? null,
+    () => communityCursor === COMMUNITY_ROOT_CURSOR ? readCachedListPage(communityRootCacheKey())?.data?.nextCursor ?? null : null,
   );
   // App identity seen-set for the current cursor. Keys already shown on earlier
   // pages are sent along so stale edit versions never appear twice.
   const [communitySeen, setCommunitySeen] = useState<string[]>(
-    () => readCachedListPage(communityRootCacheKey())?.data?.seen ?? [],
+    () => communityCursor === COMMUNITY_ROOT_CURSOR ? readCachedListPage(communityRootCacheKey())?.data?.seen ?? [] : [],
   );
   // The seen filter used when each cursor was first requested, so going back to
   // a previous page reproduces exactly the same apps.
-  const seenByCursorRef = useRef<Map<string, string[]>>(new Map());
-  const [searchQuery, setSearchQuery] = useState('');
+  const seenByCursorRef = useRef<Map<string, string[]>>(position?.seen ?? new Map());
+  const [searchQuery, setSearchQuery] = useState(position?.query ?? '');
+
+  React.useLayoutEffect(() => {
+    if (!position) return;
+    position.section = activeTab;
+    position.query = searchQuery;
+    position.cursor = communityCursor;
+    position.history = communityCursorStack;
+    position.seen = seenByCursorRef.current;
+  }, [position, activeTab, searchQuery, communityCursor, communityCursorStack]);
+
   const [isLoading, setIsLoading] = useState(true);
   const [isCommunityLoading, setIsCommunityLoading] = useState(false);
   const [actionError, setActionError] = useState('');

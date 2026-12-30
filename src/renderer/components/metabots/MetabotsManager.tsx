@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { StudioCatalogContext } from '../../features/botBrowser/studioCatalog';
 import { useDispatch } from 'react-redux';
 import {
   ArrowLeftIcon,
@@ -200,8 +201,16 @@ const MetabotsManager: React.FC<MetabotsManagerProps> = ({
   const dispatch = useDispatch();
   const [list, setList] = useState<Metabot[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<RosterFilterMode>('all');
+  const position = React.useContext(StudioCatalogContext)?.position;
+  const [searchQuery, setSearchQuery] = useState(position?.query ?? '');
+  const [statusFilter, setStatusFilter] = useState<RosterFilterMode>(position?.filter ?? 'all');
+
+  React.useLayoutEffect(() => {
+    if (!position) return;
+    position.query = searchQuery;
+    position.filter = statusFilter;
+  }, [position, searchQuery, statusFilter]);
+
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [editId, setEditId] = useState<number | null>(null);
   const [actionError, setActionError] = useState('');

@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useRef, useState } from 'react';
 import { isStudioStageUri, studioStageHost } from './studioStageHost';
+import { closeCatalog, openCatalog, type CatalogId, type CatalogTab } from './studioCatalog';
 import type { Metabot } from '../../types/metabot';
 import type { MetaAppRecord } from '../../types/metaApp';
 import {
@@ -97,6 +98,13 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
     announceSurfaceMode(resolved.mode);
   }, [announceSurfaceMode]);
   const [internetPane, setInternetPane] = useState<BotInternetPane>('browser');
+  const [catalogTabs, setCatalogTabs] = useState<CatalogTab[]>([]);
+  const activeCatalog = catalogTabs.find(tab => tab.id === internetPane) ?? null;
+  const closeCatalogTab = useCallback((id: CatalogId) => {
+    const next = closeCatalog(catalogTabs, internetPane, id);
+    setCatalogTabs(next.tabs);
+    setInternetPane(next.pane);
+  }, [catalogTabs, internetPane]);
   const [hasMountedBrowser, setHasMountedBrowser] = useState(true);
 
   const messageFromError = (error: unknown, fallback: string): string => {
@@ -172,6 +180,7 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
     startTransition(() => {
       setHasMountedBrowser(true);
       setSurfaceMode('browser');
+      setCatalogTabs(tabs => openCatalog(tabs, pane));
       setInternetPane(pane);
     });
   }, [setSurfaceMode]);
@@ -294,6 +303,9 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
     onBrowserReady,
     openBrowserHome,
     selectInternetPane,
+    catalogTabs,
+    activeCatalog,
+    closeCatalogTab,
     openNewTab,
     controlTabs,
     controlTabsSilent,
