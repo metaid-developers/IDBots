@@ -147,6 +147,15 @@ const startHarness = async (t) => {
   return { coworkService, listeners, send, getSessionCalls };
 };
 
+test('a jump in the live sequence tail heals the open session with a debounced reload', async (t) => {
+  const { send, getSessionCalls } = await startHarness(t);
+  send(2); // contiguous — no gap
+  send(5); // 3 and 4 never arrived — gap
+  send(9); // another gap inside the debounce window — must not schedule a second heal
+  await new Promise((resolve) => setTimeout(resolve, 1400));
+  assert.deepEqual(getSessionCalls, ['s1'], 'exactly one heal reload, for the open session');
+});
+
 test('feedback waits for a real session id during optimistic chat creation', async (t) => {
   const { coworkService } = await startHarness(t);
   const seen = [];
@@ -160,15 +169,6 @@ test('feedback waits for a real session id during optimistic chat creation', asy
   assert.ok(globalThis.__coworkGapDispatches.some(
     (action) => action.type.endsWith('/markSessionFeedbackLoaded') && action.payload === 's1'
   ));
-});
-
-test('a jump in the live sequence tail heals the open session with a debounced reload', async (t) => {
-  const { send, getSessionCalls } = await startHarness(t);
-  send(2); // contiguous — no gap
-  send(5); // 3 and 4 never arrived — gap
-  send(9); // another gap inside the debounce window — must not schedule a second heal
-  await new Promise((resolve) => setTimeout(resolve, 1400));
-  assert.deepEqual(getSessionCalls, ['s1'], 'exactly one heal reload, for the open session');
 });
 
 test('contiguous sequences never trigger the heal', async (t) => {
