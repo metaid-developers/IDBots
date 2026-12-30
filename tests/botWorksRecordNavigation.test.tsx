@@ -84,6 +84,51 @@ test('a late stop receipt cannot turn off a different running conversation', asy
   assert.equal(state().isStreaming, false);
 });
 
+test('delivery and refund receipts refresh their original row without reopening a chat left meanwhile', async t => {
+  const { opens } = fixture(t);
+  const refreshed: string[] = [];
+  t.mock.method(coworkService, 'refreshSessionSummaryOrReload', async (id: string) => { refreshed.push(id); });
+  for (const action of ['redelivery', 'refund', 'refund-with-session']) {
+    store.dispatch(setCurrentSession(online));
+    let finish!: () => void;
+    const receipt = new Promise<void>(resolve => { finish = resolve; });
+    Object.assign(window.electron.cowork, {
+      resendA2ADeliveryArtifact: async () => { await receipt; return { success: true, deliveryPinId: 'sent' }; },
+      processServiceRefund: async () => {
+        await receipt;
+        return { success: true, session: action === 'refund-with-session' ? online : undefined };
+      },
+    });
+    const pending = action === 'redelivery'
+      ? coworkService.resendA2ADeliveryArtifact(online.id)
+      : coworkService.processServiceRefund(online.id);
+    store.dispatch(setCurrentSession(local));
+    const revision = state().navigationRevision;
+    finish();
+    assert.equal((await pending).success, true);
+    assert.equal(state().currentSessionId, local.id, action);
+    assert.equal(state().navigationRevision, revision, action);
+  }
+  assert.deepEqual(opens, []);
+  assert.deepEqual(refreshed, [online.id, online.id, online.id]);
+});
+
+test('delivery and refund receipts still update the visible conversation', async t => {
+  const { opens } = fixture(t);
+  store.dispatch(setCurrentSession(online));
+  t.mock.method(coworkService, 'refreshSessionSummaryOrReload', async () => {});
+  Object.assign(window.electron.cowork, {
+    resendA2ADeliveryArtifact: async () => ({ success: true }),
+    processServiceRefund: async () => ({ success: true, session: { ...online, title: 'Refund received' } }),
+  });
+  const revision = state().navigationRevision;
+  assert.equal((await coworkService.resendA2ADeliveryArtifact(online.id)).success, true);
+  assert.deepEqual(opens, [online.id]);
+  assert.equal((await coworkService.processServiceRefund(online.id)).success, true);
+  assert.equal(state().currentSession?.title, 'Refund received');
+  assert.equal(state().navigationRevision, revision);
+});
+
 test('local prefill cannot mix a handoff with text or attachments from an earlier draft', t => {
   fixture(t);
   for (const draft of [

@@ -1320,7 +1320,7 @@ class CoworkService {
     try {
       const result = await cowork.resendA2ADeliveryArtifact(request);
       if (result?.success) {
-        await this.loadSession(request.sessionId);
+        await this.loadSession(request.sessionId, { onlyIfCurrent: true });
         await this.refreshSessionSummaryOrReload(request.sessionId);
         return {
           success: true,
@@ -1447,10 +1447,10 @@ class CoworkService {
     try {
       const result = await cowork.processServiceRefund(sessionId);
       if (result?.success) {
-        if (result.session) {
+        if (result.session && store.getState().cowork.currentSessionId === sessionId) {
           store.dispatch(setCurrentSession(result.session));
-        } else {
-          await this.loadSession(sessionId);
+        } else if (!result.session) {
+          await this.loadSession(sessionId, { onlyIfCurrent: true });
         }
         await this.refreshSessionSummaryOrReload(sessionId);
         return {
