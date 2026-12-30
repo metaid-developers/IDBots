@@ -14485,6 +14485,13 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
       getStudioChiefOfStaffService().presenceTracker.clearShapingHold(sid);
     }
   },
+  onWorkerStarted: (task) => {
+    const sid = task.sourceSessionId;
+    if (sid && (studioChiefOfStaffService?.isStudioOwnerSession(sid)
+        || studioChiefOfStaffService?.getOriginStudioSessionForSupervision(sid))) {
+      broadcastLongTermTaskUpdate(task.longtermTaskId ? [task.longtermTaskId] : [], 'studio_delegation_started');
+    }
+  },
   onStudioWorkerTerminalState: (event) =>
     getStudioChiefOfStaffService().onStudioWorkerTerminalState(event),
   onA2AWorkerTerminalState: (event) =>
