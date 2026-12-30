@@ -47,9 +47,10 @@ const formatHourOptionLabel = (hour: number): string => `${String(hour).padStart
 
 interface DailyReportSectionProps {
   metabotId: number;
+  onDelivered?: (delivery: {sessionId:string}) => void;
 }
 
-const DailyReportSection: React.FC<DailyReportSectionProps> = ({ metabotId }) => {
+const DailyReportSection: React.FC<DailyReportSectionProps> = ({ metabotId, onDelivered }) => {
   const [enabled, setEnabled] = useState(false);
   const [enabledLoaded, setEnabledLoaded] = useState(false);
   const [hour, setHour] = useState(String(DEFAULT_DAILY_REPORT_HOUR));
@@ -159,7 +160,8 @@ const DailyReportSection: React.FC<DailyReportSectionProps> = ({ metabotId }) =>
         }
         switch (result.status) {
           case 'completed':
-            if (result.sessionId) {
+            if (result.sessionId && onDelivered) onDelivered({sessionId:result.sessionId});
+            else if (result.sessionId) {
               window.dispatchEvent(new CustomEvent('cowork:viewSession', { detail: { sessionId: result.sessionId } }));
             }
             setRunNowNote({ kind: 'success', text: i18nService.t('dailyReportRunNowCompleted') });
