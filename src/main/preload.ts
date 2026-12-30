@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import type {
   CoworkA2AGuidanceRequest,
   CoworkA2AOwnerMessageRequest,
@@ -510,6 +511,8 @@ contextBridge.exposeInMainWorld('electron', {
       limit?: number;
     }) =>
       ipcRenderer.invoke('cowork:session:getMessagesPage', input),
+    getStudioChatHistory: (input: StudioChatHistoryQuery) =>
+      ipcRenderer.invoke('cowork:studio:getChatHistory', input),
     setMessageFeedback: (input: { messageId: string; rating: 'up' | 'down' | null; comment?: string | null }) =>
       ipcRenderer.invoke('cowork:message:setFeedback', input),
     listSessionFeedback: (input: { sessionId: string }) =>

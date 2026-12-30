@@ -119,6 +119,7 @@ const COWORK_INVOKE: Record<string, AllowlistEntry> = {
   // Studio left-panel worker-status poll (desktop surface only); not in `02`
   // v1.0.0 — denied by default-deny pending a change request.
   'longtermTask:eventPage': { tier: 'N', note: 'Desktop-only task history browser.' },
+  'cowork:studio:getChatHistory': { tier: 'N', note: 'Private desktop Twin history. No gateway access.' },
   'cowork:studio:openDelegations': { tier: 'N', note: 'Studio panel worker-status row; desktop-only surface, not in `02` v1.0.0 — denied by default-deny pending a change request.' },
 };
 

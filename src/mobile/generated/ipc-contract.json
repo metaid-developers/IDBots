@@ -773,6 +773,14 @@
       ]
     },
     {
+      "path": "cowork.getStudioChatHistory",
+      "kind": "invoke",
+      "channel": "cowork:studio:getChatHistory",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "cowork.getStudioOpenDelegations",
       "kind": "invoke",
       "channel": "cowork:studio:openDelegations",

@@ -671,6 +671,8 @@ import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
 import { NotificationStore } from './notificationStore';
+import { readStudioChatHistory } from './services/studioChatHistory';
+import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
   buildDecisionEnqueuedCopy,
@@ -19649,6 +19651,25 @@ if (!gotTheLock) {
     const force = input?.force === true;
     const result = await runA2APeerProfileRefresh(sessionId, { force });
     return { success: true, changed: result.changed };
+  });
+
+  // Only the local desktop workspace can query the owner's chat across chapters.
+  registerIpcHandler('cowork:studio:getChatHistory', async (event, input: StudioChatHistoryQuery) => {
+    if (isGatewayInvokeEvent(event) || !mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+      return { success: false, error: 'Unavailable outside the desktop workspace' };
+    }
+    return withSqliteRecovery('cowork:studio:getChatHistory', async () => {
+      try {
+        if (!Number.isSafeInteger(input?.metabotId) || getMetabotStore().getMetabotById(input.metabotId)?.metabot_type !== 'twin') {
+          return { success: false, error: 'Studio Twin unavailable' };
+        }
+        getCoworkStore(); // Ensure the existing Studio session migrations ran.
+        return { success: true, page: readStudioChatHistory(getStore().getDatabase(), input, getPersistedAppLanguage() === 'zh') };
+      } catch (error) {
+        if (isSqliteWasmBoundsError(error)) throw error;
+        return { success: false, error: 'Failed to load Studio chat history' };
+      }
+    });
   });
 
   registerIpcHandler('cowork:session:getMessagesPage', async (event, input: {
