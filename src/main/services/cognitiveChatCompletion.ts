@@ -329,6 +329,14 @@ export async function chatCompletionWithTools(
   );
 }
 
+// A caller may retire an optional request once the real reply arrives.
+// A transport abort, a provider error or an attempt deadline alone is not
+// evidence of that cancellation.
+export function callerCancelledCompletion(signal: AbortSignal | undefined, error: unknown): boolean {
+  return signal?.aborted === true && signal.reason?.name === 'AbortError'
+    && !!error && typeof error === 'object' && 'name' in error && error.name === 'AbortError';
+}
+
 /** Single chat completion attempt against the resolved config for options.llmId. */
 async function chatCompletionSingleAttempt(
   messages: ChatMessage[],
@@ -436,8 +444,10 @@ async function chatCompletionSingleAttempt(
       }
       return result;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[Orchestrator] chatCompletionWithTools failed:', msg);
+      if (!callerCancelledCompletion(options.signal, err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[Orchestrator] chatCompletionWithTools failed:', msg);
+      }
       throw err;
     } finally {
       attemptDeadline.cleanup();

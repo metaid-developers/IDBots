@@ -10,7 +10,7 @@ import { coworkLog } from './coworkLogger';
 import { resolveElectronSkillExecutablePath } from './runtimePaths';
 import { resolveWritableSkillsRoot } from './skillRoots';
 import { getMetaidRpcBase } from '../services/metaidRpcEndpoint';
-import { chatCompletionWithTools } from '../services/cognitiveChatCompletion';
+import { callerCancelledCompletion, chatCompletionWithTools } from '../services/cognitiveChatCompletion';
 import type { MetabotBrainOptions } from '../services/llmFallback';
 import { buildTurnAckReplyMessages, buildOwnerWaitUpdateMessages, buildStudioWaitReassuranceMessages, buildTurnStatusGoalMessages, sanitizeTurnAckReplyForInput, sanitizeTurnStatusGoalForInput, resolveTurnAckBrainSelection, type OwnerWaitUpdateInput, type StudioWaitReassuranceInput, type TurnAckRouteOverride } from './turnAckReply';
 import { modelAlwaysThinks } from './modelThinking';
@@ -1470,6 +1470,10 @@ export async function generateTurnAckReply(userText: string, sessionTitle?: stri
     if (isSqliteWasmBoundsError(error)) {
       throw error;
     }
+    if (callerCancelledCompletion(signal, error)) {
+      console.info('[Cowork] Optional turn ack reply cancelled by caller');
+      return '';
+    }
     console.error('Failed to generate turn ack reply:', error);
     return '';
   }
@@ -1642,6 +1646,10 @@ export async function generateTurnStatusGoal(userText: string, sessionTitle?: st
   } catch (error) {
     if (isSqliteWasmBoundsError(error)) {
       throw error;
+    }
+    if (callerCancelledCompletion(signal, error)) {
+      console.info('[Cowork] Optional turn status goal cancelled by caller');
+      return '';
     }
     console.error('Failed to generate turn status goal:', error);
     return '';
