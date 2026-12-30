@@ -113,6 +113,47 @@ test('managed-task links open the Task Center and only the legacy bridge uses th
   assert.match(appSource, /activity\.openTaskTarget\('decision:' \+ id, 'notification'\)/);
 });
 
+test('management opens an editor while existing scheduled sessions open their process', () => {
+  assert.match(appSource, /if \(unifiedTasks\) return activity\.openSource\('schedule', id\)/);
+  assert.match(appSource, /if \(unifiedTasks\) return activity\.openSource\(scope, id\)/);
+  assert.match(appSource, /if \(unifiedTasks\) return activity\.openSource\('local', undefined, 'create'\)/);
+  assert.match(appSource, /!unifiedTasks && isNewGroupTaskOpen/);
+  assert.doesNotMatch(appSource, /onManageSchedule=|onManageGroup=|setManagementTarget/);
+  assert.match(appSource, /unifiedTasks && sourceForHomeView\(view\) \? 'cowork' : view/);
+  assert.match(appSource, /unifiedTasks && source && resolvedSurface.mode === 'home' && !needsWelcomeFlow/);
+  assert.match(appSource, /scheduledSessionRoute\(sessionId, state.cowork.sessions, state.scheduledTask\)/);
+  assert.match(appSource, /route\.kind === 'task'\) return activity\.openTaskTarget\(route\.key, 'process'\)/);
+  const restore = appSource.slice(appSource.indexOf('const storedSessionId ='), appSource.indexOf('void reportRendererStartupComplete();'));
+  assert.match(restore, /coworkService\.loadSession\(storedSessionId,\s*\{\s*beforeSelect: session =>/);
+  assert.match(restore, /if \(!unifiedTasks \|\| isBotWorksConversation\(session\)\) return true;/);
+  assert.match(restore, /openManagedProcess\(session\.id, session\);\s*return false;/);
+  const managed = appSource.slice(appSource.indexOf('const openManagedProcess ='), appSource.indexOf('const [activityQuote'));
+  assert.match(managed, /scheduledSessionRoute\(id, state.cowork.sessions, state.scheduledTask\);\s*if \(route\.kind === 'task'\) activity\.openTaskTarget\(route\.key, 'process'\)/);
+  assert.match(appSource, /if \(document\.body\.dataset\.activityCenterMode\) return/);
+});
+
+test('session columns relinquish task and decision indicators when Notifications is live', () => {
+  for (const file of ['HomeSidebar', 'Sidebar']) {
+    const source = fs.readFileSync(path.join(root, 'src/renderer/components', file + '.tsx'), 'utf8');
+    for (const line of source.split('\n').filter(line => line.includes('<BackgroundTasksBadge'))) {
+      assert.match(line, /!unifiedTasks && <BackgroundTasksBadge/);
+    }
+    assert.match(source, /isBotWorksConversation/);
+  }
+  const sidebar = fs.readFileSync(path.join(root, 'src/renderer/components/Sidebar.tsx'), 'utf8');
+  assert.match(sidebar, /!unifiedTasks && \(studioDecisionQueueSummary\.replyState/);
+});
+
+test('Studio keeps the preferred session binding even when Notifications owns decision status', () => {
+  const sidebar = fs.readFileSync(path.join(root, 'src/renderer/components/Sidebar.tsx'), 'utf8');
+  const status = sidebar.indexOf('const ltApi = window.electron?.longtermTask');
+  const effect = sidebar.slice(sidebar.lastIndexOf('useEffect(() => {', status), sidebar.indexOf('// Which task-record', status));
+  assert.match(effect, /if \(mode !== 'browser'\) return undefined/);
+  assert.match(effect, /await ltApi\.studioStatus\(\{ activeSessionId: browserOpenSessionId \}\);\s*if \(unifiedTasks\) return;/);
+  assert.match(effect, /void syncStudioStatus\(\);\s*if \(unifiedTasks\) return undefined;\s*const unsub = ltApi\.onUpdate/);
+  assert.match(effect, /\[mode, browserOpenSessionId, unifiedTasks\]/);
+});
+
 test('a rail click always resolves to an implemented renderer, never to the blank fallback by accident', () => {
   for (const item of internetItems.filter((entry) => !entry.hidden)) {
     const key = resolveRailEntryRenderer('browser', item.id);
