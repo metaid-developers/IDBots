@@ -37,7 +37,7 @@ test('the mid column header owns the mode switch; the rail mounts none', () => {
   // split off the startup bundle; App binds it lazily under the same name.
   assert.match(
     appSource,
-    /const BotBrowserSurface = React\.lazy\(\(\) =>\s*import\('\.\/features\/botBrowser\/BotBrowserSurface'\)\.then\(\(module\) => \(\{ default: module\.BotBrowserSurface \}\)\)\);/,
+    /const BotBrowserSurface = lazyWithRetry\(\(\) =>\s*import\('\.\/features\/botBrowser\/BotBrowserSurface'\)\.then\(\(module\) => \(\{ default: module\.BotBrowserSurface \}\)\)\);/,
   );
   assert.doesNotMatch(
     appSource,
@@ -56,7 +56,8 @@ test('App gates Home and Browser surfaces with botBrowserShell.surfaceMode', () 
   // Upstream split "surface mode" from "is a browser page on screen": the
   // surface stays mounted but is hidden while the Bot Internet catalog shows.
   assert.match(appSource, /const showInternetCatalog = botBrowserShell\.surfaceMode === 'browser' && !botBrowserShell\.isBrowserPaneVisible;/);
-  assert.match(appSource, /visible=\{botBrowserShell\.isBrowserPaneVisible\}/);
+  assert.match(appSource, /<StudioWorkspace\s+state=\{studioState\}\s+visible=\{botBrowserShell\.isBrowserPaneVisible\}/);
+  assert.match(appSource, /<BotBrowserSurface\s+ref=\{botBrowserShell\.browserRef\}\s+visible=\{isStudioBrowserVisible\(studioState, botBrowserShell\.isBrowserPaneVisible\)\}/);
 });
 
 test('Browser tab commands reach the ABC runtime through the shell -> surface -> iframe bridge', () => {

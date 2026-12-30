@@ -622,7 +622,11 @@ test('static wiring: selection, projection, launch, and browser events share the
   assert.match(appSource, /onBrowserEvent=\{sessionTabBinding\.handleBrowserEvent\}/);
 
   const panelSource = readSource('../src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx');
-  assert.match(panelSource, /await sessionTabBinding\.revealSessionTab\(sessionId\)/);
+  assert.match(panelSource, /sessionTabBinding\.revealSessionTab\(currentSession\.id,/);
+  assert.doesNotMatch(panelSource, /handleSelectHistory|handleRenameHistory|handleDeleteHistory|handleToggleHistoryPin/);
+  const historySource = readSource('../src/renderer/features/botBrowser/CoworkHistoryPanel.tsx');
+  assert.match(historySource, /getStudioChatHistory\(args\)/);
+  assert.doesNotMatch(historySource, /sessionTabBinding|browserCoworkService/);
 
   const sidebarSource = readSource('../src/renderer/components/Sidebar.tsx');
   assert.match(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
