@@ -6,7 +6,7 @@ import { scheduledTaskService } from '../../services/scheduledTask';
 import { i18nService } from '../../services/i18n';
 import type { ScheduledTask, Schedule } from '../../types/scheduledTask';
 import { EllipsisVerticalIcon, ClockIcon } from '@heroicons/react/24/outline';
-import { manualRunHint, parseScheduleToFormState } from './taskFormSchedule';
+import { manualRunAction, parseScheduleToFormState } from './taskFormSchedule';
 
 const weekdayKeys: Record<number, string> = {
   0: 'scheduledTasksFormWeekSun',
@@ -58,6 +58,7 @@ interface TaskListItemProps {
 
 const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) => {
   const dispatch = useDispatch();
+  const action = manualRunAction(task);
   const [showMenu, setShowMenu] = React.useState(false);
   const menuRef = React.useRef<HTMLDivElement>(null);
 
@@ -179,16 +180,16 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
             <EllipsisVerticalIcon className="w-5 h-5" />
           </button>
           {showMenu && (
-            <div role="menu" className="absolute right-0 top-full mt-1 w-32 rounded-lg shadow-lg dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border z-50 py-1">
+            <div role="menu" className="absolute right-0 top-full mt-1 min-w-32 w-max rounded-lg shadow-lg dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border z-50 py-1">
               <button
                 type="button"
                 role="menuitem"
                 onClick={handleRunNow}
-                title={i18nService.t(manualRunHint(task))}
+                title={i18nService.t(action.hint)}
                 disabled={!!task.state.runningAtMs}
                 className="w-full text-left px-3 py-1.5 text-sm dark:text-claude-darkText text-claude-text hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:opacity-50"
               >
-                {i18nService.t('scheduledTasksRun')}
+                {i18nService.t(action.label)}
               </button>
               <button
                 type="button"

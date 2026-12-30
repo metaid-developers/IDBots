@@ -2,6 +2,7 @@
 export interface ScheduleAt {
   type: 'at';
   datetime: string; // ISO 8601
+  reminder?: { text: string; messageId: string };
 }
 
 export interface ScheduleInterval {

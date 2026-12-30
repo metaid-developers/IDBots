@@ -3,17 +3,19 @@ import assert from 'node:assert/strict';
 import { createSqliteStore } from './memoryTestUtils.mjs';
 import { ScheduledTaskStore, type ScheduledTaskInput } from '../src/main/scheduledTaskStore';
 import { Scheduler } from '../src/main/libs/scheduler';
-import { manualRunHint } from '../src/renderer/components/scheduledTasks/taskFormSchedule';
+import { buildScheduleFromFormState, manualRunAction, parseScheduleToFormState } from '../src/renderer/components/scheduledTasks/taskFormSchedule';
 import type { ScheduledTask } from '../src/renderer/types/scheduledTask';
 import reducer, { setTasks, updateTaskState } from '../src/renderer/store/slices/scheduledTaskSlice';
 
-function input(): ScheduledTaskInput {
+const reminder = { messageId: 'request-1', text: 'Time to leave for the airport.' };
+
+function input(remind = false): ScheduledTaskInput {
   return {
     name: 'Airport', description: '', prompt: 'Time to leave', workingDirectory: '',
     systemPrompt: '', executionMode: 'local', metabotId: 1, notifyPlatforms: [],
     enabled: true, expiresAt: null, origin: 'agent', originContext: 'studio',
     originSessionId: 'studio', maxFires: 1,
-    schedule: { type: 'at', datetime: new Date(Date.now() + 60000).toISOString() },
+    schedule: { type: 'at', datetime: new Date(Date.now() + 60000).toISOString(), ...(remind && { reminder }) },
   };
 }
 
@@ -68,11 +70,34 @@ test('running a future one-shot now leaves exactly one scheduled fire, even afte
   }
 });
 
+test('a reminder preview cannot reactivate a disabled alarm or consume its fire budget', async () => {
+  const { db, cleanup } = await createSqliteStore();
+  try {
+    const store = new ScheduledTaskStore(db, () => {});
+    const task = store.createTask({ ...input(true), enabled: false });
+    const delivered: string[] = [];
+    const scheduler = new Scheduler({
+      scheduledTaskStore: store, coworkStore: {} as never, desktopCenter: true,
+      getCoworkRunner: () => { throw new Error('Unexpected model call'); },
+      deliverReminder: (_task, run, text) => { delivered.push(run.trigger + ' ' + text); },
+    });
+    Object.assign(scheduler, { emitTaskStatusUpdate() {}, emitRunUpdate() {} });
+    await scheduler.runManually(task.id);
+    assert.deepEqual(delivered, ['manual ' + reminder.text]);
+    assert.equal(store.getTask(task.id)?.enabled, false);
+    assert.equal(store.getTask(task.id)?.fireCount, 0);
+    assert.equal(store.getTask(task.id)?.state.nextRunAtMs, null);
+    assert.equal(store.listRuns(task.id)[0].status, 'completed');
+  } finally {
+    cleanup();
+  }
+});
+
 test('a manual completion cannot undo a concurrent cancellation or reschedule', async () => {
   const { db, cleanup } = await createSqliteStore();
   try {
     const store = new ScheduledTaskStore(db, () => {});
-    const task = store.createTask(input());
+    const task = store.createTask(input(true));
     store.markTaskRunning(task.id, Date.now());
     store.toggleTask(task.id, false);
     store.markTaskCompleted(task.id, true, 1, null, task.schedule, true);
@@ -83,19 +108,35 @@ test('a manual completion cannot undo a concurrent cancellation or reschedule', 
     store.toggleTask(task.id, true);
     store.markTaskRunning(task.id, Date.now());
     const later = new Date(Date.now() + 300000).toISOString();
-    store.updateTask(task.id, { schedule: { type: 'at', datetime: later } })!;
+    const edited = store.updateTask(task.id, { schedule: { type: 'at', datetime: later } })!;
+    assert.deepEqual(edited.schedule.reminder, reminder);
     store.markTaskCompleted(task.id, false, 1, 'interrupted', task.schedule, true);
     assert.equal(store.getTask(task.id)?.state.nextRunAtMs, Date.parse(later));
     assert.equal(store.getTask(task.id)?.fireCount, 0);
+    assert.equal(store.updateTask(task.id, { prompt: 'Write a report' })?.schedule.reminder, undefined);
+    assert.equal(store.updateTask(task.id, { schedule: task.schedule })?.schedule.reminder, undefined);
   } finally {
     cleanup();
   }
 });
 
+test('the editor preserves a short reminder deadline and distinguishes previews from real work', () => {
+  const schedule = { type: 'at' as const, datetime: '2035-01-01T17:46:30.234Z', reminder };
+  const parsed = parseScheduleToFormState(schedule);
+  const time = new Date(schedule.datetime);
+  assert.equal(parsed.time, time.toTimeString().slice(0, 5));
+  assert.deepEqual(buildScheduleFromFormState(parsed, schedule), schedule);
+  const task = { schedule, enabled: true, state: { nextRunAtMs: time.getTime() } } as ScheduledTask;
+  assert.equal(manualRunAction(task, 0).label, 'scheduledTasksPreviewReminder');
+  task.schedule = { type: 'at', datetime: schedule.datetime };
+  assert.equal(manualRunAction(task, 0).hint, 'scheduledTasksRunExtraHint');
+  assert.equal(manualRunAction(task, time.getTime()).hint, 'scheduledTasksRun');
+});
+
 test('the run action warns that a future one-shot will run again', () => {
   const task = { schedule: { type: 'at' }, enabled: true, state: { nextRunAtMs: 1000 } } as ScheduledTask;
-  assert.equal(manualRunHint(task, 999), 'scheduledTasksRunExtraHint');
-  assert.equal(manualRunHint(task, 1000), 'scheduledTasksRun');
+  assert.equal(manualRunAction(task, 999).hint, 'scheduledTasksRunExtraHint');
+  assert.equal(manualRunAction(task, 1000).hint, 'scheduledTasksRun');
 });
 
 test('finishing a tick after rescheduling does not orphan a duplicate timer', () => {
