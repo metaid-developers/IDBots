@@ -79,7 +79,7 @@ type PanelMetabot = MetaBotForSelector & { llm_id?: string | null; llm_provider?
  * blocks, and delegation-internal chatter are intentionally hidden.
  */
 export function filterVisiblePanelMessages(messages: CoworkMessage[]): CoworkMessage[] {
-  return messages.filter((message) => {
+  const visible = messages.filter((message) => {
     if (message.metadata?.isDelegationInternal) return false;
     if (message.type === 'user') {
       const meta = message.metadata as Record<string, unknown> | undefined;
@@ -107,6 +107,20 @@ export function filterVisiblePanelMessages(messages: CoworkMessage[]): CoworkMes
     }
     return false;
   });
+  // The host appends the card after the turn. Show it before the actual
+  // first message of the new topic without changing persisted sequences.
+  for (const message of visible) {
+    if (message.type !== 'system') continue;
+    const divider = (message.metadata as Record<string, unknown> | undefined)?.sessionChapterDivider as { beforeSequence?: number } | undefined;
+    if (divider?.beforeSequence == null) continue;
+    const index = visible.indexOf(message);
+    const start = visible.findIndex(m => m.type === 'user' && m.sequence === divider.beforeSequence);
+    if (start >= 0 && start < index) {
+      visible.splice(index, 1);
+      visible.splice(start, 0, message);
+    }
+  }
+  return visible;
 }
 
 /**
@@ -322,7 +336,9 @@ export const PanelMessage: React.FC<{
       | undefined
     : undefined;
   if (message.type === 'system' && chapterDivider && typeof chapterDivider === 'object') {
-    const reasonKey = chapterDivider.closeReason === 'task_boundary'
+    const reasonKey = chapterDivider.closeReason === 'semantic_boundary'
+      ? 'studioChapterReasonSemantic'
+      : chapterDivider.closeReason === 'task_boundary'
       ? 'studioChapterReasonTaskBoundary'
       : chapterDivider.closeReason === 'budget'
         ? 'studioChapterReasonBudget'

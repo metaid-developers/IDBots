@@ -47,6 +47,39 @@ test('filterVisiblePanelMessages hides tools, system, thinking, and delegation-i
   assert.equal(filterVisiblePanelMessages(input).length, 0);
 });
 
+test('late chapter dividers appear before their owner message without changing transcript order', () => {
+  const first = msg({ type: 'user', sequence: 1 });
+  const next = msg({ type: 'user', sequence: 2 });
+  const reply = msg({ type: 'assistant', sequence: 3 });
+  const divider = msg({
+    type: 'system', sequence: 4,
+    metadata: { sessionChapterDivider: { index: 1, closeReason: 'semantic_boundary', beforeSequence: 2 } },
+  });
+  const input = [first, next, reply, divider];
+  assert.deepEqual(filterVisiblePanelMessages(input), [first, divider, next, reply]);
+  assert.deepEqual(input.map(message => message.sequence), [1, 2, 3, 4]);
+  assert.deepEqual(filterVisiblePanelMessages([reply, divider]), [reply, divider]);
+  const hidden = { ...next, metadata: { isDelegationInternal: true } };
+  assert.deepEqual(filterVisiblePanelMessages([first, hidden, reply, divider]), [first, reply, divider]);
+});
+
+test('a semantic chapter divider shows the localized topic change reason', () => {
+  const previous = i18nService.getLanguage();
+  try {
+    const message = msg({
+      type: 'system',
+      metadata: { sessionChapterDivider: { index: 2, title: 'Planning', closeReason: 'semantic_boundary' } },
+    });
+    for (const [language, reason] of [['zh', '话题切换'], ['en', 'new topic']] as const) {
+      i18nService.setLanguage(language, { persist: false });
+      const html = renderToStaticMarkup(React.createElement(PanelMessage, { message, onOpenUri: () => undefined }));
+      assert.ok(html.includes(reason), reason);
+    }
+  } finally {
+    i18nService.setLanguage(previous, { persist: false });
+  }
+});
+
 test('filterVisiblePanelMessages keeps turn-level failure rows only', () => {
   const input = [
     msg({ type: 'system', content: 'Error: DSH turn failed: boom', metadata: { error: 'DSH turn failed: boom' } }),
