@@ -123,22 +123,17 @@ const ProjectsManager: React.FC<{ autoOpenCreateForm?: boolean }> = ({ autoOpenC
     return parts[parts.length - 1] || targetPath;
   };
 
+  const createButton = (
+    <button type="button" onClick={handleOpenCreateForm}
+      className="btn-idchat-primary-filled px-3 py-1.5 text-xs inline-flex items-center gap-1">
+      <PlusIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      {i18nService.t('addProject')}
+    </button>
+  );
+
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <p className="text-sm dark:text-claude-darkTextSecondary text-claude-textSecondary">
-          {i18nService.t('projectsTitle')}
-        </p>
-        <button
-          type="button"
-          onClick={handleOpenCreateForm}
-          className="btn-idchat-primary-filled px-3 py-1.5 text-xs flex items-center gap-1"
-        >
-          <PlusIcon className="h-3.5 w-3.5" />
-          {i18nService.t('addProject')}
-        </button>
-      </div>
+      {projects.length > 0 && <div className="flex justify-end">{createButton}</div>}
 
       {actionError && (
         <div className="text-xs text-red-500">{actionError}</div>
@@ -146,8 +141,10 @@ const ProjectsManager: React.FC<{ autoOpenCreateForm?: boolean }> = ({ autoOpenC
 
       {/* Project cards */}
       {projects.length === 0 ? (
-        <div className="text-center py-12 text-sm dark:text-claude-darkTextSecondary text-claude-textSecondary">
-          {i18nService.t('projectsEmpty')}
+        <div className="settings-project-empty">
+          <BriefcaseIcon className="h-8 w-8" aria-hidden="true" />
+          <p>{i18nService.t('projectsEmpty')}</p>
+          {createButton}
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-3">

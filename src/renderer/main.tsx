@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { Provider } from 'react-redux';
 import { store } from './store';
 import App from './App';
+import './components/settings/settingsLayout.css';
 import './index.css';
 
 if (import.meta.env.DEV) {
