@@ -2032,7 +2032,7 @@ interface IElectronAPI {
   };
   im: {
     getConfig: () => Promise<{ success: boolean; config?: IMGatewayConfig; error?: string }>;
-    setConfig: (config: Partial<IMGatewayConfig>) => Promise<{ success: boolean; error?: string }>;
+    setConfig: (config: import('./im').IMConfigPatch) => Promise<{ success: boolean; error?: string }>;
     startGateway: (platform: 'dingtalk' | 'feishu' | 'telegram' | 'discord' | 'weixin' | 'qq') => Promise<{ success: boolean; error?: string }>;
     stopGateway: (platform: 'dingtalk' | 'feishu' | 'telegram' | 'discord' | 'weixin' | 'qq') => Promise<{ success: boolean; error?: string }>;
     testGateway: (

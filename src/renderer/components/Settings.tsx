@@ -10,7 +10,6 @@ import { themeService } from '../services/theme';
 import { i18nService, LanguageType } from '../services/i18n';
 import { decryptSecret, encryptWithPassword, decryptWithPassword, EncryptedPayload, PasswordEncryptedPayload } from '../services/encryption';
 import { coworkService } from '../services/cowork';
-import { imService } from '../services/im';
 import { APP_ID, EXPORT_FORMAT_TYPE, EXPORT_PASSWORD } from '../constants/app';
 import ErrorMessage from './ErrorMessage';
 import FreeQuotaCard from './FreeQuotaCard';
@@ -533,7 +532,6 @@ const Settings: React.FC<SettingsProps> = ({
   const cerebellumBaseUrlContextMenu = useTextInputContextMenu();
 
   const coworkConfig = useSelector((state: RootState) => state.cowork.config);
-  const imConfig = useSelector((state: RootState) => state.im.config);
 
   const [coworkExecutionMode, setCoworkExecutionMode] = useState<CoworkExecutionMode>('local');
   // Shared MetaBot list — also used by the Archived Chats tab.
@@ -1401,8 +1399,8 @@ const Settings: React.FC<SettingsProps> = ({
         });
       }
 
-      // Save IM config
-      await imService.updateConfig(imConfig);
+      // IM controls persist their own edits. Before the IM panel has loaded,
+      // the renderer only holds defaults and cannot write gateway settings.
 
       didSaveRef.current = true;
       onClose();
