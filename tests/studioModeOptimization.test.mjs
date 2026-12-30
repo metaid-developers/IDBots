@@ -81,6 +81,76 @@ function makeFakeToolFactory() {
   return { tool, handlers };
 }
 
+test('DC-58: an old unbound approval remains repairable without hijacking a new Studio turn', async t => {
+  const { dir, sqliteStore, db, saveDb } = await createSqliteHarness();
+  t.after(() => disposeTempStore(sqliteStore, dir));
+  const queue = new StudioDecisionQueueStore(db, saveDb);
+  const studio = { id: 'studio', sessionType: 'browser', assistantMode: true, metabotId: 1,
+    title: 'Studio', status: 'idle', updatedAt: Date.now(), messages: [] };
+  const prompts = [];
+  const cos = new StudioChiefOfStaffService({
+    decisionQueueStore: () => queue,
+    coworkStore: () => ({
+      getSession: sid => sid === studio.id ? studio : null, listSessions: () => [studio],
+      updateSession() {}, addMessage: () => ({ id: 'msg' }),
+    }),
+    coworkRunner: () => ({ isSessionActive: () => false, startSession: async (_sid, prompt) => prompts.push(prompt) }),
+    resolveTwinMetabotId: () => 1, resolveTwinWorkspace: () => dir, emitLog() {},
+    getAppLanguage: () => 'en', projectShowcaseHtml: async () => {},
+  });
+  const card = {
+    twinMetabotId: 1, kind: 'acceptance', longtermTaskId: 'old', longtermSubtaskId: 's1',
+    title: 'Old draft', question: 'Accept this draft?', recommendation: 'Accept', dedupeKey: 'old-review',
+    originStudioSessionId: studio.id, priority: 0,
+  };
+  const old = queue.enqueue(card).item;
+  queue.claimNextForPresentation(1, studio.id);
+  db.run("UPDATE studio_decision_queue SET options_json=?, recommendation='A · 一并验收' WHERE id=?",
+    [JSON.stringify([{ label:'A · 一并验收', recommended:true }]), old.id]);
+  studio.messages.push(
+    { type:'user', content:'Help me plan', metadata:{ origin:'user' } },
+    { type:'assistant', content:'Earlier plan' },
+    { type:'user', content:'Briefing', metadata:{ origin:'studio_briefing', decisionQueueId:old.id } },
+    { type:'assistant', content:'A · 一并验收' },
+  );
+  assert.match(cos.buildVolatileTurnContext(studio.id), /Earlier plan/);
+  assert.equal(cos.hasPresentingBriefingForSession(studio.id), false);
+  assert.equal(cos.getPresenceSnapshot().presentingItem, null);
+  assert.doesNotMatch(cos.buildVolatileTurnContext(studio.id), /Old draft|一并验收|active_studio_briefing/);
+  assert.equal(cos.listUnifiedInbox().counts.decisions, 0);
+  const at = Date.now();
+  await cos.runHeartbeatTick(at);
+  await cos.runHeartbeatTick(at + 5000);
+  assert.equal(queue.getById(old.id).status, 'queued');
+  assert.equal(queue.listOpen(1)[0].recommendation, 'A · 一并验收');
+  assert.equal(cos.getPresenceSnapshot().queuedCount, 0);
+  assert.doesNotMatch(cos.buildVolatileTurnContext(studio.id), /Old draft|一并验收/);
+  assert.deepEqual(prompts, []);
+
+  const other = queue.enqueue({ ...card, dedupeKey: 'other', originStudioSessionId: 'elsewhere',
+    title:'Other session', longtermTaskId:'other', longtermSubtaskId:'s3' }).item;
+  assert.equal(queue.peekNextForPresentation(1, studio.id, { onlyMatchingOriginSession:true }), null);
+  const next = queue.enqueue({ ...card, dedupeKey:'fresh', priority:100, title:'Fresh review',
+    longtermTaskId:'new', longtermSubtaskId:'s2' }).item;
+  assert.equal(queue.peekNextForPresentation(1, studio.id, { onlyMatchingOriginSession:true }).id, next.id);
+  await cos.runHeartbeatTick(at + 10000);
+  assert.equal(queue.getPresenting(1).id, next.id);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Fresh review/);
+  assert.doesNotMatch(prompts[0], /Old draft|一并验收/);
+  assert.equal(queue.getById(other.id).status, 'queued');
+  assert.equal(queue.getById(old.id).status, 'queued');
+  queue.cancel(other.id, 'Withdrawn');
+  queue.resolve(next.id, 'Done');
+  const repaired = queue.enqueue({ ...card, title:'Corrected scope', options:[{label:'Accept'}] });
+  assert.equal(repaired.item.id, old.id);
+  await cos.runHeartbeatTick(at + 15000);
+  assert.equal(queue.getPresenting(1).id, old.id);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /Corrected scope/);
+  assert.doesNotMatch(prompts[1], /一并验收/);
+});
+
 test('Root Cause A: stale presenting follow-up auto-defers to back so queued Studio decision is never starved overnight', async () => {
   const { dir, sqliteStore, db, saveDb } = await createSqliteHarness('idbots-studio-rc-a-');
   try {
