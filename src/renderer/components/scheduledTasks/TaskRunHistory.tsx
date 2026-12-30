@@ -2,9 +2,11 @@ import React from 'react';
 import { scheduledTaskService } from '../../services/scheduledTask';
 import { i18nService } from '../../services/i18n';
 import type { ScheduledTaskRun } from '../../types/scheduledTask';
+import { TaskHubLink } from '../TaskHubLink';
 
 interface TaskRunHistoryProps {
   taskId: string;
+  onViewTask?: (key: string) => void;
   runs: ScheduledTaskRun[];
   hasMore: boolean;
 }
@@ -36,7 +38,7 @@ const skipReasonLabels: Record<string, string> = {
   stuck_running: 'scheduledTasksSkipReasonStuckRunning',
 };
 
-const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({ taskId, runs, hasMore }) => {
+const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({ taskId, runs, hasMore, onViewTask }) => {
   const [loadingMore, setLoadingMore] = React.useState(false);
   const handleLoadMore = async () => {
     if (loadingMore) return;
@@ -95,7 +97,9 @@ const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({ taskId, runs, hasMore }
                     {i18nService.t(skipReasonLabels[run.skipReason] || run.skipReason)}
                   </span>
                 )}
-                {run.sessionId && (
+                {onViewTask ? (
+                  <TaskHubLink taskKey={'run:' + run.id} onViewTask={onViewTask} />
+                ) : run.sessionId && (
                   <button
                     type="button"
                     onClick={() => {

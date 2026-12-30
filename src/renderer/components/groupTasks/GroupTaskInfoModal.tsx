@@ -1,10 +1,14 @@
-import React from 'react';
+import TaskSourceDialog from '../TaskSourceDialog';
+import React, { useState } from 'react';
 import { i18nService } from '../../services/i18n';
-import { XMarkIcon } from '@heroicons/react/24/outline';
+import { ChevronRightIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import GroupTaskRatingStars from './GroupTaskRatingStars';
 import AcceptanceSummaryCard from './AcceptanceSummaryCard';
 import { formatGroupTaskTime } from './groupTaskUtils';
 import type { GroupTaskDetail } from '../../types/groupTask';
+
+// Keep the verdict and its controls near the top even for a long, single-line goal.
+const GOAL_PREVIEW_MAX_CHARS = 160;
 
 interface GroupTaskInfoModalProps {
   detail: GroupTaskDetail;
@@ -25,17 +29,25 @@ const GroupTaskInfoModal: React.FC<GroupTaskInfoModalProps> = ({
   onRework,
   reworking,
 }) => {
+  const [goalExpanded, setGoalExpanded] = useState(false);
+  const goalText = detail.goal?.trim() || '—';
+  const goalFirstBreak = goalText.search(/\r?\n/);
+  const goalHasMore = goalFirstBreak !== -1 || goalText.length > GOAL_PREVIEW_MAX_CHARS;
+  const previewEnd = Math.min(GOAL_PREVIEW_MAX_CHARS, goalFirstBreak === -1 ? goalText.length : goalFirstBreak);
+  const goalToggleLabel = i18nService.t(goalExpanded ? 'groupTasksGoalCollapse' : 'groupTasksGoalExpand');
+  const toggleGoal = () => setGoalExpanded(expanded => !expanded);
   return (
-    <div
+    <TaskSourceDialog
+      label={i18nService.t('groupTasksTaskInfo')}
       className="fixed inset-0 z-[9999] flex items-center justify-center p-4"
-      onClick={onClose}
+      onDismiss={onClose}
     >
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 dark:bg-black/60" />
 
       {/* Modal */}
       <div
-        className="relative rounded-xl shadow-2xl dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border w-full max-w-2xl max-h-[80vh] overflow-hidden flex flex-col"
+        className="relative rounded-xl shadow-2xl dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border w-full max-w-2xl max-h-[min(80vh,100%)] overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -57,11 +69,23 @@ const GroupTaskInfoModal: React.FC<GroupTaskInfoModalProps> = ({
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {/* Task goal */}
           <div>
-            <h4 className="text-sm font-semibold dark:text-claude-darkText text-claude-text mb-2">
+            <h4 className="flex items-center gap-1 text-sm font-semibold dark:text-claude-darkText text-claude-text mb-2">
+              {goalHasMore && (
+                <button type="button" onClick={toggleGoal} aria-expanded={goalExpanded} aria-label={goalToggleLabel}
+                  className="rounded hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover">
+                  <ChevronRightIcon className={`h-4 w-4 transition-transform ${goalExpanded ? 'rotate-90' : ''}`} />
+                </button>
+              )}
               {i18nService.t('groupTasksGoalLabel')}
             </h4>
             <p className="text-sm dark:text-claude-darkTextSecondary text-claude-textSecondary whitespace-pre-wrap break-words">
-              {detail.goal ?? '—'}
+              {goalHasMore && !goalExpanded ? `${goalText.slice(0, previewEnd).trimEnd()}…` : goalText}
+              {goalHasMore && (
+                <button type="button" onClick={toggleGoal} aria-expanded={goalExpanded}
+                  className="ml-1 whitespace-nowrap text-claude-accent hover:underline">
+                  {goalToggleLabel}
+                </button>
+              )}
             </p>
           </div>
 
@@ -144,7 +168,7 @@ const GroupTaskInfoModal: React.FC<GroupTaskInfoModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </TaskSourceDialog>
   );
 };
 

@@ -16,13 +16,17 @@ function read(relativePath) {
 }
 
 test('openTeamCollab:listMessages is gated on a local OpenTeam membership', () => {
+  const detail = read('src/renderer/components/groupTasks/OpenTeamCollabDetailView.tsx');
+  assert.match(detail, /openTeamCollabService\.listMessages\(collab\.groupId,/, 'guest detail reads its own group');
   const main = read('src/main/main.ts');
-  const handlerAt = main.indexOf("ipcMain.handle('openTeamCollab:listMessages'");
+  const handlerAt = main.indexOf("registerIpcHandler('openTeamCollab:listMessages'");
   assert.ok(handlerAt > -1, 'listMessages handler exists');
-  const nextHandlerAt = main.indexOf('ipcMain.handle(', handlerAt + 1);
+  const nextHandlerAt = main.indexOf('registerIpcHandler(', handlerAt + 1);
   const body = main.slice(handlerAt, nextHandlerAt > -1 ? nextHandlerAt : undefined);
   assert.match(body, /hasMembershipForGroup\(groupId\)/, 'membership gate runs inside the handler');
   assert.match(body, /No OpenTeam membership for this group/, 'non-membership group ids are rejected');
+  assert.ok(body.indexOf('listGroupChatMessages(groupId') > body.indexOf('No OpenTeam membership for this group'),
+    'the membership check runs before reading any messages');
 });
 
 test('openTeamMembershipStore exposes the hasMembershipForGroup gate', () => {

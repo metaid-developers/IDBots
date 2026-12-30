@@ -36,10 +36,11 @@ function formatScheduleLabel(schedule: Schedule): string {
 
 interface TaskDetailProps {
   task: ScheduledTask;
+  onViewTask?: (key: string) => void;
   onRequestDelete: (taskId: string, taskName: string) => void;
 }
 
-const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
+const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete, onViewTask }) => {
   const dispatch = useDispatch();
   const runs = useSelector((state: RootState) => state.scheduledTask.runs[task.id] ?? EMPTY_RUNS);
   const hasMoreRuns = useSelector((state: RootState) => state.scheduledTask.hasMoreRuns[task.id] ?? false);
@@ -66,10 +67,11 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
     return new Map(metabots.map((metabot) => [metabot.id, metabot.name]));
   }, [metabots]);
 
-  const boundSessionTitle = useMemo(() => {
+  const boundSession = useMemo(() => {
     if (!task.targetSessionId) return null;
-    return sessions.find((session) => session.id === task.targetSessionId)?.title ?? null;
+    return sessions.find((session) => session.id === task.targetSessionId) ?? null;
   }, [sessions, task.targetSessionId]);
+  const boundSessionTitle = boundSession?.title;
 
   // The standing conversation a 'series' task continues in, if it has fired
   // at least once since the feature landed (or was adopted from past runs).
@@ -212,13 +214,24 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
             <div className={valueClass}>
               {task.targetSessionId ? (
                 <>
-                  {boundSessionTitle && <span className="mr-1">{boundSessionTitle}</span>}
+                  {boundSessionTitle && (boundSession && !boundSession.autoOrigin && !boundSession.archivedAt
+                    && (boundSession.sessionType ?? 'standard') === 'standard' ? (
+                    <button
+                      type="button"
+                      onClick={() => openSession(boundSession.id)}
+                      className="mr-1 underline hover:no-underline"
+                    >
+                      {boundSessionTitle}
+                    </button>
+                  ) : <span className="mr-1">{boundSessionTitle}</span>)}
                   <span className="font-mono text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                     {task.targetSessionId}
                   </span>
                 </>
               ) : task.sessionMode === 'fresh' ? (
                 i18nService.t('scheduledTasksDetailSessionFresh')
+              ) : seriesSession && onViewTask ? (
+                <span>{seriesSession.title}</span>
               ) : seriesSession ? (
                 <button
                   type="button"
@@ -346,7 +359,7 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
       {/* Run History */}
       <div className={sectionClass}>
         <h3 className={sectionTitleClass}>{i18nService.t('scheduledTasksRunHistory')}</h3>
-        <TaskRunHistory key={task.id} taskId={task.id} runs={runs} hasMore={hasMoreRuns} />
+        <TaskRunHistory key={task.id} taskId={task.id} runs={runs} hasMore={hasMoreRuns} onViewTask={onViewTask} />
       </div>
     </div>
   );

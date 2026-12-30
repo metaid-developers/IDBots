@@ -67,10 +67,20 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
         setShowMenu(false);
       }
     };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      setShowMenu(false);
+      menuRef.current?.querySelector('button')?.focus();
+    };
     if (showMenu) {
       document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleEscape);
     }
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
   }, [showMenu]);
 
   const handleToggle = async (e: React.MouseEvent) => {
@@ -112,9 +122,9 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
     >
       {/* Title */}
       <div className="flex items-center gap-1.5 min-w-0">
-        <span className={`text-sm truncate ${task.enabled ? 'dark:text-claude-darkText text-claude-text' : 'dark:text-claude-darkTextSecondary text-claude-textSecondary'}`}>
+        <button type="button" className={`text-left text-sm truncate ${task.enabled ? 'dark:text-claude-darkText text-claude-text' : 'dark:text-claude-darkTextSecondary text-claude-textSecondary'}`}>
           {task.name}
-        </span>
+        </button>
       </div>
 
       {/* Schedule */}
@@ -137,6 +147,9 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
         {/* Toggle switch */}
         <button
           type="button"
+          role="switch"
+          aria-label={task.name}
+          aria-checked={task.enabled}
           onClick={handleToggle}
           className={`relative shrink-0 w-7 h-4 rounded-full transition-colors ${
             task.enabled
@@ -157,15 +170,19 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
         <div className="relative" ref={menuRef}>
           <button
             type="button"
+            aria-haspopup="menu"
+            aria-expanded={showMenu}
+            aria-label={i18nService.t('coworkSessionActions')}
             onClick={(e) => { e.stopPropagation(); setShowMenu(!showMenu); }}
             className="p-1.5 rounded-md dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover transition-colors"
           >
             <EllipsisVerticalIcon className="w-5 h-5" />
           </button>
           {showMenu && (
-            <div className="absolute right-0 top-full mt-1 w-32 rounded-lg shadow-lg dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border z-50 py-1">
+            <div role="menu" className="absolute right-0 top-full mt-1 w-32 rounded-lg shadow-lg dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border z-50 py-1">
               <button
                 type="button"
+                role="menuitem"
                 onClick={handleRunNow}
                 disabled={!!task.state.runningAtMs}
                 className="w-full text-left px-3 py-1.5 text-sm dark:text-claude-darkText text-claude-text hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:opacity-50"
@@ -174,6 +191,7 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
               </button>
               <button
                 type="button"
+                role="menuitem"
                 onClick={handleEdit}
                 className="w-full text-left px-3 py-1.5 text-sm dark:text-claude-darkText text-claude-text hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover"
               >
@@ -181,6 +199,7 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
               </button>
               <button
                 type="button"
+                role="menuitem"
                 onClick={handleDelete}
                 className="w-full text-left px-3 py-1.5 text-sm text-red-500 hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover"
               >

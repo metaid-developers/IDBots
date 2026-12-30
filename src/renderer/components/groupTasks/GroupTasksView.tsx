@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '../../store';
 import { selectCollab, selectTask } from '../../store/slices/groupTasksSlice';
+import { selectTask as selectMetaTask, setView as setMetaView } from '../../store/slices/metataskSlice';
+import { groupManagementRoute, type GroupManageTarget } from './manageTarget';
 import { groupTaskService } from '../../services/groupTaskService';
 import { i18nService } from '../../services/i18n';
 import type { GroupTaskListTab, GroupTaskSummary } from '../../types/groupTask';
@@ -34,6 +36,10 @@ import WindowTitleBar from '../window/WindowTitleBar';
 import MetaTaskBoard from '../metatask/MetaTaskBoard';
 
 interface GroupTasksViewProps {
+  embedded?: boolean;
+  manageTarget?: GroupManageTarget;
+  onManageTargetConsumed?: (request: number) => void;
+  onViewTask?: (key: string) => void;
   isSidebarCollapsed?: boolean;
   onNewChat?: () => void;
   onNewGroupTask?: () => void;
@@ -140,9 +146,9 @@ const GroupTaskListItem: React.FC<GroupTaskListItemProps> = ({
                     className="flex-1 min-w-0 rounded-lg border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkBg bg-claude-bg px-2 py-1 text-sm font-medium dark:text-claude-darkText text-claude-text focus:outline-none focus:ring-2 focus:ring-claude-accent"
                   />
                 ) : (
-                  <span className="text-sm font-medium dark:text-claude-darkText text-claude-text truncate">
+                  <button type="button" className="text-left text-sm font-medium dark:text-claude-darkText text-claude-text truncate">
                     {displayTitle}
-                  </span>
+                  </button>
                 )}
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${groupTaskStatusBadgeClass(task.status)}`}>
                   {i18nService.t(groupTaskStatusLabelKey(task.status))}
@@ -171,7 +177,7 @@ const GroupTaskListItem: React.FC<GroupTaskListItemProps> = ({
                 ? 'opacity-0 pointer-events-none'
                 : task.pinned
                   ? 'opacity-100'
-                  : 'opacity-0 group-hover:opacity-100'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
             }`}
           >
             <button
@@ -193,7 +199,7 @@ const GroupTaskListItem: React.FC<GroupTaskListItemProps> = ({
 
           {api.renderMenu()}
           {api.renderArchiveConfirm()}
-          {!api.isRenaming ? <GroupTaskHoverCard task={task} anchorRect={hoverRect} /> : null}
+          {!api.isRenaming && !api.menuPosition ? <GroupTaskHoverCard task={task} anchorRect={hoverRect} /> : null}
         </div>
       )}
     </GroupTaskItemMenu>
@@ -201,6 +207,10 @@ const GroupTaskListItem: React.FC<GroupTaskListItemProps> = ({
 };
 
 const GroupTasksView: React.FC<GroupTasksViewProps> = ({
+  embedded,
+  manageTarget,
+  onManageTargetConsumed,
+  onViewTask,
   isSidebarCollapsed,
   onNewChat,
   onNewGroupTask,
@@ -215,6 +225,7 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
   const [mode, setMode] = useState<GroupTaskHomeMode>('local');
   const [activeTab, setActiveTab] = useState<GroupTaskListTab>('active');
   const [openTeamTab, setOpenTeamTab] = useState<OpenTeamListTab>('initiated');
+  const [handled, setHandled] = useState<number>();
   const {
     items: collabs,
     guestInvites,
@@ -230,18 +241,63 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
     void groupTaskService.loadTasks();
   }, []);
 
+  const opening = !!manageTarget && manageTarget.request !== handled;
+  useEffect(() => {
+    if (!opening) return;
+    const route = groupManagementRoute(manageTarget);
+    if (route?.kind === 'list') {
+      // A previously selected membership or chain root must not reappear
+      // when switching tabs in a fresh management window.
+      dispatch(selectTask(null));
+      dispatch(selectMetaTask(null));
+      dispatch(setMetaView('square'));
+      setMode(route.scope === 'meta' ? 'metaTask' : route.scope === 'local' ? 'local' : 'openTeam');
+      setOpenTeamTab(route.scope === 'guest' ? 'joined' : 'initiated');
+      setActiveTab('active');
+    } else if (route?.kind === 'guest') {
+      dispatch(selectMetaTask(null));
+      setMode('openTeam');
+      setOpenTeamTab('joined');
+      dispatch(selectCollab(route.id));
+    } else if (route?.kind === 'group') {
+      dispatch(selectMetaTask(null));
+      setMode(route.scope === 'host' ? 'openTeam' : 'local');
+      setOpenTeamTab('initiated');
+      setActiveTab('all');
+      dispatch(selectTask(route.id));
+    } else {
+      dispatch(selectTask(null));
+      dispatch(selectMetaTask(route?.id ?? null));
+      if (route) {
+        setMode('metaTask');
+        dispatch(setMetaView('mine'));
+      } else {
+        window.dispatchEvent(new CustomEvent('app:showToast', { detail: i18nService.t('groupTasksLoadFailed') }));
+      }
+    }
+    setHandled(manageTarget.request);
+    onManageTargetConsumed?.(manageTarget.request);
+  }, [dispatch, manageTarget, opening, onManageTargetConsumed]);
+
   // Local seats only vs OpenTeam (at least one remote invitee seat).
   const { local: localTasks, openTeam: initiatedTasks } = splitGroupTasksByOpenTeam(tasks);
   const filteredTasks = mode === 'local' ? filterGroupTasksByTab(localTasks, activeTab) : initiatedTasks;
 
   // Sidebar deep link: collab selected before its list arrives — hold on a
   // loading screen instead of flashing the home list.
-  if (selectedCollabId != null && !selectedCollab && !collabsLoaded) {
+  if (opening || (selectedCollabId != null && !selectedCollab)) {
     return (
       <div className="flex flex-col h-full">
         <div className="flex-1 flex items-center justify-center">
           <div className="text-sm dark:text-claude-darkTextSecondary text-claude-textSecondary">
-            {i18nService.t('loading')}
+            {opening || !collabsLoaded ? i18nService.t('loading') : (
+              <>
+                <p role="status">{i18nService.getLanguage() === 'zh' ? '该协作记录暂不可用。' : 'Collaboration unavailable.'}</p>
+                <button type="button" className="mt-2 underline" onClick={() => dispatch(selectCollab(null))}>
+                  {i18nService.t('back')}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -252,7 +308,9 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
     return (
       <OpenTeamCollabDetailView
         key={selectedCollab.id}
+        embedded={embedded}
         collab={selectedCollab}
+        onViewTask={onViewTask}
         isSidebarCollapsed={isSidebarCollapsed}
         onNewChat={onNewChat}
         updateBadge={updateBadge}
@@ -265,7 +323,9 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
     return (
       <GroupTaskDetailView
         key={selectedTaskId}
+        embedded={embedded}
         taskId={selectedTaskId}
+        onViewTask={onViewTask}
         isSidebarCollapsed={isSidebarCollapsed}
         onNewChat={onNewChat}
         updateBadge={updateBadge}
@@ -299,7 +359,7 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0">
+      {!embedded && <div className="draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0">
         <div className="flex items-center space-x-3 h-8">
           {isSidebarCollapsed && (
             <div className={`non-draggable flex items-center gap-1 ${isMac ? 'pl-[68px]' : ''}`}>
@@ -318,7 +378,7 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
           </h1>
         </div>
         <WindowTitleBar inline />
-      </div>
+      </div>}
 
       {/* Mode tabs: local group tasks | Open Team | MetaTask.
           Segmented-control style mirrors the Settings Skills/MCP toggle. */}
@@ -388,7 +448,7 @@ const GroupTasksView: React.FC<GroupTasksViewProps> = ({
       <div className={`flex-1 min-h-0 ${mode === 'metaTask' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         {mode === 'metaTask' ? (
           /* On-chain MetaTask board: self-contained (own views, refresh, detail drill-in). */
-          <MetaTaskBoard />
+          <MetaTaskBoard onViewTask={onViewTask} />
         ) : mode === 'openTeam' && openTeamTab === 'joined' ? (
           <>
             {/* R4: one-time dismissible notice when a poll observes an active -> left flip. */}

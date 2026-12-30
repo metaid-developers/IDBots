@@ -24,11 +24,14 @@ import { GroupTaskTypeBadge } from './GroupTaskSidebarList';
 import { ArrowLeftIcon, ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
 import ComposeIcon from '../icons/ComposeIcon';
 import WindowTitleBar from '../window/WindowTitleBar';
+import { TaskHubLink } from '../TaskHubLink';
 
 const MESSAGE_PAGE_LIMIT = 50;
 
 interface OpenTeamCollabDetailViewProps {
+  embedded?: boolean;
   collab: OpenTeamCollabSummary;
+  onViewTask?: (key: string) => void;
   isSidebarCollapsed?: boolean;
   onNewChat?: () => void;
   updateBadge?: React.ReactNode;
@@ -43,6 +46,8 @@ interface OpenTeamCollabDetailViewProps {
  */
 const OpenTeamCollabDetailView: React.FC<OpenTeamCollabDetailViewProps> = ({
   collab,
+  onViewTask,
+  embedded,
   isSidebarCollapsed,
   onNewChat,
   updateBadge,
@@ -188,7 +193,7 @@ const OpenTeamCollabDetailView: React.FC<OpenTeamCollabDetailViewProps> = ({
       {/* Main content area */}
       <div className="flex flex-col flex-1 min-w-0">
         {/* Header */}
-        <div className="draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0">
+        <div className={`${embedded ? 'non-draggable' : 'draggable'} flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0`}>
           <div className="flex items-center space-x-3 h-8 min-w-0">
             {isSidebarCollapsed && (
               <div className={`non-draggable flex items-center gap-1 ${isMac ? 'pl-[68px]' : ''}`}>
@@ -217,7 +222,12 @@ const OpenTeamCollabDetailView: React.FC<OpenTeamCollabDetailViewProps> = ({
             </span>
             <GroupTaskTypeBadge type="openteam-guest" />
           </div>
-          <WindowTitleBar inline />
+          <div className="flex items-center gap-2">
+            {collab.groupId?.trim() && collab.groupMode !== 'chat' && (
+              <TaskHubLink taskKey={'openteam:' + collab.groupId} onViewTask={onViewTask} />
+            )}
+            {!embedded && <WindowTitleBar inline />}
+          </div>
         </div>
 
         {/* Meta strip: who invited us, which bot joined, when */}

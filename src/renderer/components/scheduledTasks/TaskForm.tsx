@@ -31,6 +31,7 @@ const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const; // 0=Sunday
 const MEMORY_ACCESS_OPTIONS: ScheduledTaskMemoryAccess[] = ['none', 'read-only', 'read-write'];
 
 const TaskForm: React.FC<TaskFormProps> = ({ mode, task, onCancel, onSaved }) => {
+  const editor = useRef<HTMLDivElement>(null);
   const coworkConfig = useSelector((state: RootState) => state.cowork.config);
   const currentSessionMetabotId = useSelector((state: RootState) => state.cowork.currentSession?.metabotId ?? null);
   const preferredMetabotId = useSelector((state: RootState) => state.cowork.preferredMetabotId);
@@ -210,7 +211,8 @@ const TaskForm: React.FC<TaskFormProps> = ({ mode, task, onCancel, onSaved }) =>
       } else if (task) {
         await scheduledTaskService.updateTaskById(task.id, input);
       }
-      onSaved();
+      // Closing the manager while saving must not navigate a new instance.
+      if (editor.current) onSaved();
     } catch {
       // Error handled by service
     } finally {
@@ -253,7 +255,7 @@ const TaskForm: React.FC<TaskFormProps> = ({ mode, task, onCancel, onSaved }) =>
   const intervalUnits: IntervalUnit[] = ['minutes', 'hours', 'days'];
 
   return (
-    <div className="p-4 space-y-4 max-w-2xl mx-auto">
+    <div ref={editor} className="p-4 space-y-4 max-w-2xl mx-auto">
       <h2 className="text-lg font-semibold dark:text-claude-darkText text-claude-text">
         {mode === 'create' ? i18nService.t('scheduledTasksFormCreate') : i18nService.t('scheduledTasksFormUpdate')}
       </h2>
