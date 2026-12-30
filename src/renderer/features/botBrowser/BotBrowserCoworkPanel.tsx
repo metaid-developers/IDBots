@@ -45,6 +45,7 @@ import { resolveTwinOnlyMetabotId, studioInvitation } from '../../services/cowor
 import { elementSelectionsStore } from './elementSelectionsStore';
 import CoworkHistoryPanel from './CoworkHistoryPanel';
 import { formatPanelMessageTimestamp, isPanelMessageGroupEnd } from './panelMessageTimestamp';
+import { delegatedOpenings, StudioOpeningRecap } from './studioOpeningRecap';
 import {
   applyPanelReactionToggle,
   getPanelReactionsStorage,
@@ -1296,37 +1297,47 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // inside a group. The assistant&&group-end expression therefore drives the
   // stamp label itself; it stays on showTimestamp verbatim too so the wiring
   // guards keep pinning the same parent formula.
-  const renderMessage = (message: CoworkMessage, index: number) => (
-    <PanelMessage
-      key={message.id}
-      message={message}
-      onOpenUri={handleOpenUri}
-      isAssistantMode={isAssistantMode}
-      resolveLocalFilePath={resolveLocalFilePath}
-      onOpenLocalFile={handleOpenLocalFile}
-      // Same-day `HH:mm`, older days `MM-DD HH:mm` (computed at render,
-      // local time) — inside the bubble's bottom-right corner, assistant
-      // group-end rows only (owner ruling 2026-11-11 14:07). An empty or
-      // withheld label means no stamp at all, so user rows and non-final
-      // rows inside a group stay clean.
-      timestampLabel={
-        message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)
-          ? formatPanelMessageTimestamp(message.timestamp, Date.now())
-          : undefined
-      }
-      showTimestamp={message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)}
-      // The real speaker for the pending card and sent-quote labels (pass
-      // #5 ① + the inline label mapping).
-      botName={chipMetabot?.name ?? null}
-      currentReaction={panelReactions[message.id] ?? null}
-      onContextMenu={handlePanelContextMenu}
-      onToggleReaction={handleToggleReaction}
-      // Continue rides ONLY the last visible row while the session is idle —
-      // an older failure card or a streaming turn never offers it.
-      showTurnFailureContinue={!isStreaming && index === visibleMessages.length - 1}
-      onTurnFailureContinue={() => { void handleSubmit(i18nService.t('panelTurnFailureContinue')); }}
-    />
-  );
+  const openings = useMemo(() => isAssistantMode ? delegatedOpenings(messages) : null, [isAssistantMode, messages]);
+  const renderMessage = (message: CoworkMessage, index: number) => {
+    const bubble = (
+      <PanelMessage
+        key={message.id}
+        message={message}
+        onOpenUri={handleOpenUri}
+        isAssistantMode={isAssistantMode}
+        resolveLocalFilePath={resolveLocalFilePath}
+        onOpenLocalFile={handleOpenLocalFile}
+        // Same-day `HH:mm`, older days `MM-DD HH:mm` (computed at render,
+        // local time) — inside the bubble's bottom-right corner, assistant
+        // group-end rows only (owner ruling 2026-11-11 14:07). An empty or
+        // withheld label means no stamp at all, so user rows and non-final
+        // rows inside a group stay clean.
+        timestampLabel={
+          message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)
+            ? formatPanelMessageTimestamp(message.timestamp, Date.now())
+            : undefined
+        }
+        showTimestamp={message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)}
+        // The real speaker for the pending card and sent-quote labels (pass
+        // #5 ① + the inline label mapping).
+        botName={chipMetabot?.name ?? null}
+        currentReaction={panelReactions[message.id] ?? null}
+        onContextMenu={handlePanelContextMenu}
+        onToggleReaction={handleToggleReaction}
+        // Continue rides ONLY the last visible row while the session is idle —
+        // an older failure card or a streaming turn never offers it.
+        showTurnFailureContinue={!isStreaming && index === visibleMessages.length - 1}
+        onTurnFailureContinue={() => { void handleSubmit(i18nService.t('panelTurnFailureContinue')); }}
+      />
+    );
+    if (!openings?.has(message.id) || panelReactions[message.id]) return bubble;
+    return (
+      <StudioOpeningRecap key={message.id} reading={lastAutoScrollSessionIdRef.current === sessionId && !shouldAutoScrollRef.current}
+        label={i18nService.getLanguage() === 'zh' ? '开工说明' : 'Initial plan'}>
+        {bubble}
+      </StudioOpeningRecap>
+    );
+  };
 
   const workspaceLabel = workspaceSelection
     ? (workspaceSelection.kind === 'project'
