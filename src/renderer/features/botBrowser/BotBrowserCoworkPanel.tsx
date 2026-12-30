@@ -493,6 +493,63 @@ interface BotBrowserCoworkPanelProps {
   onHistoryOpenChange?: (open: boolean) => void;
 }
 
+// The panel receives every streaming delta. Keep the delegation subscription
+// independent of those renders, and discard the previous snapshot on session
+// changes via the session key above.
+const PanelDelegations = React.memo(function PanelDelegations({
+  sessionId, isAssistantMode, isStreaming, twinName, onOpenWorkerSession,
+}: {
+  sessionId: string;
+  isAssistantMode: boolean;
+  isStreaming: boolean;
+  twinName: string | null;
+  onOpenWorkerSession: (sessionId: string, attemptId?: string) => void;
+}) {
+  const { items, openProcess } = usePanelDelegations(sessionId, isAssistantMode);
+  if (!items.length) return null;
+  if (!isStreaming) return (
+    <PanelDelegationStatusRow
+      delegations={items}
+      twinName={twinName}
+      onOpenWorkerSession={openProcess ?? onOpenWorkerSession}
+    />
+  );
+  return isAssistantMode ? renderStreamingDelegations(items, openProcess) : null;
+});
+
+/** One short line below the assistant status, without repeating the idle avatar or review promise. */
+export function renderStreamingDelegations(
+  items: readonly PanelOpenDelegation[],
+  openProcess: ((workerSessionId: string, attemptId?: string) => void) | null,
+) {
+  const zh = i18nService.getLanguage() === 'zh';
+  return (
+    <div data-activity="delegation-streaming" className="flex gap-2 overflow-x-auto pb-1 pl-10 text-xs">
+      {items.map((item) => {
+        const name = item.workerName?.trim() || `Bot #${item.workerMetabotId}`;
+        const phase = delegationStatusLabel(item, zh);
+        const sessionId = item.workerSessionId;
+        const label = `${name} · ${phase} · ${item.title}`;
+        const body = <><span className="truncate font-medium">{name}</span><span>{phase}</span></>;
+        const style = 'inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5';
+        if ((!sessionId && !item.attemptId) || !openProcess) {
+          return <span key={item.attemptId} className={style} title={label}>{body}</span>;
+        }
+        const action = zh ? '查看执行记录' : 'View execution';
+        return (
+          <button key={item.attemptId} type="button" title={label} aria-label={`${action} · ${label}`}
+            className={`${style} text-sky-700 hover:bg-sky-500/10 dark:text-sky-300`}
+            onClick={() => openProcess(sessionId ?? '',item.attemptId)}>
+            {body}<span aria-hidden="true">↗</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export { watchPanelDelegations } from './usePanelDelegations';
+
 const WORKSPACE_SELECTION_STORAGE_KEY = 'idbots.botBrowser.workspaceSelection';
 const PENDING_MODEL_EFFORT_STORAGE_KEY = 'idbots.botBrowser.pendingModelEffort';
 
@@ -1685,63 +1742,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     </div>
   );
 };
-
-// The panel receives every streaming delta. Keep the delegation subscription
-// independent of those renders, and discard the previous snapshot on session
-// changes via the session key above.
-const PanelDelegations = React.memo(function PanelDelegations({
-  sessionId, isAssistantMode, isStreaming, twinName, onOpenWorkerSession,
-}: {
-  sessionId: string;
-  isAssistantMode: boolean;
-  isStreaming: boolean;
-  twinName: string | null;
-  onOpenWorkerSession: (sessionId: string, attemptId?: string) => void;
-}) {
-  const { items, openProcess } = usePanelDelegations(sessionId, isAssistantMode);
-  if (!items.length) return null;
-  if (!isStreaming) return (
-    <PanelDelegationStatusRow
-      delegations={items}
-      twinName={twinName}
-      onOpenWorkerSession={openProcess ?? onOpenWorkerSession}
-    />
-  );
-  return isAssistantMode ? renderStreamingDelegations(items, openProcess) : null;
-});
-
-/** One short line below the assistant status, without repeating the idle avatar or review promise. */
-export function renderStreamingDelegations(
-  items: readonly PanelOpenDelegation[],
-  openProcess: ((workerSessionId: string, attemptId?: string) => void) | null,
-) {
-  const zh = i18nService.getLanguage() === 'zh';
-  return (
-    <div data-activity="delegation-streaming" className="flex gap-2 overflow-x-auto pb-1 pl-10 text-xs">
-      {items.map((item) => {
-        const name = item.workerName?.trim() || `Bot #${item.workerMetabotId}`;
-        const phase = delegationStatusLabel(item, zh);
-        const sessionId = item.workerSessionId;
-        const label = `${name} · ${phase} · ${item.title}`;
-        const body = <><span className="truncate font-medium">{name}</span><span>{phase}</span></>;
-        const style = 'inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5';
-        if ((!sessionId && !item.attemptId) || !openProcess) {
-          return <span key={item.attemptId} className={style} title={label}>{body}</span>;
-        }
-        const action = zh ? '查看执行记录' : 'View execution';
-        return (
-          <button key={item.attemptId} type="button" title={label} aria-label={`${action} · ${label}`}
-            className={`${style} text-sky-700 hover:bg-sky-500/10 dark:text-sky-300`}
-            onClick={() => openProcess(sessionId ?? '',item.attemptId)}>
-            {body}<span aria-hidden="true">↗</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-export { watchPanelDelegations } from './usePanelDelegations';
 
 export default BotBrowserCoworkPanel;
 
