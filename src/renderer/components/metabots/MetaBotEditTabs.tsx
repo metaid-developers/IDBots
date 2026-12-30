@@ -34,6 +34,8 @@ import {
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
+import { dispatchMetabotsChanged } from '../../services/metabotEvents';
+import MetaletSignPrompt from '../user/MetaletSignPrompt';
 import { configService } from '../../services/config';
 import {
   buildModelGroupsFromConfig,
@@ -265,6 +267,7 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
   onDelete,
 }) => {
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  const [externalOwner, setExternalOwner] = useState('');
   const [values, setValues] = useState<MetaBotEditValues>(() => buildInitialValues(initialValues));
   const [baseline, setBaseline] = useState<MetaBotEditValues>(() => buildInitialValues(initialValues));
   const [activeTab, setActiveTab] = useState<MetaBotEditTabKey>('basic');
@@ -304,6 +307,7 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
     setNameDuplicate(false);
     setSelectedAllowChatSkillId('');
     setTwinDemoteConfirmOpen(false);
+    setExternalOwner('');
   }, [metabotId]);
 
   useEffect(() => {
@@ -396,10 +400,37 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
         window.dispatchEvent(new CustomEvent('app:showToast', { detail: i18nService.t('metabotOwnerNeedUserIdentity') }));
         return;
       }
+      if (result.identity?.signer_mode === 'watch-only') {
+        if (!metabot?.globalmetaid) {
+          setTabError('basic', i18nService.t('metaletRequestFailed'));
+          return;
+        }
+        if (ownerBindingPinId && baseline.boss_global_metaid === globalMetaId) {
+          handleChange('boss_global_metaid', globalMetaId);
+          return;
+        }
+        setExternalOwner(globalMetaId);
+        return;
+      }
       handleChange('boss_global_metaid', globalMetaId);
     } catch {
       window.dispatchEvent(new CustomEvent('app:showToast', { detail: i18nService.t('metabotOwnerNeedUserIdentity') }));
     }
+  };
+
+  const publishExternalOwner = async (raw: string) => {
+    const result = await window.electron.idbots.syncMetaBotEditChanges({
+      metabotId, syncOwner: true, externalOwnerResponse: raw,
+    });
+    if (!result.success || !result.syncedSteps?.includes('owner')) {
+      throw new Error(result.error || i18nService.t('metabotSaveFailed'));
+    }
+    // This pin is already published. Keep any unrelated form edits dirty.
+    setValues((previous) => ({ ...previous, boss_global_metaid: externalOwner }));
+    setBaseline((previous) => ({ ...previous, boss_global_metaid: externalOwner }));
+    setExternalOwner('');
+    dispatchMetabotsChanged({ metabotIds: [metabotId], reason: 'edit' });
+    window.dispatchEvent(new CustomEvent('app:showToast', { detail: i18nService.t('metabotOwnerSigned') }));
   };
 
   const availableSkillOptions = useMemo(
@@ -1538,6 +1569,23 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
           />
         )}
       </div>
+
+      {externalOwner && metabot?.globalmetaid && (
+        <div className={METABOT_MODAL_BACKDROP_CLASS}>
+          <div className={METABOT_MODAL_SCRIM_CLASS} role="presentation" />
+          <div className={`${METABOT_MODAL_SHELL_CLASS} w-full max-w-[580px] max-h-[90vh]`}
+            role="dialog" aria-modal="true" aria-label={i18nService.t('metaletBindOwner')}>
+            <div className="overflow-y-auto p-5">
+              <MetaletSignPrompt
+                subject={metabot.globalmetaid}
+                botName={metabot.name}
+                onCancel={() => setExternalOwner('')}
+                onSubmit={publishExternalOwner}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {showTwinSwitch && twinDemoteConfirmOpen && (
         <div

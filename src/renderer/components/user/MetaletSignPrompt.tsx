@@ -144,7 +144,7 @@ const SignRequest: React.FC<MetaletSignPromptProps & { onRefresh: () => void }> 
       <div className="flex justify-end gap-2">
         <button type="button" disabled={submitting} onClick={onCancel} className={secondaryButton}>{i18nService.t('cancel')}</button>
         <button type="button" className="btn-idchat-primary-filled text-sm disabled:opacity-50" disabled={!request || !response.trim() || submitting} onClick={submit}>
-          {i18nService.t(submitting ? 'processing' : 'metaletVerify')}
+          {i18nService.t(submitting ? 'processing' : subject ? 'metaletPublishBinding' : 'metaletVerify')}
         </button>
       </div>
     </section>

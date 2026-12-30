@@ -173,7 +173,8 @@ async function ensureTwinBot(): Promise<Metabot> {
     throw new Error(i18nService.t('welcomeNoModelError'));
   }
   const identityResult = await window.electron.userIdentity.get().catch(() => null);
-  const ownerGlobalMetaId = identityResult?.success
+  // Watch-only owners sign separately once the new Twin has its own GlobalMetaID.
+  const ownerGlobalMetaId = identityResult?.success && identityResult.identity?.signer_mode !== 'watch-only'
     ? (identityResult.identity?.globalmetaid ?? '').trim()
     : '';
   // The pool name is a placeholder the first chat asks the user to replace, so

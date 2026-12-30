@@ -118,21 +118,19 @@ export function buildWatchOnlyLoginChallenge(input: WatchOnlyChallengeInput = {}
   return { requestId, message, uri };
 }
 
-/** Only the latest login nonce issued here is valid. Public owner statements never authorize login. */
+/** Only the latest request is valid. Public owner statements never authorize login. */
 export function createWatchOnlyLoginSession() {
-  let pending: { requestId: string; message: string; expires: number } | undefined;
+  let pending: { requestId: string; message: string; expires: number; binding: boolean } | undefined;
   return {
     issue(input: Omit<WatchOnlyChallengeInput, 'requestId'> = {}) {
       // Never let a renderer choose a login nonce, even via an untyped IPC call.
       const challenge = buildWatchOnlyLoginChallenge({ ...input, requestId: randomUUID() });
-      if (!input.subject?.trim()) {
-        pending = { ...challenge, expires: Date.now() + 5 * 60_000 };
-      }
+      pending = { ...challenge, expires: Date.now() + 5 * 60_000, binding: !!input.subject?.trim() };
       return challenge;
     },
-    consume(raw: string | Record<string, unknown>) {
+    consume(raw: string | Record<string, unknown>, purpose: 'login' | 'binding' = 'login') {
       const proof = parseExternalSignMessageResponse(raw);
-      if (!proof || !pending || Date.now() >= pending.expires
+      if (!proof || !pending || Date.now() >= pending.expires || pending.binding !== (purpose === 'binding')
         || proof.signedMessage !== pending.message || (proof.requestId && proof.requestId !== pending.requestId)) {
         return null;
       }

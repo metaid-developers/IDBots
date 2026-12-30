@@ -11709,7 +11709,11 @@ const getCoworkRunner = () => {
         // model argument). Same identity the My Bots > Edit UI uses, and the
         // signer (signOwnerBindingForLocalUser) re-validates it against the
         // local user identity before any on-chain owner pin is published.
-        getOwnerGlobalMetaId: () => getUserIdentityStore().getPublic()?.globalmetaid ?? null,
+        getOwnerGlobalMetaId: () => {
+          const user = getUserIdentityStore().getPublic();
+          // A new bot has no GlobalMetaID to sign until its wallet exists.
+          return user?.signer_mode === 'watch-only' ? null : user?.globalmetaid ?? null;
+        },
         listProviders: () => {
           const appConfig = getStore().get<{ providers?: Record<string, { enabled?: boolean; apiKey?: string } | undefined> }>('app_config');
           return listConfiguredLlmProviders(appConfig?.providers);
@@ -22998,7 +23002,7 @@ if (!gotTheLock) {
     }
   });
 
-  registerIpcHandler('idbots:syncMetaBotEditChanges', async (_event, input: {
+  registerIpcHandler('idbots:syncMetaBotEditChanges', async (event, input: {
     metabotId: number;
     syncName?: boolean;
     syncAvatar?: boolean;
@@ -23009,10 +23013,22 @@ if (!gotTheLock) {
     syncChatSkills?: boolean;
     syncHomepage?: boolean;
     syncOwner?: boolean;
+    externalOwnerResponse?: string;
   }) => {
     try {
-      console.log('[MetaBot] idbots:syncMetaBotEditChanges requested', input);
       const store = getMetabotStore();
+      if (input.externalOwnerResponse !== undefined) {
+        const proof = event.sender && externalLogins.get(event.sender)?.consume(input.externalOwnerResponse, 'binding');
+        const identity = getUserIdentityStore().getPublic();
+        if (!input.syncOwner || !proof || !identity) {
+          return { success: false, error: 'Invalid or expired Metalet owner binding request.' };
+        }
+        const result = await syncMetaBotEditChangesToChain(store, {
+          metabotId: input.metabotId, syncOwner: true,
+        }, { externalOwner: { identity, proof } });
+        applyChainSyncProgress(store, input.metabotId, result.syncedSteps ?? []);
+        return result;
+      }
       let ownerBindingPayload: string | undefined;
       if (input.syncOwner) {
         const metabot = store.getMetabotById(input.metabotId);

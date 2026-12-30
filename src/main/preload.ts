@@ -1416,6 +1416,7 @@ contextBridge.exposeInMainWorld('electron', {
       syncChatSkills?: boolean;
       syncHomepage?: boolean;
       syncOwner?: boolean;
+      externalOwnerResponse?: string;
     }) => ipcRenderer.invoke('idbots:syncMetaBotEditChanges', input),
     createMetaBotOnChain: (input: {
       name: string;

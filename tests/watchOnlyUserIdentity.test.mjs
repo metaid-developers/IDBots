@@ -115,10 +115,16 @@ test('login challenges support mobile callbacks and cannot be replaced by public
   const session = createWatchOnlyLoginSession();
   const first = session.issue({ requestId: 'chosen-by-renderer' });
   assert.notEqual(first.requestId, 'chosen-by-renderer');
-  const login = session.issue();
   const binding = session.issue({ subject: 'IDQ1BOT' });
   assert.equal(binding.message, 'metabot-owner-binding:idq1bot');
   const owner = externalSigner();
+  const ownerProof = {
+    v: 1, action: 'signMessage', ownerGlobalMetaId: owner.globalMetaId, ownerPublicKey: owner.publicKey,
+    requestId: binding.requestId, signedMessage: binding.message, signature: owner.sign(binding.message),
+  };
+  assert.equal(session.consume(ownerProof), null);
+  assert.deepEqual(session.consume(ownerProof, 'binding'), ownerProof);
+  const login = session.issue();
   const response = {
     v: 1, action: 'signMessage', ownerGlobalMetaId: owner.globalMetaId, ownerPublicKey: owner.publicKey,
     signedMessage: login.message, signature: owner.sign(login.message),
@@ -244,4 +250,60 @@ test('offline watch-only login skips wallet setup and all local mnemonic operati
   assert.equal(store.getPublic().signer_mode, 'local-mnemonic');
   assert.equal(isWatchOnlyUserIdentity(store.get()), false);
   assert.equal(isWatchOnlyUserIdentity(null), false);
+});
+
+test('bot publishes only the verified owner pin, persisting both binding fields after broadcast', async (t) => {
+  const { store } = await testStore(t);
+  const owner = externalSigner();
+  const bot = externalSigner();
+  await importWatchOnlyUserIdentity(store, signLogin(owner));
+  const identity = store.getPublic();
+  const session = createWatchOnlyLoginSession();
+  const { requestId, message } = session.issue({ subject: bot.globalMetaId });
+  const proof = session.consume({
+    v: 1, action: 'signMessage', requestId, ownerGlobalMetaId: owner.globalMetaId, ownerPublicKey: owner.publicKey,
+    signedMessage: message, signature: owner.sign(message),
+  }, 'binding');
+  assert.ok(proof);
+  const { syncMetaBotEditChangesToChain } = require('../dist-electron/main/services/metaidCore.js');
+  const { updateMetaBotCore } = require('../dist-electron/main/services/metabotManageService.js');
+  const writes = [];
+  const pins = [];
+  const botStore = {
+    getMetabotById: () => ({ id: 7, globalmetaid: bot.globalMetaId, name: 'Bot', boss_global_metaid: null }),
+    updateMetabot(id, patch) {
+      writes.push({ id, patch });
+      return { ...this.getMetabotById(), ...patch };
+    },
+  };
+  const createPin = async (source, id, data) => {
+    assert.equal(source, botStore);
+    assert.equal(id, 7);
+    assert.equal(writes.length, 0);
+    pins.push(data);
+    return { txids: ['tx1'] };
+  };
+  const publish = (response, runner = createPin) => syncMetaBotEditChangesToChain(
+    botStore, { metabotId: 7, syncName: true, syncOwner: true, ownerBindingPayload: '' },
+    { externalOwner: { identity, proof: response }, createPin: runner },
+  );
+  for (const patch of [
+    { ownerGlobalMetaId: bot.globalMetaId }, { ownerPublicKey: bot.publicKey },
+    { signedMessage: 'idbots-user-login:other' }, { signature: bot.sign(message) },
+  ]) {
+    assert.equal((await publish({ ...proof, ...patch })).success, false);
+  }
+  assert.equal((await publish(proof, async () => ({ txids: [] }))).success, false);
+  const unsigned = await updateMetaBotCore(7, { boss_global_metaid: owner.globalMetaId }, {
+    store: botStore, getOwnerGlobalMetaId: () => owner.globalMetaId,
+    signOwnerBinding: async () => ({ error: 'External signature required' }),
+  });
+  assert.equal(unsigned.success, false);
+  assert.equal(writes.length, 0);
+  assert.equal(pins.length, 0);
+  assert.deepEqual((await publish(proof)).syncedSteps, ['owner']);
+  assert.equal(pins.length, 1);
+  assert.equal(pins[0].path, '/info/owner');
+  assert.equal(verifyOwnerBinding(pins[0].payload, bot.globalMetaId), true);
+  assert.deepEqual(writes, [{ id: 7, patch: { boss_global_metaid: owner.globalMetaId, owner_binding_pinid: 'tx1i0' } }]);
 });

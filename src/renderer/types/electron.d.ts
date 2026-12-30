@@ -2541,6 +2541,7 @@ interface IElectronAPI {
       syncChatSkills?: boolean;
       syncHomepage?: boolean;
       syncOwner?: boolean;
+      externalOwnerResponse?: string;
     }) => Promise<{
       success: boolean;
       error?: string;
