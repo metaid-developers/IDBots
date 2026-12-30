@@ -28,11 +28,7 @@ export interface UserProfileCopy {
   close: string;
   /** Accessible name of the top-left avatar entry. */
   avatarEntryLabel: string;
-  /**
-   * Tooltip/aria of the rail-top slot while the identity carries NO avatar:
-   * the slot is an EXPLICIT reserved seat for the human user's NFT avatar
-   * (总裁办侧栏微调批单 2026-11-09 12:23), not a plain button.
-   */
+  /** Profile entry when the user has not chosen an avatar. */
   avatarSlotEmptyHint: string;
   /**
    * The VISIBLE label of the top-left entry pill — the literal 「User」 word
@@ -86,7 +82,7 @@ const ZH: UserProfileCopy = {
   title: '我的',
   close: '返回',
   avatarEntryLabel: '打开「我的」页',
-  avatarSlotEmptyHint: '预留头像槽 · 放置你的 NFT 头像',
+  avatarSlotEmptyHint: '我的 · 设置头像',
   entryLabel: '用户',
   unnamed: '未命名',
   loading: '读取中…',
@@ -123,7 +119,7 @@ const EN: UserProfileCopy = {
   title: 'My profile',
   close: 'Back',
   avatarEntryLabel: 'Open my profile',
-  avatarSlotEmptyHint: 'Reserved avatar slot · place your NFT avatar',
+  avatarSlotEmptyHint: 'My profile · Set avatar',
   entryLabel: 'User',
   unnamed: 'Unnamed',
   loading: 'Loading…',
