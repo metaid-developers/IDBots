@@ -48,6 +48,49 @@ const DELETE_COMMANDS = [
 ]
 const SAFE_COMMAND = 'ls -la'
 
+test('DC-83C: a margin variable in a quoted Python verification is not a file delete', async () => {
+  const { CoworkRunner } = loadRunner()
+  const runner = new CoworkRunner(new MinimalStore(), { localTurnStallTimeoutMs: 0 })
+  const lines = [
+    'cd "/workspace/shift notes" && python3 - <<\'EOF\'',
+    'import hashlib, re, math',
+    'raw = open("draft.md", "rb").read()',
+    'def ref(n): return (n, n+1, n+2, n+3, n+4)',
+    'for n, demand, gap, p, supply, margin in rows:',
+    '    rd, rg, rp, rs, rm = ref(n)',
+    '    checks = (demand == rd, gap == rg, p == rp, supply == rs, margin == rm)',
+    '    print(f"ref=({rd},{rg},{rp},{rs},{rm})")',
+    'EOF',
+    'shasum -a 256 draft.md && find . -type f | sort',
+  ]
+  const command = lines.join('\n')
+  for (const mode of ['default', 'bypassPermissions']) {
+    runner.activeSessions.set('review', { sessionId:'review', permissionMode:mode })
+    assert.equal((await runner.evaluateDshToolPolicy('review', 'bash', { command })).decision, 'allow')
+  }
+  assert.equal(runner.isDeleteOperation('Bash', {cmd:command}), false)
+  assert.equal(runner.isDeleteOperation('bash', {script:command.replaceAll('rm','marginExpected')}), false)
+  for (const candidate of [
+    ...DELETE_COMMANDS.map(s => command + '\n' + s),
+    ...DELETE_COMMANDS.map(s => s + ' && ' + command),
+    command.replace('EOF\nshasum', 'os.unlink(path)\nEOF\nshasum'),
+    command.replace('EOF\nshasum', 'os.remove(path)\nEOF\nshasum'),
+    command.replace('EOF\nshasum', 'subprocess.run(["rm", path])\nEOF\nshasum'),
+    command.replace('EOF\nshasum', 'rm(path)\nEOF\nshasum'),
+    command.replace('EOF\nshasum', 'print("rm data")\nEOF\nshasum'),
+    command.replace('EOF\nshasum', 'rm data\nEOF\nshasum'),
+    command.replace('python3 -', 'sh'),
+    command.replace("<<'EOF'", '<<EOF'),
+    command.replace('\nEOF\n', '\nNO_END\n'),
+    command.replace('import hashlib, re, math', 'payload = """'),
+    command.replace('import hashlib, re, math', '# rm -r old'),
+    'rm = file',
+    'python3 -c "os.unlink(path)"',
+  ]) {
+    assert.equal(runner.isDeleteOperation('bash', {command:candidate}), true, candidate)
+  }
+})
+
 test('evaluateDshToolPolicy asks for deletes under default and full trust, never under acceptEdits', async () => {
   const { CoworkRunner } = loadRunner()
   const runner = new CoworkRunner(new MinimalStore(), { localTurnStallTimeoutMs: 0 })
