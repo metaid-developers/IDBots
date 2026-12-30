@@ -142,11 +142,13 @@ export function decryptMnemonicAtRest(stored: string): string {
 
 /**
  * Best-effort variant for non-fatal background scanning (e.g. secret egress
- * fingerprint registration). Returns null if a row cannot be decrypted.
+ * fingerprint registration). An empty string is a watch-only identity.
+ * Returns null if the value is missing or a row cannot be decrypted.
  * Caches undecryptable legacy `enc:v1:` ciphertexts in-memory so subsequent
  * background scans do not re-invoke OS `safeStorage` / Keychain prompts.
  */
 export function tryDecryptMnemonicAtRest(stored: string | null | undefined): string | null {
+  if (stored === '') return '';
   const value = String(stored ?? '').trim();
   if (!value) return null;
   if (isEncryptedMnemonic(value) && undecryptableLegacyCiphertexts.has(value)) {

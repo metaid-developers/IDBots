@@ -5,11 +5,18 @@ import type {
   UserIdentityPublic,
   UserIdentityUpdate,
 } from './types/userIdentity';
+import { isWatchOnlyUserIdentity } from './types/userIdentity';
 import { decryptMnemonicAtRest, encryptMnemonicAtRest, tryDecryptMnemonicAtRest } from './security/mnemonicVault';
+
+export { isWatchOnlyUserIdentity };
 
 const DEFAULT_WALLET_PATH = "m/44'/10001'/0'/0/0";
 /** The user_identity table is single-row by design; the row id is always 1. */
 const USER_IDENTITY_ROW_ID = 1;
+// SQLite trim() only strips ASCII spaces by default. Match String.trim() in
+// the public query without bringing the mnemonic into the query result.
+const TRIM_CHARS = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007'
+  + '\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 
 interface UserIdentityRow {
   id: number;
@@ -38,9 +45,10 @@ interface UserIdentityRow {
   updated_at: number;
 }
 
-function rowToPublicUserIdentity(row: Omit<UserIdentityRow, 'mnemonic'>): UserIdentityPublic {
+function rowToPublicUserIdentity(row: Omit<UserIdentityRow, 'mnemonic'>, hasMnemonic: boolean): UserIdentityPublic {
   return {
     id: row.id,
+    signer_mode: hasMnemonic ? 'local-mnemonic' : 'watch-only',
     path: row.path,
     mvc_address: row.mvc_address,
     btc_address: row.btc_address,
@@ -68,7 +76,7 @@ function rowToPublicUserIdentity(row: Omit<UserIdentityRow, 'mnemonic'>): UserId
 
 function rowToUserIdentity(row: UserIdentityRow): UserIdentity {
   return {
-    ...rowToPublicUserIdentity(row),
+    ...rowToPublicUserIdentity(row, !isWatchOnlyUserIdentity(row)),
     mnemonic: decryptMnemonicAtRest(row.mnemonic),
   };
 }
@@ -108,17 +116,18 @@ export class UserIdentityStore {
    * mnemonic. Safe to call when OS safeStorage decryption is unavailable.
    */
   getPublic(): UserIdentityPublic | null {
-    const row = this.getOne<Omit<UserIdentityRow, 'mnemonic'>>(
+    const row = this.getOne<Omit<UserIdentityRow, 'mnemonic'> & { has_mnemonic: number }>(
       `SELECT
+        trim(mnemonic, ?) <> '' AS has_mnemonic,
         id, path, mvc_address, btc_address, doge_address, public_key,
         chat_public_key, chat_public_key_pin_id, metaid, globalmetaid, name,
         avatar, avatar_fallback, nft_avatar_pin_id, nft_avatar_synced_reference,
         subsidy_state, subsidy_error, name_pin_id, avatar_pin_id,
         sync_state, sync_error, created_at, updated_at
       FROM user_identity WHERE id = ? LIMIT 1`,
-      [USER_IDENTITY_ROW_ID],
+      [TRIM_CHARS, USER_IDENTITY_ROW_ID],
     );
-    return row ? rowToPublicUserIdentity(row) : null;
+    return row ? rowToPublicUserIdentity(row, Boolean(row.has_mnemonic)) : null;
   }
 
   /**
