@@ -18,6 +18,7 @@ const {
 const { humanIdentitySigningAvailable } = require('../dist-electron/main/services/humanIdentityPinWriter.js');
 const { runChainBackup } = require('../dist-electron/main/services/chainBackupService.js');
 const { runChainBackupRestore } = require('../dist-electron/main/services/chainBackupRestoreService.js');
+const { syncUserBotsToMobile } = require('../dist-electron/main/services/userBotsPinService.js');
 const { convertToGlobalMetaId } = require('../dist-electron/main/services/globalMetaid.js');
 const {
   buildExternalSignUri, parseExternalSignUri, parseExternalSignMessageResponse,
@@ -239,6 +240,7 @@ test('offline watch-only login skips wallet setup and all local mnemonic operati
     await updateUserIdentityAvatar(store, { avatar: null }, deps),
     await runChainBackup({ userStore: store }),
     await runChainBackupRestore({ userStore: store }),
+    await syncUserBotsToMobile(store, {}, deps),
   ]) {
     assert.equal(outcome.success, false);
     assert.equal(outcome.error, 'Watch-only user identity has no local mnemonic on this device.');
@@ -250,6 +252,28 @@ test('offline watch-only login skips wallet setup and all local mnemonic operati
   assert.equal(store.getPublic().signer_mode, 'local-mnemonic');
   assert.equal(isWatchOnlyUserIdentity(store.get()), false);
   assert.equal(isWatchOnlyUserIdentity(null), false);
+});
+
+test('an in-flight local pin cannot modify a replacement watch-only account', async (t) => {
+  const { store } = await testStore(t);
+  const owner = externalSigner();
+  store.insert({
+    mnemonic: 'local test data', name: 'local', public_key: owner.publicKey,
+    mvc_address: owner.mvcAddress, btc_address: '', doge_address: '', chat_public_key: 'chat',
+    globalmetaid: owner.globalMetaId, metaid: 'local', subsidy_state: 'claimed',
+  });
+  let replacement;
+  const result = await syncUserIdentityToChain(store, { includeProfileSteps: true }, {
+    createPin: async () => {
+      store.remove();
+      replacement = await importWatchOnlyUserIdentity(store, signLogin(owner));
+      return { txids: ['old-pin'] };
+    },
+    sleep: async () => {},
+  });
+  assert.equal(result.error, 'USER_IDENTITY_CHANGED');
+  assert.equal(replacement.success, true);
+  assert.deepEqual(store.get(), replacement.identity);
 });
 
 test('bot publishes only the verified owner pin, persisting both binding fields after broadcast', async (t) => {
