@@ -7246,6 +7246,7 @@ const startStartupNightlyServices = (): void => {
         },
       });
     },
+    hasPracticeCapacity: id => getScheduledTaskStore().hasAutonomousCapacity(id),
     createPracticeScheduledTask: (input) => {
       const store = getScheduledTaskStore();
       const task = store.createTask({
@@ -21587,7 +21588,7 @@ if (!gotTheLock) {
         delete normalizedInput.sessionMode;
       }
 
-      const task = scheduledTaskStore.updateTask(id, normalizedInput);
+      const task = scheduledTaskStore.updateTask(id, normalizedInput, 'human');
       getScheduler().reschedule();
       return { success: true, task };
     } catch (error) {
@@ -21608,7 +21609,7 @@ if (!gotTheLock) {
 
   registerIpcHandler('scheduledTask:toggle', async (_event, id: string, enabled: boolean) => {
     try {
-      const { task, warning } = getScheduledTaskStore().toggleTask(id, enabled);
+      const { task, warning } = getScheduledTaskStore().toggleTask(id, enabled, 'human');
       getScheduler().reschedule();
       return { success: true, task, warning };
     } catch (error) {

@@ -413,6 +413,7 @@ export interface DreamServiceDeps {
    * exams are skipped (tests, slim harnesses).
    */
   runExamSession?: (input: { metabotId: number; userMessage: string }) => Promise<string>;
+  hasPracticeCapacity?: (metabotId: number) => boolean;
   createPracticeScheduledTask?: (input: {
     metabotId: number;
     name: string;
@@ -3457,10 +3458,14 @@ export class DreamService {
       let autoApproved = 0;
       let materialized = 0;
       for (const proposal of pending) {
+        // Keep it pending for the next pass. An approval without a scheduled
+        // run would disappear from the pending queue.
+        if (this.deps.hasPracticeCapacity?.(metabot.id) === false) break;
         if (!this.deps.coworkStore.approveDreamPracticeProposal({ id: proposal.id, metabotId: metabot.id })) {
           continue;
         }
         autoApproved += 1;
+        let created = false;
         try {
           const task = createTask({
             metabotId: metabot.id,
@@ -3473,6 +3478,7 @@ export class DreamService {
               proposalId: proposal.id,
             }),
           });
+          created = true;
           const marked = this.deps.coworkStore.markDreamPracticeProposalScheduled({
             id: proposal.id,
             metabotId: metabot.id,
@@ -3482,8 +3488,10 @@ export class DreamService {
             materialized += 1;
           }
         } catch (error) {
-          // A single bad proposal never aborts the rest of the batch; the row
-          // stays approved and can be retried by a later pass.
+          // A link failure after creation must not enqueue a second job.
+          if (!created && this.deps.coworkStore.deferUnscheduledPractice?.(proposal.id,metabot.id)) {
+            autoApproved -= 1;
+          }
           console.warn(
             `[DreamService] Practice proposal #${proposal.id} materialization failed for metabot ${metabot.id}: ` +
             `${error instanceof Error ? error.message : String(error)}`,

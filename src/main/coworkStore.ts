@@ -10941,6 +10941,17 @@ export class CoworkStore implements MemoryBackend {
     return this.transitionDreamPracticeProposal({ ...input, from: ['pending'], to: 'approved' });
   }
 
+  /** Undo only the automatic approval whose synchronous create just failed.
+   * Never retry an already linked proposal or revive a rejected one. */
+  deferUnscheduledPractice(id: number, botId: number): boolean {
+    this.db.run(`UPDATE dream_practice_proposals SET status='pending',updated_at=?
+      WHERE id=? AND metabot_id=? AND status='approved' AND risk_class='read_only'
+        AND scheduled_task_id IS NULL AND run_id IS NULL`,[Date.now(),id,botId]);
+    if (!this.db.getRowsModified?.()) return false;
+    this.saveDb();
+    return true;
+  }
+
   /** pending|approved → rejected: the owner may reject at any point before scheduled. */
   rejectDreamPracticeProposal(input: { id: number; metabotId: number; outcomeSummary?: string | null }): boolean {
     this.expireStaleDreamPracticeProposals();
