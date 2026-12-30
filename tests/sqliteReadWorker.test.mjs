@@ -51,6 +51,17 @@ test('SqliteReadWorker executes archived session search and daily report collect
     assert.equal(page.sessions.length, 1);
     assert.equal(page.sessions[0].id, archived.id);
 
+    const online = coworkStore.createSession('Archived Online', '/tmp', '', 'local', [], 5, 'a2a', 'test-peer', 'Test', null);
+    coworkStore.archiveSession(online.id);
+    for (const reader of [readWorker, null]) {
+      const local = await coworkStore.listArchivedSessionsPageAsync({ excludeOnline: true, limit: 1 }, reader);
+      assert.equal(local.total, 1);
+      assert.deepEqual(local.sessions.map(s => s.id), [archived.id]);
+      const remote = await coworkStore.listArchivedSessionsPageAsync({ sessionType: 'a2a' }, reader);
+      assert.equal(remote.total, 1);
+      assert.deepEqual(remote.sessions.map(s => s.id), [online.id]);
+    }
+
     const nowMs = Date.now() + 1000;
     const windowStartMs = nowMs - 86_400_000;
     const workerFacts = await readWorker.collectDailyReportFacts({

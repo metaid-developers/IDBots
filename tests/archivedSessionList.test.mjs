@@ -101,6 +101,27 @@ test('setSessionModel stores the provider key so colliding model ids stay disamb
   }
 });
 
+test('local archive excludes modern and legacy online rows before search, count and pagination', async () => {
+  const { db, cleanup, store, arch1, arch2, arch3 } = await seed();
+  try {
+    const local = { excludeOnline: true };
+    // Older archived browser conversations have no other archive entry.
+    db.run("UPDATE cowork_sessions SET session_type = 'browser' WHERE id = ?", [arch3.id]);
+    for (const kind of ['a2a', 'agent_agent']) {
+      db.run('UPDATE cowork_sessions SET session_type = ? WHERE id = ?', [kind, arch2.id]);
+      assert.equal(store.countArchivedSessions(local), 2);
+      assert.deepEqual(store.listArchivedSessions({ ...local, limit: 1, offset: 1 }).map(s => s.id), [arch1.id]);
+      assert.deepEqual(store.listArchivedSessions({ ...local, excludedIds: [arch1.id] }).map(s => s.id), [arch3.id]);
+      assert.equal(store.countArchivedSessions({ ...local, query: 'Nova' }), 0);
+      assert.equal(store.countArchivedSessions({ ...local, metabotId: 5 }), 1);
+      assert.deepEqual(store.listArchivedSessions({ sessionType: 'a2a' }).map(s => s.id), [arch2.id]);
+      assert.equal(store.countArchivedSessions(), 3, 'other callers keep the inclusive archive');
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test('listArchivedSessions filters by sessionType a2a, and unarchive restores it out of the list', async () => {
   const { db, cleanup, store, arch1, arch2, arch3 } = await seed();
   try {

@@ -1533,7 +1533,7 @@ interface IElectronAPI {
     resendA2ADeliveryArtifact: (input: string | { sessionId: string; orderTxid?: string | null }) => Promise<{ success: boolean; deliveryPinId?: string | null; error?: string }>;
     archiveSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>;
     unarchiveSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>;
-    listArchivedSessions: (options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => Promise<{ success: boolean; sessions?: CoworkSessionSummary[]; total?: number; error?: string }>;
+    listArchivedSessions: (options?: { metabotId?: number | null; query?: string; searchContent?: boolean; excludeOnline?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => Promise<{ success: boolean; sessions?: CoworkSessionSummary[]; total?: number; error?: string }>;
     setSessionPinned: (options: { sessionId: string; pinned: boolean }) => Promise<{ success: boolean; error?: string }>;
     setSessionFoldOverride: (options: { sessionId: string; override: 'in' | 'out' | null }) => Promise<{ success: boolean; error?: string }>;
     /** Move a session in or out of the "Follow-Up Tasks" section (manual lane; false clears any pending source). */
