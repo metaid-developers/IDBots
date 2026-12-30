@@ -1,21 +1,4 @@
-/**
- * Pure resolution helpers for the read-only live-session identity centered
- * above the Studio session title. Drafts use the interactive picker instead.
- *
- * Extracted from the JSX so the resolution contract is testable in plain Node
- * without a DOM, mirroring the surfaceSessionName pattern. Resolution order:
- *
- *   - a roster hit (the same `metabot.list()` channel the panel's chip used)
- *     is AUTHORITATIVE for name, avatar and the Twin mark — the roster is the
- *     same freshness surface (it re-reads on the shared metabots-changed
- *     broadcast, exactly like the My Bots editor and the panel);
- *   - the session summary row's identity (metabotName / metabotAvatar on the
- *     shared sessions list — the same read the session-name slot uses) is the
- *     FALLBACK while the roster has not landed or the bot row is gone;
- *   - a candidate with no resolvable name renders NOTHING (legacy
- *     unattributed sessions and the draft state, which has no session row at
- *     all — same contract as the session-name slot returning null on draft).
- */
+/** The live roster owns the Twin identity. Use stored details while it loads. */
 
 export interface SurfaceIdentityRosterEntry {
   id: number;

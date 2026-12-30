@@ -39,48 +39,22 @@ test('Studio panel pins exclusively to the Twin Bot and renders read-only identi
   assert.match(panelSource, /fallbackAvatar=\{currentSession\.metabotAvatar \?\? null\}/);
 });
 
-test('the Studio header rests at identity height, previews title on hover/focus, and wires Clear Screen', () => {
+test('the Studio header keeps the Twin and actions in a single row', () => {
   const sidebarSource = read('src/renderer/components/Sidebar.tsx');
   assert.match(panelSource, /import \{ createPortal \} from 'react-dom';/);
   assert.match(panelSource, /cowork-header-identity-anchor/);
   assert.match(panelSource, /className="flex items-center justify-end gap-0\.5 pb-1\.5"/);
 
   const headerStart = sidebarSource.indexOf('data-slot="studio-task-header"');
-  const headerTagEnd = sidebarSource.indexOf('>', headerStart);
-  const headerTag = sidebarSource.slice(headerStart, headerTagEnd);
-  // The title lane is its own element under the task header (grace-collapse
-  // rework): the height transition lives on studio-title-preview, not on the
-  // header tag itself.
-  const previewStart = sidebarSource.indexOf('data-slot="studio-title-preview"');
-  const previewTag = sidebarSource.slice(previewStart, sidebarSource.indexOf('>', previewStart));
-  assert.match(previewTag, /showStudioTitle \? 'h-9' : 'h-0'/);
-  assert.match(previewTag, /transition-\[height\]/);
-  assert.ok(previewStart > headerStart, 'the title lane sits inside the task header');
-
-  const headerSpan = sidebarSource.slice(
-    headerStart,
-    sidebarSource.indexOf('data-slot="cowork-toggle-history"', headerStart),
-  );
-  const anchorAt = headerSpan.indexOf('cowork-header-identity-anchor');
-  const nameAt = headerSpan.indexOf('<CoworkSurfaceSessionName');
-  const newAt = headerSpan.indexOf('data-slot="cowork-new-session"');
-  assert.ok(anchorAt !== -1, 'identity anchor present');
-  assert.ok(nameAt > anchorAt, 'session title sits below the centered identity');
-  assert.ok(newAt > nameAt, 'session actions remain in the same header');
-  assert.match(headerSpan, /browserCoworkService\.clearCurrentScreen\(\)/);
-  assert.match(headerSpan, /studio-decision-queue-badge/);
-  assert.match(headerSpan, /onMouseEnter/);
-  assert.match(headerSpan, /onMouseLeave/);
-  assert.match(headerSpan, /onFocus/);
-  assert.match(headerSpan, /onBlur/);
-  assert.match(headerSpan, /aria-hidden=\{!showStudioTitle\}/);
-  // The lane hides by collapsing its height (overflow-hidden + h-9/h-0 on
-  // studio-title-preview), not by an invisible overlay layer.
-  assert.match(previewTag, /overflow-hidden/);
-  assert.doesNotMatch(headerSpan, /invisible pointer-events-none/);
-  assert.match(sidebarSource, /identityRowEl\.addEventListener\('mouseenter', openPreview\)/);
-  assert.match(sidebarSource, /headerEl\.addEventListener\('mouseleave', closePreviewOnLeave\)/);
-  assert.match(sidebarSource, /nextTarget && event\.currentTarget\.contains\(nextTarget\)/);
+  assert.ok(headerStart > 0);
+  const header = sidebarSource.slice(headerStart, sidebarSource.indexOf('<aside', headerStart));
+  assert.match(header, /data-slot="cowork-header-identity-anchor"[^>]*min-w-0 flex-1/);
+  assert.match(header, /studio-decision-queue-badge/);
+  assert.match(header, /data-slot="cowork-toggle-history"/);
+  assert.match(header, /aria-expanded=\{panelHistoryOpen\}/);
+  assert.doesNotMatch(header, /onMouseEnter|onMouseLeave|onFocus|onBlur|onRename/);
+  assert.doesNotMatch(sidebarSource, /studio-title-preview|CoworkSurfaceSessionName|studioTitlePreviewOpen/);
+  assert.doesNotMatch(badgeSource, /tabIndex=/);
 });
 
 test('Studio history panel stacks above the Twin welcome identity', () => {
