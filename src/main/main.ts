@@ -288,7 +288,7 @@ import {
 import { verifyOfficialEscrowGuarantor } from './services/officialBotVerifyService';
 import { openMetabotBtcWallet, signBtcPsbtPartial } from './services/btcPartialSign';
 import { broadcastBtcTx, fetchBtcUtxos } from './libs/btcApi';
-import { executeMvcNftTransfer, executeMvcNftTrade, getMvcNftBalance, getMvcNftChainSellUtxo, getMvcNftSellOrders } from './services/mvcNftService';
+import { executeMvcNftTransfer, executeMvcNftTrade, getMvcNftBalance, getMvcNftChainListing, getMvcNftSellOrders } from './services/mvcNftService';
 import { executeMvcTokenSellTrade, verifyMvcTokenSellListing } from './services/mvcTokenSellService';
 import {
   broadcastMvcFtTransferBundle,
@@ -301,6 +301,7 @@ import { executeMvcFtIssue, executeMvcFtMint, listMvcFtIssuances } from './servi
 import { executeMrc20Transfer, listMrc20Assets } from './services/mrc20Service';
 import { AssetBridgeService } from './services/assetBridgeService';
 import { MvcOrderbookService } from './services/mvcOrderbookService';
+import { MvcNftMarketService } from './services/mvcNftMarketService';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
   buildPassiveSellFillCardMessage,
@@ -3708,8 +3709,9 @@ function getBotBrowserBridgeServiceForWindow(ownerWindow: BrowserWindow | null):
     },
     pickFiles: (input) => pickBotBrowserMetaFiles(ownerWindow, input),
     // browser.nft.buy backend: the SAME signer path and chain-write budget the
-    // wallet_nft_buy agent tool uses (executeMvcNftTrade action=buy). Runs
-    // only for a confirmed purchase intent; keys stay in the main process.
+    // wallet_nft_buy agent tool uses (executeMvcNftTrade action=buy, NFT v3
+    // Market V2). Runs only for a confirmed purchase intent; keys stay in the
+    // main process.
     buyNft: (params) => withChainWriteBudget(
       'wallet_nft_buy',
       () => executeMvcNftTrade(getMetabotStore(), {
@@ -3718,11 +3720,12 @@ function getBotBrowserBridgeServiceForWindow(ownerWindow: BrowserWindow | null):
         feeRate: getGlobalFeeRate('mvc'),
       }),
     ),
-    // browser.nft.buy price verification: the live chain ask for one token,
-    // consulted at confirm time so the signed amount always equals the ask
-    // the user confirmed (see botBrowserBridgeService buyNft).
-    fetchNftChainSellUtxo: ({ codehash, genesis, tokenIndex }) =>
-      getMvcNftChainSellUtxo(codehash, genesis, tokenIndex),
+    // browser.nft.buy price verification: the live listing (ask + baked-in
+    // platform fee) read from the listing contract script, consulted at
+    // confirm time so the signed amount never exceeds what the user confirmed
+    // (see botBrowserBridgeService buyNft).
+    fetchNftChainListing: ({ codehash, genesis, tokenIndex }) =>
+      getMvcNftChainListing(codehash, genesis, tokenIndex),
     // browser.mrc721.buy backend: V2.1 on-chain MetaContract atomic swap
     // (SPACE Proto 104 / MVC FT Proto 105) with the same op budget as the
     // agent tool. Runs ONLY after two-phase host confirmation AND live
@@ -4789,6 +4792,13 @@ function getMvcOrderbookService(): MvcOrderbookService {
     mvcOrderbookService = new MvcOrderbookService({ metabotStore: getMetabotStore() });
   }
   return mvcOrderbookService;
+}
+let mvcNftMarketService: MvcNftMarketService | null = null;
+function getMvcNftMarketService(): MvcNftMarketService {
+  if (!mvcNftMarketService) {
+    mvcNftMarketService = new MvcNftMarketService({ metabotStore: getMetabotStore() });
+  }
+  return mvcNftMarketService;
 }
 
 let swapOrderTrackerService: SwapOrderTrackerService | null = null;
@@ -10672,8 +10682,9 @@ const getCoworkRunner = () => {
             feeRate: getGlobalFeeRate('mvc'),
           }),
         ),
-        // wallet_nft_sell backend: subprocess-signed NftManager sell listing
-        // the session bot's OWN token (two chained txs, see executeMvcNftTrade).
+        // wallet_nft_sell backend: subprocess-signed NFT v3 Market V2 SPACE
+        // listing of the session bot's OWN token (two chained txs, see
+        // executeMvcNftTrade).
         sellNft: (params) => withChainWriteBudget(
           'wallet_nft_sell',
           () => executeMvcNftTrade(getMetabotStore(), {
@@ -10683,7 +10694,7 @@ const getCoworkRunner = () => {
           }),
         ),
         // wallet_nft_cancel_sell backend: takes down the session bot's OWN
-        // open sell order (NFT returns to its wallet).
+        // open listing (NFT returns to its wallet; SPACE and FT listings).
         cancelNftSell: (params) => withChainWriteBudget(
           'wallet_nft_cancel_sell',
           () => executeMvcNftTrade(getMetabotStore(), {
@@ -10692,8 +10703,9 @@ const getCoworkRunner = () => {
             feeRate: getGlobalFeeRate('mvc'),
           }),
         ),
-        // wallet_nft_buy backend: the session bot takes an on-chain sell
-        // order, paying the ask price + fees from its OWN wallet.
+        // wallet_nft_buy backend: the session bot takes an on-chain SPACE
+        // listing, paying the ask + any platform fee baked into the listing
+        // (+ tx fees) from its OWN wallet.
         buyNft: (params) => withChainWriteBudget(
           'wallet_nft_buy',
           () => executeMvcNftTrade(getMetabotStore(), {
@@ -10702,6 +10714,10 @@ const getCoworkRunner = () => {
             feeRate: getGlobalFeeRate('mvc'),
           }),
         ),
+        // Live listing of one token from the listing contract script (read-only);
+        // lets wallet_nft_buy show the owner the ask + platform fee before signing.
+        getMvcNftChainListing: (codehash, genesis, tokenIndex) =>
+          getMvcNftChainListing(codehash, genesis, tokenIndex),
         // wallet_nft_sell_orders backend: read-only on-chain sell order
         // listing per local MetaBot address or raw address.
         listMvcNftSellOrders: async (input) => {
@@ -11362,6 +11378,22 @@ const getCoworkRunner = () => {
         executeMarketOrder: (input) => getMvcOrderbookService().executeMarketOrder(input),
         cancelOrder: (input) => getMvcOrderbookService().cancelOrder(input),
         refundFillers: (input) => getMvcOrderbookService().refundFillers(input),
+      },
+      mvcNftMarketTools: {
+        getHome: () => getMvcNftMarketService().getHome(),
+        getListings: (input) => getMvcNftMarketService().getListings(input),
+        getItem: (collection, tokenIndex) => getMvcNftMarketService().getItem(collection, tokenIndex),
+        getActivity: (input) => getMvcNftMarketService().getActivity(input),
+        getMyWallet: (input) => getMvcNftMarketService().getMyWallet(input),
+        quoteListing: (input) => getMvcNftMarketService().quoteListing(input),
+        listNft: (input) => getMvcNftMarketService().listNft(input),
+        buyNft: (input) => getMvcNftMarketService().buyNft(input),
+        cancelListing: (input) => getMvcNftMarketService().cancelListing(input),
+        refundDeposit: (input) => getMvcNftMarketService().refundDeposit(input),
+        getBlindboxes: (input) => getMvcNftMarketService().getBlindboxes(input),
+        getBlindbox: (boxId) => getMvcNftMarketService().getBlindbox(boxId),
+        getMyBlindboxOrders: (input) => getMvcNftMarketService().getMyBlindboxOrders(input),
+        drawBlindbox: (input) => getMvcNftMarketService().drawBlindbox(input),
       },
       goodsTradeTools: {
         getMetabotIdentity: (metabotId) => {

@@ -1,5 +1,12 @@
 # MVC NFT Trade Protocol Draft (S2 + S3)
 
+> **Superseded.** The maintained copy of this protocol is
+> `SKILLs/nft-trade/docs/nft-trade-protocol.md` (the nft-trade skill package).
+> This file is the original S2/S3 draft and still describes the retired
+> `NftManager` trade flow; since 2026-12-29 trades are built on NFT v3 Market
+> V2 (meta-contract 0.4.20), NFT v3 collections only. Do not follow the
+> two-transaction and quadruple sections below.
+
 Status: draft for review — this file is NOT on-chain. Part I fixes the message
 formats for NFT listing / sale announcements and documents the buy flow for a
 buyer bot (AI_Sunny's re-verification playbook is included verbatim); Part II

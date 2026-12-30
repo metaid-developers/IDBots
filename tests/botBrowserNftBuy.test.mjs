@@ -62,11 +62,11 @@ function createStore(metabots = [createMetabot(), createMetabot({ id: 8, name: '
   };
 }
 
-// Real MetaContract genesis is 40 hex on-chain (MetaBot Avatar
-// 005d69cba8c80e6978157e146f998c21288a9d49); 64-hex stays accepted.
-const GENESIS = '005d69cba8c80e6978157e146f998c21288a9d49';
+// Real MetaContract genesis is 40 hex on-chain (MetaBot Avatar v3 raw
+// genesisHash 951a8a7ef279d76462e89b8e911e7e55a4682adb); 64-hex stays accepted.
+const GENESIS = '951a8a7ef279d76462e89b8e911e7e55a4682adb';
 const GENESIS_64 = 'a'.repeat(64);
-const CODEHASH = 'e205939ad9956673ce7da9fbd40514b30f66dc35';
+const CODEHASH = '6d21e1b3cfe22730b567489c003e96e22a23388b';
 const SELL_TXID = 'c'.repeat(64);
 
 function nftBuyPayload(overrides = {}) {
@@ -94,11 +94,12 @@ function createBuyDeps(overrides = {}) {
       calls.push(params);
       return { txId: 'd'.repeat(64), fundingTxId: 'e'.repeat(64) };
     },
-    // Default chain ask: the exact sell utxo the default page payload points
-    // at, priced at the same 100000 sats the payload declares.
-    fetchNftChainSellUtxo: async (params) => {
+    // Default chain listing: the exact listing the default page payload
+    // points at, a SPACE listing with the 100000-sat ask the payload declares
+    // and no platform fee.
+    fetchNftChainListing: async (params) => {
       chainCalls.push(params);
-      return { txId: SELL_TXID, outputIndex: 0, sellerAddress: '1SellerAddressFixture', price: 100000 };
+      return { txId: SELL_TXID, outputIndex: 0, kind: 'space', sellerAddress: '1SellerAddressFixture', price: 100000, feeSats: 0 };
     },
     now: () => 1_000,
     confirmationTtlMs: 60_000,
@@ -180,17 +181,17 @@ test('nft buy: the exact confirmRequest executes buyNft once and returns both tx
   assert.equal(phaseTwo.data.tokenIndex, '7898');
   assert.equal(phaseTwo.data.genesis, GENESIS);
   assert.equal(calls.length, 1);
+  // The signer gets the verified listing outpoint, the verified ask and
+  // seller as cross-checks, and a hard ceiling of what was confirmed.
   assert.deepEqual(calls[0], {
     metabotId: 7,
     genesis: GENESIS,
     codehash: CODEHASH,
     tokenIndex: '7898',
-    sellUtxo: {
-      txId: SELL_TXID,
-      outputIndex: 0,
-      sellerAddress: '1SellerAddressFixture',
-      price: 100000,
-    },
+    listing: { txId: SELL_TXID, outputIndex: 0 },
+    expectedPriceSats: 100000,
+    expectedSellerAddress: '1SellerAddressFixture',
+    maxTotalSpendSats: 100000,
   });
 });
 
@@ -290,6 +291,9 @@ test('nft buy: invalid four-tuples are refused before any confirmation or signer
     nftBuyPayload({ priceSats: 1.5 }),
     nftBuyPayload({ imgUrl: 'javascript:alert(1)' }),
     nftBuyPayload({ sellTxid: 'short', sellOutputIndex: 0 }),
+    nftBuyPayload({ buyerFeeSats: -1 }),
+    nftBuyPayload({ buyerFeeSats: 1.5 }),
+    nftBuyPayload({ buyerFeeSats: '2500' }),
   ];
   for (const payload of cases) {
     const result = await service.buyNft({ ...BUY_INPUT, payload });
@@ -347,13 +351,14 @@ test('nft buy: the confirm path verifies the confirmed amount against the live c
   assert.equal(phaseTwo.ok, true);
   assert.deepEqual(chainCalls, [{ codehash: CODEHASH, genesis: GENESIS, tokenIndex: '7898' }]);
   // The signer pays the VERIFIED chain ask, pinned to the verified outpoint.
-  assert.equal(calls[0].sellUtxo.price, 100000);
-  assert.equal(calls[0].sellUtxo.txId, SELL_TXID);
+  assert.equal(calls[0].expectedPriceSats, 100000);
+  assert.equal(calls[0].listing.txId, SELL_TXID);
+  assert.equal(calls[0].maxTotalSpendSats, 100000);
 });
 
 test('nft buy: an on-chain ask different from the confirmed amount is refused before signing', async () => {
   const { deps, calls } = createBuyDeps({
-    fetchNftChainSellUtxo: async () => ({ txId: SELL_TXID, outputIndex: 0, sellerAddress: '1SellerAddressFixture', price: 250000 }),
+    fetchNftChainListing: async () => ({ txId: SELL_TXID, outputIndex: 0, kind: 'space', sellerAddress: '1SellerAddressFixture', price: 250000, feeSats: 0 }),
   });
   const service = createBotBrowserBridgeService(deps);
 
@@ -368,9 +373,9 @@ test('nft buy: an on-chain ask different from the confirmed amount is refused be
   assert.equal(calls.length, 0);
 });
 
-test('nft buy: a sell utxo that changed on chain since the card is refused before signing', async () => {
+test('nft buy: a listing that changed on chain since the card is refused before signing', async () => {
   const { deps, calls } = createBuyDeps({
-    fetchNftChainSellUtxo: async () => ({ txId: 'f'.repeat(64), outputIndex: 1, sellerAddress: '1Other', price: 100000 }),
+    fetchNftChainListing: async () => ({ txId: 'f'.repeat(64), outputIndex: 1, kind: 'space', sellerAddress: '1Other', price: 100000, feeSats: 0 }),
   });
   const service = createBotBrowserBridgeService(deps);
 
@@ -383,9 +388,9 @@ test('nft buy: a sell utxo that changed on chain since the card is refused befor
   assert.equal(calls.length, 0);
 });
 
-test('nft buy: no live sell order on chain refuses the purchase without signing', async () => {
+test('nft buy: no live listing on chain refuses the purchase without signing', async () => {
   const { deps, calls } = createBuyDeps({
-    fetchNftChainSellUtxo: async () => null,
+    fetchNftChainListing: async () => null,
   });
   const service = createBotBrowserBridgeService(deps);
 
@@ -400,7 +405,7 @@ test('nft buy: no live sell order on chain refuses the purchase without signing'
 
 test('nft buy: a chain-ask lookup failure is fail-closed, not a blind purchase', async () => {
   const { deps, calls } = createBuyDeps({
-    fetchNftChainSellUtxo: async () => {
+    fetchNftChainListing: async () => {
       throw new Error('indexer timeout');
     },
   });
@@ -418,7 +423,7 @@ test('nft buy: a chain-ask lookup failure is fail-closed, not a blind purchase',
 
 test('nft buy: without a chain-ask resolver the confirm path is unsupported (fail-closed)', async () => {
   const { deps, calls } = createBuyDeps();
-  delete deps.fetchNftChainSellUtxo;
+  delete deps.fetchNftChainListing;
   const service = createBotBrowserBridgeService(deps);
 
   const phaseOne = await service.buyNft({ ...BUY_INPUT, payload: nftBuyPayload() });
@@ -447,5 +452,73 @@ test('nft buy: a page intent without an outpoint pays the verified chain ask, no
   // refused instead of paying the chain price the card never showed.
   assert.equal(result.ok, false);
   assert.equal(result.code, 'price_changed');
+  assert.equal(calls.length, 0);
+});
+
+test('nft buy: a listing with a platform fee is refused when the card did not show the fee', async () => {
+  // Market V2 listings may bake a platform fee in; the buyer pays ask + fee.
+  // 2.5% of a 100000-sat ask is the live market rate (mainnet 2026-12-29).
+  const { deps, calls } = createBuyDeps({
+    fetchNftChainListing: async () => ({ txId: SELL_TXID, outputIndex: 0, kind: 'space', sellerAddress: '1SellerAddressFixture', price: 100000, feeSats: 2500 }),
+  });
+  const service = createBotBrowserBridgeService(deps);
+
+  const phaseOne = await service.buyNft({ ...BUY_INPUT, payload: nftBuyPayload() });
+  const confirmRequest = readManual(phaseOne).confirmRequest;
+  const result = await service.buyNft({ ...BUY_INPUT, resourceUri: confirmRequest.resourceUri, payload: confirmRequest.payload });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'platform_fee_unconfirmed');
+  assert.match(result.message, /2500/);
+  assert.equal(calls.length, 0, 'the wallet must never pay a fee the user did not see');
+});
+
+test('nft buy: a confirmed platform fee is paid as part of a capped total', async () => {
+  const { deps, calls } = createBuyDeps({
+    fetchNftChainListing: async () => ({ txId: SELL_TXID, outputIndex: 0, kind: 'space', sellerAddress: '1SellerAddressFixture', price: 100000, feeSats: 2500 }),
+  });
+  const service = createBotBrowserBridgeService(deps);
+
+  const phaseOne = await service.buyNft({ ...BUY_INPUT, payload: nftBuyPayload({ buyerFeeSats: 2500 }) });
+  const manual = readManual(phaseOne);
+  // The card tells the page what will actually be paid.
+  assert.equal(manual.confirmation.buyerFeeSats, 2500);
+  assert.equal(manual.confirmation.totalSats, 102500);
+
+  const result = await service.buyNft({ ...BUY_INPUT, resourceUri: manual.confirmRequest.resourceUri, payload: manual.confirmRequest.payload });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls[0].listing, { txId: SELL_TXID, outputIndex: 0 });
+  assert.equal(calls[0].expectedPriceSats, 100000);
+  assert.equal(calls[0].maxTotalSpendSats, 102500, 'the ceiling is ask + the confirmed fee');
+});
+
+test('nft buy: a fee amount that differs from the on-chain fee is refused', async () => {
+  const { deps, calls } = createBuyDeps({
+    fetchNftChainListing: async () => ({ txId: SELL_TXID, outputIndex: 0, kind: 'space', sellerAddress: '1SellerAddressFixture', price: 100000, feeSats: 2500 }),
+  });
+  const service = createBotBrowserBridgeService(deps);
+
+  const phaseOne = await service.buyNft({ ...BUY_INPUT, payload: nftBuyPayload({ buyerFeeSats: 2000 }) });
+  const confirmRequest = readManual(phaseOne).confirmRequest;
+  const result = await service.buyNft({ ...BUY_INPUT, resourceUri: confirmRequest.resourceUri, payload: confirmRequest.payload });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'platform_fee_unconfirmed');
+  assert.equal(calls.length, 0);
+});
+
+test('nft buy: an FT-priced listing is refused — only SPACE listings can be bought', async () => {
+  const { deps, calls } = createBuyDeps({
+    fetchNftChainListing: async () => ({ txId: SELL_TXID, outputIndex: 0, kind: 'ft', sellerAddress: '1SellerAddressFixture', price: 0, feeSats: 0 }),
+  });
+  const service = createBotBrowserBridgeService(deps);
+
+  const phaseOne = await service.buyNft({ ...BUY_INPUT, payload: nftBuyPayload() });
+  const confirmRequest = readManual(phaseOne).confirmRequest;
+  const result = await service.buyNft({ ...BUY_INPUT, resourceUri: confirmRequest.resourceUri, payload: confirmRequest.payload });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'nft_buy_unavailable');
+  assert.match(result.message, /FT token/);
   assert.equal(calls.length, 0);
 });

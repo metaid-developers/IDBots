@@ -1,19 +1,26 @@
 import type { MetabotStore } from '../metabotStore';
-import { buildMvcNftTransferRawTx, buildMvcNftTradeRawTx, type MvcNftSellUtxoRef } from './walletRawTxService';
+import {
+  buildMvcNftTransferRawTx,
+  buildMvcNftTradeRawTx,
+  type BuildMvcNftTradeRawTxParams,
+  type BuildMvcNftTradeRawTxResult,
+  type MvcNftListingRef,
+} from './walletRawTxService';
 import { isRetryableMvcBroadcastError, resolveBroadcastTxResult } from '../libs/mvcSpend';
-import { isRetryableMvcUpstreamError } from '../libs/mvcNftWorkerApi';
+import { isRetryableMvcUpstreamError, type MvcNftUpstreamOptions } from '../libs/mvcNftWorkerApi';
 import { freshGetUrlAndInit } from './freshFetch';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
+import { createMarketV2ChainReader, resolveMarketV2ListingForToken } from '../libs/mvcNftMarketV2Resolver';
+import { readMarketV2Listing, type MarketV2ListingKind } from '../libs/mvc-nft-market-v2/listing';
+import { addressFromHash160 } from '../libs/mvc-nft-market-v2/tx';
 
 const METALET_HOST = 'https://www.metalet.space';
-// open-api-mvc: the chain-data host meta-contract's own Api (API_TARGET.APIMVC,
-// livenet default) consults for sell-utxo lookups.
-const MVC_OPEN_API_HOST = 'https://api.microvisionchain.com/open-api-mvc';
 const NET = 'livenet';
 const RETRYABLE_MVC_NFT_BUILD_ATTEMPTS = 3;
 const RETRYABLE_MVC_NFT_BROADCAST_DELAY_MS = 750;
-// NftManager floors the sell price at 22000 sats; validate on this side with
-// the same message so callers fail before any UTXO work.
+// IDBots product floor for listings. The Market V2 contract itself only
+// requires the 546-sat dust limit; validate on this side with the same message
+// the worker uses so callers fail before any UTXO work.
 export const MVC_NFT_MIN_SELL_PRICE_SATS = 22000;
 
 export interface MvcNftItem {
@@ -78,14 +85,17 @@ export interface RawMvcNftUtxoRow {
 }
 
 /**
- * wallet-api sell utxo row (live wire shape, mainnet 2026-10-28): camelCase
- * keys, NO outputIndex and NO ask price. The outputIndex is derivable — the
- * NftManager always appends the sell-contract output first (createSellTx
- * adds the contract output before change/op_return), so it sits at vout 0;
- * cross-checked on-chain against open-api-mvc /contract/nft/sell/address/
- * <addr>/utxo (txIndex=0) during the S2 live-fire drill. The ask price is
- * embedded in the sell contract script — the cancel/buy signer resolves it
- * on-chain, so this listing view carries the contract utxo ref + NFT facts.
+ * wallet-api sell utxo row for one seller address. camelCase keys, no
+ * outputIndex. Two live shapes:
+ *  - Market V2 listings (NFT v3, mainnet 2026-12-29): `price` is the ask in
+ *    satoshis, `satoshi` is 546 (the listing contract output), `genesis` is
+ *    the RAW on-chain genesisHash and `contractAddress` the listing contract.
+ *    The listing is output 0 of its funding tx, which is what the missing
+ *    index resolves to; the trade worker re-reads the script at that outpoint
+ *    and fails closed when it is not a Market V2 listing.
+ *  - legacy rows (mainnet 2026-10-28): no price; only PascalCase fallbacks.
+ * The on-chain script stays the source of truth for seller / ask / fee — the
+ * signer never trusts this view for anything it pays.
  */
 interface RawMvcNftSellUtxoRow {
   address?: string;
@@ -104,12 +114,17 @@ interface RawMvcNftSellUtxoRow {
   name?: string;
   icon?: string;
   seriesName?: string;
+  /** Listing contract address (Market V2 rows). */
+  contractAddress?: string;
   // Legacy PascalCase fallbacks (open-api-mvc rows use txid/txIndex/address).
   TxId?: string;
   TxIndex?: number | string;
   Address?: string;
   ContractAddress?: string;
+  /** Ask price in satoshis (Market V2 rows). */
+  price?: number | string;
   Price?: number | string;
+  isReady?: boolean | string | number;
   IsReady?: boolean | string | number;
 }
 
@@ -118,7 +133,8 @@ interface MvcNftServiceDeps {
   fetchSummaryList: (address: string) => Promise<RawMvcNftSummaryRow[]>;
   fetchUtxoList: (address: string) => Promise<RawMvcNftUtxoRow[]>;
   fetchSellUtxoList: (address: string) => Promise<RawMvcNftSellUtxoRow[]>;
-  fetchGenesisSellUtxo: (codehash: string, genesis: string, tokenIndex: string) => Promise<RawMvcGenesisSellUtxoRow[]>;
+  /** Live Market V2 listing of one token, read from the on-chain script (null when unlisted). */
+  resolveChainListing: (codehash: string, genesis: string, tokenIndex: string) => Promise<MvcNftChainListing | null>;
   buildRawTx: typeof buildMvcNftTransferRawTx;
   buildTradeRawTx: typeof buildMvcNftTradeRawTx;
   broadcastTx: (rawTx: string) => Promise<string>;
@@ -126,24 +142,20 @@ interface MvcNftServiceDeps {
 }
 
 /**
- * open-api-mvc genesis sell-utxo row (GET /contract/nft/sell/genesis/
- * {codehash}/{genesis}/utxo?tokenIndex=…): the endpoint meta-contract's
- * NftManager queries itself whenever a buy arrives without an explicit sell
- * utxo. `price` is the live ask embedded in the sell contract.
+ * The live listing of one NFT, as the listing contract script on chain
+ * states it. `price` is the SPACE ask a buyer pays the seller and `feeSats`
+ * the platform fee baked into the listing on top of it (0 for fee-less
+ * listings); FT-priced listings cannot be bought through IDBots yet and
+ * report `price` 0.
  */
-interface RawMvcGenesisSellUtxoRow {
-  txid?: string;
-  txIndex?: number | string;
-  address?: string;
-  price?: number | string;
-  isReady?: boolean | string | number;
-}
-
-export interface MvcNftChainSellUtxo {
+export interface MvcNftChainListing {
+  /** Listing contract UTXO. */
   txId: string;
   outputIndex: number;
-  sellerAddress?: string;
+  kind: MarketV2ListingKind;
+  sellerAddress: string;
   price: number;
+  feeSats: number;
 }
 
 function normalizeCount(value: unknown): number {
@@ -256,12 +268,28 @@ const defaultDeps: MvcNftServiceDeps = {
     );
     return Array.isArray(response?.list) ? response.list : [];
   },
-  fetchGenesisSellUtxo: async (codehash, genesis, tokenIndex) => {
-    const response = await fetchJson<RawMvcGenesisSellUtxoRow[] | { list?: RawMvcGenesisSellUtxoRow[] }>(
-      `${MVC_OPEN_API_HOST}/contract/nft/sell/genesis/${encodeURIComponent(codehash)}/${encodeURIComponent(genesis)}/utxo?tokenIndex=${encodeURIComponent(tokenIndex)}`,
-    );
-    if (Array.isArray(response)) return response;
-    return Array.isArray(response?.list) ? response.list : [];
+  resolveChainListing: async (codehash, genesis, tokenIndex) => {
+    const options: MvcNftUpstreamOptions = {};
+    const resolved = await resolveMarketV2ListingForToken(options, { codehash, genesis, tokenIndex });
+    if (!resolved) return null;
+    const { listing } = await readMarketV2Listing(createMarketV2ChainReader(options), resolved.listing);
+    // The endpoint is keyed by these three values; a listing that does not
+    // name them back must not be reported (indexer lag or a mixed-up index).
+    if (
+      listing.nftGenesis.toString('hex') !== resolved.rawGenesisHash
+      || listing.nftCodeHash.toString('hex') !== String(codehash).trim().toLowerCase()
+      || listing.tokenIndex.toString() !== String(tokenIndex).trim()
+    ) {
+      throw new Error(`Listing ${listing.txId}:${listing.outputIndex} does not match the requested NFT (${codehash}/${genesis} #${tokenIndex})`);
+    }
+    return {
+      txId: listing.txId,
+      outputIndex: listing.outputIndex,
+      kind: listing.kind,
+      sellerAddress: addressFromHash160(listing.sellerAddr),
+      price: Number(listing.priceSats ?? 0),
+      feeSats: Number(listing.feeAmount),
+    };
   },
   broadcastTx: async (rawTx) => {
     assertChainWriteAllowed();
@@ -436,7 +464,7 @@ export interface MvcNftSellOrder {
   genesis?: string;
   tokenIndex?: string;
   sensibleId?: string;
-  /** Ask price in satoshis (the amount a buyer pays for the token). */
+  /** Ask price in satoshis (the amount a buyer pays the seller). */
   priceSats?: number;
   satoshis?: number;
   isReady?: boolean;
@@ -455,18 +483,18 @@ export interface MvcNftSellOrders {
 export function normalizeMvcNftSellOrderRow(row: RawMvcNftSellUtxoRow): MvcNftSellOrder | null {
   const txId = String(row.txId ?? row.TxId ?? '').trim();
   const rawIndex = row.txIndex ?? row.TxIndex;
-  // The wallet-api sell view carries no output index: the NftManager always
-  // places the sell-contract output at vout 0 (see interface doc).
+  // The wallet-api sell view carries no output index: a Market V2 listing is
+  // output 0 of its funding tx (see interface doc).
   const outputIndex = rawIndex != null ? normalizeOutpointIndex(rawIndex) : 0;
   if (!/^[0-9a-fA-F]{64}$/.test(txId)) return null;
-  const price = Number(row.Price);
+  const price = Number(row.price ?? row.Price ?? NaN);
   const satoshis = Number(row.satoshi ?? row.satoshiString);
   const tokenIndex = normalizeTokenIndex(row.tokenIndex);
   const height = normalizeHeight(row.height);
-  const isReadyRaw = row.IsReady;
+  const isReadyRaw = row.isReady ?? row.IsReady;
   const order: MvcNftSellOrder = {
     address: String(row.address ?? row.Address ?? '').trim(),
-    contractAddress: String(row.ContractAddress ?? '').trim() || undefined,
+    contractAddress: String(row.contractAddress ?? row.ContractAddress ?? '').trim() || undefined,
     txId,
     outputIndex,
     codeHash: String(row.codeHash ?? '').trim() || undefined,
@@ -487,10 +515,12 @@ export function normalizeMvcNftSellOrderRow(row: RawMvcNftSellUtxoRow): MvcNftSe
 }
 
 /**
- * List the on-chain sell orders (sell contract utxos) held by one address via
- * the wallet-api sell utxo-list endpoint. This is the discovery side of the
- * trade flow: buyers and sellers read orders here, then feed the row's txId +
- * outputIndex (+ sellerAddress, price) into cancelSell/buy as sellUtxo.
+ * List the on-chain sell orders (listing contract utxos) held by one seller
+ * address via the wallet-api sell utxo-list endpoint. This is the discovery
+ * side of the trade flow: buyers and sellers read orders here, then pass the
+ * row's txId + outputIndex as `listing` (and sellerAddress + priceSats as the
+ * expected values) into cancelSell/buy; the signer verifies all of it against
+ * the listing script.
  */
 export async function getMvcNftSellOrders(
   address: string,
@@ -507,32 +537,23 @@ export async function getMvcNftSellOrders(
 }
 
 /**
- * Resolve the live sell utxo for one token straight from the same open-api-mvc
- * endpoint the buy signer consults when no outpoint is supplied — the ask this
- * resolver returns is the amount a purchase WILL pay. Returns null when the
- * token has no ready sell utxo on chain (nothing for sale / already sold /
- * indexer lag). Used by the bot-browser buy bridge to verify the confirmation
- * card's amount against chain truth before any signature happens.
+ * Resolve the live listing of one token from the listing contract script on
+ * chain — the ask (+ baked-in platform fee) this returns is the amount a
+ * purchase WILL pay. Returns null when the token has no listing on chain (not
+ * for sale / already sold / indexer lag). Used by the bot-browser buy bridge
+ * to verify the confirmation card's amount against chain truth before any
+ * signature happens.
  */
-export async function getMvcNftChainSellUtxo(
+export async function getMvcNftChainListing(
   codehash: string,
   genesis: string,
   tokenIndex: string,
-  deps: Pick<MvcNftServiceDeps, 'fetchGenesisSellUtxo'> = defaultDeps,
-): Promise<MvcNftChainSellUtxo | null> {
-  const rows = await deps.fetchGenesisSellUtxo(codehash, genesis, tokenIndex);
-  for (const row of rows) {
-    const ready = row.isReady === true || row.isReady === 1 || String(row.isReady ?? '').toLowerCase() === 'true';
-    if (!ready) continue;
-    const txId = String(row.txid ?? '').trim().toLowerCase();
-    const outputIndex = Number(row.txIndex);
-    const price = Number(row.price);
-    if (!/^[0-9a-f]{64}$/.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) continue;
-    if (!Number.isFinite(price) || price <= 0) continue;
-    const sellerAddress = String(row.address ?? '').trim() || undefined;
-    return { txId, outputIndex, ...(sellerAddress ? { sellerAddress } : {}), price: Math.round(price) };
-  }
-  return null;
+  deps: Pick<MvcNftServiceDeps, 'resolveChainListing'> = defaultDeps,
+): Promise<MvcNftChainListing | null> {
+  if (!codehash?.trim() || !genesis?.trim()) throw new Error('codehash and genesis are required');
+  const cleanTokenIndex = normalizeTokenIndex(tokenIndex);
+  if (!cleanTokenIndex) throw new Error('tokenIndex must be a positive integer string');
+  return await deps.resolveChainListing(codehash.trim().toLowerCase(), genesis.trim().toLowerCase(), cleanTokenIndex);
 }
 
 export type MvcNftTradeAction = 'sell' | 'cancelSell' | 'buy';
@@ -540,30 +561,68 @@ export type MvcNftTradeAction = 'sell' | 'cancelSell' | 'buy';
 export interface MvcNftTradeInput {
   metabotId: number;
   action: MvcNftTradeAction;
+  /** Collection genesis in either form: the indexer genesis or the raw on-chain genesisHash. */
   genesis: string;
   codehash: string;
   tokenIndex: string;
-  /** sell only: ask price in satoshis (>= MVC_NFT_MIN_SELL_PRICE_SATS). */
+  /** sell only: SPACE ask in satoshis (>= MVC_NFT_MIN_SELL_PRICE_SATS). */
   priceSats?: number;
-  /** cancelSell/buy only: on-chain sell order reference. */
-  sellUtxo?: MvcNftSellUtxoRef;
+  /** sell only: platform fee baked into the listing (off by default). */
+  platformFee?: { address: string; bps: number; minSats?: number };
+  /** cancelSell/buy only: listing contract UTXO; omitted = the worker resolves the live listing on chain. */
+  listing?: MvcNftListingRef;
+  /** cancelSell/buy only: cross-checked against the on-chain listing script. */
+  expectedPriceSats?: number;
+  expectedSellerAddress?: string;
+  /** buy only: buyer ceiling for ask + baked-in platform fee. */
+  maxTotalSpendSats?: number;
   feeRate: number;
 }
 
 export interface MvcNftTradeResult {
   action: MvcNftTradeAction;
-  /** Stage-2 (final state) tx: the listing, the cancel, or the purchase. */
+  /** Stage-2 (final state) tx: the NFT lock-in, the cancel, or the purchase. */
   txId: string;
   rawTx: string;
-  /** Stage-1 tx (sell contract funding / unlock check), broadcast first. */
+  /**
+   * Stage-1 tx, broadcast first. For sell it creates the listing contract, so
+   * the listing UTXO is `fundingTxId:0` (see `listing`); for cancelSell/buy it
+   * mints the unlock-check UTXO.
+   */
   fundingTxId: string;
   fundingRawTx: string;
+  /** The listing UTXO: created by sell, spent by cancelSell/buy. */
+  listing?: { txId: string; outputIndex: number };
+  listingKind?: MarketV2ListingKind;
+  /** SPACE ask and baked-in platform fee in satoshis (decimal strings). */
+  priceSats?: string;
+  feeSats?: string;
+}
+
+function validateTradeListing(listing: MvcNftListingRef | undefined, action: MvcNftTradeAction): MvcNftListingRef | undefined {
+  if (listing == null) return undefined;
+  const txId = String(listing.txId || '').trim();
+  const outputIndex = Number(listing.outputIndex);
+  if (!/^[0-9a-fA-F]{64}$/.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) {
+    throw new Error('listing.txId (64 hex) and listing.outputIndex (integer >= 0) are required');
+  }
+  if (action === 'sell') throw new Error('listing applies to cancelSell/buy only');
+  return { txId, outputIndex };
+}
+
+function validateTradeSats(value: number | undefined, label: string): number | undefined {
+  if (value == null) return undefined;
+  const amount = Number(value);
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error(`${label} must be a positive integer`);
+  }
+  return amount;
 }
 
 /**
- * Run one NftManager trade operation (sell/cancelSell/buy) through the
+ * Run one NFT Market V2 trade operation (sell/cancelSell/buy) through the
  * subprocess worker. Every operation mints two chained txs: stage 1 (sell:
- * contract funding; cancel/buy: unlock check) must confirm-index before stage
+ * listing funding; cancel/buy: unlock check) must confirm-index before stage
  * 2, which carries the final on-chain state. Broadcast policy:
  *  - stage-1 retryable failure: rebuild the whole pair excluding the spent
  *    wallet utxos (same loop as transfers);
@@ -603,34 +662,42 @@ export async function executeMvcNftTrade(
     }
   }
 
-  let sellUtxo: MvcNftSellUtxoRef | undefined;
-  if (input.action !== 'sell' && input.sellUtxo != null) {
-    const txId = String(input.sellUtxo.txId || '').trim();
-    const outputIndex = Number(input.sellUtxo.outputIndex);
-    if (!/^[0-9a-fA-F]{64}$/.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) {
-      throw new Error('sellUtxo.txId (64 hex) and sellUtxo.outputIndex (integer >= 0) are required');
-    }
-    sellUtxo = {
-      txId,
-      outputIndex,
-      sellerAddress: input.sellUtxo.sellerAddress?.trim() || undefined,
-      price: Number.isFinite(Number(input.sellUtxo.price)) && Number(input.sellUtxo.price) > 0
-        ? Math.round(Number(input.sellUtxo.price))
-        : undefined,
-    };
-  }
+  // Expectations and ceilings are validated here so a bad value fails before
+  // any worker spawn; the worker re-checks them against the listing script.
+  const listing = validateTradeListing(input.listing, input.action);
+  const expectedPriceSats = validateTradeSats(input.expectedPriceSats, 'expectedPriceSats');
+  const expectedSellerAddress = String(input.expectedSellerAddress || '').trim() || undefined;
+  const maxTotalSpendSats = input.action === 'buy' ? validateTradeSats(input.maxTotalSpendSats, 'maxTotalSpendSats') : undefined;
+  const platformFee = input.action === 'sell' && input.platformFee != null ? input.platformFee : undefined;
 
   const excludedOutpoints = new Set<string>();
-  let buildParams = {
+  const common = {
     metabotId: input.metabotId,
     genesis: input.genesis.trim(),
     codehash: input.codehash.trim(),
     tokenIndex,
-    priceSats,
-    sellUtxo,
     feeRate: input.feeRate,
-    excludeOutpoints: [] as string[],
   };
+  const listingParams = {
+    ...(listing ? { listing } : {}),
+    ...(expectedPriceSats != null ? { expectedPriceSats } : {}),
+    ...(expectedSellerAddress ? { expectedSellerAddress } : {}),
+  };
+  let buildParams: BuildMvcNftTradeRawTxParams = input.action === 'sell'
+    ? {
+      ...common,
+      action: 'sell',
+      priceSats: priceSats as number,
+      ...(platformFee ? { platformFee } : {}),
+    }
+    : input.action === 'cancelSell'
+      ? { ...common, action: 'cancelSell', ...listingParams }
+      : {
+        ...common,
+        action: 'buy',
+        ...listingParams,
+        ...(maxTotalSpendSats != null ? { maxTotalSpendSats } : {}),
+      };
 
   const retryDelayMs = deps.retryDelayMs ?? RETRYABLE_MVC_NFT_BROADCAST_DELAY_MS;
 
@@ -639,9 +706,9 @@ export async function executeMvcNftTrade(
       ...buildParams,
       excludeOutpoints: Array.from(excludedOutpoints),
     };
-    let built: Awaited<ReturnType<MvcNftServiceDeps['buildTradeRawTx']>>;
+    let built: BuildMvcNftTradeRawTxResult;
     try {
-      built = await deps.buildTradeRawTx(store, { action: input.action, ...buildParams });
+      built = await deps.buildTradeRawTx(store, buildParams);
     } catch (error) {
       const message = getErrorMessage(error);
       if (attempt < RETRYABLE_MVC_NFT_BUILD_ATTEMPTS && isRetryableMvcUpstreamError(message)) {
@@ -674,6 +741,10 @@ export async function executeMvcNftTrade(
           rawTx: built.raw_tx,
           fundingTxId: built.funding_txid,
           fundingRawTx: built.funding_raw_tx,
+          ...(built.listing ? { listing: built.listing } : {}),
+          ...(built.listing_kind ? { listingKind: built.listing_kind } : {}),
+          ...(built.price_sats != null ? { priceSats: built.price_sats } : {}),
+          ...(built.fee_sats != null ? { feeSats: built.fee_sats } : {}),
         };
       } catch (error) {
         const message = getErrorMessage(error);

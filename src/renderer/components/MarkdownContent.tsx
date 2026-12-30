@@ -66,6 +66,7 @@ import OrderbookPairsCard from './chat/OrderbookPairsCard';
 import OrderbookDepthCard from './chat/OrderbookDepthCard';
 import OrderbookMyOrdersCard from './chat/OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './chat/OrderbookReceiptCard';
+import { renderNftMarketCard } from './chat/nftMarketCardDispatch';
 import FtActionCard from './chat/FtActionCard';
 import {
   isFtActionCardFenceLanguage,
@@ -116,6 +117,9 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'ft-quote-card', 'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
   'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card',
   'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
+  'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
+  'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
+  'nft-blindbox-list-card', 'nft-blindbox-detail-card',
   'escrow-card', 'pay-card', 'paybuzz-card', 'mobile-page-card', 'mobile-media-card',
 ]);
 
@@ -903,6 +907,11 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
       if (obReceiptData) {
         return <OrderbookReceiptCard data={obReceiptData} />;
       }
+    }
+    // metaid.market NFT market cards (collections, listings, item, activity, wallet, receipt).
+    const nftMarketCard = renderNftMarketCard(fenceLanguage, trimmedCodeText);
+    if (nftMarketCard) {
+      return nftMarketCard;
     }
     if (isFtOrderBookCardFenceLanguage(fenceLanguage)) {
       const orderBookData = parseFtOrderBookCardFence(trimmedCodeText);

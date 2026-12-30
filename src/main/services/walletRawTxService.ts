@@ -130,6 +130,11 @@ interface WorkerTradeResult extends WorkerTransferResult {
   fundingTxHex: string;
   fundingTxid?: string;
   fundingSpentOutpoints?: string[];
+  /** Market V2 additions. */
+  listing?: { txId: string; outputIndex: number };
+  listingKind?: 'space' | 'ft';
+  priceSats?: string;
+  feeSats?: string;
 }
 
 interface WalletRawTxServiceDeps {
@@ -287,12 +292,10 @@ export interface BuildMvcNftTransferRawTxParams {
   excludeOutpoints?: string[];
 }
 
-/** Chain-side sell order reference, straight from wallet-api sell utxo rows. */
-export interface MvcNftSellUtxoRef {
+/** Market V2 listing contract UTXO (NftSellForSpaceV2 / NftSellForTokenV2). */
+export interface MvcNftListingRef {
   txId: string;
   outputIndex: number;
-  sellerAddress?: string;
-  price?: number;
 }
 
 export interface BuildMvcNftSellRawTxParams {
@@ -300,10 +303,12 @@ export interface BuildMvcNftSellRawTxParams {
   genesis: string;
   codehash: string;
   tokenIndex: string;
-  /** Ask price in satoshis; NftManager enforces a 22000 sat minimum. */
+  /** Ask price in satoshis (IDBots floor: MVC_NFT_MIN_SELL_PRICE_SATS). */
   priceSats: number;
   feeRate: number;
   excludeOutpoints?: string[];
+  /** Optional platform fee baked into the listing; off by default. */
+  platformFee?: { address: string; bps: number; minSats?: number };
 }
 
 export interface BuildMvcNftCancelSellRawTxParams {
@@ -311,8 +316,11 @@ export interface BuildMvcNftCancelSellRawTxParams {
   genesis: string;
   codehash: string;
   tokenIndex: string;
-  /** Optional: when omitted the NftManager resolves the sell utxo on-chain. */
-  sellUtxo?: MvcNftSellUtxoRef;
+  /** Optional: when omitted the worker resolves the live listing on chain. */
+  listing?: MvcNftListingRef;
+  /** Optional cross-checks against the on-chain listing script. */
+  expectedPriceSats?: number;
+  expectedSellerAddress?: string;
   feeRate: number;
   excludeOutpoints?: string[];
 }
@@ -322,8 +330,13 @@ export interface BuildMvcNftBuyRawTxParams {
   genesis: string;
   codehash: string;
   tokenIndex: string;
-  /** Optional: when omitted the NftManager resolves the sell utxo on-chain. */
-  sellUtxo?: MvcNftSellUtxoRef;
+  /** Optional: when omitted the worker resolves the live listing on chain. */
+  listing?: MvcNftListingRef;
+  /** Optional cross-checks against the on-chain listing script. */
+  expectedPriceSats?: number;
+  expectedSellerAddress?: string;
+  /** Buyer ceiling for ask + baked-in platform fee. */
+  maxTotalSpendSats?: number;
   feeRate: number;
   excludeOutpoints?: string[];
 }
@@ -351,7 +364,7 @@ interface BuildMvcNftTransferRawTxResult {
   spent_outpoints: string[];
 }
 
-interface BuildMvcNftTradeRawTxResult {
+export interface BuildMvcNftTradeRawTxResult {
   /** Stage-1 tx (sell: contract funding; cancel/buy: unlock check). */
   funding_raw_tx: string;
   funding_txid: string;
@@ -361,6 +374,12 @@ interface BuildMvcNftTradeRawTxResult {
   /** Wallet inputs consumed by the stage-1 tx (safe to exclude on rebuild). */
   funding_spent_outpoints: string[];
   spent_outpoints: string[];
+  /** Market V2: the listing UTXO (created by sell, spent by cancelSell/buy). */
+  listing?: { txId: string; outputIndex: number };
+  listing_kind?: 'space' | 'ft';
+  /** Ask and baked-in platform fee in satoshis (decimal strings). */
+  price_sats?: string;
+  fee_sats?: string;
 }
 
 interface BuildMvcOrderedRawTxBundleResultStepBase {
@@ -888,9 +907,10 @@ async function runMvcNftSellRawTxWorker(params: BuildMvcNftSellRawTxParams & {
       genesis: params.genesis,
       codehash: params.codehash,
       tokenIndex: params.tokenIndex,
-      price: params.priceSats,
+      priceSats: params.priceSats,
       feeRate: params.feeRate,
       excludeOutpoints: params.excludeOutpoints,
+      ...(params.platformFee ? { platformFee: params.platformFee } : {}),
     },
     {
       IDBOTS_METABOT_MNEMONIC: params.mnemonic,
@@ -911,7 +931,9 @@ async function runMvcNftCancelSellRawTxWorker(params: BuildMvcNftCancelSellRawTx
       genesis: params.genesis,
       codehash: params.codehash,
       tokenIndex: params.tokenIndex,
-      sellUtxo: params.sellUtxo,
+      listing: params.listing,
+      expectedPriceSats: params.expectedPriceSats,
+      expectedSellerAddress: params.expectedSellerAddress,
       feeRate: params.feeRate,
       excludeOutpoints: params.excludeOutpoints,
     },
@@ -934,7 +956,10 @@ async function runMvcNftBuyRawTxWorker(params: BuildMvcNftBuyRawTxParams & {
       genesis: params.genesis,
       codehash: params.codehash,
       tokenIndex: params.tokenIndex,
-      sellUtxo: params.sellUtxo,
+      listing: params.listing,
+      expectedPriceSats: params.expectedPriceSats,
+      expectedSellerAddress: params.expectedSellerAddress,
+      maxTotalSpendSats: params.maxTotalSpendSats,
       feeRate: params.feeRate,
       excludeOutpoints: params.excludeOutpoints,
     },
@@ -959,21 +984,40 @@ function summarizeNftTradeWorkerResult(workerResult: WorkerTradeResult): BuildMv
     txid,
     funding_spent_outpoints: workerResult.fundingSpentOutpoints ?? extractSpentOutpoints(parseTx(workerResult.fundingTxHex)),
     spent_outpoints: workerResult.spentOutpoints ?? extractSpentOutpoints(tx),
+    ...(workerResult.listing ? { listing: workerResult.listing } : {}),
+    ...(workerResult.listingKind ? { listing_kind: workerResult.listingKind } : {}),
+    ...(workerResult.priceSats != null ? { price_sats: String(workerResult.priceSats) } : {}),
+    ...(workerResult.feeSats != null ? { fee_sats: String(workerResult.feeSats) } : {}),
   };
 }
 
+/** Discriminated union: `action` selects which optional fields apply. */
+export type BuildMvcNftTradeRawTxParams =
+  | ({ action: 'sell' } & BuildMvcNftSellRawTxParams)
+  | ({ action: 'cancelSell' } & BuildMvcNftCancelSellRawTxParams)
+  | ({ action: 'buy' } & BuildMvcNftBuyRawTxParams);
+
+/** Validate a Market V2 listing outpoint reference (64-hex txid + non-negative vout). */
+function validateMvcNftListingRef(listing: MvcNftListingRef | undefined, action: string): MvcNftListingRef | undefined {
+  if (listing == null) return undefined;
+  const txId = String(listing.txId || '').trim().toLowerCase();
+  const outputIndex = Number(listing.outputIndex);
+  if (!/^[0-9a-f]{64}$/.test(txId) || !Number.isInteger(outputIndex) || outputIndex < 0) {
+    throw new Error(`${action}: listing.txId (64 hex) and listing.outputIndex (integer >= 0) are required`);
+  }
+  return { txId, outputIndex };
+}
+
 /**
- * Shared builder for the NftManager trade operations (sell/cancelSell/buy):
+ * Shared builder for the NFT Market V2 trade operations (sell/cancelSell/buy):
  * the worker emits two chained raw txs and the caller broadcasts stage 1 then
- * stage 2 (see executeMvcNftTrade in mvcNftService).
+ * stage 2 (see executeMvcNftTrade in mvcNftService). Listing facts come from
+ * the on-chain listing script; the expected* fields are cross-checked against
+ * it by the worker.
  */
 export async function buildMvcNftTradeRawTx(
   store: MetabotStore,
-  params: Omit<BuildMvcNftSellRawTxParams | BuildMvcNftCancelSellRawTxParams | BuildMvcNftBuyRawTxParams, 'priceSats' | 'sellUtxo'> & {
-    action: 'sell' | 'cancelSell' | 'buy';
-    priceSats?: number;
-    sellUtxo?: MvcNftSellUtxoRef;
-  },
+  params: BuildMvcNftTradeRawTxParams,
   deps: WalletRawTxServiceDeps = {},
 ): Promise<BuildMvcNftTradeRawTxResult> {
   // No toAddress on trade operations, so the common transfer validation is
@@ -986,14 +1030,14 @@ export async function buildMvcNftTradeRawTx(
   if (!/^\d+$/.test(tokenIndex)) {
     throw new Error('tokenIndex must be a positive integer string');
   }
-  if (!params.genesis?.trim() || !params.codehash?.trim()) {
-    throw new Error('genesis and codehash are required');
+  if (!/^[0-9a-fA-F]{40}$/.test(String(params.genesis || '').trim()) || !/^[0-9a-fA-F]{40}$/.test(String(params.codehash || '').trim())) {
+    throw new Error('genesis and codehash are required (40 hex each)');
   }
   if (!Number.isFinite(params.feeRate) || params.feeRate <= 0) {
     throw new Error('feeRate must be positive');
   }
-  if (params.action === 'sell' && (!Number.isInteger(params.priceSats) || (params.priceSats as number) <= 0)) {
-    throw new Error('priceSats must be a positive integer for sell');
+  if (params.action !== 'sell' && params.action !== 'cancelSell' && params.action !== 'buy') {
+    throw new Error('action must be sell, cancelSell, or buy');
   }
 
   const wallet = store.getMetabotWalletByMetabotId(params.metabotId);
@@ -1001,34 +1045,32 @@ export async function buildMvcNftTradeRawTx(
     throw new Error('MetaBot wallet not found');
   }
 
-  const runners = {
-    sell: deps.runMvcNftSellRawTxWorker ?? runMvcNftSellRawTxWorker,
-    cancelSell: deps.runMvcNftCancelSellRawTxWorker ?? runMvcNftCancelSellRawTxWorker,
-    buy: deps.runMvcNftBuyRawTxWorker ?? runMvcNftBuyRawTxWorker,
-  };
   const base = {
     metabotId: params.metabotId,
     mnemonic: wallet.mnemonic,
     path: wallet.path || DEFAULT_PATH,
-    genesis: params.genesis.trim(),
-    codehash: params.codehash.trim(),
+    genesis: params.genesis.trim().toLowerCase(),
+    codehash: params.codehash.trim().toLowerCase(),
     tokenIndex,
     feeRate: params.feeRate,
     excludeOutpoints,
   };
   let workerResult: WorkerTradeResult;
   if (params.action === 'sell') {
-    workerResult = await runners.sell({ ...base, priceSats: params.priceSats as number });
-  } else {
-    const sellUtxo = params.sellUtxo;
-    if (sellUtxo != null) {
-      if (!/^[0-9a-fA-F]{64}$/.test(String(sellUtxo.txId || '').trim()) || !Number.isInteger(Number(sellUtxo.outputIndex)) || Number(sellUtxo.outputIndex) < 0) {
-        throw new Error('sellUtxo.txId (64 hex) and sellUtxo.outputIndex (integer) are required');
-      }
+    if (!Number.isInteger(params.priceSats) || (params.priceSats as number) <= 0) {
+      throw new Error('priceSats must be a positive integer for sell');
     }
+    workerResult = await (deps.runMvcNftSellRawTxWorker ?? runMvcNftSellRawTxWorker)({
+      ...base,
+      priceSats: params.priceSats,
+      ...(params.platformFee ? { platformFee: params.platformFee } : {}),
+    });
+  } else {
+    const listing = validateMvcNftListingRef(params.listing, params.action);
+    const shared = { ...base, listing, expectedPriceSats: params.expectedPriceSats, expectedSellerAddress: params.expectedSellerAddress };
     workerResult = params.action === 'cancelSell'
-      ? await runners.cancelSell({ ...base, sellUtxo })
-      : await runners.buy({ ...base, sellUtxo });
+      ? await (deps.runMvcNftCancelSellRawTxWorker ?? runMvcNftCancelSellRawTxWorker)(shared)
+      : await (deps.runMvcNftBuyRawTxWorker ?? runMvcNftBuyRawTxWorker)({ ...shared, maxTotalSpendSats: params.maxTotalSpendSats });
   }
   return summarizeNftTradeWorkerResult(workerResult);
 }

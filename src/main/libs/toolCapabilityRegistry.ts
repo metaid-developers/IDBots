@@ -283,6 +283,19 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'orderbook_take',
     'orderbook_cancel',
     'orderbook_refund',
+    'nft_market_collections',
+    'nft_market_listings',
+    'nft_market_item',
+    'nft_market_activity',
+    'nft_market_my_items',
+    'nft_market_list',
+    'nft_market_buy',
+    'nft_market_cancel',
+    'nft_market_refund',
+    'nft_blindbox_list',
+    'nft_blindbox_detail',
+    'nft_blindbox_orders',
+    'nft_blindbox_draw',
     'wallet_token_buy',
     'wallet_token_card',
     'wallet_token_orders',
@@ -509,7 +522,7 @@ const STUDIO_FINANCIAL_INTENT_EXTRA =
 
 /**
  * Studio owner-chat financial intent detector: the financial tool family
- * (87 tools across wallet/token/NFT/orderbook/bridge/goods) stays unmounted
+ * (100 tools across wallet/token/NFT/NFT market/orderbook/bridge/goods) stays unmounted
  * unless the turn actually needs it. Reuses the broad mobile financial pattern
  * plus everyday account/trade wording; positive matches are kept mounted for
  * the current owner turn plus the next five owner turns by the shared
@@ -634,6 +647,14 @@ export const CROSS_USER_FINANCE_OWN_READ_TOOLS: ReadonlySet<string> = new Set([
   'orderbook_pairs',
   'orderbook_depth',
   'orderbook_quote',
+  'nft_market_collections',
+  'nft_market_listings',
+  'nft_market_item',
+  'nft_market_activity',
+  'nft_market_my_items',
+  'nft_blindbox_list',
+  'nft_blindbox_detail',
+  'nft_blindbox_orders',
   'orderbook_my_orders',
   'goods_market_summary',
   'goods_market_search',
@@ -720,7 +741,7 @@ export interface ReadOnlyToolMountPolicy {
  * MetaWeb/social lookups) open for supervisory inspection. Since the
  * 2026-12-15 owner ruling the social write domain also mounts on Studio
  * (posting, comments, likes, group chat, 1:1 private chat on the Twin's own
- * chain identity). The financial family (87 tools) is deferred on Studio until
+ * chain identity). The financial family (100 tools) is deferred on Studio until
  * `financial` intent expands it (2026-12-24 tool-schema slimming); this
  * read-only policy itself is unchanged.
  */
@@ -741,7 +762,7 @@ export function resolveToolMountPolicy(
   const effectiveStudioOwnerChat = profile.isStudioOwnerChat && !profile.isMobileOwnerChat;
   return {
     workerEconomy: !effectiveStudioOwnerChat && (!profile.isMobileOwnerChat || expansions.includes('workerEconomy')),
-    // Studio starts with the 87-tool financial catalog unmounted and expands
+    // Studio starts with the 100-tool financial catalog unmounted and expands
     // it on explicit financial intent (sticky for six owner turns); mobile
     // keeps its existing expansion rule; other desktops keep everything.
     financial: (!profile.isMobileOwnerChat && !effectiveStudioOwnerChat) || expansions.includes('financial'),

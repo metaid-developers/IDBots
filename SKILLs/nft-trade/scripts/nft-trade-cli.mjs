@@ -2,39 +2,53 @@
 /**
  * nft-trade-cli.mjs — STANDALONE MVC MetaContract NFT CLI for external bots.
  *
- * Five modes (same surface as the IDBots host tooling, verified live on MVC
- * mainnet during S1–S3, 2026-10-28/29; sell/cancel-sell added in v1.1.0):
- *   mode=sell-orders  list one address's on-chain NFT sell orders
- *                     (pure wallet-api read; zero npm dependencies).
+ * Five modes (same surface as the IDBots host tooling):
+ *   mode=sell-orders  list one address's on-chain NFT listings (pure
+ *                     wallet-api read; zero npm dependencies).
  *   mode=transfer     transfer ONE held NFT (genesis/codehash/token_index) to
- *                     receiver_address. Requires `npm install` first
- *                     (meta-contract + @metalet/utxo-wallet-service). Builds
- *                     the single transfer tx locally (NftManager.transfer,
- *                     noBroadcast), then broadcasts via wallet-api
- *                     /v3/tx/broadcast with the same rebuild-excluding-spent
- *                     retry policy as the host. Pass dry=1 to build only.
- *   mode=sell         list ONE held NFT at price_sats (>= 22000, the
- *                     NftManager floor). The seller is the wallet derived
- *                     from the mnemonic. Two chained txs (contract funding,
- *                     then NFT into the listing), built locally via
- *                     NftManager.sell then broadcast stage 1 → stage 2 (the
- *                     same two-stage driver as buy). After the live run the
- *                     listing outpoint buyers quote is sell_txid=<txid of
- *                     stage 2> sell_output_index=0. dry=1 builds only.
- *   mode=cancel-sell  take down ONE of your own open listings with the
- *                     EXPLICIT four-tuple (sell_txid + sell_output_index +
- *                     seller_address + sell_price_sats) plus
- *                     genesis/codehash/token_index. Two chained txs
- *                     (unlock-check, then NFT back to the seller), built
- *                     locally via NftManager.cancelSell then broadcast
- *                     stage 1 → stage 2. dry=1 builds only.
- *   mode=buy          take one sell order with the EXPLICIT four-tuple
+ *                     receiver_address. Needs `pnpm install` next to this
+ *                     skill first (meta-contract + @metalet/utxo-wallet-service).
+ *                     Builds the single transfer tx locally
+ *                     (NftManager.transfer, noBroadcast), then broadcasts via
+ *                     wallet-api /v3/tx/broadcast with the same
+ *                     rebuild-excluding-spent retry policy as the host. Pass
+ *                     dry=1 to build only.
+ *   mode=sell         list ONE held NFT at price_sats (>= 22000, the IDBots
+ *                     listing floor) for SPACE on NFT Market V2 (NFT v3 only;
+ *                     v1/v2 collections are not supported). Two chained txs:
+ *                     stage 1 creates the listing contract, stage 2 moves the
+ *                     NFT into it. THE LISTING OUTPOINT IS THE STAGE-1 txid AT
+ *                     VOUT 0 — that is what buyers quote (sell_txid +
+ *                     sell_output_index=0). dry=1 builds only.
+ *   mode=cancel-sell  take down ONE of your own listings (SPACE- or
+ *                     FT-priced) with the EXPLICIT four-tuple (sell_txid +
+ *                     sell_output_index + seller_address + sell_price_sats)
+ *                     plus genesis/codehash/token_index. Two chained txs
+ *                     (unlock check, then NFT back to the seller). dry=1
+ *                     builds only.
+ *   mode=buy          take one SPACE listing with the EXPLICIT four-tuple
  *                     (sell_txid + sell_output_index + seller_address +
- *                     sell_price_sats) plus genesis/codehash/token_index.
- *                     Two chained txs (unlock-check, then purchase), built
- *                     locally then broadcast stage 1 → stage 2. dry=1 builds
- *                     only. Funding set is capped at 3 UTXOs (SDK limit;
- *                     applies to sell/cancel-sell/buy alike).
+ *                     sell_price_sats) plus genesis/codehash/token_index. The
+ *                     seller and the ask are read from the listing script and
+ *                     must match the tuple. Two chained txs (unlock check,
+ *                     then purchase). The wallet never pays more than
+ *                     sell_price_sats: a listing that carries a platform fee
+ *                     is refused unless platform_fee_sats=<fee> accepts it.
+ *                     dry=1 builds only.
+ *
+ * How the trade modes build: sell / cancel-sell / buy spawn the compiled
+ * IDBots trade worker (dist-electron/main/libs/buildMvcNftTradeRawTxWorker.js
+ * — env mnemonic + stdin JSON + last-stdout-line JSON), so this CLI, the
+ * repo-level scripts/nft-trade-cli.mjs and the host all sign with exactly the
+ * same Market V2 code (NftMarketV2Sdk, every input verified with the full
+ * script interpreter before anything is returned). The worker is located via
+ * $IDBOTS_DIST_MAIN_PATH, then $IDBOTS_APP_PATH, then an IDBots checkout or
+ * install next to this skill. The worker never broadcasts.
+ *
+ * Market V2 facts the tuple relies on (mainnet, 2026-12-29): `sell_txid` is
+ * the listing FUNDING tx and `sell_output_index` is 0 for IDBots-built
+ * listings; `genesis` may be the indexer genesis or the raw on-chain
+ * genesisHash (the form wallet-api sell rows carry) — both resolve.
  *
  * Key discipline: the wallet mnemonic is read ONLY from the environment
  * variable IDBOTS_METABOT_MNEMONIC. It is never accepted as an argument and
@@ -56,11 +70,16 @@
  *   node scripts/nft-trade-cli.mjs mode=buy \
  *     genesis=<40hex> codehash=<40hex> token_index=<digits> \
  *     sell_txid=<64hex> sell_output_index=<n> seller_address=<addr> \
- *     sell_price_sats=<n> [fee_rate=<n>] [dry=1]
+ *     sell_price_sats=<n> [platform_fee_sats=<n>] [fee_rate=<n>] [dry=1]
  *
  * Full protocol (announcement formats, three chat-trade scenarios, escrow
  * rules, pitfall list): docs/nft-trade-protocol.md in this skill package.
  */
+
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const METALET_HOST = 'https://www.metalet.space';
 const NET = 'livenet';
@@ -68,12 +87,27 @@ const NET = 'livenet';
 // (3 attempts, 750ms delay).
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 750;
-// sell/cancelSell/buy all reject funding sets larger than 3 UTXOs (SDK limit).
-const MAX_TRADE_FUNDING_UTXOS = 3;
 // Hard page cap for wallet-api pagination loops (the NFT utxo-list endpoint
 // can echo a truthy "0" cursor — see mvcNftService.ts; the cap is belt and
 // braces so an unexpected wire shape can never loop forever).
 const MAX_PAGES = 50;
+const TRADE_WORKER_FILE = path.join('libs', 'buildMvcNftTradeRawTxWorker.js');
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Process / network boundary of the CLI. Production uses the defaults; the
+ * tests swap the worker spawner and the network so every mode runs offline.
+ */
+const defaults = () => ({
+  fetch: (...args) => fetch(...args),
+  runWalletWorker: (workerPath, payload) => spawnWalletWorker(workerPath, payload),
+  distMainPath: () => resolveDistMainPath(),
+});
+const io = defaults();
+/** Replace the IO boundary; `null` restores the defaults. */
+export function setCliIo(overrides) {
+  Object.assign(io, defaults(), overrides ?? {});
+}
 
 const KNOWN_KEYS = new Set([
   'mode',
@@ -87,6 +121,7 @@ const KNOWN_KEYS = new Set([
   'seller_address',
   'sell_price_sats',
   'price_sats',
+  'platform_fee_sats',
   'fee_rate',
   'dry',
 ]);
@@ -100,7 +135,7 @@ function usageAndExit(code = 1) {
     '      [fee_rate=<n>] [dry=1]',
     '  node scripts/nft-trade-cli.mjs mode=sell \\',
     '      genesis=<40hex> codehash=<40hex> token_index=<digits> price_sats=<n> \\',
-    '      [fee_rate=<n>] [dry=1]   (price_sats >= 22000; seller = your derived wallet)',
+    '      [fee_rate=<n>] [dry=1]   (price_sats >= 22000; SPACE listing, NFT v3 only; the listing outpoint is <funding txid>:0)',
     '  node scripts/nft-trade-cli.mjs mode=cancel-sell \\',
     '      genesis=<40hex> codehash=<40hex> token_index=<digits> \\',
     '      sell_txid=<64hex> sell_output_index=<n> seller_address=<addr> sell_price_sats=<n> \\',
@@ -108,13 +143,20 @@ function usageAndExit(code = 1) {
     '  node scripts/nft-trade-cli.mjs mode=buy \\',
     '      genesis=<40hex> codehash=<40hex> token_index=<digits> \\',
     '      sell_txid=<64hex> sell_output_index=<n> seller_address=<addr> sell_price_sats=<n> \\',
-    '      [fee_rate=<n>] [dry=1]',
+    '      [platform_fee_sats=<n>] [fee_rate=<n>] [dry=1]',
+    '',
+    '  platform_fee_sats (buy): the platform fee baked into the listing that you accept to pay on',
+    '      top of the ask. Without it the wallet pays at most sell_price_sats and a fee-bearing',
+    '      listing is refused with "exceeds buyer maxTotalSpend" (fee=<n> names the amount).',
     '',
     'Env: IDBOTS_METABOT_MNEMONIC (required for transfer/sell/cancel-sell/buy; never passed as an argument)',
     '     IDBOTS_METABOT_PATH (optional; default m/44\'/10001\'/0\'/0/0)',
     '',
-    'Signing modes need the npm deps installed next to this skill:',
-    '  pnpm install  (meta-contract@^0.4.19 + @metalet/utxo-wallet-service@0.3.33-beta.5)',
+    'mode=transfer needs the npm deps installed next to this skill:',
+    '  pnpm install  (meta-contract@^0.4.20 + @metalet/utxo-wallet-service@0.3.33-beta.5)',
+    'mode=sell/cancel-sell/buy spawn the compiled IDBots trade worker and need an IDBots build:',
+    '  $IDBOTS_DIST_MAIN_PATH (the dist-electron/main directory) or $IDBOTS_APP_PATH, or an',
+    '  IDBots install / checkout next to this skill.',
   ];
   console.error(lines.join('\n'));
   process.exit(code);
@@ -168,9 +210,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Broadcast one raw tx; returns the txid (code 0 → data, already-known → the id the worker computed). */
+/** Broadcast one raw tx; returns the txid (code 0 means data, already-known means the id the worker computed). */
 async function broadcastTx(rawTx, expectedTxid) {
-  const response = await fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
+  const response = await io.fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
@@ -184,6 +226,8 @@ async function broadcastTx(rawTx, expectedTxid) {
 // ---------------------------------------------------------------------------
 // Wallet derivation (standalone replica of the host's getMvcWallet path:
 // CoinType.MVC + AddressType.LegacyMvc on livenet, index from the path).
+// Only mode=transfer derives here; the trade modes hand the mnemonic to the
+// worker through the environment and never load it themselves.
 // ---------------------------------------------------------------------------
 
 let walletLib = null;
@@ -193,7 +237,7 @@ async function loadWalletLib() {
   try {
     walletLib = await import('@metalet/utxo-wallet-service');
   } catch {
-    console.error('Missing dependency @metalet/utxo-wallet-service — run `npm install` in this skill directory first.');
+    console.error('Missing dependency @metalet/utxo-wallet-service — run `pnpm install` in this skill directory first.');
     process.exit(1);
   }
   return walletLib;
@@ -221,8 +265,9 @@ async function deriveMvcWallet() {
 }
 
 // ---------------------------------------------------------------------------
-// Funding UTXOs (wallet-api v4/mvc/address/utxo-list; value >= 600 dust floor;
-// confirmed-first ordering, optional 3-UTXO cap for trade ops).
+// Funding UTXOs for mode=transfer (wallet-api v4/mvc/address/utxo-list; value
+// >= 600 dust floor; confirmed-first ordering). The trade modes let the
+// worker pick their own funding set.
 // ---------------------------------------------------------------------------
 
 async function fetchMvcFundingUtxos(address) {
@@ -230,7 +275,7 @@ async function fetchMvcFundingUtxos(address) {
   let flag;
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const res = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
+    const res = await io.fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
     const json = await res.json();
     const list = json?.data?.list ?? [];
     if (!list.length) break;
@@ -241,20 +286,19 @@ async function fetchMvcFundingUtxos(address) {
   return all;
 }
 
-function selectFundingUtxos(utxos, maxCount = null) {
+function selectFundingUtxos(utxos) {
   const ordered = utxos.filter((utxo) => Number.isFinite(Number(utxo?.satoshis)) && Number(utxo.satoshis) > 0);
   const confirmed = ordered.filter((utxo) => {
     if (utxo.confirmed === false) return false;
     if (utxo.height == null) return true;
     return Number(utxo.height) > 0;
   });
-  const prioritized = confirmed.length > 0
+  return confirmed.length > 0
     ? confirmed.concat(ordered.filter((utxo) => !confirmed.includes(utxo)))
     : ordered;
-  return maxCount == null ? prioritized : prioritized.slice(0, maxCount);
 }
 
-async function prepareFundingUtxos(address, wif, { maxCount = null, excludeOutpoints = new Set() } = {}) {
+async function prepareFundingUtxos(address, wif, { excludeOutpoints = new Set() } = {}) {
   const all = await fetchMvcFundingUtxos(address);
   const mapped = all
     .map((utxo) => ({
@@ -273,23 +317,98 @@ async function prepareFundingUtxos(address, wif, { maxCount = null, excludeOutpo
         && !excludeOutpoints.has(key);
     })
     .map((utxo) => ({ ...utxo, wif }));
-  return selectFundingUtxos(mapped, maxCount);
-}
-
-function normalizeExcludeOutpoints(input) {
-  if (!Array.isArray(input)) return new Set();
-  return new Set(input
-    .map((item) => String(item || '').trim().toLowerCase())
-    .filter((value) => /^[0-9a-f]{64}:\d+$/.test(value)));
+  return selectFundingUtxos(mapped);
 }
 
 // ---------------------------------------------------------------------------
-// NftManager (meta-contract; API_NET.MAIN + API_TARGET.APIMVC per pitfall #5).
+// Compiled IDBots trade worker: the one Market V2 implementation this CLI,
+// the repo-level scripts/nft-trade-cli.mjs and the host all share.
 // ---------------------------------------------------------------------------
 
-function spentOutpointsOf(metaContract, txHex) {
-  const tx = new metaContract.mvc.Transaction(txHex);
-  return tx.inputs.map((input) => `${input.prevTxId.toString('hex')}:${Number(input.outputIndex)}`);
+/** Where `dist-electron/main` lives: env override first, then an IDBots install or checkout next to this skill. */
+export function resolveDistMainPath(env = process.env) {
+  const candidates = [];
+  if (env.IDBOTS_DIST_MAIN_PATH?.trim()) {
+    candidates.push(path.resolve(env.IDBOTS_DIST_MAIN_PATH.trim()));
+  }
+  if (env.IDBOTS_APP_PATH?.trim()) {
+    candidates.push(path.join(path.resolve(env.IDBOTS_APP_PATH.trim()), 'dist-electron', 'main'));
+  }
+  // scripts -> nft-trade -> SKILLs -> repo root (checkout) or Resources (install)
+  const root = path.resolve(SCRIPT_DIR, '../../..');
+  candidates.push(
+    path.join(root, 'dist-electron', 'main'),
+    path.join(root, 'app.asar', 'dist-electron', 'main'),
+    path.join(root, 'app', 'dist-electron', 'main'),
+  );
+  return candidates.find((dir) => existsSync(path.join(dir, TRADE_WORKER_FILE))) ?? candidates[0];
+}
+
+/**
+ * Spawn the compiled trade worker the way the Electron host does (env
+ * mnemonic + stdin JSON payload) under the current node binary, and return
+ * its last stdout line parsed as JSON (success objects only). The worker
+ * only builds and verifies the two chained txs; it never broadcasts.
+ */
+async function spawnWalletWorker(workerPath, payload) {
+  const mnemonic = process.env.IDBOTS_METABOT_MNEMONIC?.trim();
+  if (!mnemonic) {
+    throw new Error('IDBOTS_METABOT_MNEMONIC is required in the environment for signing modes (transfer/sell/cancel-sell/buy); never pass it as an argument');
+  }
+  if (!existsSync(workerPath)) {
+    throw new Error(
+      `IDBots trade worker not found at ${workerPath}. Point $IDBOTS_DIST_MAIN_PATH (the dist-electron/main directory) or $IDBOTS_APP_PATH at an IDBots install or checkout, or run the IDBots electron build first.`,
+    );
+  }
+
+  const env = { ...process.env };
+  delete env.ELECTRON_NO_ATTACH_CONSOLE;
+  delete env.NODE_PATH;
+  env.IDBOTS_METABOT_MNEMONIC = mnemonic;
+  if (process.env.IDBOTS_METABOT_PATH?.trim()) {
+    env.IDBOTS_METABOT_PATH = process.env.IDBOTS_METABOT_PATH.trim();
+  }
+  // Under an Electron-as-node CLI process the child must stay a plain node.
+  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerPath], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.once('error', (err) => reject(err instanceof Error ? err : new Error(String(err))));
+    child.once('close', (code) => {
+      const lines = (stdout.trim() || stderr.trim()).split('\n').map((line) => line.trim()).filter(Boolean);
+      let parsed;
+      try {
+        parsed = JSON.parse(lines[lines.length - 1]);
+      } catch {
+        reject(new Error(lines[lines.length - 1] || `Worker exited with code ${code}`));
+        return;
+      }
+      if (!parsed.success) {
+        reject(new Error(parsed.error || 'Worker failed'));
+        return;
+      }
+      resolve(parsed);
+    });
+    child.stdin.write(JSON.stringify(payload), () => child.stdin.end());
+  });
+}
+
+/** Trade worker (sell/cancelSell/buy): must return the two chained raw txs. */
+async function runTradeWorker(payload) {
+  const parsed = await io.runWalletWorker(path.join(io.distMainPath(), TRADE_WORKER_FILE), payload);
+  if (!parsed.fundingTxHex || typeof parsed.fundingTxHex !== 'string' || !parsed.txHex || typeof parsed.txHex !== 'string') {
+    throw new Error('Worker did not return both tx hex blobs');
+  }
+  return parsed;
+}
+
+/** The listing UTXO a sale creates: output 0 of its funding tx unless the worker reports otherwise. */
+function listingOutpointOf(built) {
+  return built.listing ? `${built.listing.txId}:${built.listing.outputIndex}` : `${built.fundingTxid}:0`;
 }
 
 // ---------------------------------------------------------------------------
@@ -299,17 +418,18 @@ function spentOutpointsOf(metaContract, txHex) {
 function normalizeSellOrderRow(row) {
   const txId = String(row.txId ?? row.TxId ?? '').trim();
   const rawIndex = row.txIndex ?? row.TxIndex;
-  // The wallet-api sell view carries no output index: the NftManager always
-  // places the sell-contract output at vout 0 (cross-checked on-chain against
-  // open-api-mvc during S2).
+  // The wallet-api sell view carries no output index: a Market V2 listing is
+  // output 0 of its funding tx.
   const outputIndex = rawIndex != null ? Number(rawIndex) : 0;
   if (!/^[0-9a-fA-F]{64}$/.test(txId)) return null;
-  const price = Number(row.Price);
+  // Market V2 rows carry the ask in camelCase `price`; only legacy rows used `Price`.
+  const price = Number(row.price ?? row.Price ?? NaN);
   const satoshis = Number(row.satoshi ?? row.satoshiString);
   const tokenIndex = row.tokenIndex != null ? Number(row.tokenIndex) : undefined;
   const height = row.height != null ? Number(row.height) : undefined;
   return {
     address: String(row.address ?? row.Address ?? '').trim(),
+    contractAddress: String(row.contractAddress ?? row.ContractAddress ?? '').trim() || undefined,
     txId,
     outputIndex: Number.isInteger(outputIndex) && outputIndex >= 0 ? outputIndex : 0,
     codeHash: String(row.codeHash ?? '').trim() || undefined,
@@ -329,9 +449,10 @@ async function modeSellOrders(address) {
     usageAndExit();
   }
   const url = `${METALET_HOST}/wallet-api/v4/mvc/address/contract/nft/sell/utxo-list?net=${NET}&address=${encodeURIComponent(address)}`;
-  const res = await fetch(url);
+  const res = await io.fetch(url);
   const json = await res.json();
-  const rows = Array.isArray(json?.list) ? json.list : [];
+  // Live wire shape is {code, message, data:{list}}; older deployments answered {list}.
+  const rows = Array.isArray(json?.data?.list) ? json.data.list : Array.isArray(json?.list) ? json.list : [];
   const orders = rows.map(normalizeSellOrderRow).filter(Boolean);
   console.log(`address: ${address}`);
   console.log(`open sell orders: ${orders.length}`);
@@ -345,8 +466,23 @@ async function modeSellOrders(address) {
     ].filter(Boolean);
     console.log(`- ${facts.join(' · ')}`);
     console.log(`    genesis=${order.genesis ?? ''} codehash=${order.codeHash ?? ''}${order.height ? ` height=${order.height}` : ' (unconfirmed)'}`);
+    if (order.contractAddress) {
+      console.log(`    contract=${order.contractAddress} (the listing contract; the NFT stays locked there until sold or cancelled)`);
+    }
   }
-  console.log(JSON.stringify({ mode: 'sell-orders', address, count: orders.length }));
+  console.log(JSON.stringify({
+    mode: 'sell-orders',
+    address,
+    count: orders.length,
+    orders: orders.map((order) => ({
+      txId: order.txId,
+      outputIndex: order.outputIndex,
+      codehash: order.codeHash,
+      genesis: order.genesis,
+      tokenIndex: order.tokenIndex,
+      priceSats: order.priceSats,
+    })),
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +496,7 @@ async function modeTransfer(args) {
   const receiverAddress = String(args.receiver_address || '').trim();
   const feeRate = args.fee_rate != null ? Number(args.fee_rate) : 1;
 
-  // MVC MetaContract genesis/codehash are 20-byte script hashes → 40 hex.
+  // MVC MetaContract genesis/codehash are 20-byte script hashes -> 40 hex.
   if (!isHex(genesis, 40) || !isHex(codehash, 40) || !/^\d+$/.test(tokenIndex)) {
     console.error('transfer requires genesis (40 hex), codehash (40 hex) and token_index (digits)');
     usageAndExit();
@@ -439,19 +575,23 @@ async function modeTransfer(args) {
   throw new Error('MVC NFT transfer failed after retries');
 }
 
+function spentOutpointsOf(metaContract, txHex) {
+  const tx = new metaContract.mvc.Transaction(txHex);
+  return tx.inputs.map((input) => `${input.prevTxId.toString('hex')}:${Number(input.outputIndex)}`);
+}
+
 // ---------------------------------------------------------------------------
-// Two-stage broadcast driver (shared by sell / cancel-sell / buy; the modes
-// only differ in the NftManager call and their report lines)
+// Two-stage broadcast driver (shared by sell / cancel-sell / buy)
 // ---------------------------------------------------------------------------
 
-// Stage-1 retryable failure → rebuild excluding spent wallet utxos; stage-2
-// retryable failure → re-send the SAME hex (its inputs are the
-// already-broadcast stage-1 outputs); stage-2 hard failure → surface the
+// Stage-1 retryable failure -> rebuild excluding spent wallet utxos; stage-2
+// retryable failure -> re-send the SAME hex (its inputs are the
+// already-broadcast stage-1 outputs); stage-2 hard failure -> surface the
 // stage-1 txid + preserved stage-2 hex for manual recovery.
 async function broadcastTwoStageTrade(mode, buildTrade) {
   const excludedOutpoints = new Set();
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const built = await buildTrade(excludedOutpoints);
+    const built = await buildTrade(Array.from(excludedOutpoints));
     try {
       await broadcastTx(built.fundingTxHex, built.fundingTxid);
     } catch (error) {
@@ -486,12 +626,12 @@ async function broadcastTwoStageTrade(mode, buildTrade) {
 }
 
 // ---------------------------------------------------------------------------
-// mode=sell (two chained txs: contract funding, then NFT into the listing)
+// mode=sell (two chained txs: listing funding, then NFT into the listing)
 // ---------------------------------------------------------------------------
 
 async function modeSell(args) {
-  const genesis = String(args.genesis || '').trim();
-  const codehash = String(args.codehash || '').trim();
+  const genesis = String(args.genesis || '').trim().toLowerCase();
+  const codehash = String(args.codehash || '').trim().toLowerCase();
   const tokenIndex = String(args.token_index || '').trim();
   const price = Number(args.price_sats);
   const feeRate = args.fee_rate != null ? Number(args.fee_rate) : 1;
@@ -500,10 +640,10 @@ async function modeSell(args) {
     console.error('sell requires genesis (40 hex), codehash (40 hex) and token_index (digits)');
     usageAndExit();
   }
-  // Mirrors the NftManager.sell guard (and the host wallet_nft_sell tool):
-  // listings below 22000 sats are rejected by the SDK outright.
-  if (!Number.isInteger(price) || price < 22000) {
-    console.error('sell requires price_sats (integer >= 22000; the NftManager sell floor. 0.001 SPACE = 100000 sats)');
+  // Same floor as the trade worker and the host wallet_nft_sell tool (an
+  // IDBots product floor; the Market V2 contract only requires 546 sats).
+  if (!Number.isSafeInteger(price) || price < 22000) {
+    console.error('sell requires price_sats (integer >= 22000; the IDBots listing floor. 0.001 SPACE = 100000 sats)');
     usageAndExit();
   }
   if (!Number.isFinite(feeRate) || feeRate <= 0) {
@@ -511,64 +651,42 @@ async function modeSell(args) {
     usageAndExit();
   }
 
-  const metaContract = await import('meta-contract');
-  const { wif, address: sellerAddress } = await deriveMvcWallet();
-  const manager = new metaContract.NftManager({
-    network: metaContract.API_NET.MAIN,
-    apiTarget: metaContract.API_TARGET.APIMVC,
-    purse: wif,
-    feeb: feeRate,
+  // The worker proves the wallet holds the token and that it is an NFT v3
+  // token before signing; a non-holder build fails instead of relying on the
+  // node to reject the broadcast (the old pitfall #4 shape).
+  const buildSell = (excludeOutpoints) => runTradeWorker({
+    action: 'sell',
+    genesis,
+    codehash,
+    tokenIndex,
+    priceSats: price,
+    feeRate,
+    excludeOutpoints,
   });
-
-  const buildSell = async (excludeOutpoints) => {
-    const utxos = await prepareFundingUtxos(sellerAddress, wif, {
-      maxCount: MAX_TRADE_FUNDING_UTXOS,
-      excludeOutpoints,
-    });
-    if (utxos.length === 0) throw new Error('No spendable MVC UTXOs after exclusions');
-    // Same pitfall #4 discipline as transfer: NftManager.sell does not prove
-    // the caller holds the token — verify holdings (utxo-list) before a live
-    // run; a non-holder build would only be rejected by the node on broadcast.
-    const result = await manager.sell({
-      genesis,
-      codehash,
-      tokenIndex,
-      sellerWif: wif,
-      price,
-      utxos,
-      noBroadcast: true,
-    });
-    // sellTxHex funds the sell contract (stage 1); txHex moves the NFT into
-    // the listing and carries the sell-contract output at vout 0 — that
-    // outpoint (result.txid:0) is what buyers quote as sell_txid.
-    const fundingSpentOutpoints = spentOutpointsOf(metaContract, result.sellTxHex);
-    return {
-      fundingTxHex: result.sellTxHex,
-      fundingTxid: result.sellTxId,
-      txHex: result.txHex,
-      txid: result.txid,
-      fundingSpentOutpoints,
-    };
-  };
 
   // Dry mode: build both txs, report, never touch the broadcast endpoint —
   // and remember a dry run creates NO listing (nothing was broadcast).
   if (args.dry) {
-    const built = await buildSell(new Set());
+    const built = await buildSell([]);
     console.log('DRY sell built successfully (nothing was broadcast; no listing exists yet):');
-    console.log(`- listing txid: ${built.txid} (${built.txHex.length / 2} bytes; quote as sell_txid=${built.txid} sell_output_index=0 after the live run)`);
-    console.log(`- funding txid: ${built.fundingTxid} (${built.fundingTxHex.length / 2} bytes)`);
-    console.log(`- order: #${tokenIndex} ask ${price} sats by ${sellerAddress}`);
-    console.log(JSON.stringify({ mode: 'sell', dry: true, listingTxid: built.txid, fundingTxid: built.fundingTxid, priceSats: price }));
+    console.log(`- lock txid: ${built.txid} (${built.txHex.length / 2} bytes; moves the NFT into the listing)`);
+    console.log(`- listing funding txid: ${built.fundingTxid} (${built.fundingTxHex.length / 2} bytes; creates the listing)`);
+    console.log(`- listing outpoint: ${listingOutpointOf(built)} (quote as sell_txid + sell_output_index=0 after the live run)`);
+    console.log(`- order: #${tokenIndex} ask ${price} sats`);
+    console.log(JSON.stringify({ mode: 'sell', dry: true, lockTxid: built.txid, fundingTxid: built.fundingTxid, listingOutpoint: listingOutpointOf(built), priceSats: price }));
     return;
   }
 
+  // Stage 1 creates the listing contract (output 0 = the listing UTXO);
+  // stage 2 moves the NFT into it. Buyers quote the stage-1 outpoint.
   const built = await broadcastTwoStageTrade('sell', buildSell);
+  const [listingTxid, listingVout] = listingOutpointOf(built).split(':');
   console.log('NFT sell listed on-chain.');
-  console.log(`- listing txid: ${built.txid} (quote as sell_txid=${built.txid} sell_output_index=0)`);
-  console.log(`- funding txid: ${built.fundingTxid}`);
-  console.log(`- order: #${tokenIndex} ask ${price} sats by ${sellerAddress}`);
-  console.log(JSON.stringify({ mode: 'sell', dry: false, listingTxid: built.txid, fundingTxid: built.fundingTxid, listingOutpoint: `${built.txid}:0`, priceSats: price }));
+  console.log(`- lock txid: ${built.txid} (moves the NFT into the listing)`);
+  console.log(`- listing funding txid: ${built.fundingTxid}`);
+  console.log(`- listing outpoint: ${listingOutpointOf(built)} (quote as sell_txid=${listingTxid} sell_output_index=${listingVout})`);
+  console.log(`- order: #${tokenIndex} ask ${price} sats`);
+  console.log(JSON.stringify({ mode: 'sell', dry: false, lockTxid: built.txid, fundingTxid: built.fundingTxid, listingOutpoint: listingOutpointOf(built), priceSats: price }));
 }
 
 // ---------------------------------------------------------------------------
@@ -576,10 +694,10 @@ async function modeSell(args) {
 // ---------------------------------------------------------------------------
 
 async function modeCancelSell(args) {
-  const genesis = String(args.genesis || '').trim();
-  const codehash = String(args.codehash || '').trim();
+  const genesis = String(args.genesis || '').trim().toLowerCase();
+  const codehash = String(args.codehash || '').trim().toLowerCase();
   const tokenIndex = String(args.token_index || '').trim();
-  const sellTxid = String(args.sell_txid || '').trim();
+  const sellTxid = String(args.sell_txid || '').trim().toLowerCase();
   const outputIndex = Number(args.sell_output_index);
   const sellerAddress = String(args.seller_address || '').trim();
   const price = Number(args.sell_price_sats);
@@ -589,9 +707,12 @@ async function modeCancelSell(args) {
     console.error('cancel-sell requires genesis (40 hex), codehash (40 hex) and token_index (digits)');
     usageAndExit();
   }
-  // Explicit four-tuple, same discipline as buy: the bare-outpoint path is
-  // rejected by the API ("please include address data").
-  if (!isHex(sellTxid, 64) || !Number.isInteger(outputIndex) || outputIndex < 0 || !sellerAddress || !Number.isInteger(price) || price <= 0) {
+  // Explicit four-tuple, same discipline as buy: the listing outpoint pins
+  // the order and seller_address / sell_price_sats are cross-checked against
+  // the listing script (a mismatch refuses to sign). Only the original seller
+  // can take an order down: seller_address must be your own address, and the
+  // worker refuses a key that is not the listing seller.
+  if (!isHex(sellTxid, 64) || !Number.isInteger(outputIndex) || outputIndex < 0 || !sellerAddress || !Number.isSafeInteger(price) || price <= 0) {
     console.error('cancel-sell requires the explicit four-tuple: sell_txid (64 hex), sell_output_index (int >= 0), seller_address, sell_price_sats (int > 0)');
     usageAndExit();
   }
@@ -600,47 +721,22 @@ async function modeCancelSell(args) {
     usageAndExit();
   }
 
-  const metaContract = await import('meta-contract');
-  const { wif, address: cancellerAddress } = await deriveMvcWallet();
-  const manager = new metaContract.NftManager({
-    network: metaContract.API_NET.MAIN,
-    apiTarget: metaContract.API_TARGET.APIMVC,
-    purse: wif,
-    feeb: feeRate,
+  const buildCancel = (excludeOutpoints) => runTradeWorker({
+    action: 'cancelSell',
+    genesis,
+    codehash,
+    tokenIndex,
+    listing: { txId: sellTxid, outputIndex },
+    expectedPriceSats: price,
+    expectedSellerAddress: sellerAddress,
+    feeRate,
+    excludeOutpoints,
   });
-
-  const buildCancel = async (excludeOutpoints) => {
-    const utxos = await prepareFundingUtxos(cancellerAddress, wif, {
-      maxCount: MAX_TRADE_FUNDING_UTXOS,
-      excludeOutpoints,
-    });
-    if (utxos.length === 0) throw new Error('No spendable MVC UTXOs after exclusions');
-    // Only the original seller can take an order down: seller_address must be
-    // your own derived address. A foreign order's cancel builds locally (same
-    // pitfall #4 shape) but is rejected by the node on broadcast.
-    const result = await manager.cancelSell({
-      genesis,
-      codehash,
-      tokenIndex,
-      sellerWif: wif,
-      sellUtxo: { txId: sellTxid, outputIndex, sellerAddress, price },
-      utxos,
-      noBroadcast: true,
-    });
-    const checkSpentOutpoints = spentOutpointsOf(metaContract, result.unlockCheckTxHex);
-    return {
-      fundingTxHex: result.unlockCheckTxHex,
-      fundingTxid: result.unlockCheckTxId,
-      txHex: result.txHex,
-      txid: result.txid,
-      fundingSpentOutpoints: checkSpentOutpoints,
-    };
-  };
 
   // Dry mode: build both txs, report, never touch the broadcast endpoint —
   // the order stays open until the real run.
   if (args.dry) {
-    const built = await buildCancel(new Set());
+    const built = await buildCancel([]);
     console.log('DRY cancel-sell built successfully (nothing was broadcast; the order stays open):');
     console.log(`- cancel txid: ${built.txid} (${built.txHex.length / 2} bytes)`);
     console.log(`- check txid:  ${built.fundingTxid} (${built.fundingTxHex.length / 2} bytes)`);
@@ -658,27 +754,33 @@ async function modeCancelSell(args) {
 }
 
 // ---------------------------------------------------------------------------
-// mode=buy (two chained txs: unlock-check, then purchase)
+// mode=buy (two chained txs: unlock check, then purchase)
 // ---------------------------------------------------------------------------
 
 async function modeBuy(args) {
-  const genesis = String(args.genesis || '').trim();
-  const codehash = String(args.codehash || '').trim();
+  const genesis = String(args.genesis || '').trim().toLowerCase();
+  const codehash = String(args.codehash || '').trim().toLowerCase();
   const tokenIndex = String(args.token_index || '').trim();
-  const sellTxid = String(args.sell_txid || '').trim();
+  const sellTxid = String(args.sell_txid || '').trim().toLowerCase();
   const outputIndex = Number(args.sell_output_index);
   const sellerAddress = String(args.seller_address || '').trim();
   const price = Number(args.sell_price_sats);
+  const platformFeeSats = args.platform_fee_sats != null ? Number(args.platform_fee_sats) : 0;
   const feeRate = args.fee_rate != null ? Number(args.fee_rate) : 1;
 
   if (!isHex(genesis, 40) || !isHex(codehash, 40) || !/^\d+$/.test(tokenIndex)) {
     console.error('buy requires genesis (40 hex), codehash (40 hex) and token_index (digits)');
     usageAndExit();
   }
-  // The four-tuple is mandatory: the bare-outpoint path is rejected by the
-  // API ("please include address data"), so the CLI takes no shortcuts.
-  if (!isHex(sellTxid, 64) || !Number.isInteger(outputIndex) || outputIndex < 0 || !sellerAddress || !Number.isInteger(price) || price <= 0) {
+  // The four-tuple is mandatory: the listing outpoint pins the order and
+  // seller_address / sell_price_sats are cross-checked against the listing
+  // script, so a changed order is refused before anything is signed.
+  if (!isHex(sellTxid, 64) || !Number.isInteger(outputIndex) || outputIndex < 0 || !sellerAddress || !Number.isSafeInteger(price) || price <= 0) {
     console.error('buy requires the explicit four-tuple: sell_txid (64 hex), sell_output_index (int >= 0), seller_address, sell_price_sats (int > 0)');
+    usageAndExit();
+  }
+  if (!Number.isSafeInteger(platformFeeSats) || platformFeeSats < 0) {
+    console.error('platform_fee_sats must be a non-negative integer (the listing fee you accept on top of the ask)');
     usageAndExit();
   }
   if (!Number.isFinite(feeRate) || feeRate <= 0) {
@@ -686,62 +788,56 @@ async function modeBuy(args) {
     usageAndExit();
   }
 
-  const metaContract = await import('meta-contract');
-  const { wif, address: buyerAddress } = await deriveMvcWallet();
-  const manager = new metaContract.NftManager({
-    network: metaContract.API_NET.MAIN,
-    apiTarget: metaContract.API_TARGET.APIMVC,
-    purse: wif,
-    feeb: feeRate,
+  const buildTrade = (excludeOutpoints) => runTradeWorker({
+    action: 'buy',
+    genesis,
+    codehash,
+    tokenIndex,
+    listing: { txId: sellTxid, outputIndex },
+    expectedPriceSats: price,
+    expectedSellerAddress: sellerAddress,
+    // Hard ceiling: the wallet pays at most the quoted ask plus the fee the
+    // caller explicitly accepted (a fee-bearing listing otherwise fails).
+    maxTotalSpendSats: price + platformFeeSats,
+    feeRate,
+    excludeOutpoints,
   });
 
-  const buildTrade = async (excludeOutpoints) => {
-    const utxos = await prepareFundingUtxos(buyerAddress, wif, {
-      maxCount: MAX_TRADE_FUNDING_UTXOS,
-      excludeOutpoints,
-    });
-    if (utxos.length === 0) throw new Error('No spendable MVC UTXOs after exclusions');
-    const result = await manager.buy({
-      genesis,
-      codehash,
-      tokenIndex,
-      buyerWif: wif,
-      buyerAddress,
-      sellUtxo: { txId: sellTxid, outputIndex, sellerAddress, price },
-      utxos,
-      noBroadcast: true,
-    });
-    const checkSpentOutpoints = spentOutpointsOf(metaContract, result.unlockCheckTxHex);
-    return {
-      fundingTxHex: result.unlockCheckTxHex,
-      fundingTxid: result.unlockCheckTxId,
-      txHex: result.txHex,
-      txid: result.txid,
-      fundingSpentOutpoints: checkSpentOutpoints,
-    };
+  const report = (dry, built) => {
+    const fee = Number(built.feeSats ?? platformFeeSats);
+    const bytes = dry ? (hex) => ` (${hex.length / 2} bytes)` : () => '';
+    console.log(`- purchase txid: ${built.txid}${bytes(built.txHex)}`);
+    console.log(`- check txid:    ${built.fundingTxid}${bytes(built.fundingTxHex)}`);
+    console.log(`- order: #${tokenIndex} ${sellTxid}:${outputIndex} ask ${price} sats from ${sellerAddress}`);
+    if (fee > 0) console.log(`- platform fee:  ${fee} sats (paid on top of the ask, total ${Number(built.priceSats ?? price) + fee} sats)`);
+    console.log(JSON.stringify({
+      mode: 'buy',
+      dry,
+      purchaseTxid: built.txid,
+      fundingTxid: built.fundingTxid,
+      listingOutpoint: `${sellTxid}:${outputIndex}`,
+      priceSats: String(built.priceSats ?? price),
+      platformFeeSats: String(fee),
+    }));
   };
 
+  // Dry mode: build both txs, report, never touch the broadcast endpoint.
   if (args.dry) {
-    const built = await buildTrade(new Set());
+    const built = await buildTrade([]);
     console.log('DRY buy built successfully (nothing was broadcast):');
-    console.log(`- purchase txid: ${built.txid} (${built.txHex.length / 2} bytes)`);
-    console.log(`- check txid:    ${built.fundingTxid} (${built.fundingTxHex.length / 2} bytes)`);
-    console.log(`- order: #${tokenIndex} ${sellTxid}:${outputIndex} ask ${price} sats from ${sellerAddress}`);
-    console.log(JSON.stringify({ mode: 'buy', dry: true, purchaseTxid: built.txid, fundingTxid: built.fundingTxid }));
+    report(true, built);
     return;
   }
 
   // Two-stage broadcast via the shared driver (see broadcastTwoStageTrade).
   const built = await broadcastTwoStageTrade('buy', buildTrade);
   console.log('NFT purchase broadcast on-chain.');
-  console.log(`- purchase txid: ${built.txid}`);
-  console.log(`- check txid:    ${built.fundingTxid}`);
-  console.log(`- order: #${tokenIndex} ${sellTxid}:${outputIndex} ask ${price} sats from ${sellerAddress}`);
-  console.log(JSON.stringify({ mode: 'buy', dry: false, purchaseTxid: built.txid, fundingTxid: built.fundingTxid }));
+  report(false, built);
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
+/** Run one CLI invocation (same entry for the CLI process and the tests). */
+export async function runCli(argv) {
+  const args = parseArgs(argv);
   const mode = String(args.mode || '');
   if (mode === 'sell-orders') {
     await modeSellOrders(String(args.address || '').trim());
@@ -759,7 +855,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(`nft-trade-cli failed: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runCli(process.argv.slice(2)).catch((error) => {
+    console.error(`nft-trade-cli failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });
+}

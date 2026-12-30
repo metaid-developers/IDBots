@@ -186,8 +186,8 @@ importers:
         specifier: ^10.9.8
         version: 10.9.8(supports-color@8.1.1)
       meta-contract:
-        specifier: ^0.4.19
-        version: 0.4.19
+        specifier: ^0.4.20
+        version: 0.4.20
       pdfjs-dist:
         specifier: ^6.2.108
         version: 6.2.108
@@ -3279,8 +3279,8 @@ packages:
   mermaid@10.9.8:
     resolution: {integrity: sha512-gmIhmkmD/3DL5lErDV71E/cFUkEbBW4VTFpsJH1HSYjeBICRKOoc4AZem+RNz/FhhCXKBMZiD75bIfBlb2A4yA==}
 
-  meta-contract@0.4.19:
-    resolution: {integrity: sha512-uIWXeRG6IAtlpfdYLgpfVTSQpnkZ2rWgZqGGIEfP98KI2b8vz4u0PQRkGMqjZKUTQOmVmjS+l5+RdTcFRDkH+A==}
+  meta-contract@0.4.20:
+    resolution: {integrity: sha512-3vnFT/O6lmi3C2KItzh1m/ywnlBNvxVBxpAfRfHsQ242cZc2KBK+T/Z0NAZVNrbNpBTVsdUAyrsfDM16ePw9QQ==}
     engines: {node: '>=12.0.0'}
 
   micromark-core-commonmark@1.1.0:
@@ -8148,7 +8148,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  meta-contract@0.4.19:
+  meta-contract@0.4.20:
     dependencies:
       mvc-scrypt: 0.1.2
       node-fetch: 2.7.0

@@ -273,3 +273,141 @@ test('failure results never carry a card and never break the action error path',
   assert.equal(result.isError, true);
   assert.doesNotMatch(result.content[0].text, CARD_FENCE_RE);
 });
+
+// ---------------------------------------------------------------------------
+// NFT Market V2: listings are read from the listing contract script, and the
+// buyer's total (ask + platform fee) is both shown to the owner and pinned as
+// the signer's ceiling.
+// ---------------------------------------------------------------------------
+
+const LISTING_TXID = 'cd'.repeat(32);
+const SELLER = '1SellerAddressFixture';
+
+function chainListing(overrides = {}) {
+  return { txId: LISTING_TXID, outputIndex: 0, kind: 'space', sellerAddress: SELLER, price: 100000, feeSats: 2500, ...overrides };
+}
+
+const pinnedBuy = {
+  genesis: GENESIS,
+  codehash: CODEHASH,
+  token_index: '5028',
+  sell_txid: LISTING_TXID,
+  sell_output_index: 0,
+  seller_address: SELLER,
+  sell_price_sats: 100000,
+};
+
+test('wallet_nft_buy reads the live listing first and pins ask + platform fee as the spend ceiling', async () => {
+  const harness = createHarness();
+  const asked = [];
+  harness.control.getMvcNftChainListing = async (...args) => { asked.push(args); return chainListing(); };
+  buildTools(harness);
+  const result = await harness.handlers.wallet_nft_buy.handler(pinnedBuy);
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(asked, [[CODEHASH, GENESIS, '5028']]);
+  assert.deepEqual(harness.calls.lastBuyNft, {
+    metabotId: 15,
+    genesis: GENESIS,
+    codehash: CODEHASH,
+    tokenIndex: '5028',
+    listing: { txId: LISTING_TXID, outputIndex: 0 },
+    expectedPriceSats: 100000,
+    expectedSellerAddress: SELLER,
+    maxTotalSpendSats: 102500,
+  });
+  const text = result.content[0].text;
+  assert.match(text, /- ask paid: 100000 sats/);
+  assert.match(text, /- platform fee: 2500 sats/);
+  const card = extractCardJson(text);
+  assert.equal(card.action, 'bought');
+  assert.equal(card.priceSats, 100000, 'the card shows the on-chain ask');
+});
+
+test('wallet_nft_buy without a pinned outpoint still resolves and pins the live listing', async () => {
+  const harness = createHarness();
+  harness.control.getMvcNftChainListing = async () => chainListing();
+  buildTools(harness);
+  const { sell_txid, sell_output_index, seller_address, sell_price_sats, ...bare } = pinnedBuy;
+  const result = await harness.handlers.wallet_nft_buy.handler(bare);
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(harness.calls.lastBuyNft.listing, { txId: LISTING_TXID, outputIndex: 0 });
+  assert.equal(harness.calls.lastBuyNft.expectedSellerAddress, SELLER, 'the on-chain seller is what the signer cross-checks');
+  assert.equal(harness.calls.lastBuyNft.maxTotalSpendSats, 102500);
+});
+
+test('wallet_nft_buy refuses, before any owner prompt or signature, when the chain disagrees with what was asked', async () => {
+  const cases = [
+    [async () => null, /no live sell order on chain/],
+    [async () => chainListing({ kind: 'ft', price: 0 }), /priced in an FT token/],
+    [async () => chainListing({ price: 250000 }), /the ask changed \(on-chain ask is 250000 sats, expected 100000\)/],
+    [async () => chainListing({ txId: 'ef'.repeat(32) }), /the listing changed since it was read/],
+    [async () => chainListing({ sellerAddress: '1SomeoneElse' }), /the listing seller changed/],
+    [async () => { throw new Error('indexer timeout'); }, /could not read the on-chain listing \(indexer timeout\)/],
+  ];
+  for (const [getMvcNftChainListing, expected] of cases) {
+    const harness = createHarness();
+    harness.control.getMvcNftChainListing = getMvcNftChainListing;
+    buildTools(harness);
+    const result = await harness.handlers.wallet_nft_buy.handler(pinnedBuy);
+    assert.equal(result.isError, true, String(expected));
+    assert.match(result.content[0].text, expected);
+    assert.equal(harness.calls.lastBuyNft, undefined, 'no signer call may happen');
+    assert.doesNotMatch(result.content[0].text, CARD_FENCE_RE);
+  }
+});
+
+test('wallet_nft_buy shows the owner the ask + platform fee total and never signs when the owner declines', async () => {
+  const harness = createHarness();
+  harness.control.getMvcNftChainListing = async () => chainListing();
+  const prompts = [];
+  const { buildWalletAgentTools } = loadWalletAgentTools();
+  buildWalletAgentTools({
+    tool: harness.tool,
+    control: harness.control,
+    sessionId: 's1',
+    resolveMetabotId: () => 15,
+    confirmAssetAction: async (request) => { prompts.push(request); return prompts.length > 1; },
+  });
+
+  const declined = await harness.handlers.wallet_nft_buy.handler(pinnedBuy);
+  assert.equal(declined.isError, true, 'the owner declined the first prompt');
+  assert.equal(harness.calls.lastBuyNft, undefined, 'a declined purchase must never reach the signer');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].summaryEn, /100000 sats \(0\.00100000 SPACE\) \+ platform fee 2500 sats \(0\.00002500 SPACE\) = 102500 sats/);
+  assert.match(prompts[0].summaryZh, /平台费|platform fee/);
+  assert.equal(prompts[0].details.max_total_spend_sats, 102500);
+  assert.equal(prompts[0].details.platform_fee_sats, 2500);
+  assert.equal(prompts[0].details.sell_price_sats, 100000);
+  assert.equal(prompts[0].details.seller_address, SELLER);
+
+  const approved = await harness.handlers.wallet_nft_buy.handler(pinnedBuy);
+  assert.equal(approved.isError, undefined);
+  assert.equal(harness.calls.lastBuyNft.maxTotalSpendSats, 102500, 'the approved total is the ceiling');
+});
+
+test('wallet_nft_sell reports the listing outpoint (output 0 of its funding tx) and cancel_sell passes it on', async () => {
+  const harness = createHarness();
+  buildTools(harness);
+  const sold = await harness.handlers.wallet_nft_sell.handler({ genesis: GENESIS, codehash: CODEHASH, token_index: '5028', price_sats: 100000 });
+  assert.equal(sold.isError, undefined);
+  const text = sold.content[0].text;
+  assert.match(text, new RegExp(`- lock txid: ${'bb'.repeat(32)}`));
+  assert.match(text, new RegExp(`- listing funding txid: ${'cc'.repeat(32)}`));
+  assert.match(text, new RegExp(`- listing outpoint: ${'cc'.repeat(32)}:0`), 'without a reported listing, output 0 of the funding tx');
+
+  harness.control.sellNft = async () => ({ txId: 'bb'.repeat(32), fundingTxId: 'cc'.repeat(32), listing: { txId: 'cc'.repeat(32), outputIndex: 0 }, listingKind: 'space', priceSats: '100000', feeSats: '0' });
+  const soldAgain = await harness.handlers.wallet_nft_sell.handler({ genesis: GENESIS, codehash: CODEHASH, token_index: '5028', price_sats: 100000 });
+  assert.match(soldAgain.content[0].text, new RegExp(`- listing outpoint: ${'cc'.repeat(32)}:0`));
+
+  await harness.handlers.wallet_nft_cancel_sell.handler({ ...pinnedBuy, sell_txid: 'CD'.repeat(32) });
+  assert.deepEqual(harness.calls.lastCancelNftSell, {
+    metabotId: 15,
+    genesis: GENESIS,
+    codehash: CODEHASH,
+    tokenIndex: '5028',
+    listing: { txId: LISTING_TXID, outputIndex: 0 },
+    expectedPriceSats: 100000,
+    expectedSellerAddress: SELLER,
+  });
+});
+
