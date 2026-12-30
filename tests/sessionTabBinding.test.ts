@@ -722,6 +722,52 @@ test('a hand-opened page stays independent when the Twin delivers the next repor
   assert.equal(delivery.activeTab?.id, delivery.sessionTab?.id);
 });
 
+test('reading tabs cannot claim a manually reopened legacy URI for the next Twin report', async t => {
+  const { binding, fake, bridge } = hostedBinding(t);
+  const old = 'preview-metaapp://localhost/outputs/Studio-Live-Stage.html';
+  const report = 'preview-metaapp://localhost/reports/LS73.html';
+  fake.sessions.get('here')!.browserUri = old;
+  fake.setOpen('here');
+  await binding.recoverStudioStage('here');
+  const manual = await bridge.controlTabs({ action: 'open-tab', uri: old });
+  const sheet = await bridge.controlTabs({ action: 'open-tab', uri: 'preview-metaapp://localhost/work/LS73-brief.html' });
+  binding.handleBrowserEvent(navigationCommitted(manual.openedTabId!, old));
+  // The panel reveals the current conversation on submit, even when the
+  // owner did not re-open it. This must not restore the old projection.
+  await binding.revealSessionTab('here', { preserveActiveInteractiveTab: true });
+  const read = await binding.controlSessionTab({ action: 'get-tabs', sessionId: 'here', background: true });
+  assert.equal(read.activeTab?.id, sheet.openedTabId);
+  assert.equal(read.sessionTab, null, 'a URI remembered by an older renderer is not a live binding');
+  const sent = await binding.controlSessionTab({
+    action: 'open-tab', sessionId: 'here', role: 'showcase', tabId: manual.openedTabId, uri: report, activate: true,
+  });
+  assert.notEqual(sent.sessionTab?.id, manual.openedTabId);
+  assert.notEqual(sent.sessionTab?.id, sheet.openedTabId);
+  assert.equal(bridge.tabs.find(tab => tab.id === manual.openedTabId)?.uri, old);
+  assert.equal(sent.sessionTab?.uri, report);
+});
+
+test('leaving a report by hand releases that tab without splitting ordinary projector updates', async t => {
+  const { binding, fake, bridge } = hostedBinding(t);
+  fake.setOpen('here');
+  const show = (name: string) => binding.controlSessionTab({
+    action: 'open-tab', sessionId: 'here', role: 'showcase',
+    uri: 'preview-metaapp://localhost/reports/' + name + '.html', activate: true,
+  });
+  const first = await show('one');
+  const id = first.sessionTab!.id;
+  const second = await show('two');
+  assert.equal(second.sessionTab?.id, id);
+  binding.handleBrowserEvent(navigationCommitted(id, second.sessionTab!.uri!));
+  assert.equal((await binding.controlSessionTab({ action: 'get-tabs', sessionId: 'here' })).sessionTab?.id, id);
+  const manual = 'preview-metaapp://localhost/working/notes.html';
+  await bridge.controlTabs({ action: 'navigate-tab', tabId: id, uri: manual, activate: true });
+  binding.handleBrowserEvent(navigationCommitted(id, manual));
+  const next = await show('three');
+  assert.notEqual(next.sessionTab?.id, id);
+  assert.equal(bridge.tabs.find(tab => tab.id === id)?.uri, manual);
+});
+
 test('closing the only report leaves the same stage mounted and late activity never steals Browser', async t => {
   const { binding, stage, bridge, fake } = hostedBinding(t);
   fake.setOpen('here');

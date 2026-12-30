@@ -195,10 +195,18 @@ export function createStudioStageHost(resolve: (uri: string) => Promise<string> 
         update({ mode: 'stage' });
       }
     },
-    ready: (id: number) => {
-      if (state.frames.some(frame => frame.id === id && !frame.ready)) {
-        update({ frames: state.frames.map(frame => frame.id === id ? { ...frame, ready: true } : frame) });
+    // React can remount the iframe while this store survives. The old
+    // document consumed its patch, the new one only has the template.
+    // Request redelivery only for the selected Twin's persistent document.
+    ready: (id: number): string | null => {
+      const frame = state.frames.find(entry => entry.id === id);
+      if (!frame) return null;
+      if (!frame.ready) {
+        update({ frames: state.frames.map(entry => entry.id === id ? { ...entry, ready: true } : entry) });
+        return null;
       }
+      return state.enabled && id === state.selectedId && persistent(previewPath(frame.uri))
+        ? state.sessionId : null;
     },
     failed: (id: number) => {
       update({

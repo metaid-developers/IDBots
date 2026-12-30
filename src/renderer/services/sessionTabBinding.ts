@@ -130,7 +130,7 @@ const roleOf = (command: Pick<BotBrowserTabCommand, 'role'>): SessionTabRole =>
 
 const tabKey = (sessionId: string, role: SessionTabRole): string => `${sessionId}\u0000${role}`;
 
-type TabBinding = { sessionId: string; role: SessionTabRole; tabId: number };
+type TabBinding = { sessionId: string; role: SessionTabRole; tabId: number; projectedUri?: string };
 
 export function createSessionTabBinding(): SessionTabBinding {
   let host: SessionTabHost | null = null;
@@ -237,7 +237,7 @@ export function createSessionTabBinding(): SessionTabBinding {
     return null;
   };
 
-  const rememberTab = (sessionId: string, role: SessionTabRole, tabId: number): void => {
+  const rememberTab = (sessionId: string, role: SessionTabRole, tabId: number, projectedUri?: string): void => {
     const botId = role === 'stage' ? botIdOf(sessionId) : null;
     if (botId != null) {
       botStageTabs.set(botId, tabId);
@@ -257,7 +257,7 @@ export function createSessionTabBinding(): SessionTabBinding {
       sessionTabs.delete(key);
     }
     sessionTabs.delete(tabKey(sessionId, role));
-    sessionTabs.set(tabKey(sessionId, role), { sessionId, role, tabId });
+    sessionTabs.set(tabKey(sessionId, role), { sessionId, role, tabId, projectedUri });
     while (sessionTabs.size > MAX_BOUND_TABS) {
       const oldest = sessionTabs.keys().next();
       if (oldest.done) break;
@@ -294,6 +294,12 @@ export function createSessionTabBinding(): SessionTabBinding {
     return tab;
   };
 
+  // A browser tab ID is not permanent ownership. Going Back, typing a
+  // different address or reusing an ID after a reload returns it to the user.
+  const stillProjected = (binding: TabBinding, uri: string): boolean =>
+    !host?.stage || binding.role !== 'showcase'
+    || (binding.projectedUri ? browserUrisMatch(binding.projectedUri, uri) : !uri);
+
   const liveBoundTab = (
     sessionId: string,
     role: SessionTabRole,
@@ -302,7 +308,7 @@ export function createSessionTabBinding(): SessionTabBinding {
     const binding = sessionTabs.get(tabKey(sessionId, role));
     if (binding) {
       const tab = tabs.find((entry) => entry.id === binding.tabId) ?? null;
-      if (tab) return tab;
+      if (tab && stillProjected(binding, uriOf(tab))) return tab;
       sessionTabs.delete(tabKey(sessionId, role));
     }
     if (role === 'stage') {
@@ -347,6 +353,7 @@ export function createSessionTabBinding(): SessionTabBinding {
     const owner = ownerOfTab(tab.id);
     if (owner && (owner.sessionId !== sessionId || owner.role !== role)) return false;
     if (isBlank(tab) || browserUrisMatch(uriOf(tab), uri)) return true;
+    if (host?.stage) return false;
     const lastPage = pageFor(sessionId);
     return browserUrisMatch(lastPage?.uri, uriOf(tab));
   };
@@ -565,7 +572,8 @@ export function createSessionTabBinding(): SessionTabBinding {
 
     let fallback = snapshot;
     if (target) {
-      rememberTab(input.sessionId, 'showcase', target.id);
+      // Record the destination before the browser emits navigation-committed.
+      rememberTab(input.sessionId, 'showcase', target.id, uri || uriOf(target));
       if (pendingDraftTabId === target.id) pendingDraftTabId = null;
       if (uri && !browserUrisMatch(uriOf(target), uri)) {
         const navigated = await controlTabs({
@@ -596,7 +604,7 @@ export function createSessionTabBinding(): SessionTabBinding {
       });
       const tabId = opened?.openedTabId ?? opened?.activeTab?.id ?? null;
       if (!opened || tabId == null) throw new Error('The session tab could not be opened.');
-      rememberTab(input.sessionId, 'showcase', tabId);
+      rememberTab(input.sessionId, 'showcase', tabId, uri);
       if (pendingDraftTabId === tabId) pendingDraftTabId = null;
       fallback = opened;
       target = opened.tabs.find((tab) => tab.id === tabId)
@@ -814,7 +822,10 @@ export function createSessionTabBinding(): SessionTabBinding {
     const activeBefore = snapshot?.activeTab ?? tabs.find((tab) => tab.isActive) ?? null;
     const keepCurrentInteractiveTab = options?.preserveActiveInteractiveTab === true
       && (host?.stage ? host.stage.getSnapshot().mode === 'browser' : isInteractiveNonProjectionTab(activeBefore));
-    const page = pageFor(sessionId);
+    // Submitting another turn reveals the same Studio. Do not silently
+    // reopen a closed report or claim a hand-opened copy of a previous URI.
+    const currentStage = host?.stage?.getSnapshot().sessionId === sessionId;
+    const page = currentStage && !options?.restoreLastActiveRole ? null : pageFor(sessionId);
     const wantShowcaseActive = !host?.stage && options?.restoreLastActiveRole === true
       && page != null
       && sessionActiveRoles.get(sessionId) === 'showcase';
@@ -950,7 +961,9 @@ export function createSessionTabBinding(): SessionTabBinding {
     const snapshot = await listTabs();
     if (!snapshot) throw new Error('Bot Browser tabs are not available.');
     let sessionTab = liveBoundTab(command.sessionId, role, snapshot.tabs);
-    if (!sessionTab && role === 'showcase') {
+    // Background tab reads must be observational. Older shells inferred
+    // ownership by matching a saved URI, including pages opened by hand.
+    if (!host?.stage && !sessionTab && role === 'showcase') {
       const lastPage = pageFor(command.sessionId);
       if (lastPage) {
         sessionTab = snapshot.tabs.find((tab) => (
@@ -1076,8 +1089,10 @@ export function createSessionTabBinding(): SessionTabBinding {
       const title = String(message.payload?.title ?? '').trim() || null;
       // Only showcase navigations persist a "last page"; stage navigations
       // (entry loads, heal re-projections) are host plumbing.
-      if (owner?.role === 'showcase') rememberPage(owner.sessionId, uri, title);
-      else if (!owner) adoptCommittedActiveTab(tabId, uri, title);
+      if (owner?.role === 'showcase') {
+        if (stillProjected(owner, uri)) rememberPage(owner.sessionId, uri, title);
+        else sessionTabs.delete(tabKey(owner.sessionId, owner.role));
+      } else if (!owner) adoptCommittedActiveTab(tabId, uri, title);
       return;
     }
     if (!owner || owner.role !== 'showcase') return;

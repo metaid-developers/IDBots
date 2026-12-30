@@ -33,6 +33,27 @@ test('the Studio frame has a private renderer handle and never appears in the br
   assert.equal((await host.frameInfo({ ...lookup, tabId: 1 })).info, null);
 });
 
+test('only a replacement document of the selected Twin asks for redelivery, without stealing focus', async () => {
+  const host = createStudioStageHost(async () => url);
+  const draft = await host.ensure({ botId: owner.botId }, stage, show);
+  assert.equal(host.ready(draft.id), null);
+  assert.equal(host.ready(draft.id), null);
+  const current = await host.ensure(owner, stage, show);
+  host.showBrowser();
+  assert.equal(host.ready(current.id), owner.sessionId);
+  assert.equal(host.getSnapshot().mode, 'browser');
+  const other = await host.ensure({ botId: 8, sessionId: 'other' }, stage, background);
+  assert.equal(host.ready(other.id), null);
+  assert.equal(host.ready(other.id), null);
+  host.setEnabled(false);
+  assert.equal(host.ready(current.id), null);
+  const welcome = await host.ensure(owner, genesis, show);
+  host.setEnabled(true);
+  assert.equal(host.ready(welcome.id), null);
+  assert.equal(host.ready(welcome.id), null);
+  assert.equal(host.ready(current.id), null);
+});
+
 test('a draft and chapters of one Twin share exactly one frame, different Twins do not', async () => {
   let resolutions = 0;
   const host = createStudioStageHost(async () => { resolutions++; return url; });

@@ -20,13 +20,14 @@ function StageFrame({ frame, visible, sessionId, onError }: {
   onError: (message: string) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  useEffect(() => {
-    // A hidden iframe does not get document.visibilitychange. This boolean
-    // carries no session data and the sandboxed local document has opaque origin.
-    if (frame.ready) ref.current?.contentWindow?.postMessage({
+  // CSS visibility changes do not fire document.visibilitychange in a child.
+  // Only send a boolean to the local opaque-origin document.
+  const sendVisibility = React.useCallback(() => {
+    ref.current?.contentWindow?.postMessage({
       source: 'idbots-studio', type: 'stage-visibility', visible,
     }, '*');
-  }, [visible, frame.ready]);
+  }, [visible]);
+  useEffect(() => { if (frame.ready) sendVisibility(); }, [sendVisibility, frame.ready]);
   useEffect(() => {
     if (!visible || !sessionId || !frame.ready) return;
     const receive = (event: MessageEvent) => {
@@ -58,7 +59,13 @@ function StageFrame({ frame, visible, sessionId, onError }: {
       referrerPolicy="no-referrer"
       className="h-full w-full border-0"
       style={{ display: visible ? 'block' : 'none' }}
-      onLoad={() => studioStageHost.ready(frame.id)}
+      onLoad={() => {
+        const restore = studioStageHost.ready(frame.id);
+        if (frame.ready) sendVisibility();
+        if (restore && restore === sessionId) {
+          void window.electron.studioLiveStage?.showSession?.(restore).catch(() => {});
+        }
+      }}
       onError={() => studioStageHost.failed(frame.id)}
     />
   );
