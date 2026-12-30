@@ -345,6 +345,7 @@ export class NotificationService {
     taskId: string;
     subtaskId: string;
     reason: string;
+    proposalEventId?: number;
     title: string;
     metabotId: number | null;
     sessionId: string | null;
@@ -354,8 +355,10 @@ export class NotificationService {
     const copy = buildLongTermTaskCopy(input.outcome, input.title, language(input.language));
     const waiting = input.outcome === 'waiting_owner';
     const completed = input.outcome === 'completed';
+    const proposal = waiting && input.reason === 'proposed' && input.proposalEventId != null
+      ? ':' + input.proposalEventId : '';
     return this.record({
-      eventId: `longterm:${input.taskId}:${input.subtaskId}:${input.reason}`,
+      eventId: `longterm:${input.taskId}:${input.subtaskId}:${input.reason}${proposal}`,
       type: waiting ? 'longterm.waiting_owner' : completed ? 'longterm.completed' : 'longterm.failed',
       category: waiting ? 'action' : 'work',
       metabotId: input.metabotId,

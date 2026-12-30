@@ -81,3 +81,10 @@ test('inbound A2A owner notifications are wired through the accepted-message hoo
   assert.match(privateChatDaemon, /onA2AInboundAccepted/);
   assert.match(privateChatDaemon, /notifyPrivateChatInboundAccepted\(\{/);
 });
+
+test('a DSH user stop ends the stream without a false work-completed notification', () => {
+  const runner = fs.readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
+  assert.match(runner, /turnStoppedByUser: true[\s\S]{0,900}emit\('complete', sessionId, activeSession.claudeSessionId, 'aborted'\)/);
+  assert.match(runner, /dshTurnStalled: true[\s\S]{0,900}emit\('complete', sessionId, activeSession.claudeSessionId, 'stalled'\)/);
+  assert.match(main, /if \(disposition !== 'aborted'\) \{\s*if \(disposition === 'stalled'\) recordCoworkTerminalNotification\(sessionId, 'failed'\);\s*else recordCoworkTerminalNotification\(sessionId, 'completed'\);\s*\}\s*broadcastToRenderers\('cowork:stream:complete'/);
+});

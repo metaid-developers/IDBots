@@ -1800,7 +1800,7 @@ export interface CoworkRunnerEvents {
   message: (sessionId: string, message: CoworkMessage) => void;
   messageUpdate: (sessionId: string, messageId: string, content: string) => void;
   permissionRequest: (sessionId: string, request: PermissionRequest) => void;
-  complete: (sessionId: string, claudeSessionId: string | null) => void;
+  complete: (sessionId: string, claudeSessionId: string | null, disposition?: 'aborted' | 'stalled') => void;
   /**
    * Terminal session error. `metadata.errorCode` carries a stable machine
    * code for known classes (REQ-A-25: 'LLM_QUOTA_EXHAUSTED' for relay
@@ -16213,7 +16213,7 @@ export class CoworkRunner extends EventEmitter {
         }
         finish('idle');
         await this.settleDshUsageStats(sessionId, hub);
-        this.emit('complete', sessionId, activeSession.claudeSessionId);
+        this.emit('complete', sessionId, activeSession.claudeSessionId, 'aborted');
         this.clearPendingPermissions(sessionId);
         this.settleDshSteerSubmissions(activeSession, 'settled');
         this.removeActiveSession(sessionId, activeSession);
@@ -16511,7 +16511,7 @@ export class CoworkRunner extends EventEmitter {
         this.store.recordSessionTurnFailure?.(sessionId, Date.now());
         finish('idle');
         await this.settleDshUsageStats(sessionId, hub);
-        this.emit('complete', sessionId, activeSession.claudeSessionId);
+        this.emit('complete', sessionId, activeSession.claudeSessionId, 'stalled');
         this.clearPendingPermissions(sessionId);
         this.settleDshSteerSubmissions(activeSession, 'settled');
         this.removeActiveSession(sessionId, activeSession);

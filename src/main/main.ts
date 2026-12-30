@@ -12094,7 +12094,7 @@ const getCoworkRunner = () => {
       }),
     });
 
-    coworkRunner.on('complete', (sessionId: string, claudeSessionId: string | null) => {
+    coworkRunner.on('complete', (sessionId: string, claudeSessionId: string | null, disposition?: 'aborted' | 'stalled') => {
       getStudioGenesisStageService().observeComplete(sessionId);
       getStudioLiveStageService().observeComplete(sessionId);
       if (getStudioChiefOfStaffService().isStudioOwnerSession(sessionId)) {
@@ -12111,7 +12111,11 @@ const getCoworkRunner = () => {
       if (!shouldForwardCoworkStreamEvent(getCoworkStore(), sessionId)) {
         return;
       }
-      recordCoworkTerminalNotification(sessionId, 'completed');
+      // The stream must close even when no deliverable was produced.
+      if (disposition !== 'aborted') {
+        if (disposition === 'stalled') recordCoworkTerminalNotification(sessionId, 'failed');
+        else recordCoworkTerminalNotification(sessionId, 'completed');
+      }
       broadcastToRenderers('cowork:stream:complete', { sessionId, claudeSessionId });
     });
 
@@ -13406,7 +13410,7 @@ const getLongTermTaskStore = () => {
             : change.status === 'accepted' ? 'completed' : 'failed';
           // Completion-state owner push (2026-11-23 root fix): the
           // notification-center row is the dedup arbiter (eventId
-          // longterm:task:sub:reason PRIMARY KEY); the desktop popup rides ONLY
+          // longterm:task:sub:reason[:proposal] PRIMARY KEY); the desktop popup rides ONLY
           // a fresh insert, so a replayed transition can never pop twice.
           notifyOwnerCompletion(
             {
@@ -13414,6 +13418,7 @@ const getLongTermTaskStore = () => {
                 taskId: detailForFocus.id,
                 subtaskId: change.subtaskId,
                 reason: change.reason,
+                proposalEventId: change.proposalEventId,
                 title: notificationTitle,
                 metabotId: detailForFocus.currentAssigneeMetabotId ?? null,
                 sessionId: detailForFocus.definitionSessionId,
