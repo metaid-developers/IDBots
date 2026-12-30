@@ -57,8 +57,9 @@ interface SidebarProps {
   onShowLogin?: () => void;
   onShowSkills: () => void;
   onShowCowork: () => void;
+  onViewManagedTask?: (id: string) => void;
   onShowScheduledTasks: () => void;
-  onShowGroupTasks: () => void;
+  onShowGroupTasks: (scope?: 'local' | 'host' | 'guest', id?: string) => void;
   mode: BotBrowserSurfaceMode;
   /** Bot Home: which of the three list sections is expanded. The left rail is
    * the ONLY selector that sets it — the middle column renders the body of
@@ -158,6 +159,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   onShowSettings,
   onShowSkills,
   onShowCowork,
+  onViewManagedTask,
   onShowScheduledTasks,
   onShowGroupTasks,
   mode,
@@ -689,12 +691,17 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   /** Open a group task from the sidebar: switch to the Group Tasks view and select the task. */
   const handleSelectGroupTask = (taskId: number) => {
+    if (window.electron.activityCenter) {
+      onShowGroupTasks(taskTypeById.get(taskId) === 'openteam-host' ? 'host' : 'local', String(taskId));
+      return;
+    }
     onShowGroupTasks();
     dispatch(selectGroupTask(taskId));
   };
 
   /** Open a joined OpenTeam collab from the sidebar records list. */
   const handleSelectOpenTeamCollab = (collabId: number) => {
+    if (window.electron.activityCenter) return onShowGroupTasks('guest', String(collabId));
     onShowGroupTasks();
     dispatch(selectCollab(collabId));
   };
@@ -931,6 +938,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                     key={card.id}
                     type="button"
                     onClick={() => {
+                      if (onViewManagedTask) return onViewManagedTask(card.id);
                       dispatch(selectLongTermTask(card.id));
                       onShowScheduledTasks();
                     }}

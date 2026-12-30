@@ -75,6 +75,13 @@ export function formatBudgetCompact(minutes: number): string {
   return `${Number.isInteger(hours) ? hours : hours.toFixed(1)}h`;
 }
 
+// The host stores the proposal marker in the wait note, outside the owner's brief.
+export function taskWaitBrief(note?: string | null) {
+  const raw = note?.trim() ?? '';
+  const text = raw.replace(/^acceptance proposed:\s*/i, '');
+  return { text, proposal: raw !== text };
+}
+
 export function formatShortId(id: string): string {
   return id.length > 12 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
 }

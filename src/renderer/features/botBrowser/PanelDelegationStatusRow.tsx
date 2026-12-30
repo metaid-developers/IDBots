@@ -27,7 +27,7 @@ export const PanelDelegationStatusRow: React.FC<{
   /** Session bot name for the "will check it and report" second line. */
   twinName?: string | null;
   /** Opens the worker session in BotWorks; absent = the row is not clickable. */
-  onOpenWorkerSession?: (workerSessionId: string) => void;
+  onOpenWorkerSession?: (workerSessionId: string, attemptId?: string) => void;
 }> = ({ delegations, twinName = null, onOpenWorkerSession }) => {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -97,7 +97,7 @@ export const PanelDelegationStatusRow: React.FC<{
     return (
       <button
         type="button"
-        onClick={() => onOpenWorkerSession(workerSessionId)}
+        onClick={() => onOpenWorkerSession(workerSessionId, copy.primary.attemptId)}
         className={rowClassName}
         title={copy.primary.title}
         data-activity="delegation-waiting"

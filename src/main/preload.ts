@@ -1142,9 +1142,9 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('longtermTask:update', input),
     setStage: (input: { taskId: string; action: 'pause' | 'resume' | 'cancel'; note?: string }) =>
       ipcRenderer.invoke('longtermTask:setStage', input),
-    complete: (input: { taskId: string; note?: string; evidence?: Array<{ kind: string; uri: string; note?: string }> }) =>
+    complete: (input: { expectedVersion: string; taskId: string; note?: string; evidence?: Array<{ kind: string; uri: string; note?: string }> }) =>
       ipcRenderer.invoke('longtermTask:complete', input),
-    subtaskSkip: (input: { subtaskId: string; reason?: string }) =>
+    subtaskSkip: (input: { expectedVersion: string; subtaskId: string; reason?: string }) =>
       ipcRenderer.invoke('longtermTask:subtaskSkip', input),
     subtaskAdd: (input: {
       taskId: string;
@@ -1168,8 +1168,8 @@ contextBridge.exposeInMainWorld('electron', {
     }) => ipcRenderer.invoke('longtermTask:subtaskUpdate', input),
     begin: (input: { subtaskId: string; channel?: 'delegate_bot' | 'group_task' | 'owner_external' | 'owner_together' }) =>
       ipcRenderer.invoke('longtermTask:begin', input),
-    accept: (input: { subtaskId: string; note?: string }) => ipcRenderer.invoke('longtermTask:accept', input),
-    reject: (input: { subtaskId: string; feedback: string }) => ipcRenderer.invoke('longtermTask:reject', input),
+    accept: (input: { expectedVersion: string; subtaskId: string; note?: string }) => ipcRenderer.invoke('longtermTask:accept', input),
+    reject: (input: { expectedVersion: string; subtaskId: string; feedback: string }) => ipcRenderer.invoke('longtermTask:reject', input),
     unblock: (input: { subtaskId: string; note?: string }) => ipcRenderer.invoke('longtermTask:unblock', input),
     note: (input: { taskId: string; subtaskId?: string; text: string }) => ipcRenderer.invoke('longtermTask:note', input),
     /** Reverse lookup for the session-side origin chip. */

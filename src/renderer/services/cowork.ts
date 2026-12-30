@@ -1518,7 +1518,11 @@ class CoworkService {
     }
   }
 
-  async loadSession(sessionId: string, options: { onlyIfCurrent?: boolean } = {}): Promise<CoworkSession | null> {
+  async loadSession(sessionId: string, options: {
+    onlyIfCurrent?: boolean;
+    /** Return false to handle a link on its own surface before selecting a chat. */
+    beforeSelect?: (session: CoworkSession) => boolean;
+  } = {}): Promise<CoworkSession | null> {
     const cowork = window.electron?.cowork;
     if (!cowork) return null;
 
@@ -1533,6 +1537,7 @@ class CoworkService {
       if (options.onlyIfCurrent && store.getState().cowork.currentSessionId !== sessionId) {
         return result.session;
       }
+      if (options.beforeSelect && !options.beforeSelect(result.session)) return null;
       store.dispatch(setCurrentSession(result.session));
       store.dispatch(setStreaming(result.session.status === 'running'));
       this.noteSessionSnapshotSeq(result.session);

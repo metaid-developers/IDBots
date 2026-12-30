@@ -102,6 +102,17 @@ test('every Bot Home rail entry has an explicit destination row', () => {
   }
 });
 
+test('managed-task links open the Task Center and only the legacy bridge uses the old board', () => {
+  const route = appSource.slice(appSource.indexOf('const openManagedTask ='), appSource.indexOf("window.addEventListener('longtermTask:viewTask'"));
+  assert.match(route, /if \(window\.electron\.activityCenter\) \{\s*activity\.openTaskTarget\('task:' \+ taskId, 'task'\);\s*return;/);
+  assert.match(route, /selectInternetPane\('tasks'\);\s*dispatch\(selectLongTermTask\(taskId\)\)/);
+  assert.match(route, /openManagedTask\(taskId\)/);
+  assert.equal((appSource.match(/selectInternetPane\('tasks'\)/g) ?? []).length, 1);
+  assert.match(appSource, /onViewManagedTask=\{openManagedTask\}/);
+  assert.match(appSource, /<TaskNavigationContext\.Provider value=\{taskNavigation\}>\s*<ActivityCenter/);
+  assert.match(appSource, /activity\.openTaskTarget\('decision:' \+ id, 'notification'\)/);
+});
+
 test('a rail click always resolves to an implemented renderer, never to the blank fallback by accident', () => {
   for (const item of internetItems.filter((entry) => !entry.hidden)) {
     const key = resolveRailEntryRenderer('browser', item.id);
@@ -194,9 +205,11 @@ test('Bot Home section state stays derived from mainView — no second source of
     /const homeSection: BotHomeSection = mainView === 'scheduledTasks'[\s\S]{0,160}'records'/,
   );
   assert.doesNotMatch(appSource, /useState<BotHomeSection>/);
-  // Every rail list entry is mapped onto the mainView it shows.
-  assert.match(appSource, /section === 'longTerm'[\s\S]{0,120}setMainView\('scheduledTasks'\)/);
-  assert.match(appSource, /section === 'groupTasks'[\s\S]{0,120}setMainView\('groupTasks'\)/);
+  // The same handlers handle legacy panes and the unified overlay.
+  assert.match(appSource, /section === 'longTerm'[\s\S]{0,120}handleShowScheduledTasks\(\)/);
+  assert.match(appSource, /section === 'groupTasks'[\s\S]{0,120}handleShowGroupTasks\(\)/);
+  assert.match(appSource, /const handleShowScheduledTasks =[\s\S]{0,220}setMainView\('scheduledTasks'\)/);
+  assert.match(appSource, /const handleShowGroupTasks =[\s\S]{0,250}setMainView\('groupTasks'\)/);
 });
 
 test('a collapsed middle column is recoverable from the boundary handle alone', () => {
@@ -236,4 +249,10 @@ test('a collapsed middle column is recoverable from the boundary handle alone', 
   assert.match(appSource, /onSelectInternetPane=\{\(pane\) => \{\s*revealMiddleColumn\(\);/);
   assert.match(appSource, /onSelectHomeSection=\{\(section\) => \{\s*revealMiddleColumn\(\);/);
   assert.match(appSource, /onNewChat=\{\(\) => \{\s*revealMiddleColumn\(\);/);
+});
+
+test('a preview suggestion ends when its Studio conversation changes', () => {
+  const session = appSource.slice(appSource.indexOf('const browserSessionId ='), appSource.indexOf('// Register cowork stream'));
+  assert.match(session, /setPreviewName\(''\);\s*clearActivityQuote\(\);\s*}, \[browserSessionId, clearActivityQuote\]\);/);
+  assert.match(appSource, /<ActivityQuote\.Provider value=\{activityQuote \? \{\s*text: activityQuote, preview: previewName/);
 });

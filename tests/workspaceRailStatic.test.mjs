@@ -57,11 +57,15 @@ test('the rail is an icon column inside the 48–64 px budget, shared by both su
 });
 
 test('rail entries are icon buttons with hover tooltips, Settings pinned to the bottom, NO ME badge', () => {
-  assert.match(railSource, /<Tooltip content=\{label\} position="right" delay=\{200\}>/);
+  // Activated panels own the same space as the floating tip.
+  const hint = railSource.match(/<Tooltip\b[^>]*content=\{label\}[^>]*>/)?.[0] ?? '';
+  assert.match(hint, /position="right"/);
+  assert.match(hint, /delay=\{200\}/);
+  assert.match(hint, /disabled=\{active\}/);
   assert.match(railSource, /data-slot="rail-item"/);
   // The label is the accessible name (the tooltip carries the visible text).
   assert.match(railSource, /aria-label=\{label\}/);
-  // Bottom block: Settings — and nothing else. The old compact ME badge is
+  // The lower block now includes all three centers. The old compact ME badge is
   // retired from this corner (owner 2026-11-09 10:05, D5): the standalone
   // user page is the ONE home of the ME credits panel. The update dot left
   // too (2026-11-16: it squeezed into the 64px column on the browser face) —
@@ -73,6 +77,19 @@ test('rail entries are icon buttons with hover tooltips, Settings pinned to the 
   // component is fine — the mount and the import must not come back).
   assert.doesNotMatch(railSource, /<MeBalanceBadge/);
   assert.doesNotMatch(railSource, /import MeBalanceBadge/);
+});
+
+test('the capture handler leaves every center to its own toggle, including same-center clicks', () => {
+  const capture = railSource.slice(railSource.indexOf('const handleRailClick ='),railSource.indexOf('<aside'));
+  const dismissal = capture.indexOf('activity.setMode(null)');
+  assert.ok(dismissal > 0);
+  for (const [id, mode] of [['tasks','task'],['notification','notification'],['process','process']]) {
+    const start = railSource.indexOf(`<RailButton itemId="${id}"`);
+    assert.ok(start >= 0);
+    const entry = railSource.slice(start,railSource.indexOf('</RailButton>', start));
+    assert.ok(entry.includes(`activity.toggle('${mode}')`), `${id} opens ${mode}`);
+    assert.ok(capture.slice(0,dismissal).includes(`[data-rail-item="${id}"]`), `${id} bypasses dismissal`);
+  }
 });
 
 test('the update badge rides BOTH faces mid-column headers, never the rail', () => {

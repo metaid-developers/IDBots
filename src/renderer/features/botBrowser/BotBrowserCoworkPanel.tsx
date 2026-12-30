@@ -60,9 +60,10 @@ import PanelMessageContextMenu from './PanelMessageContextMenu';
 import PanelMessageLocatorRail from './PanelMessageLocatorRail';
 import { buildPanelLocatorRows } from './panelMessageLocator';
 import { describePanelTurnFailure, isPanelTurnFailureMessage, panelTurnFailureKind } from './panelTurnFailure';
+import { ActivityQuote, OpenWorkerProcess } from '../../components/activityCenter/activityNavigation';
 import { PanelDelegationStatusRow } from './PanelDelegationStatusRow';
 import type { PanelOpenDelegation } from './panelDelegationStatus';
-import { createMessageQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
+import { createMessageQuotedSelection, createQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
 import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets, transientHighlight, QUOTE_JUMP_HIGHLIGHT_MS } from '../../components/cowork/CoworkSessionDetail';
 import { resolveBubbleSelectedText } from './panelBubbleSelection';
 import {
@@ -895,6 +896,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     : null;
   const chipMetabot = currentSession ? (liveSessionMetabot ?? selectedMetabot) : selectedMetabot;
   const effectiveMetabotId = selectedMetabotId;
+  const twinReady = chipMetabot?.metabot_type === 'twin' &&
+    (currentSession?.metabotId == null || currentSession.metabotId === chipMetabot.id);
 
   // First-send prewarm (2026-11-12): a draft with no session still owns the
   // Bot Browser draft tab — point it at the persistent stage entry once per
@@ -928,6 +931,15 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         });
     }
   }, [currentSession, effectiveMetabotId]);
+  const centerQuote = React.useContext(ActivityQuote);
+  useEffect(() => {
+    if (!centerQuote || centerQuote.preview || !twinReady || !promptInputRef.current) return;
+    const fragment = createQuotedSelection(centerQuote.text, 'other');
+    if (!fragment) return;
+    promptInputRef.current.addQuotedSelection(fragment);
+    promptInputRef.current.focus();
+    centerQuote.clear();
+  }, [centerQuote, twinReady]);
 
   const [historyBotId, setHistoryBotId] = useState<number | null>(null);
   useEffect(() => {
@@ -1142,8 +1154,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     };
   }, [delegationSessionId, delegationPollingActive]);
 
-  // The status row opens the worker's own session in BotWorks through the
-  // same load-then-switch-home path the A2A navigation adapter uses.
+  // Prefer the exact attempt. Older bridges can still open the worker session.
+  const openProcess = React.useContext(OpenWorkerProcess);
   const handleOpenWorkerSession = useCallback(async (workerSessionId: string) => {
     try {
       await coworkService.loadSession(workerSessionId);
@@ -1493,7 +1505,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
           <PanelDelegationStatusRow
             delegations={openDelegations}
             twinName={chipMetabot?.name ?? null}
-            onOpenWorkerSession={handleOpenWorkerSession}
+            onOpenWorkerSession={openProcess ?? handleOpenWorkerSession}
           />
         </div>
       ) : null}
@@ -1644,6 +1656,18 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         </div>
       </div>
 
+      {centerQuote?.preview && <div className="mx-3 mb-3 flex items-center gap-2 rounded-xl border border-claude-border p-3 text-xs dark:border-claude-darkBorder">
+        <span className="min-w-0 flex-1 truncate" title={centerQuote.preview}>{centerQuote.preview}</span>
+        <button type="button" className="rounded-lg bg-[#ffdd55] px-2 py-1.5 font-medium text-slate-950" onClick={centerQuote.insert}>
+          {i18nService.getLanguage() === 'zh' ? '引用到 Studio' : 'Quote in Studio'}
+        </button>
+        <button type="button" className="px-1" aria-label={i18nService.getLanguage() === 'zh' ? '关闭' : 'Close'} onClick={centerQuote.clear}>×</button>
+      </div>}
+      {centerQuote && !centerQuote.preview && !twinReady && <div className="mx-3 mb-3 rounded-xl border border-claude-border p-3 text-xs dark:border-claude-darkBorder">
+        <p className="mb-2 font-semibold">{i18nService.getLanguage() === 'zh' ? '待引用 · 请先进入 Twin 会话' : 'Pending quote · Open a Twin conversation'}</p>
+        <p className="max-h-40 select-text overflow-auto whitespace-pre-wrap break-words">{centerQuote.text}</p>
+        <button type="button" className="mt-2 underline" onClick={centerQuote.clear}>{i18nService.getLanguage() === 'zh' ? '取消引用' : 'Cancel quote'}</button>
+      </div>}
       {needsBootstrap ? null : (
         <CoworkPromptInput
           ref={promptInputRef}

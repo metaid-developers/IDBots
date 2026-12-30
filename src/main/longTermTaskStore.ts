@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
+import { studioFileRevisions } from './services/studioHtmlCheck';
+import { decisionAwareSave, deferDecisionEvent, writeDecision } from './decisionWrite';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 import { reviewBlocker } from './services/twinVerification';
@@ -390,6 +392,15 @@ export function deriveCurrentSubtask<T extends Pick<LongTermSubtask, 'id' | 'sta
   return open.find((s) => s.dependsOn.every((dep) => acceptedIds.has(dep))) ?? open[0];
 }
 
+type TaskDecision = {
+  kind: 'complete'; taskId: string; expectedVersion: string; note?: string; evidence?: LongTermEvidence[];
+};
+type StepDecision = { subtaskId: string; expectedVersion: string } & (
+  | { kind: 'accept'; note?: string }
+  | { kind: 'reject'; feedback: string }
+  | { kind: 'skip'; reason?: string }
+);
+
 interface TaskRow {
   id: string;
   title: string;
@@ -468,6 +479,7 @@ interface EventRow {
 
 export class LongTermTaskStore {
   private readonly db: Database;
+  private readonly studioWorkspace?: (sid: string) => string | undefined;
   private readonly saveDb: () => void;
   /** Resolves metabot ids to display rows (name + avatar) for participant chips. */
   private readonly resolveParticipants: (ids: number[]) => LongTermParticipant[];
@@ -481,11 +493,13 @@ export class LongTermTaskStore {
     db: Database,
     saveDb: () => void,
     options?: {
+      studioWorkspace?: (sid: string) => string | undefined;
       resolveParticipants?: (ids: number[]) => LongTermParticipant[];
       badgeThresholds?: Partial<LongTermBadgeThresholds>;
     },
   ) {
     this.db = db;
+    this.studioWorkspace = options?.studioWorkspace;
     this.saveDb = decisionAwareSave(db, saveDb);
     this.resolveParticipants = options?.resolveParticipants ?? ((ids) => ids.map((id) => ({ id, name: `#${id}`, avatar: null })));
     this.badgeThresholds = {
@@ -1130,35 +1144,29 @@ export class LongTermTaskStore {
     };
   }
 
-  private lookupSessionMeta(sessionId: string): { title: string | null; metabotId: number | null; status: string | null } | null {
+  private lookupSessionMeta(sessionId: string, columns: Set<string>): {
+    title: string | null; metabotId: number | null; status: string | null; surface?: TaskSessionLink['sessionSurface'];
+  } | null {
     const sid = asText(sessionId).trim();
-    if (!sid) return null;
+    if (!sid || !columns.size) return null;
     try {
-      const row = this.getOne<{ title?: string | null; metabot_id?: number | null; status?: string | null }>(
-        'SELECT title, metabot_id, status FROM cowork_sessions WHERE id = ?',
+      // The task store can be initialized before the Cowork migrations.
+      const optional = ['metabot_id', 'auto_origin', 'session_type'].filter(name => columns.has(name));
+      const row = this.getOne<{ title?: string | null; metabot_id?: number | null; status?: string | null;
+        auto_origin?: string | null; session_type?: string }>(
+        `SELECT ${['title','status',...optional].join(',')} FROM cowork_sessions WHERE id = ?`,
         [sid],
       );
       if (!row) return null;
       return {
         title: (row.title ?? '').trim() || null,
         metabotId: typeof row.metabot_id === 'number' && Number.isFinite(row.metabot_id) ? row.metabot_id : null,
+        surface: row.auto_origin || row.session_type === 'longterm' ? 'process'
+          : row.session_type === 'browser' ? 'studio' : row.session_type ? 'botworks' : undefined,
         status: (row.status ?? '').trim() || null,
       };
     } catch {
-      try {
-        const row = this.getOne<{ title?: string | null; status?: string | null }>(
-          'SELECT title, status FROM cowork_sessions WHERE id = ?',
-          [sid],
-        );
-        if (!row) return null;
-        return {
-          title: (row.title ?? '').trim() || null,
-          metabotId: null,
-          status: (row.status ?? '').trim() || null,
-        };
-      } catch {
-        return null;
-      }
+      return null;
     }
   }
 
@@ -1246,14 +1254,17 @@ export class LongTermTaskStore {
     addFallback(taskRow.origin_session_id, 'origin', null, taskRow.created_at, taskRow.updated_at);
     addFallback(taskRow.definition_session_id, 'origin', null, taskRow.created_at, taskRow.updated_at);
 
+    if (!bySession.size) return [];
+    const columns = new Set(this.getAll<{name: string}>('PRAGMA table_info(cowork_sessions)').map(row => row.name));
     return Array.from(bySession.values())
       .map((link) => {
-        const meta = this.lookupSessionMeta(link.sessionId);
+        const meta = this.lookupSessionMeta(link.sessionId, columns);
         return {
           ...link,
           sessionTitle: meta?.title ?? null,
           sessionMetabotId: meta?.metabotId ?? null,
           sessionStatus: meta?.status ?? null,
+          sessionSurface: meta?.surface,
         };
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -1900,6 +1911,61 @@ export class LongTermTaskStore {
       definitionSessionId: row.definition_session_id ?? null,
       sessionLinks,
     };
+  }
+
+  // Bind the decision to what the owner saw, before adding transient file
+  // checks or display hints. The newest event survives history pagination
+  // and distinguishes re-proposals with identical contents and timestamps.
+  getTaskForDecision(taskId: string): (LongTermTaskDetail & { decisionVersion: string }) | null {
+    return this.readDecisionSnapshot(taskId)?.detail ?? null;
+  }
+
+  private readDecisionSnapshot(taskId: string) {
+    const detail = this.getTask(taskId);
+    if (!detail) return null;
+    const files = studioFileRevisions(detail, this.studioWorkspace);
+    const decisionVersion = createHash('sha256').update(JSON.stringify([
+      detail.id, detail.title, detail.goal, detail.stage, detail.parentTaskId,
+      detail.currentSubtaskId, detail.acceptanceDelegate, detail.planArtifactUri,
+      detail.createdAt, detail.updatedAt, detail.events[0]?.id ?? 0, detail.subtasks, files,
+    ])).digest('hex');
+    return { detail: { ...detail, decisionVersion }, files };
+  }
+
+  // Direct UI verdicts are bound to a whole-task snapshot. The Twin and
+  // conversation-based owner decisions retain their own authorization rules.
+  applyOwnerDecision(input: TaskDecision): LongTermResult<LongTermTaskDetail>;
+  applyOwnerDecision(input: StepDecision): LongTermResult<LongTermSubtask>;
+  applyOwnerDecision(input: TaskDecision | StepDecision): LongTermResult<LongTermTaskDetail | LongTermSubtask> {
+    const stale = new Error('STALE_DECISION: reload the task and review the current delivery');
+    try {
+      return writeDecision(this.db, this.saveDb, () => {
+        if (!input.expectedVersion) throw stale;
+        const taskId = input.kind === 'complete' ? input.taskId
+          : input.subtaskId && this.getSubtask(input.subtaskId)?.taskId;
+        if (!taskId) throw stale;
+        const snapshot = this.readDecisionSnapshot(taskId);
+        if (!snapshot) throw stale;
+        const { detail: task, files } = snapshot;
+        if (task.decisionVersion !== input.expectedVersion
+          || task.stage === 'done' || task.stage === 'cancelled') throw stale;
+        if (input.kind === 'complete') {
+          if (task.stage !== 'active' && task.stage !== 'paused') throw stale;
+          return this.completeTask(task.id, 'owner', { note: input.note, evidence: input.evidence });
+        }
+        const step = task.subtasks.find(sub => sub.id === input.subtaskId);
+        if (!step || step.status === 'accepted' || step.status === 'skipped') throw stale;
+        if (input.kind === 'skip') return this.skipSubtask(step.id, 'owner', input.reason);
+        if (step.status !== 'waiting_owner') throw stale;
+        if (input.kind === 'accept' && files[step.id] === null) throw stale;
+        return input.kind === 'accept'
+          ? this.acceptSubtask(step.id, 'owner', input.note)
+          : this.rejectSubtask(step.id, 'owner', input.feedback);
+      });
+    } catch (error) {
+      if (error === stale) return { ok: false, code: 'VALIDATION', error: stale.message };
+      throw error;
+    }
   }
 
   listBoard(): LongTermBoard {
