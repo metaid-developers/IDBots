@@ -190,3 +190,15 @@ test('coworkRunner wires the chapter index into the studio volatile tail and rec
     'coworkRunner: recall renders chapter-card blocks',
   );
 });
+
+test('DC-61: the new request never belongs to both chapters while a card is being written',async()=>{
+  const {coworkStore,sqliteStore,dir}=await openStore('idbots-topic-');
+  try {
+    const {id}=seedSession(coworkStore);
+    coworkStore.ensureActiveStudioChapter(id,1,100);
+    const prior=coworkStore.closeStudioChapter(id,{closeReason:'semantic_boundary',endedAt:200});
+    const next=coworkStore.ensureActiveStudioChapter(id,1,200);
+    assert.equal(prior.endedAt,next.startedAt);
+    assert.equal(next.chapterIndex,2);
+  } finally {disposeStore(sqliteStore,dir);}
+});

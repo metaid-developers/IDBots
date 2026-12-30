@@ -1,3 +1,6 @@
+import { buildOwnerTurnInputPrompt } from './coworkPromptStrategy';
+import { hasLocalAcceptanceMarker } from '../shared/studioLocalAcceptance';
+
 // Studio chapter auto-close triggers (Phase 1 slice 3): context budget, kernel
 // compaction sync, and manual close. Pure decision logic — the
 // runner feeds it the turn-end state and acts on the verdict, so the policy
@@ -50,6 +53,16 @@ export function studioChapterBudgetThreshold(contextWindow: number | null | unde
     return null;
   }
   return Math.min(STUDIO_CHAPTER_BUDGET_TOKENS, Math.floor(contextWindow * STUDIO_CHAPTER_BUDGET_WINDOW_RATIO));
+}
+
+// A Worker card closing only ends the conversation's task if that card
+// stands alone. Managed tasks own their boundary via onTaskCompleted.
+export function delegationChapterBoundary(
+  task: { id?: string; longtermTaskId?: string | null; longtermReportSessionId?: string | null; sourceSessionId?: string | null } | null | undefined,
+  caller: string,
+) {
+  if (!task?.id || task.longtermTaskId) return null;
+  return { sessionId: task.longtermReportSessionId || task.sourceSessionId || caller, taskId: task.id };
 }
 
 export interface StudioChapterAutoCloseInput {
@@ -109,4 +122,17 @@ export function resolveStudioChapterAutoClose(input: StudioChapterAutoCloseInput
     }
   }
   return null;
+}
+
+// Owner intent only. Quoted text, bare questions and task completion are not
+// evidence of a change of topic. Use the same turn-end guard as the classifier.
+export function explicitlyStartsStudioTopic(text: string): boolean {
+  const body = hasLocalAcceptanceMarker(text) ? text.slice(text.indexOf('\n') + 1) : text;
+  return /^(?:换个话题|另起一章|新话题|new topic|start a new chapter)(?:[。.:：，,]|\r?\n)\s*\S/i.test(body.trim());
+}
+
+/** Match the controller's exact envelope against the persisted owner row.
+ * Do not infer ownership from XML fragments in an arbitrary tool response. */
+export function matchesStudioOwnerPrompt(prompt: string, text: string): boolean {
+  return !!text.trim() && (prompt === text || prompt === buildOwnerTurnInputPrompt(text));
 }

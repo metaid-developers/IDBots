@@ -118,7 +118,7 @@ import {
   studioChapterCardToJson,
   STUDIO_CHAPTER_CARD_TIMEOUT_MS,
 } from './studioChapterCard';
-import { resolveStudioChapterAutoClose } from './studioChapterTriggers';
+import { delegationChapterBoundary, explicitlyStartsStudioTopic, matchesStudioOwnerPrompt, resolveStudioChapterAutoClose } from './studioChapterTriggers';
 import {
   STUDIO_CHAPTER_BOUNDARY_SHADOW_THRESHOLD,
   type StudioChapterBoundaryContext,
@@ -8438,9 +8438,11 @@ export class CoworkRunner extends EventEmitter {
     ) return null;
     const chapter = this.store.getActiveStudioChapter(sessionId);
     if (!chapter || chapter.chapterIndex < 1) return null;
-    const page = this.store.getSessionMessagesPage(sessionId, { limit: 16 });
-    const boundaryMessage = page.messages.find((message) =>
-      message.type === 'user' && String(message.content ?? '').trim() === currentPrompt.trim());
+    const page = this.store.getSessionMessagesPage(sessionId, { limit: 48 });
+    const ownerId = this.store.getLatestHumanMessageId(sessionId);
+    const boundaryMessage = page.messages.find(message => message.id === ownerId && message.type === 'user'
+      && message.timestamp >= chapter.startedAt && matchesStudioOwnerPrompt(currentPrompt, message.content));
+    if (!boundaryMessage) return null;
     let activeTasksSummary = '';
     try {
       activeTasksSummary = this.getActiveTasksRadarPrompt?.(sessionId) ?? '';
@@ -8450,7 +8452,8 @@ export class CoworkRunner extends EventEmitter {
     const recentExchanges = [...page.messages].reverse()
       .filter((message) => (message.type === 'user' || message.type === 'assistant')
         && (message.timestamp ?? 0) >= chapter.startedAt)
-      .filter((message) => String(message.content ?? '').trim() !== currentPrompt.trim())
+      .filter(message => message.id !== boundaryMessage.id && !message.metadata?.isThinking
+        && !message.metadata?.isDelegationInternal)
       .slice(-8)
       .map((message) => `${message.type === 'user' ? 'Owner' : 'Assistant'}: ${String(message.content ?? '').replace(/\s+/g, ' ').slice(0, 500)}`)
       .join('\n');
@@ -8459,6 +8462,7 @@ export class CoworkRunner extends EventEmitter {
       chapterIndex: chapter.chapterIndex,
       title: chapter.title,
       recentExchanges,
+      explicitNewTopic: explicitlyStartsStudioTopic(boundaryMessage.content),
       ...(boundaryMessage?.sequence != null
         ? {
             boundaryMessageSequence: boundaryMessage.sequence,
@@ -8570,7 +8574,14 @@ export class CoworkRunner extends EventEmitter {
             activeForDecisions?.bundledEffortResolver?.(null);
             return null;
           })();
-    if (studioChapterBoundary && decisionsPromise) {
+    if (studioChapterBoundary?.boundaryMessageSequence != null
+        && studioChapterBoundary.boundaryMessageTimestamp != null && studioChapterBoundary.explicitNewTopic) {
+      this.pendingStudioSemanticBoundaryBySession.set(sessionId, {
+        beforeSequence: studioChapterBoundary.boundaryMessageSequence,
+        newChapterStartedAt: studioChapterBoundary.boundaryMessageTimestamp,
+        probability: 1,
+      });
+    } else if (studioChapterBoundary && decisionsPromise) {
       void decisionsPromise.then((result) => {
         const probability = result?.studioChapterBoundaryProbability;
         if (probability == null) return;
@@ -11444,6 +11455,11 @@ export class CoworkRunner extends EventEmitter {
   /** Epoch ms of each session's last AUTO chapter close — bounds retry storms when a close's compaction fails. */
   private readonly lastStudioChapterAutoCloseBySession = new Map<string, number>();
 
+  /** A new request may already have delegates while its preceding chapter is being summarized. */
+  pendingStudioChapterStart(sessionId: string): number | undefined {
+    return this.pendingStudioSemanticBoundaryBySession.get(sessionId)?.newChapterStartedAt;
+  }
+
   /** High-confidence semantic boundary for the just-completed owner turn. */
   private readonly pendingStudioSemanticBoundaryBySession = new Map<string, {
     beforeSequence: number;
@@ -11613,9 +11629,6 @@ export class CoworkRunner extends EventEmitter {
         return;
       }
       const hadTaskBoundary = this.pendingStudioTaskBoundaryBySession.delete(sessionId);
-      if (decision.reason === 'semantic_boundary') {
-        this.pendingStudioSemanticBoundaryBySession.delete(sessionId);
-      }
       const prevAutoCloseAt = this.lastStudioChapterAutoCloseBySession.get(sessionId);
       const stampedAt = Date.now();
       this.lastStudioChapterAutoCloseBySession.set(sessionId, stampedAt);
@@ -11680,10 +11693,13 @@ export class CoworkRunner extends EventEmitter {
           : {}),
       })
         .then((res) => {
+          // Retain the boundary during summarization and on failure. Never consume
+          // a newer owner request that arrived while this close was in flight.
+          if (res.success && decision.reason === 'semantic_boundary'
+              && this.pendingStudioSemanticBoundaryBySession.get(sessionId) === pendingSemanticBoundary) {
+            this.pendingStudioSemanticBoundaryBySession.delete(sessionId);
+          }
           if (!res.success) {
-            if (decision.reason === 'semantic_boundary' && pendingSemanticBoundary) {
-              this.pendingStudioSemanticBoundaryBySession.set(sessionId, pendingSemanticBoundary);
-            }
             if (hadTaskBoundary) {
               this.pendingStudioTaskBoundaryBySession.add(sessionId);
             }
@@ -11697,9 +11713,6 @@ export class CoworkRunner extends EventEmitter {
           }
         })
         .catch((error) => {
-          if (decision.reason === 'semantic_boundary' && pendingSemanticBoundary) {
-            this.pendingStudioSemanticBoundaryBySession.set(sessionId, pendingSemanticBoundary);
-          }
           if (hadTaskBoundary) {
             this.pendingStudioTaskBoundaryBySession.add(sessionId);
           }
@@ -11827,6 +11840,7 @@ export class CoworkRunner extends EventEmitter {
       const usageBeforeClose = this.getRealContextUsage(sessionId);
       const closed = this.store.closeStudioChapter(sessionId, {
         closeReason,
+        endedAt: options.newChapterStartedAt,
         title: card.title,
         summaryMarkdown: card.summaryMarkdown,
         contentJson: studioChapterCardToJson(card),
@@ -11835,6 +11849,11 @@ export class CoworkRunner extends EventEmitter {
       });
       if (!closed) {
         return { success: false, error: 'The chapter could not be closed (already closed or store unavailable).' };
+      }
+      // Publish the next chapter before broadcasting its divider. Native
+      // compaction can take minutes; an active task must not lose its chapter.
+      if (closeReason === 'semantic_boundary' && options.newChapterStartedAt != null) {
+        this.store.ensureActiveStudioChapter(sessionId, session.metabotId ?? null, options.newChapterStartedAt);
       }
       // The divider rides the transcript so the boundary is visible in the UI
       // even before the renderer grows a dedicated chapter card.
@@ -11865,6 +11884,7 @@ export class CoworkRunner extends EventEmitter {
             title: closed.title,
             closeReason,
             at: closed.endedAt,
+            beforeSequence: options.boundaryBeforeSequence,
           },
         },
       );
@@ -12416,14 +12436,8 @@ export class CoworkRunner extends EventEmitter {
             recheck: toolInput.recheck === true,
           });
           if (accepted.taskAutoCompleted) {
-            const boundarySessionId =
-              accepted.task?.longtermReportSessionId
-              || accepted.task?.sourceSessionId
-              || sessionId;
-            this.noteStudioTaskBoundary(
-              boundarySessionId,
-              accepted.task?.longtermTaskId ?? accepted.task?.id,
-            );
+            const boundary = delegationChapterBoundary(accepted.task, sessionId);
+            if (boundary) this.noteStudioTaskBoundary(boundary.sessionId, boundary.taskId);
           }
           return { success: true, text: JSON.stringify({ ok: true, ...accepted }) };
         } catch (error) {
