@@ -41,7 +41,7 @@ import { subscribeMetabotsChanged } from '../../services/metabotEvents';
 import { getCompactFolderName } from '../../utils/path';
 import type { CoworkMessage, CoworkWorkspaceSelection } from '../../types/cowork';
 import CoworkSurfaceIdentityBadge from './CoworkSurfaceIdentityBadge';
-import { resolveTwinOnlyMetabotId } from '../../services/coworkSessionStart';
+import { resolveTwinOnlyMetabotId, studioInvitation } from '../../services/coworkSessionStart';
 import { elementSelectionsStore } from './elementSelectionsStore';
 import CoworkHistoryPanel from './CoworkHistoryPanel';
 import { formatPanelMessageTimestamp, isPanelMessageGroupEnd } from './panelMessageTimestamp';
@@ -894,6 +894,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     ? metabots.find((m) => m.id === currentSession.metabotId) ?? null
     : null;
   const chipMetabot = currentSession ? (liveSessionMetabot ?? selectedMetabot) : selectedMetabot;
+  const invitation = studioInvitation(chipMetabot, currentSession?.metabotId);
   const effectiveMetabotId = selectedMetabotId;
 
   // First-send prewarm (2026-11-12): a draft with no session still owns the
@@ -1413,9 +1414,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
                 {i18nService.t('botBrowserCoworkEmpty')}
               </p>
               <p className="max-w-[16rem] text-xs leading-5 dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                {chipMetabot?.metabot_type === 'twin'
-                  ? i18nService.t('botBrowserCoworkEmptySub')
-                  : i18nService.t('botBrowserCoworkEmptySubWorker')}
+                {i18nService.t(invitation.subtitle)}
               </p>
             </div>
           )
@@ -1650,13 +1649,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
           onSubmit={handleSubmit}
           onStop={() => void browserCoworkService.stop()}
           isStreaming={isStreaming}
-          // The composer speaks the selected bot's voice: the Twin keeps the
-          // Twin invitation, a picked worker bot gets the assignment wording
-          // (owner ruling 2026-11-11). chipMetabot IS that bot — the draft
-          // selection, or the bot a live session runs with.
-          placeholder={chipMetabot?.metabot_type === 'twin'
-            ? i18nService.t('botBrowserCoworkPlaceholder')
-            : i18nService.t('botBrowserCoworkPlaceholderWorker')}
+          placeholder={i18nService.t(invitation.placeholder)}
           size="normal"
           scopeKey="botBrowser"
           showFolderSelector={false}

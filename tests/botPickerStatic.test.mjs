@@ -28,7 +28,10 @@ const i18nSource = read('src/renderer/services/i18n.ts');
 test('Studio panel pins exclusively to the Twin Bot and renders read-only identity badges', () => {
   assert.doesNotMatch(panelSource, /<BotPickerChip/, 'Studio conversation panel no longer mounts a multi-bot picker');
   assert.match(panelSource, /import CoworkSurfaceIdentityBadge from '\.\/CoworkSurfaceIdentityBadge';/);
-  assert.match(panelSource, /import \{ resolveTwinOnlyMetabotId \} from '\.\.\/\.\.\/services\/coworkSessionStart';/);
+  assert.match(panelSource, /import \{ resolveTwinOnlyMetabotId, studioInvitation \} from '\.\.\/\.\.\/services\/coworkSessionStart';/);
+  assert.match(panelSource, /studioInvitation\(chipMetabot, currentSession\?\.metabotId\)/);
+  assert.match(panelSource, /placeholder=\{i18nService\.t\(invitation\.placeholder\)\}/);
+  assert.match(panelSource, /i18nService\.t\(invitation\.subtitle\)/);
   assert.match(panelSource, /resolveTwinOnlyMetabotId\(metabots\)/);
   assert.match(resolverSource, /export function resolveTwinOnlyMetabotId/);
   assert.match(resolverSource, /const twin = bots\.find\(\(bot\) => bot\.metabot_type === 'twin'\);/);
