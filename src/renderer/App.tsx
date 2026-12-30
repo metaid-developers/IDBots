@@ -22,6 +22,7 @@ import {
 import WindowTitleBar from './components/window/WindowTitleBar';
 import { CoworkView } from './components/cowork';
 import CoworkPermissionOverlay from './components/cowork/CoworkPermissionOverlay';
+import { OrderbookApprovalProvider } from './components/cowork/OrderbookApprovalCard';
 import AgentGameConsentCard from './components/agentGame/AgentGameConsentCard';
 import { configService } from './services/config';
 import { localStore } from './services/store';
@@ -2151,6 +2152,10 @@ const App: React.FC = () => {
       {toastMessage && (
         <Toast message={toastMessage} onClose={() => setToastMessage(null)} />
       )}
+      <OrderbookApprovalProvider
+        studioSessionId={!showHomeSurface && !isSidebarCollapsed && !isOverlayActive && !isNewGroupTaskOpen && !mePurchase.open
+          ? browserSessionId : null}
+      >
       <MePurchaseFlow
         open={mePurchase.open}
         section={mePurchase.section}
@@ -2472,6 +2477,8 @@ const App: React.FC = () => {
         ) : null}
       </div>
       </div>
+
+      </OrderbookApprovalProvider>
 
       {/* Seam drag shield (owner order ②, 2026-11-11 evening): while a drag
           session is live this transparent full-viewport layer keeps every

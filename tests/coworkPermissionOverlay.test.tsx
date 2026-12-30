@@ -508,6 +508,7 @@ test('approval buttons require a recognized host confirmation and never use opti
   const context = { requestedToolName: 'upload_file', requestedToolInput: {} };
   assert.equal(buildAllowResult(make({}, options)), null);
   assert.equal(buildAllowResult(make(context, ['A', 'B'])), null);
+  assert.equal(buildAllowResult(make({ ...context, requestedToolName: 'orderbook_take' }, options)), null);
   const gate = make(context, options);
   assert.deepEqual(buildAllowResult(gate), {
     behavior: 'allow', updatedInput: { ...gate.toolInput, answers: { 'Confirm?': 'Allow this operation' } },

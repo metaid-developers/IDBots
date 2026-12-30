@@ -9,6 +9,8 @@ import { parseQuestions, parseSafetyContext, summarizeToolInput } from './Cowork
 import CoworkQuestionDialog from './CoworkQuestionDialog';
 import { PermissionCountdownLabel, usePermissionCountdown } from './permissionCountdown';
 import { a2aApprovalOf, packPermissionColumns } from './permissionPromptLayout';
+import { OrderbookApprovalReminder, useOrderbookApprovalSeats } from './OrderbookApprovalCard';
+import { isOrderbookApproval } from './orderbookApproval';
 import { ArrowRightIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 
 interface CoworkPermissionOverlayProps {
@@ -39,6 +41,7 @@ const OVERLAY_BOTTOM_PX = 16;
 
 const isManualQuestion = (permission: CoworkPermissionRequest) => (
   permission.toolName === 'AskUserQuestion'
+  && !isOrderbookApproval(permission)
   && !parseSafetyContext(permission)
   && !a2aApprovalOf(permission)
 );
@@ -50,7 +53,7 @@ export const buildAllowResult = (permission: CoworkPermissionRequest): CoworkPer
   if (permission.toolName !== 'AskUserQuestion') {
     return { behavior: 'allow', updatedInput: permission.toolInput };
   }
-  if (isManualQuestion(permission)) return null;
+  if (isOrderbookApproval(permission) || isManualQuestion(permission)) return null;
   const questions = parseQuestions(permission);
   if (questions.length !== 1 || questions[0].multiSelect) return null;
   const [question] = questions;
@@ -86,6 +89,8 @@ export const permissionsForOverlay = (
   currentSession: { id: string; sessionType?: string } | null,
   stageSessionId: string | null = null,
   stagePresentedRequestIds: ReadonlySet<string> = new Set<string>(),
+  studioRequestId: string | null = null,
+  dialogRequestId: string | null = null,
 ): CoworkPermissionRequest[] => {
   const inlineType = inlineSessionId
     ? sessionTypeOf(inlineSessionId, sessionsById, currentSession)
@@ -97,7 +102,8 @@ export const permissionsForOverlay = (
     // the corner duplicate only returns when the user leaves that view (the
     // stage seat nulls) or main reports the prompt as not presented (stage
     // off, queued, A2A/delete-safety declined — those never present).
-    if (stageSessionId != null
+    const trade = isOrderbookApproval(entry);
+    if (!trade && stageSessionId != null
       && entry.sessionId === stageSessionId
       && stagePresentedRequestIds.has(entry.requestId)) {
       continue;
@@ -111,6 +117,8 @@ export const permissionsForOverlay = (
       composerTaken = true;
       continue;
     }
+    // Studio owns exactly one visible order. Its other prompts keep their normal route.
+    if (trade && (entry.requestId === studioRequestId || entry.requestId === dialogRequestId)) continue;
     visible.push(entry);
   }
   return visible;
@@ -127,14 +135,18 @@ interface OverlayCardProps {
 }
 
 const PermissionOverlayCard: React.FC<OverlayCardProps> = (props) => {
-  const { permission, registerCard } = props;
+  const { permission, sessionTitle, registerCard } = props;
   return (
     <div
       ref={(node) => registerCard(permission.requestId, node)}
       className="pointer-events-auto w-[min(24rem,calc(100vw-2rem))] shrink-0 overflow-hidden rounded-xl border border-claude-border bg-claude-surface shadow-elevated animate-slide-up dark:border-claude-darkBorder dark:bg-claude-darkSurface"
       data-cowork-permission-card={permission.requestId}
     >
-      <GenericPermissionActions {...props} />
+      {isOrderbookApproval(permission) ? (
+        <OrderbookApprovalReminder permission={permission} sessionTitle={sessionTitle} />
+      ) : (
+        <GenericPermissionActions {...props} />
+      )}
     </div>
   );
 };
@@ -293,6 +305,7 @@ export const PermissionOverlayContent = ({
   answerId: string | null;
   setAnswerId: (id: string | null) => void;
 }) => {
+  const { studioRequestId, dialogRequestId } = useOrderbookApprovalSeats();
   const pendingPermissions = useSelector((state: RootState) => state.cowork.pendingPermissions);
   const sessions = useSelector((state: RootState) => state.cowork.sessions);
   const currentSession = useSelector((state: RootState) => state.cowork.currentSession);
@@ -314,8 +327,11 @@ export const PermissionOverlayContent = ({
     : sessionsById.get(entry.sessionId)?.title ?? null;
   const stagePresentedSet = useMemo(() => new Set(stagePresentedRequestIds), [stagePresentedRequestIds]);
   const permissions = useMemo(
-    () => permissionsForOverlay(pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet),
-    [pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet],
+    () => permissionsForOverlay(
+      pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet,
+      studioRequestId, dialogRequestId,
+    ),
+    [pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet, studioRequestId, dialogRequestId],
   );
   // A queued question can move to the composer or stage as an earlier
   // prompt resolves. Keep the same dialog and draft until its own request ends.
