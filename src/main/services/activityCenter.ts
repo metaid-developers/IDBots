@@ -1,5 +1,7 @@
 import { hasLocalAcceptanceMarker } from '../shared/studioLocalAcceptance';
 import path from 'node:path';
+import { attachOrderbookActivity } from './orderbookActivity';
+import { orderFillActivity } from './orderFillActivity';
 import { attachCollaborations, collaborationOwnerCount, collaborationMirrors } from './activityCollaborations';
 import { taskResponsibility } from './taskResponsibility';
 import { decisionReplyState } from './studioDecisionReply';
@@ -1245,6 +1247,9 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
     // A failed rerun is a log entry, not a fresh delivery of the last successful edition.
     if (deliveredAt !== undefined) p.at = deliveredAt;
   }
+  if (tables.has('notification_events') && tables.has('ft_active_orders')) {
+    for (const order of orderFillActivity(db,zh)) all.set(order.id,order);
+  }
   for (const r of select('notification_events', 'event_id,title,body,created_at,type', "WHERE category='system' AND type NOT LIKE 'daily_report.%' ORDER BY created_at DESC LIMIT 200")) {
     make('system', r.event_id, r.title, ms(r.created_at), r.type.endsWith('.failed') ? 'failed' : 'completed', 'IDBots', r.body);
   }
@@ -1355,6 +1360,7 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
     root.decisions.sort((a,b) => b.at - a.at);
   }
   attachCollaborations(db, all, zh);
+  if (tables.has('notification_events') && tables.has('cowork_messages')) attachOrderbookActivity(db,all,zh);
   for (const p of all.values()) {
     if (p.kind === 'task' && p.state === 'done'
       && (p.collaborations ?? (p.collaboration ? [p.collaboration] : [])).some(c =>
