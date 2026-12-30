@@ -406,6 +406,7 @@ import {
   type ScheduledTaskAgentControl,
   type NativeScheduledTaskAgentControl,
 } from './scheduledTaskAgentTools';
+import { studioOwnerMessageForTurn } from './studioLocalAcceptanceTurn';
 import { buildLongTermTaskAgentTools, type LongTermTaskAgentControl } from './longTermTaskAgentTools';
 import {
   buildPortableTaskIntentRubricSpec,
@@ -1940,6 +1941,8 @@ interface ActiveSession {
   acknowledgeOwner?: boolean;
   /** Set by the schedule receipt queue for this turn only, never inferred from the transcript. */
   scheduleReport?: boolean;
+  /** The verified owner request belongs only to this Studio turn. */
+  reminderOwnerMessageId?: string | null;
   delegationRequestEmitted: boolean;
   staleResumeDetected: boolean;
   staleResumeRetryAllowed: boolean;
@@ -18388,6 +18391,7 @@ export class CoworkRunner extends EventEmitter {
           ...buildNativeScheduledTaskAgentTools({
             tool,
             control: this.nativeScheduledTaskTools,
+            reminderOwnerMessageId: () => this.activeSessions.get(sessionId)?.reminderOwnerMessageId,
             sessionId,
             viewer: isSilentSupervision ? 'twin_readonly' : isTwin ? 'twin' : 'worker',
           }).filter((item: any) => !scheduleReport || !isScheduleMutation(item.name)),
@@ -19338,6 +19342,23 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private async runClaudeCode(
+    activeSession: ActiveSession,
+    prompt: string,
+    cwd: string,
+    systemPrompt: string
+  ): Promise<void> {
+    // Capture the original message before prompt augmentation or another Studio submission.
+    const reminderOwner = /提醒我|叫我|通知我|\bremind me\b/i.test(prompt)
+      ? studioOwnerMessageForTurn(this.store, activeSession, prompt)?.id : undefined;
+    activeSession.reminderOwnerMessageId = reminderOwner;
+    try {
+      await this.runLocalTurn(activeSession, prompt, cwd, systemPrompt);
+    } finally {
+      if (activeSession.reminderOwnerMessageId === reminderOwner) activeSession.reminderOwnerMessageId = null;
+    }
+  }
+
+  private async runLocalTurn(
     activeSession: ActiveSession,
     prompt: string,
     cwd: string,

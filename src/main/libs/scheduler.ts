@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { directReminder } from '../services/studioReminder';
 import { broadcastToRenderers } from '../ipc/broadcast';
 import {
   ScheduledTaskStore,
@@ -55,6 +56,7 @@ function resolveMemoryAccessRunnerOptions(memoryAccess: ScheduledTaskMemoryAcces
 }
 
 interface SchedulerDeps {
+  deliverReminder?: (task: ScheduledTask, run: ScheduledTaskRun, text: string) => void;
   scheduledTaskStore: ScheduledTaskStore;
   coworkStore: CoworkStore;
   getCoworkRunner: () => CoworkRunner;
@@ -91,8 +93,9 @@ interface SchedulerDeps {
   emitSessionMessage?: (sessionId: string, message: CoworkMessage) => void;
   /** Owner's UI language ('zh' | 'en') for the copy the scheduler writes into sessions. */
   getAppLanguage?: () => string;
-  desktopCenter?: boolean;
   onRunTerminal?: (task: ScheduledTask, run: ScheduledTaskRun) => void;
+  /** Desktop records autonomous results in the centers and routes decisions through Twin. */
+  desktopCenter?: boolean;
   /** How long a fire waits for its busy standing conversation; tests shrink it. */
   seriesSessionBusyWaitMs?: number;
   /** How often the wait polls for idle; tests shrink it alongside the wait. */
@@ -322,6 +325,7 @@ export function buildScheduledTaskLifecyclePreamble(task: ScheduledTask): string
 const FAILURE_REPORT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 export class Scheduler {
+  private readonly deliverReminder: SchedulerDeps['deliverReminder'];
   private store: ScheduledTaskStore;
   private coworkStore: CoworkStore;
   private getCoworkRunner: () => CoworkRunner;
@@ -388,6 +392,7 @@ export class Scheduler {
     this.submitToSession = deps.submitToSession ?? null;
     this.emitSessionMessage = deps.emitSessionMessage ?? null;
     this.getAppLanguage = deps.getAppLanguage ?? null;
+    this.deliverReminder = deps.deliverReminder;
     this.onRunTerminal = deps.onRunTerminal ?? null;
     this.desktopCenter = deps.desktopCenter === true;
     // An injected budget is an explicit override; absent, the per-category
@@ -651,8 +656,9 @@ export class Scheduler {
     }
 
     const startTime = Date.now();
+    const reminder = this.desktopCenter ? directReminder(task) : undefined;
     const earlyManual = trigger === 'manual' && task.schedule.type === 'at'
-      && task.enabled && (task.state?.nextRunAtMs ?? 0) > startTime;
+      && (!!reminder || (task.enabled && (task.state?.nextRunAtMs ?? 0) > startTime));
 
     // Claim the task in the store. The activeTasks check above only proves that
     // THIS process is not already running it; the store predicate is what
@@ -702,10 +708,17 @@ export class Scheduler {
     let error: string | null = null;
 
     try {
-      sessionId = await this.startCoworkSession(task, executionGeneration, abortController.signal, (id) => {
-        // Link the dedicated turn before it emits its first message.
-        this.store.bindRunSession?.(run.id, task.id, id);
-      });
+      if (reminder) {
+        // The durable notification is the work. Do not start an execution
+        // session or wake the owner's ongoing Studio conversation.
+        if (!this.deliverReminder) throw new Error('Reminder delivery unavailable');
+        this.deliverReminder(task, run, reminder);
+      } else {
+        sessionId = await this.startCoworkSession(task, executionGeneration, abortController.signal, (id) => {
+          // Bind the dedicated turn before it emits its first message.
+          this.store.bindRunSession?.(run.id, task.id, id);
+        });
+      }
       success = true;
     } catch (err: unknown) {
       if (!(err instanceof SchedulerStoppedError)) {
@@ -728,7 +741,8 @@ export class Scheduler {
           // happened (completed / completed_empty / crashed / timeout), not
           // just whether the fire threw. `success` stays the executor-exit
           // flag and keeps driving every bookkeeping block below unchanged.
-          const receipt = this.resolveRunReceipt(success, error, sessionId, startTime);
+          const receipt = reminder && success ? { outcome: 'completed' as const, error: null }
+            : this.resolveRunReceipt(success, error, sessionId, startTime);
           // Update run record
           this.store.completeRun(
             run.id,
@@ -782,7 +796,7 @@ export class Scheduler {
             );
           }
 
-          // The scheduled fire remains due after an early manual run.
+          // An early manual run leaves the original reservation intact.
           if (task.schedule.type === 'at' && !earlyManual) {
             this.store.toggleTask(task.id, false);
           }
@@ -800,7 +814,7 @@ export class Scheduler {
           // ever printed into prompt text), so delegated work died silently
           // in the [定时] fold. Best-effort — never fail the run bookkeeping.
           try {
-            if (!earlyManual) {
+            if (!reminder && !earlyManual) {
               this.reportRunToOriginSession(task, run.id, sessionId, success, error, durationMs);
             }
           } catch (reportError) {

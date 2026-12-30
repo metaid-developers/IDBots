@@ -27,6 +27,8 @@ export interface TaskState {
 export interface Schedule {
   type: 'at' | 'interval' | 'cron';
   datetime?: string;
+  /** Host-verified owner reminder. Absent on legacy and ordinary scheduled work. */
+  reminder?: { text: string; messageId: string };
   intervalMs?: number;
   unit?: 'minutes' | 'hours' | 'days';
   value?: number;
@@ -749,7 +751,7 @@ export class ScheduledTaskStore {
     const name = input.name ?? existing.name;
     const description = input.description ?? existing.description;
     const enabled = input.enabled ?? existing.enabled;
-    const schedule = input.schedule ?? existing.schedule;
+    const schedule = { ...(input.schedule ?? existing.schedule) };
     const prompt = input.prompt ?? existing.prompt;
     const workingDirectory = input.workingDirectory ?? existing.workingDirectory;
     const systemPrompt = input.systemPrompt ?? existing.systemPrompt;
@@ -761,6 +763,17 @@ export class ScheduledTaskStore {
     const targetSessionId = input.targetSessionId !== undefined
       ? normalizeTargetSessionId(input.targetSessionId)
       : existing.targetSessionId;
+    const notifyPlatforms = input.notifyPlatforms ?? existing.notifyPlatforms;
+    // Reminder provenance is stamped at creation. A title or time edit keeps
+    // it, but changing the work must not send obsolete text or inherit a
+    // different owner's request. Update payloads cannot claim this binding.
+    if (existing.schedule.type === 'at' && existing.schedule.reminder && schedule.type === 'at'
+        && prompt.trim() === existing.prompt.trim() && !shouldResetSessionBindings
+        && targetSessionId === existing.targetSessionId && !notifyPlatforms.length) {
+      schedule.reminder = existing.schedule.reminder;
+    } else {
+      delete schedule.reminder;
+    }
     // Switching the mode keeps the standing conversation pointer: a task moved
     // to 'fresh' and back resumes the same conversation instead of a new one.
     const sessionMode = input.sessionMode !== undefined
@@ -772,7 +785,6 @@ export class ScheduledTaskStore {
       ? normalizeMemoryAccess(input.memoryAccess)
       : existing.memoryAccess;
     const expiresAt = input.expiresAt !== undefined ? input.expiresAt : existing.expiresAt;
-    const notifyPlatforms = input.notifyPlatforms !== undefined ? input.notifyPlatforms : existing.notifyPlatforms;
     const exitCondition = input.exitCondition !== undefined ? input.exitCondition : existing.exitCondition;
     const maxFires = input.maxFires !== undefined ? input.maxFires : existing.maxFires;
 

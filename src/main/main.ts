@@ -671,6 +671,7 @@ import { SleepGuard, evaluateSleepGuardWork, resolvePreventDeviceSleepEnabled, P
 import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
+import { directReminder, studioReminderSchedule } from './services/studioReminder';
 import { NotificationStore } from './notificationStore';
 import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
@@ -10319,10 +10320,16 @@ const getCoworkRunner = () => {
             }
           }
           const isStudio = getStudioChiefOfStaffService().isStudioOwnerSession(input.callerSessionId);
+          let schedule = input.schedule;
+          if (isStudio && !isServerMode() && input.schedule.type === 'at' && input.reminderOwnerMessageId
+              && getCoworkStore().getSessionWithoutMessages(input.callerSessionId)?.metabotId === input.metabotId) {
+            const owner = getCoworkStore().getMessageById(input.callerSessionId, input.reminderOwnerMessageId);
+            schedule = studioReminderSchedule(input, owner);
+          }
           const created = store.createTask({
             name: input.taskTitle,
             description: input.description,
-            schedule: input.schedule,
+            schedule,
             prompt: input.prompt,
             workingDirectory,
             systemPrompt: '',
@@ -10345,7 +10352,7 @@ const getCoworkRunner = () => {
             throw new Error('The schedule never fires (past datetime or unparsable cron expression) — fix the schedule and retry.');
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state, enabled: created.enabled, fireCount: created.fireCount });
           const bot = created.metabotId != null ? getMetabotStore().getMetabotById(created.metabotId) : null;
           return {
             id: created.id,
@@ -10417,7 +10424,7 @@ const getCoworkRunner = () => {
             throw new Error(`Failed to update scheduled task: ${input.taskId}`);
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state, enabled: updated.enabled, fireCount: updated.fireCount });
           const activeIds = new Set(getScheduler().getActiveTaskIds());
           const bot = updated.metabotId != null ? getMetabotStore().getMetabotById(updated.metabotId) : null;
           return {
@@ -10454,7 +10461,7 @@ const getCoworkRunner = () => {
             throw new Error(`Scheduled task not found: ${taskId}`);
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state, enabled: task.enabled, fireCount: task.fireCount });
           const activeIds = new Set(getScheduler().getActiveTaskIds());
           const bot = task.metabotId != null ? getMetabotStore().getMetabotById(task.metabotId) : null;
           return {
@@ -16586,7 +16593,19 @@ const getScheduler = () => {
         emitCoworkStreamMessage(sessionId, message);
       },
       getAppLanguage: () => getPersistedAppLanguage(),
+      deliverReminder: (task, run, body) => {
+        const zh = getPersistedAppLanguage() === 'zh';
+        const inserted = getNotificationService().recordReminder(task, run, body, zh);
+        if (inserted && run.trigger === 'scheduled') {
+          // Keep personal content in the app, never on a locked desktop.
+          getCompletionDesktopNotify()({
+            title: zh ? '到点提醒' : 'Reminder',
+            body: zh ? '打开 IDBots 通知中心查看提醒。' : 'Open IDBots Notification Center to see your reminder.',
+          });
+        }
+      },
       onRunTerminal: (task, run) => {
+        if (!isServerMode() && directReminder(task) && run.status === 'completed') return;
         getNotificationService().recordScheduledRun({ task, run, language: getPersistedAppLanguage() });
         try {
           const freshTask = getScheduledTaskStore().getTask(task.id) ?? task;
