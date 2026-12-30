@@ -317,8 +317,8 @@ const coworkSlice = createSlice({
       }
     },
 
-    setDraftPrompt(state, action: PayloadAction<string>) {
-      state.draftPrompt = action.payload;
+    prefillNewTask(state, action: PayloadAction<string>) {
+      if (!state.draftPrompt && !state.draftAttachments.length) state.draftPrompt = action.payload;
     },
 
     setNewTaskDraft(state, action: PayloadAction<CoworkSessionDraft>) {
@@ -766,7 +766,7 @@ export const {
   setSessions,
   setCurrentSessionId,
   setCurrentSession,
-  setDraftPrompt,
+  prefillNewTask,
   setNewTaskDraft,
   setSessionDraft,
   setNewTaskMetabotId,

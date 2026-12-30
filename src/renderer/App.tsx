@@ -55,7 +55,8 @@ import {
 } from './services/appUpdateUi';
 import { defaultConfig, type ModelOptions } from './config';
 import { setAvailableModels, setSelectedModel } from './store/slices/modelSlice';
-import { setDraftPrompt, setNewTaskOrigin } from './store/slices/coworkSlice';
+import { prefillNewTask, setNewTaskOrigin } from './store/slices/coworkSlice';
+import { composerPrefillConflict } from './components/cowork/coworkComposerPrefill';
 import { clearSelection } from './store/slices/quickActionSlice';
 import { setActiveSkillIds } from './store/slices/skillSlice';
 import { selectTask as selectLongTermTask } from './store/slices/longTermTaskSlice';
@@ -888,7 +889,6 @@ const App: React.FC = () => {
   // path funnels through one finish() that clears the ref + state.
 
   const handleNewChat = useCallback((preselectSkillId?: unknown, draftText?: string) => {
-    const shouldClearInput = mainView === 'cowork' || !!currentSessionId;
     const normalizedPreselectSkillId = normalizePreselectedSkillId(preselectSkillId);
     coworkService.clearSession();
     dispatch(clearSelection());
@@ -900,21 +900,23 @@ const App: React.FC = () => {
     if (normalizedPreselectSkillId) {
       dispatch(setActiveSkillIds([normalizedPreselectSkillId]));
     }
-    // 带草稿的新对话：先落全局草稿（无 scope 的 composer 挂载时会读它——
-    // focus-input 可能在 composer 挂载前派发，store 是晚挂载场景的兜底）。
+    // Prefill once. Delayed focus retries must never overwrite an edit or
+    // attach a previous draft's files to an unrelated task.
     if (draftText) {
-      dispatch(setDraftPrompt(draftText));
+      const { draftPrompt, draftAttachments } = store.getState().cowork;
+      const conflict = composerPrefillConflict({ text: draftPrompt, attachments: draftAttachments });
+      if (conflict) window.dispatchEvent(new CustomEvent('app:showToast', { detail: conflict }));
+      else dispatch(prefillNewTask(draftText));
     }
+    const revision = store.getState().cowork.navigationRevision;
     setMainView('cowork');
     window.setTimeout(() => {
       const dispatchFocus = () => {
-        window.dispatchEvent(new CustomEvent('cowork:focus-input', {
-          detail: { clear: shouldClearInput, text: draftText },
-        }));
+        if (store.getState().cowork.navigationRevision !== revision) return;
+        window.dispatchEvent(new CustomEvent('cowork:focus-input', { detail: { targetScope: null } }));
       };
       dispatchFocus();
-      // composer 可能在本派发之后才挂载（会话状态异步就绪）：短暂重发直到
-      // textarea 拿到焦点（handleFocusInput 对同一文本幂等）。
+      // The composer may mount after this dispatch.
       let tries = 0;
       const retry = window.setInterval(() => {
         tries += 1;
@@ -925,7 +927,7 @@ const App: React.FC = () => {
         dispatchFocus();
       }, 200);
     }, 0);
-  }, [dispatch, mainView, currentSessionId]);
+  }, [dispatch]);
 
   const handleBlankNewChat = useCallback(() => {
     handleNewChat();
@@ -1327,9 +1329,7 @@ const App: React.FC = () => {
     return () => window.removeEventListener('botBrowser:openUri', handler);
   }, [botBrowserShell.openUri]);
 
-  // 「长期任务 → 新建任务」：切到 cowork 新对话并预填 composer 草稿。草稿文本
-  // 只走 focus-input 的 detail，由 CoworkPromptInput 在清空逻辑之后经版本化
-  // 草稿字段写入并落回 setDraftPrompt。
+  // A task handoff opens the local BotWorks composer without sending.
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ text?: unknown }>).detail;

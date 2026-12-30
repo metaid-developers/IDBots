@@ -19,6 +19,7 @@ import {
 } from './composerCommands';
 import { SkillsPopover, ActiveSkillBadge } from '../skills';
 import { i18nService } from '../../services/i18n';
+import { composerPrefillConflict } from './coworkComposerPrefill';
 import { captureClipboardEdit, restoreClipboardMenuFocus } from '../ui/pendingClipboardEdit';
 import { configService } from '../../services/config';
 import { skillService } from '../../services/skill';
@@ -737,13 +738,25 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       // stored draft. They are cleared only by a successful submit or when
       // the session itself is deleted.
       //
-      // 「新建任务」预填（长期任务看板反馈⑤）：detail.text 在清空逻辑之后
-      // 应用（App.tsx 在 clearSession/clearSelection 之后的 setTimeout(0) 里
-      // 才派发本事件），经版本化草稿字段写入并落回全局 setDraftPrompt；
-      // 聚焦后光标落在 textarea 末尾。
-      const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
+      // Card actions may also provide text for the active composer.
+      const { text, targetScope } = (event as CustomEvent<{ text?: unknown; targetScope?: string | null }>).detail ?? {};
       requestAnimationFrame(() => {
+        // The outgoing composer may still be mounted during a surface switch.
+        if (targetScope !== undefined && targetScope !== (activeScopeKeyRef.current ?? null)) return;
         if (typeof text === 'string' && text) {
+          if ((event as CustomEvent<{ onlyIfEmpty?: boolean }>).detail?.onlyIfEmpty) {
+            // Read the live fields after the frame delay, including attachment-only drafts.
+            if (!textareaRef.current?.getClientRects().length) return;
+            const conflict = composerPrefillConflict({
+              text: draftFieldRef.current?.get(),
+              attachments: attachmentFieldRef.current?.get(),
+              quotedSelections: quotedSelectionFieldRef.current?.get(),
+            });
+            if (conflict) {
+              window.dispatchEvent(new CustomEvent('app:showToast', { detail: conflict }));
+              return;
+            }
+          }
           draftFieldRef.current?.set(text);
         }
         textareaRef.current?.focus();

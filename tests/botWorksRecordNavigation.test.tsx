@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { store } from '../src/renderer/store';
 import {
+  prefillNewTask, restoreOnlineTab,
   activeRecordTab, addMessage, browseTaskRecords, clearCurrentSession, deleteSession,
   setCurrentSession, setNewTaskDraft, setNewTaskOrigin, setSessionDraft, setSessions,
 } from '../src/renderer/store/slices/coworkSlice';
@@ -26,7 +27,7 @@ const receive = () => store.dispatch(addMessage({
   sessionId: online.id, message: { id: 'unread', type: 'assistant', content: 'hi', timestamp: 2 },
 }));
 
-function fixture(t: import('node:test').TestContext) {
+function fixture(t: import('node:test').TestContext, selectLocal = true) {
   const previous = globalThis.window;
   const opens: string[] = [];
   const api = {
@@ -40,17 +41,68 @@ function fixture(t: import('node:test').TestContext) {
     localStorage: { getItem: () => null },
   } as unknown as Window & typeof globalThis;
   store.dispatch(setSessions([local, online]));
-  store.dispatch(setCurrentSession(local));
+  if (selectLocal) store.dispatch(setCurrentSession(local));
   t.after(() => {
     store.dispatch(deleteSession(local.id));
     store.dispatch(deleteSession(online.id));
     store.dispatch(setBrowserSession(null));
     store.dispatch(clearCurrentSession());
+    store.dispatch(setNewTaskDraft({ value: '', attachments: [] }));
     store.dispatch(setNewTaskOrigin('local'));
     globalThis.window = previous;
   });
   return { opens };
 }
+
+test('an explicit first jump from Studio wins over the remembered online tab during IPC', async t => {
+  fixture(t, false);
+  assert.equal(state().navigationRevision, 0);
+  const opening = coworkService.loadSession(local.id);
+  store.dispatch(restoreOnlineTab());
+  assert.equal((await opening)?.id, local.id);
+  assert.equal(activeRecordTab(state()), 'local');
+  assert.equal(state().currentSessionId, local.id);
+});
+
+test('a late stop receipt cannot turn off a different running conversation', async t => {
+  fixture(t);
+  let finish!: () => void;
+  const receipt = new Promise<void>(resolve => { finish = resolve; });
+  Object.assign(window.electron.cowork, {
+    stopSession: async () => { await receipt; return { success: true }; },
+  });
+  await coworkService.loadSession(online.id);
+  await coworkService.switchRecordTab('local', [local]);
+  const stopping = coworkService.stopSession(local.id);
+  await coworkService.switchRecordTab('a2a', [online]);
+  finish();
+  await stopping;
+  assert.equal(state().sessions.find(row => row.id === local.id)?.status, 'idle');
+  assert.equal(state().currentSessionId, online.id);
+  assert.equal(state().isStreaming, true);
+  await coworkService.stopSession(online.id);
+  assert.equal(state().isStreaming, false);
+});
+
+test('local prefill cannot mix a handoff with text or attachments from an earlier draft', t => {
+  fixture(t);
+  for (const draft of [
+    { value: '', attachments: [{ path: '/file', name: 'private' }] },
+    { value: 'unfinished', attachments: [] },
+  ]) {
+    store.dispatch(setNewTaskDraft(draft));
+    store.dispatch(browseTaskRecords('a2a'));
+    store.dispatch(clearCurrentSession());
+    store.dispatch(setNewTaskOrigin('local'));
+    store.dispatch(prefillNewTask('different task'));
+    assert.equal(state().draftPrompt, draft.value);
+    assert.deepEqual(state().draftAttachments, draft.attachments);
+  }
+  store.dispatch(setNewTaskDraft({ value: '', attachments: [] }));
+  store.dispatch(prefillNewTask('different task'));
+  assert.equal(state().draftPrompt, 'different task');
+  assert.deepEqual(state().draftAttachments, []);
+});
 
 test('switching to an unselected tab removes the recipient, composer and preview without touching Studio', async t => {
   const { opens } = fixture(t);
