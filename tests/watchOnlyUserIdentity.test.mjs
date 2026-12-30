@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { mvc } = require('meta-contract');
+const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
+const { UserIdentityStore, isWatchOnlyUserIdentity } = require('../dist-electron/main/userIdentityStore.js');
+const {
+  buildWatchOnlyLoginChallenge, createWatchOnlyLoginSession, importWatchOnlyUserIdentity,
+  resumeUserIdentitySetup, retryUserIdentitySubsidy, syncUserIdentityToChain, confirmDeferredUserIdentitySetup,
+  updateUserIdentityName, updateUserIdentityAvatar,
+} = require('../dist-electron/main/services/userIdentityService.js');
+const { humanIdentitySigningAvailable } = require('../dist-electron/main/services/humanIdentityPinWriter.js');
+const { runChainBackup } = require('../dist-electron/main/services/chainBackupService.js');
+const { runChainBackupRestore } = require('../dist-electron/main/services/chainBackupRestoreService.js');
 const { convertToGlobalMetaId } = require('../dist-electron/main/services/globalMetaid.js');
 const {
   buildExternalSignUri, parseExternalSignUri, parseExternalSignMessageResponse,
@@ -89,4 +103,145 @@ test('empty mnemonics survive the vault and contribute no egress fingerprints', 
   assert.deepEqual(scanSecretEgressText('metabot-owner-binding:' + externalSigner().globalMetaId), []);
   registerLocalSecretProvider(() => ({ mnemonics: ['', 'alpha beta gamma delta echo foxtrot'] }));
   assert.ok(scanSecretEgressText('alpha beta gamma delta').length > 0);
+});
+
+test('login challenges support mobile callbacks and cannot be replaced by public bindings or replayed', (t) => {
+  const callback = 'idbots://login/complete';
+  const challenge = buildWatchOnlyLoginChallenge({ app: 'idbots-mobile', requestId: 'nonce', callback });
+  const parsed = parseExternalSignUri(challenge.uri);
+  assert.equal(parsed.app, 'idbots-mobile');
+  assert.equal(parsed.callback, callback);
+  assert.equal(parsed.message, 'idbots-user-login:nonce');
+  const session = createWatchOnlyLoginSession();
+  const first = session.issue({ requestId: 'chosen-by-renderer' });
+  assert.notEqual(first.requestId, 'chosen-by-renderer');
+  const login = session.issue();
+  const binding = session.issue({ subject: 'IDQ1BOT' });
+  assert.equal(binding.message, 'metabot-owner-binding:idq1bot');
+  const owner = externalSigner();
+  const response = {
+    v: 1, action: 'signMessage', ownerGlobalMetaId: owner.globalMetaId, ownerPublicKey: owner.publicKey,
+    signedMessage: login.message, signature: owner.sign(login.message),
+  };
+  assert.equal(session.consume({ ...response, requestId: first.requestId }), null);
+  assert.equal(session.consume({ ...response, signedMessage: first.message }), null);
+  assert.equal(session.consume({ ...response, signedMessage: binding.message, signature: owner.sign(binding.message) }), null);
+  assert.deepEqual(session.consume(JSON.stringify(response)), response);
+  assert.equal(session.consume(response), null);
+  t.mock.timers.enable({ apis: ['Date'], now: 100 });
+  const expired = session.issue();
+  t.mock.timers.tick(6 * 60_000);
+  assert.equal(session.consume({ ...response, signedMessage: expired.message, signature: owner.sign(expired.message) }), null);
+});
+
+async function testStore(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-watch-only-'));
+  const sqlite = await SqliteStore.create(dir);
+  t.after(() => {
+    try { sqlite.close(); } catch { /* best effort */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* OS cleanup */ }
+  });
+  const db = sqlite.getDatabase();
+  const store = new UserIdentityStore(db, sqlite.getSaveFunction());
+  return { db, store, sqlite, dir };
+}
+
+function signLogin(owner) {
+  const signedMessage = buildWatchOnlyLoginChallenge().message;
+  return {
+    globalMetaId: owner.globalMetaId, publicKey: owner.publicKey,
+    signedMessage, signature: owner.sign(signedMessage),
+  };
+}
+
+test('invalid login proofs are rejected before any profile lookup or SQLite write', async (t) => {
+  const { store, db } = await testStore(t);
+  const owner = externalSigner();
+  const other = externalSigner();
+  const input = signLogin(owner);
+  let reads = 0;
+  for (const patch of [
+    { signature: other.sign(input.signedMessage) }, { signature: 'bad' }, { signedMessage: input.signedMessage + ' ' },
+    { publicKey: other.publicKey }, { globalMetaId: other.globalMetaId }, { mvcAddress: other.mvcAddress },
+    { publicKey: owner.publicKey + 'zz' }, { globalMetaId: 'invalid' },
+  ]) {
+    const result = await importWatchOnlyUserIdentity(store, { ...input, ...patch }, { fetchProfile: async () => { reads++; } });
+    assert.equal(result.success, false);
+    assert.equal(db.exec('SELECT count(*) FROM user_identity')[0].values[0][0], 0);
+  }
+  assert.equal(reads, 0);
+});
+
+test('watch-only import stores public data and a literal empty mnemonic, including after reopen', async (t) => {
+  const { store, sqlite, db, dir } = await testStore(t);
+  const owner = externalSigner();
+  const reads = [];
+  const result = await importWatchOnlyUserIdentity(store, { ...signLogin(owner), name: 'fallback' }, {
+    fetchProfile: async (address) => {
+      reads.push(address);
+      return { name: 'Alice', chatpubkeyPinId: 'pin', raw: { chatpubkey: 'chat' } };
+    },
+  });
+  assert.equal(result.success, true);
+  assert.equal(result.profileSource, 'chain');
+  assert.deepEqual(reads, [owner.mvcAddress]);
+  assert.equal('mnemonic' in result, false);
+  const identity = store.get();
+  assert.equal(identity.name, 'Alice');
+  assert.equal(identity.public_key, owner.publicKey);
+  assert.equal(identity.mvc_address, owner.mvcAddress);
+  assert.equal(identity.metaid, createHash('sha256').update(owner.mvcAddress).digest('hex'));
+  assert.equal(identity.globalmetaid, owner.globalMetaId);
+  assert.equal(identity.chat_public_key, 'chat');
+  assert.equal(identity.mnemonic, '');
+  assert.equal(identity.signer_mode, 'watch-only');
+  assert.equal(isWatchOnlyUserIdentity(identity), true);
+  assert.equal(humanIdentitySigningAvailable(store.getPublic()), false);
+  assert.equal(db.exec('SELECT mnemonic FROM user_identity')[0].values[0][0], '');
+  assert.equal((await importWatchOnlyUserIdentity(store, signLogin(externalSigner()))).error, 'USER_IDENTITY_EXISTS');
+  sqlite.close();
+  const reopened = await SqliteStore.create(dir);
+  try {
+    const saved = new UserIdentityStore(reopened.getDatabase(), reopened.getSaveFunction());
+    assert.equal(saved.get().mnemonic, '');
+    assert.equal(saved.getPublic().signer_mode, 'watch-only');
+    assert.equal('mnemonic' in saved.getPublic(), false);
+    assert.equal(saved.getMnemonicBestEffort(), '');
+  } finally {
+    reopened.close();
+  }
+});
+
+test('offline watch-only login skips wallet setup and all local mnemonic operations fail before side effects', async (t) => {
+  const { store } = await testStore(t);
+  const owner = externalSigner();
+  let writes = 0;
+  const deps = {
+    fetchProfile: async () => { throw new Error('offline'); },
+    requestSubsidy: async () => { writes++; },
+    createPin: async () => { writes++; },
+  };
+  const result = await importWatchOnlyUserIdentity(store, { ...signLogin(owner), name: 'Local', avatar: 'picture' }, deps);
+  assert.equal(result.profileSource, 'local');
+  assert.equal(result.identity.name, 'Local');
+  assert.equal(await confirmDeferredUserIdentitySetup(store, deps), null);
+  for (const outcome of [
+    await resumeUserIdentitySetup(store, deps),
+    await retryUserIdentitySubsidy(store, deps),
+    await syncUserIdentityToChain(store, { includeProfileSteps: true }, deps),
+    await updateUserIdentityName(store, { name: 'changed' }, deps),
+    await updateUserIdentityAvatar(store, { avatar: null }, deps),
+    await runChainBackup({ userStore: store }),
+    await runChainBackupRestore({ userStore: store }),
+  ]) {
+    assert.equal(outcome.success, false);
+    assert.equal(outcome.error, 'Watch-only user identity has no local mnemonic on this device.');
+  }
+  assert.equal(writes, 0);
+  assert.deepEqual(store.get(), result.identity);
+  store.remove();
+  store.insert({ ...result.identity, mnemonic: 'local test data' });
+  assert.equal(store.getPublic().signer_mode, 'local-mnemonic');
+  assert.equal(isWatchOnlyUserIdentity(store.get()), false);
+  assert.equal(isWatchOnlyUserIdentity(null), false);
 });

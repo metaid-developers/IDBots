@@ -41,7 +41,8 @@ export interface HumanIdentityPinWriterDeps {
 export function humanIdentitySigningAvailable(
   identity: UserIdentity | UserIdentityPublic | null | undefined,
 ): boolean {
-  if (!identity || !identity.globalmetaid) return false;
+  if (!identity || !identity.globalmetaid || identity.signer_mode === 'watch-only') return false;
+  if ('mnemonic' in identity && !identity.mnemonic?.trim()) return false;
   return !(
     identity.subsidy_state === 'failed'
     || (!identity.subsidy_state && !identity.chat_public_key_pin_id)

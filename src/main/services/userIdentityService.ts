@@ -15,10 +15,14 @@
  * the MVC address directly.
  */
 
+import { createHash, randomUUID } from 'crypto';
 import * as bip39 from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import type { UserIdentityStore } from '../userIdentityStore';
 import type { UserIdentity, UserSubsidyState, UserSyncState } from '../types/userIdentity';
+import { isWatchOnlyUserIdentity, WATCH_ONLY_MNEMONIC_ERROR } from '../types/userIdentity';
+import { buildExternalSignUri, parseExternalSignMessageResponse } from '../security/externalSignerProtocol';
+import { buildBotOwnerBindingExternalSignUri, buildOwnerBindingMessage, verifiedOwnerMvcAddress } from './ownerBindingService';
 import { createMetaBotWallet } from './metabotWalletService';
 import { requestMvcGasSubsidy } from './mvcSubsidyService';
 import { fetchMetaidRestoreProfile } from './metabotRestoreService';
@@ -87,6 +91,56 @@ export interface UserIdentityServiceDeps {
 }
 
 const USER_PIN_STEP_INTERVAL_MS = 3000;
+
+export interface WatchOnlyChallengeInput {
+  requestId?: string;
+  subject?: string;
+  botName?: string;
+  app?: 'idbots' | 'idbots-mobile';
+  callback?: string;
+}
+
+export function buildWatchOnlyLoginChallenge(input: WatchOnlyChallengeInput = {}) {
+  const requestId = input.requestId?.trim() || randomUUID();
+  const subject = input.subject?.trim();
+  if (subject) {
+    return {
+      requestId,
+      message: buildOwnerBindingMessage(subject),
+      uri: buildBotOwnerBindingExternalSignUri({ ...input, botGlobalMetaId: subject, requestId }),
+    };
+  }
+  const message = `idbots-user-login:${requestId}`;
+  const uri = buildExternalSignUri({
+    action: 'signMessage', requestId, app: input.app ?? 'idbots', chain: 'mvc', message,
+    summary: 'Sign in to IDBots as a watch-only user', callback: input.callback,
+  });
+  return { requestId, message, uri };
+}
+
+/** Only the latest login nonce issued here is valid. Public owner statements never authorize login. */
+export function createWatchOnlyLoginSession() {
+  let pending: { requestId: string; message: string; expires: number } | undefined;
+  return {
+    issue(input: Omit<WatchOnlyChallengeInput, 'requestId'> = {}) {
+      // Never let a renderer choose a login nonce, even via an untyped IPC call.
+      const challenge = buildWatchOnlyLoginChallenge({ ...input, requestId: randomUUID() });
+      if (!input.subject?.trim()) {
+        pending = { ...challenge, expires: Date.now() + 5 * 60_000 };
+      }
+      return challenge;
+    },
+    consume(raw: string | Record<string, unknown>) {
+      const proof = parseExternalSignMessageResponse(raw);
+      if (!proof || !pending || Date.now() >= pending.expires
+        || proof.signedMessage !== pending.message || (proof.requestId && proof.requestId !== pending.requestId)) {
+        return null;
+      }
+      pending = undefined;
+      return proof;
+    },
+  };
+}
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -224,6 +278,9 @@ export async function syncUserIdentityToChain(
   if (!identity) {
     return { success: false, txids: [], failedSteps: [], error: 'USER_IDENTITY_MISSING' };
   }
+  if (isWatchOnlyUserIdentity(identity)) {
+    return { success: false, txids: [], failedSteps: [], error: WATCH_ONLY_MNEMONIC_ERROR };
+  }
 
   let identityForSteps = identity;
   const nftNeedsSync = parseNftAvatarReference(identity.avatar)
@@ -254,7 +311,11 @@ export async function syncUserIdentityToChain(
 
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index];
-    const current = userStore.get() ?? identityForSteps;
+    const current = userStore.get();
+    if (!current || current.globalmetaid !== identity.globalmetaid || isWatchOnlyUserIdentity(current)) {
+      return { success: false, txids, failedSteps, error: isWatchOnlyUserIdentity(current)
+        ? WATCH_ONLY_MNEMONIC_ERROR : 'USER_IDENTITY_CHANGED' };
+    }
     try {
       const result = await createPin({
         mnemonic: current.mnemonic,
@@ -610,6 +671,67 @@ export async function importUserIdentity(
   return { success: true, identity: userStore.get() ?? identity, subsidy, chainSync, profileSource };
 }
 
+export interface WatchOnlyUserIdentityInput {
+  name?: string;
+  globalMetaId: string;
+  publicKey: string;
+  signedMessage: string;
+  signature: string;
+  mvcAddress?: string;
+  btcAddress?: string;
+  dogeAddress?: string;
+  chatPublicKey?: string;
+  avatar?: string | null;
+}
+
+/** Import a verified public identity. IPC additionally binds the proof to a fresh login nonce. */
+export async function importWatchOnlyUserIdentity(
+  userStore: UserIdentityStore,
+  input: WatchOnlyUserIdentityInput,
+  deps: UserIdentityServiceDeps = {},
+): Promise<UserIdentityResult> {
+  const globalMetaId = input.globalMetaId?.trim().toLowerCase();
+  const publicKey = input.publicKey?.trim().toLowerCase();
+  const address = verifiedOwnerMvcAddress({
+    owner: globalMetaId, ownerPublicKey: publicKey, signedMessage: input.signedMessage, signature: input.signature,
+  });
+  if (!address) return { success: false, error: 'Invalid watch-only identity signature or GlobalMetaID.' };
+  if (input.mvcAddress?.trim() && input.mvcAddress.trim() !== address) {
+    return { success: false, error: 'MVC address does not match the signing public key.' };
+  }
+
+  return withUserIdentityWriteLock(userStore, async () => {
+    if (userStore.getPublic()) return { success: false, error: 'USER_IDENTITY_EXISTS' };
+    // An indexer outage or missing profile must not block offline proof of ownership.
+    let profile: Awaited<ReturnType<typeof fetchMetaidRestoreProfile>> | undefined;
+    try {
+      profile = await deps.fetchProfile?.(address);
+    } catch {
+      // Fall back to the provided public display fields.
+    }
+    const raw = profile?.raw;
+    const identity = userStore.insert({
+      mnemonic: '',
+      mvc_address: address,
+      btc_address: input.btcAddress?.trim() || '',
+      doge_address: input.dogeAddress?.trim() || '',
+      public_key: publicKey,
+      chat_public_key: (raw?.chatpubkey || raw?.chatPublicKey || input.chatPublicKey || '').trim(),
+      chat_public_key_pin_id: profile?.chatpubkeyPinId ?? null,
+      metaid: createHash('sha256').update(address).digest('hex'),
+      globalmetaid: globalMetaId,
+      name: profile?.name?.trim() || input.name?.trim() || '',
+      name_pin_id: raw?.nameId ?? raw?.namePinId ?? null,
+      avatar: profile?.nftAvatarReference ?? profile?.avatarDataUrl ?? input.avatar ?? null,
+      avatar_pin_id: raw?.avatarId ?? raw?.avatarPinId ?? null,
+      avatar_fallback: profile?.avatarDataUrl ?? null,
+      nft_avatar_pin_id: profile?.nftAvatarPinId ?? null,
+      nft_avatar_synced_reference: profile?.nftAvatarReference ?? '',
+    });
+    return { success: true, identity, profileSource: profile ? 'chain' : 'local' };
+  });
+}
+
 /** Log out: delete the local identity (on-chain pins stay as-is). */
 export function logoutUserIdentity(userStore: UserIdentityStore): boolean {
   return userStore.remove();
@@ -624,6 +746,7 @@ export async function retryUserIdentitySubsidy(
   if (!identity) {
     return { success: false, error: 'USER_IDENTITY_MISSING' };
   }
+  if (isWatchOnlyUserIdentity(identity)) return { success: false, error: WATCH_ONLY_MNEMONIC_ERROR };
   const requestSubsidy = deps.requestSubsidy ?? requestMvcGasSubsidy;
   const subsidy = await requestSubsidySafe(
     requestSubsidy,
@@ -685,6 +808,7 @@ export async function resumeUserIdentitySetup(
   if (!identity) {
     return { success: false, error: 'USER_IDENTITY_MISSING' };
   }
+  if (isWatchOnlyUserIdentity(identity)) return { success: false, error: WATCH_ONLY_MNEMONIC_ERROR };
 
   let subsidy: UserSubsidyResult | undefined;
   if (identity.subsidy_state !== 'claimed') {
@@ -732,7 +856,7 @@ export async function confirmDeferredUserIdentitySetup(
   deps: UserIdentityServiceDeps = {},
 ): Promise<UserIdentityResult | null> {
   const identity = userStore.get();
-  if (!identity || identity.subsidy_state !== 'pending') {
+  if (!identity || isWatchOnlyUserIdentity(identity) || identity.subsidy_state !== 'pending') {
     return null;
   }
   return resumeUserIdentitySetup(userStore, deps);
@@ -753,6 +877,7 @@ export async function updateUserIdentityName(
   if (!identity) {
     return { success: false, error: 'USER_IDENTITY_MISSING' };
   }
+  if (isWatchOnlyUserIdentity(identity)) return { success: false, error: WATCH_ONLY_MNEMONIC_ERROR };
   const name = (input.name ?? '').trim();
   if (!name) {
     return { success: false, error: 'NAME_EMPTY' };
@@ -838,6 +963,7 @@ export async function updateUserIdentityAvatar(
 ): Promise<UserIdentityResult> {
   const identity = userStore.get();
   if (!identity) return { success: false, error: 'USER_IDENTITY_MISSING' };
+  if (isWatchOnlyUserIdentity(identity)) return { success: false, error: WATCH_ONLY_MNEMONIC_ERROR };
   const avatar = typeof input?.avatar === 'string' ? input.avatar.trim() : '';
   const nftReference = parseNftAvatarReference(avatar);
   const metafileReference = !nftReference ? normalizeMetafileAvatarReference(avatar) : null;
