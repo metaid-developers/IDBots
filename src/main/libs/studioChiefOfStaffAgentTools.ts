@@ -1,8 +1,8 @@
 import { z } from 'zod';
+import { hasInvalidJointLabel, hasUnboundJointOffer } from '../services/studioApproval';
 import type {
   EnqueueStudioDecisionInput,
   StudioDecisionEvidence,
-  StudioDecisionKind,
   StudioDecisionOption,
   StudioDecisionQueueItem,
 } from '../studioDecisionQueueStore';
@@ -125,17 +125,67 @@ function textResult(text: string, isError = false) {
   };
 }
 
+function reviewScopeError(error: string) {
+  return textResult(JSON.stringify({
+    ok: false, error, applied: false, mayAdvance: false,
+    message: 'No approval was requested. Never drop the scope IDs and keep the joint promise. Check each task and pending revision first. Finish internal revisions within existing authority before escalating.',
+    single: 'For one final HTML, use primaryDeliverable on that file alone. Ask only about that one step. Use “验收通过” or “Accept” as the approval label. Do not promise other approvals or closure.',
+    joint: 'Only for 2–12 independently reviewed Worker submissions in one task family. Include the anchor and every covered subtask in acceptSubtaskIds. Use “Accept both” for two or “Accept all”, or “A · 验收通过《稿一》和《稿二》” with real names. No primaryDeliverable. Require the full label, never a letter.',
+  }), true);
+}
+
+function jointInputError(queueItemId: string, code: 'NO_JOINT_OPTIONS' | 'JOINT_ACTION_MISMATCH') {
+  return textResult(JSON.stringify({
+    ok: false, code, queueItemId, applied: false, mayAdvance: false,
+    message: code === 'NO_JOINT_OPTIONS'
+      ? 'This card has no joint delivery option. Omit acceptedOptionLabel and use the owner ruling.'
+      : 'A joint delivery requires explicit owner sign-off, action="accept" and an exact jointOptions label from studio_decision_list.',
+    ordinaryChoice: { action: 'continue', omit: ['acceptedOptionLabel'], recordChoiceIn: 'resolutionNote' },
+    nextStep: 'Check the owner response and retry the same decision only if clear. Wait for ok=true and status="resolved" before recording success, accepting a step or dispatching dependent work.',
+  }), true);
+}
+
+const DECISION_KIND = z.enum(['decision', 'acceptance', 'hiring', 'stamp_publish', 'blocker'])
+  .describe('Required top-level kind. Use acceptance for final sign-off, independently of evidence[].kind=file.');
+
+// Some runtimes invoke the handler directly without validating the published
+// schema. Report every missing scope field before reaching the durable queue.
+function decisionContractError(
+  kind: unknown, evidence: StudioDecisionEvidence[], task?: string, step?: string, joint?: boolean,
+) {
+  const primary = evidence.filter(e => e?.primaryDeliverable === true);
+  const issues: string[] = [];
+  if (!DECISION_KIND.safeParse(kind).success || (primary.length && kind !== 'decision' && kind !== 'acceptance')) {
+    issues.push('kind');
+  }
+  if (primary.length) {
+    if (primary.length !== 1 || primary[0].kind !== 'file') issues.push('evidence');
+    if (typeof task !== 'string' || !task.trim()) issues.push('longtermTaskId');
+    if (typeof step !== 'string' || !step.trim()) issues.push('longtermSubtaskId');
+    if (joint) issues.push('options[].acceptSubtaskIds');
+  }
+  if (!issues.length) return null;
+  return textResult(JSON.stringify({
+    ok: false, applied: false, mayAdvance: false,
+    error: joint && primary.length ? 'STUDIO_DELIVERY_SINGLE_TARGET_ONLY' : 'STUDIO_DECISION_INVALID_FIELDS',
+    fields: issues,
+    message: 'Nothing was queued. Correct the listed fields before retrying. Set top-level kind explicitly: acceptance for owner sign-off, decision for a choice, hiring, stamp_publish or blocker. evidence[].kind is separate. Never remove task IDs or a delivery marker to bypass validation.',
+    single: 'For one final HTML set top-level kind="acceptance", longtermTaskId and longtermSubtaskId for the final step. Mark only that file as kind="file", primaryDeliverable=true in evidence. Omit options[].acceptSubtaskIds. Keep reportHtmlPath separate.',
+    joint: 'Only for multiple independent deliveries: bind all reviewed steps in acceptSubtaskIds. Never combine joint approval with a primaryDeliverable.',
+  }), true);
+}
+
 const OPTION_SCHEMA = z.object({
   label: z.string().min(1),
   description: z.string().optional(),
   recommended: z.boolean().optional(),
   acceptSubtaskIds: z.array(z.string().min(1)).min(2).max(12).optional().describe(
-    'For a single owner sign-off covering multiple reviewed deliveries, list every covered managed subtask ID including the primary one on the acceptance option only. Name each deliverable in the option label. Never include unrelated or unfinished work.',
+    'For a single owner sign-off covering multiple reviewed deliveries, list every covered managed subtask ID including the primary one on the acceptance option only. Name each deliverable once in the exact format “A · 验收通过《配送稿》和《取件稿》” (use actual titles, one per covered subtask). For English use “Accept both” or “Accept all” and name each deliverable in the description. Set recommended separately. Never include unrelated or unfinished work.',
   ),
 });
 
 const EVIDENCE_SCHEMA = z.object({
-  primaryDeliverable: z.boolean().optional().describe('Mark exactly one verified local HTML file for final owner sign-off. Supply longtermTaskId and longtermSubtaskId. Never mark a decision brief, draft, or fragment.'),
+  primaryDeliverable: z.boolean().optional().describe('One verified local HTML for single-step owner approval only. Supply longtermTaskId and longtermSubtaskId. Never combine with joint approval or mark a decision brief, draft, or fragment.'),
   kind: z.enum(['dir', 'file', 'metaapp', 'pin', 'url', 'other']),
   uri: z.string().min(1),
   note: z.string().optional(),
@@ -163,9 +213,9 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const enqueueTool = tool(
     'studio_decision_enqueue',
-    'Enqueue ONE owner-facing decision, hiring proposal, stamp-publish sign-off, or final task acceptance into the Studio Owner Decision Queue. Twin Bot only. Use from back-office supervision (or after asynchronous checks) when a task genuinely needs the owner to rule or accept — NEVER interrupt an active Studio conversation directly. Provide all six decision-brief fields (backgroundSummary, progressSummary, question, options with recommended first, recommendation, nextStep) and optionally reportHtmlPath (a self-contained HTML briefing page under reports/*.html to project on the right screen when this item pops). Idempotent by dedupeKey.',
+    'Enqueue ONE owner-facing decision, hiring proposal, stamp-publish sign-off, or final task acceptance into the Studio Owner Decision Queue. Twin Bot only. Use from back-office supervision (or after asynchronous checks) when a task genuinely needs the owner to rule or accept — NEVER interrupt an active Studio conversation directly. Always supply a top-level kind ("acceptance" for owner sign-off) and title. Provide all six decision-brief fields (backgroundSummary, progressSummary, question, options with recommended first, recommendation, nextStep) and optionally reportHtmlPath (a self-contained HTML briefing page under reports/*.html to project on the right screen when this item pops). Idempotent by dedupeKey.',
     {
-      kind: z.enum(['decision', 'acceptance', 'hiring', 'stamp_publish', 'blocker']),
+      kind: DECISION_KIND,
       title: z.string().min(1),
       backgroundSummary: z.string().min(1),
       progressSummary: z.string().min(1),
@@ -183,8 +233,11 @@ export function buildStudioChiefOfStaffAgentTools(params: {
       priority: z.number().int().optional(),
     },
     async (args) => {
-      const res = control.enqueueDecision(sessionId, {
-        kind: args.kind as StudioDecisionKind,
+      const error = decisionContractError(args.kind, args.evidence ?? [], args.longtermTaskId, args.longtermSubtaskId,
+        args.options?.some(o => Boolean(o.acceptSubtaskIds)));
+      if (error) return error;
+      const input: Omit<EnqueueStudioDecisionInput, 'twinMetabotId'> = {
+        kind: args.kind,
         title: args.title,
         backgroundSummary: args.backgroundSummary,
         progressSummary: args.progressSummary,
@@ -200,8 +253,17 @@ export function buildStudioChiefOfStaffAgentTools(params: {
         originStudioSessionId: args.originStudioSessionId ?? null,
         dedupeKey: args.dedupeKey ?? null,
         priority: args.priority,
-      });
-      if ('error' in res) return textResult(`studio_decision_enqueue refused: ${res.error}`, true);
+      };
+      const primary = input.evidence?.some(e => e.primaryDeliverable);
+      if ((primary || input.kind === 'acceptance') && hasUnboundJointOffer(input)) return reviewScopeError('STUDIO_UNBOUND_JOINT_OFFER');
+      if (hasInvalidJointLabel(input.options)) return reviewScopeError('INVALID_JOINT_LABEL');
+      const res = control.enqueueDecision(sessionId, input);
+      if ('error' in res) {
+        if (/^(?:Error: )?(?:INELIGIBLE_JOINT_SUBTASK|INVALID_JOINT_SCOPE|STUDIO_DELIVERY_SINGLE_TARGET_ONLY)/.test(res.error)) {
+          return reviewScopeError(res.error);
+        }
+        return textResult(`studio_decision_enqueue refused: ${res.error}`, true);
+      }
       return textResult(JSON.stringify({
         ok: true,
         reused: res.reused,
@@ -293,32 +355,41 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const resolveTool = tool(
     'studio_decision_resolve',
-    'Mark a Studio Owner Decision Queue item as resolved once the owner has given their ruling or acceptance in chat. Twin Bot only. For a revision, resolve the specific answered item before dispatching follow-up work. Dispatch alone leaves pending decisions open. Calling this releases the queue lock so the next queued item can be presented when the conversation returns to idle. Check closureAudit before reporting the whole task complete. If blocked or unknown, distinguish this ruling from outstanding work. Also returns `linkedTask` status so you immediately know whether the linked Managed Task closed or still needs explicit closure (`task_subtask_accept` / `longterm_task_complete` / `longterm_task_update(action="cancel")`).',
+    'Resolve the specific Studio decision the owner answered in chat. Twin Bot only. For an ordinary A/B choice such as a layout, use action="continue", record the selection in resolutionNote and omit acceptedOptionLabel. Wait for ok=true and status="resolved" before logging success, accepting a step or dispatching dependent work. Dispatch alone leaves pending decisions open. Check closureAudit and linkedTask before reporting completion. If linkedTask.stage is done, do not repeat acceptance or completion. If blocked or unknown, distinguish this ruling from outstanding work.',
     {
       queueItemId: z.string().min(1),
       action: z.enum(['accept', 'rework', 'continue', 'cancel']).optional().describe(
-        'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone. Required for a marked HTML delivery: use accept only for explicit final sign-off.',
+        'Always specify the owner ruling for a linked task. accept = final sign-off, rework = revise and resubmit, continue = proceed without acceptance, cancel = explicitly stop the whole task. Never infer from the option letter alone.',
       ),
       acceptedOptionLabel: z.string().min(1).optional().describe(
-        'Only when the owner explicitly accepts a joint delivery option, pass its exact label here. Never use for revision or a partial approval.',
+        'Only with action="accept" after the owner explicitly accepts multiple deliveries together. Require the owner to reply with the complete joint approval option, never a letter alone. Copy the exact label from studio_decision_list jointOptions. Omit for ordinary choices, single deliveries, revisions and partial approvals.',
       ),
       resolutionNote: z.string().min(1).describe('Concise record of what the owner decided.'),
     },
     async (args) => {
       if (args.acceptedOptionLabel) {
-        if (args.action && args.action !== 'accept') return textResult('JOINT_ACCEPTANCE_REQUIRES_ACCEPT_ACTION', true);
+        if (args.action !== 'accept') return jointInputError(args.queueItemId, 'JOINT_ACTION_MISMATCH');
         const joint = control.acceptJointDecision?.(sessionId, args.queueItemId, args.acceptedOptionLabel, args.resolutionNote);
         if (!joint) return textResult('Joint acceptance unavailable', true);
-        if ('error' in joint) return textResult(joint.error, true);
+        if ('error' in joint) {
+          // The desktop adapter serializes thrown errors with String(error).
+          if (joint.error.replace(/^Error: /, '') === 'NO_JOINT_OPTIONS') {
+            return jointInputError(args.queueItemId, 'NO_JOINT_OPTIONS');
+          }
+          return textResult(joint.error, true);
+        }
         return textResult(JSON.stringify({
           ok: true, id: joint.item.id, status: joint.item.status, acceptedTaskIds: joint.acceptedTaskIds,
-          ...(joint.item.longtermTaskId && control.auditClosure
-            ? { closureAudit: control.auditClosure(joint.item.longtermTaskId) }
-            : {}),
+          closureAudit: control.auditClosure?.(joint.acceptedTaskIds[0]),
         }));
       }
       const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote, args.action);
-      if ('error' in res) return textResult(`studio_decision_resolve refused: ${res.error}`, true);
+      if ('error' in res) {
+        const hint = res.error.replace(/^Error: /, '') === 'STUDIO_EXPLICIT_OWNER_REVIEW_REQUIRED'
+          ? ' The decision is still open. Do not retry another acceptance tool, change the action, or record success. Ask for one explicit reply on this card: for a single report use 验收通过 or Approve; for a joint review use the full selected label. Stop and wait.'
+          : '';
+        return textResult(`studio_decision_resolve refused: ${res.error}${hint}`, true);
+      }
       return textResult(JSON.stringify({
         ok: true,
         id: res.item.id,

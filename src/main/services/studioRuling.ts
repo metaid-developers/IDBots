@@ -1,14 +1,16 @@
 import type { LongTermTaskStore } from '../longTermTaskStore';
-import type { StudioDecisionQueueStore } from '../studioDecisionQueueStore';
+import { reviewStudioDelivery, type StudioDecisionQueueStore } from '../studioDecisionQueueStore';
 import type { SqliteDatabase } from '../sqliteTypes';
+import { reviewBlocker } from './twinVerification';
 import { writeDecision } from '../decisionWrite';
 import { classifyStudioDecisionResolutionIntent } from './studioChiefOfStaffService';
+import { ownerBody, requireStudioApproval, studioOwnerReply, type StudioApproval } from './studioApproval';
 
 export function applyStudioRuling(
   db: SqliteDatabase, save: () => void, queue: StudioDecisionQueueStore,
   tasks: LongTermTaskStore, id: string, note: string,
-  action?: 'accept' | 'rework' | 'continue' | 'cancel',
-  delivery?: string,
+  action?: Parameters<typeof classifyStudioDecisionResolutionIntent>[2], sessionId?: string, lastOwnerMessageAt?: number,
+  studioOwner?: StudioApproval,
 ) {
   const item = queue.getById(id);
   if (!item) throw new Error('QUEUE_ITEM_NOT_FOUND');
@@ -21,8 +23,26 @@ export function applyStudioRuling(
   }
 
   return writeDecision(db, save, () => {
+    if (item.options.some(o => o.acceptSubtaskIds)) {
+      // Only the joint transaction can sign. An ordinary "continue" must
+      // never dismiss the card and release just its anchor.
+      if (action !== 'rework' && action !== 'cancel') throw new Error('JOINT_ACCEPTANCE_REQUIRES_EXPLICIT_OPTION');
+      const reply = studioOwner && item.presentedAt && item.status === 'presenting'
+        && studioOwner.twinId === item.twinMetabotId && studioOwner.sessionId === sessionId
+        && sessionId === item.presentedSessionId && studioOwnerReply(db, studioOwner, Date.parse(item.presentedAt));
+      if (!reply || !ownerBody(reply.content, item.id)) throw new Error('STUDIO_EXPLICIT_OWNER_REVIEW_REQUIRED');
+    }
+    const delivery = item.evidence.some(e => e?.primaryDeliverable === true)
+      ? reviewStudioDelivery(item, sessionId ?? '', action, tasks) : undefined;
     const task = item.longtermTaskId ? tasks.getTask(item.longtermTaskId) : null;
     if (item.longtermTaskId && !task) throw new Error('LINKED_TASK_NOT_FOUND');
+    // A back-office turn must not dispose of an escalation, including
+    // cancellation or resuming work, on the owner's behalf.
+    if (task && tasks.hasLocalReview(task.id) && (!action || item.status !== 'presenting'
+        || !sessionId || item.presentedSessionId !== sessionId || !item.presentedAt
+        || !(lastOwnerMessageAt && lastOwnerMessageAt > Date.parse(item.presentedAt)))) {
+      throw new Error('STUDIO_EXPLICIT_OWNER_REVIEW_REQUIRED');
+    }
     let closeReview: { taskId: string; subtaskId: string } | null = null;
     if (task && task.stage !== 'done' && task.stage !== 'cancelled') {
       const waiting = task.subtasks.filter(s => s.status === 'waiting_owner');
@@ -41,7 +61,15 @@ export function applyStudioRuling(
         if (sub) closeReview = { taskId: task.id, subtaskId: sub.id };
       } else if (intent === 'accept' && sub && (sub.status === 'waiting_owner'
           || (sub.status === 'in_progress' && (item.kind === 'acceptance' || open.length === 1)))) {
-        const result = tasks.acceptSubtask(sub.id, 'owner', note, delivery);
+        if (open.length === 1 || item.kind === 'acceptance' || delivery) {
+          if (studioOwner && (action !== 'accept' || studioOwner.sessionId !== sessionId)) {
+            throw new Error('STUDIO_EXPLICIT_OWNER_REVIEW_REQUIRED');
+          }
+          requireStudioApproval(db, studioOwner, item);
+        }
+        const blocker = delivery && reviewBlocker(sub);
+        if (blocker) throw new Error(blocker);
+        const result = tasks.acceptSubtask(sub.id, 'owner', note, delivery, item.id);
         if (!result.ok) throw new Error(result.error);
         closeReview = { taskId: task.id, subtaskId: sub.id };
       } else if (sub?.status === 'waiting_owner') {
