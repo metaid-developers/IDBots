@@ -31,10 +31,20 @@ export interface CoworkSessionDraft {
   quotedSelections?: CoworkQuotedSelection[];
 }
 
+export type TaskRecordTab = 'local' | 'a2a';
+
+export function sessionRecordTab(session: Pick<CoworkSessionSummary, 'sessionType' | 'imChannel'>): TaskRecordTab {
+  return session.sessionType === 'a2a' && !session.imChannel ? 'a2a' : 'local';
+}
+
 interface CoworkState {
   sessions: CoworkSessionSummary[];
   currentSessionId: string | null;
   currentSession: CoworkSession | null;
+  /** A list without a recipient. No composer or preview is mounted here. */
+  browsingTab: TaskRecordTab | null;
+  lastSessionByTab: Partial<Record<TaskRecordTab, string>>;
+  navigationRevision: number;
   /** When set (e.g. after restore from mnemonic), CoworkView should select this MetaBot and clear it. */
   preferredMetabotId: number | null;
   /** MetaBot selected on the New Task home page; persisted globally so the single-instance page keeps its state across navigation. */
@@ -50,6 +60,7 @@ interface CoworkState {
    */
   newTaskOrigin: 'local' | 'a2a';
   draftPrompt: string;
+  draftAttachments: CoworkSessionDraft['attachments'];
   /**
    * Composer drafts keyed by session id (the steer input of each session
    * detail view). Kept in the store so switching sessions restores the text
@@ -94,13 +105,15 @@ const initialState: CoworkState = {
   sessions: [],
   currentSessionId: null,
   currentSession: null,
+  browsingTab: null,
+  lastSessionByTab: {},
+  navigationRevision: 0,
   preferredMetabotId: null,
   newTaskMetabotId: null,
-  // Every opener without an online intent is local by default: only the
-  // 线上对话 face's quick-create sets 'a2a' (and every other opener resets
-  // it), so the never-explicitly-set default is already correct.
+  // The generic New Task entry always opens a local composer.
   newTaskOrigin: 'local',
   draftPrompt: '',
+  draftAttachments: [],
   sessionDrafts: {},
   unreadSessionIds: [],
   browserOpenSessionId: null,
@@ -125,6 +138,34 @@ const initialState: CoworkState = {
     lastWorkspaceSelection: null,
   },
 };
+
+export function activeRecordTab(state: CoworkState): TaskRecordTab {
+  return state.currentSession
+    ? sessionRecordTab(state.currentSession)
+    : state.browsingTab ?? state.newTaskOrigin;
+}
+
+// Only detach the renderer. Running sessions and their keyed drafts live on.
+function leaveSession(state: CoworkState, tab: TaskRecordTab | null) {
+  state.navigationRevision += 1;
+  state.browsingTab = tab;
+  state.currentSessionId = null;
+  state.currentSession = null;
+  state.isStreaming = false;
+  state.subagentTasks = {};
+  state.isSubagentPanelOpen = false;
+}
+
+function selectSession(state: CoworkState, session: CoworkSession) {
+  if (state.currentSessionId !== session.id) state.navigationRevision += 1;
+  state.browsingTab = null;
+  state.currentSessionId = session.id;
+  state.currentSession = session;
+  if (!session.id.startsWith('temp-')) {
+    state.lastSessionByTab[sessionRecordTab(session)] = session.id;
+  }
+  markSessionRead(state, session.id);
+}
 
 const markSessionRead = (state: CoworkState, sessionId: string | null) => {
   if (!sessionId) return;
@@ -222,9 +263,8 @@ const coworkSlice = createSlice({
           messageHistory: state.currentSession.messageHistory,
         };
       }
-      state.currentSession = nextSession;
       if (nextSession) {
-        state.currentSessionId = nextSession.id;
+        selectSession(state, nextSession);
         if (!nextSession.id.startsWith('temp-')) {
           const {
             id,
@@ -248,6 +288,7 @@ const coworkSlice = createSlice({
             updatedAt,
             sessionType,
             peerName,
+            ...(nextSession.imChannel ? { imChannel: nextSession.imChannel } : {}),
             // Carry the fold marker through the rebuild. Spread-if-present so a
             // payload without the field never erases a marker the list row
             // already learned from listSessions.
@@ -271,12 +312,18 @@ const coworkSlice = createSlice({
             state.sessions.unshift(summary);
           }
         }
-        markSessionRead(state, nextSession.id);
+      } else {
+        leaveSession(state, null);
       }
     },
 
     setDraftPrompt(state, action: PayloadAction<string>) {
       state.draftPrompt = action.payload;
+    },
+
+    setNewTaskDraft(state, action: PayloadAction<CoworkSessionDraft>) {
+      state.draftPrompt = action.payload.value;
+      state.draftAttachments = action.payload.attachments;
     },
 
     /**
@@ -304,6 +351,8 @@ const coworkSlice = createSlice({
 
     setNewTaskOrigin(state, action: PayloadAction<'local' | 'a2a'>) {
       state.newTaskOrigin = action.payload;
+      state.browsingTab = null;
+      delete state.lastSessionByTab[action.payload];
     },
 
     addSession(state, action: PayloadAction<CoworkSession>) {
@@ -315,6 +364,7 @@ const coworkSlice = createSlice({
         createdAt: action.payload.createdAt,
         updatedAt: action.payload.updatedAt,
         sessionType: action.payload.sessionType,
+        imChannel: action.payload.imChannel,
         peerName: action.payload.peerName,
         peerAvatar: action.payload.peerAvatar,
         metabotId: action.payload.metabotId,
@@ -328,9 +378,7 @@ const coworkSlice = createSlice({
         serviceOrderSummary: action.payload.serviceOrderSummary ?? null,
       };
       state.sessions.unshift(summary);
-      state.currentSession = action.payload;
-      state.currentSessionId = action.payload.id;
-      markSessionRead(state, action.payload.id);
+      selectSession(state, action.payload);
     },
 
     // Register a background session (e.g. IM-created) without switching currentSession
@@ -398,10 +446,10 @@ const coworkSlice = createSlice({
       // A deleted session can never be reopened, so its composer draft is gone too.
       delete state.sessionDrafts[sessionId];
 
-      if (state.currentSessionId === sessionId) {
-        state.currentSessionId = null;
-        state.currentSession = null;
+      for (const tab of ['local', 'a2a'] as const) {
+        if (state.lastSessionByTab[tab] === sessionId) delete state.lastSessionByTab[tab];
       }
+      if (state.currentSessionId === sessionId) leaveSession(state, activeRecordTab(state));
     },
 
     addMessage(state, action: PayloadAction<{ sessionId: string; message: CoworkMessage }>) {
@@ -686,13 +734,20 @@ const coworkSlice = createSlice({
     },
 
     clearCurrentSession(state) {
-      state.currentSessionId = null;
-      state.currentSession = null;
-      state.isStreaming = false;
-      // Tasks belong to a session; leaving the session clears its task view
-      // (background_tasks_changed REPLACE will repopulate on the next signal).
-      state.subagentTasks = {};
-      state.isSubagentPanelOpen = false;
+      leaveSession(state, null);
+    },
+
+    beginSessionOpen(state) {
+      // Claim the destination before the first IPC, including a jump from Studio.
+      state.navigationRevision += 1;
+    },
+
+    restoreOnlineTab(state) {
+      if (state.navigationRevision === 0) leaveSession(state, 'a2a');
+    },
+
+    browseTaskRecords(state, action: PayloadAction<TaskRecordTab>) {
+      leaveSession(state, action.payload);
     },
 
     setPreferredMetabotId(state, action: PayloadAction<number | null>) {
@@ -712,6 +767,7 @@ export const {
   setCurrentSessionId,
   setCurrentSession,
   setDraftPrompt,
+  setNewTaskDraft,
   setSessionDraft,
   setNewTaskMetabotId,
   setNewTaskOrigin,
@@ -745,6 +801,9 @@ export const {
   setConfig,
   updateConfig,
   clearCurrentSession,
+  beginSessionOpen,
+  restoreOnlineTab,
+  browseTaskRecords,
   setPreferredMetabotId,
   clearPreferredMetabotId,
 } = coworkSlice.actions;

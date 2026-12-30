@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Provider } from 'react-redux';
+import { store } from '../src/renderer/store';
+import {
+  activeRecordTab, addMessage, browseTaskRecords, clearCurrentSession, deleteSession,
+  setCurrentSession, setNewTaskDraft, setNewTaskOrigin, setSessionDraft, setSessions,
+} from '../src/renderer/store/slices/coworkSlice';
+import { setBrowserSession } from '../src/renderer/store/slices/browserCoworkSlice';
+import { coworkService } from '../src/renderer/services/cowork';
+import { i18nService } from '../src/renderer/services/i18n';
+import CoworkView from '../src/renderer/components/cowork/CoworkView';
+import type { CoworkSession } from '../src/renderer/types/cowork';
+
+const session = (id: string, sessionType: CoworkSession['sessionType']): CoworkSession => ({
+  id, title: id, sessionType, status: 'running', pinned: false, cwd: '', systemPrompt: '',
+  executionMode: 'local', claudeSessionId: null, messages: [], activeSkillIds: [], createdAt: 1, updatedAt: 1,
+});
+const local = session('local', 'standard');
+const online = session('online', 'a2a');
+const studio = session('studio', 'browser');
+const state = () => store.getState().cowork;
+const receive = () => store.dispatch(addMessage({
+  sessionId: online.id, message: { id: 'unread', type: 'assistant', content: 'hi', timestamp: 2 },
+}));
+
+function fixture(t: import('node:test').TestContext) {
+  const previous = globalThis.window;
+  const opens: string[] = [];
+  const api = {
+    getSession: async (id: string) => {
+      opens.push(id);
+      return { success: true, session: id === local.id ? local : online };
+    },
+  };
+  globalThis.window = {
+    electron: { platform: 'darwin', cowork: api },
+    localStorage: { getItem: () => null },
+  } as unknown as Window & typeof globalThis;
+  store.dispatch(setSessions([local, online]));
+  store.dispatch(setCurrentSession(local));
+  t.after(() => {
+    store.dispatch(deleteSession(local.id));
+    store.dispatch(deleteSession(online.id));
+    store.dispatch(setBrowserSession(null));
+    store.dispatch(clearCurrentSession());
+    store.dispatch(setNewTaskOrigin('local'));
+    globalThis.window = previous;
+  });
+  return { opens };
+}
+
+test('switching to an unselected tab removes the recipient, composer and preview without touching Studio', async t => {
+  const { opens } = fixture(t);
+  store.dispatch(setBrowserSession(studio));
+  store.dispatch(setSessionDraft({ sessionId: local.id, value: 'local only', attachments: [{ path: '/a', name: 'a' }] }));
+  await coworkService.switchRecordTab('a2a', [online]);
+  assert.equal(activeRecordTab(state()), 'a2a');
+  assert.equal(state().currentSessionId, null);
+  assert.equal(state().currentSession, null);
+  const html = renderToStaticMarkup(<Provider store={store}><CoworkView /></Provider>);
+  assert.match(html, /data-slot="cowork-choose-session"/);
+  assert.ok(html.includes(i18nService.t('coworkStartOnline')));
+  assert.doesNotMatch(html, /textarea|local only|iframe/);
+  assert.deepEqual(opens, []);
+  assert.equal(state().sessions.find(row => row.id === local.id)?.status, 'running');
+  assert.equal(store.getState().browserCowork.currentSession?.id, studio.id);
+  await coworkService.switchRecordTab('local', [local]);
+  assert.deepEqual(opens, [local.id]);
+  assert.equal(state().currentSessionId, local.id);
+  assert.equal(state().isStreaming, true);
+  assert.deepEqual(state().sessionDrafts[local.id], { value: 'local only', attachments: [{ path: '/a', name: 'a' }] });
+});
+
+test('explicit search or external opens choose the corresponding tab, including local IM-backed A2A', async t => {
+  fixture(t);
+  await coworkService.loadSession(online.id);
+  assert.equal(activeRecordTab(state()), 'a2a');
+  store.dispatch(setCurrentSession({ ...online, id: 'im', imChannel: 'im:qq:direct' }));
+  assert.equal(activeRecordTab(state()), 'local');
+  await coworkService.switchRecordTab('a2a', [online]);
+  assert.equal(state().currentSessionId, online.id);
+  store.dispatch(deleteSession(online.id));
+  assert.equal(state().browsingTab, 'a2a');
+  assert.equal(state().lastSessionByTab.a2a, undefined);
+});
+
+test('a previously selected online row with a new message remains unread until an explicit open', async t => {
+  const { opens } = fixture(t);
+  store.dispatch(setCurrentSession(online));
+  store.dispatch(setCurrentSession(local));
+  receive();
+  await coworkService.switchRecordTab('a2a', [online]);
+  assert.deepEqual(opens, []);
+  assert.equal(state().currentSessionId, null);
+  assert.deepEqual(state().unreadSessionIds, [online.id]);
+  await coworkService.loadSession(online.id);
+  assert.deepEqual(state().unreadSessionIds, []);
+});
+
+test('unread or archived while awaiting a restore invalidates the pending selection', async t => {
+  fixture(t);
+  for (const invalidate of [receive, () => store.dispatch(deleteSession(online.id))]) {
+    store.dispatch(setCurrentSession(online));
+    store.dispatch(setCurrentSession(local));
+    const opening = coworkService.switchRecordTab('a2a', [online]);
+    invalidate();
+    await opening;
+    assert.equal(state().currentSessionId, null);
+    assert.equal(state().browsingTab, 'a2a');
+  }
+});
+
+test('a stale response cannot take over another tab or the generic local new-task composer', async t => {
+  fixture(t);
+  const old = coworkService.loadSession(online.id);
+  store.dispatch(browseTaskRecords('local'));
+  assert.equal(await old, null);
+  const slow = coworkService.loadSession(online.id);
+  const latest = coworkService.loadSession(local.id);
+  await Promise.all([slow, latest]);
+  assert.equal(state().currentSessionId, local.id);
+  store.dispatch(setNewTaskDraft({ value: 'private', attachments: [{ path: '/b', name: 'b' }] }));
+  store.dispatch(setSessionDraft({ sessionId: 'new-task:a2a', value: 'online only', attachments: [] }));
+  const pending = coworkService.loadSession(online.id);
+  store.dispatch(clearCurrentSession());
+  store.dispatch(setNewTaskOrigin('local'));
+  await pending;
+  assert.equal(activeRecordTab(state()), 'local');
+  assert.equal(state().currentSessionId, null);
+  assert.equal(state().browsingTab, null);
+  assert.equal(state().draftPrompt, 'private');
+  assert.equal(state().draftAttachments[0].name, 'b');
+  assert.equal(state().sessionDrafts['new-task:a2a'].value, 'online only');
+});
+
+test('finishing a submitted task startup after navigation never steals focus or stops the task', async t => {
+  fixture(t);
+  const optimistic = session('temp-original', 'standard');
+  store.dispatch(setCurrentSession(optimistic));
+  const refreshed: string[] = [];
+  t.mock.method(coworkService, 'refreshSessionSummaryOrReload', async (id: string) => { refreshed.push(id); });
+  Object.assign(window.electron.cowork, {
+    startSession: async () => ({ success: true, session: local }),
+  });
+  const pending = coworkService.startSession({ prompt: 'fixture' }, optimistic.id);
+  await coworkService.switchRecordTab('a2a', [online]);
+  assert.equal((await pending)?.id, local.id);
+  assert.deepEqual(refreshed, [local.id]);
+  assert.equal(state().currentSessionId, null);
+  assert.equal(state().browsingTab, 'a2a');
+  assert.equal(state().isStreaming, false);
+});

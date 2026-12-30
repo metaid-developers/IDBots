@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '../store';
 import { coworkService } from '../services/cowork';
@@ -6,7 +6,10 @@ import { i18nService } from '../services/i18n';
 import CoworkSessionList from './cowork/CoworkSessionList';
 import CoworkSearchModal from './cowork/CoworkSearchModal';
 import SessionViewOptionsMenu from './cowork/SessionViewOptionsMenu';
-import { clearCurrentSession, setNewTaskMetabotId, setNewTaskOrigin } from '../store/slices/coworkSlice';
+import {
+  activeRecordTab, browseTaskRecords, clearCurrentSession, restoreOnlineTab, sessionRecordTab,
+  setNewTaskMetabotId, setNewTaskOrigin, type TaskRecordTab,
+} from '../store/slices/coworkSlice';
 import {
   ArchiveBoxIcon,
   MagnifyingGlassIcon,
@@ -92,8 +95,6 @@ import { useStableCallback } from '../utils/useStableCallback';
  *  The third baseline scope (`group`, the group-task chat channels) is retired:
  *  its sign is gone from the tab row, and the management view stays reachable
  *  from the 多人任务 menu row. */
-type TaskRecordTab = 'local' | 'a2a';
-
 const TASK_RECORD_TABS: Array<{ id: TaskRecordTab; labelKey: string; emptyKey: string }> = [
   { id: 'local', labelKey: 'coworkTabLocal', emptyKey: 'coworkEmptyLocal' },
   { id: 'a2a', labelKey: 'coworkTabA2A', emptyKey: 'coworkEmptyA2A' },
@@ -165,7 +166,10 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
   const dispatch = useDispatch();
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [taskRecordTab, setTaskRecordTab] = useState<TaskRecordTab>(loadTaskRecordTab);
+  const taskRecordTab = useSelector((state: RootState) => activeRecordTab(state.cowork));
+  useLayoutEffect(() => {
+    if (loadTaskRecordTab() === 'a2a') dispatch(restoreOnlineTab());
+  }, [dispatch]);
   const [isBatchArchiveMode, setIsBatchArchiveMode] = useState(false);
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [sessionViewMode, setSessionViewMode] = useState<SessionViewMode>(() =>
@@ -220,14 +224,13 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
     }
   };
   const activeTaskRecordTab = TASK_RECORD_TABS.find((tab) => tab.id === taskRecordTab) ?? TASK_RECORD_TABS[0];
-  const handleSetTaskRecordTab = (tab: TaskRecordTab) => {
-    setTaskRecordTab(tab);
+  useEffect(() => {
     try {
-      window.localStorage.setItem(TASK_RECORD_TAB_STORAGE_KEY, tab);
+      window.localStorage.setItem(TASK_RECORD_TAB_STORAGE_KEY, taskRecordTab);
     } catch {
       // localStorage unavailable; the tab still switches for this session.
     }
-  };
+  }, [taskRecordTab]);
 
   // Sessions grouped by category: local (human↔MetaBot chats, INCLUDING the
   // Studio browser co-work sessions per the owner ruling 2026-11-12 — they
@@ -316,13 +319,15 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
     setIsSearchOpen(false);
   }, [isCollapsed]);
 
-  const handleSelectSession = async (sessionId: string) => {
-    // Every session on this face — Studio browser sessions included (owner
-    // ruling 2026-11-12) — opens in the BotWorks chat view. A browser session
-    // renders there with the professional presentation (full thinking
-    // transcript); its turns still run with the Studio assistant prompt
-    // (session-owned execution, see assistantModeSessionGate).
+  const handleSetTaskRecordTab = (tab: TaskRecordTab) => {
     onShowCowork();
+    if (tab !== taskRecordTab) void coworkService.switchRecordTab(tab, sessionGroups[tab]);
+  };
+
+  const handleSelectSession = async (sessionId: string) => {
+    onShowCowork();
+    const target = homeSessions.find(row => row.id === sessionId);
+    if (target && currentSessionId !== sessionId) dispatch(browseTaskRecords(sessionRecordTab(target)));
     await coworkService.loadSession(sessionId);
   };
 

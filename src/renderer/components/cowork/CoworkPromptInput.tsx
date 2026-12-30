@@ -23,7 +23,7 @@ import { captureClipboardEdit, restoreClipboardMenuFocus } from '../ui/pendingCl
 import { configService } from '../../services/config';
 import { skillService } from '../../services/skill';
 import { RootState } from '../../store';
-import { setDraftPrompt, setSessionDraft } from '../../store/slices/coworkSlice';
+import { setNewTaskDraft, setSessionDraft } from '../../store/slices/coworkSlice';
 import { setSkills, toggleActiveSkill } from '../../store/slices/skillSlice';
 import { Skill } from '../../types/skill';
 import type {
@@ -437,12 +437,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const isMac = (window as { electron?: { platform?: string } }).electron?.platform === 'darwin';
     const dispatch = useDispatch();
     const draftPrompt = useSelector((state: RootState) => state.cowork.draftPrompt);
+    const draftAttachments = useSelector((state: RootState) => state.cowork.draftAttachments);
     const sessionDrafts = useSelector((state: RootState) => state.cowork.sessionDrafts);
     // Scoped composers (session steer input, Bot Browser panel) restore their
     // draft from the per-scope store entry, so switching sessions keeps each
     // session's typed text; the unscoped New Task composer owns the global draft.
     const initialDraftRef = useRef(scopeKey ? (sessionDrafts[scopeKey]?.value ?? '') : draftPrompt);
-    const initialAttachmentsRef = useRef(scopeKey ? (sessionDrafts[scopeKey]?.attachments ?? []) : []);
+    const initialAttachmentsRef = useRef(scopeKey ? (sessionDrafts[scopeKey]?.attachments ?? []) : draftAttachments);
     // Quoted transcript excerpts ride along with the draft (same lifetime, same
     // store entry) but stay a list of their own: they are conversation text,
     // not host paths.
@@ -499,7 +500,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           quotedSelections: nextQuotedSelections,
         }));
       } else {
-        dispatch(setDraftPrompt(nextValue));
+        dispatch(setNewTaskDraft({ value: nextValue, attachments: nextAttachments }));
       }
     }, [dispatch]);
     const draftFieldRef = useRef<VersionedComposerField<string> | null>(null);
@@ -722,11 +723,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         quotedSelectionFieldRef.current?.set(stored?.quotedSelections ?? []);
       } else {
         draftFieldRef.current?.set(draftPrompt);
-        attachmentFieldRef.current?.set([]);
+        attachmentFieldRef.current?.set(draftAttachments);
         quotedSelectionFieldRef.current?.set([]);
       }
     }
-  }, [scopeKey, sessionDrafts, draftPrompt]);
+  }, [scopeKey, sessionDrafts, draftPrompt, draftAttachments]);
 
   useEffect(() => {
     const handleFocusInput = (event: Event) => {

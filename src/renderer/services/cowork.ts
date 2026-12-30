@@ -1,6 +1,10 @@
 import { store } from '../store';
 import {
   setSessions,
+  beginSessionOpen,
+  browseTaskRecords,
+  sessionRecordTab,
+  type TaskRecordTab,
   setCurrentSession,
   addSession,
   registerBackgroundSession,
@@ -38,6 +42,7 @@ import {
 } from '../store/slices/browserCoworkSlice';
 import type {
   CoworkSession,
+  CoworkSessionSummary,
   CoworkSessionStatus,
   CoworkConfigUpdate,
   CoworkApiConfig,
@@ -294,7 +299,7 @@ class CoworkService {
         } else if (currentSessionId === sessionId) {
           try {
             const refreshed = await window.electron?.cowork?.getSession(sessionId);
-            if (refreshed?.success && refreshed.session) {
+            if (refreshed?.success && refreshed.session && store.getState().cowork.currentSessionId === sessionId) {
               store.dispatch(setCurrentSession(refreshed.session));
             }
           } catch { /* ignore */ }
@@ -443,7 +448,7 @@ class CoworkService {
       if (store.getState().cowork.currentSessionId === sessionId) {
         try {
           const refreshed = await window.electron?.cowork?.getSession(sessionId);
-          if (refreshed?.success && refreshed.session) {
+          if (refreshed?.success && refreshed.session && store.getState().cowork.currentSessionId === sessionId) {
             store.dispatch(setCurrentSession(refreshed.session));
           }
         } catch { /* ignore */ }
@@ -844,22 +849,26 @@ class CoworkService {
     }
   }
 
-  async startSession(options: CoworkStartOptions): Promise<CoworkSession | null> {
+  async startSession(options: CoworkStartOptions, optimisticId?: string): Promise<CoworkSession | null> {
     const cowork = window.electron?.cowork;
     if (!cowork) {
       console.error('Cowork API not available');
       return null;
     }
 
-    store.dispatch(setStreaming(true));
+    const stillOpen = () => !optimisticId || store.getState().cowork.currentSessionId === optimisticId;
+    if (stillOpen()) store.dispatch(setStreaming(true));
 
     const result = await cowork.startSession(options);
     if (result.success && result.session) {
-      store.dispatch(addSession(result.session));
+      if (stillOpen()) store.dispatch(addSession(result.session));
+      else void this.refreshSessionSummaryOrReload(result.session.id).catch(error => {
+        console.warn('[cowork] background session refresh failed:', error);
+      });
       return result.session;
     }
 
-    store.dispatch(setStreaming(false));
+    if (stillOpen()) store.dispatch(setStreaming(false));
     console.error('Failed to start session:', result.error);
     return null;
   }
@@ -991,7 +1000,7 @@ class CoworkService {
 
     const result = await cowork.stopSession(sessionId);
     if (result.success) {
-      store.dispatch(setStreaming(false));
+      // updateSessionStatus only changes streaming for the selected conversation.
       store.dispatch(updateSessionStatus({ sessionId, status: 'idle' }));
       return true;
     }
@@ -1188,7 +1197,7 @@ class CoworkService {
     const result = await cowork.endA2APrivateChat(sessionId);
     if (result.success) {
       store.dispatch(updateSessionStatus({ sessionId, status: 'completed' }));
-      await this.loadSession(sessionId);
+      await this.loadSession(sessionId, { onlyIfCurrent: true });
       return {
         success: true,
         noticeSent: result.noticeSent,
@@ -1222,7 +1231,7 @@ class CoworkService {
     if (store.getState().cowork.currentSessionId === sessionId) {
       try {
         const refreshed = await window.electron?.cowork?.getSession(sessionId);
-        if (refreshed?.success && refreshed.session) {
+        if (refreshed?.success && refreshed.session && store.getState().cowork.currentSessionId === sessionId) {
           store.dispatch(setCurrentSession(refreshed.session));
         }
       } catch { /* ignore */ }
@@ -1518,7 +1527,11 @@ class CoworkService {
     }
   }
 
-  async loadSession(sessionId: string, options: { onlyIfCurrent?: boolean } = {}): Promise<CoworkSession | null> {
+  async loadSession(sessionId: string, options: {
+    onlyIfCurrent?: boolean;
+    /** Return false to handle a link on its own surface before selecting a chat. */
+    beforeSelect?: (session: CoworkSession) => boolean;
+  } = {}): Promise<CoworkSession | null> {
     const cowork = window.electron?.cowork;
     if (!cowork) return null;
 
@@ -1528,11 +1541,16 @@ class CoworkService {
       return null;
     }
 
+    // A refresh should not cancel a pending explicit selection.
+    if (!options.onlyIfCurrent) store.dispatch(beginSessionOpen());
+    const revision = store.getState().cowork.navigationRevision;
     const result = await cowork.getSession(sessionId);
     if (result.success && result.session) {
+      if (!options.onlyIfCurrent && store.getState().cowork.navigationRevision !== revision) return null;
       if (options.onlyIfCurrent && store.getState().cowork.currentSessionId !== sessionId) {
         return result.session;
       }
+      if (options.beforeSelect && !options.beforeSelect(result.session)) return null;
       store.dispatch(setCurrentSession(result.session));
       store.dispatch(setStreaming(result.session.status === 'running'));
       this.noteSessionSnapshotSeq(result.session);
@@ -1541,6 +1559,22 @@ class CoworkService {
 
     console.error('Failed to load session:', result.error);
     return null;
+  }
+
+  async switchRecordTab(tab: TaskRecordTab, visible: CoworkSessionSummary[]): Promise<void> {
+    store.dispatch(browseTaskRecords(tab));
+    const state = store.getState().cowork;
+    const id = state.lastSessionByTab[tab];
+    if (!id || state.unreadSessionIds.includes(id) || !visible.some(row => row.id === id && !row.archivedAt)) return;
+    // Recheck after IPC. Do not mark a newly unread row as read or reopen an archived one.
+    await this.loadSession(id, {
+      beforeSelect: session => {
+        const current = store.getState().cowork;
+        return current.browsingTab === tab && sessionRecordTab(session) === tab
+          && !current.unreadSessionIds.includes(id)
+          && current.sessions.some(row => row.id === id && !row.archivedAt);
+      },
+    }).catch(() => null);
   }
 
   async loadEarlierMessages(sessionId: string): Promise<number> {
