@@ -25,10 +25,10 @@ import type {
   SessionSortMode,
   SessionViewMode,
 } from '../utils/sessionViewGrouping';
-import { shouldFoldIntoAutonomousTasks, splitSessionsWithFollowUp } from '../utils/sessionAutoGrouping';
-import type { SessionSidebarSection } from '../utils/sessionAutoGrouping';
 import { loadSessionViewMode, saveSessionViewMode } from '../utils/sessionGroupStorage';
 import { useStableCallback } from '../utils/useStableCallback';
+import { keepInBotWorks } from './activityCenter/model';
+import { isBotWorksConversation } from './sidebar/taskRoutes';
 
 /**
  * BOTWORKS THREE-COLUMN FINAL RULING 2026-11-09 (supersedes the single-column
@@ -131,8 +131,7 @@ const loadSessionSortMode = (): SessionSortMode => {
 
 interface HomeSidebarProps {
   onShowCowork: () => void;
-  /** Still needed: the footer's background-tasks badge opens the group-task
-   * management view (the rail's 多人任务 entry opens the same view). */
+  /** Used by the legacy background-task badge. */
   onShowGroupTasks: () => void;
   mode: BotBrowserSurfaceMode;
   /** Return to the Home surface from the switcher menu. */
@@ -161,7 +160,6 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
   const sessions = useSelector((state: RootState) => state.cowork.sessions);
   const currentSessionId = useSelector((state: RootState) => state.cowork.currentSessionId);
   const unreadSessionIds = useSelector((state: RootState) => state.cowork.unreadSessionIds);
-  const longTermBoard = useSelector((state: RootState) => state.longTermTask.board);
   const dispatch = useDispatch();
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -178,14 +176,11 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
   const [isViewMenuOpen, setIsViewMenuOpen] = useState(false);
   const viewMenuButtonRef = useRef<HTMLButtonElement>(null);
 
-  // BotWorks history lists EVERY cowork session, including the Studio
-  // (Bot Internet) browser co-work sessions — owner ruling 2026-11-12,
-  // restoring the pre-2026-11-08 listing. They appear in the local bucket
-  // with a Studio badge (CoworkSessionItem; copy renamed 浏览器→Studio the
-  // same day) and open in the BotWorks chat view in the professional
-  // presentation (thinking transcript), NOT by routing back to the Studio
-  // surface.
-  const homeSessions = sessions;
+  // Keep the search, selection, counts and bulk actions on the same set.
+  const unifiedTasks = Boolean(window.electron?.activityCenter);
+  const homeSessions = useMemo(() => unifiedTasks
+    ? sessions.filter(isBotWorksConversation)
+    : sessions.filter(keepInBotWorks), [sessions, unifiedTasks]);
 
   const handleSetSessionViewMode = (next: SessionViewMode) => {
     setSessionViewMode(next);
@@ -229,39 +224,20 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
     }
   };
 
-  // Sessions grouped by category: local (human↔MetaBot chats, INCLUDING the
-  // Studio browser co-work sessions per the owner ruling 2026-11-12 — they
-  // carry a Studio badge and open in the professional BotWorks transcript) and
-  // a2a (MetaBot↔MetaBot). IM rows belong to the LOCAL list even when an older
-  // row is still stored as 'a2a' — the mapping channel is the display source
-  // of truth, so this is a render-time reclassification.
-  //
-  // There is deliberately NO `group` bucket any more (owner ruling 15:46: the
-  // 群任务 sign is retired). Nothing was deleted: group_task sessions stay in
-  // `homeSessions`/the store and the 多人任务 management view lists the tasks;
-  // this list just stops deriving a Home bucket that no sign could ever select.
+  // IM-backed A2A rows remain local. Group tasks keep their own management view.
   const sessionGroups = useMemo(() => {
     const isImSession = (session: CoworkSessionSummary) => Boolean(session.imChannel);
     const isLocal = (session: CoworkSessionSummary) =>
-      session.sessionType !== 'group_task'
+      (unifiedTasks || session.sessionType !== 'group_task')
       && (session.sessionType !== 'a2a' || isImSession(session));
     return {
       local: homeSessions.filter(isLocal),
       a2a: homeSessions.filter((session) => session.sessionType === 'a2a' && !isImSession(session)),
     };
-  }, [homeSessions]);
+  }, [homeSessions, unifiedTasks]);
 
-  // Sessions currently owed an owner verdict (waiting_owner sub-projects' bound
-  // sessions, board-derived): they land in the Follow-Up section.
-  const decisionSessionIds = useMemo(
-    () => new Set((longTermBoard?.cards ?? []).flatMap((card) => card.decisionSessionIds ?? [])),
-    [longTermBoard],
-  );
-  const { humanSessions: localHumanSessions, followUpSessions: localFollowUpSessions, autoSessions: localAutoSessions } = useMemo(
-    () => splitSessionsWithFollowUp(sessionGroups.local, decisionSessionIds),
-    [sessionGroups.local, decisionSessionIds],
-  );
-  const localListSessions = taskRecordTab === 'local' ? localHumanSessions : sessionGroups[taskRecordTab];
+  const localHumanSessions = sessionGroups.local;
+  const localListSessions = sessionGroups[taskRecordTab];
   const tabbedSessions = sessionGroups[taskRecordTab];
 
   const tabStats = useMemo(() => {
@@ -269,12 +245,12 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
     const unreadOf = (list: CoworkSessionSummary[]) => list.filter((session) => unreadSet.has(session.id)).length;
     return {
       local: {
-        count: localHumanSessions.length + localFollowUpSessions.length,
-        unread: unreadOf(localHumanSessions) + unreadOf(localFollowUpSessions),
+        count: localHumanSessions.length,
+        unread: unreadOf(localHumanSessions),
       },
       a2a: { count: sessionGroups.a2a.length, unread: unreadOf(sessionGroups.a2a) },
     };
-  }, [sessionGroups, localHumanSessions, localFollowUpSessions, unreadSessionIds]);
+  }, [sessionGroups, localHumanSessions, unreadSessionIds]);
 
   // The view mode of the face currently on screen, and its setter. Both faces
   // render the same grouped component; only the remembered choice differs.
@@ -366,34 +342,6 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
     await coworkService.setSessionPinned(sessionId, pinned);
   };
 
-  /**
-   * Move a session to the Autonomous Tasks fold, the Follow-Up section, or the
-   * normal list — the single write path behind the row menu's "Move to…".
-   * See the long comment this was carried from in Sidebar.tsx: the fold
-   * override outranks both the auto-origin policy and a live decision owed, so
-   * a move back to the normal list writes an explicit 'out' whenever any lane
-   * would pull the row out again.
-   */
-  const handleMoveSessionToSection = async (sessionId: string, target: SessionSidebarSection) => {
-    const session = sessions.find((item) => item.id === sessionId);
-    if (!session) return;
-    if (target === 'autonomous') {
-      await coworkService.setSessionFollowUp(sessionId, false);
-      await coworkService.setSessionFoldOverride(sessionId, 'in');
-    } else if (target === 'follow-up') {
-      await coworkService.setSessionFoldOverride(sessionId, null);
-      await coworkService.setSessionFollowUp(sessionId, true);
-    } else {
-      await coworkService.setSessionFollowUp(sessionId, false);
-      const needsExplicitOut =
-        shouldFoldIntoAutonomousTasks(session) || decisionSessionIds.has(sessionId);
-      await coworkService.setSessionFoldOverride(
-        sessionId,
-        needsExplicitOut ? 'out' : null,
-      );
-    }
-  };
-
   const handleRenameSession = async (sessionId: string, title: string) => {
     await coworkService.renameSession(sessionId, title);
   };
@@ -401,7 +349,6 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
   const listOnSelectSession = useStableCallback(handleSelectSession);
   const listOnDeleteSession = useStableCallback(handleDeleteSession);
   const listOnTogglePin = useStableCallback(handleTogglePin);
-  const listOnMoveSessionToSection = useStableCallback(handleMoveSessionToSection);
   const listOnRenameSession = useStableCallback(handleRenameSession);
   const listOnToggleSessionSelected = useStableCallback(handleToggleBatchSelected);
 
@@ -617,7 +564,6 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
             onSelectSession={listOnSelectSession}
             onDeleteSession={listOnDeleteSession}
             onTogglePin={listOnTogglePin}
-            onMoveSessionToSection={taskRecordTab === 'local' ? listOnMoveSessionToSection : undefined}
             onRenameSession={listOnRenameSession}
             emptyText={i18nService.t(activeTaskRecordTab.emptyKey)}
             selectionMode={isBatchArchiveMode}
@@ -633,13 +579,6 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
              * face has none — its by-Bot groups are the bot reading. */
             botSelector={taskRecordTab === 'a2a'}
             language={language}
-            /** Local chats: machine-started runs fold into one collapsed
-             * "Autonomous Tasks" folder below the Follow-Up section. */
-            autoSessions={taskRecordTab === 'local' ? localAutoSessions : undefined}
-            /** Local chats: sessions awaiting a human decision or reply
-             * render in the Follow-Up section above the fold. */
-            followUpSessions={taskRecordTab === 'local' ? localFollowUpSessions : undefined}
-            decisionSessionIds={taskRecordTab === 'local' ? decisionSessionIds : undefined}
             /** The trailing + on a bot group header starts a new task with
              * that bot. Same action and same handler on BOTH faces. */
             onQuickCreateTask={handleQuickCreateTask}
@@ -657,7 +596,6 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
         onSelectSession={handleSelectSession}
         onDeleteSession={handleDeleteSession}
         onTogglePin={handleTogglePin}
-        onMoveSessionToSection={handleMoveSessionToSection}
         onRenameSession={handleRenameSession}
       />
 
@@ -668,7 +606,7 @@ const HomeSidebar: React.FC<HomeSidebarProps> = ({
           both faces. The badges keep their seat, right-aligned. */}
       <div className="px-3 pb-3 pt-1">
         <div className="flex items-center justify-end gap-2">
-          <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />
+          {!unifiedTasks && <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />}
           <SleepGuardBadge />
         </div>
       </div>
