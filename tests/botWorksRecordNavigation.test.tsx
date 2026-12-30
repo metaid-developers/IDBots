@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { store } from '../src/renderer/store';
 import {
-  prefillNewTask, restoreOnlineTab,
+  a2aDraftKey, editA2ADraft, prefillNewTask, restoreOnlineTab, setA2ADraftStatus,
   activeRecordTab, addMessage, browseTaskRecords, clearCurrentSession, deleteSession,
   setCurrentSession, setNewTaskDraft, setNewTaskOrigin, setSessionDraft, setSessions,
 } from '../src/renderer/store/slices/coworkSlice';
@@ -102,6 +102,30 @@ test('local prefill cannot mix a handoff with text or attachments from an earlie
   store.dispatch(prefillNewTask('different task'));
   assert.equal(state().draftPrompt, 'different task');
   assert.deepEqual(state().draftAttachments, []);
+});
+
+test('A2A owner and guidance drafts survive detaching and settle against their original session', async t => {
+  fixture(t);
+  await coworkService.loadSession(online.id);
+  const owner = a2aDraftKey(online.id, 'owner');
+  const guidance = a2aDraftKey(online.id, 'guidance');
+  store.dispatch(editA2ADraft({ key: owner, text: 'message' }));
+  store.dispatch(editA2ADraft({ key: guidance, text: 'private instruction' }));
+  await coworkService.switchRecordTab('local', [local]);
+  await coworkService.switchRecordTab('a2a', [online]);
+  assert.equal(state().a2aDrafts[owner].text, 'message');
+  assert.equal(state().a2aDrafts[guidance].text, 'private instruction');
+  assert.equal(state().a2aDrafts[a2aDraftKey('other', 'owner')], undefined);
+  store.dispatch(setA2ADraftStatus({ key: owner, status: 'sending' }));
+  store.dispatch(setA2ADraftStatus({ key: guidance, status: 'sending' }));
+  await coworkService.switchRecordTab('local', [local]);
+  store.dispatch(setA2ADraftStatus({ key: guidance, status: 'failed' }));
+  store.dispatch(setA2ADraftStatus({ key: owner, status: 'sent' }));
+  assert.equal(state().a2aDrafts[owner], undefined);
+  assert.deepEqual(state().a2aDrafts[guidance], { text: 'private instruction', sending: false });
+  assert.equal(state().currentSessionId, local.id);
+  store.dispatch(deleteSession(online.id));
+  assert.equal(state().a2aDrafts[guidance], undefined);
 });
 
 test('switching to an unselected tab removes the recipient, composer and preview without touching Studio', async t => {

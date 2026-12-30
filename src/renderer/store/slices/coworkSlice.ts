@@ -32,6 +32,8 @@ export interface CoworkSessionDraft {
 }
 
 export type TaskRecordTab = 'local' | 'a2a';
+export type A2ADraftKind = 'owner' | 'guidance';
+export const a2aDraftKey = (sessionId: string, kind: A2ADraftKind) => `a2a:${kind}:${sessionId}`;
 
 export function sessionRecordTab(session: Pick<CoworkSessionSummary, 'sessionType' | 'imChannel'>): TaskRecordTab {
   return session.sessionType === 'a2a' && !session.imChannel ? 'a2a' : 'local';
@@ -67,6 +69,8 @@ interface CoworkState {
    * the user typed in every session's input instead of wiping it.
    */
   sessionDrafts: Record<string, CoworkSessionDraft>;
+  /** Owner messages and private instructions must never share an input. */
+  a2aDrafts: Record<string, { text: string; sending: boolean }>;
   unreadSessionIds: string[];
   /**
    * Session currently open in the Bot Browser co-work panel (mirror of
@@ -115,6 +119,7 @@ const initialState: CoworkState = {
   draftPrompt: '',
   draftAttachments: [],
   sessionDrafts: {},
+  a2aDrafts: {},
   unreadSessionIds: [],
   browserOpenSessionId: null,
   isCoworkActive: false,
@@ -321,6 +326,21 @@ const coworkSlice = createSlice({
       if (!state.draftPrompt && !state.draftAttachments.length) state.draftPrompt = action.payload;
     },
 
+    editA2ADraft(state, action: PayloadAction<{ key: string; text: string }>) {
+      const { key, text } = action.payload;
+      if (state.a2aDrafts[key]?.sending) return;
+      if (text) state.a2aDrafts[key] = { text, sending: false };
+      else delete state.a2aDrafts[key];
+    },
+
+    setA2ADraftStatus(state, action: PayloadAction<{ key: string; status: 'sending' | 'sent' | 'failed' }>) {
+      const { key, status } = action.payload;
+      const draft = state.a2aDrafts[key];
+      if (!draft) return;
+      if (status === 'sent') delete state.a2aDrafts[key];
+      else draft.sending = status === 'sending';
+    },
+
     setNewTaskDraft(state, action: PayloadAction<CoworkSessionDraft>) {
       state.draftPrompt = action.payload.value;
       state.draftAttachments = action.payload.attachments;
@@ -445,6 +465,8 @@ const coworkSlice = createSlice({
       }
       // A deleted session can never be reopened, so its composer draft is gone too.
       delete state.sessionDrafts[sessionId];
+      delete state.a2aDrafts[a2aDraftKey(sessionId, 'owner')];
+      delete state.a2aDrafts[a2aDraftKey(sessionId, 'guidance')];
 
       for (const tab of ['local', 'a2a'] as const) {
         if (state.lastSessionByTab[tab] === sessionId) delete state.lastSessionByTab[tab];
@@ -767,6 +789,8 @@ export const {
   setCurrentSessionId,
   setCurrentSession,
   prefillNewTask,
+  editA2ADraft,
+  setA2ADraftStatus,
   setNewTaskDraft,
   setSessionDraft,
   setNewTaskMetabotId,
