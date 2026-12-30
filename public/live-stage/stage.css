@@ -71,6 +71,8 @@ body[data-motion="reduced"] .core-voice{display:none}
 .core-elapsed{margin-left:.6em;font-weight:500;letter-spacing:0;text-transform:none;color:#8e9baf}
 .core-participants[hidden]{display:none}
 .core-copy h1{text-wrap:balance}
+/* Keep the status phrase together when it fits on a line after a Bot name. */
+body[data-family="waiting"] .core-copy h1{word-break:keep-all;overflow-wrap:anywhere}
 .core-copy p{text-wrap:pretty}
 .core-copy h1[data-length="medium"]{font-size:clamp(30px,3.4vw,48px)}
 .core-copy h1[data-length="long"]{font-size:clamp(22px,2.4vw,36px)}

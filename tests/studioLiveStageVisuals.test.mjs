@@ -426,3 +426,37 @@ test('companion rail avatars only accept the validated avatar schemes', () => {
   assert.match(css, /\.rail-avatar\{width:28px;height:28px/);
   assert.match(css, /\.rail-item\[data-hero="peer"\] \.rail-avatar\{width:40px;height:40px/);
 });
+
+test('one waiting owner review is visible without a false active or parked status', () => {
+  const source = read('stage.js');
+  const make = () => ({dataset:{},style:{},children:[],append(...items){this.children.push(...items);},
+    replaceChildren(){this.children=[];},addEventListener(){}});
+  const hud=make();
+  const state={taskHud:{hasSessionReview:true,queuedDecisions:1,
+    tasks:[{id:'s',title:'Paper class',state:'waiting_owner',isCurrent:false,accepted:0,total:1}]}};
+  const context={document:{createElement:make},state,tr:(zh)=>zh,$:()=>hud,hudOthersExpanded:false};
+  vm.runInNewContext(source.slice(source.indexOf('function buildTaskHudRow('),source.indexOf('const ORB_START_TIMEOUT_MS')),context);
+  context.updateTaskHud();
+  const rendered=JSON.stringify(hud);
+  assert.match(rendered,/Paper class/);
+  assert.match(rendered,/待你拍板/);
+  assert.doesNotMatch(rendered,/task-hud-more-toggle|task-hud-current-pill|挂起任务/);
+  assert.match(rendered,/"width":"0%"/);
+  state.taskHud.queuedDecisions=0;
+  context.updateTaskHud();
+  assert.match(JSON.stringify(hud),/task-hud-more-toggle/);
+});
+
+test('expanded waiting tasks never show an Active badge', () => {
+  const source = read('stage.js');
+  const taskRow = source.slice(source.indexOf('function buildTaskHudRow('), source.indexOf('function updateTaskHud('));
+  const context = {
+    document: { createElement: () => ({ dataset: {}, style: {}, children: [], append(...items) { this.children.push(...items); } }) },
+    tr: (_zh, en) => en,
+  };
+  vm.runInNewContext(taskRow, context);
+  const row = state => JSON.stringify(context.buildTaskHudRow({ state, title: 'Order' }, true));
+  assert.match(row('in_progress'), /task-hud-current-pill/);
+  assert.doesNotMatch(row('waiting_owner'), /task-hud-current-pill/);
+  assert.doesNotMatch(row('waiting_external'), /task-hud-current-pill/);
+});

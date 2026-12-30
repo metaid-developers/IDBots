@@ -106,7 +106,7 @@ test('Phase 4 UI copy & board organization: rail renamed to "任务" / "Tasks", 
   assert.deepEqual(archivedDone.map((c) => c.id), ['done-60h']);
 });
 
-test('Phase 4 Live Stage bottom-right HUD: expands ALL machine-wide active in_progress tasks across sessions, badges [长期], and folds paused/defining tasks', async () => {
+test('Phase 4 Live Stage bottom-right HUD: expands ALL machine-wide active in_progress tasks across sessions, badges [长期], hides paused tasks and folds external waits', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-task-p4-'));
   const sqliteStore = await SqliteStore.create(dir);
   try {
@@ -141,7 +141,7 @@ test('Phase 4 Live Stage bottom-right HUD: expands ALL machine-wide active in_pr
       'twin',
     );
 
-    // Task 3: paused task from another session -> should be folded (`isCurrent: false`)
+    // A paused task stays on the management board, not in the live queue.
     const pausedTask = store.createUnifiedTask(
       {
         title: '移动端四周上线',
@@ -153,9 +153,13 @@ test('Phase 4 Live Stage bottom-right HUD: expands ALL machine-wide active in_pr
 
     const board = store.listBoard();
     // Even if the user opens a brand-new 3rd Studio session ('brand-new-sess') with zero sessionOwnedTaskIds,
-    // the HUD STILL stays visible and hangs both active `in_progress` machine tasks at top while folding the paused one!
+    // the HUD shows active work and can fold unrelated external waits.
+    const paused = board.cards.find(card => card.id === pausedTask.value.id);
+    assert.equal(paused?.stage, 'paused');
+    const waiting = { ...paused, id: 'separate-wait', stage: 'active', managedState: 'waiting_external',
+      currentSubtaskStatus: 'waiting_external', currentWaitNote: 'Awaiting stock' };
     const hud = buildStudioLiveTaskHud({
-      cards: board.cards,
+      cards: [...board.cards, waiting],
       sessionOwnedTaskIds: new Set(),
       studioBusy: false,
       rawQueuedDecisions: 0,
@@ -164,8 +168,9 @@ test('Phase 4 Live Stage bottom-right HUD: expands ALL machine-wide active in_pr
     const expanded = hud.tasks.filter((t) => t.isCurrent);
     const folded = hud.tasks.filter((t) => !t.isCurrent);
     assert.equal(expanded.length, 2, 'both active in_progress tasks mount expanded on the HUD');
-    assert.equal(folded.length, 1, 'paused task folds under inactive/parked toggle');
-    assert.equal(folded[0].id, pausedTask.value.id);
+    assert.equal(hud.tasks.some(row => row.id === paused.id), false, 'paused work must not reappear in the live queue');
+    assert.deepEqual(folded.map(row => row.id), [waiting.id]);
+    assert.match(folded[0].currentSubtask, /Awaiting stock/);
 
     const amaHudRow = expanded.find((t) => t.id === activeOldSess.value.id);
     assert.ok(amaHudRow);
