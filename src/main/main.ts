@@ -643,6 +643,7 @@ import {
 } from './services/cognitiveChatCompletion';
 import { metabotBrainOptions, normalizeMetabotLlmId, resolveSystemBrainOptions } from './services/llmFallback';
 import { startDreamService, stopDreamService, getDreamService } from './services/dreamService';
+import { TwinActivityReview } from './services/twinActivityReview';
 import { startMemoryHygieneService, stopMemoryHygieneService, getMemoryHygieneService } from './services/memoryHygieneService';
 import { setMemoryJudgeBrainResolver, setCerebellumMemoryWriteGate } from './libs/coworkMemoryJudge';
 import { setTeamCultureDistillationDeps } from './services/teamCultureDistillation';
@@ -3354,6 +3355,12 @@ let store: SqliteStore | null = null;
 let coworkStore: CoworkStore | null = null;
 let dreamStore: DreamStore | null = null;
 let dailyReportStore: DailyReportStore | null = null;
+let twinActivityReview: TwinActivityReview | null = null;
+
+function stopTwinActivityReview() {
+  twinActivityReview?.stop();
+  twinActivityReview = null;
+}
 let notificationService: NotificationService | null = null;
 let dailyReportServiceHandle: import('./services/dailyReportService').DailyReportServiceHandle | null = null;
 let messageFeedbackStore: MessageFeedbackStore | null = null;
@@ -7135,10 +7142,34 @@ const startStartupNightlyServices = (): void => {
       `[DreamService] MetaID impression layer unavailable; continuing without dream impression updates: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  // Only the desktop centers own this inbox. Never open a conversation,
+  // dispatch a Worker, or give the reviewer tools or execution authority.
+  if (!isServerMode() && !twinActivityReview) {
+    const twin = () => isExperimentalAutomationAllowed(getStoreOrNull())
+      ? getMetabotStore().listMetabots().find(bot => bot.metabot_type === 'twin' && bot.enabled) ?? null
+      : null;
+    twinActivityReview = new TwinActivityReview({
+      db: getStore().getDatabase(), save: getStore().getSaveFunction(), twin,
+      zh: () => getPersistedAppLanguage() === 'zh',
+      perform: async (id, system, input, signal) => {
+        const active = twin();
+        if (!active || active.id !== id) throw new Error('Twin unavailable');
+        const brain = metabotBrainOptions(active);
+        return performChatCompletionForOrchestrator(system,input,brain.llmId,{
+          // Always-thinking models use up to 4,000 tokens even for a short
+          // classification. Keep independent headroom for the JSON itself.
+          ...brain, signal, maxTokens: 6_144, thinking: 'disabled', webSearch: false,
+          throwOnEmptyContent: true, attemptTimeoutMs: 90_000, attemptTimeoutKind: 'total',
+        });
+      },
+    });
+    twinActivityReview.start();
+  }
   startDreamService({
     coworkStore: getCoworkStore(),
     metabotStore: getMetabotStore(),
     dreamStore: getDreamStore(),
+    practiceReviews: (bot, endMs) => twinActivityReview?.notesForDream(bot,endMs) ?? [],
     metaidExperienceStore: dreamExperienceStore,
     metaidImpressionStore: dreamImpressionStore,
     metaidKnowledgeStore: dreamKnowledgeStore,
@@ -7207,6 +7238,7 @@ const startStartupNightlyServices = (): void => {
       broadcastToRenderers(channel as string, data);
     },
     onDreamTerminal: (event) => {
+      if (event.status === 'completed') void twinActivityReview?.wake();
       try {
         getProactiveWorldPerceptionService().observeDreamTerminal({ ...event, desktopCenter: !isServerMode() });
       } catch (err) {
@@ -7491,6 +7523,7 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
   await stopCognitiveOrchestrator({ waitForTick: true });
   await stopPrivateChatDaemon({ waitForTick: true });
   stopDreamService();
+  stopTwinActivityReview();
   stopDailyReportService();
   dailyReportServiceHandle = null;
   stopMemoryHygieneService();
@@ -16564,6 +16597,9 @@ const getScheduler = () => {
             desktopCenter,
             finalAssistantText: desktopCenter ? readScheduledReply(getStore().getDatabase(),run) : undefined,
           });
+          if (freshTask.origin === 'agent' && ['surf','dream-practice'].includes(freshTask.originContext ?? '')) {
+            void twinActivityReview?.wake();
+          }
         } catch (schedPerceptionErr) {
           console.warn('[Scheduler] world-perception observe failed:', schedPerceptionErr);
         }
@@ -27515,7 +27551,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         }
       },
       stopCognitiveOrchestrator,
-      stopDreamService,
+      stopDreamService: () => { stopTwinActivityReview(); stopDreamService(); },
       stopMemoryHygieneService,
       stopProviderDiscovery: () => {
         if (providerDiscoveryService) {

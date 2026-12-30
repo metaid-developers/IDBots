@@ -373,6 +373,7 @@ export type DreamPerformChat = (
 
 export interface DreamServiceDeps {
   coworkStore: CoworkStore;
+  practiceReviews?: (bot: number, endMs: number) => Array<{ title: string; note: string }>;
   metabotStore: DreamMetabotStoreLike;
   dreamStore: DreamStore;
   performChat?: DreamPerformChat;
@@ -1136,6 +1137,11 @@ export class DreamService {
     // the practice_proposals output contract — default installs stop paying
     // the output tokens for proposals that would be discarded at write time.
     const practiceEnabled = this.isPracticePipelineEnabled(metabot.id);
+    let practiceReviews: Array<{ title: string; note: string }> = [];
+    if (practiceEnabled && this.deps.practiceReviews) {
+      try { practiceReviews = this.deps.practiceReviews(metabot.id,getDayBoundsMs(date).endMs); }
+      catch { console.warn('[DreamService] Twin review context unavailable.'); }
+    }
     // The weekly long-dream review rides every nightly dream as cross-day
     // context (P2b) — reference, not constraint.
     const weeklyReview = this.buildWeeklyReviewText(metabot.id);
@@ -1152,6 +1158,7 @@ export class DreamService {
         surfReport,
         weeklyReview,
         practiceOutcomes,
+        practiceReviews,
         predictionCalibration: dreamExtras?.predictionCalibration,
         rollbackNotice: dreamExtras?.rollbackNotice,
         falsifiedHypotheses: dreamExtras?.falsifiedHypotheses,
@@ -1185,6 +1192,7 @@ export class DreamService {
         surfReport,
         weeklyReview,
         practiceOutcomes,
+        practiceReviews,
         predictionCalibration: dreamExtras?.predictionCalibration,
         rollbackNotice: dreamExtras?.rollbackNotice,
         falsifiedHypotheses: dreamExtras?.falsifiedHypotheses,
@@ -1238,6 +1246,7 @@ export class DreamService {
       surfReport,
       weeklyReview,
       practiceOutcomes,
+      practiceReviews,
       predictionCalibration: dreamExtras?.predictionCalibration,
       rollbackNotice: dreamExtras?.rollbackNotice,
       falsifiedHypotheses: dreamExtras?.falsifiedHypotheses,
