@@ -20,6 +20,7 @@ import {
   describeToolUseStatus,
   drawAssistantStatusPhrase,
   findCurrentTurnProjection,
+  ownerTurnStart,
   formatWaitSuffix,
   isResumeSpliceContent,
   type AssistantStatusLanguage,
@@ -29,6 +30,14 @@ const DEFAULT_BOT_AVATAR = getDefaultMetabotAvatarUrl();
 
 /** 1s tick drives the waiting-phase elapsed suffix ("· 已 45 秒"). */
 const TICK_INTERVAL_MS = 1000;
+
+// Only visible text ends the initial wait. DSH can stream a hidden
+// reasoning block (including an empty placeholder) for the whole interval.
+function hasVisibleReply(message: CoworkMessage): boolean {
+  if (message.metadata?.isThinking) return false;
+  const content = typeof message.content === 'string' ? message.content : '';
+  return Boolean(splitThinkTaggedContent(content).text.trim());
+}
 
 /** Subagent events that mean a delegation is LIVE right now. */
 const LIVE_SUBAGENT_EVENTS = new Set(['task_started', 'task_progress', 'tool_progress']);
@@ -67,7 +76,10 @@ export const AssistantActivityIndicator: React.FC<{
   sessionId?: string | null;
   /** A live permission/question is waiting for a person, not model work. */
   waitingForOwner?: boolean;
-}> = ({ messages, avatar, fallbackText, inline = false, sessionId = null, waitingForOwner = false }) => {
+}> = ({ messages: transcript, avatar, fallbackText, inline = false, sessionId = null, waitingForOwner = false }) => {
+  // An unfinished tool, delegate, or reply in an older turn can never be
+  // evidence that a newly requested action is under way.
+  const messages = useMemo(() => transcript.slice(ownerTurnStart(transcript)), [transcript]);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -101,8 +113,14 @@ export const AssistantActivityIndicator: React.FC<{
       retryMessageId: null,
       sawRequesting: false,
     };
+    let streamStarted = false;
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
+      if (msg.type === 'assistant' && msg.metadata?.isStreaming && !hasVisibleReply(msg)) {
+        streamStarted = true;
+        signals.sawRequesting = true;
+        continue;
+      }
       const status = msg.metadata?.sdkRuntimeStatus;
       if (typeof status !== 'string') break;
       if (status === 'turnGoal') {
@@ -111,7 +129,8 @@ export const AssistantActivityIndicator: React.FC<{
           signals.goalPhrase = phrase.trim();
           signals.goalMessageId = String(msg.id ?? '');
         }
-      } else if (status === 'api_retry') {
+      } else if (status === 'api_retry' && !streamStarted) {
+        // A first stream supersedes a previous retry, but not the goal.
         if (signals.retryMessageId === null) {
           signals.retryMessageId = String(msg.id ?? '');
           const attempt = msg.metadata?.retryAttempt;
@@ -208,13 +227,9 @@ export const AssistantActivityIndicator: React.FC<{
   const streamingTextMessageId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
-      if (msg.type !== 'assistant' || !msg.metadata?.isStreaming || msg.metadata?.isThinking) {
-        continue;
+      if (msg.type === 'assistant' && msg.metadata?.isStreaming && hasVisibleReply(msg)) {
+        return String(msg.id ?? '');
       }
-      const content = typeof msg.content === 'string' ? msg.content : '';
-      const split = splitThinkTaggedContent(content);
-      const visibleText = split.thinking ? split.text : content;
-      if (visibleText.trim()) return String(msg.id ?? '');
     }
     return null;
   }, [messages]);
@@ -309,7 +324,12 @@ export const AssistantActivityIndicator: React.FC<{
         phaseClock.current = { key, startedAt: now };
       }
       const suffix = formatWaitSuffix(now - phaseClock.current.startedAt, language);
-      return `${tailSignals.goalPhrase}${suffix}`;
+      // This line is predicted from the request before the first action.
+      // Only execution events above may claim that work has actually started.
+      const goal = tailSignals.goalPhrase.replace(/^(?:我)?正在\s*/, '').trim();
+      return goal
+        ? `${i18nService.t('assistantStatusTurnGoal')} · ${goal}${suffix}`
+        : `${i18nService.t('assistantStatusReadingRequest')}${suffix}`;
     }
     // 6. Projected artifact — the owner can SEE the deliverable; the status
     //    acknowledges it instead of rotating generic waiting words.
