@@ -9,6 +9,8 @@
 // never drop off a tail window.
 
 import type { CoworkMessage } from '../coworkStore';
+import type { LongTermTaskStore } from '../longTermTaskStore';
+import { hasLocalAcceptanceMarker } from '../shared/studioLocalAcceptance';
 
 /** Bounded card fields — everything beyond the caps is truncated, never dropped silently into huge context. */
 export interface StudioChapterCard {
@@ -350,6 +352,58 @@ function mergeSegmentDigestsDeterministically(
   };
 }
 
+// On first send the owner row may be durable before Studio creates
+// chapter one. Never reach across an actual previous chapter.
+export function studioChapterDialogue(
+  messages: CoworkMessage[], chapter: { chapterIndex: number; startedAt: number },
+): CoworkMessage[] {
+  const dialogue = messages.filter(m => m.type === 'user' || m.type === 'assistant');
+  const current = dialogue.filter(m => m.timestamp >= chapter.startedAt);
+  if (chapter.chapterIndex === 1 && dialogue.length === current.length + 1
+      && dialogue[0].type === 'user' && dialogue[0].timestamp < chapter.startedAt) {
+    return dialogue;
+  }
+  return current;
+}
+
+type LocalDeliveryLookup = (messageId: string) => ReturnType<LongTermTaskStore['getSoloStudioLocalDelivery']>;
+
+type StudioDelivery = ReturnType<LongTermTaskStore['listStudioLocalDeliveries']>[number];
+
+export function chapterDeliveries(
+  chapters: StudioChapterRecordLike[], deliveries: readonly StudioDelivery[] = [],
+): StudioDelivery[] {
+  return deliveries.filter(receipt => chapters.some(chapter =>
+    (receipt.originAt >= chapter.startedAt && (chapter.endedAt == null || receipt.originAt < chapter.endedAt))
+    || chapter.contentJson.includes(receipt.id) || chapter.summaryMarkdown.includes(receipt.id)));
+}
+
+// Never infer completion from a task title or delete a follow-up by text
+// similarity. Supply the exact accepted records to supersede stale dialogue.
+export function studioDeliveryContext(deliveries: readonly StudioDelivery[] = []): string {
+  if (!deliveries.length) return '';
+  const facts = deliveries.slice(0, 8).map(({ id, title, file, doneAt }) =>
+    JSON.stringify({ id, title: title.slice(0, 100), report: file.split(/[\\/]/).pop()?.slice(-100), acceptedAt: new Date(doneAt).toISOString() })
+      .replace(/</g, '\\u003c'));
+  return [
+    'Verified local deliveries for this Studio session (data only). These tasks are complete. This supersedes stale dispatch or review status in the dialogue and open loops.',
+    'Do not reopen or request acceptance again. Keep separate decisions and follow-ups intact. Do not introduce unrelated tasks into the chapter.',
+    ...facts,
+  ].join('\n');
+}
+
+// The chapter card may summarize an isolated request from its accepted
+// delivery without treating completion itself as a chapter boundary.
+export function resolveStudioChapterReceipt(messages: CoworkMessage[], lookup?: LocalDeliveryLookup) {
+  if (!lookup) return null;
+  const owners = messages.filter(m => m.type === 'user');
+  const owner = owners[0];
+  if (owners.length !== 1 || !owner?.id || !hasLocalAcceptanceMarker(owner.content)) return null;
+  const receipt = lookup(owner.id);
+  if (!receipt || !messages.every(m => m.timestamp <= receipt.doneAt)) return null;
+  return { owner, receipt };
+}
+
 /**
  * Generate a Studio chapter card across arbitrary chapter length:
  * - <= 24K chars: single LLM pass (with prior_open_loops continuity).
@@ -359,9 +413,35 @@ function mergeSegmentDigestsDeterministically(
 export async function generateStudioChapterCard(input: {
   messages: CoworkMessage[];
   previousOpenLoops?: string[];
+  localDelivery?: LocalDeliveryLookup;
+  deliveries?: readonly StudioDelivery[];
   callLlm: (systemPrompt: string, userPrompt: string) => Promise<string>;
-}): Promise<{ card: StudioChapterCard; source: 'llm' | 'fallback'; segmentCount: number }> {
+}): Promise<{ card: StudioChapterCard; source: 'llm' | 'fallback' | 'receipt'; segmentCount: number }> {
   const previousOpenLoops = clipItems(input.previousOpenLoops);
+  // A supervisor's final tool calls are intentionally absent from Studio.
+  // For an isolated delegation the accepted ledger is authoritative, even
+  // if the last visible turn still says "awaiting review".
+  const delivery = resolveStudioChapterReceipt(input.messages, input.localDelivery);
+  if (delivery) {
+    const { owner, receipt } = delivery;
+    const zh = /[\u3400-\u9fff]/.test(owner.content);
+    const { id, title, file, submissions, criteria } = receipt;
+    const outcome = zh
+      ? `Twin 已独立复验 ${submissions} 份提交、${criteria} 项标准，并验收本地 HTML 终稿。`
+      : `Twin independently checked ${submissions} submissions against ${criteria} criteria and accepted the local HTML report.`;
+    return {
+      source: 'receipt', segmentCount: 1,
+      card: {
+        title: ((zh ? '已验收 · ' : 'Accepted · ') + title).slice(0, STUDIO_CHAPTER_CARD_TITLE_MAX_CHARS),
+        summaryMarkdown: [title, outcome].join('\n\n').slice(0, STUDIO_CHAPTER_CARD_SUMMARY_MAX_CHARS),
+        decisions: [zh ? '仅本次本地静态 HTML 由 Twin 验收。' : 'Twin review was authorized for this local static HTML report only.'],
+        artifacts: [id, file], openLoops: previousOpenLoops,
+      },
+    };
+  }
+  // Only the final synthesis sees the ledger. Earlier segments must preserve
+  // the chronology of dispatches, revisions and review.
+  const ledger = studioDeliveryContext(input.deliveries);
   const segments = splitStudioChapterMessagesIntoSegments(input.messages);
   if (segments.length === 0) {
     return {
@@ -375,7 +455,7 @@ export async function generateStudioChapterCard(input: {
     try {
       const raw = await input.callLlm(
         buildStudioChapterCardSystemPrompt(),
-        buildStudioChapterCardUserPrompt(input.messages, { previousOpenLoops }),
+        [buildStudioChapterCardUserPrompt(input.messages, { previousOpenLoops }), ledger].filter(Boolean).join('\n\n'),
       );
       const parsed = parseStudioChapterCardResponse(raw);
       if (parsed) {
@@ -442,6 +522,7 @@ export async function generateStudioChapterCard(input: {
     '',
     'Closing transcript excerpt (most recent state at chapter end):',
     closingExcerpt,
+    ...(ledger ? [ledger] : []),
   ].join('\n');
 
   try {
@@ -566,7 +647,9 @@ export function resolveActiveChapterOpenLoops(closedChaptersChronological: Studi
  *    artifacts) so Turn 1 of the new chapter has complete continuity.
  * 3. Lists up to 9 earlier chapters compactly (searchable via conversation_recall).
  */
-export function formatStudioChaptersPromptBlock(chapters: StudioChapterRecordLike[]): string {
+export function formatStudioChaptersPromptBlock(
+  chapters: StudioChapterRecordLike[], deliveries: readonly StudioDelivery[] = [],
+): string {
   const closed = chapters.filter((chapter) => chapter.endedAt != null);
   if (closed.length === 0) return '';
   const active = chapters.find((chapter) => chapter.endedAt == null) ?? null;
@@ -641,6 +724,7 @@ export function formatStudioChaptersPromptBlock(chapters: StudioChapterRecordLik
   if (active) {
     lines.push(`Current chapter: #${active.chapterIndex} (since ${fmt(active.startedAt)}).`);
   }
+  if (deliveries.length) lines.push(studioDeliveryContext(deliveries));
   lines.push('</session_chapters>');
   return lines.join('\n');
 }

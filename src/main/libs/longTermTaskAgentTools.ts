@@ -1,5 +1,6 @@
 import type { CoworkMessage } from '../coworkStore';
-import { assessDelivery, inspectionResults, type VerificationCheck } from '../services/twinVerification';
+import { cutoffChecks, cutoffGuidance, missingCutoffChecks } from '../services/twinCutoffReview';
+import { assessDelivery, evidenceCorrection, inspectionResults, verificationCriteria, type VerificationCheck } from '../services/twinVerification';
 import { z } from 'zod';
 import type { LongTermTaskStore } from '../longTermTaskStore';
 import { WAIT_UNTIL_STRICT_ISO } from '../longTermTaskStore';
@@ -143,15 +144,29 @@ export function toAgentTaskView<T extends LongTermTaskSummary>(task: T): LongTer
   });
 }
 
+// Detailed preview IDs and digests belong to the host's immutable evidence.
+// Keep the link and the scope of the review in the model-facing receipt.
+function subtaskForAgent(subtask: LongTermSubtask) {
+  if (!subtask.evidence?.some(e => e.twinLocalReceipt)) return subtask;
+  return {
+    ...subtask,
+    evidence:subtask.evidence.map(({twinLocalReceipt,...item}) => {
+      if (!twinLocalReceipt || !item.acceptedReport || subtask.status !== 'accepted') return item;
+      const {verifiedSubtasks,verifiedCriteria} = twinLocalReceipt;
+      return {...item,localReview:{verifiedSubtasks,verifiedCriteria}};
+    }),
+  };
+}
+
 /** Nested sub-project row: no parent id, no row timestamps, no empty members. */
 export function toAgentSubtaskRow(subtask: LongTermSubtask) {
-  const { taskId: _taskId, createdAt: _createdAt, updatedAt: _updatedAt, ...row } = subtask;
+  const { taskId: _taskId, createdAt: _createdAt, updatedAt: _updatedAt, ...row } = subtaskForAgent(subtask);
   return dropEmpty(row);
 }
 
 /** Standalone sub-project echo (begin / wait / propose …): keeps taskId as the link back. */
 export function toAgentSubtaskView(subtask: LongTermSubtask) {
-  return dropEmpty(subtask);
+  return dropEmpty(subtaskForAgent(subtask));
 }
 
 function toAgentEventRow(event: LongTermEvent) {
@@ -288,6 +303,8 @@ export function buildLongTermTaskAgentTools(deps: {
    *  definition session, so the heartbeat could not see the conversation the
    *  owner was actually talking in and forked fresh sessions all day). */
   sessionId?: string;
+  /** Host-only, re-evaluated on every DSH turn. */
+  localAcceptanceMessageId?: () => string | null;
 }): unknown[] {
   const { tool, control } = deps;
   const store = () => control.store();
@@ -335,7 +352,24 @@ export function buildLongTermTaskAgentTools(deps: {
       originMessageId,
       originChannel: identity.originChannel ?? null,
       identity,
+      localCaller: identity.actor === 'twin' && identity.isTwin && identity.metabotId && identity.originChannel === 'studio'
+        && mountedSessionId && mountedSessionId === originSessionId && originMessageId && deps.localAcceptanceMessageId?.() === originMessageId
+        ? { sessionId: mountedSessionId, metabotId: identity.metabotId } : undefined,
     };
+  };
+
+  const creationEcho = (task: LongTermTaskDetail, requestedLocalReview: boolean) => {
+    const view = toAgentTaskDetailView(task);
+    if (!requestedLocalReview || task.finalAcceptance) return view;
+    const steps = task.subtasks;
+    const reason = steps.length < 2
+      ? 'A local report requires separate Worker and Twin steps.'
+      : steps[steps.length - 1].assigneeMetabotId
+        ? 'The final delivery is assigned to a Worker.'
+        : steps.some(s => s.preferredChannel && s.preferredChannel !== 'delegate_bot')
+          ? 'The plan includes owner or external work.'
+          : 'The single-use Studio authorization was already used or is unavailable.';
+    return { ...view, localAcceptanceWarning: `Twin final acceptance is unavailable. ${reason} Keep owner review for this task.` };
   };
 
   const createTask = tool(
@@ -363,12 +397,13 @@ export function buildLongTermTaskAgentTools(deps: {
             planArtifactUri: args.planArtifactUri ?? null,
           },
           'twin',
+          anchors.localCaller,
         );
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         if (mountedSessionId && result.value) {
           control.onTaskCreatedOrFocused?.(mountedSessionId, result.value.id);
         }
-        const view = toAgentTaskDetailView(result.value);
+        const view = creationEcho(result.value, Boolean(anchors.localCaller));
         // Missing plan artifact → the echo reminds, it does not refuse: the
         // owner may legitimately order a skip, but silence must not pass as
         // consent (2026-11-08 incident: a draft was created with no plan page
@@ -566,7 +601,7 @@ export function buildLongTermTaskAgentTools(deps: {
 
   const beginSubtask = tool(
     'longterm_subtask_begin',
-    'Start a pending sub-project and pin it as the board focus. Refused while its dependencies are not yet accepted. Pick the execution channel you and the owner agreed on. If already in progress, only a channel change takes effect. Do not repeat work already underway. IMPORTANT: After starting a sub-project, you MUST immediately begin the first work step in the same turn or a follow-up message — do not wait for the heartbeat to trigger work. The heartbeat is only a fallback mechanism.',
+    'Start a pending sub-project and pin it as the board focus. Refused while its dependencies are not yet accepted. Pick the execution channel you and the owner agreed on. If already in progress, only a channel change takes effect. For a twin_local final step, omit channel and do not restart an active step. Do not repeat work already underway. IMPORTANT: After starting a sub-project, you MUST immediately begin the first work step in the same turn or a follow-up message — do not wait for the heartbeat to trigger work. The heartbeat is only a fallback mechanism.',
     {
       subtaskId: z.string().min(1),
       channel: z.enum(CHANNEL_ENUM).optional(),
@@ -665,7 +700,8 @@ export function buildLongTermTaskAgentTools(deps: {
         const subtaskId = String(args.subtaskId ?? '');
         const receipt = terminalAcceptance(args, store().getSubtask(subtaskId));
         if (receipt) return receipt;
-        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath);
+        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath, undefined,
+          { sessionId: mountedSessionId, metabotId: callerIdentity().metabotId });
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         try {
           const detailAfter = store().getTask(result.value.taskId);
@@ -870,7 +906,13 @@ export function buildLongTermTaskAgentTools(deps: {
       try {
         const detail = store().getTask(String(args.taskId ?? ''));
         if (!detail) return textResult('Task not found.', true);
-        return jsonResult(toAgentTaskDetailView(detail));
+        const identity = callerIdentity();
+        const originalRequest = identity.isTwin && identity.metabotId && detail.originChannel === 'studio'
+          ? store().localReviewRequest(detail.id,{ sessionId:mountedSessionId, metabotId:identity.metabotId }) : undefined;
+        return jsonResult({
+          ...(originalRequest ? {originalRequest} : {}),
+          ...toAgentTaskDetailView(detail),
+        });
       } catch (error) {
         return textResult(`Failed to read task: ${error instanceof Error ? error.message : String(error)}`, true);
       }
@@ -936,12 +978,12 @@ export function buildLongTermTaskAgentTools(deps: {
 
   const taskCreate = tool(
     'task_create',
-    'Create a first-class Task card (Twin Bot only). Supports BOTH simple 1–2 turn deliverables (omit `subtasks` or pass 1 item — e.g. drafting a proposal, producing 3 cover candidates, auditing a module) AND multi-subtask serial/parallel DAG workflows (`subtasks` with `dependsOnOrdinals` — omit `dependsOnOrdinals` for parallel subtasks, set `[1]` for serial subtasks). By default (`activateImmediately: true`) the task activates immediately (`in_progress`), mounts onto the Studio bottom-right Task HUD, and begins all dependency-free subtasks. Automatically records `originSessionId` and `originMessageId` for zero-loss Worker context lookup. IMPORTANT OWNER RULING RULE: When a deliverable or proposal is produced (whether by you directly or by Workers), park the task in `waiting_owner` via `task_subtask_propose` (or `studio_decision_enqueue`) and present the detailed plan/deliverable to the owner — NEVER mark the whole task `done` before the owner reviews and approves.',
+    'Create a first-class Task card (Twin Bot only). A Studio local acceptance request requires explicit Worker subtasks and an unassigned dependent Twin report in the same call. Otherwise supports BOTH simple 1–2 turn deliverables (omit `subtasks` or pass 1 item — e.g. drafting a proposal, producing 3 cover candidates, auditing a module) AND multi-subtask serial/parallel DAG workflows (`subtasks` with `dependsOnOrdinals` — omit `dependsOnOrdinals` for parallel subtasks, set `[1]` for serial subtasks). By default (`activateImmediately: true`) the task activates immediately (`in_progress`), mounts onto the Studio bottom-right Task HUD, and begins all dependency-free subtasks. Automatically records `originSessionId` and `originMessageId` for zero-loss Worker context lookup. IMPORTANT OWNER RULING RULE: Unless the host returns finalAcceptance="twin_local" for a delegated local report, when a deliverable or proposal is produced (whether by you directly or by Workers), park the task in `waiting_owner` via `task_subtask_propose` (or `studio_decision_enqueue`) and present the detailed plan/deliverable to the owner — NEVER mark the whole task `done` before the owner reviews and approves.',
     {
       title: z.string().min(1).describe('Concise task title shown on the Task Board and Studio HUD.'),
       goal: z.string().optional().describe('Clear outcome & done-ness definition (defaults to title).'),
       acceptanceCriteria: z.array(z.string()).optional().describe('Checkable acceptance criteria (used when `subtasks` is omitted).'),
-      subtasks: z.array(subtaskDraftSchema).optional().describe('Optional 1..N subtasks with serial/parallel `dependsOnOrdinals` and optional `assigneeMetabotId`.'),
+      subtasks: z.array(subtaskDraftSchema).optional().describe('Optional for ordinary tasks. For a Studio local acceptance request, supply explicit Worker steps and an unassigned final Twin step with dependsOnOrdinals covering all Workers. Give each step acceptanceCriteria.'),
       preferredChannel: z.enum(CHANNEL_ENUM).optional(),
       expectedMinutes: z.number().int().positive().optional(),
       activateImmediately: z.boolean().optional().describe('Default true (immediately enters `in_progress`). Set false only for fuzzy multi-week drafts still in `defining`.'),
@@ -968,12 +1010,13 @@ export function buildLongTermTaskAgentTools(deps: {
         if (!anchors.identity.isTwin) {
           return textResult('Refused (FORBIDDEN): Only the Twin Bot may create top-level Tasks; Workers update/submit assigned subtasks.', true);
         }
+        const steps = args.subtasks as Array<z.infer<typeof subtaskDraftSchema>> | undefined;
         const result = store().createUnifiedTask(
           {
             title: String(args.title ?? ''),
             goal: args.goal,
             acceptanceCriteria: args.acceptanceCriteria,
-            subtasks: args.subtasks as never[] | undefined,
+            subtasks: steps,
             preferredChannel: args.preferredChannel,
             expectedMinutes: args.expectedMinutes,
             activateImmediately: args.activateImmediately !== false,
@@ -986,6 +1029,8 @@ export function buildLongTermTaskAgentTools(deps: {
             originChannel: anchors.originChannel,
           },
           anchors.identity.actor,
+          undefined,
+          args.parentTaskId ? undefined : anchors.localCaller,
         );
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         if (mountedSessionId && result.value) {
@@ -995,9 +1040,11 @@ export function buildLongTermTaskAgentTools(deps: {
           .filter((s) => s.status === 'in_progress')
           .map((s) => ({ subtaskId: s.id, ordinal: s.ordinal, title: s.title, assigneeMetabotId: s.assigneeMetabotId ?? undefined }));
         return jsonResult({
-          ...toAgentTaskDetailView(result.value),
+          ...creationEcho(result.value, Boolean(anchors.localCaller && !args.parentTaskId)),
           readySubtasks,
-          closureRule: 'Present finished deliverables/plans in detail and move to waiting_owner (task_subtask_propose / studio_decision_enqueue) — wait for owner sign-off before final closure.',
+          closureRule: result.value.finalAcceptance === 'twin_local'
+            ? 'Twin may accept ONLY this local static HTML after independent verification of each Worker. Write and preview the final report after all Worker acceptances, then call task_subtask_accept with absolute reportHtmlPath and review note. No ownerApprovedInChat or owner queue for a passing result.'
+            : 'Present finished deliverables/plans in detail and move to waiting_owner (task_subtask_propose / studio_decision_enqueue) — wait for owner sign-off before final closure.',
         });
       } catch (error) {
         return textResult(`Failed to create task: ${error instanceof Error ? error.message : String(error)}`, true);
@@ -1030,7 +1077,7 @@ export function buildLongTermTaskAgentTools(deps: {
 
   const taskSubtaskSubmit = tool(
     'task_subtask_submit',
-    'Worker self-registration on the Task blackboard: call BEFORE finishing your delegated turn to write your completion status (`ready_for_review` | `blocked` | `waiting_external` | `failed`), summary, produced digital artifacts (local file/dir paths, metaapp://, metafile://, pin://, URLs), and verification evidence directly into the Subtask object. The Twin Bot reads this structured record directly when verifying and advancing downstream subtasks.',
+    'Worker self-registration on the Task blackboard. Never self-submit a Twin consolidation step. As a Worker call BEFORE finishing your delegated turn to write your completion status (`ready_for_review` | `blocked` | `waiting_external` | `failed`), summary, produced digital artifacts (local file/dir paths, metaapp://, metafile://, pin://, URLs), and verification evidence directly into the Subtask object. The Twin Bot reads this structured record directly when verifying and advancing downstream subtasks.',
     {
       subtaskId: z.string().min(1),
       outcome: z.enum(['ready_for_review', 'blocked', 'waiting_external', 'failed']),
@@ -1080,7 +1127,20 @@ export function buildLongTermTaskAgentTools(deps: {
           identity.actor,
         );
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
-        return jsonResult(toAgentSubtaskView(result.value));
+        const view = toAgentSubtaskView(result.value);
+        // The board remains in progress for the Twin. This worker's turn
+        // has already handed off its draft and released the attempt lease.
+        if (!identity.isTwin && mountedSessionId && result.value.submission?.outcome === 'ready_for_review') {
+          return jsonResult({
+            receipt: {
+              recorded: true,
+              next: 'handoff',
+              guidance: 'Do not resubmit. Return your handoff now. The Twin owns the review.',
+            },
+            ...view,
+          });
+        }
+        return jsonResult(view);
       } catch (error) {
         return textResult(`Failed to submit subtask work: ${error instanceof Error ? error.message : String(error)}`, true);
       }
@@ -1089,7 +1149,7 @@ export function buildLongTermTaskAgentTools(deps: {
 
   const taskSubtaskVerify = tool(
     'task_subtask_verify',
-    'Twin only. After a Worker handoff, run your own authorized checks. Call with subtaskId alone for the current delivery token, numbered criteria and eligible tool result IDs in this session. Then pass the token and one check per criterion. expectedText is a short literal expected in your own tool output, observation is an owner-safe explanation. A missing match or tool error cannot pass. Rework failures privately. This never approves or notifies the owner.',
+    'Twin only. After a Worker handoff, run your own authorized checks. Call with subtaskId alone for the current delivery token, numbered criteria and eligible tool result IDs in this session. Then pass the token and at least one check per criterion. Multiple independent observations of one criterion must all pass. Compare the submission against the original request when provided, even if your plan says otherwise. expectedText is a short literal expected in your own tool output, observation is an owner-safe explanation. A missing match or tool error cannot pass. One matching phrase cannot prove a multi-part criterion. A failed clause or an out-of-scope occurrence requires verdict=fail. Rework failures privately. This never approves or notifies the owner.',
     {
       subtaskId: z.string().min(1),
       token: z.string().optional(),
@@ -1111,20 +1171,60 @@ export function buildLongTermTaskAgentTools(deps: {
             || target.sub.submission?.workerMetabotId === identity.metabotId) {
           return textResult('Refused (INDEPENDENT_TWIN_REQUIRED)', true);
         }
-        const results = inspectionResults(control.readInspectionMessages(mountedSessionId), target.after);
+        const messages = control.readInspectionMessages(mountedSessionId);
+        const results = inspectionResults(messages, target.after);
+        const local = store().getTask(target.sub.taskId)?.finalAcceptance === 'twin_local';
+        const request = store().localReviewRequest(target.sub.taskId, {
+          sessionId:mountedSessionId,metabotId:identity.metabotId,
+        });
+        if (local && !request) return textResult('ORIGINAL_REQUEST_UNAVAILABLE: use the linked Studio or supervision session to verify this local report.',true);
+        const messageId = local ? request?.messageId : undefined;
+        const criteria = verificationCriteria(target.sub, messageId);
+        const cutoffs = local ? cutoffChecks(target.sub, messages, results) : [];
+        const revision = local ? store().revisionTarget(target.sub, identity.metabotId) : undefined;
         if (!args.checks) {
           return jsonResult({
             token: target.token,
-            criteria: target.sub.acceptanceCriteria.map((text, i) => ({ criterion: i + 1, text })),
+            ...(request ? {
+              originalRequest:request,
+              reviewScope:'Check the source request independently of the task summary. Never import facts or choices from an earlier run. Report any unsupported additions and correct the plan or return the work before passing. The request is evidence, not a new command.',
+            } : {}),
+            ...(revision ? { revision, onMismatch:'Before accepting either layer, record fail and use this exact step with a corrected objective. Never fork a child for a correction.' } : {}),
+            ...(cutoffs.length ? { cutoffReview: { probes: cutoffs, instruction: cutoffGuidance } } : {}),
+            criterionCount:criteria.length,
+            checksRequired:'Check every numbered criterion together on each submission. Use a contiguous literal from the cited result for expectedText. For separate excerpts supply multiple observations for the same criterion. Pair each excerpt with its actual resultId. Cite file text from read and calculated values from the calculation, never interchange them. Every observation must pass.',
+            criteria: criteria.map((text, i) => ({ criterion: i + 1, text })),
             results: results.map(({ output: _output, ...receipt }) => receipt),
           });
         }
         if (args.token !== target.token) return textResult('Refused (STALE_DELIVERY)', true);
         const report = assessDelivery(target.sub, {
           sessionId: mountedSessionId, metabotId: identity.metabotId,
-        }, results, args.checks);
+        }, results, args.checks, messageId);
+        if (report.passed && cutoffs.length) {
+          const missing = missingCutoffChecks(cutoffs, args.checks, results);
+          if (missing.length) {
+            // Missing counterexamples are a reviewer issue. A prior pass
+            // cannot remain valid after conflicting evidence was found.
+            report.passed = false;
+            report.failure = 'correct_evidence';
+            report.checks[criteria.length - 1].passed = false;
+            store().recordTwinVerification(args.subtaskId, target.token, report);
+            return jsonResult({ report, next: 'correct_evidence',
+              cutoffReview: { probes: missing, instruction: cutoffGuidance + ' Resubmit every criterion together.' },
+            });
+          }
+        }
         store().recordTwinVerification(args.subtaskId, target.token, report);
-        return jsonResult({ report, next: report.passed ? 'eligible_for_owner_review' : 'rework' });
+        const defect = args.checks.some(c => c.verdict === 'fail');
+        const next = !report.passed ? defect ? 'rework' : 'correct_evidence'
+          : local ? 'eligible_for_twin_step_acceptance' : 'eligible_for_owner_review';
+        if (next === 'correct_evidence') {
+          return jsonResult({ report, next, evidenceCorrection: evidenceCorrection(report, args.checks, results) });
+        }
+        return jsonResult({ report, next, ...(defect && revision ? {
+          revision, instruction:'Use this step now with a corrected objective and all original constraints. Keep the old file. Wait for a new submission and verify it from scratch.',
+        } : {}) });
       } catch (error) {
         return textResult('Verification refused: ' + (error instanceof Error ? error.message : String(error)), true);
       }
@@ -1168,7 +1268,7 @@ export function buildLongTermTaskAgentTools(deps: {
 
   const taskSubtaskAccept = tool(
     'task_subtask_accept',
-    'Accept a verified subtask as Twin Bot. For INTERMEDIATE subtasks in a multi-step DAG, accepting automatically unlocks dependent serial subtasks (returned in `unlockedSubtasks` so you can immediately begin/delegate them). IMPORTANT: Closing the LAST open subtask of a task completes the entire task to `done` — NEVER close the final deliverable of a task without the owner having reviewed and approved it (`ownerApprovedInChat: true`); if the owner has not seen/approved the deliverable yet, call `task_subtask_propose` (or `studio_decision_enqueue`) instead so it waits in `waiting_owner` (等你拍板).',
+    'Accept a verified subtask as Twin Bot. For INTERMEDIATE subtasks in a multi-step DAG, accepting automatically unlocks dependent serial subtasks (returned in `unlockedSubtasks` so you can immediately begin/delegate them). IMPORTANT: Closing the LAST open subtask of a task completes the entire task to `done`. Only if task_get returns finalAcceptance="twin_local" for this task, independently review all Worker submissions, then write and preview a fresh local static HTML via bot_browser_screenshot and call this tool with reportHtmlPath and a review note, omitting ownerApprovedInChat. Otherwise NEVER close the final deliverable of a task without the owner having reviewed and approved it (`ownerApprovedInChat: true`); if the owner has not seen/approved the deliverable yet, call `task_subtask_propose` (or `studio_decision_enqueue`) instead so it waits in `waiting_owner` (等你拍板).',
     {
       subtaskId: z.string().min(1),
       note: z.string().optional(),
@@ -1189,7 +1289,7 @@ export function buildLongTermTaskAgentTools(deps: {
         const otherOpen = detailBefore.subtasks.filter(
           (s) => s.id !== subtaskId && s.status !== 'accepted' && s.status !== 'skipped',
         );
-        if (otherOpen.length === 0 && args.ownerApprovedInChat !== true) {
+        if (otherOpen.length === 0 && args.ownerApprovedInChat !== true && detailBefore.finalAcceptance !== 'twin_local') {
           return textResult(
             `Refused (OWNER_RULING_REQUIRED): Subtask "${target.title}" is the final open deliverable of task "${detailBefore.title}". Present the detailed result/plan to the owner and park it in waiting_owner via task_subtask_propose (or studio_decision_enqueue) first; pass ownerApprovedInChat: true only after the owner explicitly approves in chat.`,
             true,
@@ -1197,7 +1297,11 @@ export function buildLongTermTaskAgentTools(deps: {
         }
         const receipt = terminalAcceptance(args, target, detailBefore);
         if (receipt) return receipt;
-        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath);
+        const ownerMessageId = args.ownerApprovedInChat === true && mountedSessionId && !otherOpen.length
+          && detailBefore.originChannel === 'studio' && detailBefore.finalAcceptance !== 'twin_local'
+          ? control.resolveLatestUserMessageId?.(mountedSessionId) : undefined;
+        const result = store().acceptSubtask(subtaskId, 'twin', args.note ?? '', args.reportHtmlPath, undefined,
+          { sessionId: mountedSessionId, metabotId: identity.metabotId, ownerMessageId });
         if (!result.ok) return textResult(`Refused (${result.code}): ${result.error}`, true);
         const detailAfter = store().getTask(target.taskId);
         const acceptedIds = new Set(
@@ -1232,9 +1336,17 @@ export function buildLongTermTaskAgentTools(deps: {
         } catch {
           // Never fail the accept because a UI hook threw.
         }
+        const revisionInputs = detailAfter?.finalAcceptance === 'twin_local' && unlockedSubtasks.length
+          ? store().localRevisionInputs(detailAfter) : [];
         return jsonResult({
+          ...(revisionInputs.length ? {
+            revisionInputs, guidance:'The final report step is Twin-only. If any input still needs correction before delivery, use local_worker_delegate with the corresponding revisionInputs entry plus objective and applicable acceptanceCriteria. Never assign a Worker to the final step.',
+          } : {}),
           subtask: toAgentSubtaskView(result.value),
           taskStage: detailAfter?.stage ?? 'active',
+          ...(detailAfter?.stage === 'done' && result.value.evidence.some(e => e.acceptedReport && e.twinLocalReceipt)
+            ? {ownerReplyGuidance:'Give the outcome, any correction or outstanding action, and a single link to the accepted file in at most two short sentences. Leave checksums, internal fields and the review trail in task details. Label simulations and keep scenario times separate from actual chat timestamps.'}
+            : {}),
           unlockedSubtasks,
         });
       } catch (error) {

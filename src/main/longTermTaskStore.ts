@@ -3,7 +3,10 @@ import { isAbsolute } from 'node:path';
 import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
+import { eligibleLocalStep, localWorkerEvidenceError, reviewTwinLocalReport, type LocalGrant, type TwinCaller } from './services/twinLocalAcceptance';
+import { hasOpenTaskDecision } from './services/taskDecisionLinks';
 import { reviewBlocker } from './services/twinVerification';
+import { isExplicitOwnerApproval, studioOwnerReply } from './services/studioApproval';
 import type { TwinVerification } from '../renderer/types/longTermTask';
 import type {
   LongTermActor,
@@ -374,10 +377,10 @@ export function deriveProgress(subtasks: LongTermSubtask[]): LongTermProgress {
  * back to the lowest-ordinal open one (dependency-blocked) so the card never
  * shows a blank "current".
  */
-export function deriveCurrentSubtask(
+export function deriveCurrentSubtask<T extends Pick<LongTermSubtask, 'id' | 'status' | 'ordinal' | 'dependsOn'>>(
   pinnedId: string | null,
-  subtasks: LongTermSubtask[],
-): LongTermSubtask | null {
+  subtasks: T[],
+): T | null {
   const open = subtasks
     .filter((s) => s.status !== 'accepted' && s.status !== 'skipped')
     .sort((a, b) => a.ordinal - b.ordinal);
@@ -476,6 +479,23 @@ export class LongTermTaskStore {
   private readonly statusListeners = new Set<LongTermSubtaskStatusListener>();
   /** Ledger-change subscribers (main wires the Live Stage refresh here). */
   private readonly taskChangeListeners = new Set<LongTermTaskChangeListener>();
+
+  private parentAllowsDelegation(id?: string | null): boolean {
+    const seen = new Set<string>();
+    while (id) {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      const parent = this.getTaskRow(id);
+      if (!parent || parent.acceptance_delegate !== 1) return false;
+      id = parent.parent_task_id;
+    }
+    return true;
+  }
+
+  private allowsDelegation(row: TaskRow): boolean {
+    return row.acceptance_delegate === 1
+      && (row.origin_channel !== 'studio' || this.parentAllowsDelegation(row.parent_task_id));
+  }
 
   constructor(
     db: Database,
@@ -594,6 +614,13 @@ export class LongTermTaskStore {
       );
       CREATE INDEX IF NOT EXISTS idx_long_term_tasks_stage
         ON long_term_tasks(stage, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS long_term_local_grants (
+        task_id TEXT PRIMARY KEY REFERENCES long_term_tasks(id) ON DELETE CASCADE,
+        origin_message_id TEXT NOT NULL UNIQUE,
+        twin_metabot_id INTEGER NOT NULL,
+        final_subtask_id TEXT NOT NULL,
+        revoked_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS long_term_subtasks (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
@@ -770,6 +797,20 @@ export class LongTermTaskStore {
     return cur || null;
   }
 
+  // Resolve the current scope at presentation and again inside the verdict
+  // transaction. A sibling added meanwhile cannot inherit an earlier answer.
+  listOpenFamilySteps(rootTaskId: string): Array<{ id: string; taskId: string; title: string }> {
+    return this.getAll<{ id: string; taskId: string; title: string }>(`
+      WITH RECURSIVE family(id) AS (
+        SELECT id FROM long_term_tasks WHERE id = ?
+        UNION SELECT child.id FROM long_term_tasks child JOIN family ON child.parent_task_id = family.id
+      )
+      SELECT s.id, s.task_id AS taskId, s.title FROM long_term_subtasks s
+        JOIN long_term_tasks t ON t.id = s.task_id JOIN family ON family.id = t.id
+        WHERE t.stage NOT IN ('done','cancelled') AND s.status NOT IN ('accepted','skipped')
+    `, [rootTaskId]);
+  }
+
   setTaskParent(taskId: string, parentTaskId: string | null): boolean {
     const tid = asText(taskId).trim();
     if (!tid) return false;
@@ -795,6 +836,7 @@ export class LongTermTaskStore {
   supersedeCompletedWorkerSiblingChildren(params: {
     parentTaskId: string;
     newChildTaskId: string;
+    reviewedChildId?: string | null;
     workerMetabotId: number;
     hasActiveAttemptForTask?: (taskId: string) => boolean;
   }): string[] {
@@ -815,10 +857,18 @@ export class LongTermTaskStore {
       // Only supersede if the prior Worker run already submitted or finished
       const hasSubmission = Boolean((sub.submission_json ?? '').trim() || (sub.progress_note ?? '').startsWith('submitted'));
       if (!hasSubmission) continue;
-      this.db.run(
-        "UPDATE long_term_subtasks SET status = 'accepted', accepted_by = 'twin', accepted_at = ?, updated_at = ? WHERE id = ?",
-        [now, now, sub.id],
-      );
+      if (sib.origin_channel === 'studio') {
+        // Same worker and parent alone are not proof of a revision. Never
+        // sign a superseded draft, including during historical backfill.
+        if (params.reviewedChildId !== sib.id || sub.status !== 'in_progress'
+            || !this.allowsDelegation(sib) || this.localGrant(sib.id)) continue;
+        this.db.run("UPDATE long_term_subtasks SET status = 'skipped', updated_at = ? WHERE id = ?", [now, sub.id]);
+      } else {
+        this.db.run(
+          "UPDATE long_term_subtasks SET status = 'accepted', accepted_by = 'twin', accepted_at = ?, updated_at = ? WHERE id = ?",
+          [now, now, sub.id],
+        );
+      }
       this.db.run(
         "UPDATE long_term_tasks SET stage = 'done', done_at = ?, current_subtask_id = NULL, updated_at = ? WHERE id = ?",
         [now, now, sib.id],
@@ -939,7 +989,7 @@ export class LongTermTaskStore {
       stage: row.stage,
       taskKind,
       isLongTermOverride,
-      acceptanceDelegate: row.acceptance_delegate === 1,
+      acceptanceDelegate: this.allowsDelegation(row),
       currentSubtaskIdPinned: row.current_subtask_id ?? null,
       parentTaskId: parentTaskId && parentTaskId !== row.id ? parentTaskId : null,
       definitionSessionId,
@@ -1031,6 +1081,216 @@ export class LongTermTaskStore {
 
   private getTaskRow(taskId: string): TaskRow | null {
     return this.getOne<TaskRow>('SELECT * FROM long_term_tasks WHERE id = ?', [taskId]);
+  }
+
+  hasLocalReview(taskId: string): boolean {
+    return Boolean(this.localGrant(taskId));
+  }
+
+  hasActiveLocalReview(taskId: string): boolean {
+    return this.localGrant(taskId)?.revoked_at === null;
+  }
+
+  // The final report is authored and signed by the Twin. A Worker replacing
+  // its own delivery has to claim the original input, never this slot.
+  isReservedLocalFinal(sub: LongTermSubtask): boolean {
+    const grant = this.localGrant(sub.taskId);
+    return grant?.final_subtask_id === sub.id && !grant.revoked_at;
+  }
+
+  localRevisionInputs(task: LongTermTaskDetail, workerId?: number) {
+    if (task.finalAcceptance !== 'twin_local' || task.stage !== 'active') return [];
+    return task.subtasks.flatMap(s => s.status === 'accepted' && s.acceptedBy === 'twin'
+      && s.submission?.revision && s.assigneeMetabotId === s.submission.workerMetabotId
+      && (workerId === undefined || workerId === s.assigneeMetabotId)
+      ? [{ longtermTaskId:task.id, longtermSubtaskId:s.id, workerMetabotId:s.assigneeMetabotId,
+        reviseAcceptedRevision:s.submission.revision }] : []);
+  }
+
+  // A review can otherwise be circular: the Worker and the reviewer both
+  // follow the Twin's paraphrase, even when it differs from the new request.
+  // Return one bound user message only, never adjacent turns or old rulings.
+  localReviewRequest(taskId: string, caller: TwinCaller) {
+    if (!caller.metabotId || !caller.sessionId) return;
+    const grant = this.localGrant(taskId);
+    if (grant && (grant.revoked_at || grant.twin_metabot_id !== caller.metabotId)) return;
+    const task = this.getTaskRow(taskId);
+    if (!task || task.stage !== 'active' || task.origin_channel !== 'studio' || task.parent_task_id
+        || !task.origin_session_id || !task.origin_message_id
+        || (grant && (!task.acceptance_delegate || task.origin_message_id !== grant.origin_message_id))
+        || task.definition_session_id !== task.origin_session_id
+        || (caller.sessionId !== task.origin_session_id && this.supervisedTaskId(caller.sessionId) !== taskId)) return;
+    const source = this.getOne<{content:string}>(`SELECT substr(m.content,1,6001) AS content
+      FROM cowork_messages m JOIN cowork_sessions s ON s.id=m.session_id
+      WHERE m.id=? AND m.session_id=? AND m.type='user' AND s.metabot_id=?
+        AND s.session_type='browser' AND s.auto_origin IS NULL AND s.archived_at IS NULL`,
+    [task.origin_message_id,task.origin_session_id,caller.metabotId]);
+    if (!source?.content) return;
+    if (source.content.length > 6000) return {messageId:task.origin_message_id,readFullRequestWith:'task_context_read'};
+    return {messageId:task.origin_message_id,content:source.content};
+  }
+
+  isTaskActive(taskId: string): boolean {
+    return Boolean(this.getOne("SELECT 1 FROM long_term_tasks WHERE id=? AND stage='active'", [taskId]));
+  }
+
+  // Only the parent delivery is a successful notification. Child
+  // attempts and routine session completions remain in the process log.
+  isQuietLocalTask(taskId?: string | null): boolean {
+    if (!taskId) return false;
+    return Boolean(this.getOne(`SELECT 1 FROM long_term_local_grants g
+      JOIN long_term_tasks t ON t.id=g.task_id AND t.origin_message_id=g.origin_message_id
+      WHERE t.id=? AND g.revoked_at IS NULL AND t.acceptance_delegate=1
+        AND t.origin_channel='studio' AND t.stage IN ('active','done')
+        AND NOT EXISTS (SELECT 1 FROM long_term_subtasks s WHERE s.task_id=t.id
+          AND s.status IN ('waiting_owner','waiting_external','rejected'))`, [taskId]));
+  }
+
+  isQuietLocalSession(sessionId: string, latestOwnerMessage: () => string | null): boolean {
+    if (!sessionId) return false;
+    const supervisor = this.supervisedTaskId(sessionId);
+    if (supervisor) return this.isQuietLocalTask(supervisor) || Boolean(this.getOne(
+      `SELECT 1 FROM long_term_local_grants g JOIN long_term_subtasks s ON s.task_id=g.task_id
+        WHERE g.task_id=? AND g.revoked_at IS NULL AND s.status='waiting_owner' LIMIT 1`, [supervisor],
+    ));
+    const links = this.getAll<{ task_id: string; role: string; anchor_message_id: string | null }>(
+      "SELECT task_id, role, anchor_message_id FROM task_session_links WHERE session_id=? AND role IN ('origin','worker_exec')",
+      [sessionId],
+    );
+    if (links.length === 1 && links[0].role === 'worker_exec') {
+      return this.isQuietLocalTask(links[0].task_id);
+    }
+    if (!links.some(l => l.role === 'origin')) return false;
+    // An owner can use the same Studio session for unrelated later work.
+    const messageId = latestOwnerMessage();
+    if (!messageId) return false;
+    const matching = links.filter(l => l.role === 'origin' && l.anchor_message_id === messageId);
+    if (matching.length === 1 && this.isQuietLocalTask(matching[0].task_id)) return true;
+    // A later Studio turn may explicitly hand the work to its owner. The
+    // wait already emits an action notice. Do not follow it with a false
+    // "task completed" notice just because this conversation turn ended.
+    return Boolean(this.getOne(`SELECT 1 FROM cowork_messages m
+      JOIN cowork_messages call ON call.session_id=m.session_id AND call.created_at>=m.created_at
+      JOIN long_term_subtasks s ON s.id=CASE WHEN json_valid(call.metadata)
+        THEN json_extract(call.metadata,'$.toolInput.subtaskId') END
+      JOIN long_term_tasks t ON t.id=s.task_id AND t.origin_session_id=m.session_id
+      JOIN long_term_local_grants g ON g.task_id=t.id AND g.revoked_at IS NULL
+      WHERE m.id=? AND m.session_id=? AND m.type='user' AND call.type='tool_use'
+        AND CASE WHEN json_valid(call.metadata) THEN json_extract(call.metadata,'$.toolName') END='longterm_subtask_wait'
+        AND CASE WHEN json_valid(call.metadata) THEN json_extract(call.metadata,'$.toolInput.kind') END='owner'
+        AND t.stage='active' AND s.status='waiting_owner' LIMIT 1`, [messageId,sessionId]));
+  }
+
+  private localGrant(taskId: string): LocalGrant | null {
+    return this.getOne<LocalGrant>('SELECT * FROM long_term_local_grants WHERE task_id=?', [taskId]);
+  }
+
+  // A chat claim is a lookup request, never evidence. A native queued review
+  // is handled by its own ruling transaction. Only one unambiguous proposal
+  // in this Studio can be accepted by a bare human confirmation.
+  private approvedStudioProposal(
+    task: TaskRow, step: LongTermSubtask, caller?: TwinCaller & { ownerMessageId?: string | null },
+    report?: string,
+  ): boolean {
+    if (step.status !== 'waiting_owner' || !caller?.metabotId || !caller.ownerMessageId
+      || !task.origin_session_id || caller.sessionId !== task.origin_session_id
+      || !step.evidence.length) return false;
+    const proposed = this.getOne<{ created_at: string; kind:string }>(
+      'SELECT created_at,kind FROM long_term_events WHERE task_id=? AND subtask_id=? ORDER BY id DESC LIMIT 1',
+      [task.id,step.id]);
+    const at = Date.parse(proposed?.created_at ?? '');
+    if (proposed?.kind !== 'proposed' || !Number.isFinite(at)) return false;
+    if (this.getOne(`SELECT 1 FROM long_term_tasks t JOIN long_term_subtasks s ON s.task_id=t.id
+      WHERE t.origin_session_id=? AND t.stage='active' AND s.status='waiting_owner' AND s.id<>? LIMIT 1`,
+    [caller.sessionId,step.id])) return false;
+    try {
+      const msg = studioOwnerReply(this.db, {
+        sessionId:caller.sessionId,twinId:caller.metabotId,messageId:caller.ownerMessageId,
+      },at);
+      if (!msg || !isExplicitOwnerApproval(msg.content)) return false;
+      // An answer to a presented card stays with that card, including
+      // after the Twin resolves or defers it earlier in this very turn.
+      const replyAt = new Date(msg.createdAt).toISOString();
+      if (this.getOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_decision_queue'")
+          && this.getOne(`SELECT 1 FROM studio_decision_queue WHERE presented_session_id=?
+            AND (status='presenting' OR (presented_at<=? AND COALESCE(resolved_at,updated_at)>=?)) LIMIT 1`,
+          [caller.sessionId,replyAt,replyAt])) return false;
+      if (this.getOne(`SELECT 1 FROM long_term_events e JOIN long_term_tasks t ON t.id=e.task_id
+          WHERE t.origin_session_id=? AND e.actor='owner' AND e.created_at>=?
+            AND e.kind IN ('accepted','completed') LIMIT 1`, [caller.sessionId,replyAt])) return false;
+      // A new report path or a file replaced after proposal needs fresh review.
+      if (report && !step.evidence.some(e => e.kind === 'file' && e.uri === report)) return false;
+      for (const e of step.evidence) {
+        if (e.kind !== 'file') continue;
+        if (!isAbsolute(e.uri) || /^[\\/]{2}/.test(e.uri)) return false;
+        const info = statSync(e.uri);
+        if (!info.isFile() || Math.floor(Math.max(info.mtimeMs,info.ctimeMs)) > at) return false;
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  // Catch repairable omissions before either creation path writes any rows or
+  // starts a Worker. A different delivery scope still needs owner review.
+  private localPlanIssue(
+    input: UnifiedTaskCreateInput, actor: LongTermActor, caller?: TwinCaller,
+  ): LongTermResult<LongTermTaskDetail> | null {
+    const steps = input.subtasks;
+    if (!caller?.metabotId || actor !== 'twin' || input.parentTaskId || input.originChannel !== 'studio'
+        || !input.originMessageId || (input.originSessionId ?? input.definitionSessionId) !== caller.sessionId
+        || (input.definitionSessionId ?? input.originSessionId) !== caller.sessionId) return null;
+    if (this.getOne('SELECT 1 FROM long_term_local_grants WHERE origin_message_id=?', [input.originMessageId])) return null;
+    // The default quick-step fallback would save an unusable task and make
+    // Twin cancel and recreate it just to attach the requested delegation.
+    // An explicit single step or owner/external work still gets owner review.
+    if (!steps?.length) {
+      if (input.preferredChannel && input.preferredChannel !== 'delegate_bot') return null;
+      return {
+        ok: false, code: 'VALIDATION',
+        error: 'LOCAL_PLAN_NOT_CREATED: no task was saved. Retry task_create in this turn with explicit subtasks. Give each Worker a step and add an unassigned Twin HTML step with dependsOnOrdinals covering every Worker (e.g. [1,2] for two). Give each step checkable acceptanceCriteria. For genuinely solo work, specify a single step for owner review.',
+      };
+    }
+    if (steps.length === 1) return null;
+    const workers = steps.slice(0, -1);
+    const final = steps[steps.length - 1];
+    if (final.assigneeMetabotId || workers.some(s => s.preferredChannel && s.preferredChannel !== 'delegate_bot')
+        || (final.preferredChannel && !['delegate_bot', 'owner_together'].includes(final.preferredChannel))) return null;
+
+    const fixes: string[] = [];
+    const dependencies = workers.map((_, i) => i + 1);
+    if (!dependencies.every(i => final.dependsOnOrdinals?.includes(i))) {
+      fixes.push(`Set dependsOnOrdinals:${JSON.stringify(dependencies)} on step ${steps.length} to wait for all Worker reviews.`);
+    }
+    if (final.preferredChannel !== 'owner_together') {
+      const incomplete = steps.flatMap((s, i) => eligibleLocalStep({
+        preferredChannel: s.preferredChannel ?? null, acceptanceCriteria: s.acceptanceCriteria ?? [],
+      }) ? [] : [`#${i + 1}`]);
+      if (incomplete.length) {
+        fixes.push(`Supply a non-empty acceptanceCriteria array of checkable, non-blank strings on steps ${incomplete.join(', ')}. Cover the original request including the final report constraints.`);
+      }
+    }
+    return fixes.length ? {
+      ok: false, code: 'VALIDATION',
+      error: `LOCAL_PLAN_NOT_CREATED: no task was saved. ${fixes.join(' ')} Retry creation in this turn before dispatch. For a Twin-authored local HTML omit the final assigneeMetabotId and preferredChannel. Use studio_decision_enqueue for a preference. Keep genuine owner work under owner review.`,
+    } : null;
+  }
+
+  // Never deserialize this authority from a model-supplied task draft. The
+  // host binds the current Studio turn; its message can fund one grant only.
+  private registerLocalGrant(taskId: string, actor: LongTermActor, caller?: TwinCaller): void {
+    if (!caller?.metabotId || actor !== 'twin') return;
+    const task = this.getTaskRow(taskId);
+    if (!task?.origin_message_id || task.origin_channel !== 'studio' || task.parent_task_id
+        || task.origin_session_id !== caller.sessionId || task.definition_session_id !== caller.sessionId) return;
+    const steps = this.listSubtaskRows(taskId).map(row => this.mapSubtask(row));
+    const final = steps[steps.length - 1];
+    if (steps.length < 2 || final.assigneeMetabotId || !steps.every(eligibleLocalStep)
+        || !steps.slice(0,-1).every(step => final.dependsOn.includes(step.id))) return;
+    this.db.run(`INSERT INTO long_term_local_grants(task_id,origin_message_id,twin_metabot_id,final_subtask_id)
+      VALUES (?,?,?,?) ON CONFLICT(origin_message_id) DO NOTHING`,
+    [taskId, task.origin_message_id, caller.metabotId, steps[steps.length - 1].id]);
+    if (this.localGrant(taskId)) this.addEvent(taskId, null, 'note', 'owner',
+      'Studio authorized one local static HTML report for Twin acceptance after independent checks. No external actions.');
   }
 
   private listSubtaskRows(taskId: string): SubtaskRow[] {
@@ -1335,7 +1595,7 @@ export class LongTermTaskStore {
    * pushed forward until `activateTask` — creation is the grilling skill's
    * output, activation is the owner's sign-off.
    */
-  createTask(input: LongTermTaskCreateInput, actor: LongTermActor): LongTermResult<LongTermTaskDetail> {
+  createTask(input: LongTermTaskCreateInput, actor: LongTermActor, localCaller?: TwinCaller): LongTermResult<LongTermTaskDetail> {
     const title = asText(input.title).trim();
     const goal = asText(input.goal).trim();
     if (!title || !goal) return { ok: false, code: 'VALIDATION', error: 'title and goal are required' };
@@ -1356,6 +1616,8 @@ export class LongTermTaskStore {
       }
       void subtaskIds;
     }
+    const issue = this.localPlanIssue(input, actor, localCaller);
+    if (issue) return issue;
     const taskKind: LongTermTaskKind = input.taskKind === 'quick' ? 'quick' : 'project';
     const originSessionId = asText(input.originSessionId ?? input.definitionSessionId ?? '').trim() || null;
     const definitionSessionId = asText(input.definitionSessionId ?? originSessionId ?? '').trim() || null;
@@ -1433,6 +1695,7 @@ export class LongTermTaskStore {
         channel: originChannel,
       }, now);
     }
+    this.registerLocalGrant(taskId, actor, localCaller);
     this.addEvent(taskId, null, 'created', actor, `created as draft with ${drafts.length} sub-project(s): ${title}`);
     this.saveDb();
     this.emitTaskChanged(taskId, null, 'task', 'task_created');
@@ -1493,6 +1756,7 @@ export class LongTermTaskStore {
     input: UnifiedTaskCreateInput,
     actor: LongTermActor,
     explicitKind?: LongTermTaskKind,
+    localCaller?: TwinCaller,
   ): LongTermResult<LongTermTaskDetail> {
     const title = asText(input.title).trim();
     const goal = asText(input.goal ?? input.title).trim();
@@ -1528,6 +1792,8 @@ export class LongTermTaskStore {
       }
     }
 
+    const issue = this.localPlanIssue(input, actor, localCaller);
+    if (issue) return issue;
     const activateImmediately = input.activateImmediately !== false;
     const taskId = `ltt_${uuidv4()}`;
     const subtaskIds = drafts.map(() => `lts_${uuidv4()}`);
@@ -1577,6 +1843,14 @@ export class LongTermTaskStore {
     const isLongTermOverride =
       input.isLongTerm === true ? 1 : input.isLongTerm === false ? 0 : null;
     const parentTaskId = this.resolveRootParentTaskId(input.parentTaskId ?? null);
+    // A single-report grant excludes every child, including cancelled ones.
+    // Guard both direct task_create and automatic quick cards before insertion.
+    const parent = actor === 'twin' && parentTaskId ? this.getTaskRow(parentTaskId) : null;
+    if (parent?.acceptance_delegate === 1 && parent.stage !== 'done' && parent.stage !== 'cancelled'
+        && this.localGrant(parent.id)?.revoked_at === null) {
+      return { ok: false, code: 'CONFLICT', error:
+        'LOCAL_REVISION_REQUIRED: do not create a separate child. For an unaccepted draft use twin_task_reassign with the original stepId from task_subtask_verify. For an accepted intermediate use local_worker_delegate with the original longtermTaskId, longtermSubtaskId and reviseAcceptedRevision (current submission.revision), without parentTaskId.' };
+    }
     const intentScoreJson =
       input.intentScore !== undefined && input.intentScore !== null
         ? JSON.stringify(input.intentScore)
@@ -1676,6 +1950,7 @@ export class LongTermTaskStore {
         ? `${taskKind === 'quick' ? 'quick ' : ''}task created and activated (${drafts.length} subtask(s)): ${title}`
         : `created as draft with ${drafts.length} sub-project(s): ${title}`,
     );
+    this.registerLocalGrant(taskId, actor, localCaller);
     for (const begunId of initialBegunIds) {
       const begunSub = this.getSubtask(begunId);
       this.addEvent(
@@ -1763,6 +2038,12 @@ export class LongTermTaskStore {
     if (row.stage !== 'active' && row.stage !== 'paused') {
       return { ok: false, code: 'VALIDATION', error: `cannot complete from stage ${row.stage}` };
     }
+    if (actor === 'twin' && this.localGrant(taskId)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'LOCAL_REPORT_REQUIRED: use task_subtask_accept after verified delivery or ask for Studio review.' };
+    }
+    if (actor === 'twin' && row.origin_channel === 'studio') {
+      return { ok:false, code:'FORBIDDEN', error:'OWNER_RULING_REQUIRED: task-level completion cannot replace Studio acceptance.' };
+    }
     if (actor === 'twin' && row.acceptance_delegate !== 1) {
       return { ok: false, code: 'FORBIDDEN', error: 'task completion is owner-only for this task (delegate switch is off)' };
     }
@@ -1812,6 +2093,9 @@ export class LongTermTaskStore {
         && typeof input.acceptanceDelegate === 'boolean' && input.acceptanceDelegate !== (row.acceptance_delegate === 1)) {
       return { ok: false, code: 'VALIDATION', error: 'Acceptance delegation cannot change after task closure.' };
     }
+    if (actor !== 'owner' && input.acceptanceDelegate === true && !row.acceptance_delegate) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Only the owner can restore acceptance delegation.' };
+    }
     const changes: string[] = [];
     if (typeof input.title === 'string' && input.title.trim() && input.title.trim() !== row.title) {
       this.db.run('UPDATE long_term_tasks SET title = ? WHERE id = ?', [input.title.trim(), row.id]);
@@ -1827,6 +2111,9 @@ export class LongTermTaskStore {
         this.db.run('UPDATE long_term_tasks SET acceptance_delegate = ? WHERE id = ?', [next, row.id]);
         changes.push(`acceptance_delegate=${next === 1 ? 'on' : 'off'}`);
       }
+    }
+    if (row.stage !== 'done' && (changes.includes('goal') || changes.includes('acceptance_delegate=off'))) {
+      this.db.run('UPDATE long_term_local_grants SET revoked_at=? WHERE task_id=? AND revoked_at IS NULL', [nowIso(), row.id]);
     }
     if (input.isLongTerm !== undefined) {
       const nextOverride = input.isLongTerm === true ? 1 : input.isLongTerm === false ? 0 : null;
@@ -1876,6 +2163,50 @@ export class LongTermTaskStore {
     }));
   }
 
+  // Supervision can finish entirely outside the Studio transcript. Only
+  // summarize a single origin task, never a neighbouring or mixed request.
+  getSoloStudioLocalDelivery(sessionId: string, messageId: string, startedAt: number) {
+    const rows = this.getAll<TaskRow>(`SELECT * FROM long_term_tasks
+      WHERE origin_session_id=? AND (origin_message_id=? OR created_at>=?) LIMIT 2`,
+    [sessionId, messageId, new Date(startedAt).toISOString()]);
+    return rows.length === 1 ? this.studioLocalDelivery(rows[0], messageId) : null;
+  }
+
+  // An owner can move on before a supervisor finishes. Never borrow a
+  // neighbouring session's receipt or a delivery from after the chapter cut.
+  listStudioLocalDeliveries(sessionId: string, before = Date.now() + 1) {
+    const tasks = this.getAll<TaskRow & { origin_at: number }>(`SELECT t.*, m.created_at AS origin_at
+      FROM long_term_tasks t
+      JOIN long_term_local_grants g ON g.task_id=t.id AND g.origin_message_id=t.origin_message_id
+      JOIN cowork_messages m ON m.id=t.origin_message_id AND m.session_id=t.origin_session_id AND m.type='user'
+      WHERE t.origin_session_id=? AND t.origin_channel='studio' AND t.stage='done'
+        AND t.acceptance_delegate=1 AND g.revoked_at IS NULL AND t.done_at < ?
+      ORDER BY t.done_at DESC LIMIT 8`, [sessionId, new Date(before).toISOString()]);
+    return tasks.flatMap(task => {
+      const receipt = this.studioLocalDelivery(task, task.origin_message_id);
+      return receipt ? [{ ...receipt, originAt: task.origin_at }] : [];
+    });
+  }
+
+  private studioLocalDelivery(task: TaskRow, messageId?: string | null) {
+    if (!messageId || task.origin_message_id !== messageId || task.origin_channel !== 'studio'
+        || !task.acceptance_delegate || task.stage !== 'done' || !task.done_at || !Number.isFinite(Date.parse(task.done_at))) return null;
+    const grant = this.localGrant(task.id);
+    if (!grant || grant.revoked_at || grant.origin_message_id !== messageId) return null;
+    const steps = this.listSubtaskRows(task.id);
+    const last = steps[steps.length - 1];
+    if (!last || last.id !== grant.final_subtask_id || last.accepted_by !== 'twin'
+        || !steps.every(s => s.status === 'accepted')) return null;
+    const report = this.mapSubtask(last).evidence.find(e => e.kind === 'file' && e.acceptedReport);
+    const receipt = report?.twinLocalReceipt;
+    if (!receipt || !report?.uri || report.acceptedDecisionId || !receipt.previewResultId
+        || receipt.verifiedSubtasks !== steps.length - 1 || receipt.verifiedSubtasks < 1) return null;
+    return {
+      id: task.id, title: task.title, doneAt: Date.parse(task.done_at), file: report.uri,
+      submissions: receipt.verifiedSubtasks, criteria: receipt.verifiedCriteria,
+    };
+  }
+
   getTask(taskId: string): LongTermTaskDetail | null {
     const row = this.getTaskRow(taskId);
     if (!row) return null;
@@ -1888,6 +2219,7 @@ export class LongTermTaskStore {
     const sessionLinks = this.enrichSessionLinks(row, subtasks);
     return {
       ...summary,
+      ...(summary.acceptanceDelegate && this.localGrant(taskId)?.revoked_at === null ? { finalAcceptance: 'twin_local' as const } : {}),
       subtasks,
       events,
       definitionSessionId: row.definition_session_id ?? null,
@@ -1973,6 +2305,14 @@ export class LongTermTaskStore {
     const title = asText(draft.title).trim();
     if (!title) return { ok: false, code: 'VALIDATION', error: 'title is required' };
     const existing = this.listSubtaskRows(taskId);
+    if (actor === 'twin') {
+      const grant = this.localGrant(taskId);
+      const final = grant && !grant.revoked_at && existing.find(step => step.id === grant.final_subtask_id);
+      if (final && final.status !== 'pending') {
+        return { ok: false, code: 'FORBIDDEN', error:
+          'LOCAL_FINAL_ALREADY_STARTED: do not append another Worker to bypass final review. Correct the existing work or use longterm_subtask_wait(kind=owner) for a genuine blocker.' };
+      }
+    }
     const ordinal = existing.reduce((max, sub) => Math.max(max, sub.ordinal), 0) + 1;
     const dependsOn = (draft.dependsOnOrdinals ?? []).map((ordinalRef) => existing.find((sub) => sub.ordinal === ordinalRef)?.id ?? '');
     if (dependsOn.some((id) => !id)) {
@@ -2035,6 +2375,14 @@ export class LongTermTaskStore {
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
     if (current.status === 'accepted' || current.status === 'skipped') {
       return { ok: false, code: 'VALIDATION', error: `cannot edit a ${current.status} sub-project` };
+    }
+    if (actor === 'twin' && ((input.preferredChannel !== undefined && input.preferredChannel !== current.preferredChannel)
+        || input.assigneeMetabotId != null || input.metataskRoot != null)) {
+      const grant = this.localGrant(current.taskId);
+      if (grant?.final_subtask_id === current.id && !grant.revoked_at) {
+        return { ok: false, code: 'FORBIDDEN', error:
+          'LOCAL_FINAL_CHANNEL_LOCKED: keep the local Twin final step unassigned. For a genuine blocker use longterm_subtask_wait(kind=owner).' };
+      }
     }
     const changes: string[] = [];
     const set = (column: string, value: unknown, label: string) => {
@@ -2157,6 +2505,15 @@ export class LongTermTaskStore {
       return { ok: false, code: 'VALIDATION', error: `task is ${task.stage}` };
     }
     const channelClause = channel && CHANNELS.includes(channel) ? channel : current.preferredChannel;
+    if (actor === 'twin' && channelClause !== current.preferredChannel) {
+      const grant = this.localGrant(current.taskId);
+      if (grant?.final_subtask_id === subtaskId && !grant.revoked_at) {
+        // The DAG may already have begun the unassigned Twin consolidation.
+        // A duplicate begin is not a new owner instruction or a replan.
+        return { ok: false, code: 'VALIDATION', error:
+          'LOCAL_FINAL_CHANNEL_LOCKED: keep the existing Twin consolidation channel. Check task_get. If pending, begin without channel. If already in progress, continue it directly. For an actual owner decision use a Studio escalation.' };
+      }
+    }
     if (current.status === 'in_progress') {
       // DAG unlock can start this step before the Twin explicitly begins it.
       // A retry must not steal focus or reset the supervisor's start time.
@@ -2260,6 +2617,10 @@ export class LongTermTaskStore {
         || sub.status !== 'in_progress' || this.getTaskRow(sub.taskId)?.stage !== 'active') {
       throw new Error('WORKER_DELIVERY_NOT_READY');
     }
+    if (this.hasActiveLocalReview(sub.taskId)) {
+      const issue = localWorkerEvidenceError(sub.ordinal, sub.submission, 'review');
+      if (issue) throw new Error(issue);
+    }
     if (!sub.acceptanceCriteria.length) throw new Error('DEFINE_ACCEPTANCE_CRITERIA_FIRST');
     const event = this.getLatestSubtaskEventOfKinds(sub.taskId, sub.id, ['submitted', 'assigned', 'rejected']);
     if (event?.kind !== 'submitted') throw new Error('FRESH_DELIVERY_REQUIRED');
@@ -2267,10 +2628,50 @@ export class LongTermTaskStore {
     return { sub, token: `${sub.id}/${event.id}/${plan?.id ?? 0}`, after: Math.max(Date.parse(sub.submission.submittedAt), Date.parse(plan?.createdAt ?? sub.submission.submittedAt)) };
   }
 
+  // A completed attempt is still correctable until the Twin accepts it.
+  // Never select a step by name, worker alone or most recent activity.
+  revisionTarget(sub: LongTermSubtask, twinId: number) {
+    const delivery = sub.submission;
+    if (!delivery?.workerSessionId || sub.status !== 'in_progress' || sub.leaseAttemptId) return;
+    const row = this.getOne<{ stepId: string }>(`SELECT s.id AS stepId FROM orchestration_tasks t
+      JOIN orchestration_steps s ON s.task_id=t.id
+      JOIN orchestration_attempts a ON a.id=s.active_attempt_id AND a.step_id=s.id
+      WHERE t.longterm_task_id=? AND t.longterm_subtask_id=? AND t.twin_metabot_id=?
+        AND t.status='review' AND a.status='completed' AND a.worker_session_id=? AND a.worker_metabot_id=?`,
+    [sub.taskId,sub.id,twinId,delivery.workerSessionId,delivery.workerMetabotId]);
+    return row ? { tool:'twin_task_reassign', stepId:row.stepId, workerMetabotId:delivery.workerMetabotId } : undefined;
+  }
+
+  // An owner choice can require a fresh version of an already checked
+  // intermediate file. Only the same Worker may replace a specific revision,
+  // while the sole consumer is the still-unpublished Twin report.
+  canReviseLocalInput(sub: LongTermSubtask, workerId: number, version: number, caller: TwinCaller): boolean {
+    const grant = this.localGrant(sub.taskId);
+    if (!grant || grant.revoked_at || grant.final_subtask_id === sub.id || !Number.isSafeInteger(version)
+        || sub.status !== 'accepted' || sub.acceptedBy !== 'twin' || sub.leaseAttemptId || sub.metataskRoot
+        || sub.submission?.revision !== version || sub.assigneeMetabotId !== workerId
+        || sub.submission.workerMetabotId !== workerId || sub.submission.twinVerification?.metabotId !== caller.metabotId
+        || reviewBlocker(sub) || !this.localReviewRequest(sub.taskId, caller)) return false;
+    const steps = this.listSubtaskRows(sub.taskId).map(row => this.mapSubtask(row));
+    const final = steps.find(s => s.id === grant.final_subtask_id);
+    return Boolean(final && ['pending','in_progress'].includes(final.status) && !final.submission
+      && !final.leaseAttemptId && !final.evidence.length && final.dependsOn.includes(sub.id)
+      && !steps.some(s => (s.id !== final.id && s.dependsOn.includes(sub.id)) || s.status === 'waiting_owner')
+      && !this.getOne('SELECT 1 FROM long_term_tasks WHERE parent_task_id=? LIMIT 1',[sub.taskId])
+      && this.getOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_decision_queue'")
+      && !this.getOne(`SELECT 1 FROM studio_decision_queue WHERE longterm_task_id=? AND status IN ('queued','presenting') LIMIT 1`,[sub.taskId]));
+  }
+
   recordTwinVerification(subtaskId: string, token: string, report: TwinVerification): void {
     const target = this.verificationTarget(subtaskId);
     if (target.token !== token) throw new Error('STALE_DELIVERY');
     const sub = target.sub;
+    const grant = this.localGrant(sub.taskId);
+    if (grant && !grant.revoked_at && (grant.twin_metabot_id !== report.metabotId
+        || report.requestMessageId !== grant.origin_message_id
+        || report.checks.length !== sub.acceptanceCriteria.length + 1)) {
+      throw new Error('ORIGINAL_REQUEST_CHECK_REQUIRED: read task_subtask_verify with subtaskId alone and verify every numbered criterion.');
+    }
     const submission = { ...sub.submission!, twinVerification: report };
     this.db.run('UPDATE long_term_subtasks SET submission_json = ?, updated_at = ? WHERE id = ?',
       [JSON.stringify(submission), nowIso(), sub.id]);
@@ -2319,7 +2720,8 @@ export class LongTermTaskStore {
    * flag (owner granted it once, explicitly); otherwise owner-only. When every
    * live sub-project is accepted the task itself completes.
    */
-  acceptSubtask(subtaskId: string, actor: LongTermActor, note = '', reportHtmlPath?: string): LongTermResult<LongTermSubtask> {
+  acceptSubtask(subtaskId: string, actor: LongTermActor, note = '', reportHtmlPath?: string, decisionId?: string,
+    caller?: TwinCaller & { ownerMessageId?: string | null }): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'sub-project not found' };
     if (actor === 'twin') {
@@ -2328,11 +2730,40 @@ export class LongTermTaskStore {
     }
     const task = this.getTaskRow(current.taskId);
     if (!task) return { ok: false, code: 'NOT_FOUND', error: 'task not found' };
-    if (actor === 'twin' && task.acceptance_delegate !== 1) {
+    if (actor === 'twin' && !this.allowsDelegation(task)) {
       return { ok: false, code: 'FORBIDDEN', error: 'acceptance is owner-only for this task (delegate switch is off)' };
     }
     if (current.status !== 'waiting_owner' && current.status !== 'in_progress') {
       return { ok: false, code: 'VALIDATION', error: `cannot accept from status ${current.status}` };
+    }
+    // A failed Studio resolution and another tool call may arrive in one turn.
+    // Do not let the second call unlock dependants ahead of the owner's ruling.
+    // Joint review members can be in progress while only the anchor is
+    // waiting_owner. Use the same binding as the task board and owner IPC.
+    if (actor === 'twin' && hasOpenTaskDecision(this.db, current.id)) {
+      return { ok: false, code: 'VALIDATION',
+        error: 'STUDIO_DECISION_PENDING: resolve the linked Studio decision before accepting or starting dependent work.' };
+    }
+    let receipt: LongTermEvidence['twinLocalReceipt'];
+    const grant = actor === 'twin' ? this.localGrant(task.id) : null;
+    if (actor === 'twin' && !grant && task.origin_channel === 'studio'
+        && this.listSubtaskRows(task.id).every(s => s.id === current.id || s.status === 'accepted' || s.status === 'skipped')) {
+      if (!this.approvedStudioProposal(task,current,caller,reportHtmlPath?.trim())) {
+        return {ok:false,code:'FORBIDDEN',error:'OWNER_RULING_REQUIRED: no verified approval of this final delivery. A prior A/B choice or ownerApprovedInChat flag cannot approve it. Present the file once for native Studio acceptance and wait.'};
+      }
+      actor = 'owner';
+    }
+    if (grant) {
+      const steps = this.listSubtaskRows(task.id).map(s => this.mapSubtask(s));
+      if (grant.final_subtask_id === current.id || steps.every(s => s.id === current.id || ['accepted','skipped'].includes(s.status))) {
+        try {
+          receipt = reviewTwinLocalReport(this.db, grant, caller, current, steps, reportHtmlPath?.trim(), note);
+        } catch (err) {
+          return { ok: false, code: 'FORBIDDEN', error: `LOCAL_REVIEW_BLOCKED: ${err instanceof Error ? err.message : 'missing proof'}. Do not retry unchanged or self-submit as a Worker. Correct the evidence or request explicit Studio acceptance.` };
+        }
+      } else if (reportHtmlPath !== undefined) {
+        return { ok: false, code: 'VALIDATION', error: 'Only the final consolidation step can attach the accepted report.' };
+      }
     }
     // Attach the Twin's consolidated report to the same transition as the
     // verdict. Keep proposals and Worker evidence intact for later review.
@@ -2346,6 +2777,9 @@ export class LongTermTaskStore {
       if (!valid) return { ok: false, code: 'VALIDATION', error: 'reportHtmlPath must point to an existing local HTML file (absolute path)' };
       const existing = current.evidence.find(entry => entry.kind === 'file' && entry.uri === uri);
       const report: LongTermEvidence = { ...existing, kind: 'file', uri, acceptedReport: true };
+      delete report.twinLocalReceipt;
+      if (receipt) report.twinLocalReceipt = receipt;
+      if (decisionId && actor === 'owner') report.acceptedDecisionId = decisionId;
       evidenceJson = JSON.stringify([report, ...current.evidence.filter(entry => entry.kind !== 'file' || entry.uri !== uri)]);
     }
     const now = nowIso();
@@ -2396,7 +2830,14 @@ export class LongTermTaskStore {
       .map((row) => this.mapSubtask(row))
       .filter((sub) => sub.id !== subtaskId && sub.status !== 'accepted' && sub.status !== 'skipped');
     const closesTask = remainingAfter.length === 0 && task.stage === 'active';
-    if (actor === 'twin' && closesTask && task.acceptance_delegate !== 1) {
+    const grant = actor === 'twin' ? this.localGrant(task.id) : null;
+    if (grant && (closesTask || current.id === grant.final_subtask_id)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'LOCAL_REPORT_REQUIRED: skipping cannot stand in for final review.' };
+    }
+    if (actor === 'twin' && task.origin_channel === 'studio' && !remainingAfter.length) {
+      return { ok:false, code:'FORBIDDEN', error:'OWNER_RULING_REQUIRED: skipping cannot replace Studio acceptance.' };
+    }
+    if (actor === 'twin' && closesTask && !this.allowsDelegation(task)) {
       return {
         ok: false,
         code: 'FORBIDDEN',
@@ -2553,6 +2994,19 @@ export class LongTermTaskStore {
   }
 
   // A dedicated supervision session exists before the first subtask binding.
+  // Only the active private supervisor can inspect a local delivery without
+  // taking over the owner's tabs. Recheck the same scope after rendering.
+  localReviewWorkspace(sessionId: string): string | null {
+    const taskId = this.supervisedTaskId(sessionId);
+    if (!taskId) return null;
+    const row = this.getOne<{ cwd: string }>(`SELECT s.cwd FROM long_term_tasks t
+      JOIN long_term_local_grants g ON g.task_id=t.id AND g.origin_message_id=t.origin_message_id
+      JOIN cowork_sessions s ON s.metabot_id=g.twin_metabot_id AND s.id=?
+      WHERE t.id=? AND t.stage='active' AND t.acceptance_delegate=1 AND g.revoked_at IS NULL
+        AND t.origin_channel='studio' AND s.auto_origin='orchestration'`, [sessionId, taskId]);
+    return row?.cwd || null;
+  }
+
   // Only the task-scoped mapping establishes ownership, never a title or Studio scope.
   private supervisedTaskId(sessionId: string): string | null {
     if (!this.getOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv'")) return null;
@@ -2625,12 +3079,21 @@ export class LongTermTaskStore {
       attemptId: string;
       workerSessionId?: string | null;
       forceSupersede?: boolean;
+      localRevision?: { version: number; caller: TwinCaller };
+      revisionCriteria?: string[];
     },
     actor: LongTermActor,
   ): LongTermResult<LongTermSubtask> {
     const current = this.getSubtask(subtaskId);
     if (!current) return { ok: false, code: 'NOT_FOUND', error: 'subtask not found' };
-    if (current.status === 'accepted' || current.status === 'skipped') {
+    const revision = input.localRevision;
+    if (this.isReservedLocalFinal(current)) {
+      return {ok:false,code:'FORBIDDEN',error:'LOCAL_FINAL_NOT_WORKER: only the Twin may consolidate this report.'};
+    }
+    if (revision && (actor !== 'twin' || !this.canReviseLocalInput(current, input.assigneeMetabotId, revision.version, revision.caller))) {
+      return { ok:false, code:'CONFLICT', error:'LOCAL_REVISION_STALE_OR_OUT_OF_SCOPE' };
+    }
+    if ((!revision && current.status === 'accepted') || current.status === 'skipped') {
       return { ok: false, code: 'VALIDATION', error: `cannot claim lease on ${current.status} subtask` };
     }
     const task = this.getTaskRow(current.taskId);
@@ -2655,17 +3118,21 @@ export class LongTermTaskStore {
     }
     const now = nowIso();
     const nextStatus: LongTermSubtaskStatus =
-      current.status === 'pending' ? 'in_progress' : current.status;
+      revision || current.status === 'pending' ? 'in_progress' : current.status;
+    const criteria = input.revisionCriteria && current.submission && actor === 'twin'
+      ? JSON.stringify([...new Set([...current.acceptanceCriteria, ...input.revisionCriteria])]) : null;
     this.db.run(
       `UPDATE long_term_subtasks
           SET status = ?,
+              accepted_by = NULL, accepted_at = NULL,
+              acceptance_criteria_json = COALESCE(?, acceptance_criteria_json),
               assignee_metabot_id = ?,
               lease_attempt_id = ?,
               lease_claimed_at = ?,
               last_activity_at = ?,
               updated_at = ?
         WHERE id = ?`,
-      [nextStatus, assigneeId, attemptId, now, now, now, subtaskId],
+      [nextStatus, criteria, assigneeId, attemptId, now, now, now, subtaskId],
     );
     if (input.workerSessionId) {
       this.upsertSessionLinkRow(
@@ -2681,7 +3148,7 @@ export class LongTermTaskStore {
       subtaskId,
       'assigned',
       actor,
-      `assigned to bot #${assigneeId} (attempt ${attemptId})`,
+      (revision ? `revising v${revision.version} · ` : '') + `assigned to bot #${assigneeId} (attempt ${attemptId})`,
     );
     this.touch(current.taskId);
     this.saveDb();
@@ -2849,6 +3316,10 @@ export class LongTermTaskStore {
       this.recordLateWorkerResult(subtaskId, input);
       return { ok: false, code: 'VALIDATION', error: 'cannot submit work on a closed task or subtask' };
     }
+    if (this.isReservedLocalFinal(current)) {
+      return { ok: false, code: 'FORBIDDEN', error:
+        'LOCAL_FINAL_NOT_WORKER: the Twin must not submit or verify its own report as a Worker. Use task_subtask_accept with reportHtmlPath and a review note after independent checks and preview, or escalate in Studio.' };
+    }
     if (!SUBMISSION_OUTCOMES.includes(input.outcome)) {
       return { ok: false, code: 'VALIDATION', error: `invalid outcome "${String(input.outcome)}"` };
     }
@@ -2892,6 +3363,11 @@ export class LongTermTaskStore {
       blockers: (input.blockers ?? []).map((b) => asText(b).trim()).filter(Boolean),
       submittedAt: now,
     };
+
+    if (submission.outcome === 'ready_for_review' && this.hasActiveLocalReview(current.taskId)) {
+      const error = localWorkerEvidenceError(current.ordinal, submission, 'submission');
+      if (error) return { ok: false, code: 'VALIDATION', error };
+    }
 
     const nextStatus: LongTermSubtaskStatus =
       input.outcome === 'waiting_external' ? 'waiting_external' : 'in_progress';
