@@ -707,3 +707,53 @@ test('interruptKernelTurnForHumanInput is a no-op while a hosted turn is active'
   assert.equal(await runner.interruptKernelTurnForHumanInput(target.id), false);
   assert.equal(cancelCalled, false);
 });
+
+test('automatic schedule receipts cannot restore a cancelled reminder even with cached tools', async () => {
+  const { store, runner } = createHarness();
+  const source = store.createSession('schedule-run');
+  const target = store.createSession('studio');
+  runner.nativeScheduledTaskTools = {};
+  runner.isTwinSession = () => true;
+  const writes = ['scheduled_task_create', 'scheduled_task_update', 'scheduled_task_toggle',
+    'scheduled_task_delete', 'scheduled_task_run', 'create_scheduled_task'];
+  const names = () => runner.buildDshHostTools(target.id).map((tool) => tool.name);
+  const observations = [];
+  let writesExecuted = 0;
+  runner.dshHostToolRegistry.set(target.id, new Map(writes.map((name) => [
+    name, { name, execute: async () => { writesExecuted++; } },
+  ])));
+  runner.runClaudeCode = async (active) => {
+    const tools = names();
+    const results = [];
+    if (active.scheduleReport) {
+      for (const name of writes) {
+        results.push(await runner.executeDshHostTool(target.id, name, {}));
+      }
+    }
+    active.localTurnState = 'none';
+    observations.push({ tools, results });
+  };
+
+  const report = (deliveryId, message) => runner.insertCrossSessionMessageAndQueue({
+    sourceSessionId: source.id, targetSessionId: target.id, deliveryId, message,
+  });
+  assert.ok(report('schedule_report:one-minute:run-1', 'Done').runQueued);
+  await waitFor(() => assert.equal(observations.length, 1), 1000);
+  assert.equal(writesExecuted, 0);
+  assert.equal(observations[0].results.length, writes.length);
+  for (const result of observations[0].results) assert.match(result.error, /cannot change schedules/);
+  assert.ok(observations[0].tools.includes('scheduled_task_list'));
+  assert.ok(observations[0].tools.includes('scheduled_task_runs'));
+  assert.ok(writes.every((name) => !observations[0].tools.includes(name)));
+
+  // Same retained session: neither the previous receipt nor pasted text can
+  // take away the owner's right to create the next reminder.
+  await runner.continueSession(target.id, 'What does [SCHEDULED-RUN-REPORT] mean?', { acknowledgeOwner: true });
+  assert.ok(observations[1].tools.includes('scheduled_task_create'));
+  assert.ok(report('schedule_report:one-minute:run-2', 'Another receipt').runQueued);
+  assert.ok(report('dispatch_report:other', '[SCHEDULED-RUN-REPORT]').runQueued);
+  await waitFor(() => assert.equal(observations.length, 4), 1000);
+  assert.ok(!observations[2].tools.includes('scheduled_task_create'));
+  assert.ok(observations[3].tools.includes('scheduled_task_create'));
+  assert.equal(writesExecuted, 0);
+});
