@@ -11,6 +11,7 @@ import AssetBridgeCard from './AssetBridgeCard';
 import AssetBridgeNoticeCard from './AssetBridgeNoticeCard';
 import OrderbookPairsCard from './OrderbookPairsCard';
 import OrderbookDepthCard from './OrderbookDepthCard';
+import OrderbookQuoteCard from './OrderbookQuoteCard';
 import OrderbookMyOrdersCard from './OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './OrderbookReceiptCard';
 import NftMarketCollectionsCard from './NftMarketCollectionsCard';
@@ -75,6 +76,8 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <OrderbookPairsCard data={segment.data} />;
     case 'orderbook-depth-card':
       return <OrderbookDepthCard data={segment.data} />;
+    case 'orderbook-quote-card':
+      return <OrderbookQuoteCard data={segment.data} />;
     case 'orderbook-my-orders-card':
       return <OrderbookMyOrdersCard data={segment.data} />;
     case 'orderbook-receipt-card':

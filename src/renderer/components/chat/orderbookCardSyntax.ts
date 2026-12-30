@@ -1,19 +1,22 @@
 /**
  * orderbookCardSyntax — DOM-free parser, validator, and fence formatter for the
- * 4 MVC Orderbook V3 DEX chat cards:
+ * MVC Orderbook V3 DEX chat cards:
  *   1. `orderbook-pairs-card`      — All listed DEX trading pairs & 24h market stats
  *   2. `orderbook-depth-card`      — Single pair live depth (asks/bids), spread & recent trades
  *   3. `orderbook-my-orders-card`  — Bot's open/historical orders & refundable stranded escrows
  *   4. `orderbook-receipt-card`    — Non-custodial execution receipt (place / take / cancel / refund)
+ *   5. `orderbook-quote-card`      — Read-only route estimate
  */
 
 export const ORDERBOOK_PAIRS_CARD_FENCE_TAG = 'orderbook-pairs-card';
 export const ORDERBOOK_DEPTH_CARD_FENCE_TAG = 'orderbook-depth-card';
+export const ORDERBOOK_QUOTE_CARD_FENCE_TAG = 'orderbook-quote-card';
 export const ORDERBOOK_MY_ORDERS_CARD_FENCE_TAG = 'orderbook-my-orders-card';
 export const ORDERBOOK_RECEIPT_CARD_FENCE_TAG = 'orderbook-receipt-card';
 
 const ORDERBOOK_PAIRS_TAGS = new Set(['orderbook-pairs-card', 'orderbookpairscard']);
 const ORDERBOOK_DEPTH_TAGS = new Set(['orderbook-depth-card', 'orderbookdepthcard']);
+const ORDERBOOK_QUOTE_TAGS = new Set([ORDERBOOK_QUOTE_CARD_FENCE_TAG, 'orderbookquotecard']);
 const ORDERBOOK_MY_ORDERS_TAGS = new Set(['orderbook-my-orders-card', 'orderbookmyorderscard']);
 const ORDERBOOK_RECEIPT_TAGS = new Set(['orderbook-receipt-card', 'orderbookreceiptcard']);
 
@@ -80,6 +83,25 @@ export interface OrderbookDepthCardData {
   bids: OrderbookDepthRowData[];
   trades: OrderbookRecentTradeRowData[];
   updatedAt?: number;
+}
+
+export interface OrderbookQuoteCardData {
+  pairLabel: string;
+  baseSymbol: string;
+  quoteSymbol: string;
+  side: 'buy' | 'sell';
+  requestedAmount: string;
+  filledBase: string;
+  unfilledBase: string;
+  avgPrice: string;
+  totalQuote: string;
+  feeQuote: string;
+  feeSymbol: string;
+  legsCount: number;
+  fetchedAt: number;
+  networkFeeSpace?: string;
+  estimatedDebit?: string;
+  limitPrice?: string;
 }
 
 export interface OrderbookMyOrderRowData {
@@ -168,6 +190,10 @@ export function isOrderbookDepthCardFenceLanguage(lang: string | undefined | nul
   return ORDERBOOK_DEPTH_TAGS.has(String(lang ?? '').trim().toLowerCase());
 }
 
+export function isOrderbookQuoteCardFenceLanguage(lang: string | undefined | null): boolean {
+  return ORDERBOOK_QUOTE_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
 export function isOrderbookMyOrdersCardFenceLanguage(lang: string | undefined | null): boolean {
   return ORDERBOOK_MY_ORDERS_TAGS.has(String(lang ?? '').trim().toLowerCase());
 }
@@ -180,6 +206,7 @@ export function isAnyOrderbookSuiteFenceLanguage(lang: string | undefined | null
   return (
     isOrderbookPairsCardFenceLanguage(lang)
     || isOrderbookDepthCardFenceLanguage(lang)
+    || isOrderbookQuoteCardFenceLanguage(lang)
     || isOrderbookMyOrdersCardFenceLanguage(lang)
     || isOrderbookReceiptCardFenceLanguage(lang)
   );
@@ -281,6 +308,66 @@ export function parseOrderbookDepthCardFence(rawBody: string): OrderbookDepthCar
         ? { updatedAt: parsed.updatedAt }
         : {}),
     };
+  } catch {
+    return null;
+  }
+}
+
+// Keep all arithmetic in integer units. SPACE amounts have at most eight
+// decimals, while token quantities and unit prices can have up to eighteen.
+function quoteUnits(text: unknown, decimals = 18): bigint | null {
+  if (typeof text !== 'string' || !/^(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  if (fraction.length > decimals) return null;
+  return BigInt(whole + fraction.padEnd(decimals, '0'));
+}
+
+export function normalizeOrderbookQuote(data: OrderbookQuoteCardData): OrderbookQuoteCardData | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const { pairLabel, baseSymbol, quoteSymbol, side, requestedAmount, filledBase, unfilledBase,
+    avgPrice, totalQuote, feeQuote, feeSymbol, legsCount, fetchedAt, networkFeeSpace, limitPrice } = data;
+  if (![baseSymbol, quoteSymbol, feeSymbol].every(symbol =>
+    typeof symbol === 'string' && /^[A-Za-z0-9$][A-Za-z0-9._-]{0,23}$/.test(symbol))) return null;
+  if (baseSymbol.toUpperCase() === quoteSymbol.toUpperCase()
+    || pairLabel !== baseSymbol + '/' + quoteSymbol
+    || (side !== 'buy' && side !== 'sell')
+    || !Number.isSafeInteger(legsCount) || legsCount < 0 || legsCount > 20
+    || !Number.isSafeInteger(fetchedAt) || fetchedAt < 1e12 || fetchedAt > Date.now() + 300_000) return null;
+
+  const precision = baseSymbol === 'SPACE' ? 8 : 18;
+  const requested = quoteUnits(requestedAmount, precision);
+  const filled = quoteUnits(filledBase, precision);
+  const unfilled = quoteUnits(unfilledBase, precision);
+  const principal = quoteUnits(totalQuote, quoteSymbol === 'SPACE' ? 8 : 18);
+  const fee = quoteUnits(feeQuote, feeSymbol === 'SPACE' ? 8 : 18);
+  const network = quoteUnits(networkFeeSpace, 8);
+  if (!requested || filled === null || unfilled === null || filled + unfilled !== requested
+    || principal === null || fee === null || (networkFeeSpace !== undefined && network === null)
+    || (limitPrice !== undefined && !quoteUnits(limitPrice))) return null;
+  if (filled === 0n) {
+    if (legsCount || principal || fee || (avgPrice !== '—' && quoteUnits(avgPrice) !== 0n)) return null;
+  } else if (!legsCount || !principal || !quoteUnits(avgPrice)) return null;
+
+  // A chat fence can be rewritten by a model. Never trust its aggregate,
+  // never count an unknown fee as zero and never add amounts across assets.
+  let estimatedDebit: string | undefined;
+  if (filled > 0n && side === 'buy' && !limitPrice && quoteSymbol === 'SPACE' && feeSymbol === 'SPACE' && network !== null) {
+    const sats = (principal + fee + network).toString().padStart(9, '0');
+    estimatedDebit = (sats.slice(0, -8) + '.' + sats.slice(-8)).replace(/\.?0+$/, '') + ' SPACE';
+  }
+  return {
+    pairLabel, baseSymbol, quoteSymbol, side, requestedAmount, filledBase, unfilledBase,
+    avgPrice, totalQuote, feeQuote, feeSymbol, legsCount, fetchedAt,
+    ...(networkFeeSpace !== undefined ? { networkFeeSpace } : {}),
+    ...(estimatedDebit ? { estimatedDebit } : {}),
+    ...(limitPrice ? { limitPrice } : {}),
+  };
+}
+
+export function parseOrderbookQuoteCardFence(rawBody: string): OrderbookQuoteCardData | null {
+  if (rawBody.length > 4096) return null;
+  try {
+    return normalizeOrderbookQuote(JSON.parse(rawBody));
   } catch {
     return null;
   }
@@ -406,6 +493,12 @@ export function formatOrderbookPairsCardFence(data: OrderbookPairsCardData): str
 
 export function formatOrderbookDepthCardFence(data: OrderbookDepthCardData): string {
   return `\`\`\`${ORDERBOOK_DEPTH_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatOrderbookQuoteCardFence(data: OrderbookQuoteCardData): string {
+  const quote = normalizeOrderbookQuote(data);
+  if (!quote) return '';
+  return '```' + ORDERBOOK_QUOTE_CARD_FENCE_TAG + '\n' + JSON.stringify(quote, null, 2) + '\n```';
 }
 
 export function formatOrderbookMyOrdersCardFence(data: OrderbookMyOrdersCardData): string {
