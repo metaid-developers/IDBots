@@ -131,6 +131,61 @@ test('service materializes one persistent stage entry, dedupes messages, and kee
   assert.deepEqual(service.listPresentedRequestIds(), [], 'the overlay is never suppressed for an invisible stage card');
 });
 
+test('chapter close and compaction do not replace a delivered report with a phantom turn', async (t) => {
+  const { service, projected, patches } = fixture(t);
+  const report = 'preview-metaapp://localhost/tmp/reports/checklist.html';
+  service.observeMessage('s', message('owner', 'user', { submissionId: 'request' }, 'Make a checklist.'));
+  const run = service.getRunInternals('s');
+  await run.queue;
+  await service.projectReport({ sessionId: 's', localPath: '/tmp/reports/checklist.html' },
+    async () => ({ uri: report, tabId: 8, announced: true }));
+  service.observeMessage('s', message('answer', 'assistant', { isFinal: true }, 'Three sheets are missing.'));
+  service.observeComplete('s');
+  await run.queue;
+  const done = service.getState('s');
+  assert.equal(done.reportUri, report);
+  const sent = patches.length;
+  // These are recorded after the final speech, sometimes much later.
+  service.observeMessage('s', message('boundary', 'system', {
+    sessionChapterDivider: { index: 1, closeReason: 'semantic_boundary', beforeSequence: 174 },
+  }, 'Chapter 1 closed.'));
+  service.observeMessage('s', message('compact', 'system', { compaction: true, compactedItems: 29 }));
+  assert.equal(service.getState('s').turnId, done.turnId);
+  assert.equal(service.getState('s').revision, done.revision);
+  assert.equal(service.getState('s').reportUri, report);
+  assert.equal(patches.length, sent);
+  assert.equal(projected.length, 1);
+  service.showSession('s');
+  await run.queue;
+  assert.equal(patches.at(-1).state.reportUri, report);
+  service.observeMessage('s', message('next', 'user', { submissionId: 'next' }, 'Start a new task.'));
+  const next = service.getRunInternals('s');
+  await next.queue;
+  assert.notEqual(next.state.turnId, done.turnId);
+  assert.ok(!next.state.reportUri);
+});
+
+test('context maintenance alone cannot start a Studio turn, even when compaction fails', async (t) => {
+  const { service, projected, patches } = fixture(t);
+  service.observeMessage('s', message('compact', 'system', { compaction: true, compactedItems: 2 }));
+  service.observeMessage('s', message('failed', 'system', { compaction: true, isError: true }, 'Compaction failed.'));
+  service.observeMessage('s', message('manual', 'system', { sessionChapterDivider: { index: 2, closeReason: 'manual' } }));
+  assert.ok(!service.getRunInternals('s'));
+  assert.equal(projected.length, 0);
+  assert.equal(patches.length, 0);
+  // Keep actual execution status messages visible.
+  service.observeMessage('s', message('request', 'user', {}, 'Make a checklist.'));
+  const run = service.getRunInternals('s');
+  await run.queue;
+  service.observeMessage('s', message('retry', 'system', { sdkRuntimeStatus: 'api_retry' }));
+  await run.queue;
+  assert.equal(service.getState('s').transient?.kind, 'retry');
+  const revision = service.getState('s').revision;
+  service.observeMessage('s', message('mid', 'system', { compaction: true }));
+  assert.equal(service.getState('s').revision, revision);
+  assert.equal(service.getState('s').transient?.kind, 'retry');
+});
+
 test('disk snapshots are debounced: streaming commits write nothing until dispose flushes', async (t) => {
   // 2026-11-19 review P2: speech streaming committed a state every ~600ms and
   // each commit synchronously rewrote the WHOLE snapshot file on the main

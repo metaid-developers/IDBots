@@ -1,3 +1,4 @@
+import { truncateUtf16Units } from '../libs/llmSafeText';
 import type { CoworkMessage } from '../coworkStore';
 import type { LongTermTaskSummary } from '../../renderer/types/longTermTask';
 
@@ -747,7 +748,7 @@ export function isLiveStageInternalTrigger(message: CoworkMessage): boolean {
   return /^<(?:studio_proactive_briefing|studio_back_office_supervision|active_studio_briefing)\b/i.test(trimmed);
 }
 
-const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value);
+const clip = (value: string, max: number): string => (value.length > max ? `${truncateUtf16Units(value, max - 1)}…` : value);
 
 /** First sentence-ending punctuation index (inclusive), or -1. */
 const SENTENCE_END = /[。！？!?…]|\.(?=\s|$)/;
@@ -770,6 +771,7 @@ const CJK_IDEOGRAPH = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
 /** Speaking headline caps: 28 chars for CJK-dominant text, 60 for Latin-dominant. */
 const SPEECH_HEADLINE_CJK_LIMIT = 28;
 const SPEECH_HEADLINE_LATIN_LIMIT = 60;
+const SPEECH_CAPTION_LIMIT = 200;
 const CLAUSE_MARKS = /[，、；：,;:]/g;
 
 const speechHeadlineLimit = (text: string): number => {
@@ -799,36 +801,26 @@ export function liveStageSpeechCopy(markdown: string): { headline: string; capti
   if (!plain) return null;
   const limit = speechHeadlineLimit(plain);
   const end = firstSentenceEnd(plain);
-  const firstSentence = end >= 0 ? plain.slice(0, end + 1) : plain;
-  let headline: string;
-  let rest: string;
-  if (firstSentence.length <= limit) {
-    headline = firstSentence;
-    rest = end >= 0 ? plain.slice(end + 1).trimStart() : '';
-  } else {
-    const window = plain.slice(0, limit);
+  let cut = end >= 0 ? end + 1 : plain.length;
+  if (cut > limit) {
+    const window = truncateUtf16Units(plain, limit);
     const clause = lastClauseMark(window);
-    if (clause > 0) {
-      headline = window.slice(0, clause + 1);
-      rest = plain.slice(clause + 1).trimStart();
-    } else {
-      let cut = limit;
-      if (limit === SPEECH_HEADLINE_LATIN_LIMIT) {
-        const space = window.lastIndexOf(' ');
-        if (space > 0) cut = space;
-      }
-      headline = window.slice(0, cut).trimEnd();
-      rest = plain.slice(cut).trimStart();
-    }
+    const space = limit === SPEECH_HEADLINE_LATIN_LIMIT ? window.lastIndexOf(' ') : -1;
+    cut = clause > 0 ? clause + 1 : space > 0 ? space : window.length;
   }
-  let caption = '';
-  if (rest) {
-    if (rest.length <= 200) {
-      caption = rest;
-    } else {
-      const cut = sentenceEnd(rest, 200);
-      caption = cut > 0 ? `${rest.slice(0, cut + 1)}…` : clip(rest, 200);
-    }
+  if (cut < plain.length) {
+    // A streamed title may not have its closing mark yet. Keep the entire
+    // title in the caption when there is prose before the opening mark.
+    const prefix = plain.slice(0, cut);
+    const title = prefix.lastIndexOf('《');
+    if (title > 0 && title > prefix.lastIndexOf('》')) cut = title;
+  }
+  const headline = plain.slice(0, cut).trimEnd();
+  const rest = plain.slice(cut).trimStart();
+  let caption = rest;
+  if (rest.length > SPEECH_CAPTION_LIMIT) {
+    const last = sentenceEnd(rest, SPEECH_CAPTION_LIMIT - 1);
+    caption = last > 0 ? `${rest.slice(0, last + 1)}…` : clip(rest, SPEECH_CAPTION_LIMIT);
   }
   return { headline, caption };
 }

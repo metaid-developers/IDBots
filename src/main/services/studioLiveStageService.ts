@@ -1565,6 +1565,12 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     }
     if (!currentSettings.enabled) return;
     if (message.metadata?.liveStageAskAnswer === true) return;
+    // History maintenance can arrive well after a turn completes. It is
+    // still recorded in the conversation, but must never create a new run,
+    // discard the delivered report, or disturb an in-flight scene.
+    if (message.type === 'system' && (
+      message.metadata?.sessionChapterDivider != null || message.metadata?.compaction === true
+    )) return;
     if (isLiveStageInternalTrigger(message)) {
       if (message.metadata?.origin === 'studio_briefing') {
         const stale = runs.get(sessionId);
