@@ -21252,7 +21252,6 @@ if (!gotTheLock) {
   // lands in 'done', and the heartbeat stops driving it. Owner channel only —
   // the Twin reaches the same store method through the longterm_task_complete
   // agent tool (with the delegate-switch gate).
-  // The remote bridge has no desktop decision version. Keep its existing task APIs.
   // A stale drawer must not turn a product decision into an acceptance.
   // The Studio ruling transaction validates and updates both ledgers.
   const decisionRequired = () => ({
@@ -21269,9 +21268,7 @@ if (!gotTheLock) {
         taskDecisionLinks.annotateTaskDecisions(getStore().getDatabase(), [task]);
         if (task.studioDecisions?.length) return decisionRequired();
       }
-      const result = _event.sender === null && !input?.expectedVersion
-        ? getLongTermTaskStore().completeTask(input?.taskId, 'owner', { note: input?.note, evidence: input?.evidence })
-        : getLongTermTaskStore().applyOwnerDecision({ ...input, kind: 'complete' });
+      const result = getLongTermTaskStore().applyOwnerDecision({ ...input, kind: 'complete' });
       if (result.ok) {
         broadcastLongTermTaskUpdate([input.taskId], 'stage_completed');
         try {
@@ -21290,9 +21287,7 @@ if (!gotTheLock) {
     try {
       const store = getLongTermTaskStore();
       if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
-      const result = _event.sender === null && !input?.expectedVersion
-        ? store.skipSubtask(input?.subtaskId, 'owner', input?.reason ?? '')
-        : store.applyOwnerDecision({ ...input, kind: 'skip' });
+      const result = store.applyOwnerDecision({ ...input, kind: 'skip' });
       if (result.ok) {
         const taskId = result.value?.taskId ?? '';
         broadcastLongTermTaskUpdate([taskId], 'subtask_skipped');
@@ -21346,9 +21341,7 @@ if (!gotTheLock) {
     try {
       const store = getLongTermTaskStore();
       if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
-      const result = _event.sender === null && !input?.expectedVersion
-        ? store.acceptSubtask(input?.subtaskId, 'owner', input?.note ?? '')
-        : store.applyOwnerDecision({ ...input, kind: 'accept' });
+      const result = store.applyOwnerDecision({ ...input, kind: 'accept' });
       if (result.ok) {
         const taskId = result.value?.taskId ?? '';
         broadcastLongTermTaskUpdate([taskId], 'subtask_accepted');
@@ -21370,9 +21363,7 @@ if (!gotTheLock) {
     try {
       const store = getLongTermTaskStore();
       if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
-      const result = _event.sender === null && !input?.expectedVersion
-        ? store.rejectSubtask(input?.subtaskId, 'owner', input?.feedback ?? '')
-        : store.applyOwnerDecision({ ...input, kind: 'reject' });
+      const result = store.applyOwnerDecision({ ...input, kind: 'reject' });
       if (result.ok) broadcastLongTermTaskUpdate([result.value?.taskId ?? ''], 'subtask_rejected');
       return result;
     } catch (error) {
