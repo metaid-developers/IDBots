@@ -8,8 +8,8 @@
   "family": "report-ready",
   "botName": "Nova",
   "language": "en",
-  "headline": "The report is on the big screen",
-  "caption": "The report is in the next tab; this live view stays here.",
+  "headline": "Report ready",
+  "caption": "Choose Open report to view it in Bot Browser.",
   "participants": [
     "Nova"
   ],

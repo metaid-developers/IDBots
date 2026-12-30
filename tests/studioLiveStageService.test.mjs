@@ -911,6 +911,15 @@ test('the ledger keeps a delegated HUD live after the Studio turn ends, includin
   await run.queue;
   assert.equal(patches.length, count, 'unchanged progress never churns revisions');
   assert.equal(run.state.metrics.directorCalls, 1);
+  open = [{ attemptId: 'revision', workerMetabotId: 2, workerName: 'Echo', startedAt: 2 }];
+  service.refreshChiefOfStaffHud('s');
+  await run.queue;
+  assert.equal(run.state.family,'waiting');
+  assert.equal(run.awaitingDelegation,true);
+  open = [];
+  service.refreshChiefOfStaffHud('s');
+  await run.queue;
+  assert.equal(run.awaitingDelegation,false);
 });
 
 test('an unchanged wait headline does not freeze dispatch on the worker recheck', async (t) => {
@@ -938,6 +947,53 @@ test('an unchanged wait headline does not freeze dispatch on the worker recheck'
   assert.equal(patches.at(-1).state.activeWorkers[0].direction, 'working');
   assert.equal(run.state.family, 'waiting');
   assert.equal(run.state.phaseStartedAt, 1);
+});
+
+test('restoring a completed turn refreshes the legacy completion label without rewriting the reply or the evidence', async t => {
+  const original = fixture(t);
+  original.service.observeMessage('s', message('m', 'user'));
+  original.service.observeComplete('s');
+  const saved = {...original.service.getState('s'), family:'complete', kicker:'已完成', headline:'Paper class',
+    caption:'3 sheets short', captionSource:'specific', reportUri:'preview-metaapp://localhost/reports/sheet.html'};
+  const restored = fixture(t, false, 7, null, { loadPersistedState:()=>saved, getLanguage:()=>'zh',
+    getLiveTaskHud:()=>({queuedDecisions:1,hasSessionReview:true,hasSessionTasks:false,tasks:[]}) });
+  restored.service.showSession('s');
+  await restored.service.getRunInternals('s').queue;
+  const state = restored.service.getState('s');
+  assert.equal(state.kicker,'本轮已结束');
+  assert.equal(state.taskHud.hasSessionReview,true);
+  assert.equal(state.headline,saved.headline);
+  assert.equal(state.caption,saved.caption);
+  assert.equal(state.reportUri,saved.reportUri);
+});
+
+test('a resting Studio updates its own held review without restarting work or adopting old requests', async t => {
+  const card = { id:'s', stage:'active', managedState:'waiting_owner', title:'Class', currentWaitNote:'acceptance proposed: Sheet ready',
+    progress:{accepted:0,total:1} };
+  const make = (row,owned=true)=>buildStudioLiveTaskHud({
+    cards:[row],sessionOwnedTaskIds:new Set(owned?['s']:[]),studioBusy:false,rawQueuedDecisions:0,
+  });
+  let hud = make(card);
+  const {service,patches}=fixture(t,false,7,null,{getLiveTaskHud:()=>hud});
+  service.observeMessage('s',message('m','user'));
+  service.observeComplete('s');
+  const run=service.getRunInternals('s');
+  await run.queue;
+  assert.equal(run.state.taskHud.queuedDecisions,1);
+  assert.equal(run.state.taskHud.hasSessionTasks,false);
+  assert.equal(run.companionsTimer,null);
+  hud=null;
+  service.refreshChiefOfStaffHud();
+  await run.queue;
+  assert.equal(run.state.taskHud,null,'accepting or cancelling from the task page removes stale owner requests');
+  assert.equal(run.companionsTimer,null);
+  const before=patches.length;
+  hud=make(card,false);
+  service.refreshChiefOfStaffHud();
+  await run.queue;
+  assert.equal(patches.length,before);
+  assert.equal(make({...card,stage:'paused'}),null);
+  assert.equal(make(card).tasks[0].currentSubtask,'Sheet ready');
 });
 
 test('only an open session task can refresh the visible resting HUD, and closing it clears the row', async (t) => {
@@ -1004,3 +1060,285 @@ for (const [sessionType, metadata] of [['local', { sourceChannel: 'orchestrator'
     assert.ok(patches.every((patch) => patch.state.sessionId === 's'));
   });
 }
+
+test('DC-81 the latest owner task outranks the end of the chat turn until its own receipt arrives', async t => {
+  const { studioTurnHandoff, studioStageForDisplay } = require('../dist-electron/main/services/studioLiveStageModel.js');
+  const task = {id:'one',title:'Screening',originSessionId:'s',originChannel:'studio',originMessageId:'m',
+    stage:'active',managedState:'in_progress',currentAssigneeMetabotId:2,participants:[{id:2,name:'Mark V'}],
+    progress:{accepted:0,total:3},currentProgressNote:'submitted for review: private draft file /tmp/seat.md'};
+  const handoff = (cards, receipt=false, language='zh') => studioTurnHandoff(cards,'s','m',language,
+    (id, taskId) => receipt && id === 'm' && taskId === 'one');
+  assert.equal(handoff([{...task,originSessionId:'elsewhere'}]),undefined);
+  assert.equal(handoff([{...task,originMessageId:'earlier'}]),undefined);
+  assert.equal(handoff([{...task,stage:'cancelled'}]),undefined);
+  assert.equal(handoff([{...task,parentTaskId:'another'}]),undefined);
+  assert.equal(handoff([task,{...task,id:'two'}]),undefined);
+  assert.match(handoff([{...task,managedState:'waiting_owner'}]).headline,/等你确认/);
+  assert.match(handoff([{...task,managedState:'waiting_external'}]).headline,/外部/);
+  const hudFor = (cards,receipt=false,language='zh') => buildStudioLiveTaskHud({cards,
+    turnHandoff:handoff(cards,receipt,language),language,sessionOwnedTaskIds:new Set(['one']),
+    studioBusy:false,rawQueuedDecisions:0});
+  let hud = hudFor([task]);
+  assert.equal(hud.tasks[0].currentSubtask,'Mark V · 原件已提交，等待复验');
+  assert.equal(hudFor([task],false,'en').tasks[0].currentSubtask,'Mark V · Submitted · awaiting verification');
+  const {service,patches}=fixture(t,false,7,null,{getLiveTaskHud:()=>hud,getLanguage:()=>'zh'});
+  service.observeMessage('s',message('m','user'));
+  service.observeComplete('s');
+  const run=service.getRunInternals('s');
+  await run.queue;
+  assert.equal(service.getState('s').headline,'底稿已交回，等待核验');
+  assert.equal(patches.at(-1).state.headline,service.getState('s').headline);
+  assert.doesNotMatch(patches.at(-1).state.caption,/private draft/);
+  for (const extra of [{family:'waiting'},{interaction:{}},{orderbook:{}},{reportUri:'preview-metaapp://localhost/report'}]) {
+    const state={...run.state,...extra};
+    assert.equal(studioStageForDisplay(state),state);
+  }
+  const done={...task,stage:'done',acceptanceDelegate:true};
+  assert.equal(hudFor([done]),null,'no claim without a matching receipt');
+  assert.equal(hudFor([{...done,acceptanceDelegate:false}],true),null);
+  hud=hudFor([done],true);
+  service.refreshChiefOfStaffHud();
+  await run.queue;
+  assert.match(patches.at(-1).state.caption,/通知中心/);
+  assert.equal(patches.at(-1).state.kicker,'已交付');
+  assert.equal(hud.hasSessionTasks,false);
+  assert.deepEqual(hud.tasks,[]);
+  assert.match(handoff([done],true,'en').headline,/verified/);
+});
+
+test('DC-81 the last Worker is not labeled as the author of the Twin summary', async t => {
+  const {service,patches}=fixture(t,false,7,null,{
+    listOpenDelegations:()=>[{workerName:'Mark VI',title:'Draft',startedAt:0,phase:'back_office_verifying',reviewStage:'consolidating'}],
+    listCollaboratingWorkers:()=>[{id:'verify:job',name:'Mark VI',direction:'consolidating'},
+      {id:'job2',name:'Other',direction:'working'}],
+  });
+  service.observeMessage('s',message('m','user'));
+  service.observeComplete('s');
+  await service.getRunInternals('s').queue;
+  const state=patches.at(-1).state;
+  assert.match(state.headline,/AI_Sunny is preparing/);
+  assert.deepEqual(state.activeWorkers.map(w=>w.name),['Other']);
+  assert.ok(!state.participants.includes('Mark VI'));
+});
+
+test('DC-80 cold restore never promotes the previous browser tab or cached report to the new assignment', async t => {
+  const old = 'preview-metaapp://localhost/reports/previous.html';
+  const latest = 'preview-metaapp://localhost/reports/current.html';
+  const initial = fixture(t);
+  initial.service.observeMessage('s', message('hello', 'user'));
+  initial.service.observeComplete('s');
+  for (const [family, receipt, expected] of [
+    ['report-ready', null, null], ['complete', null, null], ['waiting', null, null],
+    ['waiting', latest, latest], ['report-ready', latest, latest], ['idle', 'https://example.com', null],
+    ['report-ready', () => { throw Error('offline'); }, null],
+  ]) {
+    const saved = { ...initial.service.getState('s'), family, headline:'previous report', reportUri:family === 'waiting' ? null : old };
+    const { session, service } = fixture(t, false, 7, null, {
+      currentReportUri: typeof receipt === 'function' ? receipt : () => receipt,
+      loadPersistedState: () => saved,
+    });
+    session.browserUri = old;
+    service.showSession('s');
+    const run = service.getRunInternals('s');
+    await run.queue;
+    assert.equal(run.state.reportUri ?? null, expected);
+    assert.equal(run.reportProjected, !!expected);
+    assert.equal(run.state.family === 'report-ready', !!expected);
+    assert.notEqual(run.state.headline, 'previous report');
+    assert.equal(session.browserUri, old, 'the old browser tab is left intact');
+  }
+});
+
+test('DC-60: restoring busy Studio never labels an old daily report as the current result',async t=>{
+  const {service,session,activations}=fixture(t,false,7,null,{
+    listOpenDelegations:()=>[{attemptId:'new',workerMetabotId:2,workerName:'Echo',startedAt:2}],
+  });
+  session.browserUri='preview-metaapp://localhost/tmp/daily-reports/old.html';
+  service.showSession('s');
+  const run=service.getRunInternals('s');
+  await run.queue;
+  assert.equal(run.state.family,'waiting');
+  assert.ok(!run.state.reportUri);
+  assert.equal(run.reportProjected,false);
+  assert.deepEqual(activations,[]);
+});
+
+test('DC-61B: a busy Studio does not restart an old decision, even within a task tree', () => {
+  const old = { id: 'old', title: 'DC-58', stage: 'active', managedState: 'waiting_owner', progress: { accepted: 2, total: 3 } };
+  const next = { ...old, id: 'new', title: 'DC-61B', managedState: 'in_progress' };
+  const hud = (cards, studioBusy = true) => buildStudioLiveTaskHud({
+    cards, sessionOwnedTaskIds: new Set(['old', 'new']), studioBusy, rawQueuedDecisions: 1,
+  });
+  assert.equal(hud([old]).hasSessionTasks, false, 'no background progress while waiting for the next dispatch');
+  assert.equal(hud([old], false).queuedDecisions, 1, 'the decision remains available');
+  assert.equal(hud([old, { ...old, id: 'revision', parentTaskId: 'old' }], false).queuedDecisions, 1);
+  for (const cards of [[old], [old, next], [{ ...old, parentTaskId: 'new' }, next], [old, { ...next, parentTaskId: 'old' }]]) {
+    const model = hud(cards);
+    const held = model.tasks.find(t => t.id === 'old');
+    assert.equal(held.state, 'waiting_owner');
+    assert.equal(held.isCurrent, false);
+    if (cards.length > 1) {
+      assert.equal(model.hasSessionTasks, true);
+      assert.equal(model.tasks.find(t => t.id === 'new').isCurrent, true);
+    }
+  }
+});
+
+const tradeCall = () => message('trade-use', 'tool_use', {
+  toolUseId: 'trade-call-id', toolName: 'orderbook_take',
+  toolInput: { side: 'buy', amount: '1', pair: 'MC/SPACE', notes: 'private call details' },
+});
+const tradeApproval = () => ({
+  requestId: 'desktop-only-id', toolName: 'AskUserQuestion', ownerOnly: true, timeoutDefault: 'deny',
+  toolInput: {
+    questions: [{ question: 'Private order confirmation?', options: [{ label: 'Yes' }] }],
+    context: { requestedToolName: 'orderbook_take', requestedToolInput: { address: 'private recipient' } },
+  },
+});
+
+test('orderbook approval uses a redacted waiting scene without a web permission or a response path', async (t) => {
+  const { service, patches, responses, calls } = fixture(t, true, 7, null, { getLanguage: () => 'zh' });
+  service.observeMessage('s', message('u1', 'user'));
+  service.observeMessage('s', message('speaking', 'assistant'));
+  service.observeMessage('s', tradeCall());
+  const run = service.getRunInternals('s');
+  await run.queue;
+  assert.equal(run.state.family, 'chain-transfer');
+  assert.equal(service.presentInteraction('s', tradeApproval()), 'declined');
+  assert.equal(run.state.family, 'owner-needed');
+  assert.equal(run.state.headline, '等待你授权交易');
+  assert.equal(run.state.interaction, null);
+  assert.equal(run.interactionTimer, null);
+  assert.deepEqual(service.listPresentedRequestIds(), []);
+  service.observeMessage('s', message('busy', 'assistant', { isThinking: true }));
+  service.observeMessage('s', message('steer', 'user', { interactionKind: 'steer' }));
+  service.observeMessageUpdate('s', 'speaking', 'Done.', { isFinal: true });
+  service.clearInteraction('s', 'unrelated-id');
+  await run.queue;
+  assert.equal(patches.at(-1).state.orderbook.status, 'waiting_owner');
+  assert.doesNotMatch(JSON.stringify(patches), /desktop-only-id|trade-call-id|private (order|recipient|call)/i);
+  service.acceptPushedInteraction({ requestId: 'desktop-only-id', token: 'bogus', behavior: 'allow' });
+  assert.deepEqual(responses, []);
+  assert.deepEqual(calls, []);
+  assert.equal(service.clearInteraction('s', 'desktop-only-id'), 'absent');
+  assert.equal(run.state.orderbook.status, 'executing');
+  service.observeMessage('s', message('timeout', 'tool_result', {
+    toolUseId: 'trade-call-id', isError: true,
+  }, 'Error: orderbook_take failed: Orderbook approval timed out after 60 seconds.'));
+  service.observeComplete('s');
+  await run.queue;
+  assert.equal(run.state.orderbook.status, 'expired');
+  assert.equal(run.state.family, 'problem');
+  assert.equal(run.state.transient, null);
+  assert.doesNotMatch(JSON.stringify(run.state), /已完成|重试|换个办法|正在想怎么做/);
+});
+
+test('a blocked order stays unsubmitted after speech, stream updates and completion, then resets on the next turn', async (t) => {
+  const { service, patches } = fixture(t, false, 7, null, { getLanguage: () => 'zh' });
+  service.observeMessage('s', message('u1', 'user', {}, '买 1 MC'));
+  service.observeMessage('s', tradeCall());
+  const error = 'Error: orderbook_take failed: Real chain write refused: signing and broadcasting are disabled in isolated development.';
+  service.observeMessage('s', message('blocked', 'tool_result', {
+    isError: true, toolResult: error, error, toolUseId: 'trade-call-id',
+  }, error));
+  assert.equal(service.getState('s').headline, '交易未提交');
+  assert.equal(service.getState('s').transient, null);
+  service.observeMessage('s', message('reply', 'assistant', { isStreaming: true }, '已完成'));
+  service.observeMessageUpdate('s', 'reply', '已完成', { isFinal: true });
+  service.observeComplete('s');
+  await service.getRunInternals('s').queue;
+  const final = patches.at(-1).state;
+  assert.equal(final.family, 'problem');
+  assert.equal(final.orderbook.status, 'not_submitted');
+  assert.doesNotMatch(JSON.stringify(final), /已完成|重试|换个办法|isolated development/);
+  service.observeMessage('s', message('u2', 'user', {}, 'Tell me a joke.'));
+  service.observeMessage('s', message('reply-2', 'assistant', {}, 'A joke.'));
+  service.observeComplete('s');
+  await service.getRunInternals('s').queue;
+  assert.equal(service.getState('s').family, 'complete');
+  assert.equal(service.getState('s').orderbook, undefined);
+  assert.equal(service.getState('s').headline, 'A joke.');
+});
+
+test('an interrupted order waits for verification even on restore, and a verified receipt can settle the stage', async (t) => {
+  let saved;
+  const { service, patches } = fixture(t, false, 7, null, {
+    savePersistedState: (_id, state) => { saved = state; },
+  });
+  service.observeMessage('s', message('u1', 'user'));
+  service.observeMessage('s', tradeCall());
+  service.presentInteraction('s', tradeApproval());
+  const pendingSave = saved;
+  service.observeError('s', 'network timeout');
+  await service.getRunInternals('s').queue;
+  assert.equal(service.getState('s').orderbook.status, 'unknown');
+  const restored = fixture(t, false, 7, null, { loadPersistedState: () => pendingSave });
+  restored.service.showSession('s');
+  await restored.service.getRunInternals('s').queue;
+  assert.equal(restored.service.getState('s').orderbook.status, 'unknown');
+  assert.equal(restored.service.getState('s').family, 'problem');
+  assert.deepEqual(restored.service.listPresentedRequestIds(), []);
+
+  for (const [matchedAmount, status, family] of [['0.5', 'partial', 'problem'], ['1', 'verified', 'complete']]) {
+    service.observeMessage('s', message('new-' + status, 'user'));
+    service.observeMessage('s', tradeCall());
+    service.observeMessage('s', message('receipt', 'tool_result', {
+      toolUseId: 'trade-call-id', orderbookReceipt: {
+        action: 'take', requestedAmount: '1', matchedAmount, side: 'buy',
+        verified: true, broadcasted: true, txids: ['f'.repeat(64)], address: 'private recipient',
+      },
+    }));
+    service.observeComplete('s');
+    await service.getRunInternals('s').queue;
+    const view = patches.at(-1).state;
+    assert.equal(view.orderbook.status, status);
+    assert.equal(view.family, family);
+    assert.doesNotMatch(JSON.stringify(view), /private recipient|f{64}/);
+  }
+});
+
+test('only the linked trade keeps a pending decision while Studio is busy', () => {
+  const cards = ['trade', 'ordinary'].map(id => ({
+    id, title: id, stage: 'active', managedState: 'waiting_owner', progress: { accepted: 0, total: 1 },
+    currentProgressNote: 'stale progress', currentWaitNote: 'Review the order on the approval card',
+  }));
+  const hud = buildStudioLiveTaskHud({
+    cards, sessionOwnedTaskIds: new Set(['trade', 'ordinary']), orderbookTaskIds: new Set(['trade']),
+    studioBusy: true, rawQueuedDecisions: 4,
+  });
+  assert.equal(hud.queuedDecisions, 1);
+  const trade = hud.tasks.find(task => task.id === 'trade');
+  assert.equal(trade.state, 'waiting_owner');
+  assert.equal(trade.currentSubtask, cards[0].currentWaitNote);
+  assert.equal(trade.progressNote, undefined);
+  assert.equal(trade.isCurrent, true);
+  assert.equal(hud.hasSessionTasks, true);
+  const ordinary = hud.tasks.find(task => task.id === 'ordinary');
+  assert.equal(ordinary.state, 'waiting_owner');
+  assert.equal(ordinary.isCurrent, false, 'a parked owner decision is not a live trade');
+});
+
+test('a newly parked trade replaces stale HUD progress even after a turn error', async (t) => {
+  let waiting = false;
+  const { service, patches } = fixture(t, false, 7, null, {
+    getLiveTaskHud: () => buildStudioLiveTaskHud({
+      cards: [{
+        id: 'trade', title: 'Order', stage: 'active', progress: { accepted: 0, total: 1 },
+        managedState: waiting ? 'waiting_external' : 'in_progress', currentProgressNote: 'Preparing order',
+        currentWaitNote: waiting ? 'Check order history before submitting again.' : null,
+      }],
+      studioBusy: false, sessionOwnedTaskIds: new Set(['trade']), rawQueuedDecisions: 0,
+    }),
+  });
+  service.observeMessage('s', message('u1', 'user'));
+  service.observeMessage('s', tradeCall());
+  service.observeError('s', 'timeout');
+  waiting = true;
+  service.refreshChiefOfStaffHud();
+  await service.getRunInternals('s').queue;
+  const state = patches.at(-1).state;
+  assert.equal(state.orderbook.status, 'unknown');
+  assert.equal(state.taskHud.tasks[0].state, 'waiting_external');
+  assert.equal(state.taskHud.tasks[0].currentSubtask, 'Check order history before submitting again.');
+  assert.doesNotMatch(JSON.stringify(state.taskHud), /Preparing order/);
+});

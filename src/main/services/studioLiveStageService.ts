@@ -4,7 +4,8 @@ import path from 'node:path';
 import type { CoworkMessage, CoworkSession } from '../coworkStore';
 import type { BotBrowserProjectionInput, BotBrowserProjectionOutcome } from './botBrowserProjectionService';
 import type { StudioLiveStageSettings } from './studioLiveStageSettings';
-import { applyLiveStageSpeech, completeLiveStage, createLiveStageState, buildLiveStageInteraction, dismissLiveStageInteraction, isLiveStageInternalTrigger, isLiveStageWorkerReport, liveStageError, presentLiveStageInteraction, reduceLiveStageMessage, reportReadyLiveStage, resolveLiveStagePlace, waitingLiveStage, type LiveStageCollaboratingWorker, type LiveStageGroupThread, type LiveStageInteraction, type LiveStagePeerThread, type LiveStageState, type LiveStageTaskHud } from './studioLiveStageModel';
+import { OrderbookTurnTracker, orderbookApprovalTool } from './orderbookTurn';
+import { studioStageForDisplay, applyLiveStageSpeech, completedTurnLabel, completeLiveStage, orderbookLiveStage, createLiveStageState, buildLiveStageInteraction, dismissLiveStageInteraction, isLiveStageInternalTrigger, isLiveStageWorkerReport, liveStageError, presentLiveStageInteraction, reduceLiveStageMessage, reportReadyLiveStage, resolveLiveStagePlace, waitingLiveStage, type LiveStageCollaboratingWorker, type LiveStageGroupThread, type LiveStageInteraction, type LiveStagePeerThread, type LiveStageState, type LiveStageTaskHud } from './studioLiveStageModel';
 import { describeStudioTurnError } from '../shared/studioTurnErrorCopy';
 import type { StudioOpenDelegation } from './studioOpenDelegations';
 import { isLiveStagePageUri, materializeLiveStageEntry, stageAssetFor, type LiveStageEntry } from './studioLiveStageEntry';
@@ -106,6 +107,9 @@ type LiveStageRun = {
   directorInFlight: boolean;
   directorDirty: boolean;
   directorGeneration: number;
+  orderbook: OrderbookTurnTracker;
+  /** Host-only request id to tool name. Never a permission token or a question. */
+  orderbookApprovals: Map<string, string>;
   interactionTimer: NodeJS.Timeout | null;
   interactionInFlight: boolean;
   template: StudioLiveStageTemplateResolution;
@@ -132,6 +136,8 @@ type LiveStageRun = {
 
 export type StudioLiveStageServiceDeps = {
   getSession(sessionId: string): CoworkSession | null;
+  currentReportUri?(sessionId: string): string | null | undefined;
+  lastOrderbookTurn?(sessionId: string): LiveStageState['orderbook'] | null;
   hasMultipleUserMessages?(sessionId: string): boolean;
   getMetabotById(id: number): MetabotLiveStageIdentity | null;
   getSettings(): StudioLiveStageSettings;
@@ -610,7 +616,8 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     if (deps.listCollaboratingWorkers) {
       try {
         const rawWorkers = deps.listCollaboratingWorkers(run.state.sessionId) ?? [];
-        activeWorkers = rawWorkers.map((worker) => enrichAvatarEntry(run, worker, worker.name));
+        activeWorkers = rawWorkers.filter(worker => worker.direction !== 'consolidating')
+          .map(worker => enrichAvatarEntry(run, worker, worker.name));
       } catch {
         // Degrade gracefully when worker lookup throws.
       }
@@ -715,7 +722,8 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     run.companionsSignature = companionsSignatureFor(state);
     syncCompanionsTimer(run);
     if (
-      STEADY_PERSISTED_FAMILIES.has(state.family)
+      state.orderbook
+      || STEADY_PERSISTED_FAMILIES.has(state.family)
       || (state.family === 'speaking' && state.captionSource === 'specific')
     ) {
       persistSessionStageState(state.sessionId, state);
@@ -770,7 +778,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       throw error;
     }
     const revision = run.state.revision;
-    await deps.applyPatch({ tabId: run.tabId, state: run.state });
+    await deps.applyPatch({ tabId: run.tabId, state: studioStageForDisplay(run.state) });
     run.deliveredRevision = Math.max(run.deliveredRevision, revision);
     run.patchRetries = 0;
     run.tabParked = false;
@@ -1061,7 +1069,9 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
   }
 
   function applyDelegationWait(run: LiveStageRun, delegations: StudioOpenDelegation[]): void {
-    const first = delegations[0];
+    const assignments = delegations.filter(entry => entry.phase !== 'back_office_verifying');
+    const reviewing = delegations.find(entry => entry.phase === 'back_office_verifying');
+    const first = assignments.find(entry => entry.phase !== 'worker_queued') ?? assignments[0] ?? delegations[0];
     const startedAt = delegations.reduce((min, entry) => Math.min(min, entry.startedAt), first.startedAt);
     const resolvedRef = first.workerAvatarRef ? resolvedAsyncAvatars.get(first.workerAvatarRef) : undefined;
     const rawAvatar = safeAvatar(resolvedRef ?? first.workerAvatar);
@@ -1077,21 +1087,31 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       };
     }
     const phase = first.phase === 'back_office_verifying' ? 'back_office_verifying' : 'worker_running';
-    const delayed = delegations.find(item => item.workerStatus === 'recovering')
-      ?? delegations.find(item => item.workerStatus === 'wrapping_up');
-    const signature = JSON.stringify([delayed?.workerStatus, delayed?.workerName, delegations.length, first.workerName ?? '', workerAvatar ?? '', first.title ?? '', startedAt, phase]);
+    const delayed = assignments.find(item => item.workerStatus === 'recovering')
+      ?? assignments.find(item => item.workerStatus === 'wrapping_up');
+    const queued = assignments.filter(entry => entry.phase === 'worker_queued').length;
+    // A second worker or concurrent review can change while the first stays put.
+    // Do not retain other workers' image data in the poll signature.
+    const signature = JSON.stringify([workerAvatar, startedAt, delegations.map(item => [
+      item.workerMetabotId, item.workerName, item.title, item.phase, item.reviewStage, item.workerStatus,
+    ])]);
     if (run.state.family === 'waiting' && run.waitingSignature === signature) return;
     run.waitingSignature = signature;
     // The delegation clock starts at the earliest worker start, not at the
     // moment the turn ended — commitRunState picks this up for 'waiting'.
     run.delegationStartedAt = startedAt;
-    const nextState = waitingLiveStage(run.state, {
+    // A previous showcase is still available in its own tab. It is not the
+    // result of the active delegation and cannot own its stage interactions.
+    run.reportProjected = false;
+    const nextState = waitingLiveStage({ ...run.state, reportUri: null }, {
       workerName: first.workerName,
       workerAvatar,
       title: first.title,
-      total: delegations.length,
+      total: assignments.length || 1, queued, assignments,
+      concurrentReview: assignments.length ? reviewing : undefined,
       workerStatus: delayed?.workerStatus,
       delayedWorker: delayed?.workerName,
+      reviewStage: first.reviewStage,
       phase,
       startedAt,
       nowMs: now(),
@@ -1270,6 +1290,8 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       directorInFlight: false,
       directorDirty: false,
       directorGeneration: 0,
+      orderbook: new OrderbookTurnTracker(),
+      orderbookApprovals: new Map(),
       interactionTimer: null,
       interactionInFlight: false,
       template,
@@ -1338,8 +1360,17 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     if (!run || !session) return run;
 
     const nowMs = now();
-    const saved = loadPersistedSessionStageState(sessionId);
-    const persistedReportUri = showcaseReportUriFromSession(session, saved);
+    let saved = loadPersistedSessionStageState(sessionId);
+    // A known owner turn with no projection supersedes all older reports.
+    // Only pre-history snapshots keep the legacy URI fallback.
+    let current: string | null | undefined;
+    try { current = deps.currentReportUri?.(sessionId); } catch { current = null; }
+    const persistedReportUri = current === undefined ? showcaseReportUriFromSession(session, saved)
+      : current?.startsWith('preview-metaapp://localhost/') && !isLiveStagePageUri(current) ? current : null;
+    if (current !== undefined && saved && !saved.orderbook) {
+      if ((saved.reportUri && saved.reportUri !== persistedReportUri)
+          || (saved.family === 'report-ready' && !persistedReportUri)) saved = null;
+    }
     const delegations = openDelegationsFor(run) ?? [];
 
     if (persistedReportUri) {
@@ -1347,7 +1378,20 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       run.reportProjected = true;
     }
 
-    if (delegations.length > 0) {
+    // Older versions stored a "completed" slide for blocked orders.
+    // Only restore a tool-backed result from the latest owner turn.
+    if (!saved?.orderbook && !delegations.length && session.status !== 'running') {
+      const trade = deps.lastOrderbookTurn?.(sessionId);
+      if (trade) {
+        run.finished = true;
+        run.state = enrichChiefOfStaffState(run,orderbookLiveStage(run.state,trade,nowMs));
+        run.errored = run.state.family === 'problem';
+        run.deliveredRevision = -1;
+        projectStage(run);
+        return run;
+      }
+    }
+    if (delegations.length > 0 && !saved?.orderbook) {
       run.finished = true;
       run.awaitingDelegation = true;
       applyDelegationWait(run, delegations);
@@ -1378,7 +1422,14 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
         ...(persistedReportUri ? { reportUri: persistedReportUri } : {}),
         revision: Math.max(1, (saved.revision ?? 0) + 1),
       };
-      if (!STEADY_PERSISTED_FAMILIES.has(saved.family)) {
+      if (saved.orderbook) {
+        // A restart cannot restore a live owner prompt or establish a missing receipt.
+        hydrated = completeLiveStage(hydrated, nowMs);
+      } else if (saved.family === 'complete') {
+        // Resting snapshots contain a localized label from the old build.
+        // Preserve the actual reply and report, only refresh the turn label.
+        hydrated.kicker = completedTurnLabel(hydrated.language);
+      } else if (!STEADY_PERSISTED_FAMILIES.has(saved.family)) {
         // App exited mid-turn: settle the restored stage cleanly to its
         // report-ready or completed scene while preserving any real spoken copy.
         if (persistedReportUri) {
@@ -1500,7 +1551,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     if (deps.isSessionClaimed?.(sessionId)) return;
     const existing = runs.get(sessionId);
     if (existing) {
-      if (existing.finished && hasBackgroundWork(existing)) refreshRunHud(existing);
+      if (existing.finished && tracksSessionHud(existing)) refreshRunHud(existing);
       existing.deliveredRevision = -1;
       projectStage(existing);
       return;
@@ -1557,6 +1608,17 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     }
   }
 
+  function refreshOrderbookScene(run: LiveStageRun): void {
+    const toolName = run.orderbookApprovals.values().next().value;
+    const projected = run.orderbook.project({ finished: run.finished, pending: toolName ? { toolName } : undefined });
+    const turn = projected ?? (run.state.orderbook ? { ...run.state.orderbook, status: 'unknown' as const } : null);
+    if (!turn) return;
+    cancelDirector(run);
+    run.directorGeneration += 1;
+    commitRunState(run, orderbookLiveStage(run.state, turn, now()));
+    schedulePatch(run);
+  }
+
   function observeMessage(sessionId: string, message: CoworkMessage): void {
     if (!message?.id) return;
     currentSettings = deps.getSettings();
@@ -1587,7 +1649,8 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       && (!message.metadata?.origin || message.metadata.origin === 'user' || message.metadata.origin === 'quick_action');
     let run = runs.get(sessionId);
     const submissionId = humanOrigin ? String(message.metadata?.submissionId ?? message.id) : null;
-    if (humanOrigin && submissionId && run?.submissionId !== submissionId) {
+    const steersTrade = run?.state.orderbook && !run.finished && message.metadata?.interactionKind === 'steer';
+    if (humanOrigin && submissionId && run?.submissionId !== submissionId && !steersTrade) {
       if (run) {
         teardownRun(run);
         runs.delete(sessionId);
@@ -1620,7 +1683,14 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     // Only a fresh human turn on an eligible Studio run can take the shared page.
     if (humanOrigin) revealedSessionId = sessionId;
     run.seen.add(message.id);
-    if (submissionId) run.submissionId = submissionId;
+    if (submissionId && !steersTrade) run.submissionId = submissionId;
+    if (run.orderbook.observe(message)) {
+      refreshOrderbookScene(run);
+      return;
+    }
+    // Assistant commentary, runtime noise and other tools are not transaction evidence.
+    // In particular a generic tool error must never suggest an automatic retry.
+    if (run.state.orderbook) return;
     if (message.type === 'assistant' && !message.metadata?.isThinking) {
       run.latestSpeakingId = message.id;
     }
@@ -1745,7 +1815,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     // visible HUD from ledger changes and the existing delegation recheck.
     syncCompanionsTimer(run);
     const delegations = openDelegationsFor(run) ?? [];
-    if (!run.errored && delegations.length > 0) {
+    if (!run.errored && !run.state.orderbook && delegations.length > 0) {
       // The twin's turn ended but delegated workers are still running: the
       // stage waits on them honestly instead of claiming completion.
       run.awaitingDelegation = true;
@@ -1775,7 +1845,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       headline: language === 'zh' ? '这一轮没能完成' : "This run didn't finish",
       caption: language === 'zh' ? `${reason}。${hint}` : `${reason}. ${hint}`,
     };
-    const nextState = liveStageError(run.state, copy, now());
+    const nextState = run.state.orderbook ? completeLiveStage(run.state, now()) : liveStageError(run.state, copy, now());
     if (nextState === run.state) return;
     commitRunState(run, nextState);
     run.directorGeneration += 1;
@@ -1922,11 +1992,21 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     currentSettings = deps.getSettings();
     if (!currentSettings.enabled) return 'declined';
     const run = runs.get(sessionId);
-    if (!run || run.reportProjected) return 'declined';
-    if (run.state.interaction) return 'busy';
+    if (!run) return 'declined';
     const candidate = request && typeof request === 'object' && !Array.isArray(request)
       ? request as { requestId?: unknown; toolName?: unknown; toolInput?: Record<string, unknown> | null; expiresAt?: unknown; timeoutDefault?: unknown }
       : {};
+    const approvalTool = orderbookApprovalTool(candidate);
+    if (approvalTool) {
+      if (!run.finished && typeof candidate.requestId === 'string' && candidate.requestId.trim()) {
+        run.orderbookApprovals.set(candidate.requestId, approvalTool);
+        refreshOrderbookScene(run);
+      }
+      // Never queue a stage card or suppress the actual owner approval surface.
+      return 'declined';
+    }
+    if (run.reportProjected || run.orderbookApprovals.size) return 'declined';
+    if (run.state.interaction) return 'busy';
     const interaction = buildLiveStageInteraction(candidate, randomBytes(16).toString('hex'));
     if (!interaction) return 'declined';
     if (interaction.kind === 'ask') {
@@ -1946,6 +2026,11 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
   function clearInteraction(sessionId: string, requestId: string): 'cleared' | 'absent' {
     const run = runs.get(sessionId);
     if (!run) return 'absent';
+    if (run.orderbookApprovals.delete(requestId)) {
+      // Closing the card says nothing about the result. Wait for tool_result.
+      if (!run.finished) refreshOrderbookScene(run);
+      return 'absent';
+    }
     const before = run.state.revision;
     run.state = dismissLiveStageInteraction(run.state, requestId);
     if (run.state.revision !== before) {
@@ -2061,11 +2146,25 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     }
   }
 
-  function hasBackgroundWork(run: LiveStageRun): boolean {
-    return !run.errored && (run.awaitingDelegation || run.state.taskHud?.hasSessionTasks === true);
+  function tracksSessionHud(run: LiveStageRun): boolean {
+    // The ledger may park an interrupted trade just after the turn error arrives.
+    return (!run.errored || !!run.state.orderbook)
+      && (run.awaitingDelegation || run.state.taskHud?.hasSessionTasks === true
+        || run.state.taskHud?.hasSessionReview === true);
   }
 
   function refreshRunHud(run: LiveStageRun): boolean {
+    // A supervisor can dispatch a revision after the foreground turn finished.
+    if (run.finished && !run.errored && !run.awaitingDelegation
+        && (run.state.family === 'complete' || run.state.family === 'report-ready')) {
+      const reopened = openDelegationsFor(run);
+      if (reopened?.length) {
+        run.awaitingDelegation = true;
+        applyDelegationWait(run, reopened);
+        scheduleDelegationRecheck(run);
+        return true;
+      }
+    }
     // Reconcile the waiting scene with the same source on both board updates
     // and periodic checks. A changed scene already refreshes the HUD on commit.
     if (run.awaitingDelegation) {
@@ -2107,7 +2206,7 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
       if (!run.state.enabled) continue;
       // A completed chat turn may still own work in the background. Only its
       // revealed session may refresh the shared page; hidden runs catch up on reveal.
-      if (run.finished && (revealedSessionId !== run.state.sessionId || !hasBackgroundWork(run))) continue;
+      if (run.finished && (revealedSessionId !== run.state.sessionId || !tracksSessionHud(run))) continue;
       if (refreshRunHud(run)) schedulePatch(run);
     }
   }
@@ -2129,7 +2228,10 @@ export function createStudioLiveStageService(deps: StudioLiveStageServiceDeps) {
     updateSettings,
     refreshChiefOfStaffHud,
     forget,
-    getState: (sessionId: string): LiveStageState | null => runs.get(sessionId)?.state ?? null,
+    getState: (sessionId: string): LiveStageState | null => {
+      const state = runs.get(sessionId)?.state;
+      return state ? studioStageForDisplay(state) : null;
+    },
     getRunInternals: (sessionId: string) => runs.get(sessionId) ?? null,
     dispose: () => {
       for (const run of runs.values()) {
