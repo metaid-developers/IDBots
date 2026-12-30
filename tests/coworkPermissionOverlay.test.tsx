@@ -46,6 +46,7 @@ function renderOverlay(
   inlineSessionId: string | null,
   sessions: Array<Record<string, unknown>> = [],
   currentSession: Record<string, unknown> | null = null,
+  managed = false,
 ) {
   const store = configureStore({ reducer: { cowork: coworkReducer } });
   if (sessions.length > 0) {
@@ -57,10 +58,51 @@ function renderOverlay(
   permissions.forEach((entry) => store.dispatch(enqueuePendingPermission(entry as never)));
   return renderToStaticMarkup(
     <Provider store={store as never}>
-      <CoworkPermissionOverlay inlineSessionId={inlineSessionId} />
+      <CoworkPermissionOverlay inlineSessionId={inlineSessionId}
+        processLabel={id => id === 'sess-hidden-1' ? 'Twin · Community shift' : null}
+        onOpenProcess={managed ? () => {} : undefined} onOpenStudio={managed ? () => {} : undefined} />
     </Provider>,
   );
 }
+
+test('a hidden supervisor can be inspected and answered without exposing a BotWorks transcript', () => {
+  const command = 'python3 check.py ' + 'a'.repeat(200) + ' report.md';
+  const gate = permission({
+    permissionSurface: 'process', toolName: 'AskUserQuestion', timeoutDefault: 'allow',
+    toolInput: {
+      questions: [{ question: 'Inspect this action', options: [{label:'Allow this operation'}, {label:'Deny this operation'}] }],
+      context: { requestedToolName: 'bash', requestedToolInput: { command }, destructive: true },
+    },
+  });
+  // The hidden transcript has no sidebar summary, including after a reload.
+  const html = renderOverlay([gate], null, [], null, true);
+  assert.match(html, /data-permission-surface="process"/);
+  assert.ok(html.includes(i18nService.t('coworkProcessPermissionTitle')));
+  assert.ok(html.includes('Twin · Community shift'));
+  assert.ok(html.includes(i18nService.t('coworkPermissionOpenProcess')));
+  assert.ok(!html.includes(i18nService.t('coworkGlobalPermissionOpenSession')));
+  assert.ok(html.includes(command), 'the complete host-supplied command can be reviewed in place');
+  assert.ok(html.includes(i18nService.t('coworkApprovalAllowDelete')));
+  assert.ok(html.includes(i18nService.t('coworkDeny')));
+  assert.deepEqual(buildAllowResult(gate as never), buildAllowResult({...gate, permissionSurface: undefined} as never));
+});
+
+test('use the owning surface without inferring it from a title or tool payload', () => {
+  const render = (overrides: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    renderOverlay([permission(extra)], null, [sessionSummary(overrides)], null, true);
+  assert.match(render({autoOrigin:'orchestration'}), /data-permission-surface="process"/);
+  assert.match(render({autoOrigin:'longterm'}), /data-permission-surface="process"/);
+  assert.match(render({sessionType:'browser'}), /data-permission-surface="studio"/);
+  for (const session of [
+    {title:'[督办] weekly', sessionType:'standard'}, {sessionType:'a2a'},
+    {imChannel:'qq',autoOrigin:'orchestration'}, {autoOrigin:'schedule',foldOverride:'out'},
+    {autoOrigin:'orchestration',followUpState:'pending',followUpSource:'manual'},
+  ]) {
+    const html = render(session,{toolInput:{permissionSurface:'process',command:'pwd'}});
+    assert.ok(html.includes(i18nService.t('coworkGlobalPermissionOpenSession')));
+    assert.doesNotMatch(html, /data-permission-surface="(process|studio)"/);
+  }
+});
 
 test('overlay renders nothing when no permission is pending', () => {
   assert.equal(renderOverlay([], 'sess-current'), '');

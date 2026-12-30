@@ -873,6 +873,7 @@ export interface CoworkKnowledgeEntry {
 
 // Cowork pending permission request
 export interface CoworkPermissionRequest {
+  permissionSurface?: import('../../shared/coworkSurface').CoworkSurface;
   sessionId: string;
   toolName: string;
   toolInput: Record<string, unknown>;

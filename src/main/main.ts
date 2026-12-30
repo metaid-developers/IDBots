@@ -800,6 +800,7 @@ import { buildStudioLiveTaskHud, type LiveStageGroupMember, type LiveStageGroupT
 import { deriveGroupThreadStatus, derivePrivateChatStatus, groupThreadTitle, privateChatPreview, GROUP_THREAD_ACTIVE_WINDOW_MS, MAX_ACTIVE_GROUPS, MAX_ACTIVE_PEERS, MAX_GROUP_MEMBERS, PRIVATE_CHAT_ACTIVE_WINDOW_MS } from './services/studioLiveStageCompanions';
 import { listStudioOpenDelegations } from './services/studioOpenDelegations';
 import { describeStudioProjectionBlock } from './services/studioProjectionGate';
+import { coworkSurface } from '../shared/coworkSurface';
 import { applyStudioLiveStagePatch, drainStudioLiveStageInteractions, executeStageFrameScript } from './services/studioLiveStageFrame';
 import { createStudioGenesisStageService, type StudioGenesisStageService } from './services/studioGenesisStageService';
 import { resolveBuiltinAvatarDataUri } from './libs/builtinAvatarAssets';
@@ -11995,13 +11996,24 @@ const getCoworkRunner = () => {
         && coworkRunner.hasTextPermissionRelay(sessionId)) {
         return;
       }
-      const safeRequest = sanitizePermissionRequestForIpc(request);
+      // Hidden supervisors never appear in the sidebar. Keep the owner with
+      // the live request and its reload mirror; never send the transcript.
+      let permissionOwner: ReturnType<CoworkStore['getSessionWithoutMessages']> = null;
+      try {
+        permissionOwner = getCoworkStore().getSessionWithoutMessages(sessionId);
+      } catch (error) {
+        console.warn('[Cowork] Cannot resolve permission owner:', error);
+      }
+      const safeRequest = {
+        ...sanitizePermissionRequestForIpc(request),
+        permissionSurface: permissionOwner ? coworkSurface(permissionOwner) : undefined,
+      };
       broadcastToRenderers('cowork:stream:permission', { sessionId, request: safeRequest });
       // Mobile pending mirror (REQ-A-24): record exactly what was broadcast so
       // `mobile:permission:listPending` can resync a reconnecting client.
       trackPendingPermission(sessionId, safeRequest);
       try {
-        const session = getCoworkStore().getSessionWithoutMessages(sessionId);
+        const session = permissionOwner;
         if (typeof safeRequest?.requestId === 'string') {
           getNotificationService().recordPermissionRequired({
             sessionId,
