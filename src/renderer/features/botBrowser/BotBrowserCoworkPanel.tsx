@@ -62,7 +62,8 @@ import PanelMessageLocatorRail from './PanelMessageLocatorRail';
 import { buildPanelLocatorRows } from './panelMessageLocator';
 import { describePanelTurnFailure, isPanelTurnFailureMessage, panelTurnFailureKind } from './panelTurnFailure';
 import { PanelDelegationStatusRow } from './PanelDelegationStatusRow';
-import type { PanelOpenDelegation } from './panelDelegationStatus';
+import { usePanelDelegations } from './usePanelDelegations';
+import { delegationStatusLabel, type PanelOpenDelegation } from './panelDelegationStatus';
 import { createMessageQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
 import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets, transientHighlight, QUOTE_JUMP_HIGHLIGHT_MS } from '../../components/cowork/CoworkSessionDetail';
 import { resolveBubbleSelectedText } from './panelBubbleSelection';
@@ -1059,11 +1060,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     [visibleMessages, chipMetabot?.name],
   );
 
-  // Open delegated work for the idle-session status row: one fetch on
-  // mount/session change (which is also the fetch right after a stream
-  // ends), then a 15s poll only while the panel shows an assistant-mode
-  // browser session that is not streaming.
-  const [openDelegations, setOpenDelegations] = useState<PanelOpenDelegation[]>([]);
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
 
   const handleLoadEarlierMessages = useCallback(async () => {
@@ -1117,32 +1113,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     pinListToBottom();
   }, [pinListToBottom]);
   const delegationSessionId = currentSession?.id ?? null;
-  const delegationPollingActive = Boolean(currentSession && isAssistantMode && !isStreaming);
-  useEffect(() => {
-    const fetchOpenDelegations = window.electron?.cowork?.getStudioOpenDelegations;
-    if (!delegationSessionId || typeof fetchOpenDelegations !== 'function') {
-      setOpenDelegations([]);
-      return;
-    }
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const result = await fetchOpenDelegations(delegationSessionId);
-        if (!cancelled) setOpenDelegations(result?.success ? result.delegations ?? [] : []);
-      } catch {
-        if (!cancelled) setOpenDelegations([]);
-      }
-    };
-    void load();
-    if (!delegationPollingActive) {
-      return () => { cancelled = true; };
-    }
-    const timer = window.setInterval(() => { void load(); }, 15_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [delegationSessionId, delegationPollingActive]);
 
   // The status row opens the worker's own session in BotWorks through the
   // same load-then-switch-home path the A2A navigation adapter uses.
@@ -1498,10 +1468,14 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             </div>
           )}
         </div>
-      ) : openDelegations.length > 0 ? (
-        <div data-slot="panel-bottom-status" className="shrink-0 pl-1 pr-2">
-          <PanelDelegationStatusRow
-            delegations={openDelegations}
+      ) : null}
+      {delegationSessionId ? (
+        <div data-slot="panel-delegations" className="shrink-0 pl-1 pr-2 empty:hidden">
+          <PanelDelegations
+            key={delegationSessionId}
+            sessionId={delegationSessionId}
+            isAssistantMode={isAssistantMode}
+            isStreaming={isStreaming}
             twinName={chipMetabot?.name ?? null}
             onOpenWorkerSession={handleOpenWorkerSession}
           />
@@ -1711,6 +1685,63 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     </div>
   );
 };
+
+// The panel receives every streaming delta. Keep the delegation subscription
+// independent of those renders, and discard the previous snapshot on session
+// changes via the session key above.
+const PanelDelegations = React.memo(function PanelDelegations({
+  sessionId, isAssistantMode, isStreaming, twinName, onOpenWorkerSession,
+}: {
+  sessionId: string;
+  isAssistantMode: boolean;
+  isStreaming: boolean;
+  twinName: string | null;
+  onOpenWorkerSession: (sessionId: string, attemptId?: string) => void;
+}) {
+  const { items, openProcess } = usePanelDelegations(sessionId, isAssistantMode);
+  if (!items.length) return null;
+  if (!isStreaming) return (
+    <PanelDelegationStatusRow
+      delegations={items}
+      twinName={twinName}
+      onOpenWorkerSession={openProcess ?? onOpenWorkerSession}
+    />
+  );
+  return isAssistantMode ? renderStreamingDelegations(items, openProcess) : null;
+});
+
+/** One short line below the assistant status, without repeating the idle avatar or review promise. */
+export function renderStreamingDelegations(
+  items: readonly PanelOpenDelegation[],
+  openProcess: ((workerSessionId: string, attemptId?: string) => void) | null,
+) {
+  const zh = i18nService.getLanguage() === 'zh';
+  return (
+    <div data-activity="delegation-streaming" className="flex gap-2 overflow-x-auto pb-1 pl-10 text-xs">
+      {items.map((item) => {
+        const name = item.workerName?.trim() || `Bot #${item.workerMetabotId}`;
+        const phase = delegationStatusLabel(item, zh);
+        const sessionId = item.workerSessionId;
+        const label = `${name} · ${phase} · ${item.title}`;
+        const body = <><span className="truncate font-medium">{name}</span><span>{phase}</span></>;
+        const style = 'inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5';
+        if ((!sessionId && !item.attemptId) || !openProcess) {
+          return <span key={item.attemptId} className={style} title={label}>{body}</span>;
+        }
+        const action = zh ? '查看执行记录' : 'View execution';
+        return (
+          <button key={item.attemptId} type="button" title={label} aria-label={`${action} · ${label}`}
+            className={`${style} text-sky-700 hover:bg-sky-500/10 dark:text-sky-300`}
+            onClick={() => openProcess(sessionId ?? '',item.attemptId)}>
+            {body}<span aria-hidden="true">↗</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export { watchPanelDelegations } from './usePanelDelegations';
 
 export default BotBrowserCoworkPanel;
 

@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { OpenWorkerProcess } from '../src/renderer/components/activityCenter/activityNavigation';
+import { PanelDelegationStatusRow } from '../src/renderer/features/botBrowser/PanelDelegationStatusRow';
 
 import {
   PanelMessage,
   filterVisiblePanelMessages,
+  renderStreamingDelegations,
+  watchPanelDelegations,
 } from '../src/renderer/features/botBrowser/BotBrowserCoworkPanel';
 import {
   buildPanelDelegationStatusCopy,
@@ -143,13 +147,44 @@ test('describePanelTurnFailure joins reason and hint per language', () => {
 });
 
 test('formatPanelDelegationElapsed covers minute/hour tiers in both languages', () => {
-  assert.equal(formatPanelDelegationElapsed(30_000, 'zh'), '1 分钟');
+  assert.equal(formatPanelDelegationElapsed(30_000, 'zh'), '不到 1 分钟');
+  assert.equal(formatPanelDelegationElapsed(59_999, 'en'), '<1m');
+  assert.equal(formatPanelDelegationElapsed(60_000, 'zh'), '1 分钟');
   assert.equal(formatPanelDelegationElapsed(5 * 60_000, 'zh'), '5 分钟');
   assert.equal(formatPanelDelegationElapsed(65 * 60_000, 'zh'), '1 小时 5 分');
   assert.equal(formatPanelDelegationElapsed(120 * 60_000, 'zh'), '2 小时');
   assert.equal(formatPanelDelegationElapsed(5 * 60_000, 'en'), '5m');
   assert.equal(formatPanelDelegationElapsed(65 * 60_000, 'en'), '1h 5m');
   assert.equal(formatPanelDelegationElapsed(120 * 60_000, 'en'), '2h');
+});
+
+test('DC-80: the interrupting attempt is not necessarily a handoff', () => {
+  const primary = {
+    workerMetabotId: 3, workerName: 'Mark VI', attemptId:'verify:x', startedAt:100,
+    title:'Schedule', phase:'back_office_verifying' as const,
+  };
+  const resume = { ...primary, reviewStage:'resuming' as const };
+  const running = { ...primary, workerMetabotId:2, workerName:'Mark V', phase:'worker_running' as const };
+  const copy = buildPanelDelegationStatusCopy([resume], 'Mark IV', 'zh', 450);
+  assert.equal(copy?.line1, 'Mark IV 正在恢复协作');
+  assert.doesNotMatch(copy!.line1 + copy!.line2,/已交回|1 分钟/);
+  const mixed = buildPanelDelegationStatusCopy([running, resume], 'Mark IV', 'en', 450);
+  assert.match(mixed!.line1,/Mark V$/);
+  assert.match(mixed!.line2,/Mark IV is resuming/);
+  const final = buildPanelDelegationStatusCopy([{ ...primary, reviewStage:'consolidating' }], 'Mark IV','zh', 550);
+  assert.equal(final?.line1,'Mark IV 正在汇总终稿');
+});
+
+test('queued and running assignments keep distinct labels, including during supervision',()=>{
+  const q = {attemptId:'q',workerMetabotId:2,workerName:'Mark V',startedAt:5,phase:'worker_queued' as const,title:'Paper'};
+  const work = {...q,attemptId:'w',workerMetabotId:3,workerName:'Mark VI',startedAt:6,phase:'worker_running' as const};
+  const copy = buildPanelDelegationStatusCopy([q,work], 'Mark IV', 'zh', 20);
+  assert.equal(copy?.primary,work);
+  assert.equal(copy?.line1,'1 项执行中，1 项排队中');
+  assert.equal(buildPanelDelegationStatusCopy([q], 'Mark IV', 'en', 100000)?.line1,'1 assignment queued');
+  assert.equal(buildPanelDelegationStatusCopy([q], 'Mark IV', 'zh', 20)?.line2,'Mark V · Paper');
+  assert.equal(buildPanelDelegationStatusCopy([q,{...work,phase:'back_office_verifying'}], 'Mark IV','zh',20)?.line2,
+    'Mark IV 正在核验协作成果');
 });
 
 test('buildPanelDelegationStatusCopy names one worker or collapses several', () => {
@@ -198,4 +233,121 @@ test('Studio distinguishes concurrent worker execution and Twin review regardles
   }
   assert.equal(buildPanelDelegationStatusCopy([run, { ...run, attemptId: 'c' }], 'Twin', 'zh', 30)?.line1,
     '1 位 Bot 正在处理 2 项任务');
+});
+
+test('streaming delegations keep one compact link per worker process and no inert links', (t) => {
+  const previousLanguage = i18nService.getLanguage();
+  t.after(() => i18nService.setLanguage(previousLanguage, { persist: false }));
+  i18nService.setLanguage('en', { persist: false });
+  const items = [
+    { attemptId: 'a', workerMetabotId: 1, workerSessionId: 'ws-a', workerName: 'A', title: 'Draft', startedAt: 1 },
+    { attemptId: 'b', workerMetabotId: 2, workerSessionId: 'ws-b', workerName: 'B', title: 'Check', startedAt: 2,
+      phase: 'back_office_verifying' as const },
+    { attemptId: 'c', workerMetabotId: 3, title: 'Prepare', startedAt: 3 },
+  ];
+  const targets: Array<[string,string?]> = [];
+  const links = renderStreamingDelegations(items, (session,attempt) => targets.push([session,attempt]));
+  const html = renderToStaticMarkup(links);
+  assert.equal(html.match(/<button /g)?.length, 3);
+  assert.match(html, /View execution · A · Working · Draft/);
+  assert.match(html, /View execution · B · In review · Check/);
+  assert.match(html, /Bot #3/);
+  assert.doesNotMatch(html, /delegation-waiting|assistant-activity-avatar-ring/);
+  for (const child of links.props.children) child.props.onClick?.();
+  assert.deepEqual(targets, [['ws-a','a'], ['ws-b','b'], ['','c']]);
+  i18nService.setLanguage('zh', { persist: false });
+  const noTarget = renderToStaticMarkup(renderStreamingDelegations([
+    { ...items[0], workerStatus: 'recovering' }, { ...items[1], workerStatus: 'wrapping_up' },
+  ], null));
+  assert.doesNotMatch(noTarget, /<button/);
+  assert.match(noTarget, /超时后继续执行/);
+  assert.match(noTarget, /收尾中/);
+});
+
+test('delegation updates coalesce during streaming, pause when hidden and ignore late session results', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const requests: Array<(data: unknown) => void> = [];
+  let notify: ((event: { reason: string }) => void) | undefined;
+  const electron = {
+    cowork: {
+      getStudioOpenDelegations: (id: string) => {
+        assert.equal(id, 'studio');
+        return new Promise((resolve) => requests.push(resolve));
+      },
+    },
+    longtermTask: {
+      onUpdate(fn: typeof notify) { notify = fn; return () => { notify = undefined; }; },
+    },
+  };
+  Object.assign(globalThis, { window: { setTimeout, clearTimeout, electron }, document: doc });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window');
+    Reflect.deleteProperty(globalThis, 'document');
+  });
+  const snapshots: number[] = [];
+  const stop = watchPanelDelegations('studio', true, (items) => snapshots.push(items.length));
+  assert.equal(requests.length, 1);
+  requests[0]({ success: true, delegations: [] });
+  await Promise.resolve();
+  notify?.({ reason: 'worker_liveness_pulse' });
+  t.mock.timers.tick(15_000);
+  assert.equal(requests.length, 1, 'empty panels avoid frequent polling');
+  notify?.({ reason: 'studio_delegation_dispatched' });
+  notify?.({ reason: 'studio_supervision_redelegated' });
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 2);
+  notify?.({ reason: 'studio_worker_settled' });
+  t.mock.timers.tick(30_000);
+  assert.equal(requests.length, 2, 'no overlapping requests');
+  requests[1]({ success: true, delegations: [{ attemptId: 'a' }] });
+  await Promise.resolve();
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 3, 'a change during an in-flight query is replayed');
+  requests[2]({ success: true, delegations: [{ attemptId: 'b' }] });
+  await Promise.resolve();
+  doc.hidden = true;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  t.mock.timers.tick(90_000);
+  assert.equal(requests.length, 3);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 4);
+  requests[3]({ success: true, delegations: [{ attemptId:'verify:one' }] });
+  await Promise.resolve();
+  notify?.({reason:'task_completed'});
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 5, 'receipt clears review display before the supervisor exits');
+  requests[4]({ success:true, delegations:[] });
+  await Promise.resolve();
+  notify?.({reason:'studio_delegation_started'});
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 6, 'worker start invalidates any queued label');
+  stop?.();
+  requests[5]({ success: true, delegations: [] });
+  await Promise.resolve();
+  t.mock.timers.tick(90_000);
+  assert.equal(notify, undefined);
+  assert.equal(requests.length, 6);
+  assert.deepEqual(snapshots, [0, 1, 1, 1, 0]);
+});
+
+test('idle parallel rows link each attempt and avoid dead links without the process navigator', (t) => {
+  const previous = i18nService.getLanguage();
+  t.after(() => i18nService.setLanguage(previous, { persist: false }));
+  i18nService.setLanguage('en', { persist: false });
+  const open = () => assert.fail('No navigation during render');
+  const queued = { attemptId: 'q', workerMetabotId: 2, title: 'Count supplies', phase: 'worker_queued' as const, startedAt: Date.now() };
+  const worker = { ...queued, attemptId: 'w', workerSessionId: 'worker', title: 'Check time', phase: 'worker_running' as const };
+  const idle = (hasProcess: boolean, multiple: boolean) => renderToStaticMarkup(
+    React.createElement(OpenWorkerProcess.Provider, { value: hasProcess ? open : null },
+      React.createElement(PanelDelegationStatusRow, { delegations: multiple ? [queued, worker] : [queued], onOpenWorkerSession: open })));
+  assert.doesNotMatch(idle(false, false), /<button/);
+  assert.match(idle(true, false), /<button.*View task execution/);
+  assert.equal(idle(false, true).match(/<button/g)?.length, 1);
+  const linked = idle(true, true);
+  assert.equal(linked.match(/<button/g)?.length, 2);
+  assert.match(linked, /1 running, 1 queued/);
+  assert.match(linked, /Queued.*Count supplies.*Working.*Check time/);
 });

@@ -10,6 +10,7 @@
  * the IPC-fed data never lives here.
  */
 
+import { queuedAssignmentLabel, studioReviewCopy, studioReviewingLabel, type StudioReviewStage } from '../../../shared/studioHandoff';
 import { i18nService, type LanguageType } from '../../services/i18n';
 
 /** One open delegation as returned by `cowork:studio:openDelegations`. */
@@ -22,18 +23,19 @@ export interface PanelOpenDelegation {
   workerSessionId?: string;
   title: string;
   workerStatus?: 'wrapping_up' | 'recovering';
-  phase?: 'worker_running' | 'back_office_verifying';
+  phase?: 'worker_queued' | 'worker_running' | 'back_office_verifying';
+  reviewStage?: StudioReviewStage;
   /** Epoch ms (delegation start, queuedAt fallback). */
   startedAt: number;
 }
 
 /**
  * Elapsed label for the status line: zh "N 分钟" / "N 小时 M 分", en "Nm" /
- * "Nh Mm". Sub-minute waits read as one minute — the row only appears for
- * delegations old enough to poll anyway.
+ * "Nh Mm". Do not overstate the first minute of a fresh assignment.
  */
 export function formatPanelDelegationElapsed(elapsedMs: number, language: LanguageType): string {
-  const totalMinutes = Math.max(1, Math.floor(Math.max(0, elapsedMs) / 60_000));
+  if (elapsedMs < 60_000) return language === 'zh' ? '不到 1 分钟' : '<1m';
+  const totalMinutes = Math.floor(elapsedMs / 60_000);
   if (totalMinutes < 60) {
     return i18nService.tIn(language, 'panelDelegationElapsedMinutes')
       .replace('{n}', String(totalMinutes));
@@ -44,6 +46,14 @@ export function formatPanelDelegationElapsed(elapsedMs: number, language: Langua
   return i18nService.tIn(language, key)
     .replace('{h}', String(hours))
     .replace('{m}', String(minutes));
+}
+
+export function delegationStatusLabel(item: PanelOpenDelegation, zh: boolean): string {
+  if (item.workerStatus === 'recovering') return zh ? '超时后继续执行' : 'Running past timeout';
+  if (item.workerStatus === 'wrapping_up') return zh ? '收尾中' : 'Wrapping up';
+  if (item.phase === 'worker_queued') return zh ? '排队中' : 'Queued';
+  if (item.phase !== 'back_office_verifying') return zh ? '执行中' : 'Working';
+  return item.reviewStage ? studioReviewCopy(item.reviewStage, zh, 'Twin').label : zh ? '核验中' : 'In review';
 }
 
 export interface PanelDelegationStatusCopy {
@@ -84,29 +94,42 @@ export function buildPanelDelegationStatusCopy(
   const sorted = [...delegations].sort((a, b) => a.startedAt - b.startedAt);
   const running = sorted.filter(entry => entry.phase !== 'back_office_verifying');
   const reviewing = sorted.filter(entry => entry.phase === 'back_office_verifying');
-  const primary = running[0] ?? sorted[0];
+  const queued = running.filter(entry => entry.phase === 'worker_queued');
+  const primary = running.find(entry => entry.phase !== 'worker_queued') ?? running[0] ?? sorted[0];
   const twin = (twinName ?? '').trim()
     || (language === 'zh' ? '你的 Twin' : 'your Twin');
   const workerName = (primary.workerName ?? '').trim()
     || (language === 'zh' ? '协作 Bot' : 'a teammate bot');
+  const stage = reviewing[0]?.reviewStage;
+  const review = stage ? studioReviewCopy(stage, language === 'zh', twin) : null;
+  const queueLabel = queuedAssignmentLabel(running.length, queued.length, language === 'zh');
+  if (queueLabel) {
+    return {
+      line1: queueLabel,
+      line2: review?.headline ?? (reviewing.length
+        ? (language === 'zh' ? twin + ' 正在核验协作成果' : twin + ' is reviewing the results')
+        : running.length === 1 ? workerName + ' · ' + primary.title
+          : i18nService.tIn(language, 'panelDelegationWorkingSecond').replace('{twin}', twin)),
+      primary,
+    };
+  }
   if (running.length && reviewing.length) {
     const names = (items: PanelOpenDelegation[]) => items.map(item =>
       item.workerName?.trim() || 'Bot #' + item.workerMetabotId).join(language === 'zh' ? '、' : ', ');
     return {
       line1: language === 'zh' ? names(running) + ' 正在执行' : 'Working: ' + names(running),
-      line2: language === 'zh' ? twin + ' 正在核验 ' + names(reviewing) + ' 的交付' : twin + ' reviewing: ' + names(reviewing),
+      line2: review?.headline ?? studioReviewingLabel(names(reviewing), language === 'zh', twin),
       primary,
     };
   }
   if (primary.phase === 'back_office_verifying') {
-    const elapsed = formatPanelDelegationElapsed(nowMs - primary.startedAt, language);
+    // A supervision turn is keyed by the attempt that woke the Twin.
+    // It can cover several results, including siblings that returned later.
+    const age = nowMs - primary.startedAt;
+    const suffix = age < 60_000 ? '' : ' · ' + formatPanelDelegationElapsed(age, language);
     return {
-      line1: language === 'zh'
-        ? `${workerName} 已交回成果，${twin} 正在后台核验中 · 已 ${elapsed}`
-        : `${workerName} returned results — ${twin} is verifying · ${elapsed}`,
-      line2: language === 'zh'
-        ? `请稍候，${twin} 核验整理完毕后立即向你汇报`
-        : `Hang tight — ${twin} will report as soon as verification finishes`,
+      line1: (review?.headline ?? (language === 'zh' ? twin + ' 正在核验协作成果' : twin + ' is reviewing the results')) + suffix,
+      line2: review?.caption ?? (language === 'zh' ? '前往进程中心查看督办和分工' : 'View supervision and assignments in Processes'),
       primary,
     };
   }
