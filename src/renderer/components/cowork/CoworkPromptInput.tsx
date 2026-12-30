@@ -336,6 +336,7 @@ const buildInlinedSkillPrompt = (skill: Skill): string => {
 export interface CoworkPromptInputRef {
   /** 设置输入框值 */
   setValue: (value: string) => void;
+  appendBrowserQuote: (text: string) => void;
   /** 聚焦输入框 */
   focus: () => void;
   /** 从外部（如宿主面板自带的附件按钮）追加附件 */
@@ -678,6 +679,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       scheduleTextareaHeight();
     },
     focus: () => {
+      textareaRef.current?.focus();
+    },
+    appendBrowserQuote: (text: string) => {
+      const field = draftFieldRef.current;
+      if (!field || !text.trim()) return;
+      const before = field.get();
+      field.set((before ? before + '\n\n' : '') + text + '\n\n');
+      scheduleTextareaHeight();
       textareaRef.current?.focus();
     },
     addAttachments: (paths: string[]) => {

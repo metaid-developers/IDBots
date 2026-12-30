@@ -1,0 +1,73 @@
+.bw-layout { display:flex; height:100%; min-height:0; flex:1; min-width:0; overflow:hidden; }
+.bw-layout > .cowork-chat-surface { min-width:0; }
+.bw-layout[data-open=true] > .cowork-chat-surface { container: workbot-chat / inline-size; }
+.bw-pane { container: workbot-preview / inline-size; }
+.bw-heading {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  padding:0 10px;
+  height:3rem;
+  flex-shrink:0;
+  background:var(--bg-panel);
+  border-bottom:1px solid var(--border-color,rgba(128,138,152,.18));
+  color:var(--text-secondary);
+}
+.bw-heading button,.bw-toggle {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  justify-content:center;
+  border-radius:7px;
+  min-width:28px;
+  min-height:29px;
+  padding:4px 8px;
+  font-size:12px;
+  white-space:nowrap;
+  color:var(--text-secondary);
+  transition:background-color .15s;
+}
+.bw-heading button:hover,.bw-toggle:hover { background:var(--bg-hover); color:var(--text-primary); }
+.bw-toggle[aria-expanded=true],.bw-heading button[aria-pressed=true] {
+  background:color-mix(in srgb, var(--color-primary) 18%, transparent);
+  color:var(--text-primary);
+  font-weight:550;
+}
+.bw-heading button:disabled {opacity:.45}
+footer.bw-heading {height:38px;border-bottom:none;border-top:1px solid rgba(128,138,152,.18);gap:1px;}
+footer.bw-heading button {font-size:11px;font-variant-numeric:tabular-nums;}
+.bw-seam {
+  position:relative;
+  width:5px;
+  flex-shrink:0;
+  background:var(--bg-sidebar);
+  cursor:col-resize;
+  touch-action:none;
+  user-select:none;
+  z-index:3;
+}
+.bw-seam::before {content:'';position:absolute;inset:0 -4px;}
+.bw-seam::after {
+  content:'';
+  position:absolute;
+  left:1px;
+  top:calc(50% - 20px);
+  width:3px;
+  height:40px;
+  border-radius:3px;
+  background:var(--text-secondary);
+  opacity:.45;
+}
+.bw-seam:hover::after,.bw-seam:active::after,.bw-seam:focus-visible::after {background:var(--color-primary);opacity:1;}
+@container workbot-chat (max-width:610px) {
+  .bw-folder-label,.bw-git-branch {display:none;}
+  .bw-chat-header {padding-inline:9px;}
+}
+@container workbot-chat (max-width:400px) {
+  .bw-chat-header h1,.bw-chat-header .bw-chip {display:none;}
+  .bw-chat-header .bw-chat-tools {gap:0;}
+}
+@container workbot-preview (max-width:285px) {
+  .bw-heading {gap:0;padding:0 3px;}
+  .bw-heading button,footer.bw-heading button {padding-inline:5px;font-size:11px;}
+}

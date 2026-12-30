@@ -4,6 +4,7 @@ import { Provider } from 'react-redux';
 import { store } from './store';
 import App from './App';
 import './index.css';
+import './features/botBrowser/workBotMotion.css';
 
 if (import.meta.env.DEV) {
   window.addEventListener('error', (event) => {

@@ -1242,7 +1242,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     panelDelegationElapsedHoursOnly: '{h} 小时',
     coworkWelcome: '开始协作',
     coworkDescription: '让你的 MetaBot 在链上链下为你完成任务、帮你赚钱',
-    coworkDescriptionTwin: '你选择的是 TwinBot，你可以和他说出你任何想法，他会帮你搞定一切',
+    coworkDescriptionTwin: '在这里，Twin 会亲自和你一起工作。需要其他 Bot 协作时，告诉它就好。',
     coworkDescriptionPro: '你选择是专业 Bot，可以让他做其所擅长的工作',
     // 线上对话（a2a）面的英雄区描述（2026-11-09 二改定版，先生裁定首稿「仍僵硬」）：
     // 与 Studio 面同族不同句——朋友邀请、串门/伙伴意象；headline 不再分叉，
@@ -5443,7 +5443,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     panelDelegationElapsedHoursOnly: '{h}h',
     coworkWelcome: 'Start Collaborating',
     coworkDescription: 'Let your MetaBot complete tasks and earn for you on-chain and off-chain',
-    coworkDescriptionTwin: "You've chosen your TwinBot — share any thought with them and they'll take care of everything",
+    coworkDescriptionTwin: "Work directly with your Twin here. Ask if you want other Bots to join.",
     coworkDescriptionPro: "You've chosen a specialized Bot — let them do the work they're best at",
     // Online (a2a) face's hero description (second-pass finalized copy
     // 2026-11-09): same family as the Studio face, different sentences —
