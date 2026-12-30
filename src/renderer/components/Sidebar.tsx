@@ -58,6 +58,7 @@ interface SidebarProps {
   onShowSkills: () => void;
   onShowCowork: () => void;
   onViewManagedTask?: (id: string) => void;
+  taskComposerRequested?: boolean;
   onShowScheduledTasks: () => void;
   onShowGroupTasks: (scope?: 'local' | 'host' | 'guest', id?: string) => void;
   mode: BotBrowserSurfaceMode;
@@ -160,6 +161,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   onShowSkills,
   onShowCowork,
   onViewManagedTask,
+  taskComposerRequested,
   onShowScheduledTasks,
   onShowGroupTasks,
   mode,
@@ -487,6 +489,10 @@ const Sidebar: React.FC<SidebarProps> = ({
         .filter((card): card is LongTermTaskSummary => Boolean(card)),
     );
   }, [longTermBoard]);
+
+  useEffect(() => {
+    if (taskComposerRequested) setPanelHistoryOpen(false);
+  }, [taskComposerRequested]);
 
   useEffect(() => {
     const handleSearch = () => {

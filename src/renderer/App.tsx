@@ -1828,7 +1828,14 @@ const App: React.FC = () => {
 
       if (matchesShortcut(event, activeShortcuts.newChat)) {
         event.preventDefault();
-        handleBlankNewChat();
+        if (isHomeSurfaceMode) {
+          handleBlankNewChat();
+        } else {
+          // Studio always returns to the Twin. Keep quotes, drafts and the
+          // current browser tab while focusing the existing composer.
+          revealMiddleColumn();
+          setTaskComposerRequested(true);
+        }
         return;
       }
 
@@ -2409,6 +2416,7 @@ const App: React.FC = () => {
               onShowSkills={handleShowSkills}
               onShowCowork={handleShowCowork}
               onViewManagedTask={openManagedTask}
+              taskComposerRequested={taskComposerRequested}
               onShowScheduledTasks={handleShowScheduledTasks}
               onShowGroupTasks={handleShowGroupTasks}
               mode={botBrowserShell.surfaceMode}
