@@ -624,7 +624,16 @@ test('static wiring: selection, projection, launch, and browser events share the
   assert.match(panelSource, /await sessionTabBinding\.revealSessionTab\(sessionId\)/);
 
   const sidebarSource = readSource('../src/renderer/components/Sidebar.tsx');
-  assert.match(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
+  // Clearing the visible conversation must not replace the Twin or reset its tab.
+  if (sidebarSource.includes('data-slot="studio-sweep"')) {
+    assert.doesNotMatch(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
+    assert.doesNotMatch(sidebarSource, /prepareDraftIdentity|clearCurrentScreen|studio-title-preview/);
+    assert.match(sidebarSource, /studioClearScreenRef\.current\?\.\(\)/);
+    assert.match(sidebarSource, /sweepRef=\{studioClearScreenRef\}/);
+  } else {
+    assert.match(sidebarSource, /data-slot="cowork-new-session"/);
+    assert.match(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
+  }
 
   const serviceSource = readSource('../src/renderer/services/browserCowork.ts');
   assert.match(serviceSource, /sessionTabBinding\.rememberOpenSession\(/);
