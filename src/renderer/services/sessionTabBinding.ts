@@ -6,6 +6,7 @@ import type {
 import { isStudioStageUri, selectedGenesisUri, type StudioStageHost } from '../features/botBrowser/studioStageHost';
 import type { CoworkSession, CoworkSessionSummary } from '../types/cowork';
 import { browserUrisMatch } from '../../main/shared/browserUriMatch';
+import { isStudioOwnerSessionSummary } from '../../main/shared/mobileSessionRestore';
 import {
   loadPersistedBrowserSessionActiveRoles,
   loadPersistedBrowserSessionId,
@@ -28,8 +29,8 @@ export interface SessionTabHost {
   stage?: StudioStageHost;
   controlTabs(command: BotBrowserTabCommand): Promise<BotBrowserTabCommandResult>;
   getOpenSession(): CoworkSession | null;
-  openSession(sessionId: string): Promise<CoworkSession | null>;
-  listBrowserSessions(): Promise<CoworkSessionSummary[]>;
+  openSession(sessionId: string, canApply: (session: CoworkSession) => boolean): Promise<CoworkSession | null>;
+  listBrowserSessions(metabotId: number): Promise<CoworkSessionSummary[]>;
   /** Resolve the Bot identity (`metabotId`) of a Studio session so all conversations of the same Bot share one Live Stage tab. */
   getSessionBotId?(sessionId: string): number | null;
 }
@@ -69,7 +70,7 @@ export interface SessionTabBinding {
   bindNewSession(sessionId: string): Promise<void>;
   recoverStudioStage(sessionId: string): Promise<void>;
   revealSessionTab(sessionId: string, options?: RevealSessionTabOptions): Promise<void>;
-  restoreLastSession(): Promise<void>;
+  restoreLastSession(twinId: number | null): Promise<void>;
   controlSessionTab(
     command: BotBrowserTabCommand & { sessionId: string },
   ): Promise<BotBrowserTabCommandResult>;
@@ -832,6 +833,9 @@ export function createSessionTabBinding(): SessionTabBinding {
     const page = currentStage && !options?.restoreLastActiveRole ? null : pageFor(sessionId);
     const wantShowcaseActive = !host?.stage && options?.restoreLastActiveRole === true
       && page != null
+      // Daily briefings remain available in their tab and notification feed.
+      // A restored session should land on the stage rather than yesterday's digest.
+      && !/\/daily-reports\//i.test(page.uri)
       && sessionActiveRoles.get(sessionId) === 'showcase';
     // Reveal the session's bound stage tab (or open the persistent stage entry
     // as the stage role), AND when the session also has a persisted showcase
@@ -937,23 +941,34 @@ export function createSessionTabBinding(): SessionTabBinding {
     }
   });
 
-  const restoreLastSession = (): Promise<void> => {
+  const restoreLastSession = (twinId: number | null): Promise<void> => {
     if (restoreStarted) return Promise.resolve();
     restoreStarted = true;
     return enqueue(async () => {
       try {
-        if (!host) return;
-        let sessionId = loadPersistedBrowserSessionId();
-        let session = sessionId ? await host.openSession(sessionId) : null;
-        if (!session) {
-          const candidates = (await host.listBrowserSessions())
-            .filter((entry) => entry.sessionType === 'browser')
-            .sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0));
-          sessionId = candidates[0]?.id ?? null;
-          session = sessionId ? await host.openSession(sessionId) : null;
+        if (!host || !Number.isSafeInteger(twinId) || twinId <= 0 || host.getOpenSession()) return;
+        const launch = host;
+        const isOwnerChat = (entry: CoworkSessionSummary | CoworkSession) =>
+          isStudioOwnerSessionSummary(entry) && entry.metabotId === twinId && !entry.imChannel;
+        // A saved id can belong to an archived chat or a former Twin. The
+        // current visible list must authorize it before we read any messages.
+        const saved = loadPersistedBrowserSessionId();
+        const candidates = (await launch.listBrowserSessions(twinId))
+          .filter(isOwnerChat).sort((a, b) => b.updatedAt - a.updatedAt);
+        const preferred = candidates.find(entry => entry.id === saved);
+        const recent = candidates.find(entry => entry.id !== saved);
+        for (const candidate of [preferred, recent]) {
+          if (!candidate) continue;
+          if (host !== launch || launch.getOpenSession()) return;
+          // A first send can win while either IPC is pending. Never replace
+          // that live conversation or reveal an old report over it.
+          const session = await launch.openSession(candidate.id, row =>
+            host === launch && !launch.getOpenSession() && row.id === candidate.id && isOwnerChat(row));
+          if (!session) continue;
+          if (host !== launch || launch.getOpenSession()?.id !== session.id) return;
+          await reveal(session.id, { restoreLastActiveRole: true });
+          return;
         }
-        if (!session) return;
-        await reveal(session.id, { restoreLastActiveRole: true });
       } catch {
         // Boot never fails because a convenience restore could not load a tab.
       }

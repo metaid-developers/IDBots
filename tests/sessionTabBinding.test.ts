@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
 import { createStudioStageHost } from '../src/renderer/features/botBrowser/studioStageHost';
-import { createSessionTabBinding } from '../src/renderer/services/sessionTabBinding';
+import { createSessionTabBinding, type SessionTabHost } from '../src/renderer/services/sessionTabBinding';
 import type {
   BotBrowserTabCommand,
   BotBrowserTabCommandResult,
@@ -91,6 +91,7 @@ function sessionOf(id: string, browserUri?: string | null): CoworkSession {
     createdAt: 0,
     updatedAt: 0,
     sessionType: 'browser',
+    metabotId: 1,
     browserUri: browserUri ?? null,
     browserTitle: null,
   } as unknown as CoworkSession;
@@ -102,6 +103,7 @@ function summaryOf(id: string, updatedAt: number): CoworkSessionSummary {
     title: `Session ${id}`,
     updatedAt,
     sessionType: 'browser',
+    metabotId: 1,
   } as unknown as CoworkSessionSummary;
 }
 
@@ -120,13 +122,16 @@ function createFakeHost(bridge: ReturnType<typeof createFakeTabBridge>) {
     host: {
       controlTabs: bridge.controlTabs,
       getOpenSession: () => (openId ? sessions.get(openId) ?? null : null),
-      openSession: async (sessionId: string) => {
+      openSession: async (sessionId: string, canApply: (session: CoworkSession) => boolean) => {
         loadedSessionIds.push(sessionId);
         const session = sessions.get(sessionId) ?? null;
-        openId = session ? sessionId : null;
+        if (!session || !canApply(session)) return null;
+        openId = sessionId;
         return session;
       },
-      listBrowserSessions: async () => summaries,
+      listBrowserSessions: async () => summaries.length ? summaries : [...sessions.values()].map(
+        row => ({ ...summaryOf(row.id, row.updatedAt), metabotId: row.metabotId }),
+      ),
     },
   };
 }
@@ -483,7 +488,7 @@ test('restoreLastSession navigates the sole blank boot tab instead of stacking',
   const storage = installLocalStorage();
   try {
     binding.rememberOpenSession('session-a');
-    await binding.restoreLastSession();
+    await binding.restoreLastSession(1);
   } finally {
     storage.restore();
   }
@@ -515,7 +520,7 @@ test('restart restores the last committed page persisted independently of browse
     restartedHost.sessions.set('session-a', sessionOf('session-a', 'metaapp://stale'));
     const restartedBinding = createSessionTabBinding();
     restartedBinding.attach(restartedHost.host);
-    await restartedBinding.restoreLastSession();
+    await restartedBinding.restoreLastSession(1);
 
     assert.equal(restartedBridge.tabs.length, 1);
     assert.equal(restartedBridge.tabs[0].uri, 'preview-metaapp://localhost/reports/final.html');
@@ -536,12 +541,12 @@ test('restoreLastSession falls back to the freshest browser session on a stale p
   const storage = installLocalStorage();
   try {
     binding.rememberOpenSession('session-archived');
-    await binding.restoreLastSession();
+    await binding.restoreLastSession(1);
   } finally {
     storage.restore();
   }
 
-  assert.deepEqual(fakeHost.loadedSessionIds, ['session-archived', 'session-new']);
+  assert.deepEqual(fakeHost.loadedSessionIds, ['session-new']);
   const navigate = bridge.commands.find((command) => command.action === 'navigate-tab');
   assert.equal(navigate?.uri, 'metaapp://latest');
 });
@@ -553,13 +558,106 @@ test('restoreLastSession does nothing when no browser session exists', async () 
   binding.attach(fakeHost.host);
   const storage = installLocalStorage();
   try {
-    await binding.restoreLastSession();
+    await binding.restoreLastSession(1);
   } finally {
     storage.restore();
   }
 
   assert.deepEqual(fakeHost.loadedSessionIds, []);
   assert.equal(bridge.commands.length, 0);
+});
+
+test('a valid last-open pointer wins over newer activity for the same Twin', async (t) => {
+  const storage = installLocalStorage();
+  t.after(storage.restore);
+  const fake = createFakeHost(createFakeTabBridge());
+  const binding = createSessionTabBinding();
+  binding.attach(fake.host);
+  fake.sessions.set('saved', sessionOf('saved'));
+  fake.sessions.set('latest', sessionOf('latest'));
+  fake.summaries.push(summaryOf('saved', 1), summaryOf('latest', 2));
+  binding.rememberOpenSession('saved');
+  await binding.restoreLastSession(1);
+  assert.deepEqual(fake.loadedSessionIds, ['saved']);
+});
+
+test('Studio excludes archived, unrelated and unattended chats from both pointer and fallback', async (t) => {
+  const storage = installLocalStorage();
+  t.after(storage.restore);
+  const excluded = [
+    { metabotId: 2 }, { metabotId: null }, { archivedAt: 500 }, { hiddenFromSessionList: true },
+    { assistantMode: false }, { autoOrigin: 'schedule' }, { sessionType: 'standard' }, { imChannel: 'im:qq:direct' },
+  ] as const;
+  for (const fields of excluded) {
+    const fake = createFakeHost(createFakeTabBridge());
+    const binding = createSessionTabBinding();
+    binding.attach(fake.host);
+    // Old ids can still be read by id, even when no longer visible.
+    fake.sessions.set('excluded', sessionOf('excluded', 'metaapp://other'));
+    fake.sessions.set('latest', sessionOf('latest'));
+    fake.summaries.push(
+      { ...summaryOf('excluded', 999), ...fields },
+      summaryOf('latest', 100),
+      summaryOf('older', 5),
+    );
+    binding.rememberOpenSession('excluded');
+    await binding.restoreLastSession(1);
+    assert.deepEqual(fake.loadedSessionIds, ['latest'], JSON.stringify(fields));
+  }
+});
+
+test('Studio never adopts a worker when there is no confirmed Twin', async () => {
+  const fake = createFakeHost(createFakeTabBridge());
+  const binding = createSessionTabBinding();
+  fake.sessions.set('worker', sessionOf('worker'));
+  binding.attach(fake.host);
+  await binding.restoreLastSession(null);
+  assert.deepEqual(fake.loadedSessionIds, []);
+});
+
+test('Studio revalidates a loaded chat before it can become the current one', async (t) => {
+  const storage = installLocalStorage();
+  t.after(storage.restore);
+  const fake = createFakeHost(createFakeTabBridge());
+  const binding = createSessionTabBinding();
+  binding.attach(fake.host);
+  fake.sessions.set('stale', { ...sessionOf('stale'), metabotId: 2 });
+  fake.sessions.set('owner', sessionOf('owner'));
+  fake.summaries.push(summaryOf('owner', 7), summaryOf('stale', 5));
+  binding.rememberOpenSession('stale');
+  await binding.restoreLastSession(1);
+  assert.deepEqual(fake.loadedSessionIds, ['stale', 'owner']);
+  assert.equal(fake.host.getOpenSession()?.id, 'owner');
+});
+
+test('a live Studio send wins over launch restore before, during and after listing', async (t) => {
+  const storage = installLocalStorage();
+  t.after(storage.restore);
+  for (const when of ['before', 'listing', 'loading']) {
+    const bridge = createFakeTabBridge();
+    const fake = createFakeHost(bridge);
+    const binding = createSessionTabBinding();
+    fake.sessions.set('saved', sessionOf('saved', 'metaapp://report'));
+    fake.sessions.set('live', { ...sessionOf('live'), status: 'running' });
+    if (when === 'before') fake.setOpen('live');
+    binding.attach({
+      ...fake.host,
+      listBrowserSessions: async twinId => {
+        assert.equal(twinId, 1);
+        if (when === 'listing') fake.setOpen('live');
+        return [summaryOf('saved', 1)];
+      },
+      openSession: async (id, canApply) => {
+        if (when === 'loading') fake.setOpen('live');
+        return fake.host.openSession(id, canApply);
+      },
+    });
+    binding.rememberOpenSession('saved');
+    await binding.restoreLastSession(1);
+    assert.deepEqual(fake.loadedSessionIds, when === 'loading' ? ['saved'] : []);
+    assert.equal(fake.host.getOpenSession()?.id, 'live');
+    assert.equal(bridge.commands.length, 0, 'the saved report must not cover the active tab');
+  }
 });
 
 test('restoreLastSession runs exactly once per binding instance', async () => {
@@ -571,8 +669,8 @@ test('restoreLastSession runs exactly once per binding instance', async () => {
   const storage = installLocalStorage();
   try {
     binding.rememberOpenSession('session-a');
-    await binding.restoreLastSession();
-    await binding.restoreLastSession();
+    await binding.restoreLastSession(1);
+    await binding.restoreLastSession(1);
   } finally {
     storage.restore();
   }
@@ -616,7 +714,9 @@ test('static wiring: selection, projection, launch, and browser events share the
   assert.match(appSource, /sessionTabBinding\.attach\(/);
   assert.match(appSource, /botBrowserShell\.controlTabsSilent\(command\)/);
   assert.match(appSource, /command\.background === true/);
-  assert.match(appSource, /sessionTabBinding\.restoreLastSession\(\)/);
+  assert.match(appSource, /sessionTabBinding\.restoreLastSession\(launchTwinIdRef\.current\)/);
+  assert.match(appSource, /if \(showWelcomeFlow\) return;\s*void sessionTabBinding\.restoreLastSession/);
+  assert.match(appSource, /launchTwinIdRef\.current = bots\.find\(\(bot\) => bot\.metabot_type === 'twin'\)/);
   assert.match(appSource, /sessionTabBinding\.revealSessionTab\(sessionId\)/);
   assert.match(appSource, /sessionTabBinding\.controlSessionTab\(/);
   assert.match(appSource, /onBrowserEvent=\{sessionTabBinding\.handleBrowserEvent\}/);
@@ -624,12 +724,22 @@ test('static wiring: selection, projection, launch, and browser events share the
   const panelSource = readSource('../src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx');
   assert.match(panelSource, /sessionTabBinding\.revealSessionTab\(currentSession\.id,/);
   assert.doesNotMatch(panelSource, /handleSelectHistory|handleRenameHistory|handleDeleteHistory|handleToggleHistoryPin/);
+
   const historySource = readSource('../src/renderer/features/botBrowser/CoworkHistoryPanel.tsx');
   assert.match(historySource, /getStudioChatHistory\(args\)/);
   assert.doesNotMatch(historySource, /sessionTabBinding|browserCoworkService/);
 
   const sidebarSource = readSource('../src/renderer/components/Sidebar.tsx');
-  assert.match(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
+  // Clearing the visible conversation must not replace the Twin or reset its tab.
+  if (sidebarSource.includes('data-slot="studio-sweep"')) {
+    assert.doesNotMatch(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
+    assert.doesNotMatch(sidebarSource, /prepareDraftIdentity|clearCurrentScreen|studio-title-preview/);
+    assert.match(sidebarSource, /studioClearScreenRef\.current\?\.\(\)/);
+    assert.match(sidebarSource, /sweepRef=\{studioClearScreenRef\}/);
+  } else {
+    assert.match(sidebarSource, /data-slot="cowork-new-session"/);
+    assert.match(sidebarSource, /sessionTabBinding\.prepareDraftTab\(\)/);
+  }
 
   const serviceSource = readSource('../src/renderer/services/browserCowork.ts');
   assert.match(serviceSource, /sessionTabBinding\.rememberOpenSession\(/);
@@ -907,7 +1017,7 @@ test('stage and showcase roles bind separate tabs and only the showcase page per
     const binding = createSessionTabBinding();
     binding.attach(fakeHost.host);
     fakeHost.sessions.set('session-a', sessionOf('session-a'));
-    fakeHost.sessions.set('session-b', sessionOf('session-b'));
+    fakeHost.sessions.set('session-b', { ...sessionOf('session-b'), metabotId: 2 });
     fakeHost.setOpen('session-a');
 
     const stageOpen = await binding.controlSessionTab({
@@ -930,7 +1040,7 @@ test('stage and showcase roles bind separate tabs and only the showcase page per
     const plainTabs = await binding.controlSessionTab({ action: 'get-tabs', sessionId: 'session-a' });
     assert.equal(plainTabs.sessionTab?.id, showcaseTabId);
 
-    // The shared entry URI never dedupes two sessions onto one stage tab.
+    // The shared entry URI never dedupes different Bots onto one stage tab.
     fakeHost.setOpen('session-b');
     const stageOpenB = await binding.controlSessionTab({
       action: 'open-tab', sessionId: 'session-b', role: 'stage', uri: STAGE_ENTRY_URI, activate: true,
@@ -1481,7 +1591,7 @@ test('restoreLastSession after prepareDraftTab reuses the stage tab when the bro
     assert.equal(bridge.tabs[0].uri, decodedStageUri);
 
     bridge.commands.length = 0;
-    await binding.restoreLastSession();
+    await binding.restoreLastSession(1);
 
     assert.equal(bridge.tabs.length, 1, 'restore must adopt the prewarmed tab instead of opening a duplicate');
     assert.ok(!bridge.commands.some((command) => command.action === 'open-tab'), 'no duplicate open-tab issued');
@@ -1528,7 +1638,7 @@ test('Studio restart: restoreLastSession restores BOTH the Live Stage tab and th
     relaunchHost1.sessions.set('session-a', sessionOf('session-a', reportUri));
     const relaunchBinding1 = createSessionTabBinding();
     relaunchBinding1.attach(relaunchHost1.host);
-    await relaunchBinding1.restoreLastSession();
+    await relaunchBinding1.restoreLastSession(1);
 
     const restoredStage1 = await relaunchBinding1.controlSessionTab({
       action: 'get-tabs',
@@ -1563,7 +1673,7 @@ test('Studio restart: restoreLastSession restores BOTH the Live Stage tab and th
     relaunchHost2.sessions.set('session-a', sessionOf('session-a', reportUri));
     const relaunchBinding2 = createSessionTabBinding();
     relaunchBinding2.attach(relaunchHost2.host);
-    await relaunchBinding2.restoreLastSession();
+    await relaunchBinding2.restoreLastSession(1);
 
     const restoredStage2 = await relaunchBinding2.controlSessionTab({
       action: 'get-tabs',
@@ -1707,7 +1817,7 @@ test('Studio restore omits label on preview-metaapp showcase pages and ignores s
     const binding = createSessionTabBinding();
     binding.attach(fakeHost.host);
 
-    await binding.restoreLastSession();
+    await binding.restoreLastSession(1);
 
     const showcaseOpenCommand = bridge.commands.find(
       (command) => command.action === 'open-tab' && command.uri === reportUri,

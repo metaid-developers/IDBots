@@ -239,6 +239,7 @@ const App: React.FC = () => {
   );
   const [isInitialized, setIsInitialized] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
+  const launchTwinIdRef = useRef<number | null>(null);
   // First-run welcome flow: set during boot when the machine holds no Twin Bot.
   const [showWelcomeFlow, setShowWelcomeFlow] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -644,7 +645,8 @@ const App: React.FC = () => {
         if (rosterResult) {
           const bots = rosterResult.success && Array.isArray(rosterResult.list) ? rosterResult.list : [];
           hasExistingBots = bots.length > 0;
-          hasTwin = bots.some((bot) => bot.metabot_type === 'twin');
+          launchTwinIdRef.current = bots.find((bot) => bot.metabot_type === 'twin')?.id ?? null;
+          hasTwin = launchTwinIdRef.current != null;
         }
         currentVersion = typeof versionResult === 'string' && versionResult.trim() ? versionResult.trim() : null;
         kvSurfaceMode = kvSurfaceResult;
@@ -1013,20 +1015,16 @@ const App: React.FC = () => {
         const summary = store.getState().cowork.sessions.find((entry) => entry.id === sessionId);
         return typeof summary?.metabotId === 'number' ? summary.metabotId : null;
       },
-      openSession: async (sessionId) => {
+      openSession: async (sessionId, canApply) => {
         try {
-          await browserCoworkService.loadSession(sessionId);
-          const loaded = store.getState().browserCowork.currentSession;
-          return loaded?.id === sessionId ? loaded : null;
+          return await browserCoworkService.loadSession(sessionId, canApply);
         } catch {
           return null;
         }
       },
-      listBrowserSessions: async () => {
-        await coworkService.loadSessions();
-        return store.getState().cowork.sessions.filter(
-          (entry) => entry.sessionType === 'browser',
-        );
+      listBrowserSessions: async (metabotId) => {
+        const result = await window.electron.cowork.listSessions({ metabotId, omitInlinePeerDataAvatar: true });
+        return result.success ? result.sessions ?? [] : [];
       },
     });
     // controlTabsSilent is a stable useCallback; everything else injected above
@@ -1048,7 +1046,7 @@ const App: React.FC = () => {
     if (!isInitialized || launchRestoreDecidedRef.current) return;
     launchRestoreDecidedRef.current = true;
     if (showWelcomeFlow) return;
-    void sessionTabBinding.restoreLastSession();
+    void sessionTabBinding.restoreLastSession(launchTwinIdRef.current);
   }, [isInitialized, showWelcomeFlow]);
 
   // ---- Face-scoped seam derivation (接缝按钮双向化 2026-11-09) -----------
