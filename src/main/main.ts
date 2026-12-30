@@ -700,7 +700,7 @@ import { TwinOrchestrationService } from './services/twinOrchestrationService';
 import { GroupTaskOrchestrationBridge } from './services/groupTaskOrchestrationBridge';
 import { deriveOrchestrationAttention } from './services/orchestrationProgress';
 import { CrossSessionDeliveryStore } from './crossSessionDeliveryStore';
-import { activityDecisionCount, unreadReminderCount, activityTranscript, readActivity } from './services/activityCenter';
+import { activityDecisionCount, unreadReminderCount, activityTranscript, dailyReportSessionIds, isDailyReportSession, readActivity } from './services/activityCenter';
 import { readScheduledReply } from './services/scheduleContext';
 import { decisionReplyState } from './services/studioDecisionReply';
 import { annotateTaskBlockage } from './services/taskBlockage';
@@ -19356,7 +19356,7 @@ if (!gotTheLock) {
       try {
         const coworkStoreInstance = getCoworkStore();
         const { sessions, total } = await coworkStoreInstance.listArchivedSessionsPageAsync(
-          options,
+          { ...options, excludedIds: event.sender !== null ? [...dailyReportSessionIds(getStore().getDatabase())] : undefined },
           getStore().getReadWorker(),
         );
         // CR-WSA-007: cross-user conversations stay out of the App Store iOS shell's archive.
@@ -19544,6 +19544,10 @@ if (!gotTheLock) {
         const session = enrichCoworkSessionWithServiceOrderSummary(
           readCoworkSessionViewForTransport(event, payload, options, getCoworkStore())
         );
+        // Session links and stream recovery must respect the same boundary as the sidebar.
+        if (session && event.sender !== null && isDailyReportSession(getStore().getDatabase(), session.id)) {
+          return { success: true, session: null };
+        }
         // CR-WSA-007: the App Store iOS shell opens no cross-user conversation, by list or by id.
         if (session && isAppStoreInvoke(event) && isCrossUserSession(session)) {
           return { success: false, error: CROSS_USER_SESSION_MESSAGE };
@@ -19843,6 +19847,7 @@ if (!gotTheLock) {
         const hideCrossUser = isAppStoreInvoke(event);
         // §9 visibility: the live fallback-brain marker rides every summary
         // (no DB column — see decorateWithFallbackBrain).
+        const reports = isDesktopRenderer ? dailyReportSessionIds(getStore().getDatabase()) : null;
         const sessions = decorateWithFallbackBrain(
           enrichCoworkSessionsWithServiceOrderSummaries(
             getCoworkStore().listSessions({
@@ -19850,7 +19855,7 @@ if (!gotTheLock) {
               omitInlinePeerDataAvatar: options?.omitInlinePeerDataAvatar ?? isDesktopRenderer,
             })
           )
-        ).filter((session) => !(hideCrossUser && isCrossUserSession(session)));
+        ).filter((session) => !reports?.has(session.id) && !(hideCrossUser && isCrossUserSession(session)));
         return { success: true, sessions };
       } catch (error) {
         if (isSqliteWasmBoundsError(error)) throw error;
@@ -19900,7 +19905,7 @@ if (!gotTheLock) {
         const raw = getCoworkStore().getSessionSummary(sessionId, {
           omitInlinePeerDataAvatar: isDesktopRenderer,
         });
-        if (!raw) {
+        if (!raw || (isDesktopRenderer && isDailyReportSession(getStore().getDatabase(), sessionId))) {
           return { success: true, summary: null };
         }
         const [summary] = enrichCoworkSessionsWithServiceOrderSummaries([raw]);

@@ -170,6 +170,10 @@ class CoworkService {
 
     // Message listener - also check if session exists (for IM-created sessions)
     const messageCleanup = cowork.onStreamMessage(async ({ sessionId, message }) => {
+      // Daily reports belong to the activity centers. A missing summary would
+      // otherwise trigger a direct fetch and bring the report back as unread.
+      if (message.type === 'assistant' && message.metadata?.origin === 'daily_report') return;
+
       // Whole-message loss detection runs before anything awaitable: a dropped
       // base event is exactly the case where the rest of this handler may be
       // the only signal that ever arrives.
