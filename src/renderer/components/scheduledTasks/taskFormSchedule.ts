@@ -1,4 +1,4 @@
-import type { Schedule } from '../../types/scheduledTask';
+import type { Schedule, ScheduledTask } from '../../types/scheduledTask';
 
 export type ScheduleMode = 'once' | 'interval' | 'daily' | 'weekly' | 'monthly' | 'cron';
 export type IntervalUnit = 'minutes' | 'hours' | 'days';
@@ -69,6 +69,11 @@ function parseCronInterval(expression: string): Pick<ScheduleFormState, 'interva
   }
 
   return null;
+}
+
+export function manualRunHint(task: ScheduledTask, now = Date.now()) {
+  const early = task.schedule.type === 'at' && task.enabled && (task.state.nextRunAtMs ?? 0) > now;
+  return early ? 'scheduledTasksRunExtraHint' : 'scheduledTasksRun';
 }
 
 export function parseScheduleToFormState(schedule: Schedule): ScheduleFormState {

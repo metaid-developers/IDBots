@@ -950,12 +950,26 @@ export class ScheduledTaskStore {
     success: boolean,
     durationMs: number,
     error: string | null,
-    schedule: Schedule
+    schedule: Schedule,
+    earlyManual = false
   ): void {
     const now = Date.now();
+    if (earlyManual && schedule.type === 'at') {
+      // An extra run may finish after the deadline or after a user edit.
+      // Only release the claim and record its outcome. Leave the current
+      // deadline, enabled flag, failure streak and fire budget untouched.
+      this.db.run(`
+        UPDATE scheduled_tasks
+        SET running_at_ms = NULL, last_run_at_ms = ?, last_status = ?,
+            last_error = ?, last_duration_ms = ?, updated_at = ?
+        WHERE id = ?
+      `, [now, success ? 'success' : 'error', error, durationMs, new Date(now).toISOString(), id]);
+      this.saveDb();
+      return;
+    }
     const task = this.getTask(id);
     const consecutiveErrors = success ? 0 : (task?.state.consecutiveErrors ?? 0) + 1;
-    // Every real execution (success or error, scheduled or manual) spends one
+    // Every regular execution (success or error, scheduled or manual) spends one
     // unit of the fire budget — an erroring loop is just as noisy as a
     // successful one. Skips never reach this method.
     const fireCount = (task?.fireCount ?? 0) + 1;

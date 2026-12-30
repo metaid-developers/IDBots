@@ -1938,6 +1938,8 @@ interface ActiveSession {
   skipInitialUserMessage: boolean;
   /** Explicit owner-initiated turn, including UI starts whose user message is already persisted. */
   acknowledgeOwner?: boolean;
+  /** Set by the schedule receipt queue for this turn only, never inferred from the transcript. */
+  scheduleReport?: boolean;
   delegationRequestEmitted: boolean;
   staleResumeDetected: boolean;
   staleResumeRetryAllowed: boolean;
@@ -2327,7 +2329,15 @@ interface QueuedTurnMemoryUpdate {
   enqueuedAt: number;
 }
 
+// A receipt reports one run. It does not authorize the recipient to restore
+// a deleted schedule, shift other reminders, or trigger another run.
+function isScheduleMutation(name: string): boolean {
+  return name === 'create_scheduled_task'
+    || (name.startsWith('scheduled_task_') && name !== 'scheduled_task_list' && name !== 'scheduled_task_runs');
+}
+
 interface QueuedCrossSessionContinuation {
+  deliveryId?: string;
   targetSessionId: string;
   prompt: string;
   enqueuedAt: number;
@@ -10293,7 +10303,9 @@ export class CoworkRunner extends EventEmitter {
         }
 
         try {
-          await this.continueSession(next.targetSessionId, next.prompt, { skipUserMessage: true });
+          await this.continueSession(next.targetSessionId, next.prompt, {
+            skipUserMessage: true, crossSessionDeliveryId: next.deliveryId,
+          });
         } catch (error) {
           coworkLog('WARN', 'crossSession:continuationQueue', 'Failed to run queued continuation', {
             sessionId: next.targetSessionId,
@@ -10311,7 +10323,7 @@ export class CoworkRunner extends EventEmitter {
     }
   }
 
-  private enqueueCrossSessionContinuation(targetSessionId: string, prompt: string): CrossSessionContinuationQueueResult {
+  private enqueueCrossSessionContinuation(targetSessionId: string, prompt: string, deliveryId?: string): CrossSessionContinuationQueueResult {
     if (this.stoppedSessions.has(targetSessionId)) {
       return {
         runQueued: false,
@@ -10324,6 +10336,7 @@ export class CoworkRunner extends EventEmitter {
     const queue = this.crossSessionContinuationQueues.get(targetSessionId) ?? [];
     queue.push({
       targetSessionId,
+      deliveryId,
       prompt,
       enqueuedAt: Date.now(),
     });
@@ -10473,7 +10486,9 @@ export class CoworkRunner extends EventEmitter {
         try {
           // continueSession resolves only after the dispatched turn fully
           // settles, so the dispatch-report below sees the final transcript.
-          await this.continueSession(targetSessionId, renderedMessage, { skipUserMessage: true });
+          await this.continueSession(targetSessionId, renderedMessage, {
+            skipUserMessage: true, crossSessionDeliveryId: next.id,
+          });
           store.markCompleted(next.id);
           if (next.notifySource) {
             this.reportCrossSessionDispatchSettlement(next.id);
@@ -10731,7 +10746,7 @@ export class CoworkRunner extends EventEmitter {
     this.emit('message', result.targetSessionId, emittedMessage);
 
     try {
-      const queueResult = this.enqueueCrossSessionContinuation(result.targetSessionId, result.message.content);
+      const queueResult = this.enqueueCrossSessionContinuation(result.targetSessionId, result.message.content, input.deliveryId);
       return { insert: result, ...queueResult };
     } catch (error) {
       if (error instanceof TwinWorkerDirectoryAuthorizationError) {
@@ -10751,6 +10766,7 @@ export class CoworkRunner extends EventEmitter {
     prompt: string,
     options: {
       skipInitialUserMessage?: boolean;
+      scheduleReport?: boolean;
       acknowledgeOwner?: boolean;
       skillIds?: string[];
       systemPrompt?: string;
@@ -10915,6 +10931,7 @@ export class CoworkRunner extends EventEmitter {
       disableRemoteServicesPrompt: Boolean(options.disableRemoteServicesPrompt),
       crossUserLocked: options.crossUserLocked === true,
       skipInitialUserMessage: Boolean(options.skipInitialUserMessage),
+      scheduleReport: options.scheduleReport === true,
       acknowledgeOwner: options.acknowledgeOwner === true,
       autoApprove: options.autoApprove ?? false,
       disableMemoryUpdates: Boolean(options.disableMemoryUpdates),
@@ -11019,6 +11036,7 @@ export class CoworkRunner extends EventEmitter {
       this.settlePrePipelineTurnFailure(activeSession, 'startSession', error);
       throw error;
     } finally {
+      activeSession.scheduleReport = false;
       this.markCrossSessionTurnSettled(sessionId);
     }
   }
@@ -11026,10 +11044,14 @@ export class CoworkRunner extends EventEmitter {
   async continueSession(
     sessionId: string,
     prompt: string,
-    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean; crossUserLocked?: boolean } = {},
+    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; crossSessionDeliveryId?: string; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean; crossUserLocked?: boolean } = {},
     hooks?: { onTurnStarted?: () => void }
   ): Promise<void> {
     this.stoppedSessions.delete(sessionId);
+
+    // Keep the exact delivery identity across retries and cold starts. A busy
+    // Studio thread can already contain newer messages when this turn starts.
+    const scheduleReport = options.crossSessionDeliveryId?.trim().startsWith('schedule_report:') === true;
 
     // Apply mid-session permission mode change if requested.
     if (options.permissionMode) {
@@ -11052,6 +11074,7 @@ export class CoworkRunner extends EventEmitter {
         skillIds: options.skillIds,
         systemPrompt: options.systemPrompt,
         skipInitialUserMessage: options.skipUserMessage,
+        scheduleReport,
         ...(options.acknowledgeOwner ? { acknowledgeOwner: true } : {}),
         permissionMode: options.permissionMode,
         ...(options.imTrust ? { imTrust: options.imTrust } : {}),
@@ -11126,6 +11149,9 @@ export class CoworkRunner extends EventEmitter {
       this.store.updateSession(sessionId, { cwd: sessionCwd });
     }
 
+    // Set this only after admission: an overlapping rejected submission must
+    // never lift the current turn's guard.
+    activeSession.scheduleReport = scheduleReport;
     try {
       this.markCrossSessionTurnRunning(sessionId);
       hooks?.onTurnStarted?.();
@@ -11202,6 +11228,7 @@ export class CoworkRunner extends EventEmitter {
       this.settlePrePipelineTurnFailure(activeSession, 'continueSession', error);
       throw error;
     } finally {
+      activeSession.scheduleReport = false;
       this.markCrossSessionTurnSettled(sessionId);
     }
   }
@@ -16799,6 +16826,10 @@ export class CoworkRunner extends EventEmitter {
     if (activeSession?.finalizingTurn) {
       return { decision: 'deny', reason: 'The final response stage does not allow tool calls.' }
     }
+    // A retained kernel may still refer to a tool from the preceding owner turn.
+    if (activeSession?.scheduleReport && isScheduleMutation(normalized)) {
+      return { decision: 'deny', reason: 'Automatic run receipts cannot change schedules. Wait for an explicit owner request.' }
+    }
     // CR-WSA-007 backstop: a cross-user locked turn never runs a cross-user
     // tool, including one mounted before the lock (a steer submitted from the
     // App Store iOS shell into a turn that started elsewhere).
@@ -18331,8 +18362,9 @@ export class CoworkRunner extends EventEmitter {
     // and an unattended surf is precisely the surface that lacks any other way
     // to defer work it undertook. The per-run cap counter rides the session
     // marker (SurfSessionWriteState), surviving per-turn surface rebuilds.
+    const scheduleReport = (activeSession ?? this.activeSessions.get(sessionId))?.scheduleReport;
     const surfSessionMarker = this.activeSessions.get(sessionId)?.metawebSurfSession;
-    if (this.scheduledTaskTools && surfSessionMarker) {
+    if (this.scheduledTaskTools && surfSessionMarker && !scheduleReport) {
       memoryTools.push(
         ...buildScheduledTaskAgentTools({
           tool,
@@ -18358,7 +18390,7 @@ export class CoworkRunner extends EventEmitter {
             control: this.nativeScheduledTaskTools,
             sessionId,
             viewer: isSilentSupervision ? 'twin_readonly' : isTwin ? 'twin' : 'worker',
-          }),
+          }).filter((item: any) => !scheduleReport || !isScheduleMutation(item.name)),
         );
       }
     }

@@ -6,7 +6,7 @@ import { scheduledTaskService } from '../../services/scheduledTask';
 import { i18nService } from '../../services/i18n';
 import type { ScheduledTask, Schedule } from '../../types/scheduledTask';
 import { EllipsisVerticalIcon, ClockIcon } from '@heroicons/react/24/outline';
-import { parseScheduleToFormState } from './taskFormSchedule';
+import { manualRunHint, parseScheduleToFormState } from './taskFormSchedule';
 
 const weekdayKeys: Record<number, string> = {
   0: 'scheduledTasksFormWeekSun',
@@ -184,6 +184,7 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, onRequestDelete }) =>
                 type="button"
                 role="menuitem"
                 onClick={handleRunNow}
+                title={i18nService.t(manualRunHint(task))}
                 disabled={!!task.state.runningAtMs}
                 className="w-full text-left px-3 py-1.5 text-sm dark:text-claude-darkText text-claude-text hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:opacity-50"
               >

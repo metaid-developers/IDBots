@@ -473,3 +473,22 @@ test('a terminal delivery transition logs exactly one terminal WARN with attempt
     dispose(world);
   }
 });
+
+test('durable schedule receipts preserve the host delivery id on retries and ignore newer messages', async () => {
+  const world = await openWorld();
+  try {
+    const id = 'schedule_report:task-1:run-2';
+    const ids = [];
+    world.runner.continueSession = async (_sessionId, _prompt, options) => {
+      ids.push(options.crossSessionDeliveryId);
+      if (ids.length === 1) throw new Error('temporary model outage');
+    };
+    const result = world.runner.insertCrossSessionMessageAndQueue(deliveryInput(world, id, 'Done'));
+    assert.equal(result.runQueued, true);
+    world.coworkStore.addMessage(world.target.id, { type: 'user', content: 'Unrelated owner message' });
+    await waitFor(() => assert.equal(world.deliveryStore.getById(id).state, 'completed'));
+    assert.deepEqual(ids, [id, id]);
+  } finally {
+    dispose(world);
+  }
+});
