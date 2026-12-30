@@ -11,11 +11,34 @@ import {
   isCoworkConversationSearchShortcut,
 } from '../src/renderer/components/cowork/coworkConversationSearchUtils';
 import { CoworkConversationSearchBar } from '../src/renderer/components/cowork/CoworkConversationSearch';
+import CoworkSearchModal from '../src/renderer/components/cowork/CoworkSearchModal';
 import { i18nService } from '../src/renderer/services/i18n';
 import { matchesShortcut } from '../src/renderer/services/shortcuts';
 import { isImeComposing } from '../src/renderer/utils/ime';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('conversation history, search and its empty states refer to conversations in both locales', t => {
+  const initial = i18nService.getLanguage();
+  t.after(() => i18nService.setLanguage(initial, { persist: false }));
+  for (const [language, history, search, empty, none] of [
+    ['zh', '对话记录', '搜索对话', '未找到匹配的对话', '暂无对话记录'],
+    ['en', 'Conversation history', 'Search conversations', 'No matching conversations', 'No conversations yet'],
+  ] as const) {
+    i18nService.setLanguage(language, { persist: false });
+    const markup = renderToStaticMarkup(<CoworkSearchModal
+      isOpen sessions={[]} scopedSessions={[]} scopeLabel="Local" currentSessionId={null}
+      onClose={assert.fail} onSelectSession={assert.fail} onDeleteSession={assert.fail}
+      onTogglePin={assert.fail} onRenameSession={assert.fail}
+    />);
+    assert.equal(i18nService.t('coworkHistory'), history);
+    assert.equal(i18nService.t('noConversations'), none);
+    assert.ok(markup.includes(`aria-label="${search}"`));
+    assert.ok(markup.includes(`placeholder="${search}…"`));
+    assert.ok(markup.includes(empty));
+  }
+});
+
 const sessionDetailSource = fs.readFileSync(
   path.join(projectRoot, 'src', 'renderer', 'components', 'cowork', 'CoworkSessionDetail.tsx'),
   'utf8',

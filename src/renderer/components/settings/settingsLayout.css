@@ -141,7 +141,7 @@ label.settings-label { cursor: pointer; }
 }
 .settings-sample { width: 50px; max-width: 40%; overflow: hidden; border-radius: 5px; border: 1px solid var(--settings-line); }
 .settings-check { margin-left: auto; width: 15px; height: 15px; flex: none; stroke-width: 2.3; }
-.settings-preferences + *, .settings-auto { margin-top: 22px; }
+.settings-auto { margin-top: 22px; }
 .settings-group-label {
   display: flex;
   align-items: center;
@@ -151,6 +151,7 @@ label.settings-label { cursor: pointer; }
   font-weight: 500;
 }
 .settings-group-label::after { content: ''; flex: 1; border-top: 1px solid var(--settings-line); }
+.settings-auto > [data-settings-notification-sounds],
 .settings-rule { padding: 13px 0; border-bottom: 1px solid var(--settings-line); }
 .settings-note { margin-top: 3px; }
 .settings-detail { margin-top: 4px; color: var(--text-primary); }

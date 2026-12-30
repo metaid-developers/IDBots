@@ -4,6 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { PreferenceSwitch, ThemeChoices } from '../src/renderer/components/settings/GeneralControls';
+import { i18nService } from '../src/renderer/services/i18n';
 
 test('the theme sample is decorative, exactly one choice is active and it never submits the form', () => {
   const options = ['light', 'system', 'dark'].map(value => ({value, label:value.toUpperCase()}));
@@ -40,9 +41,28 @@ test('the shell aligns category navigation and actions, and separates preview fr
   assert.match(src, /role="dialog"\s+aria-modal="true"\s+aria-labelledby="settings-title"/);
   assert.match(src, /aria-current=\{activeTab === tab.key \? 'page' : undefined\}/);
   assert.match(src, /<ThemeChoices[^]*settingsAutomaticSave[^]*persistConversationPermissionMode[^]*<PreferenceSwitch/);
+  const immediate = src.match(/<section className="settings-auto"[^]*?<\/section>/)?.[0] ?? '';
+  assert.match(immediate, /settingsAutomaticSave[^]*persistConversationPermissionMode[^]*autoLaunch[^]*studioLiveStage/);
+  // The notification controls ship with the notification center.
+  if (src.includes('<NotificationSoundSettings')) {
+    assert.match(immediate, /settingsAutomaticSave[^]*<NotificationSoundSettings/);
+  }
   assert.match(src, /settingsPreviewHint/);
   assert.match(src, /themeService.setTheme\(initialThemeRef.current\)/);
   assert.match(src, /i18nService.setLanguage\(initialLanguageRef.current, \{ persist: false \}\)/);
   assert.match(css, /\.settings-bar, \.settings-footer, \.settings-version \{[^}]+min-height: var\(--settings-band\)/);
   assert.match(css, /\.settings-scroll \{[^}]+overflow-y: auto/);
+});
+
+test('practice settings distinguish proposals from automatic overnight approval', () => {
+  for (const lang of ['zh', 'en'] as const) {
+    const practice = i18nService.tIn(lang, 'memoryPracticeBotToggleHint');
+    const approval = i18nService.tIn(lang, 'memoryPracticeAutoApproveToggleHint');
+    assert.match(practice, /提出|suggest/);
+    assert.match(practice, /Twin/);
+    assert.doesNotMatch(practice, /自动批准|auto-approved/);
+    assert.match(approval, /只读.*夜间|read-only.*overnight/);
+    assert.match(approval, /写链.*授权|on-chain writes.*approval/);
+    assert.match(approval, /搁置|set a proposal aside/);
+  }
 });

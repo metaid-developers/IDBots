@@ -2245,16 +2245,16 @@ const Settings: React.FC<SettingsProps> = ({
                 />
               </div>
             </div>
+            <section className="settings-auto" aria-labelledby="settings-auto-title">
+              <div className="settings-group-label" id="settings-auto-title">
+                {i18nService.t('settingsAutomaticSave')}
+              </div>
 
             {/* Conversation permission mode — the global default every new
                 conversation starts with, scheduled tasks and bot-orchestrated
                 turns included (owner ruling 2026-12-06: full trust out of the
                 box, so an unattended task is never blocked on a dialog nobody
                 answers). */}
-            <section className="settings-auto" aria-labelledby="settings-auto-title">
-              <div className="settings-group-label" id="settings-auto-title">
-                {i18nService.t('settingsAutomaticSave')}
-              </div>
               <div className="settings-rule" data-settings-permission-mode={conversationPermissionMode}>
                 <div className="settings-line">
                   <label htmlFor="conversation-permission-mode" className="settings-label">
