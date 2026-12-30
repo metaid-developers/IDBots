@@ -57,6 +57,7 @@ import { LLM_FREE_PROVIDER_KEY, canonicalFreeProviderKey, getFreeProviderModelDi
 import { type ProviderTemplate } from '../services/providerTemplates';
 import { getBuiltInProviderLabel, isCustomProviderKey, providerKeys, ProviderIcon } from './settings/providerIcons';
 import ProviderTemplatePicker from './settings/ProviderTemplatePicker';
+import { NotificationSoundSettings } from './settings/NotificationSoundSettings';
 
 type TabType = 'general' | 'model' | 'skills' | 'projects' | 'coworkSandbox' | 'coworkMemory' | 'archivedChats' | 'shortcuts' | 'im' | 'email' | 'paramsConfig' | 'traffic' | 'remoteAccess';
 
@@ -2290,6 +2291,8 @@ const Settings: React.FC<SettingsProps> = ({
                 />
               </div>
             </div>
+
+            <NotificationSoundSettings zh={language === 'zh'} />
 
             {/* Conversation permission mode — the global default every new
                 conversation starts with, scheduled tasks and bot-orchestrated

@@ -164,14 +164,15 @@ export class NotificationService {
 
   record(input: AgentNotificationInput): boolean {
     const eventId = text(input.eventId, 200);
+    const type = text(input.type, 80);
     const inserted = this.store.record({
       ...input,
       eventId,
-      type: text(input.type, 80),
+      type,
       title: text(input.title, 200),
       body: text(input.body, 500),
     });
-    if (inserted) this.onChanged({ eventId });
+    if (inserted) this.onChanged({ eventId, insertedType: type });
     return inserted;
   }
 

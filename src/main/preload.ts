@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AgentNotificationChangedEvent } from '../renderer/types/notification';
 import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import type {
   CoworkA2AGuidanceRequest,
@@ -859,8 +860,8 @@ contextBridge.exposeInMainWorld('electron', {
     getUnreadCount: (category?: string) => ipcRenderer.invoke('notification:getUnreadCount', category),
     markRead: (eventIds: string[]) => ipcRenderer.invoke('notification:markRead', eventIds),
     markAllRead: (category?: string) => ipcRenderer.invoke('notification:markAllRead', category),
-    onChanged: (callback: (payload: { eventId: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: { eventId: string }) => callback(payload);
+    onChanged: (callback: (payload: AgentNotificationChangedEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: AgentNotificationChangedEvent) => callback(payload);
       ipcRenderer.on('notification:changed', handler);
       return () => ipcRenderer.removeListener('notification:changed', handler);
     },

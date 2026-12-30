@@ -45,6 +45,7 @@ import { store } from './store';
 import { agentGameService } from './services/agentGame';
 import { enqueuePendingConsent, dequeuePendingConsent } from './store/slices/agentGameSlice';
 import { scheduledTaskService } from './services/scheduledTask';
+import { listenForNotificationSounds } from './services/notificationSounds';
 import { groupTaskService } from './services/groupTaskService';
 import { checkForAppUpdate, type AppUpdateInfo, type AppUpdateDownloadProgress, type ChangeLogEntry } from './services/appUpdate';
 import { runAppUpdateCheck, type UpdateCheckResult } from './services/appUpdateCheck';
@@ -731,6 +732,11 @@ const App: React.FC = () => {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isInitialized || showWelcomeFlow) return;
+    return listenForNotificationSounds();
+  }, [isInitialized, showWelcomeFlow]);
 
   // Persist the active view + open conversation so a renderer reload returns
   // the user where they were (see services/viewState). Skipped until boot has
