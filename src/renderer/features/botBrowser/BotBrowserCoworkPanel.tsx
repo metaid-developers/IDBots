@@ -62,9 +62,10 @@ import { buildPanelLocatorRows } from './panelMessageLocator';
 import { describePanelTurnFailure, isPanelTurnFailureMessage, panelTurnFailureKind } from './panelTurnFailure';
 import { PanelDelegationStatusRow } from './PanelDelegationStatusRow';
 import type { PanelOpenDelegation } from './panelDelegationStatus';
-import { createMessageQuotedSelection, createQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
+import { createMessageQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
 import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets, transientHighlight, QUOTE_JUMP_HIGHLIGHT_MS } from '../../components/cowork/CoworkSessionDetail';
 import { resolveBubbleSelectedText } from './panelBubbleSelection';
+import { createQuotedSelection } from '../../components/cowork/coworkQuotedSelections';
 import {
   buildPanelAutoScrollFollowSignal,
   resolvePanelScrollInteraction,
@@ -1675,4 +1676,3 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
 };
 
 export default BotBrowserCoworkPanel;
-
