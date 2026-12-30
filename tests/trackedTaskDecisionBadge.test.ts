@@ -1,12 +1,8 @@
 // waiting_owner (待拍板) decision badges + the mandatory decision brief.
 //
-// A sub-project parked on an owner decision is the one state where the task's
-// progress depends on the OWNER, so it must be visible without opening a tab:
-// the rail's 长期任务 entry and the 长期任务 L1 tab both carry an amber dot
-// driven by the same derivation. The mid column used to carry a THIRD copy on
-// its record-type row; that row was removed with the type drawer (owner ruling
-// 2026-11-08), so the badge contract now pins exactly two render sites and the
-// mid column's absence. The same requirement forces the Twin's
+// Notifications owns attention when the activity bridge is available. The
+// older preload still uses the legacy Studio board and its amber indicator.
+// In either case, an actionable card depends on the Twin's
 // wait_note/summary to be a six-section decision brief, stated identically in
 // the tool descriptions, the exec skill and the heartbeat re-presentation.
 
@@ -95,13 +91,9 @@ test('the board is initialized app-wide, so the badges work without opening the 
   assert.match(service, /async init\(\): Promise<void> \{\s*\n\s*if \(this\.initialized\) return;/);
 });
 
-test('both badges are wired to the shared derivation and the amber decision dot', () => {
-  // Three-column final ruling 2026-11-09: the SAME rail mount now serves both
-  // faces, so the Home face's dot lives on the rail's 长期任务 icon too — the
-  // dot machinery is defined once (here) and rendered on both surfaces. The
-  // records column dropped the sidebar-row copy together with the rows, and
-  // carries no derivation of its own.
+test('the legacy decision indicator is scoped to the fallback board and never the middle column', () => {
   const rail = readSource('src/renderer/components/layout/WorkspaceRail.tsx');
+  assert.match(rail, /unifiedTasks \? null : state\.longTermTask\.board/);
   assert.match(rail, /selectTrackedTasksNeedingAttention\(\{ longTermTask: \{ board: longTermBoard \} \}\)/);
   assert.match(rail, /needsDecisionCount: trackedTaskAttention\.total/);
   assert.match(rail, /tracked-task-decision-indicator/);

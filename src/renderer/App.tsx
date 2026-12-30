@@ -2210,12 +2210,7 @@ const App: React.FC = () => {
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
         <TaskNavigationContext.Provider value={taskNavigation}>
-        <LongTermTasksBoard
-          onReturnToStudioChat={() => {
-            revealMiddleColumn();
-            botBrowserShell.selectInternetPane('browser');
-          }}
-        />
+          <LongTermTasksBoard onReturnToStudioChat={() => openTaskStudio()} />
         </TaskNavigationContext.Provider>
       </div>
     </div>
@@ -2417,7 +2412,6 @@ const App: React.FC = () => {
               onShowCowork={handleShowCowork}
               onViewManagedTask={openManagedTask}
               taskComposerRequested={taskComposerRequested}
-              onShowScheduledTasks={handleShowScheduledTasks}
               onShowGroupTasks={handleShowGroupTasks}
               mode={botBrowserShell.surfaceMode}
               homeSection={homeSection}
