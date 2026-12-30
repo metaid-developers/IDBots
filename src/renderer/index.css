@@ -282,6 +282,21 @@ body {
   background-color: var(--text-secondary);
 }
 
+/* Let Studio use the native, draggable scrollbar without a second message index. */
+.studio-transcript::-webkit-scrollbar-track,
+.studio-transcript::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.studio-transcript:hover::-webkit-scrollbar-thumb,
+.studio-transcript:focus-visible::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-secondary) 25%, transparent);
+}
+
+.studio-transcript::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-secondary) 55%, transparent);
+}
+
 .dark option {
   background-color: var(--bg-panel);
   color: var(--text-primary);

@@ -2,8 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '../store';
 import { coworkService } from '../services/cowork';
-import { browserCoworkService } from '../services/browserCowork';
-import { sessionTabBinding } from '../services/sessionTabBinding';
 import { groupTaskService } from '../services/groupTaskService';
 import { i18nService } from '../services/i18n';
 import CoworkSessionList from './cowork/CoworkSessionList';
@@ -183,9 +181,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   const browserOpenSessionId = useSelector(
     (state: RootState) => state.browserCowork.currentSession?.id ?? null,
   );
-  const browserOpenSessionMetabotId = useSelector(
-    (state: RootState) => state.browserCowork.currentSession?.metabotId ?? null,
-  );
   const unreadSessionIds = useSelector((state: RootState) => state.cowork.unreadSessionIds);
   const groupTasks = useSelector((state: RootState) => state.groupTasks.tasks);
   const selectedGroupTaskId = useSelector((state: RootState) => state.groupTasks.selectedTaskId);
@@ -195,12 +190,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   // tab is visible).
   const [openTeamCollabs, setOpenTeamCollabs] = useState<OpenTeamCollabSummary[]>([]);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  // Studio session-records overlay (owner spec 2026-11-08 21:31, kept by the
-  // 22:19 re-ruling): the toggle lives in the shared surface header bar, so its
-  // state is owned here and the panel below is controlled. Switching to
-  // BotWorks closes it — the panel unmounts on that face anyway, and a stale
-  // "open" must not greet the next visit.
   const [panelHistoryOpen, setPanelHistoryOpen] = useState(false);
+  const studioClearScreenRef = useRef<(() => void) | null>(null);
   const [studioDecisionQueueSummary, setStudioDecisionQueueSummary] = useState<{
     queuedCount: number;
     presenting: boolean;
@@ -693,22 +684,12 @@ const Sidebar: React.FC<SidebarProps> = ({
         ) : null}
         <button
           type="button"
-          data-slot="cowork-new-session"
-          onClick={() => {
-            const currentBotId = browserOpenSessionMetabotId;
-            setPanelHistoryOpen(false);
-            void browserCoworkService.clearCurrentScreen();
-            if (currentBotId != null) {
-              void sessionTabBinding.prepareDraftIdentity(currentBotId);
-            } else {
-              void sessionTabBinding.prepareDraftTab();
-            }
-          }}
-          className={`cursor-pointer ${
-            studioChatActionClass()
-          }`}
-          aria-label={i18nService.t('studioClearScreen')}
-          title={i18nService.t('studioClearScreen')}
+          data-slot="studio-sweep"
+          className={studioChatActionClass()}
+          aria-label={i18nService.t('studioSweep')}
+          title={i18nService.t('studioSweepHint')}
+          disabled={!browserOpenSessionId}
+          onClick={() => studioClearScreenRef.current?.()}
         >
           <StudioSweepIcon />
         </button>
@@ -1015,6 +996,7 @@ const Sidebar: React.FC<SidebarProps> = ({
             onOpenBotHome={onSelectHome}
             onRevealBrowser={onRevealBrowser}
             historyOpen={panelHistoryOpen}
+            sweepRef={studioClearScreenRef}
             onHistoryOpenChange={setPanelHistoryOpen}
           />
         </div>

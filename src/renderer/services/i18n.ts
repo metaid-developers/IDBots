@@ -533,9 +533,10 @@ const translations: Record<LanguageType, Record<string, string>> = {
     // 选区感知菜单（第四批 2026-11-10）：气泡内有选中文字时「引用回复/复制
     // 文本」只作用于选中片段；引用文案复用 coworkQuoteActionLabel。
     botBrowserPanelMenuCopySelected: '复制所选',
-    // 消息定位滚轮（办公室聊天窗纯度优化第二批 2026-11-10）：右缘细轨的
-    // 可达性标签；预览卡的发送者名复用 coworkOriginBadgeYou（「你」）。
-    botBrowserLocatorRail: '消息定位',
+    studioNewMessages: '新消息',
+    studioSweep: '清屏',
+    studioSweepHint: '清屏，向上滚动可查看之前的消息',
+    studioShowPrevious: '查看之前的消息',
     botInternetGoBotWorks: '去 BotWorks 创建 Bot',
     // Bot 选择器（2026-11-11 裁定）：只选接下来干活的 Bot，不碰 Twin 任命——
     // metabot_type 只归「我的 Bot」编辑器管。
@@ -4734,9 +4735,10 @@ const translations: Record<LanguageType, Record<string, string>> = {
     botBrowserPanelMenuQuoteReply: 'Quote reply',
     botBrowserPanelMenuCopyText: 'Copy text',
     botBrowserPanelMenuCopySelected: 'Copy selected',
-    // Mirror of the zh locator key (purity pass #2, 2026-11-10); the preview
-    // sender label for user rows reuses coworkOriginBadgeYou.
-    botBrowserLocatorRail: 'Message locator',
+    studioNewMessages: 'New messages',
+    studioSweep: 'Clear screen',
+    studioSweepHint: 'Clear screen. Scroll up to see earlier messages.',
+    studioShowPrevious: 'Show earlier messages',
     botInternetGoBotWorks: 'Go to BotWorks to create a bot',
     // Bot picker (2026-11-11 ruling): a pure selection of the working bot —
     // the Twin appointment stays owned by the My Bots editor.

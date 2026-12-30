@@ -208,7 +208,7 @@ test('arrow keys move focus and the checked face (radiogroup keyboard contract)'
 
 test('the actions ride the row directly below the band', () => {
   const markup = render('browser', {
-    actions: <button type="button" aria-label="new session">✎</button>,
+    actions: <button type="button" aria-label="Chat history">◷</button>,
   });
   assert.match(markup, /data-slot="surface-header-actions"/);
   const bar = markup.slice(markup.indexOf('data-slot="surface-header-bar"'));
@@ -219,10 +219,10 @@ test('the actions ride the row directly below the band', () => {
   const actionsRow = markup.slice(actionsStart, markup.indexOf('>', actionsStart));
   assert.match(actionsRow, /justify-end/);
   assert.match(actionsRow, /min-h-7/);
-  assert.match(bar, /aria-label="new session"/);
+  assert.match(bar, /aria-label="Chat history"/);
 });
 
-test('both faces mount the SAME band; the session actions ride the row below', () => {
+test('both faces mount the SAME band; the surface actions ride the row below', () => {
   // One mount per face, none in App.
   assert.equal((sidebarSource.match(/<BotBrowserModeSwitch/g) ?? []).length, 1);
   assert.equal((homeSidebarSource.match(/<BotBrowserModeSwitch/g) ?? []).length, 1);
@@ -232,13 +232,14 @@ test('both faces mount the SAME band; the session actions ride the row below', (
   assert.match(sidebarSource, /data-slot="mid-column-header"[\s\S]{0,320}<BotBrowserModeSwitch/);
   assert.match(sidebarSource, /actions={surfaceHeaderActions}/);
 
-  // The 21:31 action slots stay in the bar: new session / records on Studio.
+  // Studio opens chat history and keeps a single ongoing conversation.
   // On BotWorks the actions row carries the update badge ONLY since the
   // 侧栏微调批单 (2026-11-09 12:23): the collapse » toggle is gone from the
   // title row — the shell's seam tab (App's floating PanelToggleIcon) stays
   // the one collapse control — and the records SEARCH moved into the 按 Bot
   // toolbar row beside the filter/sort + archive controls.
-  assert.match(sidebarSource, /data-slot="cowork-new-session"/);
+  assert.doesNotMatch(sidebarSource, /data-slot="cowork-new-session"/);
+  assert.match(sidebarSource, /data-slot="studio-sweep"/);
   assert.match(sidebarSource, /data-slot="cowork-toggle-history"/);
   // Code form only (import / JSX usage) — prose comments naming the shell's
   // seam tab are fine and must not trip this pin.

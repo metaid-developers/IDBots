@@ -69,10 +69,13 @@ test('the header and folder buttons actually use the compact controls', () => {
     assert.notEqual(start, -1);
     return text.slice(start, text.indexOf('</button>', start));
   };
-  const clear = button(header, 'data-slot="cowork-new-session"');
+  const clear = button(header, 'data-slot="studio-sweep"');
   const history = button(header, 'data-slot="cowork-toggle-history"');
   const folder = button(panel, 'ref={folderButtonRef}');
-  assert.match(clear, /clearCurrentScreen\(\)[\s\S]*studioChatActionClass\(\)[\s\S]*<StudioSweepIcon/);
+  assert.match(clear, /studioChatActionClass\(\)[\s\S]*<StudioSweepIcon/);
+  assert.match(clear, /disabled=\{!browserOpenSessionId\}/);
+  assert.match(clear, /onClick=\{\(\) => studioClearScreenRef\.current\?\.\(\)\}/);
+  assert.doesNotMatch(clear, /clearCurrentScreen|prepareDraft|startNewDraft/);
   assert.match(history, /studioChatActionClass\(panelHistoryOpen\)[\s\S]*<StudioHistoryIcon/);
   assert.match(folder, /studioChatActionClass\(showFolderMenu\)[\s\S]*<StudioFolderIcon/);
   for (const text of [clear, history, folder]) assert.match(text, /aria-label=/);

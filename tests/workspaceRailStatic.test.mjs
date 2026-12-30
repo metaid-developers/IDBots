@@ -221,7 +221,8 @@ test('the Co-Work face no longer introduces itself in either column', () => {
   // The action slots ride the shared header bar (owner ruling 22:19 keeps the
   // 21:31 bar structure); the records overlay itself keeps the baseline
   // restyle and has no second action row inside the panel.
-  assert.match(sidebarSource, /data-slot="cowork-new-session"/);
+  assert.match(sidebarSource, /data-slot="studio-sweep"/);
+  assert.match(sidebarSource, /sweepRef=\{studioClearScreenRef\}/);
   assert.match(sidebarSource, /data-slot="cowork-toggle-history"/);
   assert.match(sidebarSource, /studioClearScreen/);
   assert.match(sidebarSource, /studioHistoryChapters/);

@@ -3,12 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Static wiring guard for Studio Twin-only Chief-of-Staff single-stream
-// identity (superseding the multi-bot draft picker in Studio, owner ruling
-// 2026-11-15): Studio pins exclusively to the machine's Twin Bot via
-// CoworkSurfaceIdentityBadge, uses Clear Screen + Past Conversations instead of
-// multi-session worker switching, and keeps BotPickerChip isolated for history
-// filters / standalone surfaces without metabot_type mutations.
+// Studio pins the Twin identity and searches chat history without changing
+// the active conversation. Standalone BotPickerChip stays independent.
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 
@@ -53,7 +49,7 @@ test('the Studio header keeps the Twin and actions in a single row', () => {
   assert.match(header, /data-slot="cowork-toggle-history"/);
   assert.match(header, /aria-expanded=\{panelHistoryOpen\}/);
   assert.doesNotMatch(header, /onMouseEnter|onMouseLeave|onFocus|onBlur|onRename/);
-  assert.doesNotMatch(sidebarSource, /studio-title-preview|CoworkSurfaceSessionName|studioTitlePreviewOpen/);
+  assert.doesNotMatch(sidebarSource, /studio-title-preview|CoworkSurfaceSessionName|studioTitlePreviewOpen|clearCurrentScreen|prepareDraft|cowork-new-session/);
   assert.doesNotMatch(badgeSource, /tabIndex=/);
 });
 
@@ -98,6 +94,10 @@ test('My Bots subscribes to the shared broadcast and refetches silently', () => 
 
 test('Studio single-stream and decision-queue copy exists in both locales and retired appointment copy stays gone', () => {
   for (const key of [
+    'studioSweep',
+    'studioSweepHint',
+    'studioShowPrevious',
+    'studioNewMessages',
     'studioClearScreen',
     'studioHistoryChapters',
     'studioDecisionQueueBadge',
