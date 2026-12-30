@@ -30,7 +30,7 @@
   scroll-padding-inline: 12px;
 }
 .studio-workspace-switch button,
-.studio-catalog-tab {
+.studio-workspace-tab {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -38,19 +38,16 @@
   border-radius: 8px;
 }
 .studio-workspace-switch button {
-  gap: 6px;
-  padding-inline: 10px;
+  padding-inline: 12px;
   font-size: 12px;
   line-height: 18px;
   white-space: nowrap;
 }
-.studio-workspace-switch > button:hover,
-.studio-catalog-tab:hover {
+.studio-workspace-tab:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-.studio-workspace-switch > button[aria-pressed=true],
-.studio-catalog-tab[data-selected=true] {
+.studio-workspace-tab[data-selected=true] {
   background: color-mix(in srgb, var(--color-primary) 18%, transparent);
   color: var(--text-primary);
   font-weight: 550;
@@ -59,9 +56,9 @@
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
-.studio-catalog-tab { padding-right: 4px; }
-.studio-catalog-tab button[aria-pressed] { padding-inline: 10px 4px; }
-.studio-catalog-tab .studio-close-catalog {
+.studio-workspace-tab:has(.studio-close-tab) { padding-right: 4px; }
+.studio-workspace-tab:has(.studio-close-tab) button[aria-pressed] { padding-right: 4px; }
+.studio-workspace-tab .studio-close-tab {
   justify-content: center;
   padding: 0;
   height: 20px;
@@ -69,12 +66,11 @@
   border-radius: 5px;
   opacity: .65;
 }
-.studio-catalog-tab .studio-close-catalog:is(:hover, :focus-visible) {
+.studio-workspace-tab .studio-close-tab:is(:hover, :focus-visible) {
   opacity: 1;
   background: color-mix(in srgb, var(--text-primary) 11%, transparent);
 }
 @container studio-heading (max-width: 510px) {
   .studio-workspace-switch { padding-inline: 6px; gap: 2px; }
   .studio-workspace-switch button[aria-pressed] { padding-inline: 6px; }
-  .studio-workspace-switch button[aria-pressed] svg { display: none; }
 }

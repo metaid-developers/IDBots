@@ -768,6 +768,33 @@ test('leaving a report by hand releases that tab without splitting ordinary proj
   assert.equal(bridge.tabs.find(tab => tab.id === id)?.uri, manual);
 });
 
+test('a projected report can be activated inside Browser without opening the workspace until requested', async t => {
+  const { binding, stage, bridge, fake } = hostedBinding(t);
+  fake.setOpen('here');
+  await binding.revealSessionTab('here');
+  const report = {
+    action: 'open-tab', role: 'showcase', sessionId: 'here',
+    uri: 'preview-metaapp://localhost/reports/final.html', activate: true,
+  } as const;
+  const projection = await binding.controlSessionTab({ ...report, background: true });
+  assert.ok(projection.sessionTab);
+  assert.equal(projection.activeTab?.id, projection.sessionTab.id, 'preserve the main projector receipt');
+  assert.equal(stage.getSnapshot().mode, 'stage');
+  assert.equal(stage.getSnapshot().browserOpen, false);
+  const foreground = await binding.controlSessionTab(report);
+  assert.equal(foreground.sessionTab?.id, projection.sessionTab.id);
+  assert.equal(stage.getSnapshot().browserOpen, true);
+  stage.closeBrowser();
+  await binding.controlSessionTab({ action: 'switch-tab', sessionId: 'here', role: 'showcase', background: true });
+  await binding.controlSessionTab({ ...report, background: true });
+  assert.equal(stage.getSnapshot().mode, 'stage');
+  assert.equal(stage.getSnapshot().browserOpen, false);
+  assert.equal(bridge.tabs.filter(tab => tab.uri).length, 1, 'collapsing the workspace does not close or duplicate pages');
+  await binding.controlSessionTab({ action: 'switch-tab', sessionId: 'here', role: 'showcase' });
+  assert.equal(stage.getSnapshot().mode, 'browser');
+  assert.equal(stage.getSnapshot().browserOpen, true);
+});
+
 test('closing the only report leaves the same stage mounted and late activity never steals Browser', async t => {
   const { binding, stage, bridge, fake } = hostedBinding(t);
   fake.setOpen('here');

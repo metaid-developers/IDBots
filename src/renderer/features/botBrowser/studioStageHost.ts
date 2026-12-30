@@ -9,6 +9,9 @@ type StageOwner = { botId?: number | null; sessionId?: string | null };
 type StageFrame = { id: number; key: string; uri: string; url: string; ready: boolean };
 type StudioState = {
   mode: 'stage' | 'browser';
+  // Whether the user has a Browser workspace open, independent of which
+  // view is active or which ABC page is selected behind the scenes.
+  browserOpen: boolean;
   enabled: boolean;
   frames: readonly StageFrame[];
   selectedId: number | null;
@@ -90,13 +93,20 @@ function localFrameUrl(url: string): boolean {
   }
 }
 
+export function canShowStage(state: StudioState): boolean {
+  return state.enabled || state.frames.some(frame =>
+    frame.id === state.selectedId && genesis(previewPath(frame.uri)));
+}
+
 export function visibleStageSession(state: StudioState, visible: boolean, sessionId: string | null) {
   return visible && state.mode === 'stage' && !state.error && state.sessionId === sessionId
     && state.frames.some(frame => frame.id === state.selectedId && frame.ready) ? sessionId : null;
 }
 
 export function createStudioStageHost(resolve: (uri: string) => Promise<string> = resolveStage) {
-  let state: StudioState = { mode: 'stage', enabled: true, frames: [], selectedId: null, sessionId: null, error: false };
+  let state: StudioState = {
+    mode: 'stage', browserOpen: false, enabled: true, frames: [], selectedId: null, sessionId: null, error: false,
+  };
   const listeners = new Set<() => void>();
   const pending = new Map<string, Promise<StageFrame>>();
   // Dedicated handles travel on role:'stage' IPC only.
@@ -181,19 +191,20 @@ export function createStudioStageHost(resolve: (uri: string) => Promise<string> 
     result,
     setEnabled: (enabled: boolean) => {
       if (state.enabled === enabled) return;
-      const active = state.frames.find(frame => frame.id === state.selectedId);
-      update({ enabled, mode: enabled || genesis(previewPath(active?.uri ?? '')) ? 'stage' : 'browser' });
+      update({ enabled, mode: canShowStage({ ...state, enabled }) ? 'stage' : 'browser' });
     },
     showBrowser: () => {
       viewRevision++;
-      if (state.mode !== 'browser') update({ mode: 'browser' });
+      if (state.mode !== 'browser' || !state.browserOpen) update({ mode: 'browser', browserOpen: true });
+    },
+    closeBrowser: () => {
+      if (!canShowStage(state)) return;
+      viewRevision++;
+      update({ mode: 'stage', browserOpen: false });
     },
     showStage: () => {
       viewRevision++;
-      if (state.mode !== 'stage' && (state.enabled
-        || state.frames.some(frame => frame.id === state.selectedId && genesis(previewPath(frame.uri))))) {
-        update({ mode: 'stage' });
-      }
+      if (state.mode !== 'stage' && canShowStage(state)) update({ mode: 'stage' });
     },
     // React can remount the iframe while this store survives. The old
     // document consumed its patch, the new one only has the template.

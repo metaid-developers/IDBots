@@ -1,11 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BriefcaseIcon, GlobeAltIcon, SignalIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/24/outline';
+import { XMarkIcon } from '@heroicons/react/24/outline';
 import type { BotInternetPane } from './types';
 import type { CatalogId, CatalogTab } from './studioCatalog';
 import { i18nService } from '../../services/i18n';
 import { sessionTabBinding } from '../../services/sessionTabBinding';
-import { readStageMessage, studioStageHost } from './studioStageHost';
-import './studioWorkspace.css';
+import { canShowStage, readStageMessage, studioStageHost } from './studioStageHost';
 
 interface StudioWorkspaceProps {
   state: ReturnType<typeof studioStageHost.getSnapshot>;
@@ -24,10 +23,35 @@ interface WorkspaceHeaderProps {
   children?: React.ReactNode;
 }
 
+function WorkspaceTab({ label, openLabel, selected, controls, onSelect, onClose, closeLabel }: {
+  label: string;
+  openLabel?: string;
+  selected: boolean;
+  controls?: string;
+  onSelect: () => void;
+  onClose?: () => void;
+  closeLabel?: string;
+}) {
+  const close = closeLabel ?? i18nService.t('close') + ' ' + label;
+  return (
+    <div className="studio-workspace-tab non-draggable" data-selected={selected}>
+      <button type="button" aria-pressed={selected} aria-controls={controls} onClick={onSelect}
+        aria-label={openLabel} title={openLabel}>
+        {label}
+      </button>
+      {onClose && (
+        <button type="button" className="studio-close-tab" aria-label={close} title={close} onClick={onClose}>
+          <XMarkIcon className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function StudioWorkspaceHeader({ state, pane, tabs, onSelect, onClose, children }: WorkspaceHeaderProps) {
   const bar = useRef<HTMLDivElement>(null);
-  const selected = state.frames.find(frame => frame.id === state.selectedId);
-  const live = state.enabled || selected?.uri.includes('/reports/genesis-');
+  const live = canShowStage(state);
+  const browser = state.browserOpen || !live;
   const active = pane === 'browser' ? state.mode : pane;
   const open = (mode: 'stage' | 'browser') => {
     if (mode === 'stage') studioStageHost.showStage();
@@ -35,37 +59,26 @@ export function StudioWorkspaceHeader({ state, pane, tabs, onSelect, onClose, ch
     if (pane !== 'browser') onSelect('browser');
   };
   useEffect(() => {
-    if (!bar.current || bar.current.scrollWidth <= bar.current.clientWidth) return;
-    const current = bar.current.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    const current = bar.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
     current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [active, tabs]);
+  }, [active, browser, tabs]);
   return (
     <header className="studio-workspace-heading draggable">
       <div ref={bar} className="studio-workspace-switch">
-        {live && <button type="button" className="non-draggable" aria-pressed={active === 'stage'}
-          aria-controls="studio-live-stage" onClick={() => open('stage')}>
-          <SignalIcon className="h-4 w-4" aria-hidden="true" />Live Stage
-        </button>}
-        <button type="button" className="non-draggable" aria-pressed={active === 'browser'}
-          aria-controls="studio-bot-browser" onClick={() => open('browser')}>
-          <GlobeAltIcon className="h-4 w-4" aria-hidden="true" />{i18nService.t('botBrowser')}
-        </button>
-        {tabs.map(({ id }) => {
-          const Icon = id === 'metaapps' ? Squares2X2Icon : BriefcaseIcon;
-          const label = i18nService.t(id === 'metaapps' ? 'metaApps' : 'metabots');
-          const close = i18nService.t('close') + ' ' + label;
-          return (
-            <div key={id} className="studio-catalog-tab non-draggable" data-selected={active === id}>
-              <button type="button" aria-pressed={active === id} onClick={() => onSelect(id)}>
-                <Icon className="h-4 w-4" aria-hidden="true" />{label}
-              </button>
-              <button type="button" className="studio-close-catalog" aria-label={close} title={close}
-                onClick={() => onClose(id)}>
-                <XMarkIcon className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          );
-        })}
+        {live && (
+          <WorkspaceTab label="Live Stage" selected={active === 'stage'}
+            controls="studio-live-stage" onSelect={() => open('stage')} />
+        )}
+        <WorkspaceTab label={i18nService.t('botBrowser')} selected={active === 'browser'}
+          openLabel={browser ? undefined : i18nService.t('internetCoworkPaneOpenBrowser')}
+          controls="studio-bot-browser" onSelect={() => open('browser')}
+          onClose={live && browser ? studioStageHost.closeBrowser : undefined}
+          closeLabel={i18nService.t('collapse') + ' ' + i18nService.t('botBrowser')} />
+        {tabs.map(({ id }) => (
+          <WorkspaceTab key={id} label={i18nService.t(id === 'metaapps' ? 'metaApps' : 'metabots')}
+            selected={active === id}
+            onSelect={() => onSelect(id)} onClose={() => onClose(id)} />
+        ))}
       </div>
       {children}
     </header>

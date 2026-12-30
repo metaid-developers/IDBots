@@ -506,6 +506,7 @@ export function createSessionTabBinding(): SessionTabBinding {
     label?: string;
     hintTabId?: number;
     activate: boolean;
+    background?: boolean;
     matchByUri: boolean;
     draftClaim?: boolean;
   }): Promise<BotBrowserTabCommandResult> => {
@@ -620,7 +621,9 @@ export function createSessionTabBinding(): SessionTabBinding {
     if (committedUri) rememberPage(input.sessionId, committedUri, titleOf(target));
     if (input.activate) {
       rememberActiveRole(input.sessionId, 'showcase');
-      if (host?.getOpenSession()?.id === input.sessionId) host.stage?.showBrowser();
+      // The report projector uses activate + background to select the ABC
+      // page for its receipt. Only a foreground request opens the workspace.
+      if (!input.background && host?.getOpenSession()?.id === input.sessionId) host.stage?.showBrowser();
     }
     return finish(input.action, target.id, fallback);
   };
@@ -994,6 +997,7 @@ export function createSessionTabBinding(): SessionTabBinding {
         uri: command.uri,
         label: command.label,
         hintTabId: command.tabId,
+        background: command.background,
         activate: command.action === 'open-tab' ? command.activate !== false : command.activate === true,
         matchByUri: command.action === 'open-tab',
         draftClaim: command.draftClaim === true,
@@ -1021,7 +1025,7 @@ export function createSessionTabBinding(): SessionTabBinding {
       if (!snapshot) throw new Error('Bot Browser tabs are not available.');
       const bound = liveBoundTab(command.sessionId, role, snapshot.tabs);
       if (!bound) return { ...snapshot, action: 'switch-tab', sessionTab: null };
-      if (role === 'showcase') host?.stage?.showBrowser();
+      if (role === 'showcase' && !command.background) host?.stage?.showBrowser();
       if (!bound.isActive) {
         const switched = await controlTabs({ action: 'switch-tab', tabId: bound.id });
         if (!switched) throw new Error(`Bot Browser tab ${bound.id} could not be activated.`);

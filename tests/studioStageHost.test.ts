@@ -135,6 +135,32 @@ test('delayed materialization never covers the page selected while it was loadin
   assert.equal(host.result(owner, 'get-tabs').activeTab?.id, frame.id);
 });
 
+test('only Live Stage is pinned and hiding Browser keeps its host and the same stage ready', async () => {
+  const host = createStudioStageHost(async () => url);
+  await host.ensure(owner, stage, show);
+  const id = host.getSnapshot().selectedId!;
+  host.ready(id);
+  assert.equal(host.getSnapshot().browserOpen, false);
+  host.showBrowser();
+  assert.equal(host.getSnapshot().browserOpen, true);
+  host.showStage();
+  assert.equal(host.getSnapshot().browserOpen, true, 'selecting the stage keeps Browser in the header');
+  host.closeBrowser();
+  assert.equal(host.getSnapshot().browserOpen, false);
+  host.showBrowser();
+  host.closeBrowser();
+  assert.equal(host.getSnapshot().mode, 'stage');
+  assert.equal(host.getSnapshot().selectedId, id);
+  assert.equal(visibleStageSession(host.getSnapshot(), true, owner.sessionId), owner.sessionId);
+  await host.ensure(owner, stage, background);
+  assert.equal(host.getSnapshot().browserOpen, false, 'an activity refresh cannot reopen Browser');
+  host.setEnabled(false);
+  host.closeBrowser();
+  assert.equal(host.getSnapshot().mode, 'browser', 'the last usable surface cannot be dismissed');
+  host.setEnabled(true);
+  assert.equal(host.getSnapshot().browserOpen, false, 'a temporary fallback is not a manual open');
+});
+
 test('turning off the stage keeps the browser usable and releases the unidentified boot frame', async () => {
   const host = createStudioStageHost(async () => url);
   const draft = await host.ensure({}, stage, show);
