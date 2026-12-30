@@ -12,6 +12,7 @@ import { ActivityCenter } from './components/activityCenter/ActivityCenter';
 import { ActivityQuote, OpenWorkerProcess } from './components/activityCenter/activityNavigation';
 import { TaskNavigationContext } from './components/activityCenter/TaskNavigation';
 import { useActivity } from './components/activityCenter/useActivity';
+import { processPermissionLabel } from './components/activityCenter/processLedger';
 import {
   resolveHomeViewRenderer,
   resolveInternetPaneRenderer,
@@ -2144,6 +2145,11 @@ const App: React.FC = () => {
     />
   );
 
+  const permissionRoutes = {
+    processLabel: (id: string) => processPermissionLabel(activity.snapshot?.processes ?? [], id),
+    onOpenProcess: unifiedTasks ? openManagedProcess : undefined,
+    onOpenStudio: unifiedTasks ? openStudioConversation : undefined,
+  };
   const taskNavigation = {
     openDecision: (id: string) => {
       if (window.electron.activityCenter) activity.openTaskTarget('decision:' + id, 'notification');
@@ -2275,6 +2281,7 @@ const App: React.FC = () => {
         />
       </TaskNavigationContext.Provider>
       <CoworkPermissionOverlay
+        {...permissionRoutes}
         inlineSessionId={mainView === 'cowork' && showHomeSurface ? currentSessionId : null}
         stageSessionId={botBrowserShell.isBrowserPaneVisible ? browserSessionId : null}
       />

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../../store';
 import type { ActivitySnapshot, CenterMode } from '../../types/activityCenter';
 import { workerTarget, type ProcessTarget } from './processLedger';
 
@@ -10,6 +12,10 @@ type TaskSource = {
 };
 
 export function useActivity(enabled: boolean) {
+  // Permission cards need the task label even if no center has been opened
+  // yet. Use the existing snapshot only while such a card is outstanding.
+  const processPrompt = useSelector((state: RootState) =>
+    state.cowork.pendingPermissions.some(item => 'permissionSurface' in item && item.permissionSurface === 'process'));
   const [mode, setMode] = useState<CenterMode | null>(null);
   const [source,setSource] = useState<TaskSource | null>(null);
   const sequence = useRef(0);
@@ -60,7 +66,7 @@ export function useActivity(enabled: boolean) {
     if (!enabled || !api) return;
     const token = ++request.current;
     try {
-      if (mode) {
+      if (mode || processPrompt) {
         const result = await api.snapshot();
         if (token !== request.current) return;
         if (result.success === false) throw new Error(result.error);
@@ -81,7 +87,7 @@ export function useActivity(enabled: boolean) {
     } catch (e) {
       if (token === request.current) setError(e instanceof Error ? e.message : String(e));
     }
-  }, [enabled, mode]);
+  }, [enabled, mode, processPrompt]);
 
   const processing = processingCount > 0;
   const hasPending = count > 0;
