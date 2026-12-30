@@ -22,7 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const read = (...segments) => readFileSync(join(here, '..', ...segments), 'utf8');
 
 const SHARED_IMPORT_FROM_SERVICES = /from\s+'\.\/openaiResponsesUrl'/;
-const SHARED_IMPORT_FROM_COMPONENTS = /from\s+'\.\.\/services\/openaiResponsesUrl'/;
+const PROBE_IMPORT = /from\s+'\.\.\/services\/providerConnectionProbe'/;
 
 test('the shared module exists and carries the versioned-base guard', () => {
   const shared = read('src', 'renderer', 'services', 'openaiResponsesUrl.ts');
@@ -41,7 +41,13 @@ test('the shared module exists and carries the versioned-base guard', () => {
 
 test('Settings.tsx delegates to the shared builder and passes the active provider', () => {
   const source = read('src', 'renderer', 'components', 'Settings.tsx');
-  assert.match(source, SHARED_IMPORT_FROM_COMPONENTS, 'imports the shared builder');
+  const probe = read('src', 'renderer', 'services', 'providerConnectionProbe.ts');
+  assert.match(source, PROBE_IMPORT, 'Settings imports the shared provider probe');
+  assert.match(source, /buildOpenAICompatProbeRequest\(\s*activeProvider,\s*normalizedBaseUrl,/,
+    'Settings forwards both provider and base URL in the declared order');
+  assert.match(probe, /export function buildOpenAICompatProbeRequest\(\s*providerKey: string,\s*normalizedBaseUrl: string,/);
+  assert.match(probe, SHARED_IMPORT_FROM_SERVICES, 'the provider probe imports the shared builder');
+  assert.doesNotMatch(probe, /buildOpenAIResponsesUrl\(normalizedBaseUrl\)/, 'never drop the routing key in the probe');
   assert.doesNotMatch(
     source,
     /const buildOpenAIResponsesUrl\s*=/,
@@ -51,8 +57,8 @@ test('Settings.tsx delegates to the shared builder and passes the active provide
   // matches what the data paths (llmConnection/api.ts) build for the same
   // config — otherwise the probe can fail while real traffic works.
   assert.match(
-    source,
-    /buildOpenAIResponsesUrl\(normalizedBaseUrl,\s*activeProvider\)/,
+    probe,
+    /buildOpenAIResponsesUrl\(normalizedBaseUrl,\s*providerKey\)/,
     'the settings probe passes the active provider',
   );
   assert.doesNotMatch(
@@ -95,6 +101,7 @@ test('no renderer call-path file defines its own responses constructor', () => {
   // paths are the contract).
   const files = [
     ['src', 'renderer', 'components', 'Settings.tsx'],
+    ['src', 'renderer', 'services', 'providerConnectionProbe.ts'],
     ['src', 'renderer', 'services', 'llmConnection.ts'],
     ['src', 'renderer', 'services', 'api.ts'],
   ];
