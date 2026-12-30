@@ -1,5 +1,6 @@
 import type { BrowserPageDefinition } from '@openagentinternet/agent-browser-ui/browser';
 import { buildLegacyWebViewUrlCompatibilityScript } from './legacyWebViewUrl';
+import { embeddedBrowserTabs } from './embeddedBrowserTabs';
 
 export const BROWSER_INIT_MARKER = "if (document.readyState === 'loading') {";
 
@@ -738,8 +739,12 @@ export function injectBrowserIframeBridge(
     ? `${bridgeScript}\n${sourceScript}`
     : `${sourceScript.slice(0, markerIndex)}${bridgeScript}\n${sourceScript.slice(markerIndex)}`;
 
+  // Apply IDBots chrome before first paint, only in the browser's own shell.
+  const contentHtml = definition.contentHtml && embeddedBrowserTabs + definition.contentHtml;
+
   return {
     ...definition,
+    contentHtml,
     script,
   };
 }

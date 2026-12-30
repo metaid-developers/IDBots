@@ -9,19 +9,20 @@
   flex-shrink: 0;
   gap: 4px;
   padding: 0 12px;
-  height: 44px;
-  border-bottom: 1px solid var(--border-color, rgba(128,138,152,.18));
+  height: 40px;
+  background: var(--bg-main);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
 }
 .studio-workspace-switch button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  min-height: 29px;
+  min-height: 28px;
   font-size: 12px;
   line-height: 18px;
   white-space: nowrap;
-  border-radius: 7px;
+  border-radius: 8px;
 }
 .studio-workspace-switch button:hover {
   background: var(--bg-hover);
