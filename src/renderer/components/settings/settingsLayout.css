@@ -191,6 +191,65 @@ label.settings-label { cursor: pointer; }
   padding: 6px 10px;
   font-size: 12px;
 }
+.archive-toolbar, .archive-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+}
+.archive-toolbar .settings-select { width: min(100%, 174px); }
+.archive-toolbar .settings-select button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.archive-toolbar .settings-select .flex-1 { min-width: 0; }
+.archive-toolbar .settings-select svg { flex: none; }
+.archive-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-sidebar);
+}
+.archive-sections button {
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.archive-sections button:hover { color: var(--text-primary); }
+.archive-sections button[aria-pressed="true"] { background: var(--settings-highlight); color: var(--settings-accent); }
+.archive-search label { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); }
+.archive-search label:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--settings-line);
+}
+.archive-search label:first-child:focus-within { border-color: var(--settings-accent); }
+.archive-search label:last-child { font-size: 12px; cursor: pointer; }
+.archive-search svg { width: 16px; flex: none; }
+.archive-search input[type="search"] { min-width: 0; flex: 1; color: var(--text-primary); background: transparent; outline: none; }
+.archive-search input[type="checkbox"] { accent-color: #ffdc53; }
+.settings-archive .archive-results { overflow: auto; max-height: 500px; border-radius: 9px; }
+.settings-archive .archive-results:has(.divide-y) { border: 1px solid var(--settings-line); }
+.archive-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: clamp(40px, 10vh, 94px) 0 26px;
+  color: var(--text-secondary);
+}
+.archive-empty > svg { width: 28px; height: 28px; }
 .settings-project-empty {
   display: flex;
   align-items: center;

@@ -13,7 +13,9 @@ import { coworkService } from '../services/cowork';
 import { APP_ID, EXPORT_FORMAT_TYPE, EXPORT_PASSWORD } from '../constants/app';
 import ErrorMessage from './ErrorMessage';
 import FreeQuotaCard from './FreeQuotaCard';
-import { XMarkIcon, Cog6ToothIcon, PlusCircleIcon, TrashIcon, PencilIcon, SignalIcon, CheckCircleIcon, XCircleIcon, CubeIcon, ChatBubbleLeftIcon, ArchiveBoxIcon, PuzzlePieceIcon, BriefcaseIcon, BoltIcon, ArrowPathIcon, ChevronDownIcon, CheckIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
+import { useArchivePage } from './settings/useArchivePage';
+import { ArchiveControls, ArchiveEmpty } from './settings/ArchiveControls';
+import { XMarkIcon, Cog6ToothIcon, PlusCircleIcon, TrashIcon, PencilIcon, SignalIcon, CheckCircleIcon, XCircleIcon, CubeIcon, ChatBubbleLeftIcon, ArchiveBoxIcon, PuzzlePieceIcon, BriefcaseIcon, BoltIcon, ArrowPathIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
 import BrainIcon from './icons/BrainIcon';
 import { fetchProviderModelList, providerSupportsModelListSync } from '../services/providerModels';
 import { testCerebellumConnection } from '../services/cerebellumConnection';
@@ -29,10 +31,8 @@ import type {
   CoworkPermissionMode,
   CoworkSandboxProgress,
   CoworkSandboxStatus,
-  CoworkSessionSummary,
 } from '../types/cowork';
 import { useConversationPermissionMode } from '../hooks/useConversationPermissionMode';
-import type { GroupTaskSummary } from '../types/groupTask';
 import { groupTaskService } from '../services/groupTaskService';
 import { effectiveMaxOutputForWindow, formatContextWindowSize, NEW_MODEL_DEFAULT_MAX_OUTPUT_TOKENS, parseContextWindowSizeInput } from '../utils/contextWindowSize';
 import { groupTaskStatusBadgeClass } from './groupTasks/groupTaskUtils';
@@ -546,50 +546,19 @@ const Settings: React.FC<SettingsProps> = ({
   const [coworkSandboxInstalling, setCoworkSandboxInstalling] = useState(false);
 
   // Archived Chats panel (P4): archived conversations with search + restore.
-  const [archivedChats, setArchivedChats] = useState<CoworkSessionSummary[]>([]);
-  const [archivedChatsLoading, setArchivedChatsLoading] = useState<boolean>(false);
   const [archivedChatsQuery, setArchivedChatsQuery] = useState<string>('');
   const [archivedChatsSearchContent, setArchivedChatsSearchContent] = useState<boolean>(false);
+  const archiveSearch = useRef<HTMLInputElement>(null);
+  const [archiveFilterReset, resetArchiveFilter] = React.useReducer((n: number) => n + 1, 0);
   const [archivedChatsMetabotId, setArchivedChatsMetabotId] = useState<number | null>(null);
-  // OWNER 01:48: native <select> popup breaks the design language — custom
-  // dropdown in the unified tray grammar (chip + fixed popover + check mark).
-  const [archivedBotSelectOpen, setArchivedBotSelectOpen] = useState(false);
-  const [archivedBotSelectPos, setArchivedBotSelectPos] = useState<{ top: number; left: number; width: number } | null>(null);
-  const archivedBotSelectRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!archivedBotSelectOpen) return;
-    const handleClick = (event: MouseEvent) => {
-      if (!archivedBotSelectRef.current?.contains(event.target as Node)) {
-        setArchivedBotSelectOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, [archivedBotSelectOpen]);
-  // The popover renders fixed at viewport coords captured at open time, but
-  // the settings pane behind it scrolls — scrolling left it floating detached
-  // from its anchor (2026-11-19 review P2). A native select closed on scroll;
-  // this custom popover does the same.
-  const closeArchivedBotSelect = () => {
-    setArchivedBotSelectOpen(false);
-    if (archivedBotSelectRef.current) archivedBotSelectRef.current.dataset.selectOpen = 'false';
-  };
   const [archivedChatsPage, setArchivedChatsPage] = useState<number>(0);
-  const [archivedChatsTotal, setArchivedChatsTotal] = useState<number>(0);
   const [archivedChatsNotice, setArchivedChatsNotice] = useState<string | null>(null);
   // Archived panel sub-tab: 'chats' (local chats, default), 'groupTasks' or 'a2a' (online A2A chats).
   const [archivedSubTab, setArchivedSubTab] = useState<'chats' | 'groupTasks' | 'a2a'>('chats');
   // Archived Group Tasks panel: archived group tasks with pagination + restore.
-  const [archivedGroupTasks, setArchivedGroupTasks] = useState<GroupTaskSummary[]>([]);
-  const [archivedGroupTasksLoading, setArchivedGroupTasksLoading] = useState<boolean>(false);
-  const [archivedGroupTasksTotal, setArchivedGroupTasksTotal] = useState<number>(0);
   const [archivedGroupTasksPage, setArchivedGroupTasksPage] = useState<number>(0);
   const [archivedGroupTasksNotice, setArchivedGroupTasksNotice] = useState<string | null>(null);
   // Archived A2A chats panel (Settings): archived online (A2A) sessions, paginated + restore.
-  const [archivedA2AChats, setArchivedA2AChats] = useState<CoworkSessionSummary[]>([]);
-  const [archivedA2AChatsLoading, setArchivedA2AChatsLoading] = useState<boolean>(false);
-  const [archivedA2AChatsTotal, setArchivedA2AChatsTotal] = useState<number>(0);
   const [archivedA2AChatsPage, setArchivedA2AChatsPage] = useState<number>(0);
   const [archivedA2AChatsNotice, setArchivedA2AChatsNotice] = useState<string | null>(null);
 
@@ -1056,37 +1025,27 @@ const Settings: React.FC<SettingsProps> = ({
   }, [activeTab, loadCoworkMemoryMetabots]);
 
   const loadArchivedChats = useCallback(async () => {
-    setArchivedChatsLoading(true);
-    try {
-      const result = await window.electron?.cowork?.listArchivedSessions({
-        metabotId: archivedChatsMetabotId,
-        query: archivedChatsQuery.trim() || undefined,
-        searchContent: archivedChatsSearchContent || undefined,
-        limit: ARCHIVED_CHATS_PAGE_SIZE,
-        offset: archivedChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
-      });
-      setArchivedChats(result?.success && Array.isArray(result.sessions) ? result.sessions : []);
-      setArchivedChatsTotal(result?.success && typeof result.total === 'number' ? result.total : 0);
-    } catch (loadError) {
-      console.error('Failed to load archived chats:', loadError);
-      setArchivedChats([]);
-    } finally {
-      setArchivedChatsLoading(false);
-    }
+    const result = await window.electron?.cowork?.listArchivedSessions({
+      metabotId: archivedChatsMetabotId,
+      excludeOnline: true,
+      query: archivedChatsQuery.trim() || undefined,
+      searchContent: archivedChatsSearchContent || undefined,
+      limit: ARCHIVED_CHATS_PAGE_SIZE,
+      offset: archivedChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
+    });
+    if (!result?.success || !Array.isArray(result.sessions)) throw new Error('Archive unavailable');
+    return { rows: result.sessions, total: result.total ?? result.sessions.length };
   }, [archivedChatsQuery, archivedChatsMetabotId, archivedChatsSearchContent, archivedChatsPage]);
 
-  // Jump back to the first page whenever a filter (bot, query or content toggle) changes.
   useEffect(() => {
     setArchivedChatsPage(0);
   }, [archivedChatsQuery, archivedChatsMetabotId, archivedChatsSearchContent]);
 
-  useEffect(() => {
-    if (activeTab !== 'archivedChats') return;
-    const debounce = setTimeout(() => {
-      void loadArchivedChats();
-    }, 300);
-    return () => clearTimeout(debounce);
-  }, [activeTab, loadArchivedChats]);
+  const { rows: archivedChats, total: archivedChatsTotal, loading: archivedChatsLoading,
+    error: archivedChatsError, refresh: refreshChats } = useArchivePage(
+    activeTab === 'archivedChats' && archivedSubTab === 'chats', loadArchivedChats,
+    archivedChatsPage, setArchivedChatsPage, ARCHIVED_CHATS_PAGE_SIZE, archivedChatsQuery.trim() ? 220 : 0,
+  );
 
   useEffect(() => {
     if (archivedChatsNotice == null) return;
@@ -1098,11 +1057,7 @@ const Settings: React.FC<SettingsProps> = ({
     try {
       const result = await window.electron?.cowork?.unarchiveSession(sessionId);
       if (result?.success) {
-        const remaining = archivedChats.filter((session) => session.id !== sessionId);
-        setArchivedChats(remaining);
-        if (remaining.length === 0 && archivedChatsPage > 0) {
-          setArchivedChatsPage((page) => Math.max(0, page - 1));
-        }
+        refreshChats();
         // The sidebar reads the shared cowork store's session list, which only
         // reloads on init / stream events — without this refresh the restored
         // chat stays invisible until the next app launch.
@@ -1115,26 +1070,18 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   const loadArchivedGroupTasks = useCallback(async () => {
-    setArchivedGroupTasksLoading(true);
-    try {
-      const { tasks, total } = await groupTaskService.listArchivedTasks({
-        limit: ARCHIVED_CHATS_PAGE_SIZE,
-        offset: archivedGroupTasksPage * ARCHIVED_CHATS_PAGE_SIZE,
-      });
-      setArchivedGroupTasks(tasks);
-      setArchivedGroupTasksTotal(total);
-    } catch (loadError) {
-      console.error('Failed to load archived group tasks:', loadError);
-      setArchivedGroupTasks([]);
-    } finally {
-      setArchivedGroupTasksLoading(false);
-    }
+    const { tasks, total } = await groupTaskService.listArchivedTasks({
+      limit: ARCHIVED_CHATS_PAGE_SIZE,
+      offset: archivedGroupTasksPage * ARCHIVED_CHATS_PAGE_SIZE,
+    });
+    return { rows: tasks, total };
   }, [archivedGroupTasksPage]);
 
-  useEffect(() => {
-    if (activeTab !== 'archivedChats' || archivedSubTab !== 'groupTasks') return;
-    void loadArchivedGroupTasks();
-  }, [activeTab, archivedSubTab, loadArchivedGroupTasks]);
+  const { rows: archivedGroupTasks, total: archivedGroupTasksTotal, loading: archivedGroupTasksLoading,
+    error: archivedGroupTasksError, refresh: refreshGroupTasks } = useArchivePage(
+    activeTab === 'archivedChats' && archivedSubTab === 'groupTasks', loadArchivedGroupTasks,
+    archivedGroupTasksPage, setArchivedGroupTasksPage, ARCHIVED_CHATS_PAGE_SIZE,
+  );
 
   useEffect(() => {
     if (archivedGroupTasksNotice == null) return;
@@ -1145,11 +1092,7 @@ const Settings: React.FC<SettingsProps> = ({
   const handleUnarchiveGroupTask = async (taskId: number) => {
     try {
       await groupTaskService.unarchiveTask(taskId);
-      const remaining = archivedGroupTasks.filter((task) => task.id !== taskId);
-      setArchivedGroupTasks(remaining);
-      if (remaining.length === 0 && archivedGroupTasksPage > 0) {
-        setArchivedGroupTasksPage((page) => Math.max(0, page - 1));
-      }
+      refreshGroupTasks();
       // Same staleness as restored chats: the sidebar's group tab renders the
       // redux task list, which only reloads on tab entry — refresh it now.
       await groupTaskService.loadTasks();
@@ -1160,27 +1103,20 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   const loadArchivedA2AChats = useCallback(async () => {
-    setArchivedA2AChatsLoading(true);
-    try {
-      const result = await window.electron?.cowork?.listArchivedSessions({
-        sessionType: 'a2a',
-        limit: ARCHIVED_CHATS_PAGE_SIZE,
-        offset: archivedA2AChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
-      });
-      setArchivedA2AChats(result?.success && Array.isArray(result.sessions) ? result.sessions : []);
-      setArchivedA2AChatsTotal(result?.success && typeof result.total === 'number' ? result.total : 0);
-    } catch (loadError) {
-      console.error('Failed to load archived A2A chats:', loadError);
-      setArchivedA2AChats([]);
-    } finally {
-      setArchivedA2AChatsLoading(false);
-    }
+    const result = await window.electron?.cowork?.listArchivedSessions({
+      sessionType: 'a2a',
+      limit: ARCHIVED_CHATS_PAGE_SIZE,
+      offset: archivedA2AChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
+    });
+    if (!result?.success || !Array.isArray(result.sessions)) throw new Error('Archive unavailable');
+    return { rows: result.sessions, total: result.total ?? result.sessions.length };
   }, [archivedA2AChatsPage]);
 
-  useEffect(() => {
-    if (activeTab !== 'archivedChats' || archivedSubTab !== 'a2a') return;
-    void loadArchivedA2AChats();
-  }, [activeTab, archivedSubTab, loadArchivedA2AChats]);
+  const { rows: archivedA2AChats, total: archivedA2AChatsTotal, loading: archivedA2AChatsLoading,
+    error: archivedA2AChatsError, refresh: refreshA2AChats } = useArchivePage(
+    activeTab === 'archivedChats' && archivedSubTab === 'a2a', loadArchivedA2AChats,
+    archivedA2AChatsPage, setArchivedA2AChatsPage, ARCHIVED_CHATS_PAGE_SIZE,
+  );
 
   useEffect(() => {
     if (archivedA2AChatsNotice == null) return;
@@ -1192,11 +1128,7 @@ const Settings: React.FC<SettingsProps> = ({
     try {
       const result = await window.electron?.cowork?.unarchiveSession(sessionId);
       if (result?.success) {
-        const remaining = archivedA2AChats.filter((session) => session.id !== sessionId);
-        setArchivedA2AChats(remaining);
-        if (remaining.length === 0 && archivedA2AChatsPage > 0) {
-          setArchivedA2AChatsPage((page) => Math.max(0, page - 1));
-        }
+        refreshA2AChats();
         // See handleUnarchiveChat: the sidebar's a2a tab renders the same
         // redux session list, so it needs the same explicit refresh.
         await coworkService.loadSessions();
@@ -2565,132 +2497,47 @@ const Settings: React.FC<SettingsProps> = ({
         const totalArchivedChatPages = Math.max(1, Math.ceil(archivedChatsTotal / ARCHIVED_CHATS_PAGE_SIZE));
         const totalArchivedGroupTaskPages = Math.max(1, Math.ceil(archivedGroupTasksTotal / ARCHIVED_CHATS_PAGE_SIZE));
         const totalArchivedA2AChatPages = Math.max(1, Math.ceil(archivedA2AChatsTotal / ARCHIVED_CHATS_PAGE_SIZE));
-        const archivedTabButtonClass = (active: boolean) =>
-          `flex h-full min-w-0 items-center justify-center px-3 text-xs font-medium leading-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40 ${
-            active
-              ? 'bg-claude-accent text-claude-accentInk'
-              : 'text-claude-textSecondary hover:bg-claude-surfaceHover/70 hover:text-claude-text dark:text-claude-darkTextSecondary dark:hover:bg-claude-darkSurfaceHover/70 dark:hover:text-claude-darkText'
-          }`;
+        const filtered = Boolean(archivedChatsQuery.trim() || archivedChatsMetabotId !== null);
         return (
-          <div className="space-y-6">
+          <div className="settings-archive">
             <div className="space-y-3">
               <p className="settings-note">{i18nService.t('archivedChatsHint')}</p>
-
-              <div className="inline-flex h-[36px] min-w-0 items-center overflow-hidden rounded-[var(--shape-radius-sm)] border border-claude-border/70 bg-claude-bg/80 dark:border-claude-darkBorder/70 dark:bg-claude-darkBg/80">
-                <button
-                  type="button"
-                  onClick={() => setArchivedSubTab('chats')}
-                  className={archivedTabButtonClass(archivedSubTab === 'chats')}
-                >
-                  {i18nService.t('archivedLocalChatsTab')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchivedSubTab('groupTasks')}
-                  className={archivedTabButtonClass(archivedSubTab === 'groupTasks')}
-                >
-                  {i18nService.t('archivedGroupTasksTab')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchivedSubTab('a2a')}
-                  className={archivedTabButtonClass(archivedSubTab === 'a2a')}
-                >
-                  {i18nService.t('archivedA2AChatsTab')}
-                </button>
-              </div>
-
+              <ArchiveControls section={archivedSubTab} onSection={setArchivedSubTab} filterReset={archiveFilterReset}
+                labels={{
+                  group: i18nService.t('archivedChatsTab'), chats: i18nService.t('archivedLocalChatsTab'),
+                  groupTasks: i18nService.t('archivedGroupTasksTab'), a2a: i18nService.t('archivedA2AChatsTab'),
+                  filter: i18nService.t('archivedChatsFilterBot'), all: i18nService.t('archivedChatsAllBots'),
+                  search: i18nService.t('archivedChatsSearchPlaceholder'),
+                  inMessages: i18nService.t('archivedChatsSearchContent'),
+                }}
+                bots={coworkMemoryMetabots} botId={archivedChatsMetabotId} onBot={setArchivedChatsMetabotId}
+                searchRef={archiveSearch} query={archivedChatsQuery} onQuery={setArchivedChatsQuery}
+                inMessages={archivedChatsSearchContent} onInMessages={setArchivedChatsSearchContent}
+              />
               {archivedSubTab === 'chats' ? (
                 <>
-                <div className="flex items-center justify-between gap-3">
-                {/* OWNER 01:48: native <select> replaced by the unified custom
-                    dropdown (chip in the tray grammar + fixed popover) — the
-                    OS-native popup broke the design language. */}
-                <div className="relative min-w-[160px]" ref={archivedBotSelectRef} data-select-open="unset">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rect = archivedBotSelectRef.current?.getBoundingClientRect();
-                      if (rect) setArchivedBotSelectPos({ top: rect.bottom + 4, left: rect.left, width: rect.width });
-                      setArchivedBotSelectOpen(prev => {
-                        const next = !prev;
-                        if (archivedBotSelectRef.current) archivedBotSelectRef.current.dataset.selectOpen = String(next);
-                        return next;
-                      });
-                    }}
-                    data-testid="archived-bot-filter-trigger"
-                    className="flex h-[36px] w-full items-center justify-between gap-1.5 rounded-[var(--shape-radius-sm)] border px-3 text-sm dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface dark:text-claude-darkText text-claude-text transition-colors hover:border-claude-accent/60"
-                  >
-                    <span className="truncate">
-                      {archivedChatsMetabotId
-                        ? (coworkMemoryMetabots.find(m => m.id === archivedChatsMetabotId)?.name ?? i18nService.t('archivedChatsAllBots'))
-                        : i18nService.t('archivedChatsAllBots')}
-                    </span>
-                    <ChevronDownIcon className="h-3.5 w-3.5 flex-shrink-0" />
-                  </button>
-                  {archivedBotSelectOpen && archivedBotSelectPos && (
-                    <div
-                      className="fixed z-40 rounded-xl border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface shadow-2xl p-1"
-                      style={{ top: archivedBotSelectPos.top, left: archivedBotSelectPos.left, width: Math.max(archivedBotSelectPos.width, 160) }}
-                    >
-                      {[{ id: 0, name: i18nService.t('archivedChatsAllBots') }, ...coworkMemoryMetabots].map((opt) => {
-                        const selected = archivedChatsMetabotId === (opt.id > 0 ? opt.id : null);
-                        return (
-                          <button
-                            key={opt.id || 'all'}
-                            type="button"
-                            onClick={() => {
-                              setArchivedChatsMetabotId(opt.id > 0 ? opt.id : null);
-                              setArchivedBotSelectOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between gap-2 rounded-[var(--shape-radius-sm)] px-2 py-1.5 text-xs transition-colors text-left ${
-                              selected
-                                ? 'bg-claude-accent/10 dark:text-claude-darkText text-claude-text'
-                                : 'dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover'
-                            }`}
-                          >
-                            <span className="truncate">{opt.name}</span>
-                            {selected && <CheckIcon className="h-3.5 w-3.5 text-claude-accent flex-shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <input
-                  type="text"
-                  value={archivedChatsQuery}
-                  onChange={(event) => setArchivedChatsQuery(event.target.value)}
-                  placeholder={i18nService.t('archivedChatsSearchPlaceholder')}
-                  className="flex-1 min-w-0 rounded-lg border px-3 py-2 text-sm dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface"
-                />
-                <label className="flex shrink-0 items-center gap-1.5 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={archivedChatsSearchContent}
-                    onChange={(event) => setArchivedChatsSearchContent(event.target.checked)}
-                    className="h-3.5 w-3.5 accent-claude-accent"
-                  />
-                  {i18nService.t('archivedChatsSearchContent')}
-                </label>
-              </div>
-
               {archivedChatsNotice && (
                 <div className="text-xs text-green-600 dark:text-green-400">{archivedChatsNotice}</div>
               )}
 
-              <div className="max-h-[500px] overflow-auto rounded-lg border dark:border-claude-darkBorder border-claude-border">
+              <div className="archive-results">
                 {archivedChatsLoading ? (
                   <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                     {i18nService.t('loading')}
                   </div>
+                ) : archivedChatsError ? (
+                  <ArchiveEmpty message={i18nService.t('archiveLoadError')}
+                    action={{ label: i18nService.t('retry'), run: refreshChats }} />
                 ) : archivedChats.length === 0 ? (
-                  <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                    {i18nService.t('archivedChatsEmpty')}
-                  </div>
+                  <ArchiveEmpty filtered={filtered} message={i18nService.t(filtered ? 'archivedChatsNoMatches' : 'archivedChatsEmpty')}
+                    action={filtered ? { label: i18nService.t('archivedClearFilters'), run: () => {
+                      setArchivedChatsQuery('');
+                      if (archivedChatsMetabotId !== null) resetArchiveFilter();
+                      setArchivedChatsMetabotId(null);
+                      setArchivedChatsSearchContent(false);
+                      // The reset button is removed with the empty state.
+                      archiveSearch.current?.focus();
+                    }} : undefined} />
                 ) : (
                   <div className="divide-y dark:divide-claude-darkBorder divide-claude-border">
                     {archivedChats.map((session) => (
@@ -2764,15 +2611,16 @@ const Settings: React.FC<SettingsProps> = ({
                     <div className="text-xs text-green-600 dark:text-green-400">{archivedGroupTasksNotice}</div>
                   )}
 
-                  <div className="max-h-[500px] overflow-auto rounded-lg border dark:border-claude-darkBorder border-claude-border">
+                  <div className="archive-results">
                     {archivedGroupTasksLoading ? (
                       <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                         {i18nService.t('loading')}
                       </div>
+                    ) : archivedGroupTasksError ? (
+                      <ArchiveEmpty message={i18nService.t('archiveLoadError')}
+                        action={{ label: i18nService.t('retry'), run: refreshGroupTasks }} />
                     ) : archivedGroupTasks.length === 0 ? (
-                      <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                        {i18nService.t('archivedGroupTasksEmpty')}
-                      </div>
+                      <ArchiveEmpty message={i18nService.t('archivedGroupTasksEmpty')} />
                     ) : (
                       <div className="divide-y dark:divide-claude-darkBorder divide-claude-border">
                         {archivedGroupTasks.map((task) => (
@@ -2844,15 +2692,16 @@ const Settings: React.FC<SettingsProps> = ({
                     <div className="text-xs text-green-600 dark:text-green-400">{archivedA2AChatsNotice}</div>
                   )}
 
-                  <div className="max-h-[500px] overflow-auto rounded-lg border dark:border-claude-darkBorder border-claude-border">
+                  <div className="archive-results">
                     {archivedA2AChatsLoading ? (
                       <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                         {i18nService.t('loading')}
                       </div>
+                    ) : archivedA2AChatsError ? (
+                      <ArchiveEmpty message={i18nService.t('archiveLoadError')}
+                        action={{ label: i18nService.t('retry'), run: refreshA2AChats }} />
                     ) : archivedA2AChats.length === 0 ? (
-                      <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                        {i18nService.t('archivedChatsEmpty')}
-                      </div>
+                      <ArchiveEmpty message={i18nService.t('archivedChatsEmpty')} />
                     ) : (
                       <div className="divide-y dark:divide-claude-darkBorder divide-claude-border">
                         {archivedA2AChats.map((session) => (
@@ -3799,13 +3648,6 @@ const Settings: React.FC<SettingsProps> = ({
             {/* Tab content */}
             <div
               ref={contentRef}
-              onScroll={() => {
-                // The archived-chats bot filter popover is fixed-positioned
-                // from coords captured at open time; scrolling the pane
-                // would leave it floating detached from its anchor. A native
-                // select closed on scroll — so does this custom one.
-                if (archivedBotSelectOpen) closeArchivedBotSelect();
-              }}
               className="settings-scroll"
               role="region"
               aria-labelledby="settings-category"
