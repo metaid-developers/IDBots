@@ -49,7 +49,8 @@ import {
   localMetaAppToBrowserRecord,
   normalizeMetaAppSourcePinId,
 } from './metaAppBrowserModel.js';
-import type { BotBrowserConversationRequest } from './types';
+import type { BotBrowserConversationRequest, BotBrowserWorkbench } from './types';
+import { workbenchActor } from './browserWorkbench';
 import type { AgentGameSessionResult } from '../../types/agentGame';
 import { withMetafileAvatarResponse } from '../../utils/metafileAvatar';
 
@@ -64,6 +65,7 @@ const APP_SESSION_METHODS: Partial<Record<BrowserTrustedActionKind, string>> = {
 };
 
 export interface IdBotsBrowserHostAdapterInput {
+  workbench?: BotBrowserWorkbench;
   listMetabots: () => Promise<Metabot[]>;
   /** Optional host capability override; desktop keeps the full default set. */
   features?: Partial<BrowserRuntimeSnapshot['features']> & { nftBuy?: boolean; mrc721Buy?: boolean };
@@ -424,16 +426,22 @@ export function createIdbotsBrowserHostAdapter(
   input: IdBotsBrowserHostAdapterInput,
 ): BrowserEndpointAdapter {
   let browserConfig = createInitialBrowserConfig(Boolean(input.previewFileLocalResolve));
+  const { workbench } = input;
 
   return {
+    workbench,
     async getRuntime(_runtimeInput?: BrowserRuntimeInput): Promise<BrowserCommandResult<BrowserRuntimeSnapshot>> {
       const [metabots, humanIdentity] = await Promise.all([
         input.listMetabots(),
-        input.getHumanIdentity ? input.getHumanIdentity().catch(() => null) : Promise.resolve(null),
+        !workbench && input.getHumanIdentity ? input.getHumanIdentity().catch(() => null) : Promise.resolve(null),
       ]);
-      // actors and defaultActor come from one resolver so the default always
-      // exists in the (deduplicated) list with matching isDefault flags.
-      const { actors, defaultActor } = resolveBrowserRuntimeActors(metabots, humanIdentity);
+      const boundActor = workbench && workbenchActor(workbench, metabots);
+      if (workbench && !boundActor) {
+        return browserFailure('browser_actor_unavailable', 'The Bot is unavailable or disabled.');
+      }
+      const { actors, defaultActor } = boundActor
+        ? { actors: [boundActor], defaultActor: boundActor }
+        : resolveBrowserRuntimeActors(metabots, humanIdentity);
       return browserSuccess({
         host: { kind: 'idbots', name: 'IDBots', localMode: true },
         actors,
@@ -448,6 +456,9 @@ export function createIdbotsBrowserHostAdapter(
           nftBuy: true,
           mrc721Buy: true,
           ...input.features,
+          ...(boundActor && !boundActor.globalMetaId ? {
+            privateChat: false, cacheManagement: false, templateSettings: false, nftBuy: false, mrc721Buy: false,
+          } : {}),
         },
         labels: {
           actorChip: 'Actor',

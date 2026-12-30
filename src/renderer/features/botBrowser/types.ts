@@ -74,7 +74,14 @@ export type BotBrowserTabAction =
   | 'get-content'
   | 'get-tab-info';
 
+/** An isolated browser owned by one WorkBot conversation. */
+export interface BotBrowserWorkbench {
+  sessionId: string;
+  metabotId: number;
+}
+
 export interface BotBrowserTabCommand {
+  workbench?: BotBrowserWorkbench;
   action: BotBrowserTabAction;
   uri?: string;
   tabId?: number;

@@ -113,7 +113,7 @@ test('negative control: the sandbox-relaxation guard flags the retired relaxatio
 test('surface builds the ABC page definition without the retired nav-button sync patch', () => {
   assert.match(
     source,
-    /const definition = injectBrowserIframeBridge\(\s*buildBrowserPageDefinition\(\),\s*\);/,
+    /const definition = injectBrowserIframeBridge\(\s*buildBrowserPageDefinition\(\),\s*workbench,\s*\);/,
   );
   assert.doesNotMatch(source, /patchBrowserNavButtonSync/);
 });
@@ -139,4 +139,11 @@ test('surface exposes request-response tab control without storing tab state', (
   assert.match(source, /pendingTabResponsesRef\.current\.get\(data\.id\)/);
   assert.match(source, /postToIframe\(\{ type: 'tab-command', id, command: pending\.command \}\)/);
   assert.doesNotMatch(source, /useState<BotBrowserTabInfo/);
+});
+
+test('new workbench mounts own their iframe and picker cache while Studio keeps the shared store', () => {
+  assert.match(source, /key = props.workbench \? workbenchFrameName\(props.workbench\) : 'studio'/);
+  assert.match(source, /<BotBrowserInstance key=\{key\}/);
+  assert.match(source, /workbench \? new ElementSelectionsStore\(\) : studioSelectionsStore/);
+  assert.match(source, /name=\{workbench && workbenchFrameName\(workbench\)\}/);
 });

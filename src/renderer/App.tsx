@@ -40,6 +40,7 @@ import { sessionTabBinding } from './services/sessionTabBinding';
 import { StudioWorkspace, StudioWorkspaceHeader } from './features/botBrowser/StudioWorkspace';
 import { StudioCatalogContext } from './features/botBrowser/studioCatalog';
 import { isStudioBrowserVisible, studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
+import { routeWorkbenchCommand } from './features/botBrowser/workbenchTabRouter';
 import { store } from './store';
 import { agentGameService } from './services/agentGame';
 import { enqueuePendingConsent, dequeuePendingConsent } from './store/slices/agentGameSlice';
@@ -1348,6 +1349,7 @@ const App: React.FC = () => {
   useEffect(() => {
     return window.electron.botBrowser.onTabCommand(({ requestId, command }) => {
       const execute = async () => {
+        if ('workbench' in command && command.workbench !== undefined) return routeWorkbenchCommand(command);
         if (command.sessionId) {
           if (command.background !== true) await botBrowserShell.openBrowserHome();
           return sessionTabBinding.controlSessionTab(

@@ -72,9 +72,12 @@ test('stage patches, interaction drains and act lookups never raise the window o
     /drainInteractions: \(tabId, sessionId\) => drainStudioLiveStageInteractions\(\{[\s\S]{0,200}focusWindow: false/,
     'interaction card drains stay off the OS focus',
   );
+  // Match the callback inside the executor. Scoped window selection and
+  // explanatory comments can vary in length without changing focus policy.
+  const act = main.match(/executeBotBrowserPreviewAct\(\s*\{([\s\S]*?)\n\s*\},\s*input,\s*\)/)?.[1] ?? '';
   assert.match(
-    main,
-    /executeBotBrowserPreviewAct\(\s*\{[\s\S]{0,320}focusWindow: false/,
+    act,
+    /executeTabCommand:\s*\(command\)\s*=>\s*getBotBrowserTabBridge\(\)\.execute\(command,\s*\{\s*focusWindow:\s*false\s*\}\)/,
     'act executor lookups stay off the OS focus',
   );
   const bridge = read('src/main/services/botBrowserTabBridge.ts');

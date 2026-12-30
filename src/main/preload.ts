@@ -121,6 +121,7 @@ contextBridge.exposeInMainWorld('electron', {
         uri?: string;
         tabId?: number;
         sessionId?: string;
+        workbench?: { sessionId: string; metabotId: number };
         label?: string;
         activate?: boolean;
         dedupe?: boolean;
@@ -139,6 +140,7 @@ contextBridge.exposeInMainWorld('electron', {
     }) => ipcRenderer.send('botBrowser:tab-command:response', response),
     onCaptureRequest: (callback: (input: {
       requestId: string;
+      workbench?: { sessionId: string; metabotId: number };
       tabId?: number;
       fullSurface?: boolean;
     }) => void) => {

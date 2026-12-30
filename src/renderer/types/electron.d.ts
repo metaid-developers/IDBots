@@ -1291,6 +1291,7 @@ interface IElectronAPI {
     }) => void;
     onCaptureRequest: (callback: (input: {
       requestId: string;
+      workbench?: { sessionId: string; metabotId: number };
       tabId?: number;
       fullSurface?: boolean;
     }) => void) => () => void;

@@ -9034,6 +9034,7 @@ const getCoworkRunner = () => {
       },
       resolveMetaAppUrl: async (input) => {
         return resolveMetaAppUrl({
+          workbenchPreview: input.workbenchPreview,
           appId: input.appId,
           targetPath: input.targetPath,
           manager: getMetaAppManager(),
@@ -12380,10 +12381,15 @@ const getBotBrowserHostService = () => {
   return botBrowserHostService;
 };
 
+// Only the desktop shell hosts conversation browsers. A popup, splash or
+// secondary window must never receive commands for a WorkBot session.
+const getWorkbenchWindows = () => mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : [];
+
 const getBotBrowserTabBridge = () => {
   if (!botBrowserTabBridge) {
     botBrowserTabBridge = createBotBrowserTabBridge({
-      getWindows: () => {
+      getWindows: (workbench) => {
+        if (workbench) return getWorkbenchWindows();
         const windows = BrowserWindow.getAllWindows();
         return mainWindow && !mainWindow.isDestroyed()
           ? [mainWindow, ...windows.filter((window) => window !== mainWindow)]
@@ -13042,7 +13048,7 @@ const getStudioGenesisStageService = (): StudioGenesisStageService => {
 const executeBotBrowserAct = (input: BotBrowserPreviewActRequest) =>
   executeBotBrowserPreviewAct(
     {
-      getWindows: () => BrowserWindow.getAllWindows(),
+      getWindows: (workbench) => workbench ? getWorkbenchWindows() : BrowserWindow.getAllWindows(),
       // Host-side renderer/frame lookups — acting on a page (attended or a
       // background session) never raises the window over the owner's app.
       executeTabCommand: (command) => getBotBrowserTabBridge().execute(command, { focusWindow: false }),
@@ -13053,7 +13059,7 @@ const executeBotBrowserAct = (input: BotBrowserPreviewActRequest) =>
 const getBotBrowserCaptureBridge = () => {
   if (!botBrowserCaptureBridge) {
     botBrowserCaptureBridge = createBotBrowserCaptureBridge({
-      getWindows: () => BrowserWindow.getAllWindows(),
+      getWindows: (workbench) => workbench ? getWorkbenchWindows() : BrowserWindow.getAllWindows(),
     });
   }
   return botBrowserCaptureBridge;
