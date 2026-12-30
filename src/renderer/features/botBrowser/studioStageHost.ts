@@ -102,6 +102,10 @@ export function canShowStage(state: StudioState): boolean {
   return state.enabled || !!selectedGenesisUri(state);
 }
 
+export function isStudioBrowserVisible(state: StudioState, paneVisible: boolean): boolean {
+  return paneVisible && state.mode === 'browser';
+}
+
 export function visibleStageSession(state: StudioState, visible: boolean, sessionId: string | null) {
   return visible && state.mode === 'stage' && !state.error && state.sessionId === sessionId
     && state.frames.some(frame => frame.id === state.selectedId && frame.ready) ? sessionId : null;

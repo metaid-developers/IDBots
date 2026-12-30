@@ -39,7 +39,7 @@ import { browserCoworkService } from './services/browserCowork';
 import { sessionTabBinding } from './services/sessionTabBinding';
 import { StudioWorkspace, StudioWorkspaceHeader } from './features/botBrowser/StudioWorkspace';
 import { StudioCatalogContext } from './features/botBrowser/studioCatalog';
-import { studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
+import { isStudioBrowserVisible, studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
 import { store } from './store';
 import { agentGameService } from './services/agentGame';
 import { enqueuePendingConsent, dequeuePendingConsent } from './store/slices/agentGameSlice';
@@ -1090,10 +1090,10 @@ const App: React.FC = () => {
   }, [botBrowserShell.selectInternetPane]);
 
   const handleRevealStudioBrowser = useCallback((): boolean => {
-    const wasBrowserVisible = botBrowserShell.internetPane === 'browser';
+    const wasBrowserVisible = isStudioBrowserVisible(studioStageHost.getSnapshot(), botBrowserShell.isBrowserPaneVisible);
     botBrowserShell.selectInternetPane('browser');
     return wasBrowserVisible;
-  }, [botBrowserShell.internetPane, botBrowserShell.selectInternetPane]);
+  }, [botBrowserShell.isBrowserPaneVisible, botBrowserShell.selectInternetPane]);
 
   // Bot Home destinations: the left rail is the ONLY entry point into the three
   // record types (the middle column's old type drawer was removed as a second
@@ -2480,7 +2480,7 @@ const App: React.FC = () => {
                 <Suspense fallback={<AppLoadingIndicator />}>
                   <BotBrowserSurface
                     ref={botBrowserShell.browserRef}
-                    visible={botBrowserShell.isBrowserPaneVisible && studioState.mode === 'browser'}
+                    visible={isStudioBrowserVisible(studioState, botBrowserShell.isBrowserPaneVisible)}
                     onOpenConversation={handleBrowserOpenConversation}
                     onError={showToast}
                     onReady={botBrowserShell.onBrowserReady}

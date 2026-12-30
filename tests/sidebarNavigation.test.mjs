@@ -162,8 +162,9 @@ test('Studio prompt submission switches the right pane to Bot Browser and preser
 
   assert.match(
     appSrc,
-    /const handleRevealStudioBrowser = useCallback\(\(\): boolean => \{\s*const wasBrowserVisible = botBrowserShell\.internetPane === 'browser';\s*botBrowserShell\.selectInternetPane\('browser'\);\s*return wasBrowserVisible;/,
+    /const handleRevealStudioBrowser = useCallback\(\(\): boolean => \{\s*const wasBrowserVisible = isStudioBrowserVisible\(studioStageHost\.getSnapshot\(\), botBrowserShell\.isBrowserPaneVisible\);\s*botBrowserShell\.selectInternetPane\('browser'\);\s*return wasBrowserVisible;/,
   );
+  assert.match(appSrc, /visible=\{isStudioBrowserVisible\(studioState, botBrowserShell\.isBrowserPaneVisible\)\}/);
   assert.match(appSrc, /onRevealBrowser=\{handleRevealStudioBrowser\}/);
   assert.match(sidebarSrc, /onRevealBrowser=\{onRevealBrowser\}/);
 

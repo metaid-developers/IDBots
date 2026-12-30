@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createStudioStageHost, isStudioStageUri, stageReportAllowed, readStageMessage, visibleStageSession,
+  createStudioStageHost, isStudioStageUri, stageReportAllowed, readStageMessage, visibleStageSession, isStudioBrowserVisible,
 } from '../src/renderer/features/botBrowser/studioStageHost';
 import { closeCatalog, openCatalog } from '../src/renderer/features/botBrowser/studioCatalog';
 
@@ -13,6 +13,25 @@ const url = 'http://127.0.0.1:1234/browser-cache/metaapp-preview/local-preview-1
 const show = { select: true, activate: true };
 const background = { select: false, activate: false };
 const owner = { botId: 7, sessionId: 'studio-a' };
+
+test('Studio only attaches page marks from a visible browser at submit time', () => {
+  const host = createStudioStageHost();
+  const visible = (pane = true) => isStudioBrowserVisible(host.getSnapshot(), pane);
+  assert.equal(visible(), false);
+  host.showBrowser();
+  assert.equal(visible(), true);
+  assert.equal(visible(false), false, 'another workspace pane covers the browser');
+  host.showStage();
+  assert.equal(host.getSnapshot().browserOpen, true);
+  assert.equal(visible(), false, 'a background tab stays mounted');
+  host.showBrowser();
+  host.closeBrowser();
+  assert.equal(visible(), false, 'a collapsed browser can still have marks');
+  host.showBrowser();
+  assert.equal(visible(), true);
+  host.setEnabled(false);
+  assert.equal(visible(), true, 'the browser remains usable with Live Stage disabled');
+});
 
 test('the Studio header opens each directory once and keeps separate local browsing positions', () => {
   const apps = openCatalog([], 'metaapps');

@@ -1197,6 +1197,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       });
     }
     const captureOutgoingPrompt = async () => {
+      // A hidden browser keeps its selection cache for when the owner returns.
+      if (!wasBrowserVisible) return prompt;
       // Element-picker capture (ABC v0.10.0): live marks first, then the
       // pre-navigation cache. First sends pass this preparation into start so
       // the optimistic bubble does not wait for the bridge read.
