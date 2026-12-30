@@ -6,7 +6,7 @@ import { decisionReplyState } from './studioDecisionReply';
 import { hasUnboundJointOffer } from './studioApproval';
 import { legacyStudioDelivery } from './legacyStudioDelivery';
 import { readScheduleContexts, readScheduledReply, historicalRequest, excerpt } from './scheduleContext';
-import { AUTONOMOUS_SCHEDULE_LIMIT, liveSchedule } from './autonomousSchedule';
+import { liveSchedule } from './autonomousSchedule';
 import { studioDeliveryPath, verifiedStudioDelivery, type StudioDecisionEvidence } from '../studioDecisionQueueStore';
 import { deliveryOutcome } from './deliveryOutcome';
 import { localFilesystemPathFromArtifactRef } from '../libs/localPreviewUri';
@@ -1386,7 +1386,7 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
   }
   return { reminders, processes: Array.from(all.values()).sort((a, b) => b.at - a.at),
     ...(isSessionActive && { activeStudio: [...activeStudio.values()].sort((a,b) => a.botId - b.botId) }),
-    digests: [...daily.values()].sort((a,b) => b.at - a.at), autonomousRuleLimit:AUTONOMOUS_SCHEDULE_LIMIT };
+    digests: [...daily.values()].sort((a,b) => b.at - a.at) };
 }
 
 // Always read the transcript on demand, never send an entire chat database.

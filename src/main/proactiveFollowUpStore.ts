@@ -251,6 +251,17 @@ export function ensureProactiveFollowUpSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_proactive_follow_ups_source_session
       ON proactive_follow_ups(source_session_id, status);
   `);
+  // The original fire stays on the decision itself. Remember subsequent
+  // fires of the same question so a replay cannot reopen a settled decision.
+  db.run(`
+    CREATE TABLE IF NOT EXISTS proactive_followup_schedule_fires (
+      twin_metabot_id INTEGER NOT NULL,
+      canonical_key TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      followup_id TEXT NOT NULL REFERENCES proactive_follow_ups(id) ON DELETE CASCADE,
+      PRIMARY KEY (twin_metabot_id, canonical_key, run_id)
+    );
+  `);
 
   db.run(`
     CREATE TABLE IF NOT EXISTS proactive_followup_settle_points (
@@ -507,7 +518,7 @@ export class ProactiveFollowUpStore {
 
   enqueue(
     input: EnqueueProactiveFollowUpInput,
-    options?: { nowMs?: number; bypassSettlePoint?: boolean },
+    options?: { nowMs?: number; bypassSettlePoint?: boolean; centerRunId?: string },
   ): EnqueueProactiveFollowUpResult {
     const nowMs = options?.nowMs ?? Date.now();
     const atIso = new Date(nowMs).toISOString();
@@ -553,7 +564,51 @@ export class ProactiveFollowUpStore {
       return { item: null, reused: false, skippedReason: 'settled' };
     }
 
-    if (sourceMarker) {
+    const centerRun = sourceDomain === 'scheduled_task' && tier === 'light_decision'
+      && reportingGranularity === 'daily_digest' && options?.centerRunId;
+    if (centerRun) {
+      // A schedule can have several outstanding questions. Never repurpose
+      // an ID that the owner might already be quoting in Studio, including
+      // when an error or auto-disable follows an earlier authorization ask.
+      const seen = this.queryAll(
+        `SELECT id FROM proactive_follow_ups
+          WHERE twin_metabot_id=? AND canonical_key=? AND source_marker IN (?,?)
+         UNION ALL
+         SELECT followup_id FROM proactive_followup_schedule_fires
+          WHERE twin_metabot_id=? AND canonical_key=? AND run_id=? LIMIT 1`,
+        [input.twinMetabotId, canonicalKey, `sched_owner:${centerRun}`, `sched_fail:${centerRun}`,
+          input.twinMetabotId, canonicalKey, centerRun],
+      );
+      if (seen.length) return { item: null, reused: false, skippedReason: 'duplicate_marker' };
+      // Identical wording can refer to two different drafts or amounts.
+      // Require the full question and the same unclipped context.
+      const same = question && !question.endsWith('…') && !summary.endsWith('…') && this.queryAll(
+        `SELECT id FROM proactive_follow_ups
+          WHERE twin_metabot_id=? AND canonical_key=? AND local_metabot_id IS ?
+            AND status IN ('queued','presenting') AND tier='light_decision'
+            AND source_domain='scheduled_task' AND reporting_granularity='daily_digest'
+            AND question=? AND summary=? ORDER BY created_at LIMIT 1`,
+        [input.twinMetabotId, canonicalKey, input.localMetabotId ?? null, question, summary],
+      )[0];
+      if (same) {
+        // Preserve the first question, evidence and session as one snapshot.
+        const id = asString(same.id);
+        this.db.run('SAVEPOINT repeat_schedule_question');
+        try {
+          this.db.run(`INSERT INTO proactive_followup_schedule_fires
+            (twin_metabot_id,canonical_key,run_id,followup_id) VALUES (?,?,?,?)`,
+          [input.twinMetabotId, canonicalKey, centerRun, id]);
+          this.db.run('UPDATE proactive_follow_ups SET coalesced_count=coalesced_count+1 WHERE id=?', [id]);
+          this.db.run('RELEASE repeat_schedule_question');
+        } catch (error) {
+          this.db.run('ROLLBACK TO repeat_schedule_question');
+          this.db.run('RELEASE repeat_schedule_question');
+          throw error;
+        }
+        this.saveDb();
+        return { item: this.getById(id), reused: true };
+      }
+    } else if (sourceMarker) {
       const closedDup = this.queryAll(
         `SELECT id FROM proactive_follow_ups
           WHERE twin_metabot_id = ?
@@ -574,11 +629,12 @@ export class ProactiveFollowUpStore {
     const optionsJson = JSON.stringify(Array.isArray(input.options) ? input.options : []);
     const evidenceJson = JSON.stringify(Array.isArray(input.evidence) ? input.evidence : []);
 
-    const existingRows = this.queryAll(
+    const existingRows = centerRun ? [] : this.queryAll(
       `SELECT * FROM proactive_follow_ups
         WHERE twin_metabot_id = ?
           AND canonical_key = ?
           AND status IN ('queued', 'presenting')
+          AND NOT (source_domain='scheduled_task' AND reporting_granularity='daily_digest' AND tier='light_decision')
         ORDER BY created_at DESC
         LIMIT 1`,
       [input.twinMetabotId, canonicalKey],

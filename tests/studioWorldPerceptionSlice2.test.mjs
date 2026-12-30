@@ -25,6 +25,10 @@ const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
 const { StudioDecisionQueueStore } = require('../dist-electron/main/studioDecisionQueueStore.js');
 const { ProactiveFollowUpStore } = require('../dist-electron/main/proactiveFollowUpStore.js');
 const { ProactiveWorldPerceptionService } = require('../dist-electron/main/services/proactiveWorldPerceptionService.js');
+const { ScheduledTaskStore } = require('../dist-electron/main/scheduledTaskStore.js');
+const { LongTermTaskStore } = require('../dist-electron/main/longTermTaskStore.js');
+const { OrchestrationStore } = require('../dist-electron/main/orchestrationStore.js');
+const { readActivity, activityDecisionCount } = require('../dist-electron/main/services/activityCenter.js');
 const { classifyA2ATurnFollowUp } = require('../dist-electron/main/cerebellum/a2aFollowUpTriage.js');
 const {
   StudioChiefOfStaffService,
@@ -212,6 +216,110 @@ test('ScheduledTask world perception: silent on routine [FOLLOW_UP: none], escal
   } finally {
     disposeTempStore(sqliteStore, dir);
   }
+});
+
+async function scheduleCenter(t) {
+  const { dir, sqliteStore, db, saveDb, followUpStore } = await createHarness();
+  t.after(() => disposeTempStore(sqliteStore, dir));
+  new ScheduledTaskStore(db, saveDb);
+  new LongTermTaskStore(db, saveDb);
+  new OrchestrationStore(db, saveDb);
+  const epoch = new Date(2026, 11, 20, 9, 0).getTime();
+  const stamp = seconds => new Date(epoch + seconds * 1000).toISOString();
+  db.run(`INSERT INTO cowork_sessions(id,title,cwd,session_type,auto_origin,created_at,updated_at) VALUES
+    ('front','Studio','','browser',NULL,1,2),('worker','Patrol','','standard','schedule',1,2)`);
+  const schedule = (id, context, origin = 'agent') => db.run(`
+    INSERT INTO scheduled_tasks(id,name,metabot_id,schedule_json,prompt,origin,origin_context,created_at,updated_at)
+    VALUES (?,'Patrol',2,'{"type":"interval"}','目的：核对索引节点的同步状态',?,?,1,2)`, [id, origin, context]);
+  const run = (id, task, start, status = 'completed', session = 'worker') => db.run(`
+    INSERT INTO scheduled_task_runs(id,task_id,session_id,status,started_at,finished_at)
+    VALUES (?,?,?,?,?,?)`, [id, task, session, status, stamp(start), stamp(start + 10)]);
+  const reply = (id, seconds, body) => db.run(`
+    INSERT INTO cowork_messages(id,session_id,type,content,created_at) VALUES (?,'worker','assistant',?,?)`,
+    [id, body, epoch + seconds * 1000]);
+  const hint = seconds => db.run(`UPDATE cowork_sessions SET follow_up_state='pending',
+    follow_up_source='cerebellum', follow_up_at=? WHERE id='worker'`, [stamp(seconds)]);
+  const read = () => readActivity(db, dir, true);
+  return { db, followUpStore, epoch, schedule, run, reply, hint, read };
+}
+
+test('a scheduled owner request keeps its exact source and snapshot across later runs', async t => {
+  const { db, followUpStore, epoch, schedule, run, reply, hint, read } = await scheduleCenter(t);
+  schedule('watch', 'surf');
+  schedule('other', 'studio');
+  run('r1', 'watch', 0);
+  reply('m1', 9, '索引落后 28 块。');
+  hint(10);
+  const wp = new ProactiveWorldPerceptionService({
+    followUpStore: () => followUpStore,
+    resolveTwinMetabotId: () => 1,
+    getSession: () => null,
+    now: () => epoch + 11_000,
+  });
+  const item = wp.observeScheduledRun({
+    task: { id: 'watch', name: 'Patrol', enabled: true, schedule: { type: 'interval' }, metabotId: 2 },
+    run: { id: 'r1', taskId: 'watch', sessionId: 'worker', status: 'completed' },
+    finalAssistantText: '索引落后 28 块。\n[FOLLOW_UP: owner — 是否切换到备用节点？]',
+  });
+  db.run("UPDATE proactive_follow_ups SET origin_twin_session_id='front' WHERE id=?", [item.id]);
+  const decisionOwner = () => {
+    const owners = read().processes.filter(p => p.decisions.some(d => d.id === 'followup:' + item.id));
+    assert.equal(owners.length, 1);
+    return owners[0];
+  };
+  assert.equal(decisionOwner().followUps[0].summary, '索引落后 28 块。');
+  run('r2', 'watch', 60);
+  reply('m2', 69, '索引已追平。');
+  reply('late', 75, '不属于本次运行的内容');
+  run('r3', 'other', 80, 'completed', 'front');
+  const process = decisionOwner();
+  assert.equal(process.id, 'schedule:watch');
+  assert.deepEqual(process.sessions, ['worker']);
+  assert.equal(process.schedule.result, '索引已追平。');
+  assert.match(process.decisions[0].background, /冲浪.*核对索引节点的同步状态/);
+  assert.equal(process.decisions[0].progress, '索引落后 28 块。');
+  assert.doesNotMatch(process.followUps[0].summary, /追平|不属于/);
+  assert.equal(activityDecisionCount(db), 1);
+  assert.deepEqual(read().processes.find(p => p.kind === 'studio').sessions, ['front']);
+  assert.deepEqual(read().processes.find(p => p.id === 'schedule:other').sessions, []);
+
+  // Neither a matching name nor a mismatched task, run, bot or session is sufficient.
+  for (const [column, conflict, original] of [
+    ['source_domain', 'a2a_chat', 'scheduled_task'], ['canonical_key', 'scheduled_task:other', 'scheduled_task:watch'],
+    ['source_marker', 'sched_owner:r3', 'sched_owner:r1'], ['local_metabot_id', 3, 2],
+    ['source_session_id', 'front', 'worker'],
+  ]) {
+    db.run(`UPDATE proactive_follow_ups SET ${column}=? WHERE id=?`, [conflict, item.id]);
+    assert.notEqual(decisionOwner().kind, 'schedule');
+    db.run(`UPDATE proactive_follow_ups SET ${column}=? WHERE id=?`, [original, item.id]);
+  }
+  db.run("INSERT INTO long_term_tasks(id,title,goal,stage,created_at,updated_at) VALUES ('managed','Patrol','Check','active',1,2)");
+  db.run("UPDATE proactive_follow_ups SET promoted_task_id='managed' WHERE id=?", [item.id]);
+  assert.equal(decisionOwner().id, 'task:managed');
+  followUpStore.resolve(item.id, '保持现状');
+  assert.equal(activityDecisionCount(db), 0);
+  assert.equal(read().processes.flatMap(p => p.decisions).length, 0);
+});
+
+test('scheduled hints never borrow another turn or become owner decisions after failures', async t => {
+  const { db, schedule, run, reply, hint, read } = await scheduleCenter(t);
+  schedule('watch', 'dream-practice');
+  schedule('studio', 'studio');
+  schedule('owner', 'ui', 'human');
+  run('r1', 'watch', 0, 'timeout');
+  run('r2', 'watch', 60, 'crashed');
+  run('r3', 'studio', 70, 'completed', 'front');
+  run('r4', 'owner', 80, 'completed', null);
+  reply('m', 63, '中断前的临时答复');
+  hint(71);
+  const snapshot = read();
+  const process = snapshot.processes.find(p => p.id === 'schedule:watch');
+  assert.equal(process.origin, '梦境练习');
+  assert.doesNotMatch(process.followUps[0].summary, /临时答复/);
+  assert.equal(activityDecisionCount(db), 0);
+  assert.deepEqual(snapshot.digests[0].groups, [
+    { id:'schedule:watch', runs:2, failures:2, latest:'crashed', followUps:1 },
+  ]);
 });
 
 test('Autonomous & Ecosystem world perception: Surf, MetawebStudyService, Dream, Commerce batching, and GroupTask checkpoints converge cleanly onto Studio', async () => {
@@ -680,4 +788,127 @@ test('Owed-reply give-up escalation: external A2A promise retraction surfaces as
   } finally {
     disposeTempStore(sqliteStore, dir);
   }
+});
+
+test('desktop autonomy keeps ordinary failures out of owner decisions without losing explicit requests or manual runs', async t => {
+  const {db,followUpStore,epoch,schedule,run,reply,read}=await scheduleCenter(t);
+  const {readScheduledReply}=require('../dist-electron/main/services/scheduleContext.js');
+  const wp=new ProactiveWorldPerceptionService({
+    followUpStore:()=>followUpStore, resolveTwinMetabotId:()=>1, getSession:()=>null,
+    getLatestWorkerAssistantText:()=>assert.fail('unbounded session lookup'), now:()=>epoch+99_000,
+  });
+  const event=(id,context='surf')=>({
+    desktopCenter:true,
+    task:{id,name:'Check',origin:'agent',originContext:context,enabled:false,metabotId:2,schedule:{type:'at'}},
+    run:{id:'r'+id,taskId:id,sessionId:'worker',status:'timeout',error:'HTTP 503',trigger:'scheduled'},
+    finalAssistantText:'',
+  });
+  schedule('a','surf');
+  run('ra','a',0,'timeout');
+  reply('prior',-2,'[FOLLOW_UP: owner — Older request]');
+  reply('later',12,'[FOLLOW_UP: owner — Newer request]');
+  const fire={sessionId:'worker',startedAt:new Date(epoch).toISOString(),finishedAt:new Date(epoch+10_000).toISOString()};
+  const a=event('a');
+  a.finalAssistantText=readScheduledReply(db,fire);
+  assert.equal(a.finalAssistantText,'');
+  assert.equal(wp.observeScheduledRun(a),null);
+  const b=event('b','dream-practice');
+  assert.equal(wp.observeScheduledRun(b),null);
+  b.run.status='completed';
+  b.run.error=null;
+  b.finalAssistantText='A useful observation.';
+  assert.equal(wp.observeScheduledRun(b),null);
+  assert.equal(followUpStore.listOpen(1).length,0);
+  assert.equal(read().digests[0].groups[0].failures,1);
+  assert.equal(read().processes.flatMap(p=>p.decisions).length,0);
+  reply('ask',9,'Checked both sources.\n[FOLLOW_UP: owner — May I publish?]');
+  a.finalAssistantText=readScheduledReply(db,fire);
+  const owner=wp.observeScheduledRun(a);
+  assert.equal(owner.question,'May I publish?');
+  assert.equal(owner.tier,'light_decision');
+  assert.equal(read().processes.find(p=>p.id==='schedule:a').decisions[0].question,owner.question);
+  assert.equal(wp.observeScheduledRun({...a,finalAssistantText:''}),null);
+  assert.equal(followUpStore.listOpen(1).length,1);
+  const urgent=event('urgent','dream-practice');
+  urgent.run.error='CRITICAL: needs your approval';
+  assert.equal(wp.observeScheduledRun(urgent).tier,'light_decision');
+  const manual=event('manual');
+  manual.run.trigger='manual';
+  const server=event('server');
+  server.desktopCenter=false;
+  const human=event('human');
+  human.task.origin='human';
+  for (const e of [server,manual,human,event('unknown',null),event('studio','studio'),event('chat','chat')]) {
+    assert.equal(wp.observeScheduledRun(e).tier,'light_decision');
+  }
+  const request=event('need');
+  request.run.status='completed';
+  request.run.error=null;
+  request.finalAssistantText='已核实。\n[FOLLOW_UP: owner — 允许对外询问吗？]';
+  assert.equal(wp.observeScheduledRun(request).question,'允许对外询问吗？');
+});
+
+test('negated decisions stay quiet while explicit requests in the same report survive', () => {
+  const { extractWorkerOwnerActionSignal } = require('../dist-electron/main/services/proactiveWorldPerceptionService.js');
+  const wp = new ProactiveWorldPerceptionService({
+    resolveTwinMetabotId: () => 1,
+    getSession: () => null,
+    followUpStore: () => ({ enqueue: item => ({ item }) }),
+  });
+  const observe = (text, desktopCenter = true) => wp.observeScheduledRun({
+    desktopCenter,
+    task: { id: 'watch', name: 'Check', origin: 'agent', originContext: 'surf', enabled: true, schedule: { type: 'interval' } },
+    run: { id: 'r', taskId: 'watch', status: 'completed', trigger: 'scheduled' },
+    finalAssistantText: text,
+  });
+  for (const note of ['不需要你拍板。', '无需人工确认。', '不再需要主人拍板。', 'No further action required.', "This doesn't need your approval."]) {
+    assert.equal(extractWorkerOwnerActionSignal(note).needsOwnerRuling, false, note);
+    for (const center of [true, false]) assert.equal(observe(note + '\n[FOLLOW_UP: none]', center), null, note);
+  }
+  assert.equal(observe('不需要你拍板。但请确认是否发布。\n[FOLLOW_UP: none]').question, '请确认是否发布。');
+  assert.equal(observe('不需要你拍板。\n[FOLLOW_UP: owner — 是否切换节点？]').question, '是否切换节点？');
+  assert.equal(observe('不需要你拍板。\nCRITICAL: service down.\n[FOLLOW_UP: none]').tier, 'light_decision');
+  assert.equal(observe('不需要你拍板。你是否同意发布？').question, '你是否同意发布？');
+  assert.equal(observe('需要你拍板。').tier, 'light_decision');
+  const request = '请确认：是否无需人工批准？';
+  assert.equal(observe('不需要你拍板。' + request + '\n[FOLLOW_UP: none]').question, request);
+  const direct = "Confirm we don't need your approval for draft A.";
+  assert.equal(extractWorkerOwnerActionSignal('humanAction: ' + direct).extractedQuestion, direct);
+  const urgent = 'CRITICAL: no action required on A, investigate B.';
+  assert.equal(observe(urgent).question, urgent);
+});
+
+test('a pending historical owner tag is visible for verification only and is superseded by a real decision', async t => {
+  const {db,epoch,followUpStore,reply,hint,schedule,run,read}=await scheduleCenter(t);
+  const {readBriefingWork}=require('../dist-electron/main/services/twinBriefing.js');
+  schedule('old','surf');
+  run('r0','old',0);
+  const final='Found two dates.' + '\nLong extract. '.repeat(100) + '\n[FOLLOW_UP: owner — Can I ask the organizer?]';
+  reply('record',8,final);
+  hint(11);
+  const lookup=()=>read().processes.find(p=>p.id==='schedule:old');
+  const snapshot=read();
+  assert.equal(lookup().schedule.historicalRequest,'Can I ask the organizer?');
+  assert.equal(snapshot.digests[0].groups[0].historicalRequest,'Can I ask the organizer?');
+  assert.equal(activityDecisionCount(db),0);
+  assert.equal(lookup().decisions.length,0);
+  const window=readBriefingWork(db,snapshot,0,epoch,epoch+12_000,true);
+  assert.match(window.background[0].title,/1 条请求待核实/);
+  assert.match(window.background[0].detail,/Can I ask the organizer/);
+  assert.equal(readBriefingWork(db,snapshot,0,epoch+12_000,epoch+99_000,true).background.length,0);
+  reply('final',9,final+'\n旧记录提到需要你拍板。\n[FOLLOW_UP: none]');
+  assert.equal(lookup().schedule.historicalRequest,undefined);
+  db.run("DELETE FROM cowork_messages WHERE id='final'");
+  const wp=new ProactiveWorldPerceptionService({
+    followUpStore:()=>followUpStore,resolveTwinMetabotId:()=>1,getSession:()=>null,now:()=>epoch+12_000,
+  });
+  const pending=wp.observeScheduledRun({
+    task:{id:'old',name:'Check',schedule:{type:'at'},metabotId:2,enabled:false},
+    run:{id:'r0',taskId:'old',status:'completed',sessionId:'worker'},finalAssistantText:final,
+  });
+  assert.equal(lookup().schedule.historicalRequest,undefined);
+  assert.equal(lookup().decisions.length,1);
+  followUpStore.resolve(pending.id,'Confirmed');
+  assert.equal(lookup().decisions.length,0);
+  assert.equal(lookup().schedule.historicalRequest,undefined);
 });
