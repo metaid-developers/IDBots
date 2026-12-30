@@ -281,6 +281,7 @@ import {
 import { resolveMemoryScopes } from '../memory/memoryScopeResolver';
 import {
   CoworkCrossSessionService,
+  normalizeIdbotsSessionId,
   type CoworkCrossSessionInsertResult,
 } from '../services/coworkCrossSession';
 import {
@@ -395,6 +396,7 @@ import { SURF_DEEP_READ_GUIDANCE } from './surfPrompt';
 import {
   PRACTICE_INTERACT_LOCAL_INLINE_TOOLS,
   PRACTICE_READ_ONLY_INLINE_TOOLS,
+  practiceFileReadAllowed,
   evaluatePracticeToolCall,
   type PracticeSessionState,
 } from './practiceInteractionGuard';
@@ -404,6 +406,7 @@ import {
   type ScheduledTaskAgentControl,
   type NativeScheduledTaskAgentControl,
 } from './scheduledTaskAgentTools';
+import { studioOwnerMessageForTurn } from './studioLocalAcceptanceTurn';
 import { buildLongTermTaskAgentTools, type LongTermTaskAgentControl } from './longTermTaskAgentTools';
 import {
   buildPortableTaskIntentRubricSpec,
@@ -1936,6 +1939,10 @@ interface ActiveSession {
   skipInitialUserMessage: boolean;
   /** Explicit owner-initiated turn, including UI starts whose user message is already persisted. */
   acknowledgeOwner?: boolean;
+  /** Set by the schedule receipt queue for this turn only, never inferred from the transcript. */
+  scheduleReport?: boolean;
+  /** The verified owner request belongs only to this Studio turn. */
+  reminderOwnerMessageId?: string | null;
   delegationRequestEmitted: boolean;
   staleResumeDetected: boolean;
   staleResumeRetryAllowed: boolean;
@@ -2325,7 +2332,15 @@ interface QueuedTurnMemoryUpdate {
   enqueuedAt: number;
 }
 
+// A receipt reports one run. It does not authorize the recipient to restore
+// a deleted schedule, shift other reminders, or trigger another run.
+function isScheduleMutation(name: string): boolean {
+  return name === 'create_scheduled_task'
+    || (name.startsWith('scheduled_task_') && name !== 'scheduled_task_list' && name !== 'scheduled_task_runs');
+}
+
 interface QueuedCrossSessionContinuation {
+  deliveryId?: string;
   targetSessionId: string;
   prompt: string;
   enqueuedAt: number;
@@ -5294,6 +5309,8 @@ export class CoworkRunner extends EventEmitter {
       return this.formatChatSearchOutput([]);
     }
     const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(sessionId);
+    const practice = this.activeSessions.get(sessionId)?.practiceSession?.readOnlyProposal;
+    if (practice && (!metabotId || metabotId !== practice.metabotId)) return this.formatChatSearchOutput([]);
     const chats = this.store.conversationSearch({
       query: args.query,
       maxResults: args.max_results,
@@ -5341,6 +5358,8 @@ export class CoworkRunner extends EventEmitter {
       return this.formatChatSearchOutput([]);
     }
     const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(sessionId);
+    const practice = this.activeSessions.get(sessionId)?.practiceSession?.readOnlyProposal;
+    if (practice && (!metabotId || metabotId !== practice.metabotId)) return this.formatChatSearchOutput([]);
     const chats = this.store.recentChats({
       n: args.n,
       sortOrder: args.sort_order,
@@ -5430,9 +5449,24 @@ export class CoworkRunner extends EventEmitter {
     return JSON.stringify(result, null, 2);
   }
 
+  // Check metadata before readAll loads the transcript. Both the host-tool
+  // adapter and the inline tool handlers pass the actual calling session.
+  private practiceReadDenied(sourceSessionId?: string, target?: string): { success: false; text: string } | null {
+    const scope = sourceSessionId && this.activeSessions.get(sourceSessionId)?.practiceSession?.readOnlyProposal;
+    if (!scope) return null;
+    const parsed = normalizeIdbotsSessionId(target);
+    if (parsed.ok && Number.isSafeInteger(scope.metabotId) && scope.metabotId > 0
+        && this.store.getMetabotIdForSession(sourceSessionId) === scope.metabotId
+        && this.store.getMetabotIdForSession(parsed.sessionId) === scope.metabotId) return null;
+    return { success: false, text: JSON.stringify({ ok: false, code: 'PRACTICE_SESSION_SCOPE',
+      message: 'Read-only practice may recall only this Bot’s own sessions. Use the provided ledger evidence or report the gap.' }) };
+  }
+
   private runIdbotsSessionReadAllTool(args: {
     sessionId?: string;
   }, sourceSessionId?: string): { success: boolean; text: string } {
+    const denied = this.practiceReadDenied(sourceSessionId, args.sessionId);
+    if (denied) return denied;
     const result = this.getCrossSessionService().readAll({
       sessionId: String(args.sessionId ?? ''),
       sourceSessionId,
@@ -5446,6 +5480,8 @@ export class CoworkRunner extends EventEmitter {
   private runIdbotsSessionReadLatestTool(args: {
     sessionId?: string;
   }, sourceSessionId?: string): { success: boolean; text: string } {
+    const denied = this.practiceReadDenied(sourceSessionId, args.sessionId);
+    if (denied) return denied;
     const result = this.getCrossSessionService().readLatest({
       sessionId: String(args.sessionId ?? ''),
       sourceSessionId,
@@ -8507,6 +8543,27 @@ export class CoworkRunner extends EventEmitter {
       profile.includeMemoryPromptBlocks,
     );
     const activeForDecisions = this.activeSessions.get(sessionId);
+    const practice = activeForDecisions?.practiceSession?.readOnlyProposal;
+    if (practice && !trustSuppressed) {
+      let evidence = '';
+      try {
+        if (practice.taskIds.length && this.store.getMetabotIdForSession(sessionId) === practice.metabotId) {
+          evidence = this.longTermTaskTools?.store().getPracticeTaskEvidence(practice) ?? '';
+        }
+      } catch {
+        // Missing or older ledger tables cannot authorize a wider lookup.
+      }
+      sections.push({
+        key: 'practice-evidence',
+        text: [
+          'Unattended read-only practice. For local checks, use your own sessions and workspace evidence only. Do not search session caches or other Bots’ conversations. If proof is unavailable, mark that part unverified.',
+          ...(evidence ? [
+            'Host ledger snapshot for up to six matching attempts or assignments. Cite these structured facts directly. The current submitter, your dispatch receipt and step acceptance are separate. A note count does not establish authorship. Missing evidence is inconclusive. File contents and hashes require independent verification.',
+            evidence,
+          ] : []),
+        ].join('\n'),
+      });
+    }
     const includeBundledEffort = Boolean(activeForDecisions?.needsBundledEffort);
     const isSyntheticSystemTurn =
       prompt.includes('<studio_proactive_briefing>')
@@ -10249,7 +10306,9 @@ export class CoworkRunner extends EventEmitter {
         }
 
         try {
-          await this.continueSession(next.targetSessionId, next.prompt, { skipUserMessage: true });
+          await this.continueSession(next.targetSessionId, next.prompt, {
+            skipUserMessage: true, crossSessionDeliveryId: next.deliveryId,
+          });
         } catch (error) {
           coworkLog('WARN', 'crossSession:continuationQueue', 'Failed to run queued continuation', {
             sessionId: next.targetSessionId,
@@ -10267,7 +10326,7 @@ export class CoworkRunner extends EventEmitter {
     }
   }
 
-  private enqueueCrossSessionContinuation(targetSessionId: string, prompt: string): CrossSessionContinuationQueueResult {
+  private enqueueCrossSessionContinuation(targetSessionId: string, prompt: string, deliveryId?: string): CrossSessionContinuationQueueResult {
     if (this.stoppedSessions.has(targetSessionId)) {
       return {
         runQueued: false,
@@ -10280,6 +10339,7 @@ export class CoworkRunner extends EventEmitter {
     const queue = this.crossSessionContinuationQueues.get(targetSessionId) ?? [];
     queue.push({
       targetSessionId,
+      deliveryId,
       prompt,
       enqueuedAt: Date.now(),
     });
@@ -10429,7 +10489,9 @@ export class CoworkRunner extends EventEmitter {
         try {
           // continueSession resolves only after the dispatched turn fully
           // settles, so the dispatch-report below sees the final transcript.
-          await this.continueSession(targetSessionId, renderedMessage, { skipUserMessage: true });
+          await this.continueSession(targetSessionId, renderedMessage, {
+            skipUserMessage: true, crossSessionDeliveryId: next.id,
+          });
           store.markCompleted(next.id);
           if (next.notifySource) {
             this.reportCrossSessionDispatchSettlement(next.id);
@@ -10687,7 +10749,7 @@ export class CoworkRunner extends EventEmitter {
     this.emit('message', result.targetSessionId, emittedMessage);
 
     try {
-      const queueResult = this.enqueueCrossSessionContinuation(result.targetSessionId, result.message.content);
+      const queueResult = this.enqueueCrossSessionContinuation(result.targetSessionId, result.message.content, input.deliveryId);
       return { insert: result, ...queueResult };
     } catch (error) {
       if (error instanceof TwinWorkerDirectoryAuthorizationError) {
@@ -10707,6 +10769,7 @@ export class CoworkRunner extends EventEmitter {
     prompt: string,
     options: {
       skipInitialUserMessage?: boolean;
+      scheduleReport?: boolean;
       acknowledgeOwner?: boolean;
       skillIds?: string[];
       systemPrompt?: string;
@@ -10871,6 +10934,7 @@ export class CoworkRunner extends EventEmitter {
       disableRemoteServicesPrompt: Boolean(options.disableRemoteServicesPrompt),
       crossUserLocked: options.crossUserLocked === true,
       skipInitialUserMessage: Boolean(options.skipInitialUserMessage),
+      scheduleReport: options.scheduleReport === true,
       acknowledgeOwner: options.acknowledgeOwner === true,
       autoApprove: options.autoApprove ?? false,
       disableMemoryUpdates: Boolean(options.disableMemoryUpdates),
@@ -10975,6 +11039,7 @@ export class CoworkRunner extends EventEmitter {
       this.settlePrePipelineTurnFailure(activeSession, 'startSession', error);
       throw error;
     } finally {
+      activeSession.scheduleReport = false;
       this.markCrossSessionTurnSettled(sessionId);
     }
   }
@@ -10982,10 +11047,14 @@ export class CoworkRunner extends EventEmitter {
   async continueSession(
     sessionId: string,
     prompt: string,
-    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean; crossUserLocked?: boolean } = {},
+    options: { systemPrompt?: string; skillIds?: string[]; skipUserMessage?: boolean; crossSessionDeliveryId?: string; permissionMode?: CoworkPermissionMode; imTrust?: IMTrustContext; acknowledgeOwner?: boolean; crossUserLocked?: boolean } = {},
     hooks?: { onTurnStarted?: () => void }
   ): Promise<void> {
     this.stoppedSessions.delete(sessionId);
+
+    // Keep the exact delivery identity across retries and cold starts. A busy
+    // Studio thread can already contain newer messages when this turn starts.
+    const scheduleReport = options.crossSessionDeliveryId?.trim().startsWith('schedule_report:') === true;
 
     // Apply mid-session permission mode change if requested.
     if (options.permissionMode) {
@@ -11008,6 +11077,7 @@ export class CoworkRunner extends EventEmitter {
         skillIds: options.skillIds,
         systemPrompt: options.systemPrompt,
         skipInitialUserMessage: options.skipUserMessage,
+        scheduleReport,
         ...(options.acknowledgeOwner ? { acknowledgeOwner: true } : {}),
         permissionMode: options.permissionMode,
         ...(options.imTrust ? { imTrust: options.imTrust } : {}),
@@ -11082,6 +11152,9 @@ export class CoworkRunner extends EventEmitter {
       this.store.updateSession(sessionId, { cwd: sessionCwd });
     }
 
+    // Set this only after admission: an overlapping rejected submission must
+    // never lift the current turn's guard.
+    activeSession.scheduleReport = scheduleReport;
     try {
       this.markCrossSessionTurnRunning(sessionId);
       hooks?.onTurnStarted?.();
@@ -11158,6 +11231,7 @@ export class CoworkRunner extends EventEmitter {
       this.settlePrePipelineTurnFailure(activeSession, 'continueSession', error);
       throw error;
     } finally {
+      activeSession.scheduleReport = false;
       this.markCrossSessionTurnSettled(sessionId);
     }
   }
@@ -14376,7 +14450,11 @@ export class CoworkRunner extends EventEmitter {
         !this.isRemoteServicesEnabled(activeSession)
       );
       volatileContextPromise.catch(() => undefined);
-      const promptImagesPromise = this.collectDshPromptImages(prompt, cwd, modelLimits?.supportsVision === true);
+      // A dream proposal is generated text. Its attachment markers are not
+      // owner-supplied images and must pass the same workspace gate as reads.
+      const promptImagesPromise = activeSession.practiceSession?.readOnlyProposal
+        ? Promise.resolve<DshHostToolImagePayload[]>([])
+        : this.collectDshPromptImages(prompt, cwd, modelLimits?.supportsVision === true);
       promptImagesPromise.catch(() => undefined);
       await this.syncDshSkillSessionEnv(dshSessionId, sessionId, cwd);
       const conversationProfile = this.resolveConversationProfile(sessionId)
@@ -16751,6 +16829,10 @@ export class CoworkRunner extends EventEmitter {
     if (activeSession?.finalizingTurn) {
       return { decision: 'deny', reason: 'The final response stage does not allow tool calls.' }
     }
+    // A retained kernel may still refer to a tool from the preceding owner turn.
+    if (activeSession?.scheduleReport && isScheduleMutation(normalized)) {
+      return { decision: 'deny', reason: 'Automatic run receipts cannot change schedules. Wait for an explicit owner request.' }
+    }
     // CR-WSA-007 backstop: a cross-user locked turn never runs a cross-user
     // tool, including one mounted before the lock (a steer submitted from the
     // App Store iOS shell into a turn that started elsewhere).
@@ -16846,6 +16928,11 @@ export class CoworkRunner extends EventEmitter {
           sessionTypeForGuard = this.getSessionMeta(sessionId)?.sessionType ?? 'standard';
         } catch {
           sessionTypeForGuard = 'standard';
+        }
+        if (activeSession?.practiceSession?.readOnlyProposal && !practiceFileReadAllowed(
+          normalized, toolInput, sessionMetaForStudio?.cwd, activeSession.workspaceRoot, userDataPath,
+        )) {
+          return { decision: 'deny', reason: 'Practice requires a confirmed workspace file or folder outside session storage.' };
         }
         const sensitiveCheck = evaluateDshSensitiveAccess({
           toolName,
@@ -18278,8 +18365,9 @@ export class CoworkRunner extends EventEmitter {
     // and an unattended surf is precisely the surface that lacks any other way
     // to defer work it undertook. The per-run cap counter rides the session
     // marker (SurfSessionWriteState), surviving per-turn surface rebuilds.
+    const scheduleReport = (activeSession ?? this.activeSessions.get(sessionId))?.scheduleReport;
     const surfSessionMarker = this.activeSessions.get(sessionId)?.metawebSurfSession;
-    if (this.scheduledTaskTools && surfSessionMarker) {
+    if (this.scheduledTaskTools && surfSessionMarker && !scheduleReport) {
       memoryTools.push(
         ...buildScheduledTaskAgentTools({
           tool,
@@ -18303,9 +18391,10 @@ export class CoworkRunner extends EventEmitter {
           ...buildNativeScheduledTaskAgentTools({
             tool,
             control: this.nativeScheduledTaskTools,
+            reminderOwnerMessageId: () => this.activeSessions.get(sessionId)?.reminderOwnerMessageId,
             sessionId,
             viewer: isSilentSupervision ? 'twin_readonly' : isTwin ? 'twin' : 'worker',
-          }),
+          }).filter((item: any) => !scheduleReport || !isScheduleMutation(item.name)),
         );
       }
     }
@@ -19253,6 +19342,23 @@ export class CoworkRunner extends EventEmitter {
   }
 
   private async runClaudeCode(
+    activeSession: ActiveSession,
+    prompt: string,
+    cwd: string,
+    systemPrompt: string
+  ): Promise<void> {
+    // Capture the original message before prompt augmentation or another Studio submission.
+    const reminderOwner = /提醒我|叫我|通知我|\bremind me\b/i.test(prompt)
+      ? studioOwnerMessageForTurn(this.store, activeSession, prompt)?.id : undefined;
+    activeSession.reminderOwnerMessageId = reminderOwner;
+    try {
+      await this.runLocalTurn(activeSession, prompt, cwd, systemPrompt);
+    } finally {
+      if (activeSession.reminderOwnerMessageId === reminderOwner) activeSession.reminderOwnerMessageId = null;
+    }
+  }
+
+  private async runLocalTurn(
     activeSession: ActiveSession,
     prompt: string,
     cwd: string,

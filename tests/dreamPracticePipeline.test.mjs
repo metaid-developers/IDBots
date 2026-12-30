@@ -68,6 +68,54 @@ function loadModuleWithElectronStub(relative) {
 }
 
 const { DreamService } = loadModuleWithElectronStub('../dist-electron/main/services/dreamService.js');
+
+test('practice auto-approval recovers from a refused creation but never retries an already linked exercise', async t => {
+  const {db,cleanup} = await createSqliteStore();
+  t.after(cleanup);
+  const coworkStore = createCoworkStore(db);
+  insertMetabot(db,5);
+  coworkStore.insertDreamPracticeProposals(5, '2026-08-01', [{
+    title:'Observation',prompt:'Check notes',targetRefs:['draft:1'],riskClass:'read_only',
+  }]);
+  const first = coworkStore.listDreamPracticeProposals(5)[0];
+  coworkStore.getEffectiveMemoryPolicyForMetabot = () => ({practiceTasksEnabled:true,practiceAutoApproveReadOnly:true});
+  let tries = 0;
+  const service = new DreamService({coworkStore,createPracticeScheduledTask:() => {
+    if (++tries===1) throw new Error('Duplicate pending');
+    return {id:'rule-5'};
+  }});
+  const pass = () => service.processPracticeProposalsAfterDream({id:5},{stalled:false,underExplored:[]});
+  assert.deepEqual(pass(),{autoApproved:0,materialized:0});
+  assert.equal(coworkStore.getDreamPracticeProposal(first.id,5).status,'pending');
+  assert.deepEqual(pass(),{autoApproved:1,materialized:1});
+  assert.equal(coworkStore.deferUnscheduledPractice(first.id,5),false);
+  assert.equal(coworkStore.getDreamPracticeProposal(first.id,5).scheduledTaskId,'rule-5');
+  assert.deepEqual(pass(),{autoApproved:0,materialized:0});
+  assert.equal(tries,2);
+});
+
+test('a full autonomous queue leaves read-only practice pending for the next pass', () => {
+  const approved = [], scheduled = [];
+  let slots = 1;
+  const service = new DreamService({
+    coworkStore:{
+      getEffectiveMemoryPolicyForMetabot:() => ({practiceTasksEnabled:true,practiceAutoApproveReadOnly:true}),
+      listDreamPracticeProposals:() => [2,1].filter(id => !approved.includes(id))
+        .map(id => ({id,title:'Idea '+id,prompt:'Read notes',riskClass:'read_only',targetRefs:[]})),
+      approveDreamPracticeProposal:({id}) => {approved.push(id);return true;},
+      markDreamPracticeProposalScheduled:({id}) => {scheduled.push(id);return true;},
+    },
+    hasPracticeCapacity:id => id===5 && slots>0,
+    createPracticeScheduledTask:() => { slots--;return {id:'r'+approved.length}; },
+  });
+  const pass = () => service.processPracticeProposalsAfterDream({id:5},{stalled:false,underExplored:[]});
+  assert.deepEqual(pass(),{autoApproved:1,materialized:1});
+  assert.deepEqual(pass(),{autoApproved:0,materialized:0});
+  assert.deepEqual(approved,[1]);
+  slots++;
+  assert.deepEqual(pass(),{autoApproved:1,materialized:1});
+  assert.deepEqual(scheduled,[1,2]);
+});
 const { DreamStore } = loadModuleWithElectronStub('../dist-electron/main/dreamStore.js');
 
 const DAY = '2026-08-02';

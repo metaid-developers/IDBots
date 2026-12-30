@@ -1,4 +1,4 @@
-import type { Schedule } from '../../types/scheduledTask';
+import type { Schedule, ScheduledTask } from '../../types/scheduledTask';
 
 export type ScheduleMode = 'once' | 'interval' | 'daily' | 'weekly' | 'monthly' | 'cron';
 export type IntervalUnit = 'minutes' | 'hours' | 'days';
@@ -71,13 +71,25 @@ function parseCronInterval(expression: string): Pick<ScheduleFormState, 'interva
   return null;
 }
 
+export function manualRunAction(task: ScheduledTask, now = Date.now()) {
+  if (task.schedule.type === 'at' && task.schedule.reminder) {
+    return { label: 'scheduledTasksPreviewReminder', hint: 'scheduledTasksPreviewReminderHint' } as const;
+  }
+  const early = task.schedule.type === 'at' && task.enabled && (task.state.nextRunAtMs ?? 0) > now;
+  return { label: 'scheduledTasksRun', hint: early ? 'scheduledTasksRunExtraHint' : 'scheduledTasksRun' } as const;
+}
+
 export function parseScheduleToFormState(schedule: Schedule): ScheduleFormState {
   const defaults = { ...DEFAULT_FORM_STATE };
 
   if (schedule.type === 'at') {
     const dt = schedule.datetime ?? '';
     if (dt.includes('T')) {
-      return { ...defaults, mode: 'once', date: dt.slice(0, 10), time: dt.slice(11, 16) };
+      const at = new Date(dt);
+      if (Number.isFinite(at.getTime())) {
+        const local = new Date(at.getTime() - at.getTimezoneOffset() * 60000).toISOString();
+        return { ...defaults, mode: 'once', date: local.slice(0, 10), time: local.slice(11, 16) };
+      }
     }
     return { ...defaults, mode: 'once', date: dt.slice(0, 10) };
   }
@@ -126,8 +138,15 @@ export function buildScheduleFromFormState(state: ScheduleFormState, original?: 
   const [hour, minute] = state.time.split(':').map(Number);
 
   switch (state.mode) {
-    case 'once':
+    case 'once': {
+      // The picker only shows minutes. A title edit must not drop seconds
+      // from a short reminder or reinterpret a UTC timestamp as local time.
+      if (original?.type === 'at') {
+        const previous = parseScheduleToFormState(original);
+        if (state.date === previous.date && state.time === previous.time) return original;
+      }
       return { type: 'at', datetime: `${state.date}T${state.time}` };
+    }
     case 'interval': {
       const intervalValue = parsePositiveInteger(state.intervalValue) ?? 1;
       const intervalUnit = state.intervalUnit;

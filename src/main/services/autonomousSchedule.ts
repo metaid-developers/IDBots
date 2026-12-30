@@ -1,3 +1,7 @@
+// Two full surf batches. This bounds outstanding work per executor across
+// nights, independently of the per-turn creation and per-rule fire budgets.
+export const AUTONOMOUS_SCHEDULE_LIMIT = 8;
+
 export function liveSchedule(row: {
   enabled: number;
   running_at_ms: number | null;

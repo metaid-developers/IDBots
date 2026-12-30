@@ -985,6 +985,23 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS idx_dream_practice_proposals_metabot_status
       ON dream_practice_proposals(metabot_id, status, created_at DESC);
     `);
+    // A review is a non-executing Twin judgment, never an approval or a
+    // successful run. Store only short display text, not the prompt or chat.
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS twin_activity_reviews (
+        source TEXT NOT NULL CHECK(source IN ('proposal','run')),
+        source_id TEXT NOT NULL,
+        bot_id INTEGER NOT NULL,
+        twin_id INTEGER NOT NULL,
+        disposition TEXT NOT NULL CHECK(disposition IN ('guidance','archive','retry')),
+        reason TEXT NOT NULL,
+        conclusion TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        reviewed_at INTEGER NOT NULL,
+        retry_at INTEGER,
+        PRIMARY KEY(source,source_id,bot_id)
+      );
+    `);
     // PRAGMA-guarded column heal, same pattern as capability_drafts above: a
     // partial table left behind by an interrupted dev build self-repairs here.
     try {
@@ -1354,6 +1371,16 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS idx_task_runs_task_id
         ON scheduled_task_runs(task_id, started_at DESC);
     `);
+    // Retain a review only as long as the source whose history it explains.
+    this.db.run(`CREATE TRIGGER IF NOT EXISTS drop_practice_review
+      AFTER DELETE ON dream_practice_proposals BEGIN
+        DELETE FROM twin_activity_reviews WHERE source='proposal'
+          AND source_id=CAST(OLD.id AS TEXT) AND bot_id=OLD.metabot_id;
+      END;`);
+    this.db.run(`CREATE TRIGGER IF NOT EXISTS drop_schedule_review
+      AFTER DELETE ON scheduled_task_runs BEGIN
+        DELETE FROM twin_activity_reviews WHERE source='run' AND source_id=OLD.id;
+      END;`);
 
     // Twin orchestration state is additive and idempotent so active plans,
     // worker attempts, and recovery evidence survive application upgrades.

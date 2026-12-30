@@ -7,8 +7,8 @@ import { i18nService } from '../../services/i18n';
 import type { ScheduledTask, Schedule, ScheduledTaskRun } from '../../types/scheduledTask';
 import type { Metabot } from '../../types/metabot';
 import TaskRunHistory from './TaskRunHistory';
-import { PencilIcon, PlayIcon, TrashIcon } from '@heroicons/react/24/outline';
-import { parseScheduleToFormState } from './taskFormSchedule';
+import { EyeIcon, PencilIcon, PlayIcon, TrashIcon } from '@heroicons/react/24/outline';
+import { manualRunAction, parseScheduleToFormState } from './taskFormSchedule';
 
 const EMPTY_RUNS: ScheduledTaskRun[] = [];
 
@@ -118,6 +118,8 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete, onViewTa
     max_fires_reached: 'text-amber-500',
   };
 
+  const action = manualRunAction(task);
+  const reminder = task.schedule.type === 'at' ? task.schedule.reminder : undefined;
   const originLabel = task.origin === 'human'
     ? i18nService.t('scheduledTasksDetailOriginHuman')
     : task.origin === 'agent'
@@ -152,9 +154,10 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete, onViewTa
             onClick={handleRunNow}
             disabled={!!task.state.runningAtMs}
             className="p-2 rounded-[8px] dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover transition-colors disabled:opacity-50"
-            title={i18nService.t('scheduledTasksRun')}
+            aria-label={i18nService.t(action.label)}
+            title={i18nService.t(action.hint)}
           >
-            <PlayIcon className="w-4 h-4" />
+            {reminder ? <EyeIcon className="w-4 h-4" /> : <PlayIcon className="w-4 h-4" />}
           </button>
           <button
             type="button"
@@ -169,9 +172,9 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete, onViewTa
 
       {/* Prompt */}
       <div className={sectionClass}>
-        <h3 className={sectionTitleClass}>{i18nService.t('scheduledTasksPrompt')}</h3>
+        <h3 className={sectionTitleClass}>{i18nService.t(reminder ? 'scheduledTasksReminderText' : 'scheduledTasksPrompt')}</h3>
         <div className="text-sm dark:text-claude-darkText text-claude-text whitespace-pre-wrap bg-claude-surfaceHover/30 dark:bg-claude-darkSurfaceHover/30 rounded-md p-3">
-          {task.prompt}
+          {reminder?.text ?? task.prompt}
         </div>
       </div>
 

@@ -3,7 +3,7 @@ import type {
   ScheduledTask,
   ScheduledTaskRun,
   ScheduledTaskRunWithName,
-  TaskState,
+  ScheduledTaskStatusEvent,
   ScheduledTaskViewMode,
 } from '../../types/scheduledTask';
 
@@ -64,11 +64,14 @@ const scheduledTaskSlice = createSlice({
     },
     updateTaskState(
       state,
-      action: PayloadAction<{ taskId: string; taskState: TaskState }>
+      action: PayloadAction<ScheduledTaskStatusEvent>
     ) {
       const task = state.tasks.find((t) => t.id === action.payload.taskId);
       if (task) {
-        task.state = action.payload.taskState;
+        const { state: taskState, enabled, fireCount } = action.payload;
+        task.state = taskState;
+        if (enabled !== undefined) task.enabled = enabled;
+        if (fireCount !== undefined) task.fireCount = fireCount;
       }
     },
     selectTask(state, action: PayloadAction<string | null>) {

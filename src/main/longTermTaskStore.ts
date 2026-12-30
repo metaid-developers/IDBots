@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { studioFileRevisions } from './services/studioHtmlCheck';
 import { decisionAwareSave, deferDecisionEvent, writeDecision } from './decisionWrite';
+import { readPracticeTaskEvidence, type PracticeTaskScope } from './libs/practiceTaskEvidence';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
@@ -1911,6 +1912,10 @@ export class LongTermTaskStore {
       definitionSessionId: row.definition_session_id ?? null,
       sessionLinks,
     };
+  }
+
+  getPracticeTaskEvidence(scope: PracticeTaskScope): string {
+    return readPracticeTaskEvidence(this.db, scope);
   }
 
   // Bind the decision to what the owner saw, before adding transient file

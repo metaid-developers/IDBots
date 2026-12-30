@@ -643,6 +643,7 @@ import {
 } from './services/cognitiveChatCompletion';
 import { metabotBrainOptions, normalizeMetabotLlmId, resolveSystemBrainOptions } from './services/llmFallback';
 import { startDreamService, stopDreamService, getDreamService } from './services/dreamService';
+import { TwinActivityReview } from './services/twinActivityReview';
 import { startMemoryHygieneService, stopMemoryHygieneService, getMemoryHygieneService } from './services/memoryHygieneService';
 import { setMemoryJudgeBrainResolver, setCerebellumMemoryWriteGate } from './libs/coworkMemoryJudge';
 import { setTeamCultureDistillationDeps } from './services/teamCultureDistillation';
@@ -670,6 +671,7 @@ import { SleepGuard, evaluateSleepGuardWork, resolvePreventDeviceSleepEnabled, P
 import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
+import { directReminder, studioReminderSchedule } from './services/studioReminder';
 import { NotificationStore } from './notificationStore';
 import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
@@ -3355,6 +3357,12 @@ let store: SqliteStore | null = null;
 let coworkStore: CoworkStore | null = null;
 let dreamStore: DreamStore | null = null;
 let dailyReportStore: DailyReportStore | null = null;
+let twinActivityReview: TwinActivityReview | null = null;
+
+function stopTwinActivityReview() {
+  twinActivityReview?.stop();
+  twinActivityReview = null;
+}
 let notificationService: NotificationService | null = null;
 let dailyReportServiceHandle: import('./services/dailyReportService').DailyReportServiceHandle | null = null;
 let messageFeedbackStore: MessageFeedbackStore | null = null;
@@ -7136,10 +7144,34 @@ const startStartupNightlyServices = (): void => {
       `[DreamService] MetaID impression layer unavailable; continuing without dream impression updates: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  // Only the desktop centers own this inbox. Never open a conversation,
+  // dispatch a Worker, or give the reviewer tools or execution authority.
+  if (!isServerMode() && !twinActivityReview) {
+    const twin = () => isExperimentalAutomationAllowed(getStoreOrNull())
+      ? getMetabotStore().listMetabots().find(bot => bot.metabot_type === 'twin' && bot.enabled) ?? null
+      : null;
+    twinActivityReview = new TwinActivityReview({
+      db: getStore().getDatabase(), save: getStore().getSaveFunction(), twin,
+      zh: () => getPersistedAppLanguage() === 'zh',
+      perform: async (id, system, input, signal) => {
+        const active = twin();
+        if (!active || active.id !== id) throw new Error('Twin unavailable');
+        const brain = metabotBrainOptions(active);
+        return performChatCompletionForOrchestrator(system,input,brain.llmId,{
+          // Always-thinking models use up to 4,000 tokens even for a short
+          // classification. Keep independent headroom for the JSON itself.
+          ...brain, signal, maxTokens: 6_144, thinking: 'disabled', webSearch: false,
+          throwOnEmptyContent: true, attemptTimeoutMs: 90_000, attemptTimeoutKind: 'total',
+        });
+      },
+    });
+    twinActivityReview.start();
+  }
   startDreamService({
     coworkStore: getCoworkStore(),
     metabotStore: getMetabotStore(),
     dreamStore: getDreamStore(),
+    practiceReviews: (bot, endMs) => twinActivityReview?.notesForDream(bot,endMs) ?? [],
     metaidExperienceStore: dreamExperienceStore,
     metaidImpressionStore: dreamImpressionStore,
     metaidKnowledgeStore: dreamKnowledgeStore,
@@ -7208,6 +7240,7 @@ const startStartupNightlyServices = (): void => {
       broadcastToRenderers(channel as string, data);
     },
     onDreamTerminal: (event) => {
+      if (event.status === 'completed') void twinActivityReview?.wake();
       try {
         getProactiveWorldPerceptionService().observeDreamTerminal({ ...event, desktopCenter: !isServerMode() });
       } catch (err) {
@@ -7247,6 +7280,7 @@ const startStartupNightlyServices = (): void => {
         },
       });
     },
+    hasPracticeCapacity: id => getScheduledTaskStore().hasAutonomousCapacity(id),
     createPracticeScheduledTask: (input) => {
       const store = getScheduledTaskStore();
       const task = store.createTask({
@@ -7493,6 +7527,7 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
   await stopCognitiveOrchestrator({ waitForTick: true });
   await stopPrivateChatDaemon({ waitForTick: true });
   stopDreamService();
+  stopTwinActivityReview();
   stopDailyReportService();
   dailyReportServiceHandle = null;
   stopMemoryHygieneService();
@@ -10288,10 +10323,16 @@ const getCoworkRunner = () => {
             }
           }
           const isStudio = getStudioChiefOfStaffService().isStudioOwnerSession(input.callerSessionId);
+          let schedule = input.schedule;
+          if (isStudio && !isServerMode() && input.schedule.type === 'at' && input.reminderOwnerMessageId
+              && getCoworkStore().getSessionWithoutMessages(input.callerSessionId)?.metabotId === input.metabotId) {
+            const owner = getCoworkStore().getMessageById(input.callerSessionId, input.reminderOwnerMessageId);
+            schedule = studioReminderSchedule(input, owner);
+          }
           const created = store.createTask({
             name: input.taskTitle,
             description: input.description,
-            schedule: input.schedule,
+            schedule,
             prompt: input.prompt,
             workingDirectory,
             systemPrompt: '',
@@ -10314,7 +10355,7 @@ const getCoworkRunner = () => {
             throw new Error('The schedule never fires (past datetime or unparsable cron expression) — fix the schedule and retry.');
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state, enabled: created.enabled, fireCount: created.fireCount });
           const bot = created.metabotId != null ? getMetabotStore().getMetabotById(created.metabotId) : null;
           return {
             id: created.id,
@@ -10386,7 +10427,7 @@ const getCoworkRunner = () => {
             throw new Error(`Failed to update scheduled task: ${input.taskId}`);
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state, enabled: updated.enabled, fireCount: updated.fireCount });
           const activeIds = new Set(getScheduler().getActiveTaskIds());
           const bot = updated.metabotId != null ? getMetabotStore().getMetabotById(updated.metabotId) : null;
           return {
@@ -10423,7 +10464,7 @@ const getCoworkRunner = () => {
             throw new Error(`Scheduled task not found: ${taskId}`);
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state, enabled: task.enabled, fireCount: task.fireCount });
           const activeIds = new Set(getScheduler().getActiveTaskIds());
           const bot = task.metabotId != null ? getMetabotStore().getMetabotById(task.metabotId) : null;
           return {
@@ -16555,7 +16596,19 @@ const getScheduler = () => {
         emitCoworkStreamMessage(sessionId, message);
       },
       getAppLanguage: () => getPersistedAppLanguage(),
+      deliverReminder: (task, run, body) => {
+        const zh = getPersistedAppLanguage() === 'zh';
+        const inserted = getNotificationService().recordReminder(task, run, body, zh);
+        if (inserted && run.trigger === 'scheduled') {
+          // Keep personal content in the app, never on a locked desktop.
+          getCompletionDesktopNotify()({
+            title: zh ? '到点提醒' : 'Reminder',
+            body: zh ? '打开 IDBots 通知中心查看提醒。' : 'Open IDBots Notification Center to see your reminder.',
+          });
+        }
+      },
       onRunTerminal: (task, run) => {
+        if (!isServerMode() && directReminder(task) && run.status === 'completed') return;
         getNotificationService().recordScheduledRun({ task, run, language: getPersistedAppLanguage() });
         try {
           const freshTask = getScheduledTaskStore().getTask(task.id) ?? task;
@@ -16566,6 +16619,9 @@ const getScheduler = () => {
             desktopCenter,
             finalAssistantText: desktopCenter ? readScheduledReply(getStore().getDatabase(),run) : undefined,
           });
+          if (freshTask.origin === 'agent' && ['surf','dream-practice'].includes(freshTask.originContext ?? '')) {
+            void twinActivityReview?.wake();
+          }
         } catch (schedPerceptionErr) {
           console.warn('[Scheduler] world-perception observe failed:', schedPerceptionErr);
         }
@@ -21586,7 +21642,7 @@ if (!gotTheLock) {
         delete normalizedInput.sessionMode;
       }
 
-      const task = scheduledTaskStore.updateTask(id, normalizedInput);
+      const task = scheduledTaskStore.updateTask(id, normalizedInput, 'human');
       getScheduler().reschedule();
       return { success: true, task };
     } catch (error) {
@@ -21607,7 +21663,7 @@ if (!gotTheLock) {
 
   registerIpcHandler('scheduledTask:toggle', async (_event, id: string, enabled: boolean) => {
     try {
-      const { task, warning } = getScheduledTaskStore().toggleTask(id, enabled);
+      const { task, warning } = getScheduledTaskStore().toggleTask(id, enabled, 'human');
       getScheduler().reschedule();
       return { success: true, task, warning };
     } catch (error) {
@@ -27513,7 +27569,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         }
       },
       stopCognitiveOrchestrator,
-      stopDreamService,
+      stopDreamService: () => { stopTwinActivityReview(); stopDreamService(); },
       stopMemoryHygieneService,
       stopProviderDiscovery: () => {
         if (providerDiscoveryService) {

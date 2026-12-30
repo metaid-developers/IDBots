@@ -42,12 +42,7 @@ class ScheduledTaskService {
 
     const cleanupStatus = api.onStatusUpdate(
       (event: ScheduledTaskStatusEvent) => {
-        store.dispatch(
-          updateTaskState({
-            taskId: event.taskId,
-            taskState: event.state,
-          })
-        );
+        store.dispatch(updateTaskState(event));
       }
     );
     this.cleanupFns.push(cleanupStatus);
