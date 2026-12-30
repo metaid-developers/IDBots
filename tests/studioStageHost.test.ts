@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createStudioStageHost, isStudioStageUri, stageReportAllowed, readStageMessage, visibleStageSession,
+} from '../src/renderer/features/botBrowser/studioStageHost';
+
+const stage = 'preview-metaapp://localhost/app/live-stage/default-123/stage.html';
+const genesis = 'preview-metaapp://localhost/app/reports/genesis-abc.html';
+const legacy = 'preview-metaapp://localhost/app/reports/live-stage-turn.html';
+const page = 'preview-metaapp://localhost/app/reports/result.html';
+const url = 'http://127.0.0.1:1234/browser-cache/metaapp-preview/local-preview-123/stage.html';
+const show = { select: true, activate: true };
+const background = { select: false, activate: false };
+const owner = { botId: 7, sessionId: 'studio-a' };
+
+test('the Studio frame has a private renderer handle and never appears in the browser list', async () => {
+  const host = createStudioStageHost(async () => url);
+  const frame = await host.ensure(owner, stage, show);
+  const result = host.result(owner, 'open-tab');
+  assert.equal(result.openedTabId, frame.id);
+  assert.equal(result.activeTab?.id, frame.id);
+  assert.deepEqual(result.tabs, []);
+  const lookup = { action: 'get-tab-info', tabId: frame.id, role: 'stage', background: true } as const;
+  let delivered = false;
+  const firstPatch = host.frameInfo(lookup).then(result => { delivered = true; return result; });
+  await Promise.resolve();
+  assert.equal(delivered, false);
+  host.ready(frame.id);
+  assert.deepEqual((await firstPatch).info?.current, { renderer: { type: 'html-iframe', url } });
+  await assert.rejects(host.frameInfo({ ...lookup, background: false }));
+  await assert.rejects(host.frameInfo({ ...lookup, action: 'close-tab' }));
+  await assert.rejects(host.frameInfo({ ...lookup, role: 'showcase' }));
+  assert.equal((await host.frameInfo({ ...lookup, tabId: 1 })).info, null);
+});
+
+test('a draft and chapters of one Twin share exactly one frame, different Twins do not', async () => {
+  let resolutions = 0;
+  const host = createStudioStageHost(async () => { resolutions++; return url; });
+  const [draft, live] = await Promise.all([
+    host.ensure({ botId: owner.botId }, stage, show), host.ensure(owner, stage, show),
+  ]);
+  assert.equal(resolutions, 1);
+  assert.equal(live.id, draft.id);
+  const second = await host.ensure({ ...owner, sessionId: 'chapter-2' }, stage, show);
+  const other = await host.ensure({ botId: 12, sessionId: 'b' }, stage, background);
+  assert.equal(second.id, live.id);
+  assert.notEqual(other.id, second.id);
+  assert.equal(host.getSnapshot().selectedId, second.id);
+  assert.equal(host.getSnapshot().sessionId, 'chapter-2');
+  assert.equal(host.result(owner, 'get-tabs').activeTab, null);
+  assert.equal(host.result({ ...owner, sessionId: 'chapter-2' }, 'get-tabs').activeTab?.id, second.id);
+  assert.equal(host.getSnapshot().frames.length, 2);
+});
+
+test('card dedup requires a visible, ready frame for the foreground session', async () => {
+  const host = createStudioStageHost(async () => url);
+  const frame = await host.ensure(owner, stage, show);
+  const active = (present = true, id = owner.sessionId) => visibleStageSession(host.getSnapshot(), present, id);
+  assert.equal(active(), null);
+  host.ready(frame.id);
+  assert.equal(active(), owner.sessionId);
+  assert.equal(active(false), null);
+  assert.equal(active(true, 'old-session'), null);
+  host.showBrowser();
+  assert.equal(active(), null);
+  assert.equal(host.result(owner, 'get-tabs').activeTab, null);
+  host.showStage();
+  assert.equal(active(), owner.sessionId);
+  host.failed(frame.id);
+  assert.equal(active(), null);
+  const replacement = await host.ensure(owner, stage, show);
+  assert.notEqual(replacement.id, frame.id);
+  host.ready(frame.id);
+  assert.equal(active(), null);
+});
+
+test('delayed materialization never covers the page selected while it was loading', async () => {
+  let done!: (url: string) => void;
+  const host = createStudioStageHost(() => new Promise(resolve => { done = resolve; }));
+  const creation = host.ensure(owner, stage, show);
+  host.showBrowser();
+  done(url);
+  const frame = await creation;
+  assert.equal(host.getSnapshot().mode, 'browser');
+  assert.equal(host.getSnapshot().selectedId, frame.id);
+  host.showStage();
+  assert.equal(host.result(owner, 'get-tabs').activeTab?.id, frame.id);
+});
+
+test('turning off the stage keeps the browser usable and releases the unidentified boot frame', async () => {
+  const host = createStudioStageHost(async () => url);
+  const draft = await host.ensure({}, stage, show);
+  const pending = host.frameInfo({ action: 'get-tab-info', role: 'stage', tabId: draft.id, background: true });
+  host.setEnabled(false);
+  await host.ensure(owner, stage, show);
+  assert.equal((await pending).info, null);
+  assert.equal(host.getSnapshot().frames.length, 1);
+  assert.equal(host.getSnapshot().mode, 'browser');
+  host.showStage();
+  assert.equal(host.getSnapshot().mode, 'browser');
+  host.setEnabled(true);
+  assert.equal(host.getSnapshot().mode, 'stage');
+  assert.equal(host.getSnapshot().sessionId, owner.sessionId);
+});
+
+test('only local materialized, legacy and Genesis entries can become Studio frames', async () => {
+  for (const uri of [stage, legacy, genesis]) assert.ok(isStudioStageUri(uri));
+  for (const uri of [page, stage + '#a', stage.replace('localhost', 'elsewhere'),
+    stage.replace('/app/', '/%2e%2e/'), 'file:///app/live-stage/a/stage.html']) {
+    assert.equal(isStudioStageUri(uri), false, uri);
+  }
+  for (const bad of [url.replace('127.0.0.1', 'example.org'), 'https://localhost/test', 'file:///x']) {
+    const host = createStudioStageHost(async () => bad);
+    await assert.rejects(host.ensure(owner, stage, show));
+    assert.equal(host.getSnapshot().error, true);
+    assert.deepEqual(host.getSnapshot().frames, []);
+  }
+});
+
+test('report relay accepts only local report destinations and never projects a stage into Browser', () => {
+  assert.ok(stageReportAllowed(stage, page, null));
+  assert.ok(stageReportAllowed(legacy, page, 'turn'));
+  assert.equal(stageReportAllowed(legacy, page, 'other'), false);
+  assert.equal(stageReportAllowed(legacy, page.replace('reports/', 'else/'), 'turn'), false);
+  const event = { source: 'idbots-live-stage', type: 'open-report', uri: page };
+  assert.deepEqual(readStageMessage(event, stage), { type: 'open-report', uri: page });
+  for (const uri of [stage, genesis, legacy, page + '?q=x', 'https://example.invalid/',
+    page.replace('/app/', '/%2e%2e/'), page.replace('/app/', '/%5c/')]) {
+    assert.equal(readStageMessage({ ...event, uri }, stage), null);
+  }
+});
+
+test('interaction relay preserves typed decisions and rejects malformed messages', () => {
+  const entry = { requestId: 'r1', token: 'once', behavior: 'allow', answers: { a: 'yes' }, skip: ['b'] };
+  const event = { source: 'idbots-live-stage', type: 'stage-interaction', entry };
+  assert.deepEqual(readStageMessage(event, stage), { type: 'stage-interaction', entry });
+  assert.equal(readStageMessage({ ...event, source: 'browser' }, stage), null);
+  for (const item of [null, {}, { ...entry, token: '' }, { ...entry, behavior: 'submit' }, { ...entry, requestId: 2 }]) {
+    assert.equal(readStageMessage({ ...event, entry: item }, stage), null);
+  }
+});

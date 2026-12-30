@@ -1,4 +1,5 @@
 import { startTransition, useCallback, useRef, useState } from 'react';
+import { isStudioStageUri, studioStageHost } from './studioStageHost';
 import type { Metabot } from '../../types/metabot';
 import type { MetaAppRecord } from '../../types/metaApp';
 import {
@@ -140,6 +141,11 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
   }, [ensureBrowserActorAvailable]);
 
   const openUriWhenBrowserReady = useCallback((input: BotBrowserOpenUriInput) => {
+    if (isStudioStageUri(input.uri)) {
+      studioStageHost.showStage();
+      return;
+    }
+    studioStageHost.showBrowser();
     pendingOpenUriRef.current = input;
     if (!browserRef.current || !pendingOpenUriRef.current) return;
     const pending = pendingOpenUriRef.current;
@@ -188,7 +194,11 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
     setSurfaceMode('browser');
     setInternetPane('browser');
     const browser = await waitForBrowserSurface();
-    return browser.controlTabs(command);
+    const result = await browser.controlTabs(command);
+    if (command.action === 'open-tab' || command.action === 'switch-tab' || command.action === 'navigate-tab') {
+      studioStageHost.showBrowser();
+    }
+    return result;
   }, [waitForBrowserSurface]);
 
   // Same tab access WITHOUT the face switch: startup restore and background

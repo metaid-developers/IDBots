@@ -196,7 +196,7 @@ test('bot_browser_open_uri newTab=true still lands in the session showcase tab',
   // newTab is accepted for compatibility: there is exactly one showcase tab
   // per session, so the open goes through open-tab bound to that role.
   assert.deepEqual(calls.execute, [
-    { action: 'open-tab', uri: 'metaapp://xyz', sessionId: 'session-1', role: 'showcase' },
+    { action: 'open-tab', uri: 'metaapp://xyz', sessionId: 'session-1', role: 'showcase', activate: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
   ]);
@@ -229,7 +229,7 @@ test('bot_browser_preview_local opens preview-metaapp URI in the showcase tab by
   const { calls, byName } = makeHarness();
   const result = await byName.bot_browser_preview_local.handler({ path: process.cwd() });
   assert.deepEqual(calls.execute, [
-    { action: 'open-tab', uri: `preview-metaapp://localhost${process.cwd()}`, sessionId: 'session-1', role: 'showcase' },
+    { action: 'open-tab', uri: `preview-metaapp://localhost${process.cwd()}`, sessionId: 'session-1', role: 'showcase', activate: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
   ]);
@@ -266,7 +266,7 @@ test('bot_browser_preview_local previews a markdown file via preview-file', asyn
     const { calls, byName } = makeHarness();
     const result = await byName.bot_browser_preview_local.handler({ path: filePath });
     assert.deepEqual(calls.execute, [
-      { action: 'open-tab', uri: `preview-file://localhost${filePath}`, sessionId: 'session-1', role: 'showcase' },
+      { action: 'open-tab', uri: `preview-file://localhost${filePath}`, sessionId: 'session-1', role: 'showcase', activate: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
     ]);
@@ -285,7 +285,7 @@ test('bot_browser_preview_local keeps html files and directories on preview-meta
     const { calls, byName } = makeHarness();
     await byName.bot_browser_preview_local.handler({ path: filePath });
     assert.deepEqual(calls.execute, [
-      { action: 'open-tab', uri: `preview-metaapp://localhost${filePath}`, sessionId: 'session-1', role: 'showcase' },
+      { action: 'open-tab', uri: `preview-metaapp://localhost${filePath}`, sessionId: 'session-1', role: 'showcase', activate: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
     ]);
@@ -302,7 +302,7 @@ test('bot_browser_preview_local percent-encodes path segments', async () => {
     const { calls, byName } = makeHarness();
     await byName.bot_browser_preview_local.handler({ path: filePath });
     assert.deepEqual(calls.execute, [
-      { action: 'open-tab', uri: `preview-file://localhost${dir}/${encodeURIComponent('a b#c.md')}`, sessionId: 'session-1', role: 'showcase' },
+      { action: 'open-tab', uri: `preview-file://localhost${dir}/${encodeURIComponent('a b#c.md')}`, sessionId: 'session-1', role: 'showcase', activate: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
     ]);

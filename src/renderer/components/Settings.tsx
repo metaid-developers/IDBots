@@ -8,6 +8,7 @@ import {
 } from '../services/providerConnectionProbe';
 import { themeService } from '../services/theme';
 import { i18nService, LanguageType } from '../services/i18n';
+import { studioStageHost } from '../features/botBrowser/studioStageHost';
 import { decryptSecret, encryptWithPassword, decryptWithPassword, EncryptedPayload, PasswordEncryptedPayload } from '../services/encryption';
 import { coworkService } from '../services/cowork';
 import { imService } from '../services/im';
@@ -1447,6 +1448,7 @@ const Settings: React.FC<SettingsProps> = ({
       const result = await window.electron.studioLiveStage.set(updates);
       if (result.success) {
         setLiveStageEnabled(result.enabled === true);
+        studioStageHost.setEnabled(result.enabled === true);
       } else {
         setError(result.error || 'Failed to update Live Stage settings');
       }

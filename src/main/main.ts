@@ -12929,8 +12929,11 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
         return tab ? { id: tab.id, uri: tab.uri ?? null } : null;
       },
       getTabUri: async (tabId) => {
-        const result = await getBotBrowserTabBridge().execute({ action: 'get-tabs' }, { focusWindow: false });
-        return result.tabs.find((tab) => tab.id === tabId)?.uri ?? null;
+        const result = await getBotBrowserTabBridge().execute(
+          { action: 'get-tab-info', role: 'stage', tabId, background: true },
+          { focusWindow: false },
+        );
+        return result.info?.uri ?? null;
       },
       // Host-side stage patches and interaction drains run on every state
       // update — they must never raise the window over the owner's current

@@ -92,6 +92,33 @@ test('text pacing and the equalizer follow actual character updates only', () =>
   assert.match(css, /\.core-caret\{[^}]*animation:core-caret-blink/);
 });
 
+test('hiding Studio pauses the scene and revealing it uses the latest state', () => {
+  const script = read('stage.js');
+  const handlers = new Map();
+  const parent = {};
+  const window = { parent, addEventListener: (type, fn) => handlers.set(type, fn) };
+  const mutations = [];
+  const setup = script.slice(script.indexOf('  let hostVisible'), script.indexOf('  const textChannels'));
+  const relay = script.slice(script.indexOf('  function updateVisibility()'), script.indexOf('  function failOrbLayer('));
+  const state = { enabled: true, revision: 1 };
+  vm.runInNewContext(setup + relay + '\nfunction applyState() { changed(effectiveReduced(), state.revision); }', {
+    window, document: { hidden: false }, reducedMedia: { matches: false }, state,
+    clearOrbRecoveryTimer() {}, orbFailed: false,
+    changed: (reduced, revision) => mutations.push({ reduced, revision }),
+  });
+  const send = (visible, source = parent) => handlers.get('message')({
+    source, data: { source: 'idbots-studio', type: 'stage-visibility', visible },
+  });
+  send(false, {});
+  send('false');
+  assert.deepEqual(mutations, []);
+  send(false);
+  send(false);
+  state.revision++;
+  send(true);
+  assert.deepEqual(mutations, [{ reduced: true, revision: 1 }, { reduced: false, revision: 2 }]);
+});
+
 test('Avatar stays above glass and the scene engine replaces the handoff/hybrid/particle visuals', () => {
   const css = read('stage.css');
   assert.match(css, /\.core-avatar\{[^}]*z-index:2;[^}]*width:112px;[^}]*height:112px/);
@@ -109,7 +136,9 @@ test('Avatar stays above glass and the scene engine replaces the handoff/hybrid/
   assert.match(stage, /previous\.canvas\.dataset\.active = 'false'/);
   assert.match(stage, /previous\.fadeTimer = setTimeout\(\(\) => disposeOrbLayer\(previous\), 950\)/);
   assert.match(stage, /sharedResources: previous\?\.controller\?\.getSharedResources\(\)/);
-  assert.match(stage, /if \(orbStarting \|\| orbFailed \|\| !state.enabled \|\| document.hidden\) return;/);
+  assert.match(stage, /if \(orbStarting \|\| orbFailed \|\| !state.enabled \|\| stageHidden\(\)\) return;/);
+  assert.match(stage, /const stageHidden = \(\) => document\.hidden \|\| !hostVisible/);
+  assert.match(stage, /event\.source !== window\.parent/);
   assert.doesNotMatch(stage, /handoff|worker-constellation|hybrid-node|drawParticles|restartParticles|particleClock/);
   const html = read('stage.html');
   assert.match(html, /data-companion-back/);

@@ -912,7 +912,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
     if (!draftPrewarmRef.current) {
       draftPrewarmRef.current = true;
-      void sessionTabBinding.prepareDraftTab()
+      void sessionTabBinding.prepareDraftTab(effectiveMetabotId)
         .then((tabId) => {
           if (tabId == null) draftPrewarmRef.current = false;
         })

@@ -67,7 +67,7 @@ async function locateLiveStageFrame(
   let info: BotBrowserTabCommandResult;
   try {
     // Host-side frame lookup: stay off the app surface (controlTabsSilent).
-    info = await deps.executeTabCommand({ action: 'get-tab-info', tabId, background: true });
+    info = await deps.executeTabCommand({ action: 'get-tab-info', role: 'stage', tabId, background: true });
   } catch {
     throw new LiveStageFrameError('tab-not-found', 'The Live Stage tab is not reachable');
   }

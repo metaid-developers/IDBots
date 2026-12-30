@@ -1,0 +1,43 @@
+.studio-workspace {
+  container: studio-workspace / inline-size;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+}
+.studio-workspace-switch {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 0 12px;
+  height: 44px;
+  border-bottom: 1px solid var(--border-color, rgba(128,138,152,.18));
+}
+.studio-workspace-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  min-height: 29px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  border-radius: 7px;
+}
+.studio-workspace-switch button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.studio-workspace-switch button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  color: var(--text-primary);
+  font-weight: 550;
+}
+.studio-stage-placeholder {
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+}
+@container studio-workspace (max-width: 340px) {
+  .studio-workspace-switch { padding-inline: 5px; gap: 2px; }
+  .studio-workspace-switch button { padding-inline: 6px; }
+  .studio-workspace-switch svg { display: none; }
+}

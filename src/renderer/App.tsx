@@ -37,6 +37,8 @@ import { themeService } from './services/theme';
 import { coworkService } from './services/cowork';
 import { browserCoworkService } from './services/browserCowork';
 import { sessionTabBinding } from './services/sessionTabBinding';
+import { StudioWorkspace } from './features/botBrowser/StudioWorkspace';
+import { studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
 import { store } from './store';
 import { agentGameService } from './services/agentGame';
 import { enqueuePendingConsent, dequeuePendingConsent } from './store/slices/agentGameSlice';
@@ -348,6 +350,7 @@ const App: React.FC = () => {
   const currentSessionId = useSelector((state: RootState) => state.cowork.currentSessionId);
   // The Studio chat's live session (browserCowork slice) — drives the stage
   // card's overlay-dedup seat below.
+  const studioState = React.useSyncExternalStore(studioStageHost.subscribe, studioStageHost.getSnapshot, studioStageHost.getSnapshot);
   const browserSessionId = useSelector((state: RootState) => state.browserCowork.currentSession?.id ?? null);
 
   // Register cowork stream listeners at app level: permission prompts can
@@ -991,6 +994,7 @@ const App: React.FC = () => {
   // identity change; the binding itself lives module-level.
   useEffect(() => {
     sessionTabBinding.attach({
+      stage: studioStageHost,
       controlTabs: (command) => botBrowserShell.controlTabsSilent(command),
       getOpenSession: () => store.getState().browserCowork.currentSession,
       getSessionBotId: (sessionId) => {
@@ -1349,6 +1353,7 @@ const App: React.FC = () => {
             command as typeof command & { sessionId: string },
           );
         }
+        if (command.role === 'stage') return studioStageHost.frameInfo(command);
         const controlTabs = command.background === true
           ? botBrowserShell.controlTabsSilent
           : botBrowserShell.controlTabs;
@@ -2160,7 +2165,7 @@ const App: React.FC = () => {
       <CommerceTradeCoordinator />
       <CoworkPermissionOverlay
         inlineSessionId={mainView === 'cowork' && showHomeSurface ? currentSessionId : null}
-        stageSessionId={botBrowserShell.isBrowserPaneVisible ? browserSessionId : null}
+        stageSessionId={visibleStageSession(studioState, botBrowserShell.isBrowserPaneVisible, browserSessionId)}
       />
       {isNewGroupTaskOpen && (
         <Suspense fallback={null}>
@@ -2454,12 +2459,17 @@ const App: React.FC = () => {
                 <WindowTitleBar isOverlayActive={isOverlayActive} />
               </div>
             ) : null}
-            <div className="flex-1 min-h-0">
+            <StudioWorkspace
+              state={studioState}
+              visible={botBrowserShell.isBrowserPaneVisible}
+              sessionId={browserSessionId}
+              onError={showToast}
+            >
               <PaneErrorBoundary resetKey="botBrowserSurface">
                 <Suspense fallback={<AppLoadingIndicator />}>
                   <BotBrowserSurface
                     ref={botBrowserShell.browserRef}
-                    visible={botBrowserShell.isBrowserPaneVisible}
+                    visible={botBrowserShell.isBrowserPaneVisible && studioState.mode === 'browser'}
                     onOpenConversation={handleBrowserOpenConversation}
                     onError={showToast}
                     onReady={botBrowserShell.onBrowserReady}
@@ -2467,7 +2477,7 @@ const App: React.FC = () => {
                   />
                 </Suspense>
               </PaneErrorBoundary>
-            </div>
+            </StudioWorkspace>
           </div>
         ) : null}
       </div>

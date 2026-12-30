@@ -81,9 +81,8 @@ export interface BotBrowserTabCommand {
   /** Studio session whose live tab should own this command. */
   sessionId?: string;
   /**
-   * Fixed per-session tab role. 'stage' is the host-owned Live Stage tab;
-   * 'showcase' (the default when omitted) holds reports, MetaApp previews and
-   * ordinary opens.
+   * Role-addressed Studio frame ('stage') or ordinary browser tab
+   * ('showcase', the default). Browser actions never target a stage.
    */
   role?: 'stage' | 'showcase';
   /** Display label for a newly opened tab (open-tab only). */

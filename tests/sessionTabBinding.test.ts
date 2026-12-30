@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
+import { createStudioStageHost } from '../src/renderer/features/botBrowser/studioStageHost';
 import { createSessionTabBinding } from '../src/renderer/services/sessionTabBinding';
 import type {
   BotBrowserTabCommand,
@@ -651,6 +652,129 @@ function installStageEntry(uri = STAGE_ENTRY_URI, initial?: Record<string, strin
   }
   return storage;
 }
+
+// Independent Studio surface. Use the same ABC test double as the legacy
+// shell so a regression that creates an actual stage tab is observable.
+function hostedBinding(t: { after(fn: () => void): void }) {
+  const storage = installStageEntry();
+  t.after(() => storage.restore());
+  const bridge = createFakeTabBridge();
+  const fake = createFakeHost(bridge);
+  const stage = createStudioStageHost(async () =>
+    'http://127.0.0.1:1234/browser-cache/metaapp-preview/local-preview-' + Date.now() + '/stage.html');
+  const binding = createSessionTabBinding();
+  fake.sessions.set('here', { ...sessionOf('here'), metabotId: 42 });
+  fake.sessions.set('there', { ...sessionOf('there'), metabotId: 27 });
+  const host = { ...fake.host, stage, getSessionBotId: (id: string) => fake.sessions.get(id)?.metabotId ?? null };
+  binding.attach(host);
+  return { binding, stage, bridge, fake, host };
+}
+
+test('Studio draft, real session and patch lookup never open, navigate or list browser tabs', async t => {
+  const { binding, bridge, fake, stage } = hostedBinding(t);
+  await assert.rejects(binding.controlSessionTab({
+    action: 'open-tab', role: 'showcase', sessionId: 'here', uri: STAGE_ENTRY_URI,
+  }), /Studio owns Live Stage/);
+  const draft = await binding.prepareDraftTab(42);
+  fake.setOpen('here');
+  await binding.bindNewSession('here');
+  const result = await binding.controlSessionTab({ action: 'get-tabs', role: 'stage', sessionId: 'here' });
+  assert.equal(result.sessionTab?.id, draft);
+  assert.equal(stage.getSnapshot().sessionId, 'here');
+  assert.deepEqual(bridge.commands, []);
+  assert.deepEqual(result.tabs, []);
+  assert.equal(bridge.tabs[0].uri, null);
+});
+
+test('a remounted Studio recovers the selected Twin once without opening its saved report', async t => {
+  const { binding, fake, stage, bridge } = hostedBinding(t);
+  const delivered: string[] = [];
+  const win = globalThis.window as unknown as { electron: { studioLiveStage: Record<string, unknown> } };
+  win.electron.studioLiveStage.showSession = async (id: string) => { delivered.push(id); };
+  fake.setOpen('here');
+  fake.sessions.get('here')!.browserUri = 'preview-metaapp://localhost/reports/previous.html';
+  await binding.recoverStudioStage('there');
+  assert.equal(stage.getSnapshot().selectedId, null);
+  await Promise.all([binding.recoverStudioStage('here'), binding.recoverStudioStage('here')]);
+  assert.deepEqual(delivered, ['here']);
+  assert.equal(stage.getSnapshot().frames.length, 1);
+  assert.equal(stage.getSnapshot().sessionId, 'here');
+  assert.deepEqual(bridge.commands, []);
+});
+
+test('a hand-opened page stays independent when the Twin delivers the next report', async t => {
+  const { binding, stage, fake, bridge } = hostedBinding(t);
+  fake.setOpen('here');
+  await binding.revealSessionTab('here');
+  stage.showBrowser();
+  const uri = 'preview-metaapp://localhost/working/checklist.html';
+  const manual = await bridge.controlTabs({ action: 'open-tab', uri });
+  binding.handleBrowserEvent(navigationCommitted(manual.openedTabId!, uri));
+  await flushAdoption();
+  const before = await binding.controlSessionTab({ action: 'get-tabs', sessionId: 'here', role: 'showcase' });
+  assert.equal(before.sessionTab, null, 'independent pages must not become projection targets');
+  const delivery = await binding.controlSessionTab({
+    action: 'open-tab', sessionId: 'here', role: 'showcase',
+    uri: 'preview-metaapp://localhost/reports/finished.html', activate: true,
+  });
+  assert.notEqual(delivery.sessionTab?.id, manual.openedTabId);
+  assert.equal(bridge.tabs.find(tab => tab.id === manual.openedTabId)?.uri, uri);
+  assert.equal(delivery.activeTab?.id, delivery.sessionTab?.id);
+});
+
+test('closing the only report leaves the same stage mounted and late activity never steals Browser', async t => {
+  const { binding, stage, bridge, fake } = hostedBinding(t);
+  fake.setOpen('here');
+  await binding.revealSessionTab('here');
+  const previous = stage.getSnapshot().selectedId;
+  const report = 'preview-metaapp://localhost/reports/current.html';
+  const command = { action: 'open-tab', role: 'showcase', sessionId: 'here', uri: report, activate: true } as const;
+  const first = await binding.controlSessionTab(command);
+  const again = await binding.controlSessionTab(command);
+  assert.equal(again.sessionTab?.id, first.sessionTab?.id);
+  assert.equal(stage.getSnapshot().mode, 'browser');
+  await binding.revealSessionTab('here', { preserveActiveInteractiveTab: true });
+  await binding.controlSessionTab({ action: 'switch-tab', role: 'stage', sessionId: 'here', background: true });
+  assert.equal(stage.getSnapshot().mode, 'browser');
+  assert.equal(bridge.tabs.filter(tab => tab.uri).length, 1);
+  assert.equal(bridge.tabs.find(tab => tab.uri)?.uri, report);
+  bridge.tabs.splice(0);
+  binding.handleBrowserEvent({ type: 'agent-browser:event', version: 1, event: 'tab-closed',
+    payload: { tabId: first.sessionTab?.id } });
+  stage.showStage();
+  assert.equal(stage.getSnapshot().selectedId, previous);
+  assert.equal((await binding.controlSessionTab({ action: 'get-tabs', role: 'stage', sessionId: 'here' })).activeTab?.id, previous);
+});
+
+test('restoring a saved report opens it behind the foreground Studio even if it was last active', async t => {
+  const { binding, stage, bridge, fake } = hostedBinding(t);
+  fake.sessions.get('here')!.browserUri = 'preview-metaapp://localhost/reports/saved.html';
+  fake.setOpen('here');
+  await binding.revealSessionTab('here');
+  assert.equal(stage.getSnapshot().mode, 'stage');
+  assert.ok(bridge.tabs.some(tab => tab.uri?.endsWith('saved.html')));
+  assert.ok(!bridge.tabs.some(tab => tab.uri === STAGE_ENTRY_URI));
+});
+
+test('a slow or unavailable browser cannot block Studio redelivery or a different Bot selection', async t => {
+  const { binding, stage, fake, host } = hostedBinding(t);
+  const shown: string[] = [];
+  const win = globalThis.window as unknown as { electron: { studioLiveStage: Record<string, unknown> } };
+  win.electron.studioLiveStage.showSession = async (id: string) => { shown.push(id); };
+  binding.attach({ ...host, controlTabs: async () => { throw new Error('Browser offline'); } });
+  fake.sessions.get('here')!.browserUri = 'preview-metaapp://localhost/reports/saved.html';
+  fake.setOpen('here');
+  await binding.revealSessionTab('here');
+  const initial = stage.getSnapshot().selectedId;
+  assert.ok(initial);
+  fake.setOpen('there');
+  await binding.revealSessionTab('there');
+  assert.deepEqual(shown, ['here', 'there']);
+  assert.notEqual(stage.getSnapshot().selectedId, initial);
+  const foreign = await binding.controlSessionTab({ action: 'switch-tab', role: 'stage', sessionId: 'here' });
+  assert.equal(foreign.sessionTab, null);
+  assert.equal(stage.getSnapshot().sessionId, 'there');
+});
 
 const flushAdoption = () => new Promise((resolve) => setTimeout(resolve, 10));
 

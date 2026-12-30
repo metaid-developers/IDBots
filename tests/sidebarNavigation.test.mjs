@@ -82,6 +82,7 @@ test('Bot Internet rail lists browser, the Studio tasks entry, hidden Bot Hub, M
 
   assert.deepEqual(items.map((item) => item.id), ['browser', 'tasks', 'gigSquare', 'metaapps', 'myBots']);
   assert.equal(items[0].icon, 'globe');
+  assert.equal(items[0].label, 'railStudioWorkspace');
   // Studio tasks = the long-term task board: the roadmap (clock token → Map),
   // NOT the scheduled-tasks bell that lives on the BotWorks rail.
   assert.equal(items[1].icon, 'clock');

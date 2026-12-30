@@ -1,0 +1,136 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { GlobeAltIcon, SignalIcon } from '@heroicons/react/24/outline';
+import { i18nService } from '../../services/i18n';
+import { sessionTabBinding } from '../../services/sessionTabBinding';
+import { readStageMessage, studioStageHost } from './studioStageHost';
+import './studioWorkspace.css';
+
+interface StudioWorkspaceProps {
+  state: ReturnType<typeof studioStageHost.getSnapshot>;
+  visible: boolean;
+  sessionId: string | null;
+  onError: (message: string) => void;
+  children: React.ReactNode;
+}
+
+function StageFrame({ frame, visible, sessionId, onError }: {
+  frame: StudioWorkspaceProps['state']['frames'][number];
+  visible: boolean;
+  sessionId: string | null;
+  onError: (message: string) => void;
+}) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    // A hidden iframe does not get document.visibilitychange. This boolean
+    // carries no session data and the sandboxed local document has opaque origin.
+    if (frame.ready) ref.current?.contentWindow?.postMessage({
+      source: 'idbots-studio', type: 'stage-visibility', visible,
+    }, '*');
+  }, [visible, frame.ready]);
+  useEffect(() => {
+    if (!visible || !sessionId || !frame.ready) return;
+    const receive = (event: MessageEvent) => {
+      if (!ref.current || event.source !== ref.current.contentWindow) return;
+      const current = studioStageHost.getSnapshot();
+      if (current.mode !== 'stage' || current.selectedId !== frame.id || current.sessionId !== sessionId) return;
+      const message = readStageMessage(event.data, frame.uri);
+      const failed = () => onError(i18nService.t('studioStageActionFailed'));
+      if (message?.type === 'open-report') {
+        void sessionTabBinding.controlSessionTab({
+          sessionId, action: 'open-tab', role: 'showcase', uri: message.uri, activate: true,
+        }).catch(failed);
+      } else if (message?.type === 'stage-interaction') {
+        // Main matches the pending request and consumes its single-use token.
+        void window.electron.cowork.submitStageInteractionAnswer(message.entry)
+          .then(response => { if (!response.success) failed(); }).catch(failed);
+      }
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [visible, sessionId, frame, onError]);
+  return (
+    <iframe
+      ref={ref}
+      title="Live Stage"
+      src={frame.url}
+      sandbox="allow-scripts"
+      allow="autoplay"
+      referrerPolicy="no-referrer"
+      className="h-full w-full border-0"
+      style={{ display: visible ? 'block' : 'none' }}
+      onLoad={() => studioStageHost.ready(frame.id)}
+      onError={() => studioStageHost.failed(frame.id)}
+    />
+  );
+}
+
+/** Two permanent siblings. A view change never navigates or unmounts either one. */
+export function StudioWorkspace({ state, visible, sessionId, children, onError }: StudioWorkspaceProps) {
+  const stage = state.mode === 'stage';
+  const selected = state.frames.find(frame => frame.id === state.selectedId);
+  const [delayed, setDelayed] = useState(false);
+  const wasEnabled = useRef(state.enabled);
+  useEffect(() => {
+    let active = true;
+    window.electron.studioLiveStage?.get?.().then(settings => {
+      if (active) studioStageHost.setEnabled(settings.enabled);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!wasEnabled.current && state.enabled && sessionId) void sessionTabBinding.revealSessionTab(sessionId);
+    wasEnabled.current = state.enabled;
+  }, [state.enabled, sessionId]);
+  useEffect(() => {
+    if (visible && stage && sessionId && !selected && !state.error) {
+      void sessionTabBinding.recoverStudioStage(sessionId);
+    }
+  }, [visible, stage, sessionId, selected, state.error]);
+  useEffect(() => {
+    setDelayed(false);
+    if (selected?.ready || !visible || !stage) return;
+    const timer = window.setTimeout(() => setDelayed(true), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [selected?.id, selected?.ready, stage, visible]);
+
+  const retry = () => {
+    if (selected) studioStageHost.failed(selected.id);
+    setDelayed(false);
+    if (sessionId) void sessionTabBinding.revealSessionTab(sessionId);
+    else void sessionTabBinding.prepareDraftIdentity(null);
+  };
+
+  return (
+    <div className="studio-workspace flex flex-col flex-1 min-w-0 min-h-0">
+      {(state.enabled || selected?.uri.includes('/reports/genesis-')) && (
+        <header className="studio-workspace-switch draggable">
+          <button type="button" className="non-draggable" aria-pressed={stage}
+            aria-controls="studio-live-stage" onClick={studioStageHost.showStage}>
+            <SignalIcon className="h-4 w-4" aria-hidden="true" />Live Stage
+          </button>
+          <button type="button" className="non-draggable" aria-pressed={!stage}
+            aria-controls="studio-bot-browser" onClick={studioStageHost.showBrowser}>
+            <GlobeAltIcon className="h-4 w-4" aria-hidden="true" />{i18nService.t('botBrowser')}
+          </button>
+        </header>
+      )}
+      <div id="studio-live-stage" hidden={!stage} className="relative flex-1 min-h-0">
+        {state.frames.map(frame => (
+          <StageFrame key={frame.id} frame={frame} sessionId={sessionId} onError={onError}
+            visible={visible && stage && frame.id === state.selectedId} />
+        ))}
+        {(!selected?.ready || state.error) && (
+          <div role="status" className="studio-stage-placeholder absolute inset-0 flex items-center justify-center gap-3 text-sm">
+            {delayed || state.error ? <>
+              {i18nService.t('studioStageUnavailable')}
+              <button type="button" className="non-draggable underline" onClick={retry}>{i18nService.t('retry')}</button>
+            </> : i18nService.t('loading')}
+          </div>
+        )}
+      </div>
+      <div id="studio-bot-browser" hidden={stage} className="flex-1 min-h-0">
+        {children}
+      </div>
+    </div>
+  );
+}

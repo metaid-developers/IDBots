@@ -113,7 +113,11 @@ test('stage card presentation state drives the corner-overlay dedup end to end',
   const service = read('src/renderer/services/cowork.ts');
   assert.match(service, /onStreamStageInteraction/);
   const app = read('src/renderer/App.tsx');
-  assert.match(app, /stageSessionId=\{botBrowserShell\.isBrowserPaneVisible \? browserSessionId : null\}/);
+  assert.match(app, /stageSessionId=\{visibleStageSession\(studioState, botBrowserShell\.isBrowserPaneVisible, browserSessionId\)\}/);
+  const workspace = read('src/renderer/features/botBrowser/StudioWorkspace.tsx');
+  assert.match(workspace, /event\.source !== ref\.current\.contentWindow/);
+  assert.match(workspace, /submitStageInteractionAnswer\(message\.entry\)/);
+  assert.match(workspace, /sandbox="allow-scripts"/);
   const overlay = read('src/renderer/components/cowork/CoworkPermissionOverlay.tsx');
   assert.match(overlay, /stageSessionId\?: string \| null/);
   assert.match(overlay, /stagePresentedRequestIds\.has\(entry\.requestId\)/);

@@ -18,6 +18,7 @@ const t = (key) => ({
   skills: '技能',
   metabots: 'MetaBots',
   botBrowser: 'Bot 浏览器',
+  railStudioWorkspace: 'Studio 工作台',
   botBrowserCoworkTitle: 'Co-Work',
   gigSquareAlphaBadge: 'Alpha',
 }[key] ?? key);
@@ -61,7 +62,7 @@ test('the Bot Internet rail places the Studio tasks entry before Gig Square, Met
   // and the Studio tasks entry joined the rail with the Studio migration.
   assert.deepEqual(
     items.filter((item) => !item.hidden).map((item) => item.label),
-    ['Bot 浏览器', '长期任务', '元应用', 'MetaBots'],
+    ['Studio 工作台', '长期任务', '元应用', 'MetaBots'],
   );
 });
 
