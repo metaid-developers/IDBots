@@ -104,12 +104,14 @@ test('panel captures picker marks at submit time and prepends the block', () => 
   );
   assert.match(submit, /elementSelectionsStore\.capturePromptBlock\(\)/);
   assert.match(submit, /return markedElementsBlock \? `\$\{markedElementsBlock\}\\n\\n\$\{prompt\}` : prompt;/);
-  assert.match(submit, /const outgoingPrompt = await captureOutgoingPrompt\(\);/);
+  assert.match(submit, /const text = await captureOutgoingPrompt\(\);/);
+  assert.match(submit, /const outgoingPrompt = await prepareReviewPrompt\(\);/);
+  assert.match(submit, /if \(store\.getState\(\)\.browserCowork\.currentSession\?\.id !== currentSession\.id\) return;/);
   assert.match(submit, /browserCoworkService\.send\(outgoingPrompt, skills\)/);
   assert.match(submit, /browserCoworkService\.start\(prompt/);
   // First-send enrichment runs after the optimistic bubble; the title still
   // comes from the owner's words rather than the context block.
-  assert.match(submit, /}, skills, startProjectId, prompt, captureOutgoingPrompt\);/);
+  assert.match(submit, /}, skills, startProjectId, prompt, prepareReviewPrompt\);/);
 });
 
 test('browserCowork start keeps the title source separate from the prompt body', () => {
