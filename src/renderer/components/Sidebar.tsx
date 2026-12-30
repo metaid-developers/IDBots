@@ -488,6 +488,10 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   useEffect(() => {
     const handleSearch = () => {
+      if (mode === 'browser') {
+        setPanelHistoryOpen(true);
+        return;
+      }
       onShowCowork();
       setIsSearchOpen(true);
     };
@@ -495,7 +499,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     return () => {
       window.removeEventListener('cowork:shortcut:search', handleSearch);
     };
-  }, [onShowCowork]);
+  }, [mode, onShowCowork]);
 
   // The group-task rows moved from a session-scope tab to their own record
   // type, so the load gate follows the record type, not the scope tabs.
@@ -875,8 +879,8 @@ const Sidebar: React.FC<SidebarProps> = ({
               ? 'dark:bg-claude-darkSurfaceHover bg-claude-surfaceHover dark:text-claude-darkText text-claude-text'
               : 'dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover hover:dark:text-claude-darkText hover:text-claude-text'
           }`}
-          aria-label={i18nService.t('studioHistoryChapters')}
-          title={i18nService.t('studioHistoryChapters')}
+          aria-label={i18nService.t('studioChatHistory')}
+          title={i18nService.t('studioChatHistory')}
         >
           <ClockIcon className="h-4 w-4" />
         </button>

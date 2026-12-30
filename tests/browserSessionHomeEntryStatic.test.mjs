@@ -132,22 +132,17 @@ test('App keeps the browser-session route for the Studio-face Sidebar only', () 
   assert.equal(wirings.length, 1, 'only the Studio-face Sidebar wires the browser route');
 });
 
-test('Bot Browser panel history still lists ONLY browser sessions', () => {
+test('Studio history reads visible messages of this Twin without selecting a different conversation', () => {
   const source = read('src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx');
-
-  assert.match(
-    source,
-    /sessions\.filter\(\(session\)\s*=>\s*session\.sessionType\s*===\s*'browser'\)/,
-    'the panel history is browser-only and must keep its own filter',
-  );
-  // The parent owns an independent history filter and hands the selected bot
-  // to the panel; selecting another bot does not change the conversation.
-  assert.match(source, /bot=\{historyMetabot\}/);
-  assert.match(source, /onSelectBot=\{\(nextBot\) => setHistoryBotId\(nextBot\.id\)\}/);
   const panel = read('src/renderer/features/botBrowser/CoworkHistoryPanel.tsx');
-  assert.match(
-    panel,
-    /botId != null \? sessions\.filter\(\(session\) => session\.metabotId === botId\) : \[\]/,
-    'the history panel scopes its rows strictly to the presented bot',
-  );
+  assert.match(source, /twin=\{twinReady \? chipMetabot : null\}/);
+  assert.doesNotMatch(source, /handleSelectHistory|handleRenameHistory|handleToggleHistoryPin|handleDeleteHistory/);
+  assert.doesNotMatch(panel, /CoworkSessionItem|loadSession|revealSessionTab|onSelectBot|archiveSession/);
+  assert.match(panel, /getStudioChatHistory/);
+  assert.match(source, /createQuotedSelection\(message\.content, message\.type\)/);
+  assert.match(source, /promptInputRef\.current\.addQuotedSelection\(quote\)/);
+  const sidebar = read('src/renderer/components/Sidebar.tsx');
+  assert.match(sidebar, /const handleSearch = .*?\{\s*if \(mode === 'browser'\) \{\s*setPanelHistoryOpen\(true\);\s*return;/);
+  assert.match(sidebar, /historyOpen=\{panelHistoryOpen\}/);
+  assert.match(read('src/renderer/App.tsx'), /if \(!isHomeSurfaceMode\) revealMiddleColumn\(\);\s*window\.dispatchEvent\(new CustomEvent\('cowork:shortcut:search'/);
 });

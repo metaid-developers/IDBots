@@ -169,7 +169,7 @@ test('Studio prompt submission switches the right pane to Bot Browser and preser
   assert.match(sidebarSrc, /onRevealBrowser=\{onRevealBrowser\}/);
 
   const submitStart = panelSrc.indexOf('const handleSubmit = async');
-  const submitEnd = panelSrc.indexOf('const handleSelectHistory = async');
+  const submitEnd = panelSrc.indexOf('const handleOpenUri =', submitStart);
   assert.ok(submitStart !== -1 && submitEnd > submitStart, 'BotBrowserCoworkPanel handleSubmit block exists');
   const submitBlock = panelSrc.slice(submitStart, submitEnd);
   assert.match(submitBlock, /const wasBrowserVisible = onRevealBrowser\?\.\(\) === true/);

@@ -225,7 +225,7 @@ test('the Co-Work face no longer introduces itself in either column', () => {
   assert.match(sidebarSource, /data-slot="cowork-new-session"/);
   assert.match(sidebarSource, /data-slot="cowork-toggle-history"/);
   assert.match(sidebarSource, /studioClearScreen/);
-  assert.match(sidebarSource, /studioHistoryChapters/);
+  assert.match(sidebarSource, /studioChatHistory/);
   assert.match(panelSource, /CoworkHistoryPanel/);
   assert.doesNotMatch(panelSource, /data-slot="cowork-panel-actions"/);
 

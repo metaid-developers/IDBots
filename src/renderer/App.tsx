@@ -1758,6 +1758,7 @@ const App: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || isImeComposing(event) || isShortcutInputActive()) return;
+      if (event.defaultPrevented || showWelcomeFlow) return;
 
       const { shortcuts } = configService.getConfig();
       const activeShortcuts = {
@@ -1773,6 +1774,7 @@ const App: React.FC = () => {
 
       if (matchesShortcut(event, activeShortcuts.search)) {
         event.preventDefault();
+        if (!isHomeSurfaceMode) revealMiddleColumn();
         window.dispatchEvent(new CustomEvent('cowork:shortcut:search'));
         return;
       }
@@ -1785,7 +1787,7 @@ const App: React.FC = () => {
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [handleShowSettings, handleBlankNewChat]);
+  }, [handleShowSettings, handleBlankNewChat, showWelcomeFlow, isHomeSurfaceMode, revealMiddleColumn]);
 
   useEffect(() => {
     return () => {
