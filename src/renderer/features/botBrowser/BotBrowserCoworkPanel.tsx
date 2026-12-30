@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
-import { ChevronDownIcon, FolderIcon } from '@heroicons/react/24/outline';
+import { StudioFolderIcon, studioChatActionClass } from '../../components/icons/StudioIcons';
+import { ChevronDownIcon } from '@heroicons/react/24/outline';
 import { BookOpenIcon } from '@heroicons/react/24/outline';
 import MarkdownContent from '../../components/MarkdownContent';
 import TokenSuiteSegmentCard from '../../components/chat/TokenSuiteSegmentCard';
@@ -1611,15 +1612,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             ref={folderButtonRef}
             type="button"
             onClick={() => setShowFolderMenu((value) => !value)}
-            className={`shrink-0 p-1.5 rounded-lg transition-colors ${
-              workspaceSelection
-                ? 'dark:text-claude-accent text-claude-accent'
-                : 'dark:text-claude-darkTextSecondary text-claude-textSecondary dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:hover:text-claude-darkText hover:text-claude-text'
-            }`}
-            title={workspaceTooltip}
-            aria-label={workspaceLabel || i18nService.t('coworkSelectFolderFirst')}
+            className={studioChatActionClass(showFolderMenu)}
+            aria-expanded={showFolderMenu}
+            title={[i18nService.t('studioWorkspace'), workspaceTooltip].filter(Boolean).join(' · ')}
+            aria-label={[i18nService.t('studioWorkspace'), workspaceLabel].filter(Boolean).join(' · ')}
           >
-            <FolderIcon className="h-4 w-4" />
+            <StudioFolderIcon />
           </button>
           <FolderSelectorPopover
             isOpen={showFolderMenu}

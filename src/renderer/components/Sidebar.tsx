@@ -18,8 +18,8 @@ import { selectTask as selectLongTermTask } from '../store/slices/longTermTaskSl
 import { clearCurrentSession, setNewTaskMetabotId, setNewTaskOrigin } from '../store/slices/coworkSlice';
 import type { OpenTeamCollabSummary } from '../types/openTeamCollab';
 import { buildUnifiedTaskList } from '../utils/unifiedTaskList';
-import { MagnifyingGlassIcon, ArchiveBoxIcon, XMarkIcon, ClockIcon } from '@heroicons/react/24/outline';
-import ComposeIcon from './icons/ComposeIcon';
+import { MagnifyingGlassIcon, ArchiveBoxIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { StudioHistoryIcon, StudioSweepIcon, studioChatActionClass } from './icons/StudioIcons';
 import Tooltip from './ui/Tooltip';
 import FilterLinesIcon from './icons/FilterLinesIcon';
 import BackgroundTasksBadge from './cowork/BackgroundTasksBadge';
@@ -859,26 +859,26 @@ const Sidebar: React.FC<SidebarProps> = ({
               void sessionTabBinding.prepareDraftTab();
             }
           }}
-          className="non-draggable inline-flex h-7 w-7 items-center justify-center rounded-lg dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover hover:dark:text-claude-darkText hover:text-claude-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40"
+          className={`cursor-pointer ${
+            studioChatActionClass()
+          }`}
           aria-label={i18nService.t('studioClearScreen')}
           title={i18nService.t('studioClearScreen')}
         >
-          <ComposeIcon className="h-4 w-4" />
+          <StudioSweepIcon />
         </button>
         <button
           type="button"
           data-slot="cowork-toggle-history"
           aria-expanded={panelHistoryOpen}
           onClick={() => setPanelHistoryOpen((value) => !value)}
-          className={`non-draggable inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40 ${
-            panelHistoryOpen
-              ? 'dark:bg-claude-darkSurfaceHover bg-claude-surfaceHover dark:text-claude-darkText text-claude-text'
-              : 'dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover hover:dark:text-claude-darkText hover:text-claude-text'
+          className={`cursor-pointer ${
+            studioChatActionClass(panelHistoryOpen)
           }`}
           aria-label={i18nService.t('studioHistoryChapters')}
           title={i18nService.t('studioHistoryChapters')}
         >
-          <ClockIcon className="h-4 w-4" />
+          <StudioHistoryIcon />
         </button>
         <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />
         <SleepGuardBadge />
