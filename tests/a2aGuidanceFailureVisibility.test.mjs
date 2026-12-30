@@ -69,27 +69,24 @@ test('guided-restart failure and success are logged to cowork.log', () => {
 });
 
 test('quota-dead DSH turns name the provider and model in the transcript error', () => {
-  // Anchor on the settlement REGION, not a fixed character window: the error
-  // call now sits after the other terminal-notice definitions, several
-  // kilobytes past the quota notice (the old +1600 window stopped short of it
-  // and reported a phantom mismatch). Slice from the quota notice to the
-  // composed message it feeds.
-  const settlement = runnerSource.indexOf('const quotaNotice =');
-  assert.ok(settlement !== -1, 'the quota notice must exist in the DSH turn error settlement');
-  const errorCall = runnerSource.indexOf('DSH turn failed:', settlement);
-  assert.ok(errorCall > settlement, 'the quota notice must feed the DSH turn error settlement');
-  const slice = runnerSource.slice(settlement, errorCall + 240);
-  assert.match(slice, /isQuotaDshTurnError\(outcome\)/);
-  assert.match(slice, /lastAttemptRoute\.provider/);
-  assert.match(slice, /lastAttemptRoute\.model/);
-  // The settlement message was refactored from one ${failureDetail} slot into
-  // a composed notice chain (ladder semantics + quota + the other terminal
-  // notices). The CONTRACT is unchanged — the quota notice is interpolated
-  // into the DSH-turn error the transcript shows — so pin the composition,
-  // not the retired literal (stale-literal red found in the 2026-11-08 batch).
+  // Scope the attribution check to the quota notice itself. Other notices
+  // can also name a model and can be inserted anywhere in the final chain.
+  const notice = /const quotaNotice =([\s\S]*?)\n\s*: '';/.exec(runnerSource);
+  assert.ok(notice, 'a single-route error must have a quota notice');
+  assert.match(notice[1], /isQuotaDshTurnError\(outcome\)/);
+  assert.match(notice[1], /lastAttemptRoute\.provider/);
+  assert.match(notice[1], /lastAttemptRoute\.model/);
+
+  // Check the actual single-route fallback and the sink, allowing the
+  // gateway timeout notice to sit between the ladder and quota details.
+  const chain = /const legacyFailureMessage = `DSH turn failed: ([^`]+)`;/.exec(runnerSource);
+  assert.ok(chain, 'the transcript needs a single-route error');
+  assert.match(chain[1], /^\$\{ladderSemantics\}/);
+  assert.match(chain[1], /\$\{gatewayRequestTimeoutNotice\}/);
+  assert.match(chain[1], /\$\{quotaNotice\}/);
   assert.match(
-    slice,
-    /`DSH turn failed: \$\{ladderSemantics\}\$\{quotaNotice\}/,
+    runnerSource.slice(chain.index),
+    /const settledErrorMessage = routeChainNotice\s*\?[^;]+:\s*legacyFailureMessage;\s*this\.handleError\(\s*sessionId,\s*settledErrorMessage,/,
   );
 });
 
