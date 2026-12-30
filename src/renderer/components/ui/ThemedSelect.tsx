@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { selectKey, selectPlacement } from './themedSelectBehavior';
 import { ChevronDownIcon, CheckIcon } from '@heroicons/react/24/outline';
 
 interface ThemedSelectProps {
@@ -20,39 +21,67 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
   label,
   compact = false,
 }) => {
-  const [isOpen, setIsOpen] = useState(false);
-  // OWNER 02:35: popover was absolute inside scroll containers — clipped for
-  // lower rows and stylistically off. Fixed to the viewport with coords from
-  // the trigger rect, in the unified dropdown grammar (rounded-xl card,
-  // compact options, accent check mark).
-  const [popPos, setPopPos] = useState<{ top: number; left: number; width: number } | null>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
-  // Find the selected option label
+  const [position, setPosition] = useState<ReturnType<typeof selectPlacement> | null>(null);
+  const [cursor, setCursor] = useState(0);
+  const list = useRef<HTMLUListElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const listId = React.useId();
+  const active = Math.min(cursor, options.length - 1);
   const selectedOption = options.find(option => option.value === value);
 
-  // Handle click outside to close dropdown
+  const open = () => {
+    const rect = trigger.current?.getBoundingClientRect();
+    if (!rect || !options.length) return;
+    setCursor(Math.max(0, options.findIndex(option => option.value === value)));
+    setPosition(selectPlacement(rect, window.innerWidth, window.innerHeight, options.length));
+  };
+
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
+    if (!position) return;
+    const close = () => setPosition(null);
+    const onScroll = (event: Event) => {
+      if (event.target !== list.current) close();
     };
-
-    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('blur', close);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('blur', close);
     };
-  }, []);
+  }, [position]);
 
-  // Handle option selection
-  const handleOptionClick = (optionValue: string) => {
-    onChange(optionValue);
-    setIsOpen(false);
+  useEffect(() => {
+    const node = list.current?.children[active];
+    if (position && node) node.scrollIntoView({ block: 'nearest' });
+  }, [position, active]);
+
+  const choose = (next: string) => {
+    setPosition(null);
+    onChange(next);
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (!position) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        open();
+      }
+      return;
+    }
+    const action = selectKey(event.key, active, options.length);
+    if (action === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action === 'close') setPosition(null);
+    else if (action === 'commit') choose(options[active].value);
+    else setCursor(action);
   };
 
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div className="relative">
       <div className="flex items-center space-x-3">
         {label && (
           <label htmlFor={id} className="text-sm font-medium dark:text-claude-darkText text-claude-text whitespace-nowrap">
@@ -63,38 +92,43 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
           <button
             id={id}
             type="button"
-            onClick={() => {
-              const rect = dropdownRef.current?.getBoundingClientRect();
-              if (rect) setPopPos({ top: rect.bottom + 4, left: rect.left, width: rect.width });
-              setIsOpen(!isOpen);
-            }}
+            ref={trigger}
+            role="combobox"
+            onClick={() => position ? setPosition(null) : open()}
+            onKeyDown={onKeyDown}
+            onBlur={() => setPosition(null)}
+            aria-controls={position ? listId : undefined}
+            aria-activedescendant={position && active >= 0 ? listId + '-' + active : undefined}
             className={`flex items-center justify-between w-full gap-1.5 rounded-[var(--shape-radius-sm)] border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface dark:text-claude-darkText text-claude-text transition-colors hover:border-claude-accent/60 ${compact ? 'px-2 py-1.5 text-xs' : 'px-3 py-2 text-sm'} ${className}`}
             aria-haspopup="listbox"
-            aria-expanded={isOpen}
+            aria-expanded={!!position}
           >
             <span>{selectedOption?.label || value}</span>
             <ChevronDownIcon className="w-4 h-4 ml-2" />
           </button>
 
-          {isOpen && popPos && (
+          {position && (
             <div
               className="fixed z-40 rounded-xl border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface shadow-2xl p-1 popover-enter"
-              style={{ top: popPos.top, left: popPos.left, width: Math.max(popPos.width, 140) }}
+              style={{ top: position.top, bottom: position.bottom, left: position.left, width: position.width }}
+              onMouseDown={event => event.preventDefault()}
             >
-              <ul className="overflow-auto text-xs max-h-60 focus:outline-none" role="listbox" aria-labelledby={id}>
-                {options.map((option) => {
+              <ul ref={list} id={listId} role="listbox" aria-labelledby={id}
+                className="overflow-auto overscroll-contain text-xs" style={{ maxHeight: position.maxHeight }}>
+                {options.map((option, index) => {
                   const selected = option.value === value;
                   return (
                     <li
+                      id={listId + '-' + index}
                       key={option.value}
-                      className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-[var(--shape-radius-sm)] px-2 py-1.5 transition-colors ${
+                      className={`flex cursor-pointer select-none items-center justify-between gap-2 ${index === active ? 'outline outline-1 -outline-offset-1 outline-claude-accent/70' : ''} rounded-[var(--shape-radius-sm)] px-2 py-1.5 transition-colors ${
                         selected
                           ? 'bg-claude-accent/10 dark:text-claude-darkText text-claude-text'
                           : 'dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover'
                       }`}
                       role="option"
                       aria-selected={selected}
-                      onClick={() => handleOptionClick(option.value)}
+                      onClick={() => choose(option.value)}
                     >
                       <span className={`truncate ${selected ? 'font-medium' : ''}`}>{option.label}</span>
                       {selected && <CheckIcon className="h-3.5 w-3.5 text-claude-accent flex-shrink-0" />}
@@ -110,4 +144,4 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
   );
 };
 
-export default ThemedSelect; 
+export default ThemedSelect;
