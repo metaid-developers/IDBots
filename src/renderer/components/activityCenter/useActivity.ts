@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 import type { RootState } from '../../store';
+import type { CoworkPermissionRequest } from '../../types/cowork';
+import { describeOrderbookApproval, isOrderbookApproval } from '../cowork/orderbookApproval';
+import type { ActivityRow } from './model';
 import type { ActivitySnapshot, CenterMode } from '../../types/activityCenter';
 import { workerTarget, type ProcessTarget } from './processLedger';
 
@@ -11,7 +14,39 @@ type TaskSource = {
   request: number;
 };
 
+/** No historical notifications, transcript text, wallet addresses or approval payloads. */
+export function liveTradeReviews(pending: readonly CoworkPermissionRequest[], now = Date.now()) {
+  const links = new Map<string, NonNullable<ActivityRow['approval']>>();
+  for (const permission of pending) {
+    const { requestId, expiresAt } = permission;
+    if (!requestId || !isOrderbookApproval(permission) || permission.timeoutDefault !== 'deny'
+      || !Number.isFinite(expiresAt) || expiresAt <= now || links.has(requestId)) continue;
+    const { heading, pair } = describeOrderbookApproval(permission);
+    links.set(requestId, { requestId, expiresAt, title:[heading,pair].filter(Boolean).join(' · ') });
+  }
+  return [...links.values()].sort((a,b) => a.expiresAt - b.expiresAt);
+}
+
+function useTradeReviews(enabled: boolean) {
+  const pending = useSelector((s: RootState) => s.cowork.pendingPermissions);
+  const [revision, expire] = useReducer((n: number) => n + 1, 0);
+  const reviews = useMemo(() => enabled ? liveTradeReviews(pending) : [], [enabled, pending, revision]);
+  const deadline = reviews[0]?.expiresAt;
+  useEffect(() => {
+    if (deadline == null) return;
+    // Drop the badge on deadline even if the renderer missed a resolution event.
+    const timer = setTimeout(expire, Math.min(60_000, Math.max(0, deadline - Date.now())));
+    window.addEventListener('focus', expire);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', expire);
+    };
+  }, [deadline, revision]);
+  return reviews;
+}
+
 export function useActivity(enabled: boolean) {
+  const tradeReviews = useTradeReviews(enabled);
   // Permission cards need the task label even if no center has been opened
   // yet. Use the existing snapshot only while such a card is outstanding.
   const processPrompt = useSelector((state: RootState) =>
@@ -156,5 +191,5 @@ export function useActivity(enabled: boolean) {
     if (!mode) setTaskTarget('');
   }, [mode]);
   return { openWorkerProcess, processTarget, openProcess, taskTarget, setTaskTarget, openTaskTarget, source, setSource, openSource,
-    mode, setMode, toggle, snapshot, count, processingCount, reminderCount, error, refresh };
+    mode, setMode, toggle, snapshot, tradeReviews, count:count + tradeReviews.length, processingCount, reminderCount, error, refresh };
 }

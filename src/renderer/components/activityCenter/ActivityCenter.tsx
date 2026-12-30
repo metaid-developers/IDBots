@@ -5,6 +5,7 @@ import type { RootState } from '../../store';
 import { openTaskReview, selectTask } from '../../store/slices/longTermTaskSlice';
 import { AdjustmentsHorizontalIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, ChevronLeftIcon, ArrowPathIcon, ChevronRightIcon, DocumentTextIcon, MagnifyingGlassIcon, XMarkIcon, ChatBubbleLeftEllipsisIcon, ArrowUpRightIcon } from '@heroicons/react/24/outline';
 import { processRows, processStatus } from './processList';
+import { openOrderbookApproval } from '../cowork/orderbookApproval';
 import { tradeTarget } from './processLedger';
 import { ProcessRowContent, ProcessRun } from './ProcessInspector';
 import NotificationFeed from './NotificationFeed';
@@ -125,7 +126,7 @@ type Props = {
   onPreview: (uri: string, name: string, text: string) => void;
 };
 export function ActivityCenter({ activity, onQuote, onPreview, onNewTask }: Props) {
-  const { mode, setMode, snapshot, error, refresh } = activity;
+  const { mode, setMode, snapshot, error, refresh, tradeReviews } = activity;
   const zh = i18nService.getLanguage() === 'zh';
   const t = (en: string, cn: string) => zh ? cn : en;
   const label = (id: string) => translations[id]?.[zh?1:0] || id;
@@ -197,7 +198,7 @@ export function ActivityCenter({ activity, onQuote, onPreview, onNewTask }: Prop
     if (!mode || mode === 'process') return [];
     const hidden = new Set(archived);
     const q = filter.trim().toLowerCase();
-    return buildRows(snapshot ?? {processes:[],digests:[]}, mode).filter(r => {
+    return buildRows(snapshot ?? {processes:[],digests:[]}, mode, tradeReviews).filter(r => {
       const pinned = r.approval || r.decision || r.section === 'blocked';
       if (mode === 'notification' && (pinned ? archiveView : hidden.has(r.key) !== archiveView)) return false;
       const p = r.process;
@@ -212,7 +213,7 @@ export function ActivityCenter({ activity, onQuote, onPreview, onNewTask }: Prop
         ...p?.family?.map(f => f.title) ?? [], ...p?.workers?.map(w => w.name + ' ' + w.title) ?? []]
         .some(value => value?.toLowerCase().includes(q));
     });
-  }, [snapshot, mode, filter, archived, archiveView, index]);
+  }, [snapshot, mode, tradeReviews, filter, archived, archiveView, index]);
   const groups = useMemo(() => groupTasks(matches),[matches]);
   const scoped = mode === 'task' && !filter.trim() ? groups[scope] : matches;
   const revealScope = (item:ActivityProcess) => setScope(taskScope(item));
@@ -448,7 +449,7 @@ export function ActivityCenter({ activity, onQuote, onPreview, onNewTask }: Prop
     setMissingTarget(target === 'task' && !item ? key : '');
     setSelection(prev => ({ ...prev, [target]:key }));
     if (target === 'task') revealKey.current = key;
-    setLimit(snapshot && target === 'notification' ? Math.max(60, buildRows(snapshot,target).findIndex(item => item.key === key) + 1) : 60);
+    setLimit(snapshot && target === 'notification' ? Math.max(60, buildRows(snapshot,target,tradeReviews).findIndex(item => item.key === key) + 1) : 60);
     setMode(target);
     setSection('');
     setFilter('');
@@ -651,6 +652,7 @@ export function ActivityCenter({ activity, onQuote, onPreview, onNewTask }: Prop
       onArchiveView={() => {setSection('');setArchiveView(!archiveView);setLimit(60);}}
       onArchive={archive} onMore={() => setLimit(n => n+60)}
       onOpen={(selected,path) => void open(path,selected)}
+      onReviewTrade={openOrderbookApproval}
       onProcess={(id, key, trade) => {
         setReturnPoint({ key, filter, section, limit, archiveView,
           top: dialog.current?.querySelector('.nf-scroll')?.scrollTop ?? 0 });
