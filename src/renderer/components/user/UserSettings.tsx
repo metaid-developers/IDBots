@@ -4,7 +4,7 @@
  * switch account / logout.
  * Single-user model: at most one identity per device. "Switch Account" removes
  * the current local identity (chain data is unaffected) and lands directly on
- * the mnemonic import view; "Log Out" removes it and lands on the empty view.
+ * the import view; "Log Out" removes it and lands on the empty view.
  */
 
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
@@ -20,12 +20,14 @@ import {
   CreditCardIcon,
   ChevronRightIcon,
   PencilIcon,
+  QrCodeIcon,
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
 import { coworkService } from '../../services/cowork';
 import { refreshUserProfileIdentity } from '../../features/userProfile/userProfileStore';
 import { readTwinDailyMessage, resolveSessionFallbackMessage } from '../../features/userProfile/twinDailyMessageService';
 import MnemonicWordGrid from './MnemonicWordGrid';
+import MetaletSignPrompt from './MetaletSignPrompt';
 import UserBackupMnemonicModal from './UserBackupMnemonicModal';
 import ChainBackupRestorePrompt from './ChainBackupRestorePrompt';
 import ChainBackupMnemonicReminderModal from './ChainBackupMnemonicReminderModal';
@@ -45,6 +47,7 @@ const AVATAR_MAX_SIZE_BYTES = 200 * 1024; // 200KB
 /** Subset of the main-process PublicUserIdentity fields this panel needs. */
 interface UserIdentity {
   id: number;
+  signer_mode?: 'watch-only' | 'local-mnemonic';
   name: string;
   avatar: string | null;
   avatar_fallback?: string | null;
@@ -160,6 +163,7 @@ const AvatarPicker: React.FC<AvatarPickerProps> = ({ value, disabled, onChange, 
 const UserSettings: React.FC = () => {
   const [view, setView] = useState<ViewState>('loading');
   const [identity, setIdentity] = useState<UserIdentity | null>(null);
+  const watchOnly = identity?.signer_mode === 'watch-only';
   const [loadError, setLoadError] = useState('');
   const [, setLanguage] = useState(i18nService.getLanguage());
 
@@ -174,6 +178,7 @@ const UserSettings: React.FC = () => {
   const [createSubsidyError, setCreateSubsidyError] = useState('');
 
   // Import flow
+  const [metaletOpen, setMetaletOpen] = useState(false);
   const [importWordCount, setImportWordCount] = useState<12 | 24>(12);
   const [importWords, setImportWords] = useState<string[]>(Array.from({ length: 12 }, () => ''));
   const [importPath, setImportPath] = useState(DEFAULT_DERIVATION_PATH);
@@ -387,6 +392,19 @@ const UserSettings: React.FC = () => {
     setCreateAvatar('');
     setCreateError('');
     setView('profile');
+    void refreshUserProfileIdentity();
+  };
+
+  const finishImport = (next: UserIdentity) => {
+    setImportWordCount(12);
+    setImportWords(Array.from({ length: 12 }, () => ''));
+    setImportPath(DEFAULT_DERIVATION_PATH);
+    setImportError('');
+    setLoadError('');
+    setIdentity(next);
+    setMetaletOpen(false);
+    setView('profile');
+    void refreshUserProfileIdentity();
   };
 
   const handleImport = async () => {
@@ -403,7 +421,6 @@ const UserSettings: React.FC = () => {
         setImportError(resolveErrorMessage(result.error));
         return;
       }
-      setIdentity(result.identity);
       if (result.chainBackup?.success && result.chainBackup.hasBackup) {
         setChainRestorePrompt({
           botCount: result.chainBackup.botCount,
@@ -412,16 +429,21 @@ const UserSettings: React.FC = () => {
       } else if (result.chainBackup && !result.chainBackup.success) {
         console.warn('[ChainBackup] post-import availability probe failed:', result.chainBackup.error);
       }
-      setImportWordCount(12);
-      setImportWords(Array.from({ length: 12 }, () => ''));
-      setImportPath(DEFAULT_DERIVATION_PATH);
-      setView('profile');
+      finishImport(result.identity);
       showToast(i18nService.t('userSettingsImportSuccess'));
     } catch (error: any) {
       setImportError(resolveErrorMessage(error?.message));
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleMetaletSignIn = async (raw: string) => {
+    const result = await window.electron.userIdentity.importWatchOnly(raw);
+    if (!result.success || !result.identity) {
+      throw new Error(resolveErrorMessage(result.error));
+    }
+    finishImport(result.identity);
   };
 
   const handleSaveName = async () => {
@@ -531,6 +553,8 @@ const UserSettings: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!identity?.id || watchOnly) return;
+    let cancelled = false;
     const formatProgress = (p: {
       phase: string;
       botName?: string;
@@ -598,7 +622,7 @@ const UserSettings: React.FC = () => {
     });
     const unsubRestore = window.electron.chainBackup.onRestoreProgress((p) => setChainBackupProgressText(formatProgress(p)));
     void window.electron.chainBackup.getState().then((res) => {
-      if (res?.success && res.states.length > 0) {
+      if (!cancelled && res?.success && res.states.length > 0) {
         const latest = res.states.reduce((acc, s) => Math.max(acc, s.last_backup_at ?? 0), 0);
         if (latest > 0) setChainBackupLastRun(latest);
       }
@@ -608,7 +632,7 @@ const UserSettings: React.FC = () => {
     // running state with live progress, and a result that landed while the
     // page was closed shows inline instead of pretending nothing happened.
     void window.electron.chainBackup.status().then((res) => {
-      if (!res?.success || !res.status) return;
+      if (cancelled || !res?.success || !res.status) return;
       if (res.status.running) {
         chainBackupObservedRef.current = true;
         setChainBackupRunning(true);
@@ -619,10 +643,12 @@ const UserSettings: React.FC = () => {
       }
     }).catch(() => undefined);
     return () => {
+      cancelled = true;
+      chainBackupObservedRef.current = false;
       unsubBackup();
       unsubRestore();
     };
-  }, []);
+  }, [identity?.id, watchOnly]);
 
   const handleChainBackup = async () => {
     if (chainBackupRunning || chainBackupRestoring) return;
@@ -717,6 +743,7 @@ const UserSettings: React.FC = () => {
         return;
       }
       setIdentity(null);
+      void refreshUserProfileIdentity();
       setLogoutModalOpen(false);
       setRevealedMnemonic('');
       setView(mode === 'switch' ? 'import' : 'empty');
@@ -767,6 +794,17 @@ const UserSettings: React.FC = () => {
         {i18nService.t('userSettingsEmptyDesc')}
       </p>
       <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-md">
+        <button
+          type="button"
+          onClick={() => setMetaletOpen(true)}
+          className="sm:col-span-2 flex items-center justify-center gap-3 rounded-[var(--shape-radius-md)] border border-claude-accent/40 bg-claude-accent/5 px-4 py-3 text-left transition-colors hover:bg-claude-accent/10"
+        >
+          <QrCodeIcon className="h-7 w-7 shrink-0 text-claude-accent" />
+          <span>
+            <span className="block text-sm font-medium dark:text-claude-darkText text-claude-text">{i18nService.t('metaletSignIn')}</span>
+            <span className={hintClass}>{i18nService.t('metaletSignInDesc')}</span>
+          </span>
+        </button>
         <button
           type="button"
           onClick={() => setView('import')}
@@ -924,6 +962,15 @@ const UserSettings: React.FC = () => {
   const renderImport = () => (
     <div className="space-y-4">
       {renderSubViewHeader('userSettingsImportTitle', () => setView('empty'))}
+      <button
+        type="button"
+        disabled={importing}
+        onClick={() => setMetaletOpen(true)}
+        className="inline-flex items-center gap-2 text-sm font-medium text-claude-text dark:text-claude-darkText hover:underline disabled:opacity-50"
+      >
+        <QrCodeIcon className="h-5 w-5 text-claude-accent" />
+        {i18nService.t('metaletSignIn')}
+      </button>
 
       <div className="space-y-1.5">
         <label className={labelClass}>
@@ -1075,18 +1122,33 @@ const UserSettings: React.FC = () => {
 
   const renderProfile = () => {
     if (!identity) return null;
-    const nameMissing = !identity.name.trim();
+    const nameMissing = !watchOnly && !identity.name.trim();
     const nameInitial = identity.name.trim().charAt(0).toUpperCase() || '?';
     const chatPubkeyPinned = Boolean(identity.chat_public_key_pin_id);
     // Legacy identities have no recorded subsidy state; when nothing is pinned
     // yet, treat them as needing a subsidy claim so the user gets a retry path.
-    const subsidyFailed = identity.subsidy_state === 'failed'
-      || (!identity.subsidy_state && !chatPubkeyPinned);
-    const syncIncomplete =
+    const subsidyFailed = !watchOnly && (identity.subsidy_state === 'failed'
+      || (!identity.subsidy_state && !chatPubkeyPinned));
+    const syncIncomplete = !watchOnly && (
       identity.sync_state === 'failed' ||
       identity.sync_state === 'partial' ||
       identity.sync_state === 'pending' ||
-      (!identity.sync_state && !chatPubkeyPinned);
+      (!identity.sync_state && !chatPubkeyPinned));
+    const profileAvatar = (
+      <NftAvatarFrame
+        avatar={identity.avatar}
+        fallbackSource={identity.avatar_fallback}
+        frameClassName="w-16 h-16 rounded-[8px]"
+        imgClassName="border dark:border-claude-darkBorder border-claude-border"
+        fallback={(
+          <div className="flex w-16 h-16 items-center justify-center rounded-[8px] dark:bg-claude-darkSurface bg-claude-surface border dark:border-claude-darkBorder border-claude-border">
+            <span className="text-xl font-semibold dark:text-claude-darkTextSecondary text-claude-textSecondary">
+              {nameInitial}
+            </span>
+          </div>
+        )}
+      />
+    );
     return (
       <div className="space-y-4">
         {/* Name missing warning */}
@@ -1103,7 +1165,7 @@ const UserSettings: React.FC = () => {
             the daily message renders inside the identity column, directly under the name. */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-4">
-            <button
+            {watchOnly ? profileAvatar : <button
               type="button"
               data-slot="user-avatar-set"
               onClick={() => {
@@ -1115,28 +1177,21 @@ const UserSettings: React.FC = () => {
               aria-label={i18nService.t('metabotAvatarSet')}
               className="group relative block flex-shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <NftAvatarFrame
-                avatar={identity.avatar}
-                fallbackSource={identity.avatar_fallback}
-                frameClassName="w-16 h-16 rounded-[8px]"
-                imgClassName="border dark:border-claude-darkBorder border-claude-border"
-                fallback={(
-                  <div className="flex w-16 h-16 items-center justify-center rounded-[8px] dark:bg-claude-darkSurface bg-claude-surface border dark:border-claude-darkBorder border-claude-border">
-                    <span className="text-xl font-semibold dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                      {nameInitial}
-                    </span>
-                  </div>
-                )}
-              />
+              {profileAvatar}
               <span
                 aria-hidden="true"
                 className="pointer-events-none absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border border-claude-border bg-claude-surface opacity-0 transition-opacity group-hover:opacity-100 dark:border-claude-darkBorder dark:bg-claude-darkSurface"
               >
                 <PencilIcon className="h-3 w-3 text-claude-textSecondary dark:text-claude-darkTextSecondary" />
               </span>
-            </button>
+            </button>}
             <div className="flex-1 min-w-0 space-y-1.5">
-              <div className="flex items-center gap-2">
+              {watchOnly ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {identity.name && <span className="truncate text-[15px] font-semibold dark:text-claude-darkText text-claude-text">{identity.name}</span>}
+                  <span className="rounded-full bg-claude-accent/15 px-2 py-1 text-xs font-medium text-claude-text dark:text-claude-darkText">{i18nService.t('userSettingsWatchOnly')}</span>
+                </div>
+              ) : <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={nameDraft}
@@ -1159,14 +1214,14 @@ const UserSettings: React.FC = () => {
                     {nameSaving ? i18nService.t('saving') : i18nService.t('save')}
                   </button>
                 )}
-              </div>
+              </div>}
               {/* Daily message: inside the identity column, directly under the name — wraps up to two lines, never truncated to an ellipsis. */}
               {dailyMessage && (
                 <p className="break-words text-[13px] font-medium leading-relaxed line-clamp-2 text-claude-text dark:text-claude-darkText">
                   {dailyMessage}
                 </p>
               )}
-              {nameError && (
+              {!watchOnly && nameError && (
                 <div className="text-xs text-red-500 bg-red-500/10 px-3 py-2 rounded-lg">
                   {nameError}
                 </div>
@@ -1174,13 +1229,13 @@ const UserSettings: React.FC = () => {
             </div>
           </div>
           <div className="flex flex-shrink-0 items-center gap-2">
-            <button
+            {!watchOnly && <button
               type="button"
               onClick={() => setBackupModalOpen(true)}
               className="inline-flex h-7 items-center justify-center whitespace-nowrap rounded-[var(--shape-radius-sm)] border px-2.5 text-xs font-medium transition-colors dark:border-claude-darkBorder border-claude-border dark:text-claude-darkText text-claude-text dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover"
             >
               {i18nService.t('userSettingsBackupMnemonic')}
-            </button>
+            </button>}
             <button
               type="button"
               onClick={() => openLogoutModal('switch')}
@@ -1198,7 +1253,9 @@ const UserSettings: React.FC = () => {
           </div>
         </div>
 
-        {avatarEditing && (
+        {watchOnly && <p className={hintClass}>{i18nService.t('userSettingsWatchOnlyHint')}</p>}
+
+        {!watchOnly && avatarEditing && (
           <AvatarPickerModal
             ownerAddress={identity.mvc_address}
             ownerGlobalMetaId={identity.globalmetaid}
@@ -1211,13 +1268,13 @@ const UserSettings: React.FC = () => {
             onClose={() => setAvatarEditing(false)}
           />
         )}
-        {avatarSaving && (
+        {!watchOnly && avatarSaving && (
           <div className="flex items-center gap-2 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
             <ArrowPathIcon className="h-3.5 w-3.5 animate-spin shrink-0" />
             {i18nService.t('userSettingsAvatarSaving')}
           </div>
         )}
-        {avatarError && !avatarEditing && (
+        {!watchOnly && avatarError && !avatarEditing && (
           <div className="text-xs text-red-500 bg-red-500/10 px-3 py-2 rounded-lg">
             {avatarError}
           </div>
@@ -1246,7 +1303,7 @@ const UserSettings: React.FC = () => {
         {/* Chain backup & restore: encrypted soul data to /protocols/metabot-backup.
             Also refreshes the public /info/bots discovery manifest, replacing the
             old standalone "sync bots to mobile" card. */}
-        <div className="flex items-center justify-between gap-3 rounded-xl border dark:border-claude-darkBorder border-claude-border px-4 py-3">
+        {!watchOnly && <div className="flex items-center justify-between gap-3 rounded-xl border dark:border-claude-darkBorder border-claude-border px-4 py-3">
           <div className="min-w-0">
             <p className="text-sm font-medium dark:text-claude-darkText text-claude-text">
               {i18nService.t('userSettingsChainBackupTitle')}
@@ -1343,11 +1400,11 @@ const UserSettings: React.FC = () => {
               {chainBackupRestoring ? i18nService.t('userSettingsChainBackupRestoreRunning') : i18nService.t('userSettingsChainBackupRestoreButton')}
             </button>
           </div>
-        </div>
+        </div>}
 
         {/* S3 收款设置入口：不再直接摊开表单（design doc 02；owner 2026-11-04 要求收敛），
             点击弹出 Modal 面板配置收款信息，表单加密逻辑不变 */}
-        <button
+        {!watchOnly && <button
           type="button"
           data-payment-settings-entry="true"
           onClick={() => dispatchPaymentSettings({ type: 'open' })}
@@ -1365,7 +1422,7 @@ const UserSettings: React.FC = () => {
             </span>
           </span>
           <ChevronRightIcon className="flex-shrink-0 h-4 w-4 dark:text-claude-darkTextSecondary text-claude-textSecondary" />
-        </button>
+        </button>}
 
         {/* Logout confirmation modal */}
         {logoutModalOpen && (
@@ -1387,12 +1444,13 @@ const UserSettings: React.FC = () => {
                       {i18nService.t(logoutMode === 'switch' ? 'userSettingsSwitchConfirmTitle' : 'userSettingsLogoutConfirmTitle')}
                     </h2>
                     <p className="mt-2 text-sm dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                      {i18nService.t(logoutMode === 'switch' ? 'userSettingsSwitchConfirmWarning' : 'userSettingsLogoutConfirmWarning')}
+                      {i18nService.t(watchOnly ? 'userSettingsWatchOnlyRemove' :
+                        logoutMode === 'switch' ? 'userSettingsSwitchConfirmWarning' : 'userSettingsLogoutConfirmWarning')}
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-5">
+                {!watchOnly && <div className="mt-5">
                   <button
                     type="button"
                     onClick={() => { void handleRevealMnemonic(); }}
@@ -1415,7 +1473,7 @@ const UserSettings: React.FC = () => {
                       <MnemonicWordGrid words={revealedWords} />
                     </div>
                   )}
-                </div>
+                </div>}
 
                 {logoutError && (
                   <div className="mt-4 text-xs text-red-500 bg-red-500/10 px-3 py-2 rounded-lg">
@@ -1448,7 +1506,7 @@ const UserSettings: React.FC = () => {
 
         {/* S3 收款设置 Modal —— 点遮罩 / 右上角 ✕ / 取消均可关闭；
             保存成功后 2 秒提示并停留在 Modal 内（可继续编辑或手动关闭） */}
-        {paymentSettings.open && (
+        {!watchOnly && paymentSettings.open && (
           <PaymentReceivingSettingsModal
             state={paymentSettings}
             dispatch={dispatchPaymentSettings}
@@ -1456,7 +1514,7 @@ const UserSettings: React.FC = () => {
           />
         )}
 
-        {chainRestorePrompt && (
+        {!watchOnly && chainRestorePrompt && (
           <ChainBackupRestorePrompt
             botCount={chainRestorePrompt.botCount}
             backupBotCount={chainRestorePrompt.backupBotCount}
@@ -1470,7 +1528,7 @@ const UserSettings: React.FC = () => {
         )}
 
         {/* Post-backup mnemonic reminder */}
-        {mnemonicReminderOpen && (
+        {!watchOnly && mnemonicReminderOpen && (
           <ChainBackupMnemonicReminderModal
             onViewMnemonic={() => {
               setMnemonicReminderOpen(false);
@@ -1481,12 +1539,16 @@ const UserSettings: React.FC = () => {
         )}
 
         {/* Backup mnemonic modal */}
-        {backupModalOpen && (
+        {!watchOnly && backupModalOpen && (
           <UserBackupMnemonicModal onClose={() => setBackupModalOpen(false)} />
         )}
       </div>
     );
   };
+
+  if (metaletOpen) {
+    return <MetaletSignPrompt onSubmit={handleMetaletSignIn} onCancel={() => setMetaletOpen(false)} />;
+  }
 
   return (
     <div className="h-full">

@@ -96,7 +96,7 @@ const ZH: UserProfileCopy = {
   dailyMessageGreeting: '{name} 今天想跟你说：',
 
   accountSectionTitle: '账户',
-  accountSectionHint: '身份、助记词与链上资料都由本机持有；这里的每一条操作与设置里完全一致。',
+  accountSectionHint: '使用 Metalet 扫码登录，或在本机创建、导入和管理助记词身份。',
 
   meSectionTitle: 'ME 积分',
   meTotal: '本周可用',
@@ -133,7 +133,7 @@ const EN: UserProfileCopy = {
   dailyMessageGreeting: '{name}, a note for you today',
 
   accountSectionTitle: 'Account',
-  accountSectionHint: 'The identity, its mnemonic and the on-chain profile stay on this machine; every action here is the same one Settings offered.',
+  accountSectionHint: 'Sign in with Metalet or manage a local identity and its mnemonic.',
   meSectionTitle: 'ME credits',
   meTotal: 'Available this week',
   meFrozen: '{me} ME frozen',
