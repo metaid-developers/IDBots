@@ -705,6 +705,7 @@ import { CrossSessionDeliveryStore } from './crossSessionDeliveryStore';
 import { activityDecisionCount, unreadReminderCount, activityTranscript, dailyReportSessionIds, isDailyReportSession, readActivity } from './services/activityCenter';
 import { readScheduledReply } from './services/scheduleContext';
 import { decisionReplyState } from './services/studioDecisionReply';
+import * as studioDecisions from './studioDecisionQueueStore';
 import { annotateTaskBlockage } from './services/taskBlockage';
 import * as taskDecisionLinks from './services/taskDecisionLinks';
 import { LongTermTaskStore } from './longTermTaskStore';
@@ -13469,6 +13470,7 @@ const getLongTermTaskStore = () => {
                 taskId: detailForFocus.id,
                 subtaskId: change.subtaskId,
                 reason: change.reason,
+                proposalEventId: change.proposalEventId,
                 title: notificationTitle,
                 metabotId: detailForFocus.currentAssigneeMetabotId ?? null,
                 sessionId: detailForFocus.definitionSessionId,
@@ -21225,8 +21227,14 @@ if (!gotTheLock) {
       }
       const presence = getStudioChiefOfStaffService().getPresenceSnapshot();
       const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
-      const openDecisions = twin ? getStudioDecisionQueueStore().listOpen(twin.id) : [];
+      // A queue with scoped approval checks can hold a legacy item for correction.
+      // Keep it in the store while omitting it from the Studio presentation.
+      const presentable = 'isStudioDecisionPresentable' in studioDecisions
+        ? studioDecisions.isStudioDecisionPresentable : undefined;
+      const openDecisions = twin ? getStudioDecisionQueueStore().listOpen(twin.id)
+        .filter(item => typeof presentable !== 'function' || presentable(item)) : [];
       const activeSid = presence.activeStudioSessionId;
+      const presented = openDecisions.find(item => item.status === 'presenting' && item.presentedSessionId === activeSid);
       const studioTurnRunning = activeSid
         ? getCoworkRunner().isSessionActive(activeSid)
         : false;
@@ -21243,6 +21251,7 @@ if (!gotTheLock) {
         success: true,
         presence,
         showDecisionBadge,
+        decisionReplyState: presented ? decisionReplyState(getStore().getDatabase(), presented) : undefined,
         openDecisions,
       };
     } catch (error) {
@@ -25442,8 +25451,12 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       getScheduledTaskStore();
       const zh = getPersistedAppLanguage() === 'zh';
       const runner = coworkRunner;
+      // A pending chapter can already own the first message before its boundary is persisted.
+      const pendingChapterStart = runner && 'pendingStudioChapterStart' in runner
+        && typeof runner.pendingStudioChapterStart === 'function'
+        ? runner.pendingStudioChapterStart.bind(runner) : undefined;
       const data = readActivity(db, app.getPath('userData'), zh,
-        runner ? sid => runner.isSessionActive(sid) : undefined);
+        runner ? sid => runner.isSessionActive(sid) : undefined, pendingChapterStart);
       return { success: true, data };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };

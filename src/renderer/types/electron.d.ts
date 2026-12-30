@@ -2130,6 +2130,7 @@ interface IElectronAPI {
         queuedCount: number;
       };
       showDecisionBadge?: boolean;
+      decisionReplyState?: 'processing' | 'unresolved';
       openDecisions?: Array<{
         id: string;
         status: 'queued' | 'presenting' | 'resolved' | 'cancelled';
