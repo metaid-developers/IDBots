@@ -1,6 +1,6 @@
 import type { CoworkPermissionRequest, CoworkPermissionResult } from '../../types/cowork';
 import { ct } from '../commerce/commerceTradeI18n';
-import { parseQuestions, parseSafetyContext } from './CoworkPermissionPanel';
+import { explicitApprovalOption, parseQuestions, parseSafetyContext } from './CoworkPermissionPanel';
 
 export const REVIEW_ORDERBOOK_APPROVAL = 'cowork:reviewOrderbookApproval';
 
@@ -42,7 +42,8 @@ export function describeOrderbookApproval(permission: CoworkPermissionRequest) {
   const isBuy = input.side === 'buy';
   const knownSide = isBuy || input.side === 'sell';
   const side = isBuy ? ct('Buy', '买入') : ct('Sell', '卖出');
-  const question = parseQuestions(permission)[0];
+  const questions = parseQuestions(permission);
+  const [question] = questions;
   const rows: Array<{ label: string; text: string; primary: boolean }> = [];
   const row = (label: string, text: string, primary = false) => {
     if (text) rows.push({ label, text, primary });
@@ -115,9 +116,9 @@ export function describeOrderbookApproval(permission: CoworkPermissionRequest) {
     complete = Boolean(value('escrowCount') && value('reclaimSummary') && value('walletAddress'));
   }
   row(ct('Max debit incl. fees', '扣款上限（含费用）'), value('maxDebit'));
-  const allow = question?.options[0]?.label;
-  const valid = complete && Boolean(displayValue(question?.question)) && question.options.length === 2
-    && Boolean(displayValue(allow)) && Boolean(displayValue(question.options[1].label))
+  const allow = explicitApprovalOption(questions)?.label;
+  const valid = complete && Boolean(displayValue(question?.question)) && Boolean(allow)
+    && !permission.toolInput.autoAnswered && !permission.toolInput.skippedQuestions
     && permission.timeoutDefault === 'deny' && Number.isFinite(permission.expiresAt)
     && !Object.values(input).some((field) => typeof field === 'string' && field.includes('[truncated'));
   return {

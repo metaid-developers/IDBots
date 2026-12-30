@@ -5,7 +5,7 @@ import { i18nService } from '../../services/i18n';
 import { coworkSurface, type CoworkSurface } from '../../../shared/coworkSurface';
 import { coworkService } from '../../services/cowork';
 import type { CoworkPermissionRequest, CoworkPermissionResult, CoworkSessionSummary } from '../../types/cowork';
-import { parseQuestions, parseSafetyContext, summarizeToolInput } from './CoworkPermissionPanel';
+import { explicitApprovalOption, parseQuestions, parseSafetyContext, summarizeToolInput } from './CoworkPermissionPanel';
 import CoworkQuestionDialog from './CoworkQuestionDialog';
 import { PermissionCountdownLabel, usePermissionCountdown } from './permissionCountdown';
 import { a2aApprovalOf, packPermissionColumns } from './permissionPromptLayout';
@@ -55,12 +55,9 @@ export const buildAllowResult = (permission: CoworkPermissionRequest): CoworkPer
   }
   if (isOrderbookApproval(permission) || isManualQuestion(permission)) return null;
   const questions = parseQuestions(permission);
-  if (questions.length !== 1 || questions[0].multiSelect) return null;
+  const allow = explicitApprovalOption(questions);
+  if (!allow) return null;
   const [question] = questions;
-  // The host emits fixed bilingual choices. Damaged gates stay deny-only.
-  const allow = question.options.find(({ label }) => label === '允许本次操作' || label === 'Allow this operation');
-  const deny = question.options.find(({ label }) => label === '拒绝本次操作' || label === 'Deny this operation');
-  if (!allow || !deny || question.options.length !== 2) return null;
   return {
     behavior: 'allow',
     updatedInput: { ...permission.toolInput, answers: { [question.question]: allow.label } },

@@ -8,7 +8,7 @@ import cowork, { enqueuePendingPermission } from '../src/renderer/store/slices/c
 import { i18nService } from '../src/renderer/services/i18n';
 import type { CoworkPermissionRequest } from '../src/renderer/types/cowork';
 import CoworkPermissionOverlay, { permissionsForOverlay } from '../src/renderer/components/cowork/CoworkPermissionOverlay';
-import { OrderbookApprovalCard } from '../src/renderer/components/cowork/OrderbookApprovalCard';
+import { OrderbookApprovalCard, OrderbookApprovalProvider, useStudioOrderbookApproval } from '../src/renderer/components/cowork/OrderbookApprovalCard';
 import {
   isOrderbookApproval, orderbookApprovalResult, studioOrderbookApproval,
 } from '../src/renderer/components/cowork/orderbookApproval';
@@ -192,4 +192,54 @@ test('sell, placement, cancellation and refund each present the corresponding ac
   assert.match(refund, /Confirm refund|确认取回/);
   assert.match(refund, /mock-wallet/);
   for (const markup of [sell, place, cancel, refund]) assert.doesNotMatch(markup, /disabled=/);
+});
+
+test('Studio only receives a trade while its mounted session is visible and history is closed', () => {
+  const store = configureStore({ reducer: { cowork } });
+  const permission = request();
+  store.dispatch(enqueuePendingPermission(permission));
+  function Seat({ history }: { history: boolean }) {
+    const trade = useStudioOrderbookApproval(permission.sessionId, history);
+    return trade ? <OrderbookApprovalCard permission={trade} /> : null;
+  }
+  function seat(visible: string | null, history = false) {
+    return renderToStaticMarkup(
+      <Provider store={store}>
+        <OrderbookApprovalProvider studioSessionId={visible}>
+          <Seat history={history} />
+        </OrderbookApprovalProvider>
+      </Provider>,
+    );
+  }
+  assert.match(seat(permission.sessionId), /data-orderbook-approval="trade-1"/);
+  assert.equal(seat(null), '');
+  assert.equal(seat('other-session'), '');
+  assert.equal(seat(permission.sessionId, true), '');
+});
+
+test('the trade response echoes only a named owner choice from a single explicit confirmation', () => {
+  const original = request();
+  const withInput = (input: Record<string, unknown>) => ({
+    ...original, toolInput: { ...original.toolInput, ...input },
+  });
+  for (const [allow, deny] of [['允许本次操作', '拒绝本次操作'], ['Allow this operation', 'Deny this operation']]) {
+    const gate = { question, options: [{ label: deny }, { label: allow }] };
+    const approval = withInput({ questions: [gate] });
+    assert.deepEqual(orderbookApprovalResult(approval), {
+      behavior: 'allow',
+      updatedInput: { ...approval.toolInput, answers: { [question]: allow } },
+    });
+    for (const malformed of [
+      { questions: [{ ...gate, options: [allow, allow] }] },
+      { questions: [{ ...gate, options: ['continue', 'stop'] }] },
+      { questions: [{ ...gate, multiSelect: true }] },
+      { questions: [gate, { ...gate, question: 'Another request' }] },
+      { autoAnswered: true },
+      { skippedQuestions: [question] },
+    ]) {
+      const damaged = withInput(malformed);
+      assert.equal(orderbookApprovalResult(damaged), null);
+      assert.equal(card(damaged).match(/disabled=""/g)?.length, 1, 'still possible to deny');
+    }
+  }
 });

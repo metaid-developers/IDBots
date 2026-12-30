@@ -106,6 +106,16 @@ export const parseQuestions = (permission: CoworkPermissionRequest): QuestionIte
     .filter(Boolean) as QuestionItem[];
 };
 
+/** The host accepts a fixed bilingual confirmation. Question order cannot convey consent. */
+export function explicitApprovalOption(questions: readonly QuestionItem[]): QuestionOption | null {
+  if (questions.length !== 1 || questions[0].multiSelect) return null;
+  const { options } = questions[0];
+  if (options.length !== 2) return null;
+  const allow = options.find(({ label }) => label === '允许本次操作' || label === 'Allow this operation');
+  const deny = options.find(({ label }) => label === '拒绝本次操作' || label === 'Deny this operation');
+  return allow && deny ? allow : null;
+}
+
 export const parseSafetyContext = (permission: CoworkPermissionRequest): SafetyContext | null => {
   if (permission.toolName !== 'AskUserQuestion') return null;
   const context = toRecord(permission.toolInput.context);
