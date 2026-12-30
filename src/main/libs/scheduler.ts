@@ -695,7 +695,10 @@ export class Scheduler {
     let error: string | null = null;
 
     try {
-      sessionId = await this.startCoworkSession(task, executionGeneration, abortController.signal);
+      sessionId = await this.startCoworkSession(task, executionGeneration, abortController.signal, (id) => {
+        // Link the dedicated turn before it emits its first message.
+        this.store.bindRunSession?.(run.id, task.id, id);
+      });
       success = true;
     } catch (err: unknown) {
       if (!(err instanceof SchedulerStoppedError)) {
@@ -899,7 +902,8 @@ export class Scheduler {
   private async startCoworkSession(
     task: ScheduledTask,
     executionGeneration: number,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    onScheduledTurn: (sessionId: string) => void,
   ): Promise<string> {
     this.assertExecutionCurrent(executionGeneration);
 
@@ -956,6 +960,7 @@ export class Scheduler {
         const elsewhereRun = lastRunSessionId && lastRunSessionId !== seat.sessionId
           ? { excerpt: this.readLatestAssistantExcerpt(lastRunSessionId)?.excerpt ?? '' }
           : undefined;
+        onScheduledTurn(seat.sessionId);
         return this.runScheduledTurn(
           task,
           seat.sessionId,
@@ -1008,6 +1013,7 @@ export class Scheduler {
     );
     const sessionId = session.id;
     this.coworkStore.setSessionAutoOrigin(sessionId, 'schedule');
+    onScheduledTurn(sessionId);
 
     let continuityNote = '';
     if (seat.kind === 'new' || seat.kind === 'rotate') {

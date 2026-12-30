@@ -374,10 +374,10 @@ export function deriveProgress(subtasks: LongTermSubtask[]): LongTermProgress {
  * back to the lowest-ordinal open one (dependency-blocked) so the card never
  * shows a blank "current".
  */
-export function deriveCurrentSubtask(
+export function deriveCurrentSubtask<T extends Pick<LongTermSubtask, 'id' | 'status' | 'ordinal' | 'dependsOn'>>(
   pinnedId: string | null,
-  subtasks: LongTermSubtask[],
-): LongTermSubtask | null {
+  subtasks: T[],
+): T | null {
   const open = subtasks
     .filter((s) => s.status !== 'accepted' && s.status !== 'skipped')
     .sort((a, b) => a.ordinal - b.ordinal);
@@ -594,6 +594,13 @@ export class LongTermTaskStore {
       );
       CREATE INDEX IF NOT EXISTS idx_long_term_tasks_stage
         ON long_term_tasks(stage, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS long_term_local_grants (
+        task_id TEXT PRIMARY KEY REFERENCES long_term_tasks(id) ON DELETE CASCADE,
+        origin_message_id TEXT NOT NULL UNIQUE,
+        twin_metabot_id INTEGER NOT NULL,
+        final_subtask_id TEXT NOT NULL,
+        revoked_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS long_term_subtasks (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,

@@ -1943,6 +1943,11 @@ interface IElectronAPI {
       callback: (request: { requestId: string; granularity: 'coarse' | 'precise'; reason?: string }) => void,
     ) => () => void;
   };
+  activityCenter?: {
+    snapshot: () => Promise<import('./activityCenter').ActivityResult<import('./activityCenter').ActivitySnapshot>>;
+    count: () => Promise<import('./activityCenter').ActivityResult<number> & { processing?: number; reminders?: number }>;
+    log: (sessionId: string) => Promise<import('./activityCenter').ActivityResult<import('./activityCenter').ActivityLog[]>>;
+  };
   notification: {
     list: (options?: AgentNotificationListOptions) => Promise<{ success: boolean; items?: AgentNotification[]; nextCursor?: AgentNotificationCursor | null; error?: string }>;
     get: (eventId: string) => Promise<{ success: boolean; item?: AgentNotification; error?: string }>;

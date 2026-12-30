@@ -753,6 +753,11 @@ export class DreamStore {
       if (!columns.includes('telemetry_json')) {
         this.db.run('ALTER TABLE metabot_dream_runs ADD COLUMN telemetry_json TEXT;');
       }
+      // Retain only terminal timestamps and state, under the same retention
+      // policy as the daily row. The latest synthesis remains authoritative.
+      if (!columns.includes('prior_attempts')) {
+        this.db.run("ALTER TABLE metabot_dream_runs ADD COLUMN prior_attempts TEXT NOT NULL DEFAULT '[]';");
+      }
     } catch (error) {
       console.warn('[DreamStore] Failed to verify metabot_dream_runs columns:', error);
     }
@@ -1417,6 +1422,10 @@ export class DreamStore {
         started_at, completed_at, created_at, updated_at
       ) VALUES (?, ?, ?, 'running', 1, ?, ?, NULL, ?, NULL, ?, ?)
       ON CONFLICT(metabot_id, dream_date) DO UPDATE SET
+        prior_attempts = CASE WHEN completed_at IS NOT NULL AND status != 'running'
+          THEN json_insert(prior_attempts, '$[#]', json_object('start',started_at,'end',completed_at,'status',status))
+          ELSE prior_attempts END,
+        telemetry_json = NULL,
         status = 'running',
         attempt_count = attempt_count + 1,
         llm_id = excluded.llm_id,

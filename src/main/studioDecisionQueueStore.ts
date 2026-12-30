@@ -109,20 +109,26 @@ function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
       const stat = lstatSync(uri);
       // Bound synchronous work on the main process. Larger files can still be ordinary evidence.
       if (stat.isFile() && stat.size <= 16 * 1024 * 1024) {
-        return { uri, sha256: createHash('sha256').update(readFileSync(uri)).digest('hex') };
+        const bytes = readFileSync(uri);
+        return { uri, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
     } catch { /* A removed file must not be promoted. */ }
   }
   throw new Error('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF');
 }
 
-export function studioDeliveryPath(item: StudioDecisionQueueItem): string | undefined {
+// A reader that needs the content must use the very bytes checked here.
+export function verifiedStudioDelivery(item: Parameters<typeof inspectDelivery>[0]) {
   const file = inspectDelivery(item);
   if (!file) return;
-  if (file.sha256 !== item.evidence.find(e => e?.primaryDeliverable === true)?.deliverySha256) {
+  if (file.sha256 !== item.evidence?.find(e => e?.primaryDeliverable === true)?.deliverySha256) {
     throw new Error('STUDIO_DELIVERY_CHANGED_REVIEW_AGAIN');
   }
-  return file.uri;
+  return file;
+}
+
+export function studioDeliveryPath(item: Parameters<typeof inspectDelivery>[0]): string | undefined {
+  return verifiedStudioDelivery(item)?.uri;
 }
 
 // A rework request must still be possible after the proposed file disappears.

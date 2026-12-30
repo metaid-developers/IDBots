@@ -191,6 +191,7 @@
     "mammoth": "^1.12.3",
     "mermaid": "^10.9.8",
     "meta-contract": "^0.4.20",
+    "parse5": "8.1.1",
     "pdfjs-dist": "^6.2.108",
     "qrcode": "^1.5.4",
     "react": "^18.2.0",

@@ -699,6 +699,9 @@ import { TwinOrchestrationService } from './services/twinOrchestrationService';
 import { GroupTaskOrchestrationBridge } from './services/groupTaskOrchestrationBridge';
 import { deriveOrchestrationAttention } from './services/orchestrationProgress';
 import { CrossSessionDeliveryStore } from './crossSessionDeliveryStore';
+import { activityDecisionCount, unreadReminderCount, activityTranscript, readActivity } from './services/activityCenter';
+import { decisionReplyState } from './services/studioDecisionReply';
+import { annotateTaskDecisions } from './services/taskDecisionLinks';
 import { annotateTaskBlockage } from './services/taskBlockage';
 import { LongTermTaskStore } from './longTermTaskStore';
 import { MetaTaskProjectionStore } from './services/metatask/projectionStore';
@@ -13327,6 +13330,9 @@ const getOrchestrationStore = () => {
     const sqliteStore = getStore();
     orchestrationStore = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
     const recovered = orchestrationStore.recoverAfterRestartWithDetails();
+    try { orchestrationStore.retireSkippedReviews(); } catch (error) {
+      console.warn('[Orchestration] Could not reconcile skipped reviews at startup', error);
+    }
     if (recovered.attempts > 0) {
       console.warn(`[Orchestration] Recovered ${recovered.attempts} in-flight attempt(s) after restart`);
       const notifyTimer = setTimeout(() => {
@@ -13511,6 +13517,12 @@ const getLongTermTaskStore = () => {
     // message for the existing hook to ride on. Same 1500ms trailing debounce
     // as the chat hook — this adds a trigger, not a poller.
     longTermTaskStore.onTaskChanged(() => scheduleLiveStageCompanionsRefresh());
+    longTermTaskStore.onTaskChanged(({ taskId, reason }) => {
+      if (!['subtask_accepted','subtask_skipped','task_completed'].includes(reason)) return;
+      try { getOrchestrationStore().retireSkippedReviews(taskId); } catch (error) {
+        console.warn('[Orchestration] Could not reconcile skipped reviews', error);
+      }
+    });
   }
   return longTermTaskStore;
 };
@@ -15479,6 +15491,7 @@ const getSurfService = (): SurfService => {
             onSessionCreated: (sessionId) => {
               activeSurfSessionByMetabot.set(context.metabotId, sessionId);
               coworkStore.setSessionHiddenFromList(sessionId, true);
+              getMetawebSurfStore().bindRunSession(context.runId, context.metabotId, sessionId);
             },
           });
           const report = parseSurfRunReport(replyText);
@@ -21123,6 +21136,7 @@ if (!gotTheLock) {
     try {
       const board = getLongTermTaskStore().listBoard();
       annotateTaskBlockage(getStore().getDatabase(), board.cards);
+      annotateTaskDecisions(getStore().getDatabase(), board.cards);
       return { success: true, board };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read the long-term task board' };
@@ -21188,6 +21202,7 @@ if (!gotTheLock) {
       const detail = getLongTermTaskStore().getTask(input?.taskId);
       if (!detail) return { success: false, error: 'Task not found' };
       annotateTaskBlockage(getStore().getDatabase(), [detail]);
+      annotateTaskDecisions(getStore().getDatabase(), [detail]);
       return { success: true, detail };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read the task' };
@@ -25309,6 +25324,40 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   ipcMain.handle('remoteAccess:setControlPlaneOrigin', async (_event, payload: { origin?: string } = {}) => {
     if (isServerMode()) return { success: false, error: 'Unavailable in server mode.' };
     return ensureDesktopRemoteService().setControlPlaneOrigin(payload.origin ?? '');
+  });
+
+  // The desktop workbench owns this local, read-only view. No gateway route.
+  registerIpcHandler('activityCenter:read', async (event, request: { kind: string; sessionId?: string }) => {
+    try {
+      if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+        return { success: false, error: 'Unavailable outside the desktop workspace' };
+      }
+      const db = getStore().getDatabase();
+      if (request?.kind === 'log') {
+        getCoworkStore();
+        return { success: true, data: activityTranscript(db, request.sessionId ?? '') };
+      }
+      getStudioDecisionQueueStore();
+      getProactiveFollowUpStore();
+      getLongTermTaskStore();
+      getOrchestrationStore();
+      if (request?.kind === 'count') {
+        const pending = activityDecisionCount(db);
+        const processing = pending ? getStudioDecisionQueueStore().listOpen()
+          .filter(item => item.status === 'presenting' && decisionReplyState(db, item) === 'processing').length : 0;
+        return { success: true, processing, reminders: unreadReminderCount(db), data: pending };
+      }
+      if (request?.kind !== 'snapshot') return { success: false, error: 'Invalid activity request' };
+      getCoworkStore();
+      getScheduledTaskStore();
+      const zh = getPersistedAppLanguage() === 'zh';
+      const runner = coworkRunner;
+      const data = readActivity(db, app.getPath('userData'), zh,
+        runner ? sid => runner.isSessionActive(sid) : undefined);
+      return { success: true, data };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
   });
 
   registerIpcHandler('notification:list', async (_event, payload: {

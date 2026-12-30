@@ -848,6 +848,11 @@ contextBridge.exposeInMainWorld('electron', {
     runNow: (opts?: { force?: boolean }) =>
       ipcRenderer.invoke('dailyReport:runNow', opts) as Promise<DailyReportRunNowResult>,
   },
+  activityCenter: {
+    snapshot: () => ipcRenderer.invoke('activityCenter:read', { kind: 'snapshot' }),
+    count: () => ipcRenderer.invoke('activityCenter:read', { kind: 'count' }),
+    log: (sessionId: string) => ipcRenderer.invoke('activityCenter:read', { kind: 'log', sessionId }),
+  },
   notification: {
     list: (options?: unknown) => ipcRenderer.invoke('notification:list', options ?? {}),
     get: (eventId: string) => ipcRenderer.invoke('notification:get', eventId),

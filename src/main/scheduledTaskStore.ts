@@ -935,6 +935,16 @@ export class ScheduledTaskStore {
     return this.getRun(id)!;
   }
 
+  /** The execution, rather than the task's standing seat, owns the live log. */
+  bindRunSession(runId: string, taskId: string, sessionId: string): void {
+    if (!sessionId.trim()) return;
+    this.db.run(`
+      UPDATE scheduled_task_runs SET session_id = ?
+      WHERE id = ? AND task_id = ? AND status = 'running' AND session_id IS NULL
+    `, [sessionId, runId, taskId]);
+    this.saveDb();
+  }
+
   /**
    * Ledger entry for an execution the scheduler decided NOT to run. A skipped
    * run is terminal the moment it is written (finished_at = started_at, zero
@@ -993,13 +1003,13 @@ export class ScheduledTaskStore {
   /**
    * Session of the task's most recent run that had one — the adoption
    * candidate for a 'series' task that has no standing conversation yet
-   * (every legacy task on its first fire after upgrade). The in-flight run
-   * has no session yet, so it never matches.
+   * (every legacy task on its first fire after upgrade). A live binding
+   * is not a previous result or an adoption candidate.
    */
   getLatestRunSessionId(taskId: string): string | null {
     const row = this.getOne<{ session_id: string | null }>(
       `SELECT session_id FROM scheduled_task_runs
-       WHERE task_id = ? AND session_id IS NOT NULL AND TRIM(session_id) != ''
+       WHERE task_id = ? AND status != 'running' AND session_id IS NOT NULL AND TRIM(session_id) != ''
        ORDER BY started_at DESC, rowid DESC
        LIMIT 1`,
       [taskId]
@@ -1015,9 +1025,11 @@ export class ScheduledTaskStore {
     error: string | null
   ): ScheduledTaskRun | null {
     const now = new Date().toISOString();
+    // If a dedicated turn threw before it returned a result, keep its log
+    // attached without presenting it to the origin as a completed reply.
     this.db.run(`
       UPDATE scheduled_task_runs
-      SET status = ?, session_id = ?, finished_at = ?, duration_ms = ?, error = ?
+      SET status = ?, session_id = COALESCE(session_id, ?), finished_at = ?, duration_ms = ?, error = ?
       WHERE id = ?
     `, [status, sessionId, now, durationMs, error, runId]);
     this.saveDb();
