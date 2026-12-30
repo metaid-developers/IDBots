@@ -149,38 +149,6 @@ const startHarness = async (t) => {
   return { coworkService, listeners, send, getSessionCalls };
 };
 
-test('a streamed daily report bypasses BotWorks registration and unread updates without hiding same-title chats', async (t) => {
-  const { listeners, getSessionCalls } = await startHarness(t);
-  const api = window.electron.cowork;
-  const title = '每日汇报 2026-12-20';
-  const summaryCalls = [];
-  api.getSessionSummary = async (id) => {
-    summaryCalls.push(id);
-    return { success: true, summary: null };
-  };
-  const getSession = api.getSession;
-  api.getSession = async (id) => {
-    const result = await getSession(id);
-    result.session.title = title;
-    return result;
-  };
-  const actions = globalThis.__coworkGapDispatches;
-  actions.length = 0;
-  const message = { id: 'm1', type: 'assistant', content: title, timestamp: 1, sequence: 1 };
-  await listeners.message({
-    sessionId: 'report',
-    message: { ...message, metadata: { origin: 'daily_report' } },
-  });
-  assert.deepEqual(summaryCalls, []);
-  assert.deepEqual(getSessionCalls, []);
-  assert.deepEqual(actions, []);
-
-  await listeners.message({ sessionId: 'ordinary', message });
-  assert.deepEqual(getSessionCalls, ['ordinary']);
-  assert.ok(actions.some(a => a.type === 'cowork/registerBackgroundSession' && a.payload.title === title));
-  assert.ok(actions.some(a => a.type === 'cowork/addMessage' && a.payload.sessionId === 'ordinary'));
-});
-
 test('a jump in the live sequence tail heals the open session with a debounced reload', async (t) => {
   const { send, getSessionCalls } = await startHarness(t);
   send(2); // contiguous — no gap
@@ -217,4 +185,36 @@ test('the heal is skipped when the gapped session is not on screen', async (t) =
   listeners.message({ sessionId: 's1', message: { id: 'm5', type: 'assistant', content: 'y', timestamp: 3, sequence: 5 } });
   await new Promise((resolve) => setTimeout(resolve, 1400));
   assert.deepEqual(getSessionCalls, [], 'background sessions re-read on open; no heal reload');
+});
+
+test('a streamed daily report bypasses BotWorks registration and unread updates without hiding same-title chats', async (t) => {
+  const { listeners, getSessionCalls } = await startHarness(t);
+  const api = window.electron.cowork;
+  const title = '每日汇报 2026-12-20';
+  const summaryCalls = [];
+  api.getSessionSummary = async (id) => {
+    summaryCalls.push(id);
+    return { success: true, summary: null };
+  };
+  const getSession = api.getSession;
+  api.getSession = async (id) => {
+    const result = await getSession(id);
+    result.session.title = title;
+    return result;
+  };
+  const actions = globalThis.__coworkGapDispatches;
+  actions.length = 0;
+  const message = { id: 'm1', type: 'assistant', content: title, timestamp: 1, sequence: 1 };
+  await listeners.message({
+    sessionId: 'report',
+    message: { ...message, metadata: { origin: 'daily_report' } },
+  });
+  assert.deepEqual(summaryCalls, []);
+  assert.deepEqual(getSessionCalls, []);
+  assert.deepEqual(actions, []);
+
+  await listeners.message({ sessionId: 'ordinary', message });
+  assert.deepEqual(getSessionCalls, ['ordinary']);
+  assert.ok(actions.some(a => a.type === 'cowork/registerBackgroundSession' && a.payload.title === title));
+  assert.ok(actions.some(a => a.type === 'cowork/addMessage' && a.payload.sessionId === 'ordinary'));
 });
