@@ -132,6 +132,8 @@ export interface TaskSessionLink {
   sessionMetabotId?: number | null;
   /** Read-time enriched cowork_sessions.status (e.g. 'running' | 'idle'). */
   sessionStatus?: string | null;
+  /** Session provenance can outlive an older task link tagged as a discussion. */
+  sessionSurface?: 'studio' | 'process' | 'botworks';
 }
 
 export type LongTermReason =
@@ -206,6 +208,17 @@ export interface TaskWorkerSubmission {
 export interface LongTermEvidence {
   /** The consolidated report attached at acceptance. Absent on legacy evidence. */
   acceptedReport?: true;
+  /** Issued by the host for a one-task, local-only Twin verdict. */
+  twinLocalReceipt?: {
+    outcome?: string;
+    sha256: string;
+    verifiedSubtasks: number;
+    verifiedCriteria: number;
+    previewSessionId: string;
+    previewResultId: string;
+  };
+  /** Identifies the specific Studio ruling when multiple versions reused a path. */
+  acceptedDecisionId?: string;
   /** dir | file | metaapp | metafile | pin | url | other (dir/file = local absolute path) */
   kind: string;
   uri: string;
@@ -285,6 +298,8 @@ export interface LongTermParticipant {
 
 /** Board card (summary projection; column/progress/current derived by main). */
 export interface LongTermTaskSummary {
+  /** Native Studio decisions own these steps until the ruling is recorded. */
+  studioDecisions?: Array<{ id: string; stepId: string; replyState?: 'processing' | 'unresolved' }>;
   /** Read-only desktop signal, independent of the execution state. */
   blockage?: 'model_quota' | 'supervision_failed';
   id: string;
@@ -346,7 +361,11 @@ export interface LongTermTaskSummary {
 }
 
 export interface LongTermTaskDetail extends LongTermTaskSummary {
+  /** Opaque host snapshot supplied by longtermTask:get, never inferred from a board card. */
+  decisionVersion?: string;
   subtasks: LongTermSubtask[];
+  /** Absent unless the originating Studio turn explicitly delegated this local report. */
+  finalAcceptance?: 'twin_local';
   /** Newest first, capped. */
   events: LongTermEvent[];
   definitionSessionId: string | null;

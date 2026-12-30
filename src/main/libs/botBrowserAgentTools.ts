@@ -2,7 +2,8 @@ import { z } from 'zod';
 import fs from 'fs';
 import path from 'path';
 import { classifyLocalFile } from '@openagentinternet/agent-browser-core';
-import { encodeLocalPreviewPath } from './localPreviewUri';
+import { createHash } from 'node:crypto';
+import { encodeLocalPreviewPath, localFilesystemPathFromArtifactRef } from './localPreviewUri';
 import { truncateUtf16Units } from './llmSafeText';
 import { parseMetaAppPinIdFromUri } from '../services/botBrowserMetaAppForkService';
 import { readRendererFromEnvelope } from '../services/botBrowserSourceLocator';
@@ -84,6 +85,8 @@ export type BotBrowserControl = {
    * renderer reports an error) when the Bot Browser surface is not visible.
    */
   screenshot(input?: BotBrowserScreenshotInput): Promise<BotBrowserScreenshotResult>;
+  /** Render the active supervisor's own passive report without using the foreground surface. */
+  inspectLocalReport?(sessionId: string, file: string): Promise<(BotBrowserScreenshotResult & { digest: string; reviewText?: string }) | null>;
   /**
    * Act inside the ACTIVE tab's MetaApp preview frame (click/read/state) via
    * the main-process privileged frame executor. Optional: hosts without it
@@ -857,6 +860,7 @@ export function buildBotBrowserScreenshotTool(deps: {
         'Screenshot the active Bot Browser tab as an inline image; use for visual/layout checks, NOT reading text (use bot_browser_read_page).',
         '`uri` (metaapp://<pinId>, metaid://<globalMetaId>, preview-metaapp://, preview-file://) navigates first, `tabId` switches first; then it waits briefly for paint (`waitMs` 0–10000 overrides).',
         '`clip` ({x,y,width,height}, CSS px) crops the target (content area; whole surface if fullSurface=true).',
+        'For a local HTML review receipt pass the exact preview URI alone. Omit fullSurface, clip and tabId. Check for Local HTML SHA-256 in the result.',
         '`format` png default, jpeg smaller; `quality` 0–100 (default 80, png ignores). Absolute `savePath` also saves to disk.',
         'Captures are auto-downscaled to 2000px per side max so they always fit the on-chain attachment limits; use `clip` for fine detail.',
         'Bot Browser surface must be open and visible, else it errors.',
@@ -903,6 +907,25 @@ export function buildBotBrowserScreenshotTool(deps: {
         }
 
         const isBg = Boolean(controlBotBrowser.isBackgroundSession?.(sessionId));
+        const reportUri = args.uri?.trim();
+        const report = reportUri && /^preview-(file|metaapp):/i.test(reportUri) && args.tabId === undefined && !clip && !args.fullSurface
+          ? localFilesystemPathFromArtifactRef(reportUri) : null;
+        if (isBg && report && /\.html?$/i.test(report)
+            && controlBotBrowser.inspectLocalReport && format === 'png' && !savePath && !args.newTab) {
+          try {
+            const page = await controlBotBrowser.inspectLocalReport(sessionId, report);
+            if (page) return { content: [
+              { type: 'image' as const, data: page.data, mimeType: page.mimeType },
+              { type: 'text' as const, text: [
+                `Captured Bot Browser local review — ${page.width}x${page.height} px, PNG.`,
+                'Local HTML SHA-256: ' + page.digest,
+                ...(page.reviewText ? [page.reviewText] : []),
+              ].join('\n') },
+            ] };
+          } catch (error) {
+            return textResult('Local report inspection failed: ' + (error instanceof Error ? error.message : 'Preview unavailable'), true);
+          }
+        }
         let prevActiveTabId: number | null = null;
         let navigated = false;
         try {
@@ -950,6 +973,20 @@ export function buildBotBrowserScreenshotTool(deps: {
             await sleep(waitMs);
           }
 
+          // A local delivery can use a capture as evidence only if the same
+          // tab and file version bracket it. Ordinary screenshots still work.
+          const checkReport = async () => {
+            if (!report || !/\.html?$/i.test(report) || /^[\\/]{2}/.test(report)) return;
+            try {
+              const tab = (await controlBotBrowser.execute({ action: 'get-active-tab' })).activeTab;
+              if (!tab || localFilesystemPathFromArtifactRef(tab.uri) !== report) return;
+              const stat = fs.lstatSync(report);
+              if (stat.isFile() && stat.size <= 512 * 1024) {
+                return { id: tab.id, digest: createHash('sha256').update(fs.readFileSync(report)).digest('hex') };
+              }
+            } catch { /* No version receipt for an unavailable tab or file. */ }
+          };
+          const before = await checkReport();
           const shot = await controlBotBrowser.screenshot({
             fullSurface: args.fullSurface,
             clip,
@@ -964,6 +1001,12 @@ export function buildBotBrowserScreenshotTool(deps: {
             `Captured Bot Browser tab — ${shot.width}x${shot.height} px${regionLabel}, ${format.toUpperCase()}.`,
           ];
 
+          if (before) {
+            const after = await checkReport();
+            if (after && after.id === before.id && after.digest === before.digest) {
+              summaryLines.push('Local HTML SHA-256: ' + after.digest);
+            }
+          }
           if (savePath) {
             try {
               await fs.promises.mkdir(path.dirname(savePath), { recursive: true });
