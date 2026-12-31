@@ -9,7 +9,8 @@ import { hasUnboundJointOffer } from './studioApproval';
 import { legacyStudioDelivery } from './legacyStudioDelivery';
 import { readScheduleContexts, readScheduledReply, historicalRequest, excerpt } from './scheduleContext';
 import { AUTONOMOUS_SCHEDULE_LIMIT, liveSchedule } from './autonomousSchedule';
-import { studioDeliveryPath, verifiedStudioDelivery, type StudioDecisionEvidence } from '../studioDecisionQueueStore';
+import { StudioDeliveryError, studioDeliveryPath, verifiedStudioDelivery, type StudioDecisionEvidence } from '../studioDecisionQueueStore';
+import type { DeliveryIssue } from '../../shared/deliveryIssue';
 import { deliveryOutcome } from './deliveryOutcome';
 import { localFilesystemPathFromArtifactRef } from '../libs/localPreviewUri';
 import type { TaskWorkerSubmission, LongTermEvidence } from '../../renderer/types/longTermTask';
@@ -99,21 +100,34 @@ function recoveredOutcome({ sha256, bytes }: { sha256: string; bytes: Buffer }) 
   return recoveredOutcomes.get(sha256);
 }
 
+function deliveryFailure(error: unknown, expected: unknown): DeliveryIssue {
+  if (error instanceof StudioDeliveryError) return error.issue;
+  // The queue also rejects a missing digest with this code. Only a valid
+  // prior digest can establish that the reviewed bytes actually changed.
+  return error instanceof Error && error.message === 'STUDIO_DELIVERY_CHANGED_REVIEW_AGAIN'
+    && typeof expected === 'string' && /^[a-f0-9]{64}$/.test(expected) ? 'changed' : 'evidence';
+}
+
+function flagDelivery(p: ActivityProcess, issue: DeliveryIssue) {
+  p.deliveryUnavailable = true;
+  p.deliveryIssue = p.deliveryIssue && p.deliveryIssue !== issue ? 'multiple' : issue;
+}
+
 // Keep preview session IDs and verification digests out of the UI. Only the
 // original reviewed bytes may appear as a Twin-accepted file.
-function verifiedLocalFile(file: LongTermEvidence, taskId: string, stepId: string): ActivityProcess['twinAcceptance'] {
+function verifiedLocalFile(file: LongTermEvidence, taskId: string, stepId: string): NonNullable<ActivityProcess['twinAcceptance']> | DeliveryIssue {
   const r = file.twinLocalReceipt;
   if (!r?.previewSessionId || !r.previewResultId || file.acceptedDecisionId
       || !Number.isSafeInteger(r.verifiedSubtasks) || r.verifiedSubtasks < 1
-      || !Number.isSafeInteger(r.verifiedCriteria) || r.verifiedCriteria < r.verifiedSubtasks) return;
+      || !Number.isSafeInteger(r.verifiedCriteria) || r.verifiedCriteria < r.verifiedSubtasks) return 'evidence';
   try {
     const checked = verifiedStudioDelivery({ kind: 'acceptance', longtermTaskId: taskId, longtermSubtaskId: stepId,
       evidence: [{ kind: 'file', uri: file.uri, primaryDeliverable: true, deliverySha256: r.sha256 }] });
-    if (!checked) return;
+    if (!checked) return 'evidence';
     const outcome = (typeof r.outcome === 'string' && r.outcome.trim()) || recoveredOutcome(checked);
     return { path: checked.uri, ...(outcome && { outcome }),
       verifiedSubtasks: r.verifiedSubtasks, verifiedCriteria: r.verifiedCriteria };
-  } catch { /* A missing or changed file cannot be promoted. */ }
+  } catch (error) { return deliveryFailure(error, r.sha256); }
 }
 
 // Read only structured acceptance scopes, never infer sibling approval from labels.
@@ -561,11 +575,17 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
           // another file if the authorization or accepted bytes cannot be verified.
           pinned = true;
           const grant = grants.get(t.task_id);
-          const receipt = p.state === 'done' && t.accepted_by === 'twin'
-            && grant?.enabled === '1' && grant.final_subtask_id === t.id
-            && verifiedLocalFile(current, t.task_id, t.id);
-          if (!receipt) {
-            p.deliveryUnavailable = true;
+          if (p.state !== 'done' || t.accepted_by !== 'twin') {
+            flagDelivery(p, 'evidence');
+            continue;
+          }
+          if (grant?.enabled !== '1' || grant.final_subtask_id !== t.id) {
+            flagDelivery(p, 'authorization');
+            continue;
+          }
+          const receipt = verifiedLocalFile(current, t.task_id, t.id);
+          if (typeof receipt === 'string') {
+            flagDelivery(p, receipt);
             continue;
           }
           p.twinAcceptance = receipt;
@@ -1081,7 +1101,7 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
     const progress = d.progress_summary || (latest && d.source_marker === 'sched_owner:' + latest.id ? runResult(latest) : '');
     const background = p.kind === 'schedule' ? [p.origin,p.reason].filter(Boolean).join(' · ') : d.background_summary || '';
     let delivery: string | undefined;
-    let deliveryUnavailable = false;
+    let deliveryIssue: DeliveryIssue | undefined;
     const isBound = !d.tier && p.kind === 'task' && p.id === 'task:' + d.longterm_task_id
       && stepOwners.get(d.longterm_subtask_id) === d.longterm_task_id;
     if (isBound && d.status === 'resolved' && d.resolution_note) {
@@ -1108,9 +1128,10 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
         try {
           delivery = studioDeliveryPath({ kind:d.kind, longtermTaskId:d.longterm_task_id,
             longtermSubtaskId:d.longterm_subtask_id, evidence, reportHtmlPath:d.report_html_path });
-        } catch {
-          if (open) deliveryUnavailable = true;
-          else p.deliveryUnavailable = true;
+        } catch (error) {
+          const issue = deliveryFailure(error, marked.deliverySha256);
+          if (open) deliveryIssue = issue;
+          else flagDelivery(p, issue);
         }
       } else if (!marked && settled && evidence.length
           && tables.has('cowork_messages') && tables.has('kv') && !p.reports.some(f => f.source === 'restored' || f.source === 'accepted')) {
@@ -1144,7 +1165,7 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
     }
     // Do not repeat a legacy card's misleading joint promise in the inbox
     // or its Studio quote. Keep both the original and the uncovered wait.
-    if (open && !targets.length && (d.kind === 'acceptance' || delivery || deliveryUnavailable)
+    if (open && !targets.length && (d.kind === 'acceptance' || delivery || deliveryIssue)
         && hasUnboundJointOffer({ title:d.title, question:d.question, options:choiceDetails,
           recommendation:d.recommendation, nextStep:d.next_step })) {
       choiceDetails.length = 0;
@@ -1163,10 +1184,11 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
     // Keep the full proposal in the disclosure, never as a notification headline.
     const proposal = isBound && d.kind === 'acceptance' && /^acceptance proposed:\s*/i.test(d.question)
       ? d.question.replace(/^acceptance proposed:\s*/i, '').trim() : '';
-    const attachments = proposal && !delivery && !deliveryUnavailable && !d.report_html_path
+    const attachments = proposal && !delivery && !deliveryIssue && !d.report_html_path
       ? [...new Set(evidencePaths(d.evidence_json).map(uri => localFilesystemPathFromArtifactRef(uri)).filter(Boolean))] : [];
     const previewOnly = attachments.length === 1 ? attachments[0] : undefined;
-    if (open) p.decisions.push({ targets, choices, ...(previewOnly ? {previewOnly} : {}), ...(delivery ? { delivery } : {}), ...(deliveryUnavailable ? { deliveryUnavailable } : {}), stepId: d.longterm_subtask_id || undefined, id: (d.tier ? 'followup:' : 'decision:') + d.id, title: d.title,
+    if (open) p.decisions.push({ targets, choices, ...(previewOnly ? {previewOnly} : {}), ...(delivery ? { delivery } : {}),
+      ...(deliveryIssue ? { deliveryUnavailable: true, deliveryIssue } : {}), stepId: d.longterm_subtask_id || undefined, id: (d.tier ? 'followup:' : 'decision:') + d.id, title: d.title,
       ...(choiceDetails.length ? { choiceDetails } : {}), ...(replyState ? { replyState } : {}),
       at, question: proposal ? text('Review the submitted work', '请确认是否验收这份交付') : d.question,
       background, progress: proposal ? [progress,proposal].filter(Boolean).join('\n') : progress,
@@ -1340,7 +1362,7 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
         total.accepted += child.steps.accepted;
         total.skipped += child.steps.skipped;
       }
-      if (child.deliveryUnavailable) root.deliveryUnavailable = true;
+      if (child.deliveryUnavailable) flagDelivery(root, child.deliveryIssue ?? 'evidence');
       aliases.set(child.id,root.id);
       (root.aliases ??= []).push(child.id,...child.aliases ?? []);
       all.delete(child.id);

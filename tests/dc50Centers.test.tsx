@@ -8,7 +8,7 @@ import { ReviewEvidence } from '../src/renderer/components/activityCenter/TaskOv
 import NotificationFeed from '../src/renderer/components/activityCenter/NotificationFeed';
 import { ProcessRun, ProcessRowContent } from '../src/renderer/components/activityCenter/ProcessInspector';
 import { processRows, processStatus, scheduleFilter } from '../src/renderer/components/activityCenter/processList';
-import { buildRows, quoteForStudio, digestSummary } from '../src/renderer/components/activityCenter/model';
+import { buildRows, quoteForStudio, digestSummary, taskSummary } from '../src/renderer/components/activityCenter/model';
 import { notificationDay, notificationEvent } from '../src/renderer/components/activityCenter/notificationEvent';
 import type { ActivityProcess } from '../src/renderer/types/activityCenter';
 
@@ -75,9 +75,21 @@ test('owner questions stay pinned, show context, can never be dismissed and are 
   assert.equal(rows(p).length,1);
 });
 test('changed reports cannot be opened or mistaken for an older good result',()=>{
-  const ui = inbox({...process,deliveryUnavailable:true});
+  const ui = inbox({...process,deliveryUnavailable:true,deliveryIssue:'changed'});
   assert.match(ui,/原件已变更/);
   assert.doesNotMatch(ui,/real.html|old.html|打开成果|Twin 自主验收/);
+});
+test('an unavailable delivery names only the problem that was verified', () => {
+  for (const [deliveryIssue, expected] of [
+    ['authorization', '无法核实验收授权'], ['evidence', '验收凭据不完整'],
+    ['missing', '未找到交付原件'], ['unreadable', '无法读取交付原件'], [undefined, '交付待复核'],
+  ] as const) {
+    const p = {...process, deliveryUnavailable:true, deliveryIssue};
+    for (const text of [inbox(p), taskSummary(p, true), quoteForStudio(p)]) {
+      assert.ok(text.includes(expected), text);
+      assert.doesNotMatch(text, /原件已变更|real.html|old.html|打开成果|Twin 自主验收/);
+    }
+  }
 });
 test('in-flight work has no notification and ordinary events group by the local calendar',()=>{
   assert.equal(rows({...process,state:'active',reports:[],twinAcceptance:undefined}).length,0);

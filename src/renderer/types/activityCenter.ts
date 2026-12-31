@@ -1,4 +1,5 @@
 import type { TaskCollaboration } from './taskCollaboration';
+import type { DeliveryIssue } from '../../shared/deliveryIssue';
 
 export type CenterMode = 'task' | 'process' | 'notification';
 /** An observed execution, independent of its parent goal and any review. */
@@ -73,6 +74,7 @@ export interface ActivityDecision {
   reviewRequested?: boolean;
   delivery?: string;
   deliveryUnavailable?: boolean;
+  deliveryIssue?: DeliveryIssue;
 }
 
 export interface ScheduleContext {
@@ -121,6 +123,7 @@ export interface ActivityProcess {
   workers?: { taskId: string; botId?: number; submission?: 'verified' | 'submitted' | 'missing' | 'late' | 'superseded' | 'discarded'; runState: string; name: string; title: string; state: string; at: number }[];
   steps?: { total: number; accepted: number; skipped: number };
   deliveryUnavailable?: boolean;
+  deliveryIssue?: DeliveryIssue;
   rulings?: { at: number; note: string; title?: string }[];
   pendingTodos?: number;
   id: string;

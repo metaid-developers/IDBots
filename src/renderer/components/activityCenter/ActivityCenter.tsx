@@ -61,7 +61,7 @@ const translations: Record<string, [string,string]> = {
   mine:['My tasks','我委派的'], joined:['Joined','我参与的'], background:['Background','后台'], records:['Records','记录'],
   long:['Long-term','长期'], regular:['Regular','常规'], collaboration:['Team','多人协作'],
   assigned:['Assigned','已安排'], working:['Working','执行中'], verifying:['Checking','复验中'],
-  revising:['Revising','返修中'], consolidating:['Consolidating','收尾中'], unavailable:['Check file','原件待核对'],
+  revising:['Revising','返修中'], consolidating:['Consolidating','收尾中'], unavailable:['Needs review','待复核'],
   hostReview:['With host','等主办方验收'],
   attention:['Your decision','需要你决定'], active:['In progress','正在推进'], automatic:['Automation','自动运行'],
   history:['History','历史记录'], studio:['Studio logs','Studio 记录'], digest:['Daily briefings','每日简报'],

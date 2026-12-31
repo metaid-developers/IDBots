@@ -5,6 +5,7 @@ import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 import type { LongTermTaskStore } from './longTermTaskStore';
+import type { DeliveryIssue } from '../shared/deliveryIssue';
 
 export type StudioDecisionKind =
   | 'decision'
@@ -93,6 +94,16 @@ export type StudioDecisionQueueListener = (event: {
   itemId: string;
 }) => void;
 
+// Preserve the existing error codes for queue callers. The centers only
+// need the reason, not the filesystem exception or any of the evidence.
+export class StudioDeliveryError extends Error {
+  readonly issue: DeliveryIssue;
+  constructor(message: string, issue: DeliveryIssue) {
+    super(message);
+    this.issue = issue;
+  }
+}
+
 /** Missing markers on legacy cards are intentional. Never infer a delivery from filenames or order. */
 function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
   'kind' | 'longtermTaskId' | 'longtermSubtaskId' | 'evidence' | 'reportHtmlPath'>) {
@@ -100,7 +111,7 @@ function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
   if (!choices.length) return;
   if (choices.length !== 1 || !asString(item.longtermTaskId) || !asString(item.longtermSubtaskId)
       || (item.kind !== 'decision' && item.kind !== 'acceptance')) {
-    throw new Error('STUDIO_DELIVERY_REQUIRES_ONE_FILE_AND_TARGET');
+    throw new StudioDeliveryError('STUDIO_DELIVERY_REQUIRES_ONE_FILE_AND_TARGET', 'evidence');
   }
   const uri = asString(choices[0].uri);
   if (choices[0].kind === 'file' && isAbsolute(uri) && !/^[\\/]{2}/.test(uri) && /\.html?$/i.test(uri)
@@ -112,9 +123,13 @@ function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
         const bytes = readFileSync(uri);
         return { uri, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
-    } catch { /* A removed file must not be promoted. */ }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      throw new StudioDeliveryError('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF',
+        code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable');
+    }
   }
-  throw new Error('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF');
+  throw new StudioDeliveryError('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF', 'unreadable');
 }
 
 // A reader that needs the content must use the very bytes checked here.

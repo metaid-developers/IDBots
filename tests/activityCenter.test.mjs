@@ -71,8 +71,9 @@ test('DC-50: local Twin acceptance requires a matching grant, verdict and unchan
   db.run(`INSERT INTO long_term_subtasks(id,task_id,ordinal,title,status,accepted_by,accepted_at,evidence_json,created_at,updated_at)
     VALUES ('s','t',1,'Final','accepted','twin',4,?,1,4)`, [JSON.stringify([{ kind:'file',uri,acceptedReport:true,twinLocalReceipt }])]);
   db.run("INSERT INTO long_term_events(task_id,kind,actor,detail,created_at) VALUES ('t','completed','twin','done','2026-12-19T01:12:00.000Z')");
-  const {readBriefingWork} = require('../dist-electron/main/services/twinBriefing.js');
-  const daily = () => readBriefingWork(db,read(),0,Date.parse('2026-12-19T01:00Z'),Date.parse('2026-12-19T02:00Z'),true).completed[0];
+  const {readBriefingWork, composeTwinBriefing} = require('../dist-electron/main/services/twinBriefing.js');
+  const work = () => readBriefingWork(db,read(),0,Date.parse('2026-12-19T01:00Z'),Date.parse('2026-12-19T02:00Z'),true);
+  const daily = () => work().completed[0];
   assert.equal(daily().criteria,5);
   const accepted = task();
   assert.equal(accepted.localGrant, undefined);
@@ -82,23 +83,38 @@ test('DC-50: local Twin acceptance requires a matching grant, verdict and unchan
   assert.equal(activityDecisionCount(db), 0);
   assert.deepEqual(accepted.decisions, []);
   assert.equal(accepted.rulings?.length ?? 0, 0);
-  function unverified() {
+  function unverified(issue) {
     assert.equal(daily().criteria,0);
     assert.equal(daily().unavailable,true);
     const p = task();
     assert.equal(p.deliveryUnavailable, true);
+    assert.equal(p.deliveryIssue, issue);
+    assert.equal(daily().deliveryIssue, issue);
     assert.equal(p.twinAcceptance, undefined);
     assert.equal(p.reports.length, 0);
+    assert.doesNotMatch(JSON.stringify(p), /private-review|private-result|sha256/);
   }
   db.run("UPDATE long_term_subtasks SET accepted_by='owner'");
-  unverified();
+  unverified('evidence');
   db.run("UPDATE long_term_subtasks SET accepted_by='twin'");
   db.run("UPDATE long_term_tasks SET origin_message_id='other'");
-  unverified();
+  unverified('authorization');
+  const briefing = await composeTwinBriefing(work(), {pendingFollowUps:[]}, 'Twin', true, null, () => assert.fail());
+  assert.match(briefing.markdown, /无法核实验收授权/);
+  assert.doesNotMatch(briefing.markdown, /已变更|无法读取|原件与验收记录一致/);
   db.run("UPDATE long_term_tasks SET origin_message_id='m'");
   db.run("UPDATE long_term_local_grants SET final_subtask_id='another'");
-  unverified();
+  unverified('authorization');
   db.run("UPDATE long_term_local_grants SET final_subtask_id='s'");
+  db.run("UPDATE long_term_local_grants SET revoked_at='4'");
+  unverified('authorization');
+  db.run("UPDATE long_term_local_grants SET revoked_at=NULL");
+  assert.deepEqual(task().twinAcceptance, accepted.twinAcceptance);
+  assert.equal(task().deliveryIssue, undefined);
+  db.run("UPDATE long_term_subtasks SET evidence_json=? WHERE id='s'", [
+    JSON.stringify([{kind:'file', uri, acceptedReport:true, twinLocalReceipt:{...twinLocalReceipt,sha256:''}}]),
+  ]);
+  unverified('evidence');
   // Earlier receipts omitted the marked outcome when the author emphasized figures.
   const html = '<h1>Book 10 seats</h1><p id="delivery-summary">Quote ready for <b>10</b> seats at <b>$25</b> each. No booking made.</p>';
   fs.writeFileSync(uri, html);
@@ -111,9 +127,15 @@ test('DC-50: local Twin acceptance requires a matching grant, verdict and unchan
   assert.doesNotMatch(JSON.stringify(recovered), /private-review|private-result|sha256|<b>|Book 10 seats/);
   assert.equal(db.exec("SELECT evidence_json FROM long_term_subtasks WHERE id='s'")[0].values[0][0], evidence);
   fs.writeFileSync(uri, html.replace('No booking made.', 'Booking complete.'));
-  unverified();
+  unverified('changed');
   fs.unlinkSync(uri);
-  unverified();
+  unverified('missing');
+  fs.mkdirSync(uri);
+  unverified('unreadable');
+  fs.rmdirSync(uri);
+  fs.writeFileSync(uri, html);
+  assert.deepEqual(task().twinAcceptance, recovered.twinAcceptance);
+  assert.equal(task().deliveryUnavailable, undefined);
 });
 
 test('daily report history keeps repeats and owner replies without taking over same-title chats', async t => {

@@ -60,6 +60,14 @@ test('both centers distinguish a pending delivery, its briefing and the exact ac
   assert.equal(waiting.decisions[0].delivery, files[2]);
   assert.equal(waiting.decisions[0].report, files[1]);
   assert.equal(waiting.steps.accepted, 0);
+  fs.renameSync(files[2],files[2]+'.moved');
+  const lost = current().decisions[0];
+  assert.equal(lost.deliveryIssue,'missing');
+  assert.equal(lost.deliveryUnavailable,true);
+  assert.equal(lost.delivery,undefined);
+  fs.renameSync(files[2]+'.moved',files[2]);
+  assert.equal(current().decisions[0].delivery,files[2]);
+  assert.equal(current().decisions[0].deliveryIssue,undefined);
   applyStudioRuling(db, save, queue, tasks, item.id, 'Accepted', 'accept', 'studio');
   const result = current();
   assert.equal(result.decisions.length, 0);
@@ -69,5 +77,6 @@ test('both centers distinguish a pending delivery, its briefing and the exact ac
   assert.equal(result.rulings.length,1);
   fs.writeFileSync(files[2], 'replacement');
   assert.equal(current().deliveryUnavailable,true);
+  assert.equal(current().deliveryIssue,'changed');
   assert.equal(current().decisions.length,0);
 });

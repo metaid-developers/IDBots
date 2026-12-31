@@ -1,5 +1,6 @@
 import { ArrowUpRightIcon, CheckCircleIcon, UserGroupIcon, ClockIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
 import { processStatus } from './processList';
+import { deliveryIssueLabel, deliveryReviewHint } from '../../../shared/deliveryIssue';
 import type { ActivityProcess } from '../../types/activityCenter';
 import type { TaskCollaboration } from '../../types/taskCollaboration';
 import { channelsFor, collaborationRoute, responsibilityText, taskPhase, type TaskManager, type TaskPage } from './taskLens';
@@ -65,7 +66,7 @@ export function TaskOverview({ process:p, label, zh, onManageGroup, onManageSche
       <div><span>{t('Coordinator','统筹')}</span><strong>{who}</strong>
         {p.responsibility?.coordinator?.twin && who !== 'Twin' && <small>Twin</small>}</div>
       {steps && steps.total > 0 && <div>
-        <span>{p.unverifiedReport ? t('Steps','步骤') : t('Accepted','已验收')}</span>
+        <span>{p.unverifiedReport || p.deliveryUnavailable ? t('Steps','步骤') : t('Accepted','已验收')}</span>
         <strong>{steps.accepted} / {steps.total}</strong>
         {!!steps.skipped && <small>{zh ? '跳过 ' + steps.skipped + ' 步' : steps.skipped + ' skipped'}</small>}
       </div>}
@@ -138,8 +139,8 @@ export function TaskReport({ process:p, zh, label, page, renderFile }: Pick<Prop
 }) {
   const t = (en:string, cn:string) => zh ? cn : en;
   if (p.deliveryUnavailable) return <section className="ac-callout" role="alert">
-    <h3>{t('File changed or unavailable','原件已变更或无法读取')}</h3>
-    <p>{t('Ask Twin in Studio to verify the file again before using it.', '请回到 Studio 让 Twin 重新核对后再使用。')}</p>
+    <h3>{deliveryIssueLabel(p.deliveryIssue, zh)}</h3>
+    <p>{deliveryReviewHint(p.deliveryIssue, zh)}</p>
   </section>;
   const delivery = localDeliveryFor(p);
   const report = delivery?.report ?? (page === 'overview' ? primaryReportFor(p) : undefined);

@@ -49,6 +49,12 @@ test('DC-50: authorized local work stays in process until one verified result ap
   p.deliveryUnavailable = true;
   assert.doesNotMatch(notificationEvent(card,true).message,/60 株/);
   assert.doesNotMatch(notificationEvent(card,true).source,/分工核验/);
+  assert.equal(taskSummary(p,true), '交付待复核');
+  assert.equal(taskSummary(p,false), 'Delivery needs review');
+  p.deliveryIssue = 'authorization';
+  assert.match(taskSummary(p,true), /授权/);
+  assert.doesNotMatch(taskSummary(p,true), /已变更/);
+  p.deliveryIssue = 'changed';
   assert.match(taskSummary(p,true), /已变更/);
   assert.equal(primaryReportFor(p), undefined);
 });

@@ -104,9 +104,12 @@ test('a single closed lane keeps all seven cards, verified file names and skippe
   assert.match(html, /accepted.html/);
   assert.match(html, /accepted 3\/4 · skipped 1/);
   assert.doesNotMatch(html, /draft|private|draggable/);
-  const unavailable = render([{...first, deliveryUnavailable:true}]);
+  const unavailable = render([{...first, deliveryUnavailable:true, deliveryIssue:'missing'}]);
   assert.doesNotMatch(unavailable, /accepted.html|Accepted by Twin/);
-  assert.match(unavailable, /Original file unavailable/);
+  assert.match(unavailable, /Original file not found/);
+  const noGrant = render([{...first, deliveryUnavailable:true, deliveryIssue:'authorization'}]);
+  assert.match(noGrant, /Could not verify acceptance authorization/);
+  assert.doesNotMatch(noGrant, /accepted.html|Accepted by Twin|accepted 3\/4|file changed/i);
 });
 
 test('history is paged independently and never obscures an owner task or silently changes the count', () => {

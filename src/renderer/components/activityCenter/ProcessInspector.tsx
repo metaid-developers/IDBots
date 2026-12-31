@@ -39,8 +39,8 @@ export function ProcessRowContent({ process: p, label, zh }: Props) {
     <span className="pi-row-meta">
       <span className="pi-source">{source}</span>
       <span className="pi-status">{label(state)}</span>
-      {p.steps && p.steps.total > 0 && <span title={p.unverifiedReport ? (zh ? '步骤' : 'Steps') : (zh ? '已验收步骤' : 'Steps accepted')}>
-        {p.steps.skipped > 0 && p.steps.accepted + p.steps.skipped === p.steps.total
+      {p.steps && p.steps.total > 0 && <span title={p.unverifiedReport || p.deliveryUnavailable ? (zh ? '步骤' : 'Steps') : (zh ? '已验收步骤' : 'Steps accepted')}>
+        {!p.unverifiedReport && !p.deliveryUnavailable && p.steps.skipped > 0 && p.steps.accepted + p.steps.skipped === p.steps.total
           ? zh ? `验收 ${p.steps.accepted} · 跳过 ${p.steps.skipped}` : `${p.steps.accepted} accepted · ${p.steps.skipped} skipped`
           : `${p.steps.accepted}/${p.steps.total}`}
       </span>}
@@ -164,7 +164,7 @@ export function ProcessRun(props: Props) {
       <Events logs={p.logs.slice(0,1)} label={label} zh={zh}/>}
   </div>;
   const steps = p.steps;
-  const accepted = p.unverifiedReport ? (zh ? '步骤' : 'Steps') : (zh ? '已验收步骤' : 'Steps accepted');
+  const accepted = p.unverifiedReport || p.deliveryUnavailable ? (zh ? '步骤' : 'Steps') : (zh ? '已验收步骤' : 'Steps accepted');
   return <div className="pi-run">
     {p.trade && <TradeSummary trade={p.trade} zh={zh}/>}
     {steps && steps.total > 0 && <div className="pi-progress">

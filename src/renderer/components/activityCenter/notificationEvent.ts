@@ -1,4 +1,5 @@
 import { decisionHeadline } from '../../../shared/decisionPresentation';
+import { deliveryIssueLabel, deliveryReviewHint } from '../../../shared/deliveryIssue';
 import { workerCheckLabel } from '../../../main/shared/studioLocalAcceptance';
 import { briefingUpdate, decisionContext, decisionExcerpt, digestSummary, localDeliveryFor, primaryReportFor, stepPreview, type ActivityRow } from './model';
 
@@ -85,7 +86,8 @@ export function notificationEvent(row: ActivityRow, zh: boolean) {
     if (summary.trim() !== title.trim()) message = preview(summary,zh,!!d.recommendation);
   }
   else if (p?.blocker) message = [p.blocker.reason,p.blocker.next].filter(Boolean).join(' ');
-  else if (unavailable) message = t('The original changed or is unavailable. Ask Twin to check it again.','原件已变更或无法读取，请 Twin 重新核对后再使用。');
+  else if (unavailable) message = deliveryIssueLabel(p?.deliveryIssue, zh)
+    + (zh ? '。' : '. ') + deliveryReviewHint(p?.deliveryIssue, zh);
   else if (unverified) message = t('File available. No verifiable Twin acceptance receipt.', '原件可查看，未找到可核验的 Twin 自主验收凭据。');
   else if (p?.briefing || digest) {
     // Only preview the headline. Earlier fallback bodies may contain raw

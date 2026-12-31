@@ -1,4 +1,5 @@
 import { decisionHeadline } from '../../shared/decisionPresentation';
+import { deliveryIssueLabel, type DeliveryIssue } from '../../shared/deliveryIssue';
 import type { SqliteDatabase } from '../sqliteTypes';
 import { workerCheckLabel } from '../shared/studioLocalAcceptance';
 import type { ActivitySnapshot } from '../../renderer/types/activityCenter';
@@ -30,6 +31,7 @@ type Finished = {
   skipped: number;
   criteria: number;
   unavailable: boolean;
+  deliveryIssue?: DeliveryIssue;
   unverified?: boolean;
   decisions: string[];
 };
@@ -100,6 +102,7 @@ export function readBriefingWork(db: SqliteDatabase, snapshot: ActivitySnapshot,
       gaps:!!p.workers?.some(w=>w.submission==='late' || w.submission==='missing'),
       workers:[...new Set(p.workers?.filter(w=>w.submission==='verified').map(w=>plain(w.name,24)).filter(Boolean))],
       skipped:p.steps?.skipped ?? 0, criteria:receipt?.verifiedCriteria ?? 0, unavailable:!!p.deliveryUnavailable,
+      ...(p.deliveryIssue && { deliveryIssue: p.deliveryIssue }),
       ...(p.unverifiedReport && !receipt ? {unverified:true} : {}),
       decisions:(p.rulings ?? []).filter(r=>r.at>=start && r.at<end).map(r=>plain(r.note,150)).filter(Boolean).slice(0,3) });
   }
@@ -206,10 +209,10 @@ export async function composeTwinBriefing(work: Work, facts: DailyReportFacts, a
   const {completed,attention,ongoing,background,count} = work;
   const edits = await edit(work,brain,performChat,zh);
   const receipts = completed.filter(r=>r.criteria);
-  const changed = completed.filter(r=>r.unavailable);
+  const needsReview = completed.some(r => r.unavailable);
   const follow = facts.pendingFollowUps.filter(f=>!f.waitingOnExternal && (f.source==='manual' || f.source==='ask_user'));
   const headline = count ? t(count===1 ? '1 item needs your attention.' : `${count} items need your attention.`,`有 ${count} 项需要你处理。`)
-    : changed.length ? t('Some delivered files need another check.','有交付原件需要重新核对。')
+    : needsReview ? t('Some deliveries need another check.','有交付需要重新核对。')
     : follow.length ? t('You have conversations to follow up on.','有对话需要你跟进。')
     : t('No decisions are waiting for you.','目前没有等你拍板的事。');
   const totals = [
@@ -241,7 +244,7 @@ export async function composeTwinBriefing(work: Work, facts: DailyReportFacts, a
     const label = choice?.label || (ticket && subject(r.title));
     const title = label && (!ticket || !label.includes(ticket)) ? [ticket,label].filter(Boolean).join(' · ') : r.title;
     const kind = r.unavailable || r.unverified ? 'warning' : r.criteria ? 'receipt' : r.owner ? 'owner' : 'finished';
-    const status = r.unavailable ? t('Original changed or unavailable','原件已变更或无法读取')
+    const status = r.unavailable ? deliveryIssueLabel(r.deliveryIssue, zh)
       : r.unverified ? t('File available, no verifiable acceptance receipt','原件可查看，验收凭据不足')
       : r.criteria ? t(`Accepted by ${author}`,`${author} 自主验收`) + ' · ' + workerCheckLabel(r.criteria,zh)
       : r.owner ? t('Included manual acceptance','经过人工验收') : t('Task closed','任务已结束');
@@ -250,7 +253,7 @@ export async function composeTwinBriefing(work: Work, facts: DailyReportFacts, a
     const gap = r.gaps && !r.criteria ? t('Some worker submissions were late or unmatched','有分工迟交或未匹配到提交记录') : '';
     return {processId:r.id,title,kind,detail:[status,skip,ruling,gap].filter(Boolean).join(' · ')};
   });
-  group(t('Check the originals','需要复核的原件'),done.filter(item=>item.kind==='warning').slice(0,5));
+  group(t('Deliveries to review','待复核的交付'),done.filter(item=>item.kind==='warning').slice(0,5));
   group(t('Local reports accepted by Twin','自主验收的本地报告'),done.filter(item=>item.kind==='receipt').slice(0,5));
   group(t('Other completed work','其他已结束的任务'),done.filter(item=>item.kind==='owner'||item.kind==='finished').slice(0,5));
   group(t('Still in progress','还在推进'),ongoing.slice(0,4));

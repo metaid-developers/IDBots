@@ -1,4 +1,5 @@
 import { decisionHeadline } from '../../../shared/decisionPresentation';
+import { deliveryIssueLabel } from '../../../shared/deliveryIssue';
 import { coworkSurface } from '../../../shared/coworkSurface';
 export { decisionExcerpt } from '../../../shared/decisionPresentation';
 import type { ActivityDecision, ActivityDigest, ActivityProcess, ActivitySnapshot, CenterMode } from '../../types/activityCenter';
@@ -193,7 +194,7 @@ export function taskSummary(p: ActivityProcess, zh: boolean): string {
   const t = (en: string, cn: string) => zh ? cn : en;
   const stats = collaborationStats(p);
   if (p.state === 'done') {
-    if (p.deliveryUnavailable) return t('Accepted file changed or unavailable', '验收原件已变更或无法读取');
+    if (p.deliveryUnavailable) return deliveryIssueLabel(p.deliveryIssue, zh);
     const result = primaryReportFor(p);
     const title = result?.path.split(/[\\/]/).pop();
     if (title && localDeliveryFor(p)) return t('Accepted by Twin · ', 'Twin 自主验收 · ') + title;

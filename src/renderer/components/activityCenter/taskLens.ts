@@ -86,8 +86,8 @@ export function taskPhase(p: ActivityProcess) {
     }
     if (p.workers?.length && p.workers.every(w => w.runState === 'completed')) return 'consolidating';
   }
-  if (p.state === 'done' && p.unverifiedReport && !p.twinAcceptance) return 'unverified';
   if (p.kind === 'task' && p.state === 'done' && p.deliveryUnavailable) return 'unavailable';
+  if (p.state === 'done' && p.unverifiedReport && !p.twinAcceptance) return 'unverified';
   if (p.kind === 'collaboration' && p.collaboration?.role === 'participant' && p.state === 'review') return 'hostReview';
   return processStatus(p);
 }

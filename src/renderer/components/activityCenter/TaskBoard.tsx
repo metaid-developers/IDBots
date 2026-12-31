@@ -6,6 +6,7 @@ import {
 import type { ActivityProcess } from '../../types/activityCenter';
 import { primaryReportFor, taskDecisionHint, type ActivityRow } from './model';
 import { scheduleFilter } from './processList';
+import { deliveryIssueLabel } from '../../../shared/deliveryIssue';
 import { responsibilityText, taskPhase } from './taskLens';
 
 type BoardProps = {
@@ -88,7 +89,7 @@ function BoardCard({ task: p, zh, label, tierFor, onSelect }: CardProps & { task
   const Icon = team ? UserGroupIcon : UserCircleIcon;
   const steps = p.steps;
   const progress = steps && steps.total > 0
-    ? [(p.unverifiedReport ? t('Steps','步骤') : label('accepted')) + ' ' + steps.accepted + '/' + steps.total,
+    ? [(p.unverifiedReport || p.deliveryUnavailable ? t('Steps','步骤') : label('accepted')) + ' ' + steps.accepted + '/' + steps.total,
         steps.skipped ? label('skipped') + ' ' + steps.skipped : ''].filter(Boolean).join(' · ')
     : type;
   const status = file && p.twinAcceptance ? t('Accepted by Twin', 'Twin 已验收')
@@ -103,7 +104,7 @@ function BoardCard({ task: p, zh, label, tierFor, onSelect }: CardProps & { task
   else if (revision) hint = t(`${revision.actor} is revising v${revision.revisesVersion} · previous version retained`,
     `${revision.actor} 正在修订第 ${revision.revisesVersion} 版 · 原稿已保留`);
   else if (file) hint = file;
-  else if (phase === 'unavailable') hint = t('Original file unavailable or changed', '验收原件已变更或无法读取');
+  else if (phase === 'unavailable') hint = deliveryIssueLabel(p.deliveryIssue, zh);
   else if (phase === 'processingReply') hint = '';
   else if (review) hint = review.reviewer + ' · ' + t('Review pending', '尚待复核');
   else if (p.schedule) {

@@ -199,6 +199,8 @@ test('worker completion, submitted files, verification, acceptance and skipped s
   assert.equal(taskPhase({...work,state:'reconciling'}),'reconciling');
   const blocked = {...work,state:'done',deliveryUnavailable:true};
   assert.equal(taskPhase(blocked),'unavailable');
+  assert.equal(taskPhase({...blocked,unverifiedReport:'/old/draft.html'}),'unavailable');
+  assert.match(overview(blocked,true).html,/步骤<\/span><strong>0 \/ 3<\/strong>/);
   assert.doesNotMatch(overview(blocked).html,/Completed/);
   assert.match(overview({...work,state:'done'}).html,/execution record for evidence/);
 });
@@ -260,7 +262,11 @@ test('a stale, unavailable or unverified receipt never lends its conclusion to a
     assert.doesNotMatch(result.html,/Old conclusion|验收版本一致/);
     if (current.twinAcceptance) assert.deepEqual(result.opened,[]);
   }
-  assert.match(taskReport({...p,deliveryUnavailable:true},'execution').html,/原件已变更或无法读取/);
+  assert.match(taskReport({...p,deliveryUnavailable:true,deliveryIssue:'changed'},'execution').html,/原件已变更/);
+  const missingGrant = taskReport({...p,deliveryUnavailable:true,deliveryIssue:'authorization'},'overview');
+  assert.deepEqual(missingGrant.opened, []);
+  assert.match(missingGrant.html,/无法核实验收授权/);
+  assert.doesNotMatch(missingGrant.html,/原件已变更|无法读取/);
   const legacy = taskReport({...p,twinAcceptance:undefined,unverifiedReport:path},'overview');
   assert.deepEqual(legacy.opened,[path]);
   assert.match(legacy.html,/未找到可核验/);

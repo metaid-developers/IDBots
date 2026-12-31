@@ -7,6 +7,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { CheckBadgeIcon } from '@heroicons/react/24/solid';
 import { hasTask } from './taskLens';
+import { deliveryIssueLabel } from '../../../shared/deliveryIssue';
 import { StudioNotificationIcon, StudioProcessIcon, StudioTaskIcon } from '../icons/StudioIcons';
 import type { ActivityDecision, ActivityProcess } from '../../types/activityCenter';
 import { decisionChoices, digestSummary, groupSummary, quoteForStudio, stepReviewTarget, type ActivityRow } from './model';
@@ -189,7 +190,7 @@ function Notice({row,feed}: {row: ActivityRow; feed: FeedProps}) {
       {message && !inlineNote && message !== file && <p className="nf-message">{suggestion && <b>{t('Twin suggests ','Twin 建议 ')}</b>}{message}</p>}
       {d && !processing && <>
         <DecisionChoices decision={d} zh={zh}/>
-        {unavailable && <p role="alert">{t('Review file changed or missing','待核对的原件已变更或无法读取')}</p>}
+        {unavailable && <p role="alert">{deliveryIssueLabel(d.deliveryIssue ?? p?.deliveryIssue, zh)}</p>}
         {(details.length > 0 || d.report && d.delivery && d.report !== d.delivery) && <details>
           <summary>{d.reviewRequested ? t('Submission and original request','提交说明与原始要求') : t('Why this needs you','为什么需要我决定')}</summary>
           {details.map(({label,value}) => <p key={label}><b>{label}</b> · {value}</p>)}
