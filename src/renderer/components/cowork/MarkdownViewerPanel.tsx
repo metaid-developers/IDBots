@@ -251,6 +251,7 @@ const MarkdownViewerPanel: React.FC<MarkdownViewerPanelProps> = ({ filePath, onC
           <MarkdownContent
             content={state.content}
             compact
+            disableDirectActions
             resolveLocalFilePath={resolveLocalFilePath}
             onOpenLocalFile={handleOpenLocalFile}
           />

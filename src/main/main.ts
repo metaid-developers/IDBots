@@ -27985,6 +27985,38 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       }
     });
 
+    // Guard subframes against cross-origin hijacking and srcdoc shell escape:
+    // - Never allow an `about:srcdoc` shell frame (Bot Browser host iframe) to
+    //   be navigated away from `about:srcdoc` to another URL (which would let
+    //   an attacker control `iframeRef.current.contentWindow`).
+    // - Restrict all subframe navigations to loopback preview servers and app
+    //   origins, matching the CSP `frame-src` allowlist.
+    win.webContents.on('will-frame-navigate', (details) => {
+      if (details.isMainFrame) return;
+      const targetUrl = String(details.url || '').trim();
+      const currentFrameUrl = String(details.frame?.url || '').trim();
+      if (currentFrameUrl === 'about:srcdoc' && targetUrl !== 'about:srcdoc' && targetUrl !== 'about:blank') {
+        details.preventDefault();
+        return;
+      }
+      if (targetUrl === 'about:blank' || targetUrl === 'about:srcdoc' || targetUrl.startsWith('blob:')) {
+        return;
+      }
+      try {
+        const parsed = new URL(targetUrl);
+        const isLoopbackHttp = parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+        const isAppFile = parsed.protocol === 'file:';
+        const devOrigin = new URL(DEV_SERVER_URL).origin;
+        const isDevSameOrigin = isDev && parsed.origin === devOrigin;
+        if (isLoopbackHttp || isAppFile || isDevSameOrigin) {
+          return;
+        }
+      } catch {
+        // Treat malformed subframe URLs as blocked.
+      }
+      details.preventDefault();
+    });
+
     // 处理窗口关闭：生产环境隐藏到托盘，开发环境真正关闭
     win.on('close', (e) => {
       if (!isQuitting && !isDev) {

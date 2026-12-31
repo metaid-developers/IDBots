@@ -15,7 +15,7 @@ import { i18nService } from '../../services/i18n';
 import { themeService } from '../../services/theme';
 import { createBrowserEndpointShim, type BrowserEndpointShimResponse } from './browserEndpointShim';
 import { createIdbotsBrowserHostAdapter } from './idbotsBrowserHostAdapter';
-import { injectBrowserIframeBridge } from './browserIframeBridge';
+import { createBrowserBridgeToken, injectBrowserIframeBridge } from './browserIframeBridge';
 import {
   createBrowserElementSelectionsBridge,
   type BrowserElementSelectionsBridge,
@@ -203,6 +203,7 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
     ref,
   ) {
     const [workbench] = useState(() => scope && { ...scope });
+    const [bridgeToken] = useState(() => createBrowserBridgeToken());
     const [elementSelectionsStore] = useState(() => workbench ? new ElementSelectionsStore() : studioSelectionsStore);
     const [runtimeError, setRuntimeError] = useState<string | null>(null);
     const runtimeErrorRef = useRef<string | null>(null);
@@ -293,9 +294,12 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
     const postToIframe = useCallback((message: Record<string, unknown>): boolean => {
       const target = iframeRef.current?.contentWindow;
       if (!target) return false;
-      target.postMessage({ source: PARENT_SOURCE, ...message }, '*');
+      const targetOrigin = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : '*';
+      target.postMessage({ source: PARENT_SOURCE, bridgeToken, ...message }, targetOrigin);
       return true;
-    }, []);
+    }, [bridgeToken]);
 
     // The default Bot Browser actor (same resolver ABC uses), needed for the
     // promo-pack ownership gate. Refreshed on actor changes.
@@ -470,6 +474,7 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
           const definition = injectBrowserIframeBridge(
             buildBrowserPageDefinition(),
             workbench,
+            bridgeToken,
           );
           // Do NOT post-process the rendered HTML to widen the MetaApp iframe
           // sandbox: the iframe (and its sandbox attribute) is built at runtime
@@ -496,7 +501,7 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
 
       buildPromiseRef.current = buildPromise;
       return buildPromise;
-    }, [workbench]);
+    }, [bridgeToken, workbench]);
 
     useEffect(() => {
       if (!visible) return;
@@ -572,9 +577,13 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
     }, []);
 
     useEffect(() => {
+      const expectedEventOrigin = typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'null';
       const handleMessage = (event: MessageEvent) => {
         if (event.source !== iframeRef.current?.contentWindow) return;
-        const data = event.data as BrowserIframeMessage;
+        if (event.origin && event.origin !== expectedEventOrigin) return;
+        const data = event.data as (BrowserIframeMessage & { bridgeToken?: unknown }) | null;
         if (!data) return;
         // ABC element-picker traffic (element-selections-changed pushes and
         // the correlated :response envelopes) carries no idbots bridge source
@@ -585,6 +594,7 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
           return;
         }
         if (data.source !== 'idbots-browser-iframe-bridge') return;
+        if (data.bridgeToken !== bridgeToken) return;
         if (data.type === 'browser-runtime-error' && workbench) {
           const message = data.message || 'The Bot is unavailable.';
           readyRef.current = false;
@@ -665,6 +675,7 @@ const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurface
       window.addEventListener('message', handleMessage);
       return () => window.removeEventListener('message', handleMessage);
     }, [
+      bridgeToken,
       flushPendingOpenUris,
       flushPendingRefreshRuntime,
       flushPendingTabCommands,

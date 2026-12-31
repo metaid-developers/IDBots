@@ -1109,3 +1109,111 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
   const missingAfterAppend = selectMissingNftCardFences(captured, [patchedReply]);
   assert.equal(missingAfterAppend.length, 0);
 });
+
+test('P0-A8: disableDirectActions strips 1-click write controls from interactive cards on untrusted surfaces', () => {
+  const orderbookFence = '```orderbook-my-orders-card\n' + JSON.stringify({
+    address: '1BotMvcAddr11111111111111',
+    metabotId: 1,
+    totalOpenCount: 1,
+    totalRefundableCount: 1,
+    orders: [{
+      outpoint: `${'aa'.repeat(32)}:0`,
+      pairLabel: 'SPACE/MBTC',
+      side: 'sell',
+      status: 'open',
+      price: '0.001',
+      remainBase: '10',
+      baseSymbol: 'SPACE',
+      quoteSymbol: 'MBTC',
+    }],
+    refundableFillers: [{
+      fillerOutpoint: `${'bb'.repeat(32)}:0`,
+      humanAmount: '5',
+      tokenSymbol: 'SPACE',
+    }],
+  }) + '\n```';
+
+  const nftWalletFence = '```nft-market-wallet-card\n' + JSON.stringify({
+    address: '1BotMvcAddr11111111111111',
+    listings: [{
+      outpoint: `${'cc'.repeat(32)}:0`,
+      collectionName: 'MetaBot Avatar',
+      tokenIndex: 1,
+      name: 'Avatar #1',
+      price: '10',
+      currencySymbol: 'SPACE',
+    }],
+    deposits: [{
+      contractTxid: 'dd'.repeat(32),
+      contractVout: 0,
+      tokenTxid: 'ee'.repeat(32),
+      tokenVout: 0,
+      amount: '100',
+      currencySymbol: 'MBTC',
+      refundable: true,
+    }],
+    owned: [{
+      genesis: '11'.repeat(20),
+      tokenIndex: 2,
+      collectionName: 'MetaBot Avatar',
+      name: 'Avatar #2',
+    }],
+  }) + '\n```';
+
+  const triggerObj = {
+    id: 'trg_untrusted_1',
+    metabotId: 1,
+    pairKey: 'SPACE_MBTC',
+    pairLabel: 'SPACE/MBTC',
+    baseSymbol: 'SPACE',
+    quoteSymbol: 'MBTC',
+    mode: 'orderbook_take',
+    side: 'buy',
+    amount: '10',
+    metric: 'last',
+    direction: 'lte',
+    targetPrice: '0.0005',
+    status: 'active',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    expiresAt: Date.now() + 86_400_000,
+  };
+  const triggerFence = '```market-trigger-card\n' + JSON.stringify({ trigger: triggerObj }) + '\n```';
+  const triggersFence = '```market-triggers-card\n' + JSON.stringify({
+    metabotId: 1,
+    triggers: [triggerObj],
+    activeCount: 1,
+    totalCount: 1,
+  }) + '\n```';
+
+  const combined = `${orderbookFence}\n\n${nftWalletFence}\n\n${triggerFence}\n\n${triggersFence}`;
+
+  // Trusted chat renders interactive write buttons.
+  const trustedHtml = renderToStaticMarkup(React.createElement(MarkdownContent, { content: combined }));
+  assert.match(trustedHtml, /(Cancel|撤单)/);
+  assert.match(trustedHtml, /(Reclaim All via OP_REFUND|一键取回全部滞留资金)/);
+  assert.match(trustedHtml, /(Reprice|改价)/);
+  assert.match(trustedHtml, /(Refund|取回)/);
+
+  // Untrusted surfaces (A2A, GroupTask, SurfReports, MarkdownViewer) omit every direct write button.
+  const untrustedHtml = renderToStaticMarkup(
+    React.createElement(MarkdownContent, { content: combined, disableDirectActions: true }),
+  );
+  assert.match(untrustedHtml, /data-orderbook-card="my-orders"/);
+  assert.match(untrustedHtml, /data-nft-market-card="wallet"/);
+  assert.match(untrustedHtml, /data-market-trigger-card="single"/);
+  assert.doesNotMatch(untrustedHtml, /(Reclaim All via OP_REFUND|一键取回全部滞留资金)/);
+  assert.doesNotMatch(untrustedHtml, /(Reprice|改价)/);
+  assert.doesNotMatch(untrustedHtml, />(Cancel|撤单|Refund|取回|Pause|暂停|Resume|恢复)</);
+
+  // TokenSuiteSegmentCard also enforces disableDirectActions when standalone segments render in A2AMessageItem.
+  const segs = splitTokenCardMessageSegments(combined);
+  for (const seg of segs) {
+    if (seg.kind === 'markdown') continue;
+    const segHtml = renderToStaticMarkup(
+      React.createElement(TokenSuiteSegmentCard, { segment: seg, disableDirectActions: true }),
+    );
+    assert.doesNotMatch(segHtml, /(Reclaim All via OP_REFUND|一键取回全部滞留资金|Reprice|改价)/);
+    assert.doesNotMatch(segHtml, />(Cancel|撤单|Refund|取回|Pause|暂停|Resume|恢复)</);
+  }
+});

@@ -12,6 +12,8 @@ import { ct } from '../commerce/commerceTradeI18n';
 
 export interface MarketTriggerCardProps {
   data: MarketTriggerCardData;
+  /** Disable 1-click IPC pause/resume/cancel mutations on untrusted surfaces. */
+  disableDirectActions?: boolean;
 }
 
 function statusMeta(status: MarketTriggerView['status']): { label: string; badgeClass: string } {
@@ -68,7 +70,10 @@ function formatExpiry(ts: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const MarketTriggerCard: React.FC<MarketTriggerCardProps> = ({ data }) => {
+const MarketTriggerCard: React.FC<MarketTriggerCardProps> = ({
+  data,
+  disableDirectActions = false,
+}) => {
   const [trigger, setTrigger] = useState<MarketTriggerView>(data.trigger);
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -78,6 +83,7 @@ const MarketTriggerCard: React.FC<MarketTriggerCardProps> = ({ data }) => {
   }, [data.trigger]);
 
   useEffect(() => {
+    if (disableDirectActions) return;
     const api = typeof window !== 'undefined' ? window.electron?.marketTrigger : undefined;
     if (!api?.onUpdated) return;
     return api.onUpdated((updated) => {
@@ -85,16 +91,16 @@ const MarketTriggerCard: React.FC<MarketTriggerCardProps> = ({ data }) => {
         setTrigger(updated);
       }
     });
-  }, [trigger.id]);
+  }, [disableDirectActions, trigger.id]);
 
   const badge = statusMeta(trigger.status);
   const isConditional = trigger.mode !== 'alert';
   const opSymbol = trigger.direction === 'lte' ? '≤' : '≥';
   const api = typeof window !== 'undefined' ? window.electron?.marketTrigger : undefined;
-  const canControl = Boolean(api && (trigger.status === 'active' || trigger.status === 'paused'));
+  const canControl = !disableDirectActions && Boolean(api && (trigger.status === 'active' || trigger.status === 'paused'));
 
   const runAction = async (kind: 'pause' | 'resume' | 'cancel') => {
-    if (!api || busy) return;
+    if (disableDirectActions || !api || busy) return;
     setBusy(true);
     setErrMsg(null);
     try {

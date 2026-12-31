@@ -4,7 +4,7 @@ import {
   createBrowserThemeMessage,
   renderBrowserPageHtml,
 } from '@openagentinternet/agent-browser-ui/browser';
-import { injectBrowserIframeBridge } from '@/features/botBrowser/browserIframeBridge';
+import { createBrowserBridgeToken, injectBrowserIframeBridge } from '@/features/botBrowser/browserIframeBridge';
 import type { BotBrowserOpenUriInput } from '@/features/botBrowser/types';
 import { mobileI18n, t } from '../../i18n';
 import { extractTurnFailureReason } from '../chatProjection';
@@ -19,6 +19,7 @@ export interface MobileBrowserRequest extends BotBrowserOpenUriInput {
 
 type BrowserMessage = {
   source?: string;
+  bridgeToken?: unknown;
   type?: string;
   id?: string;
   message?: string;
@@ -57,6 +58,7 @@ export default function MobileBrowserScreen(props: {
   request?: MobileBrowserRequest | null;
 }): JSX.Element {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const bridgeTokenRef = useRef<string>(createBrowserBridgeToken());
   const hostRef = useRef<ReturnType<typeof createMobileBrowserHost> | null>(null);
   const srcDocRef = useRef<string | null>(null);
   const buildPromiseRef = useRef<Promise<void> | null>(null);
@@ -73,7 +75,13 @@ export default function MobileBrowserScreen(props: {
   const postToIframe = useCallback((message: object): boolean => {
     const target = iframeRef.current?.contentWindow;
     if (!target) return false;
-    target.postMessage({ source: 'idbots-browser-surface', ...message }, '*');
+    const targetOrigin = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : '*';
+    target.postMessage(
+      { source: 'idbots-browser-surface', bridgeToken: bridgeTokenRef.current, ...message },
+      targetOrigin,
+    );
     return true;
   }, []);
 
@@ -124,7 +132,7 @@ export default function MobileBrowserScreen(props: {
     const buildPromise = (async () => {
       try {
         const html = await renderBrowserPageHtml(
-          injectBrowserIframeBridge(buildBrowserPageDefinition()),
+          injectBrowserIframeBridge(buildBrowserPageDefinition(), undefined, bridgeTokenRef.current),
           mobileI18n.getLanguage(),
           { theme: isDarkTheme() ? 'dark' : 'light' },
         );
@@ -152,6 +160,7 @@ export default function MobileBrowserScreen(props: {
 
   const retrySurface = useCallback(() => {
     clearReadyTimeout();
+    bridgeTokenRef.current = createBrowserBridgeToken();
     buildEpochRef.current += 1;
     buildPromiseRef.current = null;
     srcDocRef.current = null;
@@ -191,10 +200,15 @@ export default function MobileBrowserScreen(props: {
   }, [ensureSrcDoc, postRequest, props.request]);
 
   useEffect(() => {
+    const expectedEventOrigin = typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'null';
     const handleMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
+      if (event.origin && event.origin !== expectedEventOrigin) return;
       const data = event.data as BrowserMessage | null;
       if (!data || data.source !== 'idbots-browser-iframe-bridge') return;
+      if (data.bridgeToken !== bridgeTokenRef.current) return;
       if (data.type === 'browser-ready') {
         requestQueueRef.current.setReady(true);
         clearReadyTimeout();

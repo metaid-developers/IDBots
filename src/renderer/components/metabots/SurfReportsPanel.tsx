@@ -241,7 +241,7 @@ const SurfReportsPanel: React.FC<SurfReportsPanelProps> = ({ metabotId, refreshT
             ) : null}
             {run.reportMarkdown ? (
               <div className="rounded-[8px] border border-slate-900/[0.08] dark:border-white/[0.08] bg-[#f8fafc] dark:bg-[#131d2c] p-3">
-                <MarkdownContent content={run.reportMarkdown} compact />
+                <MarkdownContent content={run.reportMarkdown} compact disableDirectActions />
               </div>
             ) : !run.error ? (
               <p className="text-xs text-[#8c96a6] dark:text-[#64748b]">—</p>
@@ -263,7 +263,7 @@ const SurfReportsPanel: React.FC<SurfReportsPanelProps> = ({ metabotId, refreshT
                 </button>
                 {digestExpanded ? (
                   <div className="border-t border-slate-900/[0.08] dark:border-white/[0.08] bg-[#f8fafc] dark:bg-[#131d2c] p-3">
-                    <MarkdownContent content={run.briefingMarkdown} compact />
+                    <MarkdownContent content={run.briefingMarkdown} compact disableDirectActions />
                   </div>
                 ) : null}
               </div>
