@@ -861,7 +861,7 @@ const CoworkSessionListRow: React.FC<CoworkSessionListProps> = ({
           className="h-5 w-5 opacity-40 dark:text-claude-darkTextSecondary text-claude-textSecondary"
         />
         <p className="max-w-[16rem] text-xs leading-5 dark:text-claude-darkTextSecondary text-claude-textSecondary">
-          {emptyText ?? i18nService.t('coworkNoSessions')}
+          {emptyText ?? i18nService.t('noConversations')}
         </p>
       </div>
     );

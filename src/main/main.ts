@@ -19553,7 +19553,7 @@ if (!gotTheLock) {
     });
   });
 
-  registerIpcHandler('cowork:session:listArchived', async (event, options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => {
+  registerIpcHandler('cowork:session:listArchived', async (event, options?: { metabotId?: number | null; query?: string; searchContent?: boolean; excludeOnline?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => {
     return withSqliteRecovery('cowork:session:listArchived', async () => {
       try {
         const coworkStoreInstance = getCoworkStore();
