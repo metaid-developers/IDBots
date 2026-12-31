@@ -126,19 +126,39 @@ export function useActivity(enabled: boolean) {
 
   const processing = processingCount > 0;
   const hasPending = count > 0;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const hasPendingRef = useRef(hasPending);
+  hasPendingRef.current = hasPending;
+
+  // Trigger a refresh only when the surface enablement, active center mode, or
+  // process-prompt state actually changes — not when count/processing flips
+  // from a completed refresh or when selecting rows inside the center.
   useEffect(() => {
-    if (!enabled || !window.electron.activityCenter) return;
+    if (!enabled || !window.electron?.activityCenter) return;
+    void refresh();
+    return () => {
+      request.current++;
+    };
+  }, [enabled, mode, processPrompt, refresh]);
+
+  // Keep IPC subscriptions stable for the lifetime of `enabled` so count /
+  // processing / selection flips never tear down and re-register 10 listeners
+  // or trigger duplicate back-to-back snapshot reads.
+  useEffect(() => {
+    if (!enabled || !window.electron?.activityCenter) return;
     let timer: ReturnType<typeof setTimeout>;
     const invalidate = () => {
       clearTimeout(timer);
-      timer = setTimeout(refresh, 250);
+      timer = setTimeout(() => { void refreshRef.current(); }, 250);
     };
-    void refresh();
     const offTasks = window.electron.longtermTask.onUpdate(invalidate);
     const offEvents = window.electron.notification.onChanged(event => {
       invalidate();
       const { eventId } = event;
-      if (mode === 'notification' || !eventId.startsWith('scheduled:') || !document.hasFocus()) return;
+      if (modeRef.current === 'notification' || !eventId.startsWith('scheduled:') || !document.hasFocus()) return;
       // Only announce a fresh foreground delivery. Do not steal focus,
       // mark the notice read, or insert anything into the Studio transcript.
       void window.electron.notification.get(eventId).then(({item}) => {
@@ -148,22 +168,19 @@ export function useActivity(enabled: boolean) {
     });
     const offHost = window.electron.groupTask?.onStatusChanged?.(invalidate);
     const offCheckpoints = window.electron.groupTask?.onCheckpointChanged?.(invalidate);
-    const offMeta = mode && window.electron.metatask?.onUpdate?.(invalidate);
-    const offSchedules = mode && window.electron.scheduledTasks?.onStatusUpdate?.(invalidate);
-    const offRuns = mode && window.electron.scheduledTasks?.onRunUpdate?.(invalidate);
+    const offMeta = window.electron.metatask?.onUpdate?.(() => { if (modeRef.current) invalidate(); });
+    const offSchedules = window.electron.scheduledTasks?.onStatusUpdate?.(() => { if (modeRef.current) invalidate(); });
+    const offRuns = window.electron.scheduledTasks?.onRunUpdate?.(() => { if (modeRef.current) invalidate(); });
     const cowork = window.electron.cowork;
-    const offReply = (mode || hasPending)
-      ? cowork?.onStreamMessage?.(({message}) => { if (message.type === 'user') invalidate(); })
-      : undefined;
+    const offReply = cowork?.onStreamMessage?.(({message}) => {
+      if ((modeRef.current || hasPendingRef.current) && message.type === 'user') invalidate();
+    });
     // A running Twin can temporarily suppress the last recovery reminder.
     // Refresh on turn end even when the badge reached zero mid-turn.
     const offComplete = cowork?.onStreamComplete?.(invalidate);
     const offError = cowork?.onStreamError?.(invalidate);
-    const poll = setInterval(() => { if (!document.hidden) void refresh(); },
-      processing ? 2500 : mode === 'process' ? 5000 : mode ? 12000 : 60000);
     window.addEventListener('focus', invalidate);
     return () => {
-      request.current++;
       offTasks();
       offEvents();
       offHost?.();
@@ -175,10 +192,20 @@ export function useActivity(enabled: boolean) {
       offComplete?.();
       offError?.();
       clearTimeout(timer);
-      clearInterval(poll);
       window.removeEventListener('focus', invalidate);
     };
-  }, [enabled, mode, processing, hasPending, refresh, taskTarget, processTarget]);
+  }, [enabled]);
+
+  // Adaptive polling interval lives in its own effect so changing cadence does
+  // not re-subscribe IPC listeners or fire an extra immediate snapshot.
+  const pollIntervalMs = processing ? 2500 : mode === 'process' ? 5000 : mode ? 12000 : 60000;
+  useEffect(() => {
+    if (!enabled || !window.electron?.activityCenter) return;
+    const poll = setInterval(() => {
+      if (!document.hidden) void refreshRef.current();
+    }, pollIntervalMs);
+    return () => clearInterval(poll);
+  }, [enabled, pollIntervalMs]);
   const toggle = (target: CenterMode) => {
     setProcessTarget(null);
     setTaskTarget('');

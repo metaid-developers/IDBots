@@ -1,4 +1,5 @@
 import { hasLocalAcceptanceMarker } from '../shared/studioLocalAcceptance';
+import fs from 'node:fs';
 import path from 'node:path';
 import { attachOrderbookActivity } from './orderbookActivity';
 import { orderFillActivity } from './orderFillActivity';
@@ -9,7 +10,7 @@ import { hasUnboundJointOffer } from './studioApproval';
 import { legacyStudioDelivery } from './legacyStudioDelivery';
 import { readScheduleContexts, readScheduledReply, historicalRequest, excerpt } from './scheduleContext';
 import { AUTONOMOUS_SCHEDULE_LIMIT, liveSchedule } from './autonomousSchedule';
-import { StudioDeliveryError, studioDeliveryPath, verifiedStudioDelivery, type StudioDecisionEvidence } from '../studioDecisionQueueStore';
+import { StudioDeliveryError, verifiedStudioDelivery, type StudioDecisionEvidence } from '../studioDecisionQueueStore';
 import type { DeliveryIssue } from '../../shared/deliveryIssue';
 import { deliveryOutcome } from './deliveryOutcome';
 import { localFilesystemPathFromArtifactRef } from '../libs/localPreviewUri';
@@ -90,7 +91,119 @@ function evidencePaths(json: string): string[] {
 }
 
 // Older receipts omitted formatted summaries. Cache just the parse result,
-// never the file or the verdict. Every refresh still checks the current bytes.
+// never the file buffer. For repeated 2.5s–12s Activity Center refreshes,
+// avoid re-reading and SHA-256 hashing up to 16 MB per historical deliverable
+// on the main thread by validating nanosecond lstatSync metadata first. Any
+// freshly written file (<2s old), symlink, size/inode/mtime/ctime change, or
+// deletion always falls through to a full byte-level re-verification.
+const DELIVERY_STAT_FRESHNESS_GUARD_MS = 2_000;
+const DELIVERY_CACHE_MAX = 256;
+const MAX_VERIFIED_DELIVERY_BYTES = 16n * 1024n * 1024n;
+
+interface CachedVerifiedDelivery {
+  fingerprint: string;
+  uri: string;
+  outcome?: string;
+}
+
+const verifiedDeliveryCache = new Map<string, CachedVerifiedDelivery>();
+const legacyDeliveryCacheByDb = new WeakMap<SqliteDatabase, Map<string, { file: string; fingerprint: string }>>();
+
+function statDeliveryFingerprint(uri: string): { fingerprint: string; mtimeMs: number } | null {
+  try {
+    const stat = fs.lstatSync(uri, { bigint: true });
+    if (!stat.isFile() || stat.size > MAX_VERIFIED_DELIVERY_BYTES) return null;
+    return {
+      fingerprint: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+      mtimeMs: Number(stat.mtimeNs / 1_000_000n),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, limit = DELIVERY_CACHE_MAX): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+}
+
+function verifiedStudioDeliveryCached(
+  input: Parameters<typeof verifiedStudioDelivery>[0],
+  options?: { needOutcome?: boolean; existingOutcome?: string },
+): { uri: string; outcome?: string } | undefined {
+  const choices = Array.isArray(input.evidence) ? input.evidence.filter((e) => e?.primaryDeliverable === true) : [];
+  const primary = choices.length === 1 ? choices[0] : undefined;
+  const expectedSha = typeof primary?.deliverySha256 === 'string' && /^[a-f0-9]{64}$/.test(primary.deliverySha256)
+    ? primary.deliverySha256
+    : '';
+  const uri = typeof primary?.uri === 'string' ? primary.uri.trim() : '';
+  const canUseCache = Boolean(
+    primary
+    && primary.kind === 'file'
+    && uri
+    && expectedSha
+    && input.longtermTaskId
+    && input.longtermSubtaskId
+    && (input.kind === 'decision' || input.kind === 'acceptance')
+    && (!input.reportHtmlPath || path.resolve(uri) !== path.resolve(input.reportHtmlPath)),
+  );
+  const cacheKey = canUseCache
+    ? `${input.kind}\0${input.longtermTaskId}\0${input.longtermSubtaskId}\0${uri}\0${expectedSha}\0${input.reportHtmlPath ?? ''}`
+    : '';
+  const statInfo = canUseCache ? statDeliveryFingerprint(uri) : null;
+  const nowMs = Date.now();
+  if (cacheKey && statInfo && nowMs - statInfo.mtimeMs > DELIVERY_STAT_FRESHNESS_GUARD_MS) {
+    const cached = verifiedDeliveryCache.get(cacheKey);
+    if (cached && cached.fingerprint === statInfo.fingerprint) {
+      const outcome = options?.existingOutcome?.trim() || cached.outcome;
+      if (!options?.needOutcome || outcome !== undefined || cached.outcome === undefined) {
+        return { uri: cached.uri, outcome };
+      }
+    }
+  }
+  const checked = verifiedStudioDelivery(input);
+  if (!checked) {
+    if (cacheKey) verifiedDeliveryCache.delete(cacheKey);
+    return undefined;
+  }
+  const outcome = options?.existingOutcome?.trim()
+    || (options?.needOutcome ? recoveredOutcome(checked) : undefined);
+  if (cacheKey && statInfo) {
+    setBoundedCache(verifiedDeliveryCache, cacheKey, {
+      fingerprint: statInfo.fingerprint,
+      uri: checked.uri,
+      outcome,
+    });
+  }
+  return { uri: checked.uri, outcome };
+}
+
+function legacyStudioDeliveryCached(db: SqliteDatabase, taskId: string, decisionId: string): string | undefined {
+  let cache = legacyDeliveryCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    legacyDeliveryCacheByDb.set(db, cache);
+  }
+  const key = `${taskId}\0${decisionId}`;
+  const cached = cache.get(key);
+  if (cached) {
+    const statInfo = statDeliveryFingerprint(cached.file);
+    if (statInfo && statInfo.fingerprint === cached.fingerprint && Date.now() - statInfo.mtimeMs > DELIVERY_STAT_FRESHNESS_GUARD_MS) {
+      return cached.file;
+    }
+    cache.delete(key);
+  }
+  const recovered = legacyStudioDelivery(db, taskId, decisionId);
+  if (recovered) {
+    const statInfo = statDeliveryFingerprint(recovered);
+    if (statInfo) {
+      setBoundedCache(cache, key, { file: recovered, fingerprint: statInfo.fingerprint });
+    }
+  }
+  return recovered;
+}
+
 const recoveredOutcomes = new Map<string, string | undefined>();
 function recoveredOutcome({ sha256, bytes }: { sha256: string; bytes: Buffer }) {
   if (!recoveredOutcomes.has(sha256)) {
@@ -121,10 +234,17 @@ function verifiedLocalFile(file: LongTermEvidence, taskId: string, stepId: strin
       || !Number.isSafeInteger(r.verifiedSubtasks) || r.verifiedSubtasks < 1
       || !Number.isSafeInteger(r.verifiedCriteria) || r.verifiedCriteria < r.verifiedSubtasks) return 'evidence';
   try {
-    const checked = verifiedStudioDelivery({ kind: 'acceptance', longtermTaskId: taskId, longtermSubtaskId: stepId,
-      evidence: [{ kind: 'file', uri: file.uri, primaryDeliverable: true, deliverySha256: r.sha256 }] });
+    const checked = verifiedStudioDeliveryCached(
+      {
+        kind: 'acceptance',
+        longtermTaskId: taskId,
+        longtermSubtaskId: stepId,
+        evidence: [{ kind: 'file', uri: file.uri, primaryDeliverable: true, deliverySha256: r.sha256 }],
+      },
+      { needOutcome: true, existingOutcome: typeof r.outcome === 'string' ? r.outcome : undefined },
+    );
     if (!checked) return 'evidence';
-    const outcome = (typeof r.outcome === 'string' && r.outcome.trim()) || recoveredOutcome(checked);
+    const outcome = (typeof r.outcome === 'string' && r.outcome.trim()) || checked.outcome;
     return { path: checked.uri, ...(outcome && { outcome }),
       verifiedSubtasks: r.verifiedSubtasks, verifiedCriteria: r.verifiedCriteria };
   } catch (error) { return deliveryFailure(error, r.sha256); }
@@ -1126,8 +1246,8 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
       const marked = evidence.find(e => e?.primaryDeliverable === true);
       if (marked && (open || acceptedFiles.get(d.id) === marked.uri)) {
         try {
-          delivery = studioDeliveryPath({ kind:d.kind, longtermTaskId:d.longterm_task_id,
-            longtermSubtaskId:d.longterm_subtask_id, evidence, reportHtmlPath:d.report_html_path });
+          delivery = verifiedStudioDeliveryCached({ kind:d.kind, longtermTaskId:d.longterm_task_id,
+            longtermSubtaskId:d.longterm_subtask_id, evidence, reportHtmlPath:d.report_html_path })?.uri;
         } catch (error) {
           const issue = deliveryFailure(error, marked.deliverySha256);
           if (open) deliveryIssue = issue;
@@ -1135,7 +1255,7 @@ export function readActivity(db: SqliteDatabase, userData: string, zh: boolean,
         }
       } else if (!marked && settled && evidence.length
           && tables.has('cowork_messages') && tables.has('kv') && !p.reports.some(f => f.source === 'restored' || f.source === 'accepted')) {
-        const recovered = legacyStudioDelivery(db,d.longterm_task_id,d.id);
+        const recovered = legacyStudioDeliveryCached(db,d.longterm_task_id,d.id);
         if (recovered) report(p,recovered,at,d.title,'restored');
       }
     }
