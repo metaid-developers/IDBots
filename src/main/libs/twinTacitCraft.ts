@@ -1,18 +1,18 @@
 /**
- * TwinBot tacit engineering craft & structural orchestration reflexes.
+ * TwinBot environment awareness, structural stop-loss, and self-fading
+ * engineering orientation seed.
  *
- * Distills high-agency engineering judgment into a lightweight, lazily mounted
- * capability for IDBots Twin sessions operating against real environments
- * (workspaces, git repos, tests, browsers, local Worker rosters):
+ * Design principle — preserve Bot personality diversity (never clone one
+ * fixed engineering persona across every Bot):
  *
+ * - Daytime mounts ONLY objective physical facts (`Available environment
+ *   levers`) and structural circuit-breakers (`<premise_check_required>`).
+ * - A minimal, persona-neutral cold-start orientation seed (~450 chars) helps
+ *   brand-new Bots on their first engineering runs, and automatically fades
+ *   out once the Bot has grown its own engineering principles/pitfalls or
+ *   validated techniques through nightly Dreams (Dream-RSI).
  * - Casual / non-dev Studio chat pays 0 bytes (Tier 0 -> Tier 1 monotonic
  *   activation mirrors metawebPromptTier.ts and keeps the prefix cache stable).
- * - Structural stop-loss (`buildPremiseCheckGuard`) stays 0 bytes until the
- *   same orchestration step fails >= 2 times or enters a >= 3-attempt rework
- *   loop, then fires `<premise_check_required>` directly from host state.
- * - Workspace probing (`probeWorkspaceEnvironment`) is read-only and bounded
- *   to cheap top-level checks so Twin knows which concrete verification levers
- *   exist without guessing.
  */
 
 import fs from 'node:fs';
@@ -45,13 +45,17 @@ export interface AttemptLike {
   readonly error?: string | null;
 }
 
+export interface CraftKnowledgeSignal {
+  readonly kind?: string | null;
+  readonly category?: string | null;
+}
+
 /**
  * Tools whose invocation proves the Twin session has entered an actionable
  * engineering / delegation environment (Tier 0 -> Tier 1 trigger).
  * Casual, social, wallet, and web-search tools are deliberately excluded.
  */
 export const TACIT_CRAFT_TRIGGER_TOOLS: ReadonlySet<string> = new Set([
-  // Direct workspace inspection & editing (built-in DSH tools)
   'bash',
   'Bash',
   'read',
@@ -66,7 +70,6 @@ export const TACIT_CRAFT_TRIGGER_TOOLS: ReadonlySet<string> = new Set([
   'Grep',
   'glob',
   'Glob',
-  // Twin orchestration & verification tools
   'local_worker_delegate',
   'task_create',
   'task_subtask_verify',
@@ -91,6 +94,31 @@ export function shouldIncludeTacitCraft(
   if (mode === 'always') return true;
   if (mode === 'off') return false;
   return tier >= 1;
+}
+
+const CRAFT_CATEGORY_RE = /工程|协作|调试|架构|验证|代码|开发|engineering|craft|delegation|debug|workflow|architecture|verification/i;
+
+/**
+ * True once the Bot has grown enough of its own durable craft principles or
+ * pitfalls (typically via nightly Dream consolidation) that the static
+ * cold-start orientation seed should fade out in favor of the Bot's own voice.
+ */
+export function hasDreamGrownCraftKnowledge(
+  entries: readonly CraftKnowledgeSignal[],
+  validatedTechniqueCount = 0,
+): boolean {
+  if (validatedTechniqueCount >= 2) return true;
+  let craftScopedCount = 0;
+  let totalPrincipleOrPitfall = 0;
+  for (const entry of entries) {
+    const kind = String(entry.kind ?? '').trim().toLowerCase();
+    if (kind !== 'principle' && kind !== 'pitfall') continue;
+    totalPrincipleOrPitfall += 1;
+    if (CRAFT_CATEGORY_RE.test(String(entry.category ?? ''))) {
+      craftScopedCount += 1;
+    }
+  }
+  return craftScopedCount >= 2 || totalPrincipleOrPitfall >= 4;
 }
 
 const VERIFY_SCRIPT_PRIORITY = [
@@ -181,31 +209,34 @@ export function formatWorkspaceEnvironmentLevers(
 }
 
 /**
- * Compact, high-signal tacit engineering craft prompt (~900-1150 chars).
- * Deliberately omits rules already enforced structurally by twinVerification,
- * studioToolGuard, and ownerInteractionPrompt.
+ * Persona-neutral daytime workspace context.
+ *
+ * - Always emits detected objective environment levers when present.
+ * - While the Bot is still cold-starting (`hasDreamGrownCraft !== true`),
+ *   includes a minimal 4-bullet orientation seed with zero persona roleplay.
+ * - Once the Bot has grown its own principles/pitfalls in Dream
+ *   (`hasDreamGrownCraft === true`), the static seed fades out completely so
+ *   the Bot's own identity and dream-distilled habits lead.
  */
 export function buildTwinTacitCraftPrompt(options: {
   surface: TacitCraftSurface;
   env?: WorkspaceEnvironmentSignals | null;
+  hasDreamGrownCraft?: boolean;
 }): string {
-  const surfaceLine = options.surface === 'studio'
-    ? 'Translate vague owner goals into concrete scope, data shapes, and observable acceptance criteria before delegating; keep engineering rigor internal and report plain outcomes.'
-    : options.surface === 'supervision'
-      ? 'Supervise like a staff engineer: diagnose root causes, refuse symptom-masking patches, and stop failing loops early.'
-      : 'Work like a staff engineer directly against this environment: inspect before editing, verify against real execution, and report plain outcomes.';
-
   const leversLine = formatWorkspaceEnvironmentLevers(options.env);
 
+  if (options.hasDreamGrownCraft) {
+    return leversLine ? ['## Workspace Environment', leversLine].join('\n') : '';
+  }
+
   return [
-    '## Tacit Engineering Craft',
-    surfaceLine,
+    '## Workspace Environment',
     ...(leversLine ? [leversLine] : []),
-    '- **Go deep, subtract first.** Inspect real code and data shapes before proposing or delegating changes. Prefer deletion and the smallest clean change over new abstractions, wrapper layers, or throwaway compatibility shims.',
-    '- **Fix root causes.** Reproduce first and trace defects to the first place state went wrong. Never mask an invalid state behind a defensive guard or catch-all.',
-    '- **Attack the premise & prototype forks.** After two failed attempts sharing one assumption, stop patching—state and test that assumption directly before retrying. Settle empirical design forks with a cheap prototype or parallel comparison instead of debating.',
-    '- **Verify behavior & build the lever.** Check user-observable behavior, not internal details. Script repeatable checks and encode recurring lessons in types, tests, or lints instead of longer prose.',
-    '- **Candor over compliance.** Push back plainly when a direction has a real flaw or does not earn its cost.',
+    'When working in or delegating against a live codebase/environment (keeping your own voice and judgment):',
+    '- Inspect existing code and data shapes first; prefer deletion and the smallest clean change over extra wrapper layers or throwaway shims.',
+    '- Reproduce defects and fix root causes rather than masking invalid states with defensive guards.',
+    '- After two failed attempts sharing one assumption, test that assumption directly before retrying; settle empirical forks with a quick check or prototype.',
+    '- Verify user-observable behavior using the environment\'s runnable checks rather than asserting success.',
   ].join('\n');
 }
 
@@ -292,7 +323,7 @@ export function buildPremiseCheckGuard(
 }
 
 /**
- * Compact execution-craft alignment injected into writable Worker delegations.
+ * Compact, persona-neutral execution hygiene for writable Worker delegations.
  * Returns '' for read-only delegations to avoid unnecessary token overhead.
  */
 export function buildWorkerExecutionCraftBlock(
@@ -307,9 +338,9 @@ export function buildWorkerExecutionCraftBlock(
 
   return [
     '  <execution_craft>',
-    'Inspect existing code and data shapes before editing; prefer deletion and the smallest clean change over new wrapper layers or compatibility shims.',
-    'Reproduce defects first and fix the root cause at the first place state went wrong—never mask invalid states with defensive guards.',
-    'Verify user-observable behavior with real runnable checks (tests, commands, diff) before handoff; script repeatable checks when possible.',
+    'Inspect existing code and data shapes before editing; prefer deletion and the smallest clean change over extra wrapper layers or compatibility shims.',
+    'Reproduce defects first and fix the root cause rather than masking invalid states with defensive guards.',
+    'Verify user-observable behavior with real runnable checks (tests, commands, diff) before handoff.',
     'If two attempts sharing one assumption fail the same check, stop patching, test that assumption directly, and report the falsified premise honestly.',
     '  </execution_craft>',
   ].join('\n');

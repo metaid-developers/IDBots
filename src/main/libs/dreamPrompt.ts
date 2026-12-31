@@ -780,7 +780,13 @@ export function buildDreamPrompt(input: {
         const retryNote = del.attemptCount > 1 || del.failedOrCancelledAttempts > 0
           ? `,共 ${del.attemptCount} 次尝试(完成 ${del.completedAttempts},失败/改派 ${del.failedOrCancelledAttempts})`
           : '';
-        ledgerLines.push(`- [${del.status}] ${truncateText(del.ownerIntent, 120)} (执行:${workers}${retryNote})`);
+        const stopLossNote = del.premiseStopLossTriggered
+          ? `,触发连败止损(单步最多 ${del.maxStepAttempts ?? del.attemptCount} 次尝试)`
+          : '';
+        const errorNote = (del.recentFailureReasons ?? []).length > 0
+          ? `;近期失败:${del.recentFailureReasons!.map((r) => truncateText(r, 90)).join(' | ')}`
+          : '';
+        ledgerLines.push(`- [${del.status}] ${truncateText(del.ownerIntent, 120)} (执行:${workers}${retryNote}${stopLossNote}${errorNote})`);
       }
     }
     if (studioDecisions.length > 0) {
@@ -1134,6 +1140,11 @@ export function buildDreamPrompt(input: {
     ...(hasStudioActivity
       ? [
         '关于 Studio 常驻主对话的上帝视角复盘与长对话压缩结晶(studio_continuity):主人在单对话里长期与你并行沟通多件事,原始历史被上下文自动压缩后容易丢失关键脉络而变迟钝。请用这次夜间做梦完成「高质量结构化压缩」:① 把还没完结的真实工作线整理进 active_workstreams(已闭账的一律清退,防止明天醒来把做完的事当未完);② 把主人说过的长期规矩和先后顺序整理进 standing_rulings(防止后续再拿已拍板的事重复打扰主人);③ 审视今天哪一轮回复若重来一次能做得更好(例如验收前有把所有候选图/链上完整 PinID 摆出来吗?后台 Worker 执行期主人顺手问别的事时答得利落吗?有没有后台实验误抢浏览器焦点或推送了已被现实超越的旧卡片?),把真正管用的改进凝练进 collaboration_playbook、value_lessons 或 capability_learnings。注意:会话开头的〔跨日前情锚点〕只是帮你看懂今日首句指代的背景,不要把昨日已记过的事件重复当成今天的新工作。',
+      ]
+      : []),
+    ...(studioDelegations.length > 0
+      ? [
+        '关于工程与任务编排的自我生长(仅基于今日真实派工与核验记录):请保持你自己的先天人格与判断口吻,不要套用千篇一律的模板,而是结合今天实际发生的派工、重试或止损事件自省:① 哪次任务因事前没摸清现状或边界导致 Worker 返工?② 哪次触发了连败止损或反复改派——问题出在早先假设错了,还是只糊了表层补丁没修根因?③ 哪次先做减法、直接跑真实校验或对比方案省了弯路?若提炼出经得起下次复用的实战规律,用你自己的话沉淀进 knowledge_points(kind 选 principle 或 pitfall,category 可标「工程」或「协作」)或 capability_learnings;没有真教训就留空,不凑数。',
       ]
       : []),
     '关于群任务验收评价:若上方有「群任务验收评价」记录,work_reviews 里必须为对应任务写一条复盘——subject 写任务标题,counterparty 写验收的人类(Boss);高分(4-5 星)要总结这次具体做对了什么,并把可复用的做法写进 important_memories,供下次同类任务沿用;低分(1-3 星)要对照人类的具体评价找出差距,note 里给出下次的具体改进方向;evaluation 结合评分与评价内容判断,不许把高分写成空洞的自我表扬,也不许对低分轻描淡写。',

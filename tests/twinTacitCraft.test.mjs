@@ -37,6 +37,7 @@ function loadCompiled(relPath) {
 const craft = loadCompiled('dist-electron/main/libs/twinTacitCraft.js');
 const composer = loadCompiled('dist-electron/main/libs/promptComposer.js');
 const chiefOfStaff = loadCompiled('dist-electron/main/services/studioChiefOfStaffService.js');
+const dreamPrompt = loadCompiled('dist-electron/main/libs/dreamPrompt.js');
 
 test('tacit craft tier stays 0 on casual/social/wallet tools and bumps monotonically on dev/delegation tools', () => {
   for (const casual of ['web_search', 'web_fetch', 'wallet_token_card', 'post_buzz', 'owner_update', 'knowledge_recall', '']) {
@@ -45,7 +46,6 @@ test('tacit craft tier stays 0 on casual/social/wallet tools and bumps monotonic
   for (const trigger of ['bash', 'Bash', 'read', 'edit', 'grep', 'local_worker_delegate', 'task_create', 'task_subtask_verify', 'twin_task_reassign']) {
     assert.equal(craft.nextTacitCraftTier(0, trigger), 1, `${trigger} must bump tier to 1`);
   }
-  // Monotonic: never drops back once active.
   assert.equal(craft.nextTacitCraftTier(1, 'web_search'), 1);
   assert.equal(craft.nextTacitCraftTier(1, 'post_buzz'), 1);
 });
@@ -82,7 +82,6 @@ test('probeWorkspaceEnvironment detects git and runnable checks across languages
     assert.match(formatted, /browser preview/);
     assert.match(formatted, /3 local Workers/);
 
-    // Missing directory degrades cleanly with no throws.
     const missing = craft.probeWorkspaceEnvironment(path.join(dir, 'does-not-exist'));
     assert.equal(missing.isGitRepo, false);
     assert.deepEqual(missing.verifyCommands, []);
@@ -91,7 +90,7 @@ test('probeWorkspaceEnvironment detects git and runnable checks across languages
   }
 });
 
-test('buildTwinTacitCraftPrompt stays within tight char budget and slots between SKILLS and BASE', () => {
+test('buildTwinTacitCraftPrompt preserves Bot personality diversity and fades out seed once Dream-grown craft exists', () => {
   const env = {
     isGitRepo: true,
     hasPackageJson: true,
@@ -100,26 +99,45 @@ test('buildTwinTacitCraftPrompt stays within tight char budget and slots between
     localWorkerCount: 2,
   };
   for (const surface of ['studio', 'botworks', 'supervision']) {
-    const text = craft.buildTwinTacitCraftPrompt({ surface, env });
-    assert.ok(text.length > 400 && text.length <= 1350, `${surface} prompt length ${text.length} out of budget`);
-    assert.match(text, /## Tacit Engineering Craft/);
-    assert.match(text, /root cause/i);
-    assert.match(text, /premise/i);
+    const cold = craft.buildTwinTacitCraftPrompt({ surface, env, hasDreamGrownCraft: false });
+    assert.ok(cold.length > 200 && cold.length <= 850, `${surface} cold-start length ${cold.length} out of budget`);
+    assert.match(cold, /## Workspace Environment/);
+    assert.doesNotMatch(cold, /staff engineer/i, 'daytime layer must not force one cloned persona');
+    assert.match(cold, /keeping your own voice/i);
+
+    // Mature Bot (grown its own principles/pitfalls in Dream): seed fades out, ONLY objective levers remain.
+    const mature = craft.buildTwinTacitCraftPrompt({ surface, env, hasDreamGrownCraft: true });
+    assert.ok(mature.length > 0 && mature.length <= 180, `${surface} mature levers length ${mature.length} too large`);
+    assert.match(mature, /Available environment levers:/);
+    assert.doesNotMatch(mature, /Reproduce defects/i, 'cold-start seed must fade out once Dream-grown craft exists');
   }
+  // Mature Bot with no detected levers emits 0 bytes.
+  assert.equal(craft.buildTwinTacitCraftPrompt({ surface: 'studio', env: null, hasDreamGrownCraft: true }), '');
+
   assert.ok(composer.PROMPT_SECTION_ORDER.SKILLS < composer.PROMPT_SECTION_ORDER.TACIT_CRAFT);
   assert.ok(composer.PROMPT_SECTION_ORDER.TACIT_CRAFT < composer.PROMPT_SECTION_ORDER.BASE);
 });
 
+test('hasDreamGrownCraftKnowledge detects Bot-grown engineering principles/pitfalls without false positives', () => {
+  assert.equal(craft.hasDreamGrownCraftKnowledge([]), false);
+  assert.equal(craft.hasDreamGrownCraftKnowledge([
+    { kind: 'know_how', category: '工程' },
+    { kind: 'know_how', category: '协作' },
+  ]), false, 'ordinary know_how facts do not trigger seed fade-out');
+  assert.equal(craft.hasDreamGrownCraftKnowledge([
+    { kind: 'principle', category: '工程' },
+    { kind: 'pitfall', category: '协作' },
+  ]), true, '2 craft-scoped principles/pitfalls trigger seed fade-out');
+  assert.equal(craft.hasDreamGrownCraftKnowledge([], 2), true, '2 validated proven techniques trigger seed fade-out');
+});
+
 test('buildPremiseCheckGuard stays silent on 1st failure and fires stop-loss on >=2 failures or >=3 attempts', () => {
-  // 1st failure: 0 bytes.
   assert.equal(
     craft.buildPremiseCheckGuard([
       { stepId: 'step_a', workerName: 'DevBot', failedCount: 1, totalAttempts: 1, recentReasons: ['boom'] },
     ]),
     '',
   );
-
-  // 2 completed attempts: 0 bytes.
   assert.equal(
     craft.buildPremiseCheckGuard([
       { stepId: 'step_b', workerName: 'DevBot', failedCount: 0, totalAttempts: 2, recentReasons: [] },
@@ -127,7 +145,6 @@ test('buildPremiseCheckGuard stays silent on 1st failure and fires stop-loss on 
     '',
   );
 
-  // 2 failed attempts: fires stop-loss with step id and recent reasons.
   const onTwoFails = craft.buildPremiseCheckGuard([
     {
       stepId: 'step_c',
@@ -140,9 +157,7 @@ test('buildPremiseCheckGuard stays silent on 1st failure and fires stop-loss on 
   assert.match(onTwoFails, /<premise_check_required>/);
   assert.match(onTwoFails, /step_c/);
   assert.match(onTwoFails, /2 failed \/ 2 total attempts/);
-  assert.match(onTwoFails, /same drift after debounce change/);
 
-  // 3 total attempts (e.g. repeated rework loops even with 0 hard crashes): also fires stop-loss.
   const onThreeAttempts = craft.buildPremiseCheckGuard([
     { stepId: 'step_d', workerName: 'DevBot', failedCount: 0, totalAttempts: 3, recentReasons: [] },
   ]);
@@ -183,11 +198,70 @@ test('buildWorkerExecutionCraftBlock mounts for writable workspaces and stays em
   assert.equal(none, '');
 });
 
-test('compiled runtime modules wire tacit craft, supervision premise guard, and Worker execution craft', () => {
+test('Dream prompt feeds engineering stop-loss signals and persona-preserving reflection ONLY when delegations occurred', () => {
+  const emptyDay = dreamPrompt.buildDreamPrompt({
+    botName: 'Mark IV',
+    role: '数字伙伴',
+    soul: '温暖机灵',
+    date: '2026-12-31',
+    activity: {
+      date: '2026-12-31',
+      sessions: [],
+      taskRuns: [],
+      orderCount: 0,
+      groupTasks: [],
+      studioDelegations: [],
+    },
+  });
+  assert.equal(
+    emptyDay.user.includes('关于工程与任务编排的自我生长'),
+    false,
+    'non-delegation dream pays 0 extra engineering reflection prose',
+  );
+
+  const devDay = dreamPrompt.buildDreamPrompt({
+    botName: 'Mark IV',
+    role: '数字伙伴',
+    soul: '温暖机灵',
+    date: '2026-12-31',
+    activity: {
+      date: '2026-12-31',
+      sessions: [],
+      taskRuns: [],
+      orderCount: 0,
+      groupTasks: [],
+      studioDelegations: [{
+        taskId: 'orch_1',
+        ownerIntent: 'fix scroll drift bug',
+        status: 'completed',
+        workerNames: ['Mark V'],
+        attemptCount: 3,
+        completedAttempts: 1,
+        failedOrCancelledAttempts: 2,
+        maxStepAttempts: 3,
+        premiseStopLossTriggered: true,
+        recentFailureReasons: ['scroll still drifted at 750ms'],
+        longtermTaskId: 'ltt_1',
+        updatedAtMs: Date.now(),
+      }],
+    },
+  });
+  assert.match(devDay.user, /触发连败止损\(单步最多 3 次尝试\)/);
+  assert.match(devDay.user, /scroll still drifted at 750ms/);
+  assert.match(devDay.user, /关于工程与任务编排的自我生长/);
+  assert.match(devDay.user, /保持你自己的先天人格与判断口吻/);
+});
+
+test('compiled runtime modules wire tacit craft, Dream growth signals, supervision premise guard, and Worker execution craft', () => {
   const runnerSrc = fs.readFileSync(path.join(repoRoot, 'dist-electron/main/libs/coworkRunner.js'), 'utf8');
   assert.match(runnerSrc, /idbots:tacit-craft/);
   assert.match(runnerSrc, /noteToolCallForTacitCraftTier/);
   assert.match(runnerSrc, /buildTacitCraftPromptForSession/);
+  assert.match(runnerSrc, /hasDreamGrownCraftKnowledge/);
+
+  const dreamStoreSrc = fs.readFileSync(path.join(repoRoot, 'dist-electron/main/dreamStore.js'), 'utf8');
+  assert.match(dreamStoreSrc, /premiseStopLossTriggered/);
+  assert.match(dreamStoreSrc, /recentFailureReasons/);
 
   const orchSrc = fs.readFileSync(path.join(repoRoot, 'dist-electron/main/services/twinOrchestrationService.js'), 'utf8');
   assert.match(orchSrc, /buildWorkerExecutionCraftBlock/);
@@ -195,7 +269,6 @@ test('compiled runtime modules wire tacit craft, supervision premise guard, and 
   const mainSrc = fs.readFileSync(path.join(repoRoot, 'dist-electron/main/main.js'), 'utf8');
   assert.match(mainSrc, /listStepAttempts/);
 
-  // Supervision prompt embeds premiseCheckBlock cleanly when present and omits it when empty.
   const baseParams = {
     originStudioSessionId: 'studio_1',
     longtermTaskId: 'ltt_1',

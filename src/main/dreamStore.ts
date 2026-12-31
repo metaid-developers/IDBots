@@ -275,6 +275,12 @@ export interface DreamStudioDelegationActivity {
   attemptCount: number;
   completedAttempts: number;
   failedOrCancelledAttempts: number;
+  /** Highest attempt count reached on any single step of this task (reveals rework/retry loops). */
+  maxStepAttempts?: number;
+  /** True when any single step hit the >=2-failure or >=3-attempt stop-loss threshold. */
+  premiseStopLossTriggered?: boolean;
+  /** Up to 2 clipped failure reasons from failed/timed-out attempts for Dream reflection. */
+  recentFailureReasons?: string[];
   longtermTaskId: string | null;
   updatedAtMs: number;
 }
@@ -2587,11 +2593,13 @@ export class DreamStore {
 
         for (const task of taskRows) {
           const attemptRows = this.getAll<{
+            step_id: string | null;
             status: string | null;
+            error: string | null;
             worker_name: string | null;
             worker_metabot_id: number | string | null;
           }>(`
-            SELECT a.status, b.name AS worker_name, a.worker_metabot_id
+            SELECT a.step_id, a.status, a.error, b.name AS worker_name, a.worker_metabot_id
             FROM orchestration_attempts a
             JOIN orchestration_steps s ON s.id = a.step_id
             LEFT JOIN metabots b ON b.id = a.worker_metabot_id
@@ -2607,6 +2615,27 @@ export class DreamStore {
           const failedOrCancelledAttempts = attemptRows.filter(
             (row) => row.status === 'failed' || row.status === 'cancelled' || row.status === 'timed_out',
           ).length;
+          const stepCounts = new Map<string, { total: number; failed: number }>();
+          for (const row of attemptRows) {
+            const sid = String(row.step_id ?? '').trim() || '_';
+            const prev = stepCounts.get(sid) ?? { total: 0, failed: 0 };
+            prev.total += 1;
+            if (row.status === 'failed' || row.status === 'timed_out') prev.failed += 1;
+            stepCounts.set(sid, prev);
+          }
+          let maxStepAttempts = 0;
+          let premiseStopLossTriggered = false;
+          for (const counts of stepCounts.values()) {
+            if (counts.total > maxStepAttempts) maxStepAttempts = counts.total;
+            if (counts.failed >= 2 || counts.total >= 3) premiseStopLossTriggered = true;
+          }
+          const recentFailureReasons = attemptRows
+            .filter((row) => (row.status === 'failed' || row.status === 'timed_out') && typeof row.error === 'string' && row.error.trim())
+            .slice(-2)
+            .map((row) => {
+              const cleaned = String(row.error).replace(/\s+/g, ' ').trim();
+              return cleaned.length <= 120 ? cleaned : `${cleaned.slice(0, 119)}…`;
+            });
           studioDelegations.push({
             taskId: task.id,
             ownerIntent: String(task.owner_intent ?? '').trim(),
@@ -2615,6 +2644,9 @@ export class DreamStore {
             attemptCount: attemptRows.length,
             completedAttempts,
             failedOrCancelledAttempts,
+            ...(maxStepAttempts > 0 ? { maxStepAttempts } : {}),
+            ...(premiseStopLossTriggered ? { premiseStopLossTriggered } : {}),
+            ...(recentFailureReasons.length > 0 ? { recentFailureReasons } : {}),
             longtermTaskId: task.longterm_task_id ?? null,
             updatedAtMs: Date.parse(String(task.updated_at ?? '')) || dayStartMs,
           });

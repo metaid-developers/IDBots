@@ -220,6 +220,7 @@ import { readBootstrapDoc } from './welcomeBootstrap';
 import { buildTwinProductPrimerSection, readTwinProductPrimer } from './twinProductPrimer';
 import {
   buildTwinTacitCraftPrompt,
+  hasDreamGrownCraftKnowledge,
   nextTacitCraftTier,
   probeWorkspaceEnvironment,
   shouldIncludeTacitCraft,
@@ -3466,6 +3467,7 @@ export class CoworkRunner extends EventEmitter {
     generation: string | null;
     tier: TacitCraftTier;
     env?: WorkspaceEnvironmentSignals;
+    hasDreamGrownCraft?: boolean;
   }>();
   private volatileDedupBySessionId: Map<string, VolatileDedupState> = new Map();
   /** Latest estimated thinking-token count from SDK thinking_tokens events. */
@@ -8235,6 +8237,7 @@ export class CoworkRunner extends EventEmitter {
         generation,
         tier: next,
         env: entry && entry.generation === generation ? entry.env : undefined,
+        hasDreamGrownCraft: entry && entry.generation === generation ? entry.hasDreamGrownCraft : undefined,
       });
       coworkLog('INFO', 'twinTacitCraft', 'Twin session reached Tacit Craft Tier 1 — engineering reflexes mount from the next turn', { sessionId, toolName });
     }
@@ -8272,7 +8275,8 @@ export class CoworkRunner extends EventEmitter {
     const generation = activeSession?.claudeSessionId ?? null;
     const cached = this.tacitCraftTierBySessionId.get(sessionId);
     let env = cached && cached.generation === generation ? cached.env : undefined;
-    if (!env) {
+    let hasDreamGrownCraft = cached && cached.generation === generation ? cached.hasDreamGrownCraft : undefined;
+    if (!env || hasDreamGrownCraft === undefined) {
       let localWorkerCount = 0;
       if (this.listLocalWorkers) {
         try {
@@ -8282,13 +8286,30 @@ export class CoworkRunner extends EventEmitter {
           localWorkerCount = 0;
         }
       }
-      env = probeWorkspaceEnvironment(sessionCwd, {
+      env = env ?? probeWorkspaceEnvironment(sessionCwd, {
         hasBrowserPreview: conversationProfile.hostEnv === 'desktop',
         localWorkerCount,
       });
-      this.tacitCraftTierBySessionId.set(sessionId, { generation, tier, env });
+      if (hasDreamGrownCraft === undefined) {
+        hasDreamGrownCraft = false;
+        try {
+          const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(sessionId);
+          if (metabotId != null && this.knowledgeStore) {
+            const entries = this.knowledgeStore.listKnowledge({
+              metabotId,
+              status: 'active',
+              limit: 30,
+              hotEligibleOnly: true,
+            });
+            hasDreamGrownCraft = hasDreamGrownCraftKnowledge(entries);
+          }
+        } catch {
+          hasDreamGrownCraft = false;
+        }
+      }
+      this.tacitCraftTierBySessionId.set(sessionId, { generation, tier, env, hasDreamGrownCraft });
     }
-    return buildTwinTacitCraftPrompt({ surface, env });
+    return buildTwinTacitCraftPrompt({ surface, env, hasDreamGrownCraft });
   }
 
   private composeEffectiveSystemPrompt(
