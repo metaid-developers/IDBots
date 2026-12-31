@@ -84,11 +84,12 @@ const CoworkView: React.FC<CoworkViewProps> = ({
   // the global store so it survives navigating to conversations or other
   // columns and back.
   const selectedMetabotId = useSelector((state: RootState) => state.cowork.newTaskMetabotId);
-  // Which face armed this New Task page: 'a2a' = the 线上对话 face's + (the bot
-  // goes to the chain to talk with other bots), 'local' = everything else. Only
-  // the hero description and the composer placeholder read it.
+  // Only an explicit online New Chat arms A2A routing and its separate draft.
+  // Browsing the tab alone must never redirect the owner's local composer.
   const newTaskOrigin = useSelector((state: RootState) => state.cowork.newTaskOrigin);
   const isA2aOrigin = newTaskOrigin === 'a2a';
+  const browsingTab = useSelector((state: RootState) => state.cowork.browsingTab);
+  const navigationRevision = useSelector((state: RootState) => state.cowork.navigationRevision);
   const setSelectedMetabotId = useCallback(
     (id: number | null) => dispatch(setNewTaskMetabotId(id)),
     [dispatch],
@@ -438,7 +439,9 @@ const CoworkView: React.FC<CoworkViewProps> = ({
 
   const handleStartSession = async (prompt: string, skillPrompt?: string) => {
     // Prevent duplicate submissions
-    if (isStartingRef.current) return;
+    const destination = store.getState().cowork;
+    if (destination.browsingTab || destination.currentSession || destination.newTaskOrigin !== newTaskOrigin) return false;
+    if (isStartingRef.current) return false;
     isStartingRef.current = true;
     const requestId = ++startRequestIdRef.current;
     pendingStartRef.current = { requestId, cancelled: false };
@@ -535,17 +538,15 @@ const CoworkView: React.FC<CoworkViewProps> = ({
         ],
       };
 
-      // Immediately show the session detail page with user message
-      dispatch(setCurrentSession(tempSession));
-      dispatch(setStreaming(true));
-
-      // Clear active skills and quick action selection after starting session
-      // so they don't persist to next session. The pending goal is NOT cleared
-      // here: it is consumed only after startSession succeeds, so a failed or
-      // cancelled start keeps the objective for the retry.
-      dispatch(clearActiveSkills());
-      dispatch(clearSelection());
-      setPendingModelEffort(null);
+      // A tab switch during the config check leaves this submitted task in
+      // the background. Do not replace the new destination with a temp row.
+      if (store.getState().cowork.navigationRevision === destination.navigationRevision) {
+        dispatch(setCurrentSession(tempSession));
+        dispatch(setStreaming(true));
+        dispatch(clearActiveSkills());
+        dispatch(clearSelection());
+        setPendingModelEffort(null);
+      }
 
       // A2A visit sessions carry the visit preamble so the bot knows HOW to
       // run the trip (find on-chain → greet/read-only per the owner's words →
@@ -598,7 +599,7 @@ const CoworkView: React.FC<CoworkViewProps> = ({
         // awaits above, but this submission carries what was pending when it
         // began.
         goal: submittedGoal?.status === 'active' ? submittedGoal.text : undefined,
-      });
+      }, tempSessionId);
 
       // The goal is consumed once the session actually exists; a failed
       // start leaves it pending for the retry.
@@ -623,7 +624,7 @@ const CoworkView: React.FC<CoworkViewProps> = ({
     skillPrompt?: string,
     quotedMessageIds?: string[],
   ) => {
-    if (!currentSession) return false;
+    if (!currentSession || store.getState().cowork.currentSessionId !== currentSession.id) return false;
 
     const submittedSessionId = currentSession.id;
     const sessionSkillIds = isStreaming ? [] : [...activeSkillIds];
@@ -774,6 +775,34 @@ const CoworkView: React.FC<CoworkViewProps> = ({
     };
   }, [dispatch]);
 
+  if (browsingTab) {
+    return (
+      <div data-slot="cowork-choose-session" className="flex-1 flex flex-col cowork-chat-surface h-full">
+        <div className="draggable flex h-12 items-center justify-end px-4">
+          <WindowTitleBar inline />
+        </div>
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 pb-12 text-center">
+          <h2 className="text-xl font-semibold text-claude-text dark:text-claude-darkText">
+            {i18nService.t(browsingTab === 'a2a' ? 'coworkTabA2A' : 'coworkTabLocal')}
+          </h2>
+          <p className="text-sm text-claude-textSecondary dark:text-claude-darkTextSecondary">
+            {i18nService.t('coworkChooseConversation')}
+          </p>
+          <button
+            type="button"
+            className="rounded-lg bg-claude-accent px-4 py-2 text-sm text-claude-accentInk"
+            onClick={() => {
+              dispatch(clearCurrentSession());
+              dispatch(setNewTaskOrigin(browsingTab));
+            }}
+          >
+            {i18nService.t(browsingTab === 'a2a' ? 'coworkStartOnline' : 'newChat')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!isInitialized) {
     return (
       <div className="flex-1 h-full flex flex-col cowork-chat-surface">
@@ -918,6 +947,8 @@ const CoworkView: React.FC<CoworkViewProps> = ({
       <div className="p-4 shrink-0">
         <div className="max-w-[clamp(680px,64%,920px)] mx-auto">
           <CoworkPromptInput
+            key={navigationRevision}
+            scopeKey={isA2aOrigin ? 'new-task:a2a' : undefined}
             ref={promptInputRef}
             onSubmit={handleStartSession}
             onStop={handleStopSession}

@@ -10,6 +10,7 @@ import { InlineMetaAppActorContext } from './InlineMetaAppActorContext';
 import type { InlineMetaAppActor } from './inlineMetaAppBridge';
 import { buildLocalMetabotActorId } from '../../features/botBrowser/botBrowserIntent';
 import { RootState } from '../../store';
+import { useA2ADraft } from './useA2ADraft';
 import { i18nService } from '../../services/i18n';
 import { subscribeMetabotsChanged } from '../../services/metabotEvents';
 import { isMobileRuntime } from '../../services/isMobileRuntime';
@@ -1929,17 +1930,13 @@ const A2AGuidanceControls = React.memo(({
   onEndConversation: () => void;
 }) => {
   const sessionIdRef = useRef(sessionId);
-  const [a2aGuidanceOpen, setA2AGuidanceOpen] = useState(false);
-  const [guidanceText, setGuidanceText] = useState('');
-  const [isSubmittingA2AGuidance, setIsSubmittingA2AGuidance] = useState(false);
+  const [guidanceText, setGuidanceText, isSubmittingA2AGuidance, updateDraft] = useA2ADraft(sessionId, 'guidance');
+  const [a2aGuidanceOpen, setA2AGuidanceOpen] = useState(Boolean(guidanceText));
   const [a2aGuidanceStatus, setA2AGuidanceStatus] = useState<string | null>(null);
   const [a2aGuidanceError, setA2AGuidanceError] = useState<string | null>(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-    setA2AGuidanceOpen(false);
-    setGuidanceText('');
-    setIsSubmittingA2AGuidance(false);
     setA2AGuidanceStatus(null);
     setA2AGuidanceError(null);
   }, [sessionId]);
@@ -1955,29 +1952,27 @@ const A2AGuidanceControls = React.memo(({
       return;
     }
 
-    setIsSubmittingA2AGuidance(true);
+    updateDraft('sending');
     setA2AGuidanceError(null);
     setA2AGuidanceStatus(null);
     const result = await coworkService.queueA2AGuidance({
       sessionId: requestSessionId,
       guidance,
     });
+    updateDraft(result.success ? 'sent' : 'failed');
     if (sessionIdRef.current !== requestSessionId) return;
     if (!result.success) {
       setA2AGuidanceError(result.error || i18nService.t('a2aGuidanceFailed'));
-      setIsSubmittingA2AGuidance(false);
       return;
     }
 
-    setGuidanceText('');
     setA2AGuidanceOpen(false);
     setA2AGuidanceStatus(
       result.mode === 'restart_started'
         ? i18nService.t('a2aGuidanceRestartStarted')
         : i18nService.t('a2aGuidanceQueued')
     );
-    setIsSubmittingA2AGuidance(false);
-  }, [guidanceText, isSubmittingA2AGuidance, sessionId]);
+  }, [guidanceText, isSubmittingA2AGuidance, sessionId, updateDraft]);
 
   return (
     <>
@@ -2015,6 +2010,7 @@ const A2AGuidanceControls = React.memo(({
           <input
             type="text"
             value={guidanceText}
+            disabled={isSubmittingA2AGuidance}
             onChange={(event) => setGuidanceText(event.target.value)}
             placeholder={i18nService.t('a2aGuidancePlaceholder')}
             aria-label={i18nService.t('a2aGuidancePlaceholder')}
@@ -2032,6 +2028,7 @@ const A2AGuidanceControls = React.memo(({
             </button>
             <button
               type="button"
+              disabled={isSubmittingA2AGuidance}
               onClick={() => {
                 setA2AGuidanceOpen(false);
                 setGuidanceText('');
@@ -2063,14 +2060,11 @@ const A2AOwnerComposer = React.memo(({
   sessionId: string;
 }) => {
   const sessionIdRef = useRef(sessionId);
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [draft, setDraft, sending, updateDraft] = useA2ADraft(sessionId, 'owner');
   const [sendError, setSendError] = useState<string | null>(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-    setDraft('');
-    setSending(false);
     setSendError(null);
   }, [sessionId]);
 
@@ -2079,28 +2073,25 @@ const A2AOwnerComposer = React.memo(({
     const requestSessionId = sessionId;
     if (!requestSessionId || sending || !content) return;
 
-    setSending(true);
+    updateDraft('sending');
     setSendError(null);
     const result = await coworkService.sendOwnerA2AMessage({
       sessionId: requestSessionId,
       content,
     });
+    updateDraft(result.success ? 'sent' : 'failed');
     if (sessionIdRef.current !== requestSessionId) return;
     if (!result.success) {
       setSendError(result.error || i18nService.t('a2aOwnerChatFailed'));
-      setSending(false);
-      return;
     }
-
-    setDraft('');
-    setSending(false);
-  }, [draft, sending, sessionId]);
+  }, [draft, sending, sessionId, updateDraft]);
 
   return (
     <>
       <div className="flex items-end gap-2">
         <textarea
           value={draft}
+          disabled={sending}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             // Enter sends, Shift+Enter inserts a newline; Enter during IME
