@@ -151,6 +151,14 @@ export const RailVenueBadge: React.FC<{
       </span>
     );
   }
+  if (rail === 'mvc-orderbook-v3') {
+    const label = compact ? 'Orderbook V3' : ct('MVC · Orderbook V3', 'MVC · Orderbook V3 链上订单簿');
+    return (
+      <span className="inline-flex items-center whitespace-nowrap rounded-[6px] border border-[#0ea5e9]/35 bg-[#0ea5e9]/[0.14] px-[6.5px] py-[2px] text-[10.5px] font-semibold leading-[1.3] text-[#0369a1] dark:border-[#38bdf8]/35 dark:bg-[#38bdf8]/[0.16] dark:text-[#38bdf8]">
+        {label}
+      </span>
+    );
+  }
   if (rail === 'mvc-swap') {
     const label = compact ? 'MVCSwap' : ct('MVC · MVCSwap Pool', 'MVC · MVCSwap 闪兑');
     return (

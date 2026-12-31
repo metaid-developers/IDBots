@@ -36,9 +36,11 @@ const FtQuoteCard: React.FC<FtQuoteCardProps> = ({ data }) => {
   const recommendedQuote =
     activeQuotes.find((q) => q.recommended) ?? activeQuotes[0];
 
-  const hasExplicitSwap = data.quotes.some((q) => q.rail === 'mvc-swap');
+  const hasExplicitSwapOrDex = data.quotes.some(
+    (q) => q.rail === 'mvc-swap' || q.rail === 'mvc-orderbook-v3',
+  );
   const displayRows: FtQuoteRow[] =
-    hasExplicitSwap || data.hideUpcomingSwap
+    hasExplicitSwapOrDex || data.hideUpcomingSwap
       ? data.quotes
       : [
           ...data.quotes,

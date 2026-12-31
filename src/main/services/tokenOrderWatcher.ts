@@ -272,7 +272,7 @@ async function defaultCheckMvcTokenSellOrder(
   // Fetch spending rawTx to distinguish buyer `take` vs seller `cancel`
   try {
     const rawRes = await fetchFn(
-      `${METALET_HOST}/wallet-api/v4/mvc/tx/raw?txId=${spendTxId}&net=mainnet`,
+      `${METALET_HOST}/wallet-api/v4/mvc/tx/raw?txId=${spendTxId}&net=livenet`,
     );
     if (rawRes.ok) {
       const rawJson = (await rawRes.json()) as { data?: { hex?: string } };

@@ -40,7 +40,7 @@ import {
 } from './nftCardMarkdown';
 import { withNftCardHostStamp } from './tradeActivityStamp';
 import Decimal from 'decimal.js';
-import { assertMvcFtV3CodeHash, isMvcFtV3CodeHash } from './mvcFtV3';
+import { assertMvcFtV3CodeHash, isMvcFtV3CodeHash, isOfficialMvcFtV3Token } from './mvcFtV3';
 import {
   convertGlobalMetaIdToAddresses,
   convertToGlobalMetaId,
@@ -51,6 +51,7 @@ import {
   buildFtQuoteCardSnapshot,
   buildTokenCardSnapshot,
   fetchLiveFtSellerOrders,
+  fetchVerifiedMrc20IdSet,
   formatTokenAmountDisplay,
   type BuildFtOrderBookCardInput,
   type BuildFtOrderBookCardResult,
@@ -2628,6 +2629,40 @@ export function buildWalletAgentTools(deps: {
         }
       }
       try {
+        // Best-effort pre-resolve token metadata (symbol, decimals, amount) from
+        // the on-chain listing so the FtFillCard shows real token data instead of "FT / 1 Lot".
+        let fillSymbol = 'FT';
+        let fillAssetKey: string | undefined;
+        let fillCaVerified: boolean | undefined;
+        let fillTokenDisplay = '1 Lot';
+        try {
+          const verifiedListing = typeof control.verifyMvcTokenSellListing === 'function'
+            ? await control.verifyMvcTokenSellListing(listing).catch(() => null)
+            : null;
+          const rawTokenAmount = verifiedListing?.tokenAmount?.trim();
+          const tokenGenesis = (listing.token_genesis || '').trim().toLowerCase();
+          if (tokenGenesis && typeof control.listMvcFtTokens === 'function') {
+            const ftRes = await control.listMvcFtTokens({ metabotIds: [metabotId] }).catch(() => []);
+            const matchedTok = (ftRes[0]?.balance?.tokens ?? []).find(
+              (t) => t.genesis.toLowerCase() === tokenGenesis,
+            );
+            if (matchedTok) {
+              fillSymbol = String(matchedTok.symbol || 'FT').trim().toUpperCase();
+              const ch = matchedTok.codeHash.toLowerCase();
+              fillAssetKey = `mvc-ft:${ch}:${tokenGenesis}`;
+              fillCaVerified = isOfficialMvcFtV3Token(ch, tokenGenesis);
+              if (rawTokenAmount && /^\d+$/.test(rawTokenAmount)) {
+                fillTokenDisplay = formatBaseUnitToDisplay(rawTokenAmount, matchedTok.decimal ?? 0);
+              }
+            }
+          }
+          if (fillTokenDisplay === '1 Lot' && rawTokenAmount && /^\d+$/.test(rawTokenAmount)) {
+            fillTokenDisplay = rawTokenAmount;
+          }
+        } catch {
+          // Non-fatal: fall back to conservative defaults
+        }
+
         const result = await control.takeToken({
           metabotId,
           listing,
@@ -2644,11 +2679,13 @@ export function buildWalletAgentTools(deps: {
           .replace(/\.?0+$/, '');
         const fillFence = formatFtFillCardFence({
           side: 'buy',
-          symbol: 'FT',
+          ...(fillAssetKey ? { assetKey: fillAssetKey } : {}),
+          symbol: fillSymbol,
+          ...(fillCaVerified !== undefined ? { caVerified: fillCaVerified } : {}),
           rail: 'mvc-tokensell',
           chain: 'mvc',
           standard: 'mvc-ft',
-          totalTokenDisplay: '1 Lot',
+          totalTokenDisplay: fillTokenDisplay,
           filledOrderCount: 1,
           totalPaidLabel: `${spacePaid} SPACE`,
           txids: [result.txId],
@@ -3184,7 +3221,7 @@ export function buildWalletAgentTools(deps: {
 
       try {
         const summary = control.getMetabotSummary?.(targetId) ?? null;
-        const [nativeRes, mrc20Res, mvcFtRes] = await Promise.all([
+        const [nativeRes, mrc20Res, mvcFtRes, verifiedMrc20Ids] = await Promise.all([
           typeof control.getBalances === 'function'
             ? control.getBalances({ metabotIds: [targetId] }).catch(() => null)
             : Promise.resolve(null),
@@ -3194,6 +3231,7 @@ export function buildWalletAgentTools(deps: {
           typeof control.listMvcFtTokens === 'function'
             ? control.listMvcFtTokens({ metabotIds: [targetId] }).catch(() => [])
             : Promise.resolve([]),
+          fetchVerifiedMrc20IdSet().catch(() => new Set<string>()),
         ]);
 
         const activeOrders = control.listActiveFtOrders?.({ metabotId: targetId }) ?? [];
@@ -3222,7 +3260,7 @@ export function buildWalletAgentTools(deps: {
             ...(asset.tokenName ? { name: asset.tokenName } : {}),
             chain: 'btc',
             standard: 'mrc20',
-            caVerified: true,
+            caVerified: verifiedMrc20Ids.has(asset.mrc20Id.toLowerCase()),
             totalDisplay: formatTokenAmountDisplay(asset.balance.display, 6),
             ...(locked > 0
               ? {
@@ -3254,7 +3292,7 @@ export function buildWalletAgentTools(deps: {
             symbol: sym,
             chain: 'mvc',
             standard: 'mvc-ft',
-            caVerified: sym.toUpperCase() === 'METAID' || sym.toUpperCase() === 'MSP',
+            caVerified: isOfficialMvcFtV3Token(codehash, genesis),
             totalDisplay: totalDisp,
             ...(locked > 0
               ? {
@@ -3675,13 +3713,17 @@ export function buildWalletAgentTools(deps: {
             seenDedupKeys.add(`utxo:${sellTxid.toLowerCase()}:${sellOutputIndex}`);
           }
 
+          const localCaVerified =
+            first.chain === 'mvc'
+              ? isOfficialMvcFtV3Token(first.codehash, first.genesis)
+              : false;
+
           items.push({
             id: batchId,
             batchGroupId: batchId,
             assetKey: first.assetKey,
             symbol: first.symbol,
-            caVerified:
-              first.symbol.toUpperCase() === 'METAID' || first.symbol.toUpperCase() === 'MSP',
+            caVerified: localCaVerified,
             rail: first.rail,
             unitPriceLabel,
             lotSummaryText: `${first.amountDisplay} ${first.symbol} × ${lots.length} active`,
@@ -3690,6 +3732,7 @@ export function buildWalletAgentTools(deps: {
             ...(sellTxid ? { sellTxid } : {}),
             ...(sellOutputIndex !== undefined ? { sellOutputIndex } : {}),
             ...(first.priceSats != null ? { sellPriceSats: first.priceSats } : {}),
+            ...(first.priceMeMilli != null ? { priceMeMilli: first.priceMeMilli } : {}),
             ...(first.sellerAddress ? { sellerAddress: first.sellerAddress } : {}),
           });
         }
@@ -3710,13 +3753,17 @@ export function buildWalletAgentTools(deps: {
             ? await control.fetchLiveSellerFtOrders(liveInput).catch(() => null)
             : await fetchLiveFtSellerOrders(liveInput).catch(() => null);
           if (liveRes) {
+            let addedExtMeFromItems = 0;
+            let addedExtMeCount = 0;
             for (const extItem of liveRes.items) {
               if (symbolFilter && extItem.symbol.toUpperCase() !== symbolFilter) continue;
               if (railFilter && extItem.rail !== railFilter) continue;
+              const extIdLower = extItem.id.toLowerCase();
               const candKeys = [
-                extItem.id.toLowerCase(),
-                extItem.orderId ? `order:${extItem.orderId.toLowerCase()}` : '',
-                extItem.orderId ? `pin:${extItem.orderId.toLowerCase()}` : '',
+                extIdLower,
+                `order:${extIdLower}`,
+                `pin:${extIdLower}`,
+                extItem.batchGroupId ? extItem.batchGroupId.toLowerCase() : '',
                 extItem.sellTxid && extItem.sellOutputIndex !== undefined
                   ? `utxo:${extItem.sellTxid.toLowerCase()}:${extItem.sellOutputIndex}`
                   : '',
@@ -3728,9 +3775,16 @@ export function buildWalletAgentTools(deps: {
                 totalMvcSatsVal += extItem.sellPriceSats;
               } else if (extItem.rail === 'btc-psbt' && extItem.sellPriceSats) {
                 totalBtcSatsVal += extItem.sellPriceSats;
+              } else if (extItem.rail === 'me-escrow') {
+                addedExtMeCount += 1;
+                if (typeof extItem.priceMeMilli === 'number' && extItem.priceMeMilli > 0) {
+                  addedExtMeFromItems += extItem.priceMeMilli / 1000;
+                }
               }
             }
-            if (totalMeVal === 0 && liveRes.meTotal > 0) {
+            if (addedExtMeFromItems > 0) {
+              totalMeVal += addedExtMeFromItems;
+            } else if (addedExtMeCount > 0 && totalMeVal === 0 && liveRes.meTotal > 0) {
               totalMeVal += liveRes.meTotal;
             }
           }

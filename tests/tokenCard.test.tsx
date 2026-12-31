@@ -484,7 +484,8 @@ test('wallet_token_card tool, Studio/Mobile governance, prompt contracts, and tu
   assert.equal(isMobileToolVisible('wallet_token_card', bareTickerExpansions), true);
   assert.equal(isMobileToolVisible('wallet_token_card', bareTickerExpansions, { crossUserLocked: true }), true);
   assert.equal(isMobileToolVisible('wallet_token_quote', bareTickerExpansions, { crossUserLocked: true }), true);
-  assert.equal(isMobileToolVisible('wallet_token_buy', bareTickerExpansions, { crossUserLocked: true }), false);
+  // Owner ruling (CR-MARKET-001): self-custody market tools including wallet_token_buy stay open on iOS TestFlight.
+  assert.equal(isMobileToolVisible('wallet_token_buy', bareTickerExpansions, { crossUserLocked: true }), true);
 
   const overviewExpansions = resolveMobileToolExpansions(undefined, '帮我看下 MSP 的地板价和市值行情');
   assert.ok(overviewExpansions.includes('financial'));

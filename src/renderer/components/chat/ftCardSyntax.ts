@@ -12,7 +12,7 @@
  *   7. `ft-action-card`    — M1 (Genesis Issue certificate) & M2 (Transfer / Mint receipt)
  */
 
-export type FtCardRail = 'btc-psbt' | 'mvc-tokensell' | 'me-escrow' | 'mvc-swap';
+export type FtCardRail = 'btc-psbt' | 'mvc-tokensell' | 'mvc-orderbook-v3' | 'me-escrow' | 'mvc-swap';
 export type FtAssetChain = 'btc' | 'mvc' | 'doge';
 export type FtAssetStandard = 'idcoin' | 'mrc20' | 'mvc-ft' | 'native';
 
@@ -61,7 +61,7 @@ const FT_ORDERBOOK_FENCE_TAGS = new Set([
   'token-orderbook-card',
 ]);
 
-const VALID_RAILS = new Set<FtCardRail>(['btc-psbt', 'mvc-tokensell', 'me-escrow', 'mvc-swap']);
+const VALID_RAILS = new Set<FtCardRail>(['btc-psbt', 'mvc-tokensell', 'mvc-orderbook-v3', 'me-escrow', 'mvc-swap']);
 const VALID_CHAINS = new Set<FtAssetChain>(['btc', 'mvc', 'doge']);
 const VALID_STANDARDS = new Set<FtAssetStandard>(['idcoin', 'mrc20', 'mvc-ft', 'native']);
 
@@ -144,6 +144,7 @@ export interface FtMyOrderItem {
   sellTxid?: string;
   sellOutputIndex?: number;
   sellPriceSats?: number;
+  priceMeMilli?: number;
   sellerAddress?: string;
 }
 
@@ -334,7 +335,7 @@ export function inferFtChainAndStandard(
     const ch = key.slice('native:'.length) as FtAssetChain;
     return { chain: VALID_CHAINS.has(ch) ? ch : 'mvc', standard: 'native' };
   }
-  if (rail === 'mvc-tokensell' || rail === 'mvc-swap') {
+  if (rail === 'mvc-tokensell' || rail === 'mvc-orderbook-v3' || rail === 'mvc-swap') {
     return { chain: 'mvc', standard: 'mvc-ft' };
   }
   return {
@@ -612,6 +613,7 @@ export function parseFtMyOrdersCardFence(raw: string): FtMyOrdersCardData | null
         ...(sellTxid ? { sellTxid } : {}),
         ...(typeof r.sellOutputIndex === 'number' ? { sellOutputIndex: Math.floor(r.sellOutputIndex) } : {}),
         ...(typeof r.sellPriceSats === 'number' ? { sellPriceSats: Math.floor(r.sellPriceSats) } : {}),
+        ...(typeof r.priceMeMilli === 'number' ? { priceMeMilli: Math.floor(r.priceMeMilli) } : {}),
         ...(sellerAddress ? { sellerAddress } : {}),
       });
     }

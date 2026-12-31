@@ -25365,10 +25365,43 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       const txids: string[] = [];
       const errors: string[] = [];
 
+      const mStore = getMetabotStore();
+      const broadcastFtSellCancelPin = async (order: typeof activeOrders[number]): Promise<void> => {
+        try {
+          const bot = mStore.getMetabotById(order.metabotId);
+          if (!bot) return;
+          await withChainWriteBudget('ft_sell_cancel_pin', () => createPin(
+            mStore,
+            order.metabotId,
+            {
+              operation: 'create',
+              path: '/protocols/ft-sell',
+              encryption: '0',
+              version: '1.0',
+              contentType: 'application/json',
+              payload: JSON.stringify({
+                version: '1.0',
+                active: false,
+                listingKey: order.listingKey,
+                batchGroupId: order.batchGroupId || order.listingKey,
+                asset: { assetKey: order.assetKey },
+                lot: { utxoOutpoint: order.utxoOutpoint || '' },
+                seller: { globalMetaId: bot.globalmetaid || '', botMvcAddress: bot.mvc_address },
+                rails: {},
+              }),
+            },
+            { network: 'mvc', feeRate: getGlobalFeeRate('mvc') },
+          ));
+        } catch {
+          // Non-fatal: local cancellation succeeded; MetaSo indexer deactivation is best-effort
+        }
+      };
+
       for (const order of activeOrders) {
         try {
           if (order.rail === 'me-escrow') {
             updateFtOrderStatus(db, order.listingKey, 'canceled', {}, saveFn);
+            await broadcastFtSellCancelPin(order);
             canceledKeys.push(order.listingKey);
             continue;
           }
@@ -25401,7 +25434,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
                 // Keep synthesized tuple fallback
               }
             }
-            const res = await executeMvcTokenSellTrade(getMetabotStore(), {
+            const res = await executeMvcTokenSellTrade(mStore, {
               metabotId: order.metabotId,
               action: 'cancel',
               listing: listingRef,
@@ -25409,6 +25442,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
             });
             updateFtOrderStatus(db, order.listingKey, 'canceled', { filledTxId: res.txId }, saveFn);
             markFtOrdersCanceledByOutpoint(db, order.metabotId, order.utxoOutpoint, Date.now(), saveFn);
+            await broadcastFtSellCancelPin(order);
             canceledKeys.push(order.listingKey);
             txids.push(res.txId);
             continue;

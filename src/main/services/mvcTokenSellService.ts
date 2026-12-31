@@ -95,7 +95,7 @@ async function sleep(ms: number): Promise<void> {
 
 const defaultDeps: MvcTokenSellServiceDeps = {
   fetchRawTx: async (txid) => {
-    const response = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/tx/raw?txId=${txid}&net=mainnet`);
+    const response = await fetch(`${METALET_HOST}/wallet-api/v4/mvc/tx/raw?txId=${txid}&net=${NET}`);
     const json = (await response.json()) as { data?: { hex?: string } };
     const hex = json?.data?.hex;
     if (!hex) throw new Error(`no raw tx from metalet: ${txid}`);
