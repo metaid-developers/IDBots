@@ -1659,6 +1659,22 @@ contextBridge.exposeInMainWorld('electron', {
       return () => ipcRenderer.removeListener('orderbook:orderFilled', handler);
     },
   },
+  marketTrigger: {
+    list: (input?: {
+      metabotId?: number;
+      status?: 'active' | 'paused' | 'triggered' | 'executed' | 'failed' | 'expired' | 'cancelled' | 'all';
+      limit?: number;
+    }) => ipcRenderer.invoke('marketTrigger:list', input ?? {}),
+    get: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:get', input),
+    cancel: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:cancel', input),
+    pause: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:pause', input),
+    resume: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:resume', input),
+    onUpdated: (callback: (payload: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+      ipcRenderer.on('marketTrigger:updated', handler);
+      return () => ipcRenderer.removeListener('marketTrigger:updated', handler);
+    },
+  },
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) =>
       ipcRenderer.invoke('goodsTrade:getBuyerBalance', input ?? {}),

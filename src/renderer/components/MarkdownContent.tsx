@@ -68,6 +68,8 @@ import OrderbookDepthCard from './chat/OrderbookDepthCard';
 import OrderbookQuoteCard from './chat/OrderbookQuoteCard';
 import OrderbookMyOrdersCard from './chat/OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './chat/OrderbookReceiptCard';
+import MarketTriggerCard from './chat/MarketTriggerCard';
+import MarketTriggersCard from './chat/MarketTriggersCard';
 import { renderNftMarketCard } from './chat/nftMarketCardDispatch';
 import FtActionCard from './chat/FtActionCard';
 import Mrc20MarketListCard from './chat/Mrc20MarketListCard';
@@ -112,6 +114,12 @@ import {
   parseOrderbookQuoteCardFence,
   parseOrderbookReceiptCardFence,
 } from './chat/orderbookCardSyntax';
+import {
+  isMarketTriggerCardFenceLanguage,
+  isMarketTriggersCardFenceLanguage,
+  parseMarketTriggerCardFence,
+  parseMarketTriggersCardFence,
+} from './chat/marketTriggerCardSyntax';
 import MobilePageCard from './chat/MobilePageCard';
 import { isMobilePageCardFenceLanguage, parseMobilePageCardFence } from './chat/mobilePageCardSyntax';
 import PaybuzzCard from './chat/PaybuzzCard';
@@ -128,6 +136,7 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'ft-trades-card', 'mrc20-market-list-card',
   'asset-bridge-card', 'asset-bridge-notice',
   'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
+  'market-trigger-card', 'market-triggers-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
   'nft-blindbox-list-card', 'nft-blindbox-detail-card',
@@ -922,6 +931,18 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
       const obReceiptData = parseOrderbookReceiptCardFence(trimmedCodeText);
       if (obReceiptData) {
         return <OrderbookReceiptCard data={obReceiptData} />;
+      }
+    }
+    if (isMarketTriggerCardFenceLanguage(fenceLanguage)) {
+      const trigData = parseMarketTriggerCardFence(trimmedCodeText);
+      if (trigData) {
+        return <MarketTriggerCard data={trigData} />;
+      }
+    }
+    if (isMarketTriggersCardFenceLanguage(fenceLanguage)) {
+      const trigsData = parseMarketTriggersCardFence(trimmedCodeText);
+      if (trigsData) {
+        return <MarketTriggersCard data={trigsData} />;
       }
     }
     // metaid.market NFT market cards (collections, listings, item, activity, wallet, receipt).

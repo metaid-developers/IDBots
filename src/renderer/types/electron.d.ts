@@ -25,6 +25,7 @@ import type {
   OrderbookMyOrdersCardData,
   OrderbookReceiptCardData,
 } from '../components/chat/orderbookCardSyntax';
+import type { MarketTriggerView } from '../components/chat/marketTriggerCardSyntax';
 import type { OpenTeamCollabSummary, OpenTeamGuestInvite } from './openTeamCollab';
 import type {
   BrowserCommandResult as CoreBrowserCommandResult,
@@ -2970,6 +2971,18 @@ interface IElectronAPI {
     cancelOrder: (input: { metabotId?: number; outpoint: string }) => Promise<{ ok: boolean; receipt?: OrderbookReceiptCardData; error?: string }>;
     refundFillers: (input?: { metabotId?: number; fillerOutpoints?: string[] }) => Promise<{ ok: boolean; receipt?: OrderbookReceiptCardData; error?: string }>;
     onOrderFilled: (callback: (payload: unknown) => void) => () => void;
+  };
+  marketTrigger?: {
+    list: (input?: {
+      metabotId?: number;
+      status?: 'active' | 'paused' | 'triggered' | 'executed' | 'failed' | 'expired' | 'cancelled' | 'all';
+      limit?: number;
+    }) => Promise<{ ok: boolean; triggers: MarketTriggerView[]; error?: string }>;
+    get: (input: { triggerId: string }) => Promise<MarketTriggerView | null>;
+    cancel: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
+    pause: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
+    resume: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
+    onUpdated: (callback: (payload: MarketTriggerView) => void) => () => void;
   };
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) => Promise<{

@@ -306,7 +306,10 @@ import { executeMvcFtIssue, executeMvcFtMint, listMvcFtIssuances } from './servi
 import { executeMrc20Transfer, listMrc20Assets } from './services/mrc20Service';
 import { AssetBridgeService } from './services/assetBridgeService';
 import { MvcOrderbookService } from './services/mvcOrderbookService';
+import { MarketTriggerService } from './services/marketTriggerService';
 import { buildDepthCardData as buildOrderbookDepthCardData, buildMyOrdersCardData as buildOrderbookMyOrdersCardData } from './libs/mvcOrderbookAgentTools';
+import { formatOrderbookReceiptCardFence } from '../renderer/components/chat/orderbookCardSyntax';
+import { formatMarketTriggerCardFence } from '../renderer/components/chat/marketTriggerCardSyntax';
 import { MvcNftMarketService } from './services/mvcNftMarketService';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
@@ -4826,6 +4829,110 @@ function getMvcOrderbookService(): MvcOrderbookService {
     });
   }
   return mvcOrderbookService;
+}
+let marketTriggerService: MarketTriggerService | null = null;
+function getMarketTriggerService(): MarketTriggerService {
+  if (!marketTriggerService) {
+    marketTriggerService = new MarketTriggerService({
+      db: getStore().getDatabase(),
+      saveDb: getStore().getSaveFunction(),
+      orderbookService: getMvcOrderbookService(),
+      mandateGate: defaultFtMandateGate,
+      withWriteBudget: (label, fn) => withChainWriteBudget(label, fn),
+      emitTriggerUpdated: (view) => broadcastToRenderers('marketTrigger:updated', view),
+      emitOrderFilled: (payload) => broadcastToRenderers('orderbook:orderFilled', payload),
+      onTriggerSettled: ({ trigger, receipt }) => {
+        try {
+          const op = trigger.direction === 'lte' ? '≤' : '≥';
+          const isOk = trigger.status === 'executed';
+          const title = trigger.mode === 'alert'
+            ? tApp(`价格提醒触发 · ${trigger.pairLabel}`, `Price Alert Triggered · ${trigger.pairLabel}`)
+            : isOk
+              ? tApp(`条件单已成交 · ${trigger.pairLabel}`, `Conditional Order Executed · ${trigger.pairLabel}`)
+              : tApp(`条件单执行失败 · ${trigger.pairLabel}`, `Conditional Order Failed · ${trigger.pairLabel}`);
+          const body = trigger.mode === 'alert'
+            ? tApp(
+                `${trigger.pairLabel} 观测价 ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol} 已达到目标 (${op} ${trigger.targetPrice})。`,
+                `${trigger.pairLabel} reached ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol} (target ${op} ${trigger.targetPrice}).`,
+              )
+            : isOk
+              ? tApp(
+                  `${trigger.pairLabel} 条件${trigger.side === 'buy' ? '买入' : '卖出'} ${trigger.amount} ${trigger.baseSymbol} 已在 ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol} 执行。`,
+                  `Conditional ${trigger.side?.toUpperCase()} ${trigger.amount} ${trigger.baseSymbol} on ${trigger.pairLabel} executed at ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol}.`,
+                )
+              : tApp(
+                  `${trigger.pairLabel} 条件单触发后执行失败：${trigger.errorMessage || '未知错误'}`,
+                  `Conditional order on ${trigger.pairLabel} failed: ${trigger.errorMessage || 'unknown error'}`,
+                );
+
+          const rec = marketTriggerService?.store.get(trigger.id);
+          const sessionId = rec?.sessionId || '';
+          getNotificationService().record({
+            eventId: `market_trigger:${trigger.id}:${trigger.status}`,
+            type: `marketTrigger.${trigger.status}`,
+            category: 'work',
+            metabotId: trigger.metabotId,
+            sessionId: sessionId || null,
+            taskId: null,
+            runId: trigger.id,
+            title,
+            body,
+            priority: trigger.status === 'failed' ? 'high' : 'normal',
+            target: sessionId
+              ? { kind: 'session', sessionId }
+              : { kind: 'bot_automation', metabotId: trigger.metabotId, section: 'daily_report' },
+          });
+
+          if (sessionId) {
+            const cStore = getCoworkStore();
+            if (cStore.getSessionWithoutMessages(sessionId)) {
+              const parts = [body, formatMarketTriggerCardFence({ trigger })];
+              if (receipt) {
+                parts.push(
+                  formatOrderbookReceiptCardFence({
+                    action: receipt.action,
+                    pairKey: receipt.pairKey,
+                    pairLabel: receipt.pairLabel,
+                    baseSymbol: receipt.baseSymbol,
+                    quoteSymbol: receipt.quoteSymbol,
+                    side: receipt.side,
+                    contractType: receipt.contractType,
+                    limitPrice: receipt.limitPrice,
+                    avgPrice: receipt.avgPrice,
+                    requestedAmount: receipt.requestedAmount,
+                    matchedAmount: receipt.matchedAmount,
+                    restingAmount: receipt.restingAmount,
+                    totalQuote: receipt.totalQuote,
+                    feeQuote: receipt.feeQuote,
+                    feeSymbol: receipt.feeSymbol,
+                    legsCount: receipt.legsCount,
+                    txids: receipt.txids,
+                    verified: receipt.verified,
+                    broadcasted: receipt.broadcasted,
+                    address: receipt.address,
+                    botName: receipt.botName,
+                    note: receipt.note,
+                  }),
+                );
+              }
+              const msg = cStore.addMessage(sessionId, {
+                type: 'assistant',
+                content: parts.join('\n\n'),
+                metadata: { marketTriggerNotice: { triggerId: trigger.id, status: trigger.status } },
+              });
+              emitCoworkStreamMessage(sessionId, msg);
+            }
+          }
+        } catch (err) {
+          console.warn('[MarketTrigger] failed to deliver settlement notice:', err);
+        }
+      },
+    });
+    void marketTriggerService.recoverStartup().catch((err) => {
+      console.warn('[MarketTrigger] startup recovery failed:', err);
+    });
+  }
+  return marketTriggerService;
 }
 let mvcNftMarketService: MvcNftMarketService | null = null;
 function getMvcNftMarketService(): MvcNftMarketService {
@@ -11513,6 +11620,11 @@ const getCoworkRunner = () => {
         cancelAllOrders: (input) => withChainWriteBudget('orderbook_cancel_all', () => getMvcOrderbookService().cancelAllOrders(input)),
         refundFillers: (input) => withChainWriteBudget('orderbook_refund', () => getMvcOrderbookService().refundFillers(input)),
       },
+      marketTriggerTools: {
+        createTrigger: (input) => getMarketTriggerService().createTrigger(input),
+        listTriggers: (metabotId, options) => getMarketTriggerService().listByMetabot(metabotId, options),
+        cancelTrigger: (id) => getMarketTriggerService().cancelTrigger(id),
+      },
       mvcNftMarketTools: {
         getHome: () => getMvcNftMarketService().getHome(),
         getListings: (input) => getMvcNftMarketService().getListings(input),
@@ -17401,6 +17513,45 @@ if (!gotTheLock) {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  });
+
+  // Direct P1 in-card Market Trigger IPCs (CR-MARKET-001)
+  registerIpcHandler('marketTrigger:list', async (_event, input?: {
+    metabotId?: number;
+    status?: 'active' | 'paused' | 'triggered' | 'executed' | 'failed' | 'expired' | 'cancelled' | 'all';
+    limit?: number;
+  }) => {
+    try {
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) return { ok: true, triggers: [] };
+      const triggers = getMarketTriggerService().listByMetabot(metabotId, {
+        status: input?.status ?? 'all',
+        limit: input?.limit ?? 30,
+      });
+      return { ok: true, triggers };
+    } catch (err) {
+      return { ok: false, triggers: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('marketTrigger:get', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return null;
+    return getMarketTriggerService().get(id);
+  });
+  registerIpcHandler('marketTrigger:cancel', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return { ok: false, error: 'triggerId is required' };
+    return getMarketTriggerService().cancelTrigger(id);
+  });
+  registerIpcHandler('marketTrigger:pause', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return { ok: false, error: 'triggerId is required' };
+    return getMarketTriggerService().pauseTrigger(id);
+  });
+  registerIpcHandler('marketTrigger:resume', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return { ok: false, error: 'triggerId is required' };
+    return getMarketTriggerService().resumeTrigger(id);
   });
 
   // Host setting: 「阻止设备休眠」 (General settings). Stored in the app kv
@@ -28314,6 +28465,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       getAssetBridgeService();
     } catch (assetBridgeError) {
       console.warn('[AssetBridge] startup recovery failed to initialize:', assetBridgeError);
+    }
+    try {
+      getMarketTriggerService();
+    } catch (triggerError) {
+      console.warn('[MarketTrigger] startup recovery failed to initialize:', triggerError);
     }
 
     // T-C layer (b): startup self-check of the session-log first-frame

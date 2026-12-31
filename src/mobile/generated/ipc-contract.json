@@ -2542,6 +2542,51 @@
       ]
     },
     {
+      "path": "marketTrigger.cancel",
+      "kind": "invoke",
+      "channel": "marketTrigger:cancel",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.get",
+      "kind": "invoke",
+      "channel": "marketTrigger:get",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.list",
+      "kind": "invoke",
+      "channel": "marketTrigger:list",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.onUpdated",
+      "kind": "on",
+      "channel": "marketTrigger:updated"
+    },
+    {
+      "path": "marketTrigger.pause",
+      "kind": "invoke",
+      "channel": "marketTrigger:pause",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.resume",
+      "kind": "invoke",
+      "channel": "marketTrigger:resume",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "mcp.create",
       "kind": "invoke",
       "channel": "mcp:create",

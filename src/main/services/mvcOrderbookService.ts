@@ -216,6 +216,10 @@ export class MvcOrderbookService {
     return { mvcAddress, botName };
   }
 
+  async checkAddressRisk(address: string) {
+    return this.client.checkMvcAddressRisk(address);
+  }
+
   async listPairs(): Promise<{ pairs: OrderbookPairSummary[]; lastSeq: number; fetchedAt: number }> {
     const res = await this.client.fetchPairs();
     return {

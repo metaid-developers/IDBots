@@ -468,6 +468,10 @@ import {
   type OrderbookAssetActionConfirmationInfo,
 } from './mvcOrderbookAgentTools';
 import {
+  buildMarketTriggerAgentTools,
+  type MarketTriggerToolsControl,
+} from './marketTriggerAgentTools';
+import {
   buildMvcNftMarketAgentTools,
   type MvcNftMarketToolsControl,
   type NftMarketAssetActionConfirmationInfo,
@@ -2920,6 +2924,8 @@ export interface CoworkRunnerOptions {
   assetBridgeTools?: AssetBridgeToolsControl;
   /** Built-in MetaID Market MVC Orderbook V3 DEX tools (metaid.market/book). */
   mvcOrderbookTools?: MvcOrderbookToolsControl;
+  /** Built-in MVC Orderbook V3 price alerts & conditional execution triggers. */
+  marketTriggerTools?: MarketTriggerToolsControl;
   /** Built-in metaid.market NFT market tools (metaid.market/nft). */
   mvcNftMarketTools?: MvcNftMarketToolsControl;
   /** Built-in metaid.market BTC MRC-20 & ID-Coin market tools (/mrc20 & /idcoin). */
@@ -3369,6 +3375,7 @@ export class CoworkRunner extends EventEmitter {
   private nftSwapTools?: NftSwapToolsControl;
   private assetBridgeTools?: AssetBridgeToolsControl;
   private mvcOrderbookTools?: MvcOrderbookToolsControl;
+  private marketTriggerTools?: MarketTriggerToolsControl;
   private mvcNftMarketTools?: MvcNftMarketToolsControl;
   private mrc20MarketTools?: Mrc20MarketToolsControl;
   private goodsTradeTools?: GoodsTradeToolsControl;
@@ -3653,6 +3660,7 @@ export class CoworkRunner extends EventEmitter {
     this.nftSwapTools = options?.nftSwapTools;
     this.assetBridgeTools = options?.assetBridgeTools;
     this.mvcOrderbookTools = options?.mvcOrderbookTools;
+    this.marketTriggerTools = options?.marketTriggerTools;
     this.mvcNftMarketTools = options?.mvcNftMarketTools;
     this.mrc20MarketTools = options?.mrc20MarketTools;
     this.goodsTradeTools = options?.goodsTradeTools;
@@ -18734,6 +18742,16 @@ export class CoworkRunner extends EventEmitter {
           resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
           isStudioOwnerSession: () => this.isOrderbookStudioOwnerSession(sessionId),
           confirmAssetAction: (info) => this.confirmOrderbookAction(sessionId, info),
+        })
+      );
+    }
+    if (this.marketTriggerTools && mountFinancialTools) {
+      memoryTools.push(
+        ...buildMarketTriggerAgentTools({
+          tool,
+          control: this.marketTriggerTools,
+          sessionId,
+          resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
         })
       );
     }

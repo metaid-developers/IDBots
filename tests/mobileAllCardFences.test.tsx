@@ -28,6 +28,10 @@ import {
   formatOrderbookReceiptCardFence,
 } from '../src/renderer/components/chat/orderbookCardSyntax';
 import {
+  formatMarketTriggerCardFence,
+  formatMarketTriggersCardFence,
+} from '../src/renderer/components/chat/marketTriggerCardSyntax';
+import {
   formatNftBlindboxDetailCardFence,
   formatNftBlindboxListCardFence,
   formatNftMarketActivityCardFence,
@@ -229,6 +233,56 @@ const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
       txids: [TX], verified: true, broadcasted: true, address: ADDR,
     }),
     marker: /data-orderbook-card="receipt"/,
+  },
+  {
+    kind: 'market-trigger-card',
+    fence: formatMarketTriggerCardFence({
+      trigger: {
+        id: 'trg_syn_1',
+        metabotId: 1,
+        pairKey: 'space:57344f46:b1ce7fc9',
+        pairLabel: 'SPACE/mBTC',
+        baseSymbol: 'SPACE',
+        quoteSymbol: 'mBTC',
+        mode: 'orderbook_take',
+        side: 'buy',
+        metric: 'last',
+        direction: 'lte',
+        targetPrice: '0.00000038',
+        amount: '500',
+        maxSlippageBps: 300,
+        status: 'active',
+        expiresAt: Date.now() + 3600_000,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    }),
+    marker: /data-market-trigger-card="single"/,
+  },
+  {
+    kind: 'market-triggers-card',
+    fence: formatMarketTriggersCardFence({
+      metabotId: 1,
+      activeCount: 1,
+      totalCount: 1,
+      triggers: [{
+        id: 'trg_syn_1',
+        metabotId: 1,
+        pairKey: 'space:57344f46:b1ce7fc9',
+        pairLabel: 'SPACE/mBTC',
+        baseSymbol: 'SPACE',
+        quoteSymbol: 'mBTC',
+        mode: 'alert',
+        metric: 'last',
+        direction: 'gte',
+        targetPrice: '0.0000005',
+        status: 'active',
+        expiresAt: Date.now() + 3600_000,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }],
+    }),
+    marker: /data-market-trigger-card="list"/,
   },
   {
     kind: 'nft-market-collections-card',

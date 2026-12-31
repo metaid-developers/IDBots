@@ -14,6 +14,8 @@ import OrderbookDepthCard from './OrderbookDepthCard';
 import OrderbookQuoteCard from './OrderbookQuoteCard';
 import OrderbookMyOrdersCard from './OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './OrderbookReceiptCard';
+import MarketTriggerCard from './MarketTriggerCard';
+import MarketTriggersCard from './MarketTriggersCard';
 import NftMarketCollectionsCard from './NftMarketCollectionsCard';
 import NftMarketListingsCard from './NftMarketListingsCard';
 import NftMarketItemCard from './NftMarketItemCard';
@@ -88,6 +90,10 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <OrderbookMyOrdersCard data={segment.data} />;
     case 'orderbook-receipt-card':
       return <OrderbookReceiptCard data={segment.data} />;
+    case 'market-trigger-card':
+      return <MarketTriggerCard data={segment.data} />;
+    case 'market-triggers-card':
+      return <MarketTriggersCard data={segment.data} />;
     case 'nft-market-collections-card':
       return <NftMarketCollectionsCard data={segment.data} />;
     case 'nft-market-listings-card':
