@@ -777,6 +777,44 @@ test('normalizeDesktopBindPhone normalizes mainland China phone formats and send
   assert.equal(sentBodies[2].body.phone, '+8613800138000');
 });
 
+test('DesktopRemoteService aborts hung captcha and SMS bind requests on timeout', async () => {
+  const fetchImpl = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        reject(new Error('aborted'));
+        return;
+      }
+      signal?.addEventListener('abort', () => reject(new Error('The operation was aborted')), { once: true });
+    });
+
+  const service = new DesktopRemoteService({
+    kv: makeMemoryKv(),
+    userDataPath: os.tmpdir(),
+    appVersion: '1.1.6-test',
+    getDefaultWorkspaceDir: () => os.tmpdir(),
+    getSessionCwds: () => [],
+    invokeHandler: async () => null,
+    hasHandler: () => false,
+    addBroadcastListener: () => () => {},
+    storeGet: () => undefined,
+    safeStorage: makeMockSafeStorage(true),
+    fetchImpl,
+    requestTimeoutMs: 40,
+  });
+
+  const captchaRes = await service.requestBindSmsCaptcha('13800138000');
+  assert.equal(captchaRes.success, false);
+  assert.equal(captchaRes.code, 'NETWORK_ERROR');
+
+  const sendRes = await service.sendBindSms('13800138000', {
+    challengeId: 'cap_timeout',
+    captchaAnswer: 'K7M2',
+  });
+  assert.equal(sendRes.success, false);
+  assert.equal(sendRes.code, 'NETWORK_ERROR');
+});
+
 test('remoteAccess sendBindSms IPC forwards the human-verification answer from preload to main', () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const preloadSrc = fs.readFileSync(path.join(repoRoot, 'src/main/preload.ts'), 'utf8');
