@@ -133,12 +133,9 @@ test('Chain Community MetaApps run in Bot Browser instead of installing locally'
   assert.match(chainCommunitySource, /handleRunCommunityMetaApp\(app\)/);
 });
 
-test('Meta Apps opens on chain community and lists that tab before My Apps', () => {
+test('Meta Apps saves its active section and lists chain community before My Apps', () => {
   const managerSource = read('src/renderer/components/metaapps/MetaAppsManager.tsx');
-  assert.match(
-    managerSource,
-    /useState<'local' \| 'myApps' \| 'chainCommunity'>\('chainCommunity'\)/,
-  );
+  assert.match(managerSource, /position\.section\s*=\s*activeTab\b/);
 
   const tabsStart = managerSource.indexOf('{i18nService.t(\'chainCommunityMetaApps\')}');
   const myAppsTab = managerSource.indexOf('{i18nService.t(\'myAppsTab\')');

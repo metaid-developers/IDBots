@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import {
   createStudioStageHost, isStudioStageUri, stageReportAllowed, readStageMessage, visibleStageSession, isStudioBrowserVisible,
 } from '../src/renderer/features/botBrowser/studioStageHost';
-import { closeCatalog, openCatalog } from '../src/renderer/features/botBrowser/studioCatalog';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { closeCatalog, openCatalog, StudioCatalogContext, type CatalogTab } from '../src/renderer/features/botBrowser/studioCatalog';
+import MetaAppsManager from '../src/renderer/components/metaapps/MetaAppsManager';
+import { getCommunityMetaAppsEmptyState } from '../src/renderer/components/metaapps/metaAppPresentation.js';
+import { i18nService } from '../src/renderer/services/i18n';
 
 const stage = 'preview-metaapp://localhost/app/live-stage/default-123/stage.html';
 const genesis = 'preview-metaapp://localhost/app/reports/genesis-abc.html';
@@ -44,6 +49,25 @@ test('the Studio header opens each directory once and keeps separate local brows
   assert.equal(openCatalog(both, 'browser'), both);
   assert.equal(openCatalog(both, 'tasks'), both);
   assert.deepEqual(both[0].position, { query: 'reader', scrollTop: 150 });
+});
+
+test('Meta Apps starts on chain community, restores My Apps across visits and resets on close', () => {
+  const render = (tab: CatalogTab | null) => renderToStaticMarkup(
+    createElement(StudioCatalogContext.Provider, { value: tab }, createElement(MetaAppsManager)),
+  );
+  const community = getCommunityMetaAppsEmptyState(i18nService.getLanguage()).title;
+  const apps = openCatalog([], 'metaapps');
+  assert.ok(render(null).includes(community));
+  assert.ok(render(apps[0]).includes(community));
+
+  apps[0].position.section = 'myApps';
+  const both = openCatalog(apps, 'myBots');
+  const restored = render(openCatalog(both, 'metaapps')[0]);
+  assert.ok(restored.includes(i18nService.t('myAppsPublish')));
+  assert.ok(!restored.includes(community));
+
+  const closed = closeCatalog(both, 'metaapps', 'metaapps');
+  assert.ok(render(openCatalog(closed.tabs, 'metaapps')[1]).includes(community));
 });
 
 test('closing a directory selects its neighbour, preserves a background view, and forgets closed state', () => {
