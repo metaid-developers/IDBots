@@ -363,9 +363,14 @@ test('the two faces share one list template; the differences are the declared on
 
   for (const name of ['HomeSidebar', 'Sidebar'] as const) {
     const src = readSidebar(name);
-    // Deliberately kept differences (both faces render the same component,
-    // but the machine-run buckets and the move-to-section menu are local-only).
+    // BotWorks routes runs to the centers. The legacy sidebar still folds them locally.
     for (const prop of ['autoSessions', 'followUpSessions', 'decisionSessionIds', 'onMoveSessionToSection']) {
+      if (name === 'HomeSidebar') {
+        assert.ok(!src.includes(prop + '={'), 'BotWorks should not reintroduce ' + prop);
+        assert.ok(src.includes('sessions.filter(keepInBotWorks)'));
+        assert.ok(src.includes('sessions.filter(isBotWorksConversation)'));
+        continue;
+      }
       assert.ok(
         src.includes(`${prop}={taskRecordTab === 'local' ?`),
         `${name}: ${prop} stays local-only`,
