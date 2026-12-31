@@ -311,6 +311,15 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'wallet_token_send',
     'wallet_token_take',
     'wallet_token_transfer',
+    'mrc20_market_tokens',
+    'mrc20_market_trades',
+    'mrc20_my_trades',
+    'mrc20_market_buy',
+    'mrc20_market_list',
+    'mrc20_market_cancel',
+    'idcoin_mint',
+    'idcoin_redeem',
+    'wallet_mrc20_send',
     'wallet_transfer',
     'wallet_tx_status',
     'wallet_tx_verify',
@@ -680,6 +689,9 @@ export const CROSS_USER_FINANCE_OWN_READ_TOOLS: ReadonlySet<string> = new Set([
   'wallet_token_portfolio',
   'wallet_token_issued_list',
   'wallet_token_my_orders',
+  'mrc20_market_tokens',
+  'mrc20_market_trades',
+  'mrc20_my_trades',
 ]);
 
 const CROSS_USER_TOOL_DOMAINS: ReadonlySet<ToolDomain> = new Set(['social', 'worker_economy']);
@@ -742,6 +754,13 @@ export const IOS_SELF_CUSTODY_MARKET_TOOLS: ReadonlySet<string> = new Set([
   'nft_market_cancel',
   'nft_market_refund',
   'nft_blindbox_draw',
+  // MetaID.Market MRC-20 & ID-Coin market + transfer
+  'mrc20_market_buy',
+  'mrc20_market_list',
+  'mrc20_market_cancel',
+  'idcoin_mint',
+  'idcoin_redeem',
+  'wallet_mrc20_send',
   // Direct wallet FT / NFT / native transfers & trades
   'wallet_transfer',
   'wallet_token_send',

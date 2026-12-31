@@ -131,7 +131,7 @@ const METAID_FILE_INFO_BASE = 'https://file.metaid.io/metafile-indexer/api/v1/fi
 const STRICT_METAFILE_PIN_ID_RE = /^[0-9a-f]{64}i0$/i;
 const COMPAT_METAFILE_ID_RE = /^(?:[0-9a-f]{64}i\d+|[0-9a-f]{64})$/i;
 const METAFILE_EXTRACT_RE = /metafile:\/\/([0-9a-f]{64}i0)(?:\.([a-z0-9]{1,16})(?![a-z0-9]))?(?![0-9a-z])/gi;
-const NFT_CARD_FENCE_STRIP_RE = /```(?:nft-card-group|nft-collection-card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nft-blindbox-(?:list|detail|orders)-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft)\b[\s\S]*?```/gi;
+const NFT_CARD_FENCE_STRIP_RE = /```(?:nft-card-group|nft-collection-card|nft-market-(?:collections|listings|item|activity|wallet|receipt|collection-items)-card|nft-blindbox-(?:list|detail|orders)-card|mrc20-market-list-card|ft-trades-card|market-trigger(?:s)?-card|asset-bridge-(?:assets|history)-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft)\b[\s\S]*?```/gi;
 const METAFILE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 const METAFILE_METADATA_CACHE_MAX = 500;
 

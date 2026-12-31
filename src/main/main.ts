@@ -11523,6 +11523,82 @@ const getCoworkRunner = () => {
         getMyBlindboxOrders: (input) => getMvcNftMarketService().getMyBlindboxOrders(input),
         drawBlindbox: (input) => getMvcNftMarketService().drawBlindbox(input),
       },
+      mrc20MarketTools: {
+        listMarketTokens: (input) => {
+          const client = getMrc20MarketService().client;
+          if (input.category === 'idcoin') {
+            return client.getIdCoinList({ cursor: input.cursor, size: input.size, searchTick: input.query });
+          }
+          if (input.category === 'newest') {
+            return client.getNewestList({ cursor: input.cursor, size: input.size });
+          }
+          if (input.category === 'all' || input.query) {
+            return client.getTickInfoList({ cursor: input.cursor, size: input.size, searchTick: input.query });
+          }
+          return client.getHotList({ cursor: input.cursor, size: input.size });
+        },
+        resolveToken: (query, address) => getMrc20MarketService().client.resolveToken({ query, address }),
+        getMarketTrades: (input) =>
+          getMrc20MarketService().client.getOrders({
+            tickId: input.tickId,
+            address: input.address,
+            orderState: 3,
+            sortKey: 'timestamp',
+            sortType: -1,
+            cursor: input.cursor ?? 0,
+            size: input.size ?? 20,
+          }),
+        buyOrder: (input) =>
+          withChainWriteBudget('mrc20_market_buy', () => getMrc20MarketService().buyOrder(input)),
+        listOrder: (input) =>
+          withChainWriteBudget('mrc20_market_list', () => getMrc20MarketService().listOrder(input)),
+        cancelOrder: (input) =>
+          withChainWriteBudget('mrc20_market_cancel', () => getMrc20MarketService().cancelOrder(input)),
+        mintIdCoin: (input) =>
+          withChainWriteBudget('idcoin_mint', () => getMrc20MarketService().mintIdCoin(input)),
+        redeemIdCoin: (input) =>
+          withChainWriteBudget('idcoin_redeem', () => getMrc20MarketService().redeemIdCoin(input)),
+        sendMrc20: async (input) => {
+          const mStore = getMetabotStore();
+          const bot = mStore.getMetabotById(input.metabotId);
+          if (!bot?.btc_address) {
+            throw new Error(`MetaBot #${input.metabotId} has no BTC address`);
+          }
+          const tok = await getMrc20MarketService().client.resolveToken({
+            query: input.query,
+            address: bot.btc_address,
+          });
+          const res = await withChainWriteBudget('wallet_mrc20_send', () =>
+            executeMrc20Transfer(mStore, {
+              metabotId: input.metabotId,
+              asset: {
+                mrc20Id: tok.mrc20Id,
+                decimal: tok.decimals,
+                address: bot.btc_address,
+                symbol: tok.tick,
+              },
+              toAddress: input.toAddress,
+              amount: input.amount,
+              feeRate: input.feeRate ?? getGlobalFeeRate('btc'),
+            }),
+          );
+          return {
+            symbol: tok.tick,
+            mrc20Id: tok.mrc20Id,
+            amount: input.amount,
+            toAddress: input.toAddress,
+            commitTxId: res.commitTxId,
+            revealTxId: res.revealTxId,
+            totalFeeSats: res.totalFeeSats,
+          };
+        },
+        getMetabotBtcAddress: (metabotId) => getMetabotStore().getMetabotById(metabotId)?.btc_address ?? null,
+        resolveMetabotBtcAddressByName: (name) => {
+          const target = name.trim().toLowerCase();
+          const bot = getMetabotStore().listMetabots().find((m) => m.name.trim().toLowerCase() === target);
+          return bot?.btc_address ?? null;
+        },
+      },
       goodsTradeTools: {
         getMetabotIdentity: (metabotId) => {
           const bot = getMetabotStore().getMetabotById(metabotId);

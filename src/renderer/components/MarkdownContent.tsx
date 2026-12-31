@@ -70,6 +70,8 @@ import OrderbookMyOrdersCard from './chat/OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './chat/OrderbookReceiptCard';
 import { renderNftMarketCard } from './chat/nftMarketCardDispatch';
 import FtActionCard from './chat/FtActionCard';
+import Mrc20MarketListCard from './chat/Mrc20MarketListCard';
+import FtTradesCard from './chat/FtTradesCard';
 import {
   isFtActionCardFenceLanguage,
   isFtBridgeCardFenceLanguage,
@@ -79,6 +81,8 @@ import {
   isFtOrderCardFenceLanguage,
   isFtPortfolioCardFenceLanguage,
   isFtQuoteCardFenceLanguage,
+  isFtTradesCardFenceLanguage,
+  isMrc20MarketListCardFenceLanguage,
   parseFtActionCardFence,
   parseFtBridgeCardFence,
   parseFtFillCardFence,
@@ -87,6 +91,8 @@ import {
   parseFtOrderCardFence,
   parseFtPortfolioCardFence,
   parseFtQuoteCardFence,
+  parseFtTradesCardFence,
+  parseMrc20MarketListCardFence,
 } from './chat/ftCardSyntax';
 import {
   isAssetBridgeCardFenceLanguage,
@@ -119,7 +125,8 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'nft-card', 'nft-card-group', 'nft-collection-card', 'nft-listing-card', 'nft-fill-card',
   'nft-my-listings-card', 'nft-portfolio-card', 'nft-swap-card', 'nft-action-card', 'nft-negotiate-card',
   'ft-quote-card', 'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
-  'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card', 'asset-bridge-notice',
+  'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'ft-trades-card', 'mrc20-market-list-card',
+  'asset-bridge-card', 'asset-bridge-notice',
   'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
@@ -926,6 +933,18 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
       const orderBookData = parseFtOrderBookCardFence(trimmedCodeText);
       if (orderBookData) {
         return <FtOrderBookCard data={orderBookData} />;
+      }
+    }
+    if (isMrc20MarketListCardFenceLanguage(fenceLanguage)) {
+      const listData = parseMrc20MarketListCardFence(trimmedCodeText);
+      if (listData) {
+        return <Mrc20MarketListCard data={listData} />;
+      }
+    }
+    if (isFtTradesCardFenceLanguage(fenceLanguage)) {
+      const tradesData = parseFtTradesCardFence(trimmedCodeText);
+      if (tradesData) {
+        return <FtTradesCard data={tradesData} />;
       }
     }
 

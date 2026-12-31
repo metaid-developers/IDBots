@@ -14,6 +14,8 @@ import {
   formatFtOrderCardFence,
   formatFtPortfolioCardFence,
   formatFtQuoteCardFence,
+  formatFtTradesCardFence,
+  formatMrc20MarketListCardFence,
 } from '../src/renderer/components/chat/ftCardSyntax';
 import { serializeTokenCardFence } from '../src/renderer/components/chat/tokenCardSyntax';
 import { serializeEscrowCardFence } from '../src/renderer/components/chat/escrowCardSyntax';
@@ -329,6 +331,27 @@ const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
     kind: 'ft-bridge-card',
     fence: formatFtBridgeCardFence({ symbol: 'METAID', assetKey: MVCFT, direction: 'mvc-to-btc', status: 'bridging', sendAmountDisplay: '10', receiveAmountDisplay: '10', stepCurrent: 1, txid: TX }),
     marker: /data-ft-card="bridge"/,
+  },
+  {
+    kind: 'mrc20-market-list-card',
+    fence: formatMrc20MarketListCardFence({
+      category: 'idcoin',
+      total: 1,
+      items: [{ mrc20Id: `${'4f'.repeat(32)}i0`, tick: 'METAID', kind: 'idcoin', priceSats: '1,389 sat', change24h: '+5.20%', holders: 4128, mintable: true }],
+    }),
+    marker: /data-ft-card="mrc20-market-list"/,
+  },
+  {
+    kind: 'ft-trades-card',
+    fence: formatFtTradesCardFence({
+      symbol: 'METAID',
+      assetKey: MRC20,
+      scope: 'market',
+      rail: 'btc-psbt',
+      total: 1,
+      trades: [{ txid: TX, side: 'buy', amountDisplay: '100', unitPriceLabel: '1,389 sat', totalPriceLabel: '0.001389 BTC', timestamp: 1735689600 }],
+    }),
+    marker: /data-ft-card="trades"/,
   },
 ];
 

@@ -23,6 +23,8 @@ import NftMarketReceiptCard from './NftMarketReceiptCard';
 import NftBlindboxListCard from './NftBlindboxListCard';
 import NftBlindboxDetailCard from './NftBlindboxDetailCard';
 import FtActionCard from './FtActionCard';
+import Mrc20MarketListCard from './Mrc20MarketListCard';
+import FtTradesCard from './FtTradesCard';
 import NftCard, { NftCardGroup } from './NftCard';
 import NftCollectionCard from './NftCollectionCard';
 import NftListingCard from './NftListingCard';
@@ -68,6 +70,10 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <FtBridgeCard data={segment.data} />;
     case 'ft-action-card':
       return <FtActionCard data={segment.data} />;
+    case 'mrc20-market-list-card':
+      return <Mrc20MarketListCard data={segment.data} />;
+    case 'ft-trades-card':
+      return <FtTradesCard data={segment.data} />;
     case 'asset-bridge-card':
       return <AssetBridgeCard data={segment.data} />;
     case 'asset-bridge-notice':

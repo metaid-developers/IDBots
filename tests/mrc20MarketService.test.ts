@@ -431,3 +431,63 @@ test('TokenOrderWatcher: uses authenticated X-Session detail lookup and avoids f
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });
+
+test('buildMrc20MarketAgentTools: registers all 9 tools, enforces owner confirm on writes, and emits cards', async () => {
+  const { buildMrc20MarketAgentTools } = require('../dist-electron/main/libs/mrc20MarketAgentTools.js');
+  const { isNftCardBackstopTool } = require('../dist-electron/main/libs/nftCardTurnBackstop.js');
+  const { getToolCapabilitySpec, isCrossUserTool } = require('../dist-electron/main/libs/toolCapabilityRegistry.js');
+
+  let confirmPrompted = '';
+  let buyCalled = false;
+  const tools = buildMrc20MarketAgentTools({
+    tool: (name: string, description: string, schema: unknown, handler: (...a: any[]) => any) => ({ name, description, schema, handler }),
+    sessionId: 'sess-mrc20',
+    resolveMetabotId: () => 1,
+    confirmAssetAction: async (info: any) => {
+      confirmPrompted = info.toolName;
+      return false; // Deny write to verify fail-closed confirmation
+    },
+    control: {
+      listMarketTokens: async () => ({
+        total: 1,
+        list: [{ kind: 'idcoin', tick: 'METAID', tokenName: 'METAID', mrc20Id: TICK_ID, decimals: 8, mintable: true, marketPriceSats: 1389, holders: 4100, raw: {} }],
+      }),
+      resolveToken: async () => ({ kind: 'idcoin', tick: 'METAID', tokenName: 'METAID', mrc20Id: TICK_ID, decimals: 8, mintable: true, raw: {} }),
+      getMarketTrades: async () => ({
+        total: 1,
+        list: [{ orderId: 'o1', tickId: TICK_ID, tick: 'METAID', decimals: 8, amount: '100', amountStr: '100', priceAmount: 50000, tokenPriceRate: 500, orderState: 3, sellerAddress: SELLER_P2WPKH, buyerAddress: BUYER_P2WPKH, utxoId: `${ASSET_TXID}_1`, dealTxId: '77'.repeat(32), raw: {} }],
+      }),
+      buyOrder: async () => { buyCalled = true; throw new Error('should not run when denied'); },
+      listOrder: async () => { throw new Error('should not run'); },
+      cancelOrder: async () => { throw new Error('should not run'); },
+      mintIdCoin: async () => { throw new Error('should not run'); },
+      redeemIdCoin: async () => { throw new Error('should not run'); },
+      sendMrc20: async () => { throw new Error('should not run'); },
+      getMetabotBtcAddress: () => BUYER_P2WPKH,
+    },
+  });
+
+  assert.equal(tools.length, 9);
+  const byName = new Map(tools.map((t: any) => [t.name, t]));
+  for (const name of [
+    'mrc20_market_tokens', 'mrc20_market_trades', 'mrc20_my_trades',
+    'mrc20_market_buy', 'mrc20_market_list', 'mrc20_market_cancel',
+    'idcoin_mint', 'idcoin_redeem', 'wallet_mrc20_send',
+  ]) {
+    assert.ok(byName.has(name), `missing tool ${name}`);
+    assert.equal(isNftCardBackstopTool(name), true, `${name} must be in backstop`);
+    assert.equal(getToolCapabilitySpec(name)?.domain, 'financial', `${name} must be in financial domain`);
+    assert.equal(isCrossUserTool(name), false, `${name} must be open on iOS TestFlight`);
+  }
+
+  const listOut = await byName.get('mrc20_market_tokens').handler({ category: 'idcoin' });
+  assert.match(listOut.content[0].text, /```mrc20-market-list-card/);
+
+  const tradesOut = await byName.get('mrc20_my_trades').handler({ token: '$METAID' });
+  assert.match(tradesOut.content[0].text, /```ft-trades-card/);
+
+  const deniedBuy = await byName.get('mrc20_market_buy').handler({ token: '$METAID' });
+  assert.equal(deniedBuy.isError, true);
+  assert.equal(confirmPrompted, 'mrc20_market_buy');
+  assert.equal(buyCalled, false);
+});
