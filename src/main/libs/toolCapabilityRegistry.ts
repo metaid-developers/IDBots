@@ -433,6 +433,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
 
   memory_advanced: [
     'chain_history_recall',
+    'engram_trace',
     'experience_recall',
     'knowledge_base_add_document',
     'knowledge_base_learn',

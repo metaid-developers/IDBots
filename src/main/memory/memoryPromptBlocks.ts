@@ -5,6 +5,7 @@ import {
   MEMORY_IMPORTANCE_GUARANTEED_THRESHOLD,
 } from './memoryImportance';
 import { memoryRecencyBoost, proofCountBoost } from './memoryEvidence';
+import { formatMemoryTemporalTag } from '../libs/engramCognition';
 
 export type MemoryPromptEntryLike = Pick<MemoryUserMemory, 'id' | 'text' | 'usageClass' | 'visibility' | 'updatedAt' | 'lastUsedAt' | 'lastAppliedAt' | 'importance' | 'proofCount' | 'occurredAt'>;
 
@@ -68,6 +69,13 @@ export interface RankScopedMemoryEntriesInput {
 
 export interface BuildScopedMemoryPromptBlocksInput extends RankScopedMemoryEntriesInput {
   channel?: string | null;
+  /**
+   * When true, prefix each rendered memory line with a compact temporal depth
+   * tag (`[YYYY-MM-DD · Xd ago]`) when the row carries a real epoch timestamp.
+   * Defaults to false so legacy char-budget fixtures stay byte-exact.
+   */
+  includeTemporalTags?: boolean;
+  nowMs?: number;
 }
 
 function normalizePromptText(value?: string | null): string {
@@ -290,11 +298,21 @@ export function rankScopedMemoryEntries(input: RankScopedMemoryEntriesInput): Ra
   ];
 }
 
-function renderPromptBlock(tagName: string, entries: RankedScopedMemoryEntry[]): string {
+function renderPromptBlock(
+  tagName: string,
+  entries: RankedScopedMemoryEntry[],
+  options?: { includeTemporalTags?: boolean; nowMs?: number },
+): string {
   if (entries.length === 0) {
     return '';
   }
-  const lines = entries.map((entry) => `- ${escapeXml(entry.text)}`);
+  const lines = entries.map((entry) => {
+    const tag = options?.includeTemporalTags
+      ? formatMemoryTemporalTag(entry.occurredAt ?? entry.updatedAt ?? null, options.nowMs)
+      : '';
+    const prefix = tag ? `${tag} ` : '';
+    return `- ${prefix}${escapeXml(entry.text)}`;
+  });
   return `<${tagName}>\n${lines.join('\n')}\n</${tagName}>`;
 }
 
@@ -317,11 +335,15 @@ export function buildScopedMemoryPromptBlocksDetailed(
     requestChannel: input.channel ?? input.requestChannel,
   });
 
+  const renderOpts = {
+    includeTemporalTags: input.includeTemporalTags === true,
+    nowMs: input.nowMs,
+  };
   const xml = [
-    renderPromptBlock('ownerMemories', selection.ownerMemories),
-    renderPromptBlock('contactMemories', selection.contactMemories),
-    renderPromptBlock('conversationMemories', selection.conversationMemories),
-    renderPromptBlock('ownerOperationalPreferences', selection.ownerOperationalPreferences),
+    renderPromptBlock('ownerMemories', selection.ownerMemories, renderOpts),
+    renderPromptBlock('contactMemories', selection.contactMemories, renderOpts),
+    renderPromptBlock('conversationMemories', selection.conversationMemories, renderOpts),
+    renderPromptBlock('ownerOperationalPreferences', selection.ownerOperationalPreferences, renderOpts),
   ]
     .filter(Boolean)
     .join('\n');

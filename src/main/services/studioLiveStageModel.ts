@@ -743,7 +743,7 @@ const CHAIN_WRITE_TOOLS = new Set([
 
 /** Explicit chain-read tool names (omni_* / metaweb / mrc721_* / metatask_* prefixes are handled separately). */
 const CHAIN_READ_TOOLS = new Set([
-  'search_metaapps', 'resolve_metaapp_url', 'chain_history_recall', 'read_metaweb_pin',
+  'search_metaapps', 'resolve_metaapp_url', 'chain_history_recall', 'engram_trace', 'read_metaweb_pin',
   'search_qa', 'list_latest_questions', 'get_question_answers', 'search_social_posts',
   'social_post_detail', 'social_post_comments', 'metaid_profile', 'search_metaids',
   'list_online_bots', 'list_online_services', 'check_metafile_route', 'metaprotocol_registry',

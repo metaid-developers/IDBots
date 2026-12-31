@@ -33,6 +33,9 @@ const {
   DAILY_REPORT_ENABLED_KEY,
   DAILY_REPORT_HOUR_KEY,
 } = require('../dist-electron/main/services/dailyReportSettings.js');
+const {
+  ENGRAM_CHAIN_POLICY_KEY,
+} = require('../dist-electron/main/services/engramSettings.js');
 
 const pendingStores = [];
 const pendingDirs = [];
@@ -94,6 +97,7 @@ test('whitelist exposes the OpenTeam remote-collab, cowork MCP-mount, automation
     SURF_CREATION_MODE_KEY,
     DAILY_REPORT_ENABLED_KEY,
     DAILY_REPORT_HOUR_KEY,
+    ENGRAM_CHAIN_POLICY_KEY,
   ]);
 });
 
