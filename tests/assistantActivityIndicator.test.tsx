@@ -14,6 +14,76 @@ const message = (id: string, type: CoworkMessage['type'], metadata: CoworkMessag
   metadata,
 });
 
+test('an inferred goal cannot claim execution or inherit events from a previous Studio request', () => {
+  const language = i18nService.getLanguage();
+  const render = (messages: CoworkMessage[]) => renderToStaticMarkup(
+    <AssistantActivityIndicator inline messages={messages} sessionId="intent" />,
+  );
+  const request = message('next', 'user', { origin: 'user' });
+  const headline = message('prediction', 'system', {
+    sdkRuntimeStatus: 'turnGoal', turnGoalPhrase: '正在并行核算路线包底稿',
+  });
+  try {
+    i18nService.setLanguage('zh', { persist: false });
+    const markup = render([
+      message('old', 'user'),
+      message('old-call', 'tool_use', { toolName: 'bash', toolUseId: 'old', toolInput: { command: 'ls' } }),
+      message('old-worker', 'system', { subagentEvent: { event: 'task_started', taskId: 'job' } }),
+      message('old-stream', 'assistant', { isStreaming: true }, 'Previous reply'),
+      request, headline,
+    ]);
+    assert.match(markup, /本轮目标 · 并行核算路线包底稿/);
+    assert.doesNotMatch(markup, /正在并行核算|正在执行/);
+    const running = render([request, message('current-call', 'tool_use', {
+      toolName: 'bash', toolUseId: 'cmd', toolInput: { command: 'pwd' },
+    }), headline]);
+    assert.match(running, /正在执行：pwd/);
+    assert.doesNotMatch(running, /本轮目标/);
+    const ack = message('prediction-ack', 'system', { sdkRuntimeStatus: 'turnAck', turnAckTier: 'moderate', turnAckActivity: 'verify_delivery' });
+    assert.match(render([request, ack]), /准备核对交付成果/);
+    assert.doesNotMatch(render([ack, request, message('wait', 'system', { sdkRuntimeStatus: 'requesting' })]), /交付成果/);
+    i18nService.setLanguage('en', { persist: false });
+    assert.match(render([request, message('intent', 'system', {
+      sdkRuntimeStatus: 'turnGoal', turnGoalPhrase: 'Checking materials',
+    })]), /Goal · Checking materials/);
+  } finally {
+    i18nService.setLanguage(language, { persist: false });
+  }
+});
+
+test('a silent first stream keeps the current goal until a visible reply or real action', () => {
+  const language = i18nService.getLanguage();
+  const request = message('request', 'user');
+  const goal = message('goal', 'system', { sdkRuntimeStatus: 'turnGoal', turnGoalPhrase: '正在复核轮班单' });
+  const silent = message('stream', 'assistant', { isStreaming: true, isThinking: true });
+  const retry = message('retry', 'system', { sdkRuntimeStatus: 'api_retry', retryAttempt: 2, retryMax: 4 });
+  const render = (...items: CoworkMessage[]) => renderToStaticMarkup(
+    <AssistantActivityIndicator inline messages={[request, goal, ...items]} sessionId="silent" />,
+  );
+  try {
+    i18nService.setLanguage('zh', { persist: false });
+    for (const stream of [
+      silent, { ...silent, content: 'hidden text' },
+      message('empty', 'assistant', { isStreaming: true }, '  '),
+      message('tags', 'assistant', { isStreaming: true }, '<think>hidden text'),
+    ]) {
+      assert.match(render(stream), /本轮目标 · 复核轮班单/);
+      assert.doesNotMatch(render(stream), /正在复核|hidden text/);
+    }
+    assert.match(render(retry, silent), /本轮目标 · 复核轮班单/);
+    assert.doesNotMatch(render(silent, retry), /本轮目标/);
+    assert.doesNotMatch(render(silent, message('new', 'user'), silent), /本轮目标/);
+    assert.doesNotMatch(render(message('visible', 'assistant', { isStreaming: true }, '<think>hidden text</think>Ready')), /本轮目标/);
+    assert.doesNotMatch(render(message('answered', 'assistant', {}, 'Ready'), silent), /本轮目标/);
+    assert.doesNotMatch(render(message('finished', 'tool_result'), silent), /本轮目标/);
+    assert.match(render(silent, message('cmd', 'tool_use', {
+      toolName: 'bash', toolUseId: 'cmd', toolInput: { command: 'pwd' },
+    })), /正在执行：pwd/);
+  } finally {
+    i18nService.setLanguage(language, { persist: false });
+  }
+});
+
 test('owner wait outranks stale projection, streaming, and tool activity', () => {
   const previousLanguage = i18nService.getLanguage();
   i18nService.setLanguage('zh', { persist: false });
