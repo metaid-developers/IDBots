@@ -246,7 +246,9 @@ test('CoworkSessionDetail keeps guided dialogue input state out of the heavy det
   const source = fs.readFileSync(sourcePath, 'utf8');
 
   assert.match(source, /const A2AGuidanceControls = React\.memo/);
-  assert.match(source, /const \[guidanceText, setGuidanceText\] = useState\(''\)/);
+  const guidance = source.slice(source.indexOf('const A2AGuidanceControls = React.memo'), source.indexOf('const A2AOwnerComposer = React.memo'));
+  assert.match(guidance, /const \[guidanceText, setGuidanceText, .*?\] = useA2ADraft\(sessionId, 'guidance'\)/);
+  assert.match(source, /useA2ADraft\(sessionId, 'owner'\)/);
   assert.match(source, /onChange=\{\(event\) => setGuidanceText\(event\.target\.value\)\}/);
   assert.doesNotMatch(source, /const \[a2aGuidanceText, setA2AGuidanceText\]/);
   assert.doesNotMatch(source, /setA2AGuidanceText\(event\.target\.value\)/);

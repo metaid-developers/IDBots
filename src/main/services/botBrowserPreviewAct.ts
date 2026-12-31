@@ -1,4 +1,4 @@
-import type { BotBrowserTabCommand, BotBrowserTabCommandResult } from './botBrowserTabBridge';
+import type { BotBrowserTabCommand, BotBrowserTabCommandResult, BotBrowserWorkbench } from './botBrowserTabBridge';
 import { readRendererFromEnvelope } from './botBrowserSourceLocator';
 
 /**
@@ -25,6 +25,7 @@ import { readRendererFromEnvelope } from './botBrowserSourceLocator';
 export type BotBrowserPreviewActAction = 'click' | 'read' | 'state';
 
 export type BotBrowserPreviewActRequest = {
+  workbench?: BotBrowserWorkbench;
   action: BotBrowserPreviewActAction;
   /** CSS selector inside the preview frame. Required for click; optional for read (defaults to body). Ignored by state. */
   selector?: string;
@@ -60,6 +61,8 @@ export type BotBrowserPreviewActOutcome = {
 
 /** Structural shape of an Electron WebFrameMain (main process, privileged). */
 export type ActFrameShape = {
+  name?: string;
+  frameTreeNodeId?: number;
   url: string;
   frames: ActFrameShape[];
   /** Matches Electron's real signature, which resolves to Promise<unknown>. */
@@ -104,10 +107,13 @@ export function frameMatchesRendererUrl(frameUrl: string, rendererUrl: string): 
   return frameUrl === rendererUrl || frameUrl.startsWith(rendererUrl);
 }
 
-/** Depth-first collection of frames whose URL matches the renderer URL. */
+const WORKBENCH_FRAME_PREFIX = 'idbots-workbench-';
+
+/** Studio and legacy callers must never reach a session's private frame. */
 export function collectMatchingFrames(root: ActFrameShape, rendererUrl: string): ActFrameShape[] {
   const out: ActFrameShape[] = [];
   const visit = (frame: ActFrameShape): void => {
+    if (frame.name?.startsWith(WORKBENCH_FRAME_PREFIX)) return;
     if (frameMatchesRendererUrl(frame.url, rendererUrl)) out.push(frame);
     for (const child of frame.frames ?? []) visit(child);
   };
@@ -162,13 +168,54 @@ type ActTabBridge = {
 };
 
 export type BotBrowserPreviewActDeps = {
-  getWindows(): ActWindowShape[];
+  getWindows(workbench?: BotBrowserWorkbench): ActWindowShape[];
   executeTabCommand: ActTabBridge['execute'];
   readRenderer?(current: unknown): { type?: string; url?: string };
 };
 
-const resolveActiveTabId = async (deps: BotBrowserPreviewActDeps): Promise<number> => {
-  const active = await deps.executeTabCommand({ action: 'get-active-tab' });
+/**
+ * ABC keeps inactive tab panes alive, including duplicates of the same URI.
+ * Resolve the active pane in the trusted shell, never by searching preview
+ * URLs or trusting an app-controlled window.name inside the shell.
+ */
+async function resolveWorkbenchPreview(
+  windows: ActWindowShape[],
+  workbench: BotBrowserWorkbench,
+  tabId: number,
+  rendererUrl: string,
+): Promise<ActFrameShape> {
+  const name = WORKBENCH_FRAME_PREFIX + workbench.metabotId + '-' + workbench.sessionId;
+  const shells = windows
+    .filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed())
+    .flatMap((win) => win.webContents.mainFrame.frames)
+    .filter((frame) => frame.name === name && frame.url === 'about:srcdoc');
+  if (shells.length !== 1) throw new Error('No unique browser frame for this conversation.');
+  const shell = shells[0];
+  const before = shell.frames;
+  const index = await shell.executeJavaScript(`(() => {
+    const active = globalThis.AgentBrowserTabs?.getActiveTab();
+    if (active?.id !== ${jsonLiteral(tabId)}) return -1;
+    const preview = globalThis.currentBrowserHtmlFrameWindow?.();
+    return preview ? Array.prototype.indexOf.call(window.frames, preview) : -1;
+  })()`);
+  const after = shell.frames;
+  if (typeof index !== 'number' || !Number.isSafeInteger(index) || !after[index]
+    || before.length !== after.length
+    || before.some((child, i) => child !== after[i] && (
+      child.frameTreeNodeId == null || child.frameTreeNodeId !== after[i].frameTreeNodeId
+    ))) {
+    throw new Error('The conversation preview changed or is still loading. Check the active tab and retry.');
+  }
+  const frame = after[index];
+  if (frame.url !== rendererUrl && !frame.url.startsWith(rendererUrl + '#')
+    && !frame.url.startsWith(rendererUrl + '?')) {
+    throw new Error('The conversation preview no longer matches its tab.');
+  }
+  return frame;
+}
+
+const resolveActiveTabId = async (execute: ActTabBridge['execute']): Promise<number> => {
+  const active = await execute({ action: 'get-active-tab' });
   const id = active.activeTab?.id;
   if (typeof id !== 'number') {
     throw new Error('No active Bot Browser tab is available to act on.');
@@ -186,11 +233,17 @@ export async function executeBotBrowserPreviewAct(
   request: BotBrowserPreviewActRequest,
 ): Promise<BotBrowserPreviewActOutcome> {
   const readRenderer = deps.readRenderer ?? readRendererFromEnvelope;
+  const { workbench } = request;
+  const execute = (command: BotBrowserTabCommand) =>
+    deps.executeTabCommand(workbench ? { ...command, workbench } : command);
   const tabId = typeof request.tabId === 'number'
     ? request.tabId
-    : await resolveActiveTabId(deps);
+    : await resolveActiveTabId(execute);
 
-  const info = await deps.executeTabCommand({ action: 'get-tab-info', tabId });
+  const info = await execute({ action: 'get-tab-info', tabId });
+  if (workbench && (info.activeTab?.id !== tabId || info.info?.id !== tabId)) {
+    throw new Error('Switch to the requested conversation tab before acting on it.');
+  }
   const renderer = readRenderer(info.info?.current);
   if (renderer.type !== 'html-iframe' || !renderer.url) {
     throw new Error(
@@ -203,18 +256,18 @@ export async function executeBotBrowserPreviewAct(
     );
   }
 
-  const matches: ActFrameShape[] = [];
-  for (const window of deps.getWindows()) {
-    if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
-    matches.push(...collectMatchingFrames(window.webContents.mainFrame, renderer.url));
-  }
-  if (!matches.length) {
+  const windows = deps.getWindows(workbench);
+  const frame = workbench
+    ? await resolveWorkbenchPreview(windows, workbench, tabId, renderer.url)
+    : windows
+      .filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed())
+      .flatMap((win) => collectMatchingFrames(win.webContents.mainFrame, renderer.url!))[0];
+  if (!frame) {
     throw new Error(
       'No live MetaApp preview frame matches the active tab yet — the page may still be loading. Retry in a moment.',
     );
   }
 
-  const frame = matches[0];
   const script = buildPreviewActScript(request.action, request.selector);
   const payload = (await frame.executeJavaScript(script, true)) as Record<string, unknown> | null;
   if (!payload || payload.ok !== true) {

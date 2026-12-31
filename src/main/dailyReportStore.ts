@@ -10,7 +10,8 @@
  * session for the same day. A crash after the claim leaves a stale 'running'
  * row that failStaleRunningRuns (service start / each tick) flips to 'failed'
  * so the day re-enters the bounded-retry path instead of blocking the
- * UNIQUE(report_date) claim forever.
+ * UNIQUE(report_date) claim forever. Notification Center deliveries keep a
+ * separate history so reopening a day never discards its previous briefing.
  */
 
 import type { SqliteDatabase as Database } from './sqliteTypes';
@@ -85,6 +86,16 @@ export class DailyReportStore {
         attempt_count INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL,
         completed_at INTEGER
+      );
+    `);
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS daily_report_deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_date TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        delivered_at INTEGER NOT NULL,
+        markdown TEXT NOT NULL,
+        UNIQUE(report_date, attempt)
       );
     `);
   }
@@ -217,8 +228,8 @@ export class DailyReportStore {
    * Unlike the scheduled claim, a manual run is allowed to re-open a day that
    * already has a row in any status — including a stale 'running' left by a
    * crash (in-process concurrency is guarded by the service's firing flag).
-   * The previous session_id is dropped: every manual run delivers a NEW
-   * report session, and attempt_count keeps climbing per the retry patterns.
+   * Drop any previous session_id. A new delivery has its own record or
+   * session. The attempt counter also identifies the current claim.
    */
   resetRunForManual(claim: DailyReportRunClaim, atMs: number = Date.now()): DailyReportRun | null {
     this.db.run(
@@ -256,6 +267,33 @@ export class DailyReportStore {
       [sessionId, factsJson, atMs, id],
     );
     this.saveDb();
+  }
+
+  /** Only the current running attempt can append a Notification Center briefing. */
+  completeCenterDelivery(run: DailyReportRun, markdown: string, factsJson: string, atMs: number): boolean {
+    this.db.run('BEGIN IMMEDIATE');
+    try {
+      this.db.run(
+        `UPDATE daily_report_runs
+         SET status = 'completed', session_id = NULL, facts_json = ?, error = NULL, completed_at = ?
+         WHERE id = ? AND report_date = ? AND status = 'running' AND attempt_count = ?`,
+        [factsJson, atMs, run.id, run.reportDate, run.attemptCount],
+      );
+      if (this.db.getRowsModified?.() !== 1) {
+        this.db.run('ROLLBACK');
+        return false;
+      }
+      this.db.run(
+        'INSERT INTO daily_report_deliveries (report_date, attempt, delivered_at, markdown) VALUES (?, ?, ?, ?)',
+        [run.reportDate, run.attemptCount, atMs, markdown],
+      );
+      this.db.run('COMMIT');
+    } catch (error) {
+      this.db.run('ROLLBACK');
+      throw error;
+    }
+    this.saveDb();
+    return true;
   }
 
   markFailed(id: number, error: string, atMs: number = Date.now()): void {

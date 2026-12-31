@@ -1,15 +1,21 @@
 import type { BrowserPageDefinition } from '@openagentinternet/agent-browser-ui/browser';
 import { buildLegacyWebViewUrlCompatibilityScript } from './legacyWebViewUrl';
+import { buildLocalMetabotActorId } from './botBrowserIntent.js';
+import { workbenchFrameName } from './browserWorkbench';
+import type { BotBrowserWorkbench } from './types';
+import { embeddedBrowserTabs } from './embeddedBrowserTabs';
 
 export const BROWSER_INIT_MARKER = "if (document.readyState === 'loading') {";
 
-export function buildBrowserIframeBridgeScript(): string {
+export function buildBrowserIframeBridgeScript(workbench?: BotBrowserWorkbench): string {
+  const fixedActor = workbench ? buildLocalMetabotActorId(workbench.metabotId) : '';
   return `
 ${buildLegacyWebViewUrlCompatibilityScript()}
 (function installIdbotsBrowserIframeBridge() {
   var BRIDGE_SOURCE = 'idbots-browser-iframe-bridge';
   var PARENT_SOURCE = 'idbots-browser-surface';
   var targetOrigin = '*';
+  var workbenchActorId = ${JSON.stringify(fixedActor)};
   var nativeFetch = typeof globalThis.fetch === 'function'
     ? globalThis.fetch.bind(globalThis)
     : null;
@@ -82,6 +88,10 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
       return;
     }
     if (!requestId) return;
+    if (workbenchActorId) {
+      respondCommerceError(event.source, requestId, 'unsupported_method', 'This action requires Studio.');
+      return;
+    }
     var params = data.params && typeof data.params === 'object' && !Array.isArray(data.params) ? data.params : {};
     var relayId = 'commerce-' + Date.now().toString(36) + '-' + (++commerceSeq);
     var entry = { source: event.source, timer: 0 };
@@ -413,7 +423,11 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
       if (typeof globalThis.loadRuntime !== 'function') {
         throw new Error('Browser runtime loader is not ready.');
       }
-      await globalThis.loadRuntime();
+      var runtime = await globalThis.loadRuntime();
+      if (workbenchActorId && !(runtime && runtime.defaultActor && runtime.defaultActor.id === workbenchActorId
+        && Array.isArray(runtime.actors) && runtime.actors.length === 1 && runtime.actors[0].id === workbenchActorId)) {
+        throw new Error('The Bot is not available in this browser.');
+      }
       if (typeof globalThis.navigateTo !== 'function') {
         throw new Error('Browser navigation is not ready.');
       }
@@ -429,6 +443,7 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
       if (loadSeq === runtimeLoadSeq) {
         runtimeReady = false;
         runtimeReadyPromise = null;
+        if (workbenchActorId) readyPosted = false;
         postRuntimeError(error && error.message ? error.message : String(error));
       }
       throw error;
@@ -439,7 +454,7 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
   async function handleOpenUri(input) {
     try {
       var uri = textValue(input && input.uri);
-      var actorId = textValue(input && input.actorId);
+      var actorId = workbenchActorId || textValue(input && input.actorId);
       var newTab = Boolean(input && input.newTab);
       if (!uri) {
         throw new Error('Browser URI is required.');
@@ -472,7 +487,8 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
   async function handleOpenNewTab() {
     try {
       await ensureRuntimeReady();
-      globalThis.AgentBrowserTabs.openTab();
+      if (workbenchActorId) globalThis.AgentBrowserTabs.openTab(undefined, { actorId: workbenchActorId });
+      else globalThis.AgentBrowserTabs.openTab();
     } catch (error) {
       toast(error && error.message ? error.message : String(error));
     }
@@ -500,9 +516,15 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
       var openedTabId;
       var extra;
 
+      if (workbenchActorId && action === 'navigate-tab' && input.tabId == null) {
+        var currentTab = globalThis.AgentBrowserTabs.getActiveTab();
+        if (currentTab) input.tabId = currentTab.id;
+        else action = 'open-tab';
+      }
       if (action === 'open-tab') {
         var openLabel = textValue(input.label);
         var openOptions = {};
+        if (workbenchActorId) openOptions.actorId = workbenchActorId;
         if (openLabel) openOptions.label = openLabel;
         if (input.dedupe === false) openOptions.dedupe = false;
         openedTabId = Object.keys(openOptions).length
@@ -533,7 +555,10 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
             globalThis.AgentBrowserTabs.switchTab(previousActive.id);
           }
         }
-        await navigation;
+        var resolved = await navigation;
+        if (workbenchActorId && !resolved && textValue(input.uri)) {
+          throw new Error('The Bot could not open this page.');
+        }
       } else if (action === 'close-tab') {
         globalThis.AgentBrowserTabs.closeTab(Number(input.tabId));
       } else if (action === 'switch-tab') {
@@ -631,6 +656,7 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
 
   window.addEventListener('message', function (event) {
     var data = event.data || {};
+    if (workbenchActorId && data.source === 'idbots-live-stage') return;
     if (data.source === 'idbots-live-stage' && data.type === 'open-report') {
       // The stage's report button asks the host to surface the projected
       // report. It must come from the current stage html frame and name a safe
@@ -730,16 +756,28 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
  */
 export function injectBrowserIframeBridge(
   definition: BrowserPageDefinition,
+  workbench?: BotBrowserWorkbench,
 ): BrowserPageDefinition {
-  const bridgeScript = buildBrowserIframeBridgeScript();
-  const sourceScript = definition.script || '';
+  const bridgeScript = buildBrowserIframeBridgeScript(workbench);
+  let sourceScript = definition.script || '';
+  if (workbench) {
+    // ABC initializes bookmarks, history, tab order and identity grants from
+    // srcDoc's shared origin. Scope every storage key before initialize runs.
+    const prefix = encodeURIComponent(workbenchFrameName(workbench)).replace(/'/g, '%27');
+    sourceScript = sourceScript.replace(/(\b\w+_STORAGE_KEY\s*=\s*['"])agent-browser:/g,
+      (_, start) => `${start}agent-browser:${prefix}:`);
+  }
   const markerIndex = sourceScript.indexOf(BROWSER_INIT_MARKER);
   const script = markerIndex === -1
     ? `${bridgeScript}\n${sourceScript}`
     : `${sourceScript.slice(0, markerIndex)}${bridgeScript}\n${sourceScript.slice(markerIndex)}`;
 
+  // Apply IDBots chrome before first paint, only in the browser's own shell.
+  const contentHtml = definition.contentHtml && embeddedBrowserTabs + definition.contentHtml;
+
   return {
     ...definition,
+    contentHtml,
     script,
   };
 }

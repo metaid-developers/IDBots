@@ -2,7 +2,8 @@ import { z } from 'zod';
 import fs from 'fs';
 import path from 'path';
 import { classifyLocalFile } from '@openagentinternet/agent-browser-core';
-import { encodeLocalPreviewPath } from './localPreviewUri';
+import { createHash } from 'node:crypto';
+import { encodeLocalPreviewPath, localFilesystemPathFromArtifactRef } from './localPreviewUri';
 import { truncateUtf16Units } from './llmSafeText';
 import { parseMetaAppPinIdFromUri } from '../services/botBrowserMetaAppForkService';
 import { readRendererFromEnvelope } from '../services/botBrowserSourceLocator';
@@ -14,6 +15,7 @@ import {
 import type {
   BotBrowserTabCommand,
   BotBrowserTabCommandResult,
+  BotBrowserWorkbench,
 } from '../services/botBrowserTabBridge';
 import type {
   BotBrowserPreviewActOutcome,
@@ -31,6 +33,7 @@ export type MetaAppSearchCandidate = MetaAppSearchItem & { isOwn?: boolean };
  * directory on-chain after explicit user confirmation.
  */
 export type BotBrowserScreenshotInput = {
+  workbench?: BotBrowserWorkbench;
   tabId?: number;
   /** Capture the whole Bot Browser surface (including the ABC chrome) instead of just the content pane. */
   fullSurface?: boolean;
@@ -51,6 +54,7 @@ export type BotBrowserScreenshotResult = {
 };
 
 export type BotBrowserControl = {
+  readonly workbench?: BotBrowserWorkbench;
   openUri(input: { uri: string; actorId?: string | null }): Promise<void> | void;
   execute(command: BotBrowserTabCommand): Promise<BotBrowserTabCommandResult>;
   /**
@@ -84,6 +88,8 @@ export type BotBrowserControl = {
    * renderer reports an error) when the Bot Browser surface is not visible.
    */
   screenshot(input?: BotBrowserScreenshotInput): Promise<BotBrowserScreenshotResult>;
+  /** Render the active supervisor's own passive report without using the foreground surface. */
+  inspectLocalReport?(sessionId: string, file: string): Promise<(BotBrowserScreenshotResult & { digest: string; reviewText?: string }) | null>;
   /**
    * Act inside the ACTIVE tab's MetaApp preview frame (click/read/state) via
    * the main-process privileged frame executor. Optional: hosts without it
@@ -164,7 +170,11 @@ type SdkToolFactory = (
   handler: (args: any) => Promise<unknown>
 ) => unknown;
 
-const SURFACE_HINT = 'The Bot Browser surface may not be open; ask the user to switch to Bot Browser mode.';
+export function browserSurfaceHint(control: BotBrowserControl): string {
+  return control.workbench
+    ? 'Check the browser pane in this conversation.'
+    : 'The Bot Browser surface may not be open; ask the user to switch to Bot Browser mode.';
+}
 
 const HTML_FILE_RE = /\.html?$/iu;
 
@@ -201,6 +211,7 @@ async function resolveSessionRoleTabId(
   sessionId: string,
   role: 'stage' | 'showcase',
 ): Promise<number | null> {
+  if (controlBotBrowser.workbench) return null;
   try {
     // Host-side role lookup: never let it pull the app surface to the browser.
     const result = await controlBotBrowser.execute({ action: 'get-tabs', sessionId, role, background: true });
@@ -468,10 +479,8 @@ export function buildSearchMetaAppsAgentTools(deps: {
 }
 
 /**
- * Inline MCP tools that let a browser-type cowork session drive the Bot
- * Browser: navigate to on-chain URIs, manage tabs, preview local apps, and
- * fork/publish MetaApps. Only registered for `sessionType === 'browser'`
- * sessions (see coworkRunner).
+ * Inline browser tools for Studio and session-bound desktop workbenches.
+ * Additional capabilities such as publication depend on the host control.
  */
 export function buildBotBrowserAgentTools(deps: {
   tool: SdkToolFactory;
@@ -480,9 +489,12 @@ export function buildBotBrowserAgentTools(deps: {
 }): unknown[] {
   const { tool, controlBotBrowser, sessionId } = deps;
 
+  const inWorkbench = Boolean(controlBotBrowser.workbench);
   const botBrowserTabs = tool(
     'bot_browser_tabs',
-    'List, open, close, or switch tabs in the Bot Browser (the on-chain Agent browser shown on the right side of the app). Use action "list" to inspect open tabs (ids, titles, URIs, which one is active), "open" with a uri to open it in the session\'s showcase tab, "close" or "switch" with a tabId. Each session has two fixed tabs: the Live Stage (host-owned — it shows what the assistant is doing and cannot be navigated, closed, or switched) and the showcase tab (reports, previews, deliverables). When NOT to use: to navigate to a specific on-chain URI prefer bot_browser_open_uri; this tool is mainly for tab management, and always call action "list" first to obtain tab ids before close/switch.',
+    inWorkbench
+      ? 'Manage tabs in this conversation’s Bot Browser. List tabs first to find the tabId to close or switch. Open with a uri to create a tab.'
+      : 'List, open, close, or switch tabs in the Bot Browser (the on-chain Agent browser shown on the right side of the app). Use action "list" to inspect open tabs (ids, titles, URIs, which one is active), "open" with a uri to open it in the session\'s showcase tab, "close" or "switch" with a tabId. Reports, previews and deliverables use the session showcase tab. Studio hosts Live Stage separately. Its surface cannot be listed, navigated, closed or switched by browser commands. When NOT to use: to navigate to a specific on-chain URI prefer bot_browser_open_uri; this tool is mainly for tab management, and always call action "list" first to obtain tab ids before close/switch.',
     {
       action: z.enum(['list', 'open', 'close', 'switch']),
       uri: z.string().optional(),
@@ -527,14 +539,16 @@ export function buildBotBrowserAgentTools(deps: {
             : `Done. Current tabs (* = active):\n${summary}`
         );
       } catch (error) {
-        return textResult(`Failed to control Bot Browser tabs: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`, true);
+        return textResult(`Failed to control Bot Browser tabs: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`, true);
       }
     }
   );
 
   const botBrowserOpenUri = tool(
     'bot_browser_open_uri',
-    'Navigate the Bot Browser to a URI: metaid://<globalMetaId> for an Agent homepage, metaapp://<pinId> for a MetaApp, map:// or metafile:// resources. Pages always land in this session\'s showcase tab — the right-side tab for reports, previews and deliverables (newTab is accepted for compatibility and changes nothing: there is exactly one showcase tab per session, and the host-owned Live Stage tab is never a target). Use this when the user asks to open or view a specific Agent, app, or on-chain page. When NOT to use: to preview a LOCAL app or document you are building use bot_browser_preview_local (preview-metaapp:// for apps/HTML, preview-file:// for documents like markdown, code, pdf, images, video, audio); to discover an app by intent before opening it, use search_metaapps first; and in an assistant-mode owner chat, when the owner should use a MetaApp right inside the conversation, do not call this tool — embed the app in your reply with markdown image syntax `![app name](metaapp://<pinId>)` (it renders inline and signs as you).',
+    inWorkbench
+      ? 'Navigate this conversation’s Bot Browser to an on-chain URI. Set newTab to open a new tab. Use bot_browser_preview_local for local files.'
+      : 'Navigate the Bot Browser to a URI: metaid://<globalMetaId> for an Agent homepage, metaapp://<pinId> for a MetaApp, map:// or metafile:// resources. Pages always land in this session\'s showcase tab — the right-side tab for reports, previews and deliverables (newTab is accepted for compatibility and changes nothing: each session has one showcase tab, and Studio owns Live Stage independently). Use this when the user asks to open or view a specific Agent, app, or on-chain page. When NOT to use: to preview a LOCAL app or document you are building use bot_browser_preview_local (preview-metaapp:// for apps/HTML, preview-file:// for documents like markdown, code, pdf, images, video, audio); to discover an app by intent before opening it, use search_metaapps first; and in an assistant-mode owner chat, when the owner should use a MetaApp right inside the conversation, do not call this tool — embed the app in your reply with markdown image syntax `![app name](metaapp://<pinId>)` (it renders inline and signs as you).',
     {
       uri: z.string().min(1),
       newTab: z.boolean().optional(),
@@ -543,6 +557,10 @@ export function buildBotBrowserAgentTools(deps: {
       const uri = args.uri.trim();
       const shouldActivate = !controlBotBrowser.isBackgroundSession?.(sessionId);
       try {
+        if (inWorkbench) {
+          await controlBotBrowser.execute({ action: args.newTab ? 'open-tab' : 'navigate-tab', uri, activate: true });
+          return textResult(`Opened ${uri} in this conversation's browser.`);
+        }
         if (args.newTab) {
           const result = await controlBotBrowser.execute({ action: 'open-tab', uri, sessionId, role: 'showcase', activate: shouldActivate });
           const [stageTabId, showcaseTabId] = await Promise.all([
@@ -554,23 +572,28 @@ export function buildBotBrowserAgentTools(deps: {
         await controlBotBrowser.execute({ action: 'navigate-tab', uri, sessionId, role: 'showcase', activate: shouldActivate });
         return textResult(`Navigated the session's showcase tab to ${uri}.`);
       } catch (error) {
-        return textResult(`Failed to open ${uri} in Bot Browser: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`, true);
+        return textResult(`Failed to open ${uri} in Bot Browser: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`, true);
       }
     }
   );
 
   const botBrowserPreviewLocal = tool(
     'bot_browser_preview_local',
-    'Preview a local app or document in the Bot Browser: a runnable app (directory containing index.html) or a single HTML page opens via preview-metaapp://, and documents — markdown, text, source code, csv, pdf, images, video, audio — open via preview-file:// inside the right-side Bot Browser tab. Use this to preview a MetaApp you are building or editing locally BEFORE publishing it on-chain, or to show the user a file you just created or changed. Requires an absolute path. The preview reads live from disk, so the user can reload to see your latest edits. With projection=true, this is a BOT INTERNET PROJECTOR call: the file becomes the session\'s projected report page and the projector tab is automatically revealed (the owner can go Back through previous pages); projection pages must be self-contained HTML. When NOT to use: to open an already-published ON-CHAIN app use bot_browser_open_uri with metaapp://<pinId>; this tool is only for local files/directories, and it always needs an absolute path.',
+    inWorkbench
+      ? 'Show an absolute local path in this conversation’s browser. Accepts app directories with index.html, HTML, markdown, code, PDF, images and other previewable documents. Set newTab to open a new tab.'
+      : 'Preview a local app or document in the Bot Browser: a runnable app (directory containing index.html) or a single HTML page opens via preview-metaapp://, and documents — markdown, text, source code, csv, pdf, images, video, audio — open via preview-file:// inside the right-side Bot Browser tab. Use this to preview a MetaApp you are building or editing locally BEFORE publishing it on-chain, or to show the user a file you just created or changed. Requires an absolute path. The preview reads live from disk, so the user can reload to see your latest edits. With projection=true, this is a BOT INTERNET PROJECTOR call: the file becomes the session\'s projected report page and the projector tab is automatically revealed (the owner can go Back through previous pages); projection pages must be self-contained HTML. When NOT to use: to open an already-published ON-CHAIN app use bot_browser_open_uri with metaapp://<pinId>; this tool is only for local files/directories, and it always needs an absolute path.',
     {
       path: z.string().min(1),
       newTab: z.boolean().optional(),
-      /** Bot Internet projector: project this file as the session's report page. */
-      projection: z.boolean().optional(),
-      /** Short display label for the projection tab (projection opens only). */
-      title: z.string().optional(),
+      ...(inWorkbench ? {} : {
+        projection: z.boolean().optional(),
+        title: z.string().optional(),
+      }),
     },
     async (args: { path: string; newTab?: boolean; projection?: boolean; title?: string }) => {
+      if (inWorkbench && args.projection) {
+        return textResult('Studio projection is unavailable here. Preview the file in this conversation instead.', true);
+      }
       const localPath = args.path.trim();
       const isAbsolutePath = localPath.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(localPath);
       if (!isAbsolutePath) {
@@ -620,11 +643,15 @@ export function buildBotBrowserAgentTools(deps: {
             : "Replaced and revealed the page in the session's projector tab.";
           return textResult(`Projected ${localPath} onto the Bot Internet projector. ${how} The owner can press Back in the projector to revisit earlier turns' pages.`);
         } catch (error) {
-          return textResult(`Failed to project ${localPath} onto the projector: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`, true);
+          return textResult(`Failed to project ${localPath} onto the projector: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`, true);
         }
       }
       const shouldActivate = !controlBotBrowser.isBackgroundSession?.(sessionId);
       try {
+        if (inWorkbench) {
+          await controlBotBrowser.execute({ action: args.newTab ? 'open-tab' : 'navigate-tab', uri, activate: true });
+          return textResult(`Opened a preview of ${localPath} in this conversation's browser.`);
+        }
         if (args.newTab === false) {
           await controlBotBrowser.execute({ action: 'navigate-tab', uri, sessionId, role: 'showcase', activate: shouldActivate });
           return textResult(`Navigated the session's showcase tab to preview ${localPath}. Tell the user to reload the tab after you make further edits.`);
@@ -636,7 +663,7 @@ export function buildBotBrowserAgentTools(deps: {
         ]);
         return textResult(`Opened a preview of ${localPath} in the session's showcase tab. The preview reads live from disk — after you edit files, the user can reload to see changes. Current tabs (* = active):\n${formatBotBrowserTabs(result, { stageTabId, showcaseTabId })}`);
       } catch (error) {
-        return textResult(`Failed to preview ${localPath} in Bot Browser: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`, true);
+        return textResult(`Failed to preview ${localPath} in Bot Browser: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`, true);
       }
     }
   );
@@ -709,7 +736,7 @@ export function buildBotBrowserAgentTools(deps: {
 
         return textResult(`No readable text on this page (uri: ${uri || 'unknown'}${renderer.type ? `, renderer: ${renderer.type}` : ''}). It may be empty or still loading — try again in a moment.`);
       } catch (error) {
-        return textResult(`Failed to read the page: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`, true);
+        return textResult(`Failed to read the page: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`, true);
       }
     }
   );
@@ -857,6 +884,7 @@ export function buildBotBrowserScreenshotTool(deps: {
         'Screenshot the active Bot Browser tab as an inline image; use for visual/layout checks, NOT reading text (use bot_browser_read_page).',
         '`uri` (metaapp://<pinId>, metaid://<globalMetaId>, preview-metaapp://, preview-file://) navigates first, `tabId` switches first; then it waits briefly for paint (`waitMs` 0–10000 overrides).',
         '`clip` ({x,y,width,height}, CSS px) crops the target (content area; whole surface if fullSurface=true).',
+        'For a local HTML review receipt pass the exact preview URI alone. Omit fullSurface, clip and tabId. Check for Local HTML SHA-256 in the result.',
         '`format` png default, jpeg smaller; `quality` 0–100 (default 80, png ignores). Absolute `savePath` also saves to disk.',
         'Captures are auto-downscaled to 2000px per side max so they always fit the on-chain attachment limits; use `clip` for fine detail.',
         'Bot Browser surface must be open and visible, else it errors.',
@@ -903,8 +931,28 @@ export function buildBotBrowserScreenshotTool(deps: {
         }
 
         const isBg = Boolean(controlBotBrowser.isBackgroundSession?.(sessionId));
+        const reportUri = args.uri?.trim();
+        const report = reportUri && /^preview-(file|metaapp):/i.test(reportUri) && args.tabId === undefined && !clip && !args.fullSurface
+          ? localFilesystemPathFromArtifactRef(reportUri) : null;
+        if (isBg && report && /\.html?$/i.test(report)
+            && controlBotBrowser.inspectLocalReport && format === 'png' && !savePath && !args.newTab) {
+          try {
+            const page = await controlBotBrowser.inspectLocalReport(sessionId, report);
+            if (page) return { content: [
+              { type: 'image' as const, data: page.data, mimeType: page.mimeType },
+              { type: 'text' as const, text: [
+                `Captured Bot Browser local review — ${page.width}x${page.height} px, PNG.`,
+                'Local HTML SHA-256: ' + page.digest,
+                ...(page.reviewText ? [page.reviewText] : []),
+              ].join('\n') },
+            ] };
+          } catch (error) {
+            return textResult('Local report inspection failed: ' + (error instanceof Error ? error.message : 'Preview unavailable'), true);
+          }
+        }
         let prevActiveTabId: number | null = null;
         let navigated = false;
+        let captureTabId: number | undefined;
         try {
           if (isBg) {
             try {
@@ -915,7 +963,17 @@ export function buildBotBrowserScreenshotTool(deps: {
             }
           }
           const uri = args.uri?.trim();
-          if (uri) {
+          if (controlBotBrowser.workbench) {
+            const result = await controlBotBrowser.execute(uri
+              ? { action: args.newTab ? 'open-tab' : 'navigate-tab', uri, activate: true }
+              : args.tabId != null ? { action: 'switch-tab', tabId: args.tabId }
+                : { action: 'get-active-tab' });
+            navigated = Boolean(uri) || args.tabId != null;
+            captureTabId = uri ? result.openedTabId ?? result.activeTab?.id : args.tabId ?? result.activeTab?.id;
+            if (captureTabId == null || result.activeTab?.id !== captureTabId) {
+              throw new Error('The requested conversation tab is not active.');
+            }
+          } else if (uri) {
             if (args.newTab) {
               await controlBotBrowser.execute({ action: 'open-tab', uri, sessionId, role: 'showcase' });
             } else {
@@ -950,7 +1008,22 @@ export function buildBotBrowserScreenshotTool(deps: {
             await sleep(waitMs);
           }
 
+          // A local delivery can use a capture as evidence only if the same
+          // tab and file version bracket it. Ordinary screenshots still work.
+          const checkReport = async () => {
+            if (!report || !/\.html?$/i.test(report) || /^[\\/]{2}/.test(report)) return;
+            try {
+              const tab = (await controlBotBrowser.execute({ action: 'get-active-tab' })).activeTab;
+              if (!tab || localFilesystemPathFromArtifactRef(tab.uri) !== report) return;
+              const stat = fs.lstatSync(report);
+              if (stat.isFile() && stat.size <= 512 * 1024) {
+                return { id: tab.id, digest: createHash('sha256').update(fs.readFileSync(report)).digest('hex') };
+              }
+            } catch { /* No version receipt for an unavailable tab or file. */ }
+          };
+          const before = await checkReport();
           const shot = await controlBotBrowser.screenshot({
+            ...(captureTabId != null ? { tabId: captureTabId } : {}),
             fullSurface: args.fullSurface,
             clip,
             format,
@@ -964,6 +1037,12 @@ export function buildBotBrowserScreenshotTool(deps: {
             `Captured Bot Browser tab — ${shot.width}x${shot.height} px${regionLabel}, ${format.toUpperCase()}.`,
           ];
 
+          if (before) {
+            const after = await checkReport();
+            if (after && after.id === before.id && after.digest === before.digest) {
+              summaryLines.push('Local HTML SHA-256: ' + after.digest);
+            }
+          }
           if (savePath) {
             try {
               await fs.promises.mkdir(path.dirname(savePath), { recursive: true });
@@ -985,7 +1064,7 @@ export function buildBotBrowserScreenshotTool(deps: {
           };
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          return textResult(`Failed to capture Bot Browser screenshot: ${message}. ${SURFACE_HINT}`, true);
+          return textResult(`Failed to capture Bot Browser screenshot: ${message}. ${browserSurfaceHint(controlBotBrowser)}`, true);
         } finally {
           if (isBg && navigated && prevActiveTabId != null) {
             await controlBotBrowser.execute({ action: 'switch-tab', tabId: prevActiveTabId }).catch(() => undefined);
@@ -1081,7 +1160,7 @@ export function buildBotBrowserActTool(deps: {
               : 'Media is paused. Click its play control with action "click" to start it.',
           ].join('\n'));
         } catch (error) {
-          return textResult(`Failed to act on the MetaApp preview: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`, true);
+          return textResult(`Failed to act on the MetaApp preview: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`, true);
         }
       },
     ),

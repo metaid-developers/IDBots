@@ -25,6 +25,13 @@ function loadScenes() {
 }
 
 const T = loadScenes();
+
+test('DC-82: a waiting Twin renders the actual phase of each contributor', () => {
+  const {workers} = T.buildSpec({family:'waiting',activeWorkers:[
+    {id:'v',direction:'working'}, {id:'vi',direction:'dispatch'}, {id:'vii',direction:'verifying'},
+  ]});
+  assert.deepEqual(Array.from(workers, row => row.status),['working','dispatch','verifying']);
+});
 const j = (v) => JSON.stringify(v);
 
 test('chainSlotLayout implements pos(k,p) = headS − (k+p)·pitch', () => {

@@ -14,6 +14,9 @@ const require = createRequire(import.meta.url);
 const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
 const { MetabotStore } = require('../dist-electron/main/metabotStore.js');
 const {
+  createMetaBotOnChainCore,
+  resumeMetabotSetupCore,
+  tryBeginMetabotSync,
   updateMetaBotCore,
   readChainSyncPending,
   recordFullSyncOutcome,
@@ -121,6 +124,10 @@ test('listAutoResyncCandidates skips bots whose subsidy was never claimed', asyn
   const candidates = listAutoResyncCandidates(store);
   assert.ok(candidates.includes(funded.id));
   assert.ok(!candidates.includes(unfunded.id));
+  store.setMetabotSetting(funded.id, 'subsidyState', JSON.stringify({ state: 'failed' }));
+  const stale = await resyncPendingChainStepsCore(funded.id, deps(store));
+  assert.deepEqual(stale.attemptedSteps, [], 'a stale candidate cannot spend after a failed subsidy retry');
+  assert.deepEqual(stale.remainingSteps, ['bio']);
 });
 
 function fakeClock() {
@@ -145,6 +152,129 @@ function fakeClock() {
     },
   };
 }
+
+test('overlapping resumes never share funding, queue a stale plan or block a different bot', async () => {
+  const store = await openStore();
+  const { id } = seedMetabot(store, 'Resuming');
+  const other = seedMetabot(store, 'Independent');
+  const steps = ['name', 'avatar', 'chatpubkey', 'bio', 'persona', 'llm', 'chatSkills'];
+  recordFullSyncOutcome(store, id, { plannedSteps: steps });
+  const subsidy = Promise.withResolvers();
+  const events = [];
+  const services = {
+    ...deps(store),
+    requestSubsidy: async () => { events.push('subsidy'); return subsidy.promise; },
+    readSpendableBalance: async () => { events.push('balance'); return 50; },
+    syncToChain: async (_, botId) => {
+      events.push(`publish-${botId}`);
+      store.updateMetabot(botId, { metabot_info_pinid: 'fake-pin' });
+      return { success: true, plannedSteps: steps, syncedSteps: steps };
+    },
+  };
+  const resume = (mode, metabotId = id) => resumeMetabotSetupCore({ metabotId, mode }, { ...services });
+  const first = resume('subsidized');
+  for (const mode of ['subsidized', 'self-funded']) {
+    const blocked = await resume(mode);
+    assert.equal(blocked.mode, mode);
+    assert.equal(blocked.busy, true);
+    assert.equal(blocked.success, false);
+    assert.equal(blocked.chain, undefined);
+    assert.equal(blocked.subsidy, undefined);
+  }
+  assert.equal(tryBeginMetabotSync(store, String(id)), undefined, 'manual IPC uses the same slot');
+  assert.equal((await updateMetaBotCore(id, { name: 'Busy' }, services)).busy, true);
+  assert.equal(store.getMetabotById(id).name, 'Resuming');
+  assert.equal((await resume('self-funded', other.id)).success, true);
+  subsidy.resolve({ success: true });
+  assert.equal((await first).success, true);
+  assert.equal((await resume('self-funded')).alreadySynced, true);
+  assert.equal(readChainSyncPending(store, id), null);
+  assert.deepEqual(events, ['subsidy', 'balance', `publish-${other.id}`, `publish-${id}`]);
+});
+
+test('a failed self-funded attempt releases the slot without granting a waiting subsidy request', async () => {
+  const store = await openStore();
+  const { id } = seedMetabot(store, 'Funding');
+  const balance = Promise.withResolvers();
+  let claims = 0;
+  let publishes = 0;
+  const services = {
+    ...deps(store),
+    readSpendableBalance: async () => balance.promise,
+    requestSubsidy: async () => { claims++; return { success: true }; },
+    syncToChain: async () => {
+      if (++publishes === 1) throw new Error('simulated failure');
+      return { success: true, plannedSteps: ['name'], syncedSteps: ['name'] };
+    },
+  };
+  const claim = () => resumeMetabotSetupCore({ metabotId: id, mode: 'subsidized' }, services);
+  const first = resumeMetabotSetupCore({ metabotId: id, mode: 'self-funded' }, services);
+  assert.equal((await claim()).busy, true);
+  balance.resolve(12);
+  await assert.rejects(first, /simulated failure/);
+  assert.equal(claims, 0);
+  assert.equal((await claim()).success, true);
+  assert.equal(claims, 1);
+  assert.equal(publishes, 2);
+});
+
+test('creation owns its first sync and a busy auto-retry keeps its budget for the remaining steps', async () => {
+  const store = await openStore();
+  const clock = fakeClock();
+  const edits = [];
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const services = {
+    ...deps(store),
+    createWallet: async () => ({
+      mnemonic: 'fake', path: 'test', mvc_address: 'mvc', btc_address: 'btc', doge_address: 'doge',
+      public_key: 'pk', chat_public_key: 'chat', metaid: 'meta', globalmetaid: 'global',
+    }),
+    syncToChain: async (_, id) => {
+      entered.resolve(id);
+      return finish.promise;
+    },
+    syncEditChanges: async (_, input) => {
+      edits.push(syncedFromFlags(input));
+      return { success: true, syncedSteps: syncedFromFlags(input) };
+    },
+  };
+  const retry = createMetabotChainSyncAutoRetry({
+    ...clock, delaysMs: [10],
+    listCandidates: () => listAutoResyncCandidates(store),
+    resync: (id) => resyncPendingChainStepsCore(id, services),
+  });
+  const creation = createMetaBotOnChainCore({ name: 'First', llm_id: 'model' }, services);
+  const id = await entered.promise;
+  assert.equal((await resumeMetabotSetupCore({ metabotId: id, mode: 'subsidized' }, services)).busy, true);
+  recordFullSyncOutcome(store, id, { plannedSteps: ['name', 'bio'] });
+  retry.kick();
+  await clock.advance(10);
+  assert.deepEqual(edits, []);
+  finish.resolve({ success: false, canSkip: true, plannedSteps: ['name', 'bio'], syncedSteps: ['name'] });
+  assert.equal((await creation).chainPartial, true);
+  await clock.advance(10);
+  assert.deepEqual(edits, [['bio']]);
+  assert.equal(readChainSyncPending(store, id), null);
+  retry.dispose();
+});
+
+test('a running auto-retry excludes manual sync until pending progress is persisted', async () => {
+  const store = await openStore();
+  const { id } = seedMetabot(store, 'Automatic');
+  recordFullSyncOutcome(store, id, { plannedSteps: ['bio'] });
+  const finish = Promise.withResolvers();
+  const services = deps(store, { syncEditChanges: async () => finish.promise });
+  const attempt = resyncPendingChainStepsCore(id, services);
+  assert.equal((await resumeMetabotSetupCore({ metabotId: id, mode: 'self-funded' }, services)).busy, true);
+  assert.equal(tryBeginMetabotSync(store, id), undefined);
+  finish.resolve({ success: true, syncedSteps: ['bio'] });
+  assert.equal((await attempt).success, true);
+  assert.equal(readChainSyncPending(store, id), null);
+  const release = tryBeginMetabotSync(store, id);
+  assert.ok(release);
+  release();
+});
 
 test('scheduler retries on backoff, stops on success, and gives up after the last delay', async () => {
   const clock = fakeClock();

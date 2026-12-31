@@ -250,7 +250,8 @@ export function useOpenTeamCollabs(): {
           setLoaded(true);
         })
         .catch(() => {
-          // Traceability data must never break the Group Tasks view.
+          // Deep links must offer a way back even if the initial read fails.
+          if (!cancelled) setLoaded(true);
         });
       // P0-1: received-invite history rides the same poll so new invites and
       // accept/decline/expiry transitions surface without a reload.

@@ -408,7 +408,7 @@ export function formatTaskIntentPromptHint(assessment: TaskIntentAssessment): st
     verdict === 'bind_existing_task'
       ? `Follow-up bound to task ${assessment.boundTaskId}: update/advance that task instead of creating a duplicate card.`
       : verdict === 'create_task'
-        ? 'Action: First check <active_tasks_radar>; if this message is answering, revising, or continuing an existing open task, update/advance that task. Otherwise, this is a NEW deliverable task — call `task_create` immediately to register an active task card (do NOT ask whether to create a task), execute or delegate via `local_worker_delegate`, and present detailed deliverables/plans in `waiting_owner` for the owner to review and approve.'
+        ? 'Action: First check <active_tasks_radar>; if this message is answering, revising, or continuing an existing open task, update/advance that task. Otherwise, this is a NEW deliverable task — call `task_create` immediately to register an active task card (do NOT ask whether to create a task), execute or delegate via `local_worker_delegate`. Use `waiting_owner` for final approval unless `task_get` confirms finalAcceptance="twin_local" for this specific local report.'
         : verdict === 'gray_explore'
           ? 'Action: Exploratory discussion (gray zone). First check if it updates an open task; otherwise answer substantively right away WITHOUT creating a task card or interrupting with a modal, and add one brief closing line offering to open a tracked task once the direction settles.'
           : 'Action: Casual dialogue / Q&A / status check. Unless the owner is replying to a pending decision on <active_tasks_radar>, answer directly in chat with zero task-creation overhead.';

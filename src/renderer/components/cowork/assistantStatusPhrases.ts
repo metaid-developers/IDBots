@@ -323,19 +323,23 @@ type ProjectionStatusMessage = {
   };
 };
 
-/** Return the latest successful projection in the current owner turn. */
-export function findCurrentTurnProjection(messages: readonly ProjectionStatusMessage[]): string | null {
-  let turnStart = 0;
+/** Only a new owner message resets the activity line. Keep cross-session updates in context. */
+export function ownerTurnStart(messages: readonly ProjectionStatusMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     const origin = message.metadata?.origin;
     if (message.type === 'user'
       && message.metadata?.sourceChannel !== 'idbots_cross_session'
       && (!origin || origin === 'user' || origin === 'quick_action')) {
-      turnStart = index + 1;
-      break;
+      return index;
     }
   }
+  return 0;
+}
+
+/** Return the latest successful projection in the current owner turn. */
+export function findCurrentTurnProjection(messages: readonly ProjectionStatusMessage[]): string | null {
+  const turnStart = ownerTurnStart(messages);
   const successfulResultIds = new Set<string>();
   for (let index = turnStart; index < messages.length; index += 1) {
     const message = messages[index];

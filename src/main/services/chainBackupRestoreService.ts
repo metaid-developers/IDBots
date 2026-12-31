@@ -20,6 +20,7 @@ import {
 import type { SqliteDatabase } from '../sqliteTypes';
 import type { MetabotStore } from '../metabotStore';
 import type { UserIdentityStore } from '../userIdentityStore';
+import { isWatchOnlyUserIdentity, WATCH_ONLY_MNEMONIC_ERROR } from '../types/userIdentity';
 import type { Metabot, MetabotUpdate } from '../types/metabot';
 
 const USER_BOTS_PATH = '/info/bots';
@@ -533,8 +534,9 @@ export async function runChainBackupRestore(deps: RunChainBackupRestoreDeps): Pr
   const fetchOptions = deps.baseUrl ? { baseUrl: deps.baseUrl } : undefined;
 
   const identity = userStore.get();
-  if (!identity?.mnemonic || !identity.globalmetaid?.trim()) {
-    return { success: false, bots: [], error: 'USER_IDENTITY_MISSING' };
+  if (!identity?.mnemonic?.trim() || !identity.globalmetaid?.trim()) {
+    const error = isWatchOnlyUserIdentity(identity) ? WATCH_ONLY_MNEMONIC_ERROR : 'USER_IDENTITY_MISSING';
+    return { success: false, bots: [], error };
   }
   const userGlobalMetaId = identity.globalmetaid.trim();
   const backupKey = deriveBackupKey(identity.mnemonic, userGlobalMetaId);

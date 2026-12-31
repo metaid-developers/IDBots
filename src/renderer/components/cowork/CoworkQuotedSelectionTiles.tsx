@@ -78,8 +78,8 @@ const CoworkQuotedSelectionTiles: React.FC<CoworkQuotedSelectionTilesProps> = ({
           <div className="truncate font-medium text-claude-accent">
             {replyToLabel}
           </div>
-          <div className="mt-0.5 truncate dark:text-claude-darkTextSecondary text-claude-textSecondary">
-            {summarizeQuotedSelectionText(selection.text, QUOTED_SELECTION_DISPLAY_CHARS)}
+          <div className="mt-0.5 truncate dark:text-claude-darkTextSecondary text-claude-textSecondary" title={selection.previewText}>
+            {selection.previewText ?? summarizeQuotedSelectionText(selection.text, QUOTED_SELECTION_DISPLAY_CHARS)}
           </div>
         </div>
         <button
@@ -110,14 +110,14 @@ const CoworkQuotedSelectionTiles: React.FC<CoworkQuotedSelectionTilesProps> = ({
           <div
             key={selection.id}
             data-cowork-quote-tile={selection.id}
-            title={selection.text}
+            title={selection.previewText ?? selection.text}
             className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-claude-border border-l-2 border-l-claude-accent dark:border-claude-darkBorder dark:border-l-claude-accent dark:bg-claude-darkSurfaceInset bg-claude-surfaceInset px-2.5 py-1 text-xs dark:text-claude-darkText text-claude-text"
           >
             <ChatBubbleBottomCenterTextIcon className="h-3.5 w-3.5 flex-shrink-0 text-claude-accent" />
             <span className="flex-shrink-0 font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
               {source}
             </span>
-            <span className="truncate max-w-[220px]">{summarizeQuotedSelectionText(selection.text, QUOTED_SELECTION_DISPLAY_CHARS)}</span>
+            <span className="truncate max-w-[220px]">{summarizeQuotedSelectionText(selection.previewText ?? selection.text, QUOTED_SELECTION_DISPLAY_CHARS)}</span>
             {selection.truncated && (
               <span className="flex-shrink-0 text-[10px] dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 {i18nService.t('coworkQuoteTruncated')}

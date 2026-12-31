@@ -75,9 +75,24 @@ test('worker attempt terminals wire the owner push through the orchestration ser
 });
 
 
+test('DC-50: only successful scoped work is quiet, never failed runs or final delivery', () => {
+  assert.match(main,/outcome === 'completed' && getLongTermTaskStore\(\)\.isQuietLocalSession/);
+  assert.match(main,/event\.outcome === 'completed'\s+&& getLongTermTaskStore\(\)\.isQuietLocalTask/);
+  const transitions=main.slice(main.indexOf('longTermTaskStore.onSubtaskStatusChange'),main.indexOf('recordLongTermTask({'));
+  assert.match(transitions,/change\.status === 'waiting_owner'/);
+  assert.doesNotMatch(transitions,/isQuietLocal/);
+});
+
 test('inbound A2A owner notifications are wired through the accepted-message hook with local-peer suppression', () => {
   assert.match(main, /recordA2AInboundOwnerNotification\(getNotificationService\(\), inboundEvent/);
   assert.match(main, /ownGlobalMetaIds: getMetabotStore\(\)\.listMetabots\(\)/);
   assert.match(privateChatDaemon, /onA2AInboundAccepted/);
   assert.match(privateChatDaemon, /notifyPrivateChatInboundAccepted\(\{/);
+});
+
+test('a DSH user stop ends the stream without a false work-completed notification', () => {
+  const runner = fs.readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
+  assert.match(runner, /turnStoppedByUser: true[\s\S]{0,900}emit\('complete', sessionId, activeSession.claudeSessionId, 'aborted'\)/);
+  assert.match(runner, /dshTurnStalled: true[\s\S]{0,900}emit\('complete', sessionId, activeSession.claudeSessionId, 'stalled'\)/);
+  assert.match(main, /if \(disposition !== 'aborted'\) \{\s*if \(disposition === 'stalled'\) recordCoworkTerminalNotification\(sessionId, 'failed'\);\s*else recordCoworkTerminalNotification\(sessionId, 'completed'\);\s*\}\s*broadcastToRenderers\('cowork:stream:complete'/);
 });

@@ -12,8 +12,13 @@ import DeleteConfirmModal from './DeleteConfirmModal';
 import { ArrowLeftIcon } from '@heroicons/react/24/outline';
 import ComposeIcon from '../icons/ComposeIcon';
 import WindowTitleBar from '../window/WindowTitleBar';
+import { TaskHubLink } from '../TaskHubLink';
 
 interface ScheduledTasksViewProps {
+  embedded?: boolean;
+  manageTarget?: { id?: string; request: number; action?: 'create' };
+  onManageTargetConsumed?: (request: number) => void;
+  onViewTask?: (key: string) => void;
   isSidebarCollapsed?: boolean;
   onNewChat?: () => void;
   updateBadge?: React.ReactNode;
@@ -28,15 +33,12 @@ const tabButtonClass = (active: boolean): string =>
       : 'dark:text-claude-darkTextSecondary text-claude-textSecondary hover:dark:text-claude-darkText hover:text-claude-text'
   }`;
 
-/**
- * BotWorks Scheduled Cron Tasks view.
- *
- * Managed Task Trees (formerly the Long-Term Task board) migrated to Studio
- * (`tasks` rail destination) so Twin orchestration, proactive heartbeat
- * briefings, and the 3-state task tree live exclusively in Studio while
- * BotWorks focuses on inspecting Worker sessions and recurring cron schedules.
- */
+/** The specialist editor retains the rule, its controls and full run history. */
 const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
+  embedded,
+  manageTarget,
+  onManageTargetConsumed,
+  onViewTask,
   isSidebarCollapsed,
   onNewChat,
   updateBadge,
@@ -49,6 +51,8 @@ const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   const selectedTask = selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null;
   const [scheduledSubTab, setScheduledSubTab] = useState<ScheduledSubTab>('tasks');
   const [deleteTaskInfo, setDeleteTaskInfo] = useState<{ id: string; name: string } | null>(null);
+  const [handled, setHandled] = useState<number>();
+  const [refreshing, setRefreshing] = useState(true);
 
   const handleRequestDelete = useCallback((taskId: string, taskName: string) => {
     setDeleteTaskInfo({ id: taskId, name: taskName });
@@ -58,20 +62,36 @@ const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
     if (!deleteTaskInfo) return;
     const taskId = deleteTaskInfo.id;
     setDeleteTaskInfo(null);
+    // removeTask clears this selection only if it is still current. A late
+    // deletion must not dismiss a different schedule opened from Tasks.
     await scheduledTaskService.deleteTask(taskId);
-    if (selectedTaskId === taskId) {
-      dispatch(selectTask(null));
-      dispatch(setViewMode('list'));
-    }
-  }, [deleteTaskInfo, selectedTaskId, dispatch]);
+  }, [deleteTaskInfo]);
 
   const handleCancelDelete = useCallback(() => {
     setDeleteTaskInfo(null);
   }, []);
 
+  const opening = !!manageTarget && manageTarget.request !== handled;
   useEffect(() => {
-    scheduledTaskService.loadTasks();
-  }, []);
+    if (!opening) return;
+    // Discard an unrelated delete prompt when entering through a new task.
+    setDeleteTaskInfo(null);
+    setScheduledSubTab('tasks');
+    setRefreshing(true);
+    dispatch(selectTask(manageTarget.id || null));
+    if (manageTarget.id === undefined && manageTarget.action === 'create') dispatch(setViewMode('create'));
+    setHandled(manageTarget.request);
+    onManageTargetConsumed?.(manageTarget.request);
+  }, [dispatch, manageTarget, opening, onManageTargetConsumed]);
+
+  useEffect(() => {
+    if (opening) return;
+    let current = true;
+    void scheduledTaskService.loadTasks().finally(() => {
+      if (current) setRefreshing(false);
+    });
+    return () => { current = false; };
+  }, [opening, handled]);
 
   const handleBackToList = () => {
     dispatch(selectTask(null));
@@ -89,9 +109,13 @@ const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
   const inScheduledSubView = viewMode !== 'list' || Boolean(selectedTaskId);
   const showScheduledSubTabs = !inScheduledSubView;
 
+  if (opening || (refreshing && handled != null)) {
+    return <div className="p-4 text-sm" role="status">{i18nService.t('loading')}</div>;
+  }
+
   return (
-    <div className="flex flex-col h-full">
-      <div className="draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0">
+    <div className="flex flex-col h-full" data-task-editor={viewMode === 'create' || viewMode === 'edit' ? '' : undefined}>
+      {(!embedded || inScheduledSubView) && <div className={`${embedded ? 'non-draggable' : 'draggable'} flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0`}>
         <div className="flex items-center space-x-3 h-8">
           {isSidebarCollapsed && (
             <div className={`non-draggable flex items-center gap-1 ${isMac ? 'pl-[68px]' : ''}`}>
@@ -108,18 +132,22 @@ const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
           {inScheduledSubView && (
             <button
               onClick={handleBackToList}
-              className="non-draggable p-2 rounded-[8px] dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:text-claude-darkTextSecondary text-claude-textSecondary transition-colors"
-              aria-label={i18nService.t('back')}
+              className="non-draggable inline-flex items-center gap-1 p-2 text-sm rounded-[8px] dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:text-claude-darkTextSecondary text-claude-textSecondary transition-colors"
+              aria-label={embedded ? undefined : i18nService.t('back')}
             >
-              <ArrowLeftIcon className="h-5 w-5" />
+              <ArrowLeftIcon className={embedded ? 'h-4 w-4' : 'h-5 w-5'} />
+              {embedded && (i18nService.getLanguage() === 'zh' ? '返回规则列表' : 'All schedules')}
             </button>
           )}
-          <h1 className="text-lg font-semibold dark:text-claude-darkText text-claude-text">
+          {!embedded && <h1 className="text-lg font-semibold dark:text-claude-darkText text-claude-text">
             {i18nService.t('trackedTask.tab.scheduled')}
-          </h1>
+          </h1>}
+          {viewMode === 'detail' && selectedTask && (
+            <TaskHubLink taskKey={'schedule:' + selectedTask.id} onViewTask={onViewTask} />
+          )}
         </div>
-        <WindowTitleBar inline />
-      </div>
+        {!embedded && <WindowTitleBar inline />}
+      </div>}
 
       {showScheduledSubTabs && (
         <div className="flex h-[46px] items-center justify-between border-b dark:border-claude-darkBorder border-claude-border px-4 shrink-0">
@@ -160,7 +188,7 @@ const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
       <div className="flex-1 min-h-0 overflow-hidden">
         <div className="h-full overflow-y-auto">
           {showScheduledSubTabs && scheduledSubTab === 'history' ? (
-            <AllRunsHistory />
+            <AllRunsHistory onViewTask={onViewTask} />
           ) : (
             <>
               {viewMode === 'list' && <TaskList onRequestDelete={handleRequestDelete} />}
@@ -180,7 +208,12 @@ const ScheduledTasksView: React.FC<ScheduledTasksViewProps> = ({
                 />
               )}
               {viewMode === 'detail' && selectedTask && (
-                <TaskDetail task={selectedTask} onRequestDelete={handleRequestDelete} />
+                <TaskDetail task={selectedTask} onRequestDelete={handleRequestDelete} onViewTask={onViewTask} />
+              )}
+              {selectedTaskId && !selectedTask && !refreshing && (
+                <p className="p-6 text-sm text-claude-textSecondary dark:text-claude-darkTextSecondary" role="status">
+                  {i18nService.getLanguage() === 'zh' ? '未找到这条定时规则。请返回列表查看。' : 'Schedule unavailable. Go back to the list.'}
+                </p>
               )}
             </>
           )}

@@ -33,6 +33,7 @@ import {
   Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
+import { useWorkbenchLink } from '../../features/botBrowser/WorkbenchLinkContext';
 import { useInlineMetaAppActor } from './InlineMetaAppActorContext';
 import {
   INLINE_METAAPP_BROWSER_ONLY_METHODS,
@@ -132,7 +133,7 @@ interface InlineMetaAppBlockProps {
   title?: string;
 }
 
-const openInBotBrowser = (uri: string, actor: InlineMetaAppActor | null): void => {
+const openOnDefaultSurface = (uri: string, actor: InlineMetaAppActor | null): void => {
   window.dispatchEvent(new CustomEvent('botBrowser:openUri', {
     detail: { uri, actorId: actor?.actorId || undefined },
   }));
@@ -140,6 +141,8 @@ const openInBotBrowser = (uri: string, actor: InlineMetaAppActor | null): void =
 
 const InlineMetaAppBlock: React.FC<InlineMetaAppBlockProps> = ({ uri, title }) => {
   const actor = useInlineMetaAppActor();
+  const workbenchLink = useWorkbenchLink();
+  const openInBotBrowser = workbenchLink ?? openOnDefaultSurface;
   const actorId = actor?.actorId ?? '';
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -485,7 +488,7 @@ const InlineMetaAppBlock: React.FC<InlineMetaAppBlockProps> = ({ uri, title }) =
     return () => {
       window.removeEventListener('message', handleMessage);
     };
-  }, [status, expectedMessageOrigin, handleRequest]);
+  }, [status, expectedMessageOrigin, handleRequest, openInBotBrowser]);
 
   const reload = useCallback(() => {
     if (promptRef.current) promptRef.current.decide(false);
@@ -495,7 +498,7 @@ const InlineMetaAppBlock: React.FC<InlineMetaAppBlockProps> = ({ uri, title }) =
 
   const openInBrowser = useCallback(() => {
     openInBotBrowser(uriRef.current, actorRef.current);
-  }, []);
+  }, [openInBotBrowser]);
 
   const handleResizePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();

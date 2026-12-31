@@ -12,6 +12,7 @@ import {
 } from '../store/slices/imSlice';
 import type {
   IMGatewayConfig,
+  IMConfigPatch,
   IMGatewayStatus,
   IMPlatform,
   IMConfigResult,
@@ -101,7 +102,7 @@ class IMService {
   /**
    * Update configuration
    */
-  async updateConfig(config: Partial<IMGatewayConfig>): Promise<boolean> {
+  async updateConfig(config: IMConfigPatch): Promise<boolean> {
     try {
       store.dispatch(setLoading(true));
       const result: IMGatewayResult = await window.electron.im.setConfig(config);

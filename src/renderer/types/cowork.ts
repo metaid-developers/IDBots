@@ -474,6 +474,7 @@ export interface CoworkSession {
   metabotId?: number | null;
   /** Session type: 'standard' = human↔MetaBot, 'a2a' = MetaBot↔MetaBot */
   sessionType?: CoworkSessionType;
+  hiddenFromSessionList?: boolean;
   /** Remote peer MetaBot's globalmetaid (A2A sessions only) */
   peerGlobalMetaId?: string | null;
   /** Remote peer MetaBot's display name (A2A sessions only) */
@@ -1193,6 +1194,8 @@ export interface CoworkQuotedSelection {
   role: CoworkQuotedSelectionRole;
   /** The excerpt text, newline-normalized and trimmed (never empty). */
   text: string;
+  /** Display-only heading for structured references. The prompt always uses text. */
+  previewText?: string;
   /** True when the excerpt had to be cut down to the per-fragment cap. */
   truncated: boolean;
   /**

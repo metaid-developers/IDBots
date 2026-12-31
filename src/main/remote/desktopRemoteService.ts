@@ -85,6 +85,8 @@ export interface DesktopRemoteServiceOptions {
   powerSaveBlocker?: PowerSaveBlockerLike | null;
   powerMonitor?: PowerMonitorLike | null;
   fetchImpl?: typeof fetch;
+  /** Per-request HTTP timeout (ms) for binding endpoints; defaults to 15 000 ms. */
+  requestTimeoutMs?: number;
   homeDir?: string;
   backoffScheduleMs?: number[];
   jitterFraction?: number;
@@ -203,10 +205,13 @@ function parseControlPlaneError(
   return { message: `${fallback} (HTTP ${status})` };
 }
 
+const DEFAULT_BIND_REQUEST_TIMEOUT_MS = 15_000;
+
 export class DesktopRemoteService {
   private readonly opts: DesktopRemoteServiceOptions;
   private readonly store: DesktopRemoteStore;
   private readonly fetchImpl: typeof fetch;
+  private readonly requestTimeoutMs: number;
   private readonly commit: string;
   private readonly homeDir: string;
 
@@ -225,8 +230,22 @@ export class DesktopRemoteService {
     this.opts = options;
     this.store = new DesktopRemoteStore(options.kv, options.safeStorage);
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BIND_REQUEST_TIMEOUT_MS;
     this.commit = options.commit || 'desktop';
     this.homeDir = options.homeDir ?? os.homedir();
+  }
+
+  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+    if (!(this.requestTimeoutMs > 0)) {
+      return this.fetchImpl(url, init);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+    try {
+      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private getEffectiveOrigin(config?: DesktopRemoteConfig): string {
@@ -480,7 +499,7 @@ export class DesktopRemoteService {
 
     const origin = this.getEffectiveOrigin();
     try {
-      const res = await this.fetchImpl(`${origin}/api/v1/desktop/bind/sms/captcha`, {
+      const res = await this.fetchWithTimeout(`${origin}/api/v1/desktop/bind/sms/captcha`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ phone: trimmedPhone }),
@@ -543,7 +562,7 @@ export class DesktopRemoteService {
 
     const origin = this.getEffectiveOrigin();
     try {
-      const res = await this.fetchImpl(`${origin}/api/v1/desktop/bind/sms/send`, {
+      const res = await this.fetchWithTimeout(`${origin}/api/v1/desktop/bind/sms/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -594,7 +613,7 @@ export class DesktopRemoteService {
 
     let res: Response;
     try {
-      res = await this.fetchImpl(`${origin}/api/v1/desktop/bind/sms/verify`, {
+      res = await this.fetchWithTimeout(`${origin}/api/v1/desktop/bind/sms/verify`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

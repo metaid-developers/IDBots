@@ -26,6 +26,8 @@ export interface OpenTeamCollabMemberPreview {
 export interface OpenTeamCollabSummary {
   id: number;
   groupId: string;
+  /** Legacy rows are task groups. Free-form chats do not have a task overview. */
+  groupMode?: 'task' | 'chat';
   metabotId: number;
   /** Local bot display name (metabots.name); null when the bot row is gone. */
   botName: string | null;

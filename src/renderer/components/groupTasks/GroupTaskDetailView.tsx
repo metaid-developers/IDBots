@@ -35,6 +35,7 @@ import { groupTaskStatusLabelKey } from './GroupTasksView';
 import { ArrowLeftIcon, ChatBubbleLeftRightIcon, ClipboardDocumentIcon, CheckIcon, XMarkIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
 import ComposeIcon from '../icons/ComposeIcon';
 import WindowTitleBar from '../window/WindowTitleBar';
+import { TaskHubLink } from '../TaskHubLink';
 
 const MESSAGE_PAGE_LIMIT = 50;
 // Distance from the top (px) at which one older transcript page is fetched.
@@ -80,7 +81,9 @@ const isSameDetail = (a: GroupTaskDetail, b: GroupTaskDetail): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
 
 interface GroupTaskDetailViewProps {
+  embedded?: boolean;
   taskId: number;
+  onViewTask?: (key: string) => void;
   isSidebarCollapsed?: boolean;
   onNewChat?: () => void;
   updateBadge?: React.ReactNode;
@@ -90,6 +93,8 @@ interface GroupTaskDetailViewProps {
 
 const GroupTaskDetailView: React.FC<GroupTaskDetailViewProps> = ({
   taskId,
+  onViewTask,
+  embedded,
   isSidebarCollapsed,
   onNewChat,
   updateBadge,
@@ -612,7 +617,7 @@ const GroupTaskDetailView: React.FC<GroupTaskDetailViewProps> = ({
     );
   }
 
-  if (detailError || !detail) {
+  if (detailError || !detail || detail.id !== taskId) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-3">
         <p className="text-sm text-red-500">{detailError ?? i18nService.t('groupTasksLoadFailed')}</p>
@@ -658,7 +663,7 @@ const GroupTaskDetailView: React.FC<GroupTaskDetailViewProps> = ({
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0">
+      <div className={`${embedded ? 'non-draggable' : 'draggable'} flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border shrink-0`}>
         <div className="flex items-center space-x-3 h-8 min-w-0">
           {isSidebarCollapsed && (
             <div className={`non-draggable flex items-center gap-1 ${isMac ? 'pl-[68px]' : ''}`}>
@@ -730,7 +735,7 @@ const GroupTaskDetailView: React.FC<GroupTaskDetailViewProps> = ({
               </button>
             </>
           )}
-          <WindowTitleBar inline />
+          {!embedded && <WindowTitleBar inline />}
         </div>
       </div>
 
@@ -747,6 +752,9 @@ const GroupTaskDetailView: React.FC<GroupTaskDetailViewProps> = ({
               <InformationCircleIcon className="h-4 w-4" />
               <span>{i18nService.t('groupTasksShowInfo')}</span>
             </button>
+            {detail.mode !== 'chat' && !detail.archivedAt && (
+              <TaskHubLink taskKey={'group:' + taskId} onViewTask={onViewTask} />
+            )}
             {detail.acceptanceSummary && (
               <button
                 type="button"

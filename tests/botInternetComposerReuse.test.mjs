@@ -85,7 +85,7 @@ test('Bot Browser panel forwards pinned skills like the home composer', () => {
   );
   assert.match(
     panelSource,
-    /browserCoworkService\.start\(prompt, effectiveMetabotId, startCwd, \{[\s\S]*?\}, skills, startProjectId, prompt, captureOutgoingPrompt\)/,
+    /browserCoworkService\.start\(prompt, effectiveMetabotId, startCwd, \{[\s\S]*?\}, skills, startProjectId, prompt, prepareReviewPrompt\)/,
     'start path must forward the skills payload, project binding, and deferred prompt enrichment',
   );
   // Service side: pinned `## Skill:` blocks embed into the base prompt and

@@ -14,6 +14,7 @@ import {
 } from '../../utils/paybuzzCardSyntax';
 import { formatFtAssetBadge } from './ftCardSyntax';
 import { ct } from '../commerce/commerceTradeI18n';
+import { useWorkbenchLink } from '../../features/botBrowser/WorkbenchLinkContext';
 import {
   dispatchOpenPaybuzzReader,
   type PaybuzzReaderPayload,
@@ -24,6 +25,7 @@ export interface PaybuzzCardProps {
 }
 
 const PaybuzzCard: React.FC<PaybuzzCardProps> = ({ data }) => {
+  const openInWorkbench = useWorkbenchLink();
   const [unlockedArticle, setUnlockedArticle] = useState<PaybuzzReaderPayload | null>(null);
   const [vipMatch, setVipMatch] = useState<{
     collectionPinId: string;
@@ -252,9 +254,11 @@ const PaybuzzCard: React.FC<PaybuzzCardProps> = ({ data }) => {
   const handleOpenAuthorShop = () => {
     if (typeof window === 'undefined') return;
     if (data.shopMetaAppPinId) {
+      const uri = `metaapp://${data.shopMetaAppPinId}`;
+      if (openInWorkbench) return openInWorkbench(uri);
       window.dispatchEvent(
         new CustomEvent('botBrowser:openUri', {
-          detail: { uri: `metaapp://${data.shopMetaAppPinId}`, newTab: true },
+          detail: { uri, newTab: true },
         }),
       );
       return;

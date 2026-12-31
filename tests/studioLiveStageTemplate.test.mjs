@@ -629,6 +629,49 @@ test('completion after an observed error keeps the problem scene', async (t) => 
   assert.equal(service.getState('s').family, 'problem', 'a late complete never overwrites the failure');
 });
 
+test('Studio names both jobs, reflects a changed second assignment and never counts a reviewer as running', async (t) => {
+  const first = { attemptId: 'work-a', workerMetabotId: 2, workerName: 'Mark V', title: '换书券物料', startedAt: 101 };
+  const second = { attemptId: 'work-b', workerMetabotId: 3, workerName: 'Mark VI', title: '轮班流程', startedAt: 102 };
+  let open = [first, second];
+  const { service } = serviceFixture(t, {
+    getLanguage: () => 'zh', listOpenDelegations: () => open, delegationRecheckMs: 20,
+  });
+  service.observeMessage('s', message('u1', 'user', { origin: 'user', submissionId: 'sub-1' }));
+  const run = service.getRunInternals('s');
+  await run.queue;
+  service.observeComplete('s');
+  await run.queue;
+  const update = async items => {
+    open = items;
+    await sleep(90);
+    await run.queue;
+    return service.getState('s');
+  };
+  let state = service.getState('s');
+  assert.match(state.caption, /Mark V.*换书券物料.*Mark VI.*轮班流程/);
+  state = await update([first, { ...second, title: '最晚开工' }]);
+  assert.match(state.caption, /最晚开工/);
+  assert.doesNotMatch(state.caption, /轮班流程/);
+  state = await update([first, { ...second, workerName: 'Mark V', workerMetabotId: 2 }]);
+  assert.match(state.headline, /2 项分工/);
+  assert.doesNotMatch(state.headline, /2 位/);
+  const review = { ...first, phase: 'back_office_verifying' };
+  state = await update([review, second]);
+  assert.match(state.headline, /Mark VI/);
+  assert.doesNotMatch(state.headline, /已交回|2 位|2 项/);
+  assert.match(state.caption, /核验.*Mark V 的交付/);
+  state = await update([{...second, phase:'worker_queued'}, review]);
+  assert.equal(state.headline, '1 项分工排队中');
+  assert.doesNotMatch(state.headline, /执行中/);
+  assert.match(state.caption, /核验/);
+  state = await update([second, {...review, reviewStage:'resuming'}]);
+  assert.match(state.caption, /恢复协作/);
+  assert.doesNotMatch(state.caption, /已交回|的交付/);
+  state = await update([{...review,reviewStage:'consolidating'}]);
+  assert.match(state.headline, /汇总终稿/);
+  assert.doesNotMatch(state.caption, /Mark V|Mark VI/);
+});
+
 test('completion with open delegations waits on the workers, then completes when they finish', async (t) => {
   const startedAt = Date.now() - 3_600_000;
   // The real lookup sorts by startedAt ascending — the earliest worker is
@@ -648,7 +691,7 @@ test('completion with open delegations waits on the workers, then completes when
   assert.equal(state.topology.mode, 'structured');
   assert.equal(state.topology.nodes.find((node) => node.kind === 'worker').label, 'Pixel and 1 more', 'multiple workers collapse to first + count');
   assert.equal(state.topology.nodes.find((node) => node.kind === 'worker').avatar, undefined, 'the first worker has no avatar here');
-  assert.match(state.caption, /Draw the icon/, 'the caption carries the first delegation title');
+  assert.match(state.caption, /Draw the icon.*Fix the login bug/, 'the caption covers both simultaneous assignments');
   assert.equal(state.phaseStartedAt, startedAt, 'the elapsed clock measures from the earliest worker start');
   assert.equal(run.awaitingDelegation, true);
 

@@ -42,6 +42,15 @@ const Tooltip: React.FC<TooltipProps> = ({
     setIsVisible(false);
   }, []);
 
+  // A rail click can open a panel under this portal without a mouseleave.
+  // Cancel both a visible hint and a pending hover on disable or unmount.
+  useEffect(() => {
+    if (disabled) hideTooltip();
+    return () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, [disabled, hideTooltip]);
+
   const updatePosition = useCallback(() => {
     if (!wrapperRef.current || !tooltipRef.current) return;
     const anchorRect = wrapperRef.current.getBoundingClientRect();
@@ -136,10 +145,11 @@ const Tooltip: React.FC<TooltipProps> = ({
         className={`relative inline-block ${className}`}
         onMouseEnter={showTooltip}
         onMouseLeave={hideTooltip}
+        onClickCapture={hideTooltip}
       >
         {children}
       </div>
-      {isVisible && content && createPortal(
+      {!disabled && isVisible && content && createPortal(
         <div
           ref={tooltipRef}
           role="tooltip"

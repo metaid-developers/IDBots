@@ -110,6 +110,29 @@ function gateDeps() {
   };
 }
 
+test('DC-80: use only the linked worker assignment and preserve similar names', () => {
+  const deps = gateDeps();
+  deps.getTaskForStep = id => ({status:'running', longtermTaskId:'t', longtermSubtaskId:id, ownerIntent:'Shared project prompt'});
+  deps.getSubtask = id => ({taskId:'t', assigneeMetabotId:id === 'step-1' ? 2 : 3,
+    title:id === 'step-1' ? 'Bot2：Count supplies' : 'Bot30: Check time'});
+  const titles = () => listStudioOpenDelegations(deps, 'src-session', GATE_NOW)
+    .sort((left, right) => left.workerMetabotId - right.workerMetabotId).map(d=>d.title);
+  assert.deepEqual(titles(),['Count supplies','Bot30: Check time','Shared project prompt']);
+  deps.getSubtask = () => ({taskId:'old', title:'Previous assignment'});
+  assert.ok(titles().every(title=>title==='Shared project prompt'));
+});
+
+test('DC-82 maps queue and execution from receipts, never a dispatch animation timer', () => {
+  const {studioWorkerDirection} = require('../dist-electron/main/services/studioOpenDelegations.js');
+  const entries = listStudioOpenDelegations(gateDeps(),'src-session',GATE_NOW + 180_000);
+  const direction = id => studioWorkerDirection(entries.find(item => item.attemptId === id));
+  assert.equal(direction('att-queued'),'dispatch','an old queue entry is not doing work');
+  assert.equal(direction('att-running'),'working');
+  assert.equal(direction('att-timeout-live'),'working');
+  assert.equal(studioWorkerDirection({phase:'back_office_verifying',reviewStage:'resuming'}),'resuming');
+  assert.equal(studioWorkerDirection({phase:'back_office_verifying'}),'verifying');
+});
+
 test('activeAttemptsOnly counts queued/running only — timed_out with a live worker does not gate', () => {
   const deps = gateDeps();
   const all = listStudioOpenDelegations(deps, 'src-session', GATE_NOW);

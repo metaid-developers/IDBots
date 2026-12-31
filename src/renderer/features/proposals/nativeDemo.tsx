@@ -58,7 +58,7 @@ function Demo() {
       </div>
       <div className="flex flex-1 min-h-0">
         <Sidebar mode="home" homeSection="records" isCollapsed={false} onShowSettings={unavailable}
-          onShowSkills={unavailable} onShowCowork={unavailable} onShowScheduledTasks={unavailable}
+          onShowSkills={unavailable} onShowCowork={unavailable} onViewManagedTask={unavailable}
           onShowGroupTasks={unavailable}
           onSelectHome={unavailable} onSelectSurface={unavailable} />
         <MessageExtensionContext.Provider value={message => message.id === 'preview-action' ?

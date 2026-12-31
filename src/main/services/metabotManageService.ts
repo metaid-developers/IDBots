@@ -368,6 +368,28 @@ export function applyChatSkillOp(
  */
 const CHAIN_SYNC_PENDING_KEY = 'chainSyncPending';
 
+// IPC, Twin tools and the retry scheduler construct separate dependency objects
+// but share one store. Never queue a stale plan or share another request's
+// funding decision. Hold the slot through publication AND pending-state writes.
+const syncingBots = new WeakMap<MetabotStore, Set<number>>();
+export const METABOT_SYNC_BUSY = {
+  success: false,
+  busy: true,
+  error: 'A profile sync is already in progress for this MetaBot.',
+} as const;
+
+export function tryBeginMetabotSync(store: MetabotStore, metabotId: number): (() => void) | undefined {
+  const id = Number(metabotId);
+  let active = syncingBots.get(store);
+  if (!active) {
+    active = new Set();
+    syncingBots.set(store, active);
+  }
+  if (active.has(id)) return undefined;
+  active.add(id);
+  return () => active.delete(id);
+}
+
 /**
  * Fallback planned-step list when a failing sync implementation reports no
  * plan (minimal creation publishes name + chatpubkey + llm; empty profile
@@ -590,6 +612,7 @@ export async function createMetaBotOnChainCore(
 ): Promise<CreateMetaBotOnChainResult> {
   const { store, createWallet, requestSubsidy, signOwnerBinding, syncToChain, onAfterMutation } = deps;
   let metabotId: number | null = null;
+  let releaseSync: (() => void) | undefined;
   try {
     assertCanCreateMetabot(store);
     // Pre-create name check: metabots.name is UNIQUE — surface a clear error
@@ -671,6 +694,9 @@ export async function createMetaBotOnChainCore(
       homepage: input.homepage ?? null,
     });
     metabotId = metabot.id;
+    // The row becomes visible before owner signing and the first publish.
+    releaseSync = tryBeginMetabotSync(store, metabot.id);
+    if (!releaseSync) throw new Error(METABOT_SYNC_BUSY.error);
 
     // Persist the subsidy outcome next to the bot so the UI (and the resume
     // entry) can tell "subsidy service down" from "chain write failed" later,
@@ -773,6 +799,8 @@ export async function createMetaBotOnChainCore(
     const errMsg = error instanceof Error ? error.message : String(error);
     console.error('[metabotManage] createMetaBotOnChainCore failed:', errMsg);
     return { success: false, error: errMsg };
+  } finally {
+    releaseSync?.();
   }
 }
 
@@ -822,16 +850,31 @@ export async function resumeMetabotSetupCore(
   input: ResumeMetabotSetupInput,
   deps: MetabotManageDeps,
 ): Promise<ResumeMetabotSetupResult> {
-  const { store, requestSubsidy, signOwnerBinding, syncToChain, onAfterMutation, readSpendableBalance } = deps;
   const metabotId = Number(input?.metabotId);
   const mode = input?.mode === 'self-funded' ? 'self-funded' : 'subsidized';
   if (!Number.isInteger(metabotId) || metabotId <= 0) {
     return { success: false, mode, error: 'Invalid metabotId' };
   }
-  const metabot = store.getMetabotById(metabotId);
+  const metabot = deps.store.getMetabotById(metabotId);
   if (!metabot) {
     return { success: false, mode, error: `MetaBot ${metabotId} not found` };
   }
+  const release = tryBeginMetabotSync(deps.store, metabotId);
+  if (!release) return { ...METABOT_SYNC_BUSY, mode };
+  try {
+    return await resumeMetabotSetup(metabot, mode, deps);
+  } finally {
+    release();
+  }
+}
+
+async function resumeMetabotSetup(
+  metabot: Metabot,
+  mode: ResumeMetabotSetupInput['mode'],
+  deps: MetabotManageDeps,
+): Promise<ResumeMetabotSetupResult> {
+  const { store, requestSubsidy, signOwnerBinding, syncToChain, onAfterMutation, readSpendableBalance } = deps;
+  const metabotId = metabot.id;
 
   const chainState = getMetabotChainSyncState(store, metabot);
   if (chainState.state === 'synced' && chainState.pendingSteps.length === 0) {
@@ -1129,6 +1172,8 @@ function emptyEditSyncPlan(metabotId: number): EditSyncInput {
 const AUTO_RESYNC_STEPS = new Set<string>(['name', 'avatar', 'nftAvatar', 'bio', 'persona', 'llm', 'chatSkills', 'homepage']);
 
 export interface ResyncPendingChainStepsResult {
+  /** Another sync owns the plan. Defer without spending a retry. */
+  busy?: boolean;
   /** Steps this call tried to publish (empty = nothing auto-resyncable was pending). */
   attemptedSteps: string[];
   success: boolean;
@@ -1148,27 +1193,32 @@ export async function resyncPendingChainStepsCore(
 ): Promise<ResyncPendingChainStepsResult> {
   const pending = readChainSyncPending(deps.store, metabotId)?.remainingSteps ?? [];
   const attemptedSteps = pending.filter((step) => AUTO_RESYNC_STEPS.has(step));
-  if (attemptedSteps.length === 0 || !deps.store.getMetabotById(metabotId)) {
+  // A subsidy retry may have failed since the scheduler scanned candidates.
+  if (attemptedSteps.length === 0 || !deps.store.getMetabotById(metabotId)
+    || readMetabotSubsidyState(deps.store, metabotId).state === 'failed') {
     return { attemptedSteps: [], success: false, remainingSteps: pending };
   }
+  const release = tryBeginMetabotSync(deps.store, metabotId);
+  if (!release) return { ...METABOT_SYNC_BUSY, attemptedSteps: [], remainingSteps: pending };
   const plan = emptyEditSyncPlan(metabotId);
   for (const [step, flag] of STEP_TO_FLAG) {
     if (attemptedSteps.includes(step)) plan[flag] = true;
   }
-  let result: ChainSyncResult;
   try {
-    result = await deps.syncEditChanges(deps.store, plan);
+    const result = await deps.syncEditChanges(deps.store, plan);
+    applyChainSyncProgress(deps.store, metabotId, result.syncedSteps ?? []);
+    const remainingSteps = readChainSyncPending(deps.store, metabotId)?.remainingSteps ?? [];
+    return {
+      attemptedSteps,
+      success: attemptedSteps.every((step) => !remainingSteps.includes(step)),
+      remainingSteps,
+      error: result.error,
+    };
   } catch (error) {
     return { attemptedSteps, success: false, remainingSteps: pending, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    release();
   }
-  applyChainSyncProgress(deps.store, metabotId, result.syncedSteps ?? []);
-  const remainingSteps = readChainSyncPending(deps.store, metabotId)?.remainingSteps ?? [];
-  return {
-    attemptedSteps,
-    success: attemptedSteps.every((step) => !remainingSteps.includes(step)),
-    remainingSteps,
-    error: result.error,
-  };
 }
 
 /** Bots whose persisted plan still holds auto-resyncable steps (funded wallets only). */
@@ -1194,11 +1244,30 @@ export async function updateMetaBotCore(
   input: UpdateMetaBotInput,
   deps: MetabotManageDeps,
 ): Promise<UpdateMetaBotResult> {
-  const { store, syncEditChanges } = deps;
-  const before = store.getMetabotById(id);
+  const before = deps.store.getMetabotById(id);
   if (!before) {
     return { success: false, error: `MetaBot ${id} not found` };
   }
+  // Local-only changes (e.g. enable/disable) do not contend for the wallet.
+  // Skill resolution and NFT preparation can change the eventual sync flags.
+  const mayPublish = input.allow_chat_skills !== undefined || input.avatar !== undefined
+    || hasAnySyncFlag(buildEditSyncFlags(before, input));
+  const release = mayPublish ? tryBeginMetabotSync(deps.store, id) : undefined;
+  if (mayPublish && !release) return METABOT_SYNC_BUSY;
+  try {
+    return await applyMetabotUpdateAndSync(before, input, deps);
+  } finally {
+    release?.();
+  }
+}
+
+async function applyMetabotUpdateAndSync(
+  before: Metabot,
+  input: UpdateMetaBotInput,
+  deps: MetabotManageDeps,
+): Promise<UpdateMetaBotResult> {
+  const { store, syncEditChanges } = deps;
+  const id = before.id;
 
   // Skill-assignment absorption: an update carrying allow_chat_skills (the
   // metabot_update tool folds chat_skill_op into it before reaching here)
@@ -1250,12 +1319,29 @@ export async function updateMetaBotCore(
     }
   }
 
+  const flags = buildEditSyncFlags(before, input);
+  // Resolve consent before writing a new owner locally. A watch-only owner
+  // must use the separate external signature flow after the bot exists.
+  let ownerBindingPayload: string | null | undefined;
+  if (flags.syncOwner) {
+    const bossGlobalMetaId = (input.boss_global_metaid ?? '').trim();
+    if (bossGlobalMetaId) {
+      const signResult = await deps.signOwnerBinding(bossGlobalMetaId, before.globalmetaid);
+      if (signResult.error || !signResult.payload) {
+        return { success: false, error: signResult.error || 'Owner signature required.' };
+      }
+      ownerBindingPayload = signResult.payload;
+    } else {
+      // Unbind: empty payload clears the on-chain /info/owner pin.
+      ownerBindingPayload = '';
+    }
+  }
+
   const local = applyMetabotUpdateLocal(store, id, input, deps);
   if (!local.success || !local.metabot) {
     return { success: false, error: local.error };
   }
 
-  const flags = buildEditSyncFlags(before, input);
   const attemptedStepKeys = flagsToStepKeys(flags);
   const emptyRemaining: EditSyncInput = emptyEditSyncPlan(id);
 
@@ -1267,23 +1353,6 @@ export async function updateMetaBotCore(
       ...(removedChatSkills ? { removedChatSkills } : {}),
       sync: { skipped: true, success: true, attemptedStepKeys, remainingSyncInput: emptyRemaining },
     };
-  }
-
-  // Resolve a signed owner payload once; reused across the initial attempt and
-  // the auto-retry (the signed string does not change between attempts).
-  let ownerBindingPayload: string | null | undefined;
-  if (flags.syncOwner) {
-    const bossGlobalMetaId = (input.boss_global_metaid ?? '').trim();
-    if (bossGlobalMetaId) {
-      const signResult = await deps.signOwnerBinding(bossGlobalMetaId, before.globalmetaid);
-      if (signResult.error) {
-        return { success: false, error: signResult.error };
-      }
-      ownerBindingPayload = signResult.payload ?? null;
-    } else {
-      // Unbind: empty payload clears the on-chain /info/owner pin.
-      ownerBindingPayload = '';
-    }
   }
 
   // Steps still owed from EARLIER attempts (e.g. a first-run create whose

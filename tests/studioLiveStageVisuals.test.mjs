@@ -92,6 +92,33 @@ test('text pacing and the equalizer follow actual character updates only', () =>
   assert.match(css, /\.core-caret\{[^}]*animation:core-caret-blink/);
 });
 
+test('hiding Studio pauses the scene and revealing it uses the latest state', () => {
+  const script = read('stage.js');
+  const handlers = new Map();
+  const parent = {};
+  const window = { parent, addEventListener: (type, fn) => handlers.set(type, fn) };
+  const mutations = [];
+  const setup = script.slice(script.indexOf('  let hostVisible'), script.indexOf('  const textChannels'));
+  const relay = script.slice(script.indexOf('  function updateVisibility()'), script.indexOf('  function failOrbLayer('));
+  const state = { enabled: true, revision: 1 };
+  vm.runInNewContext(setup + relay + '\nfunction applyState() { changed(effectiveReduced(), state.revision); }', {
+    window, document: { hidden: false }, reducedMedia: { matches: false }, state,
+    clearOrbRecoveryTimer() {}, orbFailed: false,
+    changed: (reduced, revision) => mutations.push({ reduced, revision }),
+  });
+  const send = (visible, source = parent) => handlers.get('message')({
+    source, data: { source: 'idbots-studio', type: 'stage-visibility', visible },
+  });
+  send(false, {});
+  send('false');
+  assert.deepEqual(mutations, []);
+  send(false);
+  send(false);
+  state.revision++;
+  send(true);
+  assert.deepEqual(mutations, [{ reduced: true, revision: 1 }, { reduced: false, revision: 2 }]);
+});
+
 test('Avatar stays above glass and the scene engine replaces the handoff/hybrid/particle visuals', () => {
   const css = read('stage.css');
   assert.match(css, /\.core-avatar\{[^}]*z-index:2;[^}]*width:112px;[^}]*height:112px/);
@@ -109,7 +136,9 @@ test('Avatar stays above glass and the scene engine replaces the handoff/hybrid/
   assert.match(stage, /previous\.canvas\.dataset\.active = 'false'/);
   assert.match(stage, /previous\.fadeTimer = setTimeout\(\(\) => disposeOrbLayer\(previous\), 950\)/);
   assert.match(stage, /sharedResources: previous\?\.controller\?\.getSharedResources\(\)/);
-  assert.match(stage, /if \(orbStarting \|\| orbFailed \|\| !state.enabled \|\| document.hidden\) return;/);
+  assert.match(stage, /if \(orbStarting \|\| orbFailed \|\| !state.enabled \|\| stageHidden\(\)\) return;/);
+  assert.match(stage, /const stageHidden = \(\) => document\.hidden \|\| !hostVisible/);
+  assert.match(stage, /event\.source !== window\.parent/);
   assert.doesNotMatch(stage, /handoff|worker-constellation|hybrid-node|drawParticles|restartParticles|particleClock/);
   const html = read('stage.html');
   assert.match(html, /data-companion-back/);
@@ -425,4 +454,38 @@ test('companion rail avatars only accept the validated avatar schemes', () => {
   const css = read('stage.css');
   assert.match(css, /\.rail-avatar\{width:28px;height:28px/);
   assert.match(css, /\.rail-item\[data-hero="peer"\] \.rail-avatar\{width:40px;height:40px/);
+});
+
+test('one waiting owner review is visible without a false active or parked status', () => {
+  const source = read('stage.js');
+  const make = () => ({dataset:{},style:{},children:[],append(...items){this.children.push(...items);},
+    replaceChildren(){this.children=[];},addEventListener(){}});
+  const hud=make();
+  const state={taskHud:{hasSessionReview:true,queuedDecisions:1,
+    tasks:[{id:'s',title:'Paper class',state:'waiting_owner',isCurrent:false,accepted:0,total:1}]}};
+  const context={document:{createElement:make},state,tr:(zh)=>zh,$:()=>hud,hudOthersExpanded:false};
+  vm.runInNewContext(source.slice(source.indexOf('function buildTaskHudRow('),source.indexOf('const ORB_START_TIMEOUT_MS')),context);
+  context.updateTaskHud();
+  const rendered=JSON.stringify(hud);
+  assert.match(rendered,/Paper class/);
+  assert.match(rendered,/待你拍板/);
+  assert.doesNotMatch(rendered,/task-hud-more-toggle|task-hud-current-pill|挂起任务/);
+  assert.match(rendered,/"width":"0%"/);
+  state.taskHud.queuedDecisions=0;
+  context.updateTaskHud();
+  assert.match(JSON.stringify(hud),/task-hud-more-toggle/);
+});
+
+test('expanded waiting tasks never show an Active badge', () => {
+  const source = read('stage.js');
+  const taskRow = source.slice(source.indexOf('function buildTaskHudRow('), source.indexOf('function updateTaskHud('));
+  const context = {
+    document: { createElement: () => ({ dataset: {}, style: {}, children: [], append(...items) { this.children.push(...items); } }) },
+    tr: (_zh, en) => en,
+  };
+  vm.runInNewContext(taskRow, context);
+  const row = state => JSON.stringify(context.buildTaskHudRow({ state, title: 'Order' }, true));
+  assert.match(row('in_progress'), /task-hud-current-pill/);
+  assert.doesNotMatch(row('waiting_owner'), /task-hud-current-pill/);
+  assert.doesNotMatch(row('waiting_external'), /task-hud-current-pill/);
 });

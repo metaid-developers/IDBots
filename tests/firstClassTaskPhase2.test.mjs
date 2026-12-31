@@ -12,6 +12,10 @@ const { CoworkStore } = require('../dist-electron/main/coworkStore.js');
 const { OrchestrationStore } = require('../dist-electron/main/orchestrationStore.js');
 const { LongTermTaskStore } = require('../dist-electron/main/longTermTaskStore.js');
 const { TwinOrchestrationService } = require('../dist-electron/main/services/twinOrchestrationService.js');
+const { assessDelivery } = require('../dist-electron/main/services/twinVerification.js');
+const { localAcceptanceForOwnerTurn } = require('../dist-electron/main/libs/studioLocalAcceptanceTurn.js');
+const { requestLocalAcceptance } = require('../dist-electron/main/shared/studioLocalAcceptance.js');
+const { StudioDecisionQueueStore } = require('../dist-electron/main/studioDecisionQueueStore.js');
 const { runOrchestratorSkillTurn } = require('../dist-electron/main/services/orchestratorCoworkBridge.js');
 const { buildLongTermTaskAgentTools } = require('../dist-electron/main/libs/longTermTaskAgentTools.js');
 
@@ -416,16 +420,65 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
     const { token, results } = discovered.json;
     assert.deepEqual(results.map(r => r.resultId), [failedId, guardId, testId]);
     assert.ok(!discovered.text.includes('green but errored'), 'do not echo raw output');
+    assert.match(discovered.json.checksRequired, /contiguous literal.*separate excerpts/);
     const checks = [
       { criterion: 1, resultId: guardId, expectedText: 'guard checked', verdict: 'pass', observation: 'Reviewed guard' },
       { criterion: 2, resultId: testId, expectedText: '29 tests passed', verdict: 'pass', observation: 'Reproduced locally' },
     ];
     const verify = (items, key = token) => twinTools.call('task_subtask_verify', { ...request, token: key, checks: items });
-    assert.equal((await verify([checks[0]])).isError, true);
+    assert.match((await verify([checks[0],checks[0]])).text,/CHECK_EVERY_CRITERION: expected criterion numbers \[1,2\].*Missing: \[2\]/);
+    assert.match((await verify([...checks,{...checks[0],criterion:3}])).text,/Unknown: \[3\]/);
+    const extra = {...checks[1],criterion:1};
+    const combined = (await verify([...checks,extra])).json.report;
+    assert.equal(combined.passed,true);
+    assert.equal(combined.checks.length,2);
+    assert.deepEqual(combined.checks[0].evidence.map(e=>e.resultId),[guardId,testId]);
+    for (const part of [{expectedText:'30 tests'},{verdict:'fail'},{resultId:failedId}]) {
+      const { report: failed, next, evidenceCorrection } = (await verify([...checks,{...extra,...part}])).json;
+      if (part.verdict === 'fail') assert.equal(evidenceCorrection, undefined);
+      assert.equal(next, part.verdict === 'fail' ? 'rework' : 'correct_evidence');
+      assert.equal(failed.passed,false);
+      assert.equal(failed.checks[0].passed,false);
+      assert.equal(failed.checks[0].evidence[1].passed,false);
+    }
     assert.equal((await verify(checks, 'old')).isError, true);
     assert.equal((await verify([checks[0], { ...checks[1], resultId: 'invented' }])).isError, true);
     const bad = await verify([checks[0], { ...checks[1], resultId: failedId, expectedText: 'green' }]);
-    assert.equal(bad.json.next, 'rework');
+    assert.equal(bad.json.next, 'correct_evidence');
+    assert.deepEqual(bad.json.evidenceCorrection.toolErrorCriteria, [2]);
+    assert.deepEqual(bad.json.evidenceCorrection.unmatchedCriteria, []);
+    assert.doesNotMatch(bad.text, /green but errored/);
+
+    // DC-82: a joined excerpt failed. A partial retry of just that criterion
+    // would lose other observations. Even a second error on that row matters.
+    const retry = await verify([
+      checks[1], checks[0],
+      { ...extra, expectedText: '29 passed' },
+      { ...extra, resultId: failedId, expectedText: 'green' },
+    ]);
+    const correction = retry.json.evidenceCorrection;
+    assert.deepEqual(correction.requiredCriteria, [1, 2]);
+    assert.deepEqual(correction.unmatchedCriteria, [1]);
+    assert.deepEqual(correction.toolErrorCriteria, [1]);
+    assert.match(correction.instruction, /Resubmit ALL numbered criteria.*contiguous literal.*verdict=fail/);
+    assert.doesNotMatch(retry.text, /green but errored|29 tests passed/);
+    assert.deepEqual(correction.citations,[{check:3,criterion:1,resultId:testId}]);
+
+    // DC-83: a reviewer quoted the draft in its calculation and vice versa.
+    // Only the reviewer can correct those references and resubmit.
+    const swapped = await verify([
+      checks[1], checks[0], { ...checks[0],resultId:testId }, { ...checks[1],resultId:guardId },
+    ]);
+    assert.equal(swapped.json.next,'correct_evidence');
+    assert.deepEqual(swapped.json.evidenceCorrection.citations,[
+      {check:3,criterion:1,resultId:testId,possibleSourceId:guardId},
+      {check:4,criterion:2,resultId:guardId,possibleSourceId:testId},
+    ]);
+    assert.doesNotMatch(swapped.text,/guard checked|29 tests passed|green but errored/);
+    const recorded = world.taskStore.getSubtask(sub1Id).submission.twinVerification;
+    assert.equal(recorded.passed,false);
+    assert.doesNotMatch(JSON.stringify(recorded),/possibleSourceId/);
+    assert.match((await verify([checks[0]])).text, /CHECK_EVERY_CRITERION/);
     assert.equal(world.taskStore.getSubtask(sub1Id).status, 'in_progress');
     const mismatch = await verify([checks[0], { ...checks[1], expectedText: '30 tests' }]);
     assert.equal(mismatch.json.report.passed, false);
@@ -434,6 +487,7 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
     })).isError, true);
     const passed = await verify(checks);
     assert.equal(passed.json.report.passed, true);
+    assert.equal(passed.json.evidenceCorrection, undefined);
     assert.equal(world.taskStore.getSubtask(sub1Id).submission.twinVerification.checks.length, 2);
     assert.equal(world.taskStore.getSubtask(sub1Id).status, 'in_progress');
     assert.equal(world.taskStore.getTask(createdTask.id).stage, 'active');
@@ -466,7 +520,17 @@ test('Phase 2 toolset: task_create captures origin anchors, Worker reads verbati
     assert.equal(propSub2.isError, false, propSub2.text);
     assert.equal(world.taskStore.getTask(createdTask.id).column, 'waiting_owner');
 
-    // Once owner approves in chat, Twin passes ownerApprovedInChat: true -> closes cleanly to done!
+    // The model flag alone cannot sign the proposal. A real later owner
+    // message in this Studio must confirm the presented work.
+    const noReply = await twinTools.call('task_subtask_accept', {
+      subtaskId: sub2Id, ownerApprovedInChat:true,
+    });
+    assert.match(noReply.text,/OWNER_RULING_REQUIRED/);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    world.coworkStore.addMessage(studioSession.id, {
+      type:'user', content:'验收通过',
+      metadata:{submissionId:'explicit-review',submissionMode:'continue',submissionResult:'accepted'},
+    });
     const finalClose = await twinTools.call('task_subtask_accept', {
       subtaskId: sub2Id,
       note: 'Owner approved in Studio chat',
@@ -532,7 +596,7 @@ test('DC-48: accepting a report promotes the final HTML over draft evidence with
   }
 });
 
-async function dispatchWorld(t, firstSessionGate) {
+async function dispatchWorld(t, firstSessionGate, createProject) {
   const world = await createTestWorld();
   const { taskStore, orchestrationStore, bots, coworkStore } = world;
   const workers = new Set();
@@ -563,7 +627,7 @@ async function dispatchWorld(t, firstSessionGate) {
     getMetabotById: id => bots.find(b => b.id === id),
     getWorkerWorkspace: () => world.dir,
     longTermTaskStore: () => taskStore,
-    isStudioSourceSession: id => id === 'studio',
+    isStudioSourceSession: id => id === studioId,
     onStudioWorkerTerminalState: () => true,
     runWorkerTurn: async params => {
       if (firstSessionGate) {
@@ -580,18 +644,529 @@ async function dispatchWorld(t, firstSessionGate) {
     await settle();
     world.dispose();
   });
-  const project = taskStore.createUnifiedTask({
+  const project = createProject ? createProject(t, world) : taskStore.createUnifiedTask({
     title: 'Parallel project', goal: 'Deliver two independent reports',
     subtasks: [{ title: 'Analysis' }, { title: 'Review' }], activateImmediately: true,
   }, 'twin', 'project').value;
+  const studioId = project.originSessionId ?? 'studio';
   const [a, b] = project.subtasks.map(sub => sub.id);
   const dispatch = (workerMetabotId, longtermSubtaskId, idempotencyKey, extra = {}) =>
-    service.delegateLocalWorker('studio', {
+    service.delegateLocalWorker(studioId, {
       objective: idempotencyKey, workerMetabotId, idempotencyKey,
       longtermTaskId: project.id, longtermSubtaskId, ...extra,
     });
   return { ...world, workers, stopped, settle, service, runner, finish, project, a, b, dispatch };
 }
+
+function localReportProject(t, { coworkStore, taskStore, dir }, parallel = false) {
+  t.mock.method(coworkStore, 'enqueueExplicitMemoryUpdate', () => {});
+  const { id: sessionId } = coworkStore.createSession('Studio', dir, '', 'local', [], 1, 'browser',
+    null, null, null, undefined, null, null, null, null, null, null, true);
+  const content = requestLocalAcceptance('Count confirmed seats only. Return a static HTML report.', 'en');
+  const message = coworkStore.addMessage(sessionId, { type: 'user', content });
+  const originMessageId = localAcceptanceForOwnerTurn(coworkStore, { sessionId, acknowledgeOwner: true }, content);
+  assert.equal(originMessageId, message.id);
+  const result = taskStore.createUnifiedTask({
+    title: 'Class supplies', originSessionId: sessionId, originMessageId, originChannel: 'studio',
+    subtasks: [
+      { title: 'Venue notice', acceptanceCriteria: ['Give the venue and seat count'], assigneeMetabotId: 15 },
+      ...(parallel ? [{ title: 'Opening time', acceptanceCriteria: ['Verify the time'], assigneeMetabotId: 22 }] : []),
+      { title: 'Consolidate HTML', acceptanceCriteria: ['Match the register'], dependsOnOrdinals: parallel ? [1, 2] : [1] },
+    ],
+  }, 'twin', 'project', { sessionId, metabotId: 1 });
+  assert.ok(result.ok, result.error);
+  assert.equal(result.value.finalAcceptance, 'twin_local');
+  return result.value;
+}
+
+async function interruptedProject(t, stopReason = 'app shutdown', completed = false) {
+  const { StudioChiefOfStaffService } = require('../dist-electron/main/services/studioChiefOfStaffService.js');
+  const { ProactiveFollowUpStore } = require('../dist-electron/main/proactiveFollowUpStore.js');
+  const world = await dispatchWorld(t, undefined, (test, data) => localReportProject(test, data, true));
+  const { taskStore: tasks, orchestrationStore: jobs, coworkStore, sqliteStore, project, runner, dispatch, settle } = world;
+  const db = sqliteStore.getDatabase();
+  const queue = new StudioDecisionQueueStore(db, sqliteStore.getSaveFunction());
+  new ProactiveFollowUpStore(db, sqliteStore.getSaveFunction());
+  const turns = [];
+  const active = new Set();
+  const chief = (twin = 1) => new StudioChiefOfStaffService({
+    resolveTwinMetabotId: () => twin, resolveTwinWorkspace: () => world.dir,
+    resolveWorkerName: id => 'Worker ' + id, coworkStore: () => coworkStore,
+    kv: sqliteStore, decisionQueueStore: () => queue, isQuietLocalTask: id => tasks.isQuietLocalTask(id),
+    supervisionRecovery: () => ({ tasks, jobs, db }),
+    coworkRunner: () => ({
+      isSessionActive: id => active.has(id),
+      startSession: async (id, prompt, options) => {
+        turns.push({ id, prompt, options });
+        coworkStore.updateSession(id, { status: 'completed' });
+      },
+    }),
+    listOpenSiblingDelegations: () => [{ longtermTaskId: 'unrelated', workerName: 'Other', title: 'Other task' }],
+    emitLog: () => {},
+  });
+  const beforeQuit = chief();
+  world.service.deps.onStudioWorkerTerminalState = event => beforeQuit.onStudioWorkerTerminalState(event);
+  const first = await dispatch(15, world.a, 'Paper');
+  const second = await dispatch(22, world.b, 'Start time');
+  await settle();
+  const ids = [first, second].map(item => item.attempt.id);
+  if (completed) {
+    for (const item of [first, second]) {
+      const file = path.join(world.dir, item.attempt.id + '.txt');
+      fs.writeFileSync(file, 'Draft');
+      const message = {state:'ready',summary:'Draft',deliverables:[file],verificationEvidence:[],blockers:[],humanAction:null};
+      world.finish(item.attempt.workerSessionId, 'Ready.\n<worker_handoff>' + JSON.stringify(message) + '</worker_handoff>');
+    }
+    await settle();
+    for (const id of ids) assert.equal(jobs.getAttempt(id).status, 'completed');
+  } else {
+    for (const id of world.workers) runner.stopSession(id, { reason: stopReason, finalStatus: 'idle' });
+    await settle();
+    for (const id of ids) assert.equal(jobs.getAttempt(id).error, 'WORKER_SESSION_STOPPED: ' + stopReason);
+    if (stopReason === 'app shutdown') assert.equal(beforeQuit.isSupervisionBusy(), false);
+  }
+  for (const { timer } of beforeQuit.pendingBatches.values()) clearTimeout(timer);
+  assert.equal(jobs.recoverAfterRestart().attempts, 0, 'normal quit already records terminal attempts');
+  const resume = async (service = chief()) => {
+    service.resumeInterruptedReviews(1);
+    await service.supervisionChain.get('ltt:' + project.id);
+    await settle();
+  };
+  return { ...world, db, chief, turns, active, resume, first, second, ids, queue, beforeQuit };
+}
+
+test('DC-80 normal quit restores both assignments in one private review without a new owner turn', async t => {
+  const { first, second, project, turns, active, chief, resume, coworkStore, db, ids, service, taskStore } =
+    await interruptedProject(t);
+  const supervisor = chief();
+  const origin = project.originSessionId;
+  const before = coworkStore.getSession(origin).messages.length;
+  active.add(origin);
+  await resume(supervisor);
+  assert.equal(turns.length, 0);
+  active.clear();
+  await supervisor.runHeartbeatTick();
+  await supervisor.supervisionChain.get('ltt:' + project.id);
+  await resume(supervisor);
+  await resume(chief());
+  assert.equal(turns.length, 1);
+  const [{ id, prompt, options }] = turns;
+  assert.notEqual(id, origin);
+  assert.equal(coworkStore.getSession(id).hiddenFromSessionList, true);
+  assert.equal(coworkStore.getSession(origin).messages.length, before);
+  assert.equal(options.acknowledgeOwner, false);
+  assert.match(prompt, /original request/);
+  assert.doesNotMatch(prompt, /Other task/);
+  assert.equal(db.exec('SELECT COUNT(*) FROM orchestration_notifications')[0].values[0][0], 2);
+  const actions = [...prompt.matchAll(/^Retry arguments: (.+)$/gm)].map(m => JSON.parse(m[1]));
+  assert.deepEqual(actions, [first, second].map((result, index) => ({
+    stepId: result.step.id, workerMetabotId: index ? 22 : 15, idempotencyKey: 'resume-' + ids[index],
+  })));
+  for (const [index, action] of actions.entries()) {
+    const retry = await service.reassignLocalWorker(id, action);
+    const duplicate = await service.reassignLocalWorker(id, action);
+    assert.equal(duplicate.attempt.id, retry.attempt.id);
+    assert.equal(retry.task.id, index ? second.task.id : first.task.id);
+    assert.equal(taskStore.getTask(project.id).subtasks[index].leaseAttemptId, retry.attempt.id);
+  }
+  assert.equal(taskStore.getTask(project.id).subtasks.length, 3);
+});
+
+test('DC-82: a closing private turn cannot project the last Worker after a terminal ledger transition', async t => {
+  const {project,db,chief,taskStore} = await interruptedProject(t);
+  const service = chief();
+  const sid = project.originSessionId;
+  const live = {longtermTaskId:project.id,attemptId:'last-worker'};
+  const active = {originStudioSessionId:sid,longtermTaskId:project.id};
+  service.activeReviews.set(active,live);
+  const forDisplay = () => service.getActiveSupervisionForSession(sid,id=>taskStore.isTaskActive(id));
+  assert.equal(forDisplay(),live);
+  for (const stage of ['done','paused','cancelled']) {
+    db.run('UPDATE long_term_tasks SET stage=? WHERE id=?',[stage,project.id]);
+    assert.equal(forDisplay(),null);
+    assert.equal(service.getActiveSupervisionForSession(sid),live, 'scheduling still sees the draining turn');
+  }
+  service.activeReviews.set({originStudioSessionId:'elsewhere'}, {attemptId:'unrelated'});
+  const fresh = {originStudioSessionId:sid,events:[{
+    attempt:{id:'next',workerMetabotId:15},workerName:'Nova',task:{ownerIntent:'independent work'},
+  }]};
+  service.queuedReviews.add(fresh);
+  assert.equal(forDisplay()?.attemptId,'next','closed reviews do not hide another open assignment');
+  fresh.longtermTaskId = project.id;
+  assert.equal(forDisplay(),null);
+  db.run("UPDATE long_term_tasks SET stage='active' WHERE id=?",[project.id]);
+  assert.equal(forDisplay(),live,'a resumed task can reappear');
+  service.queuedReviews.clear();
+  service.activeReviews.clear();
+});
+
+test('DC-80 restart recovery ignores manual stops and superseded or out-of-scope work', async t => {
+  for (const mode of ['user stop', 'cancel', 'pause', 'revoked', 'archived', 'decision', 'reassigned', 'identity', 'late cancel']) {
+    await t.test(mode, async t => {
+      const { project, db, turns, resume, chief, taskStore, coworkStore, first, service, queue } =
+        await interruptedProject(t, mode === 'user stop' ? mode : 'app shutdown');
+      const owner = project.originSessionId;
+      if (mode === 'cancel') taskStore.cancelTask(project.id, 'owner');
+      if (mode === 'pause') db.run("UPDATE long_term_tasks SET stage='paused' WHERE id=?", [project.id]);
+      if (mode === 'revoked') db.run("UPDATE long_term_local_grants SET revoked_at='revoked' WHERE task_id=?", [project.id]);
+      if (mode === 'archived') db.run('UPDATE cowork_sessions SET archived_at=1 WHERE id=?', [owner]);
+      if (mode === 'decision') queue.enqueue({
+        twinMetabotId: 1, originStudioSessionId: owner, longtermTaskId: project.id,
+        longtermSubtaskId: project.subtasks[0].id, kind: 'decision', title: 'Choose', summary: 'Choose',
+        options: [{ label: 'Yes', value: 'yes' }],
+      });
+      if (mode === 'reassigned') await service.reassignLocalWorker(owner, { stepId: first.step.id, workerMetabotId: 15 });
+      const instance = chief(mode === 'identity' ? 3 : 1);
+      if (mode === 'late cancel') {
+        instance.resumeInterruptedReviews(1);
+        taskStore.cancelTask(project.id, 'owner');
+      }
+      await resume(instance);
+      assert.equal(turns.length, mode === 'reassigned' ? 1 : 0);
+      if (turns.length) {
+        assert.doesNotMatch(turns[0].prompt, new RegExp(first.attempt.id));
+        assert.match(turns[0].prompt, /Worker 22/);
+      }
+    });
+  }
+});
+
+test('DC-81 restarts a private mid-review turn once, without replaying completed Workers', async t => {
+  for (const phase of ['debounce','queued','aborted','late sibling','manual','idle','newer turn','archived','revoked','decision','mismatched draft']) {
+    await t.test(phase, async t => {
+      const { project, coworkStore, sqliteStore, beforeQuit, turns, resume, db, ids, queue, taskStore } =
+        await interruptedProject(t, undefined, true);
+      const scope = 'ltt:' + project.id;
+      const origin = project.originSessionId;
+      const before = coworkStore.getSession(origin).messages.length;
+      const batch = beforeQuit.pendingBatches.get(scope);
+      assert.equal(batch.events.length, 2);
+      let supervisor;
+      if (phase === 'debounce' || phase === 'queued') {
+        if (phase === 'queued') {
+          beforeQuit.pendingBatches.delete(scope);
+          beforeQuit.enqueueBackOfficeSupervision(batch);
+        }
+        beforeQuit.prepareForShutdown();
+        // A late settlement on quit must not write a fresh internal turn.
+        assert.equal(beforeQuit.onStudioWorkerTerminalState(batch.events[1]), true);
+        assert.equal(beforeQuit.pendingBatches.size, 0);
+        await beforeQuit.supervisionChain.get(scope);
+        assert.equal(turns.length, 0);
+      } else {
+        supervisor = beforeQuit.resolveOrCreateSupervisionSession(batch);
+        coworkStore.updateSession(supervisor, { status:'idle' });
+        if (phase !== 'idle') coworkStore.addMessage(supervisor, {
+          type:'system', content:'Turn aborted: app shutdown.',
+          metadata:{turnAborted:true,stopReason: phase === 'manual' ? 'user requested stop' : 'app shutdown'},
+        });
+        if (phase === 'late sibling') coworkStore.addMessage(supervisor, {
+          type:'user', content:'queued settlement',
+          metadata:{isDelegationInternal:true,origin:'studio_supervision',originStudioSessionId:origin},
+        });
+        if (phase === 'newer turn') coworkStore.addMessage(supervisor, {type:'assistant',content:'Done.'});
+        if (phase === 'archived') db.run('UPDATE cowork_sessions SET archived_at=1 WHERE id=?', [supervisor]);
+        if (phase === 'revoked') db.run("UPDATE long_term_local_grants SET revoked_at='now' WHERE task_id=?", [project.id]);
+        if (phase === 'decision') queue.enqueue({ twinMetabotId:1, originStudioSessionId:origin,
+          longtermTaskId:project.id, kind:'decision', title:'Wait', summary:'Wait', options:[{label:'Yes',value:'yes'}] });
+        if (phase === 'mismatched draft') db.run(
+          "UPDATE long_term_subtasks SET submission_json=json_set(submission_json,'$.workerSessionId','other') WHERE task_id=? AND ordinal=1",
+          [project.id]);
+      }
+      await resume();
+      await resume();
+      const shouldWake = ['debounce','queued','aborted','late sibling','mismatched draft'].includes(phase);
+      assert.equal(turns.length, shouldWake ? 1 : 0);
+      assert.equal(coworkStore.getSession(origin).messages.length, before);
+      assert.equal(taskStore.getTask(project.id).subtasks.filter(s => s.status === 'accepted').length, 0);
+      if (!shouldWake) return;
+      if (supervisor) assert.equal(turns[0].id, supervisor);
+      assert.match(turns[0].prompt, /desktop quit during private verification/);
+      assert.doesNotMatch(turns[0].prompt, /Retry arguments:/);
+      for (const [index, id] of ids.entries()) {
+        const matched = index !== 0 || phase !== 'mismatched draft';
+        assert.equal(turns[0].prompt.includes('attemptId: ' + id), matched);
+        assert.equal(sqliteStore.get('studio_restart_review:' + id) === true, matched);
+      }
+    });
+  }
+});
+
+test('DC-83C: a recorded Worker draft is final for the attempt even while the task awaits review', async t => {
+  const { taskStore, a, dir, dispatch, settle, coworkStore } = await dispatchWorld(t, undefined, localReportProject);
+  const { attempt } = await dispatch(15, a, 'Calculate stock');
+  await settle();
+  const id = attempt.workerSessionId;
+  const worker = makeToolHarness({
+    store: () => taskStore,
+    resolveSessionIdentity: () => ({ isTwin:false, actor:'worker:15', metabotId:15 }),
+  }, id);
+  const file = {kind:'file',uri:path.join(dir,'stock.md')};
+  fs.writeFileSync(file.uri, '54 packs');
+  const args = {subtaskId:a, outcome:'ready_for_review', summary:'Checked counts', artifacts:[file]};
+  const bad = await worker.call('task_subtask_submit', {...args, evidence:[{kind:'other',uri:'bad-check:'}]});
+  assert.equal(bad.isError,true);
+  assert.equal(taskStore.getSubtask(a).leaseAttemptId,attempt.id);
+  const submitted = await worker.call('task_subtask_submit',args);
+  assert.equal(submitted.isError,false,submitted.text);
+  assert.equal(submitted.json.id,a);
+  assert.equal(submitted.json.status,'in_progress');
+  assert.equal(submitted.json.submission.revision,1);
+  assert.equal(submitted.json.receipt.recorded,true);
+  assert.equal(submitted.json.receipt.next,'handoff');
+  assert.match(submitted.json.receipt.guidance,/Do not resubmit/);
+  const saved = taskStore.getSubtask(a);
+  assert.equal(saved.leaseAttemptId,null);
+  assert.equal(saved.submission.twinVerification,undefined);
+  const second = await worker.call('task_subtask_submit',{...args, evidence:[{...file,note:'Updated'}]});
+  assert.equal(second.isError,true);
+  assert.match(second.text,/CONFLICT/);
+  assert.deepEqual(taskStore.getSubtask(a),saved);
+  const prompt = coworkStore.getSession(id).messages.find(m => m.type === 'user').content;
+  assert.match(prompt,/evidence\[\]\.note/);
+  assert.match(prompt,/optional/i);
+  assert.match(prompt,/do not resubmit/i);
+});
+
+test('DC-80: an invalid check URI is refused while the same Worker still owns the draft', async t => {
+  const { taskStore, a, dir, dispatch, settle, coworkStore } = await dispatchWorld(t, undefined, localReportProject);
+  const { attempt } = await dispatch(15, a, 'Calculate packs');
+  await settle();
+  const id = attempt.workerSessionId;
+  assert.match(coworkStore.getSession(id).messages.find(m => m.type === 'user').content, /kind=file and the absolute draft path/);
+  const file = { kind: 'file', uri: path.join(dir, 'supplies.md') };
+  fs.writeFileSync(file.uri, 'Two packs');
+  const before = taskStore.getSubtask(a);
+  const submit = (evidence, artifacts = [file]) => taskStore.submitSubtaskWork(a, {
+    workerMetabotId: 15, workerSessionId: id, summary: 'Two packs',
+    outcome: 'ready_for_review', artifacts, evidence,
+  }, 'worker:15');
+  for (const uri of ['local:python3-arithmetic-assert', 'machine-check@session:elsewhere', 'https://example.org']) {
+    const refused = submit([file, { kind: 'other', uri }]);
+    assert.equal(refused.code, 'VALIDATION');
+    assert.match(refused.error, /LOCAL_FILES_ONLY: Worker step #1 evidence\[1\].*note.*resubmit/);
+  }
+  assert.match(submit([file, { kind:'dir', uri:dir }]).error, /evidence\[1\].*directories/);
+  assert.match(submit([], [{...file, sha256:'invalid'}]).error, /artifacts\[0\]/);
+  assert.match(submit([{kind:'other',uri:'internal:counts'}], []).error, /submission/);
+  assert.deepEqual(taskStore.getSubtask(a), before);
+  const fixed = submit([{...file, note: '23 sheets rounded up to two twelve-sheet packs'}]);
+  assert.ok(fixed.ok, fixed.error);
+  assert.equal(fixed.value.submission.revision, 1);
+  assert.equal(fixed.value.leaseAttemptId, null);
+  assert.equal(fixed.value.submission.twinVerification, undefined);
+});
+
+for (const valid of [true, false]) test('DC-80: local handoff without self-registration, valid path=' + valid, async t => {
+  const { taskStore, orchestrationStore, a, dir, dispatch, settle, finish } = await dispatchWorld(t, undefined, localReportProject);
+  const { attempt } = await dispatch(15, a, 'Count seats');
+  await settle();
+  const file = path.join(dir, 'seats.txt');
+  fs.writeFileSync(file, 'Three');
+  const message = { state:'ready', summary:'Three', deliverables:[valid ? file : 'local:pretend'], verificationEvidence:[], blockers:[], humanAction:null };
+  finish(attempt.workerSessionId, 'Counted.\n<worker_handoff>' + JSON.stringify(message) + '</worker_handoff>');
+  await settle();
+  const step = taskStore.getSubtask(a);
+  assert.equal(step.leaseAttemptId, null);
+  const current = orchestrationStore.getAttempt(attempt.id);
+  assert.equal(current.status, valid ? 'completed' : 'failed', current.error);
+  if (valid) {
+    assert.deepEqual(step.submission.artifacts, [{kind:'file',uri:file}]);
+    assert.equal(step.submission.twinVerification, undefined);
+  } else {
+    assert.ok(!step.submission);
+    assert.match(current.error, /LOCAL_FILES_ONLY/);
+  }
+});
+
+test('DC-80: ordinary tasks and blocked Workers retain the general handoff contract', async t => {
+  for (const local of [true, false]) {
+    const { taskStore, dispatch, a, settle } = await dispatchWorld(t, undefined, local ? localReportProject : undefined);
+    const { attempt } = await dispatch(15, a, 'Check supplies');
+    await settle();
+    const res = taskStore.submitSubtaskWork(a, {
+      workerMetabotId:15, workerSessionId:attempt.workerSessionId, outcome:local ? 'blocked' : 'ready_for_review',
+      summary: 'Note only', evidence:[{kind:'other',uri:'local:annotation'}],
+    }, 'worker:15');
+    assert.ok(res.ok,res.error);
+  }
+});
+
+async function localReportWorld(t) {
+  const world = await dispatchWorld(t, undefined, localReportProject);
+  const { taskStore, sqliteStore, project, a, dispatch, finish, settle } = world;
+  const queue = new StudioDecisionQueueStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
+  const sessionId = project.originSessionId;
+  const criteria = project.subtasks[0].acceptanceCriteria;
+  const first = await dispatch(15, a, 'draft', { acceptanceCriteria: criteria });
+  const submit = async (attempt, summary) => {
+    const file = path.join(world.dir, attempt.id + '.md');
+    fs.writeFileSync(file, summary);
+    const result = taskStore.submitSubtaskWork(a, {
+      workerMetabotId: 15, workerSessionId: attempt.workerSessionId, summary,
+      outcome: 'ready_for_review', artifacts: [{ kind: 'file', uri: file }],
+    }, 'worker:15');
+    assert.ok(result.ok, result.error);
+    const handoff = { state: 'ready', summary, deliverables: [file], verificationEvidence: [], blockers: [], humanAction: null };
+    finish(attempt.workerSessionId, 'Done.\n<worker_handoff>' + JSON.stringify(handoff) + '</worker_handoff>');
+    await settle();
+    return file;
+  };
+  const reviewer = { sessionId, metabotId: 1 };
+  const request = taskStore.localReviewRequest(project.id, reviewer);
+  assert.match(request.content, /confirmed seats only/);
+  const review = () => {
+    const { sub, token, after } = taskStore.verificationTarget(a);
+    const text = fs.readFileSync(sub.submission.artifacts[0].uri, 'utf8');
+    const correct = /^North Hall: 3 seats(?:, 1 spare)?$/.test(text);
+    const evidence = [{ resultId: 'audit', tool: 'read', checkedAt: after + 1, error: false,
+      output: text + '. Register: 3 confirmed, 2 waiting.' }];
+    const checks = [
+      { criterion: 1, resultId: 'audit', expectedText: 'North Hall:', observation: 'Venue and count present', verdict: 'pass' },
+      ...sub.acceptanceCriteria.slice(1).map((item, i) => ({
+        criterion: i + 2, resultId: 'audit', expectedText: item === 'Include one spare' ? '1 spare' : '3 seats',
+        observation: item, verdict: 'pass',
+      })),
+      { criterion: sub.acceptanceCriteria.length + 1, resultId: 'audit', expectedText: '3 confirmed', observation: correct ? 'Matches' : 'Waitlist included',
+        verdict: correct ? 'pass' : 'fail' },
+    ];
+    const report = assessDelivery(sub, reviewer, evidence, checks, request.messageId);
+    taskStore.recordTwinVerification(a, token, report);
+    return report;
+  };
+  return { ...world, queue, sessionId, criteria, first, submit, review };
+}
+
+test('DC-57: a failed original-request check returns the same step to its Worker without losing the first draft', async t => {
+  const { taskStore, coworkStore, orchestrationStore, service, project, a, first, submit, sessionId, criteria, review } =
+    await localReportWorld(t);
+  await submit(first.attempt, 'North Hall: 5 seats');
+  const { sub, token } = taskStore.verificationTarget(a);
+  assert.equal(review().passed, false);
+  assert.deepEqual(taskStore.revisionTarget(sub, 1), { tool: 'twin_task_reassign', stepId: first.step.id, workerMetabotId: 15 });
+  assert.equal(taskStore.revisionTarget(sub, 22), undefined);
+  assert.equal(taskStore.acceptSubtask(a, 'twin').ok, false);
+
+  const correction = 'Count confirmed seats only';
+  const next = await service.reassignLocalWorker(sessionId, {
+    stepId: first.step.id, workerMetabotId: 15, objective: 'Correct the notice', acceptanceCriteria: [correction],
+  });
+  assert.equal(next.task.id, first.task.id);
+  assert.equal(next.step.id, first.step.id);
+  assert.notEqual(next.attempt.workerSessionId, first.attempt.workerSessionId);
+  assert.equal(taskStore.revisionTarget(sub, 1), undefined);
+  const prompt = coworkStore.getSession(next.attempt.workerSessionId).messages.find(m => m.type === 'user').content;
+  const instructions = JSON.parse(prompt.match(/<acceptance_criteria>([\s\S]*?)<\/acceptance_criteria>/)[1]);
+  for (const required of [...criteria, correction]) assert.ok(instructions.includes(required), required);
+  await submit(next.attempt, 'North Hall: 3 seats');
+  const revised = taskStore.verificationTarget(a);
+  assert.notEqual(revised.token, token);
+  assert.equal(revised.sub.submission.revision, 2);
+  assert.equal(revised.sub.submission.summary, 'North Hall: 3 seats');
+  assert.deepEqual(revised.sub.acceptanceCriteria, [...criteria, correction]);
+  assert.equal(revised.sub.submission.twinVerification, undefined);
+  const { revisions } = taskStore.deliveryHistory(a, 2);
+  assert.equal(revisions.length, 1);
+  assert.equal(revisions[0].summary, 'North Hall: 5 seats');
+  assert.equal(revisions[0].twinVerification.passed, false);
+  assert.equal(review().passed, true);
+  assert.equal(orchestrationStore.listAttempts(first.step.id).length, 2);
+  assert.deepEqual(taskStore.listBoard().cards.map(card => card.id), [project.id]);
+  assert.equal(taskStore.getTask(project.id).finalAcceptance, 'twin_local');
+});
+
+test('DC-57: a resolved owner choice can revise only the accepted input version in its original Studio scope', async t => {
+  const { queue, taskStore, orchestrationStore, service, project, a, b, first, submit, sessionId, review, workers } =
+    await localReportWorld(t);
+  const file = await submit(first.attempt, 'North Hall: 3 seats');
+  assert.equal(review().passed, true);
+  const verdict = service.acceptStep(sessionId, { stepId: first.step.id, evidence: [{ kind: 'file', uri: file }] });
+  assert.equal(verdict.task.status, 'completed');
+  assert.equal(verdict.next?.tool, 'task_subtask_accept');
+  assert.equal(verdict.next.subtaskId, a);
+  assert.match(verdict.next.guidance, /After all inputs are accepted, write and preview/);
+  assert.ok(taskStore.acceptSubtask(a, 'twin').ok);
+  const replay = service.acceptStep(sessionId, { stepId: first.step.id, evidence: [{ kind: 'file', uri: file }] });
+  assert.equal(replay.next, undefined);
+  assert.ok(taskStore.beginSubtask(b, 'twin').ok);
+  const accepted = taskStore.getSubtask(a);
+  const revise = (overrides, sid = sessionId) => service.delegateLocalWorker(sid, {
+    longtermTaskId: project.id, longtermSubtaskId: a, workerMetabotId: 15, reviseAcceptedRevision: 1,
+    objective: 'Update the supplies note', acceptanceCriteria: ['Include one spare'], ...overrides,
+  });
+  const refused = /LOCAL_REVISION_STALE_OR_OUT_OF_SCOPE/;
+  const { item } = queue.enqueue({ twinMetabotId: 1, originStudioSessionId: sessionId, longtermTaskId: project.id,
+    longtermSubtaskId: b, kind: 'decision', title: 'Choose supplies', question: 'Include a spare?' });
+  await assert.rejects(revise(), refused);
+  queue.claimNextForPresentation(1, sessionId);
+  await assert.rejects(revise(), refused);
+  queue.resolve(item.id, 'Include one spare');
+  await assert.rejects(revise({ workerMetabotId: 22 }), refused);
+  await assert.rejects(revise({ reviseAcceptedRevision: 2 }), refused);
+  await assert.rejects(revise({}, 'unrelated'), refused);
+  assert.deepEqual(taskStore.getSubtask(a), accepted);
+  assert.equal(orchestrationStore.listTasksForLongTermSubtask(project.id, a).length, 1);
+  assert.equal(workers.size, 1);
+
+  const next = await revise();
+  const reopened = taskStore.getSubtask(a);
+  assert.equal(reopened.status, 'in_progress');
+  assert.deepEqual(reopened.acceptanceCriteria, [...accepted.acceptanceCriteria,'Include one spare']);
+  assert.equal(reopened.acceptedBy, null);
+  assert.equal(reopened.acceptedAt, null);
+  assert.equal(reopened.leaseAttemptId, next.attempt.id);
+  assert.ok(reopened.submission.twinVerification.invalidatedAt);
+  assert.equal(orchestrationStore.getTask(first.task.id).status, 'completed');
+  const replacement = await submit(next.attempt, 'North Hall: 3 seats, 1 spare');
+  fs.writeFileSync(replacement, 'North Hall: 3 seats');
+  assert.equal(review().passed, false, 'the original count alone cannot satisfy the new owner ruling');
+  assert.equal(taskStore.acceptSubtask(a, 'twin').ok, false);
+  fs.writeFileSync(replacement, 'North Hall: 3 seats, 1 spare');
+  assert.equal(taskStore.getSubtask(a).submission.revision, 2);
+  assert.equal(taskStore.deliveryHistory(a, 2).revisions[0].artifacts[0].uri, file);
+  assert.deepEqual(taskStore.listBoard().cards.map(card => card.id), [project.id]);
+  assert.equal(taskStore.getTask(project.id).finalAcceptance, 'twin_local');
+  assert.equal(review().passed, true);
+  service.acceptStep(sessionId, { stepId: next.step.id, evidence: [{ kind: 'file', uri: replacement }] });
+  assert.ok(taskStore.acceptSubtask(a, 'twin').ok);
+  await assert.rejects(revise(), refused);
+  assert.ok(taskStore.acceptSubtask(b, 'owner').ok);
+  assert.equal(taskStore.getTask(project.id).stage, 'done');
+  await assert.rejects(revise({ reviseAcceptedRevision: 2 }), refused);
+  assert.equal(workers.size, 2);
+});
+
+test('DC-58: the last Twin report step cannot become a Worker revision or consume a lease', async t => {
+  const { taskStore, orchestrationStore, service, workers, project, a, b, first, submit, sessionId, review } =
+    await localReportWorld(t);
+  const file = await submit(first.attempt, 'North Hall: 3 seats');
+  assert.equal(review().passed, true);
+  service.acceptStep(sessionId, { stepId: first.step.id, evidence: [{ kind: 'file', uri: file }] });
+  assert.ok(taskStore.acceptSubtask(a, 'twin').ok);
+  assert.ok(taskStore.beginSubtask(b, 'twin').ok);
+  const initial = taskStore.getTask(project.id);
+  await assert.rejects(service.delegateLocalWorker(sessionId, {
+    longtermTaskId:project.id, longtermSubtaskId:b, workerMetabotId:15, objective:'Finalize the handover',
+  }), error => error.message.includes('LOCAL_FINAL_NOT_WORKER') && error.message.includes(a)
+    && error.message.includes('"reviseAcceptedRevision":1'));
+  assert.equal(taskStore.claimSubtaskLease(b, {assigneeMetabotId:15,attemptId:'stale'},'twin').ok,false);
+  const late = taskStore.submitSubtaskWork(b, { workerMetabotId:15, workerSessionId:first.attempt.workerSessionId,
+    summary:'A revised handover', outcome:'ready_for_review' },'worker:15');
+  assert.match(late.error,/LOCAL_FINAL_NOT_WORKER/);
+  assert.deepEqual(taskStore.getTask(project.id), initial);
+  assert.equal(orchestrationStore.listTasksForLongTermSubtask(project.id, b).length,0);
+  assert.equal(workers.size,1);
+});
+
+test('DC-57: a local report cannot acquire an unbound quick child through parentTaskId', async t => {
+  const { service, project, taskStore, workers, orchestrationStore } = await dispatchWorld(t, undefined, localReportProject);
+  await assert.rejects(service.delegateLocalWorker(project.originSessionId, {
+    parentTaskId: project.id, workerMetabotId: 15, objective: 'Revise the notice', acceptanceCriteria: ['Check seats'],
+  }), /LOCAL_REVISION_REQUIRED/);
+  assert.deepEqual(taskStore.listBoard().cards.map(card => card.id), [project.id]);
+  assert.equal(orchestrationStore.listActiveTasks().length, 0);
+  assert.equal(workers.size, 0);
+});
 
 test('parallel jobs require distinct subtasks before any Studio cancellation or ledger write', async t => {
   const { taskStore, orchestrationStore, workers, stopped, project, a, b, dispatch } = await dispatchWorld(t);

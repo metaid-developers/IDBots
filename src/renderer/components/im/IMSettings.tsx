@@ -6,7 +6,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { SignalIcon, XMarkIcon, CheckCircleIcon, XCircleIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
-import { RootState, store } from '../../store';
+import type { RootState } from '../../store';
+import { IMTextInput } from './IMTextInput';
 import { imService } from '../../services/im';
 import { coworkService } from '../../services/cowork';
 import { setDingTalkConfig, setFeishuConfig, setTelegramConfig, setDiscordConfig, setQQConfig, setIMSettings, clearError } from '../../store/slices/imSlice';
@@ -175,22 +176,30 @@ const IMSettings: React.FC = () => {
 
   // Handle DingTalk config change
   const handleDingTalkChange = (field: 'clientId' | 'clientSecret', value: string) => {
-    dispatch(setDingTalkConfig({ [field]: value }));
+    const patch = { [field]: value };
+    dispatch(setDingTalkConfig(patch));
+    void imService.updateConfig({ dingtalk: patch });
   };
 
   // Handle Feishu config change
   const handleFeishuChange = (field: 'appId' | 'appSecret', value: string) => {
-    dispatch(setFeishuConfig({ [field]: value }));
+    const patch = { [field]: value };
+    dispatch(setFeishuConfig(patch));
+    void imService.updateConfig({ feishu: patch });
   };
 
   // Handle Telegram config change
   const handleTelegramChange = (field: 'botToken' | 'proxyUrl', value: string) => {
-    dispatch(setTelegramConfig({ [field]: value }));
+    const patch = { [field]: value };
+    dispatch(setTelegramConfig(patch));
+    void imService.updateConfig({ telegram: patch });
   };
 
   // Handle Discord config change
   const handleDiscordChange = (field: 'botToken', value: string) => {
-    dispatch(setDiscordConfig({ [field]: value }));
+    const patch = { [field]: value };
+    dispatch(setDiscordConfig(patch));
+    void imService.updateConfig({ discord: patch });
   };
 
   // ==================== QQ authorization ====================
@@ -267,7 +276,7 @@ const IMSettings: React.FC = () => {
       // switch is a renderer concern — never send the identifier fields back.
       setQqAppSecret('');
       dispatch(setQQConfig({ appId }));
-      await imService.updateConfig({ qq: { enabled: true } } as Partial<IMGatewayConfig>);
+      await imService.updateConfig({ qq: { enabled: true } });
       const started = await imService.startGateway('qq');
       await imService.loadConfig();
       setQqHasCredentials(true);
@@ -326,11 +335,6 @@ const IMSettings: React.FC = () => {
     }
   };
 
-  // Save config on blur
-  const handleSaveConfig = async () => {
-    await imService.updateConfig(config);
-  };
-
   const getDefaultMetabotId = (): number | null => {
     if (metabotOptions.length === 0) return null;
     const twin = metabotOptions.find((item) => item.metabot_type === 'twin');
@@ -351,8 +355,7 @@ const IMSettings: React.FC = () => {
     const metabotId = Number.isFinite(parsed) ? parsed : null;
     const setMetabotIdAction = getPlatformConfigAction(platform);
     dispatch(setMetabotIdAction({ metabotId }));
-    const stateAfterDispatch = store.getState();
-    await imService.updateConfig(stateAfterDispatch.im.config);
+    await imService.updateConfig({ [platform]: { metabotId } });
   };
 
   const renderMetabotSelector = (platform: IMPlatform) => {
@@ -442,7 +445,7 @@ const IMSettings: React.FC = () => {
     // `appId: ''`. Spreading it back here wiped the row and the channel then
     // failed to resolve its 0600 credential — the "toggle flips it to
     // disconnected" bug. Identifier fields belong to the main process.
-    await imService.updateConfig({ [platform]: { enabled: newEnabled } } as Partial<IMGatewayConfig>);
+    await imService.updateConfig({ [platform]: { enabled: newEnabled } });
 
     if (newEnabled) {
       dispatch(clearError());
@@ -450,7 +453,7 @@ const IMSettings: React.FC = () => {
       if (!success) {
         // Rollback enabled state on failure
         dispatch(setEnabledAction({ enabled: false }));
-        await imService.updateConfig({ [platform]: { enabled: false } } as Partial<IMGatewayConfig>);
+        await imService.updateConfig({ [platform]: { enabled: false } });
       } else {
         // Read the authoritative row back (the main process may have rebuilt
         // appId / ownerUserOpenid from the credential file on the way up).
@@ -502,7 +505,7 @@ const IMSettings: React.FC = () => {
       dispatch(setQQConfig(patch));
       // Send the patch, not the whole slice: the snapshot can be older than
       // the main process's identifier mirror.
-      await imService.updateConfig({ qq: patch } as Partial<IMGatewayConfig>);
+      await imService.updateConfig({ qq: patch });
       setQqSaveMessage(i18nService.t('qqConnected'));
     } catch (error: any) {
       setQqLoginError(error?.message ?? String(error));
@@ -981,11 +984,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 Client ID (AppKey)
               </label>
-              <input
+              <IMTextInput
                 type="text"
                 value={config.dingtalk.clientId}
-                onChange={(e) => handleDingTalkChange('clientId', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleDingTalkChange('clientId', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="dingxxxxxx"
               />
@@ -996,11 +998,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 Client Secret (AppSecret)
               </label>
-              <input
+              <IMTextInput
                 type="password"
                 value={config.dingtalk.clientSecret}
-                onChange={(e) => handleDingTalkChange('clientSecret', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleDingTalkChange('clientSecret', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="••••••••••••"
               />
@@ -1029,11 +1030,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 App ID
               </label>
-              <input
+              <IMTextInput
                 type="text"
                 value={config.feishu.appId}
-                onChange={(e) => handleFeishuChange('appId', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleFeishuChange('appId', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="cli_xxxxx"
               />
@@ -1044,11 +1044,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 App Secret
               </label>
-              <input
+              <IMTextInput
                 type="password"
                 value={config.feishu.appSecret}
-                onChange={(e) => handleFeishuChange('appSecret', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleFeishuChange('appSecret', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="••••••••••••"
               />
@@ -1077,11 +1076,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 Bot Token
               </label>
-              <input
+              <IMTextInput
                 type="password"
                 value={config.telegram.botToken}
-                onChange={(e) => handleTelegramChange('botToken', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleTelegramChange('botToken', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
               />
@@ -1095,11 +1093,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 {i18nService.t('telegramProxyUrlLabel')}
               </label>
-              <input
+              <IMTextInput
                 type="text"
                 value={config.telegram.proxyUrl ?? ''}
-                onChange={(e) => handleTelegramChange('proxyUrl', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleTelegramChange('proxyUrl', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="http://127.0.0.1:7890"
               />
@@ -1210,13 +1207,12 @@ const IMSettings: React.FC = () => {
                 id="weixin-permission-mode"
                 value={config.settings.channelPermissions?.weixinPermissionMode ?? 'inherit'}
                 onChange={(value) => {
-                  dispatch(setIMSettings({
-                    channelPermissions: {
-                      ...config.settings.channelPermissions,
-                      weixinPermissionMode: value as IMChannelPermissionMode,
-                    },
-                  }));
-                  void imService.updateConfig(store.getState().im.config).then((saved) => {
+                  const channelPermissions = {
+                    ...config.settings.channelPermissions,
+                    weixinPermissionMode: value as IMChannelPermissionMode,
+                  };
+                  dispatch(setIMSettings({ channelPermissions }));
+                  void imService.updateConfig({ settings: { channelPermissions } }).then((saved) => {
                     // The open WeChat session's permission label is resolved
                     // from this setting on read; refresh it so the window never
                     // shows the stale row value.
@@ -1663,11 +1659,10 @@ const IMSettings: React.FC = () => {
               <label className="block text-xs font-medium dark:text-claude-darkTextSecondary text-claude-textSecondary">
                 Bot Token
               </label>
-              <input
+              <IMTextInput
                 type="password"
                 value={config.discord.botToken}
-                onChange={(e) => handleDiscordChange('botToken', e.target.value)}
-                onBlur={handleSaveConfig}
+                commit={next => handleDiscordChange('botToken', next)}
                 className="block w-full rounded-lg dark:bg-claude-darkSurface/80 bg-claude-surface/80 dark:border-claude-darkBorder/60 border-claude-border/60 border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 text-sm transition-colors"
                 placeholder="MTIzNDU2Nzg5MDEyMzQ1Njc4OQ..."
               />

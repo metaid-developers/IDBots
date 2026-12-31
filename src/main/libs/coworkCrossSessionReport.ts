@@ -108,6 +108,6 @@ export function buildScheduledRunReportMessage(input: {
   lines.push(input.runSessionId
     ? `运行会话：${input.runSessionId}。如需完整上下文，用 idbots_session_read_all / idbots_session_read_latest 读取。`
     : '运行未能开出会话，本次没有可读的运行记录。');
-  lines.push('本通知是宿主自动回执；如无需跟进可忽略。');
+  lines.push('本通知是宿主自动回执，未授权变更或重建定时任务。任务不存在可能是用户已取消。执行成功不代表用户已收到提醒；如无需跟进可忽略。');
   return lines.join('\n');
 }

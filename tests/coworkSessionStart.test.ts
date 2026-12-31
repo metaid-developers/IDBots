@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   buildCoworkSessionStartOptions,
   resolveDefaultMetabotId,
+  studioInvitation,
 } from '../src/renderer/services/coworkSessionStart';
 
 const bots = [
@@ -11,6 +12,24 @@ const bots = [
 ];
 
 describe('cowork session start context', () => {
+  it('DC-83: stays neutral until the Studio roster identifies the speaker, preserving existing worker chats', () => {
+    const [worker, twin] = bots;
+    const neutral = { placeholder:'coworkPlaceholder', subtitle:'coworkPlaceholder' };
+    for (const bot of [null, {id:3}, {id:3,metabot_type:'welcome'}]) {
+      assert.deepEqual(studioInvitation(bot),neutral);
+    }
+    assert.deepEqual(studioInvitation(null,twin.id),neutral);
+    assert.deepEqual(studioInvitation(worker,twin.id),neutral);
+    assert.deepEqual(studioInvitation(twin,worker.id),neutral);
+    assert.deepEqual(studioInvitation(twin,twin.id),studioInvitation(twin));
+    assert.deepEqual(studioInvitation(twin),{
+      placeholder:'botBrowserCoworkPlaceholder',subtitle:'botBrowserCoworkEmptySub',
+    });
+    assert.deepEqual(studioInvitation(worker,worker.id),{
+      placeholder:'botBrowserCoworkPlaceholderWorker',subtitle:'botBrowserCoworkEmptySubWorker',
+    });
+  });
+
   it('selects the actual Twin by default and preserves a valid explicit choice', () => {
     assert.equal(resolveDefaultMetabotId(bots, null), 1);
     assert.equal(resolveDefaultMetabotId(bots, 2), 2);

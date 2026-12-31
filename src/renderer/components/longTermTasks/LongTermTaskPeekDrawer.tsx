@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
 import {
   ArrowTopRightOnSquareIcon,
-  ChatBubbleLeftRightIcon,
   CheckIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
@@ -13,6 +12,7 @@ import {
   LONG_TERM_COLUMN_LABEL_KEYS,
   type LongTermTaskSummary,
 } from '../../types/longTermTask';
+import { discussionLinks, TaskCenterLinks, taskProgressLabel, useTaskConversation } from './TaskCenterLinks';
 import CopyIdChip from './CopyIdChip';
 import NftAvatarFrame from '../metabots/NftAvatarFrame';
 import { formatRelativeTime } from './LongTermTaskCard';
@@ -22,10 +22,9 @@ import {
   COLUMN_DOT_CLASS,
   SESSION_ROLE_CLASS,
   formatShortId,
-  jumpToCoworkSession,
-  openTaskDiscussionDraft,
   resolveParticipant,
   sessionRoleLabel,
+  taskWaitBrief,
 } from './taskCanvasUi';
 
 interface LongTermTaskPeekDrawerProps {
@@ -35,47 +34,70 @@ interface LongTermTaskPeekDrawerProps {
 }
 
 const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
-  card,
+  card: summary,
   onExpandDetail,
   onClose,
 }) => {
-  const detail = useSelector((state: RootState) => state.longTermTask.details[card.id]);
-  const [rejecting, setRejecting] = useState(false);
+  const detail = useSelector((state: RootState) => state.longTermTask.details[summary.id]);
+  // Only a matching detail can supply both the displayed proposal and its version.
+  const reviewed = detail && detail.id === summary.id && detail.updatedAt === summary.updatedAt
+    && detail.currentSubtaskId === summary.currentSubtaskId && detail.currentSubtaskStatus === summary.currentSubtaskStatus
+    && detail.stage === summary.stage ? detail : null;
+  const card = reviewed ?? summary;
+  const conversation = useTaskConversation(card);
+  const [rejection, setRejection] = useState<{ stepId: string; version: string } | null>(null);
   const [rejectText, setRejectText] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const pending = React.useRef<symbol | null>(null);
+  const focusSubtaskId = card.currentSubtaskId;
+  const linked = summary.studioDecisions?.find(d => d.stepId === focusSubtaskId);
 
-  useEffect(() => {
-    setRejecting(false);
+  React.useLayoutEffect(() => {
+    setRejection(null);
     setRejectText('');
     setActionError(null);
+    setBusy(false);
+    return () => { pending.current = null; };
+  }, [card.id, focusSubtaskId]);
+
+  useEffect(() => {
     void longTermTaskService.loadTask(card.id);
-  }, [card.id]);
+  }, [card.id, card.updatedAt, focusSubtaskId, linked?.id]);
 
-  const currentSubtask = useMemo(() => {
-    if (!detail) return null;
-    if (detail.currentSubtaskId) {
-      return detail.subtasks.find((s) => s.id === detail.currentSubtaskId) ?? null;
-    }
-    return detail.subtasks.find((s) => s.status === 'waiting_owner') ?? detail.subtasks[0] ?? null;
-  }, [detail]);
-
-  const sessionLinks = useMemo(() => detail?.sessionLinks ?? [], [detail]);
+  const currentSubtask = reviewed?.subtasks.find(s => s.id === focusSubtaskId) ?? null;
+  const decision = linked ?? reviewed?.studioDecisions?.find(d => d.stepId === focusSubtaskId);
+  const sessionLinks = discussionLinks(detail?.sessionLinks);
   const decisionSet = useMemo(() => new Set(card.decisionSessionIds ?? []), [card.decisionSessionIds]);
-  const isWaitingOwner = card.column === 'waiting_owner';
-  const focusSubtaskId = currentSubtask?.id ?? card.currentSubtaskId;
-  const focusSessionId = currentSubtask?.sessionId ?? card.primarySessionId ?? null;
-  const waitBrief = currentSubtask?.waitNote?.trim() || card.currentWaitNote?.trim() || '';
+  const isWaitingOwner = card.currentSubtaskStatus === 'waiting_owner' && card.stage !== 'done' && card.stage !== 'cancelled';
+  const waitBrief = taskWaitBrief(currentSubtask?.waitNote).text || currentSubtask?.submission?.summary?.trim()
+    || taskWaitBrief(card.currentWaitNote).text;
+  const version = !decision && isWaitingOwner && currentSubtask?.status === 'waiting_owner' && reviewed?.decisionVersion?.trim()
+    ? reviewed.decisionVersion : null;
+  const stale = !!rejection && (rejection.stepId !== focusSubtaskId || rejection.version !== version);
+  useEffect(() => {
+    if (!stale || busy) return;
+    setRejection(null);
+    setActionError(i18nService.t('longTermTask.decisionChanged'));
+  }, [stale, busy]);
   const assignee = resolveParticipant(card.participants, currentSubtask?.assigneeMetabotId ?? card.currentAssigneeMetabotId);
 
   const runVerdict = async (action: () => Promise<{ error: string | null }>) => {
+    if (pending.current || !version || stale) return;
+    const request = Symbol();
+    pending.current = request;
     setBusy(true);
     setActionError(null);
     try {
       const { error } = await action();
+      if (pending.current !== request) return;
       if (error) setActionError(error);
+      else setRejection(null);
     } finally {
-      setBusy(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -130,7 +152,7 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
               </span>
             )}
           </div>
-          {card.goal && (
+          {card.goal && card.goal !== card.title && (
             <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#475569] dark:text-[#9cb0c9]">
               {card.goal}
             </p>
@@ -184,7 +206,7 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
         </div>
 
         {/* Decision / Focus Subtask Panel */}
-        {(isWaitingOwner || card.currentSubtaskTitle) && (
+        {(isWaitingOwner || card.currentSubtaskTitle || decision) ? (
           <div
             className={`rounded-[8px] border p-3 ${
               isWaitingOwner
@@ -211,30 +233,31 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
               )}
             </div>
 
-            {card.currentSubtaskTitle && (
+            {card.currentSubtaskTitle && card.currentSubtaskTitle !== card.title && (
               <div className="mt-1 text-[13px] font-semibold text-[#181d25] dark:text-[#f1f5f9]">
                 {card.currentSubtaskTitle}
               </div>
             )}
 
-            {waitBrief ? (
-              <div className="mt-2 max-h-44 overflow-y-auto whitespace-pre-line text-[12px] leading-relaxed text-[#334155] dark:text-[#cbd5e1]">
+            {!decision && waitBrief ? (
+              <div className="mt-2 max-h-44 overflow-y-auto whitespace-pre-line [overflow-wrap:anywhere] text-[12px] leading-relaxed text-[#334155] dark:text-[#cbd5e1]">
                 {waitBrief}
               </div>
-            ) : card.currentProgressNote ? (
+            ) : !decision && card.currentProgressNote ? (
               <div className="mt-1.5 text-[12px] leading-relaxed text-sky-700 dark:text-sky-300">
-                {card.currentProgressNote}
+                {taskProgressLabel(card.currentProgressNote)}
               </div>
             ) : null}
 
             {/* Inline Quick Triage Actions */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              {isWaitingOwner && focusSubtaskId && (
+              {isWaitingOwner && focusSubtaskId && !decision && (
                 <>
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void runVerdict(() => longTermTaskService.acceptSubtask(card.id, focusSubtaskId))}
+                    key={focusSubtaskId + ':' + version}
+                    disabled={busy || !version || stale}
+                    onClick={() => version && void runVerdict(() => longTermTaskService.acceptSubtask(card.id, version, focusSubtaskId))}
                     className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-[#FFDC51] px-2.5 text-[11.5px] font-semibold text-[#24210c] transition hover:bg-[#f7d23c] disabled:opacity-50"
                   >
                     <CheckIcon className="h-3.5 w-3.5" />
@@ -242,36 +265,26 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || !version}
                     onClick={() => {
                       setRejectText('');
-                      setRejecting((v) => !v);
+                      if (version) setRejection(rejection ? null : { stepId: focusSubtaskId, version });
                     }}
                     className="inline-flex h-7 items-center rounded-[7px] border border-red-500/40 px-2.5 text-[11.5px] font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400"
                   >
                     {i18nService.t('longTermTask.action.reject')}
                   </button>
+                  {!version && <button type="button" className="text-xs underline" disabled={busy}
+                    onClick={() => onExpandDetail(card.id)}>{i18nService.t('longTermTask.refreshDecision')}</button>}
                 </>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  if (focusSessionId) {
-                    jumpToCoworkSession(focusSessionId);
-                  } else {
-                    openTaskDiscussionDraft(card, currentSubtask, false);
-                  }
-                }}
-                className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-[#d6deea] bg-white px-2.5 text-[11.5px] font-medium text-[#334155] transition hover:border-[#94a3b8] hover:text-[#181d25] dark:border-[#2a3b52] dark:bg-[#121c2b] dark:text-[#cbd5e1] dark:hover:border-[#3e5779] dark:hover:text-white"
-              >
-                <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" />
-                {i18nService.t('longTermTask.peek.jumpSession')}
-              </button>
+              <TaskCenterLinks taskId={card.id} decision={decision}/>
             </div>
 
-            {rejecting && focusSubtaskId && (
+            {isWaitingOwner && !decision && rejection && !stale && (
               <div className="mt-2.5 space-y-2 rounded-[7px] border border-red-500/35 bg-white/80 p-2.5 dark:bg-[#121c2b]/90">
                 <textarea
+                  disabled={busy}
                   value={rejectText}
                   onChange={(event) => setRejectText(event.target.value)}
                   placeholder={i18nService.t('longTermTask.rejectPlaceholder')}
@@ -284,8 +297,8 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
                     disabled={busy || !rejectText.trim()}
                     onClick={() =>
                       void runVerdict(() =>
-                        longTermTaskService.rejectSubtask(card.id, focusSubtaskId, rejectText.trim()),
-                      ).then(() => setRejecting(false))
+                        longTermTaskService.rejectSubtask(card.id, rejection.version, rejection.stepId, rejectText.trim()),
+                      )
                     }
                     className="rounded-[6px] bg-red-500 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-600 disabled:opacity-50"
                   >
@@ -293,7 +306,8 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setRejecting(false)}
+                    disabled={busy}
+                    onClick={() => setRejection(null)}
                     className="rounded-[6px] border border-[#d6deea] px-2.5 py-1 text-[11px] text-[#64748b] dark:border-[#2a3b52] dark:text-[#94a3b8]"
                   >
                     {i18nService.t('cancel')}
@@ -304,7 +318,7 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
 
             {actionError && <div className="mt-2 text-[11px] text-red-500">{actionError}</div>}
           </div>
-        )}
+        ) : <TaskCenterLinks taskId={card.id}/>}
 
         {/* Linked Sessions Hub */}
         <div>
@@ -317,10 +331,10 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
             </h3>
             <button
               type="button"
-              onClick={() => openTaskDiscussionDraft(card, currentSubtask, false)}
+              onClick={() => conversation.discuss(currentSubtask)}
               className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
             >
-              + {i18nService.t('longTermTask.sessions.newDiscussion')}
+              {conversation.label}
             </button>
           </div>
 
@@ -337,7 +351,7 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
                   <button
                     key={link.sessionId}
                     type="button"
-                    onClick={() => jumpToCoworkSession(link.sessionId)}
+                    onClick={() => conversation.open(link)}
                     className={`flex w-full items-start justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-left transition ${
                       isUrgent
                         ? 'border-amber-400/50 bg-amber-50/60 hover:border-amber-400 dark:border-amber-500/40 dark:bg-amber-500/[0.08] dark:hover:border-amber-400/70'
@@ -358,7 +372,7 @@ const LongTermTaskPeekDrawer: React.FC<LongTermTaskPeekDrawerProps> = ({
                         )}
                       </div>
                       <div className="mt-1 truncate text-[12px] font-medium text-[#181d25] dark:text-[#e2e8f0]">
-                        {link.sessionTitle || `${i18nService.t('longTermTask.sessions.untitled')} · ${formatShortId(link.sessionId)}`}
+                        {conversation.title(link) || `${i18nService.t('longTermTask.sessions.untitled')} · ${formatShortId(link.sessionId)}`}
                       </div>
                       <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[#94a3b8] dark:text-[#6f849f]">
                         {bot && <span className="truncate">{bot.name}</span>}

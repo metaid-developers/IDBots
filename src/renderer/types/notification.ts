@@ -50,4 +50,6 @@ export interface AgentNotificationListResult {
 
 export interface AgentNotificationChangedEvent {
   eventId: string;
+  /** Only present on a fresh insert, never a read or resolution. */
+  insertedType?: string;
 }

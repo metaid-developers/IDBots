@@ -1,10 +1,13 @@
+import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
+import { hasUnboundJointOffer, ownerBody, studioOwnerReply, type StudioApproval } from './services/studioApproval';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { decisionAwareSave, deferDecisionEvent } from './decisionWrite';
+import { isDeepStrictEqual } from 'node:util';
 import { v4 as uuidv4 } from 'uuid';
 import type { SqliteDatabase as Database } from './sqliteTypes';
 import type { LongTermTaskStore } from './longTermTaskStore';
+import type { DeliveryIssue } from '../shared/deliveryIssue';
 
 export type StudioDecisionKind =
   | 'decision'
@@ -93,6 +96,16 @@ export type StudioDecisionQueueListener = (event: {
   itemId: string;
 }) => void;
 
+// Preserve the existing error codes for queue callers. The centers only
+// need the reason, not the filesystem exception or any of the evidence.
+export class StudioDeliveryError extends Error {
+  readonly issue: DeliveryIssue;
+  constructor(message: string, issue: DeliveryIssue) {
+    super(message);
+    this.issue = issue;
+  }
+}
+
 /** Missing markers on legacy cards are intentional. Never infer a delivery from filenames or order. */
 function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
   'kind' | 'longtermTaskId' | 'longtermSubtaskId' | 'evidence' | 'reportHtmlPath'>) {
@@ -100,7 +113,7 @@ function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
   if (!choices.length) return;
   if (choices.length !== 1 || !asString(item.longtermTaskId) || !asString(item.longtermSubtaskId)
       || (item.kind !== 'decision' && item.kind !== 'acceptance')) {
-    throw new Error('STUDIO_DELIVERY_REQUIRES_ONE_FILE_AND_TARGET');
+    throw new StudioDeliveryError('STUDIO_DELIVERY_REQUIRES_ONE_FILE_AND_TARGET', 'evidence');
   }
   const uri = asString(choices[0].uri);
   if (choices[0].kind === 'file' && isAbsolute(uri) && !/^[\\/]{2}/.test(uri) && /\.html?$/i.test(uri)
@@ -109,20 +122,30 @@ function inspectDelivery(item: Pick<EnqueueStudioDecisionInput,
       const stat = lstatSync(uri);
       // Bound synchronous work on the main process. Larger files can still be ordinary evidence.
       if (stat.isFile() && stat.size <= 16 * 1024 * 1024) {
-        return { uri, sha256: createHash('sha256').update(readFileSync(uri)).digest('hex') };
+        const bytes = readFileSync(uri);
+        return { uri, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
-    } catch { /* A removed file must not be promoted. */ }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      throw new StudioDeliveryError('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF',
+        code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable');
+    }
   }
-  throw new Error('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF');
+  throw new StudioDeliveryError('STUDIO_DELIVERY_REQUIRES_LOCAL_HTML_DISTINCT_FROM_BRIEF', 'unreadable');
 }
 
-export function studioDeliveryPath(item: StudioDecisionQueueItem): string | undefined {
+// A reader that needs the content must use the very bytes checked here.
+export function verifiedStudioDelivery(item: Parameters<typeof inspectDelivery>[0]) {
   const file = inspectDelivery(item);
   if (!file) return;
-  if (file.sha256 !== item.evidence.find(e => e?.primaryDeliverable === true)?.deliverySha256) {
+  if (file.sha256 !== item.evidence?.find(e => e?.primaryDeliverable === true)?.deliverySha256) {
     throw new Error('STUDIO_DELIVERY_CHANGED_REVIEW_AGAIN');
   }
-  return file.uri;
+  return file;
+}
+
+export function studioDeliveryPath(item: Parameters<typeof inspectDelivery>[0]): string | undefined {
+  return verifiedStudioDelivery(item)?.uri;
 }
 
 // A rework request must still be possible after the proposed file disappears.
@@ -141,6 +164,30 @@ export function reviewStudioDelivery(
     throw new Error('STUDIO_DELIVERY_TARGET_NOT_WAITING');
   }
   return studioDeliveryPath(item);
+}
+
+// A legacy approval can remain open for correction without holding the
+// Studio presentation lock. Keep listOpen intact for transactional guards.
+export function isStudioDecisionPresentable(item: StudioDecisionQueueItem) {
+  return !(item.kind === 'acceptance' || item.evidence?.some(e => e?.primaryDeliverable))
+    || item.options?.some(o => o?.acceptSubtaskIds?.length >= 2)
+    || !hasUnboundJointOffer(item);
+}
+
+export interface StudioPresentationFocus {
+  onlyMatchingOriginSession?: boolean;
+  chapterStartedAt?: number;
+  ownerTurnAt?: number;
+}
+
+// The inbox and transactional guards still see every open item. Only the
+// unsolicited Studio presentation is scoped to the current conversation.
+export function inStudioFocus(item: StudioDecisionQueueItem, sessionId: string, focus?: StudioPresentationFocus) {
+  if (!focus || (item.kind !== 'acceptance' && item.kind !== 'decision')) return true;
+  if (item.originStudioSessionId && item.originStudioSessionId !== sessionId) return true;
+  if (item.kind === 'acceptance' && Date.parse(item.createdAt) < (focus.chapterStartedAt ?? 0)) return false;
+  return !(item.status === 'queued' && item.presentedSessionId === sessionId
+    && Date.parse(item.presentedAt ?? '') < (focus.ownerTurnAt ?? 0));
 }
 
 const VALID_KINDS = new Set<StudioDecisionKind>([
@@ -172,6 +219,29 @@ function asNullableString(value: unknown): string | null {
 export function isStudioDecisionAutoFallbackDedupeKey(dedupeKey: string | null | undefined): boolean {
   const key = asString(dedupeKey);
   return key.startsWith('lt_status:') || key.startsWith('ltt_wait_owner:');
+}
+
+// Task changes are delivered after writeDecision commits. At that point the
+// cancellation ruling itself is already resolved. Retire only obsolete gates.
+export function observeCancelledTaskReviews(
+  tasks: Pick<LongTermTaskStore, 'onTaskChanged' | 'getTask'>,
+  getQueue: () => StudioDecisionQueueStore,
+): () => void {
+  return tasks.onTaskChanged(({ taskId, reason }) => {
+    if (reason !== 'task_cancelled') return;
+    const task = tasks.getTask(taskId);
+    if (task?.stage !== 'cancelled') return;
+    const steps = new Set(task.subtasks.map(s => s.id));
+    const queue = getQueue();
+    for (const item of queue.listOpen()) {
+      if (item.kind !== 'acceptance' && item.kind !== 'decision') continue;
+      const review = item.kind === 'acceptance' || item.evidence.some(e => e?.primaryDeliverable);
+      const joint = item.options.some(o => Array.isArray(o?.acceptSubtaskIds)
+        && o.acceptSubtaskIds.some(id => steps.has(id)));
+      const local = item.longtermTaskId === taskId && (review || isStudioDecisionAutoFallbackDedupeKey(item.dedupeKey));
+      if (local || joint) queue.cancel(item.id, 'Review withdrawn after task cancellation');
+    }
+  });
 }
 
 function parseJsonArray<T>(raw: unknown): T[] {
@@ -401,6 +471,21 @@ export class StudioDecisionQueueStore {
     return cancelled;
   }
 
+  // A notification quote identifies the exact review to correct even when
+  // the revised question changes its default dedupe key. Never return the
+  // original question to another task. This is routing only, not approval.
+  quotedRepairKey(input: Omit<EnqueueStudioDecisionInput, 'twinMetabotId'>, owner: StudioApproval) {
+    if (!owner.twinId || !owner.messageId || !input.longtermTaskId || !input.longtermSubtaskId) return;
+    const held = this.listOpen(owner.twinId).filter(item => item.status === 'queued'
+      && item.longtermTaskId === input.longtermTaskId && item.longtermSubtaskId === input.longtermSubtaskId
+      && item.kind === input.kind && !isStudioDecisionPresentable(item));
+    if (!held.length) return;
+    const reply = studioOwnerReply(this.db, owner, 0);
+    if (!reply?.content.trim().startsWith('>')) return;
+    return held.find(item => reply.createdAt > Date.parse(item.createdAt)
+      && ownerBody(reply.content, item.id))?.dedupeKey;
+  }
+
   enqueue(input: EnqueueStudioDecisionInput, atIso: string = nowIso()): {
     item: StudioDecisionQueueItem;
     reused: boolean;
@@ -427,21 +512,22 @@ export class StudioDecisionQueueStore {
     const delivery = inspectDelivery({
       ...input, reportHtmlPath: asNullableString(input.reportHtmlPath) ?? existing?.reportHtmlPath,
     });
+    if (delivery && input.options?.some(o => o.acceptSubtaskIds)) throw new Error('STUDIO_DELIVERY_SINGLE_TARGET_ONLY');
+    if ((kind === 'acceptance' || delivery) && !input.options?.some(o => o.acceptSubtaskIds) && hasUnboundJointOffer(input)) {
+      throw new Error('STUDIO_UNBOUND_JOINT_OFFER');
+    }
     const optionsJson = JSON.stringify(Array.isArray(input.options) ? input.options : []);
     const evidenceJson = JSON.stringify(Array.isArray(input.evidence) ? input.evidence.map(e =>
       delivery && e?.primaryDeliverable === true ? { ...e, uri: delivery.uri, deliverySha256: delivery.sha256 } : e) : []);
     const priority = Number.isFinite(input.priority) ? Math.trunc(input.priority!) : 100;
 
     if (existing) {
-      if (existing.options.some(o => o.acceptSubtaskIds) || input.options?.some(o => o.acceptSubtaskIds)) {
-        // A retry must not silently substitute different work under the same card.
-        if (optionsJson !== JSON.stringify(existing.options) || existing.longtermTaskId !== input.longtermTaskId
-          || existing.longtermSubtaskId !== input.longtermSubtaskId || existing.question !== question) {
-          throw new Error('JOINT_ACCEPTANCE_SCOPE_CHANGED');
-        }
-        return { item: existing, reused: true };
-      }
       const prior = existing.evidence.find(e => e?.primaryDeliverable === true);
+      if (!isStudioDecisionPresentable(existing) && (existing.kind !== kind
+          || existing.longtermTaskId !== asNullableString(input.longtermTaskId)
+          || existing.longtermSubtaskId !== asNullableString(input.longtermSubtaskId)
+          || existing.orchestrationTaskId !== asNullableString(input.orchestrationTaskId)
+          || (prior && !delivery))) throw new Error('STUDIO_DELIVERY_TARGET_CHANGED');
       if (delivery || prior) {
         if (existing.longtermTaskId !== asString(input.longtermTaskId)
             || existing.longtermSubtaskId !== asString(input.longtermSubtaskId) || existing.kind !== kind
@@ -449,6 +535,36 @@ export class StudioDecisionQueueStore {
               && (prior?.uri !== delivery?.uri || prior?.deliverySha256 !== delivery?.sha256))) {
           throw new Error('STUDIO_DELIVERY_TARGET_CHANGED');
         }
+      }
+      const joint = existing.options.some(o => o.acceptSubtaskIds) || input.options?.some(o => o.acceptSubtaskIds);
+      if (existing.status === 'presenting' && (existing.kind === 'acceptance' || kind === 'acceptance'
+          || prior || delivery || joint)) {
+        // Owner replies are bound to this card ID and presentation time. A
+        // dedupe retry must not change what a reply already in flight approves.
+        // Compare the persisted shapes, preserving option order but ignoring
+        // object key order and omitted optional fields such as the brief path.
+        if (existing.kind !== kind || existing.longtermTaskId !== asNullableString(input.longtermTaskId)
+            || existing.longtermSubtaskId !== asNullableString(input.longtermSubtaskId)
+            || existing.orchestrationTaskId !== asNullableString(input.orchestrationTaskId)
+            || existing.title !== title || existing.question !== question
+            || existing.backgroundSummary !== asString(input.backgroundSummary)
+            || existing.progressSummary !== asString(input.progressSummary)
+            || existing.recommendation !== asString(input.recommendation)
+            || existing.nextStep !== asString(input.nextStep)
+            || existing.reportHtmlPath !== (asNullableString(input.reportHtmlPath) ?? existing.reportHtmlPath)
+            || !isDeepStrictEqual(existing.options, JSON.parse(optionsJson))
+            || !isDeepStrictEqual(existing.evidence, JSON.parse(evidenceJson))) {
+          throw new Error(joint ? 'JOINT_ACCEPTANCE_SCOPE_CHANGED' : 'STUDIO_PRESENTED_REVIEW_CHANGED');
+        }
+        return { item: existing, reused: true };
+      }
+      if (joint) {
+        // A retry must not silently substitute different work under the same card.
+        if (optionsJson !== JSON.stringify(existing.options) || existing.longtermTaskId !== input.longtermTaskId
+          || existing.longtermSubtaskId !== input.longtermSubtaskId || existing.question !== question) {
+          throw new Error('JOINT_ACCEPTANCE_SCOPE_CHANGED');
+        }
+        return { item: existing, reused: true };
       }
       this.db.run(
         `UPDATE studio_decision_queue
@@ -549,18 +665,22 @@ export class StudioDecisionQueueStore {
     const taskId = asString(longtermTaskId);
     if (!taskId) return 0;
     const replacement = this.getById(exceptId);
+    // Only an option bound to the reviewed revisions can cover a sibling.
+    // A waiting step with its own question remains independently actionable.
+    const covered = new Set(replacement?.options.flatMap(option =>
+      option.acceptSubtaskIds?.includes(replacement.longtermSubtaskId ?? '')
+        && option.submissionKeys?.length === option.acceptSubtaskIds.length ? option.acceptSubtaskIds : []) ?? []);
     const rows = this.queryAll(
-      `SELECT id, dedupe_key, longterm_subtask_id FROM studio_decision_queue
+      `SELECT id, dedupe_key, longterm_task_id, longterm_subtask_id FROM studio_decision_queue
         WHERE twin_metabot_id = ?
-          AND longterm_task_id = ?
           AND id != ?
           AND status = 'queued'`,
-      [twinMetabotId, taskId, asString(exceptId)],
+      [twinMetabotId, asString(exceptId)],
     );
     let cancelled = 0;
     for (const row of rows) {
       const target = asString(row.longterm_subtask_id);
-      if (target && target !== replacement?.longtermSubtaskId) continue;
+      if (!covered.has(target) && (row.longterm_task_id !== taskId || (target && target !== replacement?.longtermSubtaskId))) continue;
       if (!isStudioDecisionAutoFallbackDedupeKey(asString(row.dedupe_key))) continue;
       this.cancel(String(row.id ?? ''), reason, atIso);
       cancelled += 1;
@@ -571,48 +691,29 @@ export class StudioDecisionQueueStore {
   private queryNextQueuedCandidate(
     twinMetabotId: number,
     targetSessionId: string,
-    options?: { onlyMatchingOriginSession?: boolean },
+    options?: StudioPresentationFocus,
   ): StudioDecisionQueueItem | null {
-    const nextRows = targetSessionId
-      ? options?.onlyMatchingOriginSession
-        ? this.queryAll(
-            `SELECT * FROM studio_decision_queue
-              WHERE twin_metabot_id = ?
-                AND status = 'queued'
-                AND (origin_studio_session_id IS NULL OR origin_studio_session_id = ?)
-              ORDER BY CASE WHEN origin_studio_session_id = ? THEN 0 ELSE 1 END ASC,
-                       priority ASC,
-                       created_at ASC
-              LIMIT 1`,
-            [twinMetabotId, targetSessionId, targetSessionId],
-          )
-        : this.queryAll(
-            `SELECT * FROM studio_decision_queue
-              WHERE twin_metabot_id = ? AND status = 'queued'
-              ORDER BY CASE WHEN origin_studio_session_id = ? THEN 0 ELSE 1 END ASC,
-                       priority ASC,
-                       created_at ASC
-              LIMIT 1`,
-            [twinMetabotId, targetSessionId],
-          )
-      : this.queryAll(
-          `SELECT * FROM studio_decision_queue
-            WHERE twin_metabot_id = ? AND status = 'queued'
-            ORDER BY priority ASC, created_at ASC
-            LIMIT 1`,
-          [twinMetabotId],
-        );
-    return nextRows[0] ? this.mapRow(nextRows[0]) : null;
+    // Preserve origin affinity and priority ordering, but skip a held legacy
+    // review before choosing the head. Filtering after LIMIT 1 starves work.
+    if (!Number.isSafeInteger(twinMetabotId) || twinMetabotId <= 0) return null;
+    const candidates = this.listOpen(twinMetabotId).filter(item =>
+      item.status === 'queued' && isStudioDecisionPresentable(item) && inStudioFocus(item, targetSessionId, options));
+    if (targetSessionId) {
+      const local = candidates.find(item => item.originStudioSessionId === targetSessionId);
+      if (local) return local;
+      if (options?.onlyMatchingOriginSession) return candidates.find(item => !item.originStudioSessionId) ?? null;
+    }
+    return candidates[0] ?? null;
   }
 
   peekNextForPresentation(
     twinMetabotId: number,
     presentedSessionId: string,
-    options?: { onlyMatchingOriginSession?: boolean },
+    options?: StudioPresentationFocus,
   ): StudioDecisionQueueItem | null {
     const targetSessionId = asString(presentedSessionId);
     const activePresenting = this.getPresenting(twinMetabotId);
-    if (activePresenting) {
+    if (activePresenting && isStudioDecisionPresentable(activePresenting) && inStudioFocus(activePresenting, targetSessionId, options)) {
       const presentedInSession = asString(activePresenting.presentedSessionId);
       if (!targetSessionId || !presentedInSession || presentedInSession === targetSessionId) {
         return null;
@@ -632,17 +733,17 @@ export class StudioDecisionQueueStore {
     twinMetabotId: number,
     presentedSessionId: string,
     atIso: string = nowIso(),
-    options?: { onlyMatchingOriginSession?: boolean },
+    options?: StudioPresentationFocus,
   ): StudioDecisionQueueItem | null {
     const targetSessionId = asString(presentedSessionId);
     const activePresenting = this.getPresenting(twinMetabotId);
     if (activePresenting) {
       const presentedInSession = asString(activePresenting.presentedSessionId);
-      if (!targetSessionId || !presentedInSession || presentedInSession === targetSessionId) {
+      if (isStudioDecisionPresentable(activePresenting) && inStudioFocus(activePresenting, targetSessionId, options)
+          && (!targetSessionId || !presentedInSession || presentedInSession === targetSessionId)) {
         return null;
       }
-      // Cross-session stale lock: defer the older session's presenting item
-      // back to `'queued'` so the current active Studio session can proceed.
+      // Defer stale locks, including held reviews in the same session.
       this.deferPresenting(activePresenting.id, atIso);
     }
     const next = this.queryNextQueuedCandidate(twinMetabotId, targetSessionId, options);

@@ -2,6 +2,7 @@ import type { SqliteDatabase as Database } from './sqliteTypes';
 import { v4 as uuidv4 } from 'uuid';
 import { CronExpressionParser } from 'cron-parser';
 import { resolveCoworkExecutionMode } from './libs/coworkExecutionMode';
+import { AUTONOMOUS_SCHEDULE_LIMIT, liveSchedule } from './services/autonomousSchedule';
 
 // Types for scheduled tasks (main process side)
 export type TaskLastStatus = 'success' | 'error' | 'running' | 'max_fires_reached' | null;
@@ -26,6 +27,8 @@ export interface TaskState {
 export interface Schedule {
   type: 'at' | 'interval' | 'cron';
   datetime?: string;
+  /** Host-verified owner reminder. Absent on legacy and ordinary scheduled work. */
+  reminder?: { text: string; messageId: string };
   intervalMs?: number;
   unit?: 'minutes' | 'hours' | 'days';
   value?: number;
@@ -265,6 +268,21 @@ function normalizeMemoryAccess(value: string | null | undefined): ScheduledTaskM
  */
 function normalizeSessionMode(value: string | null | undefined): ScheduledTaskSessionMode {
   return value === 'fresh' ? 'fresh' : 'series';
+}
+
+// Compare execution semantics, never titles or fuzzy matches. Session IDs
+// used only for provenance are deliberately absent from the key.
+function ruleKey(task: ScheduledTaskInput) {
+  const s = task.schedule;
+  const cadence = s.type === 'at' ? Date.parse(s.datetime ?? '')
+    : s.type === 'cron' ? s.expression?.trim().replace(/\s+/g,' ') : s.intervalMs ?? 60000;
+  return JSON.stringify([
+    task.originContext, s.type, cadence, task.prompt.trim().replace(/\r\n/g,'\n'),
+    task.workingDirectory, task.systemPrompt, resolveCoworkExecutionMode(task.executionMode),
+    normalizeTargetSessionId(task.targetSessionId), normalizeSessionMode(task.sessionMode),
+    normalizeMemoryAccess(task.memoryAccess), task.expiresAt, task.exitCondition?.trim() || null,
+    task.maxFires, [...(task.notifyPlatforms ?? [])].sort(),
+  ]);
 }
 
 export class ScheduledTaskStore {
@@ -639,7 +657,56 @@ export class ScheduledTaskStore {
     return row ? this.rowToTask(row) : null;
   }
 
+  private outstandingRules(bot: number | null): TaskRow[] {
+    const today = new Date().toISOString().slice(0,10);
+    // Older dream tasks can also be proved by a single matching proposal.
+    // Do not infer ownership from a prompt or an identical display name.
+    const practice = this.getOne<{n:number}>(`SELECT count(*) AS n FROM
+      pragma_table_info('dream_practice_proposals') WHERE name IN ('scheduled_task_id','metabot_id')`)?.n === 2;
+    const legacy = practice ? `OR (coalesce(t.origin,'agent')='agent' AND coalesce(t.origin_context,'')=''
+      AND (SELECT count(*) FROM dream_practice_proposals p
+        WHERE p.scheduled_task_id=t.id AND p.metabot_id=t.metabot_id)=1)` : '';
+    return this.getAll<TaskRow>(`SELECT t.* FROM scheduled_tasks t
+      WHERE ((origin='agent' AND origin_context IN ('surf','dream-practice')) ${legacy}) AND metabot_id IS ?
+      AND (running_at_ms IS NOT NULL OR (enabled=1 AND next_run_at_ms IS NOT NULL))`,[bot])
+      .filter(row => liveSchedule(row,today));
+  }
+
+  hasAutonomousCapacity(botId: number): boolean {
+    return this.outstandingRules(botId).length < AUTONOMOUS_SCHEDULE_LIMIT;
+  }
+
+  private checkAutonomousCreation(input: ScheduledTaskInput, editingId?: string) {
+    if (input.origin !== 'agent') return;
+    // Only an actively executing autonomous run can prove recursion. A later
+    // chat, a manual run or a schedule injecting into the owner's conversation
+    // does not carry this restriction.
+    if (!editingId && input.originSessionId && this.getOne<{ id:string }>(`
+      SELECT t.id FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id
+      WHERE r.session_id=? AND r.status='running' AND r.trigger_type='scheduled'
+        AND t.running_at_ms IS NOT NULL AND r.rowid=(SELECT max(other.rowid)
+          FROM scheduled_task_runs other WHERE other.task_id=t.id AND other.status='running')
+        AND t.origin='agent' AND t.origin_context IN ('surf','dream-practice')
+        AND t.target_session_id IS NOT r.session_id LIMIT 1`,[input.originSessionId])) {
+      throw new Error('An autonomous run cannot spawn another schedule. Report the follow-up to Twin instead.');
+    }
+    if (input.originContext !== 'surf' && input.originContext !== 'dream-practice') return;
+    const outstanding = this.outstandingRules(input.metabotId ?? null).filter(t => t.id !== editingId);
+    const key = ruleKey(input);
+    const duplicate = outstanding.find(row => ruleKey({
+      ...this.rowToTask(row), originContext:row.origin_context || 'dream-practice',
+    }) === key);
+    if (duplicate) {
+      throw new Error('This autonomous rule is already scheduled (' + duplicate.id + '). Do not recreate it.');
+    }
+    if (outstanding.length >= AUTONOMOUS_SCHEDULE_LIMIT) {
+      throw new Error('This bot already has ' + AUTONOMOUS_SCHEDULE_LIMIT +
+        ' outstanding autonomous rules. Leave the idea in the summary without retrying.');
+    }
+  }
+
   createTask(input: ScheduledTaskInput): ScheduledTask {
+    this.checkAutonomousCreation(input);
     const id = uuidv4();
     const now = new Date().toISOString();
     const nextRunAtMs = input.enabled ? this.calculateNextRunTime(input.schedule, null) : null;
@@ -676,7 +743,7 @@ export class ScheduledTaskStore {
     return this.getTask(id)!;
   }
 
-  updateTask(id: string, input: Partial<ScheduledTaskInput>): ScheduledTask | null {
+  updateTask(id: string, input: Partial<ScheduledTaskInput>, actor: TaskOrigin = 'agent'): ScheduledTask | null {
     const existing = this.getTask(id);
     if (!existing) return null;
 
@@ -684,7 +751,7 @@ export class ScheduledTaskStore {
     const name = input.name ?? existing.name;
     const description = input.description ?? existing.description;
     const enabled = input.enabled ?? existing.enabled;
-    const schedule = input.schedule ?? existing.schedule;
+    const schedule = { ...(input.schedule ?? existing.schedule) };
     const prompt = input.prompt ?? existing.prompt;
     const workingDirectory = input.workingDirectory ?? existing.workingDirectory;
     const systemPrompt = input.systemPrompt ?? existing.systemPrompt;
@@ -696,6 +763,17 @@ export class ScheduledTaskStore {
     const targetSessionId = input.targetSessionId !== undefined
       ? normalizeTargetSessionId(input.targetSessionId)
       : existing.targetSessionId;
+    const notifyPlatforms = input.notifyPlatforms ?? existing.notifyPlatforms;
+    // Reminder provenance is stamped at creation. A title or time edit keeps
+    // it, but changing the work must not send obsolete text or inherit a
+    // different owner's request. Update payloads cannot claim this binding.
+    if (existing.schedule.type === 'at' && existing.schedule.reminder && schedule.type === 'at'
+        && prompt.trim() === existing.prompt.trim() && !shouldResetSessionBindings
+        && targetSessionId === existing.targetSessionId && !notifyPlatforms.length) {
+      schedule.reminder = existing.schedule.reminder;
+    } else {
+      delete schedule.reminder;
+    }
     // Switching the mode keeps the standing conversation pointer: a task moved
     // to 'fresh' and back resumes the same conversation instead of a new one.
     const sessionMode = input.sessionMode !== undefined
@@ -707,7 +785,6 @@ export class ScheduledTaskStore {
       ? normalizeMemoryAccess(input.memoryAccess)
       : existing.memoryAccess;
     const expiresAt = input.expiresAt !== undefined ? input.expiresAt : existing.expiresAt;
-    const notifyPlatforms = input.notifyPlatforms !== undefined ? input.notifyPlatforms : existing.notifyPlatforms;
     const exitCondition = input.exitCondition !== undefined ? input.exitCondition : existing.exitCondition;
     const maxFires = input.maxFires !== undefined ? input.maxFires : existing.maxFires;
 
@@ -723,6 +800,16 @@ export class ScheduledTaskStore {
       nextRunAtMs = enabled
         ? this.calculateNextRunTime(schedule, existing.state.lastRunAtMs)
         : null;
+    }
+
+    if (actor === 'agent' && existing.origin === 'agent' && enabled &&
+        (existing.originContext === 'surf' || existing.originContext === 'dream-practice')) {
+      const renewed: ScheduledTaskInput = { ...existing, enabled, schedule, prompt, workingDirectory,
+        systemPrompt, executionMode, metabotId, targetSessionId:shouldResetSessionBindings ? null : targetSessionId,
+        sessionMode, memoryAccess, expiresAt, notifyPlatforms, exitCondition, maxFires };
+      if (isRenewal || shouldResetSessionBindings || ruleKey(existing) !== ruleKey(renewed)) {
+        this.checkAutonomousCreation(renewed,id);
+      }
     }
 
     this.db.run(`
@@ -767,8 +854,8 @@ export class ScheduledTaskStore {
     return true;
   }
 
-  toggleTask(id: string, enabled: boolean): { task: ScheduledTask | null; warning: string | null } {
-    const task = this.updateTask(id, { enabled });
+  toggleTask(id: string, enabled: boolean, actor: TaskOrigin = 'agent'): { task: ScheduledTask | null; warning: string | null } {
+    const task = this.updateTask(id, { enabled }, actor);
     if (!task || !enabled) return { task, warning: null };
 
     const warning = this.validateTaskActivation(task);
@@ -875,12 +962,26 @@ export class ScheduledTaskStore {
     success: boolean,
     durationMs: number,
     error: string | null,
-    schedule: Schedule
+    schedule: Schedule,
+    earlyManual = false
   ): void {
     const now = Date.now();
+    if (earlyManual && schedule.type === 'at') {
+      // An extra run may finish after the deadline or after a user edit.
+      // Only release the claim and record its outcome. Leave the current
+      // deadline, enabled flag, failure streak and fire budget untouched.
+      this.db.run(`
+        UPDATE scheduled_tasks
+        SET running_at_ms = NULL, last_run_at_ms = ?, last_status = ?,
+            last_error = ?, last_duration_ms = ?, updated_at = ?
+        WHERE id = ?
+      `, [now, success ? 'success' : 'error', error, durationMs, new Date(now).toISOString(), id]);
+      this.saveDb();
+      return;
+    }
     const task = this.getTask(id);
     const consecutiveErrors = success ? 0 : (task?.state.consecutiveErrors ?? 0) + 1;
-    // Every real execution (success or error, scheduled or manual) spends one
+    // Every regular execution (success or error, scheduled or manual) spends one
     // unit of the fire budget — an erroring loop is just as noisy as a
     // successful one. Skips never reach this method.
     const fireCount = (task?.fireCount ?? 0) + 1;
@@ -933,6 +1034,16 @@ export class ScheduledTaskStore {
     `, [id, taskId, now, trigger]);
     this.saveDb();
     return this.getRun(id)!;
+  }
+
+  /** The execution, rather than the task's standing seat, owns the live log. */
+  bindRunSession(runId: string, taskId: string, sessionId: string): void {
+    if (!sessionId.trim()) return;
+    this.db.run(`
+      UPDATE scheduled_task_runs SET session_id = ?
+      WHERE id = ? AND task_id = ? AND status = 'running' AND session_id IS NULL
+    `, [sessionId, runId, taskId]);
+    this.saveDb();
   }
 
   /**
@@ -993,13 +1104,13 @@ export class ScheduledTaskStore {
   /**
    * Session of the task's most recent run that had one — the adoption
    * candidate for a 'series' task that has no standing conversation yet
-   * (every legacy task on its first fire after upgrade). The in-flight run
-   * has no session yet, so it never matches.
+   * (every legacy task on its first fire after upgrade). A live binding
+   * is not a previous result or an adoption candidate.
    */
   getLatestRunSessionId(taskId: string): string | null {
     const row = this.getOne<{ session_id: string | null }>(
       `SELECT session_id FROM scheduled_task_runs
-       WHERE task_id = ? AND session_id IS NOT NULL AND TRIM(session_id) != ''
+       WHERE task_id = ? AND status != 'running' AND session_id IS NOT NULL AND TRIM(session_id) != ''
        ORDER BY started_at DESC, rowid DESC
        LIMIT 1`,
       [taskId]
@@ -1015,9 +1126,11 @@ export class ScheduledTaskStore {
     error: string | null
   ): ScheduledTaskRun | null {
     const now = new Date().toISOString();
+    // If a dedicated turn threw before it returned a result, keep its log
+    // attached without presenting it to the origin as a completed reply.
     this.db.run(`
       UPDATE scheduled_task_runs
-      SET status = ?, session_id = ?, finished_at = ?, duration_ms = ?, error = ?
+      SET status = ?, session_id = COALESCE(session_id, ?), finished_at = ?, duration_ms = ?, error = ?
       WHERE id = ?
     `, [status, sessionId, now, durationMs, error, runId]);
     this.saveDb();

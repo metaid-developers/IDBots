@@ -49,10 +49,12 @@ test('the 定时任务 rail entry carries no dot by default, an amber running do
   assert.equal(running.indicatorLabel, undefined, 'the running dot stays unlabelled (historic behaviour)');
 });
 
-test('the decision dot rides the Studio tasks entry with its own count label; the BotWorks scheduled-tasks entry never carries it', () => {
-  // Studio migration: the parked-decision dot moved to the Internet rail's
-  // Studio `tasks` entry; the BotWorks 定时任务 entry only ever carries the
-  // plain running dot (see the previous test).
+test('the legacy Studio board is hidden with the unified hub, even for pending decisions', () => {
+  const items = getRailInternetNavModel({ t, needsDecisionCount: 2, unifiedTasks: true });
+  assert.deepEqual(items.filter(item => !item.hidden).map(item => item.id), ['browser', 'metaapps', 'myBots']);
+});
+
+test('the legacy Studio task board has an owner indicator when Notifications is unavailable', () => {
   const studioTasks = (needsDecisionCount) =>
     getRailInternetNavModel({ t, needsDecisionCount }).find((item) => item.id === 'tasks');
 
@@ -82,6 +84,7 @@ test('Bot Internet rail lists browser, the Studio tasks entry, hidden Bot Hub, M
 
   assert.deepEqual(items.map((item) => item.id), ['browser', 'tasks', 'gigSquare', 'metaapps', 'myBots']);
   assert.equal(items[0].icon, 'globe');
+  assert.equal(items[0].label, 'railStudioWorkspace');
   // Studio tasks = the long-term task board: the roadmap (clock token → Map),
   // NOT the scheduled-tasks bell that lives on the BotWorks rail.
   assert.equal(items[1].icon, 'clock');
@@ -161,13 +164,14 @@ test('Studio prompt submission switches the right pane to Bot Browser and preser
 
   assert.match(
     appSrc,
-    /const handleRevealStudioBrowser = useCallback\(\(\): boolean => \{\s*const wasBrowserVisible = botBrowserShell\.internetPane === 'browser';\s*botBrowserShell\.selectInternetPane\('browser'\);\s*return wasBrowserVisible;/,
+    /const handleRevealStudioBrowser = useCallback\(\(\): boolean => \{\s*const wasBrowserVisible = isStudioBrowserVisible\(studioStageHost\.getSnapshot\(\), botBrowserShell\.isBrowserPaneVisible\);\s*botBrowserShell\.selectInternetPane\('browser'\);\s*return wasBrowserVisible;/,
   );
+  assert.match(appSrc, /visible=\{isStudioBrowserVisible\(studioState, botBrowserShell\.isBrowserPaneVisible\)\}/);
   assert.match(appSrc, /onRevealBrowser=\{handleRevealStudioBrowser\}/);
   assert.match(sidebarSrc, /onRevealBrowser=\{onRevealBrowser\}/);
 
   const submitStart = panelSrc.indexOf('const handleSubmit = async');
-  const submitEnd = panelSrc.indexOf('const handleSelectHistory = async');
+  const submitEnd = panelSrc.indexOf('const handleOpenUri =', submitStart);
   assert.ok(submitStart !== -1 && submitEnd > submitStart, 'BotBrowserCoworkPanel handleSubmit block exists');
   const submitBlock = panelSrc.slice(submitStart, submitEnd);
   assert.match(submitBlock, /const wasBrowserVisible = onRevealBrowser\?\.\(\) === true/);

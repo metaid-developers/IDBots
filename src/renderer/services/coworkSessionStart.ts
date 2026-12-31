@@ -21,6 +21,15 @@ export function resolveTwinOnlyMetabotId<T extends CoworkBotSelection>(
   return twin?.id ?? bots[0]?.id ?? null;
 }
 
+// Copy only. A missing roster entry is not a Worker assignment and never
+// grants the selected draft identity authority over another live session.
+export function studioInvitation(bot: CoworkBotSelection | null, sessionBotId?: number | null) {
+  const role = sessionBotId == null || bot?.id === sessionBotId ? bot?.metabot_type : undefined;
+  if (role === 'twin') return { placeholder: 'botBrowserCoworkPlaceholder', subtitle: 'botBrowserCoworkEmptySub' } as const;
+  if (role === 'worker') return { placeholder: 'botBrowserCoworkPlaceholderWorker', subtitle: 'botBrowserCoworkEmptySubWorker' } as const;
+  return { placeholder: 'coworkPlaceholder', subtitle: 'coworkPlaceholder' } as const;
+}
+
 export function buildCoworkSessionStartOptions(input: {
   metabotId: number;
   title: string;

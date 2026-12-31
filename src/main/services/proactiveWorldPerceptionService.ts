@@ -10,6 +10,7 @@ import {
   parseFollowUpDeclaration,
 } from '../cerebellum/sessionFollowUpGate';
 import type { ResolvedCerebellumConfig } from '../libs/cerebellumConfig';
+import { classifyOneShotLlmTerminalError } from '../libs/llmTerminalError';
 import type { CerebellumFetchLike } from '../cerebellum/memoryRank';
 import type { CoworkSession } from '../coworkStore';
 import type { OrchestrationAttempt, OrchestrationTask } from '../orchestrationStore';
@@ -20,7 +21,10 @@ import type {
 } from '../proactiveFollowUpStore';
 
 export interface WorldPerceptionScheduledRunEvent {
+  desktopCenter?: boolean;
   task: {
+    origin?: string | null;
+    originContext?: string | null;
     id: string;
     name: string;
     enabled: boolean;
@@ -43,6 +47,7 @@ export interface WorldPerceptionScheduledRunEvent {
 }
 
 export interface WorldPerceptionSurfRunEvent {
+  desktopCenter?: boolean;
   runId: string;
   metabotId: number;
   metabotName?: string | null;
@@ -77,6 +82,7 @@ export interface WorldPerceptionStudyTerminalEvent {
 }
 
 export interface WorldPerceptionDreamTerminalEvent {
+  desktopCenter?: boolean;
   metabotId: number;
   metabotName?: string | null;
   date: string;
@@ -203,6 +209,16 @@ function clipText(value: unknown, maxChars: number): string {
   return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
+// Keep the original offsets and line breaks so a match after a negation
+// can be quoted from the unmodified report. Only detection uses this mask.
+function maskNegatedOwnerRequests(text: string): string {
+  const mask = (phrase: string) => phrase.replace(/[^\r\n]/g, ' ');
+  return text
+    .replace(/(?:无|不|非)(?:再)?需(?:要)?\s*(?:你|您|主人|主理人|老板|人类|owner|人工)?(?:来)?(?:确认|决策|处置|处理|拍板|定夺|介入|干预|批准|授权)/giu, mask)
+    .replace(/\bno (?:further )?(?:owner |human |manual )?action required\b/gi, mask)
+    .replace(/\b(?:not|never|no longer|don't|doesn't) need (?:your|human|manual|owner(?:'s)?) (?:approval|decision|attention|intervention|confirmation|sign-off|permission)\b/gi, mask);
+}
+
 /**
  * Extracts explicit owner-action asks from Worker settlement payloads
  * (`humanAction`, `[ORCH-NOTIFY] ... 请求 owner 决策`, or force follow-up signals).
@@ -212,26 +228,29 @@ export function extractWorkerOwnerActionSignal(text: string): {
   extractedQuestion: string | null;
 } {
   const raw = String(text ?? '').trim();
-  if (!raw) return { needsOwnerRuling: false, extractedQuestion: null };
+  const signal = maskNegatedOwnerRequests(raw);
+  if (!signal.trim()) return { needsOwnerRuling: false, extractedQuestion: null };
 
   const humanActionMatch =
     raw.match(/humanAction\s*[:：]\s*([^\n]+)/i)
     ?? raw.match(/(?:请求\s*owner\s*决策|requested\s+owner\s+input)[^:：]*[:：]\s*([^\n]+)/i)
-    ?? raw.match(
+    ?? signal.match(
       /((?:请(?:主人|主理人|号主|人类|老板|owner|你)?(?:拍板|确认|批准|授权|定夺)|需要(?:你|主人|主理人|老板|人类|owner)?拍板|待(?:主人|主理人|老板|人类|owner)?(?:拍板|确认|批准)|需人工(?:确认|决策|处置|拍板))[^\n]*)/iu,
     );
 
   if (humanActionMatch?.[1]) {
+    // The captured question always ends at the end of the matched line.
+    const end = humanActionMatch.index! + humanActionMatch[0].length;
     return {
       needsOwnerRuling: true,
-      extractedQuestion: collapseWhitespace(humanActionMatch[1]),
+      extractedQuestion: collapseWhitespace(raw.slice(end - humanActionMatch[1].length, end)),
     };
   }
 
   if (
-    hasForceFollowUpSignal(raw)
-    || hasOwnerEscalationSignal(raw)
-    || /\(owner action required\)|（需要 owner 处理）/i.test(raw)
+    hasForceFollowUpSignal(signal)
+    || hasOwnerEscalationSignal(signal)
+    || /\(owner action required\)|（需要 owner 处理）/i.test(signal)
   ) {
     return {
       needsOwnerRuling: true,
@@ -244,6 +263,17 @@ export function extractWorkerOwnerActionSignal(text: string): {
 
 const SCHEDULED_FAILURE_COOLDOWN_MS = 6 * 60 * 60_000;
 const SURF_FAILURE_COOLDOWN_MS = 6 * 60 * 60_000;
+
+// A plain-language approval question can survive even when the scheduled
+// worker forgot its declaration. Do not promote arbitrary questions, quoted
+// conversations from a surf, or the "需人工确认" substring in "无需人工确认".
+function scheduledOwnerSignal(text: string) {
+  const question = text.match(
+    /(?:^|[。！!？?\n.])\s*((?:(?:请问[，, ]*)?[您你](?:是否|能否|可否)(?:同意|批准|允许|授权|确认)|(?:do|would|will|could|can)\s+you\s+(?:please\s+)?(?:approve|authorize|authorise|consent to|agree to)\b)[^。！!？?\n]{0,200}[？?])/iu,
+  )?.[1];
+  if (question) return { needsOwnerRuling: true, extractedQuestion: question };
+  return extractWorkerOwnerActionSignal(text);
+}
 
 export function extractScheduledOwnerFollowUpNote(text: string): {
   cleanedBody: string;
@@ -739,10 +769,21 @@ export class ProactiveWorldPerceptionService {
           : '';
     const declaration = parseFollowUpDeclaration(rawText);
     const { cleanedBody, ownerReason } = extractScheduledOwnerFollowUpNote(rawText);
-    const forceSignal = hasForceFollowUpSignal(cleanedBody || rawText);
+    // Unattended follow-ups have a durable process and a daily digest on
+    // desktop. Their own terminal status is not a request for authorization.
+    // Leave manual fires, missing provenance and existing requests alone.
+    const centerOwned = event.desktopCenter
+      && run.trigger === 'scheduled' && run.taskId === task.id
+      && task.origin === 'agent' && (task.originContext === 'surf' || task.originContext === 'dream-practice');
+    const digestOnlyCandidate = centerOwned && !autoDisabled;
+    const ownerSignal = centerOwned
+      ? scheduledOwnerSignal([cleanedBody,run.error].filter(Boolean).join('\n')) : null;
+    const centerRunId = centerOwned ? run.id : undefined;
+    const needsOwner = declaration === 'owner' || (ownerSignal?.needsOwnerRuling ?? hasForceFollowUpSignal(maskNegatedOwnerRequests(cleanedBody || rawText)));
+    if (digestOnlyCandidate && !needsOwner) return null;
 
     if (runFailed) {
-      if (!isOneShot && !autoDisabled) {
+      if (!isOneShot && !autoDisabled && !centerOwned) {
         const lastAt = this.scheduledFailureReportAt.get(task.id);
         if (lastAt !== undefined && nowMs - lastAt < SCHEDULED_FAILURE_COOLDOWN_MS) {
           return null;
@@ -750,7 +791,7 @@ export class ProactiveWorldPerceptionService {
         this.scheduledFailureReportAt.set(task.id, nowMs);
       }
 
-      const tier: FollowUpTier = isOneShot || autoDisabled ? 'light_decision' : 'inform';
+      const tier: FollowUpTier = centerOwned || isOneShot || autoDisabled ? 'light_decision' : 'inform';
       const errDetail = clipText(run.error || cleanedBody || `status=${status}`, 260);
       const enqueued = this.deps.followUpStore().enqueue(
         {
@@ -759,6 +800,9 @@ export class ProactiveWorldPerceptionService {
           tier,
           informOutcome: tier === 'inform' ? 'observed' : null,
           sourceDomain: 'scheduled_task',
+          // The center reads open decisions immediately. Non-immediate items
+          // stay addressable by ID without also waking the Studio chat.
+          reportingGranularity: centerOwned ? 'daily_digest' : 'immediate',
           priority: tier === 'light_decision' ? 32 : 95,
           localMetabotId: botId,
           localMetabotName: botName,
@@ -769,12 +813,12 @@ export class ProactiveWorldPerceptionService {
           summary: autoDisabled
             ? `${botName} 负责的定时任务「${task.name}」已连续失败 ${consecutiveErrors} 次并自动暂停。最近报错：${errDetail}`
             : `${botName} 执行定时任务「${task.name}」异常结束（${status}）：${errDetail}`,
-          question:
-            tier === 'light_decision'
+          question: (digestOnlyCandidate && (ownerReason || ownerSignal?.extractedQuestion)) ||
+            (tier === 'light_decision'
               ? autoDisabled
                 ? '需要排查修复后重新启用该定时任务，还是保持停用？'
                 : '需要重新执行一次或调整任务配置吗？'
-              : '',
+              : ''),
           recommendation:
             tier === 'light_decision'
               ? '建议先查看报错原因并决定是否重跑或调整。'
@@ -784,14 +828,14 @@ export class ProactiveWorldPerceptionService {
             : [],
           sourceMarker: `sched_fail:${run.id}`,
         },
-        { nowMs, bypassSettlePoint: true },
+        { nowMs, bypassSettlePoint: true, centerRunId },
       );
-      if (enqueued.item) this.deps.onFollowUpEnqueued?.(enqueued.item);
+      if (enqueued.item && !(centerOwned && enqueued.reused)) this.deps.onFollowUpEnqueued?.(enqueued.item);
       return enqueued.item;
     }
 
-    if (declaration === 'owner' || forceSignal) {
-      const workerSignal = extractWorkerOwnerActionSignal(cleanedBody || rawText);
+    if (needsOwner) {
+      const workerSignal = ownerSignal ?? extractWorkerOwnerActionSignal(cleanedBody || rawText);
       const question =
         ownerReason
         || workerSignal.extractedQuestion
@@ -802,6 +846,7 @@ export class ProactiveWorldPerceptionService {
           twinMetabotId: twinId,
           tier: 'light_decision',
           sourceDomain: 'scheduled_task',
+          reportingGranularity: centerOwned ? 'daily_digest' : 'immediate',
           priority: 35,
           localMetabotId: botId,
           localMetabotName: botName,
@@ -809,15 +854,16 @@ export class ProactiveWorldPerceptionService {
           title: `定时任务「${clipText(task.name, 48)}」请求确认`,
           summary: clipText(cleanedBody || rawText || question, 380),
           question: clipText(question, 240),
-          recommendation: '请根据巡检结果一句话拍板下一步动作。',
+          recommendation: digestOnlyCandidate ? '' : '请根据巡检结果一句话拍板下一步动作。',
+          nextStep: digestOnlyCandidate ? '可在 Studio 请 Twin 核实依据，或告诉它你的决定。' : undefined,
           evidence: runSessionId
             ? [{ kind: 'other', uri: `IDBots://${runSessionId}`, note: `Scheduled run ${run.id}` }]
             : [],
           sourceMarker: `sched_owner:${run.id}`,
         },
-        { nowMs, bypassSettlePoint: true },
+        { nowMs, bypassSettlePoint: true, centerRunId },
       );
-      if (enqueued.item) this.deps.onFollowUpEnqueued?.(enqueued.item);
+      if (enqueued.item && !(centerOwned && enqueued.reused)) this.deps.onFollowUpEnqueued?.(enqueued.item);
       return enqueued.item;
     }
 
@@ -857,9 +903,9 @@ export class ProactiveWorldPerceptionService {
   }
 
   /**
-   * Observes MetaWeb Surf runs: stays silent on empty pre-dream skips and
-   * passive read-only pre-dream surfs, while surfacing on-chain engagements
-   * (posts, answers, comments, scheduled tasks) and surf failures.
+   * Desktop has a durable process and daily digest for every Surf trigger.
+   * Only actionable configuration failures should interrupt the owner there.
+   * Server clients retain their existing engagement and failure briefings.
    */
   observeSurfRun(event: WorldPerceptionSurfRunEvent): ProactiveFollowUpItem | null {
     const twinId = this.deps.resolveTwinMetabotId();
@@ -868,6 +914,9 @@ export class ProactiveWorldPerceptionService {
 
     const stats = event.stats ?? {};
     if (stats.sessionSkipped === 1) return null;
+    // A successful Surf report may quote third-party posts. It cannot open an
+    // owner request. Derived tasks have their own scoped decision signals.
+    if (event.desktopCenter && event.status === 'done') return null;
 
     const botName =
       collapseWhitespace(event.metabotName)
@@ -877,7 +926,11 @@ export class ProactiveWorldPerceptionService {
 
     if (event.status === 'failed') {
       const errText = clipText(event.error || 'Surf run failed', 260);
-      const isConfigFailure = /model|provider|api[\s_-]?key|未配置|unavailable|401|403/i.test(errText);
+      const failure = event.desktopCenter && classifyOneShotLlmTerminalError(errText);
+      const isConfigFailure = event.desktopCenter
+        ? failure === 'auth' || failure === 'config' || /model binding stale|未配置|not configured/i.test(errText)
+        : /model|provider|api[\s_-]?key|未配置|unavailable|401|403/i.test(errText);
+      if (event.desktopCenter && !isConfigFailure) return null;
       if (event.trigger === 'pre-dream' && !isConfigFailure) {
         const lastAt = this.surfFailureReportAt.get(event.metabotId);
         if (lastAt !== undefined && nowMs - lastAt < SURF_FAILURE_COOLDOWN_MS) return null;
@@ -891,11 +944,14 @@ export class ProactiveWorldPerceptionService {
           tier,
           informOutcome: tier === 'inform' ? 'observed' : null,
           sourceDomain: 'autonomous_ops',
+          reportingGranularity: event.desktopCenter ? 'daily_digest' : 'immediate',
           priority: tier === 'light_decision' ? 38 : 100,
           localMetabotId: event.metabotId,
           localMetabotName: botName,
           title: `${botName} 自主冲浪运行失败`,
-          summary: `${botName} 的 MetaWeb 冲浪（${event.trigger}）未能完成：${errText}`,
+          summary: event.desktopCenter
+            ? `${botName} 的冲浪遇到模型配置或访问权限问题，需要核对设置后再继续。`
+            : `${botName} 的 MetaWeb 冲浪（${event.trigger}）未能完成：${errText}`,
           question: tier === 'light_decision' ? '需要检查该 Bot 的模型或网络配置吗？' : '',
           sourceMarker: `surf_fail:${event.runId}`,
         },
@@ -1027,6 +1083,7 @@ export class ProactiveWorldPerceptionService {
     const enqueued = this.deps.followUpStore().enqueue(
       {
         canonicalKey: `dream_fail:${event.metabotId}`,
+        reportingGranularity: event.desktopCenter ? 'daily_digest' : 'immediate',
         twinMetabotId: twinId,
         tier: 'light_decision',
         sourceDomain: 'autonomous_ops',

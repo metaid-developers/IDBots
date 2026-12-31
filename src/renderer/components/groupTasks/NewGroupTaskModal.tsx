@@ -1,3 +1,4 @@
+import TaskSourceDialog from '../TaskSourceDialog';
 import React, { useEffect, useState } from 'react';
 import { i18nService } from '../../services/i18n';
 import { groupTaskService } from '../../services/groupTaskService';
@@ -75,16 +76,17 @@ const NewGroupTaskModal: React.FC<NewGroupTaskModalProps> = ({ onClose, onCreate
   };
 
   return (
-    <div
+    <TaskSourceDialog
+      label={i18nService.t('groupTasksCreateTitle')}
       className="fixed inset-0 z-[9999] flex items-center justify-center"
-      onClick={onClose}
+      onDismiss={submitting ? undefined : onClose}
     >
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 dark:bg-black/60" />
 
       {/* Modal */}
       <div
-        className="relative w-[480px] max-h-[85vh] overflow-y-auto rounded-xl shadow-2xl dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border p-5"
+        className="relative w-[480px] max-h-[min(85vh,100%)] overflow-y-auto rounded-xl shadow-2xl dark:bg-claude-darkSurface bg-white border dark:border-claude-darkBorder border-claude-border p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="text-base font-semibold dark:text-claude-darkText text-claude-text mb-4">
@@ -256,7 +258,7 @@ const NewGroupTaskModal: React.FC<NewGroupTaskModalProps> = ({ onClose, onCreate
           </div>
         )}
       </div>
-    </div>
+    </TaskSourceDialog>
   );
 };
 

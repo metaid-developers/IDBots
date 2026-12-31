@@ -133,7 +133,7 @@ export function getSurfaceMenuModel({ t }) {
  * (`INTERNET_PANE_FALLBACK_RENDERER` in components/layout/workspaceDestinations.js),
  * which is also where a stale `cowork` pane id degrades to.
  */
-export function getRailInternetNavModel({ t, needsDecisionCount = 0 }) {
+export function getRailInternetNavModel({ t, needsDecisionCount = 0, unifiedTasks = false }) {
   const decisionCount = Number.isFinite(needsDecisionCount) && needsDecisionCount > 0
     ? Math.floor(needsDecisionCount)
     : 0;
@@ -141,11 +141,14 @@ export function getRailInternetNavModel({ t, needsDecisionCount = 0 }) {
   return [
     {
       id: 'browser',
-      label: t('botBrowser'),
+      label: t('railStudioWorkspace'),
       icon: 'globe',
     },
     {
+      // Older preload bridges still need a way to open the Studio board.
+      // The unified Tasks entry and Notifications live in the shared footer.
       id: 'tasks',
+      hidden: unifiedTasks,
       label: t('railLongTermTasks'),
       icon: 'clock',
       hasIndicator: hasDecision,
@@ -177,20 +180,19 @@ export function getRailInternetNavModel({ t, needsDecisionCount = 0 }) {
 }
 
 /**
- * BotWorks (Bot Home) rail entries: creation action + scheduled cron tasks +
- * group tasks + execution records. Managed Task Tree (`longTerm`) migrated to
- * Studio (`tasks`), leaving BotWorks focused on Worker execution inspection
- * and scheduled cron automation.
+ * BotWorks starts conversations. Scheduled and group editors live in Tasks.
+ * Keep their direct destinations for older preload bridges only.
  */
-export function getRailHomeNavModel({ t, hasRunningScheduledTask }) {
+export function getRailHomeNavModel({ t, hasRunningScheduledTask, unifiedTasks = false }) {
   return [
     {
       id: 'newTask',
-      label: t('newChat'),
+      label: t(unifiedTasks ? 'createNewChat' : 'newChat'),
       icon: 'compose',
     },
     {
       id: 'longTerm',
+      hidden: unifiedTasks,
       label: t('scheduledTasks'),
       icon: 'bell',
       hasIndicator: Boolean(hasRunningScheduledTask),
@@ -200,7 +202,7 @@ export function getRailHomeNavModel({ t, hasRunningScheduledTask }) {
       id: 'groupTasks',
       label: t('groupTasks'),
       icon: 'userGroup',
-      hidden: !GROUP_TASKS_NAV_ENABLED,
+      hidden: unifiedTasks || !GROUP_TASKS_NAV_ENABLED,
     },
     {
       id: 'records',

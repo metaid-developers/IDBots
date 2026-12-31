@@ -1,11 +1,18 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
 import { useSelector } from 'react-redux';
+import WorkBotLiveStage, { WorkBotBrowserActivity } from '../../features/botBrowser/WorkBotLiveStage';
+import { BotWorksPane, type PaneHandle } from '../../features/botBrowser/BotWorksPane';
+import { ownsWorkbenchLinks, workbenchOwner } from '../../features/botBrowser/botWorksPaneModel';
+import { WorkbenchLinkContext } from '../../features/botBrowser/WorkbenchLinkContext';
+import { buildLocalPreviewUri } from '../../features/botBrowser/localPreviewUri';
 import { MessageExtensionContext } from './MessageExtensionContext';
 import { InlineMetaAppActorContext } from './InlineMetaAppActorContext';
 import type { InlineMetaAppActor } from './inlineMetaAppBridge';
 import { buildLocalMetabotActorId } from '../../features/botBrowser/botBrowserIntent';
 import { RootState } from '../../store';
+import { useA2ADraft } from './useA2ADraft';
 import { i18nService } from '../../services/i18n';
+import { subscribeMetabotsChanged } from '../../services/metabotEvents';
 import { isMobileRuntime } from '../../services/isMobileRuntime';
 import type { ModelEffortValue } from '../ModelEffortPicker';
 import { convertLegacyEffortLevel, LLM_EFFORT_DEFAULT_SENTINEL } from '../../services/modelCatalog';
@@ -1925,17 +1932,13 @@ const A2AGuidanceControls = React.memo(({
   onEndConversation: () => void;
 }) => {
   const sessionIdRef = useRef(sessionId);
-  const [a2aGuidanceOpen, setA2AGuidanceOpen] = useState(false);
-  const [guidanceText, setGuidanceText] = useState('');
-  const [isSubmittingA2AGuidance, setIsSubmittingA2AGuidance] = useState(false);
+  const [guidanceText, setGuidanceText, isSubmittingA2AGuidance, updateDraft] = useA2ADraft(sessionId, 'guidance');
+  const [a2aGuidanceOpen, setA2AGuidanceOpen] = useState(Boolean(guidanceText));
   const [a2aGuidanceStatus, setA2AGuidanceStatus] = useState<string | null>(null);
   const [a2aGuidanceError, setA2AGuidanceError] = useState<string | null>(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-    setA2AGuidanceOpen(false);
-    setGuidanceText('');
-    setIsSubmittingA2AGuidance(false);
     setA2AGuidanceStatus(null);
     setA2AGuidanceError(null);
   }, [sessionId]);
@@ -1951,29 +1954,27 @@ const A2AGuidanceControls = React.memo(({
       return;
     }
 
-    setIsSubmittingA2AGuidance(true);
+    updateDraft('sending');
     setA2AGuidanceError(null);
     setA2AGuidanceStatus(null);
     const result = await coworkService.queueA2AGuidance({
       sessionId: requestSessionId,
       guidance,
     });
+    updateDraft(result.success ? 'sent' : 'failed');
     if (sessionIdRef.current !== requestSessionId) return;
     if (!result.success) {
       setA2AGuidanceError(result.error || i18nService.t('a2aGuidanceFailed'));
-      setIsSubmittingA2AGuidance(false);
       return;
     }
 
-    setGuidanceText('');
     setA2AGuidanceOpen(false);
     setA2AGuidanceStatus(
       result.mode === 'restart_started'
         ? i18nService.t('a2aGuidanceRestartStarted')
         : i18nService.t('a2aGuidanceQueued')
     );
-    setIsSubmittingA2AGuidance(false);
-  }, [guidanceText, isSubmittingA2AGuidance, sessionId]);
+  }, [guidanceText, isSubmittingA2AGuidance, sessionId, updateDraft]);
 
   return (
     <>
@@ -2011,6 +2012,7 @@ const A2AGuidanceControls = React.memo(({
           <input
             type="text"
             value={guidanceText}
+            disabled={isSubmittingA2AGuidance}
             onChange={(event) => setGuidanceText(event.target.value)}
             placeholder={i18nService.t('a2aGuidancePlaceholder')}
             aria-label={i18nService.t('a2aGuidancePlaceholder')}
@@ -2028,6 +2030,7 @@ const A2AGuidanceControls = React.memo(({
             </button>
             <button
               type="button"
+              disabled={isSubmittingA2AGuidance}
               onClick={() => {
                 setA2AGuidanceOpen(false);
                 setGuidanceText('');
@@ -2059,14 +2062,11 @@ const A2AOwnerComposer = React.memo(({
   sessionId: string;
 }) => {
   const sessionIdRef = useRef(sessionId);
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [draft, setDraft, sending, updateDraft] = useA2ADraft(sessionId, 'owner');
   const [sendError, setSendError] = useState<string | null>(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-    setDraft('');
-    setSending(false);
     setSendError(null);
   }, [sessionId]);
 
@@ -2075,28 +2075,25 @@ const A2AOwnerComposer = React.memo(({
     const requestSessionId = sessionId;
     if (!requestSessionId || sending || !content) return;
 
-    setSending(true);
+    updateDraft('sending');
     setSendError(null);
     const result = await coworkService.sendOwnerA2AMessage({
       sessionId: requestSessionId,
       content,
     });
+    updateDraft(result.success ? 'sent' : 'failed');
     if (sessionIdRef.current !== requestSessionId) return;
     if (!result.success) {
       setSendError(result.error || i18nService.t('a2aOwnerChatFailed'));
-      setSending(false);
-      return;
     }
-
-    setDraft('');
-    setSending(false);
-  }, [draft, sending, sessionId]);
+  }, [draft, sending, sessionId, updateDraft]);
 
   return (
     <>
       <div className="flex items-end gap-2">
         <textarea
           value={draft}
+          disabled={sending}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             // Enter sends, Shift+Enter inserts a newline; Enter during IME
@@ -3079,7 +3076,21 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
   const markdownViewerResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [isMarkdownViewerResizing, setIsMarkdownViewerResizing] = useState(false);
 
+  const paneRef = useRef<PaneHandle>(null);
+  const [expandedOwner, setExpandedOwner] = useState<string | null>(null);
+  const openWorkbenchLink = useCallback((uri: string) => {
+    if (paneRef.current) paneRef.current.openUri(uri);
+    else window.dispatchEvent(new CustomEvent('app:showToast', { detail: i18nService.getLanguage() === 'zh'
+      ? '当前会话的 Bot 身份尚不可用，请稍后重试。' : 'This Bot identity is not available yet. Try again shortly.' }));
+  }, []);
   const handleOpenLocalFile = useCallback((filePath: string): boolean => {
+    if (paneRef.current) {
+      const uri = buildLocalPreviewUri(filePath);
+      if (uri) {
+        paneRef.current.openUri(uri);
+        return true;
+      }
+    }
     if (!MARKDOWN_FILE_RE.test(filePath) && !HTML_FILE_RE.test(filePath)) return false;
     setMarkdownViewerPath(filePath);
     return true;
@@ -3183,11 +3194,12 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
   const [renameValue, setRenameValue] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
   const ignoreNextBlurRef = useRef(false);
-  const [sessionMetabot, setSessionMetabot] = useState<{ name: string; avatar: string | null; avatar_fallback?: string | null; llm_id: string | null; llm_provider?: string | null; llm_effort?: string | null; fallback_llm_id?: string | null; globalmetaid: string | null; metabot_type: string } | null>(null);
+  const [loadedMetabot, setSessionMetabot] = useState<{ id: number; enabled: boolean; name: string; avatar: string | null; avatar_fallback?: string | null; llm_id: string | null; llm_provider?: string | null; llm_effort?: string | null; fallback_llm_id?: string | null; globalmetaid: string | null; metabot_type: string } | null>(null);
   // MetaApps embedded in this session's assistant bubbles act as the session
   // Bot (idbots-metabot-<id>, the actor id botBrowserBridgeService resolves to
   // that Bot's wallet). Name/globalMetaId ride along for the app's
   // browser.actor.current view; null when the session has no Bot.
+  const sessionMetabot = loadedMetabot?.id === currentSession?.metabotId ? loadedMetabot : null;
   const inlineMetaAppActor = useMemo<InlineMetaAppActor | null>(() => {
     const metabotId = currentSession?.metabotId;
     const actorId = typeof metabotId === 'number' ? buildLocalMetabotActorId(metabotId) : '';
@@ -3429,11 +3441,19 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
       setSessionMetabot(null);
       return;
     }
-    let cancelled = false;
+    setSessionMetabot(null);
+    let revision = 0;
     const fetchMetaBot = async () => {
-      const result = await window.electron?.metabot?.get?.(metabotId);
-      if (cancelled || !result?.success || !result.metabot) return;
+      const request = ++revision;
+      const result = await window.electron?.metabot?.get?.(metabotId).catch(() => null);
+      if (request !== revision) return;
+      if (!result?.success || result.metabot?.id !== metabotId) {
+        setSessionMetabot(null);
+        return;
+      }
       setSessionMetabot({
+        id: result.metabot.id,
+        enabled: !!result.metabot.enabled,
         name: result.metabot.name,
         avatar: result.metabot.avatar ?? null,
         llm_id: result.metabot.llm_id ?? null,
@@ -3441,12 +3461,15 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
         llm_effort: result.metabot.llm_effort ?? null,
         fallback_llm_id: result.metabot.fallback_llm_id ?? null,
         globalmetaid: result.metabot.globalmetaid ?? null,
-        metabot_type: result.metabot.metabot_type ?? 'worker',
+        metabot_type: result.metabot.metabot_type ?? '',
       });
     };
     void fetchMetaBot();
-    return () => { cancelled = true; };
-  }, [currentSession?.metabotId]);
+    const unsubscribe = subscribeMetabotsChanged(({ metabotIds }) => {
+      if (!metabotIds.length || metabotIds.includes(metabotId)) void fetchMetaBot();
+    });
+    return () => { revision++; unsubscribe(); };
+  }, [currentSession?.id, currentSession?.metabotId]);
 
   // Track whether a local Twin Bot exists, refreshing whenever a turn settles
   // (isStreaming → false) so the Welcome Bot's handoff hint and retirement
@@ -4770,11 +4793,20 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
     ? clampMarkdownViewerWidth(markdownViewerContainerWidth * markdownViewerFraction, markdownViewerContainerWidth)
     : Math.max(MARKDOWN_VIEWER_MIN_WIDTH_PX, Math.round(window.innerWidth * markdownViewerFraction));
 
+  const owner = isMobileRuntime() ? null : workbenchOwner(currentSession, sessionMetabot);
+  const localLinks = !isMobileRuntime() && ownsWorkbenchLinks(currentSession, sessionMetabot);
+  const paneKey = owner && JSON.stringify([owner.sessionId, owner.metabotId]);
+  const expanded = !!owner && expandedOwner === paneKey;
+  const browserLabel = i18nService.getLanguage() === 'zh'
+    ? (expanded ? '收起 Bot Browser' : '展开 Bot Browser')
+    : (expanded ? 'Collapse Bot Browser' : 'Open Bot Browser');
   return (
+    <WorkbenchLinkContext.Provider value={localLinks ? openWorkbenchLink : undefined}>
+    <div className="bw-layout" data-open={expanded}>
     <InlineMetaAppActorContext.Provider value={inlineMetaAppActor}>
     <div ref={detailRootRef} className="relative flex-1 flex flex-col cowork-chat-surface h-full">
       {/* Header */}
-      <div className="draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface/50 bg-claude-surface/50 shrink-0">
+      <div className="bw-chat-header draggable flex h-12 items-center justify-between px-4 border-b dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface/50 bg-claude-surface/50 shrink-0">
         {/* Left side: Toggle buttons (when collapsed) + Title + Sandbox badge */}
         <div className="flex h-full items-center gap-2 min-w-0">
           {isSidebarCollapsed && (
@@ -4898,8 +4930,8 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
           )}
         </div>
 
-        {/* Right side: Search + Folder + Menu */}
-        <div className="non-draggable flex items-center gap-1">
+        {/* Right side: conversation tools, optional local browser, menu. */}
+        <div className="bw-chat-tools non-draggable flex items-center gap-1">
           {supportsConversationSearch && (
             <button
               type="button"
@@ -4930,16 +4962,24 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
             ) : (
               <FolderIcon className="h-4 w-4" />
             )}
-            <span className="max-w-[120px] truncate text-xs">
+            <span className="bw-folder-label max-w-[120px] truncate text-xs">
               {boundProject?.name ?? truncatePath(currentSession.cwd)}
             </span>
             {gitBranch && (
-              <span className="max-w-[90px] truncate text-[10px] px-1.5 py-0.5 rounded-md dark:bg-claude-darkSurface bg-claude-surface border dark:border-claude-darkBorder border-claude-border text-claude-textSecondary dark:text-claude-darkTextSecondary">
+              <span className="bw-git-branch max-w-[90px] truncate text-[10px] px-1.5 py-0.5 rounded-md dark:bg-claude-darkSurface bg-claude-surface border dark:border-claude-darkBorder border-claude-border text-claude-textSecondary dark:text-claude-darkTextSecondary">
                 {gitBranch}
               </span>
             )}
           </button>
 
+          {owner && (
+            <button type="button" className="bw-toggle" aria-label={browserLabel} title={browserLabel}
+              aria-expanded={expanded} aria-controls="botworks-browser" onClick={()=>paneRef.current?.toggle()}>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M13 4v16M13 9h8.5M6 8h.1M9 8h.1"/>
+              </svg>
+            </button>
+          )}
           {/* Menu button */}
           <button
             ref={actionButtonRef}
@@ -5498,7 +5538,7 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
       )}
       </div>
 
-      {markdownViewerPath && (
+      {!owner && markdownViewerPath && (
         <>
           <div
             role="separator"
@@ -5553,6 +5593,14 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
       )}
     </div>
     </InlineMetaAppActorContext.Provider>
+    {owner && <BotWorksPane key={paneKey} ref={paneRef} owner={owner} stage={WorkBotLiveStage} session={currentSession}
+      botName={sessionMetabot?.name}
+      browserActivity={<WorkBotBrowserActivity session={currentSession} isStreaming={isStreaming} pendingPermission={pendingPermission} />}
+      pendingPermission={pendingPermission} isStreaming={isStreaming}
+      onOpenChange={open=>setExpandedOwner(open ? paneKey : null)}
+      onQuote={text=>promptInputRef.current?.appendBrowserQuote(text)}/>}
+    </div>
+    </WorkbenchLinkContext.Provider>
   );
 };
 

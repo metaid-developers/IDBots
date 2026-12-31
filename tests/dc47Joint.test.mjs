@@ -82,6 +82,25 @@ test('stale second revision rolls back the first and leaves the ruling pending',
   assert.equal(queue.getById(id).status, 'presenting');
 });
 
+test('DC-57: a bound joint briefing supersedes only the exact queued owner fallbacks', t => {
+  const { db, tasks, queue, card, id } = fixture(t);
+  queue.cancel(id, 'Retry with owner brief');
+  const reminder = (task, key = 'ltt_wait_owner:' + task, twin = 1) => queue.enqueue({
+    twinMetabotId: twin, title: 'Fallback', question: 'Confirm?', kind: 'acceptance',
+    longtermTaskId: task, longtermSubtaskId: task + '-v2', dedupeKey: key,
+  }).item.id;
+  const other = [reminder('other'), reminder('tue','another-question'), reminder('tue','ltt_wait_owner:tue',2)];
+  const fallback = reminder('tue');
+  assert.equal(queue.getById(fallback).status, 'queued');
+  queue.enqueue({ ...card, options: bindJointOptions(tasks, card) });
+  assert.equal(queue.getById(fallback).status, 'cancelled');
+  for (const key of other) assert.equal(queue.getById(key).status, 'queued');
+  for (const key of other) queue.cancel(key, 'Done');
+  const { hasOpenTaskDecision } = require('../dist-electron/main/services/taskDecisionLinks.js');
+  assert.equal(hasOpenTaskDecision(db, 'tue-v2'), true);
+  assert.equal(hasOpenTaskDecision(db, 'other-v2'), false);
+});
+
 test('reject live attempts, cross-family work and duplicated ids', t => {
   const { db, resolve, tasks, card } = fixture(t);
   db.run("INSERT INTO orchestration_attempts(id,step_id,idempotency_key,worker_metabot_id,status,prompt,queued_at) VALUES ('run','step','key',3,'running','test','a')");
@@ -107,4 +126,11 @@ test('only exact generated fallback reminders are superseded', t => {
   queue.cancel(separate.id, 'Withdrawn');
   resolve();
   assert.equal(queue.getById(fallback.id).status, 'cancelled');
+});
+
+test('DC-47: no joint sign-off without independent verification of each covered draft', t => {
+  const { db, resolve, queue, id } = fixture(t);
+  db.run(`UPDATE long_term_subtasks SET acceptance_criteria_json='["Check wording"]' WHERE id='tue-v2'`);
+  assert.throws(() => resolve(), /TWIN_VERIFICATION_REQUIRED/);
+  assert.equal(queue.getById(id).status, 'presenting');
 });

@@ -57,11 +57,15 @@ test('the rail is an icon column inside the 48–64 px budget, shared by both su
 });
 
 test('rail entries are icon buttons with hover tooltips, Settings pinned to the bottom, NO ME badge', () => {
-  assert.match(railSource, /<Tooltip content=\{label\} position="right" delay=\{200\}>/);
+  // Activated panels own the same space as the floating tip.
+  const hint = railSource.match(/<Tooltip\b[^>]*content=\{label\}[^>]*>/)?.[0] ?? '';
+  assert.match(hint, /position="right"/);
+  assert.match(hint, /delay=\{200\}/);
+  assert.match(hint, /disabled=\{active\}/);
   assert.match(railSource, /data-slot="rail-item"/);
   // The label is the accessible name (the tooltip carries the visible text).
   assert.match(railSource, /aria-label=\{label\}/);
-  // Bottom block: Settings — and nothing else. The old compact ME badge is
+  // The lower block now includes all three centers. The old compact ME badge is
   // retired from this corner (owner 2026-11-09 10:05, D5): the standalone
   // user page is the ONE home of the ME credits panel. The update dot left
   // too (2026-11-16: it squeezed into the 64px column on the browser face) —
@@ -73,6 +77,19 @@ test('rail entries are icon buttons with hover tooltips, Settings pinned to the 
   // component is fine — the mount and the import must not come back).
   assert.doesNotMatch(railSource, /<MeBalanceBadge/);
   assert.doesNotMatch(railSource, /import MeBalanceBadge/);
+});
+
+test('the capture handler leaves every center to its own toggle, including same-center clicks', () => {
+  const capture = railSource.slice(railSource.indexOf('const handleRailClick ='),railSource.indexOf('<aside'));
+  const dismissal = capture.indexOf('activity.setMode(null)');
+  assert.ok(dismissal > 0);
+  for (const [id, mode] of [['tasks','task'],['notification','notification'],['process','process']]) {
+    const start = railSource.indexOf(`<RailButton itemId="${id}"`);
+    assert.ok(start >= 0);
+    const entry = railSource.slice(start,railSource.indexOf('</RailButton>', start));
+    assert.ok(entry.includes(`activity.toggle('${mode}')`), `${id} opens ${mode}`);
+    assert.ok(capture.slice(0,dismissal).includes(`[data-rail-item="${id}"]`), `${id} bypasses dismissal`);
+  }
 });
 
 test('the update badge rides BOTH faces mid-column headers, never the rail', () => {
@@ -92,9 +109,8 @@ test('the update badge rides BOTH faces mid-column headers, never the rail', () 
     2,
     'exactly the two mid-column mounts carry the collapsed-guard badge',
   );
-  // The Studio task header's top-right actions row hosts the badge beside the
-  // decision-queue badge and the new-session/history buttons.
-  assert.match(sidebarSource, /absolute right-0 top-0 flex h-9 items-center gap-0\.5">\s*\{updateBadge\}/);
+  // Studio keeps the badge in the action cluster beside the Twin.
+  assert.match(sidebarSource, /flex shrink-0 items-center gap-0\.5">\s*\{updateBadge\}/);
 });
 
 test('the rail top: lights strip, then the avatar slot on the band row; icons start below it (D-line final 2026-11-09)', () => {
@@ -222,10 +238,11 @@ test('the Co-Work face no longer introduces itself in either column', () => {
   // The action slots ride the shared header bar (owner ruling 22:19 keeps the
   // 21:31 bar structure); the records overlay itself keeps the baseline
   // restyle and has no second action row inside the panel.
-  assert.match(sidebarSource, /data-slot="cowork-new-session"/);
+  assert.match(sidebarSource, /data-slot="studio-sweep"/);
+  assert.match(sidebarSource, /sweepRef=\{studioClearScreenRef\}/);
   assert.match(sidebarSource, /data-slot="cowork-toggle-history"/);
   assert.match(sidebarSource, /studioClearScreen/);
-  assert.match(sidebarSource, /studioHistoryChapters/);
+  assert.match(sidebarSource, /studioChatHistory/);
   assert.match(panelSource, /CoworkHistoryPanel/);
   assert.doesNotMatch(panelSource, /data-slot="cowork-panel-actions"/);
 
@@ -242,144 +259,13 @@ test('the Co-Work face no longer introduces itself in either column', () => {
   assert.match(appSource, /\) : \(\n {4}coworkLandingCard\n {2}\);/);
 });
 
-test('surface header: the open session name is the actions row’s LEFT title; 新建会话/会话记录 keep the right end (owner order 2026-11-11 18:05, item ④ rework — supersedes the 17:37 between-buttons order)', () => {
-  // SUPERSESSION (owner 18:05 screenshot rework): the 17:37 order placed the
-  // name strictly BETWEEN the two buttons; the rework makes it the row's
-  // LEFT title — directly under the Studio label — with the icon buttons
-  // packed at the right end. Sidebar composes the slot as a component tag
-  // (the data-slot attribute itself lives in CoworkSurfaceSessionName.tsx
-  // and is pinned by the next test), so the ORDER anchor here is the tag,
-  // not the rendered attribute.
-  const nameAt = sidebarSource.indexOf('<CoworkSurfaceSessionName');
-  const newSessionAt = sidebarSource.indexOf('data-slot="cowork-new-session"');
-  const historyAt = sidebarSource.indexOf('data-slot="cowork-toggle-history"');
-  assert.ok(nameAt !== -1, 'session-name slot anchor');
-  assert.ok(newSessionAt !== -1, 'new-session button anchor');
-  assert.ok(historyAt !== -1, 'history button anchor');
-  assert.ok(nameAt < newSessionAt, 'name slot must come BEFORE the new-session button (left title lane)');
-  assert.ok(nameAt < historyAt, 'name slot must come BEFORE the history button');
-  assert.ok(newSessionAt < historyAt, 'the two icon buttons keep their relative order');
-  // Exactly one slot mount, still on the SAME actions row (inside the
-  // surfaceHeaderActions branch, before it is handed to the mode switch).
-  assert.equal(sidebarSource.split('<CoworkSurfaceSessionName').length - 1, 1, 'exactly one session-name slot');
-
-  // The slot's title comes from the SHARED sessions list — the store node
-  // updateSessionTitle patches — with the browserCowork slice reduced to a
-  // pointer plus a startup-window fallback. A stale snapshot must never be
-  // the authoritative title.
-  assert.match(sidebarSource, /state\.browserCowork\.currentSession\?\.id \?\? null/);
-  assert.match(
-    sidebarSource,
-    /sessions\.find\(\(session\) => session\.id === browserOpenSessionId\)/,
-  );
-
-  // The slot wires the EXISTING rename channel (coworkService.renameSession
-  // via listOnRenameSession) — never a second IPC path.
-  assert.match(sidebarSource, /onRename=\{listOnRenameSession\}/);
-  // Grace-collapse machinery (owner ruling 2026-11-15 09:17): the header
-  // schedules a 2500 ms hide on leave (never snaps), cancels it on
-  // re-enter, and the inline editor pins the row (clause ②) — the delay
-  // comes from the shared pure module, not a local literal.
-  assert.match(sidebarSource, /resolveTitleHideDelayMs\(titleEditingRef\.current\)/);
-  assert.match(sidebarSource, /if \(titleEditingRef\.current\) return;/);
-  assert.match(sidebarSource, /cancelTitleHideTimer\(\)/);
-  assert.match(sidebarSource, /pointerInStudioHeaderRef\.current = false;/);
-  assert.match(sidebarSource, /onRenameEditingChange=\{handleSessionTitleEditingChange\}/);
-});
-
-test('surface session-name slot: read-only default, inline editor, empty commit falls back (item ④ contract)', () => {
-  const componentSource = read('src/renderer/features/botBrowser/CoworkSurfaceSessionName.tsx');
-  // Default state is a read-only BUTTON; editing swaps in an inline INPUT.
-  assert.match(componentSource, /data-slot="cowork-surface-session-name"/);
-  assert.match(componentSource, /data-slot="cowork-surface-session-name-input"/);
-  // Enter commits, Escape cancels, blur commits — the transcript header's
-  // rename contract, mirrored here.
-  assert.match(componentSource, /if \(e\.key === 'Enter'\)/);
-  assert.match(componentSource, /if \(e\.key === 'Escape'\)/);
-  assert.match(componentSource, /onBlur=\{handleRenameBlur\}/);
-  // Grace-collapse bridge (owner ruling 2026-11-15 09:17): the component
-  // bridges its editing state to the header (clause ② — editing pins the
-  // row) through onRenameEditingChange via the applyRenaming funnel, at ALL
-  // THREE transitions (enter / commit / cancel).
-  assert.match(componentSource, /onRenameEditingChange\?\./);
-  assert.match(componentSource, /const applyRenaming = \(next: boolean\) => \{/);
-  assert.match(componentSource, /const applyRenaming = \(next: boolean\) => \{/);
-  assert.equal(componentSource.split('applyRenaming(').length - 1, 3, 'exactly the three transition call sites');
-  // Owner icon rulings 09:03→10:51: square MessageSquare bubble inside an elongated pill frame, left-aligned
-  // rides the title row — an INLINE lucide replica (14 px, secondary color,
-  // 6 px gap, group-hover deepen), NOT a new dependency: lucide-react is not
-  // in package.json and the worktree's node_modules symlinks into the main
-  // checkout, so installing would mutate the main tree's graph.
-  assert.match(componentSource, /const SessionNameMessageSquareIcon/);
-  assert.match(componentSource, /data-slot="cowork-surface-session-name-icon"/);
-  assert.match(
-    componentSource,
-    /d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/,
-  );
-  assert.match(componentSource, /h-4 w-4 shrink-0/);
-  assert.match(componentSource, /gap-2/);
-  assert.match(componentSource, /text-claude-textSecondary/);
-  assert.match(componentSource, /dark:text-claude-darkTextSecondary/);
-  assert.doesNotMatch(componentSource, /from 'lucide-react'/);
-  // Same-scale contract (owner 09:51): the badge's display-name span and the
-  // session title MUST share the typography triple. The badge source is
-  // pinned here so a future change to either side flips this red.
-  const badgeSource = read('src/renderer/features/botBrowser/CoworkSurfaceIdentityBadge.tsx');
-  assert.match(badgeSource, /truncate text-sm font-medium leading-none/);
-  assert.match(componentSource, /text-sm font-medium leading-none/);
-  // Stagger shift (owner ruling 2026-11-15 09:34): the title row (icon +
-  // text) nudges 6 px right of the badge's left edge — via transform, NOT
-  // pl, because the centered row only delivers Δ/2 under a pl change; all
-  // THREE mount states carry the same shift so label / editor / spacer
-  // never jump.
-  assert.match(componentSource, /flex h-8 w-8 shrink-0 items-center justify-center rounded-full/);
-  assert.equal(componentSource.split('translate-x-[6px]').length - 1, 0, 'stagger translate retired (superseded by symmetric insets, owner 2026-11-15 10:09)');
-  // Draft state (no open session) — superseded by the owner 18:54
-  // left-anchor order: the slot renders a non-interactive spacer (same
-  // flex-1 lane) instead of unmounting, so the identity component ahead of
-  // it never drifts right when the name is absent. Intent kept (no name
-  // control in draft) and extended (the spacer slot exists).
-  assert.match(componentSource, /data-slot="cowork-surface-session-name-spacer"/);
-  // The decision math is delegated to the pure module (tested behaviorally
-  // in tests/surfaceSessionName.test.ts).
-  assert.match(componentSource, /decideSurfaceSessionRename\(/);
-  assert.match(componentSource, /resolveSurfaceSessionDisplayTitle\(/);
-  // The pure module pins empty → noop (fallback title, never blank) and the
-  // trim-first fallback.
-  const pureSource = read('src/renderer/features/botBrowser/surfaceSessionName.ts');
-  assert.match(pureSource, /if \(!nextTitle\) return \{ action: 'noop' \};/);
-  assert.match(pureSource, /return trimmed \|\| fallbackTitle;/);
-  // 18:05 rework: the slot is the row's title. Originally a left-packed
-  // growing lane (min-w-0 flex-1); the "enlarge and center Studio task
-  // header" order (18ee742a) reworked the geometry into a full-width
-  // centered lane. The invariant that survives: ALL THREE mounts — the
-  // read-only button, the inline editor, AND the draft spacer — carry the
-  // same lane classes (h-6 w-full min-w-0 flex-none), so the row's geometry
-  // holds across every state swap; the two interactive mounts are
-  // LEFT-anchored (owner left-align ruling 2026-11-15, superseding center).
-  assert.equal((componentSource.match(/flex h-9 w-full min-w-0 items-center/g) ?? []).length, 1, 'title lane spans tray width like the Studio|BotWorks switcher (owner 2026-11-15 10:56)');
-  assert.equal((componentSource.match(/text-left/g) ?? []).length, 2, 'both interactive mounts left-anchor the title');
-  // Owner 09:51 visual-hierarchy ruling: the title's scale/weight/style must
-  // EXACTLY match the identity badge's display name (text-sm font-medium
-  // leading-none — read from CoworkSurfaceIdentityBadge.tsx, not guessed).
-  // The old text-[13px] pin is superseded: text-sm at this repo's 15px root
-  // computes 13.125px and CLASS-LEVEL parity keeps both names on the same
-  // scale through any future token change.
-  assert.match(componentSource, /text-sm font-medium leading-none/);
-  assert.match(componentSource, /text-claude-text dark:text-claude-darkText/);
-  // Owner 18:54 frameless-editor order: the inline editor carries NO box —
-  // transparent background, no border, no ring, no shadow; the 13 px medium
-  // metrics stay identical to the display state and only the caret marks
-  // the edit affordance. (The old boxed input broke the title look.)
-  const editorBlock = componentSource.slice(componentSource.indexOf('data-slot="cowork-surface-session-name-input"'));
-  const editorClassName = editorBlock.slice(editorBlock.indexOf('className="'), editorBlock.indexOf('\n', editorBlock.indexOf('className="')));
-  assert.match(editorClassName, /bg-transparent/);
-  assert.match(editorClassName, /border-0/);
-  assert.match(editorClassName, /focus:ring-0/);
-  assert.match(editorClassName, /shadow-none/);
-  assert.match(editorClassName, /text-sm font-medium leading-none/);
-  assert.doesNotMatch(editorClassName, /border-claude|ring-2|ring-claude|bg-claude-darkBg|bg-claude-bg|rounded-lg/);
-  assert.match(componentSource, /className="min-w-0 truncate"/);
+test('Studio has a single contact header with no editable session title or hover lane', () => {
+  const start = sidebarSource.indexOf('data-slot="studio-task-header"');
+  const header = sidebarSource.slice(start, sidebarSource.indexOf('<aside', start));
+  assert.ok(start > 0);
+  assert.match(header, /cowork-header-identity-anchor[\s\S]*cowork-toggle-history/);
+  assert.doesNotMatch(header, /onRename|CoworkSurfaceSessionName|studio-title-preview/);
+  assert.equal(header.split('cowork-toggle-history').length, 2);
 });
 
 test('the rail models are the single source of both surfaces’ entries', () => {

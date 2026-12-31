@@ -1,8 +1,8 @@
 /**
  * Human user identity (single-row user_identity table).
  *
- * The local human user holds a mnemonic-derived MetaID identity just like a
- * MetaBot, but represents the person who owns MetaBots. Only one user
+ * The human owner can hold a local mnemonic or a watch-only MetaID
+ * identity whose signing keys stay off this device. Only one user
  * identity may exist locally at a time; switching accounts means logging out
  * (deleting the row) and importing/creating again.
  *
@@ -13,11 +13,17 @@
  */
 export type UserSubsidyState = 'pending' | 'claimed' | 'failed';
 export type UserSyncState = 'pending' | 'synced' | 'partial' | 'failed';
+export type UserIdentitySignerMode = 'local-mnemonic' | 'watch-only';
+
+export const WATCH_ONLY_MNEMONIC_ERROR = 'Watch-only user identity has no local mnemonic on this device.';
 
 export interface UserIdentity {
   /** Always 1; the table enforces a single row via CHECK (id = 1). */
   id: number;
+  /** Empty for a watch-only identity. */
   mnemonic: string;
+  /** Derived from the stored mnemonic, including when legacy decryption is unavailable. */
+  signer_mode?: UserIdentitySignerMode;
   path: string;
   mvc_address: string;
   btc_address: string;
@@ -48,6 +54,11 @@ export interface UserIdentity {
 
 /** Public local user identity fields without the secret mnemonic (safe to read when safeStorage is locked). */
 export type UserIdentityPublic = Omit<UserIdentity, 'mnemonic'>;
+
+/** An absent account is distinct from an account without local signing keys. */
+export function isWatchOnlyUserIdentity(identity: Pick<UserIdentity, 'mnemonic'> | null | undefined): boolean {
+  return identity != null && !identity.mnemonic?.trim();
+}
 
 /** Input for creating the local user identity (timestamps assigned by store). */
 export interface UserIdentityInsert {

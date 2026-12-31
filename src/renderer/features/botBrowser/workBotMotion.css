@@ -1,0 +1,80 @@
+[data-slot="workbot-live-stage"] {
+  container: workbot-stage / size;
+  scrollbar-gutter: stable both-edges;
+}
+.workbot-set {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: clamp(12px, 3.6cqi, 24px);
+}
+.workbot-caption {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:12px;
+  margin: 0 2px 12px;
+}
+.workbot-location {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-shrink:0;
+  color:var(--text-secondary);
+}
+.workbot-motion {
+  position:relative;
+  isolation:isolate;
+  overflow:hidden;
+  border-radius:12px;
+  border:1px solid color-mix(in srgb, var(--text-secondary) 22%, transparent);
+  background:#101832;
+  box-shadow:0 4px 14px rgb(16 22 45 / 8%);
+}
+.workbot-motion canvas {
+  display:block;
+  width:100%;
+  height:auto;
+  image-rendering:pixelated;
+}
+.workbot-motion-control {
+  position:absolute;
+  display:grid;
+  place-items:center;
+  inset:auto 9px 9px auto;
+  width:28px;
+  height:28px;
+  border-radius:50%;
+  background:rgb(10 16 30 / 76%);
+  color:white;
+  border:1px solid rgb(255 255 255 / 30%);
+}
+.workbot-motion-control:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+@media (hover:hover) {
+  .workbot-motion[data-running=true]:not(:hover) .workbot-motion-control:not(:focus-visible) { opacity:0; }
+}
+.workbot-readout {
+  margin:16px 2px 0;
+  display:flex;
+  align-items:flex-start;
+  gap:9px;
+}
+.workbot-readout > i { margin-top:6px; width:8px; height:8px; border-radius:50%; flex:none; }
+.workbot-details { margin-top:20px; }
+.workbot-details:empty { display:none; }
+[data-slot="workbot-live-stage"][data-quiet=true] .workbot-set {
+  padding-block-start: max(14px, calc(44cqh - 28cqi - 42px));
+}
+@media (prefers-reduced-motion:no-preference) {
+  .workbot-motion-control { transition:opacity .16s; }
+  .workbot-set { transition:padding-block-start .38s ease-out; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .workbot-motion-control { display:none; }
+}
+@container workbot-stage (max-width:350px) {
+  .workbot-set { padding-inline:8px; }
+  .workbot-motion { border-radius:8px; }
+  .workbot-details { margin-top:14px; }
+  .workbot-readout { margin-top:12px; }
+}

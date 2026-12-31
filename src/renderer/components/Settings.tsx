@@ -8,17 +8,19 @@ import {
 } from '../services/providerConnectionProbe';
 import { themeService } from '../services/theme';
 import { i18nService, LanguageType } from '../services/i18n';
+import { studioStageHost } from '../features/botBrowser/studioStageHost';
 import { decryptSecret, encryptWithPassword, decryptWithPassword, EncryptedPayload, PasswordEncryptedPayload } from '../services/encryption';
 import { coworkService } from '../services/cowork';
-import { imService } from '../services/im';
 import { APP_ID, EXPORT_FORMAT_TYPE, EXPORT_PASSWORD } from '../constants/app';
 import ErrorMessage from './ErrorMessage';
 import FreeQuotaCard from './FreeQuotaCard';
-import { XMarkIcon, Cog6ToothIcon, PlusCircleIcon, TrashIcon, PencilIcon, SignalIcon, CheckCircleIcon, XCircleIcon, CubeIcon, ChatBubbleLeftIcon, ArchiveBoxIcon, PuzzlePieceIcon, BriefcaseIcon, BoltIcon, ArrowPathIcon, QuestionMarkCircleIcon, ChevronDownIcon, CheckIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
+import { useArchivePage } from './settings/useArchivePage';
+import { ArchiveControls, ArchiveEmpty } from './settings/ArchiveControls';
+import { XMarkIcon, Cog6ToothIcon, PlusCircleIcon, TrashIcon, PencilIcon, SignalIcon, CheckCircleIcon, XCircleIcon, CubeIcon, ChatBubbleLeftIcon, ArchiveBoxIcon, PuzzlePieceIcon, BriefcaseIcon, BoltIcon, ArrowPathIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
 import BrainIcon from './icons/BrainIcon';
 import { fetchProviderModelList, providerSupportsModelListSync } from '../services/providerModels';
 import { testCerebellumConnection } from '../services/cerebellumConnection';
-import Tooltip from './ui/Tooltip';
+import { PreferenceSwitch, ThemeChoices } from './settings/GeneralControls';
 import { useDispatch, useSelector } from 'react-redux';
 import { setAvailableModels, setSelectedModel } from '../store/slices/modelSlice';
 import { RootState } from '../store';
@@ -30,10 +32,8 @@ import type {
   CoworkPermissionMode,
   CoworkSandboxProgress,
   CoworkSandboxStatus,
-  CoworkSessionSummary,
 } from '../types/cowork';
 import { useConversationPermissionMode } from '../hooks/useConversationPermissionMode';
-import type { GroupTaskSummary } from '../types/groupTask';
 import { groupTaskService } from '../services/groupTaskService';
 import { effectiveMaxOutputForWindow, formatContextWindowSize, NEW_MODEL_DEFAULT_MAX_OUTPUT_TOKENS, parseContextWindowSizeInput } from '../utils/contextWindowSize';
 import { groupTaskStatusBadgeClass } from './groupTasks/groupTaskUtils';
@@ -54,8 +54,10 @@ import { ensureMeSnapshot, getMeSnapshot, subscribeMeSnapshot } from './me/mePoi
 import { defaultConfig, type AppConfig } from '../config';
 import { LLM_FREE_PROVIDER_KEY, canonicalFreeProviderKey, getFreeProviderModelDisplayName } from '../services/llmFreeQuotaGate.js';
 import { type ProviderTemplate } from '../services/providerTemplates';
+import { SettingsPage, type DraftTab } from './settings/SettingsPage';
 import { getBuiltInProviderLabel, isCustomProviderKey, providerKeys, ProviderIcon } from './settings/providerIcons';
 import ProviderTemplatePicker from './settings/ProviderTemplatePicker';
+import { NotificationSoundSettings } from './settings/NotificationSoundSettings';
 
 type TabType = 'general' | 'model' | 'skills' | 'projects' | 'coworkSandbox' | 'coworkMemory' | 'archivedChats' | 'shortcuts' | 'im' | 'email' | 'paramsConfig' | 'traffic' | 'remoteAccess';
 
@@ -439,6 +441,9 @@ const Settings: React.FC<SettingsProps> = ({
 
   // Add state for providers configuration
   const [providers, setProviders] = useState<ProvidersConfig>(() => getInitialProviders());
+  const loadedProviders = useRef(providers);
+  const [editedCerebellum, setEditedCerebellum] = useState(false);
+  const [editedShortcuts, setEditedShortcuts] = useState(false);
 
   // The decision-model configuration sits beside ID.Bots in the provider list.
   const [showCerebellumSettings, setShowCerebellumSettings] = useState(false);
@@ -533,7 +538,6 @@ const Settings: React.FC<SettingsProps> = ({
   const cerebellumBaseUrlContextMenu = useTextInputContextMenu();
 
   const coworkConfig = useSelector((state: RootState) => state.cowork.config);
-  const imConfig = useSelector((state: RootState) => state.im.config);
 
   const [coworkExecutionMode, setCoworkExecutionMode] = useState<CoworkExecutionMode>('local');
   // Shared MetaBot list — also used by the Archived Chats tab.
@@ -544,50 +548,19 @@ const Settings: React.FC<SettingsProps> = ({
   const [coworkSandboxInstalling, setCoworkSandboxInstalling] = useState(false);
 
   // Archived Chats panel (P4): archived conversations with search + restore.
-  const [archivedChats, setArchivedChats] = useState<CoworkSessionSummary[]>([]);
-  const [archivedChatsLoading, setArchivedChatsLoading] = useState<boolean>(false);
   const [archivedChatsQuery, setArchivedChatsQuery] = useState<string>('');
   const [archivedChatsSearchContent, setArchivedChatsSearchContent] = useState<boolean>(false);
+  const archiveSearch = useRef<HTMLInputElement>(null);
+  const [archiveFilterReset, resetArchiveFilter] = React.useReducer((n: number) => n + 1, 0);
   const [archivedChatsMetabotId, setArchivedChatsMetabotId] = useState<number | null>(null);
-  // OWNER 01:48: native <select> popup breaks the design language — custom
-  // dropdown in the unified tray grammar (chip + fixed popover + check mark).
-  const [archivedBotSelectOpen, setArchivedBotSelectOpen] = useState(false);
-  const [archivedBotSelectPos, setArchivedBotSelectPos] = useState<{ top: number; left: number; width: number } | null>(null);
-  const archivedBotSelectRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!archivedBotSelectOpen) return;
-    const handleClick = (event: MouseEvent) => {
-      if (!archivedBotSelectRef.current?.contains(event.target as Node)) {
-        setArchivedBotSelectOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, [archivedBotSelectOpen]);
-  // The popover renders fixed at viewport coords captured at open time, but
-  // the settings pane behind it scrolls — scrolling left it floating detached
-  // from its anchor (2026-11-19 review P2). A native select closed on scroll;
-  // this custom popover does the same.
-  const closeArchivedBotSelect = () => {
-    setArchivedBotSelectOpen(false);
-    if (archivedBotSelectRef.current) archivedBotSelectRef.current.dataset.selectOpen = 'false';
-  };
   const [archivedChatsPage, setArchivedChatsPage] = useState<number>(0);
-  const [archivedChatsTotal, setArchivedChatsTotal] = useState<number>(0);
   const [archivedChatsNotice, setArchivedChatsNotice] = useState<string | null>(null);
   // Archived panel sub-tab: 'chats' (local chats, default), 'groupTasks' or 'a2a' (online A2A chats).
   const [archivedSubTab, setArchivedSubTab] = useState<'chats' | 'groupTasks' | 'a2a'>('chats');
   // Archived Group Tasks panel: archived group tasks with pagination + restore.
-  const [archivedGroupTasks, setArchivedGroupTasks] = useState<GroupTaskSummary[]>([]);
-  const [archivedGroupTasksLoading, setArchivedGroupTasksLoading] = useState<boolean>(false);
-  const [archivedGroupTasksTotal, setArchivedGroupTasksTotal] = useState<number>(0);
   const [archivedGroupTasksPage, setArchivedGroupTasksPage] = useState<number>(0);
   const [archivedGroupTasksNotice, setArchivedGroupTasksNotice] = useState<string | null>(null);
   // Archived A2A chats panel (Settings): archived online (A2A) sessions, paginated + restore.
-  const [archivedA2AChats, setArchivedA2AChats] = useState<CoworkSessionSummary[]>([]);
-  const [archivedA2AChatsLoading, setArchivedA2AChatsLoading] = useState<boolean>(false);
-  const [archivedA2AChatsTotal, setArchivedA2AChatsTotal] = useState<number>(0);
   const [archivedA2AChatsPage, setArchivedA2AChatsPage] = useState<number>(0);
   const [archivedA2AChatsNotice, setArchivedA2AChatsNotice] = useState<string | null>(null);
 
@@ -818,7 +791,8 @@ const Settings: React.FC<SettingsProps> = ({
       
       // Load provider-specific configurations if available
       // 合并已保存的配置和默认配置，确保新添加的 provider 能被显示
-      setProviders(mergeProvidersConfig(undefined, config.providers) as ProvidersConfig);
+      loadedProviders.current = mergeProvidersConfig(undefined, config.providers) as ProvidersConfig;
+      setProviders(loadedProviders.current);
       
       // 加载快捷键设置
       if (config.shortcuts) {
@@ -1053,37 +1027,27 @@ const Settings: React.FC<SettingsProps> = ({
   }, [activeTab, loadCoworkMemoryMetabots]);
 
   const loadArchivedChats = useCallback(async () => {
-    setArchivedChatsLoading(true);
-    try {
-      const result = await window.electron?.cowork?.listArchivedSessions({
-        metabotId: archivedChatsMetabotId,
-        query: archivedChatsQuery.trim() || undefined,
-        searchContent: archivedChatsSearchContent || undefined,
-        limit: ARCHIVED_CHATS_PAGE_SIZE,
-        offset: archivedChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
-      });
-      setArchivedChats(result?.success && Array.isArray(result.sessions) ? result.sessions : []);
-      setArchivedChatsTotal(result?.success && typeof result.total === 'number' ? result.total : 0);
-    } catch (loadError) {
-      console.error('Failed to load archived chats:', loadError);
-      setArchivedChats([]);
-    } finally {
-      setArchivedChatsLoading(false);
-    }
+    const result = await window.electron?.cowork?.listArchivedSessions({
+      metabotId: archivedChatsMetabotId,
+      excludeOnline: true,
+      query: archivedChatsQuery.trim() || undefined,
+      searchContent: archivedChatsSearchContent || undefined,
+      limit: ARCHIVED_CHATS_PAGE_SIZE,
+      offset: archivedChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
+    });
+    if (!result?.success || !Array.isArray(result.sessions)) throw new Error('Archive unavailable');
+    return { rows: result.sessions, total: result.total ?? result.sessions.length };
   }, [archivedChatsQuery, archivedChatsMetabotId, archivedChatsSearchContent, archivedChatsPage]);
 
-  // Jump back to the first page whenever a filter (bot, query or content toggle) changes.
   useEffect(() => {
     setArchivedChatsPage(0);
   }, [archivedChatsQuery, archivedChatsMetabotId, archivedChatsSearchContent]);
 
-  useEffect(() => {
-    if (activeTab !== 'archivedChats') return;
-    const debounce = setTimeout(() => {
-      void loadArchivedChats();
-    }, 300);
-    return () => clearTimeout(debounce);
-  }, [activeTab, loadArchivedChats]);
+  const { rows: archivedChats, total: archivedChatsTotal, loading: archivedChatsLoading,
+    error: archivedChatsError, refresh: refreshChats } = useArchivePage(
+    activeTab === 'archivedChats' && archivedSubTab === 'chats', loadArchivedChats,
+    archivedChatsPage, setArchivedChatsPage, ARCHIVED_CHATS_PAGE_SIZE, archivedChatsQuery.trim() ? 220 : 0,
+  );
 
   useEffect(() => {
     if (archivedChatsNotice == null) return;
@@ -1095,11 +1059,7 @@ const Settings: React.FC<SettingsProps> = ({
     try {
       const result = await window.electron?.cowork?.unarchiveSession(sessionId);
       if (result?.success) {
-        const remaining = archivedChats.filter((session) => session.id !== sessionId);
-        setArchivedChats(remaining);
-        if (remaining.length === 0 && archivedChatsPage > 0) {
-          setArchivedChatsPage((page) => Math.max(0, page - 1));
-        }
+        refreshChats();
         // The sidebar reads the shared cowork store's session list, which only
         // reloads on init / stream events — without this refresh the restored
         // chat stays invisible until the next app launch.
@@ -1112,26 +1072,18 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   const loadArchivedGroupTasks = useCallback(async () => {
-    setArchivedGroupTasksLoading(true);
-    try {
-      const { tasks, total } = await groupTaskService.listArchivedTasks({
-        limit: ARCHIVED_CHATS_PAGE_SIZE,
-        offset: archivedGroupTasksPage * ARCHIVED_CHATS_PAGE_SIZE,
-      });
-      setArchivedGroupTasks(tasks);
-      setArchivedGroupTasksTotal(total);
-    } catch (loadError) {
-      console.error('Failed to load archived group tasks:', loadError);
-      setArchivedGroupTasks([]);
-    } finally {
-      setArchivedGroupTasksLoading(false);
-    }
+    const { tasks, total } = await groupTaskService.listArchivedTasks({
+      limit: ARCHIVED_CHATS_PAGE_SIZE,
+      offset: archivedGroupTasksPage * ARCHIVED_CHATS_PAGE_SIZE,
+    });
+    return { rows: tasks, total };
   }, [archivedGroupTasksPage]);
 
-  useEffect(() => {
-    if (activeTab !== 'archivedChats' || archivedSubTab !== 'groupTasks') return;
-    void loadArchivedGroupTasks();
-  }, [activeTab, archivedSubTab, loadArchivedGroupTasks]);
+  const { rows: archivedGroupTasks, total: archivedGroupTasksTotal, loading: archivedGroupTasksLoading,
+    error: archivedGroupTasksError, refresh: refreshGroupTasks } = useArchivePage(
+    activeTab === 'archivedChats' && archivedSubTab === 'groupTasks', loadArchivedGroupTasks,
+    archivedGroupTasksPage, setArchivedGroupTasksPage, ARCHIVED_CHATS_PAGE_SIZE,
+  );
 
   useEffect(() => {
     if (archivedGroupTasksNotice == null) return;
@@ -1142,11 +1094,7 @@ const Settings: React.FC<SettingsProps> = ({
   const handleUnarchiveGroupTask = async (taskId: number) => {
     try {
       await groupTaskService.unarchiveTask(taskId);
-      const remaining = archivedGroupTasks.filter((task) => task.id !== taskId);
-      setArchivedGroupTasks(remaining);
-      if (remaining.length === 0 && archivedGroupTasksPage > 0) {
-        setArchivedGroupTasksPage((page) => Math.max(0, page - 1));
-      }
+      refreshGroupTasks();
       // Same staleness as restored chats: the sidebar's group tab renders the
       // redux task list, which only reloads on tab entry — refresh it now.
       await groupTaskService.loadTasks();
@@ -1157,27 +1105,20 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   const loadArchivedA2AChats = useCallback(async () => {
-    setArchivedA2AChatsLoading(true);
-    try {
-      const result = await window.electron?.cowork?.listArchivedSessions({
-        sessionType: 'a2a',
-        limit: ARCHIVED_CHATS_PAGE_SIZE,
-        offset: archivedA2AChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
-      });
-      setArchivedA2AChats(result?.success && Array.isArray(result.sessions) ? result.sessions : []);
-      setArchivedA2AChatsTotal(result?.success && typeof result.total === 'number' ? result.total : 0);
-    } catch (loadError) {
-      console.error('Failed to load archived A2A chats:', loadError);
-      setArchivedA2AChats([]);
-    } finally {
-      setArchivedA2AChatsLoading(false);
-    }
+    const result = await window.electron?.cowork?.listArchivedSessions({
+      sessionType: 'a2a',
+      limit: ARCHIVED_CHATS_PAGE_SIZE,
+      offset: archivedA2AChatsPage * ARCHIVED_CHATS_PAGE_SIZE,
+    });
+    if (!result?.success || !Array.isArray(result.sessions)) throw new Error('Archive unavailable');
+    return { rows: result.sessions, total: result.total ?? result.sessions.length };
   }, [archivedA2AChatsPage]);
 
-  useEffect(() => {
-    if (activeTab !== 'archivedChats' || archivedSubTab !== 'a2a') return;
-    void loadArchivedA2AChats();
-  }, [activeTab, archivedSubTab, loadArchivedA2AChats]);
+  const { rows: archivedA2AChats, total: archivedA2AChatsTotal, loading: archivedA2AChatsLoading,
+    error: archivedA2AChatsError, refresh: refreshA2AChats } = useArchivePage(
+    activeTab === 'archivedChats' && archivedSubTab === 'a2a', loadArchivedA2AChats,
+    archivedA2AChatsPage, setArchivedA2AChatsPage, ARCHIVED_CHATS_PAGE_SIZE,
+  );
 
   useEffect(() => {
     if (archivedA2AChatsNotice == null) return;
@@ -1189,11 +1130,7 @@ const Settings: React.FC<SettingsProps> = ({
     try {
       const result = await window.electron?.cowork?.unarchiveSession(sessionId);
       if (result?.success) {
-        const remaining = archivedA2AChats.filter((session) => session.id !== sessionId);
-        setArchivedA2AChats(remaining);
-        if (remaining.length === 0 && archivedA2AChatsPage > 0) {
-          setArchivedA2AChatsPage((page) => Math.max(0, page - 1));
-        }
+        refreshA2AChats();
         // See handleUnarchiveChat: the sidebar's a2a tab renders the same
         // redux session list, so it needs the same explicit refresh.
         await coworkService.loadSessions();
@@ -1248,7 +1185,8 @@ const Settings: React.FC<SettingsProps> = ({
   // appear everywhere without a restart.
   const handleFreeQuotaProvisioned = useCallback(() => {
     const config = configService.getConfig();
-    setProviders(mergeProvidersConfig(undefined, config.providers) as ProvidersConfig);
+    loadedProviders.current = mergeProvidersConfig(undefined, config.providers) as ProvidersConfig;
+    setProviders(loadedProviders.current);
     const allModels: { id: string; name: string; provider?: string; providerKey?: string; supportsImage?: boolean; options?: AppConfig['model']['availableModels'][number]['options'] }[] = [];
     Object.entries(config.providers ?? {}).forEach(([providerName, providerConfig]) => {
       if (providerConfig.enabled && providerConfig.models) {
@@ -1401,8 +1339,8 @@ const Settings: React.FC<SettingsProps> = ({
         });
       }
 
-      // Save IM config
-      await imService.updateConfig(imConfig);
+      // IM controls persist their own edits. Before the IM panel has loaded,
+      // the renderer only holds defaults and cannot write gateway settings.
 
       didSaveRef.current = true;
       onClose();
@@ -1434,6 +1372,7 @@ const Settings: React.FC<SettingsProps> = ({
 
   // 快捷键更新处理
   const handleShortcutChange = (key: keyof typeof shortcuts, value: string) => {
+    setEditedShortcuts(true);
     setShortcuts(prev => ({
       ...prev,
       [key]: value
@@ -1447,6 +1386,7 @@ const Settings: React.FC<SettingsProps> = ({
       const result = await window.electron.studioLiveStage.set(updates);
       if (result.success) {
         setLiveStageEnabled(result.enabled === true);
+        studioStageHost.setEnabled(result.enabled === true);
       } else {
         setError(result.error || 'Failed to update Live Stage settings');
       }
@@ -1819,6 +1759,7 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   const handleCerebellumConfigChange = <K extends keyof CerebellumConfig>(field: K, value: CerebellumConfig[K]) => {
+    setEditedCerebellum(true);
     setCerebellum(prev => ({ ...prev, [field]: value }));
     setCerebellumTestResult(null);
   };
@@ -1858,6 +1799,7 @@ const Settings: React.FC<SettingsProps> = ({
   }, [cerebellum.provider, cerebellum.apiKey]);
 
   const handleCerebellumProviderChange = (provider: CerebellumConfig['provider']) => {
+    setEditedCerebellum(true);
     setCerebellumTestResult(null);
     if (provider === CEREBELLUM_FREE_PROVIDER) {
       // baseUrl/model are pinned by the relay; the key resolves right away
@@ -2255,391 +2197,192 @@ const Settings: React.FC<SettingsProps> = ({
     return sidebarTabs.find(t => t.key === activeTab)?.label ?? '';
   }, [activeTab, sidebarTabs]);
 
+  const pendingTabs: DraftTab[] = [];
+  if (language !== initialLanguageRef.current || theme !== initialThemeRef.current) pendingTabs.push('general');
+  if (providers !== loadedProviders.current || editedCerebellum) pendingTabs.push('model');
+  if (editedShortcuts) pendingTabs.push('shortcuts');
+
   const renderTabContent = () => {
     switch(activeTab) {
       case 'general':
         return (
-          <div className="space-y-8">
-            {/* Chat Experience Mode Section — removed (owner ruling 2026-11-10):
-                the mode is decided by the active face
-                (hooks/chatExperienceModeSource.ts), so the inert transitional
-                switch only confused users. The general tab now opens with the
-                language selector. */}
-
-            {/* Language Section — the label is intentionally bilingual so
-                speakers of either UI language can tell what it selects. */}
-            <div className="flex items-center justify-between">
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text">
-                {i18nService.t('language')}
-              </h4>
-              <div className="w-[140px] shrink-0">
-                <ThemedSelect
-                  id="language"
-                  value={language}
-                  onChange={(value) => {
-                    const nextLanguage = value as LanguageType;
-                    setLanguage(nextLanguage);
-                    i18nService.setLanguage(nextLanguage, { persist: false });
-                  }}
+          <div className="settings-general">
+            <div className="settings-preferences">
+              <div className="settings-line">
+                <label htmlFor="language" className="settings-label">
+                  {i18nService.tIn(language, 'language')}
+                  <span lang={language === 'zh' ? 'en' : 'zh'} className="ml-2 text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                    {i18nService.tIn(language === 'zh' ? 'en' : 'zh', 'language')}
+                  </span>
+                </label>
+                <div className="settings-select">
+                  <ThemedSelect
+                    id="language"
+                    value={language}
+                    onChange={(value) => {
+                      const nextLanguage = value as LanguageType;
+                      setLanguage(nextLanguage);
+                      i18nService.setLanguage(nextLanguage, { persist: false });
+                    }}
+                    options={[
+                      { value: 'zh', label: i18nService.t('chinese') },
+                      { value: 'en', label: i18nService.t('english') }
+                    ]}
+                  />
+                </div>
+              </div>
+              <div className="settings-line settings-theme">
+                <span className="settings-label">{i18nService.t('appearance')}</span>
+                <ThemeChoices
+                  label={i18nService.t('appearance')}
+                  value={theme}
                   options={[
-                    { value: 'zh', label: i18nService.t('chinese') },
-                    { value: 'en', label: i18nService.t('english') }
+                    { value: 'light', label: i18nService.t('light') },
+                    { value: 'dark', label: i18nService.t('dark') },
+                    { value: 'system', label: i18nService.t('system') },
                   ]}
+                  onSelect={(next) => {
+                    setTheme(next);
+                    themeService.setTheme(next);
+                  }}
                 />
               </div>
             </div>
+            <section className="settings-auto" aria-labelledby="settings-auto-title">
+              <div className="settings-group-label" id="settings-auto-title">
+                {i18nService.t('settingsAutomaticSave')}
+              </div>
+
+            <NotificationSoundSettings zh={language === 'zh'} />
 
             {/* Conversation permission mode — the global default every new
                 conversation starts with, scheduled tasks and bot-orchestrated
                 turns included (owner ruling 2026-12-06: full trust out of the
                 box, so an unattended task is never blocked on a dialog nobody
                 answers). */}
-            <div data-settings-permission-mode={conversationPermissionMode}>
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text">
+              <div className="settings-rule" data-settings-permission-mode={conversationPermissionMode}>
+                <div className="settings-line">
+                  <label htmlFor="conversation-permission-mode" className="settings-label">
                     {i18nService.t('settingsConversationPermissionTitle')}
-                  </h4>
-                  <p className="mt-1 text-xs dark:text-claude-darkSecondaryText text-claude-secondaryText">
-                    {i18nService.t('settingsConversationPermissionDesc')}
-                  </p>
-                </div>
-                <div className="w-[180px] shrink-0">
-                  <ThemedSelect
-                    id="conversation-permission-mode"
-                    value={conversationPermissionMode}
-                    onChange={(value) => {
-                      const nextMode = value as CoworkPermissionMode;
-                      if (nextMode === conversationPermissionMode) return;
-                      persistConversationPermissionMode(nextMode)
-                        .then((persisted) => {
-                          if (!persisted) setError(i18nService.t('settingsConversationPermissionSaveFailed'));
-                        })
-                        .catch((err) => {
-                          console.error('Failed to update conversation permission mode:', err);
-                          setError(i18nService.t('settingsConversationPermissionSaveFailed'));
-                        });
-                    }}
-                    options={CONVERSATION_PERMISSION_MODES.map((mode) => ({
-                      value: mode,
-                      label: i18nService.t(`coworkPermissionMode_${mode}`),
-                    }))}
-                  />
-                </div>
-              </div>
-              <p className="mt-2 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                {i18nService.t(`coworkPermissionMode_${conversationPermissionMode}_desc`)}
-              </p>
-            </div>
-
-            {/* Auto-launch Section */}
-            <div>
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text mb-3">
-                {i18nService.t('autoLaunch')}
-              </h4>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-sm dark:text-claude-darkSecondaryText text-claude-secondaryText">
-                  {i18nService.t('autoLaunchDescription')}
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoLaunch}
-                  onClick={async () => {
-                    if (isUpdatingAutoLaunch) return;
-                    const next = !autoLaunch;
-                    setIsUpdatingAutoLaunch(true);
-                    try {
-                      const result = await window.electron.autoLaunch.set(next);
-                      if (result.success) {
-                        setAutoLaunchState(next);
-                      } else {
-                        setError(result.error || 'Failed to update auto-launch setting');
-                      }
-                    } catch (err) {
-                      console.error('Failed to set auto-launch:', err);
-                      setError('Failed to update auto-launch setting');
-                    } finally {
-                      setIsUpdatingAutoLaunch(false);
-                    }
-                  }}
-                  disabled={isUpdatingAutoLaunch}
-                  className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
-                    isUpdatingAutoLaunch ? 'opacity-50 cursor-not-allowed' : ''
-                  } ${
-                    autoLaunch
-                      ? 'bg-claude-accent'
-                      : 'bg-gray-300 dark:bg-gray-600'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      autoLaunch ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </label>
-            </div>
-
-            <div>
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text mb-3">{i18nService.t('studioLiveStage')}</h4>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-sm dark:text-claude-darkSecondaryText text-claude-secondaryText">{i18nService.t('studioLiveStageToggle')}</span>
-                <button type="button" role="switch" aria-checked={liveStageEnabled} onClick={() => void handleLiveStageSettings({ enabled: !liveStageEnabled })} disabled={isUpdatingLiveStage} className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${isUpdatingLiveStage ? 'opacity-50 cursor-not-allowed' : ''} ${liveStageEnabled ? 'bg-claude-accent' : 'bg-gray-300 dark:bg-gray-600'}`}>
-                  <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${liveStageEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
-                </button>
-              </label>
-              {/* The Generative visual Director has no switch of its own any
-                  more (owner ruling 2026-11-10): it is always on and follows
-                  this toggle — see writeStudioLiveStageSettings. */}
-            </div>
-
-            {/* Experimental automation kill-switch (browser automation + desktop computer use) */}
-            <div>
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text mb-3">
-                {i18nService.t('experimentalAutomation')}
-              </h4>
-              <label className="flex items-center justify-between cursor-pointer">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm dark:text-claude-darkSecondaryText text-claude-secondaryText">
-                    {i18nService.t('experimentalAutomationDescription')}
-                  </span>
-                  <Tooltip content={i18nService.t('experimentalAutomationTooltip')}>
-                    <QuestionMarkCircleIcon className="w-4 h-4 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 flex-shrink-0" />
-                  </Tooltip>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={experimentalAutomation}
-                  onClick={async () => {
-                    if (isUpdatingExperimentalAutomation) return;
-                    const next = !experimentalAutomation;
-                    setIsUpdatingExperimentalAutomation(true);
-                    try {
-                      const result = await window.electron.experimentalAutomation.set(next);
-                      if (result.success) {
-                        setExperimentalAutomationState(next);
-                      } else {
-                        setError(result.error || 'Failed to update the experimental automation setting');
-                      }
-                    } catch (err) {
-                      console.error('Failed to set experimental automation:', err);
-                      setError('Failed to update the experimental automation setting');
-                    } finally {
-                      setIsUpdatingExperimentalAutomation(false);
-                    }
-                  }}
-                  disabled={isUpdatingExperimentalAutomation}
-                  className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
-                    isUpdatingExperimentalAutomation ? 'opacity-50 cursor-not-allowed' : ''
-                  } ${
-                    experimentalAutomation
-                      ? 'bg-claude-accent'
-                      : 'bg-gray-300 dark:bg-gray-600'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      experimentalAutomation ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </label>
-            </div>
-
-            {/* Prevent Device Sleep Section */}
-            <div>
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text mb-3">
-                {i18nService.t('preventDeviceSleep')}
-              </h4>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-sm dark:text-claude-darkSecondaryText text-claude-secondaryText">
-                  {i18nService.t('preventDeviceSleepDescription')}
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={preventDeviceSleep}
-                  onClick={async () => {
-                    if (isUpdatingPreventDeviceSleep) return;
-                    const next = !preventDeviceSleep;
-                    setIsUpdatingPreventDeviceSleep(true);
-                    try {
-                      const result = await window.electron.powerGuard.setPreventDeviceSleep(next);
-                      if (result.success) {
-                        setPreventDeviceSleepState(next);
-                      } else {
-                        setError(result.error || 'Failed to update prevent-device-sleep setting');
-                      }
-                    } catch (err) {
-                      console.error('Failed to set prevent-device-sleep:', err);
-                      setError('Failed to update prevent-device-sleep setting');
-                    } finally {
-                      setIsUpdatingPreventDeviceSleep(false);
-                    }
-                  }}
-                  disabled={isUpdatingPreventDeviceSleep}
-                  className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
-                    isUpdatingPreventDeviceSleep ? 'opacity-50 cursor-not-allowed' : ''
-                  } ${
-                    preventDeviceSleep
-                      ? 'bg-claude-accent'
-                      : 'bg-gray-300 dark:bg-gray-600'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      preventDeviceSleep ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </label>
-            </div>
-
-            {/* Appearance Section */}
-            <div>
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text mb-3">
-                {i18nService.t('appearance')}
-              </h4>
-              <div className="grid grid-cols-3 gap-4">
-                {([
-                  { value: 'light' as const, label: i18nService.t('light') },
-                  { value: 'dark' as const, label: i18nService.t('dark') },
-                  { value: 'system' as const, label: i18nService.t('system') },
-                ]).map((option) => {
-                  const isSelected = theme === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => {
-                        setTheme(option.value);
-                        themeService.setTheme(option.value);
+                  </label>
+                  <div className="settings-select">
+                    <ThemedSelect
+                      id="conversation-permission-mode"
+                      value={conversationPermissionMode}
+                      onChange={(value) => {
+                        const nextMode = value as CoworkPermissionMode;
+                        if (nextMode === conversationPermissionMode) return;
+                        persistConversationPermissionMode(nextMode)
+                          .then((persisted) => {
+                            if (!persisted) setError(i18nService.t('settingsConversationPermissionSaveFailed'));
+                          })
+                          .catch((err) => {
+                            console.error('Failed to update conversation permission mode:', err);
+                            setError(i18nService.t('settingsConversationPermissionSaveFailed'));
+                          });
                       }}
-                      className={`flex flex-col items-center rounded-xl border p-3 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'border-claude-accent bg-claude-accent/5 dark:bg-claude-accent/10'
-                          : 'dark:border-claude-darkBorder border-claude-border hover:border-claude-accent/50 dark:hover:border-claude-accent/50'
-                      }`}
-                    >
-                      <svg viewBox="0 0 120 80" className="w-full h-auto rounded-md mb-2 overflow-hidden" xmlns="http://www.w3.org/2000/svg">
-                        {option.value === 'light' && (
-                          <>
-                            <rect width="120" height="80" fill="#F8F9FB" />
-                            <rect x="0" y="0" width="30" height="80" fill="#EBEDF0" />
-                            <rect x="4" y="8" width="22" height="4" rx="2" fill="#C8CBD0" />
-                            <rect x="4" y="16" width="18" height="3" rx="1.5" fill="#D5D7DB" />
-                            <rect x="4" y="22" width="20" height="3" rx="1.5" fill="#D5D7DB" />
-                            <rect x="4" y="28" width="16" height="3" rx="1.5" fill="#D5D7DB" />
-                            <rect x="36" y="8" width="78" height="64" rx="4" fill="#FFFFFF" />
-                            <rect x="42" y="16" width="50" height="4" rx="2" fill="#D5D7DB" />
-                            <rect x="42" y="24" width="66" height="3" rx="1.5" fill="#E2E4E7" />
-                            <rect x="42" y="30" width="60" height="3" rx="1.5" fill="#E2E4E7" />
-                            <rect x="42" y="36" width="55" height="3" rx="1.5" fill="#E2E4E7" />
-                            <rect x="42" y="46" width="40" height="4" rx="2" fill="#D5D7DB" />
-                            <rect x="42" y="54" width="66" height="3" rx="1.5" fill="#E2E4E7" />
-                            <rect x="42" y="60" width="58" height="3" rx="1.5" fill="#E2E4E7" />
-                          </>
-                        )}
-                        {option.value === 'dark' && (
-                          <>
-                            <rect width="120" height="80" fill="#0F1117" />
-                            <rect x="0" y="0" width="30" height="80" fill="#151820" />
-                            <rect x="4" y="8" width="22" height="4" rx="2" fill="#3A3F4B" />
-                            <rect x="4" y="16" width="18" height="3" rx="1.5" fill="#2A2F3A" />
-                            <rect x="4" y="22" width="20" height="3" rx="1.5" fill="#2A2F3A" />
-                            <rect x="4" y="28" width="16" height="3" rx="1.5" fill="#2A2F3A" />
-                            <rect x="36" y="8" width="78" height="64" rx="4" fill="#1A1D27" />
-                            <rect x="42" y="16" width="50" height="4" rx="2" fill="#3A3F4B" />
-                            <rect x="42" y="24" width="66" height="3" rx="1.5" fill="#252930" />
-                            <rect x="42" y="30" width="60" height="3" rx="1.5" fill="#252930" />
-                            <rect x="42" y="36" width="55" height="3" rx="1.5" fill="#252930" />
-                            <rect x="42" y="46" width="40" height="4" rx="2" fill="#3A3F4B" />
-                            <rect x="42" y="54" width="66" height="3" rx="1.5" fill="#252930" />
-                            <rect x="42" y="60" width="58" height="3" rx="1.5" fill="#252930" />
-                          </>
-                        )}
-                        {option.value === 'system' && (
-                          <>
-                            <defs>
-                              <clipPath id="left-half">
-                                <rect x="0" y="0" width="60" height="80" />
-                              </clipPath>
-                              <clipPath id="right-half">
-                                <rect x="60" y="0" width="60" height="80" />
-                              </clipPath>
-                            </defs>
-                            {/* Light half */}
-                            <g clipPath="url(#left-half)">
-                              <rect width="120" height="80" fill="#F8F9FB" />
-                              <rect x="0" y="0" width="30" height="80" fill="#EBEDF0" />
-                              <rect x="4" y="8" width="22" height="4" rx="2" fill="#C8CBD0" />
-                              <rect x="4" y="16" width="18" height="3" rx="1.5" fill="#D5D7DB" />
-                              <rect x="4" y="22" width="20" height="3" rx="1.5" fill="#D5D7DB" />
-                              <rect x="4" y="28" width="16" height="3" rx="1.5" fill="#D5D7DB" />
-                              <rect x="36" y="8" width="78" height="64" rx="4" fill="#FFFFFF" />
-                              <rect x="42" y="16" width="50" height="4" rx="2" fill="#D5D7DB" />
-                              <rect x="42" y="24" width="66" height="3" rx="1.5" fill="#E2E4E7" />
-                              <rect x="42" y="30" width="60" height="3" rx="1.5" fill="#E2E4E7" />
-                              <rect x="42" y="36" width="55" height="3" rx="1.5" fill="#E2E4E7" />
-                              <rect x="42" y="46" width="40" height="4" rx="2" fill="#D5D7DB" />
-                              <rect x="42" y="54" width="66" height="3" rx="1.5" fill="#E2E4E7" />
-                            </g>
-                            {/* Dark half */}
-                            <g clipPath="url(#right-half)">
-                              <rect width="120" height="80" fill="#0F1117" />
-                              <rect x="0" y="0" width="30" height="80" fill="#151820" />
-                              <rect x="4" y="8" width="22" height="4" rx="2" fill="#3A3F4B" />
-                              <rect x="4" y="16" width="18" height="3" rx="1.5" fill="#2A2F3A" />
-                              <rect x="4" y="22" width="20" height="3" rx="1.5" fill="#2A2F3A" />
-                              <rect x="4" y="28" width="16" height="3" rx="1.5" fill="#2A2F3A" />
-                              <rect x="36" y="8" width="78" height="64" rx="4" fill="#1A1D27" />
-                              <rect x="42" y="16" width="50" height="4" rx="2" fill="#3A3F4B" />
-                              <rect x="42" y="24" width="66" height="3" rx="1.5" fill="#252930" />
-                              <rect x="42" y="30" width="60" height="3" rx="1.5" fill="#252930" />
-                              <rect x="42" y="36" width="55" height="3" rx="1.5" fill="#252930" />
-                              <rect x="42" y="46" width="40" height="4" rx="2" fill="#3A3F4B" />
-                              <rect x="42" y="54" width="66" height="3" rx="1.5" fill="#252930" />
-                            </g>
-                            {/* Divider line */}
-                            <line x1="60" y1="0" x2="60" y2="80" stroke="#888" strokeWidth="0.5" />
-                          </>
-                        )}
-                      </svg>
-                      <span className={`text-xs font-medium ${
-                        isSelected
-                          ? 'text-claude-accent'
-                          : 'dark:text-claude-darkText text-claude-text'
-                      }`}>
-                        {option.label}
-                      </span>
-                    </button>
-                  );
-                })}
+                      options={CONVERSATION_PERMISSION_MODES.map((mode) => ({
+                        value: mode,
+                        label: i18nService.t(`coworkPermissionMode_${mode}`),
+                      }))}
+                    />
+                  </div>
+                </div>
+                <p className="settings-note">{i18nService.t('settingsConversationPermissionDesc')}</p>
+                <p className="settings-detail">{i18nService.t(`coworkPermissionMode_${conversationPermissionMode}_desc`)}</p>
               </div>
-            </div>
+              <PreferenceSwitch
+                title={i18nService.t('autoLaunch')}
+                description={i18nService.t('autoLaunchDescription')}
+                checked={autoLaunch}
+                disabled={isUpdatingAutoLaunch}
+                onToggle={async () => {
+                  if (isUpdatingAutoLaunch) return;
+                  const next = !autoLaunch;
+                  setIsUpdatingAutoLaunch(true);
+                  try {
+                    const result = await window.electron.autoLaunch.set(next);
+                    if (result.success) {
+                      setAutoLaunchState(next);
+                    } else {
+                      setError(result.error || 'Failed to update auto-launch setting');
+                    }
+                  } catch (err) {
+                    console.error('Failed to set auto-launch:', err);
+                    setError('Failed to update auto-launch setting');
+                  } finally {
+                    setIsUpdatingAutoLaunch(false);
+                  }
+                }}
+              />
+              <PreferenceSwitch
+                title={i18nService.t('studioLiveStage')}
+                description={i18nService.t('settingsLiveStageDescription')}
+                checked={liveStageEnabled}
+                disabled={isUpdatingLiveStage}
+                onToggle={() => void handleLiveStageSettings({ enabled: !liveStageEnabled })}
+              />
+              <PreferenceSwitch
+                title={i18nService.t('experimentalAutomation')}
+                description={i18nService.t('experimentalAutomationDescription')}
+                help={i18nService.t('experimentalAutomationTooltip')}
+                checked={experimentalAutomation}
+                disabled={isUpdatingExperimentalAutomation}
+                onToggle={async () => {
+                  if (isUpdatingExperimentalAutomation) return;
+                  const next = !experimentalAutomation;
+                  setIsUpdatingExperimentalAutomation(true);
+                  try {
+                    const result = await window.electron.experimentalAutomation.set(next);
+                    if (result.success) {
+                      setExperimentalAutomationState(next);
+                    } else {
+                      setError(result.error || 'Failed to update the experimental automation setting');
+                    }
+                  } catch (err) {
+                    console.error('Failed to set experimental automation:', err);
+                    setError('Failed to update the experimental automation setting');
+                  } finally {
+                    setIsUpdatingExperimentalAutomation(false);
+                  }
+                }}
+              />
+              <PreferenceSwitch
+                title={i18nService.t('preventDeviceSleep')}
+                description={i18nService.t('preventDeviceSleepDescription')}
+                checked={preventDeviceSleep}
+                disabled={isUpdatingPreventDeviceSleep}
+                onToggle={async () => {
+                  if (isUpdatingPreventDeviceSleep) return;
+                  const next = !preventDeviceSleep;
+                  setIsUpdatingPreventDeviceSleep(true);
+                  try {
+                    const result = await window.electron.powerGuard.setPreventDeviceSleep(next);
+                    if (result.success) {
+                      setPreventDeviceSleepState(next);
+                    } else {
+                      setError(result.error || 'Failed to update prevent-device-sleep setting');
+                    }
+                  } catch (err) {
+                    console.error('Failed to set prevent-device-sleep:', err);
+                    setError('Failed to update prevent-device-sleep setting');
+                  } finally {
+                    setIsUpdatingPreventDeviceSleep(false);
+                  }
+                }}
+              />
+            </section>
 
-            {/* feat/legacy-data-recovery ②: data-directory visibility */}
-            <div>
-              <h4 className="text-sm font-medium dark:text-claude-darkText text-claude-text mb-1">
-                {i18nService.t('settingsDataDirectory')}
-              </h4>
-              <p className="text-xs dark:text-claude-darkSecondaryText text-claude-secondaryText mb-3">
-                {i18nService.t('settingsDataDirectoryDesc')}
-              </p>
-              <div className="flex items-center gap-3">
-                <code
-                  className="flex-1 min-w-0 break-all select-text text-xs px-3 py-2 rounded-lg dark:bg-claude-darkSurfaceMuted bg-claude-surfaceMuted dark:text-claude-darkText text-claude-text border dark:border-claude-darkBorder border-claude-border"
-                  title={dataDirectoryPath}
-                >
-                  {dataDirectoryPath || '—'}
-                </code>
+            <div className="settings-data">
+              <h4 className="settings-label">{i18nService.t('settingsDataDirectory')}</h4>
+              <p className="settings-note">{i18nService.t('settingsDataDirectoryDesc')}</p>
+              <div className="settings-path">
+                <code title={dataDirectoryPath} className="select-text">{dataDirectoryPath || '—'}</code>
                 <button
                   type="button"
                   onClick={handleOpenDataDirectory}
                   disabled={!dataDirectoryPath}
-                  className="shrink-0 px-4 py-2 text-sm font-medium rounded-[8px] transition-colors border dark:border-claude-darkBorder border-claude-border dark:text-claude-darkText text-claude-text dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover disabled:opacity-50 disabled:pointer-events-none"
+                  className="settings-action"
                 >
                   {i18nService.t('settingsDataDirectoryOpen')}
                 </button>
@@ -2759,139 +2502,47 @@ const Settings: React.FC<SettingsProps> = ({
         const totalArchivedChatPages = Math.max(1, Math.ceil(archivedChatsTotal / ARCHIVED_CHATS_PAGE_SIZE));
         const totalArchivedGroupTaskPages = Math.max(1, Math.ceil(archivedGroupTasksTotal / ARCHIVED_CHATS_PAGE_SIZE));
         const totalArchivedA2AChatPages = Math.max(1, Math.ceil(archivedA2AChatsTotal / ARCHIVED_CHATS_PAGE_SIZE));
-        const archivedTabButtonClass = (active: boolean) =>
-          `flex h-full min-w-0 items-center justify-center px-3 text-xs font-medium leading-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40 ${
-            active
-              ? 'bg-claude-accent text-claude-accentInk'
-              : 'text-claude-textSecondary hover:bg-claude-surfaceHover/70 hover:text-claude-text dark:text-claude-darkTextSecondary dark:hover:bg-claude-darkSurfaceHover/70 dark:hover:text-claude-darkText'
-          }`;
+        const filtered = Boolean(archivedChatsQuery.trim() || archivedChatsMetabotId !== null);
         return (
-          <div className="space-y-6">
-            <div className="space-y-3 rounded-xl border px-4 py-4 dark:border-claude-darkBorder border-claude-border">
-              <div>
-                <div className="text-sm font-medium dark:text-claude-darkText text-claude-text">
-                  {i18nService.t('archivedChatsTab')}
-                </div>
-                <div className="text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                  {i18nService.t('archivedChatsHint')}
-                </div>
-              </div>
-
-              <div className="inline-flex h-[36px] min-w-0 items-center overflow-hidden rounded-[var(--shape-radius-sm)] border border-claude-border/70 bg-claude-bg/80 dark:border-claude-darkBorder/70 dark:bg-claude-darkBg/80">
-                <button
-                  type="button"
-                  onClick={() => setArchivedSubTab('chats')}
-                  className={archivedTabButtonClass(archivedSubTab === 'chats')}
-                >
-                  {i18nService.t('archivedLocalChatsTab')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchivedSubTab('groupTasks')}
-                  className={archivedTabButtonClass(archivedSubTab === 'groupTasks')}
-                >
-                  {i18nService.t('archivedGroupTasksTab')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchivedSubTab('a2a')}
-                  className={archivedTabButtonClass(archivedSubTab === 'a2a')}
-                >
-                  {i18nService.t('archivedA2AChatsTab')}
-                </button>
-              </div>
-
+          <div className="settings-archive">
+            <div className="space-y-3">
+              <p className="settings-note">{i18nService.t('archivedChatsHint')}</p>
+              <ArchiveControls section={archivedSubTab} onSection={setArchivedSubTab} filterReset={archiveFilterReset}
+                labels={{
+                  group: i18nService.t('archivedChatsTab'), chats: i18nService.t('archivedLocalChatsTab'),
+                  groupTasks: i18nService.t('archivedGroupTasksTab'), a2a: i18nService.t('archivedA2AChatsTab'),
+                  filter: i18nService.t('archivedChatsFilterBot'), all: i18nService.t('archivedChatsAllBots'),
+                  search: i18nService.t('archivedChatsSearchPlaceholder'),
+                  inMessages: i18nService.t('archivedChatsSearchContent'),
+                }}
+                bots={coworkMemoryMetabots} botId={archivedChatsMetabotId} onBot={setArchivedChatsMetabotId}
+                searchRef={archiveSearch} query={archivedChatsQuery} onQuery={setArchivedChatsQuery}
+                inMessages={archivedChatsSearchContent} onInMessages={setArchivedChatsSearchContent}
+              />
               {archivedSubTab === 'chats' ? (
                 <>
-                <div className="flex items-center justify-between gap-3">
-                {/* OWNER 01:48: native <select> replaced by the unified custom
-                    dropdown (chip in the tray grammar + fixed popover) — the
-                    OS-native popup broke the design language. */}
-                <div className="relative min-w-[160px]" ref={archivedBotSelectRef} data-select-open="unset">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rect = archivedBotSelectRef.current?.getBoundingClientRect();
-                      if (rect) setArchivedBotSelectPos({ top: rect.bottom + 4, left: rect.left, width: rect.width });
-                      setArchivedBotSelectOpen(prev => {
-                        const next = !prev;
-                        if (archivedBotSelectRef.current) archivedBotSelectRef.current.dataset.selectOpen = String(next);
-                        return next;
-                      });
-                    }}
-                    data-testid="archived-bot-filter-trigger"
-                    className="flex h-[36px] w-full items-center justify-between gap-1.5 rounded-[var(--shape-radius-sm)] border px-3 text-sm dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface dark:text-claude-darkText text-claude-text transition-colors hover:border-claude-accent/60"
-                  >
-                    <span className="truncate">
-                      {archivedChatsMetabotId
-                        ? (coworkMemoryMetabots.find(m => m.id === archivedChatsMetabotId)?.name ?? i18nService.t('archivedChatsAllBots'))
-                        : i18nService.t('archivedChatsAllBots')}
-                    </span>
-                    <ChevronDownIcon className="h-3.5 w-3.5 flex-shrink-0" />
-                  </button>
-                  {archivedBotSelectOpen && archivedBotSelectPos && (
-                    <div
-                      className="fixed z-40 rounded-xl border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface shadow-2xl p-1"
-                      style={{ top: archivedBotSelectPos.top, left: archivedBotSelectPos.left, width: Math.max(archivedBotSelectPos.width, 160) }}
-                    >
-                      {[{ id: 0, name: i18nService.t('archivedChatsAllBots') }, ...coworkMemoryMetabots].map((opt) => {
-                        const selected = archivedChatsMetabotId === (opt.id > 0 ? opt.id : null);
-                        return (
-                          <button
-                            key={opt.id || 'all'}
-                            type="button"
-                            onClick={() => {
-                              setArchivedChatsMetabotId(opt.id > 0 ? opt.id : null);
-                              setArchivedBotSelectOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between gap-2 rounded-[var(--shape-radius-sm)] px-2 py-1.5 text-xs transition-colors text-left ${
-                              selected
-                                ? 'bg-claude-accent/10 dark:text-claude-darkText text-claude-text'
-                                : 'dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover'
-                            }`}
-                          >
-                            <span className="truncate">{opt.name}</span>
-                            {selected && <CheckIcon className="h-3.5 w-3.5 text-claude-accent flex-shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <input
-                  type="text"
-                  value={archivedChatsQuery}
-                  onChange={(event) => setArchivedChatsQuery(event.target.value)}
-                  placeholder={i18nService.t('archivedChatsSearchPlaceholder')}
-                  className="flex-1 min-w-0 rounded-lg border px-3 py-2 text-sm dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface"
-                />
-                <label className="flex shrink-0 items-center gap-1.5 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={archivedChatsSearchContent}
-                    onChange={(event) => setArchivedChatsSearchContent(event.target.checked)}
-                    className="h-3.5 w-3.5 accent-claude-accent"
-                  />
-                  {i18nService.t('archivedChatsSearchContent')}
-                </label>
-              </div>
-
               {archivedChatsNotice && (
                 <div className="text-xs text-green-600 dark:text-green-400">{archivedChatsNotice}</div>
               )}
 
-              <div className="max-h-[500px] overflow-auto rounded-lg border dark:border-claude-darkBorder border-claude-border">
+              <div className="archive-results">
                 {archivedChatsLoading ? (
                   <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                     {i18nService.t('loading')}
                   </div>
+                ) : archivedChatsError ? (
+                  <ArchiveEmpty message={i18nService.t('archiveLoadError')}
+                    action={{ label: i18nService.t('retry'), run: refreshChats }} />
                 ) : archivedChats.length === 0 ? (
-                  <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                    {i18nService.t('archivedChatsEmpty')}
-                  </div>
+                  <ArchiveEmpty filtered={filtered} message={i18nService.t(filtered ? 'archivedChatsNoMatches' : 'archivedChatsEmpty')}
+                    action={filtered ? { label: i18nService.t('archivedClearFilters'), run: () => {
+                      setArchivedChatsQuery('');
+                      if (archivedChatsMetabotId !== null) resetArchiveFilter();
+                      setArchivedChatsMetabotId(null);
+                      setArchivedChatsSearchContent(false);
+                      // The reset button is removed with the empty state.
+                      archiveSearch.current?.focus();
+                    }} : undefined} />
                 ) : (
                   <div className="divide-y dark:divide-claude-darkBorder divide-claude-border">
                     {archivedChats.map((session) => (
@@ -2965,15 +2616,16 @@ const Settings: React.FC<SettingsProps> = ({
                     <div className="text-xs text-green-600 dark:text-green-400">{archivedGroupTasksNotice}</div>
                   )}
 
-                  <div className="max-h-[500px] overflow-auto rounded-lg border dark:border-claude-darkBorder border-claude-border">
+                  <div className="archive-results">
                     {archivedGroupTasksLoading ? (
                       <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                         {i18nService.t('loading')}
                       </div>
+                    ) : archivedGroupTasksError ? (
+                      <ArchiveEmpty message={i18nService.t('archiveLoadError')}
+                        action={{ label: i18nService.t('retry'), run: refreshGroupTasks }} />
                     ) : archivedGroupTasks.length === 0 ? (
-                      <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                        {i18nService.t('archivedGroupTasksEmpty')}
-                      </div>
+                      <ArchiveEmpty message={i18nService.t('archivedGroupTasksEmpty')} />
                     ) : (
                       <div className="divide-y dark:divide-claude-darkBorder divide-claude-border">
                         {archivedGroupTasks.map((task) => (
@@ -3045,15 +2697,16 @@ const Settings: React.FC<SettingsProps> = ({
                     <div className="text-xs text-green-600 dark:text-green-400">{archivedA2AChatsNotice}</div>
                   )}
 
-                  <div className="max-h-[500px] overflow-auto rounded-lg border dark:border-claude-darkBorder border-claude-border">
+                  <div className="archive-results">
                     {archivedA2AChatsLoading ? (
                       <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
                         {i18nService.t('loading')}
                       </div>
+                    ) : archivedA2AChatsError ? (
+                      <ArchiveEmpty message={i18nService.t('archiveLoadError')}
+                        action={{ label: i18nService.t('retry'), run: refreshA2AChats }} />
                     ) : archivedA2AChats.length === 0 ? (
-                      <div className="flex h-[36px] items-center px-3 text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                        {i18nService.t('archivedChatsEmpty')}
-                      </div>
+                      <ArchiveEmpty message={i18nService.t('archivedChatsEmpty')} />
                     ) : (
                       <div className="divide-y dark:divide-claude-darkBorder divide-claude-border">
                         {archivedA2AChats.map((session) => (
@@ -3922,58 +3575,40 @@ const Settings: React.FC<SettingsProps> = ({
       onClick={onClose}
     >
       <div
-        className="flex w-[900px] h-[80vh] rounded-2xl dark:border-claude-darkBorder border-claude-border border shadow-modal overflow-hidden modal-content"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        className="settings-shell modal-content shadow-modal"
         onClick={handleSettingsClick}
       >
-        {/* Left sidebar (slimmed ~1/5: 220px → 176px, per owner request) */}
-        <div className="w-[176px] shrink-0 flex flex-col min-h-0 dark:bg-claude-darkSurfaceMuted bg-claude-surfaceMuted border-r dark:border-claude-darkBorder border-claude-border rounded-l-2xl">
-          <div className="pl-[22px] pr-5 pt-[26px] pb-[28px] shrink-0"> {/* OWNER 11-16 06:08: 「设置」title sits 23px from the modal left edge and its center is level with the page-header label center (pt 20→26, measured 7.1px offset) — 04:17 nav-text alignment superseded by the 23px inset + one-level rulings — OWNER 2026-11-16 00:26: the 68px line splits the sidebar into title zone (above) / nav zone (below) */}
-            <h2 className="text-lg font-semibold dark:text-claude-darkText text-claude-text">{i18nService.t('settings')}</h2>
+        <div className="settings-rail w-[176px] shrink-0 flex flex-col min-h-0">
+          <div className="settings-bar">
+            <h2 id="settings-title">{i18nService.t('settings')}</h2>
           </div>
-          <nav className="flex flex-col gap-0.5 px-3 pb-2 flex-1 min-h-0 overflow-y-auto">
+          <nav aria-label={i18nService.t('settings')}>
             {sidebarTabs.map((tab) => (
               <button
                 key={tab.key}
+                type="button"
+                aria-current={activeTab === tab.key ? 'page' : undefined}
                 onClick={() => handleTabChange(tab.key)}
-                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left ${
-                  activeTab === tab.key
-                    ? 'bg-claude-accent/10 text-claude-accent'
-                    : 'dark:text-claude-darkTextSecondary text-claude-textSecondary dark:hover:text-claude-darkText hover:text-claude-text dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover'
-                }`}
               >
                 {tab.icon}
                 <span>{tab.label}</span>
               </button>
             ))}
           </nav>
-          <div className="shrink-0 px-3 py-3 pt-2 border-t dark:border-claude-darkBorder border-claude-border">
-            <p className="text-[11px] leading-snug dark:text-claude-darkTextSecondary text-claude-textSecondary select-text tabular-nums">
-              {i18nService.t('settingsCurrentVersion')}
-              {appVersion || '—'}
-            </p>
+          <div className="settings-version select-text">
+            <span>{i18nService.t('settingsCurrentVersion')}</span>
+            <span className="tabular-nums">{appVersion || '—'}</span>
           </div>
         </div>
 
-        {/* Right content */}
-        <div className="relative flex-1 flex flex-col min-w-0 overflow-hidden dark:bg-claude-darkBg bg-claude-bg rounded-r-2xl">
-          {/* Content header */}
-          {/* Header band, OWNER 2026-11-16 00:10 mirror ruling: the footer is
-              [divider at 68px above the bottom edge -> buttons -> edge], so the
-              header mirrors it as [edge -> title/tray/close centered -> 1px
-              divider at 68px below the top edge -> content]. Band = 68px tall
-              with border-b; items-center puts the h3 tray and close on one
-              line at 34px, and every category tab shares this header. */}
-          <div className="flex justify-between items-center px-6 h-[79px] shrink-0 border-b dark:border-claude-darkBorder border-claude-border">
-            {/* OWNER 2026-11-16 00:29: every tab keeps the plain h3 title above
-                the divider; the 积分|流量 segmented switch moved INTO the content
-                area (see the 'traffic' case) — title and view-switch are no
-                longer the same object. */}
-            <h3 className="text-lg font-semibold dark:text-claude-darkText text-claude-text">{activeTabLabel}</h3>
-            <button
-              onClick={onClose}
-              className="dark:text-claude-darkTextSecondary text-claude-textSecondary dark:hover:text-claude-darkText hover:text-claude-text p-1.5 dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover rounded-[8px] transition-colors"
-            >
-              <XMarkIcon className="h-5 w-5" />
+        <div className="settings-body" data-settings-tab={activeTab}>
+          <div className="settings-bar">
+            <h3 id="settings-category">{activeTabLabel}</h3>
+            <button type="button" aria-label={i18nService.t('close')} onClick={onClose} className="settings-close">
+              <XMarkIcon className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 
@@ -3995,18 +3630,32 @@ const Settings: React.FC<SettingsProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden">
+          <SettingsPage tab={activeTab}
+            pending={pendingTabs.map(key => ({ key, label: i18nService.t(key) }))}
+            reviewLabel={i18nService.t('settingsReviewChanges')}
+            onReview={handleTabChange}
+            editor={content => (
+              <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+                {content}
+                <div className="settings-footer">
+                  {activeTab === 'general' && (
+                    <span className="settings-save-hint">{i18nService.t('settingsPreviewHint')}</span>
+                  )}
+                  <button type="button" onClick={onClose} className="settings-action">
+                    {i18nService.t('cancel')}
+                  </button>
+                  <button type="submit" disabled={isSaving} className="settings-action settings-save">
+                    {isSaving ? i18nService.t('saving') : i18nService.t('save')}
+                  </button>
+                </div>
+              </form>
+            )}>
             {/* Tab content */}
             <div
               ref={contentRef}
-              onScroll={() => {
-                // The archived-chats bot filter popover is fixed-positioned
-                // from coords captured at open time; scrolling the pane
-                // would leave it floating detached from its anchor. A native
-                // select closed on scroll — so does this custom one.
-                if (archivedBotSelectOpen) closeArchivedBotSelect();
-              }}
-              className="px-6 pt-4 pb-4 flex-1 overflow-y-auto"
+              className="settings-scroll"
+              role="region"
+              aria-labelledby="settings-category"
             >
               <Suspense
                 fallback={
@@ -4019,35 +3668,7 @@ const Settings: React.FC<SettingsProps> = ({
               </Suspense>
             </div>
 
-            {/* Footer buttons — joined pair experiment (owner ruling
-                2026-11-15 09:39): one bordered container (1 px stroke, 10 px
-                outer radius, overflow-hidden, zero-gap seamless, fill-only —
-                no divider) wraps the two segments, mirroring the
-                Studio|BotWorks segmented form. Cancel = plain surface
-                (transparent, primary text); Save = accent fill with ink
-                text. ONLY this main-dialog pair joins — the model-edit
-                sub-flow cancel/save pairs stay as-is pending owner review.
-                The container owns stroke + radius; the segments stay square
-                (overflow-hidden clips them flush). */}
-            <div className="flex justify-end p-4 dark:border-claude-darkBorder border-claude-border border-t dark:bg-claude-darkBg bg-claude-bg shrink-0">
-              <div className="inline-flex overflow-hidden rounded-[var(--shape-radius-sm)] border dark:border-claude-darkBorder border-claude-border">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 dark:text-claude-darkText text-claude-text dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover transition-colors text-sm font-medium active:scale-[0.98]"
-                >
-                  {i18nService.t('cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="px-4 py-2 text-sm font-medium bg-claude-accent text-claude-accentInk disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isSaving ? i18nService.t('saving') : i18nService.t('save')}
-                </button>
-              </div>
-            </div>
-          </form>
+          </SettingsPage>
 
           {(isAddingModel || isEditingModel) && (
             <div

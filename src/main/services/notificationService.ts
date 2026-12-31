@@ -164,14 +164,15 @@ export class NotificationService {
 
   record(input: AgentNotificationInput): boolean {
     const eventId = text(input.eventId, 200);
+    const type = text(input.type, 80);
     const inserted = this.store.record({
       ...input,
       eventId,
-      type: text(input.type, 80),
+      type,
       title: text(input.title, 200),
       body: text(input.body, 500),
     });
-    if (inserted) this.onChanged({ eventId });
+    if (inserted) this.onChanged({ eventId, insertedType: type });
     return inserted;
   }
 
@@ -208,6 +209,27 @@ export class NotificationService {
     return changed;
   }
 
+  recordOrderbookOutcome(input: {
+    sessionId: string;
+    attemptId: string;
+    taskId: string | null;
+    metabotId: number | null;
+    status: import('./orderbookTurn').OrderbookTurn['status'];
+    headline: string;
+    caption: string;
+  }): boolean {
+    // Never include wallet addresses, quoted prices or transaction IDs in a push.
+    return this.record({
+      eventId: `orderbook:${input.sessionId}:${input.attemptId}`,
+      type: `orderbook.${input.status}`, category: 'work',
+      metabotId: input.metabotId, sessionId: input.sessionId,
+      taskId: input.taskId, runId: input.attemptId,
+      title: input.headline, body: input.caption,
+      priority: ['unknown', 'partial', 'execution_error'].includes(input.status) ? 'high' : 'normal',
+      target: input.taskId ? {kind: 'task', taskId: input.taskId} : sessionTarget(input.sessionId),
+    });
+  }
+
   recordCoworkTerminal(input: {
     sessionId: string;
     terminalMarker: string | number;
@@ -229,6 +251,18 @@ export class NotificationService {
       body: copy.openResult(text(input.title, 160)),
       priority: input.outcome === 'completed' ? 'normal' : 'high',
       target: sessionTarget(input.sessionId),
+    });
+  }
+
+  recordReminder(task: ScheduledTask, run: ScheduledTaskRun, body: string, zh: boolean): boolean {
+    const preview = run.trigger === 'manual';
+    return this.record({
+      eventId: `scheduled:${run.id}`,
+      type: preview ? 'scheduled.reminder_preview' : 'scheduled.reminder',
+      category: 'work', metabotId: task.metabotId, sessionId: null, taskId: task.id, runId: run.id,
+      title: preview ? (zh ? '提醒预览' : 'Reminder preview') : (zh ? '到点提醒' : 'Reminder'),
+      body, priority: 'normal',
+      target: { kind: 'scheduled_run', taskId: task.id, runId: run.id, sessionId: null },
     });
   }
 
@@ -345,6 +379,7 @@ export class NotificationService {
     taskId: string;
     subtaskId: string;
     reason: string;
+    proposalEventId?: number;
     title: string;
     metabotId: number | null;
     sessionId: string | null;
@@ -354,8 +389,10 @@ export class NotificationService {
     const copy = buildLongTermTaskCopy(input.outcome, input.title, language(input.language));
     const waiting = input.outcome === 'waiting_owner';
     const completed = input.outcome === 'completed';
+    const proposal = waiting && input.reason === 'proposed' && input.proposalEventId != null
+      ? ':' + input.proposalEventId : '';
     return this.record({
-      eventId: `longterm:${input.taskId}:${input.subtaskId}:${input.reason}`,
+      eventId: `longterm:${input.taskId}:${input.subtaskId}:${input.reason}${proposal}`,
       type: waiting ? 'longterm.waiting_owner' : completed ? 'longterm.completed' : 'longterm.failed',
       category: waiting ? 'action' : 'work',
       metabotId: input.metabotId,

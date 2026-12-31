@@ -23,6 +23,16 @@ const { createStudioLiveStageService } = require('../dist-electron/main/services
 const { buildStudioDecisionReportHtml } = require('../dist-electron/main/libs/studioDecisionReportHtml.js');
 Module._load = originalLoad;
 
+test('DC-80: the decision projection keeps the escaped original in a disclosure', () => {
+  const html = buildStudioDecisionReportHtml({language:'zh',item:{
+    title:'DC-80', kind:'decision', question:'1) 背景 <script>bad</script>\n3) 需要你拍板的事项：是否验收终稿？\n4) 选项与利弊：继续',
+    progressSummary:'2/3', backgroundSummary:'', options:[], evidence:[], nextStep:'', recommendation:'',
+  }});
+  assert.match(html,/<p>是否验收终稿？<\/p>/);
+  assert.match(html,/<details><summary>查看完整说明<\/summary>.*&lt;script&gt;/);
+  assert.doesNotMatch(html,/<script>bad/);
+});
+
 test('buildStudioDecisionReportHtml produces a self-contained executive briefing page with queue position, progress bar, options, and evidence', () => {
   const html = buildStudioDecisionReportHtml({
     item: {

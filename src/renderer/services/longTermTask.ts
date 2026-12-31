@@ -1,4 +1,5 @@
 import { store } from '../store';
+import { i18nService } from './i18n';
 import {
   setBoard,
   setBridgeMissing,
@@ -26,6 +27,8 @@ class LongTermTaskService {
   private cleanupFns: (() => void)[] = [];
   private initialized = false;
   private lastPushAtMs = 0;
+  private boardRequest = 0;
+  private detailRequests = new Map<string, symbol>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   async init(): Promise<void> {
@@ -76,6 +79,20 @@ class LongTermTaskService {
       }
     });
     this.cleanupFns.push(cleanup);
+    // The queue has no mutation between receiving a quoted reply and ruling
+    // on it. Refresh only linked work, never each token of a model response.
+    const refreshDecisions = () => {
+      const { board, selectedTaskId } = store.getState().longTermTask;
+      const affected = board?.cards.filter(card => card.studioDecisions?.length);
+      if (!affected?.length) return;
+      void this.loadBoard();
+      if (selectedTaskId && affected.some(card => card.id === selectedTaskId)) void this.loadTask(selectedTaskId);
+    };
+    const cowork = window.electron.cowork;
+    const onReply = cowork?.onStreamMessage?.(({message}) => { if (message.type === 'user') refreshDecisions(); });
+    const onComplete = cowork?.onStreamComplete?.(refreshDecisions);
+    const onError = cowork?.onStreamError?.(refreshDecisions);
+    this.cleanupFns.push(() => { onReply?.(); onComplete?.(); onError?.(); });
   }
 
   private startFallbackPolling(): void {
@@ -83,37 +100,46 @@ class LongTermTaskService {
     this.pollTimer = setInterval(() => {
       if (Date.now() - this.lastPushAtMs < FALLBACK_POLL_MS) return;
       void this.loadBoard();
+      const { selectedTaskId } = store.getState().longTermTask;
+      if (selectedTaskId) void this.loadTask(selectedTaskId);
     }, FALLBACK_POLL_MS);
   }
 
   async loadBoard(): Promise<void> {
     const api = this.api();
     if (!api) return;
+    const ticket = ++this.boardRequest;
     store.dispatch(setLoading(true));
     try {
       const result = await api.board();
+      if (ticket !== this.boardRequest) return;
       if (result?.success && result.board) {
         store.dispatch(setBoard(result.board));
       } else {
         store.dispatch(setError(result?.error ?? 'Failed to read the long-term task board'));
       }
     } catch (err: unknown) {
-      store.dispatch(setError(err instanceof Error ? err.message : String(err)));
+      if (ticket === this.boardRequest) store.dispatch(setError(err instanceof Error ? err.message : String(err)));
     }
   }
 
   async loadTask(taskId: string): Promise<void> {
     const api = this.api();
     if (!api) return;
+    const ticket = Symbol();
+    this.detailRequests.set(taskId, ticket);
     try {
       const result = await api.get({ taskId });
+      if (this.detailRequests.get(taskId) !== ticket) return;
       if (result?.success && result.detail) {
         store.dispatch(upsertDetail(result.detail));
       } else if (result?.error) {
         store.dispatch(setError(result.error));
       }
     } catch (err: unknown) {
-      store.dispatch(setError(err instanceof Error ? err.message : String(err)));
+      if (this.detailRequests.get(taskId) === ticket) store.dispatch(setError(err instanceof Error ? err.message : String(err)));
+    } finally {
+      if (this.detailRequests.get(taskId) === ticket) this.detailRequests.delete(taskId);
     }
   }
 
@@ -124,6 +150,11 @@ class LongTermTaskService {
     if (!api) return { error: 'window.electron.longtermTask is missing on this build.' };
     try {
       const result = await action();
+      if (!result?.ok && result?.error?.startsWith('STALE_DECISION')) {
+        void this.loadTask(taskId);
+        void this.loadBoard();
+        return { error: i18nService.t('longTermTask.decisionChanged') };
+      }
       if (!result?.ok) return { error: result?.error ?? 'Action refused' };
       void this.loadBoard();
       void this.loadTask(taskId);
@@ -141,12 +172,12 @@ class LongTermTaskService {
     return this.runAction(input.taskId, () => this.api()!.setStage(input));
   }
 
-  async completeTask(taskId: string, note?: string) {
-    return this.runAction(taskId, () => this.api()!.complete({ taskId, note }));
+  async completeTask(taskId: string, expectedVersion: string, note?: string) {
+    return this.runAction(taskId, () => this.api()!.complete({ expectedVersion, taskId, note }));
   }
 
-  async skipSubtask(taskId: string, subtaskId: string, reason?: string) {
-    return this.runAction(taskId, () => this.api()!.subtaskSkip({ subtaskId, reason }));
+  async skipSubtask(taskId: string, expectedVersion: string, subtaskId: string, reason?: string) {
+    return this.runAction(taskId, () => this.api()!.subtaskSkip({ expectedVersion, subtaskId, reason }));
   }
 
   async subtaskAdd(taskId: string, draft: LongTermSubtaskDraft) {
@@ -161,23 +192,12 @@ class LongTermTaskService {
     return this.runAction(taskId, () => this.api()!.begin({ subtaskId }));
   }
 
-  async acceptSubtask(taskId: string, subtaskId: string, note?: string) {
-    return this.runAction(taskId, () => this.api()!.accept({ subtaskId, note }));
+  async acceptSubtask(taskId: string, expectedVersion: string, subtaskId: string, note?: string) {
+    return this.runAction(taskId, () => this.api()!.accept({ expectedVersion, subtaskId, note }));
   }
 
-  /** One owner verdict for every parked acceptance proposal: accept in order,
-   *  sequentially (each accept can re-derive the board); first refusal wins. */
-  async acceptAllProposals(taskId: string, subtaskIds: string[]): Promise<{ error: string | null }> {
-    let firstError: string | null = null;
-    for (const subtaskId of subtaskIds) {
-      const { error } = await this.acceptSubtask(taskId, subtaskId);
-      if (error && !firstError) firstError = error;
-    }
-    return { error: firstError };
-  }
-
-  async rejectSubtask(taskId: string, subtaskId: string, feedback: string) {
-    return this.runAction(taskId, () => this.api()!.reject({ subtaskId, feedback }));
+  async rejectSubtask(taskId: string, expectedVersion: string, subtaskId: string, feedback: string) {
+    return this.runAction(taskId, () => this.api()!.reject({ expectedVersion, subtaskId, feedback }));
   }
 
   async unblockSubtask(taskId: string, subtaskId: string, note?: string) {

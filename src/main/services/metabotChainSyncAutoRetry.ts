@@ -13,7 +13,7 @@ export const CHAIN_SYNC_AUTO_RETRY_DELAYS_MS = [20_000, 90_000, 5 * 60_000, 20 *
 
 export interface MetabotChainSyncAutoRetryDeps {
   listCandidates(): number[];
-  resync(metabotId: number): Promise<{ attemptedSteps: string[]; success: boolean; remainingSteps: string[]; error?: string }>;
+  resync(metabotId: number): Promise<{ attemptedSteps: string[]; success: boolean; remainingSteps: string[]; error?: string; busy?: boolean }>;
   delaysMs?: readonly number[];
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
@@ -73,13 +73,18 @@ export function createMetabotChainSyncAutoRetry(deps: MetabotChainSyncAutoRetryD
       for (const [id, entry] of state) {
         if (disposed) return;
         if (entry.attempts >= delays.length || entry.dueAt > now()) continue;
-        entry.attempts += 1;
         let result: Awaited<ReturnType<MetabotChainSyncAutoRetryDeps['resync']>> | null = null;
         try {
           result = await deps.resync(id);
         } catch (error) {
           deps.log?.('chain-sync auto-retry threw', { metabotId: id, error: error instanceof Error ? error.message : String(error) });
         }
+        if (result?.busy) {
+          // No attempt ran. Re-read the persisted plan after the active sync.
+          entry.dueAt = now() + delays[entry.attempts];
+          continue;
+        }
+        entry.attempts += 1;
         deps.log?.('chain-sync auto-retry attempt', {
           metabotId: id,
           attempt: entry.attempts,

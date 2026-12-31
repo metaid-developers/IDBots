@@ -5,6 +5,9 @@ import {
   type BrowserHostAdapter,
   type BrowserTrustedActionKind,
 } from '@openagentinternet/agent-browser-host-contract';
+import { isLocalWorkbenchPreview } from './browserWorkbench';
+import { buildLocalMetabotActorId } from './botBrowserIntent.js';
+import type { BotBrowserWorkbench } from './types';
 
 export interface BrowserProfileInput {
   actorId?: string;
@@ -12,6 +15,7 @@ export interface BrowserProfileInput {
 }
 
 export type BrowserEndpointAdapter = BrowserHostAdapter & {
+  workbench?: BotBrowserWorkbench;
   getProfile?: (
     input: BrowserProfileInput,
   ) => Promise<BrowserCommandResult<Record<string, unknown>>>;
@@ -118,11 +122,35 @@ function bodyRecord(request: BrowserEndpointShimRequest): Record<string, unknown
 }
 
 export function createBrowserEndpointShim(adapter: BrowserEndpointAdapter): BrowserEndpointShim {
+  const { workbench } = adapter;
+  // Session grants belong to this ABC instance. A conversation can outlive
+  // many instances, so its persistent id must never be used as a grant key.
+  const grantSession = workbench ? crypto.randomUUID() : undefined;
   return async (request) => {
     try {
       const url = new URL(request.url, browserOrigin());
       const method = methodOf(request.method);
-      const actorId = actorIdFromUrl(url);
+      const requestedActor = actorIdFromUrl(url);
+      const actorId = workbench ? buildLocalMetabotActorId(workbench.metabotId) : requestedActor;
+      if (workbench) {
+        if (!actorId || (requestedActor && requestedActor !== actorId)) {
+          return response(browserFailure('browser_actor_mismatch', 'This browser belongs to a different Bot.'));
+        }
+        // The actor may have disappeared since bootstrap. Check against the
+        // current host list before forwarding any request, including writes.
+        if (url.pathname !== '/api/browser/runtime') {
+          const runtime = await adapter.getRuntime({ actorId });
+          if (!runtime.ok) return response(runtime);
+          const actor = runtime.data.defaultActor;
+          if (actor?.id !== actorId) {
+            return response(browserFailure('browser_actor_unavailable', 'The Bot is unavailable.'));
+          }
+          if (!actor.globalMetaId && !(url.pathname === '/api/browser/resolve'
+            && isLocalWorkbenchPreview(text(url.searchParams.get('uri'))))) {
+            return response(browserFailure('browser_actor_unregistered', 'This Bot can only open local previews until registered.'));
+          }
+        }
+      }
 
       if (url.pathname === '/api/browser/runtime') {
         if (method !== 'GET') return methodNotAllowed();
@@ -219,7 +247,7 @@ export function createBrowserEndpointShim(adapter: BrowserEndpointAdapter): Brow
             resourceUri,
             kind,
             payload,
-            sessionId: text(body.sessionId) || undefined,
+            sessionId: grantSession ?? (text(body.sessionId) || undefined),
           }),
         );
       }

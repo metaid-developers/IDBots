@@ -2,6 +2,7 @@
 export interface ScheduleAt {
   type: 'at';
   datetime: string; // ISO 8601
+  reminder?: { text: string; messageId: string };
 }
 
 export interface ScheduleInterval {
@@ -133,6 +134,8 @@ export interface ScheduledTaskInput {
 export interface ScheduledTaskStatusEvent {
   taskId: string;
   state: TaskState;
+  enabled?: boolean;
+  fireCount?: number;
 }
 
 export interface ScheduledTaskRunEvent {

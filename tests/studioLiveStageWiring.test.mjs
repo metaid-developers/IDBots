@@ -72,9 +72,12 @@ test('stage patches, interaction drains and act lookups never raise the window o
     /drainInteractions: \(tabId, sessionId\) => drainStudioLiveStageInteractions\(\{[\s\S]{0,200}focusWindow: false/,
     'interaction card drains stay off the OS focus',
   );
+  // Match the callback inside the executor. Scoped window selection and
+  // explanatory comments can vary in length without changing focus policy.
+  const act = main.match(/executeBotBrowserPreviewAct\(\s*\{([\s\S]*?)\n\s*\},\s*input,\s*\)/)?.[1] ?? '';
   assert.match(
-    main,
-    /executeBotBrowserPreviewAct\(\s*\{[\s\S]{0,320}focusWindow: false/,
+    act,
+    /executeTabCommand:\s*\(command\)\s*=>\s*getBotBrowserTabBridge\(\)\.execute\(command,\s*\{\s*focusWindow:\s*false\s*\}\)/,
     'act executor lookups stay off the OS focus',
   );
   const bridge = read('src/main/services/botBrowserTabBridge.ts');
@@ -113,7 +116,11 @@ test('stage card presentation state drives the corner-overlay dedup end to end',
   const service = read('src/renderer/services/cowork.ts');
   assert.match(service, /onStreamStageInteraction/);
   const app = read('src/renderer/App.tsx');
-  assert.match(app, /stageSessionId=\{botBrowserShell\.isBrowserPaneVisible \? browserSessionId : null\}/);
+  assert.match(app, /stageSessionId=\{visibleStageSession\(studioState, botBrowserShell\.isBrowserPaneVisible, browserSessionId\)\}/);
+  const workspace = read('src/renderer/features/botBrowser/StudioWorkspace.tsx');
+  assert.match(workspace, /event\.source !== ref\.current\.contentWindow/);
+  assert.match(workspace, /submitStageInteractionAnswer\(message\.entry\)/);
+  assert.match(workspace, /sandbox="allow-scripts"/);
   const overlay = read('src/renderer/components/cowork/CoworkPermissionOverlay.tsx');
   assert.match(overlay, /stageSessionId\?: string \| null/);
   assert.match(overlay, /stagePresentedRequestIds\.has\(entry\.requestId\)/);

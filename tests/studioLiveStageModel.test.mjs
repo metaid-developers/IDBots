@@ -106,6 +106,38 @@ test('speech copy hard-cuts an over-cap CJK headline with no clause mark', () =>
   assert.equal(copy.caption, `${long.slice(28)}后面的内容进摘要。`);
 });
 
+test('speech copy keeps a quoted title with the full delivery details in the caption', () => {
+  const headline = '交付的是一页自包含本地静态 HTML';
+  const caption = '《METAID 买入核对单》（含两条轨行情快照、10 枚成本测算、推荐渠道与下单参数、风险提示），未实际下单——核对单明确标注本次未执行真实买入。';
+  assert.deepEqual(liveStageSpeechCopy(headline + caption), { headline, caption });
+});
+
+test('speech copy backs up before an unfinished title and ignores clause marks inside it', () => {
+  const headline = '我已经为本周的例会整理好一份详细的报告';
+  for (const caption of ['《目标、进度与后续安排', '《目标、进度与后续安排》供大家查看。']) {
+    assert.deepEqual(liveStageSpeechCopy(headline + caption), { headline, caption });
+  }
+});
+
+test('speech copy keeps a fitting title and never empties the headline for a leading title', () => {
+  const headline = '已整理好《会议纪要》。';
+  const caption = '请查收。';
+  assert.deepEqual(liveStageSpeechCopy(headline + caption), { headline, caption });
+  const leading = '《' + '字'.repeat(30) + '》已整理好。';
+  const copy = liveStageSpeechCopy(leading);
+  assert.equal(copy.headline.length, 28);
+  assert.equal(copy.headline + copy.caption, leading);
+});
+
+test('speech copy keeps surrogate pairs intact at both caps and reserves room for the caption ellipsis', () => {
+  const headline = '字'.repeat(27);
+  const caption = '📚已整理好。';
+  assert.deepEqual(liveStageSpeechCopy(headline + caption), { headline, caption });
+  const text = '字'.repeat(198);
+  assert.equal(liveStageSpeechCopy('完成。' + text + '📚后续').caption, text + '…');
+  assert.equal(liveStageSpeechCopy('完成。' + text + '字。后续').caption, text + '字…');
+});
+
 test('speech copy cuts an over-cap Latin headline at a clause mark or word boundary', () => {
   const withClause = liveStageSpeechCopy('I checked the plan, the budget and the schedule; next I will package the results for you.');
   assert.equal(withClause.headline, 'I checked the plan, the budget and the schedule;');

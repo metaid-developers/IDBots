@@ -69,12 +69,23 @@ test('card: conclusion headline with deterministic fallback, buttons inside, pre
 test('detail view: card carries the decision; header Accept/Rework stay visible in review', () => {
   const source = read('GroupTaskDetailView.tsx');
 
-  // The card receives the actions while the task is in review.
-  assert.ok(
-    source.includes("detail.status === 'review'")
-      && source.includes('onAccept: () => setConfirmAction(\'done\')')
-      && source.includes('onRework: () => void handleReopen()'),
-    'decision actions are handed to the acceptance card',
+  // The info dialog now hosts the card. Both actions must travel through
+  // the dialog, and must remain unavailable outside review.
+  const modal = source.match(/<GroupTaskInfoModal\b[\s\S]*?\/>/)?.[0] ?? '';
+  const callbacks = new Map([...modal.matchAll(
+    /(onAccept|onRework)=\{detail\.status === 'review'\s*\?\s*\(\) => \{([^}]*)\}\s*:\s*undefined\}/g,
+  )].map(([, prop, body]) => [prop, body]));
+  for (const [prop, action] of [['onAccept', "setConfirmAction('done')"], ['onRework', 'handleReopen()']]) {
+    const handler = callbacks.get(prop);
+    assert.ok(handler, prop + ' is gated on review');
+    assert.ok(handler.includes('setInfoModalOpen(false)'), prop + ' dismisses the info dialog');
+    assert.ok(handler.includes(action), prop + ' reaches the owner action');
+  }
+  const card = read('GroupTaskInfoModal.tsx').match(/<AcceptanceSummaryCard\b[\s\S]*?\/>/)?.[0] ?? '';
+  assert.match(
+    card,
+    /actions=\{\s*onAccept && onRework\s*\?\s*\{\s*onAccept,\s*onRework,\s*reworking:\s*reworking\b[^}]*\}\s*: undefined\s*\}/,
+    'both review actions and the in-flight state reach the acceptance card',
   );
 
   // Header Accept/Rework must remain visible whenever the task is in review

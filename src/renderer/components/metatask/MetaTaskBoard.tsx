@@ -12,7 +12,7 @@ import MetaTaskDetail from './MetaTaskDetail';
 import MetaIdBadge from './MetaIdBadge';
 import Tooltip from '../ui/Tooltip';
 import { metaTaskLifeStatus, metaTaskLifeStatusLabel, metaTaskLifeStatusTone } from './metaTaskStatus';
-import { formatMetaTaskRelativeTime } from './metaTaskFormat';
+import { formatMetaTaskRelativeTime, knownActivityBlock, latestActivityBlock } from './metaTaskFormat';
 import type { MetaTaskAlert, MetaTaskBoardTask, MetaTaskIdentity } from '../../types/metatask';
 
 /** Prefilled participation draft: the bot reads the task, picks an open node,
@@ -41,7 +41,7 @@ interface GroupedAlert {
   competitive: boolean;
 }
 
-const MetaTaskBoard: React.FC = () => {
+const MetaTaskBoard: React.FC<{ onViewTask?: (key: string) => void }> = ({ onViewTask }) => {
   const board = useSelector((state: RootState) => state.metatask.board);
   const view = useSelector((state: RootState) => state.metatask.view);
   const loading = useSelector((state: RootState) => state.metatask.loading);
@@ -61,6 +61,7 @@ const MetaTaskBoard: React.FC = () => {
   const tasks = board?.tasks ?? [];
   const mine = useMemo(() => tasks.filter((task) => task.myRoles.length > 0), [tasks]);
   const shown = view === 'mine' ? mine : tasks;
+  const activityBlock = useMemo(() => latestActivityBlock(shown), [shown]);
 
   const groupedAlerts: GroupedAlert[] = useMemo(() => {
     const byKey = new Map<string, GroupedAlert>();
@@ -81,7 +82,8 @@ const MetaTaskBoard: React.FC = () => {
   }, [board?.alerts, tasks]);
 
   if (selectedRootPinId) {
-    return <MetaTaskDetail key={selectedRootPinId} rootPinId={selectedRootPinId} />;
+    const isMine = mine.some((task) => task.rootPinId === selectedRootPinId);
+    return <MetaTaskDetail key={selectedRootPinId} rootPinId={selectedRootPinId} onViewTask={isMine ? onViewTask : undefined} />;
   }
 
   const tabButtonClass = (active: boolean): string =>
@@ -92,7 +94,7 @@ const MetaTaskBoard: React.FC = () => {
     }`;
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full" data-task-editor={openRoundPinId ? '' : undefined}>
       {/* Header: inner views + refresh + activity anchor */}
       <div className="flex items-center justify-between border-b dark:border-claude-darkBorder border-claude-border px-4 py-2 shrink-0">
         <div className="flex items-center gap-1">
@@ -118,14 +120,14 @@ const MetaTaskBoard: React.FC = () => {
           </Tooltip>
         </div>
         <div className="flex items-center gap-3">
-          {board && (
+          {activityBlock !== null && (
             <span
               className="text-xs dark:text-claude-darkTextSecondary text-claude-textSecondary"
               title={i18nService.t('metatask.activityAnchorTip')}
             >
               {i18nService
                 .t('metatask.activityAnchor')
-                .replace('{block}', String(board.refresh.boundaryBlock ?? '—'))}
+                .replace('{block}', String(activityBlock))}
             </span>
           )}
           <button
@@ -149,16 +151,13 @@ const MetaTaskBoard: React.FC = () => {
           {bridgeMissingReason ?? error}
         </div>
       )}
-      {board?.activation?.hAct2 != null &&
-        (board.refresh.boundaryBlock === null || board.refresh.boundaryBlock < board.activation.hAct2) && (
+      {board?.activation?.hAct2 != null && activityBlock !== null &&
+        activityBlock < board.activation.hAct2 && (
           <div className="mx-4 mt-3 px-3 py-2 text-xs rounded-lg bg-sky-50 dark:bg-sky-900/20 text-sky-700 dark:text-sky-400">
             {i18nService
               .t('metatask.activationNotice')
               .replace('{hAct2}', String(board.activation.hAct2))
-              .replace(
-                '{block}',
-                board.refresh.boundaryBlock === null ? '—' : String(board.refresh.boundaryBlock),
-              )}
+              .replace('{block}', String(activityBlock))}
           </div>
         )}
 
@@ -262,6 +261,7 @@ const MetaTaskCard: React.FC<{ task: MetaTaskBoardTask; identities?: Record<stri
     participantCount: task.participantCount,
   });
   const lastActive = formatMetaTaskRelativeTime(task.lastActivityMs);
+  const activityBlock = knownActivityBlock(task.freshness.boundaryBlock);
   return (
     <div className="p-3 rounded-xl border dark:border-claude-darkBorder border-claude-border hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover transition-colors flex flex-col gap-2">
       <button
@@ -351,8 +351,7 @@ const MetaTaskCard: React.FC<{ task: MetaTaskBoardTask; identities?: Record<stri
         >
           {lastActive && `${i18nService.t('metatask.lastActive').replace('{when}', lastActive)} · `}
           {i18nService.t('metatask.events').replace('{count}', String(task.freshness.eventCount))}
-          {' · '}
-          {i18nService.t('metatask.blockAnchor').replace('{block}', String(task.freshness.boundaryBlock))}
+          {activityBlock !== null && <> · {i18nService.t('metatask.blockAnchor').replace('{block}', String(activityBlock))}</>}
         </span>
       </button>
       {!task.taskComplete && (

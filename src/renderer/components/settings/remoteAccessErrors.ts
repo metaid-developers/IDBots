@@ -14,6 +14,24 @@
 
 export type RemoteAccessErrorKind = 'send' | 'verify' | 'action';
 
+export const CAPTCHA_ANSWER_LENGTH = 4;
+
+/**
+ * Normalizes a graphical-captcha input value: converts full-width ASCII
+ * characters (common when Chinese IME full-width mode is enabled) to
+ * half-width, uppercases, strips spaces/punctuation/Pinyin separators, and
+ * truncates to the 4-character challenge length.
+ */
+export function sanitizeCaptchaAnswer(raw: string): string {
+  const halfWidth = String(raw ?? '').replace(/[\uFF01-\uFF5E]/g, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0xfee0),
+  );
+  return halfWidth
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, CAPTCHA_ANSWER_LENGTH);
+}
+
 export interface RemoteAccessErrorCopy {
   /** i18n key for the sentence shown to the user. */
   key: string;

@@ -4,6 +4,26 @@
   "source": "src/main/preload.ts",
   "methods": [
     {
+      "path": "activityCenter.count",
+      "kind": "invoke",
+      "channel": "activityCenter:read",
+      "args": []
+    },
+    {
+      "path": "activityCenter.log",
+      "kind": "invoke",
+      "channel": "activityCenter:read",
+      "args": [
+        "sessionId"
+      ]
+    },
+    {
+      "path": "activityCenter.snapshot",
+      "kind": "invoke",
+      "channel": "activityCenter:read",
+      "args": []
+    },
+    {
       "path": "agentGame.listPendingConsent",
       "kind": "invoke",
       "channel": "agentGame:listPendingConsent",
@@ -770,6 +790,14 @@
       "channel": "cowork:stream:liveContent",
       "args": [
         "payload"
+      ]
+    },
+    {
+      "path": "cowork.getStudioChatHistory",
+      "kind": "invoke",
+      "channel": "cowork:studio:getChatHistory",
+      "args": [
+        "input"
       ]
     },
     {
@@ -3944,6 +3972,14 @@
       "args": []
     },
     {
+      "path": "userIdentity.getExternalSignChallenge",
+      "kind": "invoke",
+      "channel": "userIdentity:getExternalSignChallenge",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "userIdentity.getNfts",
       "kind": "invoke",
       "channel": "userIdentity:getNfts",
@@ -3955,6 +3991,14 @@
       "channel": "userIdentity:import",
       "args": [
         "input"
+      ]
+    },
+    {
+      "path": "userIdentity.importWatchOnly",
+      "kind": "invoke",
+      "channel": "userIdentity:importWatchOnly",
+      "args": [
+        "raw"
       ]
     },
     {

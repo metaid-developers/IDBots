@@ -334,6 +334,7 @@ export interface LongTermAdvanceDeps {
   attentionMaxAttempts?: number;
   /** True when `sessionId` is a persistent Studio owner session managed by StudioChiefOfStaffService. */
   isStudioOwnerSession?: (sessionId: string) => boolean;
+  resumeStudioHandoff?: (taskId: string) => boolean;
 }
 
 /**
@@ -651,6 +652,13 @@ export class LongTermAdvanceService {
       let current = detail.subtasks.find((sub) => sub.id === detail.currentSubtaskId) ?? null;
       if (!current) {
         report.skipped.push({ taskId: card.id, reason: 'no open sub-project' });
+        continue;
+      }
+      // Recover a committed owner approval after shutdown, or when its
+      // supervisor was busy. Never start a second conversation in parallel.
+      if (current.status === 'pending' && current.preferredChannel === 'owner_together'
+          && detail.originChannel === 'studio' && this.deps.resumeStudioHandoff?.(card.id)) {
+        report.skipped.push({ taskId: card.id, reason: 'Studio supervisor owns the pending consolidation' });
         continue;
       }
       const latestEventId = detail.events[0]?.id ?? 0;

@@ -9,7 +9,7 @@ interface BotBrowserModeSwitchProps {
   onSelectBrowser: () => void;
   /**
    * Content below the surface band. BotWorks supplies a compact right-aligned
-   * action row; Studio supplies its taller identity-and-session-title header.
+   * action row; Studio supplies its Twin identity and chat history button.
    */
   actions?: React.ReactNode;
   /**

@@ -32,9 +32,8 @@ import {
  *      rows (新建任务 / 定时任务 / 多人任务) in HomeSidebar.tsx.
  *   2. The record-type selector is the sidebar's own text tab row — the drawer
  *      stays retired (owner ruled it redundant), and this is its only entrance.
- *   3. The amber 「待拍板」 decision dot rides the rail's Studio tasks entry
- *      (see the dedicated test below); the scheduled-tasks entry keeps only
- *      the running dot.
+ *   3. The legacy Studio board keeps an owner-decision indicator when the
+ *      unified bridge is absent. Scheduled tasks keep only the running dot.
  *   4. The records list keeps the accepted 6165d6449 fusion unchanged: by-Bot
  *      grouped template on both faces, group header = avatar + name + trailing
  *      +, no empty groups on the online face, per-face memory keys.
@@ -271,9 +270,8 @@ test('the group-task door is the rail 多人任务 icon; the Home record list is
   const groupTasksView = read('src/renderer/components/groupTasks/GroupTasksView.tsx');
   assert.match(groupTasksView, /void groupTaskService\.loadTasks\(\);/);
 
-  // No data was deleted on the view side: Home still reads the FULL session list
-  // (search spans it) and the default local list keeps excluding group_task rows.
-  assert.match(homeSidebarSource, /const homeSessions = sessions;/);
+  // The direct conversation list still excludes group-task rows.
+  assert.match(homeSidebarSource, /sessions\.filter\(keepInBotWorks\)/);
   assert.match(homeSidebarSource, /session\.sessionType !== 'group_task'/);
   // …and it derives no group bucket that a retired sign could select.
   assert.doesNotMatch(homeSidebarSource, /group:\s*homeSessions\.filter\(\(session\)\s*=>\s*session\.sessionType\s*===\s*'group_task'\)/);
@@ -286,7 +284,7 @@ test('the group-task door is the rail 多人任务 icon; the Home record list is
   assert.equal((i18nSource.match(/homeMidGroupSessionsTitle:/g) ?? []).length, 2);
 });
 
-test('the amber decision dot rides the Studio rail tasks entry while BotWorks keeps the running scheduled-task dot', () => {
+test('the fallback Studio board owns its decision dot while BotWorks keeps the running scheduled-task dot', () => {
   assert.match(railSource, /hasIndicator=\{item\.hasIndicator\}/);
   assert.match(railSource, /indicatorKind=\{item\.indicatorKind\}/);
   const internetRailBody = navModelSource.slice(

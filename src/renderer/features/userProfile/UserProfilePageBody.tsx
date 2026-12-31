@@ -39,6 +39,7 @@ const UserProfilePageBody: React.FC = () => {
     getUserProfileIdentity,
     getUserProfileIdentity,
   );
+  const watchOnly = snapshot.identity?.signer_mode === 'watch-only';
 
   // The daily-note slot: today's twin-written note when the field carries one,
   // otherwise the session-stable random fallback line. Read ONCE per mount —
@@ -74,12 +75,10 @@ const UserProfilePageBody: React.FC = () => {
           ) : null}
       </div>
 
-      {/* The dead mt-8 residue left with the identity header (owner ruling
-          2026-11-18): the ME block now sits directly on the scroll container's
-          py-5, symmetric with the left/right inset. */}
-      <MeCreditsPanel />
+      {/* The ME balance requires a local signature. Never display a previous account's cached balance. */}
+      {!watchOnly && <MeCreditsPanel />}
 
-      <section data-slot="user-profile-account" className="mt-8">
+      <section data-slot="user-profile-account" className={watchOnly ? undefined : 'mt-8'}>
         <h3 className="text-sm font-semibold dark:text-claude-darkText text-claude-text">{copy.accountSectionTitle}</h3>
         <p className="mt-1 text-[11px] leading-relaxed text-claude-textSecondary dark:text-claude-darkTextSecondary">
           {copy.accountSectionHint}

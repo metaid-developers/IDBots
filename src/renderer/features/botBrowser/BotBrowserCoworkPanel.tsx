@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
-import { ChevronDownIcon, FolderIcon } from '@heroicons/react/24/outline';
+import { StudioFolderIcon, studioChatActionClass } from '../../components/icons/StudioIcons';
+import { ChevronDownIcon, ChevronUpIcon } from '@heroicons/react/24/outline';
 import { BookOpenIcon } from '@heroicons/react/24/outline';
 import MarkdownContent from '../../components/MarkdownContent';
 import TokenSuiteSegmentCard from '../../components/chat/TokenSuiteSegmentCard';
@@ -26,7 +27,9 @@ import {
   type ComposerModelEffortPick,
 } from '../../services/modelCatalog';
 import { ActiveSkillBadge } from '../../components/skills';
-import { RootState } from '../../store';
+import { RootState, store } from '../../store';
+import { quoteLocalAcceptanceMarker, requestLocalAcceptance } from '../../../main/shared/studioLocalAcceptance';
+import { StudioComposerTools } from './StudioComposerTools';
 import { clearActiveSkills } from '../../store/slices/skillSlice';
 import { updateBrowserSessionModel } from '../../store/slices/browserCoworkSlice';
 import { browserCoworkService } from '../../services/browserCowork';
@@ -42,10 +45,11 @@ import { subscribeMetabotsChanged } from '../../services/metabotEvents';
 import { getCompactFolderName } from '../../utils/path';
 import type { CoworkMessage, CoworkWorkspaceSelection } from '../../types/cowork';
 import CoworkSurfaceIdentityBadge from './CoworkSurfaceIdentityBadge';
-import { resolveTwinOnlyMetabotId } from '../../services/coworkSessionStart';
+import { resolveTwinOnlyMetabotId, studioInvitation } from '../../services/coworkSessionStart';
 import { elementSelectionsStore } from './elementSelectionsStore';
 import CoworkHistoryPanel from './CoworkHistoryPanel';
 import { formatPanelMessageTimestamp, isPanelMessageGroupEnd } from './panelMessageTimestamp';
+import { delegatedOpenings, StudioOpeningRecap } from './studioOpeningRecap';
 import {
   applyPanelReactionToggle,
   getPanelReactionsStorage,
@@ -58,19 +62,23 @@ import {
   resolveContextMenuPlacement,
 } from './panelContextMenuGeometry';
 import PanelMessageContextMenu from './PanelMessageContextMenu';
-import PanelMessageLocatorRail from './PanelMessageLocatorRail';
-import { buildPanelLocatorRows } from './panelMessageLocator';
 import { describePanelTurnFailure, isPanelTurnFailureMessage, panelTurnFailureKind } from './panelTurnFailure';
+import { ActivityQuote, OpenWorkerProcess } from '../../components/activityCenter/activityNavigation';
 import { PanelDelegationStatusRow } from './PanelDelegationStatusRow';
-import type { PanelOpenDelegation } from './panelDelegationStatus';
+import { usePanelDelegations } from './usePanelDelegations';
+import { delegationStatusLabel, type PanelOpenDelegation } from './panelDelegationStatus';
 import { createMessageQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
-import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets, transientHighlight, QUOTE_JUMP_HIGHLIGHT_MS } from '../../components/cowork/CoworkSessionDetail';
+import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets } from '../../components/cowork/CoworkSessionDetail';
 import { resolveBubbleSelectedText } from './panelBubbleSelection';
+import { createQuotedSelection } from '../../components/cowork/coworkQuotedSelections';
 import {
   buildPanelAutoScrollFollowSignal,
+  hasPanelReplyAfter,
+  panelReadingTail,
   resolvePanelScrollInteraction,
   shouldPinPanelToBottomOnUpdate,
 } from './panelAutoScroll';
+import { createStudioSweep, studioSweepIndex, type StudioSweep } from './studioSweep';
 
 type PanelMetabot = MetaBotForSelector & { llm_id?: string | null; llm_provider?: string | null; llm_effort?: string | null };
 
@@ -80,7 +88,7 @@ type PanelMetabot = MetaBotForSelector & { llm_id?: string | null; llm_provider?
  * blocks, and delegation-internal chatter are intentionally hidden.
  */
 export function filterVisiblePanelMessages(messages: CoworkMessage[]): CoworkMessage[] {
-  return messages.filter((message) => {
+  const visible = messages.filter((message) => {
     if (message.metadata?.isDelegationInternal) return false;
     if (message.type === 'user') {
       const meta = message.metadata as Record<string, unknown> | undefined;
@@ -108,6 +116,20 @@ export function filterVisiblePanelMessages(messages: CoworkMessage[]): CoworkMes
     }
     return false;
   });
+  // The host appends the card after the turn. Show it before the actual
+  // first message of the new topic without changing persisted sequences.
+  for (const message of visible) {
+    if (message.type !== 'system') continue;
+    const divider = (message.metadata as Record<string, unknown> | undefined)?.sessionChapterDivider as { beforeSequence?: number } | undefined;
+    if (divider?.beforeSequence == null) continue;
+    const index = visible.indexOf(message);
+    const start = visible.findIndex(m => m.type === 'user' && m.sequence === divider.beforeSequence);
+    if (start >= 0 && start < index) {
+      visible.splice(index, 1);
+      visible.splice(start, 0, message);
+    }
+  }
+  return visible;
 }
 
 /**
@@ -303,8 +325,6 @@ export const PanelMessage: React.FC<{
       );
     }
     return (
-      // data-panel-message-id lets the locator rail measure this row
-      // (purity pass #2 ③) without touching the bubble chrome.
       <div data-panel-message-id={message.id} className="flex flex-col items-end">
         <div onContextMenu={handleBubbleContextMenu} className={bubbleClassName}>
           <UserMessageBody content={displayContent} resolveLocalFilePath={resolveLocalFilePath} />
@@ -323,7 +343,9 @@ export const PanelMessage: React.FC<{
       | undefined
     : undefined;
   if (message.type === 'system' && chapterDivider && typeof chapterDivider === 'object') {
-    const reasonKey = chapterDivider.closeReason === 'task_boundary'
+    const reasonKey = chapterDivider.closeReason === 'semantic_boundary'
+      ? 'studioChapterReasonSemantic'
+      : chapterDivider.closeReason === 'task_boundary'
       ? 'studioChapterReasonTaskBoundary'
       : chapterDivider.closeReason === 'budget'
         ? 'studioChapterReasonBudget'
@@ -481,16 +503,68 @@ interface BotBrowserCoworkPanelProps {
    * MetaApps, My Bots). Returns true when Bot Browser was already visible.
    */
   onRevealBrowser?: () => boolean | void;
-  /**
-   * Session-records overlay state (owner spec 2026-11-08 21:31). The records
-   * toggle lives in the shared surface header bar — beside the surface pill,
-   * where the owner's screenshot puts it — so the panel receives the open
-   * state and its setter. Both are optional: a standalone mount keeps the
-   * previous internal toggle.
-   */
+  /** Studio search and the header open the same read-only message history. */
   historyOpen?: boolean;
+  sweepRef?: React.Ref<() => void>;
   onHistoryOpenChange?: (open: boolean) => void;
 }
+
+// The panel receives every streaming delta. Keep the delegation subscription
+// independent of those renders, and discard the previous snapshot on session
+// changes via the session key above.
+const PanelDelegations = React.memo(function PanelDelegations({
+  sessionId, isAssistantMode, isStreaming, twinName, onOpenWorkerSession,
+}: {
+  sessionId: string;
+  isAssistantMode: boolean;
+  isStreaming: boolean;
+  twinName: string | null;
+  onOpenWorkerSession: (sessionId: string, attemptId?: string) => void;
+}) {
+  const { items, openProcess } = usePanelDelegations(sessionId, isAssistantMode);
+  if (!items.length) return null;
+  if (!isStreaming) return (
+    <PanelDelegationStatusRow
+      delegations={items}
+      twinName={twinName}
+      onOpenWorkerSession={openProcess ?? onOpenWorkerSession}
+    />
+  );
+  return isAssistantMode ? renderStreamingDelegations(items, openProcess) : null;
+});
+
+/** One short line below the assistant status, without repeating the idle avatar or review promise. */
+export function renderStreamingDelegations(
+  items: readonly PanelOpenDelegation[],
+  openProcess: ((workerSessionId: string, attemptId?: string) => void) | null,
+) {
+  const zh = i18nService.getLanguage() === 'zh';
+  return (
+    <div data-activity="delegation-streaming" className="flex gap-2 overflow-x-auto pb-1 pl-10 text-xs">
+      {items.map((item) => {
+        const name = item.workerName?.trim() || `Bot #${item.workerMetabotId}`;
+        const phase = delegationStatusLabel(item, zh);
+        const sessionId = item.workerSessionId;
+        const label = `${name} · ${phase} · ${item.title}`;
+        const body = <><span className="truncate font-medium">{name}</span><span>{phase}</span></>;
+        const style = 'inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5';
+        if ((!sessionId && !item.attemptId) || !openProcess) {
+          return <span key={item.attemptId} className={style} title={label}>{body}</span>;
+        }
+        const action = zh ? '查看执行记录' : 'View execution';
+        return (
+          <button key={item.attemptId} type="button" title={label} aria-label={`${action} · ${label}`}
+            className={`${style} text-sky-700 hover:bg-sky-500/10 dark:text-sky-300`}
+            onClick={() => openProcess(sessionId ?? '',item.attemptId)}>
+            {body}<span aria-hidden="true">↗</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export { watchPanelDelegations } from './usePanelDelegations';
 
 const WORKSPACE_SELECTION_STORAGE_KEY = 'idbots.botBrowser.workspaceSelection';
 const PENDING_MODEL_EFFORT_STORAGE_KEY = 'idbots.botBrowser.pendingModelEffort';
@@ -578,8 +652,7 @@ function loadPersistedWorkspaceSelection(): CoworkWorkspaceSelection | null {
  * `browserCoworkService`; the Agent controls the browser via bot_browser_*
  * tools. Rendering is intentionally minimal: user messages and final agent
  * answers only — tool calls, thinking, and system noise stay out of view.
- * History is a toggleable overlay; sessions remember the browser URI they
- * were about.
+ * History is read-only and never rebinds the live browser tab.
  */
 const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   onShowSkills,
@@ -587,6 +660,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   onOpenBotHome,
   onRevealBrowser,
   historyOpen,
+  sweepRef,
   onHistoryOpenChange,
 }) => {
   const dispatch = useDispatch();
@@ -595,7 +669,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   const waitingForOwner = useSelector((state: RootState) => Boolean(
     currentSession && state.cowork.pendingPermissions.some((permission) => permission.sessionId === currentSession.id),
   ));
-  const sessions = useSelector((state: RootState) => state.cowork.sessions);
   const activeSkillIds = useSelector((state: RootState) => state.skill.activeSkillIds);
   // Controlled by the shared surface header bar when the parent passes it; a
   // standalone mount (tests, future hosts) falls back to an internal toggle.
@@ -784,11 +857,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // renders ONE fixed compact form (name row + invitation + sub line), with
   // no width state that could disagree with the seam.
 
-  const browserSessions = useMemo(
-    () => sessions.filter((session) => session.sessionType === 'browser'),
-    [sessions]
-  );
-
   const messages = currentSession?.messages ?? [];
   const visibleMessages = useMemo(
     () => filterVisiblePanelMessages(messages),
@@ -896,7 +964,10 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     ? metabots.find((m) => m.id === currentSession.metabotId) ?? null
     : null;
   const chipMetabot = currentSession ? (liveSessionMetabot ?? selectedMetabot) : selectedMetabot;
+  const invitation = studioInvitation(chipMetabot, currentSession?.metabotId);
   const effectiveMetabotId = selectedMetabotId;
+  const twinReady = chipMetabot?.metabot_type === 'twin' &&
+    (currentSession?.metabotId == null || currentSession.metabotId === chipMetabot.id);
 
   // First-send prewarm (2026-11-12): a draft with no session still owns the
   // Bot Browser draft tab — point it at the persistent stage entry once per
@@ -906,6 +977,15 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // family) and repeats when the draft's bot selection changes.
   const draftPrewarmRef = useRef(false);
   const draftIdentityRef = useRef<number | null | undefined>(undefined);
+  const canRequestLocalAcceptance = twinReady && !isStreaming && (!currentSession || (
+    currentSession.sessionType === 'browser' && currentSession.assistantMode && !currentSession.autoOrigin
+    && currentSession.metabotId != null && !currentSession.id.startsWith('optimistic-browser-')
+  ));
+  const [localAcceptance, setLocalAcceptance] = useState(false);
+  useLayoutEffect(() => {
+    setLocalAcceptance(false);
+  }, [sessionId, chipMetabot?.id, canRequestLocalAcceptance]);
+  const language = i18nService.getLanguage() === 'zh' ? 'zh' : 'en';
   useEffect(() => {
     if (currentSession) {
       draftPrewarmRef.current = false;
@@ -914,7 +994,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
     if (!draftPrewarmRef.current) {
       draftPrewarmRef.current = true;
-      void sessionTabBinding.prepareDraftTab()
+      void sessionTabBinding.prepareDraftTab(effectiveMetabotId)
         .then((tabId) => {
           if (tabId == null) draftPrewarmRef.current = false;
         })
@@ -930,16 +1010,17 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         });
     }
   }, [currentSession, effectiveMetabotId]);
-
-  const [historyBotId, setHistoryBotId] = useState<number | null>(null);
+  const centerQuote = React.useContext(ActivityQuote);
+  const quoteHeading = centerQuote?.text.split(/\r?\n/, 1)[0];
   useEffect(() => {
-    if (showHistory) {
-      setHistoryBotId(chipMetabot?.id ?? null);
-    }
-  }, [showHistory, chipMetabot?.id]);
-  const historyMetabot = historyBotId === chipMetabot?.id
-    ? chipMetabot
-    : metabots.find((metabot) => metabot.id === historyBotId) ?? null;
+    if (!centerQuote || centerQuote.preview || !twinReady || !promptInputRef.current) return;
+    const fragment = createQuotedSelection(centerQuote.text, 'other');
+    if (!fragment) return;
+    promptInputRef.current.addQuotedSelection({ ...fragment, previewText: quoteHeading });
+    promptInputRef.current.focus();
+    centerQuote.clear();
+  }, [centerQuote, quoteHeading, twinReady]);
+
   // Pending model+effort for the session about to start from this panel. The
   // whole state being null = follow the selected bot's brain (its model and
   // effort); inside a pick, effort null is an EXPLICIT "Default" choice.
@@ -984,11 +1065,17 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   const pinningScrollRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const lastAutoScrollSessionIdRef = useRef<string | null>(null);
-  const wasStreamingRef = useRef(isStreaming);
-  const isStreamingRef = useRef(isStreaming);
-  isStreamingRef.current = isStreaming;
+  const followedTailRef = useRef<string>();
+  const scrollRevision = useRef(0);
   const isLoadingEarlierRef = useRef(false);
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  // Remember the visible tail once per scroll away, never a copy of the text.
+  const [reading, setReading] = useState<{ tailId: string; pastPage: boolean } | null>(null);
+  const tailId = panelReadingTail(visibleMessages);
+  // Keep pinListToBottom stable: changing the tail must not retrigger a sweep.
+  const renderedTailRef = useRef(tailId);
+  useLayoutEffect(() => { renderedTailRef.current = tailId; }, [tailId]);
+  const hasNewReply = hasPanelReplyAfter(visibleMessages, reading?.tailId);
+  const showScrollToBottom = reading?.pastPage || hasNewReply;
 
   const pinListToBottom = useCallback(() => {
     const list = listRef.current;
@@ -998,28 +1085,40 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     lastScrollTopRef.current = list.scrollTop;
     pinningScrollRef.current = false;
     shouldAutoScrollRef.current = true;
-    setShowScrollToBottom((prev) => (prev ? false : prev));
+    followedTailRef.current = renderedTailRef.current;
+    setReading(null);
   }, []);
+
+  const [sweep, setSweep] = useState<StudioSweep | null>(null);
+  const sweepIndex = studioSweepIndex(sweep, sessionId, visibleMessages);
+  const sweepActive = sweepIndex > 0;
+
+  React.useImperativeHandle(sweepRef, () => () => {
+    scrollRevision.current++;
+    setShowHistory(false);
+    setSweep(createStudioSweep(sessionId, visibleMessages, isStreaming));
+    promptInputRef.current?.focus();
+  }, [sessionId, visibleMessages, isStreaming, setShowHistory]);
+
+  useLayoutEffect(() => {
+    if (!sweep) return;
+    if (sweepActive) pinListToBottom();
+    else setSweep(null);
+  }, [sweep, sweepActive, pinListToBottom]);
 
   const autoScrollFollowSignal = useMemo(
     () => buildPanelAutoScrollFollowSignal(visibleMessages, isStreaming),
     [visibleMessages, isStreaming],
   );
 
-  useLayoutEffect(() => {
-    const nextSessionId = currentSession?.id ?? null;
-    const sessionChanged = lastAutoScrollSessionIdRef.current !== nextSessionId;
-    const wasStreaming = wasStreamingRef.current;
-    lastAutoScrollSessionIdRef.current = nextSessionId;
-    wasStreamingRef.current = isStreaming;
-    if (sessionChanged) {
-      lastScrollTopRef.current = 0;
-      shouldAutoScrollRef.current = true;
-      setShowScrollToBottom(false);
-    }
+  // An incoming delta and a layout resize must honor the same reading
+  // position, including when the owner scrolls back after clearing the view.
+  const followPanelUpdates = useCallback((sessionChanged = false) => {
+    const viewport = listRef.current;
+    if (!viewport) return;
     const shouldPin = shouldPinPanelToBottomOnUpdate({
-      isStreaming,
-      wasStreaming,
+      viewport,
+      prevScrollTop: lastScrollTopRef.current,
       shouldAutoScroll: shouldAutoScrollRef.current,
       isLoadingEarlier: isLoadingEarlierRef.current,
       sessionChanged,
@@ -1027,7 +1126,20 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     if (shouldPin) {
       pinListToBottom();
     }
-  }, [currentSession?.id, autoScrollFollowSignal, isStreaming, pinListToBottom]);
+  }, [pinListToBottom]);
+
+  useLayoutEffect(() => {
+    const nextSessionId = currentSession?.id ?? null;
+    const sessionChanged = lastAutoScrollSessionIdRef.current !== nextSessionId;
+    lastAutoScrollSessionIdRef.current = nextSessionId;
+    if (sessionChanged) {
+      scrollRevision.current++;
+      lastScrollTopRef.current = 0;
+      shouldAutoScrollRef.current = true;
+      setReading(null);
+    }
+    followPanelUpdates(sessionChanged);
+  }, [currentSession?.id, autoScrollFollowSignal, isStreaming, followPanelUpdates]);
 
   // Keep the bottom pinned whenever async content (images, markdown tables,
   // token cards) grows the transcript or the fixed bottom status row changes
@@ -1037,38 +1149,18 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     const list = listRef.current;
     const content = listContentRef.current;
     if (!list && !content) return undefined;
-    const observer = new ResizeObserver(() => {
-      if (isLoadingEarlierRef.current) return;
-      if (isStreamingRef.current || shouldAutoScrollRef.current) {
-        pinListToBottom();
-      }
-    });
+    const observer = new ResizeObserver(() => followPanelUpdates());
     if (list) observer.observe(list);
     if (content) observer.observe(content);
     return () => observer.disconnect();
-  }, [pinListToBottom]);
+  }, [followPanelUpdates]);
 
-  // Locator rail rows (purity pass #2 ③): identity + preview text per
-  // visible message; the rail itself decides visibility from overflow, and
-  // the transcript's auto-scroll-to-bottom effect above stays untouched.
-  const locatorRows = useMemo(
-    () => buildPanelLocatorRows(visibleMessages, {
-      botName: chipMetabot?.name ?? null,
-      userLabel: i18nService.t('coworkOriginBadgeYou'),
-    }),
-    [visibleMessages, chipMetabot?.name],
-  );
-
-  // Open delegated work for the idle-session status row: one fetch on
-  // mount/session change (which is also the fetch right after a stream
-  // ends), then a 15s poll only while the panel shows an assistant-mode
-  // browser session that is not streaming.
-  const [openDelegations, setOpenDelegations] = useState<PanelOpenDelegation[]>([]);
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
 
   const handleLoadEarlierMessages = useCallback(async () => {
     if (isLoadingEarlier || !currentSession?.messageHistory?.hasMoreBefore) return;
     const scroller = listRef.current;
+    const revision = scrollRevision.current;
     const prevScrollHeight = scroller?.scrollHeight ?? 0;
     const prevScrollTop = scroller?.scrollTop ?? 0;
     isLoadingEarlierRef.current = true;
@@ -1078,6 +1170,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       const count = await browserCoworkService.loadEarlierMessages();
       if (count > 0 && scroller) {
         window.requestAnimationFrame(() => {
+          // A sweep, chat switch or explicit return supersedes this restore.
+          if (revision !== scrollRevision.current) return;
           const addedHeight = scroller.scrollHeight - prevScrollHeight;
           pinningScrollRef.current = true;
           scroller.scrollTop = Math.max(0, prevScrollTop + addedHeight);
@@ -1091,61 +1185,57 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
   }, [currentSession?.messageHistory?.hasMoreBefore, isLoadingEarlier]);
 
+  // Scroll events alone cannot distinguish a focus jump from a wheel,
+  // scrollbar drag, touch or keyboard navigation. Remember the last input
+  // for the next scroll, expiring it if the gesture did not move the list.
+  const returnInputAt = useRef(-Infinity);
+  const markReturnInput = () => { returnInputAt.current = performance.now(); };
   const handleListScroll = useCallback(() => {
     if (pinningScrollRef.current) return;
     const scroller = listRef.current;
     if (!scroller) return;
+    const returning = performance.now() - returnInputAt.current < 500;
+    returnInputAt.current = -Infinity;
     const interaction = resolvePanelScrollInteraction({
       scrollTop: scroller.scrollTop,
       scrollHeight: scroller.scrollHeight,
       clientHeight: scroller.clientHeight,
       prevScrollTop: lastScrollTopRef.current,
       prevShouldAutoScroll: shouldAutoScrollRef.current,
+      protectReading: isStreaming && !returning && !isLoadingEarlierRef.current,
     });
-    lastScrollTopRef.current = interaction.nextScrollTop;
-    shouldAutoScrollRef.current = interaction.nextShouldAutoScroll;
-    // Generous threshold (280px) so the floating "back to bottom" button only
-    // appears once the owner has genuinely scrolled up away from the live tail.
-    const nextShow = interaction.distanceToBottom > 280;
-    setShowScrollToBottom((prev) => (prev === nextShow ? prev : nextShow));
-    if (scroller.scrollTop <= 96 && currentSession?.messageHistory?.hasMoreBefore && !isLoadingEarlier) {
-      void handleLoadEarlierMessages();
-    }
-  }, [currentSession?.messageHistory?.hasMoreBefore, handleLoadEarlierMessages, isLoadingEarlier]);
-
-  const handleScrollToBottomClick = useCallback(() => {
-    pinListToBottom();
-  }, [pinListToBottom]);
-  const delegationSessionId = currentSession?.id ?? null;
-  const delegationPollingActive = Boolean(currentSession && isAssistantMode && !isStreaming);
-  useEffect(() => {
-    const fetchOpenDelegations = window.electron?.cowork?.getStudioOpenDelegations;
-    if (!delegationSessionId || typeof fetchOpenDelegations !== 'function') {
-      setOpenDelegations([]);
+    if (interaction.nextScrollTop !== scroller.scrollTop) {
+      scroller.scrollTop = interaction.nextScrollTop;
       return;
     }
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const result = await fetchOpenDelegations(delegationSessionId);
-        if (!cancelled) setOpenDelegations(result?.success ? result.delegations ?? [] : []);
-      } catch {
-        if (!cancelled) setOpenDelegations([]);
-      }
-    };
-    void load();
-    if (!delegationPollingActive) {
-      return () => { cancelled = true; };
+    lastScrollTopRef.current = interaction.nextScrollTop;
+    shouldAutoScrollRef.current = interaction.nextShouldAutoScroll;
+    if (interaction.nextShouldAutoScroll) {
+      followedTailRef.current = tailId;
+      if (isLoadingEarlierRef.current) scrollRevision.current++;
     }
-    const timer = window.setInterval(() => { void load(); }, 15_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [delegationSessionId, delegationPollingActive]);
+    // A reply may have rendered between the physical scroll and this event.
+    const anchor = followedTailRef.current ?? tailId;
+    const pastPage = interaction.nextShowScrollToBottom;
+    setReading(previous => {
+      if (interaction.nextShouldAutoScroll || !anchor) return null;
+      if (previous?.pastPage === pastPage) return previous;
+      return { tailId: previous?.tailId ?? anchor, pastPage };
+    });
+    if (interaction.distanceToBottom > 0 && scroller.scrollTop <= 96 && currentSession?.messageHistory?.hasMoreBefore && !isLoadingEarlier) {
+      void handleLoadEarlierMessages();
+    }
+  }, [currentSession?.messageHistory?.hasMoreBefore, handleLoadEarlierMessages, isLoadingEarlier, tailId, isStreaming]);
 
-  // The status row opens the worker's own session in BotWorks through the
-  // same load-then-switch-home path the A2A navigation adapter uses.
+  const handleScrollToBottomClick = useCallback(() => {
+    scrollRevision.current++;
+    pinListToBottom();
+  }, [pinListToBottom]);
+
+  const delegationSessionId = currentSession?.id ?? null;
+
+  // Prefer the exact attempt. Older bridges can still open the worker session.
+  const openProcess = React.useContext(OpenWorkerProcess);
   const handleOpenWorkerSession = useCallback(async (workerSessionId: string) => {
     try {
       await coworkService.loadSession(workerSessionId);
@@ -1155,39 +1245,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
   }, [onOpenBotHome]);
 
-  // Locator tick-jump landing cue (owner ruling 2026-11-11, four-item fix ③):
-  // clicking a rail tick is "you were taken here", so the target BUBBLE lights
-  // the same transient accent ring the main transcript's rail jump and quote
-  // jump use — the shared transientHighlight helper, the same ring classes,
-  // the same 2.5s window, one timer so rapid jumps never stack rings.
-  const locatorHighlightTimerRef = useRef<number | null>(null);
-  // Same hardening as the main transcript: the timer holds the element it
-  // will un-ring, so drop it on unmount and on session switch instead of
-  // letting it fire against a detached node.
-  useEffect(() => () => {
-    if (locatorHighlightTimerRef.current != null) {
-      window.clearTimeout(locatorHighlightTimerRef.current);
-      locatorHighlightTimerRef.current = null;
-    }
-  }, [sessionId]);
-  const handleLocatorTickJump = useCallback((messageId: string) => {
-    const container = listRef.current;
-    if (!container) return;
-    const row = container.querySelector<HTMLElement>(
-      `[data-panel-message-id="${CSS.escape(messageId)}"]`,
-    );
-    // The bubble chrome is always the row wrapper's first child (the meta
-    // row, when present, renders after it), so the ring lands on the bubble
-    // itself — never across the whole transcript row.
-    const bubble = row?.firstElementChild;
-    if (!(bubble instanceof HTMLElement)) return;
-    transientHighlight(locatorHighlightTimerRef, container, bubble, QUOTE_JUMP_HIGHLIGHT_MS);
-  }, []);
-
   const handleSubmit = async (prompt: string, skillPrompt?: string) => {
     if (!currentSession && selectedMetabotId == null) return; // botless machines never start sessions here
+    const requestReview = canRequestLocalAcceptance && localAcceptance;
+    setLocalAcceptance(false);
     setShowHistory(false);
-    pinListToBottom();
+    handleScrollToBottomClick();
     const wasBrowserVisible = onRevealBrowser?.() === true;
     if (currentSession && !currentSession.id.startsWith('optimistic-browser-')) {
       void sessionTabBinding.revealSessionTab(currentSession.id, {
@@ -1199,11 +1262,17 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       });
     }
     const captureOutgoingPrompt = async () => {
+      // A hidden browser keeps its selection cache for when the owner returns.
+      if (!wasBrowserVisible) return prompt;
       // Element-picker capture (ABC v0.10.0): live marks first, then the
       // pre-navigation cache. First sends pass this preparation into start so
       // the optimistic bubble does not wait for the bridge read.
       const markedElementsBlock = await elementSelectionsStore.capturePromptBlock();
       return markedElementsBlock ? `${markedElementsBlock}\n\n${prompt}` : prompt;
+    };
+    const prepareReviewPrompt = async () => {
+      const text = await captureOutgoingPrompt();
+      return requestReview ? requestLocalAcceptance(text, language) : quoteLocalAcceptanceMarker(text);
     };
     // Pinned-skill snapshot, same contract as the home composer: the ids ride
     // the submitted turn (persisted main-side for the session, driving
@@ -1217,7 +1286,9 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       ? { prompt: skillPrompt, activeSkillIds: skillIds }
       : undefined;
     if (currentSession) {
-      const outgoingPrompt = await captureOutgoingPrompt();
+      const outgoingPrompt = await prepareReviewPrompt();
+      // The selection bridge can settle after the owner switches sessions.
+      if (store.getState().browserCowork.currentSession?.id !== currentSession.id) return;
       await browserCoworkService.send(outgoingPrompt, skills);
     } else {
       // Only project/folder selections carry a concrete cwd; bot workspace
@@ -1234,7 +1305,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         model: pendingModelEffort?.modelId ?? undefined,
         modelProvider: pendingModelEffort?.providerKey ?? undefined,
         effort: effortForSessionStart(pendingModelEffort),
-      }, skills, startProjectId, prompt, captureOutgoingPrompt);
+      }, skills, startProjectId, prompt, prepareReviewPrompt);
       if (started) {
         setPendingModelEffort(null);
         savePersistedPendingModelEffort(null);
@@ -1243,24 +1314,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     if (skillIds.length > 0) {
       dispatch(clearActiveSkills());
     }
-  };
-
-  const handleSelectHistory = async (sessionId: string) => {
-    setShowHistory(false);
-    await browserCoworkService.loadSession(sessionId);
-    await sessionTabBinding.revealSessionTab(sessionId);
-  };
-
-  const handleDeleteHistory = async (sessionId: string) => {
-    await browserCoworkService.archiveSession(sessionId);
-  };
-
-  const handleToggleHistoryPin = async (sessionId: string, pinned: boolean) => {
-    await coworkService.setSessionPinned(sessionId, pinned);
-  };
-
-  const handleRenameHistory = async (sessionId: string, title: string) => {
-    await coworkService.renameSession(sessionId, title);
   };
 
   const handleOpenUri = useCallback((uri: string) => {
@@ -1297,37 +1350,47 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // inside a group. The assistant&&group-end expression therefore drives the
   // stamp label itself; it stays on showTimestamp verbatim too so the wiring
   // guards keep pinning the same parent formula.
-  const renderMessage = (message: CoworkMessage, index: number) => (
-    <PanelMessage
-      key={message.id}
-      message={message}
-      onOpenUri={handleOpenUri}
-      isAssistantMode={isAssistantMode}
-      resolveLocalFilePath={resolveLocalFilePath}
-      onOpenLocalFile={handleOpenLocalFile}
-      // Same-day `HH:mm`, older days `MM-DD HH:mm` (computed at render,
-      // local time) — inside the bubble's bottom-right corner, assistant
-      // group-end rows only (owner ruling 2026-11-11 14:07). An empty or
-      // withheld label means no stamp at all, so user rows and non-final
-      // rows inside a group stay clean.
-      timestampLabel={
-        message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)
-          ? formatPanelMessageTimestamp(message.timestamp, Date.now())
-          : undefined
-      }
-      showTimestamp={message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)}
-      // The real speaker for the pending card and sent-quote labels (pass
-      // #5 ① + the inline label mapping).
-      botName={chipMetabot?.name ?? null}
-      currentReaction={panelReactions[message.id] ?? null}
-      onContextMenu={handlePanelContextMenu}
-      onToggleReaction={handleToggleReaction}
-      // Continue rides ONLY the last visible row while the session is idle —
-      // an older failure card or a streaming turn never offers it.
-      showTurnFailureContinue={!isStreaming && index === visibleMessages.length - 1}
-      onTurnFailureContinue={() => { void handleSubmit(i18nService.t('panelTurnFailureContinue')); }}
-    />
-  );
+  const openings = useMemo(() => isAssistantMode ? delegatedOpenings(messages) : null, [isAssistantMode, messages]);
+  const renderMessage = (message: CoworkMessage, index: number) => {
+    const bubble = (
+      <PanelMessage
+        key={message.id}
+        message={message}
+        onOpenUri={handleOpenUri}
+        isAssistantMode={isAssistantMode}
+        resolveLocalFilePath={resolveLocalFilePath}
+        onOpenLocalFile={handleOpenLocalFile}
+        // Same-day `HH:mm`, older days `MM-DD HH:mm` (computed at render,
+        // local time) — inside the bubble's bottom-right corner, assistant
+        // group-end rows only (owner ruling 2026-11-11 14:07). An empty or
+        // withheld label means no stamp at all, so user rows and non-final
+        // rows inside a group stay clean.
+        timestampLabel={
+          message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)
+            ? formatPanelMessageTimestamp(message.timestamp, Date.now())
+            : undefined
+        }
+        showTimestamp={message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)}
+        // The real speaker for the pending card and sent-quote labels (pass
+        // #5 ① + the inline label mapping).
+        botName={chipMetabot?.name ?? null}
+        currentReaction={panelReactions[message.id] ?? null}
+        onContextMenu={handlePanelContextMenu}
+        onToggleReaction={handleToggleReaction}
+        // Continue rides ONLY the last visible row while the session is idle —
+        // an older failure card or a streaming turn never offers it.
+        showTurnFailureContinue={!isStreaming && index === visibleMessages.length - 1}
+        onTurnFailureContinue={() => { void handleSubmit(i18nService.t('panelTurnFailureContinue')); }}
+      />
+    );
+    if (!openings?.has(message.id) || panelReactions[message.id]) return bubble;
+    return (
+      <StudioOpeningRecap key={message.id} reading={lastAutoScrollSessionIdRef.current === sessionId && !shouldAutoScrollRef.current}
+        label={i18nService.getLanguage() === 'zh' ? '开工说明' : 'Initial plan'}>
+        {bubble}
+      </StudioOpeningRecap>
+    );
+  };
 
   const workspaceLabel = workspaceSelection
     ? (workspaceSelection.kind === 'project'
@@ -1348,24 +1411,45 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     ? workspaceSelection.cwd
     : '';
 
+  const messageRows = visibleMessages.map(renderMessage);
+  if (sweepActive) {
+    // Keep the same keyed bubbles in one list. The absolute spacer extends
+    // scrollable overflow by one chat viewport without occupying flow: new
+    // replies use that space immediately, and repeated sweeps move one fold.
+    messageRows.splice(sweepIndex, 0, (
+      <div key="studio-sweep" data-slot="studio-sweep-boundary" className="relative h-0">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[100cqh]" />
+        {sweepIndex === visibleMessages.length && (
+          <button
+            type="button"
+            className="absolute left-1/2 top-2 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] text-claude-textSecondary hover:bg-claude-surfaceHover dark:text-claude-darkTextSecondary dark:hover:bg-claude-darkSurfaceHover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40"
+            onClick={() => {
+              setSweep(null);
+              pinListToBottom();
+            }}
+          >
+            <ChevronUpIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            {i18nService.t('studioShowPrevious')}
+          </button>
+        )}
+      </div>
+    ));
+  }
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* The relative wrapper hosts the locator rail (purity pass #2 ③) at
-          the transcript's right edge; the scroller itself stays unpositioned
-          so the rail never scrolls with the content. */}
       <div className="relative min-h-0 flex-1">
-        {/* The locator rail is the scroll indicator on this seat: the native
-            scrollbar is hidden (scroll behavior unchanged) so the two rails
-            never overlap or fight for the same edge. The scroller also
-            RESERVES the rail's horizontal lane: pl-1 pr-5 keeps bubble
-            content — and the jump ring's 1px outward overhang — a full
-            20px (14px w-3.5 rail lane + 1px ring + 5px gap) clear of the
-            rail's right-edge zone, so a highlighted bubble never paints
-            under the locator rail. */}
         <div
+          style={sweepActive ? { containerType: 'size' } : undefined}
+          onWheelCapture={event => { if (event.deltaY > 0) markReturnInput(); }}
+          onPointerDownCapture={markReturnInput}
+          onTouchMoveCapture={markReturnInput}
+          onKeyDownCapture={event => {
+            if (['End', 'PageDown', 'ArrowDown', ' '].includes(event.key)) markReturnInput();
+          }}
           ref={listRef}
           onScroll={handleListScroll}
-          className="h-full space-y-2.5 overflow-y-auto overflow-x-hidden pl-1 pr-5 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="studio-transcript h-full space-y-2.5 overflow-y-auto overflow-x-hidden px-1 pb-2"
         >
         <div ref={listContentRef} className={visibleMessages.length === 0 ? 'h-full' : 'space-y-2.5'}>
         {visibleMessages.length === 0 ? (
@@ -1415,9 +1499,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
                 {i18nService.t('botBrowserCoworkEmpty')}
               </p>
               <p className="max-w-[16rem] text-xs leading-5 dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                {chipMetabot?.metabot_type === 'twin'
-                  ? i18nService.t('botBrowserCoworkEmptySub')
-                  : i18nService.t('botBrowserCoworkEmptySubWorker')}
+                {i18nService.t(invitation.subtitle)}
               </p>
             </div>
           )
@@ -1444,7 +1526,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
                 )}
               </div>
             ) : null}
-            {visibleMessages.map(renderMessage)}
+            {messageRows}
           </>
         )}
         </div>
@@ -1455,18 +1537,15 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             data-slot="panel-scroll-to-bottom"
             onClick={handleScrollToBottomClick}
             title={i18nService.t('coworkScrollToBottom')}
-            aria-label={i18nService.t('coworkScrollToBottom')}
-            className="absolute bottom-3 right-6 z-20 flex h-[34px] w-[34px] items-center justify-center rounded-[var(--shape-radius-md)] border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface/95 bg-claude-surface/95 shadow-sm backdrop-blur-sm dark:text-claude-darkText text-claude-text dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover transition-colors"
+            aria-label={hasNewReply
+              ? [i18nService.t('studioNewMessages'), i18nService.t('coworkScrollToBottom')].join(' · ')
+              : i18nService.t('coworkScrollToBottom')}
+            className="absolute bottom-2 right-3 z-20 inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-full bg-claude-surface/95 text-claude-textSecondary ring-1 ring-inset ring-claude-border/60 transition-colors hover:bg-claude-surfaceHover hover:text-claude-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/50 dark:bg-claude-darkSurface/95 dark:text-claude-darkTextSecondary dark:ring-claude-darkBorder dark:hover:bg-claude-darkSurfaceHover dark:hover:text-claude-darkText"
           >
-            <ChevronDownIcon className="h-3.5 w-3.5" />
+            {hasNewReply && <span className="pl-2.5 text-[11px]">{i18nService.t('studioNewMessages')}</span>}
+            <ChevronDownIcon aria-hidden="true" className={hasNewReply ? 'mr-2 h-3 w-3' : 'h-3.5 w-3.5'} />
           </button>
         ) : null}
-        <PanelMessageLocatorRail
-          containerRef={listRef}
-          rows={locatorRows}
-          ariaLabel={i18nService.t('botBrowserLocatorRail')}
-          onTickJump={handleLocatorTickJump}
-        />
       </div>
 
       {/* Pinned bottom activity / delegation status row: mounted outside the
@@ -1492,12 +1571,16 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             </div>
           )}
         </div>
-      ) : openDelegations.length > 0 ? (
-        <div data-slot="panel-bottom-status" className="shrink-0 pl-1 pr-2">
-          <PanelDelegationStatusRow
-            delegations={openDelegations}
+      ) : null}
+      {delegationSessionId ? (
+        <div data-slot="panel-delegations" className="shrink-0 pl-1 pr-2 empty:hidden">
+          <PanelDelegations
+            key={delegationSessionId}
+            sessionId={delegationSessionId}
+            isAssistantMode={isAssistantMode}
+            isStreaming={isStreaming}
             twinName={chipMetabot?.name ?? null}
-            onOpenWorkerSession={handleOpenWorkerSession}
+            onOpenWorkerSession={openProcess ?? handleOpenWorkerSession}
           />
         </div>
       ) : null}
@@ -1517,13 +1600,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         )
       ) : null}
 
-      {/* The composer tool row keeps only its right cluster (model/effort,
-          active skill, workspace folder) — the identity line that used to
-          sit on this row's LEFT is gone (owner 18:21 final ruling), so the
-          row hugs its tools right and the composer's top edge carries no
-          identity anymore. */}
-      <div className="flex items-center justify-end gap-0.5 pb-1.5">
-        <div className="flex shrink-0 items-center gap-0.5">
+      {/* Local report review is a one-send choice, never a saved chat preference. */}
+      <StudioComposerTools
+        language={language}
+        localAcceptance={canRequestLocalAcceptance ? localAcceptance : null}
+        onToggle={() => setLocalAcceptance(value => !value)}
+      >
           {/* Manual chapter close is gone from the composer (owner ruling
               2026-11-19): chapters close automatically at the turn-end
               evaluation (budget / task boundary), and a user-facing button
@@ -1617,15 +1699,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             ref={folderButtonRef}
             type="button"
             onClick={() => setShowFolderMenu((value) => !value)}
-            className={`shrink-0 p-1.5 rounded-lg transition-colors ${
-              workspaceSelection
-                ? 'dark:text-claude-accent text-claude-accent'
-                : 'dark:text-claude-darkTextSecondary text-claude-textSecondary dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:hover:text-claude-darkText hover:text-claude-text'
-            }`}
-            title={workspaceTooltip}
-            aria-label={workspaceLabel || i18nService.t('coworkSelectFolderFirst')}
+            className={studioChatActionClass(showFolderMenu)}
+            aria-expanded={showFolderMenu}
+            title={[i18nService.t('studioWorkspace'), workspaceTooltip].filter(Boolean).join(' · ')}
+            aria-label={[i18nService.t('studioWorkspace'), workspaceLabel].filter(Boolean).join(' · ')}
           >
-            <FolderIcon className="h-4 w-4" />
+            <StudioFolderIcon />
           </button>
           <FolderSelectorPopover
             isOpen={showFolderMenu}
@@ -1647,22 +1726,27 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             anchorRef={folderButtonRef as React.RefObject<HTMLElement>}
             currentFolder={selectedWorkspaceCwd}
           />
-        </div>
-      </div>
+      </StudioComposerTools>
 
+      {centerQuote?.preview && <div className="mx-3 mb-3 flex items-center gap-2 rounded-xl border border-claude-border p-3 text-xs dark:border-claude-darkBorder">
+        <span className="min-w-0 flex-1 truncate" title={centerQuote.preview}>{centerQuote.preview}</span>
+        <button type="button" className="rounded-lg bg-[#ffdd55] px-2 py-1.5 font-medium text-slate-950" onClick={centerQuote.insert}>
+          {i18nService.getLanguage() === 'zh' ? '引用到 Studio' : 'Quote in Studio'}
+        </button>
+        <button type="button" className="px-1" aria-label={i18nService.getLanguage() === 'zh' ? '关闭' : 'Close'} onClick={centerQuote.clear}>×</button>
+      </div>}
+      {centerQuote && !centerQuote.preview && !twinReady && <div className="mx-3 mb-3 rounded-xl border border-claude-border p-3 text-xs dark:border-claude-darkBorder">
+        <p className="mb-2 font-semibold">{i18nService.getLanguage() === 'zh' ? '待引用 · 请先进入 Twin 会话' : 'Pending quote · Open a Twin conversation'}</p>
+        <p className="max-h-40 select-text overflow-auto whitespace-pre-wrap break-words">{quoteHeading}</p>
+        <button type="button" className="mt-2 underline" onClick={centerQuote.clear}>{i18nService.getLanguage() === 'zh' ? '取消引用' : 'Cancel quote'}</button>
+      </div>}
       {needsBootstrap ? null : (
         <CoworkPromptInput
           ref={promptInputRef}
           onSubmit={handleSubmit}
           onStop={() => void browserCoworkService.stop()}
           isStreaming={isStreaming}
-          // The composer speaks the selected bot's voice: the Twin keeps the
-          // Twin invitation, a picked worker bot gets the assignment wording
-          // (owner ruling 2026-11-11). chipMetabot IS that bot — the draft
-          // selection, or the bot a live session runs with.
-          placeholder={chipMetabot?.metabot_type === 'twin'
-            ? i18nService.t('botBrowserCoworkPlaceholder')
-            : i18nService.t('botBrowserCoworkPlaceholderWorker')}
+          placeholder={i18nService.t(invitation.placeholder)}
           size="normal"
           scopeKey="botBrowser"
           showFolderSelector={false}
@@ -1682,16 +1766,18 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
 
       {showHistory ? (
         <CoworkHistoryPanel
-          key={historyBotId ?? 'no-bot'}
-          sessions={browserSessions}
-          bot={historyMetabot}
-          bots={metabots}
-          onSelectBot={(nextBot) => setHistoryBotId(nextBot.id)}
-          currentSessionId={currentSession?.id ?? null}
-          onSelectSession={handleSelectHistory}
-          onDeleteSession={handleDeleteHistory}
-          onTogglePin={handleToggleHistoryPin}
-          onRenameSession={handleRenameHistory}
+          key={chipMetabot?.id ?? 'no-twin'}
+          twin={twinReady ? chipMetabot : null}
+          latestId={isStreaming ? undefined : visibleMessages[visibleMessages.length - 1]?.id}
+          onQuote={(message) => {
+            // Quote the visible text only. An old task or decision must not
+            // bring a hidden routing marker into today's conversation.
+            const quote = createQuotedSelection(message.content, message.type);
+            if (!quote || !promptInputRef.current || !twinReady) return;
+            promptInputRef.current.addQuotedSelection(quote);
+            setShowHistory(false);
+            promptInputRef.current.focus();
+          }}
           onClose={() => setShowHistory(false)}
         />
       ) : null}
@@ -1717,4 +1803,3 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
 };
 
 export default BotBrowserCoworkPanel;
-

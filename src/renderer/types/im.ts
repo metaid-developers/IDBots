@@ -198,6 +198,9 @@ export interface IMGatewayConfig {
   settings: IMSettings;
 }
 
+// Each gateway merges a patch into its own persisted configuration.
+export type IMConfigPatch = { [K in keyof IMGatewayConfig]?: Partial<IMGatewayConfig[K]> };
+
 export type IMChannelPermissionMode =
   | 'inherit'
   | 'default'

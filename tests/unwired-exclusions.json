@@ -87,11 +87,6 @@
       "since": "2026-11-19"
     },
     {
-      "file": "tests/coworkQuoteReplyMessage.test.tsx",
-      "reason": "stale test (red on 2026-11-19 sweep, code moved on): The input did not match the regular expression /}, 2500\\);/. Input:",
-      "since": "2026-11-19"
-    },
-    {
       "file": "tests/coworkSessionMessageWindow.test.mjs",
       "reason": "stale test (red on 2026-11-19 sweep, code moved on): Expected values to be strictly equal:",
       "since": "2026-11-19"

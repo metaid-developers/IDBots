@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { previewMetaappUriForPath } from '../libs/localPreviewUri';
 
 type MetaAppRecordLike = {
   id: string;
@@ -19,6 +20,7 @@ type ResolveMetaAppUrlInput = {
   targetPath?: string;
   manager: Pick<MetaAppManagerLike, 'listMetaApps'>;
   ensureServerReady: EnsureServerReady;
+  workbenchPreview?: boolean;
 };
 type ResolveMetaAppUrlResult = {
   success: boolean;
@@ -165,6 +167,17 @@ export async function resolveMetaAppUrl(input: ResolveMetaAppUrlInput): Promise<
     const resolved = resolveMetaAppFileTarget(record, metaAppsRoot, pathPart);
     if ('error' in resolved) {
       return { success: false, error: resolved.error };
+    }
+
+    if (input.workbenchPreview) {
+      // ABC's preview resolver only preserves the path. Do not silently
+      // launch a different route when given a query or fragment.
+      if (suffix) return { success: false, error: 'Local conversation previews do not support query strings or fragments.' };
+      const relative = path.relative(fs.realpathSync.native(record.appRoot), resolved.filePath);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+        return { success: false, error: 'targetPath escapes the selected MetaApp' };
+      }
+      return { success: true, appId: record.id, name: record.name, url: previewMetaappUriForPath(resolved.filePath) };
     }
 
     const ready = await input.ensureServerReady(metaAppsRoot);

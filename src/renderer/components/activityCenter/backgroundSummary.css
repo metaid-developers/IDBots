@@ -1,0 +1,33 @@
+.id-activity .th-background {
+  display:flex; align-items:center; gap:12px; padding:6px 16px; flex:none;
+  background:var(--ac-pane); border-bottom:1px solid var(--ac-line);
+}
+.id-activity .bg-period { display:grid; gap:2px; flex:none }
+.id-activity .th-background button {
+  color:var(--ac-text); font-size:12px; padding:4px 8px;
+  min-height:25px; gap:6px; line-height:1.45;
+  font-variant-numeric:tabular-nums; border-radius:8px;
+}
+.id-activity .bg-period button { justify-content:start }
+.id-activity .bg-period svg { width:15px; height:15px }
+.id-activity .bg-period span { margin-left:auto; padding-left:6px }
+.id-activity .bg-bots {
+  display:flex; flex:1; min-width:0; overflow-x:auto; gap:7px;
+  padding:3px; overscroll-behavior-x:contain; white-space:nowrap;
+}
+.id-activity .bg-bots button {
+  flex-direction:column; align-items:start; flex:none; padding:6px 11px; gap:3px;
+  background:var(--ac-bg); color:var(--ac-hint); border:1px solid transparent;
+}
+.id-activity .bg-meta { display:flex; align-items:baseline; gap:10px }
+.id-activity .bg-meta strong {
+  max-width:11em; overflow:hidden; text-overflow:ellipsis; color:var(--ac-ink); font-size:13px;
+}
+.id-activity .th-background button[aria-pressed=true] {
+  background:var(--ac-tint); color:var(--ac-gold); border-color:var(--ac-ring); box-shadow:none;
+}
+.id-activity .th-background button[aria-pressed=true] strong { color:inherit }
+@container (max-width:600px) {
+  .id-activity .th-background { gap:5px; padding:5px 7px }
+  .id-activity .bg-period button { padding-inline:4px }
+}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { OpenWorkerProcess } from '../../components/activityCenter/activityNavigation';
 import { i18nService } from '../../services/i18n';
 import { getDefaultMetabotAvatarUrl } from '../../utils/rendererAssetPaths';
 import { toRenderableAvatarSource } from '../../utils/avatarSource';
@@ -6,6 +7,7 @@ import NftAvatarFrame from '../../components/metabots/NftAvatarFrame';
 import { parseNftAvatarReference } from '../../components/metabots/nftAvatarPresentation.js';
 import {
   buildPanelDelegationStatusCopy,
+  delegationStatusLabel,
   formatPanelDelegationElapsed,
   type PanelOpenDelegation,
 } from './panelDelegationStatus';
@@ -20,15 +22,16 @@ const TICK_INTERVAL_MS = 30_000;
  * streaming indicator would be, reusing its visual language — the session
  * bot-avatar ring slot now carries the WORKER's avatar, line 1 names the
  * work in progress, line 2 promises the twin's review on return. When the
- * worker's own session id is known the whole row opens it in BotWorks.
+ * process is available, the row links to its execution in Studio.
  */
 export const PanelDelegationStatusRow: React.FC<{
   delegations: readonly PanelOpenDelegation[];
   /** Session bot name for the "will check it and report" second line. */
   twinName?: string | null;
   /** Opens the worker session in BotWorks; absent = the row is not clickable. */
-  onOpenWorkerSession?: (workerSessionId: string) => void;
+  onOpenWorkerSession?: (workerSessionId: string, attemptId?: string) => void;
 }> = ({ delegations, twinName = null, onOpenWorkerSession }) => {
+  const openProcess = React.useContext(OpenWorkerProcess);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), TICK_INTERVAL_MS);
@@ -46,8 +49,9 @@ export const PanelDelegationStatusRow: React.FC<{
     : parseNftAvatarReference(rawAvatar)
       ? rawAvatar
       : fallbackImgSrc;
-  const workerSessionId = copy.primary.workerSessionId ?? null;
-  const clickable = Boolean(workerSessionId && onOpenWorkerSession);
+  const workerSessionId = copy.primary.workerSessionId || '';
+  const canOpen = (item: PanelOpenDelegation) => Boolean(item.workerSessionId || (openProcess && item.attemptId));
+  const clickable = Boolean(canOpen(copy.primary) && onOpenWorkerSession);
 
   const body = (
     <>
@@ -82,9 +86,14 @@ export const PanelDelegationStatusRow: React.FC<{
         <ul className="max-h-44 space-y-2 overflow-y-auto pb-2 pl-10 text-xs">
           {delegations.map(item => (
             <li key={item.attemptId}>
+              {canOpen(item) && onOpenWorkerSession && (
+                <button type="button" className="float-right ml-2 text-sky-600 hover:underline"
+                  onClick={() => onOpenWorkerSession(item.workerSessionId ?? '',item.attemptId)}>
+                  {zh ? '查看执行记录' : 'View execution'}
+                </button>
+              )}
               <strong>{item.workerName || 'Bot #' + item.workerMetabotId}</strong>
-              {' · '}{item.phase === 'back_office_verifying'
-                ? (zh ? '核验中' : 'In review') : (zh ? '执行中' : 'Working')}
+              {' · '}{delegationStatusLabel(item, zh)}
               {' · '}{formatPanelDelegationElapsed(now - item.startedAt, language)}
               <p className="break-words opacity-75">{item.title}</p>
             </li>
@@ -93,13 +102,13 @@ export const PanelDelegationStatusRow: React.FC<{
       </details>
     );
   }
-  if (clickable && workerSessionId && onOpenWorkerSession) {
+  if (clickable && onOpenWorkerSession) {
     return (
       <button
         type="button"
-        onClick={() => onOpenWorkerSession(workerSessionId)}
+        onClick={() => onOpenWorkerSession(workerSessionId, copy.primary.attemptId)}
         className={rowClassName}
-        title={copy.primary.title}
+        title={i18nService.getLanguage() === 'zh' ? '查看任务执行记录' : 'View task execution'}
         data-activity="delegation-waiting"
       >
         {body}

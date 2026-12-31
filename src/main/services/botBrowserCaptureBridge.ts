@@ -1,3 +1,5 @@
+import type { BotBrowserWorkbench } from './botBrowserTabBridge';
+
 /**
  * Main↔renderer bridge for Bot Browser screenshots.
  *
@@ -24,6 +26,7 @@ export type BotBrowserCaptureClip = {
 export type BotBrowserCaptureFormat = 'png' | 'jpeg';
 
 export type BotBrowserCaptureRequest = {
+  workbench?: BotBrowserWorkbench;
   tabId?: number;
   /** When true, capture the whole Bot Browser surface (including the ABC chrome). */
   fullSurface?: boolean;
@@ -84,7 +87,7 @@ export type BotBrowserCaptureBridge = {
 };
 
 export function createBotBrowserCaptureBridge(options: {
-  getWindows(): BrowserCaptureBridgeWindow[];
+  getWindows(workbench?: BotBrowserWorkbench): BrowserCaptureBridgeWindow[];
   timeoutMs?: number;
 }): BotBrowserCaptureBridge {
   const pending = new Map<string, PendingCapture>();
@@ -97,11 +100,15 @@ export function createBotBrowserCaptureBridge(options: {
       return Promise.reject(new Error('Bot Browser capture bridge is disposed'));
     }
 
-    const targetWindow = options.getWindows().find((window) => (
+    const targetWindow = options.getWindows(input.workbench).find((window) => (
       !window.isDestroyed() && !window.webContents.isDestroyed()
     ));
     if (!targetWindow) {
       return Promise.reject(new Error('No IDBots window is available to capture the Bot Browser'));
+    }
+
+    if (input.workbench && (targetWindow.isMinimized() || !targetWindow.isVisible())) {
+      return Promise.reject(new Error('The conversation browser must be visible to capture it.'));
     }
 
     const requestId = `bot-browser-capture-${Date.now()}-${++requestSequence}`;
@@ -123,7 +130,7 @@ export function createBotBrowserCaptureBridge(options: {
       targetWindow.webContents.send('botBrowser:capture-request', { requestId, ...input });
       // The Bot Browser surface must paint to be captured. Restore a minimized
       // window so the compositor has fresh pixels; do NOT steal focus.
-      if (targetWindow.isMinimized()) targetWindow.restore();
+      if (!input.workbench && targetWindow.isMinimized()) targetWindow.restore();
     } catch (error) {
       const request = pending.get(requestId);
       if (request) {

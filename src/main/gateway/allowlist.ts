@@ -118,7 +118,10 @@ const COWORK_INVOKE: Record<string, AllowlistEntry> = {
   'cowork:sandbox:status': { tier: 'N', note: '`02`: sandbox execution is disabled in server mode.' },
   // Studio left-panel worker-status poll (desktop surface only); not in `02`
   // v1.0.0 — denied by default-deny pending a change request.
+  'longtermTask:deliveryHistory': { tier: 'N', note: 'Desktop-only delivery evidence.' },
+  'activityCenter:read': { tier: 'N', note: 'Desktop-only process details and local logs.' },
   'longtermTask:eventPage': { tier: 'N', note: 'Desktop-only task history browser.' },
+  'cowork:studio:getChatHistory': { tier: 'N', note: 'Private desktop Twin history. No gateway access.' },
   'cowork:studio:openDelegations': { tier: 'N', note: 'Studio panel worker-status row; desktop-only surface, not in `02` v1.0.0 — denied by default-deny pending a change request.' },
 };
 
@@ -187,6 +190,8 @@ const IDENTITY_INVOKE: Record<string, AllowlistEntry> = {
   'userIdentity:revealMnemonic': { tier: 'H', note: '`02`: C2 sensitive route only, never over the WebSocket.' },
   'userIdentity:create': { tier: 'N', note: '`02`: server bootstrap creates the identity.' },
   'userIdentity:import': { tier: 'N', note: '`02`: account changes go through the control plane.' },
+  'userIdentity:getExternalSignChallenge': { tier: 'N', note: 'Desktop account import challenge, scoped to the requesting renderer.' },
+  'userIdentity:importWatchOnly': { tier: 'N', note: '`02`: account changes go through the control plane.' },
   'userIdentity:logout': { tier: 'N', note: '`02`: account changes go through the control plane.' },
   'metaid:getUserInfo': { tier: 'P1' },
   'metaid:resolveAvatarSource': { tier: 'P1' },

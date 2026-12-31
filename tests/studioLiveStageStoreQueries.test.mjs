@@ -41,6 +41,31 @@ const stampActivity = (db, sessionId, activityAt) => {
   db.run('UPDATE cowork_sessions SET activity_at = ?, updated_at = ? WHERE id = ?', [activityAt, activityAt, sessionId]);
 };
 
+test('DC-80 only a Studio receipt after the latest human message can restore a report', async t => {
+  const { db, coworkStore: store } = await harness(t);
+  const studio = store.createSession('Studio', '/tmp', '', 'local', [], 1, 'browser');
+  const other = store.createSession('Other', '/tmp', '', 'local', [], 2, 'browser');
+  const receipt = (id, uri) => store.addMessage(id, { type:'assistant', content:'Report', metadata:{ projectorReport:{ uri } } });
+  const ask = content => store.addMessage(studio.id, { type:'user', content, metadata:{ origin:'user' } });
+  const uri = () => store.currentStudioReportUri(studio.id);
+  assert.equal(uri(), undefined);
+  ask('Previous task');
+  receipt(studio.id, 'old');
+  assert.equal(uri(), 'old');
+  ask('New task');
+  receipt(other.id, 'unrelated');
+  db.run('UPDATE cowork_messages SET created_at=42 WHERE session_id=?', [studio.id]);
+  assert.equal(uri(), null, 'sequence breaks a timestamp tie');
+  receipt(studio.id, 'current');
+  store.addMessage(studio.id, { type:'user', content:'Internal', metadata:{ isDelegationInternal:true } });
+  assert.equal(uri(), 'current');
+  receipt(studio.id, 'revision');
+  assert.equal(uri(), 'revision');
+  ask('New chapter');
+  db.run('UPDATE cowork_messages SET created_at=42,sequence=0 WHERE session_id=?', [studio.id]);
+  assert.equal(uri(), null, 'rowid breaks legacy ties across chapters');
+});
+
 test('listRecentPeerSessions returns only recent a2a peers of the metabot, newest first, LIMIT-bound', async (t) => {
   const { db, coworkStore } = await harness(t);
   const now = Date.now();

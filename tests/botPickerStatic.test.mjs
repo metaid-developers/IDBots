@@ -3,12 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Static wiring guard for Studio Twin-only Chief-of-Staff single-stream
-// identity (superseding the multi-bot draft picker in Studio, owner ruling
-// 2026-11-15): Studio pins exclusively to the machine's Twin Bot via
-// CoworkSurfaceIdentityBadge, uses Clear Screen + Past Conversations instead of
-// multi-session worker switching, and keeps BotPickerChip isolated for history
-// filters / standalone surfaces without metabot_type mutations.
+// Studio pins the Twin identity and searches chat history without changing
+// the active conversation. Standalone BotPickerChip stays independent.
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 
@@ -28,7 +24,10 @@ const i18nSource = read('src/renderer/services/i18n.ts');
 test('Studio panel pins exclusively to the Twin Bot and renders read-only identity badges', () => {
   assert.doesNotMatch(panelSource, /<BotPickerChip/, 'Studio conversation panel no longer mounts a multi-bot picker');
   assert.match(panelSource, /import CoworkSurfaceIdentityBadge from '\.\/CoworkSurfaceIdentityBadge';/);
-  assert.match(panelSource, /import \{ resolveTwinOnlyMetabotId \} from '\.\.\/\.\.\/services\/coworkSessionStart';/);
+  assert.match(panelSource, /import \{ resolveTwinOnlyMetabotId, studioInvitation \} from '\.\.\/\.\.\/services\/coworkSessionStart';/);
+  assert.match(panelSource, /studioInvitation\(chipMetabot, currentSession\?\.metabotId\)/);
+  assert.match(panelSource, /placeholder=\{i18nService\.t\(invitation\.placeholder\)\}/);
+  assert.match(panelSource, /i18nService\.t\(invitation\.subtitle\)/);
   assert.match(panelSource, /resolveTwinOnlyMetabotId\(metabots\)/);
   assert.match(resolverSource, /export function resolveTwinOnlyMetabotId/);
   assert.match(resolverSource, /const twin = bots\.find\(\(bot\) => bot\.metabot_type === 'twin'\);/);
@@ -39,48 +38,25 @@ test('Studio panel pins exclusively to the Twin Bot and renders read-only identi
   assert.match(panelSource, /fallbackAvatar=\{currentSession\.metabotAvatar \?\? null\}/);
 });
 
-test('the Studio header rests at identity height, previews title on hover/focus, and wires Clear Screen', () => {
+test('the Studio header keeps the Twin and actions in a single row', () => {
   const sidebarSource = read('src/renderer/components/Sidebar.tsx');
   assert.match(panelSource, /import \{ createPortal \} from 'react-dom';/);
   assert.match(panelSource, /cowork-header-identity-anchor/);
-  assert.match(panelSource, /className="flex items-center justify-end gap-0\.5 pb-1\.5"/);
+  const toolsSource = read('src/renderer/features/botBrowser/StudioComposerTools.tsx');
+  assert.match(panelSource, /<StudioComposerTools\b[\s\S]*?folderButtonRef[\s\S]*?<\/StudioComposerTools>/);
+  assert.match(toolsSource, /className="flex flex-wrap items-center justify-end gap-1 pb-1\.5"/);
+  assert.match(toolsSource, /className="flex min-w-0 items-center gap-0\.5">\{children\}/);
 
   const headerStart = sidebarSource.indexOf('data-slot="studio-task-header"');
-  const headerTagEnd = sidebarSource.indexOf('>', headerStart);
-  const headerTag = sidebarSource.slice(headerStart, headerTagEnd);
-  // The title lane is its own element under the task header (grace-collapse
-  // rework): the height transition lives on studio-title-preview, not on the
-  // header tag itself.
-  const previewStart = sidebarSource.indexOf('data-slot="studio-title-preview"');
-  const previewTag = sidebarSource.slice(previewStart, sidebarSource.indexOf('>', previewStart));
-  assert.match(previewTag, /showStudioTitle \? 'h-9' : 'h-0'/);
-  assert.match(previewTag, /transition-\[height\]/);
-  assert.ok(previewStart > headerStart, 'the title lane sits inside the task header');
-
-  const headerSpan = sidebarSource.slice(
-    headerStart,
-    sidebarSource.indexOf('data-slot="cowork-toggle-history"', headerStart),
-  );
-  const anchorAt = headerSpan.indexOf('cowork-header-identity-anchor');
-  const nameAt = headerSpan.indexOf('<CoworkSurfaceSessionName');
-  const newAt = headerSpan.indexOf('data-slot="cowork-new-session"');
-  assert.ok(anchorAt !== -1, 'identity anchor present');
-  assert.ok(nameAt > anchorAt, 'session title sits below the centered identity');
-  assert.ok(newAt > nameAt, 'session actions remain in the same header');
-  assert.match(headerSpan, /browserCoworkService\.clearCurrentScreen\(\)/);
-  assert.match(headerSpan, /studio-decision-queue-badge/);
-  assert.match(headerSpan, /onMouseEnter/);
-  assert.match(headerSpan, /onMouseLeave/);
-  assert.match(headerSpan, /onFocus/);
-  assert.match(headerSpan, /onBlur/);
-  assert.match(headerSpan, /aria-hidden=\{!showStudioTitle\}/);
-  // The lane hides by collapsing its height (overflow-hidden + h-9/h-0 on
-  // studio-title-preview), not by an invisible overlay layer.
-  assert.match(previewTag, /overflow-hidden/);
-  assert.doesNotMatch(headerSpan, /invisible pointer-events-none/);
-  assert.match(sidebarSource, /identityRowEl\.addEventListener\('mouseenter', openPreview\)/);
-  assert.match(sidebarSource, /headerEl\.addEventListener\('mouseleave', closePreviewOnLeave\)/);
-  assert.match(sidebarSource, /nextTarget && event\.currentTarget\.contains\(nextTarget\)/);
+  assert.ok(headerStart > 0);
+  const header = sidebarSource.slice(headerStart, sidebarSource.indexOf('<aside', headerStart));
+  assert.match(header, /data-slot="cowork-header-identity-anchor"[^>]*min-w-0 flex-1/);
+  assert.match(header, /studio-decision-queue-badge/);
+  assert.match(header, /data-slot="cowork-toggle-history"/);
+  assert.match(header, /aria-expanded=\{panelHistoryOpen\}/);
+  assert.doesNotMatch(header, /onMouseEnter|onMouseLeave|onFocus|onBlur|onRename/);
+  assert.doesNotMatch(sidebarSource, /studio-title-preview|CoworkSurfaceSessionName|studioTitlePreviewOpen|clearCurrentScreen|prepareDraft|cowork-new-session/);
+  assert.doesNotMatch(badgeSource, /tabIndex=/);
 });
 
 test('Studio history panel stacks above the Twin welcome identity', () => {
@@ -124,8 +100,12 @@ test('My Bots subscribes to the shared broadcast and refetches silently', () => 
 
 test('Studio single-stream and decision-queue copy exists in both locales and retired appointment copy stays gone', () => {
   for (const key of [
+    'studioSweep',
+    'studioSweepHint',
+    'studioShowPrevious',
+    'studioNewMessages',
     'studioClearScreen',
-    'studioHistoryChapters',
+    'studioChatHistory',
     'studioDecisionQueueBadge',
     'studioDecisionPresentingBadge',
     'botInternetNeedsBot',

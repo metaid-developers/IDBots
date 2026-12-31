@@ -16,6 +16,7 @@ import {
   formatUnifiedTaskTime,
   linkedSubtaskIds,
 } from '../../unifiedTaskPresentation';
+import { decisionTarget, matchesDecision, type DecisionSheet } from '../../unifiedTaskDecision';
 import { artifactBrowserUri } from '../../artifacts';
 import { useNativeBackHandler } from '../../hooks/useNativeBackHandler';
 import { BottomSheet } from '../BottomSheet';
@@ -36,9 +37,7 @@ export function UnifiedTaskDetail({
 }): JSX.Element {
   const detail = screen.detail;
   const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<'complete' | 'cancel' | 'acceptAll' | null>(null);
-  const [rejecting, setRejecting] = useState(false);
-  const [skipping, setSkipping] = useState(false);
+  const [confirming, setConfirming] = useState<DecisionSheet | { kind: 'cancel'; taskId: string } | null>(null);
   const [rejectText, setRejectText] = useState('');
   const [skipReason, setSkipReason] = useState('');
   const [previewPath, setPreviewPath] = useState<string | null>(null);
@@ -49,11 +48,10 @@ export function UnifiedTaskDetail({
 
   useEffect(() => {
     setSelectedSubtaskId(detail?.currentSubtaskId ?? null);
-    setConfirming(null);
-    setRejecting(false);
-    setSkipping(false);
-    setPreviewPath(null);
   }, [detail?.id, detail?.currentSubtaskId]);
+
+  useEffect(() => setConfirming(null), [detail?.id]);
+  useEffect(() => setPreviewPath(null), [detail?.id, detail?.currentSubtaskId, detail?.decisionVersion]);
 
   const selectedSubtask = useMemo(() => {
     if (!detail) return null;
@@ -62,9 +60,6 @@ export function UnifiedTaskDetail({
       ?? detail.subtasks[0]
       ?? null;
   }, [detail, selectedSubtaskId]);
-  const waitingOwnerIds = useMemo(() => (
-    detail?.subtasks.filter((subtask) => subtask.status === 'waiting_owner').map((subtask) => subtask.id) ?? []
-  ), [detail]);
   const linkedIds = useMemo(() => detail ? linkedSubtaskIds(detail) : new Set<string>(), [detail]);
 
   if (!detail) {
@@ -85,6 +80,15 @@ export function UnifiedTaskDetail({
   }
 
   const busy = screen.pending;
+  const closed = detail.stage === 'done' || detail.stage === 'cancelled';
+  const target = decisionTarget(detail);
+  const studioDecision = detail.studioDecisions?.find(item => item.stepId === selectedSubtask?.id);
+  const sheetChanged = confirming && confirming.kind !== 'cancel'
+    && !matchesDecision(detail, confirming, selectedSubtask?.id ?? null);
+  const refresh = () => {
+    setConfirming(null);
+    screen.openDetail(detail.id);
+  };
   const openArtifact = (uri: string) => {
     if (/^(pin|metaapp|metafile|https?):\/\//.test(uri)) {
       onOpenUri(uri);
@@ -123,12 +127,20 @@ export function UnifiedTaskDetail({
             {t('mobile.taskCenter.resume')}
           </button>
         ) : null}
-        {detail.stage === 'active' || detail.stage === 'paused' ? (
-          <button type="button" className="twin-button twin-button-secondary twin-button-small" disabled={busy} onClick={() => setConfirming('complete')}>
+        {!detail.studioDecisions?.length && (detail.stage === 'active' || detail.stage === 'paused') ? (
+          <button type="button" className="twin-button twin-button-secondary twin-button-small" disabled={busy || !target} onClick={() => target && setConfirming({ ...target, kind: 'complete' })}>
             {t('mobile.taskCenter.complete')}
           </button>
         ) : null}
       </div>
+      {screen.decisionChanged || (!target && !closed) ? (
+        <div className="twin-notice mx-4" role="alert">
+          <p>{screen.decisionChanged ? t('mobile.taskCenter.decisionChanged') : t('mobile.taskCenter.decisionMissing')}</p>
+          <button type="button" className="twin-button twin-button-secondary twin-button-small" onClick={refresh} disabled={busy}>
+            {t('mobile.taskCenter.refreshDetail')}
+          </button>
+        </div>
+      ) : null}
       <div className="twin-scroll px-4 py-4">
         {screen.actionError ? <p className="twin-notice twin-notice-error mb-3" role="alert">{screen.actionError}</p> : null}
         <section className="twin-unified-detail-hero">
@@ -170,11 +182,6 @@ export function UnifiedTaskDetail({
         <section className="twin-unified-detail-section">
           <div className="twin-unified-detail-section-heading">
             <h3>{t('mobile.taskCenter.subtasks')}</h3>
-            {waitingOwnerIds.length >= 2 ? (
-              <button type="button" className="twin-button twin-button-primary twin-button-small" disabled={busy} onClick={() => setConfirming('acceptAll')}>
-                {t('mobile.taskCenter.acceptAll', { count: waitingOwnerIds.length })}
-              </button>
-            ) : null}
           </div>
           <div className="twin-unified-subtask-list">
             {detail.subtasks.map((subtask) => {
@@ -256,28 +263,37 @@ export function UnifiedTaskDetail({
                 <button type="button" className="twin-button twin-button-secondary" disabled={busy} onClick={() => editInChat(selectedSubtask)}>
                   {t('mobile.taskCenter.editViaChat')}
                 </button>
-                {selectedSubtask.status === 'pending' && detail.stage === 'active' ? (
+                {studioDecision && <p className="twin-help">{t('mobile.taskCenter.studioDecision')}</p>}
+                {!studioDecision && selectedSubtask.status === 'pending' && detail.stage === 'active' ? (
                   <button type="button" className="twin-button twin-button-secondary" disabled={busy} onClick={() => void screen.beginSubtask(detail.id, selectedSubtask.id)}>
                     {t('mobile.taskCenter.begin')}
                   </button>
                 ) : null}
-                {selectedSubtask.status === 'waiting_owner' || selectedSubtask.status === 'waiting_external' ? (
+                {!closed && !studioDecision && (selectedSubtask.status === 'waiting_owner' || selectedSubtask.status === 'waiting_external') ? (
                   <button type="button" className="twin-button twin-button-secondary" disabled={busy} onClick={() => void screen.unblockSubtask(detail.id, selectedSubtask.id)}>
                     {t('mobile.taskCenter.unblock')}
                   </button>
                 ) : null}
-                {selectedSubtask.status === 'waiting_owner' ? (
+                {!closed && !studioDecision && selectedSubtask.status === 'waiting_owner' ? (
                   <>
-                    <button type="button" className="twin-button twin-button-primary" disabled={busy} onClick={() => void screen.acceptSubtask(detail.id, selectedSubtask.id)}>
+                    <button key={selectedSubtask.id + ':' + target?.expectedVersion} type="button" className="twin-button twin-button-primary" disabled={busy || !target} onClick={() => {
+                      if (target) void screen.decide({ ...target, kind: 'accept', subtaskId: selectedSubtask.id });
+                    }}>
                       {t('mobile.taskCenter.accept')}
                     </button>
-                    <button type="button" className="twin-button twin-button-danger-secondary" disabled={busy} onClick={() => { setRejectText(''); setRejecting(true); }}>
+                    <button type="button" className="twin-button twin-button-danger-secondary" disabled={busy || !target} onClick={() => {
+                      setRejectText('');
+                      if (target) setConfirming({ ...target, kind: 'reject', subtaskId: selectedSubtask.id });
+                    }}>
                       {t('mobile.taskCenter.reject')}
                     </button>
                   </>
                 ) : null}
-                {selectedSubtask.status !== 'accepted' && selectedSubtask.status !== 'skipped' ? (
-                  <button type="button" className="twin-button twin-button-secondary" disabled={busy} onClick={() => { setSkipReason(''); setSkipping(true); }}>
+                {!closed && !studioDecision && selectedSubtask.status !== 'accepted' && selectedSubtask.status !== 'skipped' ? (
+                  <button type="button" className="twin-button twin-button-secondary" disabled={busy || !target} onClick={() => {
+                    setSkipReason('');
+                    if (target) setConfirming({ ...target, kind: 'skip', subtaskId: selectedSubtask.id });
+                  }}>
                     {t('mobile.taskCenter.skip')}
                   </button>
                 ) : null}
@@ -308,7 +324,7 @@ export function UnifiedTaskDetail({
           </div>
         </section>
         {detail.stage !== 'done' && detail.stage !== 'cancelled' ? (
-          <button type="button" className="twin-button twin-button-danger-secondary twin-button-full" disabled={busy} onClick={() => setConfirming('cancel')}>
+          <button type="button" className="twin-button twin-button-danger-secondary twin-button-full" disabled={busy} onClick={() => setConfirming({ kind: 'cancel', taskId: detail.id })}>
             {t('mobile.taskCenter.cancelTask')}
           </button>
         ) : null}
@@ -321,72 +337,73 @@ export function UnifiedTaskDetail({
           {t('mobile.taskCenter.editViaChat')}
         </button>
       </footer>
-      {confirming ? (
+      {sheetChanged ? (
+        <BottomSheet title={t('mobile.taskCenter.detailTitle')} onClose={() => setConfirming(null)}>
+          <p role="alert">{t('mobile.taskCenter.decisionChanged')}</p>
+          <button type="button" className="twin-button twin-button-primary mt-4" disabled={busy} onClick={refresh}>
+            {t('mobile.taskCenter.refreshDetail')}
+          </button>
+        </BottomSheet>
+      ) : confirming?.kind === 'complete' || confirming?.kind === 'cancel' ? (
         <BottomSheet
-          title={t(confirming === 'complete' ? 'mobile.taskCenter.completeConfirmTitle' : confirming === 'cancel' ? 'mobile.taskCenter.cancelConfirmTitle' : 'mobile.taskCenter.acceptAllConfirmTitle')}
+          title={t(confirming.kind === 'complete' ? 'mobile.taskCenter.completeConfirmTitle' : 'mobile.taskCenter.cancelConfirmTitle')}
           onClose={() => setConfirming(null)}
         >
           <p className="text-sm leading-6 text-[var(--text-primary)]">
-            {confirming === 'complete'
+            {confirming.kind === 'complete'
               ? t('mobile.taskCenter.completeConfirmBody', { count: detail.subtasks.filter((subtask) => subtask.status !== 'accepted' && subtask.status !== 'skipped').length })
-              : confirming === 'cancel'
-                ? t('mobile.taskCenter.cancelConfirmBody')
-                : t('mobile.taskCenter.acceptAllConfirmBody', { count: waitingOwnerIds.length })}
+              : t('mobile.taskCenter.cancelConfirmBody')}
           </p>
           <div className="mt-4 flex gap-3">
             <button type="button" className="twin-button twin-button-secondary flex-1" onClick={() => setConfirming(null)}>{t('mobile.tasks.cancel')}</button>
             <button
               type="button"
-              className={`twin-button flex-1 ${confirming === 'cancel' ? 'twin-button-danger' : 'twin-button-primary'}`}
+              className={`twin-button flex-1 ${confirming.kind === 'cancel' ? 'twin-button-danger' : 'twin-button-primary'}`}
               disabled={busy}
               onClick={() => {
-                const action = confirming;
                 setConfirming(null);
-                if (action === 'complete') void screen.completeTask(detail.id);
-                else if (action === 'cancel') void screen.setStage(detail.id, 'cancel');
-                else void screen.acceptAll(detail.id, waitingOwnerIds);
+                if (confirming.kind === 'complete') void screen.decide(confirming);
+                else void screen.setStage(confirming.taskId, 'cancel');
               }}
             >
-              {t(confirming === 'complete' ? 'mobile.taskCenter.complete' : confirming === 'cancel' ? 'mobile.taskCenter.cancelConfirm' : 'mobile.taskCenter.acceptAllConfirm')}
+              {t(confirming.kind === 'complete' ? 'mobile.taskCenter.complete' : 'mobile.taskCenter.cancelConfirm')}
             </button>
           </div>
         </BottomSheet>
-      ) : null}
-      {rejecting && selectedSubtask ? (
-        <BottomSheet title={t('mobile.taskCenter.rejectTitle')} onClose={() => setRejecting(false)}>
+      ) : confirming?.kind === 'reject' ? (
+        <BottomSheet title={t('mobile.taskCenter.rejectTitle')} onClose={() => setConfirming(null)}>
           <p className="mb-2 text-sm text-[var(--text-secondary)]">{t('mobile.taskCenter.rejectBody')}</p>
           <textarea className="twin-input" rows={3} value={rejectText} onChange={(event) => setRejectText(event.target.value)} placeholder={t('mobile.taskCenter.rejectPlaceholder')} aria-label={t('mobile.taskCenter.rejectPlaceholder')} />
           <div className="mt-4 flex gap-3">
-            <button type="button" className="twin-button twin-button-secondary flex-1" onClick={() => setRejecting(false)}>{t('mobile.tasks.cancel')}</button>
+            <button type="button" className="twin-button twin-button-secondary flex-1" onClick={() => setConfirming(null)}>{t('mobile.tasks.cancel')}</button>
             <button
               type="button"
               className="twin-button twin-button-danger flex-1"
               disabled={busy || !rejectText.trim()}
               onClick={() => {
                 const feedback = rejectText.trim();
-                setRejecting(false);
-                void screen.rejectSubtask(detail.id, selectedSubtask.id, feedback);
+                setConfirming(null);
+                void screen.decide({ ...confirming, kind: 'reject', feedback });
               }}
             >
               {t('mobile.taskCenter.rejectConfirm')}
             </button>
           </div>
         </BottomSheet>
-      ) : null}
-      {skipping && selectedSubtask ? (
-        <BottomSheet title={t('mobile.taskCenter.skipTitle')} onClose={() => setSkipping(false)}>
+      ) : confirming?.kind === 'skip' ? (
+        <BottomSheet title={t('mobile.taskCenter.skipTitle')} onClose={() => setConfirming(null)}>
           <p className="mb-2 text-sm text-[var(--text-secondary)]">{t('mobile.taskCenter.skipBody')}</p>
           <textarea className="twin-input" rows={3} value={skipReason} onChange={(event) => setSkipReason(event.target.value)} placeholder={t('mobile.taskCenter.skipPlaceholder')} aria-label={t('mobile.taskCenter.skipPlaceholder')} />
           <div className="mt-4 flex gap-3">
-            <button type="button" className="twin-button twin-button-secondary flex-1" onClick={() => setSkipping(false)}>{t('mobile.tasks.cancel')}</button>
+            <button type="button" className="twin-button twin-button-secondary flex-1" onClick={() => setConfirming(null)}>{t('mobile.tasks.cancel')}</button>
             <button
               type="button"
               className="twin-button twin-button-primary flex-1"
               disabled={busy}
               onClick={() => {
                 const reason = skipReason.trim();
-                setSkipping(false);
-                void screen.skipSubtask(detail.id, selectedSubtask.id, reason);
+                setConfirming(null);
+                void screen.decide({ ...confirming, kind: 'skip', reason });
               }}
             >
               {t('mobile.taskCenter.skipConfirm')}

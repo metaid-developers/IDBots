@@ -7,6 +7,13 @@ import type { SettingsOpenOptions } from './components/Settings';
 import Sidebar from './components/Sidebar';
 import HomeSidebar from './components/HomeSidebar';
 import WorkspaceRail from './components/layout/WorkspaceRail';
+import { isBotWorksConversation, sourceForHomeView, scheduledSessionRoute } from './components/sidebar/taskRoutes';
+import { ActivityCenter } from './components/activityCenter/ActivityCenter';
+import { ActivityQuote, OpenWorkerProcess } from './components/activityCenter/activityNavigation';
+import { bindActivityQuote, type ActivityQuoteRequest } from './components/activityCenter/activityQuote';
+import { TaskNavigationContext } from './components/activityCenter/TaskNavigation';
+import { useActivity } from './components/activityCenter/useActivity';
+import { processPermissionLabel } from './components/activityCenter/processLedger';
 import {
   resolveHomeViewRenderer,
   resolveInternetPaneRenderer,
@@ -38,10 +45,15 @@ import { themeService } from './services/theme';
 import { coworkService } from './services/cowork';
 import { browserCoworkService } from './services/browserCowork';
 import { sessionTabBinding } from './services/sessionTabBinding';
+import { StudioWorkspace, StudioWorkspaceHeader } from './features/botBrowser/StudioWorkspace';
+import { StudioCatalogContext } from './features/botBrowser/studioCatalog';
+import { isStudioBrowserVisible, studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
+import { routeWorkbenchCommand } from './features/botBrowser/workbenchTabRouter';
 import { store } from './store';
 import { agentGameService } from './services/agentGame';
 import { enqueuePendingConsent, dequeuePendingConsent } from './store/slices/agentGameSlice';
 import { scheduledTaskService } from './services/scheduledTask';
+import { listenForNotificationSounds } from './services/notificationSounds';
 import { groupTaskService } from './services/groupTaskService';
 import { checkForAppUpdate, type AppUpdateInfo, type AppUpdateDownloadProgress, type ChangeLogEntry } from './services/appUpdate';
 import { runAppUpdateCheck, type UpdateCheckResult } from './services/appUpdateCheck';
@@ -56,7 +68,8 @@ import {
 } from './services/appUpdateUi';
 import { defaultConfig, type ModelOptions } from './config';
 import { setAvailableModels, setSelectedModel } from './store/slices/modelSlice';
-import { setDraftPrompt, setNewTaskOrigin } from './store/slices/coworkSlice';
+import { prefillNewTask, setNewTaskOrigin } from './store/slices/coworkSlice';
+import { composerPrefillConflict } from './components/cowork/coworkComposerPrefill';
 import { clearSelection } from './store/slices/quickActionSlice';
 import { setActiveSkillIds } from './store/slices/skillSlice';
 import { selectTask as selectLongTermTask } from './store/slices/longTermTaskSlice';
@@ -230,13 +243,33 @@ const App: React.FC = () => {
   // Restored from the persisted view state so a renderer reload (dev HMR,
   // crash recovery, auto-update) does not bounce the user back to the New Task
   // home; the boot effect restores this view's conversation too.
-  const [mainView, setMainView] = useState<'cowork' | 'skills' | 'scheduledTasks' | 'groupTasks' | 'metabots'>(
-    () => loadPersistedViewState()?.mainView ?? 'cowork',
-  );
+  const unifiedTasks = Boolean(window.electron.activityCenter);
+  const [mainView, setMainView] = useState<'cowork' | 'skills' | 'scheduledTasks' | 'groupTasks' | 'metabots'>(() => {
+    const view = loadPersistedViewState()?.mainView ?? 'cowork';
+    return unifiedTasks && sourceForHomeView(view) ? 'cowork' : view;
+  });
   const [isInitialized, setIsInitialized] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
+  const launchTwinIdRef = useRef<number | null>(null);
   // First-run welcome flow: set during boot when the machine holds no Twin Bot.
   const [showWelcomeFlow, setShowWelcomeFlow] = useState(false);
+  const activity = useActivity(isInitialized && !showWelcomeFlow);
+  const openManagedProcess = useCallback((id: string, owner?: {sessionType?: string; autoOrigin?: string | null}) => {
+    const state = store.getState();
+    const session = owner ?? state.cowork.sessions.find(item => item.id === id);
+    if (session?.autoOrigin === 'schedule') {
+      const route = scheduledSessionRoute(id, state.cowork.sessions, state.scheduledTask);
+      if (route.kind === 'task') activity.openTaskTarget(route.key, 'process');
+      else activity.openSource('schedule');
+    } else if (session?.sessionType === 'group_task') {
+      activity.openSource('local');
+    } else {
+      activity.openWorkerProcess(id);
+    }
+  }, [activity.openSource, activity.openTaskTarget, activity.openWorkerProcess]);
+  const [activityQuote, setActivityQuote] = useState<ActivityQuoteRequest | null>(null);
+  const boundActivityQuote = React.useMemo(() => bindActivityQuote(activityQuote, setActivityQuote), [activityQuote]);
+  const [taskComposerRequested, setTaskComposerRequested] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isNewGroupTaskOpen, setIsNewGroupTaskOpen] = useState(false);
   const [, forceLanguageRefresh] = useState(0);
@@ -349,7 +382,13 @@ const App: React.FC = () => {
   const currentSessionId = useSelector((state: RootState) => state.cowork.currentSessionId);
   // The Studio chat's live session (browserCowork slice) — drives the stage
   // card's overlay-dedup seat below.
+  const studioState = React.useSyncExternalStore(studioStageHost.subscribe, studioStageHost.getSnapshot, studioStageHost.getSnapshot);
   const browserSessionId = useSelector((state: RootState) => state.browserCowork.currentSession?.id ?? null);
+  // An uninserted report suggestion belongs to the conversation where
+  // the owner viewed it. Never carry it into a fresh Studio screen.
+  useEffect(() => {
+    setActivityQuote(null);
+  }, [browserSessionId]);
 
   // Register cowork stream listeners at app level: permission prompts can
   // arrive while the user is in Bot Browser or any non-cowork view, and they
@@ -639,7 +678,8 @@ const App: React.FC = () => {
         if (rosterResult) {
           const bots = rosterResult.success && Array.isArray(rosterResult.list) ? rosterResult.list : [];
           hasExistingBots = bots.length > 0;
-          hasTwin = bots.some((bot) => bot.metabot_type === 'twin');
+          launchTwinIdRef.current = bots.find((bot) => bot.metabot_type === 'twin')?.id ?? null;
+          hasTwin = launchTwinIdRef.current != null;
         }
         currentVersion = typeof versionResult === 'string' && versionResult.trim() ? versionResult.trim() : null;
         kvSurfaceMode = kvSurfaceResult;
@@ -671,6 +711,12 @@ const App: React.FC = () => {
         });
         isUpgradingExistingUserRef.current = resolvedSurface.isUpgradingExistingUser;
         applyStartupSurfaceModeRef.current?.(resolvedSurface);
+        // Migrate a previously visible editor once. A background BotWorks
+        // pane must never cover Studio or interrupt first-run onboarding.
+        const source = sourceForHomeView(persistedViewState?.mainView);
+        if (unifiedTasks && source && resolvedSurface.mode === 'home' && !needsWelcomeFlow) {
+          activity.openSource(source);
+        }
 
         // Bring back the conversation the persisted view state points at, so a
         // renderer reload lands on the chat the user was in instead of the New
@@ -679,10 +725,15 @@ const App: React.FC = () => {
         // `temp-…`) is dropped rather than retried on every reload.
         const storedSessionId = needsWelcomeFlow ? null : persistedViewState?.sessionId ?? null;
         if (storedSessionId) {
-          const restored = await coworkService.loadSession(storedSessionId).catch(() => null);
-          if (!restored) {
-            clearPersistedSession();
-          }
+          const restored = await coworkService.loadSession(storedSessionId, {
+            beforeSelect: session => {
+              if (!unifiedTasks || isBotWorksConversation(session)) return true;
+              if (resolvedSurface.mode === 'home' && !source && persistedViewState?.mainView === 'cowork'
+                && session.sessionType !== 'browser') openManagedProcess(session.id, session);
+              return false;
+            },
+          }).catch(() => null);
+          if (!restored) clearPersistedSession();
         }
         setIsInitialized(true);
         void reportRendererStartupComplete();
@@ -727,6 +778,11 @@ const App: React.FC = () => {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isInitialized || showWelcomeFlow) return;
+    return listenForNotificationSounds();
+  }, [isInitialized, showWelcomeFlow]);
 
   // Persist the active view + open conversation so a renderer reload returns
   // the user where they were (see services/viewState). Skipped until boot has
@@ -827,21 +883,24 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const handleShowScheduledTasks = useCallback(() => {
+  const handleShowScheduledTasks = useCallback((id?: string) => {
+    if (unifiedTasks) return activity.openSource('schedule', id);
     startTransition(() => {
       setMainView('scheduledTasks');
     });
-  }, []);
+  }, [unifiedTasks, activity.openSource]);
 
-  const handleShowGroupTasks = useCallback(() => {
+  const handleShowGroupTasks = useCallback((scope: 'local' | 'host' | 'guest' = 'local', id?: string) => {
+    if (unifiedTasks) return activity.openSource(scope, id);
     startTransition(() => {
       setMainView('groupTasks');
     });
-  }, []);
+  }, [unifiedTasks, activity.openSource]);
 
   const handleNewGroupTask = useCallback(() => {
+    if (unifiedTasks) return activity.openSource('local', undefined, 'create');
     setIsNewGroupTaskOpen(true);
-  }, []);
+  }, [unifiedTasks, activity.openSource]);
 
   const handleGroupTaskCreated = useCallback((task: GroupTaskDetail) => {
     setIsNewGroupTaskOpen(false);
@@ -889,7 +948,6 @@ const App: React.FC = () => {
   // path funnels through one finish() that clears the ref + state.
 
   const handleNewChat = useCallback((preselectSkillId?: unknown, draftText?: string) => {
-    const shouldClearInput = mainView === 'cowork' || !!currentSessionId;
     const normalizedPreselectSkillId = normalizePreselectedSkillId(preselectSkillId);
     coworkService.clearSession();
     dispatch(clearSelection());
@@ -901,21 +959,23 @@ const App: React.FC = () => {
     if (normalizedPreselectSkillId) {
       dispatch(setActiveSkillIds([normalizedPreselectSkillId]));
     }
-    // 带草稿的新对话：先落全局草稿（无 scope 的 composer 挂载时会读它——
-    // focus-input 可能在 composer 挂载前派发，store 是晚挂载场景的兜底）。
+    // Prefill once. Delayed focus retries must never overwrite an edit or
+    // attach a previous draft's files to an unrelated task.
     if (draftText) {
-      dispatch(setDraftPrompt(draftText));
+      const { draftPrompt, draftAttachments } = store.getState().cowork;
+      const conflict = composerPrefillConflict({ text: draftPrompt, attachments: draftAttachments });
+      if (conflict) window.dispatchEvent(new CustomEvent('app:showToast', { detail: conflict }));
+      else dispatch(prefillNewTask(draftText));
     }
+    const revision = store.getState().cowork.navigationRevision;
     setMainView('cowork');
     window.setTimeout(() => {
       const dispatchFocus = () => {
-        window.dispatchEvent(new CustomEvent('cowork:focus-input', {
-          detail: { clear: shouldClearInput, text: draftText },
-        }));
+        if (store.getState().cowork.navigationRevision !== revision) return;
+        window.dispatchEvent(new CustomEvent('cowork:focus-input', { detail: { targetScope: null } }));
       };
       dispatchFocus();
-      // composer 可能在本派发之后才挂载（会话状态异步就绪）：短暂重发直到
-      // textarea 拿到焦点（handleFocusInput 对同一文本幂等）。
+      // The composer may mount after this dispatch.
       let tries = 0;
       const retry = window.setInterval(() => {
         tries += 1;
@@ -926,7 +986,7 @@ const App: React.FC = () => {
         dispatchFocus();
       }, 200);
     }, 0);
-  }, [dispatch, mainView, currentSessionId]);
+  }, [dispatch]);
 
   const handleBlankNewChat = useCallback(() => {
     handleNewChat();
@@ -992,6 +1052,7 @@ const App: React.FC = () => {
   // identity change; the binding itself lives module-level.
   useEffect(() => {
     sessionTabBinding.attach({
+      stage: studioStageHost,
       controlTabs: (command) => botBrowserShell.controlTabsSilent(command),
       getOpenSession: () => store.getState().browserCowork.currentSession,
       getSessionBotId: (sessionId) => {
@@ -1002,20 +1063,16 @@ const App: React.FC = () => {
         const summary = store.getState().cowork.sessions.find((entry) => entry.id === sessionId);
         return typeof summary?.metabotId === 'number' ? summary.metabotId : null;
       },
-      openSession: async (sessionId) => {
+      openSession: async (sessionId, canApply) => {
         try {
-          await browserCoworkService.loadSession(sessionId);
-          const loaded = store.getState().browserCowork.currentSession;
-          return loaded?.id === sessionId ? loaded : null;
+          return await browserCoworkService.loadSession(sessionId, canApply);
         } catch {
           return null;
         }
       },
-      listBrowserSessions: async () => {
-        await coworkService.loadSessions();
-        return store.getState().cowork.sessions.filter(
-          (entry) => entry.sessionType === 'browser',
-        );
+      listBrowserSessions: async (metabotId) => {
+        const result = await window.electron.cowork.listSessions({ metabotId, omitInlinePeerDataAvatar: true });
+        return result.success ? result.sessions ?? [] : [];
       },
     });
     // controlTabsSilent is a stable useCallback; everything else injected above
@@ -1037,7 +1094,7 @@ const App: React.FC = () => {
     if (!isInitialized || launchRestoreDecidedRef.current) return;
     launchRestoreDecidedRef.current = true;
     if (showWelcomeFlow) return;
-    void sessionTabBinding.restoreLastSession();
+    void sessionTabBinding.restoreLastSession(launchTwinIdRef.current);
   }, [isInitialized, showWelcomeFlow]);
 
   // ---- Face-scoped seam derivation (接缝按钮双向化 2026-11-09) -----------
@@ -1045,6 +1102,13 @@ const App: React.FC = () => {
   // collapsed boolean as before, but its value now comes from the ACTIVE
   // face's own state machine. The two faces' machines never write each other.
   const isHomeSurfaceMode = botBrowserShell.surfaceMode === 'home';
+  useEffect(() => {
+    if (!taskComposerRequested) return;
+    setTaskComposerRequested(false);
+    if (!activity.mode && !isHomeSurfaceMode) {
+      window.dispatchEvent(new CustomEvent('cowork:focus-input', { detail: { targetScope: 'botBrowser' } }));
+    }
+  }, [taskComposerRequested, activity.mode, isHomeSurfaceMode]);
   // On the Studio face only `left` (records column collapsed, browser fills)
   // is a real middle-column collapse. The retired `right` fill state (对话
   // 框占满) once mapped to a collapse here and zeroed the Sidebar's own width
@@ -1086,34 +1150,35 @@ const App: React.FC = () => {
   }, [botBrowserShell.selectInternetPane]);
 
   const handleRevealStudioBrowser = useCallback((): boolean => {
-    const wasBrowserVisible = botBrowserShell.internetPane === 'browser';
+    const wasBrowserVisible = isStudioBrowserVisible(studioStageHost.getSnapshot(), botBrowserShell.isBrowserPaneVisible);
     botBrowserShell.selectInternetPane('browser');
     return wasBrowserVisible;
-  }, [botBrowserShell.internetPane, botBrowserShell.selectInternetPane]);
+  }, [botBrowserShell.isBrowserPaneVisible, botBrowserShell.selectInternetPane]);
 
-  // Bot Home destinations: the left rail is the ONLY entry point into the three
-  // record types (the middle column's old type drawer was removed as a second
-  // selector). It switches the surface and the right column's view together.
-  // Entering 多人任务 resets the drilled-in selection: the rail entry is a fixed
-  // home-page entry point, never "re-open last time's task". That reset used to
-  // live in the removed type drawer and moved here with the single entry point.
+  const openTaskStudio = useCallback((context = '') => {
+    activity.setMode(null);
+    sidebarAutoHiddenRef.current.browser = false;
+    setStudioSeamState('split');
+    startTransition(() => {
+      void botBrowserShell.openBrowserHome();
+      setActivityQuote(context ? { text: context } : null);
+      setTaskComposerRequested(true);
+    });
+  }, [activity.setMode, botBrowserShell.openBrowserHome]);
+
+  // A source link opens above the current surface. Legacy builds retain the
+  // old BotWorks landing and clear a drilled-in group selection on entry.
   const handleSelectHomeSection = useCallback((section: BotHomeSection) => {
-    botBrowserShell.switchToHome();
+    if (!unifiedTasks || section === 'records') botBrowserShell.switchToHome();
     if (section === 'longTerm') {
-      startTransition(() => {
-        setMainView('scheduledTasks');
-      });
+      handleShowScheduledTasks();
     } else if (section === 'groupTasks') {
-      dispatch(selectGroupTask(null));
-      startTransition(() => {
-        setMainView('groupTasks');
-      });
+      if (!unifiedTasks) dispatch(selectGroupTask(null));
+      handleShowGroupTasks();
     } else {
-      startTransition(() => {
-        setMainView('cowork');
-      });
+      handleShowCowork();
     }
-  }, [botBrowserShell.switchToHome, dispatch]);
+  }, [botBrowserShell.switchToHome, dispatch, unifiedTasks, handleShowScheduledTasks, handleShowGroupTasks, handleShowCowork]);
 
   /**
    * Seam drag = one session, started here and ended by the session's own
@@ -1289,6 +1354,11 @@ const App: React.FC = () => {
     return () => window.removeEventListener('resize', fitSidebarToWindow);
   }, [botBrowserShell.surfaceMode, homeSeamCollapsed, studioSeamState, sidebarWidth]);
 
+  // A center may open mid-drag. Release the full-window resize shield too.
+  useEffect(() => {
+    if (activity.mode) sidebarResizeRef.current?.finish('mode-change');
+  }, [activity.mode]);
+
   // Shared-width ruling (2026-11-11 evening): both faces read the ONE shared
   // storage key, so this restore is a same-value re-clamp on every switch —
   // the seam never jumps between faces. The finish('mode-change') still ends
@@ -1320,36 +1390,41 @@ const App: React.FC = () => {
       const detail = (event as CustomEvent<{ uri?: unknown; newTab?: unknown; actorId?: unknown }>).detail;
       const uri = detail?.uri;
       if (typeof uri === 'string' && uri.trim()) {
+        activity.setMode(null);
         const actorId = typeof detail?.actorId === 'string' && detail.actorId.trim() ? detail.actorId.trim() : undefined;
         void botBrowserShell.openUri({ uri: uri.trim(), actorId, newTab: detail?.newTab !== false });
       }
     };
     window.addEventListener('botBrowser:openUri', handler);
     return () => window.removeEventListener('botBrowser:openUri', handler);
-  }, [botBrowserShell.openUri]);
+  }, [botBrowserShell.openUri, activity.setMode]);
 
-  // 「长期任务 → 新建任务」：切到 cowork 新对话并预填 composer 草稿。草稿文本
-  // 只走 focus-input 的 detail，由 CoworkPromptInput 在清空逻辑之后经版本化
-  // 草稿字段写入并落回 setDraftPrompt。
+  // A task handoff opens the local BotWorks composer without sending.
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ text?: unknown }>).detail;
       const text = typeof detail?.text === 'string' && detail.text.trim() ? detail.text : undefined;
+      if (activity.mode) {
+        activity.setMode(null);
+        botBrowserShell.switchToHome();
+      }
       handleNewChat(undefined, text);
     };
     window.addEventListener('cowork:newChatWithDraft', handler);
     return () => window.removeEventListener('cowork:newChatWithDraft', handler);
-  }, [handleNewChat]);
+  }, [handleNewChat, activity.mode, activity.setMode, botBrowserShell.switchToHome]);
 
   useEffect(() => {
     return window.electron.botBrowser.onTabCommand(({ requestId, command }) => {
       const execute = async () => {
+        if ('workbench' in command && command.workbench !== undefined) return routeWorkbenchCommand(command);
         if (command.sessionId) {
           if (command.background !== true) await botBrowserShell.openBrowserHome();
           return sessionTabBinding.controlSessionTab(
             command as typeof command & { sessionId: string },
           );
         }
+        if (command.role === 'stage') return studioStageHost.frameInfo(command);
         const controlTabs = command.background === true
           ? botBrowserShell.controlTabsSilent
           : botBrowserShell.controlTabs;
@@ -1711,6 +1786,13 @@ const App: React.FC = () => {
     void sessionTabBinding.revealSessionTab(sessionId);
   }, [botBrowserShell.openBrowserHome]);
 
+  const openStudioConversation = useCallback((sessionId: string) => {
+    activity.setMode(null);
+    sidebarAutoHiddenRef.current.browser = false;
+    setStudioSeamState('split');
+    void handleSelectBrowserSession(sessionId);
+  }, [activity.setMode, handleSelectBrowserSession]);
+
   const handleCloseSettings = () => {
     setShowSettings(false);
     window.dispatchEvent(new CustomEvent('app:settingsClosed'));
@@ -1750,7 +1832,10 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Keep document shortcuts out of the task editor and the two other center dialogs.
+      if (document.body.dataset.activityCenterMode) return;
       if (event.repeat || isImeComposing(event) || isShortcutInputActive()) return;
+      if (event.defaultPrevented || showWelcomeFlow) return;
 
       const { shortcuts } = configService.getConfig();
       const activeShortcuts = {
@@ -1760,12 +1845,20 @@ const App: React.FC = () => {
 
       if (matchesShortcut(event, activeShortcuts.newChat)) {
         event.preventDefault();
-        handleBlankNewChat();
+        if (isHomeSurfaceMode) {
+          handleBlankNewChat();
+        } else {
+          // Studio always returns to the Twin. Keep quotes, drafts and the
+          // current browser tab while focusing the existing composer.
+          revealMiddleColumn();
+          setTaskComposerRequested(true);
+        }
         return;
       }
 
       if (matchesShortcut(event, activeShortcuts.search)) {
         event.preventDefault();
+        if (!isHomeSurfaceMode) revealMiddleColumn();
         window.dispatchEvent(new CustomEvent('cowork:shortcut:search'));
         return;
       }
@@ -1778,7 +1871,7 @@ const App: React.FC = () => {
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [handleShowSettings, handleBlankNewChat]);
+  }, [handleShowSettings, handleBlankNewChat, showWelcomeFlow, isHomeSurfaceMode, revealMiddleColumn]);
 
   useEffect(() => {
     return () => {
@@ -1810,42 +1903,37 @@ const App: React.FC = () => {
     return unsubscribe;
   }, [handleShowSettings]);
 
-  // 监听托盘菜单新建任务的 IPC 事件
+  // The tray's New Task action shares the hub's Studio handoff. The
+  // BotWorks compose icon still creates an ordinary conversation.
   useEffect(() => {
     const unsubscribe = window.electron.appEvents.onNewTask(() => {
-      handleBlankNewChat();
+      if (unifiedTasks) openTaskStudio();
+      else handleBlankNewChat();
     });
     return unsubscribe;
-  }, [handleBlankNewChat]);
+  }, [unifiedTasks, openTaskStudio, handleBlankNewChat]);
 
-  // 监听定时任务查看会话事件
-  useEffect(() => {
-    const handleViewSession = async (event: Event) => {
-      const { sessionId } = (event as CustomEvent).detail;
-      if (sessionId) {
-        setFocusedOrderTarget(null);
-        setMainView('cowork');
-        await coworkService.loadSession(sessionId);
-      }
-    };
-    window.addEventListener('scheduledTask:viewSession', handleViewSession);
-    return () => window.removeEventListener('scheduledTask:viewSession', handleViewSession);
-  }, []);
-
-  // 监听「打开看板里的这个长期任务」事件（会话侧 chip → 跟踪任务页）
+  // Legacy task chips and links land in the same hub as the rail. A renderer
+  // using an older preload retains its existing Studio board.
+  const openManagedTask = useCallback((taskId: string) => {
+    if (window.electron.activityCenter) {
+      activity.openTaskTarget('task:' + taskId, 'task');
+      return;
+    }
+    setStudioSeamState('split');
+    botBrowserShell.selectInternetPane('tasks');
+    dispatch(selectLongTermTask(taskId));
+  }, [activity.openTaskTarget, botBrowserShell.selectInternetPane, dispatch]);
   useEffect(() => {
     const handleViewLongTermTask = (event: Event) => {
       const detail = (event as CustomEvent).detail ?? {};
       const taskId = typeof detail.taskId === 'string' ? detail.taskId.trim() : '';
       if (!taskId) return;
-      botBrowserShell.switchToHome();
-      setMainView('scheduledTasks');
-      dispatch(selectLongTermTask(taskId));
-      void longTermTaskService.loadTask(taskId);
+      openManagedTask(taskId);
     };
     window.addEventListener('longtermTask:viewTask', handleViewLongTermTask);
     return () => window.removeEventListener('longtermTask:viewTask', handleViewLongTermTask);
-  }, [botBrowserShell.switchToHome, dispatch]);
+  }, [openManagedTask]);
 
   useEffect(() => {
     const handleViewSession = async (event: Event) => {
@@ -1853,15 +1941,38 @@ const App: React.FC = () => {
       const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId.trim() : '';
       const orderTxid = normalizeFocusedOrderTxid(detail.focusedOrderTxid ?? detail.orderTxid);
       if (sessionId) {
-        setFocusedOrderTarget(orderTxid ? { sessionId, orderTxid } : null);
-        botBrowserShell.switchToHome();
-        setMainView('cowork');
-        await coworkService.loadSession(sessionId);
+        if (unifiedTasks && event.type === 'scheduledTask:viewSession') {
+          const state = store.getState();
+          const route = scheduledSessionRoute(sessionId, state.cowork.sessions, state.scheduledTask);
+          if (route.kind === 'task') return activity.openTaskTarget(route.key, 'process');
+          if (route.kind === 'schedule') return handleShowScheduledTasks();
+        }
+        // Old links (reports, memory and desktop prompts) can name a session
+        // with no sidebar entry. Resolve ownership before changing surfaces.
+        await coworkService.loadSession(sessionId, {
+          beforeSelect: session => {
+            if (unifiedTasks && !isBotWorksConversation(session)) {
+              if (session.sessionType === 'browser') openStudioConversation(session.id);
+              else openManagedProcess(session.id, session);
+              return false;
+            }
+            activity.setMode(null);
+            setFocusedOrderTarget(orderTxid ? { sessionId, orderTxid } : null);
+            botBrowserShell.switchToHome();
+            setMainView('cowork');
+            return true;
+          },
+        });
       }
     };
     window.addEventListener('cowork:viewSession', handleViewSession);
-    return () => window.removeEventListener('cowork:viewSession', handleViewSession);
-  }, [botBrowserShell.switchToHome]);
+    window.addEventListener('scheduledTask:viewSession', handleViewSession);
+    return () => {
+      window.removeEventListener('cowork:viewSession', handleViewSession);
+      window.removeEventListener('scheduledTask:viewSession', handleViewSession);
+    };
+  }, [botBrowserShell.switchToHome, activity.setMode, activity.openTaskTarget,
+    openManagedProcess, openStudioConversation, unifiedTasks, handleShowScheduledTasks]);
 
   // 自动检查更新开关（owner order 2026-11-21）：关掉时 startAppUpdatePolling
   // 直接返回 null —— 不注册 30 分钟心跳、不注册 visibilitychange、也不做首查。
@@ -1892,7 +2003,7 @@ const App: React.FC = () => {
     [runUpdateCheck],
   );
 
-  const isOverlayActive = showSettings || showUpdateModal || pendingConsents.length > 0;
+  const isOverlayActive = showSettings || showUpdateModal || pendingConsents.length > 0 || !!activity.mode;
   // 按当前 UI 语言解析更新说明（该语言无内容时回退到另一种语言），用于悬停徽章时展示
   const isEmptyChangeLog = (log?: ChangeLogEntry): boolean => !log?.title && !(log?.content?.length > 0);
   const updateChangeLog: ChangeLogEntry | null = (() => {
@@ -2050,6 +2161,21 @@ const App: React.FC = () => {
     />
   );
 
+  const permissionRoutes = {
+    processLabel: (id: string) => processPermissionLabel(activity.snapshot?.processes ?? [], id),
+    onOpenProcess: unifiedTasks ? openManagedProcess : undefined,
+    onOpenStudio: unifiedTasks ? openStudioConversation : undefined,
+  };
+  const taskNavigation = {
+    openDecision: (id: string) => {
+      if (window.electron.activityCenter) activity.openTaskTarget('decision:' + id, 'notification');
+      else openTaskStudio();
+    },
+    openProcess: openManagedTask,
+    openStudio: openStudioConversation,
+    discussInStudio: openTaskStudio,
+  };
+
   const homePaneKey = resolveHomeViewRenderer(mainView);
   const homeContent = homePaneKey === 'scheduledTasksView' ? (
     <ScheduledTasksView
@@ -2105,12 +2231,9 @@ const App: React.FC = () => {
         <WindowTitleBar inline />
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        <LongTermTasksBoard
-          onReturnToStudioChat={() => {
-            revealMiddleColumn();
-            botBrowserShell.selectInternetPane('browser');
-          }}
-        />
+        <TaskNavigationContext.Provider value={taskNavigation}>
+          <LongTermTasksBoard onReturnToStudioChat={() => openTaskStudio()} />
+        </TaskNavigationContext.Provider>
       </div>
     </div>
   ) : internetPaneKey === 'gigSquareView' ? (
@@ -2135,6 +2258,8 @@ const App: React.FC = () => {
   const showInternetCatalog = botBrowserShell.surfaceMode === 'browser' && !botBrowserShell.isBrowserPaneVisible;
   /** The one right-column renderer currently mounted (see `data-pane-view`). */
   const rightPaneKey = showHomeSurface ? homePaneKey : internetPaneKey;
+  const catalog = showInternetCatalog ? botBrowserShell.activeCatalog : null;
+  const showWorkspaceHeader = botBrowserShell.isBrowserPaneVisible || !!catalog;
   // Bot Home's THREE-COLUMN final ruling 2026-11-09 (supersedes the 2026-11-08
   // 14:22 two-column degradation): the Home face now mounts the SAME shell
   // shape as the Internet face — 64px icon rail | user-resizable records
@@ -2166,11 +2291,25 @@ const App: React.FC = () => {
         onClose={() => setMePurchase((prev) => ({ ...prev, open: false }))}
       />
       <CommerceTradeCoordinator />
+      <TaskNavigationContext.Provider value={taskNavigation}>
+        <ActivityCenter
+          activity={activity}
+          onNewTask={() => openTaskStudio()}
+          onPreview={(uri, name, text) => {
+            activity.setMode(null);
+            setStudioSeamState('split');
+            setActivityQuote({ text, preview: name });
+            void botBrowserShell.openUri({ uri, newTab: true });
+          }}
+          onQuote={openTaskStudio}
+        />
+      </TaskNavigationContext.Provider>
       <CoworkPermissionOverlay
+        {...permissionRoutes}
         inlineSessionId={mainView === 'cowork' && showHomeSurface ? currentSessionId : null}
-        stageSessionId={botBrowserShell.isBrowserPaneVisible ? browserSessionId : null}
+        stageSessionId={visibleStageSession(studioState, botBrowserShell.isBrowserPaneVisible, browserSessionId)}
       />
-      {isNewGroupTaskOpen && (
+      {!unifiedTasks && isNewGroupTaskOpen && (
         <Suspense fallback={null}>
           <NewGroupTaskModal
             onClose={() => setIsNewGroupTaskOpen(false)}
@@ -2232,6 +2371,7 @@ const App: React.FC = () => {
                 slot carries the DIFFERENT version/update module (owner order
                 2026-11-21 17:25), passed in as `updateModule`. */}
             <WorkspaceRail
+              activity={activity}
               mode={botBrowserShell.surfaceMode}
               internetPane={botBrowserShell.internetPane}
               homeSection={homeSection}
@@ -2272,6 +2412,7 @@ const App: React.FC = () => {
         ) : (
           <>
             <WorkspaceRail
+              activity={activity}
               mode={botBrowserShell.surfaceMode}
               internetPane={botBrowserShell.internetPane}
               homeSection={homeSection}
@@ -2291,12 +2432,15 @@ const App: React.FC = () => {
               onShowSettings={() => handleShowSettings()}
               updateModule={railUpdateModule}
             />
+            <OpenWorkerProcess.Provider value={window.electron.activityCenter ? activity.openWorkerProcess : null}>
+            <ActivityQuote.Provider value={boundActivityQuote}>
             <Sidebar
               onShowLogin={handleShowLogin}
               onShowSettings={handleShowSettings}
               onShowSkills={handleShowSkills}
               onShowCowork={handleShowCowork}
-              onShowScheduledTasks={handleShowScheduledTasks}
+              onViewManagedTask={openManagedTask}
+              taskComposerRequested={taskComposerRequested}
               onShowGroupTasks={handleShowGroupTasks}
               mode={botBrowserShell.surfaceMode}
               homeSection={homeSection}
@@ -2315,6 +2459,8 @@ const App: React.FC = () => {
               isResizing={isSidebarResizing || isSidebarTweening}
               updateBadge={isSidebarCollapsed ? null : updateBadge}
             />
+            </ActivityQuote.Provider>
+            </OpenWorkerProcess.Provider>
           </>
         )}
         {/* Middle ⇄ right boundary handle: the ONE panel-toggle spot in the
@@ -2339,6 +2485,7 @@ const App: React.FC = () => {
           role="separator"
           aria-orientation="vertical"
           data-slot="panel-boundary-handle"
+          hidden={!!activity.mode}
           data-collapsed={isSidebarCollapsed ? 'true' : 'false'}
           data-seam-state={showHomeSurface ? (homeSeamCollapsed ? 'left' : 'split') : studioSeamState}
           onMouseDown={middleColumnResizable ? handleSidebarResizeStart : undefined}
@@ -2436,17 +2583,30 @@ const App: React.FC = () => {
       <div
         data-slot="app-right-column"
         style={{ gridColumn: 4 }}
-        className="relative flex flex-1 min-w-0 min-h-0 overflow-hidden"
+        className="relative flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden"
       >
+        {showWorkspaceHeader && (
+          <StudioWorkspaceHeader
+            state={studioState}
+            pane={botBrowserShell.internetPane}
+            tabs={botBrowserShell.catalogTabs}
+            onSelect={botBrowserShell.selectInternetPane}
+            onClose={botBrowserShell.closeCatalogTab}
+          >
+            {isWindows && <WindowTitleBar inline isOverlayActive={isOverlayActive} />}
+          </StudioWorkspaceHeader>
+        )}
         {showHomeSurface || showInternetCatalog ? (
           <div
             data-pane-view={rightPaneKey}
-            className={`flex-1 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
+            className={catalog ? 'min-h-0 min-w-0 flex-1' : `flex-1 min-h-0 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
           >
-            <div className="h-full rounded-xl dark:bg-claude-darkBg bg-claude-bg overflow-hidden">
+            <div className={`h-full dark:bg-claude-darkBg bg-claude-bg overflow-hidden ${catalog ? '' : 'rounded-xl'}`}>
               <PaneErrorBoundary resetKey={`${showHomeSurface ? 'home' : 'browser'}:${rightPaneKey}`}>
                 <Suspense fallback={<AppLoadingIndicator />}>
-                  {showHomeSurface ? homeContent : internetCatalogContent}
+                  <StudioCatalogContext.Provider value={catalog}>
+                    {showHomeSurface ? homeContent : internetCatalogContent}
+                  </StudioCatalogContext.Provider>
                 </Suspense>
               </PaneErrorBoundary>
             </div>
@@ -2457,17 +2617,17 @@ const App: React.FC = () => {
             data-pane-view={botBrowserShell.isBrowserPaneVisible ? 'botBrowserSurface' : undefined}
             className={botBrowserShell.isBrowserPaneVisible ? 'relative flex flex-1 min-w-0 flex-col' : 'hidden'}
           >
-            {isWindows ? (
-              <div className="draggable relative h-9 shrink-0 dark:bg-claude-darkSurfaceMuted bg-claude-surfaceMuted">
-                <WindowTitleBar isOverlayActive={isOverlayActive} />
-              </div>
-            ) : null}
-            <div className="flex-1 min-h-0">
+            <StudioWorkspace
+              state={studioState}
+              visible={botBrowserShell.isBrowserPaneVisible}
+              sessionId={browserSessionId}
+              onError={showToast}
+            >
               <PaneErrorBoundary resetKey="botBrowserSurface">
                 <Suspense fallback={<AppLoadingIndicator />}>
                   <BotBrowserSurface
                     ref={botBrowserShell.browserRef}
-                    visible={botBrowserShell.isBrowserPaneVisible}
+                    visible={isStudioBrowserVisible(studioState, botBrowserShell.isBrowserPaneVisible)}
                     onOpenConversation={handleBrowserOpenConversation}
                     onError={showToast}
                     onReady={botBrowserShell.onBrowserReady}
@@ -2475,7 +2635,7 @@ const App: React.FC = () => {
                   />
                 </Suspense>
               </PaneErrorBoundary>
-            </div>
+            </StudioWorkspace>
           </div>
         ) : null}
       </div>

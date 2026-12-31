@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AgentNotificationChangedEvent } from '../renderer/types/notification';
+import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import type {
   CoworkA2AGuidanceRequest,
   CoworkA2AOwnerMessageRequest,
@@ -9,6 +11,8 @@ import type {
 import type { KnowledgeBaseLearnStatusEvent } from '../renderer/types/knowledgeBase';
 import type { DailyReportRunNowResult } from './services/dailyReportService';
 import type { NftSwapOrderCompletedEvent } from './services/swapOrderTrackerService';
+import type { WatchOnlyChallengeInput } from './services/userIdentityService';
+import type { ExternalSignMessageResponse } from './security/externalSignerProtocol';
 
 // 暴露安全的 API 到渲染进程
 contextBridge.exposeInMainWorld('electron', {
@@ -121,6 +125,7 @@ contextBridge.exposeInMainWorld('electron', {
         uri?: string;
         tabId?: number;
         sessionId?: string;
+        workbench?: { sessionId: string; metabotId: number };
         label?: string;
         activate?: boolean;
         dedupe?: boolean;
@@ -139,6 +144,7 @@ contextBridge.exposeInMainWorld('electron', {
     }) => ipcRenderer.send('botBrowser:tab-command:response', response),
     onCaptureRequest: (callback: (input: {
       requestId: string;
+      workbench?: { sessionId: string; metabotId: number };
       tabId?: number;
       fullSurface?: boolean;
     }) => void) => {
@@ -474,7 +480,7 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('cowork:session:archive', sessionId),
     unarchiveSession: (sessionId: string) =>
       ipcRenderer.invoke('cowork:session:unarchive', sessionId),
-    listArchivedSessions: (options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) =>
+    listArchivedSessions: (options?: { metabotId?: number | null; query?: string; searchContent?: boolean; excludeOnline?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) =>
       ipcRenderer.invoke('cowork:session:listArchived', options),
     setSessionPinned: (options: { sessionId: string; pinned: boolean }) =>
       ipcRenderer.invoke('cowork:session:pin', options),
@@ -508,6 +514,8 @@ contextBridge.exposeInMainWorld('electron', {
       limit?: number;
     }) =>
       ipcRenderer.invoke('cowork:session:getMessagesPage', input),
+    getStudioChatHistory: (input: StudioChatHistoryQuery) =>
+      ipcRenderer.invoke('cowork:studio:getChatHistory', input),
     setMessageFeedback: (input: { messageId: string; rating: 'up' | 'down' | null; comment?: string | null }) =>
       ipcRenderer.invoke('cowork:message:setFeedback', input),
     listSessionFeedback: (input: { sessionId: string }) =>
@@ -848,14 +856,19 @@ contextBridge.exposeInMainWorld('electron', {
     runNow: (opts?: { force?: boolean }) =>
       ipcRenderer.invoke('dailyReport:runNow', opts) as Promise<DailyReportRunNowResult>,
   },
+  activityCenter: {
+    snapshot: () => ipcRenderer.invoke('activityCenter:read', { kind: 'snapshot' }),
+    count: () => ipcRenderer.invoke('activityCenter:read', { kind: 'count' }),
+    log: (sessionId: string) => ipcRenderer.invoke('activityCenter:read', { kind: 'log', sessionId }),
+  },
   notification: {
     list: (options?: unknown) => ipcRenderer.invoke('notification:list', options ?? {}),
     get: (eventId: string) => ipcRenderer.invoke('notification:get', eventId),
     getUnreadCount: (category?: string) => ipcRenderer.invoke('notification:getUnreadCount', category),
     markRead: (eventIds: string[]) => ipcRenderer.invoke('notification:markRead', eventIds),
     markAllRead: (category?: string) => ipcRenderer.invoke('notification:markAllRead', category),
-    onChanged: (callback: (payload: { eventId: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: { eventId: string }) => callback(payload);
+    onChanged: (callback: (payload: AgentNotificationChangedEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: AgentNotificationChangedEvent) => callback(payload);
       ipcRenderer.on('notification:changed', handler);
       return () => ipcRenderer.removeListener('notification:changed', handler);
     },
@@ -1137,9 +1150,9 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('longtermTask:update', input),
     setStage: (input: { taskId: string; action: 'pause' | 'resume' | 'cancel'; note?: string }) =>
       ipcRenderer.invoke('longtermTask:setStage', input),
-    complete: (input: { taskId: string; note?: string; evidence?: Array<{ kind: string; uri: string; note?: string }> }) =>
+    complete: (input: { expectedVersion: string; taskId: string; note?: string; evidence?: Array<{ kind: string; uri: string; note?: string }> }) =>
       ipcRenderer.invoke('longtermTask:complete', input),
-    subtaskSkip: (input: { subtaskId: string; reason?: string }) =>
+    subtaskSkip: (input: { expectedVersion: string; subtaskId: string; reason?: string }) =>
       ipcRenderer.invoke('longtermTask:subtaskSkip', input),
     subtaskAdd: (input: {
       taskId: string;
@@ -1163,8 +1176,8 @@ contextBridge.exposeInMainWorld('electron', {
     }) => ipcRenderer.invoke('longtermTask:subtaskUpdate', input),
     begin: (input: { subtaskId: string; channel?: 'delegate_bot' | 'group_task' | 'owner_external' | 'owner_together' }) =>
       ipcRenderer.invoke('longtermTask:begin', input),
-    accept: (input: { subtaskId: string; note?: string }) => ipcRenderer.invoke('longtermTask:accept', input),
-    reject: (input: { subtaskId: string; feedback: string }) => ipcRenderer.invoke('longtermTask:reject', input),
+    accept: (input: { expectedVersion: string; subtaskId: string; note?: string }) => ipcRenderer.invoke('longtermTask:accept', input),
+    reject: (input: { expectedVersion: string; subtaskId: string; feedback: string }) => ipcRenderer.invoke('longtermTask:reject', input),
     unblock: (input: { subtaskId: string; note?: string }) => ipcRenderer.invoke('longtermTask:unblock', input),
     note: (input: { taskId: string; subtaskId?: string; text: string }) => ipcRenderer.invoke('longtermTask:note', input),
     /** Reverse lookup for the session-side origin chip. */
@@ -1414,6 +1427,7 @@ contextBridge.exposeInMainWorld('electron', {
       syncChatSkills?: boolean;
       syncHomepage?: boolean;
       syncOwner?: boolean;
+      externalOwnerResponse?: string;
     }) => ipcRenderer.invoke('idbots:syncMetaBotEditChanges', input),
     createMetaBotOnChain: (input: {
       name: string;
@@ -1451,6 +1465,10 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('userIdentity:create', input),
     importFromMnemonic: (input: { mnemonic: string; path?: string }) =>
       ipcRenderer.invoke('userIdentity:import', input),
+    getExternalSignChallenge: (input?: Omit<WatchOnlyChallengeInput, 'requestId'>) =>
+      ipcRenderer.invoke('userIdentity:getExternalSignChallenge', input),
+    importWatchOnly: (raw: string | ExternalSignMessageResponse) =>
+      ipcRenderer.invoke('userIdentity:importWatchOnly', raw),
     updateName: (input: { name: string }) => ipcRenderer.invoke('userIdentity:updateName', input),
     updateAvatar: (input: { avatar: string | null }) =>
       ipcRenderer.invoke('userIdentity:updateAvatar', input),

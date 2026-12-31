@@ -37,6 +37,9 @@ export interface TrackedTasksAttentionInput {
 export const countLongTermTasksAwaitingOwner = (board: LongTermBoard | null): number =>
   (board?.cards ?? []).filter(card =>
     card.stage !== 'done' && card.stage !== 'cancelled' &&
+    !(card.counts?.waiting_owner === 1 && card.currentSubtaskStatus === 'waiting_owner'
+      && card.studioDecisions?.some(d => d.stepId === card.currentSubtaskId)
+      && card.studioDecisions.every(d => d.replyState === 'processing')) &&
     (card.column === 'waiting_owner' || (card.stage === 'active' && card.counts?.waiting_owner > 0))
   ).length;
 

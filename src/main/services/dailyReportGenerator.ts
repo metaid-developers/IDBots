@@ -48,6 +48,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type { DailyReportBotActivity, DailyReportFacts } from './dailyReportCollector';
+import type { TwinBriefing } from './twinBriefing';
 
 /** Local YYYY-MM-DD (inlined so this module stays free of runtime relative
  * imports — plain-Node tests load it with type stripping). */
@@ -785,6 +786,7 @@ const buildNeedsHtml = (
   facts: DailyReportFacts,
   strings: DailyReportStrings,
   brainNeeds: ReadonlyArray<DailyReportBrainNeed>,
+  linkSessions = true,
 ): string => {
   const cards: string[] = [];
   for (const need of brainNeeds.slice(0, 5)) {
@@ -801,7 +803,9 @@ const buildNeedsHtml = (
         ? escapeHtml(strings.waitingBadge)
         : (item.overdue ? escapeHtml(strings.overdueBadge) : ''),
     ].filter(Boolean).join(' · ');
-    cards.push(`<div class="need link"><div class="t"><a href="${sessionDeepLink(item.sessionId)}">${escapeHtml(item.title)}</a></div><div class="act">${badges}</div></div>`);
+    const title = escapeHtml(item.title);
+    const label = linkSessions ? `<a href="${escapeHtml(sessionDeepLink(item.sessionId))}">${title}</a>` : title;
+    cards.push(`<div class="need link"><div class="t">${label}</div><div class="act">${badges}</div></div>`);
   }
   const seenFailed = new Set<string>();
   const failedRunSources: { taskName: string; botName: string | null }[] = [
@@ -864,14 +868,125 @@ const buildAgendaHtml = (facts: DailyReportFacts, strings: DailyReportStrings): 
   return `<div class="card agenda"><h2>${escapeHtml(strings.htmlAgendaTitle)}</h2>${items}${more}</div>`;
 };
 
+// The desktop report is a reading surface. Only the optional appendix
+// exposes the activity counters. No renderer scripts or session links.
+const briefingStyles = `
+  body {
+    --paper:#fff; --canvas:#f3f6fa; --ink:#192940; --copy:#42566f; --muted:#60728a;
+    --rule:#dfe6ee; --accent:#45628a; --gold:#af7117; --green:#16735d; --warn:#ad5126;
+    background:var(--canvas); color:var(--ink); padding:clamp(16px,3vw,38px) 16px;
+    overflow-wrap:anywhere; -webkit-font-smoothing:antialiased;
+  }
+  @media (prefers-color-scheme:dark) {
+    body {
+      --paper:#131e30; --canvas:#0d1522; --ink:#edf2fb; --copy:#c0cce0; --muted:#a1b1c9;
+      --rule:#2a3a52; --accent:#abc7f0; --gold:#ffd27d; --green:#83ddbd; --warn:#ffb790;
+    }
+  }
+  .wrap {max-width:824px; background:var(--paper); border:1px solid var(--rule); border-radius:20px;
+    box-shadow:0 8px 35px #10274308; padding:0 clamp(22px,5vw,46px)}
+  .byline {display:flex; align-items:center; gap:10px; padding:22px 0 16px; border-bottom:1px solid var(--rule);
+    color:var(--accent); font-size:14px; font-weight:600}
+  .byline svg {width:27px; flex:none; color:var(--gold)}
+  .byline time {margin-left:auto; font-size:13px; font-weight:500; white-space:nowrap}
+  .period, .byline time {color:var(--muted); font-variant-numeric:tabular-nums}
+  .period {font-size:12px; line-height:1.65; margin:10px 0 0}
+  .period time {white-space:nowrap}
+  h1 {margin:22px 0 8px; font-size:clamp(22px,3vw,29px); line-height:1.35; text-wrap:balance}
+  .insight {margin:0; font-size:15px; line-height:1.8; color:var(--copy); text-wrap:balance}
+  .briefing-group {margin-top:24px}
+  .briefing-group h2 {display:flex; align-items:center; gap:14px; font-size:13px; color:var(--accent); margin:0 0 4px}
+  .briefing-group h2::after {content:""; flex:1; height:1px; background:var(--rule)}
+  .briefing-group ul {padding:0; margin:0; list-style:none}
+  .briefing-group li {display:grid; grid-template-columns:19px minmax(0,1fr); gap:11px; padding:10px 0; break-inside:avoid}
+  .briefing-group svg {width:19px; margin-top:2px; color:var(--accent)}
+  .briefing-group .receipt {color:var(--green)}
+  .briefing-group .action, .briefing-group .owner {color:var(--gold)}
+  .briefing-group .warning {color:var(--warn)}
+  .briefing-group h3 {margin:0; font-size:15px; font-weight:600; line-height:1.55}
+  .briefing-group p {margin:3px 0 0; color:var(--copy); font-size:14px; line-height:1.65; text-wrap:pretty}
+  .briefing-data {margin-top:22px; border-top:1px solid var(--rule)}
+  .briefing-data summary {cursor:pointer; padding:18px 0; font-size:13px; font-weight:500; color:var(--accent)}
+  .briefing-data summary::marker {color:var(--gold)}
+  .briefing-data summary:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+  .briefing-data .cols {grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+  .briefing-data .bots {grid-template-columns:1fr}
+  .briefing-data .meter .n {white-space:normal}
+  .briefing-data :is(.kpi,.card,.bot,.need,.chip) {border-color:var(--rule); background:var(--paper)}
+  .briefing-data :is(.meta,.legend,.line,.chip,.t,.act,.who,.more,.l,.n,h2,small,th) {color:var(--copy)}
+  .briefing-data :is(.twin,.time) {color:var(--gold)}
+  .briefing-data :is(.good .v,.pct) {color:var(--green)}
+  .briefing-data svg text {fill:var(--muted)}
+  .briefing-data :is(th,td,.item) {padding:6px 4px; border-color:var(--rule)}
+  @media (max-width:720px) {
+    body {padding:0; background:var(--paper)}
+    .wrap {padding:0 19px; border:0; border-radius:0; box-shadow:none}
+    .byline {padding:16px 0 12px}
+    .period span {display:block}
+    .briefing-data .cols {grid-template-columns:minmax(0,1fr)}
+  }
+`;
+
+const briefingMarks = {
+  action: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM9 12h6m-3-3 3 3-3 3',
+  receipt: 'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5ZM8 12l3 3 5-6',
+  owner: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2',
+  finished: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM8 12l3 3 5-6',
+  ongoing: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3 2',
+  warning: 'M12 3 2 21h20ZM12 10v4m0 3v.1',
+  background: 'M2 12h5l3-8 4 16 3-8h5',
+};
+
+const renderTwinBriefing = (
+  briefing: TwinBriefing,
+  facts: DailyReportFacts,
+  dateLabel: string,
+  zh: boolean,
+): string => {
+  const localTime = (ms: number) => {
+    const date = new Date(ms);
+    const clock = [date.getHours(), date.getMinutes(), date.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+    return `<time datetime="${escapeHtml(date.toISOString())}">${escapeHtml(formatLocalDate(ms))} ${escapeHtml(clock)}</time>`;
+  };
+  const groups = briefing.groups.filter(group => group.items.length).map(group => `
+    <section class="briefing-group">
+      <h2>${escapeHtml(group.title)}</h2>
+      <ul>${group.items.map(item => `
+        <li>
+          <svg class="${escapeHtml(item.kind)}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="${escapeHtml(briefingMarks[item.kind] ?? briefingMarks.background)}"/>
+          </svg>
+          <div><h3>${escapeHtml(item.title)}</h3>${item.detail ? `<p>${escapeHtml(item.detail)}</p>` : ''}</div>
+        </li>`).join('')}</ul>
+    </section>`).join('');
+  return `<main>
+    <header>
+      <div class="byline">
+        <svg viewBox="0 0 30 26" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M7 17a8 8 0 0 1 16 0" fill="currentColor" fill-opacity=".17"/>
+          <path d="M15 2v3M4 6l2 2M26 6l-2 2M2 17h26M6 21h18M12 25h6"/>
+        </svg>
+        <span>${escapeHtml(briefing.author)} · ${zh ? '每日简报' : 'Daily briefing'}</span>
+        <time>${escapeHtml(dateLabel)}</time>
+      </div>
+      <h1>${escapeHtml(briefing.headline)}</h1>
+      ${briefing.insight ? `<p class="insight">${escapeHtml(briefing.insight)}</p>` : ''}
+      <p class="period"><span>${zh ? '统计时段（本地时间）' : 'Reporting period (local time)'}</span>
+        ${localTime(facts.windowStartMs)} → ${localTime(facts.windowEndMs)}</p>
+    </header>
+    ${groups}
+  </main>`;
+};
+
 export const buildDailyReportHtml = (input: {
   facts: DailyReportFacts;
   strings: DailyReportStrings;
   dateLabel: string;
+  twinBriefing?: TwinBriefing;
   headlineText?: string | null;
   proseMarkdown?: string | null;
 }): string => {
-  const { facts, strings, dateLabel } = input;
+  const { facts, strings, dateLabel, twinBriefing } = input;
   const sections = input.proseMarkdown ? parseDailyReportBrainProse(input.proseMarkdown) : null;
   const brainLines = new Map<string, string>(
     (sections?.botLines ?? []).map((line) => [line.botName, line.text]),
@@ -888,7 +1003,7 @@ export const buildDailyReportHtml = (input: {
     || facts.botActivity.some((bot) => bot.scheduledRuns.some((run) => isFailedOrSkippedRun(run.status)));
   const botsTotal = facts.knownBotCount > 0 ? facts.knownBotCount : activeBots;
 
-  const headline = input.headlineText ?? fallbackHeadline(facts, strings);
+  const headline = twinBriefing ? '' : input.headlineText ?? fallbackHeadline(facts, strings);
 
   const ownerTaskRows = facts.ownerOrchestrations.map((task) => `<tr>
     <td>${escapeHtml(task.title)}</td>
@@ -960,12 +1075,16 @@ export const buildDailyReportHtml = (input: {
   th { color: #9aa3b8; font-weight: 600; }
   a { color: #6ea8fe; text-decoration: none; }
   @media (max-width: 720px) { .cols { grid-template-columns: 1fr; } .bots { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }
-</style>
+${twinBriefing ? briefingStyles : ''}</style>
 </head>
 <body>
 <div class="wrap">
-  <h1>${escapeHtml(strings.reportTitle)} · ${escapeHtml(dateLabel)}</h1>
-  <div class="meta">${escapeHtml(strings.windowLabel)}: ${escapeHtml(formatLocalDate(facts.windowStartMs))} → ${escapeHtml(formatLocalDate(facts.windowEndMs))} · ${escapeHtml(strings.generatedAtLabel)}: ${escapeHtml(generatedAt)} · ${escapeHtml(strings.newSessionsMetaLabel)}: ${facts.newSessionCount}</div>
+  ${twinBriefing
+    ? `${renderTwinBriefing(twinBriefing, facts, dateLabel, strings.language === 'zh')}
+  <details class="briefing-data"><summary>${strings.language === 'zh' ? '运行数据与图表' : 'Activity data and charts'}</summary>
+  <div class="meta">${escapeHtml(strings.generatedAtLabel)} · ${escapeHtml(generatedAt)}　${escapeHtml(strings.newSessionsMetaLabel)} · ${escapeHtml(facts.newSessionCount)}</div>`
+    : `<h1>${escapeHtml(strings.reportTitle)} · ${escapeHtml(dateLabel)}</h1>
+  <div class="meta">${escapeHtml(strings.windowLabel)}: ${escapeHtml(formatLocalDate(facts.windowStartMs))} → ${escapeHtml(formatLocalDate(facts.windowEndMs))} · ${escapeHtml(strings.generatedAtLabel)}: ${escapeHtml(generatedAt)} · ${escapeHtml(strings.newSessionsMetaLabel)}: ${facts.newSessionCount}</div>`}
 
   <div class="kpis">
     <div class="kpi good"><div class="v">${activeBots}<small>/${botsTotal}</small></div><div class="l">${escapeHtml(strings.htmlKpiBots)}</div></div>
@@ -975,15 +1094,15 @@ export const buildDailyReportHtml = (input: {
     <div class="kpi"><div class="v">${onlineMessages}</div><div class="l">${escapeHtml(strings.htmlKpiOnline)}</div></div>
   </div>
 
-  <div class="headline">${escapeHtml(headline)}</div>
+  ${twinBriefing ? '' : `<div class="headline">${escapeHtml(headline)}</div>`}
 
   ${buildChartSvg(facts, strings)}
 
   <div class="cols">
     <div>${buildBotCardsHtml(facts, strings, brainLines)}${ownerTaskRows ? `<div class="card"><h2>${escapeHtml(strings.htmlOwnerTasks)}</h2><table><thead><tr><th>${escapeHtml(strings.columnTask)}</th><th>${escapeHtml(strings.htmlStatus)}</th><th>${escapeHtml(strings.htmlSteps)}</th><th>${escapeHtml(strings.columnProgress)}</th></tr></thead><tbody>${ownerTaskRows}</tbody></table></div>` : ''}</div>
-    <div>${buildOverdueHtml(facts, strings)}${buildNeedsHtml(facts, strings, sections?.needsYou ?? [])}${buildProgressHtml(facts, strings)}${buildAgendaHtml(facts, strings)}</div>
+    <div>${buildOverdueHtml(facts, strings)}${buildNeedsHtml(facts, strings, sections?.needsYou ?? [], !twinBriefing)}${buildProgressHtml(facts, strings)}${buildAgendaHtml(facts, strings)}</div>
   </div>
-</div>
+${twinBriefing ? '</details>' : ''}</div>
 </body>
 </html>`;
 };
@@ -1124,21 +1243,22 @@ export const generateDailyReport = async (input: {
   facts: DailyReportFacts;
   strings: DailyReportStrings;
   dateLabel: string;
+  twinBriefing?: TwinBriefing;
   reportDir: string;
   brain: DailyReportBrainOptions | null;
   performChat: DailyReportPerformChat;
   brainTimeoutMs?: number;
 }): Promise<DailyReportGenerationResult> => {
-  const { facts, strings, dateLabel } = input;
+  const { facts, strings, dateLabel, twinBriefing } = input;
   const reportDir = input.reportDir;
   fs.mkdirSync(reportDir, { recursive: true });
   const htmlFilePath = path.join(reportDir, `${dateLabel}.html`);
 
   let headlineText: string | null = null;
   let proseMarkdown: string | null = null;
-  let usedFallback = true;
+  let usedFallback = twinBriefing?.usedFallback ?? true;
 
-  if (input.brain?.llmId) {
+  if (!twinBriefing && input.brain?.llmId) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1, input.brainTimeoutMs ?? DAILY_REPORT_BRAIN_TIMEOUT_MS));
     try {
@@ -1183,10 +1303,12 @@ export const generateDailyReport = async (input: {
 
   // Brain path: prose + deterministic links + agenda. Fallback path: the
   // full deterministic briefing (links and agenda already inside).
-  const followUpLinks = buildDailyReportFollowUpListMarkdown(facts, strings, strings.followUpLinksTitle);
-  const agenda = buildDailyReportAgendaMarkdown(facts, strings);
   let briefingMarkdown: string;
-  if (proseMarkdown) {
+  if (twinBriefing) {
+    briefingMarkdown = twinBriefing.markdown;
+  } else if (proseMarkdown) {
+    const followUpLinks = buildDailyReportFollowUpListMarkdown(facts, strings, strings.followUpLinksTitle);
+    const agenda = buildDailyReportAgendaMarkdown(facts, strings);
     const tail = [followUpLinks, agenda].filter(Boolean).join('\n\n');
     briefingMarkdown = tail ? `${proseMarkdown}\n\n${tail}` : proseMarkdown;
   } else {
@@ -1197,6 +1319,7 @@ export const generateDailyReport = async (input: {
     facts,
     strings,
     dateLabel,
+    twinBriefing,
     headlineText,
     proseMarkdown,
   });

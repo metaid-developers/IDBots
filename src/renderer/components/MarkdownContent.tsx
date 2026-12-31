@@ -9,6 +9,7 @@ import type { ChatExperienceMode } from '../config';
 import LocalFileLink from './ui/LocalFileLink';
 import MobileFileLink from './ui/MobileFileLink';
 import InlineHtmlReportBlock from './cowork/InlineHtmlReportBlock';
+import { useWorkbenchLink } from '../features/botBrowser/WorkbenchLinkContext';
 import InlineMetaAppBlock from './cowork/InlineMetaAppBlock';
 import { parseMetaAppEmbedUri } from './cowork/inlineMetaAppBridge';
 import { dispatchViewSession, parseIdbotsSessionUri } from '../utils/sessionDeepLink';
@@ -64,6 +65,7 @@ import AssetBridgeCard from './chat/AssetBridgeCard';
 import AssetBridgeNoticeCard from './chat/AssetBridgeNoticeCard';
 import OrderbookPairsCard from './chat/OrderbookPairsCard';
 import OrderbookDepthCard from './chat/OrderbookDepthCard';
+import OrderbookQuoteCard from './chat/OrderbookQuoteCard';
 import OrderbookMyOrdersCard from './chat/OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './chat/OrderbookReceiptCard';
 import { renderNftMarketCard } from './chat/nftMarketCardDispatch';
@@ -96,10 +98,12 @@ import {
   isOrderbookDepthCardFenceLanguage,
   isOrderbookMyOrdersCardFenceLanguage,
   isOrderbookPairsCardFenceLanguage,
+  isOrderbookQuoteCardFenceLanguage,
   isOrderbookReceiptCardFenceLanguage,
   parseOrderbookDepthCardFence,
   parseOrderbookMyOrdersCardFence,
   parseOrderbookPairsCardFence,
+  parseOrderbookQuoteCardFence,
   parseOrderbookReceiptCardFence,
 } from './chat/orderbookCardSyntax';
 import MobilePageCard from './chat/MobilePageCard';
@@ -116,7 +120,7 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'nft-my-listings-card', 'nft-portfolio-card', 'nft-swap-card', 'nft-action-card', 'nft-negotiate-card',
   'ft-quote-card', 'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
   'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card',
-  'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
+  'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
   'nft-blindbox-list-card', 'nft-blindbox-detail-card',
@@ -896,6 +900,11 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
         return <OrderbookDepthCard data={obDepthData} />;
       }
     }
+    if (isOrderbookQuoteCardFenceLanguage(fenceLanguage)) {
+      const quote = parseOrderbookQuoteCardFence(trimmedCodeText);
+      if (quote) return <OrderbookQuoteCard data={quote} />;
+      return <MobileStructuredCardFallback fenceLanguage={fenceLanguage} />;
+    }
     if (isOrderbookMyOrdersCardFenceLanguage(fenceLanguage)) {
       const obMyOrdersData = parseOrderbookMyOrdersCardFence(trimmedCodeText);
       if (obMyOrdersData) {
@@ -1501,13 +1510,15 @@ const MarkdownContent = React.memo(({
   content,
   className = '',
   compact = false,
-  onOpenBotBrowserUri,
+  onOpenBotBrowserUri: explicitBrowser,
   resolveLocalFilePath,
   onOpenLocalFile,
   chatExperienceMode = 'professional',
   emojiImages = false,
   isStreaming = false,
 }: MarkdownContentProps) => {
+  const workbenchLink = useWorkbenchLink();
+  const onOpenBotBrowserUri = explicitBrowser ?? workbenchLink;
   const components = useMemo(
     () => createMarkdownComponents(resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode),
     [resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode]

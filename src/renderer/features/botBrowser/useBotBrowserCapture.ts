@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { sameWorkbench } from './browserWorkbench';
+import type { BotBrowserWorkbench } from './types';
 
 /**
  * Renderer-side handler for Bot Browser screenshot requests.
@@ -17,6 +19,7 @@ import { useEffect } from 'react';
 
 type CaptureRequestInput = {
   requestId: string;
+  workbench?: BotBrowserWorkbench;
   tabId?: number;
   fullSurface?: boolean;
   clip?: { x: number; y: number; width: number; height: number };
@@ -38,6 +41,7 @@ const NOT_VISIBLE_ERROR =
 function resolveContentFrameRect(
   iframe: HTMLIFrameElement,
   outerRect: DOMRect,
+  activeTabId?: number,
 ): CaptureRect | null {
   // The ABC shell is a same-origin srcDoc iframe, so its document is readable.
   // We only read the nested frame ELEMENT's geometry — never its cross-origin
@@ -50,7 +54,9 @@ function resolveContentFrameRect(
   }
   if (!doc) return null;
 
-  const frame = doc.querySelector('iframe.browser-html-frame');
+  const frame = doc.querySelector(activeTabId === undefined
+    ? 'iframe.browser-html-frame'
+    : `[data-tab-pane="${activeTabId}"] iframe.browser-html-frame`);
   if (!frame) return null;
 
   const r = frame.getBoundingClientRect();
@@ -59,27 +65,46 @@ function resolveContentFrameRect(
   // getBoundingClientRect on an element inside the ABC document is relative to
   // the ABC iframe's viewport; offset by the iframe's own position to get
   // parent-viewport coordinates (which is what capturePage expects).
+  if (activeTabId === undefined) {
+    return { x: outerRect.left + r.left, y: outerRect.top + r.top, width: r.width, height: r.height };
+  }
+  // Workbench panes may be narrower than ABC's minimum viewport. Do not
+  // include pixels belonging to the adjacent chat or stage.
+  const left = Math.max(0, r.left);
+  const top = Math.max(0, r.top);
   return {
-    x: outerRect.left + r.left,
-    y: outerRect.top + r.top,
-    width: r.width,
-    height: r.height,
+    x: outerRect.left + left,
+    y: outerRect.top + top,
+    width: Math.min(outerRect.width, r.left + r.width) - left,
+    height: Math.min(outerRect.height, r.top + r.height) - top,
   };
 }
 
-export function useBotBrowserCapture(options: {
+type CaptureTarget = {
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   visible: boolean;
-}): void {
-  const { iframeRef, visible } = options;
+  workbench?: BotBrowserWorkbench;
+};
 
-  useEffect(() => {
-    const botBrowser = window.electron?.botBrowser;
-    if (!botBrowser?.onCaptureRequest || !botBrowser.respondToCaptureRequest || !botBrowser.capturePage) {
-      return;
-    }
+function activeTabId(iframe: HTMLIFrameElement): number | undefined {
+  const active = iframe.contentDocument?.querySelector('.browser-tab.is-active');
+  const value = active?.getAttribute('data-tab-id');
+  return value && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+}
 
-    const unsubscribe = botBrowser.onCaptureRequest(async (input: CaptureRequestInput) => {
+// One listener per renderer: hidden siblings must never race a matching
+// surface to answer, and requests for unmounted scopes must fail immediately.
+const targets = new Set<CaptureTarget>();
+let unsubscribe: (() => void) | undefined;
+
+export function registerBrowserCaptureTarget(target: CaptureTarget): () => void {
+  const botBrowser = window.electron?.botBrowser;
+  if (!botBrowser?.onCaptureRequest || !botBrowser.respondToCaptureRequest || !botBrowser.capturePage) {
+    return () => {};
+  }
+  targets.add(target);
+  if (!unsubscribe) {
+    unsubscribe = botBrowser.onCaptureRequest(async (input: CaptureRequestInput) => {
       const { requestId, fullSurface, clip, format, quality } = input;
       const respond = (payload: {
         success: boolean;
@@ -89,12 +114,19 @@ export function useBotBrowserCapture(options: {
         botBrowser.respondToCaptureRequest({ requestId, ...payload });
       };
 
-      const iframe = iframeRef.current;
-      if (!visible || !iframe) {
+      const matches = [...targets].filter(item => sameWorkbench(item.workbench, input.workbench));
+      const surface = matches.length === 1 ? matches[0] : undefined;
+      const iframe = surface?.iframeRef.current;
+      if (!surface?.visible || !iframe) {
         respond({ success: false, error: NOT_VISIBLE_ERROR });
         return;
       }
 
+      const tabId = input.workbench ? activeTabId(iframe) : undefined;
+      if (input.workbench && (tabId === undefined || (input.tabId !== undefined && input.tabId !== tabId))) {
+        respond({ success: false, error: 'The requested BotWorks tab is not active.' });
+        return;
+      }
       const outerRect = iframe.getBoundingClientRect();
       if (outerRect.width <= 1 || outerRect.height <= 1) {
         respond({ success: false, error: NOT_VISIBLE_ERROR });
@@ -109,12 +141,16 @@ export function useBotBrowserCapture(options: {
       };
       const target = fullSurface
         ? wholeSurface
-        : (resolveContentFrameRect(iframe, outerRect) ?? wholeSurface);
+        : (resolveContentFrameRect(iframe, outerRect, tabId) ?? wholeSurface);
 
       // Narrow the resolved target to the clip region (CSS px, relative to the
       // target's top-left), clamped to the target bounds so capturePage never
       // receives an out-of-range rect.
       let rect = target;
+      if (rect.width <= 1 || rect.height <= 1) {
+        respond({ success: false, error: NOT_VISIBLE_ERROR });
+        return;
+      }
       if (clip) {
         const cx = Math.max(0, clip.x);
         const cy = Math.max(0, clip.y);
@@ -133,6 +169,13 @@ export function useBotBrowserCapture(options: {
           ...(format ? { format } : {}),
           ...(typeof quality === 'number' ? { quality } : {}),
         });
+        const current = iframe.getBoundingClientRect();
+        if (input.workbench && (!targets.has(surface) || surface.iframeRef.current !== iframe
+          || tabId !== activeTabId(iframe) || current.left !== outerRect.left || current.top !== outerRect.top
+          || current.width !== outerRect.width || current.height !== outerRect.height)) {
+          respond({ success: false, error: 'The browser changed during capture.' });
+          return;
+        }
         if (!result?.success || !result.data) {
           respond({ success: false, error: result?.error || 'Failed to capture the Bot Browser surface.' });
           return;
@@ -150,7 +193,16 @@ export function useBotBrowserCapture(options: {
         respond({ success: false, error: error instanceof Error ? error.message : String(error) });
       }
     });
+  }
+  return () => {
+    targets.delete(target);
+    if (!targets.size) {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    }
+  };
+}
 
-    return unsubscribe;
-  }, [iframeRef, visible]);
+export function useBotBrowserCapture({ iframeRef, visible, workbench }: CaptureTarget): void {
+  useEffect(() => registerBrowserCaptureTarget({ iframeRef, visible, workbench }), [iframeRef, visible, workbench]);
 }

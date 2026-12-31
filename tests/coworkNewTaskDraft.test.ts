@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import reducer, {
-  setDraftPrompt,
+  setNewTaskDraft,
+  prefillNewTask,
   setNewTaskMetabotId,
   setPreferredMetabotId,
   clearPreferredMetabotId,
@@ -49,10 +50,17 @@ test('newTaskMetabotId persists independently from the preferred metabot flow', 
 });
 
 test('draftPrompt is a standalone global draft for the New Task composer', () => {
-  let state = reducer(undefined, setDraftPrompt('a long task description'));
+  const files = [{path:'/draft.txt', name:'draft.txt'}];
+  let state = reducer(undefined, setNewTaskDraft({value:'a long task description', attachments:files}));
   assert.equal(state.draftPrompt, 'a long task description');
-  state = reducer(state, setDraftPrompt(''));
+  assert.deepEqual(state.draftAttachments, files);
+  state = reducer(state, setNewTaskDraft({value:'', attachments:files}));
+  state = reducer(state, prefillNewTask('unrelated discussion'));
   assert.equal(state.draftPrompt, '');
+  assert.deepEqual(state.draftAttachments, files);
+  state = reducer(state, setNewTaskDraft({value:'', attachments:[]}));
+  assert.deepEqual(state.draftAttachments, []);
+  assert.equal(reducer(state, prefillNewTask('new discussion')).draftPrompt, 'new discussion');
 });
 
 test('session drafts are keyed per session and never clobber each other', () => {

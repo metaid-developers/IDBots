@@ -218,3 +218,35 @@ test('private-chat inbound uses the cross-user session classifier and peer fallb
   assert.equal(row.target.crossUser, true);
   assert.equal(row.title, 'New message from a Bot');
 });
+
+test('resubmitting the same subtask after a rejection creates a new unread request without replay duplicates', async (t) => {
+  const { db, store } = setup(t);
+  const { LongTermTaskStore } = await import('../dist-electron/main/longTermTaskStore.js');
+  const tasks = new LongTermTaskStore(db, () => {});
+  const notifications = new NotificationService(store, () => {});
+  const ok = (result) => { assert.ok(result.ok, result.error); return result.value; };
+  const taskId = ok(tasks.createTask({ title: 'Preview', goal: 'Open on a phone',
+    subtasks: [{ title: 'Mobile', acceptanceCriteria: ['Loads on device'] }] }, 'owner')).id;
+  ok(tasks.activateTask(taskId, 'owner'));
+  const subtaskId = tasks.getTask(taskId).subtasks[0].id;
+  ok(tasks.beginSubtask(subtaskId, 'twin'));
+  const events = [];
+  tasks.onSubtaskStatusChange(change => { if (change.reason === 'proposed') events.push(change); });
+  const submit = version => {
+    ok(tasks.proposeSubtask(subtaskId, {
+      evidence: [{ kind: 'url', uri: 'https://example.invalid/' + version }], summary: version,
+    }, 'twin'));
+    const change = events.at(-1);
+    assert.ok(change.proposalEventId);
+    const input = { ...change, title: 'Preview', metabotId: null, sessionId: null, outcome: 'waiting_owner' };
+    assert.equal(notifications.recordLongTermTask(input), true);
+    assert.equal(notifications.recordLongTermTask(input), false);
+    assert.equal(notifications.getUnreadCount('action'), 1);
+  };
+  submit('v1');
+  notifications.markAllRead('action');
+  ok(tasks.rejectSubtask(subtaskId, 'owner', 'Fix the layout'));
+  submit('v2');
+  assert.equal(events.length, 2);
+  assert.notEqual(events[0].proposalEventId, events[1].proposalEventId);
+});

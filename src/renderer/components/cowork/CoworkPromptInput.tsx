@@ -19,11 +19,12 @@ import {
 } from './composerCommands';
 import { SkillsPopover, ActiveSkillBadge } from '../skills';
 import { i18nService } from '../../services/i18n';
+import { composerPrefillConflict } from './coworkComposerPrefill';
 import { captureClipboardEdit, restoreClipboardMenuFocus } from '../ui/pendingClipboardEdit';
 import { configService } from '../../services/config';
 import { skillService } from '../../services/skill';
 import { RootState } from '../../store';
-import { setDraftPrompt, setSessionDraft } from '../../store/slices/coworkSlice';
+import { setNewTaskDraft, setSessionDraft } from '../../store/slices/coworkSlice';
 import { setSkills, toggleActiveSkill } from '../../store/slices/skillSlice';
 import { Skill } from '../../types/skill';
 import type {
@@ -336,6 +337,7 @@ const buildInlinedSkillPrompt = (skill: Skill): string => {
 export interface CoworkPromptInputRef {
   /** 设置输入框值 */
   setValue: (value: string) => void;
+  appendBrowserQuote: (text: string) => void;
   /** 聚焦输入框 */
   focus: () => void;
   /** 从外部（如宿主面板自带的附件按钮）追加附件 */
@@ -437,12 +439,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const isMac = (window as { electron?: { platform?: string } }).electron?.platform === 'darwin';
     const dispatch = useDispatch();
     const draftPrompt = useSelector((state: RootState) => state.cowork.draftPrompt);
+    const draftAttachments = useSelector((state: RootState) => state.cowork.draftAttachments);
     const sessionDrafts = useSelector((state: RootState) => state.cowork.sessionDrafts);
     // Scoped composers (session steer input, Bot Browser panel) restore their
     // draft from the per-scope store entry, so switching sessions keeps each
     // session's typed text; the unscoped New Task composer owns the global draft.
     const initialDraftRef = useRef(scopeKey ? (sessionDrafts[scopeKey]?.value ?? '') : draftPrompt);
-    const initialAttachmentsRef = useRef(scopeKey ? (sessionDrafts[scopeKey]?.attachments ?? []) : []);
+    const initialAttachmentsRef = useRef(scopeKey ? (sessionDrafts[scopeKey]?.attachments ?? []) : draftAttachments);
     // Quoted transcript excerpts ride along with the draft (same lifetime, same
     // store entry) but stay a list of their own: they are conversation text,
     // not host paths.
@@ -499,7 +502,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           quotedSelections: nextQuotedSelections,
         }));
       } else {
-        dispatch(setDraftPrompt(nextValue));
+        dispatch(setNewTaskDraft({ value: nextValue, attachments: nextAttachments }));
       }
     }, [dispatch]);
     const draftFieldRef = useRef<VersionedComposerField<string> | null>(null);
@@ -680,6 +683,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     focus: () => {
       textareaRef.current?.focus();
     },
+    appendBrowserQuote: (text: string) => {
+      const field = draftFieldRef.current;
+      if (!field || !text.trim()) return;
+      const before = field.get();
+      field.set((before ? before + '\n\n' : '') + text + '\n\n');
+      scheduleTextareaHeight();
+      textareaRef.current?.focus();
+    },
     addAttachments: (paths: string[]) => {
       const field = attachmentFieldRef.current;
       if (!field) return;
@@ -722,11 +733,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         quotedSelectionFieldRef.current?.set(stored?.quotedSelections ?? []);
       } else {
         draftFieldRef.current?.set(draftPrompt);
-        attachmentFieldRef.current?.set([]);
+        attachmentFieldRef.current?.set(draftAttachments);
         quotedSelectionFieldRef.current?.set([]);
       }
     }
-  }, [scopeKey, sessionDrafts, draftPrompt]);
+  }, [scopeKey, sessionDrafts, draftPrompt, draftAttachments]);
 
   useEffect(() => {
     const handleFocusInput = (event: Event) => {
@@ -736,13 +747,25 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       // stored draft. They are cleared only by a successful submit or when
       // the session itself is deleted.
       //
-      // 「新建任务」预填（长期任务看板反馈⑤）：detail.text 在清空逻辑之后
-      // 应用（App.tsx 在 clearSession/clearSelection 之后的 setTimeout(0) 里
-      // 才派发本事件），经版本化草稿字段写入并落回全局 setDraftPrompt；
-      // 聚焦后光标落在 textarea 末尾。
-      const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
+      // Card actions may also provide text for the active composer.
+      const { text, targetScope } = (event as CustomEvent<{ text?: unknown; targetScope?: string | null }>).detail ?? {};
       requestAnimationFrame(() => {
+        // The outgoing composer may still be mounted during a surface switch.
+        if (targetScope !== undefined && targetScope !== (activeScopeKeyRef.current ?? null)) return;
         if (typeof text === 'string' && text) {
+          if ((event as CustomEvent<{ onlyIfEmpty?: boolean }>).detail?.onlyIfEmpty) {
+            // Read the live fields after the frame delay, including attachment-only drafts.
+            if (!textareaRef.current?.getClientRects().length) return;
+            const conflict = composerPrefillConflict({
+              text: draftFieldRef.current?.get(),
+              attachments: attachmentFieldRef.current?.get(),
+              quotedSelections: quotedSelectionFieldRef.current?.get(),
+            });
+            if (conflict) {
+              window.dispatchEvent(new CustomEvent('app:showToast', { detail: conflict }));
+              return;
+            }
+          }
           draftFieldRef.current?.set(text);
         }
         textareaRef.current?.focus();

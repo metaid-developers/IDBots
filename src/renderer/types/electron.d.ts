@@ -1,4 +1,5 @@
 import type { McpServerConfig, McpServerFormData } from './mcp';
+import type { StudioChatHistoryPage, StudioChatHistoryQuery } from '../../shared/studioChatHistory';
 import type { ProjectFormData, ProjectRecord } from './project';
 import type { GroupChatTranscriptMessage, GroupTaskMemberSummary } from './groupTask';
 import type {
@@ -562,6 +563,7 @@ interface ApiStreamResponse {
 /** Local human user identity as exposed to the renderer (mnemonic stripped). */
 interface PublicUserIdentity {
   id: number;
+  signer_mode?: 'local-mnemonic' | 'watch-only';
   path: string;
   mvc_address: string;
   btc_address: string;
@@ -1292,6 +1294,7 @@ interface IElectronAPI {
     }) => void;
     onCaptureRequest: (callback: (input: {
       requestId: string;
+      workbench?: { sessionId: string; metabotId: number };
       tabId?: number;
       fullSurface?: boolean;
     }) => void) => () => void;
@@ -1534,7 +1537,7 @@ interface IElectronAPI {
     resendA2ADeliveryArtifact: (input: string | { sessionId: string; orderTxid?: string | null }) => Promise<{ success: boolean; deliveryPinId?: string | null; error?: string }>;
     archiveSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>;
     unarchiveSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>;
-    listArchivedSessions: (options?: { metabotId?: number | null; query?: string; searchContent?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => Promise<{ success: boolean; sessions?: CoworkSessionSummary[]; total?: number; error?: string }>;
+    listArchivedSessions: (options?: { metabotId?: number | null; query?: string; searchContent?: boolean; excludeOnline?: boolean; sessionType?: 'standard' | 'a2a' | 'browser' | 'group_task'; limit?: number; offset?: number }) => Promise<{ success: boolean; sessions?: CoworkSessionSummary[]; total?: number; error?: string }>;
     setSessionPinned: (options: { sessionId: string; pinned: boolean }) => Promise<{ success: boolean; error?: string }>;
     setSessionFoldOverride: (options: { sessionId: string; override: 'in' | 'out' | null }) => Promise<{ success: boolean; error?: string }>;
     /** Move a session in or out of the "Follow-Up Tasks" section (manual lane; false clears any pending source). */
@@ -1552,6 +1555,7 @@ interface IElectronAPI {
     getPlanMode: (options: { sessionId: string }) => Promise<{ ok: boolean; plan?: { active: boolean; pending?: boolean } | null; reason?: string }>;
     getSession: (sessionId: string, options?: { messageLimit?: number }) => Promise<{ success: boolean; session?: CoworkSession; error?: string }>;
     refreshPeerProfile: (input: { sessionId: string; force?: boolean }) => Promise<{ success: boolean; changed?: boolean; error?: string }>;
+    getStudioChatHistory: (input: StudioChatHistoryQuery) => Promise<{ success: boolean; page?: StudioChatHistoryPage; error?: string }>;
     getSessionMessagesPage: (input: { sessionId: string; beforeSequence?: number | null; beforeTranscriptCursor?: string | null; limit?: number }) => Promise<{ success: boolean; page?: CoworkMessagePage; error?: string }>;
     setMessageFeedback: (input: { messageId: string; rating: 'up' | 'down' | null; comment?: string | null }) => Promise<{ success: boolean; feedback?: CoworkMessageFeedbackRecord | null; error?: string }>;
     listSessionFeedback: (input: { sessionId: string }) => Promise<{ success: boolean; feedback?: CoworkMessageFeedbackRecord[]; error?: string }>;
@@ -1887,6 +1891,7 @@ interface IElectronAPI {
   dailyReport: {
     runNow: (opts?: { force?: boolean }) => Promise<
       | { status: 'completed'; sessionId: string }
+      | { status: 'completed'; sessionId: null; reportDate: string; completedAt: number }
       | { status: 'skipped'; reason: string }
       | { status: 'failed'; error: string }
       | { status: 'unavailable'; reason: string }
@@ -1944,6 +1949,11 @@ interface IElectronAPI {
     onLocationRequest?: (
       callback: (request: { requestId: string; granularity: 'coarse' | 'precise'; reason?: string }) => void,
     ) => () => void;
+  };
+  activityCenter?: {
+    snapshot: () => Promise<import('./activityCenter').ActivityResult<import('./activityCenter').ActivitySnapshot>>;
+    count: () => Promise<import('./activityCenter').ActivityResult<number> & { processing?: number; reminders?: number }>;
+    log: (sessionId: string) => Promise<import('./activityCenter').ActivityResult<import('./activityCenter').ActivityLog[]>>;
   };
   notification: {
     list: (options?: AgentNotificationListOptions) => Promise<{ success: boolean; items?: AgentNotification[]; nextCursor?: AgentNotificationCursor | null; error?: string }>;
@@ -2034,7 +2044,7 @@ interface IElectronAPI {
   };
   im: {
     getConfig: () => Promise<{ success: boolean; config?: IMGatewayConfig; error?: string }>;
-    setConfig: (config: Partial<IMGatewayConfig>) => Promise<{ success: boolean; error?: string }>;
+    setConfig: (config: import('./im').IMConfigPatch) => Promise<{ success: boolean; error?: string }>;
     startGateway: (platform: 'dingtalk' | 'feishu' | 'telegram' | 'discord' | 'weixin' | 'qq') => Promise<{ success: boolean; error?: string }>;
     stopGateway: (platform: 'dingtalk' | 'feishu' | 'telegram' | 'discord' | 'weixin' | 'qq') => Promise<{ success: boolean; error?: string }>;
     testGateway: (
@@ -2126,6 +2136,7 @@ interface IElectronAPI {
         queuedCount: number;
       };
       showDecisionBadge?: boolean;
+      decisionReplyState?: 'processing' | 'unresolved';
       openDecisions?: Array<{
         id: string;
         status: 'queued' | 'presenting' | 'resolved' | 'cancelled';
@@ -2141,13 +2152,13 @@ interface IElectronAPI {
     update: (input: LongTermTaskUpdateInput) => Promise<LongTermResult<LongTermTaskDetail>>;
     setStage: (input: { taskId: string; action: 'pause' | 'resume' | 'cancel'; note?: string }) => Promise<LongTermResult<LongTermTaskDetail | null>>;
     /** Goal-level closure: remaining open sub-projects are skipped, task lands in 'done'. */
-    complete: (input: { taskId: string; note?: string; evidence?: LongTermEvidence[] }) => Promise<LongTermResult<LongTermTaskDetail>>;
-    subtaskSkip: (input: { subtaskId: string; reason?: string }) => Promise<LongTermResult<LongTermSubtask>>;
+    complete: (input: { expectedVersion: string; taskId: string; note?: string; evidence?: LongTermEvidence[] }) => Promise<LongTermResult<LongTermTaskDetail>>;
+    subtaskSkip: (input: { expectedVersion: string; subtaskId: string; reason?: string }) => Promise<LongTermResult<LongTermSubtask>>;
     subtaskAdd: (input: { taskId: string } & LongTermSubtaskDraft) => Promise<LongTermResult<LongTermSubtask>>;
     subtaskUpdate: (input: LongTermSubtaskUpdateInput) => Promise<LongTermResult<LongTermSubtask>>;
     begin: (input: { subtaskId: string; channel?: LongTermSubtask['preferredChannel'] }) => Promise<LongTermResult<LongTermSubtask>>;
-    accept: (input: { subtaskId: string; note?: string }) => Promise<LongTermResult<LongTermSubtask>>;
-    reject: (input: { subtaskId: string; feedback: string }) => Promise<LongTermResult<LongTermSubtask>>;
+    accept: (input: { expectedVersion: string; subtaskId: string; note?: string }) => Promise<LongTermResult<LongTermSubtask>>;
+    reject: (input: { expectedVersion: string; subtaskId: string; feedback: string }) => Promise<LongTermResult<LongTermSubtask>>;
     unblock: (input: { subtaskId: string; note?: string }) => Promise<LongTermResult<LongTermSubtask>>;
     note: (input: { taskId: string; subtaskId?: string; text: string }) => Promise<LongTermResult<null>>;
     /** Session-side origin chip: the owning task/sub-project, null = independent session. */
@@ -2542,6 +2553,7 @@ interface IElectronAPI {
       syncChatSkills?: boolean;
       syncHomepage?: boolean;
       syncOwner?: boolean;
+      externalOwnerResponse?: string;
     }) => Promise<{
       success: boolean;
       error?: string;
@@ -2617,6 +2629,18 @@ interface IElectronAPI {
   };
   userIdentity: {
     get: () => Promise<{ success: boolean; identity?: PublicUserIdentity | null; error?: string }>;
+    getExternalSignChallenge: (input?: {
+      subject?: string;
+      botName?: string;
+      app?: 'idbots' | 'idbots-mobile';
+      callback?: string;
+    }) => Promise<{ success: boolean; requestId?: string; message?: string; uri?: string; error?: string }>;
+    importWatchOnly: (raw: string | import('../../main/security/externalSignerProtocol').ExternalSignMessageResponse) => Promise<{
+      success: boolean;
+      identity?: PublicUserIdentity | null;
+      profileSource?: 'chain' | 'local';
+      error?: string;
+    }>;
     getNfts: () => Promise<{ success: boolean; items?: ElectronMetabotNftListItem[]; error?: string }>;
     create: (input: { name: string; avatar?: string | null }) => Promise<{
       success: boolean;

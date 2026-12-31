@@ -102,6 +102,58 @@ test('every Bot Home rail entry has an explicit destination row', () => {
   }
 });
 
+test('managed-task links open the Task Center and only the legacy bridge uses the old board', () => {
+  const route = appSource.slice(appSource.indexOf('const openManagedTask ='), appSource.indexOf("window.addEventListener('longtermTask:viewTask'"));
+  assert.match(route, /if \(window\.electron\.activityCenter\) \{\s*activity\.openTaskTarget\('task:' \+ taskId, 'task'\);\s*return;/);
+  assert.match(route, /selectInternetPane\('tasks'\);\s*dispatch\(selectLongTermTask\(taskId\)\)/);
+  assert.match(route, /openManagedTask\(taskId\)/);
+  assert.equal((appSource.match(/selectInternetPane\('tasks'\)/g) ?? []).length, 1);
+  assert.match(appSource, /onViewManagedTask=\{openManagedTask\}/);
+  assert.match(appSource, /<TaskNavigationContext\.Provider value=\{taskNavigation\}>\s*<ActivityCenter/);
+  assert.match(appSource, /activity\.openTaskTarget\('decision:' \+ id, 'notification'\)/);
+});
+
+test('management opens an editor while existing scheduled sessions open their process', () => {
+  assert.match(appSource, /if \(unifiedTasks\) return activity\.openSource\('schedule', id\)/);
+  assert.match(appSource, /if \(unifiedTasks\) return activity\.openSource\(scope, id\)/);
+  assert.match(appSource, /if \(unifiedTasks\) return activity\.openSource\('local', undefined, 'create'\)/);
+  assert.match(appSource, /!unifiedTasks && isNewGroupTaskOpen/);
+  assert.doesNotMatch(appSource, /onManageSchedule=|onManageGroup=|setManagementTarget/);
+  assert.match(appSource, /unifiedTasks && sourceForHomeView\(view\) \? 'cowork' : view/);
+  assert.match(appSource, /unifiedTasks && source && resolvedSurface.mode === 'home' && !needsWelcomeFlow/);
+  assert.match(appSource, /scheduledSessionRoute\(sessionId, state.cowork.sessions, state.scheduledTask\)/);
+  assert.match(appSource, /route\.kind === 'task'\) return activity\.openTaskTarget\(route\.key, 'process'\)/);
+  const restore = appSource.slice(appSource.indexOf('const storedSessionId ='), appSource.indexOf('void reportRendererStartupComplete();'));
+  assert.match(restore, /coworkService\.loadSession\(storedSessionId,\s*\{\s*beforeSelect: session =>/);
+  assert.match(restore, /if \(!unifiedTasks \|\| isBotWorksConversation\(session\)\) return true;/);
+  assert.match(restore, /openManagedProcess\(session\.id, session\);\s*return false;/);
+  const managed = appSource.slice(appSource.indexOf('const openManagedProcess ='), appSource.indexOf('const [activityQuote'));
+  assert.match(managed, /scheduledSessionRoute\(id, state.cowork.sessions, state.scheduledTask\);\s*if \(route\.kind === 'task'\) activity\.openTaskTarget\(route\.key, 'process'\)/);
+  assert.match(appSource, /if \(document\.body\.dataset\.activityCenterMode\) return/);
+});
+
+test('session columns relinquish task and decision indicators when Notifications is live', () => {
+  for (const file of ['HomeSidebar', 'Sidebar']) {
+    const source = fs.readFileSync(path.join(root, 'src/renderer/components', file + '.tsx'), 'utf8');
+    for (const line of source.split('\n').filter(line => line.includes('<BackgroundTasksBadge'))) {
+      assert.match(line, /!unifiedTasks && <BackgroundTasksBadge/);
+    }
+    assert.match(source, /isBotWorksConversation/);
+  }
+  const sidebar = fs.readFileSync(path.join(root, 'src/renderer/components/Sidebar.tsx'), 'utf8');
+  assert.match(sidebar, /!unifiedTasks && \(studioDecisionQueueSummary\.replyState/);
+});
+
+test('Studio keeps the preferred session binding even when Notifications owns decision status', () => {
+  const sidebar = fs.readFileSync(path.join(root, 'src/renderer/components/Sidebar.tsx'), 'utf8');
+  const status = sidebar.indexOf('const ltApi = window.electron?.longtermTask');
+  const effect = sidebar.slice(sidebar.lastIndexOf('useEffect(() => {', status), sidebar.indexOf('// Which task-record', status));
+  assert.match(effect, /if \(mode !== 'browser'\) return undefined/);
+  assert.match(effect, /await ltApi\.studioStatus\(\{ activeSessionId: browserOpenSessionId \}\);\s*if \(unifiedTasks\) return;/);
+  assert.match(effect, /void syncStudioStatus\(\);\s*if \(unifiedTasks\) return undefined;\s*const unsub = ltApi\.onUpdate/);
+  assert.match(effect, /\[mode, browserOpenSessionId, unifiedTasks\]/);
+});
+
 test('a rail click always resolves to an implemented renderer, never to the blank fallback by accident', () => {
   for (const item of internetItems.filter((entry) => !entry.hidden)) {
     const key = resolveRailEntryRenderer('browser', item.id);
@@ -194,9 +246,11 @@ test('Bot Home section state stays derived from mainView — no second source of
     /const homeSection: BotHomeSection = mainView === 'scheduledTasks'[\s\S]{0,160}'records'/,
   );
   assert.doesNotMatch(appSource, /useState<BotHomeSection>/);
-  // Every rail list entry is mapped onto the mainView it shows.
-  assert.match(appSource, /section === 'longTerm'[\s\S]{0,120}setMainView\('scheduledTasks'\)/);
-  assert.match(appSource, /section === 'groupTasks'[\s\S]{0,120}setMainView\('groupTasks'\)/);
+  // The same handlers handle legacy panes and the unified overlay.
+  assert.match(appSource, /section === 'longTerm'[\s\S]{0,120}handleShowScheduledTasks\(\)/);
+  assert.match(appSource, /section === 'groupTasks'[\s\S]{0,120}handleShowGroupTasks\(\)/);
+  assert.match(appSource, /const handleShowScheduledTasks =[\s\S]{0,220}setMainView\('scheduledTasks'\)/);
+  assert.match(appSource, /const handleShowGroupTasks =[\s\S]{0,250}setMainView\('groupTasks'\)/);
 });
 
 test('a collapsed middle column is recoverable from the boundary handle alone', () => {
@@ -218,6 +272,8 @@ test('a collapsed middle column is recoverable from the boundary handle alone', 
   assert.ok(handleStart > 0 && rightColumnStart > handleStart, 'handle sits before the right column');
   const handleBlock = appSource.slice(handleStart, rightColumnStart);
   assert.match(handleBlock, /data-slot="panel-boundary-handle"/);
+  assert.match(handleBlock, /data-slot="panel-boundary-handle"[^>]*hidden=\{!!activity\.mode\}/,
+    'an open center must take clicks and focus over both the resize strip and its toggle');
   assert.match(handleBlock, /aria-orientation="vertical"/);
   assert.match(handleBlock, /data-slot="panel-toggle"/);
   // 接缝按钮双向化 2026-11-09: the seam publishes its per-face state instead
@@ -236,4 +292,19 @@ test('a collapsed middle column is recoverable from the boundary handle alone', 
   assert.match(appSource, /onSelectInternetPane=\{\(pane\) => \{\s*revealMiddleColumn\(\);/);
   assert.match(appSource, /onSelectHomeSection=\{\(section\) => \{\s*revealMiddleColumn\(\);/);
   assert.match(appSource, /onNewChat=\{\(\) => \{\s*revealMiddleColumn\(\);/);
+});
+
+test('a preview suggestion ends when its Studio conversation changes', () => {
+  const session = appSource.slice(appSource.indexOf('const browserSessionId ='), appSource.indexOf('// Register cowork stream'));
+  assert.match(session, /setActivityQuote\(null\);\s*}, \[browserSessionId\]\);/);
+  assert.match(appSource, /bindActivityQuote\(activityQuote, setActivityQuote\)/);
+  assert.match(appSource, /<ActivityQuote\.Provider value=\{boundActivityQuote\}>/);
+});
+
+test('the center hands Studio a single report suggestion or a single decision, never a half-updated pair', () => {
+  const open = appSource.slice(appSource.indexOf('const openTaskStudio ='), appSource.indexOf('// A source link opens above'));
+  assert.doesNotMatch(appSource, /\bsetPreviewName\b/);
+  assert.match(open, /setActivityQuote\(context \? \{ text: context \} : null\)/);
+  assert.match(appSource, /setActivityQuote\(\{ text, preview: name \}\)/);
+  assert.match(appSource, /onQuote=\{openTaskStudio\}/);
 });

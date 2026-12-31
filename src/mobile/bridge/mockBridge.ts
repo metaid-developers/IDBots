@@ -58,6 +58,7 @@ import type {
   ScheduledTaskRun,
 } from './types';
 import type { AgentNotification } from '@/types/notification';
+import type { LongTermTaskDetail } from '@/types/longTermTask';
 import type { MetawebSurfRunInfo } from '@/types/metawebSurf';
 import { selectFileOnPhone, type PhoneFileSelectionOptions } from './installShim';
 import { uploadFile, type UploadTransport } from './upload';
@@ -916,6 +917,12 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
     createActiveLongTermFixture(activeLongTermSession.id),
   ];
   const findLongTermDetail = (taskId: string) => longTermDetails.find((detail) => detail.id === taskId);
+  // Every fixture write prepends a new task event, even within the same millisecond.
+  const decisionVersion = (detail: LongTermTaskDetail) => `mock:${detail.id}:${detail.events[0]?.id ?? 0}`;
+  const canDecide = (detail: LongTermTaskDetail, expectedVersion: string, stepId?: string) =>
+    expectedVersion === decisionVersion(detail) && detail.stage !== 'done' && detail.stage !== 'cancelled'
+    && !detail.studioDecisions?.some(item => !stepId || item.stepId === stepId);
+  const staleDecision = () => ({ ok: false, code: 'VALIDATION', error: 'STALE_DECISION: reload the task' });
   const notifications: AgentNotification[] = [
     {
       eventId: 'mock-work-complete',
@@ -1369,7 +1376,7 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
       guardOnline(async () => {
         const detail = findLongTermDetail(input?.taskId);
         return detail
-          ? { success: true, detail: structuredClone(detail) }
+          ? { success: true, detail: { ...structuredClone(detail), decisionVersion: decisionVersion(detail) } }
           : { success: false, error: 'Task not found' };
       }),
     update: (input: { taskId: string; title?: string; goal?: string; acceptanceDelegate?: boolean; planArtifactUri?: string | null }) =>
@@ -1402,13 +1409,10 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
         emitLongTermUpdate(`stage_${input.action}`, detail.id);
         return { ok: true, value: input.action === 'cancel' ? null : structuredClone(detail) };
       }),
-    complete: (input: { taskId: string }) =>
+    complete: (input: { taskId: string; expectedVersion: string }) =>
       guardOnline(async () => {
         const detail = findLongTermDetail(input?.taskId);
-        if (!detail) return { ok: false, code: 'NOT_FOUND', error: 'Task not found' };
-        if (detail.stage === 'done' || detail.stage === 'cancelled') {
-          return { ok: false, code: 'VALIDATION', error: 'Task is already closed' };
-        }
+        if (!detail || !canDecide(detail, input.expectedVersion) || detail.stage === 'defining') return staleDecision();
         for (const subtask of detail.subtasks) {
           if (subtask.status !== 'accepted' && subtask.status !== 'skipped') subtask.status = 'skipped';
         }
@@ -1420,13 +1424,11 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
         emitLongTermUpdate('completed', detail.id);
         return { ok: true, value: structuredClone(detail) };
       }),
-    accept: (input: { subtaskId: string; note?: string }) =>
+    accept: (input: { subtaskId: string; expectedVersion: string; note?: string }) =>
       guardOnline(async () => {
         const found = findLongTermSubtask(input?.subtaskId);
-        if (!found) return { ok: false, code: 'NOT_FOUND', error: 'Subtask not found' };
-        if (found.subtask.status !== 'waiting_owner') {
-          return { ok: false, code: 'VALIDATION', error: 'Subtask is not waiting for acceptance' };
-        }
+        if (!found || !canDecide(found.detail, input.expectedVersion, found.subtask.id)
+          || found.subtask.status !== 'waiting_owner') return staleDecision();
         const timestamp = new Date(now()).toISOString();
         found.subtask.status = 'accepted';
         found.subtask.acceptedBy = 'owner';
@@ -1437,11 +1439,12 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
         emitLongTermUpdate('subtask_accepted', found.detail.id);
         return { ok: true, value: structuredClone(found.subtask) };
       }),
-    reject: (input: { subtaskId: string; feedback: string }) =>
+    reject: (input: { subtaskId: string; expectedVersion: string; feedback: string }) =>
       guardOnline(async () => {
         const found = findLongTermSubtask(input?.subtaskId);
-        if (!found) return { ok: false, code: 'NOT_FOUND', error: 'Subtask not found' };
-        if (found.subtask.status !== 'waiting_owner' || !input.feedback?.trim()) {
+        if (!found || !canDecide(found.detail, input.expectedVersion, found.subtask.id)
+          || found.subtask.status !== 'waiting_owner') return staleDecision();
+        if (!input.feedback?.trim()) {
           return { ok: false, code: 'VALIDATION', error: 'Subtask cannot be rejected without feedback' };
         }
         const timestamp = new Date(now()).toISOString();
@@ -1452,13 +1455,11 @@ export function createMobileMockBridge(options: MockBridgeOptions = {}): MobileM
         emitLongTermUpdate('subtask_rejected', found.detail.id);
         return { ok: true, value: structuredClone(found.subtask) };
       }),
-    subtaskSkip: (input: { subtaskId: string; reason?: string }) =>
+    subtaskSkip: (input: { subtaskId: string; expectedVersion: string; reason?: string }) =>
       guardOnline(async () => {
         const found = findLongTermSubtask(input?.subtaskId);
-        if (!found) return { ok: false, code: 'NOT_FOUND', error: 'Subtask not found' };
-        if (found.subtask.status === 'accepted' || found.subtask.status === 'skipped') {
-          return { ok: false, code: 'VALIDATION', error: 'Subtask is already closed' };
-        }
+        if (!found || !canDecide(found.detail, input.expectedVersion, found.subtask.id)
+          || found.subtask.status === 'accepted' || found.subtask.status === 'skipped') return staleDecision();
         const timestamp = new Date(now()).toISOString();
         found.subtask.status = 'skipped';
         found.subtask.notes = input.reason ?? '';

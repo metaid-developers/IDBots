@@ -5,6 +5,7 @@ export interface StudioChapterBoundaryContext {
   recentExchanges: string;
   activeTasksSummary?: string;
   /** Local transcript boundary metadata, never sent to the classifier. */
+  explicitNewTopic?: boolean;
   boundaryMessageSequence?: number;
   boundaryMessageTimestamp?: number;
 }

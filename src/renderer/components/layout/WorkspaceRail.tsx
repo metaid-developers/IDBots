@@ -3,10 +3,10 @@ import { useSelector } from 'react-redux';
 import {
   ArchiveBoxIcon,
   BellAlertIcon,
-  Cog6ToothIcon,
   MapIcon,
   ShoppingBagIcon,
 } from '@heroicons/react/24/outline';
+import { StudioNotificationIcon, StudioProcessIcon, StudioSettingsIcon, StudioTaskIcon } from '../icons/StudioIcons';
 import Tooltip from '../ui/Tooltip';
 import ComposeIcon from '../icons/ComposeIcon';
 import { UserProfileAvatarButton } from '../../features/userProfile';
@@ -175,7 +175,7 @@ const RailButton: React.FC<{
   indicatorLabel?: string;
   children: React.ReactNode;
 }> = ({ label, active, onClick, itemId, hasIndicator, indicatorKind, indicatorLabel, children }) => (
-  <Tooltip content={label} position="right" delay={200}>
+  <Tooltip content={label} position="right" delay={200} disabled={active}>
     <button
       type="button"
       data-slot="rail-item"
@@ -216,6 +216,7 @@ const RailButton: React.FC<{
 );
 
 interface WorkspaceRailProps {
+  activity?: Pick<ReturnType<typeof import('../activityCenter/useActivity').useActivity>, 'mode' | 'count' | 'processingCount' | 'reminderCount' | 'toggle' | 'setMode'>;
   mode: BotBrowserSurfaceMode;
   internetPane: BotInternetPane;
   homeSection: BotHomeSection;
@@ -258,13 +259,14 @@ interface WorkspaceRailProps {
  */
 export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   mode,
-  internetPane,
-  homeSection,
+  internetPane: currentPane,
+  homeSection: currentSection,
   onSelectInternetPane,
   onSelectHomeSection,
   onNewChat,
   onShowSettings,
   showSettings = true,
+  activity,
   updateModule,
 }) => {
   // Row-1 top band is platform+face aware (owner alignment ruling
@@ -277,32 +279,38 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   const isMac = window.electron.platform === 'darwin';
   const isWindowsBrowserFace = window.electron.platform === 'win32' && mode === 'browser';
   const language = i18nService.getLanguage();
+  const unifiedTasks = Boolean(activity && window.electron.activityCenter);
+  const internetPane = activity?.mode ? null : currentPane;
+  const homeSection = activity?.mode ? null : currentSection;
 
-  const scheduledTasks = useSelector((state: RootState) => state.scheduledTask.tasks);
-  const longTermBoard = useSelector((state: RootState) => state.longTermTask.board);
-  const hasRunningScheduledTask = scheduledTasks.some(
+  const scheduledTasks = useSelector((state: RootState) => unifiedTasks ? null : state.scheduledTask.tasks);
+  const longTermBoard = useSelector((state: RootState) => unifiedTasks ? null : state.longTermTask.board);
+  const hasRunningScheduledTask = scheduledTasks?.some(
     (task) => task.enabled && task.state.runningAtMs !== null && task.state.lastStatus === 'running',
-  );
+  ) ?? false;
   const trackedTaskAttention = useMemo(
     () => selectTrackedTasksNeedingAttention({ longTermTask: { board: longTermBoard } }),
     [longTermBoard],
   );
+  const attentionCount = activity ? Math.max(0, activity.count - activity.processingCount) : 0;
 
   const internetItems: RailNavItem[] = useMemo(
     () =>
       getRailInternetNavModel({
         t: (key: string) => i18nService.t(key),
+        unifiedTasks,
         needsDecisionCount: trackedTaskAttention.total,
       }).filter((item: RailNavItem) => !item.hidden),
-    [trackedTaskAttention.total, language],
+    [trackedTaskAttention.total, language, unifiedTasks],
   );
   const homeItems: RailNavItem[] = useMemo(
     () =>
       getRailHomeNavModel({
         t: (key: string) => i18nService.t(key),
+        unifiedTasks,
         hasRunningScheduledTask,
       }).filter((item: RailNavItem) => !item.hidden),
-    [hasRunningScheduledTask, language],
+    [hasRunningScheduledTask, language, unifiedTasks],
   );
 
   const handleHomeItem = (id: string) => {
@@ -327,8 +335,18 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
     window.dispatchEvent(new CustomEvent('idbots:collapse-session-folders'));
   };
 
+  const handleRailClick = (event: React.MouseEvent<HTMLElement>) => {
+    const target = event.target;
+    if (!activity?.mode || !(target instanceof Element)) return;
+    // The center buttons handle both switching and closing the active center.
+    // Closing first in capture would immediately reopen it on the same click.
+    if (target.closest('[data-rail-item="tasks"],[data-rail-item="notification"],[data-rail-item="process"]')) return;
+    if (target.closest('button')) activity.setMode(null);
+  };
+
   return (
     <aside
+      onClickCapture={handleRailClick}
       data-slot="workspace-rail"
       data-rail-surface={mode}
       aria-label={i18nService.t('workspaceRailLabel')}
@@ -377,6 +395,9 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
               itemId={item.id}
               label={item.label}
               active={internetPane === item.id}
+              hasIndicator={item.hasIndicator}
+              indicatorKind={item.indicatorKind}
+              indicatorLabel={item.indicatorLabel}
               onClick={() => onSelectInternetPane(item.id as BotInternetPane)}
             >
               {renderRailIcon(item.icon)}
@@ -388,12 +409,8 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
           aria-label={i18nService.t('botHome')}
           className="mt-2 flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 pb-2"
         >
-          {/* 两面一致性令 (owner order 2026-11-09 11:16): the Home face's
-              rail carries exactly the three entries that used to be the
-              sidebar's stacked text rows — 新建任务 / 定时任务 / 多人任务.
-              The records archive selector stays out: on this surface the
-              records body is always on screen below, so a fourth icon would
-              add a door the face never had. */}
+          {/* The conversation list is already on screen. Only older bridges
+              need separate navigation to schedule and group editors. */}
           {homeItems.filter((item) => item.id !== 'records').map((item) => (
             <RailButton
               key={item.id}
@@ -418,6 +435,26 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
             Owner order 2026-11-21 17:46: the bottom-left slot under the
             Settings gear carries the version/update module — the ONE control
             surface (red dot, status, check action, auto-check switch). */}
+        {activity && unifiedTasks && <>
+          <RailButton itemId="notification" label={(language === 'zh' ? '通知中心' : 'Notification center') +
+            (attentionCount ? ' · ' + attentionCount + (language === 'zh' ? ' 需关注' : ' need attention') : '') +
+            (activity.reminderCount ? ' · ' + activity.reminderCount + (language === 'zh' ? ' 条新提醒' : ' new reminders') : '') +
+            (activity.processingCount ? ' · ' + activity.processingCount + (language === 'zh' ? ' 处理中' : ' processing') : '')}
+            active={activity.mode === 'notification'} onClick={() => activity.toggle('notification')}>
+            <StudioNotificationIcon className="h-6 w-6" />
+            {attentionCount > 0 ? <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-[#ffdc53] px-1 text-[10px] font-semibold leading-4 text-slate-950">
+              {attentionCount > 99 ? '99+' : attentionCount}
+            </span> : activity.reminderCount > 0 ? <span className="absolute right-0 top-0 h-2.5 w-2.5 rounded-full bg-amber-500" /> : activity.processingCount > 0 && <span className="absolute right-0 top-0 h-2 w-2 rounded-full bg-sky-500" />}
+          </RailButton>
+          <RailButton itemId="tasks" label={language === 'zh' ? '任务中心' : 'Task center'}
+            active={activity.mode === 'task'} onClick={() => activity.toggle('task')}>
+            <StudioTaskIcon className="h-6 w-6" />
+          </RailButton>
+          <RailButton itemId="process" label={language === 'zh' ? '进程中心' : 'Process center'}
+            active={activity.mode === 'process'} onClick={() => activity.toggle('process')}>
+            <StudioProcessIcon className="h-6 w-6" />
+          </RailButton>
+        </>}
         {showSettings ? (
           <RailButton
             itemId="settings"
@@ -425,7 +462,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
             active={false}
             onClick={onShowSettings}
           >
-            <Cog6ToothIcon className="h-6 w-6" />
+            <StudioSettingsIcon className="h-6 w-6" />
           </RailButton>
         ) : null}
         {updateModule}

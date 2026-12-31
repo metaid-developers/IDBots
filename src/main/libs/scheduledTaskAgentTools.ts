@@ -408,6 +408,9 @@ export interface NativeScheduledTaskRunView {
 }
 
 export interface NativeScheduledTaskCreateParams {
+  /** Host-only. Never accepted from tool JSON. */
+  reminderOwnerMessageId?: string | null;
+  reminderText?: string;
   callerSessionId: string;
   metabotId: number;
   taskTitle: string;
@@ -520,6 +523,7 @@ function validateExpiresAtDate(raw: string | null | undefined): string | null | 
 export function buildNativeScheduledTaskAgentTools(deps: {
   tool: SdkToolFactory;
   control: NativeScheduledTaskAgentControl;
+  reminderOwnerMessageId?: () => string | null | undefined;
   sessionId: string;
   viewer: NativeScheduledTaskViewer;
 }): unknown[] {
@@ -643,9 +647,10 @@ export function buildNativeScheduledTaskAgentTools(deps: {
   const createTool = tool(
     'scheduled_task_create',
     isTwin
-      ? 'Create a native scheduled task (one-time `at`, recurring `interval`, or `cron`) for Twin OR any local Worker Bot (`metabotId`). Runs in a clean standing `[定时] <name>` session by default (`sessionMode: "series"`) and reports important outcomes/failures automatically to the Studio inbox. Recurring tasks MUST provide `exitCondition`. Include `[FOLLOW_UP: none]` (routine silent completion) vs `[FOLLOW_UP: owner — <decision needed>]` guidance at the end of `prompt`.'
+      ? 'For a simple owner reminder, use reminderText with at. The desktop posts the reminder to Notification Center without starting a chat. Do not promise an OS popup or claim the owner saw it. Create a native scheduled task (one-time `at`, recurring `interval`, or `cron`) for Twin OR any local Worker Bot (`metabotId`). Runs in a clean standing `[定时] <name>` session by default (`sessionMode: "series"`) and reports important outcomes/failures automatically to the Studio inbox. Recurring tasks MUST provide `exitCondition`. Include `[FOLLOW_UP: none]` (routine silent completion) vs `[FOLLOW_UP: owner — <decision needed>]` guidance at the end of `prompt`.'
       : 'Create a native scheduled task (`at`, `interval`, or `cron`) for THIS MetaBot. Recurring tasks MUST provide `exitCondition`. End each run with `[FOLLOW_UP: none]` or `[FOLLOW_UP: owner — <what needs owner decision>]`.',
     {
+      reminderText: z.string().trim().min(1).max(200).optional().describe('Only for a one-time Studio reminder explicitly requested by the owner. Short final notification text, no instructions or follow-up tags. Omit for work that needs to run.'),
       name: z.string().min(1).describe(`Stable, human-readable task name (<= ${MAX_TASK_NAME_CHARS} chars; becomes session title "[定时] <name>")`),
       description: z.string().optional().describe('Short summary of why this scheduled task exists'),
       prompt: z.string().min(1).describe(`Self-contained runtime instructions (<= ${MAX_TASK_PROMPT_CHARS} chars). Include ending rule: \`[FOLLOW_UP: none]\` when routine/healthy, or \`[FOLLOW_UP: owner — <question>]\` when owner action is required.`),
@@ -668,6 +673,7 @@ export function buildNativeScheduledTaskAgentTools(deps: {
       maxFires: z.number().int().positive().optional().describe('Total fire budget for recurring tasks (default 50).'),
     },
     async (args: {
+      reminderText?: string;
       name?: string;
       description?: string;
       prompt?: string;
@@ -762,6 +768,9 @@ export function buildNativeScheduledTaskAgentTools(deps: {
         }
 
         const created = control.createTask({
+          ...(isStudio && isTwin && callerBotId === targetMetabotId && deps.reminderOwnerMessageId ? {
+            reminderText: args.reminderText, reminderOwnerMessageId: deps.reminderOwnerMessageId(),
+          } : {}),
           callerSessionId: sessionId,
           metabotId: targetMetabotId,
           taskTitle,
@@ -970,7 +979,7 @@ export function buildNativeScheduledTaskAgentTools(deps: {
 
   const runTool = tool(
     'scheduled_task_run',
-    'Trigger an immediate manual execution (`action: "run"`, non-blocking) or stop an in-flight execution (`action: "stop"`) of a scheduled task.',
+    'Trigger an immediate manual execution (`action: "run"`, non-blocking) or stop an in-flight execution (`action: "stop"`). An early manual run preserves the original future one-shot time. A direct reminder generates a preview in Notification Center. Other tasks actually execute now, including their normal side effects.',
     {
       taskId: z.string().min(1).describe('Scheduled task UUID'),
       action: z.enum(['run', 'stop']).optional().describe('"run" (default) triggers immediate background execution; "stop" aborts an in-flight run.'),

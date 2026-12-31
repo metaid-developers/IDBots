@@ -3,15 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Regression guard for the BotWorks browser-session listing (owner ruling
-// 2026-11-12, SUPERSEDING the two-surface split of 2026-11-08): Studio
-// (Bot Internet) browser co-work sessions (session_type 'browser') are listed
-// again in the BotWorks local history — with their Studio badge (copy renamed
-// 浏览器→Studio the same day) — and open in the BotWorks chat view with the
-// PROFESSIONAL presentation (full thinking transcript), not by routing back
-// to the Studio surface. The Studio face keeps its side of the 11-08 split:
-// its own local list stays browser-free and its search rows / panel history
-// remain the Studio entry points.
+// Studio and background activity live in the desktop centers. Direct
+// conversations and the Studio history keep their own routing.
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 
@@ -19,33 +12,25 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
-test('HomeSidebar lists browser sessions in the BotWorks local bucket again', () => {
+test('HomeSidebar scopes both the list and search to direct conversations', () => {
   const source = read('src/renderer/components/HomeSidebar.tsx');
-
-  // The local grouping no longer excludes browser sessions (owner ruling
-  // 2026-11-12): only group_task is excluded, plus the IM-backed a2a
-  // reclassification that stays pinned by qqSessionClassification (CLS-09b).
-  assert.doesNotMatch(
-    source,
-    /&&\s*session\.sessionType\s*!==\s*'browser'/,
-    'the BotWorks local list must include browser co-work sessions',
-  );
-  assert.match(
-    source,
-    /const isLocal = \(session: CoworkSessionSummary\) =>\s*session\.sessionType !== 'group_task'\s*&&\s*\(session\.sessionType !== 'a2a' \|\| isImSession\(session\)\)/,
-  );
-  assert.match(
-    source,
-    /const homeSessions = sessions;/,
-    'BotWorks history is backed by the full cowork session list (search spans it)',
-  );
+  assert.match(source, /sessions\.filter\(keepInBotWorks\)/);
+  assert.match(source, /sessions=\{homeSessions\}/);
+  assert.match(source, /sessions\.filter\(isBotWorksConversation\)/);
+  assert.match(source, /local:\s*homeSessions\.filter\(isLocal\)/);
+  assert.match(source, /scopedSessions=\{tabbedSessions\}/);
+  for (const set of ['localListSessions', 'tabbedSessions', 'faceSessions']) {
+    assert.ok(source.includes('const ' + set + ' = sessionGroups[taskRecordTab]'));
+  }
+  assert.match(source, /batchSelectedIds\.filter\(\(id\) =>\s*faceSessions\.some/);
+  // A tab with remembered selection may only restore a member of its visible group.
+  for (const [, candidates] of source.matchAll(/coworkService\.switchRecordTab\(tab, ([^)]+)\)/g)) {
+    assert.equal(candidates, 'sessionGroups[tab]');
+  }
 });
 
-test('HomeSidebar opens every session — browser included — in the BotWorks chat view', () => {
+test('HomeSidebar opens its direct conversations in the BotWorks chat view', () => {
   const source = read('src/renderer/components/HomeSidebar.tsx');
-
-  // The browser→Studio routing is retired on this face: a browser row opens
-  // the cowork view like any other session, where it renders professionally.
   assert.doesNotMatch(source, /onSelectBrowserSession/, 'the face no longer takes a browser route prop');
   const handlerStart = source.indexOf('const handleSelectSession = async');
   assert.ok(handlerStart > 0, 'handleSelectSession should exist');
@@ -132,22 +117,17 @@ test('App keeps the browser-session route for the Studio-face Sidebar only', () 
   assert.equal(wirings.length, 1, 'only the Studio-face Sidebar wires the browser route');
 });
 
-test('Bot Browser panel history still lists ONLY browser sessions', () => {
+test('Studio history reads visible messages of this Twin without selecting a different conversation', () => {
   const source = read('src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx');
-
-  assert.match(
-    source,
-    /sessions\.filter\(\(session\)\s*=>\s*session\.sessionType\s*===\s*'browser'\)/,
-    'the panel history is browser-only and must keep its own filter',
-  );
-  // The parent owns an independent history filter and hands the selected bot
-  // to the panel; selecting another bot does not change the conversation.
-  assert.match(source, /bot=\{historyMetabot\}/);
-  assert.match(source, /onSelectBot=\{\(nextBot\) => setHistoryBotId\(nextBot\.id\)\}/);
   const panel = read('src/renderer/features/botBrowser/CoworkHistoryPanel.tsx');
-  assert.match(
-    panel,
-    /botId != null \? sessions\.filter\(\(session\) => session\.metabotId === botId\) : \[\]/,
-    'the history panel scopes its rows strictly to the presented bot',
-  );
+  assert.match(source, /twin=\{twinReady \? chipMetabot : null\}/);
+  assert.doesNotMatch(source, /handleSelectHistory|handleRenameHistory|handleToggleHistoryPin|handleDeleteHistory/);
+  assert.doesNotMatch(panel, /CoworkSessionItem|loadSession|revealSessionTab|onSelectBot|archiveSession/);
+  assert.match(panel, /getStudioChatHistory/);
+  assert.match(source, /createQuotedSelection\(message\.content, message\.type\)/);
+  assert.match(source, /promptInputRef\.current\.addQuotedSelection\(quote\)/);
+  const sidebar = read('src/renderer/components/Sidebar.tsx');
+  assert.match(sidebar, /const handleSearch = .*?\{\s*if \(mode === 'browser'\) \{\s*setPanelHistoryOpen\(true\);\s*return;/);
+  assert.match(sidebar, /historyOpen=\{panelHistoryOpen\}/);
+  assert.match(read('src/renderer/App.tsx'), /if \(!isHomeSurfaceMode\) revealMiddleColumn\(\);\s*window\.dispatchEvent\(new CustomEvent\('cowork:shortcut:search'/);
 });

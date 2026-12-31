@@ -71,8 +71,11 @@
     });
   });
 
+  let hostVisible = true;
+  const stageHidden = () => document.hidden || !hostVisible;
+
   function effectiveReduced() {
-    return reducedMedia.matches || !state.enabled || document.hidden;
+    return reducedMedia.matches || !state.enabled || stageHidden();
   }
 
   const textChannels = [
@@ -218,7 +221,7 @@
       childMark.className = 'task-hud-child-mark';
       childMark.textContent = '↳';
       titleWrap.append(childMark);
-    } else if (highlightCurrent) {
+    } else if (highlightCurrent && task?.state === 'in_progress') {
       const pinBadge = document.createElement('span');
       pinBadge.className = 'task-hud-current-pill';
       pinBadge.textContent = tr('推进中', 'Active');
@@ -263,7 +266,7 @@
     track.className = 'task-hud-track';
     const fill = document.createElement('div');
     fill.className = 'task-hud-fill';
-    fill.style.width = `${Math.max(accepted > 0 ? 10 : 4, pct)}%`;
+    fill.style.width = `${Math.min(100, pct)}%`;
     track.append(fill);
     const frac = document.createElement('span');
     frac.className = 'task-hud-frac';
@@ -299,6 +302,13 @@
     hud.append(header);
 
     if (tasks.length > 0) {
+      // A sole pending review belongs in view. It is neither an active
+      // worker nor a parked task. A newer busy turn suppresses old requests.
+      if (queued > 0 && model?.hasSessionReview && tasks.length === 1
+          && tasks[0]?.state === 'waiting_owner' && !tasks[0].isCurrent) {
+        hud.append(buildTaskHudRow(tasks[0], false));
+        return;
+      }
       const currentIdx = tasks.findIndex((t) => t?.isCurrent === true);
       const currentTasks = tasks.filter((t) => t?.isCurrent === true).slice(0, 7);
       currentTasks.forEach((curTask) => {
@@ -318,8 +328,8 @@
         otherList.hidden = !hudOthersExpanded;
         const syncToggleLabel = () => {
           toggle.textContent = hudOthersExpanded
-            ? tr(`▾ 收起未激活/挂起任务 (${others.length})`, `▾ Hide inactive/parked tasks (${others.length})`)
-            : tr(`▸ 未激活/挂起任务 (${others.length})`, `▸ Inactive/parked tasks (${others.length})`);
+            ? tr(`▾ 收起其他任务 (${others.length})`, `▾ Hide other tasks (${others.length})`)
+            : tr(`▸ 其他任务 (${others.length})`, `▸ Other tasks (${others.length})`);
         };
         syncToggleLabel();
         toggle.addEventListener('click', () => {
@@ -385,23 +395,32 @@
 
   function retryFailedOrb() {
     clearOrbRecoveryTimer();
-    if (!orbFailed || orbStarting || !state.enabled || document.hidden) return;
+    if (!orbFailed || orbStarting || !state.enabled || stageHidden()) return;
     orbFailed = false;
     syncOrb();
   }
 
   function scheduleOrbRecovery() {
     clearOrbRecoveryTimer();
-    if (document.hidden) return;
+    if (stageHidden()) return;
     orbRecoveryTimer = setTimeout(retryFailedOrb, ORB_RECOVERY_RETRY_MS);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      clearOrbRecoveryTimer();
-      return;
-    }
-    if (orbFailed) retryFailedOrb();
+  function updateVisibility() {
+    if (stageHidden()) clearOrbRecoveryTimer();
+    else if (orbFailed) retryFailedOrb();
+    applyState();
+  }
+
+  // Studio keeps this document alive behind the browser. Stop continuous
+  // scene motion there, but keep accepting patches and interaction expiry.
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (event.source !== window.parent || data?.source !== 'idbots-studio'
+      || data.type !== 'stage-visibility' || typeof data.visible !== 'boolean'
+      || data.visible === hostVisible) return;
+    hostVisible = data.visible;
+    updateVisibility();
   });
 
   function failOrbLayer(layer, previous, error) {
@@ -451,7 +470,7 @@
   }
 
   function mountOrb(family) {
-    if (orbStarting || orbFailed || !state.enabled || document.hidden) return;
+    if (orbStarting || orbFailed || !state.enabled || stageHidden()) return;
     const previous = orb;
     const params = window.liquidOrbParamsForFamily(family);
     const style = params.style;
@@ -634,8 +653,7 @@
     return answers;
   }
 
-  // Primary return path: hand the click to the Bot Browser shell bridge the
-  // moment it happens (stage → shell → renderer → main). The in-page queue +
+  // Hand the click to the Studio host immediately. The in-page queue +
   // host poll stays as the fallback; the host dedupes by requestId/token, so
   // a click delivered through both paths resolves exactly once.
   function emitInteraction(entry) {
@@ -817,7 +835,7 @@
     'owner-needed': ['需要你决定', 'Needs you'],
     problem: ['出了点问题', 'Problem'],
     'report-ready': ['汇报就绪', 'Report ready'],
-    complete: ['已完成', 'Done'],
+    complete: ['本轮已结束', 'Turn finished'],
   };
 
   function formatElapsed(ms) {
@@ -978,7 +996,7 @@
         // applies while unclaimed; if already claimed by the SAME Bot and
         // sitting in a finished/resting family (`idle`, `complete`, `report-ready`,
         // `problem`), reset to the clean `idle` draft (clearing old `reportUri`
-        // and "汇报已投到大屏" from the previous conversation) while preserving
+        // and the report headline from the previous conversation) while preserving
         // any live in-flight working animation.
         if (claimedSessionId != null) {
           if (claimedBotKey && typeof patch.botKey === 'string' && patch.botKey === claimedBotKey) {
@@ -1065,7 +1083,7 @@
   window.__liveStageBackend = 'loading';
   const elapsedTimer = setInterval(updateElapsed, 1000);
   reducedMedia.addEventListener('change', applyState);
-  document.addEventListener('visibilitychange', applyState);
+  document.addEventListener('visibilitychange', updateVisibility);
   window.addEventListener('pagehide', () => {
     disposeAllOrbLayers();
     clearOrbRecoveryTimer();

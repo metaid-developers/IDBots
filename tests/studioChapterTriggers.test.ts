@@ -10,7 +10,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+import { requestLocalAcceptance } from '../src/main/shared/studioLocalAcceptance';
 import {
+  delegationChapterBoundary,
   resolveStudioChapterAutoClose,
   studioChapterBudgetThreshold,
   STUDIO_CHAPTER_BUDGET_TOKENS,
@@ -311,4 +313,39 @@ test('failed or cancelled budget compaction rolls back the auto-close stamp and 
       && chiefSource.includes('isSessionCompacting?.(targetSessionId)'),
     'chief-of-staff skips both decision candidates and follow-up briefings while a compaction is in flight',
   );
+});
+
+test('DC-51: two closed delegations do not split a chapter before the managed final review', () => {
+  for (const id of ['Nova','Echo']) {
+    const step = {id, longtermTaskId:'parent', longtermReportSessionId:'studio', sourceSessionId:'other'};
+    assert.equal(delegationChapterBoundary(step, 'supervisor'), null);
+  }
+  assert.equal(delegationChapterBoundary(undefined,'supervisor'),null);
+  assert.deepEqual(delegationChapterBoundary({id:'solo',sourceSessionId:'studio'},'caller'),
+    {sessionId:'studio',taskId:'solo'});
+  assert.deepEqual(delegationChapterBoundary({id:'solo'},'caller'), {sessionId:'caller',taskId:'solo'});
+  assert.match(runnerSource,/delegationChapterBoundary\(accepted.task, sessionId\)/);
+});
+
+test('DC-61: an explicit fresh topic works without a classifier, never by implication', async () => {
+  const { explicitlyStartsStudioTopic } = await import('../src/main/libs/studioChapterTriggers');
+  for (const text of ['换个话题。做一张清单','另起一章，做一张清单',requestLocalAcceptance('换个话题。做一张清单','zh'),'New topic: a new plan']) {
+    assert.ok(explicitlyStartsStudioTopic(text),text);
+  }
+  for (const text of ['换个话题吗？','请解释“换个话题”','换个话题。','> 换个话题。测试','换个话题继续这个任务','继续','New topic?']) {
+    assert.equal(explicitlyStartsStudioTopic(text),false,text);
+  }
+});
+
+test('DC-61: a continued Studio turn matches its persisted owner text before topic detection',async()=>{
+  const { matchesStudioOwnerPrompt, explicitlyStartsStudioTopic } = await import('../src/main/libs/studioChapterTriggers');
+  const { buildOwnerTurnInputPrompt } = await import('../src/main/libs/coworkPromptStrategy');
+  const text = requestLocalAcceptance('换个话题。请核对这次排片。','zh');
+  assert.ok(matchesStudioOwnerPrompt(text,text));
+  const prompt = buildOwnerTurnInputPrompt(text);
+  assert.ok(matchesStudioOwnerPrompt(prompt,text));
+  assert.ok(explicitlyStartsStudioTopic(text));
+  assert.equal(matchesStudioOwnerPrompt('prior tool result '+prompt,text),false);
+  assert.equal(matchesStudioOwnerPrompt(prompt,'换个话题。不同消息'),false);
+  assert.equal(matchesStudioOwnerPrompt('', ''),false);
 });
