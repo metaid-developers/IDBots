@@ -12,7 +12,11 @@ import coworkReducer, {
   setCurrentSession,
 } from '../src/renderer/store/slices/coworkSlice';
 import CoworkQuestionDialog from '../src/renderer/components/cowork/CoworkQuestionDialog';
-import CoworkPermissionOverlay, { buildAllowResult, PermissionOverlayContent } from '../src/renderer/components/cowork/CoworkPermissionOverlay';
+import CoworkPermissionOverlay, {
+  buildAllowResult, PermissionOverlayContent, permissionsForOverlay,
+} from '../src/renderer/components/cowork/CoworkPermissionOverlay';
+import { visibleStudioApprovalSession } from '../src/renderer/components/cowork/OrderbookApprovalCard';
+import { studioOrderbookApproval } from '../src/renderer/components/cowork/orderbookApproval';
 import { i18nService } from '../src/renderer/services/i18n';
 
 /**
@@ -106,6 +110,26 @@ test('use the owning surface without inferring it from a title or tool payload',
 
 test('overlay renders nothing when no permission is pending', () => {
   assert.equal(renderOverlay([], 'sess-current'), '');
+});
+
+test('a kept-alive Studio gives its trade reminder back to the corner while a catalog is open', () => {
+  const trade = permission({
+    requestId: 'trade-hidden', toolName: 'AskUserQuestion',
+    toolInput: { context: { requestedToolName: 'orderbook_take' } },
+  });
+  const pending = [trade];
+  const visible = { isBrowserPaneVisible: true, isSidebarCollapsed: false, isOverlayActive: false };
+  function seats(view: typeof visible) {
+    const sessionId = visibleStudioApprovalSession(trade.sessionId, view);
+    const inline = studioOrderbookApproval(pending, sessionId, false);
+    const corner = permissionsForOverlay(pending, null, new Map(), null, null, new Set(), inline?.requestId ?? null);
+    return { inline: inline?.requestId, corner: corner.map(item => item.requestId) };
+  }
+  const cornerOnly = { inline: undefined, corner: [trade.requestId] };
+  assert.deepEqual(seats(visible), { inline: trade.requestId, corner: [] });
+  assert.deepEqual(seats({ ...visible, isBrowserPaneVisible: false }), cornerOnly);
+  assert.deepEqual(seats({ ...visible, isSidebarCollapsed: true }), cornerOnly);
+  assert.deepEqual(seats({ ...visible, isOverlayActive: true }), cornerOnly);
 });
 
 test('overlay renders the prompt of a background session with its title and tool input', () => {
