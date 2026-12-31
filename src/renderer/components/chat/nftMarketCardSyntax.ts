@@ -16,6 +16,7 @@
 
 export const NFT_MARKET_COLLECTIONS_CARD_FENCE_TAG = 'nft-market-collections-card';
 export const NFT_MARKET_LISTINGS_CARD_FENCE_TAG = 'nft-market-listings-card';
+export const NFT_MARKET_COLLECTION_ITEMS_CARD_FENCE_TAG = 'nft-market-collection-items-card';
 export const NFT_MARKET_ITEM_CARD_FENCE_TAG = 'nft-market-item-card';
 export const NFT_MARKET_ACTIVITY_CARD_FENCE_TAG = 'nft-market-activity-card';
 export const NFT_MARKET_WALLET_CARD_FENCE_TAG = 'nft-market-wallet-card';
@@ -23,6 +24,7 @@ export const NFT_MARKET_RECEIPT_CARD_FENCE_TAG = 'nft-market-receipt-card';
 
 const COLLECTIONS_TAGS = new Set([NFT_MARKET_COLLECTIONS_CARD_FENCE_TAG, 'nftmarketcollectionscard']);
 const LISTINGS_TAGS = new Set([NFT_MARKET_LISTINGS_CARD_FENCE_TAG, 'nftmarketlistingscard']);
+const COLLECTION_ITEMS_TAGS = new Set([NFT_MARKET_COLLECTION_ITEMS_CARD_FENCE_TAG, 'nftmarketcollectionitemscard']);
 const ITEM_TAGS = new Set([NFT_MARKET_ITEM_CARD_FENCE_TAG, 'nftmarketitemcard']);
 const ACTIVITY_TAGS = new Set([NFT_MARKET_ACTIVITY_CARD_FENCE_TAG, 'nftmarketactivitycard']);
 const WALLET_TAGS = new Set([NFT_MARKET_WALLET_CARD_FENCE_TAG, 'nftmarketwalletcard']);
@@ -30,8 +32,10 @@ const RECEIPT_TAGS = new Set([NFT_MARKET_RECEIPT_CARD_FENCE_TAG, 'nftmarketrecei
 
 export const NFT_BLINDBOX_LIST_CARD_FENCE_TAG = 'nft-blindbox-list-card';
 export const NFT_BLINDBOX_DETAIL_CARD_FENCE_TAG = 'nft-blindbox-detail-card';
+export const NFT_BLINDBOX_ORDERS_CARD_FENCE_TAG = 'nft-blindbox-orders-card';
 const BLINDBOX_LIST_TAGS = new Set([NFT_BLINDBOX_LIST_CARD_FENCE_TAG, 'nftblindboxlistcard']);
 const BLINDBOX_DETAIL_TAGS = new Set([NFT_BLINDBOX_DETAIL_CARD_FENCE_TAG, 'nftblindboxdetailcard']);
+const BLINDBOX_ORDERS_TAGS = new Set([NFT_BLINDBOX_ORDERS_CARD_FENCE_TAG, 'nftblindboxorderscard']);
 
 export type NftMarketCardListingKind = 'space' | 'ft';
 
@@ -82,6 +86,32 @@ export interface NftMarketListingsCardData {
   listings: NftMarketListingCardRow[];
   total: number;
   nextCursor?: string;
+}
+
+export interface NftMarketCollectionItemCardRow {
+  tokenIndex: number;
+  name: string;
+  imageUrl?: string;
+  description?: string;
+  owner?: { address: string; name?: string };
+  listed: boolean;
+  listing: {
+    outpoint: string;
+    kind: NftMarketCardListingKind;
+    currencySymbol: string;
+    price: string;
+    buyerFee: string;
+    total: string;
+  } | null;
+}
+
+export interface NftMarketCollectionItemsCardData {
+  collection: { genesis: string; name: string; codeHash: string; avatarUrl?: string };
+  items: NftMarketCollectionItemCardRow[];
+  startIndex: number;
+  count: number;
+  totalSupply: number;
+  nextStartIndex?: number;
 }
 
 export interface NftMarketItemTradeCardRow {
@@ -246,6 +276,7 @@ export interface NftBlindboxDetailCardData {
     description?: string;
     bannerUrl?: string;
     creatorAddress: string;
+    payoutAddress?: string;
     maxPerWallet: number;
     startAt?: number;
     endAt?: number;
@@ -264,6 +295,28 @@ export interface NftBlindboxDetailCardData {
   }>;
 }
 
+export interface NftBlindboxOrdersCardRow {
+  orderId: string;
+  boxId: number;
+  boxTitle?: string;
+  drawCount: number;
+  currencySymbol: string;
+  total: string;
+  fee: string;
+  payTxid?: string;
+  deliveryTxid?: string;
+  status: string;
+  wonItems: NftMarketWonItem[];
+  createdAt?: number;
+}
+
+export interface NftBlindboxOrdersCardData {
+  address: string;
+  botName?: string;
+  total: number;
+  orders: NftBlindboxOrdersCardRow[];
+}
+
 function cleanStr(val: unknown, maxLen = 200): string {
   if (typeof val !== 'string') return '';
   return val.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLen);
@@ -271,7 +324,7 @@ function cleanStr(val: unknown, maxLen = 200): string {
 
 function cleanUrl(val: unknown, maxLen = 600): string | undefined {
   const text = cleanStr(val, maxLen);
-  return /^https?:\/\//i.test(text) ? text : undefined;
+  return /^(?:https?:\/\/|metafile:\/\/)/i.test(text) ? text : undefined;
 }
 
 function cleanNum(val: unknown, fallback = 0): number {
@@ -299,6 +352,10 @@ export function isNftMarketListingsCardFenceLanguage(lang: string | undefined | 
   return LISTINGS_TAGS.has(String(lang ?? '').trim().toLowerCase());
 }
 
+export function isNftMarketCollectionItemsCardFenceLanguage(lang: string | undefined | null): boolean {
+  return COLLECTION_ITEMS_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
 export function isNftMarketItemCardFenceLanguage(lang: string | undefined | null): boolean {
   return ITEM_TAGS.has(String(lang ?? '').trim().toLowerCase());
 }
@@ -323,16 +380,22 @@ export function isNftBlindboxDetailCardFenceLanguage(lang: string | undefined | 
   return BLINDBOX_DETAIL_TAGS.has(String(lang ?? '').trim().toLowerCase());
 }
 
+export function isNftBlindboxOrdersCardFenceLanguage(lang: string | undefined | null): boolean {
+  return BLINDBOX_ORDERS_TAGS.has(String(lang ?? '').trim().toLowerCase());
+}
+
 export function isAnyNftMarketSuiteFenceLanguage(lang: string | undefined | null): boolean {
   return (
     isNftMarketCollectionsCardFenceLanguage(lang)
     || isNftMarketListingsCardFenceLanguage(lang)
+    || isNftMarketCollectionItemsCardFenceLanguage(lang)
     || isNftMarketItemCardFenceLanguage(lang)
     || isNftMarketActivityCardFenceLanguage(lang)
     || isNftMarketWalletCardFenceLanguage(lang)
     || isNftMarketReceiptCardFenceLanguage(lang)
     || isNftBlindboxListCardFenceLanguage(lang)
     || isNftBlindboxDetailCardFenceLanguage(lang)
+    || isNftBlindboxOrdersCardFenceLanguage(lang)
   );
 }
 
@@ -747,6 +810,7 @@ export function parseNftBlindboxDetailCardFence(rawBody: string): NftBlindboxDet
         ...(cleanStr(rawBox.description, 600) ? { description: cleanStr(rawBox.description, 600) } : {}),
         ...(cleanUrl(rawBox.bannerUrl) ? { bannerUrl: cleanUrl(rawBox.bannerUrl) } : {}),
         creatorAddress,
+        ...(cleanStr(rawBox.payoutAddress, 80) ? { payoutAddress: cleanStr(rawBox.payoutAddress, 80) } : {}),
         maxPerWallet: cleanInt(rawBox.maxPerWallet),
         ...(typeof rawBox.startAt === 'number' && Number.isFinite(rawBox.startAt) ? { startAt: rawBox.startAt } : {}),
         ...(typeof rawBox.endAt === 'number' && Number.isFinite(rawBox.endAt) ? { endAt: rawBox.endAt } : {}),
@@ -778,4 +842,111 @@ export function formatNftBlindboxListCardFence(data: NftBlindboxListCardData): s
 
 export function formatNftBlindboxDetailCardFence(data: NftBlindboxDetailCardData): string {
   return `\`\`\`${NFT_BLINDBOX_DETAIL_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function parseNftMarketCollectionItemsCardFence(rawBody: string): NftMarketCollectionItemsCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.collection) || !Array.isArray(parsed.items)) return null;
+    const collection = parsed.collection;
+    const genesis = cleanStr(collection.genesis, 40).toLowerCase();
+    const name = cleanStr(collection.name, 120);
+    if (!genesis || !name) return null;
+    const items: NftMarketCollectionItemCardRow[] = parsed.items
+      .filter(isPlainObject)
+      .map((x) => {
+        const tokenIndex = cleanInt(x.tokenIndex);
+        let listing: NftMarketCollectionItemCardRow['listing'] = null;
+        if (isPlainObject(x.listing) && cleanStr(x.listing.outpoint, 80)) {
+          listing = {
+            outpoint: cleanStr(x.listing.outpoint, 80).toLowerCase(),
+            kind: cleanListingKind(x.listing.kind),
+            currencySymbol: cleanStr(x.listing.currencySymbol, 24) || 'SPACE',
+            price: cleanStr(x.listing.price, 48) || '0',
+            buyerFee: cleanStr(x.listing.buyerFee, 48) || '0',
+            total: cleanStr(x.listing.total, 48) || '0',
+          };
+        }
+        const owner = isPlainObject(x.owner) && cleanStr(x.owner.address, 80)
+          ? { address: cleanStr(x.owner.address, 80), ...(cleanStr(x.owner.name, 80) ? { name: cleanStr(x.owner.name, 80) } : {}) }
+          : undefined;
+        return {
+          tokenIndex,
+          name: cleanStr(x.name, 120) || `#${tokenIndex}`,
+          ...(cleanUrl(x.imageUrl) ? { imageUrl: cleanUrl(x.imageUrl) } : {}),
+          ...(cleanStr(x.description, 240) ? { description: cleanStr(x.description, 240) } : {}),
+          ...(owner ? { owner } : {}),
+          listed: x.listed === true || listing != null,
+          listing,
+        };
+      });
+    return {
+      collection: {
+        genesis,
+        name,
+        codeHash: cleanStr(collection.codeHash, 64).toLowerCase(),
+        ...(cleanUrl(collection.avatarUrl) ? { avatarUrl: cleanUrl(collection.avatarUrl) } : {}),
+      },
+      items,
+      startIndex: cleanInt(parsed.startIndex),
+      count: Math.max(1, cleanInt(parsed.count, items.length || 12)),
+      totalSupply: cleanInt(parsed.totalSupply),
+      ...(typeof parsed.nextStartIndex === 'number' && Number.isFinite(parsed.nextStartIndex)
+        ? { nextStartIndex: Math.max(0, Math.floor(parsed.nextStartIndex)) }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatNftMarketCollectionItemsCardFence(data: NftMarketCollectionItemsCardData): string {
+  return `\`\`\`${NFT_MARKET_COLLECTION_ITEMS_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function parseNftBlindboxOrdersCardFence(rawBody: string): NftBlindboxOrdersCardData | null {
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.orders)) return null;
+    const address = cleanStr(parsed.address, 80);
+    if (!address) return null;
+    const orders: NftBlindboxOrdersCardRow[] = parsed.orders
+      .filter(isPlainObject)
+      .map((x) => {
+        const wonItems: NftMarketWonItem[] = Array.isArray(x.wonItems)
+          ? x.wonItems.filter(isPlainObject).map((w) => ({
+              ...(typeof w.tokenIndex === 'number' && Number.isFinite(w.tokenIndex) ? { tokenIndex: Math.max(0, Math.floor(w.tokenIndex)) } : {}),
+              ...(cleanStr(w.name, 120) ? { name: cleanStr(w.name, 120) } : {}),
+              ...(cleanUrl(w.imageUrl) ? { imageUrl: cleanUrl(w.imageUrl) } : {}),
+            }))
+          : [];
+        return {
+          orderId: cleanStr(x.orderId, 80),
+          boxId: cleanInt(x.boxId),
+          ...(cleanStr(x.boxTitle, 120) ? { boxTitle: cleanStr(x.boxTitle, 120) } : {}),
+          drawCount: cleanInt(x.drawCount),
+          currencySymbol: cleanStr(x.currencySymbol, 24) || 'SPACE',
+          total: cleanStr(x.total, 48) || '0',
+          fee: cleanStr(x.fee, 48) || '0',
+          ...(cleanStr(x.payTxid, 64) ? { payTxid: cleanStr(x.payTxid, 64).toLowerCase() } : {}),
+          ...(cleanStr(x.deliveryTxid, 64) ? { deliveryTxid: cleanStr(x.deliveryTxid, 64).toLowerCase() } : {}),
+          status: cleanStr(x.status, 40),
+          wonItems,
+          ...(typeof x.createdAt === 'number' && Number.isFinite(x.createdAt) ? { createdAt: x.createdAt } : {}),
+        };
+      })
+      .filter((row) => Boolean(row.orderId));
+    return {
+      address,
+      ...(cleanStr(parsed.botName, 64) ? { botName: cleanStr(parsed.botName, 64) } : {}),
+      total: Math.max(orders.length, cleanInt(parsed.total, orders.length)),
+      orders,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatNftBlindboxOrdersCardFence(data: NftBlindboxOrdersCardData): string {
+  return `\`\`\`${NFT_BLINDBOX_ORDERS_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
 }

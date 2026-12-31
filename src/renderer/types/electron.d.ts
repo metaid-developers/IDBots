@@ -26,6 +26,10 @@ import type {
   OrderbookReceiptCardData,
 } from '../components/chat/orderbookCardSyntax';
 import type { MarketTriggerView } from '../components/chat/marketTriggerCardSyntax';
+import type {
+  NftMarketCollectionItemsCardData,
+  NftMarketListingsCardData,
+} from '../components/chat/nftMarketCardSyntax';
 import type { OpenTeamCollabSummary, OpenTeamGuestInvite } from './openTeamCollab';
 import type {
   BrowserCommandResult as CoreBrowserCommandResult,
@@ -2983,6 +2987,24 @@ interface IElectronAPI {
     pause: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
     resume: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
     onUpdated: (callback: (payload: MarketTriggerView) => void) => () => void;
+  };
+  nftMarket?: {
+    getListings: (input: {
+      collection: string;
+      currency?: string;
+      sort?: 'newest' | 'price_asc' | 'price_desc' | 'token_asc' | 'token_desc';
+      q?: string;
+      cursor?: string | number;
+      size?: number;
+    }) => Promise<{ ok: boolean; data?: NftMarketListingsCardData; error?: string }>;
+    getCollectionItems: (input: {
+      collection: string;
+      startIndex?: number;
+      count?: number;
+      tokenIndices?: Array<number | string>;
+    }) => Promise<{ ok: boolean; data?: NftMarketCollectionItemsCardData; error?: string }>;
+    cancelListing: (input: { metabotId?: number; outpoint: string }) => Promise<{ ok: boolean; receipt?: unknown; error?: string }>;
+    refundDeposit: (input: { metabotId?: number; contractTxid?: string; tokenTxid?: string }) => Promise<{ ok: boolean; receipt?: unknown; error?: string }>;
   };
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) => Promise<{

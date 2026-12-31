@@ -3025,6 +3025,38 @@
       ]
     },
     {
+      "path": "nftMarket.cancelListing",
+      "kind": "invoke",
+      "channel": "nftMarket:cancelListing",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "nftMarket.getCollectionItems",
+      "kind": "invoke",
+      "channel": "nftMarket:getCollectionItems",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "nftMarket.getListings",
+      "kind": "invoke",
+      "channel": "nftMarket:getListings",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "nftMarket.refundDeposit",
+      "kind": "invoke",
+      "channel": "nftMarket:refundDeposit",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "nftSwap.onOrderCompleted",
       "kind": "on",
       "channel": "nftSwap:orderCompleted"

@@ -16,18 +16,28 @@ export interface NftPortfolioCardProps {
   className?: string;
 }
 
+const MVC_NFT_V3_CODE_HASH = '6d21e1b3cfe22730b567489c003e96e22a23388b';
+
 export const NftPortfolioCard: React.FC<NftPortfolioCardProps> = ({ data, className = '' }) => {
   const mrc721Collections = data.mrc721Collections ?? [];
-  const legacyCollections = data.legacyCollections ?? data.legacySeries ?? [];
+  const allMetaContractCollections = data.legacyCollections ?? data.legacySeries ?? [];
+  const nftV3Collections = allMetaContractCollections.filter(
+    (col) => String(col.codehash || '').trim().toLowerCase() === MVC_NFT_V3_CODE_HASH,
+  );
+  const legacyCollections = allMetaContractCollections.filter(
+    (col) => String(col.codehash || '').trim().toLowerCase() !== MVC_NFT_V3_CODE_HASH,
+  );
   const previewItems = data.previewItems ?? data.mrc721Previews ?? [];
 
   const mrc721Count =
     data.mrc721Count ??
     mrc721Collections.reduce((acc, item) => acc + item.count, 0);
-  const legacyCount =
+  const nftV3Count = nftV3Collections.reduce((acc, item) => acc + item.count, 0);
+  const rawMetaContractCount =
     data.legacyCount ??
-    legacyCollections.reduce((acc, item) => acc + item.count, 0);
-  const totalCount = data.totalCount ?? mrc721Count + legacyCount;
+    allMetaContractCollections.reduce((acc, item) => acc + item.count, 0);
+  const legacyCount = nftV3Count > 0 ? Math.max(0, rawMetaContractCount - nftV3Count) : rawMetaContractCount;
+  const totalCount = data.totalCount ?? mrc721Count + rawMetaContractCount;
 
   const ownerDisplay =
     data.ownerName ||
@@ -131,6 +141,40 @@ export const NftPortfolioCard: React.FC<NftPortfolioCardProps> = ({ data, classN
         )}
       </div>
 
+      {/* Active MVC NFT v3 Compartment (metaid.market/nft) */}
+      {nftV3Count > 0 && (
+        <div
+          data-nft-portfolio-v3="true"
+          className="mt-2 rounded-[11px] border border-[#8b5cf6]/30 bg-[#8b5cf6]/[0.07] px-[10px] py-[8px] dark:border-[#a78bfa]/30 dark:bg-[#a78bfa]/[0.08]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center rounded-[5px] border border-[#8b5cf6]/30 bg-[#8b5cf6]/[0.14] px-1.5 py-px text-[9.5px] font-bold text-[#6d28d9] dark:text-[#c4b5fd]">
+                MVC · NFT v3
+              </span>
+              <span className="text-[11.5px] font-bold text-[#4c1d95] dark:text-[#ddd6fe]">
+                {ct('metaid.market NFTs', 'metaid.market 市场藏品')}
+              </span>
+            </div>
+            <span className="font-mono text-[12.5px] font-extrabold tabular-nums text-[#4c1d95] dark:text-[#ddd6fe]">
+              {nftV3Count}
+            </span>
+          </div>
+
+          <div className="mt-1.5 flex flex-col gap-1 border-t border-[#8b5cf6]/15 pt-1.5 text-[11px]">
+            {nftV3Collections.slice(0, 5).map((col, idx) => (
+              <div
+                key={col.genesis || `${col.name}-${idx}`}
+                className="flex items-center justify-between gap-2 text-[#4c1d95] dark:text-[#e9d5ff]"
+              >
+                <span className="truncate font-medium">{col.name}</span>
+                <span className="font-mono font-bold tabular-nums">×{col.count}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Lower Compartment: Legacy MetaContract NFTs (when present) */}
       {legacyCount > 0 && (
         <div
@@ -201,6 +245,35 @@ export const NftPortfolioCard: React.FC<NftPortfolioCardProps> = ({ data, classN
               className={TK_BTN_SECONDARY}
             >
               {ct('Active Asks', '在售挂单')}
+            </button>
+          </>
+        ) : nftV3Count > 0 && legacyCount === 0 ? (
+          <>
+            <button
+              type="button"
+              data-nft-portfolio-action="list-v3"
+              onClick={() =>
+                dispatchSuiteComposerDraft(
+                  ct(
+                    'Show my NFTs and listings on the metaid.market NFT market so I can pick one to list for sale.',
+                    '查看我在 metaid.market NFT 市场持有的 NFT 和挂单，方便挑选挂单出售。',
+                  ),
+                )
+              }
+              className={TK_BTN_PRIMARY}
+            >
+              {ct(`✦ List on NFT Market (${nftV3Count})`, `✦ 挂到 NFT 市场出售 (${nftV3Count})`)}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                dispatchSuiteComposerDraft(
+                  ct('Show all NFT collections on metaid.market.', '查看 metaid.market NFT 市场全部合集。'),
+                )
+              }
+              className={TK_BTN_SECONDARY}
+            >
+              {ct('Browse Market', '逛 NFT 市场')}
             </button>
           </>
         ) : legacyCount > 0 ? (

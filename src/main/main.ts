@@ -311,6 +311,10 @@ import { buildDepthCardData as buildOrderbookDepthCardData, buildMyOrdersCardDat
 import { formatOrderbookReceiptCardFence } from '../renderer/components/chat/orderbookCardSyntax';
 import { formatMarketTriggerCardFence } from '../renderer/components/chat/marketTriggerCardSyntax';
 import { MvcNftMarketService } from './services/mvcNftMarketService';
+import {
+  buildNftMarketCollectionItemsCardData,
+  buildNftMarketListingsCardData,
+} from './libs/mvcNftMarketAgentTools';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
   buildPassiveSellFillCardMessage,
@@ -11628,18 +11632,20 @@ const getCoworkRunner = () => {
       mvcNftMarketTools: {
         getHome: () => getMvcNftMarketService().getHome(),
         getListings: (input) => getMvcNftMarketService().getListings(input),
+        getCollectionItems: (input) => getMvcNftMarketService().getCollectionItems(input),
         getItem: (collection, tokenIndex) => getMvcNftMarketService().getItem(collection, tokenIndex),
         getActivity: (input) => getMvcNftMarketService().getActivity(input),
         getMyWallet: (input) => getMvcNftMarketService().getMyWallet(input),
         quoteListing: (input) => getMvcNftMarketService().quoteListing(input),
-        listNft: (input) => getMvcNftMarketService().listNft(input),
-        buyNft: (input) => getMvcNftMarketService().buyNft(input),
-        cancelListing: (input) => getMvcNftMarketService().cancelListing(input),
-        refundDeposit: (input) => getMvcNftMarketService().refundDeposit(input),
+        listNft: (input) => withChainWriteBudget('nft_market_list', () => getMvcNftMarketService().listNft(input)),
+        buyNft: (input) => withChainWriteBudget('nft_market_buy', () => getMvcNftMarketService().buyNft(input)),
+        cancelListing: (input) => withChainWriteBudget('nft_market_cancel', () => getMvcNftMarketService().cancelListing(input)),
+        repriceListing: (input) => withChainWriteBudget('nft_market_reprice', () => getMvcNftMarketService().repriceListing(input)),
+        refundDeposit: (input) => withChainWriteBudget('nft_market_refund', () => getMvcNftMarketService().refundDeposit(input)),
         getBlindboxes: (input) => getMvcNftMarketService().getBlindboxes(input),
         getBlindbox: (boxId) => getMvcNftMarketService().getBlindbox(boxId),
         getMyBlindboxOrders: (input) => getMvcNftMarketService().getMyBlindboxOrders(input),
-        drawBlindbox: (input) => getMvcNftMarketService().drawBlindbox(input),
+        drawBlindbox: (input) => withChainWriteBudget('nft_blindbox_draw', () => getMvcNftMarketService().drawBlindbox(input)),
       },
       mrc20MarketTools: {
         listMarketTokens: (input) => {
@@ -17552,6 +17558,100 @@ if (!gotTheLock) {
     const id = String(input?.triggerId || '').trim();
     if (!id) return { ok: false, error: 'triggerId is required' };
     return getMarketTriggerService().resumeTrigger(id);
+  });
+
+  // Direct P1 in-card NFT Market IPCs (CR-MARKET-001)
+  registerIpcHandler('nftMarket:getListings', async (_event, input: {
+    collection?: string;
+    currency?: string;
+    sort?: 'newest' | 'price_asc' | 'price_desc' | 'token_asc' | 'token_desc';
+    q?: string;
+    cursor?: string | number;
+    size?: number;
+  }) => {
+    try {
+      const collection = String(input?.collection || '').trim();
+      if (!collection) return { ok: false, error: 'collection is required' };
+      const filter = {
+        ...(input?.currency ? { currency: String(input.currency) } : {}),
+        ...(input?.sort ? { sort: String(input.sort) } : {}),
+        ...(input?.q ? { q: String(input.q) } : {}),
+      };
+      const page = await getMvcNftMarketService().getListings({
+        collection,
+        currency: filter.currency,
+        sort: input?.sort,
+        q: filter.q,
+        cursor: input?.cursor,
+        size: input?.size ?? 20,
+      });
+      return { ok: true, data: buildNftMarketListingsCardData(page, filter) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('nftMarket:getCollectionItems', async (_event, input: {
+    collection?: string;
+    startIndex?: number;
+    count?: number;
+    tokenIndices?: Array<number | string>;
+  }) => {
+    try {
+      const collection = String(input?.collection || '').trim();
+      if (!collection) return { ok: false, error: 'collection is required' };
+      const page = await getMvcNftMarketService().getCollectionItems({
+        collection,
+        startIndex: input?.startIndex,
+        count: input?.count ?? 12,
+        tokenIndices: input?.tokenIndices,
+      });
+      return { ok: true, data: buildNftMarketCollectionItemsCardData(page) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('nftMarket:cancelListing', async (_event, input: { metabotId?: number; outpoint?: string }) => {
+    try {
+      if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
+      const outpoint = String(input?.outpoint || '').trim();
+      if (!outpoint) return { ok: false, error: 'outpoint is required' };
+      const receipt = await withChainWriteBudget('nft_market_cancel', () =>
+        getMvcNftMarketService().cancelListing({ metabotId, outpoint }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('nftMarket:refundDeposit', async (_event, input: {
+    metabotId?: number;
+    contractTxid?: string;
+    tokenTxid?: string;
+  }) => {
+    try {
+      if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
+      const wallet = await getMvcNftMarketService().getMyWallet({ metabotId });
+      const contract = String(input?.contractTxid || '').trim().toLowerCase();
+      const token = String(input?.tokenTxid || '').trim().toLowerCase();
+      const candidates = wallet.deposits.filter((d) =>
+        d.refundable
+        && (!contract || d.contractTxid.toLowerCase() === contract)
+        && (!token || d.tokenTxid.toLowerCase() === token),
+      );
+      if (candidates.length === 0) {
+        return { ok: false, error: 'No matching refundable FT deposit found on this wallet.' };
+      }
+      const receipt = await withChainWriteBudget('nft_market_refund', () =>
+        getMvcNftMarketService().refundDeposit({ metabotId, deposit: candidates[0] }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
 
   // Host setting: 「阻止设备休眠」 (General settings). Stored in the app kv

@@ -112,7 +112,7 @@ const NftMarketReceiptCard: React.FC<NftMarketReceiptCardProps> = ({ data }) => 
           <div className="mt-[4px] grid grid-cols-4 gap-[6px]">
             {data.wonItems.slice(0, 8).map((item, index) => (
               <div key={`${item.tokenIndex ?? ''}-${index}`} className="min-w-0 rounded-[10px] bg-[#f2f4f7] p-[4px] dark:bg-white/[0.045]">
-                <NftMarketThumb imageUrl={item.imageUrl} name={item.name || `#${item.tokenIndex ?? ''}`} className="h-full w-full aspect-square rounded-[8px]" />
+                <NftMarketThumb imageUrl={item.imageUrl} name={item.name || `#${item.tokenIndex ?? ''}`} zoomable className="aspect-square w-full rounded-[8px]" />
                 <div className="mt-[3px] truncate text-center text-[10px] font-semibold text-[#1f2329] dark:text-[#f4f5f8]">
                   {item.name || `#${item.tokenIndex ?? '?'}`}
                 </div>

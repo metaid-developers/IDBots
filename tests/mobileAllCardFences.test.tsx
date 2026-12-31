@@ -39,7 +39,9 @@ import {
 import {
   formatNftBlindboxDetailCardFence,
   formatNftBlindboxListCardFence,
+  formatNftBlindboxOrdersCardFence,
   formatNftMarketActivityCardFence,
+  formatNftMarketCollectionItemsCardFence,
   formatNftMarketCollectionsCardFence,
   formatNftMarketItemCardFence,
   formatNftMarketListingsCardFence,
@@ -357,6 +359,24 @@ const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
     marker: /data-nft-market-card="listings"/,
   },
   {
+    kind: 'nft-market-collection-items-card',
+    fence: formatNftMarketCollectionItemsCardFence({
+      collection: { genesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75', name: 'MetaBot Avatar', codeHash: '6d21e1b3cfe22730b567489c003e96e22a23388b' },
+      startIndex: 0,
+      count: 12,
+      totalSupply: 9560,
+      nextStartIndex: 12,
+      items: [{
+        tokenIndex: 1,
+        name: 'MetaBot Avatar #1',
+        owner: { address: ADDR },
+        listed: false,
+        listing: null,
+      }],
+    }),
+    marker: /data-nft-market-card="collection-items"/,
+  },
+  {
     kind: 'nft-market-item-card',
     fence: formatNftMarketItemCardFence({
       collection: { genesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75', name: 'MetaBot Avatar', codeHash: '6d21e1b3cfe22730b567489c003e96e22a23388b' },
@@ -425,6 +445,26 @@ const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
       activity: [],
     }),
     marker: /data-nft-market-card="blindbox-detail"/,
+  },
+  {
+    kind: 'nft-blindbox-orders-card',
+    fence: formatNftBlindboxOrdersCardFence({
+      address: ADDR,
+      botName: 'Twin',
+      total: 1,
+      orders: [{
+        orderId: 'bb_syn_1',
+        boxId: 1,
+        boxTitle: 'Demo Box',
+        drawCount: 1,
+        currencySymbol: 'MC',
+        total: '10',
+        fee: '0.25',
+        status: 'delivered',
+        wonItems: [{ tokenIndex: 1, name: 'Demo #1' }],
+      }],
+    }),
+    marker: /data-nft-market-card="blindbox-orders"/,
   },
   {
     kind: 'ft-bridge-card',

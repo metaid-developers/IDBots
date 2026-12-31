@@ -1675,6 +1675,26 @@ contextBridge.exposeInMainWorld('electron', {
       return () => ipcRenderer.removeListener('marketTrigger:updated', handler);
     },
   },
+  nftMarket: {
+    getListings: (input: {
+      collection: string;
+      currency?: string;
+      sort?: 'newest' | 'price_asc' | 'price_desc' | 'token_asc' | 'token_desc';
+      q?: string;
+      cursor?: string | number;
+      size?: number;
+    }) => ipcRenderer.invoke('nftMarket:getListings', input),
+    getCollectionItems: (input: {
+      collection: string;
+      startIndex?: number;
+      count?: number;
+      tokenIndices?: Array<number | string>;
+    }) => ipcRenderer.invoke('nftMarket:getCollectionItems', input),
+    cancelListing: (input: { metabotId?: number; outpoint: string }) =>
+      ipcRenderer.invoke('nftMarket:cancelListing', input),
+    refundDeposit: (input: { metabotId?: number; contractTxid?: string; tokenTxid?: string }) =>
+      ipcRenderer.invoke('nftMarket:refundDeposit', input),
+  },
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) =>
       ipcRenderer.invoke('goodsTrade:getBuyerBalance', input ?? {}),

@@ -7,6 +7,8 @@ import React from 'react';
 import NftMarketActivityCard from './NftMarketActivityCard';
 import NftBlindboxDetailCard from './NftBlindboxDetailCard';
 import NftBlindboxListCard from './NftBlindboxListCard';
+import NftBlindboxOrdersCard from './NftBlindboxOrdersCard';
+import NftMarketCollectionItemsCard from './NftMarketCollectionItemsCard';
 import NftMarketCollectionsCard from './NftMarketCollectionsCard';
 import NftMarketItemCard from './NftMarketItemCard';
 import NftMarketListingsCard from './NftMarketListingsCard';
@@ -16,6 +18,8 @@ import {
   isNftMarketActivityCardFenceLanguage,
   isNftBlindboxDetailCardFenceLanguage,
   isNftBlindboxListCardFenceLanguage,
+  isNftBlindboxOrdersCardFenceLanguage,
+  isNftMarketCollectionItemsCardFenceLanguage,
   isNftMarketCollectionsCardFenceLanguage,
   isNftMarketItemCardFenceLanguage,
   isNftMarketListingsCardFenceLanguage,
@@ -24,6 +28,8 @@ import {
   parseNftMarketActivityCardFence,
   parseNftBlindboxDetailCardFence,
   parseNftBlindboxListCardFence,
+  parseNftBlindboxOrdersCardFence,
+  parseNftMarketCollectionItemsCardFence,
   parseNftMarketCollectionsCardFence,
   parseNftMarketItemCardFence,
   parseNftMarketListingsCardFence,
@@ -40,6 +46,10 @@ export function renderNftMarketCard(fenceLanguage: string, rawBody: string): Rea
   if (isNftMarketListingsCardFenceLanguage(fenceLanguage)) {
     const data = parseNftMarketListingsCardFence(rawBody);
     return data ? <NftMarketListingsCard data={data} /> : null;
+  }
+  if (isNftMarketCollectionItemsCardFenceLanguage(fenceLanguage)) {
+    const data = parseNftMarketCollectionItemsCardFence(rawBody);
+    return data ? <NftMarketCollectionItemsCard data={data} /> : null;
   }
   if (isNftMarketItemCardFenceLanguage(fenceLanguage)) {
     const data = parseNftMarketItemCardFence(rawBody);
@@ -64,6 +74,10 @@ export function renderNftMarketCard(fenceLanguage: string, rawBody: string): Rea
   if (isNftBlindboxDetailCardFenceLanguage(fenceLanguage)) {
     const data = parseNftBlindboxDetailCardFence(rawBody);
     return data ? <NftBlindboxDetailCard data={data} /> : null;
+  }
+  if (isNftBlindboxOrdersCardFenceLanguage(fenceLanguage)) {
+    const data = parseNftBlindboxOrdersCardFence(rawBody);
+    return data ? <NftBlindboxOrdersCard data={data} /> : null;
   }
   return null;
 }

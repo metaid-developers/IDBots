@@ -59,8 +59,8 @@ import {
 } from './mvcNftMarketClient';
 
 const MAX_SIGNING_ROUNDS = 8;
-/** Rows per section returned for a wallet, and item pages read at once to decorate them. */
-const MAX_WALLET_ROWS = 30;
+/** Item pages decorated concurrently per wallet read; raw rows beyond this stay untruncated. */
+const MAX_WALLET_DECORATE_ROWS = 40;
 const ITEM_LOOKUPS_AT_ONCE = 6;
 const FEE_ADDRESS_CACHE_MS = 10 * 60_000;
 const OUTPOINT_RE = /^([0-9a-f]{64}):(\d+)$/;
@@ -115,6 +115,32 @@ export interface NftMarketListingRow {
   confirmed: boolean;
   locked: boolean;
   listedAt?: number;
+}
+
+export interface NftMarketCollectionItemRow {
+  tokenIndex: number;
+  name: string;
+  imageUrl?: string;
+  description?: string;
+  owner?: { address: string; name?: string };
+  listed: boolean;
+  listing: {
+    outpoint: string;
+    kind: NftMarketListingKind;
+    currencySymbol: string;
+    price: string;
+    buyerFee: string;
+    total: string;
+  } | null;
+}
+
+export interface NftMarketCollectionItemsPage {
+  collection: NftMarketCollection;
+  items: NftMarketCollectionItemRow[];
+  startIndex: number;
+  count: number;
+  totalSupply: number;
+  nextStartIndex?: number;
 }
 
 export interface NftMarketActivityRow {
@@ -198,6 +224,7 @@ export interface NftBlindboxView {
   collectionName: string;
   assetStandard: string;
   creatorAddress: string;
+  payoutAddress?: string;
   creatorName?: string;
   currency: NftMarketCurrency;
   /** Raw units of `currency`. */
@@ -370,6 +397,7 @@ function toBlindboxView(box: NftBlindboxBox): NftBlindboxView {
     collectionName: String(box.collectionName || ''),
     assetStandard: String(box.assetStandard || ''),
     creatorAddress: String(box.creatorAddress || ''),
+    ...(optionalText(box.payoutAddress, 80) ? { payoutAddress: optionalText(box.payoutAddress, 80) } : {}),
     ...(optionalText(box.creatorName, 80) ? { creatorName: optionalText(box.creatorName, 80) } : {}),
     currency,
     unitPriceRaw: unitPrice.toString(),
@@ -685,9 +713,18 @@ export class MvcNftMarketService {
     size?: number;
   }): Promise<{ collection: NftMarketCollection; listings: NftMarketListingRow[]; total: number; nextCursor?: string }> {
     const collection = await this.resolveCollection(input.collection);
+    let resolvedCurrency = input.currency?.trim() || undefined;
+    if (resolvedCurrency && resolvedCurrency.toUpperCase() !== 'SPACE' && !resolvedCurrency.includes(':')) {
+      try {
+        const { currencies } = await this.client.getCurrencies();
+        resolvedCurrency = pickCurrency(currencies, collection, resolvedCurrency).key;
+      } catch {
+        // Keep the caller's filter string if currency resolution fails.
+      }
+    }
     const page = await this.client.getListings({
       genesis: collection.genesis,
-      currency: input.currency,
+      currency: resolvedCurrency,
       sort: input.sort,
       q: input.q,
       cursor: input.cursor,
@@ -698,6 +735,88 @@ export class MvcNftMarketService {
       listings: page.items.map(listingToRow),
       total: page.total,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    };
+  }
+
+  /**
+   * Browse all NFTs / avatars in a collection (listed AND unlisted) by index
+   * range or explicit token indices. Fetches item pages concurrently while
+   * tolerating sparse/unminted indices.
+   */
+  async getCollectionItems(input: {
+    collection: string;
+    startIndex?: number;
+    count?: number;
+    tokenIndices?: Array<number | string>;
+  }): Promise<NftMarketCollectionItemsPage> {
+    const collection = await this.resolveCollection(input.collection);
+    const totalSupply = Math.max(0, Math.floor(Number(collection.supplyOverride ?? collection.stats?.supply ?? 0)));
+    const count = Math.max(1, Math.min(24, Math.floor(Number(input.count ?? 12)) || 12));
+    const startIndex = Math.max(0, Math.floor(Number(input.startIndex ?? 0)) || 0);
+
+    let indices: number[];
+    if (Array.isArray(input.tokenIndices) && input.tokenIndices.length > 0) {
+      const seen = new Set<number>();
+      indices = [];
+      for (const raw of input.tokenIndices) {
+        const n = Number(String(raw).replace(/^#/, '').trim());
+        if (Number.isInteger(n) && n >= 0 && !seen.has(n)) {
+          seen.add(n);
+          indices.push(n);
+          if (indices.length >= 24) break;
+        }
+      }
+    } else {
+      const endExclusive = totalSupply > 0 ? Math.min(totalSupply, startIndex + count) : startIndex + count;
+      indices = [];
+      for (let i = startIndex; i < endExclusive; i += 1) {
+        indices.push(i);
+      }
+    }
+
+    const fetched = await mapConcurrent(indices, ITEM_LOOKUPS_AT_ONCE, async (tokenIndex): Promise<NftMarketCollectionItemRow | null> => {
+      try {
+        const item = await this.client.getItem(collection.genesis, tokenIndex);
+        const listingRow = item.listing ? listingToRow(item.listing) : null;
+        const imageUrl = safeNftMarketUrl(item.imageUrl || listingRow?.imageUrl);
+        return {
+          tokenIndex,
+          name: item.name || listingRow?.name || `#${tokenIndex}`,
+          ...(imageUrl ? { imageUrl } : {}),
+          ...(optionalText(item.description, 240) ? { description: optionalText(item.description, 240) } : {}),
+          ...(item.owner?.address
+            ? { owner: { address: item.owner.address, ...(optionalText(item.owner.name, 80) ? { name: optionalText(item.owner.name, 80) } : {}) } }
+            : {}),
+          listed: listingRow != null,
+          listing: listingRow
+            ? {
+                outpoint: listingRow.outpoint,
+                kind: listingRow.kind,
+                currencySymbol: listingRow.currency.symbol,
+                price: listingRow.price,
+                buyerFee: listingRow.buyerFee,
+                total: listingRow.total,
+              }
+            : null,
+        };
+      } catch {
+        return null;
+      }
+    });
+
+    const items = fetched.filter((row): row is NftMarketCollectionItemRow => row !== null);
+    const nextStartIndex = !input.tokenIndices?.length
+      && ((totalSupply > 0 && startIndex + count < totalSupply) || (totalSupply === 0 && items.length > 0))
+      ? startIndex + count
+      : undefined;
+
+    return {
+      collection,
+      items,
+      startIndex,
+      count,
+      totalSupply,
+      ...(nextStartIndex != null ? { nextStartIndex } : {}),
     };
   }
 
@@ -765,8 +884,12 @@ export class MvcNftMarketService {
         return null;
       }
     };
-    const [owned, listings] = await Promise.all([
-      mapConcurrent(view.owned.slice(0, MAX_WALLET_ROWS), ITEM_LOOKUPS_AT_ONCE, async (item) => {
+    const ownedToDecorate = view.owned.slice(0, MAX_WALLET_DECORATE_ROWS);
+    const ownedOverflow = view.owned.slice(MAX_WALLET_DECORATE_ROWS);
+    const listingsToDecorate = view.listings.slice(0, MAX_WALLET_DECORATE_ROWS);
+    const listingsOverflow = view.listings.slice(MAX_WALLET_DECORATE_ROWS);
+    const [decoratedOwned, decoratedListings] = await Promise.all([
+      mapConcurrent(ownedToDecorate, ITEM_LOOKUPS_AT_ONCE, async (item) => {
         const genesis = String(item.genesis || '').toLowerCase();
         const tokenIndex = Number(item.tokenIndex);
         const detail = await itemOf(genesis, tokenIndex);
@@ -779,7 +902,7 @@ export class MvcNftMarketService {
           ...(item.imageUrl || detail?.imageUrl ? { imageUrl: item.imageUrl || detail?.imageUrl } : {}),
         };
       }),
-      mapConcurrent(view.listings.slice(0, MAX_WALLET_ROWS), ITEM_LOOKUPS_AT_ONCE, async (listing) => {
+      mapConcurrent(listingsToDecorate, ITEM_LOOKUPS_AT_ONCE, async (listing) => {
         const genesis = String(listing.genesis || '').toLowerCase();
         const tokenIndex = Number(listing.tokenIndex);
         const detail = await itemOf(genesis, tokenIndex);
@@ -804,6 +927,42 @@ export class MvcNftMarketService {
         };
       }),
     ]);
+    const owned: NftMarketWalletOwnedRow[] = [
+      ...decoratedOwned,
+      ...ownedOverflow.map((item) => {
+        const genesis = String(item.genesis || '').toLowerCase();
+        const tokenIndex = Number(item.tokenIndex);
+        return {
+          ...item,
+          genesis,
+          tokenIndex,
+          collectionName: collectionName(genesis),
+          name: item.name || `#${tokenIndex}`,
+          ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+        };
+      }),
+    ];
+    const listings: NftMarketWalletListingRow[] = [
+      ...decoratedListings,
+      ...listingsOverflow.map((listing) => {
+        const genesis = String(listing.genesis || '').toLowerCase();
+        const tokenIndex = Number(listing.tokenIndex);
+        const outpoint = String(listing.outpoint || '').toLowerCase();
+        const currency = listing.currencyKey ? currencyForKey(listing.currencyKey, currencies) : SPACE_CURRENCY;
+        const priceRaw = String(listing.price ?? '0');
+        return {
+          outpoint,
+          genesis,
+          collectionName: collectionName(genesis),
+          tokenIndex,
+          kind: listing.kind,
+          name: `#${tokenIndex}`,
+          currency,
+          priceRaw,
+          price: formatNftMarketAmount(priceRaw, currency.decimals),
+        };
+      }),
+    ];
     const deposits: NftMarketDepositRow[] = view.deposits.map((deposit) => {
       const currency = currencyForKey(deposit.currencyKey || 'SPACE', currencies);
       return {
@@ -1037,6 +1196,57 @@ export class MvcNftMarketService {
       broadcasted: outcome.broadcasted,
       ...(outcome.note ? { note: outcome.note } : {}),
     };
+  }
+
+  /**
+   * Reprice an active listing: cancels the old listing on chain, then immediately
+   * re-lists the returned NFT at the new ask/currency. If cancel succeeds and the
+   * follow-up list fails, surfaces the cancel txid clearly so the owner knows the
+   * NFT is safely back in their wallet.
+   */
+  async repriceListing(input: {
+    metabotId: number;
+    outpoint: string;
+    collection?: string;
+    price: string;
+    currency?: string;
+  }): Promise<MvcNftMarketTradeReceipt> {
+    const cancelReceipt = await this.cancelListing({ metabotId: input.metabotId, outpoint: input.outpoint });
+    const oldAsk = `${cancelReceipt.price ?? '?'} ${cancelReceipt.currency?.symbol || 'SPACE'}`;
+    let collectionQuery = input.collection?.trim() || '';
+    if (!collectionQuery) {
+      const wallet = await this.getMyWallet({ metabotId: input.metabotId });
+      const matched = wallet.owned.find((row) => row.tokenIndex === cancelReceipt.tokenIndex);
+      if (matched) collectionQuery = matched.genesis;
+    }
+    if (!collectionQuery) {
+      throw new MvcNftMarketTradeFailure(
+        `Old listing (${oldAsk}) was cancelled and the NFT returned to wallet (txids=${cancelReceipt.txids.join(', ')}), but the collection genesis could not be resolved to re-list automatically. Call nft_market_list with the collection name and #${cancelReceipt.tokenIndex}.`,
+        { partialReprice: true, cancelledOutpoint: cancelReceipt.listingOutpoint },
+        cancelReceipt.txids,
+      );
+    }
+    try {
+      const listReceipt = await this.listNft({
+        metabotId: input.metabotId,
+        collection: collectionQuery,
+        tokenIndex: cancelReceipt.tokenIndex!,
+        currency: input.currency ?? cancelReceipt.currency?.symbol ?? 'SPACE',
+        price: input.price,
+      });
+      const repriceNote = `Repriced from ${oldAsk} to ${listReceipt.price} ${listReceipt.currency?.symbol || 'SPACE'}.`;
+      return {
+        ...listReceipt,
+        txids: [...cancelReceipt.txids, ...listReceipt.txids],
+        note: [repriceNote, listReceipt.note].filter(Boolean).join(' '),
+      };
+    } catch (err) {
+      throw new MvcNftMarketTradeFailure(
+        `Old listing (${oldAsk}) was cancelled (txids=${cancelReceipt.txids.join(', ')}) and the NFT is back in your wallet, but re-listing at ${input.price} failed: ${formatNftMarketError(err)}. You can retry nft_market_list directly.`,
+        { partialReprice: true, cancelledOutpoint: cancelReceipt.listingOutpoint },
+        cancelReceipt.txids,
+      );
+    }
   }
 
   async refundDeposit(input: { metabotId: number; deposit: NftMarketDeposit }): Promise<MvcNftMarketTradeReceipt> {
