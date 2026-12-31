@@ -86,6 +86,33 @@ test('a new local dispatch needs explicit criteria while retries can inherit an 
   assert.equal(missingDispatchCriteria({ longtermTaskId: 'existing' }), false);
 });
 
+test('DC-83B: a partial shell calculation cannot pass on the strength of its first row', () => {
+  const item = { acceptanceCriteria: ['Show work'], submission: { workerSessionId: 'worker', workerMetabotId: 2 } };
+  const early = 'expected title';
+  const shell = (marker, tool = 'bash') => {
+    const pair0 = pair(tool, 30, 'result');
+    pair0[1].metadata.toolResult = early + '\n' + marker;
+    return inspectionResults(pair0, 20);
+  };
+  for (const marker of [
+    '[stderr]\nTraceback (most recent call last):\nKeyError: option\n[exit code: 1]',
+    '[exit code: 137]\r\n', '[exit code: -2]', '[killed by signal: SIGTERM]',
+    '[timed out after 2000ms]', '[stopped: aborted]',
+    '[still running after 100ms; moved to background job job-1]',
+    '[sandbox: file access denied under workspace mode]',
+  ]) {
+    const receipts = shell(marker);
+    const report = assessDelivery(item, twin, receipts, checks);
+    assert.equal(report.passed, false, marker);
+    assert.equal(report.checks[0].toolError, true);
+    assert.equal(report.checks[0].matched, true);
+  }
+  assert.equal(shell('[exit code: 1]', 'read')[0].error, false);
+  for (const value of ['[exit code: 0]', 'Example [exit code: 2]', '[exit code: 1]\nnext example', '[stderr]\nwarning']) {
+    assert.equal(assessDelivery(item, twin, shell(value, 'Bash'), checks).passed, true);
+  }
+});
+
 test('DC-59: a failed inner Python invocation cannot substantiate earlier stdout', () => {
   const rows = pair('bash',30,'result');
   rows[1].content += '\n---- python exit: 1 ----\n[stderr]\nTraceback (most recent call last):';

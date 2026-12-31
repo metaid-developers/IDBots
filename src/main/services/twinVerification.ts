@@ -16,6 +16,19 @@ const inspectionTools = new Set([
   'browser_snapshot', 'browser_evaluate',
 ]);
 
+// DSH can finish transporting a shell result successfully even though
+// the process failed or is still running. Only terminal status lines carry
+// this meaning. An example embedded in ordinary output is not a status.
+function unsuccessfulShellResult(text: string): boolean {
+  if (/^---- [\w.-]+ exit: -?[1-9]\d* ----\s*$/m.test(text)) return true;
+  const body = text.trimEnd();
+  const last = body.slice(body.lastIndexOf('\n') + 1);
+  return /^\[exit code: -?[1-9]\d*\]$/.test(last)
+    || /^\[(?:killed by signal: [^\]\r\n]+|timed out after \d+ms|stopped: [^\]\r\n]+)\]$/.test(last)
+    || /^\[still running after \d+ms; moved to background job [^\]\r\n]+\]$/.test(last)
+    || /^\[sandbox: (?:file access denied under .+ mode|escalation available .+)\]$/.test(last);
+}
+
 export function inspectionResults(messages: CoworkMessage[], after: number) {
   const calls = new Map<string, CoworkMessage>();
   const results = [];
@@ -32,9 +45,8 @@ export function inspectionResults(messages: CoworkMessage[], after: number) {
     calls.delete(id);
     const output = meta.toolResult || message.content;
     if (!output?.trim()) continue;
-    // Some shell adapters return success even when their embedded interpreter failed.
     const failedCommand = /^bash$/i.test(call.metadata!.toolName!)
-      && /^---- [\w.-]+ exit: -?[1-9]\d* ----\s*$/m.test(output);
+      && unsuccessfulShellResult(output);
     results.push({
       resultId: message.id, tool: call.metadata!.toolName!, checkedAt: message.timestamp,
       error: meta.isError !== false || Boolean(meta.error) || failedCommand, output,
