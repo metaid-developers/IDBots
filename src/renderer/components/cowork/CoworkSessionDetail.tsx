@@ -49,6 +49,8 @@ import {
   type SentSelectionQuoteLabelSet,
 } from './coworkQuotedSelections';
 import CoworkPermissionPanel from './CoworkPermissionPanel';
+import { isOrderbookApproval } from './orderbookApproval';
+import { OrderbookApprovalCard } from './OrderbookApprovalCard';
 import CoworkConversationSearch, { type CoworkConversationSearchHandle } from './CoworkConversationSearch';
 import A2AApprovalBar from './A2AApprovalBar';
 import { a2aApprovalOf } from './permissionPromptLayout';
@@ -5479,7 +5481,9 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
             </div>
           )}
           <div className="max-w-[clamp(680px,64%,920px)] mx-auto">
-            {pendingPermission ? (
+            {pendingPermission && isOrderbookApproval(pendingPermission) ? (
+              <OrderbookApprovalCard key={pendingPermission.requestId} permission={pendingPermission} />
+            ) : pendingPermission ? (
               <CoworkPermissionPanel
                 permission={pendingPermission}
                 onRespond={handlePermissionResponse}

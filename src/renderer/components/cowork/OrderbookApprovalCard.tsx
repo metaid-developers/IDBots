@@ -20,6 +20,15 @@ const ApprovalSeats = createContext({
 
 export const useOrderbookApprovalSeats = () => useContext(ApprovalSeats);
 
+/** A catalog keeps the browser mounted, but its pending trade belongs in the corner. */
+export function visibleStudioApprovalSession(sessionId: string | null, view: {
+  isBrowserPaneVisible: boolean;
+  isSidebarCollapsed: boolean;
+  isOverlayActive: boolean;
+}): string | null {
+  return view.isBrowserPaneVisible && !view.isSidebarCollapsed && !view.isOverlayActive ? sessionId : null;
+}
+
 /** Only the panel knows whether its history is covering the composer. Report its actual request before paint. */
 export function useStudioOrderbookApproval(sessionId: string | null, historyOpen: boolean) {
   const { studioSessionId, setStudioRequestId, dialogRequestId } = useOrderbookApprovalSeats();

@@ -29,7 +29,7 @@ import {
 import WindowTitleBar from './components/window/WindowTitleBar';
 import { CoworkView } from './components/cowork';
 import CoworkPermissionOverlay from './components/cowork/CoworkPermissionOverlay';
-import { OrderbookApprovalProvider } from './components/cowork/OrderbookApprovalCard';
+import { OrderbookApprovalProvider, visibleStudioApprovalSession } from './components/cowork/OrderbookApprovalCard';
 import AgentGameConsentCard from './components/agentGame/AgentGameConsentCard';
 import { configService } from './services/config';
 import { localStore } from './services/store';
@@ -2278,8 +2278,11 @@ const App: React.FC = () => {
         <Toast message={toastMessage} onClose={() => setToastMessage(null)} />
       )}
       <OrderbookApprovalProvider
-        studioSessionId={!showHomeSurface && !isSidebarCollapsed && !isOverlayActive && !isNewGroupTaskOpen && !mePurchase.open
-          ? browserSessionId : null}
+        studioSessionId={visibleStudioApprovalSession(browserSessionId, {
+          isBrowserPaneVisible: botBrowserShell.isBrowserPaneVisible,
+          isSidebarCollapsed,
+          isOverlayActive: isOverlayActive || isNewGroupTaskOpen || mePurchase.open,
+        })}
       >
       <MePurchaseFlow
         open={mePurchase.open}

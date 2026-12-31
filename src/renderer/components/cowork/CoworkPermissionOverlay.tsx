@@ -2,11 +2,15 @@ import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from '
 import { useSelector } from 'react-redux';
 import type { RootState } from '../../store';
 import { i18nService } from '../../services/i18n';
+import { coworkSurface, type CoworkSurface } from '../../../shared/coworkSurface';
 import { coworkService } from '../../services/cowork';
 import type { CoworkPermissionRequest, CoworkPermissionResult, CoworkSessionSummary } from '../../types/cowork';
-import { parseQuestions, parseSafetyContext, summarizeToolInput } from './CoworkPermissionPanel';
+import { parseExplicitApproval, parseQuestions, parseSafetyContext, summarizeToolInput } from './CoworkPermissionPanel';
+import CoworkQuestionDialog from './CoworkQuestionDialog';
 import { PermissionCountdownLabel, usePermissionCountdown } from './permissionCountdown';
 import { a2aApprovalOf, packPermissionColumns } from './permissionPromptLayout';
+import { OrderbookApprovalReminder, useOrderbookApprovalSeats } from './OrderbookApprovalCard';
+import { isOrderbookApproval } from './orderbookApproval';
 import { ArrowRightIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 
 interface CoworkPermissionOverlayProps {
@@ -27,43 +31,35 @@ interface CoworkPermissionOverlayProps {
    * card returns (2026-11-12 spec defect 2).
    */
   stageSessionId?: string | null;
+  processLabel?: (sessionId: string) => string | null;
+  onOpenProcess?: (sessionId: string) => void;
+  onOpenStudio?: (sessionId: string) => void;
 }
 
 const OVERLAY_TOP_PX = 56;
 const OVERLAY_BOTTOM_PX = 16;
 
-/**
- * Build the allow-answer for one-click approval, mirroring the inline
- * panel's response semantics: safety approvals answer the confirmation
- * question with its first (allow) option; plain question wizards answer
- * every question with its first option.
+const isManualQuestion = (permission: CoworkPermissionRequest) => (
+  permission.toolName === 'AskUserQuestion'
+  && !isOrderbookApproval(permission)
+  && !parseSafetyContext(permission)
+  && !a2aApprovalOf(permission)
+);
+
+/** Only explicit approval buttons may send the host's named allow option.
+ * Never infer consent from an option's position, or from an ordinary question.
  */
-export const buildAllowResult = (permission: CoworkPermissionRequest): CoworkPermissionResult => {
-  const questions = parseQuestions(permission);
-  const safetyContext = parseSafetyContext(permission);
-  if (safetyContext && questions.length > 0) {
-    const first = questions[0];
-    const allowOption = first.options[0];
-    return {
-      behavior: 'allow',
-      updatedInput: {
-        ...permission.toolInput,
-        answers: allowOption ? { [first.question]: allowOption.label } : {},
-      },
-    };
+export const buildAllowResult = (permission: CoworkPermissionRequest): CoworkPermissionResult | null => {
+  if (permission.toolName !== 'AskUserQuestion') {
+    return { behavior: 'allow', updatedInput: permission.toolInput };
   }
-  if (questions.length > 0) {
-    const answers: Record<string, string> = {};
-    for (const question of questions) {
-      const firstOption = question.options[0];
-      if (firstOption) answers[question.question] = firstOption.label;
-    }
-    return {
-      behavior: 'allow',
-      updatedInput: { ...permission.toolInput, answers },
-    };
-  }
-  return { behavior: 'allow', updatedInput: permission.toolInput };
+  if (isOrderbookApproval(permission) || isManualQuestion(permission)) return null;
+  const approval = parseExplicitApproval(permission);
+  if (!approval) return null;
+  return {
+    behavior: 'allow',
+    updatedInput: { ...permission.toolInput, answers: { [approval.question]: approval.allow } },
+  };
 };
 
 const sessionTypeOf = (
@@ -88,6 +84,8 @@ export const permissionsForOverlay = (
   currentSession: { id: string; sessionType?: string } | null,
   stageSessionId: string | null = null,
   stagePresentedRequestIds: ReadonlySet<string> = new Set<string>(),
+  studioRequestId: string | null = null,
+  dialogRequestId: string | null = null,
 ): CoworkPermissionRequest[] => {
   const inlineType = inlineSessionId
     ? sessionTypeOf(inlineSessionId, sessionsById, currentSession)
@@ -99,7 +97,8 @@ export const permissionsForOverlay = (
     // the corner duplicate only returns when the user leaves that view (the
     // stage seat nulls) or main reports the prompt as not presented (stage
     // off, queued, A2A/delete-safety declined — those never present).
-    if (stageSessionId != null
+    const trade = isOrderbookApproval(entry);
+    if (!trade && stageSessionId != null
       && entry.sessionId === stageSessionId
       && stagePresentedRequestIds.has(entry.requestId)) {
       continue;
@@ -113,16 +112,47 @@ export const permissionsForOverlay = (
       composerTaken = true;
       continue;
     }
+    // Studio owns exactly one visible order. Its other prompts keep their normal route.
+    if (trade && (entry.requestId === studioRequestId || entry.requestId === dialogRequestId)) continue;
     visible.push(entry);
   }
   return visible;
 };
 
-const PermissionOverlayCard: React.FC<{
+interface OverlayCardProps {
   permission: CoworkPermissionRequest;
+  surface: CoworkSurface;
+  onOpenProcess?: (sessionId: string) => void;
+  onOpenStudio?: (sessionId: string) => void;
   sessionTitle: string | null;
+  onAnswer: (requestId: string) => void;
   registerCard: (requestId: string, node: HTMLDivElement | null) => void;
-}> = ({ permission, sessionTitle, registerCard }) => {
+}
+
+const PermissionOverlayCard: React.FC<OverlayCardProps> = (props) => {
+  const { permission, sessionTitle, registerCard } = props;
+  return (
+    <div
+      ref={(node) => registerCard(permission.requestId, node)}
+      className="pointer-events-auto w-[min(24rem,calc(100vw-2rem))] shrink-0 overflow-hidden rounded-xl border border-claude-border bg-claude-surface shadow-elevated animate-slide-up dark:border-claude-darkBorder dark:bg-claude-darkSurface"
+      data-cowork-permission-card={permission.requestId}
+    >
+      {isOrderbookApproval(permission) ? (
+        <OrderbookApprovalReminder permission={permission} sessionTitle={sessionTitle} />
+      ) : (
+        <GenericPermissionActions {...props} />
+      )}
+    </div>
+  );
+};
+
+const GenericPermissionActions: React.FC<OverlayCardProps> = ({
+  permission, sessionTitle, surface, onOpenProcess, onOpenStudio, onAnswer,
+}) => {
+  const openProcess = surface === 'process' && onOpenProcess;
+  const openStudio = surface === 'studio' && onOpenStudio;
+  const manual = isManualQuestion(permission);
+  const allowResult = useMemo(() => buildAllowResult(permission), [permission]);
   const [responding, setResponding] = useState(false);
   const seconds = usePermissionCountdown(permission.expiresAt);
   const summary = useMemo(() => {
@@ -143,10 +173,11 @@ const PermissionOverlayCard: React.FC<{
   // parseQuestions check is unnecessary here: a safety approval always
   // carries usable options, and one that somehow doesn't still renders the
   // plain allow button rather than a bogus red one.
-  const isDestructiveSafetyApproval = useMemo(
-    () => parseSafetyContext(permission)?.destructive === true,
-    [permission],
-  );
+  const safety = useMemo(() => parseSafetyContext(permission), [permission]);
+  const isDestructiveSafetyApproval = safety?.destructive === true;
+  const actionInput = safety?.requestedToolInput ?? permission.toolInput;
+  const actionName = safety?.requestedToolName ?? permission.toolName;
+  const command = typeof actionInput?.command === 'string' ? actionInput.command : null;
   const a2aApproval = a2aApprovalOf(permission);
   const friendAction = a2aApproval?.friendAction ?? null;
   const a2aCardTitle = useMemo(() => {
@@ -155,8 +186,10 @@ const PermissionOverlayCard: React.FC<{
   }, [a2aApproval, permission]);
 
   const handleOpenSession = useCallback(() => {
+    if (openProcess) return openProcess(permission.sessionId);
+    if (openStudio) return openStudio(permission.sessionId);
     window.dispatchEvent(new CustomEvent('cowork:viewSession', { detail: { sessionId: permission.sessionId } }));
-  }, [permission.sessionId]);
+  }, [permission.sessionId, openProcess, openStudio]);
 
   const handleRespond = useCallback((result: CoworkPermissionResult) => {
     if (responding) return;
@@ -171,18 +204,15 @@ const PermissionOverlayCard: React.FC<{
   );
 
   return (
-    <div
-      ref={(node) => registerCard(permission.requestId, node)}
-      className="pointer-events-auto w-[min(24rem,calc(100vw-2rem))] shrink-0 overflow-hidden rounded-xl border border-claude-border bg-claude-surface shadow-elevated animate-slide-up dark:border-claude-darkBorder dark:bg-claude-darkSurface"
-      data-cowork-permission-card={permission.requestId}
-    >
+    <>
       <div className="flex items-start gap-3 p-3">
         <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-yellow-500/10 text-yellow-600 dark:text-yellow-400">
           <ExclamationTriangleIcon className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-claude-text dark:text-claude-darkText">
-            {a2aCardTitle ?? i18nService.t('coworkGlobalPermissionTitle')}
+            {a2aCardTitle ?? i18nService.t(manual ? 'coworkQuestionWaiting'
+              : openProcess ? 'coworkProcessPermissionTitle' : openStudio ? 'coworkStudioPermissionTitle' : 'coworkGlobalPermissionTitle')}
           </p>
           {sessionTitle && <p className="mt-0.5 truncate text-xs text-claude-textSecondary dark:text-claude-darkTextSecondary">{sessionTitle}</p>}
           <p className="mt-1 line-clamp-2 text-xs text-claude-textSecondary dark:text-claude-darkTextSecondary">{summary}</p>
@@ -190,12 +220,22 @@ const PermissionOverlayCard: React.FC<{
         <button
           type="button"
           onClick={handleOpenSession}
+          data-permission-surface={surface}
           className="inline-flex shrink-0 items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-xs font-medium text-claude-accent transition-colors hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover"
         >
-          {i18nService.t('coworkGlobalPermissionOpenSession')}
+          {i18nService.t(openProcess ? 'coworkPermissionOpenProcess'
+            : openStudio ? 'coworkPermissionOpenStudio' : 'coworkGlobalPermissionOpenSession')}
           <ArrowRightIcon className="h-3.5 w-3.5" />
         </button>
       </div>
+      {(openProcess || openStudio) && !manual && !a2aApproval && (
+        <details className="mx-3 mb-2 text-xs text-claude-textSecondary dark:text-claude-darkTextSecondary">
+          <summary className="cursor-pointer">{i18nService.t('coworkPermissionDetails')} · {actionName}</summary>
+          <pre className="mt-1 max-h-[min(10rem,30vh)] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-claude-bg p-2 font-mono text-[11px] dark:bg-claude-darkBg">
+            {command ?? JSON.stringify(actionInput, null, 2)}
+          </pre>
+        </details>
+      )}
       <div
         className="flex items-center justify-end gap-2 border-t border-claude-border/70 px-3 py-2.5 dark:border-claude-darkBorder/70"
         data-a2a-approval-card={a2aApproval?.category}
@@ -215,8 +255,12 @@ const PermissionOverlayCard: React.FC<{
         </button>
         <button
           type="button"
-          disabled={responding}
-          onClick={() => handleRespond(buildAllowResult(permission))}
+          disabled={responding || (!manual && !allowResult)}
+          aria-haspopup={manual ? 'dialog' : undefined}
+          onClick={() => {
+            if (manual) onAnswer(permission.requestId);
+            else if (allowResult) handleRespond(allowResult);
+          }}
           className={`rounded-lg ${a2aApproval ? 'px-4 py-1.5 text-xs font-semibold' : 'px-3 py-1.5 text-xs font-medium'} transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
             isDestructiveSafetyApproval
               ? 'border border-red-700 bg-red-600 text-white hover:bg-red-700'
@@ -226,14 +270,16 @@ const PermissionOverlayCard: React.FC<{
           <PermissionCountdownLabel
             label={responding
               ? i18nService.t('processing')
-              : isDestructiveSafetyApproval
-                ? i18nService.t('coworkApprovalAllowDelete')
-                : i18nService.t('coworkApprovalAllowOnce')}
-            seconds={responding ? null : countdownFor('allow')}
+              : manual
+                ? i18nService.t('coworkQuestionViewAndAnswer')
+                : isDestructiveSafetyApproval
+                  ? i18nService.t('coworkApprovalAllowDelete')
+                  : i18nService.t('coworkApprovalAllowOnce')}
+            seconds={responding || manual ? null : countdownFor('allow')}
           />
         </button>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -243,7 +289,18 @@ const PermissionOverlayCard: React.FC<{
  * and open a new column to the left when the column is full. Each timed card
  * shows the remaining seconds on the button the watchdog will press.
  */
-const CoworkPermissionOverlay: React.FC<CoworkPermissionOverlayProps> = ({ inlineSessionId, stageSessionId = null }) => {
+const CoworkPermissionOverlay: React.FC<CoworkPermissionOverlayProps> = (props) => {
+  const [answerId, setAnswerId] = useState<string | null>(null);
+  return <PermissionOverlayContent {...props} answerId={answerId} setAnswerId={setAnswerId} />;
+};
+
+export const PermissionOverlayContent = ({
+  inlineSessionId, stageSessionId = null, answerId, setAnswerId, onOpenProcess, onOpenStudio, processLabel,
+}: CoworkPermissionOverlayProps & {
+  answerId: string | null;
+  setAnswerId: (id: string | null) => void;
+}) => {
+  const { studioRequestId, dialogRequestId } = useOrderbookApprovalSeats();
   const pendingPermissions = useSelector((state: RootState) => state.cowork.pendingPermissions);
   const sessions = useSelector((state: RootState) => state.cowork.sessions);
   const currentSession = useSelector((state: RootState) => state.cowork.currentSession);
@@ -257,11 +314,26 @@ const CoworkPermissionOverlay: React.FC<CoworkPermissionOverlayProps> = ({ inlin
     () => new Map(sessions.map((session) => [session.id, session])),
     [sessions],
   );
+  const ownerSurface = (entry: CoworkPermissionRequest) => entry.permissionSurface ?? coworkSurface(
+    sessionsById.get(entry.sessionId) ?? (currentSession?.id === entry.sessionId ? currentSession : null));
+  // Never use a private transcript title as the user's description of a task.
+  const ownerTitle = (entry: CoworkPermissionRequest) => ownerSurface(entry) === 'process' && onOpenProcess
+    ? processLabel?.(entry.sessionId) ?? null
+    : sessionsById.get(entry.sessionId)?.title ?? null;
   const stagePresentedSet = useMemo(() => new Set(stagePresentedRequestIds), [stagePresentedRequestIds]);
   const permissions = useMemo(
-    () => permissionsForOverlay(pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet),
-    [pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet],
+    () => permissionsForOverlay(
+      pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet,
+      studioRequestId, dialogRequestId,
+    ),
+    [pendingPermissions, inlineSessionId, sessionsById, currentSession, stageSessionId, stagePresentedSet, studioRequestId, dialogRequestId],
   );
+  // A queued question can move to the composer or stage as an earlier
+  // prompt resolves. Keep the same dialog and draft until its own request ends.
+  const question = pendingPermissions.find(entry => entry.requestId === answerId && isManualQuestion(entry));
+  React.useEffect(() => {
+    if (answerId && !question) setAnswerId(null);
+  }, [answerId, question, setAnswerId]);
   const heightMap = useMemo(() => new Map(Object.entries(heights)), [heights]);
   const availableHeight = Math.max(120, viewportHeight - OVERLAY_TOP_PX - OVERLAY_BOTTOM_PX);
   const columns = useMemo(
@@ -270,19 +342,21 @@ const CoworkPermissionOverlay: React.FC<CoworkPermissionOverlayProps> = ({ inlin
   );
 
   useLayoutEffect(() => {
-    const next: Record<string, number> = {};
-    let changed = false;
-    for (const permission of permissions) {
-      const node = cardNodes.current.get(permission.requestId);
-      const height = node?.offsetHeight ?? 0;
-      if (height <= 0) continue;
-      next[permission.requestId] = height;
-      if (heights[permission.requestId] !== height) changed = true;
-    }
-    if (changed || Object.keys(heights).length !== Object.keys(next).length) {
-      setHeights(next);
-    }
-  }, [permissions, heights, columns.length]);
+    // A user can expand details while another timed decision is waiting.
+    const measure = () => {
+      const next: Record<string, number> = {};
+      for (const [id, node] of cardNodes.current) {
+        if (node.offsetHeight > 0) next[id] = node.offsetHeight;
+      }
+      setHeights(previous => Object.keys(previous).length === Object.keys(next).length
+        && Object.keys(next).every(id => next[id] === previous[id]) ? previous : next);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    for (const node of cardNodes.current.values()) observer.observe(node);
+    return () => observer.disconnect();
+  }, [columns]);
 
   useLayoutEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -291,20 +365,32 @@ const CoworkPermissionOverlay: React.FC<CoworkPermissionOverlayProps> = ({ inlin
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  if (permissions.length === 0) return null;
+  if (!question && permissions.length === 0) return null;
 
   return (
     <div
       className="pointer-events-none fixed right-4 top-14 z-[90] flex flex-row-reverse items-start gap-3"
       data-cowork-permission-overlay="true"
     >
+      {question && (
+        <CoworkQuestionDialog
+          key={question.requestId}
+          permission={question}
+          sessionTitle={ownerTitle(question)}
+          onClose={() => setAnswerId(null)}
+        />
+      )}
       {columns.map((column) => (
         <div key={column[0]?.requestId ?? 'column'} className="flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-3">
           {column.map((permission) => (
             <PermissionOverlayCard
               key={permission.requestId}
               permission={permission}
-              sessionTitle={sessionsById.get(permission.sessionId)?.title ?? null}
+              surface={ownerSurface(permission)}
+              onOpenProcess={onOpenProcess}
+              onOpenStudio={onOpenStudio}
+              sessionTitle={ownerTitle(permission)}
+              onAnswer={setAnswerId}
               registerCard={(requestId, node) => {
                 if (node) cardNodes.current.set(requestId, node);
                 else cardNodes.current.delete(requestId);

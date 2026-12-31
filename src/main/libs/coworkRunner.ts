@@ -10,6 +10,7 @@ import { StringDecoder } from 'string_decoder';
 import { missingDispatchCriteria } from '../services/twinVerification';
 import { v4 as uuidv4 } from 'uuid';
 import type { PermissionResult } from './coworkPermissionTypes';
+import { shellDeleteSearchText } from './coworkDeleteSearch';
 import { stampPermissionDeadline, timeoutDefaultForToolApproval, type PermissionTimeoutDefault } from './permissionTimeoutDefault';
 import { DEFAULT_COWORK_PERMISSION_MODE } from './coworkPermissionMode';
 import { isServerMode } from '../server/serverMode';
@@ -9085,7 +9086,7 @@ export class CoworkRunner extends EventEmitter {
     if (!command.trim()) {
       return false;
     }
-    return DELETE_COMMAND_RE.test(command)
+    return (DELETE_COMMAND_RE.test(command) && DELETE_COMMAND_RE.test(shellDeleteSearchText(command)))
       || FIND_DELETE_COMMAND_RE.test(command)
       || GIT_CLEAN_COMMAND_RE.test(command);
   }

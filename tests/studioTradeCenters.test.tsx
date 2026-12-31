@@ -9,6 +9,8 @@ import type { ActivityProcess, ActivityRun } from '../src/renderer/types/activit
 import type { CoworkPermissionRequest } from '../src/renderer/types/cowork';
 import { buildRows, quoteForStudio, type ActivityRow } from '../src/renderer/components/activityCenter/model';
 import { liveTradeReviews, useActivity } from '../src/renderer/components/activityCenter/useActivity';
+import { OrderbookApprovalCard, visibleStudioApprovalSession } from '../src/renderer/components/cowork/OrderbookApprovalCard';
+import { orderbookApprovalResult, studioOrderbookApproval } from '../src/renderer/components/cowork/orderbookApproval';
 import NotificationFeed from '../src/renderer/components/activityCenter/NotificationFeed';
 import ProcessCenter from '../src/renderer/components/activityCenter/ProcessCenter';
 import { locateProcess, processLedger, runPhase, tradeTarget } from '../src/renderer/components/activityCenter/processLedger';
@@ -34,6 +36,40 @@ const approval: CoworkPermissionRequest = {
     }},
   },
 };
+
+test('a live notification can open a damaged trade for cancellation but cannot grant it', () => {
+  const options = [{ label: 'Allow this operation' }, { label: 'Deny this operation' }];
+  const gate = { question: 'Reclaim escrow?', options };
+  const refund = (questions: unknown[]) => ({
+    ...approval,
+    toolInput: {
+      questions,
+      context: { requestedToolName: 'orderbook_refund', requestedToolInput: {
+        escrowCount: 1, reclaimSummary: '1 MC', walletAddress: 'private-wallet',
+      } },
+    },
+  });
+  assert.equal(orderbookApprovalResult(refund([gate]), at)?.behavior, 'allow');
+  for (const questions of [[gate, null], [{ ...gate, options: [...options, null] }]]) {
+    const pending = refund(questions);
+    assert.equal(liveTradeReviews([pending], at)[0]?.requestId, pending.requestId);
+    assert.equal(orderbookApprovalResult(pending, at), null);
+    const markup = renderToStaticMarkup(<OrderbookApprovalCard permission={pending} />);
+    assert.match(markup, /role="alert"/);
+    assert.match(markup, /<button(?![^>]* disabled=)[^>]*>(Cancel|取消)<\/button>/);
+  }
+});
+
+test('switching to a catalog releases the inline trade without losing its notification', () => {
+  const pending = [approval];
+  for (const isBrowserPaneVisible of [true, false, true]) {
+    const session = visibleStudioApprovalSession(approval.sessionId, {
+      isBrowserPaneVisible, isSidebarCollapsed: false, isOverlayActive: false,
+    });
+    assert.equal(studioOrderbookApproval(pending, session, false), isBrowserPaneVisible ? approval : undefined);
+    assert.deepEqual(liveTradeReviews(pending, at).map(link => link.requestId), [approval.requestId]);
+  }
+});
 
 test('Only live, unique orderbook prompts reach the feed and the Redux badge', () => {
   const store = configureStore({reducer:{cowork}});

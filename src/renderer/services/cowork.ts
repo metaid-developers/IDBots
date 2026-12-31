@@ -324,6 +324,7 @@ class CoworkService {
     const permissionCleanup = cowork.onStreamPermission(({ sessionId, request }) => {
       store.dispatch(enqueuePendingPermission({
         sessionId,
+        permissionSurface: request.permissionSurface,
         toolName: request.toolName,
         toolInput: request.toolInput,
         requestId: request.requestId,
@@ -382,6 +383,7 @@ class CoworkService {
         if (typeof entry?.requestId !== 'string' || !entry.requestId) continue;
         store.dispatch(enqueuePendingPermission({
           sessionId: entry.sessionId,
+          permissionSurface: entry.permissionSurface,
           toolName: entry.toolName,
           toolInput: entry.toolInput,
           requestId: entry.requestId,

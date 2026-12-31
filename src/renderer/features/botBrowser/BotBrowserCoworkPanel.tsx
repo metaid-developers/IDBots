@@ -38,6 +38,7 @@ import { sessionTabBinding } from '../../services/sessionTabBinding';
 import { useChatExperienceMode } from '../../hooks/useChatExperienceMode';
 import { isAssistantModeOwnerChatSession } from '../../components/cowork/assistantModeSessionGate';
 import { AssistantActivityIndicator } from '../../components/cowork/AssistantActivityIndicator';
+import { OrderbookApprovalCard, useStudioOrderbookApproval } from '../../components/cowork/OrderbookApprovalCard';
 import { projectsService } from '../../services/projects';
 import { i18nService } from '../../services/i18n';
 import { subscribeMetabotsChanged } from '../../services/metabotEvents';
@@ -673,6 +674,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // standalone mount (tests, future hosts) falls back to an internal toggle.
   const [internalShowHistory, setInternalShowHistory] = useState(false);
   const showHistory = historyOpen ?? internalShowHistory;
+  const trade = useStudioOrderbookApproval(currentSession?.id ?? null, showHistory);
   const setShowHistory = useCallback(
     (next: boolean) => {
       if (onHistoryOpenChange) onHistoryOpenChange(next);
@@ -1549,7 +1551,9 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       {/* Pinned bottom activity / delegation status row: mounted outside the
           transcript scroller so status text stays visible at the bottom even
           during long streaming turns or while reviewing earlier history. */}
-      {isStreaming ? (
+      {trade ? (
+        <OrderbookApprovalCard key={trade.requestId} permission={trade} />
+      ) : isStreaming ? (
         <div data-slot="panel-bottom-status" className="shrink-0 pl-1 pr-2">
           {isAssistantMode ? (
             <AssistantActivityIndicator
@@ -1581,6 +1585,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         </div>
       ) : null}
 
+      {/* Keep the draft mounted while a trade temporarily takes the composer slot. */}
+      <div className={trade ? 'hidden' : 'contents'}>
       {/* Live sessions keep their read-only identity in the header. The draft
           picker lives directly in the welcome page above. */}
       {identityAnchorEl && currentSession ? (
@@ -1755,6 +1761,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
           botName={chipMetabot?.name ?? null}
         />
       )}
+
+      </div>
 
       {showHistory ? (
         <CoworkHistoryPanel

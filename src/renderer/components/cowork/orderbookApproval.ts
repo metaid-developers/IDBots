@@ -1,6 +1,6 @@
 import type { CoworkPermissionRequest, CoworkPermissionResult } from '../../types/cowork';
 import { ct } from '../commerce/commerceTradeI18n';
-import { explicitApprovalOption, parseQuestions, parseSafetyContext } from './CoworkPermissionPanel';
+import { parseExplicitApproval, parseSafetyContext } from './CoworkPermissionPanel';
 
 export const REVIEW_ORDERBOOK_APPROVAL = 'cowork:reviewOrderbookApproval';
 
@@ -42,8 +42,6 @@ export function describeOrderbookApproval(permission: CoworkPermissionRequest) {
   const isBuy = input.side === 'buy';
   const knownSide = isBuy || input.side === 'sell';
   const side = isBuy ? ct('Buy', '买入') : ct('Sell', '卖出');
-  const questions = parseQuestions(permission);
-  const [question] = questions;
   const rows: Array<{ label: string; text: string; primary: boolean }> = [];
   const row = (label: string, text: string, primary = false) => {
     if (text) rows.push({ label, text, primary });
@@ -116,13 +114,13 @@ export function describeOrderbookApproval(permission: CoworkPermissionRequest) {
     complete = Boolean(value('escrowCount') && value('reclaimSummary') && value('walletAddress'));
   }
   row(ct('Max debit incl. fees', '扣款上限（含费用）'), value('maxDebit'));
-  const allow = explicitApprovalOption(questions)?.label;
-  const valid = complete && Boolean(displayValue(question?.question)) && Boolean(allow)
+  const approval = parseExplicitApproval(permission);
+  const valid = complete && Boolean(displayValue(approval?.question))
     && !permission.toolInput.autoAnswered && !permission.toolInput.skippedQuestions
     && permission.timeoutDefault === 'deny' && Number.isFinite(permission.expiresAt)
     && !Object.values(input).some((field) => typeof field === 'string' && field.includes('[truncated'));
   return {
-    heading, pair: value('pair'), confirm, rows, note, question: question?.question, allow, valid,
+    heading, pair: value('pair'), confirm, rows, note, question: approval?.question, allow: approval?.allow, valid,
     liveNotice: value('liveNotice'), placesOrder: action === 'orderbook_take' || action === 'orderbook_place',
   };
 }
@@ -134,7 +132,7 @@ export function orderbookApprovalResult(
 ): CoworkPermissionResult | null {
   if (!isOrderbookApproval(permission) || !(permission.expiresAt > now)) return null;
   const { valid, question, allow } = describeOrderbookApproval(permission);
-  if (!valid) return null;
+  if (!valid || !question || !allow) return null;
   return {
     behavior: 'allow',
     updatedInput: { ...permission.toolInput, answers: { [question]: allow } },
