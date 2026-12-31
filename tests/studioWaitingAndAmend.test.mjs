@@ -79,6 +79,31 @@ test('Issues 1, 2 & 4: Liquid-Orb has dedicated waiting activity, scene engine d
   assert.match(verifyingScene.headline, /Eleven 已交回，正在核验结果/);
 });
 
+test('DC-80: a shutdown is not a delivery and the Twin takes over after all inputs pass', () => {
+  const {studioReviewStage} = require('../dist-electron/main/services/studioOpenDelegations.js');
+  const stopped = {status:'failed', error:'WORKER_SESSION_STOPPED: app shutdown'};
+  const task = {stage:'active',finalAcceptance:'twin_local',subtasks:[
+    {status:'accepted',assigneeMetabotId:2},{status:'in_progress',assigneeMetabotId:3},{status:'in_progress'}]};
+  const state = createLiveStageState({sessionId:'s',turnId:'t',botName:'Mark IV',language:'zh',nowMs:1});
+  const scene = () => waitingLiveStage(state,{workerName:'Mark VI',phase:'back_office_verifying',
+    reviewStage:studioReviewStage(stopped,task),nowMs:500});
+  assert.equal(scene().headline,'Mark IV 正在恢复协作');
+  assert.equal(studioReviewStage({...stopped,error:'exit 1'},task),'investigating');
+  assert.equal(studioReviewStage({status:'completed'},task),undefined);
+  task.subtasks[1].status = 'accepted';
+  assert.equal(scene().headline,'Mark IV 正在汇总终稿');
+  task.finalAcceptance = undefined;
+  assert.equal(studioReviewStage({status:'completed'},task),undefined);
+});
+
+test('DC-82: the stage does not count a queued assignment as a running Worker', () => {
+  const state = createLiveStageState({sessionId:'s',turnId:'t',botName:'Mark IV',language:'zh',nowMs:1});
+  const show = queued => waitingLiveStage(state,{workerName:'Nova',total:2,queued,nowMs:400});
+  assert.equal(show(2).headline,'2 项分工排队中');
+  assert.equal(show(1).headline,'1 项执行中，1 项排队中');
+  assert.match(show(0).headline,/正在处理/);
+});
+
 test('Issue 3: Progressive waiting reassurance fires on 5m -> +10m (15m) -> +15m (30m) -> +20m (50m) schedule, never fixed 5-minute spam', async () => {
   const { dir, sqliteStore, db, saveDb } = await createSqliteHarness();
   try {

@@ -149,6 +149,8 @@ export interface TwinOrchestrationServiceDeps {
   getRecentDecisionTaskForSession?: (sessionId: string) => string | null;
   /** Fired when a Studio session dispatches a Worker delegation (releases requirement-shaping hold and focuses the task). */
   onStudioWorkerDispatched?: (sessionId: string, longtermTaskId: string | null) => void;
+  /** Display refresh only, after the queued attempt acquires a Worker session. */
+  onWorkerStarted?: (task: OrchestrationTask, attemptId: string) => void;
   runWorkerTurn?: (params: RunOrchestratorSkillTurnParams) => Promise<string>;
   /**
    * Round-4 r6: worker-completion notification to the Twin. Defaults to the
@@ -815,6 +817,11 @@ export class TwinOrchestrationService {
             } catch {
               // Best-effort worker session link.
             }
+          }
+          try {
+            this.deps.onWorkerStarted?.(task, attempt.id);
+          } catch {
+            // A failed UI refresh must not turn a running assignment into a failure.
           }
         },
         // Recovery hooks: when the skill-turn watchdog fires at 300s the worker

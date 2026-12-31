@@ -1139,14 +1139,15 @@
 
   const STATUS_RANK = {
     dispatch: 0, return: 0, sending: 0, incoming: 0, posting: 0,
-    working: 1, active: 1, verifying: 1,
+    working: 1, active: 1, verifying: 1, resuming: 1, investigating: 1, consolidating: 1,
     awaiting: 2, delivered: 2, waiting: 2,
   };
   const CHIP = {
     worker: {
-      dispatch: ['派发中', 'Dispatching'], working: ['执行中', 'Working'],
+      dispatch: ['排队中', 'Queued'], working: ['执行中', 'Working'],
       waiting: ['等待交回', 'Awaiting return'],
       return: ['交回核验', 'Returning'], verifying: ['后台核验中', 'Verifying'],
+      resuming: ['恢复中', 'Resuming'], investigating: ['排查中', 'Checking'], consolidating: ['汇总中', 'Consolidating'],
     },
     peer: {
       sending: ['发送中', 'Sending'], delivered: ['已送达', 'Delivered'],
@@ -2047,7 +2048,7 @@
     'private-chat': 'private', 'group-task': 'group',
   };
   const WAITING_MOTIF = { machine: 'workers', chain: 'private', web: 'search', mind: 'idle' };
-  const WORKER_STATUS = new Set(['dispatch', 'working', 'waiting', 'return', 'verifying']);
+  const WORKER_STATUS = new Set(['dispatch', 'working', 'waiting', 'return', 'verifying', 'resuming', 'investigating', 'consolidating']);
   const RESTING = new Set(['idle', 'complete', 'report-ready']);
   const VALID_AVATAR = LS.VALID_AVATAR;
   const TRANSIENT_MS = { steer: 2400, retry: 2400, 'model-switch': 2200, 'chain-confirmed': 1800, 'tool-error': 1600 };
@@ -2084,7 +2085,7 @@
   }
   const STATUS_RANK = {
     dispatch: 0, return: 0, sending: 0, incoming: 0, posting: 0,
-    working: 1, active: 1, verifying: 1,
+    working: 1, active: 1, verifying: 1, resuming: 1, investigating: 1, consolidating: 1,
     awaiting: 2, delivered: 2, waiting: 2,
   };
   function railOrder(spec, hero, max = 5) {
@@ -2372,7 +2373,8 @@
     for (const w of rawWorkers) {
       const dir = WORKER_STATUS.has(w.direction) ? w.direction : 'working';
       if (resting && dir === 'return') continue;
-      const status = state.family === 'waiting' && dir === 'working' ? 'waiting' : dir;
+      // The Twin can be waiting for an actively working Bot.
+      const status = dir;
       const who = String(w.id || w.name || 'w');
       people[who] = { id: who, name: w.name || who, avatar: VALID_AVATAR.test(w.avatar || '') ? w.avatar : '', task: w.title || '' };
       workers.push({ who, status });
@@ -2769,7 +2771,7 @@
       };
     },
     __test: {
-      chainSlotLayout, chainFrontSlots, resolveSceneModifiers, pickHero,
+      chainSlotLayout, chainFrontSlots, resolveSceneModifiers, pickHero, buildSpec,
       railOrder, shouldPlayTransient, placeGlow, orbRadiusFromRect,
       placeFactories: () => LS.placeFactories,
       makePlace: (key, envOverride) => LS.placeFactories[key](envOverride || env),

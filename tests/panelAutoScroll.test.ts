@@ -141,7 +141,13 @@ test('BotBrowserCoworkPanel mounts bottom activity/delegation status outside the
   const locatorRail = panelSource.indexOf('<PanelMessageLocatorRail');
   const bottomStatusSlot = panelSource.indexOf('data-slot="panel-bottom-status"');
   const activityIndicator = panelSource.indexOf('<AssistantActivityIndicator');
-  const delegationRow = panelSource.indexOf('<PanelDelegationStatusRow');
+  const delegationRow = panelSource.indexOf('<PanelDelegations');
+  const delegationSlot = panelSource.indexOf('data-slot="panel-delegations"');
+  const component = panelSource.slice(panelSource.indexOf('const PanelDelegations ='), panelSource.indexOf('export function renderStreamingDelegations'));
+  assert.ok(delegationSlot > bottomStatusSlot && delegationRow > delegationSlot);
+  assert.match(component, /<PanelDelegationStatusRow\b/);
+  assert.match(component, /renderStreamingDelegations\(items, openProcess\)/);
+  assert.match(panelSource.slice(delegationRow, delegationRow + 240), /key=\{delegationSessionId\}/);
 
   assert.ok(scrollerStart !== -1, 'listRef scroller exists');
   assert.ok(scrollToBottomSlot > scrollerStart, 'scroll-to-bottom button follows scroller');

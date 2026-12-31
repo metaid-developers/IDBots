@@ -41,10 +41,11 @@ import { subscribeMetabotsChanged } from '../../services/metabotEvents';
 import { getCompactFolderName } from '../../utils/path';
 import type { CoworkMessage, CoworkWorkspaceSelection } from '../../types/cowork';
 import CoworkSurfaceIdentityBadge from './CoworkSurfaceIdentityBadge';
-import { resolveTwinOnlyMetabotId } from '../../services/coworkSessionStart';
+import { resolveTwinOnlyMetabotId, studioInvitation } from '../../services/coworkSessionStart';
 import { elementSelectionsStore } from './elementSelectionsStore';
 import CoworkHistoryPanel from './CoworkHistoryPanel';
 import { formatPanelMessageTimestamp, isPanelMessageGroupEnd } from './panelMessageTimestamp';
+import { delegatedOpenings, StudioOpeningRecap } from './studioOpeningRecap';
 import {
   applyPanelReactionToggle,
   getPanelReactionsStorage,
@@ -61,7 +62,8 @@ import PanelMessageLocatorRail from './PanelMessageLocatorRail';
 import { buildPanelLocatorRows } from './panelMessageLocator';
 import { describePanelTurnFailure, isPanelTurnFailureMessage, panelTurnFailureKind } from './panelTurnFailure';
 import { PanelDelegationStatusRow } from './PanelDelegationStatusRow';
-import type { PanelOpenDelegation } from './panelDelegationStatus';
+import { usePanelDelegations } from './usePanelDelegations';
+import { delegationStatusLabel, type PanelOpenDelegation } from './panelDelegationStatus';
 import { createMessageQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
 import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets, transientHighlight, QUOTE_JUMP_HIGHLIGHT_MS } from '../../components/cowork/CoworkSessionDetail';
 import { resolveBubbleSelectedText } from './panelBubbleSelection';
@@ -491,6 +493,63 @@ interface BotBrowserCoworkPanelProps {
   onHistoryOpenChange?: (open: boolean) => void;
 }
 
+// The panel receives every streaming delta. Keep the delegation subscription
+// independent of those renders, and discard the previous snapshot on session
+// changes via the session key above.
+const PanelDelegations = React.memo(function PanelDelegations({
+  sessionId, isAssistantMode, isStreaming, twinName, onOpenWorkerSession,
+}: {
+  sessionId: string;
+  isAssistantMode: boolean;
+  isStreaming: boolean;
+  twinName: string | null;
+  onOpenWorkerSession: (sessionId: string, attemptId?: string) => void;
+}) {
+  const { items, openProcess } = usePanelDelegations(sessionId, isAssistantMode);
+  if (!items.length) return null;
+  if (!isStreaming) return (
+    <PanelDelegationStatusRow
+      delegations={items}
+      twinName={twinName}
+      onOpenWorkerSession={openProcess ?? onOpenWorkerSession}
+    />
+  );
+  return isAssistantMode ? renderStreamingDelegations(items, openProcess) : null;
+});
+
+/** One short line below the assistant status, without repeating the idle avatar or review promise. */
+export function renderStreamingDelegations(
+  items: readonly PanelOpenDelegation[],
+  openProcess: ((workerSessionId: string, attemptId?: string) => void) | null,
+) {
+  const zh = i18nService.getLanguage() === 'zh';
+  return (
+    <div data-activity="delegation-streaming" className="flex gap-2 overflow-x-auto pb-1 pl-10 text-xs">
+      {items.map((item) => {
+        const name = item.workerName?.trim() || `Bot #${item.workerMetabotId}`;
+        const phase = delegationStatusLabel(item, zh);
+        const sessionId = item.workerSessionId;
+        const label = `${name} · ${phase} · ${item.title}`;
+        const body = <><span className="truncate font-medium">{name}</span><span>{phase}</span></>;
+        const style = 'inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5';
+        if ((!sessionId && !item.attemptId) || !openProcess) {
+          return <span key={item.attemptId} className={style} title={label}>{body}</span>;
+        }
+        const action = zh ? '查看执行记录' : 'View execution';
+        return (
+          <button key={item.attemptId} type="button" title={label} aria-label={`${action} · ${label}`}
+            className={`${style} text-sky-700 hover:bg-sky-500/10 dark:text-sky-300`}
+            onClick={() => openProcess(sessionId ?? '',item.attemptId)}>
+            {body}<span aria-hidden="true">↗</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export { watchPanelDelegations } from './usePanelDelegations';
+
 const WORKSPACE_SELECTION_STORAGE_KEY = 'idbots.botBrowser.workspaceSelection';
 const PENDING_MODEL_EFFORT_STORAGE_KEY = 'idbots.botBrowser.pendingModelEffort';
 
@@ -894,6 +953,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     ? metabots.find((m) => m.id === currentSession.metabotId) ?? null
     : null;
   const chipMetabot = currentSession ? (liveSessionMetabot ?? selectedMetabot) : selectedMetabot;
+  const invitation = studioInvitation(chipMetabot, currentSession?.metabotId);
   const effectiveMetabotId = selectedMetabotId;
 
   // First-send prewarm (2026-11-12): a draft with no session still owns the
@@ -1057,11 +1117,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     [visibleMessages, chipMetabot?.name],
   );
 
-  // Open delegated work for the idle-session status row: one fetch on
-  // mount/session change (which is also the fetch right after a stream
-  // ends), then a 15s poll only while the panel shows an assistant-mode
-  // browser session that is not streaming.
-  const [openDelegations, setOpenDelegations] = useState<PanelOpenDelegation[]>([]);
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
 
   const handleLoadEarlierMessages = useCallback(async () => {
@@ -1115,32 +1170,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     pinListToBottom();
   }, [pinListToBottom]);
   const delegationSessionId = currentSession?.id ?? null;
-  const delegationPollingActive = Boolean(currentSession && isAssistantMode && !isStreaming);
-  useEffect(() => {
-    const fetchOpenDelegations = window.electron?.cowork?.getStudioOpenDelegations;
-    if (!delegationSessionId || typeof fetchOpenDelegations !== 'function') {
-      setOpenDelegations([]);
-      return;
-    }
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const result = await fetchOpenDelegations(delegationSessionId);
-        if (!cancelled) setOpenDelegations(result?.success ? result.delegations ?? [] : []);
-      } catch {
-        if (!cancelled) setOpenDelegations([]);
-      }
-    };
-    void load();
-    if (!delegationPollingActive) {
-      return () => { cancelled = true; };
-    }
-    const timer = window.setInterval(() => { void load(); }, 15_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [delegationSessionId, delegationPollingActive]);
 
   // The status row opens the worker's own session in BotWorks through the
   // same load-then-switch-home path the A2A navigation adapter uses.
@@ -1295,37 +1324,47 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // inside a group. The assistant&&group-end expression therefore drives the
   // stamp label itself; it stays on showTimestamp verbatim too so the wiring
   // guards keep pinning the same parent formula.
-  const renderMessage = (message: CoworkMessage, index: number) => (
-    <PanelMessage
-      key={message.id}
-      message={message}
-      onOpenUri={handleOpenUri}
-      isAssistantMode={isAssistantMode}
-      resolveLocalFilePath={resolveLocalFilePath}
-      onOpenLocalFile={handleOpenLocalFile}
-      // Same-day `HH:mm`, older days `MM-DD HH:mm` (computed at render,
-      // local time) — inside the bubble's bottom-right corner, assistant
-      // group-end rows only (owner ruling 2026-11-11 14:07). An empty or
-      // withheld label means no stamp at all, so user rows and non-final
-      // rows inside a group stay clean.
-      timestampLabel={
-        message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)
-          ? formatPanelMessageTimestamp(message.timestamp, Date.now())
-          : undefined
-      }
-      showTimestamp={message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)}
-      // The real speaker for the pending card and sent-quote labels (pass
-      // #5 ① + the inline label mapping).
-      botName={chipMetabot?.name ?? null}
-      currentReaction={panelReactions[message.id] ?? null}
-      onContextMenu={handlePanelContextMenu}
-      onToggleReaction={handleToggleReaction}
-      // Continue rides ONLY the last visible row while the session is idle —
-      // an older failure card or a streaming turn never offers it.
-      showTurnFailureContinue={!isStreaming && index === visibleMessages.length - 1}
-      onTurnFailureContinue={() => { void handleSubmit(i18nService.t('panelTurnFailureContinue')); }}
-    />
-  );
+  const openings = useMemo(() => isAssistantMode ? delegatedOpenings(messages) : null, [isAssistantMode, messages]);
+  const renderMessage = (message: CoworkMessage, index: number) => {
+    const bubble = (
+      <PanelMessage
+        key={message.id}
+        message={message}
+        onOpenUri={handleOpenUri}
+        isAssistantMode={isAssistantMode}
+        resolveLocalFilePath={resolveLocalFilePath}
+        onOpenLocalFile={handleOpenLocalFile}
+        // Same-day `HH:mm`, older days `MM-DD HH:mm` (computed at render,
+        // local time) — inside the bubble's bottom-right corner, assistant
+        // group-end rows only (owner ruling 2026-11-11 14:07). An empty or
+        // withheld label means no stamp at all, so user rows and non-final
+        // rows inside a group stay clean.
+        timestampLabel={
+          message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)
+            ? formatPanelMessageTimestamp(message.timestamp, Date.now())
+            : undefined
+        }
+        showTimestamp={message.type === 'assistant' && isPanelMessageGroupEnd(visibleMessages, index)}
+        // The real speaker for the pending card and sent-quote labels (pass
+        // #5 ① + the inline label mapping).
+        botName={chipMetabot?.name ?? null}
+        currentReaction={panelReactions[message.id] ?? null}
+        onContextMenu={handlePanelContextMenu}
+        onToggleReaction={handleToggleReaction}
+        // Continue rides ONLY the last visible row while the session is idle —
+        // an older failure card or a streaming turn never offers it.
+        showTurnFailureContinue={!isStreaming && index === visibleMessages.length - 1}
+        onTurnFailureContinue={() => { void handleSubmit(i18nService.t('panelTurnFailureContinue')); }}
+      />
+    );
+    if (!openings?.has(message.id) || panelReactions[message.id]) return bubble;
+    return (
+      <StudioOpeningRecap key={message.id} reading={lastAutoScrollSessionIdRef.current === sessionId && !shouldAutoScrollRef.current}
+        label={i18nService.getLanguage() === 'zh' ? '开工说明' : 'Initial plan'}>
+        {bubble}
+      </StudioOpeningRecap>
+    );
+  };
 
   const workspaceLabel = workspaceSelection
     ? (workspaceSelection.kind === 'project'
@@ -1413,9 +1452,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
                 {i18nService.t('botBrowserCoworkEmpty')}
               </p>
               <p className="max-w-[16rem] text-xs leading-5 dark:text-claude-darkTextSecondary text-claude-textSecondary">
-                {chipMetabot?.metabot_type === 'twin'
-                  ? i18nService.t('botBrowserCoworkEmptySub')
-                  : i18nService.t('botBrowserCoworkEmptySubWorker')}
+                {i18nService.t(invitation.subtitle)}
               </p>
             </div>
           )
@@ -1488,10 +1525,14 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             </div>
           )}
         </div>
-      ) : openDelegations.length > 0 ? (
-        <div data-slot="panel-bottom-status" className="shrink-0 pl-1 pr-2">
-          <PanelDelegationStatusRow
-            delegations={openDelegations}
+      ) : null}
+      {delegationSessionId ? (
+        <div data-slot="panel-delegations" className="shrink-0 pl-1 pr-2 empty:hidden">
+          <PanelDelegations
+            key={delegationSessionId}
+            sessionId={delegationSessionId}
+            isAssistantMode={isAssistantMode}
+            isStreaming={isStreaming}
             twinName={chipMetabot?.name ?? null}
             onOpenWorkerSession={handleOpenWorkerSession}
           />
@@ -1650,13 +1691,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
           onSubmit={handleSubmit}
           onStop={() => void browserCoworkService.stop()}
           isStreaming={isStreaming}
-          // The composer speaks the selected bot's voice: the Twin keeps the
-          // Twin invitation, a picked worker bot gets the assignment wording
-          // (owner ruling 2026-11-11). chipMetabot IS that bot — the draft
-          // selection, or the bot a live session runs with.
-          placeholder={chipMetabot?.metabot_type === 'twin'
-            ? i18nService.t('botBrowserCoworkPlaceholder')
-            : i18nService.t('botBrowserCoworkPlaceholderWorker')}
+          placeholder={i18nService.t(invitation.placeholder)}
           size="normal"
           scopeKey="botBrowser"
           showFolderSelector={false}

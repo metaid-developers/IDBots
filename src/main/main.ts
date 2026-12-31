@@ -796,9 +796,12 @@ import {
   initBotBrowserProjectionService,
 } from './services/botBrowserProjectionService';
 import { createStudioLiveStageService, type StudioLiveStageService } from './services/studioLiveStageService';
-import { buildStudioLiveTaskHud, type LiveStageGroupMember, type LiveStageGroupThread, type LiveStagePeerThread } from './services/studioLiveStageModel';
+import { buildStudioLiveTaskHud, studioTurnHandoff, type LiveStageCollaboratingWorker, type LiveStageGroupMember, type LiveStageGroupThread, type LiveStagePeerThread } from './services/studioLiveStageModel';
 import { deriveGroupThreadStatus, derivePrivateChatStatus, groupThreadTitle, privateChatPreview, GROUP_THREAD_ACTIVE_WINDOW_MS, MAX_ACTIVE_GROUPS, MAX_ACTIVE_PEERS, MAX_GROUP_MEMBERS, PRIVATE_CHAT_ACTIVE_WINDOW_MS } from './services/studioLiveStageCompanions';
-import { listStudioOpenDelegations } from './services/studioOpenDelegations';
+import { listStudioOpenDelegations, studioAssignmentTitle, studioReviewStage, studioWorkerDirection } from './services/studioOpenDelegations';
+import { studioReviewCopy } from '../shared/studioHandoff';
+import * as orderbookTurn from './services/orderbookTurn';
+import * as orderbookLifecycle from './services/orderbookLifecycle';
 import { describeStudioProjectionBlock } from './services/studioProjectionGate';
 import { applyStudioLiveStagePatch, drainStudioLiveStageInteractions, executeStageFrameScript } from './services/studioLiveStageFrame';
 import { createStudioGenesisStageService, type StudioGenesisStageService } from './services/studioGenesisStageService';
@@ -12448,6 +12451,7 @@ const studioDelegationLookupDeps = {
   },
   getStep: (id: string) => getOrchestrationStore().getStep(id),
   getTaskForStep: (id: string) => getOrchestrationStore().getTaskForStep(id),
+  getSubtask: (id: string) => getLongTermTaskStore().getSubtask(id),
   getSession: (id: string) => getCoworkStore().getSessionWithoutMessages(id),
   getMetabotById: (id: number) => getMetabotStore().getMetabotById(id),
   resolveAvatar: resolveLiveStageBuiltinAvatar,
@@ -12472,14 +12476,34 @@ const resolveMetabotStageAvatarBundle = (bot: { avatar?: string | null; avatar_f
   };
 };
 
+// Legacy tasks have no local receipt. Keep the HUD conservative unless
+// the ledger can attest to the exact turn and its sole verified delivery.
+type StageLedger = LongTermTaskStore & {
+  isTaskActive?(id: string): boolean;
+  getSoloStudioLocalDelivery?(sessionId: string, messageId: string, startedAt: number): { id: string } | null;
+};
+type StageReviewer = {
+  getActiveSupervisionForSession(
+    sessionId: string, includeTask: (id: string) => boolean,
+  ): (ReturnType<StudioChiefOfStaffService['getActiveSupervisionForSession']> & { longtermTaskId?: string | null }) | null;
+};
 const listRawOpenStudioDelegations = (sessionId: string) =>
   listStudioOpenDelegations(studioDelegationLookupDeps, sessionId);
 const listOpenStudioDelegations = (sessionId: string, includeConcurrentReview = false) => {
   const open = listRawOpenStudioDelegations(sessionId);
   if (open.length > 0 && !includeConcurrentReview) return open;
-  const verifying = studioChiefOfStaffService?.getActiveSupervisionForSession(sessionId) ?? null;
+  const reviewer: StageReviewer | null = studioChiefOfStaffService;
+  const verifying = reviewer?.getActiveSupervisionForSession(sessionId, id => {
+    const ledger: StageLedger = getLongTermTaskStore();
+    return ledger.isTaskActive?.(id) ?? ledger.getTask(id)?.stage === 'active';
+  }) ?? null;
   if (!verifying || open.some(entry => entry.attemptId === verifying.attemptId ||
     (entry.workerSessionId && entry.workerSessionId === verifying.workerSessionId))) return open;
+  const attempt = getOrchestrationStore().getAttempt(verifying.attemptId);
+  const assignment = attempt ? getOrchestrationStore().getTaskForStep(attempt.stepId) : null;
+  const task = verifying.longtermTaskId && assignment?.longtermTaskId === verifying.longtermTaskId
+    ? getLongTermTaskStore().getTask(verifying.longtermTaskId) : null;
+  const reviewStage = studioReviewStage(attempt, task);
   const bot = getMetabotStore().getMetabotById(verifying.workerMetabotId);
   const { avatar, avatarRef } = resolveMetabotStageAvatarBundle(bot);
   return [...open, {
@@ -12489,7 +12513,9 @@ const listOpenStudioDelegations = (sessionId: string, includeConcurrentReview = 
     ...(avatar ? { workerAvatar: avatar } : {}),
     ...(avatarRef ? { workerAvatarRef: avatarRef } : {}),
     ...(verifying.workerSessionId ? { workerSessionId: verifying.workerSessionId } : {}),
-    title: verifying.title,
+    title: reviewStage === 'consolidating' && task ? task.title
+      : studioAssignmentTitle(studioDelegationLookupDeps, assignment, verifying.workerMetabotId, verifying.workerName, verifying.title),
+    ...(reviewStage ? { reviewStage } : {}),
     phase: 'back_office_verifying' as const,
     startedAt: verifying.startedAt,
   }];
@@ -12512,7 +12538,7 @@ const studioProjectionBlockedReason = (sessionId: string, kind: 'preview' | 'beg
 const listOpenStudioDelegationsForBotStage = (sessionId: string) => {
   const cur = getCoworkStore().getSessionWithoutMessages(sessionId);
   const botId = cur?.metabotId ?? null;
-  if (botId == null) return listOpenStudioDelegations(sessionId);
+  if (botId == null) return listOpenStudioDelegations(sessionId, true);
   const candidateSids = [
     sessionId,
     ...getCoworkStore()
@@ -12524,7 +12550,7 @@ const listOpenStudioDelegationsForBotStage = (sessionId: string) => {
   const seen = new Set<string>();
   const merged: ReturnType<typeof listOpenStudioDelegations> = [];
   for (const sid of candidateSids) {
-    for (const item of listOpenStudioDelegations(sid)) {
+    for (const item of listOpenStudioDelegations(sid, sid === sessionId)) {
       if (seen.has(item.attemptId)) continue;
       seen.add(item.attemptId);
       merged.push(item);
@@ -12772,25 +12798,33 @@ let studioLiveStageService: StudioLiveStageService | null = null;
 const getStudioLiveStageService = (): StudioLiveStageService => {
   if (!studioLiveStageService) {
     const fallbackAvatarPath = path.join(app.getAppPath(), app.isPackaged ? 'dist/default_metabot.png' : 'public/default_metabot.png');
+    const historicalOrderHolds = new Map<string, string>();
     studioLiveStageService = createStudioLiveStageService({
+      currentReportUri: sessionId => getCoworkStore().currentStudioReportUri(sessionId),
       getSession: (sessionId) => getCoworkStore().getSessionWithoutMessages(sessionId),
+      lastOrderbookTurn: (sessionId) => {
+        const messages = getCoworkStore().getSessionMessagesPage(sessionId, {limit:80}).messages;
+        const trade = orderbookTurn.projectOrderbookTurn(messages);
+        const hold = trade && orderbookLifecycle.orderbookHold(trade, getPersistedAppLanguage());
+        if (hold) {
+          const task = orderbookLifecycle.orderbookTask(messages,getLongTermTaskStore().listTasksForSession(sessionId),sessionId);
+          if (task?.currentSubtaskId && task.currentSubtaskStatus === 'in_progress') {
+            historicalOrderHolds.set(task.currentSubtaskId + ':' + task.updatedAt,hold);
+          }
+        }
+        return trade;
+      },
       hasMultipleUserMessages: (sessionId) => getCoworkStore().hasMultipleUserMessages(sessionId),
       getMetabotById: (id) => getMetabotStore().getMetabotById(id),
       listOpenDelegations: listOpenStudioDelegationsForBotStage,
       listCollaboratingWorkers: (sessionId) => {
         const nowMs = Date.now();
-        const open = listOpenStudioDelegationsForBotStage(sessionId).map((entry) => ({
+        const open: LiveStageCollaboratingWorker[] = listOpenStudioDelegationsForBotStage(sessionId).map((entry) => ({
           id: entry.attemptId,
           name: entry.workerName ?? `Bot #${entry.workerMetabotId}`,
           ...(entry.workerAvatar ? { avatar: entry.workerAvatar } : {}),
           ...(entry.workerAvatarRef ? { avatarRef: entry.workerAvatarRef } : {}),
-          direction: (
-            entry.phase === 'back_office_verifying'
-              ? 'verifying'
-              : nowMs - entry.startedAt < 12_000
-                ? 'dispatch'
-                : 'working'
-          ) as 'dispatch' | 'working' | 'waiting' | 'return' | 'verifying',
+          direction: studioWorkerDirection(entry),
           title: entry.title,
           startedAt: entry.startedAt,
         }));
@@ -12816,7 +12850,7 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
             ...(avatar ? { avatar } : {}),
             ...(avatarRef ? { avatarRef } : {}),
             direction: 'return',
-            title: String(task.ownerIntent ?? '').split('\n')[0].slice(0, 40),
+            title: studioAssignmentTitle(studioDelegationLookupDeps, task, attempt.workerMetabotId, bot?.name?.trim()),
             startedAt: finishedMs,
           });
         }
@@ -12833,7 +12867,7 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
         }
       },
       getLiveTaskHud: (sessionId) => {
-        const ltStore = getLongTermTaskStore();
+        const ltStore: StageLedger = getLongTermTaskStore();
         const board = ltStore.listBoard();
         const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
         const openDelegations = sessionId ? listOpenStudioDelegations(sessionId) : [];
@@ -12874,6 +12908,7 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
           isCurrent: boolean;
         }> = [];
         const seenSynthOrchIds = new Set<string>();
+        const assignmentsByTask = new Map<string, typeof openDelegations>();
         for (const entry of openDelegations) {
           const rawAttemptId = entry.attemptId.replace(/^verify:/, '');
           const attempt = getOrchestrationStore().getAttempt(rawAttemptId);
@@ -12894,6 +12929,9 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
           );
           if (linkedCard && !hijackedForeignProjectCard) {
             sessionOwnedIds.add(linkedCard.id);
+            const assignments = assignmentsByTask.get(linkedCard.id) ?? [];
+            assignments.push(entry);
+            assignmentsByTask.set(linkedCard.id, assignments);
           } else {
             if (linkedCard) sessionOwnedIds.add(linkedCard.id);
             const synthKey = orchTask?.id ?? rawAttemptId;
@@ -12905,18 +12943,37 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
               state: 'in_progress',
               accepted: 0,
               total: 1,
-              currentSubtask: entry.workerName
-                ? (entry.phase === 'back_office_verifying' ? `${entry.workerName} 已交回 · 后台核验中` : `${entry.workerName} 执行中`)
+              currentSubtask: entry.reviewStage ? studioReviewCopy(entry.reviewStage, true, 'Twin').headline
+                : entry.workerName
+                ? (entry.phase === 'back_office_verifying' ? `${entry.workerName} 已交回 · 后台核验中`
+                  : entry.phase === 'worker_queued' ? `${entry.workerName} 排队中` : `${entry.workerName} 执行中`)
                 : null,
               isCurrent: true,
             });
           }
         }
 
+        const pendingTrade = sessionId && listPendingPermissions().some(
+          p => p.sessionId === sessionId && orderbookTurn.isOrderbookApproval(p.request));
+        const pendingTask = pendingTrade ? orderbookLifecycle.orderbookTask(
+          getCoworkStore().getSessionMessagesPage(sessionId, { limit: 80 }).messages, openCards, sessionId,
+        ) : undefined;
+        const language = getPersistedAppLanguage();
+        const latestId = sessionId ? getCoworkStore().getLatestHumanMessageId(sessionId) : null;
+        const turnHandoff = studioTurnHandoff(board.cards, sessionId, latestId, language, (messageId, taskId) => {
+          const at = getCoworkStore().getMessageById(sessionId, messageId)?.timestamp;
+          return at != null && ltStore.getSoloStudioLocalDelivery?.(sessionId, messageId, at)?.id === taskId;
+        });
         return buildStudioLiveTaskHud({
-          cards: openCards,
+          language, turnHandoff,
+          cards: orderbookLifecycle.pendingTradeCards(openCards.map(card => {
+            const hold = historicalOrderHolds.get(card.currentSubtaskId + ':' + card.updatedAt);
+            return hold ? {...card,managedState:'waiting_external' as const,currentWaitNote:hold} : card;
+          }), pendingTask?.id, language),
+          orderbookTaskIds: pendingTask ? new Set([pendingTask.id]) : undefined,
           sessionOwnedTaskIds: sessionOwnedIds,
           synthesizedCurrent,
+          assignmentsByTask,
           studioBusy,
           rawQueuedDecisions,
         });
@@ -14488,6 +14545,13 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
       getStudioChiefOfStaffService().focusTask(sid, ltId);
     } else {
       getStudioChiefOfStaffService().presenceTracker.clearShapingHold(sid);
+    }
+  },
+  onWorkerStarted: (task) => {
+    const sid = task.sourceSessionId;
+    if (sid && (studioChiefOfStaffService?.isStudioOwnerSession(sid)
+        || studioChiefOfStaffService?.getOriginStudioSessionForSupervision(sid))) {
+      broadcastLongTermTaskUpdate(task.longtermTaskId ? [task.longtermTaskId] : [], 'studio_delegation_started');
     }
   },
   onStudioWorkerTerminalState: (event) =>

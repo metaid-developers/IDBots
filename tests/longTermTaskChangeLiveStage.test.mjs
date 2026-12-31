@@ -135,6 +135,31 @@ test('task create / update / stage moves emit task-row ledger changes', async ()
   assert.deepEqual(seen, [{ taskId, subtaskId: null, entity: 'task', reason: 'task_cancelled' }]);
 });
 
+test('DC-83B task HUD follows the actual parallel work, not just the first unfinished step', () => {
+  const first = { workerMetabotId: 2, workerName: 'Mark V' };
+  const second = { workerMetabotId: 3, workerName: 'Mark VI' };
+  const hud = (entries, overrides = {}, language = 'zh', owned = true) => buildStudioLiveTaskHud({
+    cards: [{ id: 'demo', title: 'Route kits', stage: 'active', managedState: 'in_progress',
+      currentSubtaskTitle: 'Mark V：Supplies', currentAssigneeMetabotId: 2,
+      participants: [{ id: 2, name: 'Mark V' }], progress: { accepted: 0, total: 3 }, ...overrides }],
+    language, studioBusy: false, rawQueuedDecisions: 0,
+    sessionOwnedTaskIds: new Set(owned ? ['demo'] : []),
+    assignmentsByTask: new Map([['demo', entries], ['other', [{ workerMetabotId: 4, workerName: 'Other' }]]]),
+  }).tasks[0].currentSubtask;
+  const submitted = { currentProgressNote: 'submitted for review: internal summary' };
+  assert.equal(hud([first, second]), 'Mark V、Mark VI 执行中');
+  assert.equal(hud([first, second], submitted), 'Mark V 已交稿 · Mark VI 执行中');
+  assert.equal(hud([second, { ...first, phase: 'back_office_verifying' }], submitted), 'Mark VI 执行中 · Mark V 已交稿');
+  assert.equal(hud([second], submitted, 'en'), 'Mark VI running · Mark V submitted');
+  assert.equal(hud([{ ...first, phase: 'worker_queued' }, second]), 'Mark V 排队中 · Mark VI 执行中');
+  assert.equal(hud([first, first]), '2 项分工进行中');
+  assert.equal(hud([first], { currentProgressNote: '验证库存' }), 'Mark V · 验证库存');
+  assert.equal(hud([first, second], {}, 'zh', false), 'Mark V · Supplies');
+  assert.equal(hud([second], { managedState: 'waiting_owner', currentWaitNote: '请选择' }), 'Mark V · 请选择');
+  assert.equal(hud([{ ...second, phase: 'back_office_verifying' }], submitted), 'Mark V · 原件已提交，等待复验');
+  assert.match(mainSource, /assignmentsByTask\.set\(linkedCard\.id, assignments\)/);
+});
+
 test('ready_for_review submission keeps in_progress yet notifies and reaches the HUD text', async () => {
   const { store } = await openStore();
   const { taskId, firstId } = await createActive(store);

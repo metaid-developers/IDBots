@@ -1,4 +1,8 @@
+import { queuedAssignmentLabel, studioProgressLabel, studioReviewCopy, studioReviewingLabel, type StudioReviewStage, withoutAssigneePrefix } from '../../shared/studioHandoff';
+import { truncateUtf16Units } from '../libs/llmSafeText';
 import type { CoworkMessage } from '../coworkStore';
+import { isOrderbookApproval, isOrderbookWriteTool, orderbookTurnCopy, type OrderbookTurn } from './orderbookTurn';
+import type { StudioOpenDelegation } from './studioOpenDelegations';
 import type { LongTermTaskSummary } from '../../renderer/types/longTermTask';
 
 export const LIVE_STAGE_PROTOCOL = 'idbots.live-stage.v1' as const;
@@ -119,7 +123,7 @@ export type LiveStageCollaboratingWorker = {
   /** Optional unresolved chain avatar (`nft://` or `metafile://`) resolved asynchronously while `avatar` renders immediately. */
   avatarRef?: string;
   /** Communication flow: 'dispatch' (Twin→Worker), 'working' / 'waiting' (active/waiting), 'return' / 'verifying' (Worker→Twin review). */
-  direction: 'dispatch' | 'working' | 'waiting' | 'return' | 'verifying';
+  direction: 'dispatch' | 'working' | 'waiting' | 'return' | 'verifying' | StudioReviewStage;
   title: string;
   startedAt: number;
 };
@@ -146,24 +150,120 @@ export type LiveStageTaskHudEntry = {
   isCurrent?: boolean;
 };
 
+type TurnHandoff = { kicker: string; headline: string; caption: string };
+
+// A finished conversation turn and a delivered task have different clocks.
+// Do not promote an older chapter or a machine-wide HUD row to the main scene.
+export function studioTurnHandoff(
+  cards: readonly LongTermTaskSummary[], sessionId: string, messageId: string | null,
+  language: 'zh' | 'en', hasReceipt: (message: string, task: string) => boolean,
+): TurnHandoff | undefined {
+  if (!sessionId || !messageId) return;
+  const matching = cards.filter(card => card.originSessionId === sessionId && card.originMessageId === messageId
+    && card.originChannel === 'studio' && !card.parentTaskId && card.stage !== 'cancelled');
+  if (matching.length !== 1) return;
+  const task = matching[0];
+  const zh = language === 'zh';
+  if (task.stage === 'done') {
+    if (!task.acceptanceDelegate || !hasReceipt(messageId, task.id)) return;
+    return {
+      kicker: zh ? '已交付' : 'Delivered',
+      headline: zh ? 'Twin 已验收终稿' : 'Twin verified the report',
+      caption: clip(task.title, 54) + (zh ? ' · 可在通知中心查看成果和验收记录。' : ' · Open Notifications for the result and review.'),
+    };
+  }
+  if (task.stage !== 'active' || !task.managedState) return;
+  if (task.managedState === 'waiting_owner') return {
+    kicker: zh ? '等你确认' : 'Needs you', headline: zh ? '有一项决定等你确认' : 'A decision is pending',
+    caption: clip(task.title, 54) + (zh ? ' · 在任务中心查看详情。' : ' · See the task for details.'),
+  };
+  if (task.managedState === 'waiting_external') return {
+    kicker: zh ? '等待中' : 'Waiting', headline: zh ? '正在等待外部进展' : 'Waiting on an external step',
+    caption: clip(task.title, 54),
+  };
+  const submitted = task.currentProgressNote?.startsWith('submitted for review:');
+  return {
+    kicker: zh ? '任务进行中' : 'In progress',
+    headline: submitted ? (zh ? '底稿已交回，等待核验' : 'Draft submitted for review')
+      : (zh ? '任务尚未完成' : 'Task still open'),
+    caption: clip(task.title, 54) + (zh ? ' · 在进程中心查看执行记录。' : ' · See the process log for details.'),
+  };
+}
+
+// Apply only to the visible resting frame. Keep the original turn intact so
+// a later ledger update, an approval or another conversation can replace it.
+export function studioStageForDisplay(state: LiveStageState): LiveStageState {
+  const handoff = state.taskHud?.turnHandoff;
+  if (!handoff || state.family !== 'complete' || state.orderbook || state.reportUri || state.interaction) return state;
+  return { ...state, ...handoff, speechRest: undefined, captionSource: 'specific' };
+}
+
 export type LiveStageTaskHud = {
+  turnHandoff?: TurnHandoff;
   /** Session-owned work may outlive a Studio turn. isCurrent also includes unrelated machine-wide tasks. */
   hasSessionTasks?: boolean;
+  /** A parked owner request follows ledger changes, but starts no polling or background work. */
+  hasSessionReview?: boolean;
   queuedDecisions: number;
   tasks: LiveStageTaskHudEntry[];
 };
 
+type HudAssignment = Pick<StudioOpenDelegation, 'workerMetabotId' | 'workerName' | 'phase' | 'workerStatus'>;
+
+// The board's first unfinished step is not a list of running assignments.
+// Show a single progress line for the task. Other sessions, held decisions
+// and the private reviewer must never be counted as active Workers.
+function liveAssignmentLine(
+  entries: readonly HudAssignment[] | undefined, card: LongTermTaskSummary,
+  assignee: string | null, zh: boolean,
+): string | undefined {
+  const open = entries?.filter(entry => entry.phase !== 'back_office_verifying');
+  if (!open?.length) return;
+  const name = (entry: HudAssignment) => entry.workerName?.trim() || 'Bot #' + entry.workerMetabotId;
+  const submitted = card.currentProgressNote?.startsWith('submitted for review:');
+  const phase = (entry: HudAssignment) => {
+    if (entry.phase === 'worker_queued') return zh ? '排队中' : 'queued';
+    if (entry.workerStatus === 'recovering') return zh ? '恢复中' : 'recovering';
+    if (submitted && entry.workerMetabotId === card.currentAssigneeMetabotId) return zh ? '已交稿' : 'submitted';
+    if (entry.workerStatus === 'wrapping_up') return zh ? '收尾中' : 'wrapping up';
+    return zh ? '执行中' : 'running';
+  };
+  const label = (entry: HudAssignment) => name(entry) + ' ' + phase(entry);
+  if (open.length === 1) {
+    const [only] = open;
+    if (submitted && assignee && only.workerMetabotId !== card.currentAssigneeMetabotId) {
+      return label(only) + ' · ' + assignee + (zh ? ' 已交稿' : ' submitted');
+    }
+    if (only.phase === 'worker_queued' || only.workerStatus || only.workerMetabotId !== card.currentAssigneeMetabotId) {
+      return label(only);
+    }
+    return; // Retain the sole assignee's precise progress note.
+  }
+  if (open.length === 2 && open[0].workerMetabotId !== open[1].workerMetabotId) {
+    return phase(open[0]) === phase(open[1])
+      ? open.map(name).join(zh ? '、' : ' & ') + ' ' + phase(open[0])
+      : open.map(label).join(' · ');
+  }
+  const queued = open.filter(entry => entry.phase === 'worker_queued').length;
+  if (queued && !submitted && open.every(entry => !entry.workerStatus)) return queuedAssignmentLabel(open.length, queued, zh);
+  return zh ? open.length + ' 项分工进行中' : open.length + ' assignments in progress';
+}
+
 /**
  * Pure builder for the Studio Live Stage bottom-right Task HUD:
  * - Expands (`isCurrent: true`) ALL actively executing (`stage === 'active' && state === 'in_progress'`)
- *   tasks on this machine PLUS tasks explicitly focused/born in the current Studio session.
- * - Folds (`isCurrent: false`) inactive/parked tasks (`paused`, `defining`, `waiting_external`,
- *   or background `waiting_owner` cards from other sessions) underneath the toggle.
+ *   tasks on this machine plus session-focused work. A pending owner decision
+ *   stays folded unless it is the live transaction approval for this turn.
  */
 export function buildStudioLiveTaskHud(params: {
   cards: readonly LongTermTaskSummary[];
+  turnHandoff?: TurnHandoff;
+  language?: 'zh' | 'en';
   sessionOwnedTaskIds: ReadonlySet<string>;
+  /** Only an explicitly linked live transaction approval stays expanded during a busy turn. */
+  orderbookTaskIds?: ReadonlySet<string>;
   synthesizedCurrent?: LiveStageTaskHudEntry[];
+  assignmentsByTask?: ReadonlyMap<string, readonly HudAssignment[]>;
   studioBusy: boolean;
   rawQueuedDecisions: number;
   maxTasks?: number;
@@ -178,66 +278,67 @@ export function buildStudioLiveTaskHud(params: {
   } = params;
 
   const candidates = cards
-    .filter((card) => card.stage !== 'done' && card.stage !== 'cancelled' && card.managedState != null)
+    .filter((card) => card.stage !== 'done' && card.stage !== 'cancelled' && card.stage !== 'paused' && card.managedState != null)
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 
-  const waitingOwnerBoardCount = candidates.filter((c) => c.managedState === 'waiting_owner').length;
-  const queuedDecisions = studioBusy ? 0 : Math.max(rawQueuedDecisions, waitingOwnerBoardCount);
+  // A parent and its parked revision can share one decision. Separate
+  // actionable requests are still counted by the authoritative queue below.
+  const held = candidates.filter(card => card.managedState === 'waiting_owner');
+  const heldIds = new Set(held.map(card => card.id));
+  const waitingOwnerBoardCount = held.filter(card => !card.parentTaskId || !heldIds.has(card.parentTaskId)).length;
+  const approvalCount = held.filter(card => params.orderbookTaskIds?.has(card.id)).length;
+  const queuedDecisions = studioBusy ? approvalCount : Math.max(rawQueuedDecisions, waitingOwnerBoardCount);
 
-  if (candidates.length === 0 && synthesizedCurrent.length === 0 && queuedDecisions === 0) {
+  if (candidates.length === 0 && synthesizedCurrent.length === 0 && queuedDecisions === 0 && !params.turnHandoff) {
     return null;
   }
 
   const mappedCards: LiveStageTaskHudEntry[] = candidates.map((card) => {
     const inThisSession = sessionOwnedTaskIds.has(card.id);
-    const rawState = card.managedState ?? 'in_progress';
-    const effectiveState =
-      inThisSession && studioBusy && rawState === 'waiting_owner' ? 'in_progress' : rawState;
-    const isActivelyAdvancing = card.stage === 'active' && effectiveState === 'in_progress';
-    const isCurrent = isActivelyAdvancing || inThisSession;
+    const state = card.managedState ?? 'in_progress';
+    const isActivelyAdvancing = card.stage === 'active' && state === 'in_progress';
+    const isLiveApproval = state === 'waiting_owner' && params.orderbookTaskIds?.has(card.id) === true;
+    const isCurrent = isActivelyAdvancing || isLiveApproval || (inThisSession && state !== 'waiting_owner');
     const assignee =
       card.currentAssigneeMetabotId != null
         ? card.participants.find((p) => p.id === card.currentAssigneeMetabotId)?.name ?? null
         : null;
+    const liveLine = isActivelyAdvancing && inThisSession
+      ? liveAssignmentLine(params.assignmentsByTask?.get(card.id), card, assignee, params.language !== 'en')
+      : undefined;
     const subParts: string[] = [];
     if (assignee) subParts.push(assignee);
-    if (card.currentProgressNote) {
-      subParts.push(card.currentProgressNote);
+    const waitNote = state !== 'in_progress' ? card.currentWaitNote?.trim().replace(/^acceptance proposed:\s*/i, '') : undefined;
+    if (waitNote) {
+      subParts.push(waitNote);
+    } else if (card.currentProgressNote) {
+      subParts.push(studioProgressLabel(card.currentProgressNote, params.language !== 'en'));
     } else if (card.currentSubtaskTitle && card.currentSubtaskTitle !== card.title) {
-      subParts.push(card.currentSubtaskTitle);
+      subParts.push(withoutAssigneePrefix(card.currentSubtaskTitle, assignee));
     }
     return {
       id: card.id,
       title: card.title,
-      state: effectiveState,
+      state,
       accepted: card.progress.accepted,
       total: Math.max(1, card.progress.total),
-      currentSubtask: subParts.length > 0 ? subParts.join(' · ') : card.currentSubtaskTitle,
+      currentSubtask: liveLine ?? (subParts.length > 0 ? subParts.join(' · ') : card.currentSubtaskTitle),
       ...(card.isLongTerm ? { isLongTerm: true } : {}),
       ...(card.parentTaskId ? { parentTaskId: card.parentTaskId } : {}),
       ...(card.parentTaskTitle ? { parentTaskTitle: card.parentTaskTitle } : {}),
       ...(assignee ? { assigneeName: assignee } : {}),
-      ...(card.currentProgressNote ? { progressNote: card.currentProgressNote } : {}),
+      ...(!waitNote && card.currentProgressNote ? { progressNote: card.currentProgressNote } : {}),
       isCurrent,
     };
   });
 
-  // Tree hierarchy grouping:
-  // 1) If ANY child task under `parentTaskId` is `isCurrent` (actively advancing),
-  //    promote its open parent task to `isCurrent: true` (and show parent state as
-  //    `in_progress` while its child tasks are actively `in_progress`) so the
-  //    parent sits at top as the group anchor with its children indented beneath it!
+  // Group active children without changing a parent's ledger state.
   const byId = new Map(mappedCards.map((entry) => [entry.id, entry]));
   for (const entry of mappedCards) {
     if (!entry.parentTaskId) continue;
     const parent = byId.get(entry.parentTaskId);
     if (!parent) continue;
-    if (entry.isCurrent) {
-      parent.isCurrent = true;
-    }
-    if (entry.state === 'in_progress' && parent.state === 'waiting_owner') {
-      parent.state = 'in_progress';
-    }
+    if (entry.isCurrent && parent.state !== 'waiting_owner') parent.isCurrent = true;
   }
 
   const childrenByParent = new Map<string, LiveStageTaskHudEntry[]>();
@@ -273,14 +374,17 @@ export function buildStudioLiveTaskHud(params: {
         return bCur - aCur;
       });
       for (const kid of kids) {
-        treeOrdered.push({ ...kid, isCurrent: Boolean(kid.isCurrent || root.isCurrent) });
+        treeOrdered.push({ ...kid, isCurrent: Boolean(kid.isCurrent || (root.isCurrent && kid.state !== 'waiting_owner')) });
       }
     }
   }
 
   const activeTasks = [...synthesizedCurrent, ...treeOrdered].slice(0, maxTasks);
-  const hasSessionTasks = synthesizedCurrent.length > 0 || candidates.some(card => sessionOwnedTaskIds.has(card.id));
-  return { queuedDecisions, tasks: activeTasks, hasSessionTasks };
+  const hasSessionTasks = approvalCount > 0 || synthesizedCurrent.length > 0 || candidates.some(card =>
+    sessionOwnedTaskIds.has(card.id) && card.managedState !== 'waiting_owner');
+  const hasSessionReview = held.some(card => sessionOwnedTaskIds.has(card.id));
+  return { queuedDecisions, tasks: activeTasks, hasSessionTasks, ...(hasSessionReview && { hasSessionReview }),
+    ...(params.turnHandoff && { turnHandoff: params.turnHandoff }) };
 }
 
 export type LiveStageState = {
@@ -337,6 +441,8 @@ export type LiveStageState = {
   handoff: { direction: 'dispatch' | 'return'; eventId: string } | null;
   /** Prompt currently hosted on the stage card, if any. */
   interaction: LiveStageInteraction | null;
+  /** Redacted display status. Approval details, tool ids and receipts stay in the host. */
+  orderbook?: Pick<OrderbookTurn, 'status' | 'toolName'>;
   pendingProjectionIds: string[];
   eventWindow: Array<{ family: LiveStageFamily; tool?: string; outcome?: string }>;
   /** Concurrent Worker Bots collaborating with the Twin, with directional flow state. */
@@ -469,8 +575,12 @@ const FAMILY_KICKER: Record<LiveStageFamily, { zh: string; en: string }> = {
   'owner-needed': { zh: '需要你决定', en: 'Needs you' },
   problem: { zh: '出了点问题', en: 'Problem' },
   'report-ready': { zh: '汇报就绪', en: 'Report ready' },
-  complete: { zh: '已完成', en: 'Done' },
+  complete: { zh: '本轮已结束', en: 'Turn finished' },
 };
+
+export function completedTurnLabel(language: LiveStageState['language']) {
+  return FAMILY_KICKER.complete[language];
+}
 
 function sceneFor(
   family: LiveStageFamily,
@@ -513,7 +623,7 @@ function sceneFor(
     'browser-action': { headline: text(language, '正在大屏上操作', 'Working on the big screen'), caption: '', participants: [botName] },
     'owner-needed': { headline: text(language, '需要你做个决定', 'I need a decision from you'), caption: text(language, '在你回答之前我先停在这里。', "I'm paused here until you weigh in."), participants: [botName] },
     problem: { headline: text(language, '这一轮没能完成', "This run didn't finish"), caption: text(language, '说「继续」我就接着做。', 'Say "continue" and I\'ll pick it up.'), participants: [botName] },
-    'report-ready': { headline: text(language, '汇报已投到大屏', 'The report is on the big screen'), caption: text(language, '汇报在旁边的标签页里，这里继续显示现场。', 'The report is in the next tab; this live view stays here.'), participants: [botName] },
+    'report-ready': { headline: text(language, '汇报已就绪', 'Report ready'), caption: text(language, '点击「打开汇报」在 Bot Browser 中查看。', 'Choose Open report to view it in Bot Browser.'), participants: [botName] },
     complete: { headline: text(language, '这一轮做完了', 'Done for this round'), caption: text(language, '完整记录保留在左侧对话里。', 'The full transcript stays on the left.'), participants: [botName] },
   };
   const scene = scenes[family];
@@ -687,7 +797,7 @@ export function familyForTool(toolName: string, toolInput?: unknown): LiveStageF
   if (name === 'send_private_chat') return 'private-chat';
   if (name === 'group_chat') return 'group-task';
   // 5. On-chain value transfer.
-  if (CHAIN_TRANSFER_TOOLS.has(name)) return 'chain-transfer';
+  if (CHAIN_TRANSFER_TOOLS.has(name) || isOrderbookWriteTool(name)) return 'chain-transfer';
   // 6. On-chain write (plus the Agentpedia authoring namespace).
   if (CHAIN_WRITE_TOOLS.has(name) || name.startsWith('agentpedia_')) return 'chain-write';
   // 7. Big-screen action.
@@ -747,7 +857,7 @@ export function isLiveStageInternalTrigger(message: CoworkMessage): boolean {
   return /^<(?:studio_proactive_briefing|studio_back_office_supervision|active_studio_briefing)\b/i.test(trimmed);
 }
 
-const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value);
+const clip = (value: string, max: number): string => (value.length > max ? `${truncateUtf16Units(value, max - 1)}…` : value);
 
 /** First sentence-ending punctuation index (inclusive), or -1. */
 const SENTENCE_END = /[。！？!?…]|\.(?=\s|$)/;
@@ -770,6 +880,7 @@ const CJK_IDEOGRAPH = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
 /** Speaking headline caps: 28 chars for CJK-dominant text, 60 for Latin-dominant. */
 const SPEECH_HEADLINE_CJK_LIMIT = 28;
 const SPEECH_HEADLINE_LATIN_LIMIT = 60;
+const SPEECH_CAPTION_LIMIT = 200;
 const CLAUSE_MARKS = /[，、；：,;:]/g;
 
 const speechHeadlineLimit = (text: string): number => {
@@ -799,36 +910,26 @@ export function liveStageSpeechCopy(markdown: string): { headline: string; capti
   if (!plain) return null;
   const limit = speechHeadlineLimit(plain);
   const end = firstSentenceEnd(plain);
-  const firstSentence = end >= 0 ? plain.slice(0, end + 1) : plain;
-  let headline: string;
-  let rest: string;
-  if (firstSentence.length <= limit) {
-    headline = firstSentence;
-    rest = end >= 0 ? plain.slice(end + 1).trimStart() : '';
-  } else {
-    const window = plain.slice(0, limit);
+  let cut = end >= 0 ? end + 1 : plain.length;
+  if (cut > limit) {
+    const window = truncateUtf16Units(plain, limit);
     const clause = lastClauseMark(window);
-    if (clause > 0) {
-      headline = window.slice(0, clause + 1);
-      rest = plain.slice(clause + 1).trimStart();
-    } else {
-      let cut = limit;
-      if (limit === SPEECH_HEADLINE_LATIN_LIMIT) {
-        const space = window.lastIndexOf(' ');
-        if (space > 0) cut = space;
-      }
-      headline = window.slice(0, cut).trimEnd();
-      rest = plain.slice(cut).trimStart();
-    }
+    const space = limit === SPEECH_HEADLINE_LATIN_LIMIT ? window.lastIndexOf(' ') : -1;
+    cut = clause > 0 ? clause + 1 : space > 0 ? space : window.length;
   }
-  let caption = '';
-  if (rest) {
-    if (rest.length <= 200) {
-      caption = rest;
-    } else {
-      const cut = sentenceEnd(rest, 200);
-      caption = cut > 0 ? `${rest.slice(0, cut + 1)}…` : clip(rest, 200);
-    }
+  if (cut < plain.length) {
+    // A streamed title may not have its closing mark yet. Keep the entire
+    // title in the caption when there is prose before the opening mark.
+    const prefix = plain.slice(0, cut);
+    const title = prefix.lastIndexOf('《');
+    if (title > 0 && title > prefix.lastIndexOf('》')) cut = title;
+  }
+  const headline = plain.slice(0, cut).trimEnd();
+  const rest = plain.slice(cut).trimStart();
+  let caption = rest;
+  if (rest.length > SPEECH_CAPTION_LIMIT) {
+    const last = sentenceEnd(rest, SPEECH_CAPTION_LIMIT - 1);
+    caption = last > 0 ? `${rest.slice(0, last + 1)}…` : clip(rest, SPEECH_CAPTION_LIMIT);
   }
   return { headline, caption };
 }
@@ -1071,6 +1172,7 @@ export function describeLiveStageActivity(
  * reduceLiveStageMessage apply so streamed and final text agree.
  */
 export function applyLiveStageSpeech(state: LiveStageState, content: string, nowMs = Date.now()): LiveStageState {
+  if (state.orderbook) return state;
   const speech = liveStageSpeechCopy(content);
   if (!speech) return state;
   const familyChanged = state.family !== 'speaking';
@@ -1350,7 +1452,42 @@ export function reduceLiveStageMessage(
   }, state.place);
 }
 
+/** Render only the host's transaction status. The desktop card retains sole authority. */
+export function orderbookLiveStage(
+  state: LiveStageState,
+  turn: NonNullable<LiveStageState['orderbook']>,
+  nowMs = Date.now(),
+): LiveStageState {
+  const { status, toolName } = turn;
+  const family = status === 'waiting_owner' ? 'owner-needed' : status === 'executing' ? 'chain-transfer'
+    : status === 'verified' ? 'complete' : 'problem';
+  const scene = sceneFor(family, state.language, state.botName);
+  const copy = orderbookTurnCopy(turn, state.language);
+  return withResolvedPlace({
+    ...state,
+    ...scene,
+    ...copy,
+    family,
+    orderbook: { status, toolName },
+    kicker: family === 'problem' || family === 'complete'
+      ? text(state.language, '交易结果', 'Order outcome') : scene.kicker,
+    captionSource: 'specific',
+    handoff: null,
+    transient: null,
+    companionFocus: null,
+    phaseStartedAt: state.family === family ? state.phaseStartedAt : nowMs,
+    revision: state.revision + 1,
+    motion: { ...state.motion, preset: family, energy: family === 'chain-transfer' ? .4 : .12 },
+  }, state.place);
+}
+
 export function completeLiveStage(state: LiveStageState, nowMs = Date.now()): LiveStageState {
+  if (state.orderbook) {
+    const { status, toolName } = state.orderbook;
+    return orderbookLiveStage(state, {
+      toolName, status: status === 'executing' || status === 'waiting_owner' ? 'unknown' : status,
+    }, nowMs);
+  }
   if (state.family === 'report-ready') return state;
   const scene = sceneFor('complete', state.language, state.botName);
   // The bot's last words stay on screen when the turn ends mid-speech; the orb
@@ -1397,12 +1534,15 @@ export function liveStageError(state: LiveStageState, copy?: { headline: string;
 export type LiveStageDelegationWait = {
   workerName?: string;
   workerAvatar?: string;
-  /** First delegation's title (owner intent), shown in the caption. */
   title?: string;
-  /** Total open delegations; >1 renders "X 等 n 位" / "X and n-1 more". */
+  assignments?: ReadonlyArray<Pick<StudioOpenDelegation, 'workerMetabotId' | 'workerName' | 'title' | 'phase'>>;
+  concurrentReview?: Pick<StudioOpenDelegation, 'workerName' | 'reviewStage'>;
+  /** Open assignments only. The Twin reviewing a submission is not another worker. */
   total?: number;
+  queued?: number;
   /** Distinguish waiting on Worker execution vs back-office Twin verification. */
   phase?: 'worker_running' | 'back_office_verifying';
+  reviewStage?: StudioReviewStage;
   workerStatus?: 'wrapping_up' | 'recovering';
   delayedWorker?: string;
   /** Earliest delegation start (epoch ms) — the elapsed clock measures from here. */
@@ -1421,10 +1561,15 @@ export function waitingLiveStage(state: LiveStageState, wait: LiveStageDelegatio
   const first = wait.workerName?.trim().slice(0, 80) || TEAMMATE_FALLBACK[language];
   const total = Math.max(1, Math.trunc(wait.total ?? 1));
   const others = total - 1;
-  const workerLabel = others > 0
-    ? (language === 'zh' ? `${first} 等 ${total} 位` : `${first} and ${others} more`)
-    : first;
-  const scene = sceneFor('waiting', language, state.botName, first);
+  const zh = language === 'zh';
+  const assignments = wait.assignments ?? [];
+  const repeatActor = new Set(assignments.map(a => a.workerMetabotId)).size < assignments.length;
+  const workerLabel = repeatActor
+    ? (zh ? total + ' 项分工' : total + ' assignments')
+    : others > 0 ? (zh ? `${first} 等 ${total} 位` : `${first} and ${others} more`) : first;
+  // The last contributor has handed off. Consolidation belongs to Twin alone.
+  const consolidating = wait.phase === 'back_office_verifying' && wait.reviewStage === 'consolidating';
+  const scene = sceneFor(consolidating ? 'making' : 'waiting', language, state.botName, first);
   if (scene.topology.mode === 'structured') {
     scene.topology.nodes = scene.topology.nodes.map((node) => node.kind === 'worker'
       ? { ...node, label: workerLabel, ...(wait.workerAvatar ? { avatar: wait.workerAvatar } : {}) }
@@ -1434,13 +1579,26 @@ export function waitingLiveStage(state: LiveStageState, wait: LiveStageDelegatio
   const delayed = wait.delayedWorker?.trim().slice(0, 80) || TEAMMATE_FALLBACK[language];
   const recovering = wait.workerStatus === 'recovering';
   const verifying = wait.phase === 'back_office_verifying';
+  const review = verifying && wait.reviewStage ? studioReviewCopy(wait.reviewStage, language === 'zh', state.botName) : null;
   const title = wait.title?.replace(/\s+/g, ' ').trim();
+  const queueLabel = queuedAssignmentLabel(total, wait.queued ?? 0, language === 'zh');
   const headline = verifying
     ? (language === 'zh' ? `${workerLabel} 已交回，正在核验结果` : `${workerLabel} returned — verifying now`)
-    : scene.headline;
+    : queueLabel ?? (others > 0 ? (language === 'zh' ? `${workerLabel}正在处理` : `${workerLabel} are working`) : scene.headline);
   const kicker = verifying
     ? (language === 'zh' ? '后台核验中' : 'Verifying')
     : scene.kicker;
+  const concurrent = wait.concurrentReview;
+  const concurrentLabel = concurrent?.reviewStage
+    ? studioReviewCopy(concurrent.reviewStage, zh, state.botName).headline
+    : concurrent
+      ? studioReviewingLabel(concurrent.workerName, zh, state.botName) : undefined;
+  const assignmentLabel = assignments.length > 1 ? assignments.slice(0, 2).map(item => {
+    const name = clip(item.workerName?.trim() || 'Bot #' + item.workerMetabotId, 18);
+    const job = withoutAssigneePrefix(item.title, item.workerName).replace(/\s+/g, ' ');
+    const queued = item.phase === 'worker_queued' ? (zh ? '（排队中）' : ' (queued)') : '';
+    return name + (job ? (zh ? '：' : ': ') + clip(job, 28) : '') + queued;
+  }).join(' · ') + (assignments.length > 2 ? ' …' : '') : undefined;
   const caption = verifying
     ? (language === 'zh'
         ? `${title ? `${clip(title, 54)} · ` : ''}正在后台核查产出与验收标准，整理完毕立即向你汇报。`
@@ -1453,19 +1611,19 @@ export function waitingLiveStage(state: LiveStageState, wait: LiveStageDelegatio
   return withResolvedPlace({
     ...state,
     ...scene,
-    kicker: !wait.workerStatus ? kicker : recovering
+    kicker: !wait.workerStatus ? review?.label ?? kicker : recovering
       ? (language === 'zh' ? '等待恢复' : 'Awaiting recovery')
       : (language === 'zh' ? '正在收尾' : 'Wrapping up'),
-    headline: !wait.workerStatus ? headline : recovering
+    headline: !wait.workerStatus ? review?.headline ?? headline : recovering
       ? (language === 'zh' ? delayed + ' 已超时，仍在后台运行' : delayed + ' timed out but is still running')
       : (language === 'zh' ? delayed + ' 已收到收尾提醒' : delayed + ' was asked to wrap up'),
-    caption: !wait.workerStatus ? caption : language === 'zh'
+    caption: !wait.workerStatus ? review?.caption ?? concurrentLabel ?? assignmentLabel ?? caption : language === 'zh'
       ? '仍在等待交付结果，暂时无需重复派单。' : 'Waiting for the handoff. No need to dispatch again yet.',
     captionSource: 'specific',
     speechRest: undefined,
     family: 'waiting',
     handoff: null,
-    companionFocus: { type: 'workers' },
+    companionFocus: consolidating ? undefined : { type: 'workers' },
     phaseStartedAt: wait.startedAt ?? nowMs,
     revision: state.revision + 1,
     motion: { ...state.motion, preset: 'waiting', energy: .36, durationMs: 720 },
@@ -1522,7 +1680,7 @@ export type LiveStageInteractionCandidate = {
  */
 export function buildLiveStageInteraction(candidate: LiveStageInteractionCandidate, token: string): LiveStageInteraction | null {
   const requestId = typeof candidate.requestId === 'string' ? candidate.requestId.trim() : '';
-  if (!requestId) return null;
+  if (!requestId || isOrderbookApproval(candidate)) return null;
   const toolName = typeof candidate.toolName === 'string' ? candidate.toolName.trim() : '';
   if (!toolName) return null;
   const input = candidate.toolInput && typeof candidate.toolInput === 'object' && !Array.isArray(candidate.toolInput)

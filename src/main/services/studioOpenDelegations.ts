@@ -8,6 +8,7 @@
  * still running (the worker keeps working after its attempt row went stale).
  */
 import { isWorkerWrappingUp } from './workerWrapUp';
+import { type StudioReviewStage, withoutAssigneePrefix } from '../../shared/studioHandoff';
 
 export type StudioOpenDelegationAttempt = {
   id: string;
@@ -27,6 +28,8 @@ export type StudioOpenDelegationStep = {
 export type StudioOpenDelegationTask = {
   status: string;
   ownerIntent: string;
+  longtermTaskId?: string | null;
+  longtermSubtaskId?: string | null;
 };
 
 export type StudioOpenDelegationSession = {
@@ -43,6 +46,7 @@ export type StudioOpenDelegationsDeps = {
   listAttemptsForSourceSessions(sessionIds: string[]): StudioOpenDelegationAttempt[];
   getStep(stepId: string): StudioOpenDelegationStep | null;
   getTaskForStep(stepId: string): StudioOpenDelegationTask | null;
+  getSubtask?(id: string): { taskId: string; title: string; assigneeMetabotId?: number | null } | null;
   getSession(sessionId: string): StudioOpenDelegationSession | null;
   getMetabotById(metabotId: number): StudioOpenDelegationMetabot | null;
   resolveAvatar?(avatar: unknown): string | undefined;
@@ -58,10 +62,49 @@ export type StudioOpenDelegation = {
   title: string;
   workerStatus?: 'wrapping_up' | 'recovering';
   /** Optional stage phase ('worker_running' default; 'back_office_verifying' during Twin supervision). */
-  phase?: 'worker_running' | 'back_office_verifying';
+  phase?: 'worker_queued' | 'worker_running' | 'back_office_verifying';
+  reviewStage?: StudioReviewStage;
   /** Epoch ms; `startedAt` when known, otherwise `queuedAt`. */
   startedAt: number;
 };
+
+// Read presentation from the actual attempt. Time since dispatch tells us
+// neither whether a queue has drained nor when a Worker started executing.
+export function studioWorkerDirection(entry: Pick<StudioOpenDelegation, 'phase' | 'reviewStage'>): 'dispatch' | 'working' | 'verifying' | StudioReviewStage {
+  if (entry.phase === 'back_office_verifying') return entry.reviewStage ?? 'verifying';
+  return entry.phase === 'worker_queued' ? 'dispatch' : 'working';
+}
+
+export function studioReviewStage(
+  attempt: { status: string; error?: string | null } | null,
+  task?: { stage: string; finalAcceptance?: string; subtasks: { status: string; assigneeMetabotId?: number | null }[] } | null,
+): StudioReviewStage | undefined {
+  // A private review can continue after it has retried and signed off all inputs.
+  if (task?.stage === 'active' && task.finalAcceptance === 'twin_local' && task.subtasks.length > 1) {
+    const pending = task.subtasks.filter(s => s.status !== 'accepted');
+    if (pending.length === 1 && pending[0].status === 'in_progress' && !pending[0].assigneeMetabotId) {
+      return 'consolidating';
+    }
+  }
+  if (attempt?.status !== 'failed') return undefined;
+  const error = attempt.error ?? '';
+  return error === 'WORKER_SESSION_STOPPED: app shutdown' || /^RECOVERED_AFTER_RESTART\b/.test(error) ? 'resuming' : 'investigating';
+}
+
+export function studioAssignmentTitle(
+  deps: Pick<StudioOpenDelegationsDeps, 'getSubtask'>,
+  task: StudioOpenDelegationTask | null,
+  workerId: number, name?: string, fallback?: string,
+): string {
+  if (task?.longtermTaskId && task.longtermSubtaskId) {
+    const sub = deps.getSubtask?.(task.longtermSubtaskId);
+    if (sub && sub.taskId === task.longtermTaskId && (!sub.assigneeMetabotId || sub.assigneeMetabotId === workerId)) {
+      const title = clipTitle(withoutAssigneePrefix(sub.title, name));
+      if (title) return title;
+    }
+  }
+  return clipTitle(task?.ownerIntent) || clipTitle(fallback);
+}
 
 const OPEN_ATTEMPT_STATUSES = new Set(['queued', 'running']);
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -124,6 +167,7 @@ export function listStudioOpenDelegations(
     const startedMs = Date.parse(attempt.startedAt ?? '') || queuedMs;
     entries.push({
       attemptId: attempt.id,
+      ...(status === 'queued' ? { phase: 'worker_queued' as const } : {}),
       ...(status === 'timed_out' ? { workerStatus: 'recovering' as const }
         : isWorkerWrappingUp(attempt.id) ? { workerStatus: 'wrapping_up' as const } : {}),
       workerMetabotId: attempt.workerMetabotId,
@@ -131,7 +175,7 @@ export function listStudioOpenDelegations(
       ...(avatar ? { workerAvatar: avatar } : {}),
       ...(unresolvedRef ? { workerAvatarRef: unresolvedRef } : {}),
       ...(attempt.workerSessionId ? { workerSessionId: attempt.workerSessionId } : {}),
-      title: clipTitle(task?.ownerIntent) || clipTitle(step?.title),
+      title: studioAssignmentTitle(deps, task, attempt.workerMetabotId, name, step?.title),
       startedAt: startedMs,
     });
   }

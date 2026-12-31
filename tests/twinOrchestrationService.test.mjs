@@ -131,6 +131,7 @@ async function makeService(runWorkerTurn, overrides = {}) {
     getMetabotById: (id) => bots.find((bot) => bot.id === id) ?? null,
     getWorkerWorkspace: overrides.getWorkerWorkspace ?? ((id) => `/tmp/idbots-worker-${id}`),
     runWorkerTurn,
+    onWorkerStarted: overrides.onWorkerStarted,
     ...(overrides.insertCrossSessionUserMessage
       ? { insertCrossSessionUserMessage: overrides.insertCrossSessionUserMessage }
       : {}),
@@ -149,6 +150,29 @@ async function waitFor(assertion, timeoutMs = 500) {
   if (lastError) throw lastError;
   assertion();
 }
+
+test('a running Worker wakes the UI after binding even when the refresh fails', async () => {
+  const seen = [];
+  const { sqliteStore, orchestrationStore, service } = await makeService(async (params) => {
+    await params.onSessionCreated('worker-session-2');
+    return handoffReply('ready');
+  }, {
+    onWorkerStarted(task, id) {
+      const attempt = orchestrationStore.getAttempt(id);
+      seen.push([task.sourceSessionId, attempt.status, attempt.workerSessionId]);
+      throw new Error('renderer unavailable');
+    },
+  });
+  try {
+    const result = await service.delegateLocalWorker('twin-session', {
+      workerMetabotId:2, objective:'Prepare a local checklist',
+      acceptanceCriteria:[{id:'file',check:'Draft ready'}],
+      idempotencyKey:'desktop-worker-start-state',
+    });
+    await waitFor(() => assert.equal(orchestrationStore.getAttempt(result.attempt.id).status,'completed'));
+    assert.deepEqual(seen,[['twin-session','running','worker-session-2']]);
+  } finally { sqliteStore.close(); }
+});
 
 test('delegation creates durable records, launches a dedicated Worker identity, and moves task to review', async () => {
   const calls = [];
