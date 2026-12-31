@@ -12,6 +12,7 @@
 import type { SqliteDatabase as Database } from '../sqliteTypes';
 import type { EngramMemoryLayer, EngramNode, EngramNodeKind, EngramStore } from '../engramStore';
 import { extractChainRefs } from './chainEvidence';
+import { formatLocalDateYmd, parseLocalDateEndMs } from './engramCognition';
 import { stripLoneSurrogates } from './llmSafeText';
 
 export interface EngramBackfillBotStats {
@@ -209,8 +210,7 @@ export function backfillEngramGraphForBot(
       const date = String(row.summary_date ?? '').trim();
       const text = String(row.summary_text ?? '').trim();
       if (!date || !text) continue;
-      const parsed = Date.parse(`${date}T23:59:00.000Z`);
-      const occurredAtMs = Number.isFinite(parsed) ? parsed : toMs(row.created_at, nowMs);
+      const occurredAtMs = parseLocalDateEndMs(date, nowMs);
       const node = engramStore.upsertNode({
         metabotId,
         nodeKind: 'daily_consolidation',
@@ -274,7 +274,7 @@ export function backfillEngramGraphForBot(
       memNodes.push(node);
       memoryNodes += 1;
 
-      const dayKey = new Date(occurredAtMs).toISOString().slice(0, 10);
+      const dayKey = formatLocalDateYmd(new Date(occurredAtMs));
       const sameDayDream = dailyByDate.get(dayKey);
       if (sameDayDream) {
         link(node.id, sameDayDream.id, 'derived_from', 0.8, `recorded on ${dayKey}`);

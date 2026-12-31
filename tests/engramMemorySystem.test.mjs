@@ -7,7 +7,9 @@ const {
   buildTemporalExistenceAnchorBlock,
   buildEngramAssociationBlock,
   filterRedundantEngramNeighbors,
+  formatLocalDateYmd,
   formatMemoryTemporalTag,
+  parseLocalDateEndMs,
   weaveDreamEngrams,
 } = await import('../dist-electron/main/libs/engramCognition.js');
 const { backfillEngramGraphForBot } = await import('../dist-electron/main/libs/engramBackfill.js');
@@ -560,4 +562,11 @@ test('backfillEngramGraphForBot seeds existing bot history locally and is idempo
   assert.ok(memNode);
   const traced = store.traceNode(1, { nodeId: memNode.id, maxDepth: 2 });
   assert.ok(traced && traced.hops.length >= 1);
+
+  // Local calendar date parsing never places yesterday's dream in the future (even in UTC+8).
+  const jan1Morning = new Date(2027, 0, 1, 5, 0, 0, 0).getTime();
+  const dec31Ms = parseLocalDateEndMs('2026-12-31', jan1Morning);
+  assert.ok(dec31Ms < jan1Morning);
+  assert.equal(formatLocalDateYmd(new Date(dec31Ms)), '2026-12-31');
+  assert.match(formatMemoryTemporalTag(dec31Ms, jan1Morning), /^\[2026-12-31 · \d+h ago\]$/);
 });

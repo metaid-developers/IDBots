@@ -54,6 +54,22 @@ export function formatLocalDateYmd(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+/**
+ * Parse a local calendar date `YYYY-MM-DD` into local end-of-day epoch ms,
+ * clamped to `nowMs` so a dream summary never lands in the future in UTC+N
+ * timezones (IDBots `summary_date` keys are local calendar dates).
+ */
+export function parseLocalDateEndMs(ymd: string, nowMs = Date.now()): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!m) return nowMs;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const endOfDay = new Date(year, month - 1, day, 23, 59, 0, 0).getTime();
+  if (!Number.isFinite(endOfDay)) return nowMs;
+  return Math.min(endOfDay, nowMs);
+}
+
 export function formatRelativeAge(fromMs: number, nowMs: number): string {
   const diffMs = nowMs - fromMs;
   if (!Number.isFinite(diffMs)) return 'unknown';
@@ -296,8 +312,7 @@ export interface WeaveDreamEngramsResult {
 export function weaveDreamEngrams(input: WeaveDreamEngramsInput): WeaveDreamEngramsResult {
   const { store, metabotId, date } = input;
   const nowMs = input.nowMs ?? Date.now();
-  const parsedDateMs = Date.parse(`${date}T23:59:00.000Z`);
-  const dayMs = Number.isFinite(parsedDateMs) ? parsedDateMs : nowMs;
+  const dayMs = parseLocalDateEndMs(date, nowMs);
   let createdEdgeCount = 0;
 
   const addEdge = (
