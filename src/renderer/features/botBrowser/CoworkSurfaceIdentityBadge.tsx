@@ -11,7 +11,7 @@ import {
   type SurfaceIdentityRosterEntry,
 } from './surfaceIdentityBadge';
 
-/** Read-only live identity; hover or keyboard focus previews the session title. */
+/** Read-only Twin identity for the Studio header. */
 export const SurfaceIdentityBadgeView: React.FC<{ identity: ResolvedSurfaceIdentity }> = ({ identity }) => {
   const builtinAvatar = getBuiltinAvatarByReference(identity.avatar);
   const avatarSrc = builtinAvatar
@@ -21,7 +21,6 @@ export const SurfaceIdentityBadgeView: React.FC<{ identity: ResolvedSurfaceIdent
     <div
       data-slot="cowork-surface-identity-badge"
       title={identity.name}
-      tabIndex={0}
       className="flex h-9 min-w-0 max-w-full items-center justify-center gap-2 rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40"
     >
       {parseNftAvatarReference(identity.avatar) ? (
@@ -61,10 +60,7 @@ export const SurfaceIdentityBadgeView: React.FC<{ identity: ResolvedSurfaceIdent
 interface CoworkSurfaceIdentityBadgeProps {
   /** The open session's owning MetaBot id (null for unattributed sessions). */
   metabotId: number | null;
-  /**
-   * The shared sessions summary row's identity — the same read the
-   * session-name slot uses — as the fallback while the roster has not landed.
-   */
+  /** Fallback identity while the roster loads. */
   fallbackName?: string | null;
   fallbackAvatar?: string | null;
 }

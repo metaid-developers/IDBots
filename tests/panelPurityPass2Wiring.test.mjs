@@ -3,12 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Static wiring guard for the office-chat purity pass #2 (2026-11-10):
-// ③ the message locator rail on the transcript's right edge, ④ the adaptive
-// composer layout. Behavior lives in panelMessageLocator.test.ts; this file
-// pins the wiring and the backward-compat surface so a refactor cannot
-// quietly drop a channel, un-cap the composer, or change what
-// CoworkSessionDetail / CoworkView / App receive.
+// Studio transcript scrolling and shared adaptive composer contracts.
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 
@@ -17,55 +12,29 @@ function read(relativePath) {
 }
 
 const panelSource = read('src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx');
-const railSource = read('src/renderer/features/botBrowser/PanelMessageLocatorRail.tsx');
-const locatorSource = read('src/renderer/features/botBrowser/panelMessageLocator.ts');
+const styles = read('src/renderer/index.css');
 const composerSource = read('src/renderer/components/cowork/CoworkPromptInput.tsx');
 const sessionDetailSource = read('src/renderer/components/cowork/CoworkSessionDetail.tsx');
 const i18nSource = read('src/renderer/services/i18n.ts');
 
-test('③ the rail mounts at the transcript edge inside a relative wrapper', () => {
-  // The scroller stays unpositioned so the rail never scrolls with content.
+test('Studio uses one native scrollbar with no message previews or ticks', () => {
   assert.match(panelSource, /<div className="relative min-h-0 flex-1">/);
-  // The locator rail is the seat's scroll indicator, so the native
-  // scrollbar is hidden on this scroller (scroll behavior unchanged).
-  // 2026-11-11 14:41 rework (supersedes the bare `px-1` literal this pin
-  // carried; the "preview card dodge" card was cancelled and reverted):
-  // the scroller RESERVES the rail's horizontal lane — pl-1 pr-5 = 20px
-  // clears the 14px (w-3.5) floating rail + the 1px ring-1 overhang + a
-  // 5px safety gap, so bubbles and the jump ring never paint under the
-  // locator rail.
-  // 2026-11-17 rework (supersedes the single-attribute JSX form this pin
-  // carried): the Studio scroll-HUD line added onScroll={handleListScroll}
-  // for at-bottom tracking + auto-pagination, so the scroller went
-  // multi-attribute. The lane-reserving className is unchanged byte for
-  // byte — this pin keeps matching it together with the ref/onScroll wiring
-  // on the same element.
-  assert.match(panelSource, /ref=\{listRef\}\s*\n\s*onScroll=\{handleListScroll\}\s*\n\s*className="h-full space-y-2\.5 overflow-y-auto overflow-x-hidden pl-1 pr-5 pb-2 \[scrollbar-width:none\] \[&::-webkit-scrollbar\]:hidden"/);
-  assert.match(panelSource, /<PanelMessageLocatorRail/);
-  assert.match(panelSource, /containerRef=\{listRef\}/);
-  assert.match(panelSource, /rows=\{locatorRows\}/);
-  assert.match(panelSource, /ariaLabel=\{i18nService\.t\('botBrowserLocatorRail'\)\}/);
-  // Rows come from the pure builder with the reused owner label key.
-  assert.match(panelSource, /buildPanelLocatorRows\(visibleMessages, \{/);
-  assert.match(panelSource, /userLabel: i18nService\.t\('coworkOriginBadgeYou'\)/);
+  assert.match(panelSource, /ref=\{listRef\}\s*onScroll=\{handleListScroll\}\s*className="studio-transcript h-full space-y-2\.5 overflow-y-auto overflow-x-hidden px-1 pb-2"/);
+  assert.doesNotMatch(panelSource, /PanelMessageLocatorRail|buildPanelLocatorRows|onTickJump|panel-locator-preview|scrollbar-width:none/);
+  assert.match(styles, /\.studio-transcript:hover::-webkit-scrollbar-thumb/);
+  assert.match(styles, /\.studio-transcript::-webkit-scrollbar-thumb:hover/);
 });
 
 test('③ every PanelMessage root carries the measurable row id', () => {
   const hits = panelSource.match(/data-panel-message-id=\{message\.id\}/g) ?? [];
-  // user (plain bubble), user (token-card segmented bubble, 2026-11-24 NFT
-  // and digital goods card suite redesign), assistant-mode, professional,
-  // the turn-failure card, and the Studio chapter divider roots are all
-  // tagged — the locator rail jumps to failure rows and chapter boundaries
-  // like any other row.
   assert.equal(hits.length, 6, 'user plain, user token-card segmented, assistant-mode, professional, failure-card and chapter-divider roots all tagged');
 });
 
-test('③ the transcript auto-scroll follows streaming content, pins completion, and keeps bottom status outside the scroller', () => {
+test('③ the transcript follows replies only while pinned and keeps bottom status outside the scroller', () => {
   // 2026-11-17 rework -> Studio streaming & bottom-status fix:
   // - Auto-scroll uses useLayoutEffect + buildPanelAutoScrollFollowSignal so
   //   in-place streaming delta growth (where visibleMessages.length does not
-  //   change) and stream completion always snap to the bottom even if the
-  //   scrollbar had been scrolled up earlier.
+  //   change) and completion follow only while the reader remains pinned.
   // - ResizeObserver watches both the scroller and its inner content wrapper so
   //   async layout growth (images, markdown tables, token cards) and bottom
   //   status height changes stay pinned.
@@ -75,42 +44,13 @@ test('③ the transcript auto-scroll follows streaming content, pins completion,
   // - data-slot="panel-bottom-status" lives outside the listRef scroller so
   //   AssistantActivityIndicator / PanelDelegationStatusRow stay pinned visible.
   assert.match(panelSource, /const autoScrollFollowSignal = useMemo\(\s*\n\s*\(\) => buildPanelAutoScrollFollowSignal\(visibleMessages, isStreaming\)/);
-  assert.match(panelSource, /useLayoutEffect\(\(\) => \{[\s\S]*?shouldPinPanelToBottomOnUpdate\([\s\S]*?pinListToBottom\(\);[\s\S]*?\}, \[currentSession\?\.id, autoScrollFollowSignal, isStreaming, pinListToBottom\]\);/);
-  assert.match(panelSource, /new ResizeObserver\(\(\) => \{[\s\S]*?if \(isLoadingEarlierRef\.current\) return;[\s\S]*?if \(isStreamingRef\.current \|\| shouldAutoScrollRef\.current\) \{\s*\n\s*pinListToBottom\(\);\s*\n\s*\}/);
+  assert.match(panelSource, /const followPanelUpdates = useCallback\([\s\S]*?shouldPinPanelToBottomOnUpdate\(\{[\s\S]*?prevScrollTop: lastScrollTopRef\.current,[\s\S]*?shouldAutoScroll: shouldAutoScrollRef\.current,[\s\S]*?isLoadingEarlier: isLoadingEarlierRef\.current,[\s\S]*?if \(shouldPin\) \{\s*pinListToBottom\(\);[\s\S]*?\}, \[pinListToBottom\]\);/);
+  assert.match(panelSource, /useLayoutEffect\(\(\) => \{[\s\S]*?followPanelUpdates\(sessionChanged\);\s*\}, \[currentSession\?\.id, autoScrollFollowSignal, isStreaming, followPanelUpdates\]\);/);
+  assert.match(panelSource, /new ResizeObserver\(\(\) => followPanelUpdates\(\)\);[\s\S]*?observer\.observe\(list\);[\s\S]*?observer\.observe\(content\);[\s\S]*?\}, \[followPanelUpdates\]\);/);
   assert.match(panelSource, /resolvePanelScrollInteraction\(/);
   assert.match(panelSource, /isLoadingEarlierRef\.current = true;\s*\n\s*shouldAutoScrollRef\.current = false;\s*\n\s*setIsLoadingEarlier\(true\);/);
-  assert.match(panelSource, /const handleScrollToBottomClick = useCallback\(\(\) => \{\s*\n\s*pinListToBottom\(\);\s*\n\s*\}, \[pinListToBottom\]\);/);
+  assert.match(panelSource, /const handleScrollToBottomClick = useCallback\(\(\) => \{\s*scrollRevision\.current\+\+;\s*pinListToBottom\(\);\s*\n\s*\}, \[pinListToBottom\]\);/);
   assert.match(panelSource, /data-slot="panel-bottom-status"/);
-  // The rail reads scroll state only: it never writes scrollTop outside the
-  // two interaction mappings (drag handle / click jump).
-  const writes = railSource.match(/container\.scrollTop\s*=/g) ?? [];
-  assert.equal(writes.length, 2, 'exactly the drag and click jump assignments');
-});
-
-test('③ the rail self-hides without overflow and wires all interaction channels', () => {
-  assert.match(railSource, /if \(!overflowing\) return null;/);
-  assert.match(railSource, /isPanelLocatorOverflow\(scrollHeight, clientHeight\)/);
-  // Drag: pointer capture + proportional handle mapping.
-  assert.match(railSource, /setPointerCapture\(event\.pointerId\)/);
-  assert.match(railSource, /panelLocatorScrollForHandle\(/);
-  // Click-a-tick: row-top jump with lead.
-  assert.match(railSource, /panelLocatorScrollForRow\(/);
-  // Hover preview: sender + first two conversation lines.
-  assert.match(railSource, /panelLocatorPreviewLines\(hoverRow\.content, 2\)/);
-  assert.match(railSource, /data-slot="panel-locator-preview"/);
-  // Scrollbar semantics + wheel forwarding (no dead zone over the thin rail).
-  assert.match(railSource, /role="scrollbar"/);
-  assert.match(railSource, /scrollBy\(\{ top: event\.deltaY \}\)/);
-  // Tick + thumb + track slots exist.
-  assert.match(railSource, /data-slot="panel-locator-tick"/);
-  assert.match(railSource, /data-slot="panel-locator-thumb"/);
-  assert.match(railSource, /data-slot="panel-locator-track"/);
-});
-
-test('③ the tick map stays document-proportional and guarded', () => {
-  assert.match(locatorSource, /PANEL_LOCATOR_OVERFLOW_THRESHOLD_PX = 4/);
-  assert.match(locatorSource, /start = clamp01\(box\.offsetTop \/ contentHeight\)/);
-  assert.match(locatorSource, /Math\.min\(1 - start, box\.offsetHeight \/ contentHeight\)/);
 });
 
 test('④ the composer textarea adapts: shrink, single-line hint, capped scroll', () => {
@@ -182,40 +122,14 @@ test('compat the shared composer surface contracts are unchanged', () => {
   assert.match(viewSource, /size="large"/);
 });
 
-test('i18n the locator copy is bilingual and the owner label key exists', () => {
-  assert.match(i18nSource, /botBrowserLocatorRail: '消息定位'/);
-  assert.match(i18nSource, /botBrowserLocatorRail: 'Message locator'/);
+test('the new-message cue and owner label have both translations', () => {
+  assert.match(i18nSource, /studioNewMessages: '新消息'/);
+  assert.match(i18nSource, /studioNewMessages: 'New messages'/);
   assert.match(i18nSource, /coworkOriginBadgeYou: '你'/);
   assert.match(i18nSource, /coworkOriginBadgeYou: 'You'/);
 });
 
-test('⑤ the transcript reserves the rail lane so bubbles and the jump ring never enter it', () => {
-  // Owner rework ruling 2026-11-11 14:40 (supersedes the cancelled
-  // "preview card dodge" guard): that prior guard pinned
-  // panelLocatorPreviewPlacement / PANEL_LOCATOR_PREVIEW_* literals whose
-  // helpers were reverted with the void card. The real defect was the
-  // highlight bubble's right edge — plus the ring-1 outward overhang —
-  // painting under the floating locator rail, so the fix lives on the
-  // scroller as a persistent lane reservation.
-  assert.match(panelSource, /overflow-x-hidden pl-1 pr-5 pb-2/);
-  // Count inside className attributes only — the scroller's explanatory
-  // comment also names the literal, so a bare match would self-bite.
-  const lanePins = panelSource.match(/className="[^"]*\bpr-5\b/g) ?? [];
-  assert.equal(lanePins.length, 1, 'exactly the transcript scroller reserves the rail lane');
-  // The rail itself stays a floating w-3.5 (14px) right-edge overlay —
-  // the reservation lives on the scroller, never on the rail.
-  assert.match(railSource, /bottom-1 right-0 top-1 z-20 w-3\.5/);
-  // The reservation only matters while the jump ring can light at all:
-  // pin the tick-click → host-ring seam (2026-11-11 14:51 restore — the
-  // void-card revert briefly wiped the rail-side onTickJump wiring while
-  // the panel kept calling it, killing the ring and tsc with it).
-  assert.match(railSource, /onTickJump\?\.\(ticks\[index\]\.id\)/);
-  assert.match(panelSource, /onTickJump=\{handleLocatorTickJump\}/);
-  // The reservation must outlive the jump ring: ring-1 paints 1px past the
-  // bubble edge, so 20px − 14px − 1px keeps a visible safety gap while
-  // QUOTE_JUMP_HIGHLIGHT_MS stays the shared 2.5s ring window.
+test('quote jump highlighting remains available in BotWorks', () => {
   assert.match(sessionDetailSource, /QUOTE_JUMP_HIGHLIGHT_CLASSES = \['ring-1', 'ring-claude-accent'\]/);
   assert.match(sessionDetailSource, /QUOTE_JUMP_HIGHLIGHT_MS = 2500/);
-  // The hover preview card keeps its left-of-rail lane (HEAD behavior).
-  assert.match(railSource, /right-full mr-2 w-56/);
 });

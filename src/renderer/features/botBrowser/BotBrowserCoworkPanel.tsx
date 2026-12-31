@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
-import { ChevronDownIcon, FolderIcon } from '@heroicons/react/24/outline';
+import { StudioFolderIcon, studioChatActionClass } from '../../components/icons/StudioIcons';
+import { ChevronDownIcon, ChevronUpIcon } from '@heroicons/react/24/outline';
 import { BookOpenIcon } from '@heroicons/react/24/outline';
 import MarkdownContent from '../../components/MarkdownContent';
 import TokenSuiteSegmentCard from '../../components/chat/TokenSuiteSegmentCard';
@@ -60,22 +61,23 @@ import {
   resolveContextMenuPlacement,
 } from './panelContextMenuGeometry';
 import PanelMessageContextMenu from './PanelMessageContextMenu';
-import PanelMessageLocatorRail from './PanelMessageLocatorRail';
-import { buildPanelLocatorRows } from './panelMessageLocator';
 import { describePanelTurnFailure, isPanelTurnFailureMessage, panelTurnFailureKind } from './panelTurnFailure';
 import { ActivityQuote, OpenWorkerProcess } from '../../components/activityCenter/activityNavigation';
 import { PanelDelegationStatusRow } from './PanelDelegationStatusRow';
 import { usePanelDelegations } from './usePanelDelegations';
 import { delegationStatusLabel, type PanelOpenDelegation } from './panelDelegationStatus';
 import { createMessageQuotedSelection, parseSentQuoteBlock, parseSentSelectionQuoteBlock } from '../../components/cowork/coworkQuotedSelections';
-import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets, transientHighlight, QUOTE_JUMP_HIGHLIGHT_MS } from '../../components/cowork/CoworkSessionDetail';
+import { buildSentQuoteDisplaySources, buildSentSelectionQuoteLabelSets } from '../../components/cowork/CoworkSessionDetail';
 import { resolveBubbleSelectedText } from './panelBubbleSelection';
 import { createQuotedSelection } from '../../components/cowork/coworkQuotedSelections';
 import {
   buildPanelAutoScrollFollowSignal,
+  hasPanelReplyAfter,
+  panelReadingTail,
   resolvePanelScrollInteraction,
   shouldPinPanelToBottomOnUpdate,
 } from './panelAutoScroll';
+import { createStudioSweep, studioSweepIndex, type StudioSweep } from './studioSweep';
 
 type PanelMetabot = MetaBotForSelector & { llm_id?: string | null; llm_provider?: string | null; llm_effort?: string | null };
 
@@ -308,8 +310,6 @@ export const PanelMessage: React.FC<{
       );
     }
     return (
-      // data-panel-message-id lets the locator rail measure this row
-      // (purity pass #2 ③) without touching the bubble chrome.
       <div data-panel-message-id={message.id} className="flex flex-col items-end">
         <div onContextMenu={handleBubbleContextMenu} className={bubbleClassName}>
           <UserMessageBody content={displayContent} resolveLocalFilePath={resolveLocalFilePath} />
@@ -488,6 +488,7 @@ interface BotBrowserCoworkPanelProps {
   onRevealBrowser?: () => boolean | void;
   /** Studio search and the header open the same read-only message history. */
   historyOpen?: boolean;
+  sweepRef?: React.Ref<() => void>;
   onHistoryOpenChange?: (open: boolean) => void;
 }
 
@@ -642,6 +643,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   onOpenBotHome,
   onRevealBrowser,
   historyOpen,
+  sweepRef,
   onHistoryOpenChange,
 }) => {
   const dispatch = useDispatch();
@@ -1045,11 +1047,17 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   const pinningScrollRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const lastAutoScrollSessionIdRef = useRef<string | null>(null);
-  const wasStreamingRef = useRef(isStreaming);
-  const isStreamingRef = useRef(isStreaming);
-  isStreamingRef.current = isStreaming;
+  const followedTailRef = useRef<string>();
+  const scrollRevision = useRef(0);
   const isLoadingEarlierRef = useRef(false);
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  // Remember the visible tail once per scroll away, never a copy of the text.
+  const [reading, setReading] = useState<{ tailId: string; pastPage: boolean } | null>(null);
+  const tailId = panelReadingTail(visibleMessages);
+  // Keep pinListToBottom stable: changing the tail must not retrigger a sweep.
+  const renderedTailRef = useRef(tailId);
+  useLayoutEffect(() => { renderedTailRef.current = tailId; }, [tailId]);
+  const hasNewReply = hasPanelReplyAfter(visibleMessages, reading?.tailId);
+  const showScrollToBottom = reading?.pastPage || hasNewReply;
 
   const pinListToBottom = useCallback(() => {
     const list = listRef.current;
@@ -1059,28 +1067,40 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     lastScrollTopRef.current = list.scrollTop;
     pinningScrollRef.current = false;
     shouldAutoScrollRef.current = true;
-    setShowScrollToBottom((prev) => (prev ? false : prev));
+    followedTailRef.current = renderedTailRef.current;
+    setReading(null);
   }, []);
+
+  const [sweep, setSweep] = useState<StudioSweep | null>(null);
+  const sweepIndex = studioSweepIndex(sweep, sessionId, visibleMessages);
+  const sweepActive = sweepIndex > 0;
+
+  React.useImperativeHandle(sweepRef, () => () => {
+    scrollRevision.current++;
+    setShowHistory(false);
+    setSweep(createStudioSweep(sessionId, visibleMessages, isStreaming));
+    promptInputRef.current?.focus();
+  }, [sessionId, visibleMessages, isStreaming, setShowHistory]);
+
+  useLayoutEffect(() => {
+    if (!sweep) return;
+    if (sweepActive) pinListToBottom();
+    else setSweep(null);
+  }, [sweep, sweepActive, pinListToBottom]);
 
   const autoScrollFollowSignal = useMemo(
     () => buildPanelAutoScrollFollowSignal(visibleMessages, isStreaming),
     [visibleMessages, isStreaming],
   );
 
-  useLayoutEffect(() => {
-    const nextSessionId = currentSession?.id ?? null;
-    const sessionChanged = lastAutoScrollSessionIdRef.current !== nextSessionId;
-    const wasStreaming = wasStreamingRef.current;
-    lastAutoScrollSessionIdRef.current = nextSessionId;
-    wasStreamingRef.current = isStreaming;
-    if (sessionChanged) {
-      lastScrollTopRef.current = 0;
-      shouldAutoScrollRef.current = true;
-      setShowScrollToBottom(false);
-    }
+  // An incoming delta and a layout resize must honor the same reading
+  // position, including when the owner scrolls back after clearing the view.
+  const followPanelUpdates = useCallback((sessionChanged = false) => {
+    const viewport = listRef.current;
+    if (!viewport) return;
     const shouldPin = shouldPinPanelToBottomOnUpdate({
-      isStreaming,
-      wasStreaming,
+      viewport,
+      prevScrollTop: lastScrollTopRef.current,
       shouldAutoScroll: shouldAutoScrollRef.current,
       isLoadingEarlier: isLoadingEarlierRef.current,
       sessionChanged,
@@ -1088,7 +1108,20 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     if (shouldPin) {
       pinListToBottom();
     }
-  }, [currentSession?.id, autoScrollFollowSignal, isStreaming, pinListToBottom]);
+  }, [pinListToBottom]);
+
+  useLayoutEffect(() => {
+    const nextSessionId = currentSession?.id ?? null;
+    const sessionChanged = lastAutoScrollSessionIdRef.current !== nextSessionId;
+    lastAutoScrollSessionIdRef.current = nextSessionId;
+    if (sessionChanged) {
+      scrollRevision.current++;
+      lastScrollTopRef.current = 0;
+      shouldAutoScrollRef.current = true;
+      setReading(null);
+    }
+    followPanelUpdates(sessionChanged);
+  }, [currentSession?.id, autoScrollFollowSignal, isStreaming, followPanelUpdates]);
 
   // Keep the bottom pinned whenever async content (images, markdown tables,
   // token cards) grows the transcript or the fixed bottom status row changes
@@ -1098,33 +1131,18 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     const list = listRef.current;
     const content = listContentRef.current;
     if (!list && !content) return undefined;
-    const observer = new ResizeObserver(() => {
-      if (isLoadingEarlierRef.current) return;
-      if (isStreamingRef.current || shouldAutoScrollRef.current) {
-        pinListToBottom();
-      }
-    });
+    const observer = new ResizeObserver(() => followPanelUpdates());
     if (list) observer.observe(list);
     if (content) observer.observe(content);
     return () => observer.disconnect();
-  }, [pinListToBottom]);
-
-  // Locator rail rows (purity pass #2 ③): identity + preview text per
-  // visible message; the rail itself decides visibility from overflow, and
-  // the transcript's auto-scroll-to-bottom effect above stays untouched.
-  const locatorRows = useMemo(
-    () => buildPanelLocatorRows(visibleMessages, {
-      botName: chipMetabot?.name ?? null,
-      userLabel: i18nService.t('coworkOriginBadgeYou'),
-    }),
-    [visibleMessages, chipMetabot?.name],
-  );
+  }, [followPanelUpdates]);
 
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
 
   const handleLoadEarlierMessages = useCallback(async () => {
     if (isLoadingEarlier || !currentSession?.messageHistory?.hasMoreBefore) return;
     const scroller = listRef.current;
+    const revision = scrollRevision.current;
     const prevScrollHeight = scroller?.scrollHeight ?? 0;
     const prevScrollTop = scroller?.scrollTop ?? 0;
     isLoadingEarlierRef.current = true;
@@ -1134,6 +1152,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       const count = await browserCoworkService.loadEarlierMessages();
       if (count > 0 && scroller) {
         window.requestAnimationFrame(() => {
+          // A sweep, chat switch or explicit return supersedes this restore.
+          if (revision !== scrollRevision.current) return;
           const addedHeight = scroller.scrollHeight - prevScrollHeight;
           pinningScrollRef.current = true;
           scroller.scrollTop = Math.max(0, prevScrollTop + addedHeight);
@@ -1147,31 +1167,53 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
   }, [currentSession?.messageHistory?.hasMoreBefore, isLoadingEarlier]);
 
+  // Scroll events alone cannot distinguish a focus jump from a wheel,
+  // scrollbar drag, touch or keyboard navigation. Remember the last input
+  // for the next scroll, expiring it if the gesture did not move the list.
+  const returnInputAt = useRef(-Infinity);
+  const markReturnInput = () => { returnInputAt.current = performance.now(); };
   const handleListScroll = useCallback(() => {
     if (pinningScrollRef.current) return;
     const scroller = listRef.current;
     if (!scroller) return;
+    const returning = performance.now() - returnInputAt.current < 500;
+    returnInputAt.current = -Infinity;
     const interaction = resolvePanelScrollInteraction({
       scrollTop: scroller.scrollTop,
       scrollHeight: scroller.scrollHeight,
       clientHeight: scroller.clientHeight,
       prevScrollTop: lastScrollTopRef.current,
       prevShouldAutoScroll: shouldAutoScrollRef.current,
+      protectReading: isStreaming && !returning && !isLoadingEarlierRef.current,
     });
+    if (interaction.nextScrollTop !== scroller.scrollTop) {
+      scroller.scrollTop = interaction.nextScrollTop;
+      return;
+    }
     lastScrollTopRef.current = interaction.nextScrollTop;
     shouldAutoScrollRef.current = interaction.nextShouldAutoScroll;
-    // Generous threshold (280px) so the floating "back to bottom" button only
-    // appears once the owner has genuinely scrolled up away from the live tail.
-    const nextShow = interaction.distanceToBottom > 280;
-    setShowScrollToBottom((prev) => (prev === nextShow ? prev : nextShow));
-    if (scroller.scrollTop <= 96 && currentSession?.messageHistory?.hasMoreBefore && !isLoadingEarlier) {
+    if (interaction.nextShouldAutoScroll) {
+      followedTailRef.current = tailId;
+      if (isLoadingEarlierRef.current) scrollRevision.current++;
+    }
+    // A reply may have rendered between the physical scroll and this event.
+    const anchor = followedTailRef.current ?? tailId;
+    const pastPage = interaction.nextShowScrollToBottom;
+    setReading(previous => {
+      if (interaction.nextShouldAutoScroll || !anchor) return null;
+      if (previous?.pastPage === pastPage) return previous;
+      return { tailId: previous?.tailId ?? anchor, pastPage };
+    });
+    if (interaction.distanceToBottom > 0 && scroller.scrollTop <= 96 && currentSession?.messageHistory?.hasMoreBefore && !isLoadingEarlier) {
       void handleLoadEarlierMessages();
     }
-  }, [currentSession?.messageHistory?.hasMoreBefore, handleLoadEarlierMessages, isLoadingEarlier]);
+  }, [currentSession?.messageHistory?.hasMoreBefore, handleLoadEarlierMessages, isLoadingEarlier, tailId, isStreaming]);
 
   const handleScrollToBottomClick = useCallback(() => {
+    scrollRevision.current++;
     pinListToBottom();
   }, [pinListToBottom]);
+
   const delegationSessionId = currentSession?.id ?? null;
 
   // Prefer the exact attempt. Older bridges can still open the worker session.
@@ -1185,41 +1227,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
   }, [onOpenBotHome]);
 
-  // Locator tick-jump landing cue (owner ruling 2026-11-11, four-item fix ③):
-  // clicking a rail tick is "you were taken here", so the target BUBBLE lights
-  // the same transient accent ring the main transcript's rail jump and quote
-  // jump use — the shared transientHighlight helper, the same ring classes,
-  // the same 2.5s window, one timer so rapid jumps never stack rings.
-  const locatorHighlightTimerRef = useRef<number | null>(null);
-  // Same hardening as the main transcript: the timer holds the element it
-  // will un-ring, so drop it on unmount and on session switch instead of
-  // letting it fire against a detached node.
-  useEffect(() => () => {
-    if (locatorHighlightTimerRef.current != null) {
-      window.clearTimeout(locatorHighlightTimerRef.current);
-      locatorHighlightTimerRef.current = null;
-    }
-  }, [sessionId]);
-  const handleLocatorTickJump = useCallback((messageId: string) => {
-    const container = listRef.current;
-    if (!container) return;
-    const row = container.querySelector<HTMLElement>(
-      `[data-panel-message-id="${CSS.escape(messageId)}"]`,
-    );
-    // The bubble chrome is always the row wrapper's first child (the meta
-    // row, when present, renders after it), so the ring lands on the bubble
-    // itself — never across the whole transcript row.
-    const bubble = row?.firstElementChild;
-    if (!(bubble instanceof HTMLElement)) return;
-    transientHighlight(locatorHighlightTimerRef, container, bubble, QUOTE_JUMP_HIGHLIGHT_MS);
-  }, []);
-
   const handleSubmit = async (prompt: string, skillPrompt?: string) => {
     if (!currentSession && selectedMetabotId == null) return; // botless machines never start sessions here
     const requestReview = canRequestLocalAcceptance && localAcceptance;
     setLocalAcceptance(false);
     setShowHistory(false);
-    pinListToBottom();
+    handleScrollToBottomClick();
     const wasBrowserVisible = onRevealBrowser?.() === true;
     if (currentSession && !currentSession.id.startsWith('optimistic-browser-')) {
       void sessionTabBinding.revealSessionTab(currentSession.id, {
@@ -1380,24 +1393,45 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     ? workspaceSelection.cwd
     : '';
 
+  const messageRows = visibleMessages.map(renderMessage);
+  if (sweepActive) {
+    // Keep the same keyed bubbles in one list. The absolute spacer extends
+    // scrollable overflow by one chat viewport without occupying flow: new
+    // replies use that space immediately, and repeated sweeps move one fold.
+    messageRows.splice(sweepIndex, 0, (
+      <div key="studio-sweep" data-slot="studio-sweep-boundary" className="relative h-0">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[100cqh]" />
+        {sweepIndex === visibleMessages.length && (
+          <button
+            type="button"
+            className="absolute left-1/2 top-2 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] text-claude-textSecondary hover:bg-claude-surfaceHover dark:text-claude-darkTextSecondary dark:hover:bg-claude-darkSurfaceHover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40"
+            onClick={() => {
+              setSweep(null);
+              pinListToBottom();
+            }}
+          >
+            <ChevronUpIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            {i18nService.t('studioShowPrevious')}
+          </button>
+        )}
+      </div>
+    ));
+  }
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* The relative wrapper hosts the locator rail (purity pass #2 ③) at
-          the transcript's right edge; the scroller itself stays unpositioned
-          so the rail never scrolls with the content. */}
       <div className="relative min-h-0 flex-1">
-        {/* The locator rail is the scroll indicator on this seat: the native
-            scrollbar is hidden (scroll behavior unchanged) so the two rails
-            never overlap or fight for the same edge. The scroller also
-            RESERVES the rail's horizontal lane: pl-1 pr-5 keeps bubble
-            content — and the jump ring's 1px outward overhang — a full
-            20px (14px w-3.5 rail lane + 1px ring + 5px gap) clear of the
-            rail's right-edge zone, so a highlighted bubble never paints
-            under the locator rail. */}
         <div
+          style={sweepActive ? { containerType: 'size' } : undefined}
+          onWheelCapture={event => { if (event.deltaY > 0) markReturnInput(); }}
+          onPointerDownCapture={markReturnInput}
+          onTouchMoveCapture={markReturnInput}
+          onKeyDownCapture={event => {
+            if (['End', 'PageDown', 'ArrowDown', ' '].includes(event.key)) markReturnInput();
+          }}
           ref={listRef}
           onScroll={handleListScroll}
-          className="h-full space-y-2.5 overflow-y-auto overflow-x-hidden pl-1 pr-5 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="studio-transcript h-full space-y-2.5 overflow-y-auto overflow-x-hidden px-1 pb-2"
         >
         <div ref={listContentRef} className={visibleMessages.length === 0 ? 'h-full' : 'space-y-2.5'}>
         {visibleMessages.length === 0 ? (
@@ -1474,7 +1508,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
                 )}
               </div>
             ) : null}
-            {visibleMessages.map(renderMessage)}
+            {messageRows}
           </>
         )}
         </div>
@@ -1485,18 +1519,15 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             data-slot="panel-scroll-to-bottom"
             onClick={handleScrollToBottomClick}
             title={i18nService.t('coworkScrollToBottom')}
-            aria-label={i18nService.t('coworkScrollToBottom')}
-            className="absolute bottom-3 right-6 z-20 flex h-[34px] w-[34px] items-center justify-center rounded-[var(--shape-radius-md)] border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface/95 bg-claude-surface/95 shadow-sm backdrop-blur-sm dark:text-claude-darkText text-claude-text dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover transition-colors"
+            aria-label={hasNewReply
+              ? [i18nService.t('studioNewMessages'), i18nService.t('coworkScrollToBottom')].join(' · ')
+              : i18nService.t('coworkScrollToBottom')}
+            className="absolute bottom-2 right-3 z-20 inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-full bg-claude-surface/95 text-claude-textSecondary ring-1 ring-inset ring-claude-border/60 transition-colors hover:bg-claude-surfaceHover hover:text-claude-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/50 dark:bg-claude-darkSurface/95 dark:text-claude-darkTextSecondary dark:ring-claude-darkBorder dark:hover:bg-claude-darkSurfaceHover dark:hover:text-claude-darkText"
           >
-            <ChevronDownIcon className="h-3.5 w-3.5" />
+            {hasNewReply && <span className="pl-2.5 text-[11px]">{i18nService.t('studioNewMessages')}</span>}
+            <ChevronDownIcon aria-hidden="true" className={hasNewReply ? 'mr-2 h-3 w-3' : 'h-3.5 w-3.5'} />
           </button>
         ) : null}
-        <PanelMessageLocatorRail
-          containerRef={listRef}
-          rows={locatorRows}
-          ariaLabel={i18nService.t('botBrowserLocatorRail')}
-          onTickJump={handleLocatorTickJump}
-        />
       </div>
 
       {/* Pinned bottom activity / delegation status row: mounted outside the
@@ -1646,15 +1677,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             ref={folderButtonRef}
             type="button"
             onClick={() => setShowFolderMenu((value) => !value)}
-            className={`shrink-0 p-1.5 rounded-lg transition-colors ${
-              workspaceSelection
-                ? 'dark:text-claude-accent text-claude-accent'
-                : 'dark:text-claude-darkTextSecondary text-claude-textSecondary dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:hover:text-claude-darkText hover:text-claude-text'
-            }`}
-            title={workspaceTooltip}
-            aria-label={workspaceLabel || i18nService.t('coworkSelectFolderFirst')}
+            className={studioChatActionClass(showFolderMenu)}
+            aria-expanded={showFolderMenu}
+            title={[i18nService.t('studioWorkspace'), workspaceTooltip].filter(Boolean).join(' · ')}
+            aria-label={[i18nService.t('studioWorkspace'), workspaceLabel].filter(Boolean).join(' · ')}
           >
-            <FolderIcon className="h-4 w-4" />
+            <StudioFolderIcon />
           </button>
           <FolderSelectorPopover
             isOpen={showFolderMenu}

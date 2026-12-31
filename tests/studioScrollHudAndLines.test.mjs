@@ -36,7 +36,7 @@ function disposeTempStore(sqliteStore, dir) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
-test('Issues 1, 2 & 3: Studio browser sessions get a 400-row view window, panel wires auto-load on top scroll + 280px scroll-to-bottom button, and the scene engine draws worker connectors in place of the retired handoff arc', async () => {
+test('Issues 1, 2 & 3: Studio browser sessions get a 400-row view window, panel wires auto-load on top scroll + page-relative scroll-to-bottom button, and the scene engine draws worker connectors in place of the retired handoff arc', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-scroll-page-'));
   const sqliteStore = await SqliteStore.create(dir);
   try {
@@ -59,7 +59,7 @@ test('Issues 1, 2 & 3: Studio browser sessions get a 400-row view window, panel 
 
     const panelSrc = fs.readFileSync(path.resolve('src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx'), 'utf8');
     assert.match(panelSrc, /scroller\.scrollTop <= 96 && currentSession\?\.messageHistory\?\.hasMoreBefore/, 'auto-loads earlier messages near top');
-    assert.match(panelSrc, /distanceToBottom > 280/, 'uses generous 280px threshold before showing scroll-to-bottom button');
+    assert.match(panelSrc, /interaction\.nextShowScrollToBottom/, 'uses the viewport-aware scroll interaction policy');
     assert.match(panelSrc, /data-slot="panel-scroll-to-bottom"/, 'renders floating scroll-to-bottom button');
 
     const stageJs = fs.readFileSync(path.resolve('public/live-stage/stage.js'), 'utf8');

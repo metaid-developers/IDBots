@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CheckIcon, Cog6ToothIcon, CpuChipIcon } from '@heroicons/react/24/outline';
+import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CheckIcon, Cog6ToothIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../services/i18n';
 import { configService } from '../services/config';
 import { placePopoverAbove, useAnchorMoveWatcher } from '../utils/anchoredPopover';
@@ -9,6 +9,7 @@ import {
   type LlmEffortLevel,
 } from '../services/modelCatalog';
 import { themeService } from '../services/theme';
+import { StudioModelIcon, studioChatActionClass } from './icons/StudioIcons';
 import { ProviderIcon } from './settings/providerIcons';
 
 /**
@@ -92,6 +93,19 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
   const containerRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const previousPane = useRef<Pane>('root');
+
+  // Switching panes removes the focused button. Keep Escape inside this picker
+  // and return to the same row when the user backs out of a submenu.
+  useLayoutEffect(() => {
+    const previous = previousPane.current;
+    previousPane.current = pane;
+    if (!compact || !isOpen || pane === previous) return;
+    const row = pane === 'root' ? previous : 'back';
+    dropdownRef.current?.querySelector<HTMLButtonElement>(`[data-picker-row="${row}"]`)
+      ?.focus({ preventScroll: true });
+  }, [compact, isOpen, pane]);
+
   // Fixed-mode placement (see useFixedDropdown): computed after the dropdown
   // lays out so the measured height anchors its bottom edge to the trigger.
   const [fixedDropdownStyle, setFixedDropdownStyle] = useState<React.CSSProperties | null>(null);
@@ -222,6 +236,7 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
     });
     setIsOpen(false);
     setPane('root');
+    if (compact) triggerRef.current?.focus({ preventScroll: true });
   };
 
   const handleManageModels = () => {
@@ -233,6 +248,14 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
   const isField = variant === 'field' && !compact;
 
   if (groups.length === 0) {
+    if (compact) {
+      const unavailable = i18nService.t('modelPickerNoModels');
+      return (
+        <button type="button" className={studioChatActionClass()} title={unavailable} aria-label={unavailable} disabled>
+          <StudioModelIcon />
+        </button>
+      );
+    }
     return (
       <div
         className={isField
@@ -240,7 +263,7 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
           : 'px-3 py-1.5 rounded-xl dark:bg-claude-darkSurface bg-claude-surface dark:text-claude-darkTextSecondary text-claude-textSecondary text-sm'}
         title={i18nService.t('modelPickerNoModels')}
       >
-        {compact ? <CpuChipIcon className="h-4 w-4" /> : i18nService.t('modelPickerNoModels')}
+        {i18nService.t('modelPickerNoModels')}
       </div>
     );
   }
@@ -253,13 +276,24 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
       : '';
 
   const triggerClassName = compact
-    ? `shrink-0 inline-flex items-center p-1.5 rounded-lg dark:text-claude-darkTextSecondary text-claude-textSecondary dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:hover:text-claude-darkText hover:text-claude-text transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isOpen ? 'dark:bg-claude-darkSurfaceHover bg-claude-surfaceHover dark:text-claude-darkText text-claude-text' : ''}`
+    ? studioChatActionClass(isOpen)
     : isField
       ? `flex items-center justify-between gap-2 w-full px-3 py-2 text-sm rounded-xl dark:bg-claude-darkBg bg-claude-bg dark:text-claude-darkText text-claude-text border dark:border-claude-darkBorder border-claude-border hover:border-claude-accent/50 focus:outline-none focus:ring-2 focus:ring-claude-accent transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isOpen ? 'border-claude-accent ring-2 ring-claude-accent' : ''}`
       : `flex items-center gap-2 px-3 py-1.5 rounded-xl dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:text-claude-darkText text-claude-text transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isOpen ? 'dark:bg-claude-darkSurfaceHover bg-claude-surfaceHover' : ''}`;
 
   return (
-    <div ref={containerRef} className={isField ? 'relative w-full' : 'relative'}>
+    <div
+      ref={containerRef}
+      className={isField ? 'relative w-full' : 'relative'}
+      onKeyDown={event => {
+        if (!compact || !isOpen || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setIsOpen(false);
+        setPane('root');
+        triggerRef.current?.focus({ preventScroll: true });
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -267,13 +301,15 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
         onClick={openPicker}
         disabled={disabled}
         className={triggerClassName}
-        title={showEffortOnTrigger ? `${currentModelLabel} · ${effortLabel(currentEffort)}` : currentModelLabel}
+        title={compact
+          ? [i18nService.t('studioModelAndEffort'), currentModelLabel, effortLabel(currentEffort)].join(' · ')
+          : showEffortOnTrigger ? `${currentModelLabel} · ${effortLabel(currentEffort)}` : currentModelLabel}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-label={`${i18nService.t('modelPickerModelLabel')}: ${currentModelLabel}, ${i18nService.t('modelPickerEffortLabel')}: ${effortLabel(currentEffort)}`}
       >
         {compact ? (
-          <CpuChipIcon className="h-4 w-4" />
+          <StudioModelIcon />
         ) : isField ? (
           <>
             <span className="min-w-0 flex-1 text-left font-medium truncate">{currentModelLabel}</span>
@@ -301,9 +337,6 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
             <ChevronDownIcon className="h-4 w-4 shrink-0 dark:text-claude-darkTextSecondary text-claude-textSecondary" />
           </>
         )}
-        {compact ? (
-          <ChevronDownIcon className="h-4 w-4 shrink-0 dark:text-claude-darkTextSecondary text-claude-textSecondary" />
-        ) : null}
       </button>
 
       {isOpen && (
@@ -318,6 +351,7 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
             <div className="flex items-center gap-2 px-3 py-2 dark:border-claude-darkBorder border-b border-claude-border">
               <button
                 type="button"
+                data-picker-row="back"
                 onClick={() => setPane('root')}
                 className="p-1 rounded-lg dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover dark:text-claude-darkTextSecondary text-claude-textSecondary cursor-pointer"
                 aria-label={i18nService.t('cancel')}
@@ -332,6 +366,7 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
             <div className="py-1">
               <button
                 type="button"
+                data-picker-row="model"
                 onClick={() => setPane('model')}
                 className="w-full px-4 py-2.5 text-left dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover flex items-center justify-between gap-2 transition-colors cursor-pointer"
               >
@@ -353,6 +388,7 @@ const ModelEffortPicker: React.FC<ModelEffortPickerProps> = ({
               </button>
               <button
                 type="button"
+                data-picker-row="effort"
                 onClick={() => setPane('effort')}
                 className="w-full px-4 py-2.5 text-left dark:hover:bg-claude-darkSurfaceHover hover:bg-claude-surfaceHover flex items-center justify-between gap-2 transition-colors cursor-pointer"
               >
