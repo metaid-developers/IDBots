@@ -933,14 +933,15 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
   }, [currentSession, effectiveMetabotId]);
   const centerQuote = React.useContext(ActivityQuote);
+  const quoteHeading = centerQuote?.text.split(/\r?\n/, 1)[0];
   useEffect(() => {
     if (!centerQuote || centerQuote.preview || !twinReady || !promptInputRef.current) return;
     const fragment = createQuotedSelection(centerQuote.text, 'other');
     if (!fragment) return;
-    promptInputRef.current.addQuotedSelection(fragment);
+    promptInputRef.current.addQuotedSelection({ ...fragment, previewText: quoteHeading });
     promptInputRef.current.focus();
     centerQuote.clear();
-  }, [centerQuote, twinReady]);
+  }, [centerQuote, quoteHeading, twinReady]);
 
   const [historyBotId, setHistoryBotId] = useState<number | null>(null);
   useEffect(() => {
@@ -1666,7 +1667,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       </div>}
       {centerQuote && !centerQuote.preview && !twinReady && <div className="mx-3 mb-3 rounded-xl border border-claude-border p-3 text-xs dark:border-claude-darkBorder">
         <p className="mb-2 font-semibold">{i18nService.getLanguage() === 'zh' ? '待引用 · 请先进入 Twin 会话' : 'Pending quote · Open a Twin conversation'}</p>
-        <p className="max-h-40 select-text overflow-auto whitespace-pre-wrap break-words">{centerQuote.text}</p>
+        <p className="max-h-40 select-text overflow-auto whitespace-pre-wrap break-words">{quoteHeading}</p>
         <button type="button" className="mt-2 underline" onClick={centerQuote.clear}>{i18nService.getLanguage() === 'zh' ? '取消引用' : 'Cancel quote'}</button>
       </div>}
       {needsBootstrap ? null : (

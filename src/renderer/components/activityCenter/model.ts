@@ -303,8 +303,11 @@ export function quoteForStudio(p: ActivityProcess, decision?: ActivityDecision, 
     : standalone ? ''
     : p.briefing?.markdown.replace(/\[([^\]\n]+)\]\(idbots:\/\/process\/[^)\n]+\)/g,'$1') || taskSummary(p,zh) || p.reason;
   const historical = file && p.reports.find(f => f.path === file)?.source === 'pastDecision';
-  return [p.title, '[' + p.id + ']', active && '[' + active.id + ']',
-    active && (active.question || active.title),
+  // Both the composer and the sent excerpt display the first line. Keep the
+  // routing markers on their own lines and the full request in decisionContext.
+  const heading = active ? decisionHeadline(active.question || '', active.title || p.title, zh) : p.title;
+  return [heading, '[' + p.id + ']', active && '[' + active.id + ']',
+    active && p.title !== heading && p.title,
     active?.targets?.map(x => '[task:' + x.taskId + '] [' + x.stepId + ']').join(' '),
     active && choiceReference(active,zh),
     report, historical && (zh ? '历史材料，相关决定已处理' : 'Historical material, decision already handled'),

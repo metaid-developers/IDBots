@@ -6,6 +6,9 @@ import type { ActivityDecision, ActivityProcess } from '../src/renderer/types/ac
 import NotificationFeed from '../src/renderer/components/activityCenter/NotificationFeed';
 import { buildRows, quoteForStudio, taskDecisionHint, taskSummary } from '../src/renderer/components/activityCenter/model';
 import { notificationEvent } from '../src/renderer/components/activityCenter/notificationEvent';
+import CoworkQuotedSelectionTiles from '../src/renderer/components/cowork/CoworkQuotedSelectionTiles';
+import { buildQuotedSelectionsBlock, createQuotedSelection, parseSentSelectionQuoteBlock } from '../src/renderer/components/cowork/coworkQuotedSelections';
+import { isExplicitOwnerApproval, ownerBody } from '../src/main/services/studioApproval';
 
 // In DC-53 the recommended rule was intentionally sent before Rule 1.
 const rule2 = '规则二：截止前 10 分钟额外本机提醒一次';
@@ -49,6 +52,7 @@ test('DC-80: a fallback wait shows the requested decision, while authority and f
   assert.equal(event.report,undefined);
   assert.ok(event.details.some(d=>d.value===question));
   assert.ok(quote.includes(question));
+  assert.equal(quote.split('\n')[0], event.title, 'the pending and sent quote start with the actual decision');
   assert.doesNotMatch(card.split('<details')[0],/reports\/|已核对开场|通过」即可|推荐 A/);
   assert.match(card,/Twin 原始说明/);
   assert.match(card,/去 Studio 决定/);
@@ -56,6 +60,31 @@ test('DC-80: a fallback wait shows the requested decision, while authority and f
   const p = {kind:'task',title:'DC-80',decisions:[decision]} as ActivityProcess;
   assert.equal(taskDecisionHint(p,decision,true),event.title);
   assert.equal(taskSummary(p,true),event.title);
+});
+
+test('Studio shows the decision, but routes the full quote and only accepts an explicit reply to this card', () => {
+  const { quote, event } = fixture({ targets: [{ taskId: '53', stepId: 'step-2' }] });
+  const selection = createQuotedSelection(quote, 'other')!;
+  const pendingSelection = { ...selection, previewText: quote.split('\n', 1)[0] };
+  const pending = renderToStaticMarkup(<CoworkQuotedSelectionTiles
+    selections={[pendingSelection]} onRemove={() => {}} />);
+  const sourceLabel = { user: 'Owner', assistant: 'Twin', other: 'Studio' };
+  const labels = { header: 'Excerpt', item: 'From {source}', sourceLabel, displayLabel: sourceLabel };
+  const block = buildQuotedSelectionsBlock([pendingSelection], labels);
+  const message = block + '\n\n验收通过';
+  const sent = parseSentSelectionQuoteBlock(message, [labels])!;
+  for (const display of [pending, sent.block]) {
+    assert.ok(display.includes(event.title));
+    assert.doesNotMatch(display, /\[task:|\[decision:|step-2/);
+  }
+  assert.match(block, /> \[task:53\]\n> \[decision:53\]/);
+  assert.match(block, /> \[task:53\] \[step-2\]/);
+  assert.ok(block.includes('测试离席提醒') && block.includes(rule2));
+  assert.equal(ownerBody(block, '53'), '');
+  assert.equal(ownerBody(message, 'different'), '');
+  assert.equal(isExplicitOwnerApproval(ownerBody(block + '\n\n稍等', '53')), false);
+  assert.equal(isExplicitOwnerApproval(ownerBody(message, '53')), true);
+  assert.equal(sent.rest, '验收通过');
 });
 
 test('DC-80: questions are bounded without dropping qualifications or inventing a decision', () => {
