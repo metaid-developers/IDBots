@@ -1,0 +1,433 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as bitcoin from 'bitcoinjs-lib';
+import Module from 'node:module';
+
+const require = Module.createRequire(import.meta.url);
+const { Mrc20MarketClient } = require('../dist-electron/main/services/mrc20MarketClient.js');
+const {
+  Mrc20MarketService,
+  validateTakerPsbt,
+  filterSafePaymentUtxos,
+  SIGHASH_SINGLE_ANYONECANPAY,
+} = require('../dist-electron/main/services/mrc20MarketService.js');
+const { TokenOrderWatcher } = require('../dist-electron/main/services/tokenOrderWatcher.js');
+const { registerFtActiveOrder } = require('../dist-electron/main/services/ftOrderStore.js');
+const { SqliteStore } = require('../dist-electron/main/sqliteStore.js');
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const SELLER_P2WPKH = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+const BUYER_P2WPKH = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
+const SELLER_P2PKH = '1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH';
+const ATTACKER_ADDR = 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh';
+const DUMMY_TXID = '11'.repeat(32);
+const ASSET_TXID = '22'.repeat(32);
+const PAY_TXID = '33'.repeat(32);
+const TICK_ID = `${'aa'.repeat(32)}i0`;
+
+function buildDummyRawTx(outputAddress: string, satoshis: number): string {
+  const tx = new bitcoin.Transaction();
+  tx.version = 2;
+  tx.addInput(Buffer.from('44'.repeat(32), 'hex'), 0);
+  tx.addOutput(bitcoin.address.toOutputScript(outputAddress, bitcoin.networks.bitcoin), satoshis);
+  return tx.toHex();
+}
+
+function buildValidTakerPsbtHex(params: {
+  sellerAddress?: string;
+  priceAmount?: number;
+  assetTxId?: string;
+  assetVout?: number;
+  buyerAddress?: string;
+  omitBuyerAssetOut?: boolean;
+} = {}): string {
+  const psbt = new bitcoin.Psbt({ network: bitcoin.networks.bitcoin });
+  const seller = params.sellerAddress ?? SELLER_P2WPKH;
+  const buyer = params.buyerAddress ?? BUYER_P2WPKH;
+  const price = params.priceAmount ?? 50_000;
+  const sellerScript = bitcoin.address.toOutputScript(seller, bitcoin.networks.bitcoin);
+  const buyerScript = bitcoin.address.toOutputScript(buyer, bitcoin.networks.bitcoin);
+  // input[0]: platform dummy
+  psbt.addInput({
+    hash: DUMMY_TXID,
+    index: 0,
+    witnessUtxo: { script: buyerScript, value: 600 },
+  });
+  // input[1]: seller asset UTXO
+  psbt.addInput({
+    hash: params.assetTxId ?? ASSET_TXID,
+    index: params.assetVout ?? 1,
+    witnessUtxo: { script: sellerScript, value: 546 },
+  });
+  // input[2]: platform fee dummy
+  psbt.addInput({
+    hash: PAY_TXID,
+    index: 0,
+    witnessUtxo: { script: buyerScript, value: 600 },
+  });
+  // outputs: platform dummy 600, seller payout, buyer asset 546
+  psbt.addOutput({ address: buyer, value: 600 });
+  psbt.addOutput({ address: seller, value: price });
+  if (!params.omitBuyerAssetOut) {
+    psbt.addOutput({ address: buyer, value: 546 });
+  }
+  return psbt.toHex();
+}
+
+test('Mrc20MarketClient: Auth v2 challenge/login, session reuse, and automatic retry on HTTP 401 / code 2', async () => {
+  let challengeCalls = 0;
+  let loginCalls = 0;
+  let detailCalls = 0;
+  const seenSessions: string[] = [];
+
+  const mockFetch: typeof fetch = async (urlInput, init) => {
+    const url = String(urlInput);
+    if (url.endsWith('/api/v1/auth/challenge')) {
+      challengeCalls += 1;
+      return Response.json({ code: 0, data: { message: `sign-${challengeCalls}`, nonce: `nonce-${challengeCalls}` } });
+    }
+    if (url.endsWith('/api/v1/auth/login')) {
+      loginCalls += 1;
+      return Response.json({ code: 0, data: { token: `tok-${loginCalls}` } });
+    }
+    if (url.includes('/api/v1/market/mrc20/order/detail')) {
+      detailCalls += 1;
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      seenSessions.push(hdrs['X-Session'] || '');
+      if (detailCalls === 2) {
+        // Simulate expired session via envelope code 2
+        return Response.json({ code: 2, message: 'session expired' });
+      }
+      return Response.json({
+        code: 0,
+        data: { orderId: 'ord_1', tickId: TICK_ID, tick: 'METAID', orderState: 1, priceAmount: 50000, sellerAddress: SELLER_P2WPKH, utxoId: `${ASSET_TXID}_1` },
+      });
+    }
+    return Response.json({ code: 0, data: {} });
+  };
+
+  const client = new Mrc20MarketClient({ fetchImpl: mockFetch });
+  const signer = {
+    publicKey: '02' + 'ab'.repeat(32),
+    btcAddress: BUYER_P2WPKH,
+    signMessage: (msg: string) => `sig(${msg})`,
+  };
+
+  // First call authenticates once
+  const d1 = await client.getOrderDetail(signer, 'ord_1');
+  assert.equal(d1.orderId, 'ord_1');
+  assert.equal(challengeCalls, 1);
+  assert.equal(loginCalls, 1);
+
+  // Second call hits code 2 -> re-authenticates once -> succeeds with tok-2
+  const d2 = await client.getOrderDetail(signer, 'ord_1');
+  assert.equal(d2.orderId, 'ord_1');
+  assert.equal(challengeCalls, 2);
+  assert.equal(loginCalls, 2);
+  assert.deepEqual(seenSessions, ['tok-1', 'tok-1', 'tok-2']);
+});
+
+test('validateTakerPsbt: accepts valid taker PSBT and rejects tampered seller, price, utxoId, missing buyer output, or maxPriceSats', () => {
+  const validHex = buildValidTakerPsbtHex();
+  const baseOrder = {
+    sellerAddress: SELLER_P2WPKH,
+    priceAmount: 50_000,
+    utxoId: `${ASSET_TXID}_1`,
+  };
+
+  const ok = validateTakerPsbt({
+    psbt: bitcoin.Psbt.fromHex(validHex, { network: bitcoin.networks.bitcoin }),
+    order: baseOrder,
+    maxPriceSats: 60_000,
+  });
+  assert.equal(ok.totalOutlaySats, 51_146);
+
+  // Reject wrong seller address
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(buildValidTakerPsbtHex({ sellerAddress: ATTACKER_ADDR }), { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+    }),
+    /seller output does not match/,
+  );
+
+  // Reject wrong priceAmount
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(buildValidTakerPsbtHex({ priceAmount: 55_000 }), { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+    }),
+    /seller output does not match/,
+  );
+
+  // Reject wrong utxoId at input[1]
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(buildValidTakerPsbtHex({ assetVout: 0 }), { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+    }),
+    /input\[1\] does not match/,
+  );
+
+  // Reject missing buyer asset output
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(buildValidTakerPsbtHex({ omitBuyerAssetOut: true }), { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+    }),
+    /missing the buyer asset/,
+  );
+
+  // Reject maxPriceSats breach
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(validHex, { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+      maxPriceSats: 40_000,
+    }),
+    /exceeds maxPriceSats/,
+  );
+});
+
+test('filterSafePaymentUtxos excludes <1000 sat dust AND explicit MRC-20 carrier outpoints', () => {
+  const safe = filterSafePaymentUtxos(
+    [
+      { txId: 'aa'.repeat(32), outputIndex: 0, satoshis: 546, confirmed: true },
+      { txId: 'bb'.repeat(32), outputIndex: 1, satoshis: 5000, confirmed: true }, // explicit MRC-20 carrier
+      { txId: 'cc'.repeat(32), outputIndex: 0, satoshis: 20000, confirmed: true },
+    ],
+    new Set([`${'bb'.repeat(32)}:1`]),
+  );
+  assert.equal(safe.length, 1);
+  assert.equal(safe[0].txId, 'cc'.repeat(32));
+});
+
+test('Mrc20MarketService.buildAskPsbt: SegWit 1-in/1-out vs Legacy P2PKH 2-in/2-out with SIGHASH_SINGLE|ANYONECANPAY', async () => {
+  const padTxHex = buildDummyRawTx(SELLER_P2PKH, 2000);
+  const assetTxHex = buildDummyRawTx(SELLER_P2PKH, 546);
+  const svc = new Mrc20MarketService({
+    getMetabotStore: () => ({} as any),
+    fetchRawTx: async (txId: string) => (txId === PAY_TXID ? padTxHex : assetTxHex),
+  });
+
+  // SegWit: 1 input + 1 output, sign index 0
+  const segwit = await svc.buildAskPsbt({
+    address: SELLER_P2WPKH,
+    assetUtxo: { txId: ASSET_TXID, outputIndex: 0, satoshis: 546 },
+    totalPriceSats: 25_000,
+  });
+  const segPsbt = bitcoin.Psbt.fromHex(segwit.psbtHex, { network: bitcoin.networks.bitcoin });
+  assert.equal(segPsbt.inputCount, 1);
+  assert.equal(segPsbt.txOutputs.length, 1);
+  assert.equal(segPsbt.txOutputs[0].value, 25_000);
+  assert.deepEqual(segwit.toSignInputs, [{ index: 0, sighashTypes: [SIGHASH_SINGLE_ANYONECANPAY] }]);
+
+  // Legacy P2PKH: 2 inputs + 2 outputs, sign index 1 only
+  const legacy = await svc.buildAskPsbt({
+    address: SELLER_P2PKH,
+    assetUtxo: { txId: ASSET_TXID, outputIndex: 0, satoshis: 546 },
+    paddingUtxo: { txId: PAY_TXID, outputIndex: 0, satoshis: 2000 },
+    totalPriceSats: 25_000,
+  });
+  const legPsbt = bitcoin.Psbt.fromHex(legacy.psbtHex, { network: bitcoin.networks.bitcoin });
+  assert.equal(legPsbt.inputCount, 2);
+  assert.equal(legPsbt.txOutputs.length, 2);
+  assert.equal(legPsbt.txOutputs[0].value, 2000);
+  assert.equal(legPsbt.txOutputs[1].value, 25_000);
+  assert.deepEqual(legacy.toSignInputs, [{ index: 1, sighashTypes: [SIGHASH_SINGLE_ANYONECANPAY] }]);
+});
+
+test('Mrc20MarketService.buyOrder & cancelOrder partial-unlock honesty', async () => {
+  const validTakePsbt = buildValidTakerPsbtHex();
+  const mockFetch: typeof fetch = async (urlInput) => {
+    const url = String(urlInput);
+    if (url.endsWith('/api/v1/auth/challenge')) {
+      return Response.json({ code: 0, data: { message: 'm', nonce: 'n' } });
+    }
+    if (url.endsWith('/api/v1/auth/login')) {
+      return Response.json({ code: 0, data: { token: 'session-ok' } });
+    }
+    if (url.includes('/api/v1/id-coins/coins-info')) {
+      return Response.json({ code: 0, data: { tick: 'METAID', mrc20Id: TICK_ID, decimals: 8, mintable: false } });
+    }
+    if (url.includes('/api/v1/common/mrc20/tick/info')) {
+      return Response.json({ code: 0, data: { tick: 'METAID', mrc20Id: TICK_ID, decimals: 8 } });
+    }
+    if (url.includes('/api/v1/market/mrc20/orders')) {
+      return Response.json({
+        code: 0,
+        data: {
+          list: [
+            {
+              orderId: 'ord_buy_1',
+              tickId: TICK_ID,
+              tick: 'METAID',
+              decimals: 8,
+              amountStr: '100',
+              priceAmount: 50_000,
+              tokenPriceRate: 500,
+              sellerAddress: SELLER_P2WPKH,
+              utxoId: `${ASSET_TXID}_1`,
+            },
+          ],
+        },
+      });
+    }
+    if (url.includes('/api/v1/market/mrc20/order/psbt')) {
+      return Response.json({
+        code: 0,
+        data: {
+          orderId: 'ord_buy_1',
+          sellerAddress: SELLER_P2WPKH,
+          priceAmount: 50_000,
+          utxoId: `${ASSET_TXID}_1`,
+          takePsbt: validTakePsbt,
+        },
+      });
+    }
+    if (url.includes('/api/v1/common/mrc20/address/utxo')) {
+      return Response.json({
+        code: 0,
+        data: {
+          list: [
+            { txId: '55'.repeat(32), outputIndex: 0, satoshis: 546, orderId: 'ord_cancel_1', address: BUYER_P2WPKH, scriptPk: '', mrc20s: [{ mrc20Id: TICK_ID, tick: 'METAID', amount: '100' }] },
+          ],
+        },
+      });
+    }
+    if (url.endsWith('/api/v1/market/mrc20/order/take')) {
+      return Response.json({ code: 0, data: { txId: '77'.repeat(32) } });
+    }
+    if (url.includes('/api/v1/market/mrc20/order/detail')) {
+      return Response.json({
+        code: 0,
+        data: { orderId: 'ord_cancel_1', tickId: TICK_ID, tick: 'METAID', decimals: 8, amountStr: '100', utxoId: `${'55'.repeat(32)}_0` },
+      });
+    }
+    if (url.endsWith('/api/v1/market/mrc20/order/cancel')) {
+      return Response.json({ code: 0, data: { orderId: 'ord_cancel_1', orderState: 2 } });
+    }
+    if (url.endsWith('/api/v1/inscribe/mrc20/transfer/pre')) {
+      return Response.json({ code: 1, message: 'unlock indexer busy' });
+    }
+    return Response.json({ code: 0, data: { halfHourFee: 2 } });
+  };
+
+  const client = new Mrc20MarketClient({ fetchImpl: mockFetch });
+  let signedBuyerOnlyIndices: number[] = [];
+  const svc = new Mrc20MarketService({
+    client,
+    getMetabotStore: () => ({} as any),
+    openWallet: () => ({
+      address: BUYER_P2WPKH,
+      publicKey: '02' + 'cd'.repeat(32),
+      signMessage: () => 'sig-ok',
+      signPsbt: (inp: any) => {
+        signedBuyerOnlyIndices = (inp.toSignInputs ?? []).map((x: any) => x.index);
+        return { psbtHex: inp.psbtHex };
+      },
+    }),
+    fetchUtxos: async () => [
+      { txId: '55'.repeat(32), outputIndex: 0, satoshis: 50_000, confirmed: true }, // excluded carrier!
+      { txId: '66'.repeat(32), outputIndex: 0, satoshis: 100_000, confirmed: true }, // safe funding
+    ],
+  });
+
+  const buyRes = await svc.buyOrder({ metabotId: 1, query: '$METAID', feeRate: 2 });
+  assert.equal(buyRes.txId, '77'.repeat(32));
+  assert.deepEqual(signedBuyerOnlyIndices, [3]);
+
+  // Cancel succeeds on market even when unlock self-transfer fails -> reports honest unlockWarning
+  const cancelRes = await svc.cancelOrder({ metabotId: 1, orderId: 'ord_cancel_1', feeRate: 2 });
+  assert.equal(cancelRes.orderId, 'ord_cancel_1');
+  assert.match(cancelRes.unlockWarning ?? '', /canceled on metaid\.market/i);
+});
+
+test('TokenOrderWatcher: uses authenticated X-Session detail lookup and avoids false fill on self-cancel with reveal fee output', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-mrc20-watcher-'));
+  const sqliteStore = await SqliteStore.create(dir);
+  try {
+    const db = sqliteStore.getDatabase();
+    const saveDb = sqliteStore.getSaveFunction();
+
+    // Order 1: market reports orderState=3 without dealTxId -> recovers txid via mempool
+    registerFtActiveOrder(db, {
+      listingKey: 'btc-auth-sold-no-txid',
+      batchGroupId: 'b1',
+      metabotId: 3,
+      chain: 'btc',
+      rail: 'btc-psbt',
+      assetKey: `mrc20:${TICK_ID}`,
+      symbol: 'METAID',
+      decimals: 8,
+      utxoOutpoint: `${'88'.repeat(32)}:0`,
+      amountBase: '10000000000',
+      amountDisplay: '100',
+      priceSats: 50_000,
+      autoFulfillMe: false,
+      marketOrderId: 'mkt_sold_no_tx',
+      sellerAddress: SELLER_P2WPKH,
+    }, saveDb);
+
+    // Order 2: spent on mempool in a self-cancel reveal tx where seller did NOT receive priceSats
+    registerFtActiveOrder(db, {
+      listingKey: 'btc-self-cancel-with-fee',
+      batchGroupId: 'b2',
+      metabotId: 3,
+      chain: 'btc',
+      rail: 'btc-psbt',
+      assetKey: `mrc20:${TICK_ID}`,
+      symbol: 'METAID',
+      decimals: 8,
+      utxoOutpoint: `${'99'.repeat(32)}:0`,
+      amountBase: '10000000000',
+      amountDisplay: '100',
+      priceSats: 50_000,
+      autoFulfillMe: false,
+      sellerAddress: SELLER_P2WPKH,
+    }, saveDb);
+
+    const filledEvents: any[] = [];
+    const watcher = new TokenOrderWatcher(db, saveDb, {
+      getAuthenticatedBtcOrderDetail: async (_metabotId: number, orderId: string) => {
+        if (orderId === 'mkt_sold_no_tx') {
+          return { orderState: 3, buyerAddress: BUYER_P2WPKH };
+        }
+        return null;
+      },
+      fetchImpl: (async (urlInput: string | URL) => {
+        const u = String(urlInput);
+        if (u.includes(`/api/tx/${'88'.repeat(32)}/outspend/0`)) {
+          return Response.json({ spent: true, txid: 'ab'.repeat(32) });
+        }
+        if (u.includes(`/api/tx/${'99'.repeat(32)}/outspend/0`)) {
+          return Response.json({ spent: true, txid: 'cd'.repeat(32) });
+        }
+        if (u.includes(`/api/tx/${'cd'.repeat(32)}`)) {
+          // Self-cancel with reveal address (1500 sats) + seller carrier change (546 sats < 50000 priceSats)
+          return Response.json({
+            vout: [
+              { value: 1500, scriptpubkey_address: ATTACKER_ADDR },
+              { value: 546, scriptpubkey_address: SELLER_P2WPKH },
+            ],
+          });
+        }
+        return new Response('{}', { status: 404 });
+      }) as any,
+      emitToRenderer: (_ch: string, payload: unknown) => filledEvents.push(payload),
+      emitLog: () => {},
+    });
+
+    const summary = await watcher.pollOnce();
+    assert.equal(summary.checked, 2);
+    assert.equal(summary.filled, 1);
+    assert.equal(summary.canceled, 1);
+    assert.equal(filledEvents.length, 1);
+    assert.equal(filledEvents[0].filledTxId, 'ab'.repeat(32));
+  } finally {
+    try { sqliteStore.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});

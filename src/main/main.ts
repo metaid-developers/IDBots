@@ -313,6 +313,7 @@ import {
   TokenOrderWatcher,
   type PassiveSellFillCardParams,
 } from './services/tokenOrderWatcher';
+import { Mrc20MarketService } from './services/mrc20MarketService';
 import { defaultFtMandateGate } from './services/ftMandateGateService';
 import { JsonFileFtMandatePersistence } from './services/ftMandatePersistence';
 import {
@@ -5234,6 +5235,18 @@ function pushPassiveFtSellCardToCowork(input: {
   }
 }
 
+let mrc20MarketService: Mrc20MarketService | null = null;
+function getMrc20MarketService(): Mrc20MarketService {
+  if (!mrc20MarketService) {
+    mrc20MarketService = new Mrc20MarketService({
+      getMetabotStore: () => getMetabotStore(),
+      getDb: () => getStore().getDatabase(),
+      saveDb: () => getStore().getSaveFunction()(),
+    });
+  }
+  return mrc20MarketService;
+}
+
 let tokenOrderWatcher: TokenOrderWatcher | null = null;
 function getTokenOrderWatcher(): TokenOrderWatcher {
   if (!tokenOrderWatcher) {
@@ -5241,6 +5254,8 @@ function getTokenOrderWatcher(): TokenOrderWatcher {
       getStore().getDatabase(),
       getStore().getSaveFunction(),
       {
+        getAuthenticatedBtcOrderDetail: (metabotId, orderId) =>
+          getMrc20MarketService().getOrderDetailAuthenticated(metabotId, orderId),
         emitToRenderer: (channel, data) => broadcastToRenderers(channel, data),
         onOrderFilledPassive: (event, order, meta) =>
           pushPassiveFtSellCardToCowork({
@@ -25447,7 +25462,22 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
             txids.push(res.txId);
             continue;
           }
-          errors.push(`BTC PSBT order ${order.listingKey} requires skill-assisted PSBT cancel`);
+          if (order.rail === 'btc-psbt' && order.marketOrderId) {
+            const cancelRes = await withChainWriteBudget('mrc20_market_cancel', () =>
+              getMrc20MarketService().cancelOrder({
+                metabotId: order.metabotId,
+                orderId: order.marketOrderId!,
+                feeRate: getGlobalFeeRate('btc'),
+              }),
+            );
+            updateFtOrderStatus(db, order.listingKey, 'canceled', {}, saveFn);
+            canceledKeys.push(order.listingKey);
+            if (cancelRes.unlockResult?.revealTxId) {
+              txids.push(cancelRes.unlockResult.revealTxId);
+            }
+            continue;
+          }
+          errors.push(`BTC PSBT order ${order.listingKey} is missing marketOrderId for native cancel`);
         } catch (err) {
           errors.push(
             `${order.listingKey}: ${err instanceof Error ? err.message : String(err)}`,
