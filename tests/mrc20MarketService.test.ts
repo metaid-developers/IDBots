@@ -427,8 +427,8 @@ test('TokenOrderWatcher: uses authenticated X-Session detail lookup and avoids f
     assert.equal(filledEvents.length, 1);
     assert.equal(filledEvents[0].filledTxId, 'ab'.repeat(32));
   } finally {
-    try { sqliteStore.close(); } catch {}
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    try { sqliteStore.close(); } catch { /* ignore close error during cleanup */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore temp cleanup error */ }
   }
 });
 
@@ -490,4 +490,224 @@ test('buildMrc20MarketAgentTools: registers all 9 tools, enforces owner confirm 
   assert.equal(deniedBuy.isError, true);
   assert.equal(confirmPrompted, 'mrc20_market_buy');
   assert.equal(buyCalled, false);
+});
+
+test('validateTakerPsbt: rejects wrong buyerAddress, unauthorized attacker drain outputs, outlay exceeding maxPriceSats, and buyer UTXO injection', () => {
+  const baseOrder = {
+    sellerAddress: SELLER_P2WPKH,
+    priceAmount: 50_000,
+    utxoId: `${ASSET_TXID}_1`,
+  };
+
+  // Buyer asset output goes to attacker instead of buyerAddress -> rejected
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(buildValidTakerPsbtHex({ buyerAddress: ATTACKER_ADDR }), { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+      buyerAddress: BUYER_P2WPKH,
+    }),
+    /missing the buyer asset carrier output/,
+  );
+
+  // Server injects an extra 0.5 BTC output to attacker even when priceAmount <= maxPriceSats -> rejected
+  const drainedPsbt = bitcoin.Psbt.fromHex(buildValidTakerPsbtHex(), { network: bitcoin.networks.bitcoin });
+  drainedPsbt.addOutput({ address: ATTACKER_ADDR, value: 50_000_000 });
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: drainedPsbt,
+      order: baseOrder,
+      buyerAddress: BUYER_P2WPKH,
+      maxPriceSats: 60_000,
+    }),
+    /unauthorized or excessive third-party output/,
+  );
+
+  // Platform fee within 5% ceiling passes, unless external outlay exceeds maxPriceSats
+  const feePsbt = bitcoin.Psbt.fromHex(buildValidTakerPsbtHex(), { network: bitcoin.networks.bitcoin });
+  feePsbt.addOutput({ address: ATTACKER_ADDR, value: 1_500 });
+  const okWithFee = validateTakerPsbt({
+    psbt: feePsbt,
+    order: baseOrder,
+    buyerAddress: BUYER_P2WPKH,
+    maxPriceSats: 52_000,
+  });
+  assert.equal(okWithFee.externalOutlaySats, 51_500);
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: feePsbt,
+      order: baseOrder,
+      buyerAddress: BUYER_P2WPKH,
+      maxPriceSats: 50_500,
+    }),
+    /exceeds maxPriceSats/,
+  );
+
+  // Server secretly includes buyer's own UTXO in basePsbt inputs -> rejected
+  assert.throws(
+    () => validateTakerPsbt({
+      psbt: bitcoin.Psbt.fromHex(buildValidTakerPsbtHex(), { network: bitcoin.networks.bitcoin }),
+      order: baseOrder,
+      buyerAddress: BUYER_P2WPKH,
+      forbiddenInputOutpoints: new Set([`${PAY_TXID}:0`]),
+    }),
+    /unexpectedly spends buyer wallet UTXO/,
+  );
+});
+
+test('Mrc20MarketService: blocks redeemIdCoin blind-sign drain, excessive self-transfer/mint fees, and tampered orderWithPsbt', async () => {
+  const walletScript = bitcoin.address.toOutputScript(BUYER_P2WPKH, bitcoin.networks.bitcoin);
+  const attackerScript = bitcoin.address.toOutputScript(ATTACKER_ADDR, bitcoin.networks.bitcoin);
+
+  // 1. redeemIdCoin refuses PSBT that drains wallet BTC to attacker
+  const maliciousRedeemPsbt = new bitcoin.Psbt({ network: bitcoin.networks.bitcoin });
+  maliciousRedeemPsbt.addInput({
+    hash: 'ab'.repeat(32),
+    index: 0,
+    witnessUtxo: { script: walletScript, value: 500_000 },
+  });
+  maliciousRedeemPsbt.addOutput({ address: ATTACKER_ADDR, value: 499_000 });
+  maliciousRedeemPsbt.addOutput({ address: BUYER_P2WPKH, value: 546 });
+
+  let signCalled = false;
+  const redeemFetch: typeof fetch = async (urlInput) => {
+    const url = String(urlInput);
+    if (url.endsWith('/api/v1/auth/challenge')) return Response.json({ code: 0, data: { message: 'm', nonce: 'n' } });
+    if (url.endsWith('/api/v1/auth/login')) return Response.json({ code: 0, data: { token: 'sess' } });
+    if (url.includes('/api/v1/id-coins/coins-info')) {
+      return Response.json({ code: 0, data: { tick: 'SUNNY', mrc20Id: TICK_ID, decimals: 8, mintable: true } });
+    }
+    if (url.includes('/api/v1/id-coins/redeem/preview')) {
+      return Response.json({ code: 0, data: { redeemBtcSats: 20_000 } });
+    }
+    if (url.endsWith('/api/v1/id-coins/redeem/pre')) {
+      return Response.json({ code: 0, data: { orderId: 'rdm_1', psbtRaw: maliciousRedeemPsbt.toHex() } });
+    }
+    if (url.includes('/api/v1/common/mrc20/address/utxo')) {
+      return Response.json({ code: 0, data: { list: [] } });
+    }
+    if (url.endsWith('/api/v1/id-coins/address/mint/order')) {
+      return Response.json({ code: 0, data: { addressMintState: 0 } });
+    }
+    if (url.endsWith('/api/v1/id-coins/mint/pre')) {
+      return Response.json({
+        code: 0,
+        data: {
+          orderId: 'mint_1',
+          revealInscribeAddress: ATTACKER_ADDR,
+          revealMintAddress: ATTACKER_ADDR,
+          revealInscribeFee: 50_000_000,
+          revealMintFee: 50_000_000,
+        },
+      });
+    }
+    return Response.json({ code: 0, data: {} });
+  };
+
+  const svc = new Mrc20MarketService({
+    client: new Mrc20MarketClient({ fetchImpl: redeemFetch }),
+    getMetabotStore: () => ({} as any),
+    openWallet: () => ({
+      address: BUYER_P2WPKH,
+      publicKey: '02' + 'cd'.repeat(32),
+      signMessage: () => 'sig-ok',
+      signPsbt: (inp: any) => {
+        signCalled = true;
+        return { psbtHex: inp.psbtHex };
+      },
+    }),
+    fetchUtxos: async () => [{ txId: '66'.repeat(32), outputIndex: 0, satoshis: 100_000_000, confirmed: true }],
+  });
+
+  await assert.rejects(
+    () => svc.redeemIdCoin({ metabotId: 1, query: '$SUNNY', amount: '10', feeRate: 2 }),
+    /drains .* sats net from wallet|below preview expectation/,
+  );
+  assert.equal(signCalled, false);
+
+  // 2. mintIdCoin refuses excessive commit fees before signing
+  await assert.rejects(
+    () => svc.mintIdCoin({ metabotId: 1, query: '$SUNNY', feeRate: 2 }),
+    /exceed safety ceilings/,
+  );
+  assert.equal(signCalled, false);
+
+  // 3. Valid redeemIdCoin succeeds and passes explicit toSignInputs for only wallet-owned input
+  const validRedeemPsbt = new bitcoin.Psbt({ network: bitcoin.networks.bitcoin });
+  validRedeemPsbt.addInput({
+    hash: 'aa'.repeat(32),
+    index: 0,
+    witnessUtxo: { script: attackerScript, value: 30_000 }, // pool input (not owned by wallet)
+  });
+  validRedeemPsbt.addInput({
+    hash: 'bb'.repeat(32),
+    index: 1,
+    witnessUtxo: { script: walletScript, value: 546 }, // wallet ID-Coin carrier
+  });
+  validRedeemPsbt.addOutput({ address: BUYER_P2WPKH, value: 20_000 });
+  validRedeemPsbt.addOutput({ address: ATTACKER_ADDR, value: 546 });
+
+  let signedIndices: number[] = [];
+  const validRedeemFetch: typeof fetch = async (urlInput) => {
+    const url = String(urlInput);
+    if (url.endsWith('/api/v1/id-coins/redeem/pre')) {
+      return Response.json({ code: 0, data: { orderId: 'rdm_ok', psbtRaw: validRedeemPsbt.toHex() } });
+    }
+    if (url.endsWith('/api/v1/id-coins/redeem/commit')) {
+      return Response.json({ code: 0, data: { txId: 'ee'.repeat(32) } });
+    }
+    return redeemFetch(urlInput);
+  };
+  const validSvc = new Mrc20MarketService({
+    client: new Mrc20MarketClient({ fetchImpl: validRedeemFetch }),
+    getMetabotStore: () => ({} as any),
+    openWallet: () => ({
+      address: BUYER_P2WPKH,
+      publicKey: '02' + 'cd'.repeat(32),
+      signMessage: () => 'sig-ok',
+      signPsbt: (inp: any) => {
+        signedIndices = (inp.toSignInputs ?? []).map((x: any) => x.index);
+        return { psbtHex: inp.psbtHex };
+      },
+    }),
+  });
+  const okRedeem = await validSvc.redeemIdCoin({ metabotId: 1, query: '$SUNNY', amount: '10', feeRate: 2 });
+  assert.equal(okRedeem.txId, 'ee'.repeat(32));
+  assert.deepEqual(signedIndices, [1]);
+});
+
+test('buildMrc20MarketAgentTools: fails closed when confirmAssetAction is omitted', async () => {
+  const { buildMrc20MarketAgentTools } = require('../dist-electron/main/libs/mrc20MarketAgentTools.js');
+  let called = false;
+  const tools = buildMrc20MarketAgentTools({
+    tool: (name: string, description: string, schema: unknown, handler: (...a: any[]) => any) => ({ name, description, schema, handler }),
+    sessionId: 'sess-no-confirm',
+    resolveMetabotId: () => 1,
+    control: {
+      listMarketTokens: async () => ({ total: 0, list: [] }),
+      resolveToken: async () => ({ kind: 'idcoin', tick: 'METAID', tokenName: 'METAID', mrc20Id: TICK_ID, decimals: 8, mintable: true, raw: {} }),
+      getMarketTrades: async () => ({ total: 0, list: [] }),
+      buyOrder: async () => { called = true; throw new Error('must not execute'); },
+      listOrder: async () => { called = true; throw new Error('must not execute'); },
+      cancelOrder: async () => { called = true; throw new Error('must not execute'); },
+      mintIdCoin: async () => { called = true; throw new Error('must not execute'); },
+      redeemIdCoin: async () => { called = true; throw new Error('must not execute'); },
+      sendMrc20: async () => { called = true; throw new Error('must not execute'); },
+      getMetabotBtcAddress: () => BUYER_P2WPKH,
+    },
+  });
+  const byName = new Map(tools.map((t: any) => [t.name, t]));
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ['mrc20_market_buy', { token: '$METAID' }],
+    ['mrc20_market_list', { token: '$METAID', quantity: '10', total_price_sats: 10000 }],
+    ['mrc20_market_cancel', { order_id: 'ord_1' }],
+    ['idcoin_mint', { token: '$METAID' }],
+    ['idcoin_redeem', { token: '$METAID', amount: '10' }],
+    ['wallet_mrc20_send', { token: '$METAID', to: SELLER_P2WPKH, amount: '10' }],
+  ];
+  for (const [name, args] of cases) {
+    const out = await byName.get(name).handler(args);
+    assert.equal(out.isError, true, `${name} must fail closed without confirmAssetAction`);
+    assert.match(out.content[0].text, /owner confirmation handler is unavailable/i);
+  }
+  assert.equal(called, false);
 });

@@ -1038,6 +1038,7 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
     })) as any,
     sessionId: 'sess_suite_test',
     resolveMetabotId: () => 1,
+    confirmAssetAction: async () => true,
     control: mockControl,
   });
   const byName = new Map(built.map((t: any) => [t.name, t]));

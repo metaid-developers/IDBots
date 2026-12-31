@@ -688,6 +688,7 @@ test('wallet_token_transfer registered; session-less and non-address receivers f
     control,
     sessionId: 't-transfer-2',
     resolveMetabotId: () => 7,
+    confirmAssetAction: async () => true,
   });
   const handler2 = tools2.find((x) => x.name === 'wallet_token_transfer').handler;
   const badReceiver = await handler2({ genesis: 'ab'.repeat(32), codehash: 'f3bf58064d4a814149df16fea71d3f69c30460ee', receiver_address: 'Alice' });

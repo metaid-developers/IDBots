@@ -320,3 +320,39 @@ test('An operational safety gate retains the 60 second auto-allow default', asyn
   assert.equal(await pending, 'approved');
   assertCleared();
 });
+
+test('ownerOnly asset gates block crossUserLocked, autoApprove, imTrust, and non-human steer replies', async (t) => {
+  const { runner, session, row, requests, assertCleared } = orderbookHarness(t);
+  const pending = runner.confirmAssetAction(row.id, {
+    toolName: 'mrc20_market_buy',
+    summaryZh: '确认购买？',
+    summaryEn: 'Confirm buy?',
+    details: { token: 'METAID' },
+  });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].ownerOnly, true);
+
+  // Cross-user-locked and non-human submissions cannot answer an ownerOnly asset gate
+  runner.trySubmitSteer(row.id, 'schedule', 'yes');
+  runner.trySubmitSteer(row.id, 'human', 'yes', { crossUserLocked: true });
+  assert.equal(runner.isPermissionPending(requests[0].requestId), true);
+
+  // Real local human owner can still answer via exact option label
+  const allowLabel = requests[0].toolInput.questions[0].options[0].label;
+  assert.equal(runner.trySubmitSteer(row.id, 'human', allowLabel).accepted, true);
+  assert.equal(await pending, true);
+  assertCleared();
+
+  // Unattended / IM / text-relayed sessions fail closed before raising a card
+  session.autoApprove = true;
+  assert.equal(await runner.confirmAssetAction(row.id, {
+    toolName: 'mrc20_market_buy', summaryZh: '确认？', summaryEn: 'Confirm?', details: {},
+  }), false);
+  session.autoApprove = false;
+  session.imTrust = { channel: 'weixin' };
+  assert.equal(await runner.confirmAssetAction(row.id, {
+    toolName: 'mrc20_market_buy', summaryZh: '确认？', summaryEn: 'Confirm?', details: {},
+  }), false);
+  session.imTrust = undefined;
+  assert.equal(requests.length, 1);
+});

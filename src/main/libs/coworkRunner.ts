@@ -3995,10 +3995,20 @@ export class CoworkRunner extends EventEmitter {
       && this.pendingPermissions.has(pendingPerm.requestId)
     ) {
       const gatePlan = planSafetyGateSteerAnswer(pendingPerm.toolInput, text);
-      // Scheduled submissions can enter the same composer path. Only a stored
-      // human reply from this session can answer an explicit owner question.
-      const canAnswer = !this.pendingPermissions.get(pendingPerm.requestId)?.requireExplicitAnswer
-        || (!crossUserLocked && this.isOrderbookOwnerInput(sessionId, submissionId));
+      // Scheduled/unattended/IM/cross-user submissions can enter the same
+      // composer path. Explicit owner gates (`requireExplicitAnswer`) and every
+      // `ownerOnly` value-movement gate must never be answered by unattended,
+      // IM, text-relayed, cross-user-locked, or non-human steer inputs.
+      const pendingEntry = this.pendingPermissions.get(pendingPerm.requestId);
+      const canAnswer = pendingEntry?.requireExplicitAnswer
+        ? (!crossUserLocked && this.isOrderbookOwnerInput(sessionId, submissionId))
+        : !pendingEntry?.ownerOnly
+          || (!crossUserLocked
+            && !activeSession.autoApprove
+            && !activeSession.crossUserLocked
+            && !activeSession.imTrust
+            && !this.hasTextPermissionRelay?.(sessionId)
+            && (!this.store?.getLatestHumanMessageId || this.store.getLatestHumanMessageId(sessionId) === submissionId));
       if (gatePlan.action !== 'pass' && canAnswer) {
         this.respondToPermission(pendingPerm.requestId, gatePlan.action === 'deny'
           ? { behavior: 'deny', message: 'Operation denied from the chat composer.' }
@@ -5491,7 +5501,7 @@ export class CoworkRunner extends EventEmitter {
   // Check metadata before readAll loads the transcript. Both the host-tool
   // adapter and the inline tool handlers pass the actual calling session.
   private practiceReadDenied(sourceSessionId?: string, target?: string): { success: false; text: string } | null {
-    const scope = sourceSessionId && this.activeSessions.get(sourceSessionId)?.practiceSession?.readOnlyProposal;
+    const scope = sourceSessionId && this.activeSessions?.get(sourceSessionId)?.practiceSession?.readOnlyProposal;
     if (!scope) return null;
     const parsed = normalizeIdbotsSessionId(target);
     if (parsed.ok && Number.isSafeInteger(scope.metabotId) && scope.metabotId > 0
@@ -9909,7 +9919,10 @@ export class CoworkRunner extends EventEmitter {
       | Mrc20MarketAssetActionConfirmationInfo,
   ): Promise<boolean> {
     const activeSession = this.activeSessions.get(sessionId);
-    if (!activeSession) {
+    if (!activeSession || activeSession.abortController.signal.aborted) {
+      return false;
+    }
+    if (activeSession.autoApprove || activeSession.imTrust || this.hasTextPermissionRelay?.(sessionId)) {
       return false;
     }
     const question = tApp(info.summaryZh, info.summaryEn);

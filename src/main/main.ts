@@ -11672,6 +11672,7 @@ const getCoworkRunner = () => {
             cursor: input.cursor ?? 0,
             size: input.size ?? 20,
           }),
+        previewBuyOrder: (input) => getMrc20MarketService().previewBuyOrder(input),
         buyOrder: (input) =>
           withChainWriteBudget('mrc20_market_buy', () => getMrc20MarketService().buyOrder(input)),
         listOrder: (input) =>

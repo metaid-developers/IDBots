@@ -44,6 +44,49 @@ export const SIGHASH_ALL = 0x01;
 export const SIGHASH_SINGLE_ANYONECANPAY = 0x83;
 export const BTC_DUST_SATS = 546;
 export const MIN_PAYMENT_UTXO_SATS = 1000;
+const MAX_PLATFORM_FEE_RATE = 0.05;
+const MAX_PLATFORM_FEE_FLOOR_SATS = 20_000;
+const MAX_BUYER_CARRIER_OUTPUT_SATS = 10_000;
+
+function maxSelfTransferRevealFeeSats(feeRate: number): number {
+  const safeRate = Number.isFinite(feeRate) && feeRate > 0 ? feeRate : 1;
+  return Math.min(2_000_000, Math.max(100_000, Math.ceil(safeRate * 2_000)));
+}
+
+function isOpReturnScript(script: Buffer | Uint8Array): boolean {
+  return script.length > 0 && script[0] === 0x6a;
+}
+
+function getPsbtInputUtxo(
+  psbt: bitcoin.Psbt,
+  index: number,
+): { script: Buffer; value: number } | null {
+  const inputData = psbt.data.inputs[index];
+  if (!inputData) return null;
+  if (inputData.witnessUtxo) {
+    return {
+      script: Buffer.from(inputData.witnessUtxo.script),
+      value: Number(inputData.witnessUtxo.value),
+    };
+  }
+  if (inputData.nonWitnessUtxo) {
+    const txInput = psbt.txInputs[index];
+    const prevTx = bitcoin.Transaction.fromBuffer(Buffer.from(inputData.nonWitnessUtxo));
+    const prevOut = prevTx.outs[txInput.index];
+    if (prevOut) {
+      return {
+        script: Buffer.from(prevOut.script),
+        value: Number(prevOut.value),
+      };
+    }
+  }
+  return null;
+}
+
+function normalizeOrderUtxoId(raw: string): string {
+  const [txIdRaw = '', voutRaw = ''] = String(raw || '').trim().split(/[_:]/);
+  return `${txIdRaw.toLowerCase()}:${Number(voutRaw)}`;
+}
 
 const TX_EMPTY_SIZE = 10;
 const TX_INPUT_BASE = 41;
@@ -220,9 +263,12 @@ function sameDecimalAmount(a: string, b: string, decimals: number): boolean {
 export function validateTakerPsbt(params: {
   psbt: bitcoin.Psbt;
   order: Pick<Mrc20MarketOrderRow, 'sellerAddress' | 'priceAmount' | 'utxoId'>;
+  buyerAddress?: string;
+  forbiddenInputOutpoints?: Set<string>;
   maxPriceSats?: number;
-}): { totalOutlaySats: number } {
+}): { totalOutlaySats: number; externalOutlaySats: number } {
   const sellerAddress = String(params.order.sellerAddress || '').trim();
+  const buyerAddress = params.buyerAddress ? String(params.buyerAddress).trim() : '';
   const priceAmount = BigInt(Math.round(Number(params.order.priceAmount || 0)));
   const [utxoTxIdRaw, utxoVoutRaw] = String(params.order.utxoId || '').trim().split(/[_:]/);
   const utxoTxId = (utxoTxIdRaw || '').toLowerCase();
@@ -243,6 +289,17 @@ export function validateTakerPsbt(params: {
     throw new Error('Taker PSBT input[1] does not match order.utxoId; refusing to sign.');
   }
 
+  // Ensure server-supplied base inputs do not secretly spend buyer wallet UTXOs.
+  if (params.forbiddenInputOutpoints && params.forbiddenInputOutpoints.size > 0) {
+    for (let i = 0; i < params.psbt.txInputs.length; i += 1) {
+      const inp = params.psbt.txInputs[i];
+      const key = utxoKey(txIdFromInput(inp), inp.index);
+      if (params.forbiddenInputOutpoints.has(key)) {
+        throw new Error(`Taker PSBT base input[${i}] unexpectedly spends buyer wallet UTXO ${key}; refusing to sign.`);
+      }
+    }
+  }
+
   const sellerOutputs = params.psbt.txOutputs.filter(
     (out) => outputAddressSafe(out.script) === sellerAddress,
   );
@@ -252,29 +309,76 @@ export function validateTakerPsbt(params: {
     );
   }
 
-  const buyerAssetOutput = params.psbt.txOutputs.find(
-    (out) =>
-      Number(out.value) >= BTC_DUST_SATS &&
-      outputAddressSafe(out.script) !== sellerAddress &&
-      Number(out.value) !== 600,
-  );
+  const buyerAssetOutput = params.psbt.txOutputs.find((out) => {
+    const addr = outputAddressSafe(out.script);
+    const val = Number(out.value);
+    if (val < BTC_DUST_SATS || val === 600 || addr === sellerAddress) return false;
+    if (buyerAddress) return addr === buyerAddress;
+    return Boolean(addr);
+  });
   if (!buyerAssetOutput) {
-    throw new Error('Taker PSBT is missing the buyer asset carrier output; refusing to sign.');
+    throw new Error(
+      buyerAddress
+        ? `Taker PSBT is missing the buyer asset carrier output to ${buyerAddress}; refusing to sign.`
+        : 'Taker PSBT is missing the buyer asset carrier output; refusing to sign.',
+    );
   }
 
-  const totalOutlaySats = params.psbt.txOutputs.reduce((sum, out) => sum + Number(out.value || 0), 0);
+  const effectiveBuyerAddress = buyerAddress || outputAddressSafe(buyerAssetOutput.script);
+  const maxPlatformFeeSats = Math.max(
+    MAX_PLATFORM_FEE_FLOOR_SATS,
+    Math.ceil(Number(priceAmount) * MAX_PLATFORM_FEE_RATE),
+  );
+  let thirdPartyFeeCount = 0;
+  let buyerSelfReturnSats = 0;
+  let totalOutlaySats = 0;
+
+  for (const out of params.psbt.txOutputs) {
+    const val = Number(out.value || 0);
+    if (!Number.isFinite(val) || val < 0) {
+      throw new Error('Taker PSBT contains an invalid output value; refusing to sign.');
+    }
+    totalOutlaySats += val;
+    if (val === 0 && isOpReturnScript(out.script)) {
+      continue;
+    }
+    const addr = outputAddressSafe(out.script);
+    if (!addr) {
+      throw new Error('Taker PSBT contains a non-standard/unrecognized value output; refusing to sign.');
+    }
+    if (addr === sellerAddress) {
+      continue;
+    }
+    if (effectiveBuyerAddress && addr === effectiveBuyerAddress) {
+      if (val > MAX_BUYER_CARRIER_OUTPUT_SATS) {
+        throw new Error(
+          `Taker PSBT buyer carrier/dummy output (${val} sats) is unexpectedly large; refusing to sign.`,
+        );
+      }
+      buyerSelfReturnSats += val;
+      continue;
+    }
+    thirdPartyFeeCount += 1;
+    if (thirdPartyFeeCount > 1 || val > maxPlatformFeeSats) {
+      throw new Error(
+        `Taker PSBT contains unauthorized or excessive third-party output (${val} sats to ${addr}, max platform fee ${maxPlatformFeeSats} sats); refusing to sign.`,
+      );
+    }
+  }
+
+  const externalOutlaySats = Math.max(0, totalOutlaySats - buyerSelfReturnSats);
   if (
     params.maxPriceSats !== undefined &&
     Number.isFinite(params.maxPriceSats) &&
     params.maxPriceSats > 0 &&
-    Number(priceAmount) > params.maxPriceSats
+    (Number(priceAmount) > params.maxPriceSats || externalOutlaySats > params.maxPriceSats)
   ) {
     throw new Error(
-      `Order price (${priceAmount.toString()} sats) exceeds maxPriceSats guard (${params.maxPriceSats} sats); refusing to sign.`,
+      `Order outlay (price ${priceAmount.toString()} sats, external total ${externalOutlaySats} sats) exceeds maxPriceSats guard (${params.maxPriceSats} sats); refusing to sign.`,
     );
   }
 
-  return { totalOutlaySats };
+  return { totalOutlaySats, externalOutlaySats };
 }
 
 function defaultWalletAdapter(store: MetabotStore, metabotId: number): Mrc20BtcWalletAdapter {
@@ -460,14 +564,13 @@ export class Mrc20MarketService {
     }
   }
 
-  /**
-   * Buy (take) a specific or lowest-priced open MRC-20 / ID-Coin order on `metaid.market`.
-   */
-  async buyOrder(input: Mrc20BuyOrderInput): Promise<Mrc20BuyOrderResult> {
-    assertChainWriteAllowed();
-    const wallet = this.openWallet(input.metabotId);
-    const signer = this.toSigner(wallet);
-    const token = await this.client.resolveToken({ query: input.query, address: wallet.address });
+  private async selectOpenBuyOrder(input: {
+    buyerAddress: string;
+    query: string;
+    orderId?: string;
+    quantity?: string;
+  }): Promise<{ token: Mrc20TokenItem; selected: Mrc20MarketOrderRow }> {
+    const token = await this.client.resolveToken({ query: input.query, address: input.buyerAddress });
     const ordersRes = await this.client.getOrders({
       tickId: token.mrc20Id,
       orderState: 1,
@@ -501,9 +604,45 @@ export class Mrc20MarketService {
       selected = orders[0];
     }
 
-    if (selected.sellerAddress && selected.sellerAddress.toLowerCase() === wallet.address.toLowerCase()) {
+    if (selected.sellerAddress && selected.sellerAddress.toLowerCase() === input.buyerAddress.toLowerCase()) {
       throw new Error('Cannot buy your own open MRC-20 sell order; use cancel instead.');
     }
+    return { token, selected };
+  }
+
+  /**
+   * Read-only preflight quote for `mrc20_market_buy` so owner confirmation
+   * displays the exact orderId, quantity, price, and seller before signing.
+   */
+  async previewBuyOrder(input: {
+    metabotId: number;
+    query: string;
+    orderId?: string;
+    quantity?: string;
+  }): Promise<{ token: Mrc20TokenItem; order: Mrc20MarketOrderRow; buyerAddress: string }> {
+    const wallet = this.openWallet(input.metabotId);
+    const { token, selected } = await this.selectOpenBuyOrder({
+      buyerAddress: wallet.address,
+      query: input.query,
+      orderId: input.orderId,
+      quantity: input.quantity,
+    });
+    return { token, order: selected, buyerAddress: wallet.address };
+  }
+
+  /**
+   * Buy (take) a specific or lowest-priced open MRC-20 / ID-Coin order on `metaid.market`.
+   */
+  async buyOrder(input: Mrc20BuyOrderInput): Promise<Mrc20BuyOrderResult> {
+    assertChainWriteAllowed();
+    const wallet = this.openWallet(input.metabotId);
+    const signer = this.toSigner(wallet);
+    const { token, selected } = await this.selectOpenBuyOrder({
+      buyerAddress: wallet.address,
+      query: input.query,
+      orderId: input.orderId,
+      quantity: input.quantity,
+    });
 
     const feeRate = input.feeRate ?? (await this.client.getRecommendedFee());
     const orderWithPsbt = await this.client.getOrderPsbt(signer, {
@@ -514,18 +653,58 @@ export class Mrc20MarketService {
       throw new Error(`metaid.market did not return takePsbt for order ${selected.orderId}.`);
     }
 
+    // Refuse if the PSBT response silently altered the seller, price, or asset outpoint
+    // relative to the independent orderbook row selected before fetching the PSBT.
+    if (
+      orderWithPsbt.sellerAddress &&
+      selected.sellerAddress &&
+      orderWithPsbt.sellerAddress.toLowerCase() !== selected.sellerAddress.toLowerCase()
+    ) {
+      throw new Error(
+        `Order PSBT sellerAddress (${orderWithPsbt.sellerAddress}) does not match selected order (${selected.sellerAddress}); refusing to sign.`,
+      );
+    }
+    if (
+      orderWithPsbt.priceAmount > 0 &&
+      selected.priceAmount > 0 &&
+      Math.round(orderWithPsbt.priceAmount) !== Math.round(selected.priceAmount)
+    ) {
+      throw new Error(
+        `Order PSBT priceAmount (${orderWithPsbt.priceAmount}) does not match selected order (${selected.priceAmount}); refusing to sign.`,
+      );
+    }
+    if (
+      orderWithPsbt.utxoId &&
+      selected.utxoId &&
+      normalizeOrderUtxoId(orderWithPsbt.utxoId) !== normalizeOrderUtxoId(selected.utxoId)
+    ) {
+      throw new Error(
+        `Order PSBT utxoId (${orderWithPsbt.utxoId}) does not match selected order (${selected.utxoId}); refusing to sign.`,
+      );
+    }
+
+    const rawBuyerUtxos = this.deps.fetchUtxos
+      ? await this.deps.fetchUtxos(wallet.address)
+      : await fetchBtcUtxos(wallet.address, true);
+    const excludeUtxoIds = await this.collectAllAssetOutpoints(signer, token.mrc20Id);
+    const forbiddenInputOutpoints = new Set<string>(excludeUtxoIds);
+    for (const u of rawBuyerUtxos) {
+      if (u.txId) forbiddenInputOutpoints.add(utxoKey(u.txId, u.outputIndex));
+    }
+
     const basePsbt = bitcoin.Psbt.fromHex(orderWithPsbt.takePsbt, { network: bitcoin.networks.bitcoin });
     const { totalOutlaySats } = validateTakerPsbt({
       psbt: basePsbt,
       order: {
-        sellerAddress: orderWithPsbt.sellerAddress || selected.sellerAddress,
-        priceAmount: orderWithPsbt.priceAmount || selected.priceAmount,
-        utxoId: orderWithPsbt.utxoId || selected.utxoId,
+        sellerAddress: selected.sellerAddress,
+        priceAmount: selected.priceAmount,
+        utxoId: selected.utxoId,
       },
+      buyerAddress: wallet.address,
+      forbiddenInputOutpoints,
       maxPriceSats: input.maxPriceSats,
     });
 
-    const excludeUtxoIds = await this.collectAllAssetOutpoints(signer, token.mrc20Id);
     const baseInputCount = basePsbt.inputCount;
     const draft = await this.buildFundedPsbt({
       address: wallet.address,
@@ -641,8 +820,52 @@ export class Mrc20MarketService {
     const preOrderId = String(pre.orderId ?? '').trim();
     const revealPrePsbtRaw = String(pre.revealPrePsbtRaw ?? '').trim();
     const revealInputIndex = Number(pre.revealInputIndex ?? 0);
-    if (!revealAddress || revealFee <= 0 || !preOrderId || !revealPrePsbtRaw) {
+    if (!revealAddress || !Number.isSafeInteger(revealFee) || revealFee <= 0 || !preOrderId || !revealPrePsbtRaw) {
       throw new Error('metaid.market transfer/pre returned incomplete commit parameters.');
+    }
+    const maxRevealFee = maxSelfTransferRevealFeeSats(params.feeRate);
+    if (revealFee > maxRevealFee) {
+      throw new Error(
+        `Self-transfer revealFee (${revealFee} sats) exceeds safety ceiling (${maxRevealFee} sats at ${params.feeRate} sat/vB); refusing to sign.`,
+      );
+    }
+
+    // Parse and audit the reveal PSBT BEFORE signing/funding the commit transaction.
+    const revealPsbt = bitcoin.Psbt.fromHex(revealPrePsbtRaw, { network: bitcoin.networks.bitcoin });
+    if (!Number.isInteger(revealInputIndex) || revealInputIndex <= 0 || revealInputIndex >= revealPsbt.inputCount) {
+      throw new Error('Invalid revealInputIndex from metaid.market transfer/pre.');
+    }
+    if (revealInputIndex !== transfers.length) {
+      throw new Error(
+        `Self-transfer reveal PSBT input count (${revealInputIndex}) does not match expected transfer UTXOs (${transfers.length}); refusing to sign.`,
+      );
+    }
+    const expectedTransferKeys = new Set(
+      transfers.map((t) => utxoKey(String(t.utxoTxId), Number(t.utxoIndex))),
+    );
+    for (let i = 0; i < revealInputIndex; i += 1) {
+      const inp = revealPsbt.txInputs[i];
+      const key = utxoKey(txIdFromInput(inp), inp.index);
+      if (!expectedTransferKeys.has(key)) {
+        throw new Error(
+          `Self-transfer reveal PSBT input[${i}] (${key}) does not match requested transfer UTXOs; refusing to sign.`,
+        );
+      }
+    }
+    let selfCarrierOutputCount = 0;
+    for (const out of revealPsbt.txOutputs) {
+      const val = Number(out.value || 0);
+      if (val === 0 && isOpReturnScript(out.script)) continue;
+      const addr = outputAddressSafe(out.script);
+      if (!addr || addr !== params.wallet.address) {
+        throw new Error(
+          `Self-transfer reveal PSBT pays unauthorized external destination (${addr || 'non-standard'}, ${val} sats); refusing to sign.`,
+        );
+      }
+      if (val >= BTC_DUST_SATS) selfCarrierOutputCount += 1;
+    }
+    if (selfCarrierOutputCount === 0) {
+      throw new Error('Self-transfer reveal PSBT has no carrier output returning to wallet address; refusing to sign.');
     }
 
     const commitDraft = await this.buildFundedPsbt({
@@ -652,20 +875,23 @@ export class Mrc20MarketService {
       excludeUtxoIds: params.excludeUtxoIds,
       buildDraft: async ({ selected, changeSats, includeChange, addressType, script }) => {
         const psbt = new bitcoin.Psbt({ network: bitcoin.networks.bitcoin });
-        for (const u of selected) {
-          psbt.addInput(await this.createPsbtInput(u, addressType, script));
+        const toSignInputs: Array<{ index: number; sighashTypes: number[] }> = [];
+        for (let i = 0; i < selected.length; i += 1) {
+          psbt.addInput(await this.createPsbtInput(selected[i], addressType, script));
+          toSignInputs.push({ index: i, sighashTypes: [SIGHASH_ALL] });
         }
         psbt.addOutput({ address: revealAddress, value: revealFee });
         if (includeChange) {
           psbt.addOutput({ address: params.wallet.address, value: changeSats });
         }
-        return { psbt, inputCount: selected.length, outputCount: psbt.txOutputs.length };
+        return { psbt, toSignInputs, inputCount: selected.length, outputCount: psbt.txOutputs.length };
       },
     });
 
     const signedCommit = await params.wallet.signPsbt({
       psbtHex: commitDraft.psbtHex,
       autoFinalized: true,
+      toSignInputs: commitDraft.toSignInputs,
     });
     const commitRawTx = String(signedCommit.rawTx || '').trim();
     const commitTxId = String(signedCommit.txId || '').trim() ||
@@ -674,10 +900,6 @@ export class Mrc20MarketService {
       throw new Error('Failed to sign commit tx for MRC-20 self-transfer.');
     }
 
-    const revealPsbt = bitcoin.Psbt.fromHex(revealPrePsbtRaw, { network: bitcoin.networks.bitcoin });
-    if (!Number.isInteger(revealInputIndex) || revealInputIndex < 0 || revealInputIndex >= revealPsbt.inputCount) {
-      throw new Error('Invalid revealInputIndex from metaid.market transfer/pre.');
-    }
     const unsignedTx = (revealPsbt.data.globalMap.unsignedTx as unknown as { tx: bitcoin.Transaction }).tx;
     unsignedTx.ins[revealInputIndex].hash = Buffer.from(commitTxId, 'hex').reverse();
     unsignedTx.ins[revealInputIndex].index = 0;
@@ -1051,8 +1273,27 @@ export class Mrc20MarketService {
     const revealInscribeFee = Number(pre.revealInscribeFee ?? 0);
     const revealMintFee = Number(pre.revealMintFee ?? 0);
     const preOrderId = String(pre.orderId ?? '').trim();
-    if (!revealInscribeAddress || !revealMintAddress || revealInscribeFee <= 0 || revealMintFee <= 0 || !preOrderId) {
+    if (
+      !revealInscribeAddress ||
+      !revealMintAddress ||
+      !Number.isSafeInteger(revealInscribeFee) ||
+      !Number.isSafeInteger(revealMintFee) ||
+      revealInscribeFee <= 0 ||
+      revealMintFee <= 0 ||
+      !preOrderId
+    ) {
       throw new Error('metaid.market id-coins/mint/pre returned incomplete commit parameters.');
+    }
+    const maxInscribeFee = maxSelfTransferRevealFeeSats(feeRate);
+    const knownMintPriceSats = Math.max(
+      0,
+      Number(token.raw?.mintPrice ?? token.raw?.payAmount ?? token.raw?.mintFee ?? 0) || 0,
+    );
+    const maxMintFee = Math.min(5_000_000, Math.max(200_000, Math.ceil(Math.max(1, feeRate) * 4_000))) + knownMintPriceSats;
+    if (revealInscribeFee > maxInscribeFee || revealMintFee > maxMintFee) {
+      throw new Error(
+        `ID-Coin mint commit fees (inscribe=${revealInscribeFee}, mint=${revealMintFee} sats) exceed safety ceilings (inscribe<=${maxInscribeFee}, mint<=${maxMintFee}); refusing to sign.`,
+      );
     }
 
     const excludeUtxoIds = await this.collectAllAssetOutpoints(signer);
@@ -1063,21 +1304,24 @@ export class Mrc20MarketService {
       excludeUtxoIds,
       buildDraft: async ({ selected, changeSats, includeChange, addressType, script }) => {
         const psbt = new bitcoin.Psbt({ network: bitcoin.networks.bitcoin });
-        for (const u of selected) {
-          psbt.addInput(await this.createPsbtInput(u, addressType, script));
+        const toSignInputs: Array<{ index: number; sighashTypes: number[] }> = [];
+        for (let i = 0; i < selected.length; i += 1) {
+          psbt.addInput(await this.createPsbtInput(selected[i], addressType, script));
+          toSignInputs.push({ index: i, sighashTypes: [SIGHASH_ALL] });
         }
         psbt.addOutput({ address: revealInscribeAddress, value: revealInscribeFee });
         psbt.addOutput({ address: revealMintAddress, value: revealMintFee });
         if (includeChange) {
           psbt.addOutput({ address: wallet.address, value: changeSats });
         }
-        return { psbt, inputCount: selected.length, outputCount: psbt.txOutputs.length };
+        return { psbt, toSignInputs, inputCount: selected.length, outputCount: psbt.txOutputs.length };
       },
     });
 
     const signedCommit = await wallet.signPsbt({
       psbtHex: draft.psbtHex,
       autoFinalized: true,
+      toSignInputs: draft.toSignInputs,
     });
     const commitTxRaw = String(signedCommit.rawTx || '').trim();
     if (!commitTxRaw) {
@@ -1137,9 +1381,87 @@ export class Mrc20MarketService {
       throw new Error(`ID-Coin $${token.tick} redeem/pre did not return a signable PSBT.`);
     }
 
+    // Pre-sign anti-theft verification for server-constructed redeem PSBT:
+    // never blind-sign arbitrary wallet inputs or allow net BTC drain.
+    const redeemPsbt = bitcoin.Psbt.fromHex(psbtRaw, { network: bitcoin.networks.bitcoin });
+    const walletScript = Buffer.from(bitcoin.address.toOutputScript(wallet.address, bitcoin.networks.bitcoin));
+    const [tokenUtxoRows, allAssetOutpoints] = await Promise.all([
+      this.client.getAddressUtxos(signer, {
+        address: wallet.address,
+        tickId: token.mrc20Id,
+        cursor: 0,
+        size: 200,
+      }).catch(() => [] as Mrc20AddressUtxoRow[]),
+      this.collectAllAssetOutpoints(signer),
+    ]);
+    const targetTokenOutpoints = new Set(tokenUtxoRows.map((r) => utxoKey(r.txId, r.outputIndex)));
+
+    const toSignInputs: Array<{ index: number; sighashTypes: number[] }> = [];
+    let walletInputValueSats = 0;
+    for (let i = 0; i < redeemPsbt.txInputs.length; i += 1) {
+      const inp = redeemPsbt.txInputs[i];
+      const key = utxoKey(txIdFromInput(inp), inp.index);
+      const utxoMeta = getPsbtInputUtxo(redeemPsbt, i);
+      const ownedByScript = utxoMeta ? utxoMeta.script.equals(walletScript) : false;
+      const ownedByKnownAsset = targetTokenOutpoints.has(key) || allAssetOutpoints.has(key);
+      if (!ownedByScript && !ownedByKnownAsset) {
+        continue;
+      }
+      if (!utxoMeta || !Number.isFinite(utxoMeta.value) || utxoMeta.value < 0) {
+        throw new Error(`Redeem PSBT wallet input[${i}] is missing verifiable UTXO metadata; refusing to sign.`);
+      }
+      if (allAssetOutpoints.has(key) && !targetTokenOutpoints.has(key)) {
+        throw new Error(
+          `Redeem PSBT wallet input[${i}] (${key}) belongs to a different MRC-20 asset; refusing to sign.`,
+        );
+      }
+      walletInputValueSats += utxoMeta.value;
+      toSignInputs.push({ index: i, sighashTypes: [SIGHASH_ALL] });
+    }
+    if (toSignInputs.length === 0) {
+      throw new Error('Redeem PSBT contains no verifiable inputs belonging to this wallet; refusing to sign.');
+    }
+
+    let walletOutputValueSats = 0;
+    for (const out of redeemPsbt.txOutputs) {
+      const val = Number(out.value || 0);
+      if (!Number.isFinite(val) || val < 0) {
+        throw new Error('Redeem PSBT contains an invalid output value; refusing to sign.');
+      }
+      if (outputAddressSafe(out.script) === wallet.address) {
+        walletOutputValueSats += val;
+      }
+    }
+    if (walletOutputValueSats < BTC_DUST_SATS) {
+      throw new Error(
+        `Redeem PSBT does not return BTC payout to wallet address ${wallet.address} (got ${walletOutputValueSats} sats); refusing to sign.`,
+      );
+    }
+    const maxRedeemFeeAllowance = maxSelfTransferRevealFeeSats(feeRate);
+    if (walletInputValueSats - walletOutputValueSats > maxRedeemFeeAllowance) {
+      throw new Error(
+        `Redeem PSBT drains ${walletInputValueSats - walletOutputValueSats} sats net from wallet (max fee allowance ${maxRedeemFeeAllowance} sats); refusing to sign.`,
+      );
+    }
+    const previewPayoutSats = Number(
+      preview?.redeemBtcSats ?? preview?.btcAmount ?? preview?.receiveSats ?? preview?.amount ?? 0,
+    );
+    if (Number.isFinite(previewPayoutSats) && previewPayoutSats >= BTC_DUST_SATS) {
+      const minExpectedPayout = Math.max(
+        BTC_DUST_SATS,
+        Math.floor(previewPayoutSats * 0.9) - maxRedeemFeeAllowance,
+      );
+      if (walletOutputValueSats < minExpectedPayout) {
+        throw new Error(
+          `Redeem PSBT wallet payout (${walletOutputValueSats} sats) is below preview expectation (${previewPayoutSats} sats); refusing to sign.`,
+        );
+      }
+    }
+
     const signed = await wallet.signPsbt({
       psbtHex: psbtRaw,
       autoFinalized: false,
+      toSignInputs,
     });
     const signedHex = String(signed.psbtHex || '').trim();
     if (!signedHex) {
