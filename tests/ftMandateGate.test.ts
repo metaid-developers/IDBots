@@ -979,3 +979,50 @@ test('ftCommerceGatewayRoutes: split protects earlier lot outpoints, buy enforce
     db.close();
   }
 });
+
+test('FtMandateGate: listPendingPrompts surfaces active prompts for reconnect resync and hasActiveMandateForRail validates rail scope', async () => {
+  const gate = new FtMandateGate();
+  let capturedRequestId = '';
+  gate.setPromptEmitter((event) => {
+    capturedRequestId = event.requestId;
+    return true;
+  });
+
+  const pendingReq = gate.requestMandate(
+    {
+      metabotId: 7,
+      action: 'buy-sweep',
+      assetKey: MSP_ASSET_KEY,
+      symbol: 'MSP',
+      rail: 'btc-psbt',
+      totalTokenDisplay: '100 MSP',
+      lotCount: 1,
+      maxSpendDisplay: '0.001 BTC',
+      maxSpendAmount: '100000',
+      estimatedGasDisplay: '~1,500 sats',
+    },
+    { promptTimeoutMs: 60_000, ttlMs: 300_000 },
+  );
+
+  // Wait one microtask so promptEmitter runs.
+  await Promise.resolve();
+  const pending = gate.listPendingPrompts();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].requestId, capturedRequestId);
+  assert.equal(pending[0].draft.rail, 'btc-psbt');
+
+  assert.equal(gate.hasActiveMandateForRail({ metabotId: 7, rails: ['btc-psbt'] }), false);
+  gate.resolvePrompt(capturedRequestId, true);
+  const res = await pendingReq;
+  assert.equal(res.confirmed, true);
+  assert.equal(gate.listPendingPrompts().length, 0);
+
+  assert.equal(gate.hasActiveMandateForRail({ metabotId: 7, rails: ['btc-psbt'] }), true);
+  assert.equal(
+    gate.hasActiveMandateForRail({ metabotId: 7, rails: ['btc-psbt'], mandateToken: res.mandateToken }),
+    true,
+  );
+  assert.equal(gate.hasActiveMandateForRail({ metabotId: 8, rails: ['btc-psbt'] }), false);
+  assert.equal(gate.hasActiveMandateForRail({ metabotId: 7, rails: ['mvc-tokensell'] }), false);
+  gate.resetForTesting();
+});

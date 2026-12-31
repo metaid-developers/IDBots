@@ -479,6 +479,7 @@ function parsePersistedOrderbookMandate(raw: unknown, nowMs: number): FtMandateR
 }
 
 interface PendingPromptState {
+  event: FtMandatePromptEvent;
   resolve: (decision: { approved: boolean; reason?: string }) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -566,6 +567,63 @@ export class FtMandateGate {
     approver: ((event: FtMandatePromptEvent) => Promise<{ approved: boolean; reason?: string }>) | null,
   ): void {
     this.directApprover = approver;
+  }
+
+  /**
+   * Return all live, unexpired pending owner prompts so a reconnecting
+   * desktop or mobile client can restore any mandate dialog it missed.
+   */
+  listPendingPrompts(nowMs = Date.now()): FtMandatePromptEvent[] {
+    const active: FtMandatePromptEvent[] = [];
+    for (const [requestId, pending] of this.pendingPrompts.entries()) {
+      if (nowMs >= pending.event.expiresAt) {
+        clearTimeout(pending.timer);
+        this.pendingPrompts.delete(requestId);
+        pending.resolve({ approved: false, reason: 'timeout_denied' });
+        continue;
+      }
+      active.push(pending.event);
+    }
+    return active;
+  }
+
+  /**
+   * Check whether `metabotId` holds an active, unrevoked, unexpired mandate on
+   * one of `rails` (either matching an explicit `mandateToken` or any live
+   * owner-approved mandate on that rail for session-scoped RPC calls).
+   */
+  hasActiveMandateForRail(params: {
+    metabotId: number;
+    rails: readonly FtMandateRail[];
+    mandateToken?: string;
+    nowMs?: number;
+  }): boolean {
+    const now = params.nowMs ?? Date.now();
+    this.pruneExpired(now);
+    const metabotId = Number(params.metabotId);
+    const railSet = new Set(params.rails);
+    const explicit = String(params.mandateToken ?? '').trim();
+    if (explicit) {
+      const record = this.mandates.get(explicit);
+      return Boolean(
+        record
+        && !record.revoked
+        && now < record.expiresAt
+        && record.metabotId === metabotId
+        && railSet.has(record.rail),
+      );
+    }
+    for (const record of this.mandates.values()) {
+      if (
+        !record.revoked
+        && now < record.expiresAt
+        && record.metabotId === metabotId
+        && railSet.has(record.rail)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -687,7 +745,7 @@ export class FtMandateGate {
         resolve({ approved: false, reason: 'timeout_denied' });
       }, timeoutMs);
 
-      this.pendingPrompts.set(promptEvent.requestId, { resolve, timer });
+      this.pendingPrompts.set(promptEvent.requestId, { event: promptEvent, resolve, timer });
 
       Promise.resolve(this.promptEmitter!(promptEvent))
         .then((delivered) => {

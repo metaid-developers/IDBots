@@ -403,6 +403,27 @@ test('metaidRpcServer enforces scoped metabot_id binding, A2A route lockdown, an
     assert.equal(localOk.json.success, true);
     assert.equal(transferCalledCount, 1);
 
+    // 4b. Session-scoped BTC PSBT signing requires an owner-approved btc-psbt mandate
+    const psbtNoMandate = await post('/api/idbots/wallet/btc/sign-psbt', workerStdToken, {
+      metabot_id: 2,
+      psbt_hex: '70736274ff01',
+    });
+    assert.equal(psbtNoMandate.status, 403);
+    assert.match(String(psbtNoMandate.json.error), /mandate_required_for_session_psbt_signing/);
+
+    // 4c. Session-scoped external MRC-20 transfer is blocked without an active FT mandate
+    const mrc20External = await post('/api/idbots/wallet/mrc20/transfer', workerStdToken, {
+      metabot_id: 2,
+      mrc20_id: '8ce590918a3d493631ab9d9e3bbc89e322f3dd08354af87f97c07218818b78f4i0',
+      symbol: 'METAID',
+      decimal: 8,
+      to_address: '1ExternalBtcReceiverNotInRoster',
+      amount: '10',
+      fee_rate: 2,
+    });
+    assert.equal(mrc20External.status, 403);
+    assert.match(String(mrc20External.json.error), /external_transfer_not_allowed_via_session_rpc/);
+
     // 5. A2A token is blocked across financial, signing, private-chat, memory, and FT routes
     for (const blockedPath of [
       '/api/idbots/wallet/mvc/transfer',

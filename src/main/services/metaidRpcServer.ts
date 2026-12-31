@@ -1006,6 +1006,8 @@ export function startMetaidRpcServer(
         psbt_hex?: string;
         auto_finalized?: boolean;
         to_sign_inputs?: Array<{ index?: number; sighash_types?: number[] }>;
+        mandate_token?: string;
+        mandateToken?: string;
       };
       try {
         parsed = JSON.parse(body) as {
@@ -1013,6 +1015,8 @@ export function startMetaidRpcServer(
           psbt_hex?: string;
           auto_finalized?: boolean;
           to_sign_inputs?: Array<{ index?: number; sighash_types?: number[] }>;
+          mandate_token?: string;
+          mandateToken?: string;
         };
       } catch {
         res.writeHead(400);
@@ -1021,6 +1025,25 @@ export function startMetaidRpcServer(
       }
 
       if (!assertScopedMetabotIdAllowed(rpcAuth, Number(parsed.metabot_id), res)) {
+        return;
+      }
+
+      const rawPsbtMandateToken = String(parsed.mandate_token ?? parsed.mandateToken ?? '').trim();
+      if (
+        rpcAuth.scope === 'session'
+        && !defaultFtMandateGate.hasActiveMandateForRail({
+          metabotId: Number(parsed.metabot_id),
+          rails: ['btc-psbt'],
+          ...(rawPsbtMandateToken ? { mandateToken: rawPsbtMandateToken } : {}),
+        })
+      ) {
+        res.writeHead(403);
+        res.end(JSON.stringify({
+          success: false,
+          errorCode: 'MANDATE_REQUIRED',
+          error:
+            'mandate_required_for_session_psbt_signing: session-scoped BTC PSBT signing requires an owner-approved btc-psbt mandate via /api/idbots/commerce/ft-mandate-confirm',
+        }));
         return;
       }
 
@@ -1180,6 +1203,8 @@ export function startMetaidRpcServer(
         to_address?: string;
         amount?: string | number;
         fee_rate?: number;
+        mandate_token?: string;
+        mandateToken?: string;
       };
       try {
         parsed = JSON.parse(body) as {
@@ -1190,6 +1215,8 @@ export function startMetaidRpcServer(
           to_address?: string;
           amount?: string | number;
           fee_rate?: number;
+          mandate_token?: string;
+          mandateToken?: string;
         };
       } catch {
         res.writeHead(400);
@@ -1231,6 +1258,25 @@ export function startMetaidRpcServer(
       if (!toAddress) {
         res.writeHead(400);
         res.end(JSON.stringify({ success: false, error: 'to_address is required' }));
+        return;
+      }
+      const rawMrc20MandateToken = String(parsed.mandate_token ?? parsed.mandateToken ?? '').trim();
+      if (
+        rpcAuth.scope === 'session'
+        && !isLocalMetabotAddress(getMetabotStore(), 'btc', toAddress)
+        && !defaultFtMandateGate.hasActiveMandateForRail({
+          metabotId,
+          rails: ['btc-psbt', 'me-escrow'],
+          ...(rawMrc20MandateToken ? { mandateToken: rawMrc20MandateToken } : {}),
+        })
+      ) {
+        res.writeHead(403);
+        res.end(JSON.stringify({
+          success: false,
+          errorCode: 'EXTERNAL_TRANSFER_FORBIDDEN',
+          error:
+            'external_transfer_not_allowed_via_session_rpc: external MRC-20 transfers require owner confirmation or an active FT mandate',
+        }));
         return;
       }
       if (!amount || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
