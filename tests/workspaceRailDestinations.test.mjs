@@ -296,6 +296,15 @@ test('a collapsed middle column is recoverable from the boundary handle alone', 
 
 test('a preview suggestion ends when its Studio conversation changes', () => {
   const session = appSource.slice(appSource.indexOf('const browserSessionId ='), appSource.indexOf('// Register cowork stream'));
-  assert.match(session, /setPreviewName\(''\);\s*clearActivityQuote\(\);\s*}, \[browserSessionId, clearActivityQuote\]\);/);
-  assert.match(appSource, /<ActivityQuote\.Provider value=\{activityQuote \? \{\s*text: activityQuote, preview: previewName/);
+  assert.match(session, /setActivityQuote\(null\);\s*}, \[browserSessionId\]\);/);
+  assert.match(appSource, /bindActivityQuote\(activityQuote, setActivityQuote\)/);
+  assert.match(appSource, /<ActivityQuote\.Provider value=\{boundActivityQuote\}>/);
+});
+
+test('the center hands Studio a single report suggestion or a single decision, never a half-updated pair', () => {
+  const open = appSource.slice(appSource.indexOf('const openTaskStudio ='), appSource.indexOf('// A source link opens above'));
+  assert.doesNotMatch(appSource, /\bsetPreviewName\b/);
+  assert.match(open, /setActivityQuote\(context \? \{ text: context \} : null\)/);
+  assert.match(appSource, /setActivityQuote\(\{ text, preview: name \}\)/);
+  assert.match(appSource, /onQuote=\{openTaskStudio\}/);
 });

@@ -10,6 +10,7 @@ import WorkspaceRail from './components/layout/WorkspaceRail';
 import { isBotWorksConversation, sourceForHomeView, scheduledSessionRoute } from './components/sidebar/taskRoutes';
 import { ActivityCenter } from './components/activityCenter/ActivityCenter';
 import { ActivityQuote, OpenWorkerProcess } from './components/activityCenter/activityNavigation';
+import { bindActivityQuote, type ActivityQuoteRequest } from './components/activityCenter/activityQuote';
 import { TaskNavigationContext } from './components/activityCenter/TaskNavigation';
 import { useActivity } from './components/activityCenter/useActivity';
 import { processPermissionLabel } from './components/activityCenter/processLedger';
@@ -259,10 +260,9 @@ const App: React.FC = () => {
       activity.openWorkerProcess(id);
     }
   }, [activity.openSource, activity.openTaskTarget, activity.openWorkerProcess]);
-  const [activityQuote, setActivityQuote] = useState('');
-  const [previewName, setPreviewName] = useState('');
+  const [activityQuote, setActivityQuote] = useState<ActivityQuoteRequest | null>(null);
+  const boundActivityQuote = React.useMemo(() => bindActivityQuote(activityQuote, setActivityQuote), [activityQuote]);
   const [taskComposerRequested, setTaskComposerRequested] = useState(false);
-  const clearActivityQuote = useCallback(() => setActivityQuote(''), []);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isNewGroupTaskOpen, setIsNewGroupTaskOpen] = useState(false);
   const [, forceLanguageRefresh] = useState(0);
@@ -379,9 +379,8 @@ const App: React.FC = () => {
   // An uninserted report suggestion belongs to the conversation where
   // the owner viewed it. Never carry it into a fresh Studio screen.
   useEffect(() => {
-    setPreviewName('');
-    clearActivityQuote();
-  }, [browserSessionId, clearActivityQuote]);
+    setActivityQuote(null);
+  }, [browserSessionId]);
 
   // Register cowork stream listeners at app level: permission prompts can
   // arrive while the user is in Bot Browser or any non-cowork view, and they
@@ -1148,10 +1147,9 @@ const App: React.FC = () => {
     activity.setMode(null);
     sidebarAutoHiddenRef.current.browser = false;
     setStudioSeamState('split');
-    setPreviewName('');
     startTransition(() => {
       void botBrowserShell.openBrowserHome();
-      setActivityQuote(context);
+      setActivityQuote(context ? { text: context } : null);
       setTaskComposerRequested(true);
     });
   }, [activity.setMode, botBrowserShell.openBrowserHome]);
@@ -2283,8 +2281,7 @@ const App: React.FC = () => {
           onPreview={(uri, name, text) => {
             activity.setMode(null);
             setStudioSeamState('split');
-            setPreviewName(name);
-            setActivityQuote(text);
+            setActivityQuote({ text, preview: name });
             void botBrowserShell.openUri({ uri, newTab: true });
           }}
           onQuote={openTaskStudio}
@@ -2419,9 +2416,7 @@ const App: React.FC = () => {
               updateModule={railUpdateModule}
             />
             <OpenWorkerProcess.Provider value={window.electron.activityCenter ? activity.openWorkerProcess : null}>
-            <ActivityQuote.Provider value={activityQuote ? {
-              text: activityQuote, preview: previewName, insert: () => setPreviewName(''), clear: clearActivityQuote,
-            } : null}>
+            <ActivityQuote.Provider value={boundActivityQuote}>
             <Sidebar
               onShowLogin={handleShowLogin}
               onShowSettings={handleShowSettings}

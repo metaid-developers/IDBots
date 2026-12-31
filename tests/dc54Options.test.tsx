@@ -6,6 +6,7 @@ import type { ActivityDecision, ActivityProcess } from '../src/renderer/types/ac
 import NotificationFeed from '../src/renderer/components/activityCenter/NotificationFeed';
 import { buildRows, quoteForStudio, taskDecisionHint, taskSummary } from '../src/renderer/components/activityCenter/model';
 import { notificationEvent } from '../src/renderer/components/activityCenter/notificationEvent';
+import { bindActivityQuote, type ActivityQuoteRequest } from '../src/renderer/components/activityCenter/activityQuote';
 import CoworkQuotedSelectionTiles from '../src/renderer/components/cowork/CoworkQuotedSelectionTiles';
 import { buildQuotedSelectionsBlock, createQuotedSelection, parseSentSelectionQuoteBlock } from '../src/renderer/components/cowork/coworkQuotedSelections';
 import { isExplicitOwnerApproval, ownerBody } from '../src/main/services/studioApproval';
@@ -85,6 +86,36 @@ test('Studio shows the decision, but routes the full quote and only accepts an e
   assert.equal(isExplicitOwnerApproval(ownerBody(block + '\n\n稍等', '53')), false);
   assert.equal(isExplicitOwnerApproval(ownerBody(message, '53')), true);
   assert.equal(sent.rest, '验收通过');
+});
+
+test('a decision replaces a report suggestion without inserting it or inheriting its callbacks', () => {
+  type Slot = ActivityQuoteRequest | null;
+  let current: Slot = { text: 'Other report\n[task:82]', preview: 'DC-82.html' };
+  const bind = () => bindActivityQuote(current, next => {
+    current = typeof next === 'function' ? next(current) : next;
+  });
+  const report = bind()!;
+  assert.equal(report.preview, 'DC-82.html');
+  const { quote, event } = fixture();
+  current = { text: quote };
+  report.insert();
+  report.clear();
+  const decision = bind()!;
+  assert.equal(decision.preview, undefined);
+  assert.equal(decision.text.split('\n')[0], event.title);
+  assert.match(decision.text, /\[task:53\]\n\[decision:53\]/);
+  assert.doesNotMatch(decision.text, /Other report|task:82/);
+  decision.clear();
+  assert.equal(bind(), null);
+  current = { text: report.text, preview: report.preview };
+  report.clear();
+  assert.equal(bind()!.preview, 'DC-82.html', 'an older instance cannot clear a repeated preview');
+  bind()!.insert();
+  assert.equal(bind()!.text, report.text);
+  assert.equal(bind()!.preview, undefined, 'explicit insert still works');
+  current = null;
+  report.insert();
+  assert.equal(bind(), null, 'a stale callback cannot restore a suggestion after switching Studio');
 });
 
 test('DC-80: questions are bounded without dropping qualifications or inventing a decision', () => {
