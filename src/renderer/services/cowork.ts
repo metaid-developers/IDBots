@@ -1681,6 +1681,9 @@ class CoworkService {
   }
 
   async loadSessionFeedback(sessionId: string): Promise<void> {
+    // CoworkView displays a temporary row before the IPC start returns.
+    // The session-id effect runs again when its persisted id arrives.
+    if (sessionId.startsWith('temp-')) return;
     const cowork = window.electron?.cowork;
     if (!cowork?.listSessionFeedback) return;
 

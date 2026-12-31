@@ -158,6 +158,21 @@ test('a jump in the live sequence tail heals the open session with a debounced r
   assert.deepEqual(getSessionCalls, ['s1'], 'exactly one heal reload, for the open session');
 });
 
+test('feedback waits for a real session id during optimistic chat creation', async (t) => {
+  const { coworkService } = await startHarness(t);
+  const seen = [];
+  window.electron.cowork.listSessionFeedback = async ({ sessionId }) => {
+    seen.push(sessionId);
+    return { success: true, feedback: [] };
+  };
+  await coworkService.loadSessionFeedback('temp-1798581832000');
+  await coworkService.loadSessionFeedback('s1');
+  assert.deepEqual(seen, ['s1']);
+  assert.ok(globalThis.__coworkGapDispatches.some(
+    (action) => action.type.endsWith('/markSessionFeedbackLoaded') && action.payload === 's1'
+  ));
+});
+
 test('contiguous sequences never trigger the heal', async (t) => {
   const { send, getSessionCalls } = await startHarness(t);
   send(2);

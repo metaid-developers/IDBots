@@ -17,14 +17,14 @@ const serviceSource = readSource('src', 'renderer', 'services', 'cowork.ts');
 
 test('wires exactly one cowork submitInput handler across the typed Electron boundary', () => {
   assert.equal(
-    mainSource.match(/ipcMain\.handle\('cowork:session:submitInput'/g)?.length ?? 0,
+    mainSource.match(/registerIpcHandler\('cowork:session:submitInput'/g)?.length ?? 0,
     1,
   );
   assert.match(
     mainSource,
-    /withSqliteRecovery\('cowork:session:submitInput',[\s\S]*?getCoworkTurnSubmissionController\(\)\.submit\(input\)/,
+    /withSqliteRecovery\('cowork:session:submitInput',[\s\S]*?getCoworkTurnSubmissionController\(\)\.submit\(\{ \.\.\.input, crossUserLocked: isAppStoreInvoke\(event\) \}\)/,
   );
-  assert.match(mainSource, /ipcMain\.handle\('cowork:session:continue'/);
+  assert.match(mainSource, /registerIpcHandler\('cowork:session:continue'/);
   assert.doesNotMatch(mainSource, /coworkRunner\.on\('steer(?:Settled|Failed)'/);
   assert.match(
     mainSource,
