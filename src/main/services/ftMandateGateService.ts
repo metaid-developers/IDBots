@@ -609,6 +609,7 @@ export class FtMandateGate {
         record
         && !record.revoked
         && now < record.expiresAt
+        && record.usedLots < record.maxLots
         && record.metabotId === metabotId
         && railSet.has(record.rail),
       );
@@ -617,6 +618,7 @@ export class FtMandateGate {
       if (
         !record.revoked
         && now < record.expiresAt
+        && record.usedLots < record.maxLots
         && record.metabotId === metabotId
         && railSet.has(record.rail)
       ) {
@@ -624,6 +626,106 @@ export class FtMandateGate {
       }
     }
     return false;
+  }
+
+  /**
+   * Atomically verify and consume an explicit owner-approved mandate for
+   * session-scoped BTC PSBT signing or external MRC-20 transfers.
+   * Rejects missing tokens, exhausted lot budgets, wrong action/rail/asset,
+   * and spend amounts exceeding the approved ceiling.
+   */
+  consumeSessionRailMandate(params: {
+    mandateToken: string;
+    metabotId: number;
+    rails: readonly FtMandateRail[];
+    actions: readonly FtMandateAction[];
+    assetKey?: string;
+    spendAmount?: bigint | string | number;
+    lots?: number;
+    nowMs?: number;
+  }): ConsumeFtMandateResult {
+    const token = String(params.mandateToken ?? '').trim();
+    if (!token) {
+      throw new FtMandateError('MANDATE_REQUIRED', 'mandateToken is required');
+    }
+    const record = this.mandates.get(token);
+    if (!record) {
+      throw new FtMandateError('MANDATE_NOT_FOUND', 'Unknown or expired mandateToken');
+    }
+    if (record.revoked) {
+      throw new FtMandateError('MANDATE_REVOKED', 'mandateToken has been revoked');
+    }
+    const now = params.nowMs ?? Date.now();
+    if (now >= record.expiresAt) {
+      this.mandates.delete(token);
+      if (record.rail === 'mvc-orderbook-v3') this.persistOrderbookMandates();
+      throw new FtMandateError('MANDATE_EXPIRED', 'mandateToken has expired');
+    }
+    if (record.metabotId !== Number(params.metabotId)) {
+      throw new FtMandateError(
+        'MANDATE_METABOT_MISMATCH',
+        `mandateToken belongs to metabotId ${record.metabotId}, not ${params.metabotId}`,
+      );
+    }
+    if (!params.rails.includes(record.rail)) {
+      throw new FtMandateError(
+        'MANDATE_RAIL_MISMATCH',
+        `mandateToken rail '${record.rail}' cannot authorize [${params.rails.join(', ')}]`,
+      );
+    }
+    if (!params.actions.includes(record.action)) {
+      throw new FtMandateError(
+        'MANDATE_ACTION_MISMATCH',
+        `mandateToken action '${record.action}' cannot authorize [${params.actions.join(', ')}]`,
+      );
+    }
+    if (params.assetKey !== undefined && params.assetKey.trim() !== '') {
+      const requestedAssetKey = normalizeFtAssetKey(params.assetKey);
+      if (record.assetKey !== requestedAssetKey) {
+        throw new FtMandateError(
+          'MANDATE_ASSET_MISMATCH',
+          `mandateToken asset '${record.assetKey}' cannot authorize '${requestedAssetKey}'`,
+        );
+      }
+    }
+    const spend = parseNonNegativeBigInt(params.spendAmount ?? 0n, 'spendAmount');
+    const lots = params.lots === undefined ? 1 : Number(params.lots);
+    if (!Number.isInteger(lots) || lots <= 0) {
+      throw new FtMandateError('INVALID_LOTS', 'lots must be a positive integer');
+    }
+    if (record.usedLots + lots > record.maxLots) {
+      throw new FtMandateError(
+        'MANDATE_LOT_LIMIT_EXCEEDED',
+        `Mandate lot limit exceeded (${record.usedLots + lots} > ${record.maxLots})`,
+      );
+    }
+    if (record.spentAmount + spend > record.maxSpendAmount) {
+      throw new FtMandateError(
+        'MANDATE_BUDGET_EXCEEDED',
+        `Mandate spend ceiling exceeded (${(record.spentAmount + spend).toString()} > ${record.maxSpendAmount.toString()})`,
+      );
+    }
+
+    const previousSpentAmount = record.spentAmount;
+    const previousUsedLots = record.usedLots;
+    record.spentAmount += spend;
+    record.usedLots += lots;
+    if (record.rail === 'mvc-orderbook-v3') {
+      try {
+        this.persistOrderbookMandates();
+      } catch (error) {
+        record.spentAmount = previousSpentAmount;
+        record.usedLots = previousUsedLots;
+        throw error;
+      }
+    }
+
+    return {
+      mandateToken: record.mandateToken,
+      remainingSpendAmount: (record.maxSpendAmount - record.spentAmount).toString(),
+      remainingLots: record.maxLots - record.usedLots,
+      expiresAt: record.expiresAt,
+    };
   }
 
   /**

@@ -7,6 +7,7 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { app } from 'electron';
+import * as bitcoin from 'bitcoinjs-lib';
 import {
   AddressType,
   BtcWallet,
@@ -1008,6 +1009,8 @@ export function startMetaidRpcServer(
         to_sign_inputs?: Array<{ index?: number; sighash_types?: number[] }>;
         mandate_token?: string;
         mandateToken?: string;
+        mandate_asset_key?: string;
+        mandateAssetKey?: string;
       };
       try {
         parsed = JSON.parse(body) as {
@@ -1017,6 +1020,8 @@ export function startMetaidRpcServer(
           to_sign_inputs?: Array<{ index?: number; sighash_types?: number[] }>;
           mandate_token?: string;
           mandateToken?: string;
+          mandate_asset_key?: string;
+          mandateAssetKey?: string;
         };
       } catch {
         res.writeHead(400);
@@ -1029,20 +1034,14 @@ export function startMetaidRpcServer(
       }
 
       const rawPsbtMandateToken = String(parsed.mandate_token ?? parsed.mandateToken ?? '').trim();
-      if (
-        rpcAuth.scope === 'session'
-        && !defaultFtMandateGate.hasActiveMandateForRail({
-          metabotId: Number(parsed.metabot_id),
-          rails: ['btc-psbt'],
-          ...(rawPsbtMandateToken ? { mandateToken: rawPsbtMandateToken } : {}),
-        })
-      ) {
+      const rawPsbtMandateAssetKey = String(parsed.mandate_asset_key ?? parsed.mandateAssetKey ?? '').trim();
+      if (rpcAuth.scope === 'session' && !rawPsbtMandateToken) {
         res.writeHead(403);
         res.end(JSON.stringify({
           success: false,
           errorCode: 'MANDATE_REQUIRED',
           error:
-            'mandate_required_for_session_psbt_signing: session-scoped BTC PSBT signing requires an owner-approved btc-psbt mandate via /api/idbots/commerce/ft-mandate-confirm',
+            'mandate_required_for_session_psbt_signing: session-scoped BTC PSBT signing requires an explicit mandate_token from /api/idbots/commerce/ft-mandate-confirm',
         }));
         return;
       }
@@ -1054,8 +1053,47 @@ export function startMetaidRpcServer(
         return;
       }
 
+      let consumedPsbtMandateSpend: bigint | null = null;
       try {
         const btcWallet = createMetabotBtcWallet(getMetabotStore(), Number(parsed.metabot_id));
+        if (rpcAuth.scope === 'session') {
+          let parsedPsbt: bitcoin.Psbt;
+          try {
+            parsedPsbt = bitcoin.Psbt.fromHex(psbtHex, { network: bitcoin.networks.bitcoin });
+          } catch {
+            throw new Error('psbt_hex is not a valid BTC PSBT');
+          }
+          const ownBtcAddress = btcWallet.getAddress();
+          let nonSelfOutflowSats = 0n;
+          for (const out of parsedPsbt.txOutputs) {
+            const val = Number(out.value ?? 0);
+            if (!Number.isSafeInteger(val) || val < 0) {
+              throw new Error('psbt_hex contains an invalid output value');
+            }
+            if (val === 0 && out.script.length > 0 && out.script[0] === 0x6a) {
+              continue;
+            }
+            let outAddr = '';
+            try {
+              outAddr = bitcoin.address.fromOutputScript(Buffer.from(out.script), bitcoin.networks.bitcoin);
+            } catch {
+              outAddr = '';
+            }
+            if (outAddr !== ownBtcAddress) {
+              nonSelfOutflowSats += BigInt(val);
+            }
+          }
+          defaultFtMandateGate.consumeSessionRailMandate({
+            mandateToken: rawPsbtMandateToken,
+            metabotId: Number(parsed.metabot_id),
+            rails: ['btc-psbt'],
+            actions: ['buy-sweep', 'list-lots', 'cancel'],
+            ...(rawPsbtMandateAssetKey ? { assetKey: rawPsbtMandateAssetKey } : {}),
+            spendAmount: nonSelfOutflowSats,
+            lots: 1,
+          });
+          consumedPsbtMandateSpend = nonSelfOutflowSats;
+        }
         const toSignInputs = Array.isArray(parsed.to_sign_inputs)
           ? parsed.to_sign_inputs.map((item) => {
               const index = Number(item?.index);
@@ -1091,6 +1129,14 @@ export function startMetaidRpcServer(
           tx_outputs: result.txOutputs,
         }));
       } catch (err) {
+        if (consumedPsbtMandateSpend !== null) {
+          defaultFtMandateGate.rollbackMandate(rawPsbtMandateToken, consumedPsbtMandateSpend, 1);
+        }
+        if (err instanceof FtMandateError) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ success: false, errorCode: err.code, error: err.message }));
+          return;
+        }
         res.writeHead(400);
         res.end(JSON.stringify({ success: false, error: String((err as Error)?.message || err) }));
       }
@@ -1261,21 +1307,16 @@ export function startMetaidRpcServer(
         return;
       }
       const rawMrc20MandateToken = String(parsed.mandate_token ?? parsed.mandateToken ?? '').trim();
-      if (
+      const requiresExternalMrc20Mandate =
         rpcAuth.scope === 'session'
-        && !isLocalMetabotAddress(getMetabotStore(), 'btc', toAddress)
-        && !defaultFtMandateGate.hasActiveMandateForRail({
-          metabotId,
-          rails: ['btc-psbt', 'me-escrow'],
-          ...(rawMrc20MandateToken ? { mandateToken: rawMrc20MandateToken } : {}),
-        })
-      ) {
+        && !isLocalMetabotAddress(getMetabotStore(), 'btc', toAddress);
+      if (requiresExternalMrc20Mandate && !rawMrc20MandateToken) {
         res.writeHead(403);
         res.end(JSON.stringify({
           success: false,
           errorCode: 'EXTERNAL_TRANSFER_FORBIDDEN',
           error:
-            'external_transfer_not_allowed_via_session_rpc: external MRC-20 transfers require owner confirmation or an active FT mandate',
+            'external_transfer_not_allowed_via_session_rpc: external MRC-20 transfers require an explicit owner-approved mandate_token matching this asset',
         }));
         return;
       }
@@ -1290,7 +1331,20 @@ export function startMetaidRpcServer(
         return;
       }
 
+      let consumedMrc20Mandate = false;
       try {
+        if (requiresExternalMrc20Mandate) {
+          defaultFtMandateGate.consumeSessionRailMandate({
+            mandateToken: rawMrc20MandateToken,
+            metabotId,
+            rails: ['btc-psbt', 'me-escrow'],
+            actions: ['buy-sweep', 'list-lots'],
+            assetKey: `mrc20:${mrc20Id}`,
+            spendAmount: 0n,
+            lots: 1,
+          });
+          consumedMrc20Mandate = true;
+        }
         const summary = getMetabotAccountSummary(getMetabotStore(), metabotId);
         const result = await executeMrc20Transfer(getMetabotStore(), {
           metabotId,
@@ -1312,6 +1366,14 @@ export function startMetaidRpcServer(
           total_fee_sats: result.totalFeeSats,
         }));
       } catch (err) {
+        if (consumedMrc20Mandate) {
+          defaultFtMandateGate.rollbackMandate(rawMrc20MandateToken, 0n, 1);
+        }
+        if (err instanceof FtMandateError) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ success: false, errorCode: err.code, error: err.message }));
+          return;
+        }
         res.writeHead(400);
         res.end(JSON.stringify({ success: false, error: String((err as Error)?.message || err) }));
       }

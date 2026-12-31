@@ -93,12 +93,19 @@ export function isBlockedDshFilePath(
     || base === 'cowork.sqlite-wal'
     || base === 'cowork.sqlite-shm'
     || base === 'metaid-rpc-token'
+    || base === 'orderbook-v3.key'
+    || base === 'orderbook-v3.json'
   ) {
     return true;
   }
 
-  // Always block direct access to dsh-skill-env session files (contains scoped tokens).
-  if (norm.includes('/dsh-skill-env/') || norm.endsWith('/dsh-skill-env')) {
+  // Always block direct access to dsh-skill-env session files and persisted FT mandate keys/tokens.
+  if (
+    norm.includes('/dsh-skill-env/')
+    || norm.endsWith('/dsh-skill-env')
+    || norm.includes('/ft-mandates/')
+    || norm.endsWith('/ft-mandates')
+  ) {
     return true;
   }
 
@@ -107,6 +114,7 @@ export function isBlockedDshFilePath(
     const udNorm = normalizePathForCheck(userDataPath);
     if (
       isInsideDir(norm, `${udNorm}/dsh-skill-env`)
+      || isInsideDir(norm, `${udNorm}/ft-mandates`)
       || isInsideDir(norm, `${udNorm}/qq`)
       || isInsideDir(norm, `${udNorm}/weixin`)
       || isInsideDir(norm, `${udNorm}/backups`)
@@ -149,6 +157,8 @@ const SENSITIVE_COMMAND_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /\bcowork\.sqlite(?:-wal|-shm|-journal)?\b/i, label: 'CoWork SQLite database' },
   { re: /\bmetaid-rpc-token\b/i, label: 'master MetaID RPC token file' },
   { re: /\bdsh-skill-env\b/i, label: 'DSH skill session env directory' },
+  { re: /\bft-mandates\b/i, label: 'FT mandate persistence directory' },
+  { re: /\borderbook-v3\.(?:key|json)\b/i, label: 'Orderbook V3 mandate keystore/state file' },
   { re: /\bIDBOTS_METABOT_MNEMONIC\b/i, label: 'wallet mnemonic environment variable' },
   { re: /\bmetabot_wallets\b/i, label: 'metabot_wallets table' },
   { re: /\buser_identity\b/i, label: 'user_identity table' },
@@ -637,7 +647,7 @@ export function evaluateDshSensitiveAccess(params: {
     const pattern = typeof input.pattern === 'string' ? input.pattern : '';
     if (
       pattern
-      && /(?:idbots\.sqlite|cowork\.sqlite|metaid-rpc-token|dsh-skill-env)/i.test(pattern)
+      && /(?:idbots\.sqlite|cowork\.sqlite|metaid-rpc-token|dsh-skill-env|ft-mandates|orderbook-v3\.(?:key|json))/i.test(pattern)
     ) {
       return {
         blocked: true,

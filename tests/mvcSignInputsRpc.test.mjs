@@ -1263,6 +1263,46 @@ test('session-scoped token with owner-approved Orderbook V3 mandate signs contra
     assert.equal(makerExtRes.status, 403);
     assert.equal(makerExtRes.json.errorCode, 'MANDATE_EXTERNAL_P2PKH_FORBIDDEN');
 
+    // Non-standard external payment bypasses (OP_NOP+P2PKH, bare multisig, OP_TRUE, foreign contract) MUST also be rejected under orderbook-maker
+    const paddedExternalP2pkh = Buffer.concat([Buffer.from([0x61]), externalP2pkh]);
+    const bareMultisig = Buffer.concat([
+      Buffer.from([0x51, 0x21]),
+      Buffer.from(pubKeyHex2, 'hex'),
+      Buffer.from([0x51, 0xae]),
+    ]);
+    const foreignContract = buildSyntheticTokenLockingScriptBuf(addr2, 999_999n);
+    for (const bypassScript of [paddedExternalP2pkh, bareMultisig, Buffer.from([0x51]), foreignContract]) {
+      const bypassTx = buildUnsignedMvcV10Tx({
+        inputs: [{ txid: 'b9'.repeat(32), vout: 0, scriptBuf: ownP2pkh, satoshis: 20000 }],
+        outputs: [
+          { scriptBuf: bypassScript, satoshis: 600 },
+          { scriptBuf: ownP2pkh, satoshis: 18400 },
+        ],
+      });
+      const bypassRes = await postSignInputs(
+        {
+          metabot_id: 1,
+          mandate_token: makerMandateToken,
+          mandate_asset_key: 'mvc-orderbook:space_mbtc',
+          sign_requests: [
+            {
+              txIndex: 0,
+              inputIndex: 0,
+              txHex: bypassTx.uncheckedSerialize(),
+              scriptHex: ownP2pkh.toString('hex'),
+              satoshis: 20000,
+              sigtype: SIG_ALL_FORKID,
+              address: addr1,
+              kind: 'p2pkh',
+            },
+          ],
+        },
+        bot1SessionToken,
+      );
+      assert.equal(bypassRes.status, 403);
+      assert.equal(bypassRes.json.errorCode, 'MANDATE_EXTERNAL_P2PKH_FORBIDDEN');
+    }
+
     // Cross-market mismatch MUST be rejected (HTTP 403 MANDATE_ASSET_MISMATCH)
     const wrongMarketRes = await postSignInputs(
       {
