@@ -148,6 +148,8 @@ export interface LongTermSubtaskStatusChange {
   previousStatus: LongTermSubtaskStatus | null;
   /** Short machine reason, e.g. 'began' | 'waiting' | 'proposed' | 'accepted'. */
   reason: string;
+  /** Durable submission identity used to distinguish resubmission from replay. */
+  proposalEventId?: number;
 }
 
 export type LongTermSubtaskStatusListener = (change: LongTermSubtaskStatusChange) => void;
@@ -547,6 +549,10 @@ export class LongTermTaskStore {
       previousStatus,
       reason,
     };
+    if (reason === 'proposed') {
+      const event = this.getLatestSubtaskEventOfKinds(updated.taskId, updated.id, ['proposed']);
+      if (event) change.proposalEventId = event.id;
+    }
     for (const listener of [...this.statusListeners]) {
       try {
         listener(change);

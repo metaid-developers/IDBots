@@ -457,3 +457,36 @@ test('a throwing owner-push sink never breaks the settlement flow', async () => 
     h.close();
   }
 });
+
+test('only reviewable handoffs and failures trigger an owner completion push', async () => {
+  const h = await makeHarness();
+  try {
+    for (const [key, state, humanAction, expectedPush] of [
+      ['progress', 'progress', null, null],
+      ['blocked', 'blocked', null, null],
+      ['external', 'waiting_external', null, null],
+      ['decision', 'ready', 'Choose date?', null],
+      ['ready', 'ready', null, 'completed'],
+      ['failed', 'failed', null, 'failed'],
+    ]) {
+      const { task, step, attempt } = seedLedger(h.store, key);
+      h.store.updateTaskStatus(task.id, 'running');
+      h.store.updateStepStatus(step.id, 'queued');
+      h.store.updateStepStatus(step.id, 'running');
+      h.store.updateAttempt(attempt.id, 'running');
+      const body = JSON.stringify({ state, summary: 'Report ' + key, humanAction });
+      h.service.settleWorkerHandoff(task, step, attempt, makeBots()[1], '<worker_handoff>' + body + '</worker_handoff>');
+      assert.deepEqual(h.ownerPushes.filter(e => e.attemptId === attempt.id).map(e => e.outcome),
+        expectedPush ? [expectedPush] : [], key);
+      assert.equal(h.store.listNotifications(task.id).length, 1, key);
+      const reports = h.inserts.filter(i => i.message.includes(task.id));
+      assert.equal(reports.length, 1, key);
+      if (!expectedPush) {
+        assert.equal(h.store.getStep(step.id).status, 'waiting_input', key);
+        assert.ok(reports[0].message.includes(humanAction || 'Report ' + key), key);
+      }
+    }
+  } finally {
+    h.close();
+  }
+});

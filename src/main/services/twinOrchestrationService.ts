@@ -191,8 +191,8 @@ export interface TwinOrchestrationServiceDeps {
     notifySummaryText: string;
   }) => boolean;
   /**
-   * Completion-state owner push (2026-11-23 root fix): called exactly when the
-   * (attempt_id, outcome) claim row has just been WON — at-most-once per
+   * Owner push for reviewable work or failure after winning the
+   * (attempt_id, outcome) claim row — at-most-once per
    * terminal state, ahead of every downstream routing decision. Deliberately
    * fired BEFORE the studio back-office / A2A intercepts: those intercepts
    * intentionally keep the settlement out of the front-office chat stream,
@@ -360,7 +360,7 @@ export class TwinOrchestrationService {
     workerName: string,
     outcome: 'completed' | 'failed',
     detail?: string | null,
-    messageOverride?: string,
+    handoffNotice?: { message: string; waitingForFollowUp: boolean },
   ): void {
     try {
       const targetSessionId = (task.sourceSessionId ?? '').trim();
@@ -393,20 +393,25 @@ export class TwinOrchestrationService {
       // the back-office/A2A intercepts, so a silent capture still leaves one
       // at-most-once trace where the owner actually looks. A throwing sink
       // must never break the settlement flow (the claim already succeeded).
-      try {
-        this.deps.notifyOwnerCompletion?.({
-          taskId: task.id,
-          stepId: attempt.stepId,
-          attemptId: attempt.id,
-          outcome,
-          workerName,
-          detail,
-          sourceSessionId: task.sourceSessionId ?? null,
-        });
-      } catch (error) {
-        console.warn('[TwinOrchestration] owner completion push failed:', error);
+      // A finished attempt may still leave the step waiting for input. Keep
+      // the claim and route the precise report to the Twin, without inviting
+      // the owner to accept unfinished work.
+      if (!handoffNotice?.waitingForFollowUp) {
+        try {
+          this.deps.notifyOwnerCompletion?.({
+            taskId: task.id,
+            stepId: attempt.stepId,
+            attemptId: attempt.id,
+            outcome,
+            workerName,
+            detail,
+            sourceSessionId: task.sourceSessionId ?? null,
+          });
+        } catch (error) {
+          console.warn('[TwinOrchestration] owner completion push failed:', error);
+        }
       }
-      const text = messageOverride?.trim() || (outcome === 'completed'
+      const text = handoffNotice?.message.trim() || (outcome === 'completed'
         ? buildOrchNotifyCompleted(workerName, task.id)
         : buildOrchNotifyFailed(
           workerName,
@@ -755,7 +760,7 @@ export class TwinOrchestrationService {
       worker.name,
       'completed',
       null,
-      buildOrchNotifyHandoff(worker.name, currentTask.id, handoff),
+      { message: buildOrchNotifyHandoff(worker.name, currentTask.id, handoff), waitingForFollowUp },
     );
   }
 
