@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const read = (relative) => fs.readFileSync(path.resolve(relative), 'utf8');
+const read = (relative) => fs.readFileSync(path.resolve(relative), 'utf8').replace(/\r\n/g, '\n');
 
 test('Live Stage settings are wired through IPC, preload, types, allowlist, Settings, and i18n', () => {
   const main = read('src/main/main.ts');

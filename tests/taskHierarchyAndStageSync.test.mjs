@@ -130,7 +130,7 @@ test('Issue 1: studioLiveStageFrame matches shared per-Bot stage frame via botKe
   );
 
   // Verify stage.js hides dead disabled reportOpen button and resets resting stage on same-bot draft
-  const stageJs = fs.readFileSync(path.join(repoRoot, 'public/live-stage/stage.js'), 'utf8');
+  const stageJs = fs.readFileSync(path.join(repoRoot, 'public/live-stage/stage.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(stageJs, /reportOpen\.hidden = !canOpenReport && !projectionInFlight/);
   assert.match(stageJs, /restingFamilies\.has\(state\.family\)/);
 });

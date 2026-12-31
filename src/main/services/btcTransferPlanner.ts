@@ -43,7 +43,6 @@ let eccInitialized = false;
 export function ensureBtcEccInitialized(): void {
   if (eccInitialized) return;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const eccModule = require('@bitcoinerlab/secp256k1');
     const ecc = eccModule?.default ?? eccModule;
     if (ecc && typeof bitcoin.initEccLib === 'function') {

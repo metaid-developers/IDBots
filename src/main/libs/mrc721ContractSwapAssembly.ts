@@ -18,16 +18,12 @@ import * as TokenBuyMrc721Proto from './mrc721-swap/tokenBuyMrc721Proto';
 import * as Sdk from './mrc721-swap/mrc721MarketSdk';
 
 // Load MetaContract FT runtime factories (CommonJS dist modules in meta-contract@0.4.16)
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { ContractUtil } = require('meta-contract/dist/mcp02/contractUtil');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { TokenFactory } = require('meta-contract/dist/mcp02/contract-factory/token');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
   TokenUnlockContractCheckFactory,
   TOKEN_UNLOCK_TYPE,
 } = require('meta-contract/dist/mcp02/contract-factory/tokenUnlockContractCheck');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const txUtilDesc = require('meta-contract/dist/mcp02/contract-desc/txUtil_desc.json');
 
 let contractUtilInitialized = false;

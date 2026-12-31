@@ -27,7 +27,7 @@ import {
 } from '../src/main/libs/providerQuotaMemory.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = readFileSync(join(here, '../src/main/libs/coworkRunner.ts'), 'utf8');
+const source = readFileSync(join(here, '../src/main/libs/coworkRunner.ts'), 'utf8').replace(/\r\n/g, '\n');
 
 test('the runner keeps an account-wide provider quota-exhaustion memory with a bounded re-probe window', () => {
   assert.equal(PROVIDER_QUOTA_REPROBE_AFTER_MS, 30 * 60 * 1000, 're-probe window is 30 minutes');

@@ -743,15 +743,15 @@ test('TokenCard SSR (S1 Simple & D1 Detailed) and standalone bubble wiring acros
     const panelSrc = fs.readFileSync(
       path.join(repoRoot, 'src/renderer/features/botBrowser/BotBrowserCoworkPanel.tsx'),
       'utf8',
-    );
+    ).replace(/\r\n/g, '\n');
     const detailSrc = fs.readFileSync(
       path.join(repoRoot, 'src/renderer/components/cowork/CoworkSessionDetail.tsx'),
       'utf8',
-    );
+    ).replace(/\r\n/g, '\n');
     const mobileSrc = fs.readFileSync(
       path.join(repoRoot, 'src/mobile/app/screens/ChatScreen.tsx'),
       'utf8',
-    );
+    ).replace(/\r\n/g, '\n');
 
     assert.match(panelSrc, /splitTokenCardMessageSegments/);
     assert.match(panelSrc, /data-standalone-token-bubble="true"/);

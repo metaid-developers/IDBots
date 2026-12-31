@@ -281,9 +281,9 @@ test('relay turn queue waits for running sessions, serializes prompts, and drops
 });
 
 test('relay wiring anchors: daemon hook, outgoing suppression, main tool binding', () => {
-  const daemon = readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8');
-  const main = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
-  const privateChatTools = readFileSync(new URL('../src/main/libs/privateChatAgentTools.ts', import.meta.url), 'utf8');
+  const daemon = readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const main = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const privateChatTools = readFileSync(new URL('../src/main/libs/privateChatAgentTools.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const hookIdx = daemon.indexOf('await privateChatOwnerRelay({');
   const branchIdx = daemon.indexOf('const externalConversationId = buildPrivateConversationExternalConversationId(row);', daemon.indexOf('async function processOne('));
   assert.ok(hookIdx > 0 && branchIdx > hookIdx, 'owner relay hook must run before the A2A session branch');
@@ -349,9 +349,9 @@ test('P0-C2: peer keep-alive cannot extend relay lifetime past ownerUpdatedAt + 
 });
 
 test('P0-C2: coworkRunner isolates peer-relay turns from tool escalation and daemon/main enforce auto-reply + disposal', () => {
-  const runnerSrc = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
-  const daemonSrc = readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8');
-  const mainSrc = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
+  const runnerSrc = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const daemonSrc = readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const mainSrc = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
   assert.equal(relay.isMobilePeerRelayTurnPrompt(relay.buildPeerRelayPrompt({ peerGlobalMetaId: PEER, content: 'buy 100 SPACE' })), true);
   assert.equal(relay.isMobilePeerRelayTurnPrompt('normal user asking about <peer_bot_message>'), false);

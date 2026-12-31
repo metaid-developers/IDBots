@@ -14,7 +14,8 @@ const rootUrl = new URL('..', import.meta.url);
 
 const readJson = (relativePath) =>
   JSON.parse(readFileSync(new URL(relativePath, rootUrl), 'utf8'));
-const readText = (relativePath) => readFileSync(new URL(relativePath, rootUrl), 'utf8');
+const readText = (relativePath) =>
+  readFileSync(new URL(relativePath, rootUrl), 'utf8').replace(/\r\n/g, '\n');
 
 const ABC_DIRECT_DEPS = [
   '@openagentinternet/agent-browser-core',

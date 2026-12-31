@@ -271,7 +271,7 @@ test('CR-WSA-007 a Bot private chat or a group task is a cross-user session; the
 });
 
 test('CR-WSA-007 every session read and input surface in main.ts is gated for the App Store client', () => {
-  const mainTs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8');
+  const mainTs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8').replace(/\r\n/g, '\n');
 
   /** The source of one `registerIpcHandler('<channel>' …)` registration, up to the next registration. */
   const handlerSource = (channel) => {
@@ -506,7 +506,7 @@ test('CR-WSA-007 the local RPC refuses exactly the private-chat and group-task r
     assert.ok(rpc.CROSS_USER_LOCKED_RPC_PATHS.has(route), route);
   }
   // Every group-task route the server defines is covered.
-  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'services', 'metaidRpcServer.ts'), 'utf8');
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'services', 'metaidRpcServer.ts'), 'utf8').replace(/\r\n/g, '\n');
   const definedGroupTaskRoutes = [...serverSource.matchAll(/'(\/api\/idbots\/group-task\/[a-z-]+)'/g)].map((match) => match[1]);
   assert.ok(definedGroupTaskRoutes.length >= 15, 'fixture expects the group-task route family');
   for (const route of definedGroupTaskRoutes) {
@@ -527,9 +527,9 @@ test('CR-WSA-007 the local RPC refuses exactly the private-chat and group-task r
   assert.match(serverSource, /rpcAuth\.scope === 'session'\s*&& isCrossUserLockedRpcRoute\(pathname\)\s*&& options\.isSessionCrossUserLocked\?\.\(rpcAuth\.sessionId\) === true/);
   assert.match(serverSource, /cross_user_locked: route \$\{pathname\} is not available in the iOS app/);
   // The probe is wired to the runner's live turn state, and the runner reports the lock.
-  const mainTs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8');
+  const mainTs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(mainTs, /isSessionCrossUserLocked: \(sessionId\) => getCoworkRunner\(\)\.isSessionCrossUserLocked\(sessionId\),/);
-  const runnerSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'libs', 'coworkRunner.ts'), 'utf8');
+  const runnerSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'libs', 'coworkRunner.ts'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(runnerSource, /isSessionCrossUserLocked\(sessionId: string\): boolean \{\s*return this\.activeSessions\.get\(sessionId\)\?\.crossUserLocked === true;/);
   // The catalog the turn reads is filtered through the same lock.
   assert.match(runnerSource, /private crossUserSkillExclusionFor\(sessionId: string\)/);

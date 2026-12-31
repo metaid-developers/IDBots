@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { attachOrderbookActivity } from '../src/main/services/orderbookActivity.ts';
 const require = createRequire(import.meta.url);
+const { attachOrderbookActivity } = require('../dist-electron/main/services/orderbookActivity.js');
 const { createNativeSqliteDatabase } = require('../dist-electron/main/nativeSqliteDatabase.js');
 
 function ledger(t) {

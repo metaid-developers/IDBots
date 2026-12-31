@@ -149,9 +149,9 @@ test('dshSkillSessionEnv strips forbidden mnemonic/key vars and writes 0600 scop
 });
 
 test('source contracts: main.ts, skillManager.ts, and coworkUtil.ts never leak mnemonic or master authfile to DSH', () => {
-  const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8');
-  const skillMgrSrc = fs.readFileSync(path.join(repoRoot, 'src/main/skillManager.ts'), 'utf8');
-  const coworkUtilSrc = fs.readFileSync(path.join(repoRoot, 'src/main/libs/coworkUtil.ts'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const skillMgrSrc = fs.readFileSync(path.join(repoRoot, 'src/main/skillManager.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const coworkUtilSrc = fs.readFileSync(path.join(repoRoot, 'src/main/libs/coworkUtil.ts'), 'utf8').replace(/\r\n/g, '\n');
 
   // getSkillSessionEnvOverrides must not inject IDBOTS_METABOT_MNEMONIC and must
   // read wallet paths via non-decrypting metadata getters (so safeStorage

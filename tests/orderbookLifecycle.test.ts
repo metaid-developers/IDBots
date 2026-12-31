@@ -16,7 +16,7 @@ const quote = {
 };
 
 function harness(confirm: (info: any) => Promise<boolean>) {
-  const ops = new Map<string, Function>();
+  const ops = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   let writes = 0;
   buildMvcOrderbookAgentTools({
     sessionId:'studio', resolveMetabotId: () => 1,

@@ -83,8 +83,8 @@ function scanFile(relativePath) {
 
   // R1 — mkdtempSync + rmSync around SQLite handles without close (§11.2b's
   // actual root cause: temp dirs without open DB handles rm fine on Windows).
-  const sqliteish = /sqlite|sql\.js|better-sqlite|\.db['"`\s]|-wal/i.test(source);
-  if (source.includes('mkdtempSync') && source.includes('rmSync') && sqliteish && !/close\s*\(/.test(source) && !source.includes('disposeStore')) {
+  const sqliteish = /SqliteStore|createNativeSqlite|sql\.js|better-sqlite|\.sqlite\b|\.db['"`\s]|-wal/i.test(source);
+  if (source.includes('mkdtempSync') && source.includes('rmSync') && sqliteish && !/close(?:\?\.)?\s*\(/.test(source) && !source.includes('disposeStore')) {
     findings.push({
       level: 'HIGH',
       id: 'R1',
@@ -124,7 +124,8 @@ function scanFile(relativePath) {
   }
 
   // R4 — dynamic import() of constructed paths without pathToFileURL.
-  if (/import\(\s*[`'"][^`'"]*\$\{/.test(source) && !source.includes('pathToFileURL')) {
+  // Exclude RFC URL schemes (`data:`, `file:`, `http:`, `https:`) which are valid on Windows.
+  if (/import\(\s*[`'"](?!data:|file:|https?:)[^`'"]*\$\{/.test(source) && !source.includes('pathToFileURL')) {
     findings.push({
       level: 'HIGH',
       id: 'R4',

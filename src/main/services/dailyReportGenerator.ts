@@ -1082,7 +1082,7 @@ ${twinBriefing ? briefingStyles : ''}</style>
   ${twinBriefing
     ? `${renderTwinBriefing(twinBriefing, facts, dateLabel, strings.language === 'zh')}
   <details class="briefing-data"><summary>${strings.language === 'zh' ? '运行数据与图表' : 'Activity data and charts'}</summary>
-  <div class="meta">${escapeHtml(strings.generatedAtLabel)} · ${escapeHtml(generatedAt)}　${escapeHtml(strings.newSessionsMetaLabel)} · ${escapeHtml(facts.newSessionCount)}</div>`
+  <div class="meta">${escapeHtml(strings.generatedAtLabel)} · ${escapeHtml(generatedAt)} · ${escapeHtml(strings.newSessionsMetaLabel)} · ${escapeHtml(facts.newSessionCount)}</div>`
     : `<h1>${escapeHtml(strings.reportTitle)} · ${escapeHtml(dateLabel)}</h1>
   <div class="meta">${escapeHtml(strings.windowLabel)}: ${escapeHtml(formatLocalDate(facts.windowStartMs))} → ${escapeHtml(formatLocalDate(facts.windowEndMs))} · ${escapeHtml(strings.generatedAtLabel)}: ${escapeHtml(generatedAt)} · ${escapeHtml(strings.newSessionsMetaLabel)}: ${facts.newSessionCount}</div>`}
 

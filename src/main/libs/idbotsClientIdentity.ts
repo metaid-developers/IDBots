@@ -43,7 +43,6 @@ function readPackageJsonVersion(): string {
 
 function readElectronAppVersion(): string {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const electron = require('electron') as { app?: { getVersion?: () => string } };
     if (electron && typeof electron === 'object' && typeof electron.app?.getVersion === 'function') {
       return sanitizeToken(electron.app.getVersion());

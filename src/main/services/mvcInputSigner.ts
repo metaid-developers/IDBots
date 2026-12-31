@@ -20,7 +20,6 @@
  */
 
 import { mvc, FROZEN_FT_V3_CODEHASHES } from 'meta-contract';
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const mcp02TokenProto = require('meta-contract/dist/mcp02/contract-proto/token.proto.js') as {
   getContractCodeHash: (scriptBuf: Buffer) => string;
   getTokenAddress: (scriptBuf: Buffer) => string;

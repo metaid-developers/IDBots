@@ -62,7 +62,7 @@ function createFetchStub(routes) {
   };
 }
 
-async function buildTestDraft(mvcAddress) {
+async function buildTestDraft(mvcAddress, contentType = 'application/octet-stream;binary') {
   const draft = await buildMvcFileInscriptionDraft({
     mnemonic: MNEMONIC,
     walletPath: WALLET_PATH,
@@ -72,7 +72,7 @@ async function buildTestDraft(mvcAddress) {
       path: '/file',
       encryption: '0',
       version: '1.0',
-      contentType: 'image/png;binary',
+      contentType,
       payload: Buffer.from('test-file-bytes'),
     },
     utxos: [
