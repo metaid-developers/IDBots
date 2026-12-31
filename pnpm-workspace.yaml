@@ -135,11 +135,11 @@ allowBuilds:
   utf-8-validate: true
 
 minimumReleaseAgeExclude:
-  - '@openagentinternet/agent-browser-core@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
-  - '@openagentinternet/agent-browser-host-contract@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
-  - '@openagentinternet/agent-browser-name-resolvers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
-  - '@openagentinternet/agent-browser-renderers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
-  - '@openagentinternet/agent-browser-ui@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2'
+  - '@openagentinternet/agent-browser-core@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2 || 0.11.3'
+  - '@openagentinternet/agent-browser-host-contract@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2 || 0.11.3'
+  - '@openagentinternet/agent-browser-name-resolvers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2 || 0.11.3'
+  - '@openagentinternet/agent-browser-renderers@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2 || 0.11.3'
+  - '@openagentinternet/agent-browser-ui@0.7.1 || 0.8.0 || 0.8.1 || 0.9.0 || 0.10.0 || 0.10.1 || 0.10.2 || 0.11.0 || 0.11.1 || 0.11.2 || 0.11.3'
   - 'cross-spawn@6.0.10 || 7.1.2'
   - meta-contract@0.4.17 || 0.4.18 || 0.4.19 || 0.4.20
 
@@ -151,5 +151,6 @@ allowUnusedPatches: true
 
 patchedDependencies:
   '@openagentinternet/agent-browser-core@0.11.2': patches/@openagentinternet__agent-browser-core@0.11.2.patch
-  '@openagentinternet/agent-browser-ui@0.11.1': patches/@openagentinternet__agent-browser-ui@0.11.1.patch
+  '@openagentinternet/agent-browser-core@0.11.3': patches/@openagentinternet__agent-browser-core@0.11.3.patch
   '@openagentinternet/agent-browser-ui@0.11.2': patches/@openagentinternet__agent-browser-ui@0.11.2.patch
+  '@openagentinternet/agent-browser-ui@0.11.3': patches/@openagentinternet__agent-browser-ui@0.11.3.patch

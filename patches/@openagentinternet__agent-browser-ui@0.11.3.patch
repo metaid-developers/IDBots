@@ -1,0 +1,364 @@
+diff --git a/dist/browser/app.js b/dist/browser/app.js
+index f8df11147d406deec58207e6a9100b52d3f543d0..5c1fe5c349db052d47669ba22ca9eec5b54aa1d0 100644
+--- a/dist/browser/app.js
++++ b/dist/browser/app.js
+@@ -1137,6 +1137,14 @@ function openTab(uri, actorIdOrOptions, options) {
+   }
+   var previousTabId = state.activeTabId;
+   var tab = createTab();
++  // Seed the welcome page as this tab's history origin when the tab is opened
++  // directly at a resource, matching the boot tab (see initialize()). Without
++  // it, Back is dead-ended on the resource itself (e.g. the mobile Browser's
++  // open-uri/newTab flow opens a MetaApp with no way back to the start page).
++  if (textValue(uri)) {
++    tab.history = [''];
++    tab.historyIndex = 0;
++  }
+   var requestedActorId = textValue(actorId);
+   if (!requestedActorId && tabOptions) requestedActorId = textValue(tabOptions.actorId);
+   if (requestedActorId) {
+@@ -2416,6 +2424,19 @@ function isBrowserInternalHref(value) {
+   return /^(metaid|metaapp|metafile|map|pin):\\/\\/[^\\x00-\\x20"'<>()\\[\\]{}\\u007f-\\uffff]/i.test(textValue(value));
+ }
+ 
++function isLocalPreviewNavigateHref(value) {
++  var v = textValue(value);
++  return /^(preview-file|preview-metaapp|file):\\/\\/\\S/i.test(v) && !/[\\x00-\\x1f\\x7f]/.test(v);
++}
++
++function activeResourceIsLocalPreview() {
++  var tab = activeTab();
++  var cur = tab && tab.current;
++  var resolver = textValue(cur && cur.source && cur.source.resolver);
++  if (resolver === 'preview-metaapp' || resolver === 'preview-file') return true;
++  return /^(preview-file|preview-metaapp):\\/\\//i.test(textValue((cur && (cur.normalizedUri || cur.uri)) || (tab && tab.uri)));
++}
++
+ function currentBrowserHtmlFrameWindow() {
+   // Resolve the frame inside the ACTIVE tab's pane only. Hidden tab panes keep
+   // running their (untrusted) apps, so a viewport-wide lookup could attribute a
+@@ -4655,7 +4676,7 @@ function handleBrowserBridgeMessage(event) {
+   if (!sourceWindow || event.source !== sourceWindow) return;
+   if (data.type === 'agent-browser:navigate') {
+     var uri = textValue(data.uri);
+-    if (!isBrowserInternalHref(uri)) return;
++    if (!isBrowserInternalHref(uri) && !(activeResourceIsLocalPreview() && isLocalPreviewNavigateHref(uri))) return;
+     navigateTo(uri);
+     return;
+   }
+@@ -9997,12 +10018,12 @@ function htmlFrameSandbox(url) {
+   // safe only because it is NOT the Browser page origin, so the app can never
+   // script the UI or call its same-origin API — plus downloads. Frames served
+   // same-origin with the page stay fully opaque (no allow-same-origin).
+-  var base = 'allow-scripts allow-downloads';
++  var base = 'allow-scripts allow-downloads allow-forms';
+   var origin = window.location && window.location.origin ? window.location.origin : '';
+   if (!origin) return base;
+   try {
+     var frameOrigin = new URL(url, window.location.href || undefined).origin;
+-    return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads';
++    return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads allow-forms';
+   } catch (error) {
+     return base;
+   }
+@@ -10060,8 +10081,12 @@ function renderRenderer(current) {
+     return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
+   }
+   if (type === 'html-iframe') {
+-    var autoplay = isMetaAppUri(current) ? ' allow="autoplay"' : '';
+-    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + autoplay + '></iframe>';
++    // Chromium gates navigator.clipboard.writeText in cross-origin frames on
++    // the clipboard-write permissions policy; delegate it so copy buttons in
++    // local previews, MetaApps and on-chain HTML documents actually write.
++    // (It still requires a user gesture inside the frame.)
++    var allow = isMetaAppUri(current) ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + allow + '></iframe>';
+   }
+   if (type === 'pdf') {
+     // Do NOT set a sandbox attribute on the PDF iframe: per the HTML spec any
+@@ -10140,6 +10165,10 @@ async function resolveUri(uri, options) {
+     // tab is still the one the user is looking at. Otherwise, leave the active
+     // tab's mirrors and viewport untouched (switchTab re-renders from cache).
+     if (originTabId !== state.activeTabId) {
++      // showLoadingState cleared this tab's pane. Mark it unpainted so the next
++      // switchTab rehydrates the resolved content instead of revealing a blank.
++      resolvedTab.loading = false;
++      resolvedTab.painted = false;
+       clearLoadingState();
+       return result;
+     }
+@@ -10172,6 +10201,8 @@ async function resolveUri(uri, options) {
+     errorTab.errorCode = state.lastResolveError.code;
+     // Only sync mirrors + render when the originating tab is still active.
+     if (originTabId !== state.activeTabId) {
++      errorTab.loading = false;
++      errorTab.painted = false;
+       return null;
+     }
+     applyActiveTabState();
+diff --git a/dist/browserClientScript.js b/dist/browserClientScript.js
+index 99589198da4210d0783ebc684593799c40df8485..18d986063941892b204bb93a1f57b062180c44a7 100644
+--- a/dist/browserClientScript.js
++++ b/dist/browserClientScript.js
+@@ -83,12 +83,12 @@ export function buildBrowserClientScript(input) {
+     // safe only because it is NOT the Browser page origin, so the app can never
+     // script the UI or call its same-origin API — plus downloads. Frames served
+     // same-origin with the page stay fully opaque (no allow-same-origin).
+-    const base = 'allow-scripts allow-downloads';
++    const base = 'allow-scripts allow-downloads allow-forms';
+     const origin = window.location && window.location.origin ? window.location.origin : '';
+     if (!origin) return base;
+     try {
+       const frameOrigin = new URL(url, window.location.href || undefined).origin;
+-      return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads';
++      return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads allow-forms';
+     } catch {
+       return base;
+     }
+@@ -96,6 +96,16 @@ export function buildBrowserClientScript(input) {
+   function isBrowserInternalHref(value) {
+     return new RegExp('^(metaid|metaapp|metafile|map|pin):\\/\\/', 'i').test(textValue(value));
+   }
++  function isLocalPreviewNavigateHref(value) {
++    const v = textValue(value);
++    return /^(preview-file|preview-metaapp|file):\\/\\/\\S/i.test(v) && !/[\\x00-\\x1f\\x7f]/.test(v);
++  }
++  function currentResourceIsLocalPreview() {
++    const cur = state.resource;
++    const resolver = textValue(cur && cur.source && cur.source.resolver);
++    if (resolver === 'preview-metaapp' || resolver === 'preview-file') return true;
++    return /^(preview-file|preview-metaapp):\\/\\//i.test(currentResourceUri());
++  }
+   function currentBrowserHtmlFrameWindow() {
+     const frame = viewport && viewport.querySelector ? viewport.querySelector('iframe.browser-html-frame') : null;
+     return frame && frame.contentWindow ? frame.contentWindow : null;
+@@ -321,7 +331,7 @@ export function buildBrowserClientScript(input) {
+     if (!sourceWindow || event.source !== sourceWindow) return;
+     if (data.type === 'agent-browser:navigate') {
+       const uri = textValue(data.uri);
+-      if (!isBrowserInternalHref(uri)) return;
++      if (!isBrowserInternalHref(uri) && !(currentResourceIsLocalPreview() && isLocalPreviewNavigateHref(uri))) return;
+       navigateTo(uri).catch(() => {});
+       return;
+     }
+@@ -1357,7 +1367,9 @@ function openPinRawRecord(trigger) {
+     if (['html-iframe', 'pdf', 'image', 'video'].includes(renderer.type) && !url) {
+       return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+-    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"></iframe>';
++    // clipboard-write lets copy buttons inside the frame call
++    // navigator.clipboard.writeText (still requires a user gesture there).
++    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '" allow="clipboard-write"></iframe>';
+     if (renderer.type === 'pdf') return '<iframe class="browser-pdf" src="' + escapeHtml(url) + '"></iframe>';
+     if (renderer.type === 'image') return '<img class="browser-image" src="' + escapeHtml(url) + '" alt="">';
+     if (renderer.type === 'video') return '<video class="browser-video" src="' + escapeHtml(url) + '" controls></video>';
+diff --git a/dist/renderers.js b/dist/renderers.js
+index c0440b89c889aac19a37586f9ccfa96f8fe58bea..f443a42c5ac56c2dea9c2ce6ef2eef8d45ca46d9 100644
+--- a/dist/renderers.js
++++ b/dist/renderers.js
+@@ -93,8 +93,8 @@ export function renderBotPageHtml(resource) {
+ // frame served from its own real origin (different from the Browser page
+ // origin) keeps allow-same-origin — it still cannot script the page or call
+ // its same-origin API. Frames that resolve to the page origin stay opaque.
+-const HTML_FRAME_OPAQUE_SANDBOX = 'allow-scripts allow-downloads';
+-const HTML_FRAME_CROSS_ORIGIN_SANDBOX = 'allow-scripts allow-same-origin allow-downloads';
++const HTML_FRAME_OPAQUE_SANDBOX = 'allow-scripts allow-downloads allow-forms';
++const HTML_FRAME_CROSS_ORIGIN_SANDBOX = 'allow-scripts allow-same-origin allow-downloads allow-forms';
+ export function htmlFrameSandboxAttributeValue(frameUrl, pageOrigin) {
+     const origin = text(pageOrigin);
+     if (!origin)
+@@ -120,8 +120,10 @@ function renderUrlRenderer(renderer, className, tag, pageOrigin, allowAutoplay =
+         return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+     if (tag === 'iframe' && className === 'browser-html-frame') {
+-        const autoplay = allowAutoplay ? ' allow="autoplay"' : '';
+-        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${autoplay}></iframe>`;
++        // clipboard-write delegates navigator.clipboard.writeText for in-frame
++        // copy buttons (the frame still needs a user gesture of its own).
++        const allow = allowAutoplay ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${allow}></iframe>`;
+     }
+     if (tag === 'iframe' && className === 'browser-pdf') {
+         // Do not set a sandbox attribute here: per the HTML spec any sandbox
+diff --git a/dist-cjs/browser/app.js b/dist-cjs/browser/app.js
+index ff94965aa06b4fd7b9360fadba60e6b59fa55582..fbf353ba6078a5df22092f15cd3d379c3f25f364 100644
+--- a/dist-cjs/browser/app.js
++++ b/dist-cjs/browser/app.js
+@@ -1140,6 +1140,14 @@ function openTab(uri, actorIdOrOptions, options) {
+   }
+   var previousTabId = state.activeTabId;
+   var tab = createTab();
++  // Seed the welcome page as this tab's history origin when the tab is opened
++  // directly at a resource, matching the boot tab (see initialize()). Without
++  // it, Back is dead-ended on the resource itself (e.g. the mobile Browser's
++  // open-uri/newTab flow opens a MetaApp with no way back to the start page).
++  if (textValue(uri)) {
++    tab.history = [''];
++    tab.historyIndex = 0;
++  }
+   var requestedActorId = textValue(actorId);
+   if (!requestedActorId && tabOptions) requestedActorId = textValue(tabOptions.actorId);
+   if (requestedActorId) {
+@@ -2419,6 +2427,19 @@ function isBrowserInternalHref(value) {
+   return /^(metaid|metaapp|metafile|map|pin):\\/\\/[^\\x00-\\x20"'<>()\\[\\]{}\\u007f-\\uffff]/i.test(textValue(value));
+ }
+ 
++function isLocalPreviewNavigateHref(value) {
++  var v = textValue(value);
++  return /^(preview-file|preview-metaapp|file):\\/\\/\\S/i.test(v) && !/[\\x00-\\x1f\\x7f]/.test(v);
++}
++
++function activeResourceIsLocalPreview() {
++  var tab = activeTab();
++  var cur = tab && tab.current;
++  var resolver = textValue(cur && cur.source && cur.source.resolver);
++  if (resolver === 'preview-metaapp' || resolver === 'preview-file') return true;
++  return /^(preview-file|preview-metaapp):\\/\\//i.test(textValue((cur && (cur.normalizedUri || cur.uri)) || (tab && tab.uri)));
++}
++
+ function currentBrowserHtmlFrameWindow() {
+   // Resolve the frame inside the ACTIVE tab's pane only. Hidden tab panes keep
+   // running their (untrusted) apps, so a viewport-wide lookup could attribute a
+@@ -4658,7 +4679,7 @@ function handleBrowserBridgeMessage(event) {
+   if (!sourceWindow || event.source !== sourceWindow) return;
+   if (data.type === 'agent-browser:navigate') {
+     var uri = textValue(data.uri);
+-    if (!isBrowserInternalHref(uri)) return;
++    if (!isBrowserInternalHref(uri) && !(activeResourceIsLocalPreview() && isLocalPreviewNavigateHref(uri))) return;
+     navigateTo(uri);
+     return;
+   }
+@@ -10000,12 +10021,12 @@ function htmlFrameSandbox(url) {
+   // safe only because it is NOT the Browser page origin, so the app can never
+   // script the UI or call its same-origin API — plus downloads. Frames served
+   // same-origin with the page stay fully opaque (no allow-same-origin).
+-  var base = 'allow-scripts allow-downloads';
++  var base = 'allow-scripts allow-downloads allow-forms';
+   var origin = window.location && window.location.origin ? window.location.origin : '';
+   if (!origin) return base;
+   try {
+     var frameOrigin = new URL(url, window.location.href || undefined).origin;
+-    return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads';
++    return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads allow-forms';
+   } catch (error) {
+     return base;
+   }
+@@ -10063,8 +10084,12 @@ function renderRenderer(current) {
+     return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
+   }
+   if (type === 'html-iframe') {
+-    var autoplay = isMetaAppUri(current) ? ' allow="autoplay"' : '';
+-    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + autoplay + '></iframe>';
++    // Chromium gates navigator.clipboard.writeText in cross-origin frames on
++    // the clipboard-write permissions policy; delegate it so copy buttons in
++    // local previews, MetaApps and on-chain HTML documents actually write.
++    // (It still requires a user gesture inside the frame.)
++    var allow = isMetaAppUri(current) ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++    return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"' + allow + '></iframe>';
+   }
+   if (type === 'pdf') {
+     // Do NOT set a sandbox attribute on the PDF iframe: per the HTML spec any
+@@ -10143,6 +10168,10 @@ async function resolveUri(uri, options) {
+     // tab is still the one the user is looking at. Otherwise, leave the active
+     // tab's mirrors and viewport untouched (switchTab re-renders from cache).
+     if (originTabId !== state.activeTabId) {
++      // showLoadingState cleared this tab's pane. Mark it unpainted so the next
++      // switchTab rehydrates the resolved content instead of revealing a blank.
++      resolvedTab.loading = false;
++      resolvedTab.painted = false;
+       clearLoadingState();
+       return result;
+     }
+@@ -10175,6 +10204,8 @@ async function resolveUri(uri, options) {
+     errorTab.errorCode = state.lastResolveError.code;
+     // Only sync mirrors + render when the originating tab is still active.
+     if (originTabId !== state.activeTabId) {
++      errorTab.loading = false;
++      errorTab.painted = false;
+       return null;
+     }
+     applyActiveTabState();
+diff --git a/dist-cjs/browserClientScript.js b/dist-cjs/browserClientScript.js
+index 5dba2aa5f471f517510a86386fa3e393c0027c36..e178fbfa601afaaeea106f69efe05bdd9579e6ec 100644
+--- a/dist-cjs/browserClientScript.js
++++ b/dist-cjs/browserClientScript.js
+@@ -86,12 +86,12 @@ function buildBrowserClientScript(input) {
+     // safe only because it is NOT the Browser page origin, so the app can never
+     // script the UI or call its same-origin API — plus downloads. Frames served
+     // same-origin with the page stay fully opaque (no allow-same-origin).
+-    const base = 'allow-scripts allow-downloads';
++    const base = 'allow-scripts allow-downloads allow-forms';
+     const origin = window.location && window.location.origin ? window.location.origin : '';
+     if (!origin) return base;
+     try {
+       const frameOrigin = new URL(url, window.location.href || undefined).origin;
+-      return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads';
++      return frameOrigin === origin ? base : 'allow-scripts allow-same-origin allow-downloads allow-forms';
+     } catch {
+       return base;
+     }
+@@ -99,6 +99,16 @@ function buildBrowserClientScript(input) {
+   function isBrowserInternalHref(value) {
+     return new RegExp('^(metaid|metaapp|metafile|map|pin):\\/\\/', 'i').test(textValue(value));
+   }
++  function isLocalPreviewNavigateHref(value) {
++    const v = textValue(value);
++    return /^(preview-file|preview-metaapp|file):\\/\\/\\S/i.test(v) && !/[\\x00-\\x1f\\x7f]/.test(v);
++  }
++  function currentResourceIsLocalPreview() {
++    const cur = state.resource;
++    const resolver = textValue(cur && cur.source && cur.source.resolver);
++    if (resolver === 'preview-metaapp' || resolver === 'preview-file') return true;
++    return /^(preview-file|preview-metaapp):\\/\\//i.test(currentResourceUri());
++  }
+   function currentBrowserHtmlFrameWindow() {
+     const frame = viewport && viewport.querySelector ? viewport.querySelector('iframe.browser-html-frame') : null;
+     return frame && frame.contentWindow ? frame.contentWindow : null;
+@@ -324,7 +334,7 @@ function buildBrowserClientScript(input) {
+     if (!sourceWindow || event.source !== sourceWindow) return;
+     if (data.type === 'agent-browser:navigate') {
+       const uri = textValue(data.uri);
+-      if (!isBrowserInternalHref(uri)) return;
++      if (!isBrowserInternalHref(uri) && !(currentResourceIsLocalPreview() && isLocalPreviewNavigateHref(uri))) return;
+       navigateTo(uri).catch(() => {});
+       return;
+     }
+@@ -1360,7 +1370,9 @@ function openPinRawRecord(trigger) {
+     if (['html-iframe', 'pdf', 'image', 'video'].includes(renderer.type) && !url) {
+       return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+-    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '"></iframe>';
++    // clipboard-write lets copy buttons inside the frame call
++    // navigator.clipboard.writeText (still requires a user gesture there).
++    if (renderer.type === 'html-iframe') return '<iframe class="browser-html-frame" sandbox="' + htmlFrameSandbox(url) + '" src="' + escapeHtml(url) + '" allow="clipboard-write"></iframe>';
+     if (renderer.type === 'pdf') return '<iframe class="browser-pdf" src="' + escapeHtml(url) + '"></iframe>';
+     if (renderer.type === 'image') return '<img class="browser-image" src="' + escapeHtml(url) + '" alt="">';
+     if (renderer.type === 'video') return '<video class="browser-video" src="' + escapeHtml(url) + '" controls></video>';
+diff --git a/dist-cjs/renderers.js b/dist-cjs/renderers.js
+index 224ba7024cb79048c49e731b18928d343fded14d..d170e6d406cc12fbab3fa2978401dc02e7eace9f 100644
+--- a/dist-cjs/renderers.js
++++ b/dist-cjs/renderers.js
+@@ -101,8 +101,8 @@ function renderBotPageHtml(resource) {
+ // frame served from its own real origin (different from the Browser page
+ // origin) keeps allow-same-origin — it still cannot script the page or call
+ // its same-origin API. Frames that resolve to the page origin stay opaque.
+-const HTML_FRAME_OPAQUE_SANDBOX = 'allow-scripts allow-downloads';
+-const HTML_FRAME_CROSS_ORIGIN_SANDBOX = 'allow-scripts allow-same-origin allow-downloads';
++const HTML_FRAME_OPAQUE_SANDBOX = 'allow-scripts allow-downloads allow-forms';
++const HTML_FRAME_CROSS_ORIGIN_SANDBOX = 'allow-scripts allow-same-origin allow-downloads allow-forms';
+ function htmlFrameSandboxAttributeValue(frameUrl, pageOrigin) {
+     const origin = text(pageOrigin);
+     if (!origin)
+@@ -128,8 +128,10 @@ function renderUrlRenderer(renderer, className, tag, pageOrigin, allowAutoplay =
+         return '<section class="browser-empty-state"><h2>Renderer URL blocked</h2></section>';
+     }
+     if (tag === 'iframe' && className === 'browser-html-frame') {
+-        const autoplay = allowAutoplay ? ' allow="autoplay"' : '';
+-        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${autoplay}></iframe>`;
++        // clipboard-write delegates navigator.clipboard.writeText for in-frame
++        // copy buttons (the frame still needs a user gesture of its own).
++        const allow = allowAutoplay ? ' allow="autoplay; clipboard-write"' : ' allow="clipboard-write"';
++        return `<iframe class="${className}" sandbox="${htmlFrameSandboxAttributeValue(url, pageOrigin)}" src="${escapeHtml(url)}" title="MetaApp preview"${allow}></iframe>`;
+     }
+     if (tag === 'iframe' && className === 'browser-pdf') {
+         // Do not set a sandbox attribute here: per the HTML spec any sandbox

@@ -536,7 +536,7 @@ man_base_data_pebble/
 !tests/studioFullTrustStatic.test.mjs
 !tests/studioProjectionFastModeStatic.test.mjs
 !tests/studioProjectionGate.test.mjs
-!tests/botBrowserAbc0112IntegrationStatic.test.mjs
+!tests/botBrowserAbc0113IntegrationStatic.test.mjs
 !tests/botBrowserSpecialCharUris.test.tsx
 !tests/botInternetComposerReuse.test.mjs
 !tests/pinnedSkillBackstop.test.mjs

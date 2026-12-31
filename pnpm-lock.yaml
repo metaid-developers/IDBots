@@ -64,8 +64,9 @@ overrides:
 
 patchedDependencies:
   '@openagentinternet/agent-browser-core@0.11.2': 6ef27d1b09f082f4d6786fc127989824536adb5871f4db894ae62c4c5ef53329
-  '@openagentinternet/agent-browser-ui@0.11.1': b9415f370eb478f3d77effce3b4d17d42d8694610c567117c4e36ad259c990b1
+  '@openagentinternet/agent-browser-core@0.11.3': 951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123
   '@openagentinternet/agent-browser-ui@0.11.2': 3fdac6349fdd7801cebc6b2a73dbe105738a62e733130074aac6f560f3cc971d
+  '@openagentinternet/agent-browser-ui@0.11.3': d51dc941570b871a039ad7527b8d54f2ea693c5ee3af39203a78c4cf3bb13dc6
 
 importers:
 
@@ -99,20 +100,20 @@ importers:
         specifier: ^4.1.1
         version: 4.1.1(typescript@5.9.3)
       '@openagentinternet/agent-browser-core':
-        specifier: 0.11.2
-        version: 0.11.2(patch_hash=6ef27d1b09f082f4d6786fc127989824536adb5871f4db894ae62c4c5ef53329)
+        specifier: 0.11.3
+        version: 0.11.3(patch_hash=951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123)
       '@openagentinternet/agent-browser-host-contract':
-        specifier: 0.11.2
-        version: 0.11.2
+        specifier: 0.11.3
+        version: 0.11.3
       '@openagentinternet/agent-browser-name-resolvers':
-        specifier: 0.11.2
-        version: 0.11.2(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6)
+        specifier: 0.11.3
+        version: 0.11.3(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6)
       '@openagentinternet/agent-browser-renderers':
-        specifier: 0.11.2
-        version: 0.11.2
+        specifier: 0.11.3
+        version: 0.11.3
       '@openagentinternet/agent-browser-ui':
-        specifier: 0.11.2
-        version: 0.11.2(patch_hash=3fdac6349fdd7801cebc6b2a73dbe105738a62e733130074aac6f560f3cc971d)
+        specifier: 0.11.3
+        version: 0.11.3(patch_hash=d51dc941570b871a039ad7527b8d54f2ea693c5ee3af39203a78c4cf3bb13dc6)
       '@reduxjs/toolkit':
         specifier: ^2.2.1
         version: 2.11.2(react-redux@9.2.0(@types/react@18.3.28)(react@18.3.1)(redux@5.0.1))(react@18.3.1)
@@ -928,8 +929,8 @@ packages:
     resolution: {integrity: sha512-/SaLcvlqGWdm0HSCWMgHu7cjJiQXfP8/mOY+6dUyV9flQz7sPBBZ+ed2zYtoukojPmxOaL7bm+d/G4GeWWoN7g==}
     engines: {node: '>= 10'}
 
-  '@noble/curves@1.2.0':
-    resolution: {integrity: sha512-oYclrNgRaM9SsBUBVbb8M6DTV7ZHRTKugureoYEncY5c65HOmRzvSiTE3y5CYaPYJA/GVkrhXEoF0M3Ya9PMnw==}
+  '@noble/curves@1.4.0':
+    resolution: {integrity: sha512-p+4cb332SFCrReJkCYe8Xzm0OWi4Jji5jVdIZRL/PmacmDkFNw6MrrV+gGpiPxLHbV+zKFRywUWbaseT+tZRXg==}
 
   '@noble/curves@1.9.7':
     resolution: {integrity: sha512-gbKGcRUYIjA3/zCCNaWDciTMFI0dCkvou3TL8Zmy5Nc7sJ47a0jtOeZoTaMxkuqRo9cRhjOdZJXegxYE5FN/xw==}
@@ -941,12 +942,8 @@ packages:
   '@noble/hashes@1.0.0':
     resolution: {integrity: sha512-DZVbtY62kc3kkBtMHqwCOfXrT/hnoORy5BJ4+HU1IR59X0KWAOqsfzQPcUl/lQLlG7qXbe/fZ3r/emxtAl+sqg==}
 
-  '@noble/hashes@1.3.2':
-    resolution: {integrity: sha512-MVC8EAQp7MvEcm30KWENFjgR+Mkmf+D189XJTkFIlwohU5hcBbn1ZkKq7KVTi2Hme3PMGF390DaL52beVrIihQ==}
-    engines: {node: '>= 16'}
-
-  '@noble/hashes@1.3.3':
-    resolution: {integrity: sha512-V7/fPHgl+jsVPXqqeOzT8egNj2iBIVt+ECeMMG8TdcnTikP3oaBtUVqpT/gYCR68aEBJSF+XbYUxStjbFMqIIA==}
+  '@noble/hashes@1.4.0':
+    resolution: {integrity: sha512-V1JJ1WTRUqHHrOSh597hURcMqVKVGL/ea3kv0gSnEdsEZ0/+VyPghM1lMNGc00z7CIQorSvbKpuJkxvuHbvdbg==}
     engines: {node: '>= 16'}
 
   '@noble/hashes@1.8.0':
@@ -981,20 +978,20 @@ packages:
     resolution: {integrity: sha512-CcYQP6dfrF7mfzZyp1nFVkqs2viQeuWJEurlFpaIOOI/bWSTp0/SveB6yavZBhNHgZ8UwciKFzjBVJQXSwl6wg==}
     engines: {node: '>=20.0.0'}
 
-  '@openagentinternet/agent-browser-core@0.11.2':
-    resolution: {integrity: sha512-qYyTPNYee1PD5GcL4W3LEef/GHcxgmoivEGfmlqJNOqrtQuECx4qa2ze5wxa3zXFWzkP0r6B47vJChB25YhHnQ==}
+  '@openagentinternet/agent-browser-core@0.11.3':
+    resolution: {integrity: sha512-hJ+2eJfjQZZxrDDTI4AUTLGb+fn14eT5hIodjEd7a4CH+y/2vB2BCbcx6XC7f2oJXTceDIunmFDdPlXHmuW7Vw==}
 
-  '@openagentinternet/agent-browser-host-contract@0.11.2':
-    resolution: {integrity: sha512-Un2eoPRd/OS6h0/nez/03h1pUkaCEpWF7jSMGdYcOsFasVerqofheheLPBf2IImeBRl3S2pjDiwV6Ns08oaN9w==}
+  '@openagentinternet/agent-browser-host-contract@0.11.3':
+    resolution: {integrity: sha512-GBwoVADhuRKg9dOQhWu7pJslGC/3JMs6FRtPqNiemyjW11Br8U9EPcGdI3AK/rMITQseEuxYSpXfp2SR6hVKGQ==}
 
-  '@openagentinternet/agent-browser-name-resolvers@0.11.2':
-    resolution: {integrity: sha512-5SrUD03doGdkHRj44n2FX3gzooZ2N6MJiZ6Kccgk9s/gq/A/P/2LMbYPw5u1pyZDfBSUuOrTbjB+nOFvkfBbuA==}
+  '@openagentinternet/agent-browser-name-resolvers@0.11.3':
+    resolution: {integrity: sha512-29ok+pWWanfL2JH6FfPv0mIsVC5Gr6W52FYwH/DoNNTcDQQRe2iaW8dgepypONGtqP+QkKMKh6ikIupNlbLsag==}
 
-  '@openagentinternet/agent-browser-renderers@0.11.2':
-    resolution: {integrity: sha512-tFBo83iUgm4/PhSbmM0CAMqukgVKQ17vqltU6mJanrY+dnko01sNLcvU6bfm6VvAm2y67o/PZxJdzhA40pcbIA==}
+  '@openagentinternet/agent-browser-renderers@0.11.3':
+    resolution: {integrity: sha512-RWz0LniMFvh46lyk8PuHwvwOQpCZSvwnXL56R5dQoQI1W1N59T8nMBJjZz945yEA4dLvuaE/JT+C2ib1sDiFyQ==}
 
-  '@openagentinternet/agent-browser-ui@0.11.2':
-    resolution: {integrity: sha512-dBRzStkeDnSwyCv42GO7q4Y+B5sO3UoMPUxJZYqdEluKv3jOHdl1Pbx6w6hlCyjWWSaT6oL4Tr+ib02j0kejkg==}
+  '@openagentinternet/agent-browser-ui@0.11.3':
+    resolution: {integrity: sha512-jRuPfQrdOAQd8/hrNe5ifrYAHUyyHahyLF8Ygd/fhewiQnswHRuvQjuV+59KphuXBgJlHtpBra7V0NpcW/06RQ==}
 
   '@peculiar/asn1-schema@2.11.1':
     resolution: {integrity: sha512-jaU9OaCcbZUdyXx9hMETZB9xoNmxTGjOGFqd3cOwKFkpKnyKd9WxF3uqj4PvX4cyOMP9bSdHg5YyML2qtx/d/g==}
@@ -1217,11 +1214,11 @@ packages:
   '@scure/base@1.2.6':
     resolution: {integrity: sha512-g/nm5FgUa//MCj1gV09zTJTaM6KBAHqLN907YVQqf7zC49+DcO4B1so4ZX07Ef10Twr6nuqYEH9GEggFXA4Fmg==}
 
-  '@scure/bip32@1.3.2':
-    resolution: {integrity: sha512-N1ZhksgwD3OBlwTv3R6KFEcPojl/W4ElJOeCZdi+vuI5QmTFwLq3OFf2zd2ROpKvxFdgZ6hUpb0dx9bVNEwYCA==}
+  '@scure/bip32@1.4.0':
+    resolution: {integrity: sha512-sVUpc0Vq3tXCkDGYVWGIZTRfnvu8LoTDaev7vbwh0omSvVORONr960MQWdKqJDCReIEmTj3PAr73O3aoxz7OPg==}
 
-  '@scure/bip39@1.2.1':
-    resolution: {integrity: sha512-Z3/Fsz1yr904dduJD0NpiyRHhRYHdcnyh73FZWiV+/qhWi83wNJ3NWolYqCEN+ZWsUz2TWwajJggcRE9r1zUYg==}
+  '@scure/bip39@1.3.0':
+    resolution: {integrity: sha512-disdg7gHuTDZtY+ZdkmLpPCk7fxZSu3gBiEGuoC1XYxv9cGx3Z6cpTggCgW6odSOOIXCiDjuGejW+aJKCY/pIQ==}
 
   '@scure/bip39@1.6.0':
     resolution: {integrity: sha512-+lF0BbLiJNwVlev4eKelw1WWLaiKXw7sSl8T6FvBlWkdX+94aGJ4o8XjUdlyhTCjd8c+B3KT3JfS8P0bLRNU6A==}
@@ -1491,8 +1488,8 @@ packages:
     resolution: {integrity: sha512-/XrFJgzQQQHpti1raDJC6m4ws6aNktmjBlhk8Fdlk7LwCEuDoieEJJY9OFHjfiFJFFRM2tK+Ky/IsfbbmlMu1w==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  abitype@0.10.0:
-    resolution: {integrity: sha512-QvMHEUzgI9nPj9TWtUGnS2scas80/qaL5PBxGdwWhhvzqXfOph+IEiiiWrzuisu3U3JgDQVruW9oLbJoQ3oZ3A==}
+  abitype@1.0.5:
+    resolution: {integrity: sha512-YzDhti7cjlfaBhHutMaboYB21Ha3rXR9QTkNJFzYC4kC8YclaiwPBBBJY8ejFdu2wnJeZCVZSMlQJ7fi8S6hsw==}
     peerDependencies:
       typescript: '>=5.0.4'
       zod: 4.6.6
@@ -3004,8 +3001,8 @@ packages:
     resolution: {integrity: sha512-WhB9zCku7EGTj/HQQRz5aUQEUeoQZH2bWcltRErOpymJ4boYE6wL9Tbr23krRPSZ+C5zqNSrSw+Cc7sZZ4b7vg==}
     engines: {node: '>=0.10.0'}
 
-  isows@1.0.3:
-    resolution: {integrity: sha512-2cKei4vlmg2cxEjm3wVSqn8pcoRF/LX/wpifuuNquFO4SQmPwarClT+SUCA2lt+l581tTeZIPIZuIDo2jWN1fg==}
+  isows@1.0.4:
+    resolution: {integrity: sha512-hEzjY+x9u9hPmBom9IIAqdJCwNLax+xrPb51vEPpERoFlIxgmZcHzsT5jKG06nvInKOBGvReAVz80Umed5CczQ==}
     peerDependencies:
       ws: 8.23.0
 
@@ -4546,8 +4543,8 @@ packages:
   vfile@6.0.3:
     resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
 
-  viem@2.0.0:
-    resolution: {integrity: sha512-WYPwVAs/wrQE1Li9mgHMZaZTnRZuyPJMauIhnpZKeZgtx7f+bWU3uvVSR5kxTf1aBFdaTuRc/umzX2ucQUurnA==}
+  viem@2.17.11:
+    resolution: {integrity: sha512-4dqMQyLVx0dWzuzVNPKzru6qrzHc4opD1WxeL/+NEtQaHcVGfE6f2uAqfoo0k0wwzWgLXbYLkODZ3s/3GDFXYA==}
     peerDependencies:
       typescript: '>=5.0.4'
     peerDependenciesMeta:
@@ -5363,9 +5360,9 @@ snapshots:
       '@napi-rs/canvas-win32-x64-msvc': 1.0.8
     optional: true
 
-  '@noble/curves@1.2.0':
+  '@noble/curves@1.4.0':
     dependencies:
-      '@noble/hashes': 1.3.2
+      '@noble/hashes': 1.4.0
 
   '@noble/curves@1.9.7':
     dependencies:
@@ -5375,9 +5372,7 @@ snapshots:
 
   '@noble/hashes@1.0.0': {}
 
-  '@noble/hashes@1.3.2': {}
-
-  '@noble/hashes@1.3.3': {}
+  '@noble/hashes@1.4.0': {}
 
   '@noble/hashes@1.8.0': {}
 
@@ -5448,33 +5443,33 @@ snapshots:
       - encoding
       - typescript
 
-  '@openagentinternet/agent-browser-core@0.11.2(patch_hash=6ef27d1b09f082f4d6786fc127989824536adb5871f4db894ae62c4c5ef53329)':
+  '@openagentinternet/agent-browser-core@0.11.3(patch_hash=951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123)':
     dependencies:
-      '@openagentinternet/agent-browser-host-contract': 0.11.2
+      '@openagentinternet/agent-browser-host-contract': 0.11.3
 
-  '@openagentinternet/agent-browser-host-contract@0.11.2': {}
+  '@openagentinternet/agent-browser-host-contract@0.11.3': {}
 
-  '@openagentinternet/agent-browser-name-resolvers@0.11.2(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6)':
+  '@openagentinternet/agent-browser-name-resolvers@0.11.3(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6)':
     dependencies:
-      '@openagentinternet/agent-browser-core': 0.11.2(patch_hash=6ef27d1b09f082f4d6786fc127989824536adb5871f4db894ae62c4c5ef53329)
-      viem: 2.0.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6)
+      '@openagentinternet/agent-browser-core': 0.11.3(patch_hash=951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123)
+      viem: 2.17.11(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6)
     transitivePeerDependencies:
       - bufferutil
       - typescript
       - utf-8-validate
       - zod
 
-  '@openagentinternet/agent-browser-renderers@0.11.2':
+  '@openagentinternet/agent-browser-renderers@0.11.3':
     dependencies:
-      '@openagentinternet/agent-browser-host-contract': 0.11.2
+      '@openagentinternet/agent-browser-host-contract': 0.11.3
       highlight.js: 11.12.0
       marked: 18.0.13
 
-  '@openagentinternet/agent-browser-ui@0.11.2(patch_hash=3fdac6349fdd7801cebc6b2a73dbe105738a62e733130074aac6f560f3cc971d)':
+  '@openagentinternet/agent-browser-ui@0.11.3(patch_hash=d51dc941570b871a039ad7527b8d54f2ea693c5ee3af39203a78c4cf3bb13dc6)':
     dependencies:
-      '@openagentinternet/agent-browser-core': 0.11.2(patch_hash=6ef27d1b09f082f4d6786fc127989824536adb5871f4db894ae62c4c5ef53329)
-      '@openagentinternet/agent-browser-host-contract': 0.11.2
-      '@openagentinternet/agent-browser-renderers': 0.11.2
+      '@openagentinternet/agent-browser-core': 0.11.3(patch_hash=951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123)
+      '@openagentinternet/agent-browser-host-contract': 0.11.3
+      '@openagentinternet/agent-browser-renderers': 0.11.3
 
   '@peculiar/asn1-schema@2.11.1':
     dependencies:
@@ -5626,15 +5621,15 @@ snapshots:
 
   '@scure/base@1.2.6': {}
 
-  '@scure/bip32@1.3.2':
+  '@scure/bip32@1.4.0':
     dependencies:
-      '@noble/curves': 1.2.0
-      '@noble/hashes': 1.3.3
+      '@noble/curves': 1.4.0
+      '@noble/hashes': 1.4.0
       '@scure/base': 1.1.9
 
-  '@scure/bip39@1.2.1':
+  '@scure/bip39@1.3.0':
     dependencies:
-      '@noble/hashes': 1.3.3
+      '@noble/hashes': 1.4.0
       '@scure/base': 1.1.9
 
   '@scure/bip39@1.6.0':
@@ -5934,7 +5929,7 @@ snapshots:
 
   abbrev@5.0.0: {}
 
-  abitype@0.10.0(typescript@5.9.3)(zod@4.6.6):
+  abitype@1.0.5(typescript@5.9.3)(zod@4.6.6):
     optionalDependencies:
       typescript: 5.9.3
       zod: 4.6.6
@@ -7735,7 +7730,7 @@ snapshots:
 
   isobject@3.0.1: {}
 
-  isows@1.0.3(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)):
+  isows@1.0.4(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)):
     dependencies:
       ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
@@ -9706,15 +9701,15 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  viem@2.0.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6):
+  viem@2.17.11(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.6):
     dependencies:
       '@adraffy/ens-normalize': 1.10.0
-      '@noble/curves': 1.2.0
-      '@noble/hashes': 1.3.2
-      '@scure/bip32': 1.3.2
-      '@scure/bip39': 1.2.1
-      abitype: 0.10.0(typescript@5.9.3)(zod@4.6.6)
-      isows: 1.0.3(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))
+      '@noble/curves': 1.4.0
+      '@noble/hashes': 1.4.0
+      '@scure/bip32': 1.4.0
+      '@scure/bip39': 1.3.0
+      abitype: 1.0.5(typescript@5.9.3)(zod@4.6.6)
+      isows: 1.0.4(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))
       ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
       typescript: 5.9.3
