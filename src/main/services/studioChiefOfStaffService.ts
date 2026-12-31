@@ -2947,13 +2947,16 @@ export class StudioChiefOfStaffService {
     // items always precede passive `inform` notices.
     const studioSessionId = snapshot.activeStudioSessionId;
     const onlyMatchingOriginSession = Boolean(snapshot.backgroundWorkerActive);
+    const deferAutoFallback = Boolean(
+      studioSessionId && this.getActiveSupervisionForSession(studioSessionId),
+    );
     const focus = studioSessionId && snapshot.queuedCount > 0 ? this.presentationFocus(studioSessionId) : {};
     const decisionCandidate =
       snapshot.queuedCount > 0 && studioSessionId && !this.deps.coworkRunner().isSessionCompacting?.(studioSessionId)
         ? this.deps.decisionQueueStore().peekNextForPresentation(
             twinId,
             studioSessionId,
-            { onlyMatchingOriginSession, ...focus },
+            { onlyMatchingOriginSession, deferAutoFallback, ...focus },
           )
         : null;
 
@@ -2994,7 +2997,7 @@ export class StudioChiefOfStaffService {
             twinId,
             studioSessionId,
             new Date(nowMs).toISOString(),
-            { onlyMatchingOriginSession, ...focus },
+            { onlyMatchingOriginSession, deferAutoFallback, ...focus },
           )
         : null;
 

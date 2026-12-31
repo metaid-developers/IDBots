@@ -746,3 +746,88 @@ test('classifyStudioDecisionResolutionIntent converges acceptance, explicit deci
   assert.equal(classifyStudioDecisionResolutionIntent('decision', '主人决定取消该任务，不再推进'), 'cancel');
   assert.equal(classifyStudioDecisionResolutionIntent('decision', '选方案 A，继续推进下一步'), 'unblock');
 });
+
+test('Supervision race fix: deferAutoFallback keeps bare ltt_wait_owner cards queued until supervision finishes or supersedes them', async () => {
+  const { dir, sqliteStore, db, saveDb } = await createSqliteHarness('idbots-studio-defer-fb-');
+  try {
+    const queue = new StudioDecisionQueueStore(db, saveDb);
+
+    // 1. Supervision calls task_subtask_propose -> bare auto-fallback lands in queued.
+    const fallback = queue.enqueue({
+      dedupeKey: 'ltt_wait_owner:ltt_demo:lts_2:proposed',
+      twinMetabotId: 1,
+      originStudioSessionId: 'studio-main',
+      longtermTaskId: 'ltt_demo',
+      longtermSubtaskId: 'lts_2',
+      kind: 'acceptance',
+      title: 'Auto fallback acceptance',
+      backgroundSummary: 'auto',
+      progressSummary: '1 / 2',
+      question: 'acceptance proposed',
+      recommendation: '',
+      nextStep: 'Proceed',
+    }).item;
+
+    // 2. Heartbeat ticks while supervision is still active (deferAutoFallback: true):
+    //    bare fallback stays queued instead of prematurely becoming presenting.
+    assert.equal(
+      queue.peekNextForPresentation(1, 'studio-main', { deferAutoFallback: true }),
+      null,
+      'active supervision defers bare auto-fallback from peeking',
+    );
+    assert.equal(
+      queue.claimNextForPresentation(1, 'studio-main', new Date().toISOString(), { deferAutoFallback: true }),
+      null,
+      'active supervision defers bare auto-fallback from claiming',
+    );
+    assert.equal(queue.getById(fallback.id).status, 'queued');
+
+    // 3. Supervision calls studio_decision_enqueue with the rich briefing:
+    //    queued fallback is superseded automatically and only the single rich card remains.
+    const richer = queue.enqueue({
+      twinMetabotId: 1,
+      originStudioSessionId: 'studio-main',
+      longtermTaskId: 'ltt_demo',
+      longtermSubtaskId: 'lts_2',
+      kind: 'acceptance',
+      title: 'Rich HTML acceptance briefing',
+      backgroundSummary: 'verified',
+      progressSummary: '7/7 tests green',
+      question: 'Please accept the fix',
+      options: [{ label: '验收通过', recommended: true }],
+      recommendation: 'Accept',
+      nextStep: 'Close task',
+    }).item;
+
+    assert.equal(queue.getById(fallback.id).status, 'cancelled');
+    assert.equal(queue.listOpen(1).length, 1);
+    assert.equal(
+      queue.peekNextForPresentation(1, 'studio-main', { deferAutoFallback: true })?.id,
+      richer.id,
+      'explicit cards are never deferred',
+    );
+
+    // 4. Safety net: if supervision exits without enqueuing a richer card (deferAutoFallback: false),
+    //    a standalone auto-fallback card is claimed and presented immediately.
+    const soloFallback = queue.enqueue({
+      dedupeKey: 'ltt_wait_owner:ltt_solo:lts_9:proposed',
+      twinMetabotId: 1,
+      originStudioSessionId: 'studio-main',
+      longtermTaskId: 'ltt_solo',
+      longtermSubtaskId: 'lts_9',
+      kind: 'acceptance',
+      title: 'Solo fallback',
+      backgroundSummary: 'auto',
+      progressSummary: '0 / 1',
+      question: 'waiting',
+      recommendation: '',
+      nextStep: 'Proceed',
+    }).item;
+    queue.cancel(richer.id, 'cleanup');
+    assert.equal(queue.peekNextForPresentation(1, 'studio-main', { deferAutoFallback: true }), null);
+    const claimed = queue.claimNextForPresentation(1, 'studio-main', new Date().toISOString(), { deferAutoFallback: false });
+    assert.equal(claimed?.id, soloFallback.id);
+  } finally {
+    disposeTempStore(sqliteStore, dir);
+  }
+});
