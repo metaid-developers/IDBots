@@ -177,6 +177,7 @@ export function useBotBrowserShell(input: UseBotBrowserShellInput) {
   }, [setSurfaceMode]);
 
   const selectInternetPane = useCallback((pane: BotInternetPane) => {
+    if (pane === 'browser') studioStageHost.showBrowser();
     startTransition(() => {
       setHasMountedBrowser(true);
       setSurfaceMode('browser');

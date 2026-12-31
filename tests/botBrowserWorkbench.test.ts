@@ -283,3 +283,34 @@ test('capture answers once for the exact visible scope and active tab, rejects s
   }
   assert.equal(subscriptions, 0);
 });
+
+test('Studio capture rejects a surface released while pixels are pending', async () => {
+  const responses: Array<{ success: boolean; error?: string }> = [];
+  let request!: (input: object) => Promise<void>;
+  let finish!: (result: { success: boolean; data: string }) => void;
+  const botBrowser = {
+    onCaptureRequest(fn: typeof request) { request = fn; return () => {}; },
+    respondToCaptureRequest: (data: { success: boolean; error?: string }) => responses.push(data),
+    capturePage: () => new Promise<{ success: boolean; data: string }>(resolve => { finish = resolve; }),
+  };
+  const stub = globalThis as unknown as { window?: unknown };
+  const originalWindow = stub.window;
+  stub.window = { electron: { botBrowser } };
+  const iframe = {
+    getBoundingClientRect: () => ({ left: 7, top: 11, width: 400, height: 300 }),
+    contentDocument: { querySelector: () => null },
+  } as unknown as HTMLIFrameElement;
+  const release = registerBrowserCaptureTarget({ iframeRef: { current: iframe }, visible: true });
+  try {
+    const pending = request({ requestId: 'studio-stale', fullSurface: true });
+    release();
+    finish({ success: true, data: 'stale-pixels' });
+    await pending;
+    assert.deepEqual(responses.map(item => item.success), [false]);
+    assert.match(responses[0].error ?? '', /changed during capture/);
+  } finally {
+    release();
+    if (originalWindow === undefined) delete stub.window;
+    else stub.window = originalWindow;
+  }
+});
