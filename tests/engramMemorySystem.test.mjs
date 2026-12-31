@@ -6,9 +6,11 @@ const { EngramStore } = await import('../dist-electron/main/engramStore.js');
 const {
   buildTemporalExistenceAnchorBlock,
   buildEngramAssociationBlock,
+  filterRedundantEngramNeighbors,
   formatMemoryTemporalTag,
   weaveDreamEngrams,
 } = await import('../dist-electron/main/libs/engramCognition.js');
+const { backfillEngramGraphForBot } = await import('../dist-electron/main/libs/engramBackfill.js');
 const { runEngramTraceQuery } = await import('../dist-electron/main/libs/engramTraceBlocks.js');
 const {
   ENGRAM_CHAIN_POLICY_KEY,
@@ -141,10 +143,10 @@ test('EngramStore supports LTP co-activation, LTD decay, spreading activation, a
     nodeKind: 'daily_consolidation',
     memoryLayer: 'surface',
     sourceRefType: 'dream_day',
-    sourceRefId: '2026-12-28',
-    title: 'Dream 2026-12-28',
+    sourceRefId: '2026-12-20',
+    title: 'Dream 2026-12-20',
     contentSummary: 'Investigated MetaID PIN neuron graph architecture',
-    occurredAtMs: nowMs - 4 * 86_400_000,
+    occurredAtMs: nowMs - 12 * 86_400_000,
     pinId: 'a'.repeat(64) + 'i0',
     blockHeight: 205600,
     publishStatus: 'published',
@@ -482,4 +484,80 @@ test('chainWriteLedger excludes internal:engram-pin from chain_writes and mirror
     setEngramStore(null);
     setChainContentHistoryStore(null);
   }
+});
+
+test('filterRedundantEngramNeighbors strips live self_identity and <7d daily summaries while keeping older dreams & pins', () => {
+  const nowMs = Date.parse('2027-01-01T04:00:00.000Z');
+  const makeNeighbor = (overrides) => ({
+    node: {
+      id: 'n1',
+      metabotId: 1,
+      nodeKind: 'long_term_memory',
+      memoryLayer: 'long_term',
+      sourceRefType: 'user_memory',
+      sourceRefId: 'm1',
+      title: 't',
+      contentSummary: 's',
+      occurredAtMs: nowMs - 2 * 86_400_000,
+      pinId: null,
+      prevPinId: null,
+      blockHeight: null,
+      publishStatus: 'local',
+      publishError: null,
+      activationCount: 1,
+      lastActivatedAtMs: null,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      ...overrides,
+    },
+    edgeKind: 'links_to',
+    direction: 'outgoing',
+    weight: 0.7,
+    score: 0.7,
+    rationale: null,
+    viaNodeId: 'seed',
+  });
+
+  const filtered = filterRedundantEngramNeighbors([
+    makeNeighbor({ id: 'live_id', nodeKind: 'self_identity', sourceRefType: 'user_memory' }),
+    makeNeighbor({ id: 'recent_dream', nodeKind: 'daily_consolidation', occurredAtMs: nowMs - 2 * 86_400_000 }),
+    makeNeighbor({ id: 'old_dream', nodeKind: 'daily_consolidation', occurredAtMs: nowMs - 14 * 86_400_000 }),
+    makeNeighbor({ id: 'chain_pin', nodeKind: 'chain_write', pinId: 'b'.repeat(64) + 'i0' }),
+  ], nowMs);
+
+  assert.deepEqual(filtered.map((n) => n.node.id), ['old_dream', 'chain_pin']);
+});
+
+test('backfillEngramGraphForBot seeds existing bot history locally and is idempotent on second run', () => {
+  const db = makeDb();
+  const store = new EngramStore(db, () => {});
+  const nowMs = Date.parse('2027-01-01T04:00:00.000Z');
+  const pin1 = 'e'.repeat(64) + 'i0';
+
+  db.run(`CREATE TABLE metabot_chain_writes (id INTEGER PRIMARY KEY, metabot_id INTEGER, pin_id TEXT, path TEXT, content_text TEXT, summary TEXT, occurred_at_ms INTEGER)`);
+  db.run(`CREATE TABLE metabot_chain_reads (id INTEGER PRIMARY KEY, metabot_id INTEGER, pin_id TEXT, title TEXT, summary TEXT, content_excerpt TEXT, last_read_at_ms INTEGER)`);
+  db.run(`CREATE TABLE metabot_daily_summaries (id TEXT PRIMARY KEY, metabot_id INTEGER, summary_date TEXT, summary_text TEXT, created_at INTEGER)`);
+  db.run(`CREATE TABLE user_memories (id TEXT PRIMARY KEY, metabot_id INTEGER, text TEXT, usage_class TEXT, origin TEXT, status TEXT, scope_kind TEXT, archived_at INTEGER, occurred_at INTEGER, updated_at INTEGER, created_at INTEGER)`);
+
+  db.run(`INSERT INTO metabot_chain_writes VALUES (1, 1, ?, '/protocols/simplenote', 'MetaID PIN neuron architecture draft', 'PIN neuron draft', ?)`, [pin1, nowMs - 2 * 86_400_000]);
+  db.run(`INSERT INTO metabot_daily_summaries VALUES ('d1', 1, '2026-12-30', ?, ?)`, [`Published pin://${pin1} about MetaID PIN neuron architecture`, nowMs - 2 * 86_400_000]);
+  db.run(`INSERT INTO metabot_daily_summaries VALUES ('d2', 1, '2026-12-31', 'Continued MetaID PIN neuron memory review', ?)`, [nowMs - 86_400_000]);
+  db.run(`INSERT INTO user_memories VALUES ('um1', 1, 'Owner wants MetaID PIN neuron memory wired into IDBots', 'profile_fact', 'conversation', 'created', 'owner', NULL, ?, ?, ?)`, [nowMs - 2 * 86_400_000, nowMs - 2 * 86_400_000, nowMs - 2 * 86_400_000]);
+
+  const first = backfillEngramGraphForBot(db, store, 1, nowMs);
+  assert.ok(first);
+  assert.equal(first.dailyNodes, 2);
+  assert.equal(first.memoryNodes, 1);
+  assert.equal(first.chainWriteNodes, 1);
+  assert.ok(first.edgesCreated >= 2);
+
+  // Second run is a clean no-op (bot already has Engram nodes).
+  const second = backfillEngramGraphForBot(db, store, 1, nowMs);
+  assert.equal(second, null);
+
+  // Trace from memory reaches grounded chain PIN / daily dream!
+  const memNode = store.getNodeBySourceRef(1, 'user_memory', 'um1');
+  assert.ok(memNode);
+  const traced = store.traceNode(1, { nodeId: memNode.id, maxDepth: 2 });
+  assert.ok(traced && traced.hops.length >= 1);
 });

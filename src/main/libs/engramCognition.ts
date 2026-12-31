@@ -29,6 +29,7 @@ import { extractChainRefs } from './chainEvidence';
 import { stripLoneSurrogates, truncateUtf16Units } from './llmSafeText';
 
 export const ENGRAM_ASSOCIATIONS_MAX_CHARS = 1200;
+const RECENT_SUMMARY_DEDUP_WINDOW_MS = 7 * 86_400_000;
 const MIN_REAL_EPOCH_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
 const CROSS_DAY_MAX_LINKS = 5;
 const CROSS_DAY_MIN_SIMILARITY = 0.2;
@@ -173,6 +174,32 @@ const EDGE_RELATION_LABELS: Record<EngramEdgeKind, { outgoing: string; incoming:
 };
 
 /**
+ * Filter out spreading-activation neighbors that are already verbatim in other
+ * always-on hot prompt blocks (`<metabot_self_identity>` and the 7-day
+ * `<recent_daily_summaries>`), so every token in `<engram_associations>` adds
+ * net-new associative signal.
+ */
+export function filterRedundantEngramNeighbors(
+  neighbors: readonly EngramActivatedNeighbor[],
+  nowMs = Date.now(),
+): EngramActivatedNeighbor[] {
+  return neighbors.filter((item) => {
+    // Current live self_identity row is already rendered verbatim in <metabot_self_identity>.
+    if (item.node.nodeKind === 'self_identity' && item.node.sourceRefType === 'user_memory') {
+      return false;
+    }
+    // Last 7 days of daily dream summaries are already rendered in <recent_daily_summaries>.
+    if (
+      item.node.nodeKind === 'daily_consolidation'
+      && nowMs - item.node.occurredAtMs < RECENT_SUMMARY_DEDUP_WINDOW_MS
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
  * Renders 1-hop spreading-activation neighbors as a compact `<engram_associations>`
  * block under a hard char budget.
  */
@@ -180,14 +207,15 @@ export function buildEngramAssociationBlock(
   neighbors: readonly EngramActivatedNeighbor[],
   options?: { nowMs?: number; maxChars?: number },
 ): string {
-  if (neighbors.length === 0) return '';
   const nowMs = options?.nowMs ?? Date.now();
+  const filtered = filterRedundantEngramNeighbors(neighbors, nowMs);
+  if (filtered.length === 0) return '';
   const maxChars = Math.max(300, options?.maxChars ?? ENGRAM_ASSOCIATIONS_MAX_CHARS);
 
   const lines: string[] = [];
   let used = 0;
 
-  for (const item of neighbors) {
+  for (const item of filtered) {
     const relLabel = EDGE_RELATION_LABELS[item.edgeKind]?.[item.direction] ?? item.edgeKind;
     const timeTag = formatMemoryTemporalTag(item.node.occurredAtMs, nowMs);
     const pinSuffix = item.node.pinId ? ` [pin://${item.node.pinId}]` : '';

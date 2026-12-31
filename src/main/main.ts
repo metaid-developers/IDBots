@@ -677,6 +677,7 @@ import { setChainContentHistoryStore } from './chainContentHistoryRuntime';
 import { EngramStore } from './engramStore';
 import { setEngramPublisher, setEngramStore } from './engramRuntime';
 import { EngramPinPublisher } from './services/engramPinPublisher';
+import { backfillAllMetabotEngrams } from './libs/engramBackfill';
 import { SleepGuard, evaluateSleepGuardWork, resolvePreventDeviceSleepEnabled, PREVENT_DEVICE_SLEEP_SETTING_KEY, type SleepGuardSource, type SleepGuardState } from './sleepGuard';
 import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
@@ -15411,6 +15412,14 @@ const ensureEngramRuntime = (): { store: EngramStore; publisher: EngramPinPublis
       sqliteStore.getSaveFunction(),
     );
     setEngramStore(engramStore);
+    try {
+      const backfilled = backfillAllMetabotEngrams(sqliteStore.getDatabase(), engramStore);
+      if (backfilled.length > 0) {
+        console.log('[Engram] Backfilled existing MetaBot history into Engram graph:', backfilled);
+      }
+    } catch (error) {
+      console.warn('[Engram] Initial Engram backfill failed (non-fatal):', error);
+    }
   }
   if (!engramPublisher) {
     engramPublisher = new EngramPinPublisher({

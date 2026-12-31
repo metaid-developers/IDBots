@@ -6338,6 +6338,29 @@ export class CoworkRunner extends EventEmitter {
           isError: true,
         };
       }
+      if (resolvedScopes.writeScope.kind === 'owner' && updated.status !== 'deleted') {
+        try {
+          const engramStore = getEngramStore();
+          if (engramStore) {
+            const node = engramStore.upsertNode({
+              metabotId,
+              nodeKind: 'long_term_memory',
+              memoryLayer: 'long_term',
+              sourceRefType: 'user_memory',
+              sourceRefId: updated.id,
+              title: updated.text.slice(0, 80),
+              contentSummary: updated.text,
+              occurredAtMs: updated.updatedAt ?? Date.now(),
+            });
+            const publisher = getEngramPublisher();
+            if (publisher) {
+              void publisher.publishNode(metabotId, node.id).catch(() => {});
+            }
+          }
+        } catch {
+          // best-effort Engram update mirror
+        }
+      }
       return {
         text: this.formatMemoryUserEditsResult({
           action: 'update',
