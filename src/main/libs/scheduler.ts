@@ -443,7 +443,9 @@ export class Scheduler {
   // --- Core Scheduling ---
 
   private scheduleNext(): void {
-    if (!this.running) return;
+    // A completed fire can already have armed a timer via reschedule().
+    // Never orphan that timer by assigning another at the end of the tick.
+    if (!this.running || this.timer) return;
 
     let nextDueMs: number | null;
     try {
@@ -646,6 +648,8 @@ export class Scheduler {
     }
 
     const startTime = Date.now();
+    const earlyManual = trigger === 'manual' && task.schedule.type === 'at'
+      && task.enabled && (task.state?.nextRunAtMs ?? 0) > startTime;
 
     // Claim the task in the store. The activeTasks check above only proves that
     // THIS process is not already running it; the store predicate is what
@@ -759,20 +763,21 @@ export class Scheduler {
             success,
             durationMs,
             error,
-            task.schedule
+            task.schedule,
+            earlyManual
           );
 
           // Auto-disable on too many consecutive errors
           const updatedTask = this.store.getTask(task.id);
-          if (updatedTask && updatedTask.state.consecutiveErrors >= Scheduler.MAX_CONSECUTIVE_ERRORS) {
+          if (!earlyManual && updatedTask && updatedTask.state.consecutiveErrors >= Scheduler.MAX_CONSECUTIVE_ERRORS) {
             this.store.toggleTask(task.id, false);
             console.warn(
               `[Scheduler] Task ${task.id} auto-disabled after ${Scheduler.MAX_CONSECUTIVE_ERRORS} consecutive errors`
             );
           }
 
-          // Disable one-shot 'at' tasks after execution
-          if (task.schedule.type === 'at') {
+          // The scheduled fire remains due after an early manual run.
+          if (task.schedule.type === 'at' && !earlyManual) {
             this.store.toggleTask(task.id, false);
           }
 
@@ -789,7 +794,9 @@ export class Scheduler {
           // ever printed into prompt text), so delegated work died silently
           // in the [定时] fold. Best-effort — never fail the run bookkeeping.
           try {
-            this.reportRunToOriginSession(task, run.id, sessionId, success, error, durationMs);
+            if (!earlyManual) {
+              this.reportRunToOriginSession(task, run.id, sessionId, success, error, durationMs);
+            }
           } catch (reportError) {
             console.warn('[Scheduler] Origin-session run report failed:', reportError);
           }
@@ -1492,6 +1499,8 @@ export class Scheduler {
     broadcastToRenderers('scheduledTask:statusUpdate', {
       taskId: task.id,
       state: task.state,
+      enabled: task.enabled,
+      fireCount: task.fireCount,
     });
   }
 

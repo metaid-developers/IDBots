@@ -8,7 +8,7 @@ import type { ScheduledTask, Schedule, ScheduledTaskRun } from '../../types/sche
 import type { Metabot } from '../../types/metabot';
 import TaskRunHistory from './TaskRunHistory';
 import { PencilIcon, PlayIcon, TrashIcon } from '@heroicons/react/24/outline';
-import { parseScheduleToFormState } from './taskFormSchedule';
+import { manualRunHint, parseScheduleToFormState } from './taskFormSchedule';
 
 const EMPTY_RUNS: ScheduledTaskRun[] = [];
 
@@ -150,7 +150,8 @@ const TaskDetail: React.FC<TaskDetailProps> = ({ task, onRequestDelete }) => {
             onClick={handleRunNow}
             disabled={!!task.state.runningAtMs}
             className="p-2 rounded-[8px] dark:text-claude-darkTextSecondary text-claude-textSecondary hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover transition-colors disabled:opacity-50"
-            title={i18nService.t('scheduledTasksRun')}
+            aria-label={i18nService.t('scheduledTasksRun')}
+            title={i18nService.t(manualRunHint(task))}
           >
             <PlayIcon className="w-4 h-4" />
           </button>
