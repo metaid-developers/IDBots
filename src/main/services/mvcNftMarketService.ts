@@ -13,6 +13,7 @@
  * signs the payment: the market delivers the NFTs once it is on chain.
  */
 
+import { mvc } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
 import { signMetabotMvcInputs, type SignMvcInputsResult } from './mvcInputSigner';
 import { createLockedNftLocator, createMarketV2ChainReader } from '../libs/mvcNftMarketV2Resolver';
@@ -30,6 +31,7 @@ import {
   type BlindboxDrawAuditExpectation,
   type BlindboxDrawAuditReport,
   type NftDraftAuditExpectation,
+  type NftMarketDraftPhase,
 } from './mvcNftMarketDraftAudit';
 import {
   calcNftMarketBuyerFee,
@@ -59,6 +61,41 @@ import {
 } from './mvcNftMarketClient';
 
 const MAX_SIGNING_ROUNDS = 8;
+
+/**
+ * Compute the signed MVC txid of an all-P2PKH prep transaction once the local
+ * signer produces real DER signatures. Returns null when called with synthetic
+ * stub signatures in unit tests so offline fixtures keep matching unsigned ids.
+ */
+function computeSignedP2pkhTxid(
+  unsignedTxHex: string,
+  signatures: Array<{ txIndex?: number; inputIndex: number; sig: string; publicKey: string }>,
+): string | null {
+  try {
+    const tx = new mvc.Transaction(unsignedTxHex);
+    if (tx.inputs.length === 0) return null;
+    const byInput = new Map<number, { sig: string; publicKey: string }>();
+    for (const entry of signatures) {
+      if (Number(entry.txIndex ?? 0) !== 0) continue;
+      byInput.set(Number(entry.inputIndex), { sig: String(entry.sig || ''), publicKey: String(entry.publicKey || '') });
+    }
+    if (byInput.size !== tx.inputs.length) return null;
+    for (let i = 0; i < tx.inputs.length; i += 1) {
+      const entry = byInput.get(i);
+      if (!entry || !/^[0-9a-fA-F]+$/.test(entry.sig) || !/^[0-9a-fA-F]+$/.test(entry.publicKey)) return null;
+      if (entry.sig.length % 2 !== 0 || entry.publicKey.length % 2 !== 0) return null;
+      const sigBuf = Buffer.from(entry.sig, 'hex');
+      const pubBuf = Buffer.from(entry.publicKey, 'hex');
+      if (sigBuf.length < 64 || sigBuf[0] !== 0x30 || (pubBuf.length !== 33 && pubBuf.length !== 65)) {
+        return null;
+      }
+      tx.inputs[i].setScript(new mvc.Script().add(sigBuf).add(pubBuf));
+    }
+    return String(tx.id).toLowerCase();
+  } catch {
+    return null;
+  }
+}
 /** Item pages decorated concurrently per wallet read; raw rows beyond this stay untruncated. */
 const MAX_WALLET_DECORATE_ROWS = 40;
 const ITEM_LOOKUPS_AT_ONCE = 6;
@@ -351,7 +388,6 @@ const SPACE_CURRENCY: NftMarketCurrency = {
 
 /** Draw sizes the market sells. */
 export const BLINDBOX_DRAW_COUNTS = [1, 5, 10] as const;
-const MAX_BLINDBOX_SIGNING_ROUNDS = 4;
 
 /** Only http(s) URLs ever leave the service for a card to render. */
 function safeNftMarketUrl(value: unknown): string | undefined {
@@ -1030,6 +1066,7 @@ export class MvcNftMarketService {
     const outcome = await this.runDraft({
       mvcAddress,
       metabotId: input.metabotId,
+      maxRounds: 2,
       prepare: () => this.client.prepareList({
         kind,
         sellerAddress: mvcAddress,
@@ -1052,6 +1089,10 @@ export class MvcNftMarketService {
           currency: kind === 'ft' ? { codeHash: String(currency.codeHash || ''), tokenId: String(currency.tokenId || '') } : null,
         },
         ...(carried.listingContractHash ? { knownListingContractHash: carried.listingContractHash } : {}),
+        ...(carried.listingNftID ? { knownListingNftID: carried.listingNftID } : {}),
+        ...(carried.listingNftGenesis ? { knownListingNftGenesis: carried.listingNftGenesis } : {}),
+        seenPhases: carried.seenPhases,
+        priorMinerFeeSats: carried.cumulativeMinerFeeSats,
       }),
     });
 
@@ -1090,6 +1131,10 @@ export class MvcNftMarketService {
     tokenIndex: number | string;
     /** Optional ceiling (human units of the listing currency) the owner approved for ask + fee. */
     maxTotal?: string;
+    /** Optional approval-time pins to defeat relist / currency-swap TOCTOU races. */
+    expectedOutpoint?: string;
+    expectedCurrencyKey?: string;
+    expectedKind?: NftMarketListingKind;
   }): Promise<MvcNftMarketTradeReceipt> {
     const { mvcAddress, botName } = this.resolveBotIdentity(input.metabotId);
     const tokenIndex = Number(input.tokenIndex);
@@ -1101,6 +1146,25 @@ export class MvcNftMarketService {
       throw new Error(`#${tokenIndex} of ${collection.name} has no live listing on the metaid.market NFT market.`);
     }
     const listing = await this.loadOnChainListing(collection, apiListing);
+    const actualOutpoint = `${listing.txId.toLowerCase()}:${listing.outputIndex}`;
+    const actualCurrencyKey = listing.kind === 'space'
+      ? 'SPACE'
+      : `${hexOf(listing.tokenCodeHash!)}:${hexOf(listing.tokenID!)}`;
+    if (input.expectedOutpoint && actualOutpoint !== input.expectedOutpoint.trim().toLowerCase()) {
+      throw new Error(
+        `The listing changed since approval (expected outpoint ${input.expectedOutpoint}, found ${actualOutpoint}); refusing to buy.`,
+      );
+    }
+    if (input.expectedKind && listing.kind !== input.expectedKind) {
+      throw new Error(
+        `The listing currency kind changed since approval (expected ${input.expectedKind}, found ${listing.kind}); refusing to buy.`,
+      );
+    }
+    if (input.expectedCurrencyKey && actualCurrencyKey.toLowerCase() !== input.expectedCurrencyKey.trim().toLowerCase()) {
+      throw new Error(
+        `The listing currency changed since approval (expected ${input.expectedCurrencyKey}, found ${actualCurrencyKey}); refusing to buy.`,
+      );
+    }
     const currency = apiListing.currency;
     const decimals = Number.isFinite(currency?.decimals) ? currency.decimals : 8;
     const price = listing.kind === 'space' ? (listing.priceSats ?? 0n) : (listing.tokenAmount ?? 0n);
@@ -1117,6 +1181,7 @@ export class MvcNftMarketService {
     const outcome = await this.runDraft({
       mvcAddress,
       metabotId: input.metabotId,
+      maxRounds: listing.kind === 'ft' ? 3 : 2,
       prepare: () => this.client.prepareBuy({
         buyerAddress: mvcAddress,
         listing: { txid: listing.txId, vout: listing.outputIndex, genesis: collection.genesis },
@@ -1129,6 +1194,8 @@ export class MvcNftMarketService {
         listing,
         listingOutpoint: { txid: listing.txId, vout: listing.outputIndex },
         ...(carried.escrowHash ? { knownEscrowHash: carried.escrowHash } : {}),
+        seenPhases: carried.seenPhases,
+        priorMinerFeeSats: carried.cumulativeMinerFeeSats,
       }),
     });
 
@@ -1171,13 +1238,16 @@ export class MvcNftMarketService {
     const outcome = await this.runDraft({
       mvcAddress,
       metabotId: input.metabotId,
+      maxRounds: 2,
       prepare: () => this.client.prepareCancel({ sellerAddress: mvcAddress, listing: { txid: outpoint.txid, vout: outpoint.vout } }),
-      expectation: () => ({
+      expectation: (carried) => ({
         action: 'cancel',
         walletAddress: mvcAddress,
         maxMinerFeeSats: this.maxMinerFeeSats,
         listing,
         listingOutpoint: { txid: outpoint.txid, vout: outpoint.vout },
+        seenPhases: carried.seenPhases,
+        priorMinerFeeSats: carried.cumulativeMinerFeeSats,
       }),
     });
 
@@ -1275,15 +1345,18 @@ export class MvcNftMarketService {
     const outcome = await this.runDraft({
       mvcAddress,
       metabotId: input.metabotId,
+      maxRounds: 2,
       prepare: () => this.client.prepareRefund({
         buyerAddress: mvcAddress,
         deposit: { contractTxid, contractVout, tokenTxid, tokenVout },
       }),
-      expectation: () => ({
+      expectation: (carried) => ({
         action: 'refund',
         walletAddress: mvcAddress,
         maxMinerFeeSats: this.maxMinerFeeSats,
         deposit: { contractTxid, contractVout, tokenTxid, tokenVout, currency: { codeHash, tokenId }, amount },
+        seenPhases: carried.seenPhases,
+        priorMinerFeeSats: carried.cumulativeMinerFeeSats,
       }),
     });
 
@@ -1352,6 +1425,10 @@ export class MvcNftMarketService {
     drawCount: number;
     /** Optional ceiling (human units of the box currency) the owner approved. */
     maxTotal?: string;
+    /** Optional approval-time pins to defeat currency / payout / fee-rate TOCTOU swaps. */
+    expectedCurrencyKey?: string;
+    expectedPayoutAddress?: string;
+    expectedSaleFeeBps?: number;
   }): Promise<MvcBlindboxDrawReceipt> {
     const { mvcAddress, botName } = this.resolveBotIdentity(input.metabotId);
     const drawCount = Number(input.drawCount);
@@ -1361,6 +1438,18 @@ export class MvcNftMarketService {
     const [raw, config] = await Promise.all([this.client.getBlindboxDetail(input.boxId), this.client.getBlindboxConfig()]);
     const box = toBlindboxView(raw);
     const { currency } = box;
+    const payoutAddress = String(raw.payoutAddress || '').trim();
+    if (input.expectedCurrencyKey && currency.key.toLowerCase() !== input.expectedCurrencyKey.trim().toLowerCase()) {
+      throw new Error(
+        `The blind box currency changed since approval (expected ${input.expectedCurrencyKey}, found ${currency.key}); refusing to draw.`,
+      );
+    }
+    if (input.expectedPayoutAddress && payoutAddress !== input.expectedPayoutAddress.trim()) {
+      throw new Error('The blind box payout address changed since approval; refusing to draw.');
+    }
+    if (input.expectedSaleFeeBps !== undefined && box.saleFeeBps !== input.expectedSaleFeeBps) {
+      throw new Error('The blind box platform fee rate changed since approval; refusing to draw.');
+    }
     if (!box.open) {
       throw new Error(
         `"${box.title}" is not open for draws right now (${box.availableCount > 0 ? box.salePhase || 'closed' : 'sold out'}).`,
@@ -1393,14 +1482,14 @@ export class MvcNftMarketService {
     const release = (): void => {
       void this.client.cancelBlindboxDraw({ orderId, buyerAddress: mvcAddress }).catch(() => undefined);
     };
+    const totalAmount = /^\d+$/.test(String(step.totalAmount || '')) ? BigInt(step.totalAmount) : -1n;
     const feeAmount = /^\d+$/.test(String(step.feeAmount || '')) ? BigInt(step.feeAmount) : -1n;
     const creatorAmount = /^\d+$/.test(String(step.creatorAmount || '')) ? BigInt(step.creatorAmount) : -1n;
-    const payoutAddress = String(raw.payoutAddress || '').trim();
     // The draft must ask for exactly what the box page advertises: price,
     // the box's own fee rate, and a payment that goes to the box's payout address.
     const expectedFee = (BigInt(price.totalRaw) * BigInt(box.saleFeeBps)) / 10_000n;
     const inconsistent = Number(step.drawCount) !== drawCount
-      || BigInt(step.totalAmount) !== BigInt(price.totalRaw)
+      || totalAmount !== BigInt(price.totalRaw)
       || feeAmount !== expectedFee
       || creatorAmount + feeAmount !== BigInt(price.totalRaw)
       || (feeAmount > 0n && !config.platformFeeAddress)
@@ -1408,7 +1497,7 @@ export class MvcNftMarketService {
     if (inconsistent) {
       release();
       throw new Error(
-        `The market asked for a payment that does not match the "${box.title}" page (${formatNftMarketAmount(step.totalAmount, currency.decimals)} ${currency.symbol}); nothing was signed.`,
+        `The market asked for a payment that does not match the "${box.title}" page (${totalAmount >= 0n ? formatNftMarketAmount(totalAmount, currency.decimals) : String(step.totalAmount || '?')} ${currency.symbol}); nothing was signed.`,
       );
     }
     const expectation: BlindboxDrawAuditExpectation = {
@@ -1421,28 +1510,42 @@ export class MvcNftMarketService {
       feeAddress: feeAmount > 0n ? String(config.platformFeeAddress) : null,
       feeAmount,
     };
+    const maxRounds = currency.kind === 'space' ? 1 : 2;
     let carried: { knownCheckOutpoint?: { txid: string; vout: number } } = {};
     let signedAny = false;
     let result: NftBlindboxDrawResult | null = null;
-    for (let round = 0; round < MAX_BLINDBOX_SIGNING_ROUNDS; round += 1) {
+    for (let round = 0; round < maxRounds; round += 1) {
       if (round > 0 && result?.status !== 'awaiting_signature') break;
       const signRequests = (result ?? step).signRequests;
       if (!signRequests?.length) break;
+      const expectedPhase: 'pay' | 'prep' | 'transfer' = currency.kind === 'space'
+        ? 'pay'
+        : (round === 0 ? 'prep' : 'transfer');
       let report: BlindboxDrawAuditReport;
       try {
-        report = auditBlindboxDrawSignRequests(signRequests, { ...expectation, ...carried });
+        report = auditBlindboxDrawSignRequests(signRequests, { ...expectation, ...carried, expectedPhase });
       } catch (err) {
         // Nothing has been signed: give the reserved draws back.
         if (!signedAny) release();
         throw err;
       }
-      if (report.checkOutpoint) carried = { knownCheckOutpoint: report.checkOutpoint };
       const signed = await this.signInputs(this.store, {
         metabotId: input.metabotId,
         signRequests: signRequests.map(toSignerRequest),
         address: mvcAddress,
       });
       signedAny = true;
+      if (report.checkOutpoint) {
+        // MVC txids commit to scriptSigs, so derive the real signed prep txid
+        // after signing when real DER signatures were produced.
+        const signedPrepTxid = computeSignedP2pkhTxid(signRequests[0].txHex, signed.signatures);
+        carried = {
+          knownCheckOutpoint: {
+            txid: signedPrepTxid ?? report.checkOutpoint.txid,
+            vout: report.checkOutpoint.vout,
+          },
+        };
+      }
       try {
         result = await this.client.finalizeBlindboxDraw({
           orderId,
@@ -1475,7 +1578,7 @@ export class MvcNftMarketService {
     const deliveryTxid = String(result.deliveryTxid || '');
     if (result.status === 'awaiting_signature') {
       throw new MvcNftMarketTradeFailure(
-        `The blind box draw needed more than ${MAX_BLINDBOX_SIGNING_ROUNDS} signing rounds (draw order ${orderId}${payTxid ? `, payment ${payTxid} is on chain` : ''}).`,
+        `The blind box draw needed more than ${maxRounds} signing round${maxRounds === 1 ? '' : 's'} (draw order ${orderId}${payTxid ? `, payment ${payTxid} is on chain` : ''}).`,
         { orderId, boxId: box.id, payTxid },
         payTxid ? [payTxid] : [],
       );
@@ -1549,7 +1652,12 @@ export class MvcNftMarketService {
     if (!apiOutpoint) throw new Error('The market returned a listing without a valid outpoint.');
     const listing = await this.readChainListing({ txId: apiOutpoint.txid, outputIndex: apiOutpoint.vout });
     const chainPrice = listing.kind === 'space' ? (listing.priceSats ?? -1n) : (listing.tokenAmount ?? -1n);
+    const chainCurrencyKey = listing.kind === 'space'
+      ? 'SPACE'
+      : `${hexOf(listing.tokenCodeHash!)}:${hexOf(listing.tokenID!)}`;
+    const apiCurrencyKey = String(apiListing.currency?.key || (apiListing.kind === 'space' ? 'SPACE' : '')).trim();
     if (listing.kind !== apiListing.kind
+      || (apiCurrencyKey && chainCurrencyKey.toLowerCase() !== apiCurrencyKey.toLowerCase())
       || Number(listing.tokenIndex) !== Number(apiListing.tokenIndex)
       || hexOf(listing.nftCodeHash) !== String(apiListing.codeHash || '').toLowerCase()
       || addressFromHash160(listing.sellerAddr) !== apiListing.seller
@@ -1606,8 +1714,16 @@ export class MvcNftMarketService {
   private async runDraft(params: {
     mvcAddress: string;
     metabotId: number;
+    maxRounds?: number;
     prepare: () => Promise<NftMarketDraftResult>;
-    expectation: (carried: { listingContractHash?: string; escrowHash?: string }) => NftDraftAuditExpectation;
+    expectation: (carried: {
+      listingContractHash?: string;
+      listingNftID?: string;
+      listingNftGenesis?: string;
+      escrowHash?: string;
+      seenPhases: ReadonlySet<NftMarketDraftPhase>;
+      cumulativeMinerFeeSats: bigint;
+    }) => NftDraftAuditExpectation;
   }): Promise<DraftOutcome> {
     let draft: NftMarketDraftResult;
     try {
@@ -1615,8 +1731,19 @@ export class MvcNftMarketService {
     } catch (err) {
       throw new Error(formatNftMarketError(err));
     }
-    const carried: { listingContractHash?: string; escrowHash?: string } = {};
-    for (let round = 0; round < MAX_SIGNING_ROUNDS; round += 1) {
+    const maxRounds = params.maxRounds ?? MAX_SIGNING_ROUNDS;
+    const carried: {
+      listingContractHash?: string;
+      listingNftID?: string;
+      listingNftGenesis?: string;
+      escrowHash?: string;
+      seenPhases: Set<NftMarketDraftPhase>;
+      cumulativeMinerFeeSats: bigint;
+    } = {
+      seenPhases: new Set(),
+      cumulativeMinerFeeSats: 0n,
+    };
+    for (let round = 0; round <= maxRounds; round += 1) {
       if (draft.status === 'completed') return complete(draft);
       if (draft.status === 'failed') {
         throw new MvcNftMarketTradeFailure(
@@ -1625,15 +1752,25 @@ export class MvcNftMarketService {
           draft.txids ?? [],
         );
       }
+      if (round === maxRounds) {
+        throw new Error(`The NFT market trade exceeded ${maxRounds} signing rounds.`);
+      }
       const signRequests = Array.isArray(draft.signRequests) ? draft.signRequests : [];
       if (!draft.draftId || signRequests.length === 0) {
         throw new Error(`The NFT market returned a ${draft.status} draft with nothing to sign.`);
       }
       // The audit runs BEFORE any input is signed: a rejected draft never
       // produces a signature.
-      const report = auditNftMarketSignRequests(signRequests, params.expectation({ ...carried }));
+      const report = auditNftMarketSignRequests(signRequests, params.expectation({
+        ...carried,
+        seenPhases: new Set(carried.seenPhases),
+      }));
       if (report.listingContractHash) carried.listingContractHash = report.listingContractHash;
+      if (report.listingNftID) carried.listingNftID = report.listingNftID;
+      if (report.listingNftGenesis) carried.listingNftGenesis = report.listingNftGenesis;
       if (report.escrowHash) carried.escrowHash = report.escrowHash;
+      for (const phase of report.phases) carried.seenPhases.add(phase);
+      carried.cumulativeMinerFeeSats += report.minerFeeSats;
 
       const signed = await this.signInputs(this.store, {
         metabotId: params.metabotId,
@@ -1646,6 +1783,6 @@ export class MvcNftMarketService {
         throw new Error(formatNftMarketError(err));
       }
     }
-    throw new Error(`The NFT market trade exceeded ${MAX_SIGNING_ROUNDS} signing rounds.`);
+    throw new Error(`The NFT market trade exceeded ${maxRounds} signing rounds.`);
   }
 }

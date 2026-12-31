@@ -379,8 +379,16 @@ test('nft_market_buy refuses a cost above max_total before asking, then buys at 
   assert.equal('note' in withinCap.confirmations[0].details, false, 'a SPACE purchase has no FT-deposit note');
 
   const bought = await tools.get('nft_market_buy')!.handler({ collection: 'MetaBot Avatar', token_index: 4697 });
-  // The total the owner saw is the ceiling handed to the service.
-  assert.deepEqual(lastArgs.buyNft, { metabotId: BOT_ID, collection: GENESIS, tokenIndex: 4697, maxTotal: '1.025' });
+  // The listing outpoint, currency, kind and total the owner saw are pinned into buyNft.
+  assert.deepEqual(lastArgs.buyNft, {
+    metabotId: BOT_ID,
+    collection: GENESIS,
+    tokenIndex: 4697,
+    maxTotal: '1.025',
+    expectedOutpoint: LISTING_OUTPOINT,
+    expectedCurrencyKey: 'SPACE',
+    expectedKind: 'space',
+  });
   assert.deepEqual(confirmations[0].details, {
     market: 'metaid.market/nft',
     collection: 'MetaBot Avatar',
@@ -636,8 +644,15 @@ test('blind box tools: list and detail carry cards, orders stay text, a draw con
   assert.match(declined.confirmations[0].summaryZh, /确认在 metaid\.market NFT 市场抽取盲盒「ShaBI UFO」5 抽：每抽 1 SPACE，合计 5 SPACE（已含 5% 平台费，矿工费另计）/);
 
   const drawn = await tools.get('nft_blindbox_draw')!.handler({ box_id: 8, draw_count: 5, max_total: '5' });
-  // The total the owner saw is the ceiling handed to the service.
-  assert.deepEqual(lastArgs.drawBlindbox, { metabotId: BOT_ID, boxId: 8, drawCount: 5, maxTotal: '5' });
+  // The currency, fee rate and total the owner saw are pinned into drawBlindbox.
+  assert.deepEqual(lastArgs.drawBlindbox, {
+    metabotId: BOT_ID,
+    boxId: 8,
+    drawCount: 5,
+    maxTotal: '5',
+    expectedCurrencyKey: 'SPACE',
+    expectedSaleFeeBps: 500,
+  });
   const receipt = extractEmittedNftCardFences('nft_blindbox_draw', fenceOf(drawn));
   assert.equal(receipt.length, 1);
   assert.equal(receipt[0].tag, 'nft-market-receipt-card');

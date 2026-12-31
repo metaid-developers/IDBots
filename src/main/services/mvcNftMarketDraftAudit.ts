@@ -19,7 +19,7 @@
  * the first violation. Nothing here touches the network.
  */
 
-import { NftMarketV2Sdk, TokenBuyNftV2Proto, mvc } from 'meta-contract';
+import { FROZEN_FT_V3_CODEHASHES, FROZEN_NFT_V3_CODEHASHES, NftMarketV2Sdk, TokenBuyNftV2Proto, mvc } from 'meta-contract';
 import {
   getNftID,
   getNftQueryGenesis,
@@ -45,6 +45,24 @@ const ftProto = require('meta-contract/dist/mcp02/contract-proto/token.proto.js'
 const SIG_HASH_ALL_FORKID = 0x41;
 const DUST = 546n;
 const TOKEN_BUY_CODE_HASH = String(NftMarketV2Sdk.TOKEN_BUY_NFT_V2_CODE_HASH).toLowerCase();
+const FT_V3_TRANSFER_CHECK_CODE_HASHES = new Set(
+  (FROZEN_FT_V3_CODEHASHES.transferCheckCodeHashArray || []).map((hash) => String(hash).toLowerCase()),
+);
+const KNOWN_HELPER_CONTRACT_CODE_HASHES = new Set<string>([
+  ...(FROZEN_NFT_V3_CODEHASHES.unlockContractCodeHashArray || []).map((hash) => String(hash).toLowerCase()),
+  ...FT_V3_TRANSFER_CHECK_CODE_HASHES,
+  ...(FROZEN_FT_V3_CODEHASHES.unlockContractCodeHashArray || []).map((hash) => String(hash).toLowerCase()),
+]);
+
+export type NftMarketDraftPhase =
+  | 'list_fund'
+  | 'list_transfer'
+  | 'prep'
+  | 'space_buy'
+  | 'ft_deposit'
+  | 'ft_settle'
+  | 'cancel'
+  | 'refund';
 /**
  * Upper bound for the fixed 546-sat contract inputs an unsigned tx spends on
  * top of what the wallet signs (listing, checks, escrow, NFT top-up).
@@ -86,8 +104,15 @@ export interface NftDraftAuditExpectation {
   };
   /** list, second signing round: hash160 of the listing script the first round created. */
   knownListingContractHash?: string;
+  /** list, second signing round: NFT identity baked into the listing script the first round created. */
+  knownListingNftID?: string;
+  knownListingNftGenesis?: string;
   /** buy, second signing round of an FT purchase: hash160 of the escrow the prep tx created. */
   knownEscrowHash?: string;
+  /** Phases already audited in earlier rounds of this draft (prevents replay / out-of-order loops). */
+  seenPhases?: ReadonlySet<NftMarketDraftPhase>;
+  /** Cumulative miner fee already bounded in earlier rounds of this draft. */
+  priorMinerFeeSats?: bigint;
   /** buy / cancel: the on-chain listing, read by the host itself. */
   listing?: MarketV2Listing;
   listingOutpoint?: { txid: string; vout: number };
@@ -105,8 +130,15 @@ export interface NftDraftAuditExpectation {
 export interface NftDraftAuditReport {
   transactions: number;
   signedInputs: number;
+  /** Phases audited in this round, in order. */
+  phases: NftMarketDraftPhase[];
+  /** Sum of bounded per-tx miner fees audited in this round. */
+  minerFeeSats: bigint;
   /** list: hash160 of the listing script this round created (for the next round). */
   listingContractHash?: string;
+  /** list: NFT identity baked into the listing script this round created (for the transfer round). */
+  listingNftID?: string;
+  listingNftGenesis?: string;
   /** FT buy: hash160 of the escrow contract this round created (for the deposit round). */
   escrowHash?: string;
 }
@@ -126,7 +158,8 @@ type ScriptClass =
   | { kind: 'listing'; parsed: Omit<MarketV2Listing, 'txId' | 'outputIndex' | 'satoshis'> }
   | { kind: 'token'; codeHash: string; tokenId: string; owner: Buffer; amount: bigint }
   | { kind: 'escrow'; contractHash: string; data: ReturnType<typeof TokenBuyNftV2Proto.parseTokenBuyNftV2Script> }
-  | { kind: 'contract' };
+  | { kind: 'contract' }
+  | { kind: 'unknown' };
 
 interface ClassifiedOutput {
   index: number;
@@ -153,6 +186,9 @@ interface AuditedTx {
 interface AuditContext {
   walletHash160: Buffer;
   listingContractHash: string | null;
+  listingNftID: string | null;
+  listingNftGenesis: string | null;
+  seenPhases: Set<NftMarketDraftPhase>;
 }
 
 const hex = (buf: Buffer | Uint8Array): string => Buffer.from(buf).toString('hex');
@@ -162,6 +198,59 @@ const addressOrNone = (buf: Buffer): string => (isNullHash(buf) ? 'none' : hex(b
 
 function fail(message: string): never {
   throw new Error(`NFT market draft audit refused to sign: ${message}`);
+}
+
+/**
+ * Extract the sCrypt code part (up to and including the final OP_RETURN) from
+ * a stateful helper contract script whose data part is a single pushdata chunk
+ * trailing that OP_RETURN. Returns null for arbitrary or malformed scripts.
+ */
+function extractScryptCodePart(script: Buffer): Buffer | null {
+  let offset = 0;
+  let lastOpReturnEnd = -1;
+  let opReturnChunkIndex = -1;
+  let chunkCount = 0;
+  let lastChunkWasDataPush = false;
+  while (offset < script.length) {
+    const op = script[offset];
+    let next: number;
+    let isDataPush = false;
+    if (op === 0x6a) {
+      next = offset + 1;
+      lastOpReturnEnd = next;
+      opReturnChunkIndex = chunkCount;
+    } else if (op >= 0x01 && op <= 0x4b) {
+      next = offset + 1 + op;
+      isDataPush = true;
+    } else if (op === 0x4c) {
+      if (offset + 2 > script.length) return null;
+      next = offset + 2 + script[offset + 1];
+      isDataPush = true;
+    } else if (op === 0x4d) {
+      if (offset + 3 > script.length) return null;
+      next = offset + 3 + script.readUInt16LE(offset + 1);
+      isDataPush = true;
+    } else if (op === 0x4e) {
+      if (offset + 5 > script.length) return null;
+      next = offset + 5 + script.readUInt32LE(offset + 1);
+      isDataPush = true;
+    } else {
+      next = offset + 1;
+    }
+    if (next > script.length) return null;
+    offset = next;
+    chunkCount += 1;
+    lastChunkWasDataPush = isDataPush;
+  }
+  if (lastOpReturnEnd <= 1 || !lastChunkWasDataPush || chunkCount - 1 - opReturnChunkIndex !== 1) {
+    return null;
+  }
+  return script.subarray(0, lastOpReturnEnd);
+}
+
+function helperContractCodeHash(script: Buffer): string | null {
+  const codePart = extractScryptCodePart(script);
+  return codePart ? hex(sha256ripemd160(codePart)) : null;
 }
 
 function classifyScript(script: Buffer): ScriptClass {
@@ -207,7 +296,11 @@ function classifyScript(script: Buffer): ScriptClass {
   } catch {
     // not a token script
   }
-  return { kind: 'contract' };
+  const helperCodeHash = helperContractCodeHash(script);
+  if (helperCodeHash && KNOWN_HELPER_CONTRACT_CODE_HASHES.has(helperCodeHash)) {
+    return { kind: 'contract' };
+  }
+  return { kind: 'unknown' };
 }
 
 function classifyOutputs(tx: mvc.Transaction): ClassifiedOutput[] {
@@ -332,11 +425,35 @@ function auditSignedInputs(item: AuditedTx, ctx: AuditContext, exp: NftDraftAudi
 }
 
 /** Miner fee bound: what the wallet signs in, minus what comes back to it. */
-function assertMinerFee(label: string, signed: bigint, keptByWallet: bigint, exp: NftDraftAuditExpectation, allowance: bigint): void {
+function assertMinerFee(label: string, signed: bigint, keptByWallet: bigint, exp: NftDraftAuditExpectation, allowance: bigint): bigint {
   const feeLike = signed - keptByWallet + allowance;
   if (feeLike > exp.maxMinerFeeSats) {
     fail(`${label} burns up to ${feeLike} sats as miner fee, above the ${exp.maxMinerFeeSats} ceiling`);
   }
+  return feeLike > 0n ? feeLike : 0n;
+}
+
+function recordPhase(
+  ctx: AuditContext,
+  report: NftDraftAuditReport,
+  phase: NftMarketDraftPhase,
+  exp: NftDraftAuditExpectation,
+): void {
+  if (ctx.seenPhases.has(phase)) {
+    fail(`${exp.action} draft repeats phase "${phase}"`);
+  }
+  if (phase === 'prep') {
+    if (ctx.seenPhases.has('space_buy') || ctx.seenPhases.has('ft_deposit') || ctx.seenPhases.has('ft_settle')
+      || ctx.seenPhases.has('cancel') || ctx.seenPhases.has('refund')) {
+      fail(`${exp.action} draft returned an out-of-order prep phase after execution`);
+    }
+  } else if (phase === 'ft_deposit') {
+    if (ctx.seenPhases.has('ft_settle')) {
+      fail('buy draft returned an FT deposit tx after settlement');
+    }
+  }
+  ctx.seenPhases.add(phase);
+  report.phases.push(phase);
 }
 
 function sumOwnChange(outputs: ClassifiedOutput[], ctx: AuditContext, label: string, skip: (o: ClassifiedOutput) => boolean): bigint {
@@ -353,13 +470,14 @@ function sumOwnChange(outputs: ClassifiedOutput[], ctx: AuditContext, label: str
   return change;
 }
 
-function auditListTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): void {
+function auditListTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
   if (!exp.nft || !exp.newListing) fail('list expectations are missing');
   const { signed } = auditSignedInputs(item, ctx, exp);
   const outputs = classifyOutputs(item.tx);
   const listingOutputs = allOf(outputs, 'listing');
 
   if (listingOutputs.length > 0) {
+    recordPhase(ctx, report, 'list_fund', exp);
     // fund tx: the listing itself, plus change
     if (listingOutputs.length !== 1 || listingOutputs[0].index !== 0) fail('list fund tx must carry exactly one listing output at index 0');
     if (listingOutputs[0].satoshis !== DUST) fail('list fund tx must fund the listing with exactly 546 sats');
@@ -396,10 +514,13 @@ function auditListTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditC
       fail(`listing bakes a platform fee of ${got.feeAmount} to ${addressOrNone(got.feeAddr)}, expected ${want.feeAmount} to ${want.feeAddress ?? 'none'}`);
     }
     ctx.listingContractHash = hex(got.contractHash);
+    ctx.listingNftID = hex(got.nftID);
+    ctx.listingNftGenesis = hex(got.nftGenesis);
     report.listingContractHash = ctx.listingContractHash;
+    report.listingNftID = ctx.listingNftID;
+    report.listingNftGenesis = ctx.listingNftGenesis;
     const change = sumOwnChange(outputs, ctx, 'list fund tx', (o) => isClass(o, 'listing'));
-    assertMinerFee('list fund tx', signed, change + DUST, exp, 0n);
-    return;
+    return assertMinerFee('list fund tx', signed, change + DUST, exp, 0n);
   }
 
   // NFT transfer tx: the NFT moves under hash160(listing script).
@@ -408,12 +529,21 @@ function auditListTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditC
   }
   const contractHash = ctx.listingContractHash ?? exp.knownListingContractHash ?? null;
   if (!contractHash) fail('list transfer tx arrived without the listing it locks into');
+  const expectedListingNftID = ctx.listingNftID ?? exp.knownListingNftID ?? null;
+  const expectedListingNftGenesis = ctx.listingNftGenesis ?? exp.knownListingNftGenesis ?? null;
+  if (!expectedListingNftID || !expectedListingNftGenesis) {
+    fail('list transfer tx arrived without the listing NFT identity it locks into');
+  }
+  recordPhase(ctx, report, 'list_transfer', exp);
   const nftOutputs = allOf(outputs, 'nft');
   if (nftOutputs.length !== 1 || nftOutputs[0].index !== 0) fail('list transfer tx must move the NFT at output 0');
   if (hex(nftOutputs[0].cls.owner) !== contractHash) fail('list transfer tx sends the NFT somewhere other than the listing contract');
   if (!nftMatches(nftOutputs[0].cls, exp.nft)) fail('list transfer tx moves another NFT than the one the owner named');
+  if (nftOutputs[0].cls.nftID !== expectedListingNftID || nftOutputs[0].cls.genesisHash !== expectedListingNftGenesis) {
+    fail('list transfer tx moves an NFT whose genesis / nftID does not match the listing contract');
+  }
   const change = sumOwnChange(outputs, ctx, 'list transfer tx', (o) => isClass(o, 'nft'));
-  assertMinerFee('list transfer tx', signed, change, exp, DUST);
+  return assertMinerFee('list transfer tx', signed, change, exp, DUST);
 }
 
 /** The dust-only tx that mints the check / escrow utxos an action needs. */
@@ -424,7 +554,8 @@ function auditPrepTx(
   report: NftDraftAuditReport,
   label: string,
   rule: { contractOutputs: number; escrow: 'none' | 'required' },
-): void {
+): bigint {
+  recordPhase(ctx, report, 'prep', exp);
   const { signed } = auditSignedInputs(item, ctx, exp);
   const outputs = classifyOutputs(item.tx);
   let contractOutputs = 0;
@@ -471,7 +602,7 @@ function auditPrepTx(
   }
   if (rule.escrow === 'required' && escrowOutputs !== 1) fail(`${label} must create exactly one FT escrow contract`);
   if (rule.escrow === 'none' && escrowOutputs !== 0) fail(`${label} must not create an FT escrow contract`);
-  assertMinerFee(label, signed, change, exp, 0n);
+  return assertMinerFee(label, signed, change, exp, 0n);
 }
 
 /** 36-byte outpoint buffer of the listing (32-byte little-endian txid + LE vout), as hex. */
@@ -484,7 +615,8 @@ function listingOutpointBufferHex(exp: NftDraftAuditExpectation): string {
   return hex(buf);
 }
 
-function auditSpaceBuyTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext): void {
+function auditSpaceBuyTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
+  recordPhase(ctx, report, 'space_buy', exp);
   const listing = requireListing(exp);
   if (listing.kind !== 'space' || listing.priceSats == null) fail('expected a SPACE-priced listing');
   const { signed } = auditSignedInputs(item, ctx, exp);
@@ -523,14 +655,15 @@ function auditSpaceBuyTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: Au
     fail(`buy tx pays out ${paid} sats, expected ask + platform fee = ${listing.priceSats + listing.feeAmount}`);
   }
   // The ask and the fee leave the wallet on purpose; only the rest may be miner fee.
-  assertMinerFee('buy tx', signed, change + paid, exp, CONTRACT_INPUT_ALLOWANCE);
+  return assertMinerFee('buy tx', signed, change + paid, exp, CONTRACT_INPUT_ALLOWANCE);
 }
 
-function auditFtDepositTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext): void {
+function auditFtDepositTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
   const listing = requireListing(exp);
   if (listing.kind !== 'ft' || listing.tokenAmount == null) fail('expected an FT-priced listing');
   const escrowHash = exp.knownEscrowHash ?? null;
   if (!escrowHash) fail('FT deposit tx arrived without the escrow its prep tx created');
+  recordPhase(ctx, report, 'ft_deposit', exp);
   const { signed, tokenIn } = auditSignedInputs(item, ctx, exp);
   const tokenCodeHash = hex(listing.tokenCodeHash);
   const tokenId = hex(listing.tokenID);
@@ -570,10 +703,11 @@ function auditFtDepositTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: A
   if (tokenInTotal - depositAmount !== tokenChange) {
     fail(`deposit tx does not return the FT change: in ${tokenInTotal}, escrow ${depositAmount}, change ${tokenChange}`);
   }
-  assertMinerFee('deposit tx', signed, change, exp, CONTRACT_INPUT_ALLOWANCE);
+  return assertMinerFee('deposit tx', signed, change, exp, CONTRACT_INPUT_ALLOWANCE);
 }
 
-function auditFtSettleTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext): void {
+function auditFtSettleTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
+  recordPhase(ctx, report, 'ft_settle', exp);
   const listing = requireListing(exp);
   if (listing.kind !== 'ft' || listing.tokenAmount == null) fail('expected an FT-priced listing');
   const { signed } = auditSignedInputs(item, ctx, exp);
@@ -617,10 +751,11 @@ function auditFtSettleTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: Au
     fail(`settle tx pays the seller ${toSeller} and the platform ${toFee}, expected ${listing.tokenAmount} + ${listing.feeAmount}`);
   }
   // Everything the fee input holds is burned: no SPACE output comes back.
-  assertMinerFee('settle tx', signed, 0n, exp, CONTRACT_INPUT_ALLOWANCE);
+  return assertMinerFee('settle tx', signed, 0n, exp, CONTRACT_INPUT_ALLOWANCE);
 }
 
-function auditCancelTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext): void {
+function auditCancelTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
+  recordPhase(ctx, report, 'cancel', exp);
   const listing = requireListing(exp);
   if (!sameBytes(listing.sellerAddr, ctx.walletHash160)) fail('only the seller can cancel a listing');
   const { signed } = auditSignedInputs(item, ctx, exp);
@@ -633,10 +768,11 @@ function auditCancelTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: Audi
     fail('cancel tx must return exactly the listed NFT to the seller');
   }
   const change = sumOwnChange(outputs, ctx, 'cancel tx', (o) => isClass(o, 'nft'));
-  assertMinerFee('cancel tx', signed, change, exp, CONTRACT_INPUT_ALLOWANCE);
+  return assertMinerFee('cancel tx', signed, change, exp, CONTRACT_INPUT_ALLOWANCE);
 }
 
-function auditRefundTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext): void {
+function auditRefundTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
+  recordPhase(ctx, report, 'refund', exp);
   if (!exp.deposit) fail('refund expectations are missing');
   const { signed } = auditSignedInputs(item, ctx, exp);
   const spendsDeposit = item.tx.inputs.some((_, index) => outpointOfInput(item.tx, index) === `${exp.deposit!.tokenTxid.toLowerCase()}:${exp.deposit!.tokenVout}`);
@@ -657,7 +793,7 @@ function auditRefundTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: Audi
     fail(`refund tx returns ${refunded} FT units, expected ${exp.deposit.amount}`);
   }
   const change = sumOwnChange(classifyOutputs(item.tx), ctx, 'refund tx', (o) => isClass(o, 'token'));
-  assertMinerFee('refund tx', signed, change, exp, CONTRACT_INPUT_ALLOWANCE);
+  return assertMinerFee('refund tx', signed, change, exp, CONTRACT_INPUT_ALLOWANCE);
 }
 
 /** A dust-only prep tx: every signed input is P2PKH and no NFT / FT / payment moves. */
@@ -681,26 +817,30 @@ export function auditNftMarketSignRequests(
   const ctx: AuditContext = {
     walletHash160: hash160FromAddress(walletAddress),
     listingContractHash: exp.knownListingContractHash ?? null,
+    listingNftID: exp.knownListingNftID ?? null,
+    listingNftGenesis: exp.knownListingNftGenesis ?? null,
+    seenPhases: new Set(exp.seenPhases ?? []),
   };
-  const report: NftDraftAuditReport = { transactions: 0, signedInputs: 0 };
+  const report: NftDraftAuditReport = { transactions: 0, signedInputs: 0, phases: [], minerFeeSats: 0n };
 
   for (const item of groupTransactions(signRequests)) {
     const kinds = new Set(item.requests.map((r) => String(r.kind || 'p2pkh')));
     const outputKinds = new Set(classifyOutputs(item.tx).map((o) => o.cls.kind));
     const spendsListing = exp.listingOutpoint != null && outpointOfInput(item.tx, 0) === listingOutpointString(exp);
+    let txFee = 0n;
 
     switch (exp.action) {
       case 'list':
-        auditListTx(item, exp, ctx, report);
+        txFee = auditListTx(item, exp, ctx, report);
         break;
       case 'buy':
         if (kinds.has('token_transfer')) {
-          auditFtDepositTx(item, exp, ctx);
+          txFee = auditFtDepositTx(item, exp, ctx, report);
         } else if (spendsListing) {
-          if (outputKinds.has('token')) auditFtSettleTx(item, exp, ctx);
-          else auditSpaceBuyTx(item, exp, ctx);
+          if (outputKinds.has('token')) txFee = auditFtSettleTx(item, exp, ctx, report);
+          else txFee = auditSpaceBuyTx(item, exp, ctx, report);
         } else if (isPrepOnly(item)) {
-          auditPrepTx(item, exp, ctx, report, 'buy prep tx', exp.listing?.kind === 'ft'
+          txFee = auditPrepTx(item, exp, ctx, report, 'buy prep tx', exp.listing?.kind === 'ft'
             ? { contractOutputs: 3, escrow: 'required' }
             : { contractOutputs: 1, escrow: 'none' });
         } else {
@@ -708,21 +848,28 @@ export function auditNftMarketSignRequests(
         }
         break;
       case 'cancel':
-        if (kinds.has('sell_cancel')) auditCancelTx(item, exp, ctx);
-        else if (isPrepOnly(item)) auditPrepTx(item, exp, ctx, report, 'cancel prep tx', { contractOutputs: 1, escrow: 'none' });
+        if (kinds.has('sell_cancel')) txFee = auditCancelTx(item, exp, ctx, report);
+        else if (isPrepOnly(item)) txFee = auditPrepTx(item, exp, ctx, report, 'cancel prep tx', { contractOutputs: 1, escrow: 'none' });
         else fail('cancel draft contains a tx that is neither the prep nor the cancellation');
         break;
       case 'refund':
-        if (kinds.has('deposit_refund')) auditRefundTx(item, exp, ctx);
-        else if (isPrepOnly(item)) auditPrepTx(item, exp, ctx, report, 'refund prep tx', { contractOutputs: 1, escrow: 'none' });
+        if (kinds.has('deposit_refund')) txFee = auditRefundTx(item, exp, ctx, report);
+        else if (isPrepOnly(item)) txFee = auditPrepTx(item, exp, ctx, report, 'refund prep tx', { contractOutputs: 1, escrow: 'none' });
         else fail('refund draft contains a tx that is neither the prep nor the refund');
         break;
+    }
+    report.minerFeeSats += txFee;
+    const cumulativeFee = (exp.priorMinerFeeSats ?? 0n) + report.minerFeeSats;
+    if (cumulativeFee > exp.maxMinerFeeSats) {
+      fail(`${exp.action} draft burns up to ${cumulativeFee} sats cumulatively as miner fee, above the ${exp.maxMinerFeeSats} ceiling`);
     }
     report.transactions += 1;
     report.signedInputs += item.requests.length;
   }
 
   if (exp.action === 'list' && ctx.listingContractHash) report.listingContractHash = ctx.listingContractHash;
+  if (exp.action === 'list' && ctx.listingNftID) report.listingNftID = ctx.listingNftID;
+  if (exp.action === 'list' && ctx.listingNftGenesis) report.listingNftGenesis = ctx.listingNftGenesis;
   return report;
 }
 
@@ -744,6 +891,8 @@ export interface BlindboxDrawAuditExpectation {
   feeAmount: bigint;
   /** Second round of an FT payment: the transfer check the first round created. */
   knownCheckOutpoint?: { txid: string; vout: number };
+  /** Expected signing phase for this round (prevents cross-round replay). */
+  expectedPhase?: 'pay' | 'prep' | 'transfer';
 }
 
 export interface BlindboxDrawAuditReport {
@@ -770,6 +919,8 @@ const TRANSFER_CHECK_TRAILER = 5;
  * hash160s(20 × n) ‖ nReceivers(4) ‖ codeHash(20) ‖ tokenID(20) ‖ trailer(5).
  */
 function parseTransferCheck(script: Buffer): TransferCheckData | null {
+  const codeHash = helperContractCodeHash(script);
+  if (!codeHash || !FT_V3_TRANSFER_CHECK_CODE_HASHES.has(codeHash)) return null;
   for (let start = script.length - TRANSFER_CHECK_TRAILER - 53; start >= 0; start -= 1) {
     if (script[start] !== 0x6a || script[start + 1] !== 0x4c) continue;
     const len = script[start + 2];
@@ -835,7 +986,13 @@ export function auditBlindboxDrawSignRequests(
   const items = groupTransactions(signRequests.map(toNftMarketSignRequest));
   if (items.length !== 1) fail(`a ${BLINDBOX_LABEL} round carries ${items.length} transactions; expected 1`);
   const item = items[0];
-  const ctx: AuditContext = { walletHash160: hash160FromAddress(walletAddress), listingContractHash: null };
+  const ctx: AuditContext = {
+    walletHash160: hash160FromAddress(walletAddress),
+    listingContractHash: null,
+    listingNftID: null,
+    listingNftGenesis: null,
+    seenPhases: new Set(),
+  };
   const bound = { walletAddress, maxMinerFeeSats: exp.maxMinerFeeSats } as NftDraftAuditExpectation;
   const { signed, tokenIn } = auditSignedInputs(item, ctx, bound);
   const outputs = classifyOutputs(item.tx);
@@ -848,6 +1005,9 @@ export function auditBlindboxDrawSignRequests(
   const isP2pkhOnly = item.requests.every((r) => String(r.kind || 'p2pkh') === 'p2pkh');
 
   if (exp.currencyKind === 'space') {
+    if (exp.expectedPhase && exp.expectedPhase !== 'pay') {
+      fail(`${BLINDBOX_LABEL}: unexpected phase "${exp.expectedPhase}" for a SPACE draw`);
+    }
     if (!isP2pkhOnly) fail(`${BLINDBOX_LABEL}: a SPACE draw payment only signs the wallet's own utxos`);
     const paid = new Set<number>();
     const payOnce = (who: string, hash: Buffer, amount: bigint): void => {
@@ -870,6 +1030,9 @@ export function auditBlindboxDrawSignRequests(
 
   // ---- FT payment ----
   if (!exp.token) fail(`${BLINDBOX_LABEL}: the payment currency is unknown`);
+  if (exp.expectedPhase === 'pay') {
+    fail(`${BLINDBOX_LABEL}: unexpected phase "pay" for an FT draw`);
+  }
   for (const input of tokenIn) {
     if (input.codeHash !== exp.token.codeHash || input.tokenId !== exp.token.tokenId) {
       fail(`${BLINDBOX_LABEL}: signs an FT other than the box currency`);
@@ -879,6 +1042,9 @@ export function auditBlindboxDrawSignRequests(
   const others = outputs.filter((o) => !isClass(o, 'p2pkh') && !isClass(o, 'token') && !isClass(o, 'op_return'));
 
   if (tokenIn.length === 0) {
+    if (exp.expectedPhase === 'transfer') {
+      fail(`${BLINDBOX_LABEL}: expected the FT transfer tx in round 2, got a prep tx instead`);
+    }
     // Round 1: creates the transfer check at dust; everything else is own change.
     if (!isP2pkhOnly) fail(`${BLINDBOX_LABEL}: the FT prep only signs the wallet's own utxos`);
     const checks = outputs.filter((o) => parseTransferCheck(item.tx.outputs[o.index].script.toBuffer()));
@@ -917,6 +1083,9 @@ export function auditBlindboxDrawSignRequests(
   }
 
   // Round 2: the FT split transfer itself.
+  if (exp.expectedPhase === 'prep' && exp.knownCheckOutpoint) {
+    fail(`${BLINDBOX_LABEL}: expected the FT prep tx in round 1, got an FT transfer tx instead`);
+  }
   if (!exp.knownCheckOutpoint) fail(`${BLINDBOX_LABEL}: the FT transfer round arrived without the transfer check its prep created`);
   const checkOutpoint = `${exp.knownCheckOutpoint.txid.toLowerCase()}:${exp.knownCheckOutpoint.vout}`;
   let checkInput = -1;

@@ -328,7 +328,7 @@ export function vaultRequests(tx, utxos, address, description = 'Pay blind box d
 export function transferCheckScript({ amounts, receivers, tokenCodeHash, tokenId }) {
   const { TokenTransferCheckFactory, TOKEN_TRANSFER_TYPE } = require('meta-contract/dist/mcp02/contract-factory/tokenTransferCheck.js');
   const BN = require('meta-contract/dist/bn.js');
-  const inst = TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_3);
+  const inst = TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_3, 3);
   inst.setFormatedDataPart({
     nSenders: 2,
     receiverTokenAmountArray: amounts.map((amount) => new BN(amount.toString())),
