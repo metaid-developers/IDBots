@@ -119,7 +119,7 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'nft-card', 'nft-card-group', 'nft-collection-card', 'nft-listing-card', 'nft-fill-card',
   'nft-my-listings-card', 'nft-portfolio-card', 'nft-swap-card', 'nft-action-card', 'nft-negotiate-card',
   'ft-quote-card', 'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
-  'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card',
+  'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'asset-bridge-card', 'asset-bridge-notice',
   'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',

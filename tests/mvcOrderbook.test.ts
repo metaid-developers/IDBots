@@ -799,7 +799,7 @@ test('tool capability registry, mobile expansion patterns, and prompts register 
     assert.equal(isCrossUserTool(name), false, `${name} is not cross-user`);
   }
   for (const name of writes) {
-    assert.equal(isCrossUserTool(name), true, `${name} write is cross-user gated on App Store`);
+    assert.equal(isCrossUserTool(name), false, `${name} write is open on iOS TestFlight under CR-MARKET-001`);
   }
 
   assert.ok(detectMobileToolExpansions('查一下 SPACE/mBTC 深度').includes('financial'));

@@ -1627,6 +1627,7 @@ contextBridge.exposeInMainWorld('electron', {
     confirm: (input: { jobId: string }) => ipcRenderer.invoke('assetBridge:confirm', input),
     cancel: (input: { jobId: string }) => ipcRenderer.invoke('assetBridge:cancel', input),
     refreshQuote: (input: { jobId: string }) => ipcRenderer.invoke('assetBridge:refreshQuote', input),
+    list: (input?: { metabotId?: number; limit?: number }) => ipcRenderer.invoke('assetBridge:list', input ?? {}),
     setFocusedSession: (input: { sessionId: string | null }) => ipcRenderer.invoke('assetBridge:setFocusedSession', input),
     onJobUpdated: (callback: (payload: unknown) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
@@ -1683,6 +1684,8 @@ contextBridge.exposeInMainWorld('electron', {
   ftTrade: {
     respondMandate: (input: { requestId: string; approved: boolean }) =>
       ipcRenderer.invoke('ftTrade:mandateRespond', input),
+    listPendingMandates: () =>
+      ipcRenderer.invoke('ftTrade:listPendingMandates'),
     getBatchProgress: (input: { batchGroupId: string }) =>
       ipcRenderer.invoke('ftTrade:getBatchProgress', input),
     cancelBatchOrders: (input: { batchGroupId: string }) =>

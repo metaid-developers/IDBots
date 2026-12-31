@@ -508,7 +508,7 @@ function combineMobileIntentPatterns(base: RegExp, extra: RegExp): RegExp {
 
 const MOBILE_TOOL_PATTERNS: Record<MobileToolExpansion, RegExp> = {
   workerEconomy: /\b(?:metatask|agentpedia|escrow|prediction_record|metaprotocol|group[_ -]?task)\b|群任务|托管订单|预测账本|元协议|竞赛任务/i,
-  financial: /(?:^|[\s(（])\$[A-Za-z][A-Za-z0-9_-]{1,15}\b|\bid[qpzrt]1[a-z0-9]{20,}\b|\bab_[a-z0-9_-]{4,}\b|\b(?:wallet|btc|wbtc|mbtc|space|doge|eth|sol|usdt|usdc|ordi|sats|mrc20|idcoin|id-coin|mrc-?721|nft|nfts|token|tokens|issue|mint|bridge|bridging|cross[- ]chain|octopus|dex|kline|klines|candlestick|limit\s*order|market\s*order|op_refund|payment|multisig|goods|digital\s*goods|globalmetaid|price|prices|pricing|quote|quotes|market\s*cap|order\s*book|orderbook|portfolio|holdings|balance|balances|swap|swaps|floor\s*price|listing|listings|inquiry|inquiries|metabot\s*avatar)\b|钱包|转账|余额|持仓|比特币|代币|币价|价格|多少钱|什么价|现价|单价|报价|行情|市值|地板价|比价|涨幅|涨跌|盘口|订单簿|交易对|深度|撮合|限价|市价|K线|k线|滞留|退款|挂单|撤单|买单|卖单|成交|跨链|资产桥|桥接|跨到|跨回|发币|铸造|增发|支付|付款|收款|充值|积分|手续费|矿工费|商品|数字藏品|藏品|数字商品|数字资产|上架|下架|求购|出价|询价|议价|合集|官方系列|转换.*地址|地址转换|(?:btc|wbtc|mbtc|mvc|mrc20|metaid|msp).{0,16}(?:跨|桥|bridge|转到|换到|换回)|(?:买|卖|购|抛|换|兑|查|看).{0,6}(?:币|代币|通证|token|coin|nft|藏品|商品|头像)/i,
+  financial: /(?:^|[\s(（])\$[A-Za-z][A-Za-z0-9_-]{1,15}\b|\bid[qpzrt]1[a-z0-9]{20,}\b|\bab_[a-z0-9_-]{4,}\b|\b(?:metaid\.market|wallet|btc|wbtc|mbtc|space|doge|eth|sol|usdt|usdc|ordi|sats|mrc20|idcoin|id-coin|mrc-?721|nft|nfts|blind\s*box|blindbox|collection|collections|token|tokens|issue|mint|redeem|bridge|bridging|cross[- ]chain|octopus|dex|kline|klines|candlestick|limit\s*order|market\s*order|cancel[- ]all|reprice|trigger|triggers|price\s*alert|price\s*monitor|auto[- ]?exec|stop[- ]?loss|take[- ]?profit|op_refund|payment|multisig|goods|digital\s*goods|globalmetaid|price|prices|pricing|quote|quotes|market\s*cap|order\s*book|orderbook|portfolio|holdings|balance|balances|swap|swaps|floor\s*price|listing|listings|inquiry|inquiries|metabot\s*avatar)\b|钱包|转账|余额|持仓|比特币|代币|币价|价格|多少钱|什么价|现价|单价|报价|行情|市值|地板价|比价|涨幅|涨跌|盘口|订单簿|交易对|深度|撮合|限价|市价|吃单|扫单|K线|k线|滞留|退款|挂单|挂卖|撤单|全撤|一键撤单|改价|调价|买单|卖单|成交|跨链|资产桥|桥接|跨到|跨回|发币|铸造|增发|赎回|支付|付款|收款|充值|积分|手续费|矿工费|商品|数字藏品|藏品|数字商品|数字资产|上架|下架|求购|出价|询价|议价|合集|专辑|盲盒|抽盲盒|开盲盒|官方系列|盯盘|监控|到价|条件单|止盈|止损|触发|提醒|转换.*地址|地址转换|(?:btc|wbtc|mbtc|mvc|mrc20|metaid|msp).{0,16}(?:跨|桥|bridge|转到|换到|换回)|(?:买|卖|购|抛|换|兑|查|看).{0,6}(?:币|代币|通证|token|coin|nft|藏品|商品|头像|盲盒)/i,
   social: combineMobileIntentPatterns(/\b(?:buzz|simpleqa|simplequestion|simplenote|simplelog|omni_cast|group[_ -]?chat|private[_ -]?chat)\b|\bsend(?:\s+(?:a|an))?\s+(?:dm|message|msg)\b|\bmessage\s+(?:him|her|them|it)\b|\bdm\b|\breach out to\b|\bcontact\s+(?:him|her|them|it)\b|动态|私聊|群聊|问答|笔记|日志|点赞|评论|发帖|发文章|发短文|发长文|好友|关注|转发|发(?:个|条)?(?:消息|信息|私信)|私信|留言|传话|转告|带话|给.{0,24}?发(?:个|条)?(?:消息|信息|私信)|(?:跟|和).{0,24}?(?:说一声|打个招呼|聊聊)|联系(?:一下)?(?:他|她|它|ta|对方)/i, MOBILE_SERVICE_ORDERING_INTENT),
   metaweb: combineMobileIntentPatterns(/\b(?:metaweb|metaid|metaapp|chain|pin|protocol)\b|链上|协议|动态|问答|帖子| agent internet|agent 互联网/i, MOBILE_SERVICE_ORDERING_INTENT),
   orchestration: /\b(?:task|tasks|subagent|delegate|orchestrat\w*|longterm|schedule|scheduled|cron|remind\w*|todo|worker)\b|任务|督办|长期|定时|提醒|每天|每周|每小时|周期|编排|委派|员工|团队|分身|子代理|子任务|待办/i,
@@ -724,13 +724,73 @@ export function isCrossUserSkill(idOrName: string | null | undefined): boolean {
   return CROSS_USER_SKILL_IDS.has(normalized) || [...CROSS_USER_SKILL_IDS].some((id) => id.replace(/-/g, '') === normalized.replace(/-/g, ''));
 }
 
+/**
+ * CR-MARKET-001 (2027-01-01 owner ruling): self-custody MetaID.Market and
+ * wallet trading tools open on iOS TestFlight parity with Android (buys,
+ * sells, cancels, refunds, mints, bridges, conditional triggers, transfers).
+ * Non-market social/A2A/UGC/Gig-Square tools stay governed by CR-WSA-007.
+ */
+export const IOS_SELF_CUSTODY_MARKET_TOOLS: ReadonlySet<string> = new Set([
+  // MVC Orderbook V3 DEX
+  'orderbook_place',
+  'orderbook_take',
+  'orderbook_cancel',
+  'orderbook_refund',
+  // MetaID.Market MVC NFT V3 + Blindbox
+  'nft_market_list',
+  'nft_market_buy',
+  'nft_market_cancel',
+  'nft_market_refund',
+  'nft_blindbox_draw',
+  // Direct wallet FT / NFT / native transfers & trades
+  'wallet_transfer',
+  'wallet_token_send',
+  'wallet_token_transfer',
+  'wallet_token_sell',
+  'wallet_token_buy',
+  'wallet_token_take',
+  'wallet_token_cancel_sell',
+  'wallet_token_issue',
+  'wallet_token_mint',
+  'wallet_nft_transfer',
+  'wallet_nft_sell',
+  'wallet_nft_buy',
+  'wallet_nft_cancel_sell',
+  // MRC-721 self-custody contract trades & transfers
+  'mrc721_buy',
+  'mrc721_sell',
+  'mrc721_cancel',
+  'mrc721_refund_ft',
+  'mrc721_transfer',
+  'mrc721_mint',
+  'mrc721_collection_create',
+  'mrc721_collection_update',
+  'mrc721_item_desc_batch',
+  'mrc721_offer',
+  'mrc721_offer_cancel',
+  'mrc721_take_offer',
+  'mrc721_sell_intent',
+  'mrc721_sell_intent_cancel',
+  'nft_swap_submit_batch',
+  'nft_swap_verify_official_station',
+  'wallet_btc_build_multisig_psbt',
+  'wallet_btc_sign_psbt',
+  'wallet_btc_combine_psbts',
+  'wallet_btc_finalize_psbt',
+  'wallet_btc_broadcast',
+]);
+
 /** True for every tool through which one account reaches another account. */
 export function isCrossUserTool(toolName: string): boolean {
   if (CROSS_USER_LOCKED_TOOLS.has(toolName)) return true;
   const spec = getToolCapabilitySpec(toolName);
   if (!spec) return false;
   if (CROSS_USER_TOOL_DOMAINS.has(spec.domain)) return true;
-  return spec.domain === 'financial' && !CROSS_USER_FINANCE_OWN_READ_TOOLS.has(toolName);
+  return (
+    spec.domain === 'financial'
+    && !CROSS_USER_FINANCE_OWN_READ_TOOLS.has(toolName)
+    && !IOS_SELF_CUSTODY_MARKET_TOOLS.has(toolName)
+  );
 }
 
 export interface ReadOnlyToolMountPolicy {

@@ -89,22 +89,32 @@ test('CR-WSA-007 isCrossUserTool covers the social and marketplace domains and n
   assert.equal(registry.isCrossUserTool('not_a_registered_tool'), false);
 });
 
-test('CR-WSA-007 inside the financial domain only the account\'s own read-only lookups stay personal', () => {
+test('CR-WSA-007 + CR-MARKET-001 inside the financial domain own reads and self-custody market tools stay open on iOS TestFlight', () => {
   for (const tool of registry.CROSS_USER_FINANCE_OWN_READ_TOOLS) {
     const spec = registry.TOOL_CAPABILITY_REGISTRY.get(tool);
     assert.ok(spec, `${tool} must be a registered tool`);
     assert.equal(spec.domain, 'financial', `${tool} must live in the financial domain`);
     assert.equal(registry.isCrossUserTool(tool), false, tool);
   }
-  const trading = toolsOfDomain('financial').filter((tool) => !registry.CROSS_USER_FINANCE_OWN_READ_TOOLS.has(tool));
-  assert.ok(trading.length > 40, 'the fixture expects the trading tools to be the bulk of the domain');
-  for (const tool of trading) {
+  for (const tool of registry.IOS_SELF_CUSTODY_MARKET_TOOLS) {
+    const spec = registry.TOOL_CAPABILITY_REGISTRY.get(tool);
+    assert.ok(spec, `${tool} must be a registered tool`);
+    assert.equal(spec.domain, 'financial', `${tool} must live in the financial domain`);
+    assert.equal(registry.isCrossUserTool(tool), false, tool);
+  }
+  const lockedFinancial = toolsOfDomain('financial').filter(
+    (tool) =>
+      !registry.CROSS_USER_FINANCE_OWN_READ_TOOLS.has(tool)
+      && !registry.IOS_SELF_CUSTODY_MARKET_TOOLS.has(tool),
+  );
+  assert.ok(lockedFinancial.length > 0, 'peer-to-peer goods/payment/ME-charge tools remain cross-user gated');
+  for (const tool of lockedFinancial) {
     assert.equal(registry.isCrossUserTool(tool), true, tool);
   }
-  for (const tool of ['goods_buy_with_token', 'mrc721_sell', 'wallet_token_take', 'nft_swap_submit_batch', 'wallet_transfer']) {
+  for (const tool of ['goods_buy_with_token', 'goods_buy_with_me', 'payment_card_emit', 'me_charge', 'me_set_pricing']) {
     assert.equal(registry.isCrossUserTool(tool), true, tool);
   }
-  for (const tool of ['wallet_balance', 'wallet_token_balance', 'wallet_tx_status']) {
+  for (const tool of ['wallet_balance', 'wallet_token_balance', 'wallet_tx_status', 'orderbook_take', 'nft_market_buy', 'wallet_transfer']) {
     assert.equal(registry.isCrossUserTool(tool), false, tool);
   }
 });

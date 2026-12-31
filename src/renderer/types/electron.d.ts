@@ -2944,6 +2944,7 @@ interface IElectronAPI {
     confirm: (input: { jobId: string }) => Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }>;
     cancel: (input: { jobId: string }) => Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }>;
     refreshQuote: (input: { jobId: string }) => Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }>;
+    list?: (input?: { metabotId?: number; limit?: number }) => Promise<{ ok: boolean; jobs: AssetBridgeJobView[]; error?: string }>;
     setFocusedSession: (input: { sessionId: string | null }) => Promise<{ ok: boolean }>;
     onJobUpdated: (callback: (payload: AssetBridgeJobView) => void) => () => void;
   };
@@ -3034,6 +3035,11 @@ interface IElectronAPI {
     respondMandate: (input: { requestId: string; approved: boolean }) => Promise<{
       success: boolean;
       matched?: boolean;
+      error?: string;
+    }>;
+    listPendingMandates?: () => Promise<{
+      success: boolean;
+      prompts?: FtMandatePromptEventPayload[];
       error?: string;
     }>;
     getBatchProgress: (input: { batchGroupId: string }) => Promise<{

@@ -64,13 +64,11 @@ import {
 import type { FtActiveOrderRecord, RegisterFtActiveOrderInput } from '../services/ftOrderStore';
 import {
   FT_ACTION_CARD_FENCE_TAG,
-  FT_BRIDGE_CARD_FENCE_TAG,
   FT_FILL_CARD_FENCE_TAG,
   FT_MY_ORDERS_CARD_FENCE_TAG,
   FT_ORDER_CARD_FENCE_TAG,
   FT_PORTFOLIO_CARD_FENCE_TAG,
   formatFtActionCardFence,
-  formatFtBridgeCardFence,
   formatFtFillCardFence,
   formatFtMyOrdersCardFence,
   formatFtOrderCardFence,

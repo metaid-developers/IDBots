@@ -17190,6 +17190,18 @@ if (!gotTheLock) {
     if (!input?.jobId) return { ok: false, error: 'jobId is required' };
     return await getAssetBridgeService().refreshQuote(input.jobId);
   });
+  registerIpcHandler('assetBridge:list', async (_event, input?: { metabotId?: number; limit?: number }) => {
+    const store = getMetabotStore();
+    let metabotId = Number(input?.metabotId);
+    if (!Number.isInteger(metabotId) || metabotId <= 0) {
+      const bots = store.listMetabots();
+      const twin = bots.find((b) => b.metabot_type === 'twin') ?? bots[0];
+      metabotId = twin?.id ?? 0;
+    }
+    if (!metabotId) return { ok: true, jobs: [] };
+    const limit = Math.max(1, Math.min(50, Number(input?.limit ?? 20) || 20));
+    return { ok: true, jobs: getAssetBridgeService().listByMetabot(metabotId, limit) };
+  });
   registerIpcHandler('assetBridge:setFocusedSession', async (_event, input: { sessionId?: string | null }) => {
     assetBridgeFocusedSessionId = typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : null;
     return { ok: true };
@@ -25312,6 +25324,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       return { success: true, matched };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  registerIpcHandler('ftTrade:listPendingMandates', async () => {
+    try {
+      return { success: true, prompts: defaultFtMandateGate.listPendingPrompts() };
+    } catch (error) {
+      return { success: false, prompts: [], error: error instanceof Error ? error.message : String(error) };
     }
   });
 

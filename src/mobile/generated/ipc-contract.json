@@ -1,6 +1,6 @@
 {
   "contractVersion": "1.0.0",
-  "allowlistVersion": "1.5.0",
+  "allowlistVersion": "1.6.0",
   "source": "src/main/preload.ts",
   "methods": [
     {
@@ -206,6 +206,14 @@
       "path": "assetBridge.get",
       "kind": "invoke",
       "channel": "assetBridge:get",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "assetBridge.list",
+      "kind": "invoke",
+      "channel": "assetBridge:list",
       "args": [
         "input"
       ]
@@ -1502,6 +1510,12 @@
       "args": [
         "input"
       ]
+    },
+    {
+      "path": "ftTrade.listPendingMandates",
+      "kind": "invoke",
+      "channel": "ftTrade:listPendingMandates",
+      "args": []
     },
     {
       "path": "ftTrade.onMandatePrompt",

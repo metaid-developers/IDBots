@@ -73,11 +73,11 @@ export const CEREBELLUM_MOBILE_EXPANSION_INSTRUCTIONS: Record<MobileToolExpansio
     'work/coding tasks.',
   financial:
     'Does the user message at `current_message` explicitly ask to look up token/coin prices, ' +
-    'market overviews, order books, or multi-rail quotes (with or without `$`, e.g. MetaID, $METAID, ' +
-    'MSP, BTC, WBTC, SPACE, DOGE, ETH, MRC-20, ID-Coin, MVC FT), check wallet balances/portfolios, ' +
-    'prepare or check cross-chain asset bridges (BTC <-> WBTC, MRC-20 <-> MVC, Octopus bridge, ab_* jobs), ' +
-    'browse/buy/sell/mint/transfer NFTs, MRC-721 collections, or digital goods (floor price, listings, ' +
-    'offers, inquiries, Avatar swaps), or handle payments/ME charges/multisig PSBTs? ' +
+    'market overviews, order books, K-lines, price monitoring/alerts/conditional auto-trades, or multi-rail quotes ' +
+    '(with or without `$`, e.g. MetaID, $METAID, MSP, MC, BTC, mBTC, WBTC, SPACE, DOGE, ETH, SOL, MRC-20, ID-Coin, MVC FT, metaid.market), ' +
+    'check wallet balances/portfolios, prepare or check cross-chain asset bridges (BTC <-> mBTC, MRC-20 <-> MVC, Octopus bridge, ab_* jobs), ' +
+    'browse/buy/sell/cancel/reprice/mint/transfer NFTs, NFT albums/collections, blind boxes, MRC-721 collections, or digital goods ' +
+    '(floor price, listings, offers, inquiries, Avatar swaps), or handle payments/ME charges/multisig PSBTs? ' +
     'True even when a token name like MetaID appears without `$` in a price/market/trade/bridge query; ' +
     'false for unrelated casual chat.',
   social:

@@ -44,11 +44,11 @@ test('mobile expansion activity refreshes by intent and by tool use', () => {
 
 test('cross-user expansion exclusions stay intact while finance own/public reads remain visible', () => {
   assert.deepEqual(registry.excludeCrossUserExpansions(['social', 'workerEconomy', 'financial']), ['financial']);
-  for (const tool of ['wallet_token_card', 'wallet_token_quote', 'wallet_token_orders', 'asset_bridge_quote', 'goods_market_summary', 'mrc721_sell_orders']) {
-    assert.equal(registry.isCrossUserTool(tool), false, `${tool} is own/public market data, not a cross-user action`);
-    assert.equal(registry.isMobileToolVisible(tool, ['financial'], { crossUserLocked: true }), true, `${tool} remains visible on the iOS locked profile`);
+  for (const tool of ['wallet_token_card', 'wallet_token_quote', 'wallet_token_orders', 'asset_bridge_quote', 'goods_market_summary', 'mrc721_sell_orders', 'wallet_token_buy', 'wallet_transfer', 'orderbook_take', 'nft_market_buy']) {
+    assert.equal(registry.isCrossUserTool(tool), false, `${tool} is open on iOS TestFlight under CR-MARKET-001`);
+    assert.equal(registry.isMobileToolVisible(tool, ['financial'], { crossUserLocked: true }), true, `${tool} remains visible on iOS`);
   }
-  for (const tool of ['wallet_token_buy', 'wallet_transfer', 'payment_card_emit', 'goods_buy_with_me']) {
+  for (const tool of ['payment_card_emit', 'goods_buy_with_me', 'goods_buy_with_token', 'me_charge']) {
     assert.equal(registry.isCrossUserTool(tool), true, `${tool} stays locked`);
     assert.equal(registry.isMobileToolVisible(tool, ['financial'], { crossUserLocked: true }), false, `${tool} stays hidden on iOS`);
   }

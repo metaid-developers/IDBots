@@ -494,10 +494,12 @@ test('registry, prompts and the backstop register the whole NFT market suite', (
   }
   for (const name of WRITE_TOOLS) {
     assert.equal(CROSS_USER_FINANCE_OWN_READ_TOOLS.has(name), false, `${name} write is not an own-read`);
-    assert.equal(isCrossUserTool(name), true, `${name} write is cross-user gated`);
+    assert.equal(isCrossUserTool(name), false, `${name} write is open on iOS TestFlight under CR-MARKET-001`);
   }
   assert.ok(detectMobileToolExpansions('看看 metaid.market 的 NFT 市场').includes('financial'));
   assert.ok(detectMobileToolExpansions('把我的 NFT 挂单卖掉').includes('financial'));
+  assert.ok(detectMobileToolExpansions('帮我看看有什么盲盒可以抽').includes('financial'));
+  assert.ok(detectMobileToolExpansions('查看 MetaBot 专辑下的头像').includes('financial'));
 
   const desktopOwner = buildOwnerInteractionPrompt({
     surface: 'desktop_studio',

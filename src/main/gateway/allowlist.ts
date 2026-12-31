@@ -32,8 +32,8 @@ export interface AllowlistEntry {
   note?: string;
 }
 
-/** Allowlist version after CR-WSE-008 (asset-bridge card mobile confirmation), CR-WSE-006, CR-WSE-007 (chainBackup:status), and CR-WSA-007 (App Store client profile). */
-export const ALLOWLIST_VERSION = '1.5.0';
+/** Allowlist version after CR-MARKET-001 (MetaID.Market mobile parity & card IPCs), CR-WSE-008, CR-WSE-006, CR-WSE-007, and CR-WSA-007. */
+export const ALLOWLIST_VERSION = '1.6.0';
 
 /** C2 Limits: default invoke timeout. Channel-specific overrides live on entries. */
 export const DEFAULT_INVOKE_TIMEOUT_MS = 120_000;
@@ -448,9 +448,10 @@ const POST_FREEZE_INVOKE: Record<string, AllowlistEntry> = {
   'goodsTrade:getContractBuyerPreview': { tier: 'P1', note: 'MRC-721 V2.1 read-only contract ask + buyer SPACE/FT balance preview.' },
   'goodsTrade:buyWithMe': { tier: 'N', note: 'Desktop-only local MetaBot ME escrow purchase confirmation modal; denied on mobile gateway.' },
   'goodsTrade:buyWithContract': { tier: 'N', note: 'Desktop-only local MetaBot on-chain MRC-721 contract swap purchase modal; denied on mobile gateway.' },
-  'ftTrade:mandateRespond': { tier: 'P1', note: 'WS-1 FT single-tap mandate confirmation response.' },
-  'ftTrade:getBatchProgress': { tier: 'P1', note: 'WS-1 FT multi-lot batch order progress read.' },
-  'ftTrade:cancelBatchOrders': { tier: 'P1', note: 'WS-1 FT batch remaining active orders cancellation.' },
+  'ftTrade:mandateRespond': { tier: 'P1', note: 'WS-1 / CR-MARKET-001: FT single-tap mandate confirmation response.' },
+  'ftTrade:listPendingMandates': { tier: 'P1', note: 'CR-MARKET-001: read-only resync of active unexpired FT mandate prompts after mobile reconnect.' },
+  'ftTrade:getBatchProgress': { tier: 'P1', note: 'WS-1 / CR-MARKET-001: FT multi-lot batch order progress read.' },
+  'ftTrade:cancelBatchOrders': { tier: 'P1', note: 'WS-1 / CR-MARKET-001: FT batch remaining active orders cancellation.' },
   // CR-WSE-008 (2026-12-29): the Octopus asset-bridge card joins the mobile
   // confirmation surface family of `ftTrade:mandateRespond` — one owner tap
   // confirming an already-priced card. The four channels only operate an
@@ -466,7 +467,21 @@ const POST_FREEZE_INVOKE: Record<string, AllowlistEntry> = {
   'assetBridge:confirm': { tier: 'P1', note: 'CR-WSE-008: owner tap confirms an existing quote-state bridge job; signing stays desktop-side and the quote state machine gates it.' },
   'assetBridge:cancel': { tier: 'P1', note: 'CR-WSE-008: cancel an unconfirmed bridge quote; prevents funds movement.' },
   'assetBridge:refreshQuote': { tier: 'P1', note: 'CR-WSE-008: re-price the same bridge job after expiry or fee drift; no funds move.' },
+  'assetBridge:list': { tier: 'P1', note: 'CR-MARKET-001: read-only list of recent bridge jobs for asset-bridge-history-card.' },
   'assetBridge:setFocusedSession': { tier: 'N', note: 'Desktop renderer focus tracking for bridge toasts; meaningless on mobile. Explicit N under CR-WSE-008 so gateway coverage stays exact.' },
+  'marketTrigger:list': { tier: 'P1', note: 'CR-MARKET-001: read-only list of price-monitor alerts and conditional orders.' },
+  'marketTrigger:get': { tier: 'P1', note: 'CR-MARKET-001: read-only lookup of one price-monitor/conditional trigger.' },
+  'marketTrigger:cancel': { tier: 'P1', note: 'CR-MARKET-001: owner cancels an active trigger and revokes its bound mandate; prevents funds movement.' },
+  'marketTrigger:pause': { tier: 'P1', note: 'CR-MARKET-001: owner pauses an active trigger; prevents funds movement.' },
+  'marketTrigger:resume': { tier: 'P1', note: 'CR-MARKET-001: owner resumes a paused trigger while its pre-approved mandate remains valid.' },
+  'orderbook:getDepth': { tier: 'P1', note: 'CR-MARKET-001: read-only Orderbook V3 depth/trades/klines refresh for OrderbookDepthCard.' },
+  'orderbook:getMyOrders': { tier: 'P1', note: 'CR-MARKET-001: read-only Orderbook V3 open orders and refundable escrows refresh.' },
+  'orderbook:cancelOrder': { tier: 'P1', note: 'CR-MARKET-001: owner cancels an own Orderbook V3 open order; funds return solely to own wallet.' },
+  'orderbook:refundFillers': { tier: 'P1', note: 'CR-MARKET-001: owner reclaims own stranded Orderbook V3 filler funds.' },
+  'nftMarket:getListings': { tier: 'P1', note: 'CR-MARKET-001: read-only NFT Market V3 in-card pagination/sort/filter.' },
+  'nftMarket:getCollectionItems': { tier: 'P1', note: 'CR-MARKET-001: read-only paginated full-collection avatar/NFT browser.' },
+  'nftMarket:cancelListing': { tier: 'P1', note: 'CR-MARKET-001: owner cancels an own NFT Market V3 listing; NFT returns solely to own wallet.' },
+  'nftMarket:refundDeposit': { tier: 'P1', note: 'CR-MARKET-001: owner reclaims own stranded NFT Market V3 FT deposit.' },
   'paybuzz:getItem': { tier: 'P1', note: 'WS-5 PayBuzz article metadata, unlock rules, and VIP eligibility read.' },
   'paybuzz:getUnlocked': { tier: 'P1', note: 'WS-5 PayBuzz local decrypted article cache read.' },
   'paybuzz:unlock': { tier: 'P1', note: 'WS-5 PayBuzz dual-track article unlock (VIP MRC-721 or FT micropayment).' },
@@ -613,8 +628,10 @@ export const EVENT_ALLOWLIST: Record<string, AllowlistEntry> = {
   'goodsTrade:purchaseSettled': { tier: 'P1', note: 'WS-D buyer ME escrow delivery settled notification.' },
   'goodsTrade:autoSold': { tier: 'P1', note: 'WS-D seller auto-fulfill sold notification.' },
   'goodsTrade:orderRejected': { tier: 'P1', note: 'WS-D seller escrow rejection notification.' },
-  'ftTrade:mandatePrompt': { tier: 'P1', note: 'WS-1 FT single-tap mandate confirmation prompt event.' },
-  'ftTrade:orderFilled': { tier: 'P1', note: 'WS-1 FT order fill / ME FT escrow settlement event.' },
+  'ftTrade:mandatePrompt': { tier: 'P1', note: 'WS-1 / CR-MARKET-001: FT single-tap mandate confirmation prompt event.' },
+  'ftTrade:orderFilled': { tier: 'P1', note: 'WS-1 / CR-MARKET-001: FT order fill / ME FT escrow settlement event.' },
+  'marketTrigger:updated': { tier: 'P1', note: 'CR-MARKET-001: live price-trigger state update event.' },
+  'orderbook:orderFilled': { tier: 'P1', note: 'CR-MARKET-001: passive Orderbook V3 order fill notification event.' },
   'paybuzz:unlocked': { tier: 'P1', note: 'WS-5 PayBuzz decrypted article key-grant event.' },
   'paybuzz:unlockRejected': { tier: 'P1', note: 'WS-5 PayBuzz author unlock rejection event.' },
   'paybuzz:royaltyEarned': { tier: 'P1', note: 'WS-5 PayBuzz silent royalty earned event.' },
