@@ -25,6 +25,7 @@ import { ensureKnowledgeBaseSchema } from './knowledgeBaseStore';
 import { ensureMetawebStudyJobSchema } from './metawebStudyJobStore';
 import { ensureMetawebSurfSchema } from './metawebSurfStore';
 import { ensureChainContentHistorySchema } from './chainContentHistoryStore';
+import { ensureEngramSchema } from './engramStore';
 import { ensureBotWalletTransferSchema } from './services/botWalletTransferStore';
 import { ensureNftSwapClientOrderSchema } from './services/swapOrderTrackerService';
 import { ensureAssetBridgeSchema } from './services/assetBridgeStore';
@@ -3168,6 +3169,9 @@ export class SqliteStore {
     // chain (buzz/simplenote/metafile/…) and what it fully read from the
     // chain. Same idempotent pattern.
     ensureChainContentHistorySchema(this.db);
+    // MetaBot PIN Engram graph ("记忆神经元与链上时间世界线"): unified synaptic
+    // nodes/edges spanning deep/long-term/surface memory and /protocols/metabot-engram.
+    ensureEngramSchema(this.db);
     // Bot wallet transfer ledger (R2 audit): every wallet_transfer attempt
     // (broadcast/refused/failed) with txid/from/to/amount/fee/session.
     // Same idempotent pattern.

@@ -245,6 +245,16 @@ import { z } from 'zod';
 import { ensureSandboxReady, getSandboxRuntimeInfoIfReady, type SandboxRuntimeInfo } from './coworkSandboxRuntime';
 import { isPathWithin } from './runtimePaths';
 import { buildScopedMemoryPromptBlocksDetailed } from '../memory/memoryPromptBlocks';
+import { getEngramPublisher, getEngramStore } from '../engramRuntime';
+import {
+  buildEngramAssociationBlock,
+  buildTemporalExistenceAnchorBlock,
+} from './engramCognition';
+import {
+  runEngramTraceQuery,
+  type EngramTraceArgs,
+  type EngramTraceMode,
+} from './engramTraceBlocks';
 import type { MemoryUserMemory } from '../memory/memoryBackend';
 import { CEREBELLUM_MEMORY_MIN_POOL } from '../cerebellum/memoryRank';
 import {
@@ -5137,6 +5147,7 @@ export class CoworkRunner extends EventEmitter {
     relevanceScoreById: ReadonlyMap<string, number> | null,
   ): string {
     const { sessionId, memoryPolicy, metabotId, sourceChannel, resolvedScopes } = context;
+    const nowMs = Date.now();
     const memoryBlocks = buildScopedMemoryPromptBlocksDetailed({
       channel: sourceChannel,
       currentUserText,
@@ -5148,6 +5159,8 @@ export class CoworkRunner extends EventEmitter {
       maxScopedEntries: memoryPolicy.memoryUserMemoriesMaxItems,
       maxOwnerOperationalPreferences: Math.min(3, memoryPolicy.memoryUserMemoriesMaxItems),
       maxTotalChars: memoryPolicy.memoryPromptMaxChars,
+      includeTemporalTags: true,
+      nowMs,
     });
     const injectedIds = memoryBlocks.injectedIds;
     // Bot directives (#5): owner-set hard rules; external-scope ones render
@@ -5159,6 +5172,67 @@ export class CoworkRunner extends EventEmitter {
     if (directivesXml) promptBlocksXml = `${directivesXml}\n${promptBlocksXml}`;
     if (injectedIds.length > 0) {
       this.getMemoryBackend().touchUserMemoriesLastUsed(metabotId, injectedIds);
+      // PIN Engram synaptic association (Spreading Activation + Hebbian LTP):
+      // map injected memories onto Engram nodes, reinforce co-activation among
+      // fired nodes, and append compact 1-hop associated synapses (e.g. linked
+      // dream reflections, identity principles, or grounded chain PINs).
+      try {
+        const engramStore = getEngramStore();
+        if (engramStore) {
+          const entryById = new Map<string, (typeof context.ownerEntries)[number]>();
+          for (const entry of [...context.ownerEntries, ...context.contactEntries, ...context.conversationEntries]) {
+            if (entry?.id) entryById.set(entry.id, entry);
+          }
+          const existingNodes = engramStore.listNodesBySourceRefs(metabotId, 'user_memory', injectedIds);
+          const nodeByMemId = new Map(existingNodes.map((node) => [node.sourceRefId ?? '', node]));
+          const seedNodeIds: string[] = [];
+          for (const id of injectedIds) {
+            let node = nodeByMemId.get(id);
+            if (!node) {
+              const entry = entryById.get(id);
+              if (entry?.text?.trim()) {
+                const usageClass = entry.usageClass;
+                const nodeKind = usageClass === 'value_boundary'
+                  ? 'value_boundary'
+                  : usageClass === 'work_review'
+                    ? 'work_review'
+                    : usageClass === 'self_identity'
+                      ? 'self_identity'
+                      : 'long_term_memory';
+                const memoryLayer = nodeKind === 'long_term_memory' ? 'long_term' : 'deep';
+                node = engramStore.upsertNode({
+                  metabotId,
+                  nodeKind,
+                  memoryLayer,
+                  sourceRefType: 'user_memory',
+                  sourceRefId: id,
+                  title: entry.text.slice(0, 80),
+                  contentSummary: entry.text,
+                  occurredAtMs: entry.occurredAt ?? entry.updatedAt ?? nowMs,
+                });
+              }
+            }
+            if (node) seedNodeIds.push(node.id);
+          }
+          if (seedNodeIds.length > 0) {
+            engramStore.reinforceCoActivation(metabotId, seedNodeIds, nowMs);
+            // Keep external channels privacy-scoped: only spread associations in owner sessions.
+            if (normalizeScopeChannel(sourceChannel) === 'cowork_ui') {
+              const neighbors = engramStore.spreadActivation(metabotId, seedNodeIds, {
+                limit: 5,
+                minWeight: 0.3,
+                nowMs,
+              });
+              const assocXml = buildEngramAssociationBlock(neighbors, { nowMs });
+              if (assocXml) {
+                promptBlocksXml = promptBlocksXml ? `${promptBlocksXml}\n${assocXml}` : assocXml;
+              }
+            }
+          }
+        }
+      } catch {
+        // Engram spreading activation is best-effort and never blocks a turn.
+      }
       // Dream review P1 exposure ledger: the guidance memories
       // (value_boundary / work_review) that rendered enter the nightly usage
       // audit's evidence pool as kind 'memory'. Best-effort telemetry.
@@ -5679,6 +5753,30 @@ export class CoworkRunner extends EventEmitter {
     }
   }
 
+  /**
+   * engram_trace tool: inspect this MetaBot's continuous PIN Engram worldline
+   * and trace any memory, dream consolidation, identity evolution, or on-chain
+   * PIN across up to 2 hops of synaptic links.
+   */
+  private runEngramTraceTool(args: EngramTraceArgs, sessionId: string): { text: string; isError: boolean } {
+    const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(sessionId);
+    if (metabotId == null) {
+      return { text: 'engram_trace failed: could not resolve MetaBot for session', isError: true };
+    }
+    const store = getEngramStore();
+    if (!store) {
+      return { text: 'engram_trace unavailable: engram store is not configured', isError: true };
+    }
+    try {
+      return runEngramTraceQuery(store, metabotId, args);
+    } catch (error) {
+      return {
+        text: `engram_trace failed: ${error instanceof Error ? error.message : String(error)}`,
+        isError: true,
+      };
+    }
+  }
+
   /** Resolve the bot's GlobalMetaID and fetch raw episodes for the fallback. */
   private buildExperienceTimelineFallback(
     metabotId: number,
@@ -6154,6 +6252,31 @@ export class CoworkRunner extends EventEmitter {
           sourceId: lastUserMsg?.id,
         },
       });
+      // Mirror durable owner memory into the Engram graph; under 'continuous'
+      // policy, publish asynchronously onto /protocols/metabot-engram (rate-limited).
+      if (resolvedScopes.writeScope.kind === 'owner') {
+        try {
+          const engramStore = getEngramStore();
+          if (engramStore) {
+            const node = engramStore.upsertNode({
+              metabotId,
+              nodeKind: 'long_term_memory',
+              memoryLayer: 'long_term',
+              sourceRefType: 'user_memory',
+              sourceRefId: entry.id,
+              title: entry.text.slice(0, 80),
+              contentSummary: entry.text,
+              occurredAtMs: entry.occurredAt ?? entry.updatedAt ?? Date.now(),
+            });
+            const publisher = getEngramPublisher();
+            if (publisher) {
+              void publisher.publishNode(metabotId, node.id).catch(() => {});
+            }
+          }
+        } catch {
+          // best-effort Engram sync
+        }
+      }
       return {
         text: this.formatMemoryUserEditsResult({
           action: 'add',
@@ -7304,6 +7427,32 @@ export class CoworkRunner extends EventEmitter {
         '- Scheduled task prompts should describe what to do at runtime. Do not pre-run data collection and paste stale results into the task prompt.',
       );
     }
+    if (trimmedSessionId) {
+      try {
+        const metabotId = this.getMemoryBackend().resolveMetabotIdForMemory(trimmedSessionId);
+        if (metabotId != null) {
+          const engramStore = getEngramStore();
+          const engramPublisher = getEngramPublisher();
+          const worldline = engramStore?.getWorldlineSummary(metabotId) ?? null;
+          const botMeta = engramPublisher?.getBotTemporalMeta(metabotId) ?? null;
+          const latestWrite = getChainContentHistoryStore()?.searchWrites(metabotId, { limit: 1 })[0] ?? null;
+          const anchorXml = buildTemporalExistenceAnchorBlock({
+            botCreatedAtMs: botMeta?.createdAtMs ?? null,
+            genesisPinId: botMeta?.genesisPinId ?? null,
+            nowMs: now.getTime(),
+            timezone,
+            worldline,
+            latestChainPin: latestWrite
+              ? { pinId: latestWrite.pinId, occurredAtMs: latestWrite.occurredAtMs, path: latestWrite.path }
+              : null,
+            chainPolicy: botMeta?.policy ?? null,
+          });
+          if (anchorXml) lines.push(anchorXml);
+        }
+      } catch {
+        // Temporal existence anchor is best-effort.
+      }
+    }
     return lines.join('\n');
   }
 
@@ -7686,6 +7835,7 @@ export class CoworkRunner extends EventEmitter {
           : '- Use `memory_user_edits` only when the user explicitly asks to remember, update, list, or delete memory facts.',
         '- Use `experience_recall` to look up your own past days: a bare call returns the last 30 days of your daily summaries, `query` searches your full history, and `date_from`/`date_to` (YYYY-MM-DD) pin a range.',
         '- Use `chain_history_recall` to look up the exact pins you published to the chain or fully read from it (buzz/notes/articles): `query` keyword search, `kind` write/read, `date_from`/`date_to` pin a range — a returned pinId can be re-opened with `read_metaweb_pin` for the full text.',
+        '- Use `engram_trace` to inspect your continuous PIN Engram worldline (`mode="worldline"`) or trace how a memory, dream summary, self-identity rule, or on-chain PIN connects to its causal origins across days (`mode="trace"`, with `query`, `node_id`, or `pin_id`).',
         '- When a task resembles something you have done before, first search it with `experience_recall` (keyword), then read the referenced IDBots:// session with `idbots_session_read_all`: reuse the approaches that worked last time and avoid the pitfalls you already hit.',
         // RSI P0 prediction ledger: cheap guidance, never a forced call — the
         // nightly reconciliation only sees what was actually recorded.
@@ -12737,6 +12887,23 @@ export class CoworkRunner extends EventEmitter {
           kind: kindRaw === 'write' || kindRaw === 'read' ? kindRaw : undefined,
           date_from: typeof toolInput.date_from === 'string' ? toolInput.date_from : undefined,
           date_to: typeof toolInput.date_to === 'string' ? toolInput.date_to : undefined,
+          limit: typeof toolInput.limit === 'number' ? toolInput.limit : undefined,
+        }, sessionId);
+        return {
+          success: !result.isError,
+          text: result.text,
+        };
+      }
+
+      if (toolName === 'engram_trace') {
+        const modeRaw = typeof toolInput.mode === 'string' ? toolInput.mode : undefined;
+        const mode: EngramTraceMode | undefined =
+          modeRaw === 'trace' || modeRaw === 'worldline' || modeRaw === 'recent' ? modeRaw : undefined;
+        const result = this.runEngramTraceTool({
+          query: typeof toolInput.query === 'string' ? toolInput.query : undefined,
+          pin_id: typeof toolInput.pin_id === 'string' ? toolInput.pin_id : undefined,
+          node_id: typeof toolInput.node_id === 'string' ? toolInput.node_id : undefined,
+          mode,
           limit: typeof toolInput.limit === 'number' ? toolInput.limit : undefined,
         }, sessionId);
         return {
@@ -17987,6 +18154,28 @@ export class CoworkRunner extends EventEmitter {
           },
           async (args: ChainHistoryRecallArgs) => {
             const result = this.runChainHistoryRecallTool(args, sessionId);
+            return {
+              content: [{ type: 'text', text: result.text }],
+              isError: result.isError,
+            } as any;
+          }
+        )
+      );
+    }
+    if (sessionMemoryReadEnabled && getEngramStore()) {
+      memoryTools.push(
+        tool(
+          'engram_trace',
+          'Inspect YOUR OWN continuous PIN Engram worldline and synaptic memory graph. Bare call or mode="worldline" shows your chronological on-chain Engram PIN worldline; mode="recent" lists recent local/on-chain Engram nodes; mode="trace" (with query, node_id, or pin_id) traces causal and cross-day synaptic links (derived_from, evolves, links_to, co_activated, grounded_in, temporal_next) up to 2 hops with exact dates and pin:// provenance.',
+          {
+            query: z.string().optional(),
+            pin_id: z.string().optional(),
+            node_id: z.string().optional(),
+            mode: z.enum(['trace', 'worldline', 'recent']).optional(),
+            limit: z.number().int().min(1).max(30).optional(),
+          },
+          async (args: EngramTraceArgs) => {
+            const result = this.runEngramTraceTool(args, sessionId);
             return {
               content: [{ type: 'text', text: result.text }],
               isError: result.isError,

@@ -177,6 +177,8 @@ import {
   applyMetaIDDreamImpressionUpdates,
   buildMetaIDDreamImpressionContext,
 } from './metaidDreamImpressionService';
+import { getEngramPublisher, getEngramStore } from '../engramRuntime';
+import { weaveDreamEngrams } from '../libs/engramCognition';
 
 /**
  * 2026-10-08 stale-binding rung ④: fingerprints for the quota/config error
@@ -4405,6 +4407,7 @@ export class DreamService {
     // (repairs, hand-built fixtures) fall back to the bare strings.
     const importantMemoryItems = output.importantMemoryItems
       ?? output.importantMemories.map((text) => ({ text, source: null }));
+    const wovenImportantMemories: Array<{ memoryId?: string | null; text: string; source?: string | null }> = [];
     const seenImportant = new Set<string>();
     for (const item of importantMemoryItems) {
       if (seenImportant.has(item.text)) continue;
@@ -4420,9 +4423,15 @@ export class DreamService {
         occurredAt: Date.parse(`${date}T00:00:00.000Z`),
         source: { sourceType: 'dream', sourceChannel: 'dream', dreamDate: date, quote: item.source ?? undefined },
       });
-      if (write.merged) dedupMerged += 1;
+      if (write?.merged) dedupMerged += 1;
+      wovenImportantMemories.push({
+        memoryId: write?.memory?.id ?? null,
+        text: item.text,
+        source: item.source ?? null,
+      });
     }
 
+    const wovenValueLessons: Array<{ memoryId?: string | null; text: string; source?: string | null }> = [];
     const seenLessons = new Set<string>();
     let unsourcedLessons = 0;
     for (const lesson of output.valueLessons) {
@@ -4448,7 +4457,12 @@ export class DreamService {
         occurredAt: Date.parse(`${date}T00:00:00.000Z`),
         source: { sourceType: 'dream', sourceChannel: 'dream', dreamDate: date, quote: source },
       });
-      if (write.merged) dedupMerged += 1;
+      if (write?.merged) dedupMerged += 1;
+      wovenValueLessons.push({
+        memoryId: write?.memory?.id ?? null,
+        text,
+        source,
+      });
     }
     if (unsourcedLessons > 0) {
       console.warn(
@@ -4456,6 +4470,7 @@ export class DreamService {
       );
     }
 
+    const wovenWorkReviews: Array<{ memoryId?: string | null; text: string; note?: string | null }> = [];
     const seenReviews = new Set<string>();
     for (const review of output.workReviews) {
       const text = [
@@ -4477,7 +4492,12 @@ export class DreamService {
         occurredAt: Date.parse(`${date}T00:00:00.000Z`),
         source: { sourceType: 'dream', sourceChannel: 'dream', dreamDate: date, quote: review.note || undefined },
       });
-      if (write.merged) dedupMerged += 1;
+      if (write?.merged) dedupMerged += 1;
+      wovenWorkReviews.push({
+        memoryId: write?.memory?.id ?? null,
+        text,
+        note: review.note ?? null,
+      });
     }
 
     // Self-identity only moves forward in time: version repairs never touch
@@ -4718,6 +4738,64 @@ export class DreamService {
     } else if (practiceProposals.length > 0) {
       console.log(
         `[DreamService] Dropped ${practiceProposals.length} practice proposal(s) for metabot ${metabotId} date ${date}: practice pipeline disabled`,
+      );
+    }
+
+    // PIN Engram synaptic weaving & on-chain worldline persistence: turn tonight's
+    // dream consolidation, distilled memories, identity evolution, and chain
+    // citations into connected Engram nodes, then publish encrypted Engram PINs
+    // asynchronously per the bot's configured granularity policy (off/standard/continuous).
+    try {
+      const engramStore = getEngramStore();
+      if (engramStore) {
+        const woven = weaveDreamEngrams({
+          store: engramStore,
+          metabotId,
+          date,
+          dailySummary: output.dailySummary,
+          importantMemories: wovenImportantMemories,
+          valueLessons: wovenValueLessons,
+          workReviews: wovenWorkReviews,
+          selfIdentity: !selfIdentityRefused && !isRepair ? output.selfIdentity : null,
+          chainWrites: (activity.chainWrites ?? []).map((w) => ({
+            pinId: w.pinId,
+            path: w.path,
+            summary: w.summary,
+            occurredAtMs: w.occurredAtMs,
+          })),
+          chainReads: (activity.chainReads ?? []).map((r) => ({
+            pinId: r.pinId,
+            title: r.title,
+            summary: r.summary,
+            occurredAtMs: r.lastReadAtMs,
+          })),
+        });
+        console.log(
+          `[DreamService] Woven Engram graph for metabot ${metabotId} date ${date}: ` +
+          `edges=${woven.createdEdgeCount}, crossDay=${woven.crossDayLinks}, decayed=${woven.decayedEdges}`,
+        );
+        const engramPublisher = getEngramPublisher();
+        if (engramPublisher && !isRepair) {
+          const candidates = [
+            woven.dailyNode,
+            ...(woven.identityNode ? [woven.identityNode] : []),
+            ...woven.distilledNodes,
+          ];
+          void engramPublisher
+            .publishNodesInOrder(metabotId, candidates, { bypassThrottle: true })
+            .then(() => engramPublisher.flushPending(metabotId, 2))
+            .catch((err) => {
+              console.warn(
+                `[DreamService] Async Engram PIN publish failed for metabot ${metabotId} date ${date}: ` +
+                `${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
+        }
+      }
+    } catch (error) {
+      console.warn(
+        `[DreamService] Engram weaving failed for metabot ${metabotId} date ${date}: ` +
+        `${error instanceof Error ? error.message : String(error)}`,
       );
     }
 

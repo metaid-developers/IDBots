@@ -674,6 +674,9 @@ import { foldSurfReceiptsIntoSeenActions, surfReceiptSeenActions, surfSessionPar
 import { isSurfBeforeDreamEnabled, SURF_BEFORE_DREAM_ENABLED_KEY } from './services/surfSettings';
 import { ChainContentHistoryStore } from './chainContentHistoryStore';
 import { setChainContentHistoryStore } from './chainContentHistoryRuntime';
+import { EngramStore } from './engramStore';
+import { setEngramPublisher, setEngramStore } from './engramRuntime';
+import { EngramPinPublisher } from './services/engramPinPublisher';
 import { SleepGuard, evaluateSleepGuardWork, resolvePreventDeviceSleepEnabled, PREVENT_DEVICE_SLEEP_SETTING_KEY, type SleepGuardSource, type SleepGuardState } from './sleepGuard';
 import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
@@ -3422,6 +3425,8 @@ let surfService: SurfService | null = null;
 const activeSurfSessionByMetabot = new Map<number, string>();
 let metawebStudyService: MetawebStudyService | null = null;
 let chainContentHistoryStore: ChainContentHistoryStore | null = null;
+let engramStore: EngramStore | null = null;
+let engramPublisher: EngramPinPublisher | null = null;
 let contentSummaryService: ContentSummaryService | null = null;
 let serviceOrderLifecycleService: ServiceOrderLifecycleService | null = null;
 let serviceRefundSyncService: ServiceRefundSyncService | null = null;
@@ -5569,6 +5574,10 @@ const resetSqliteBackedSingletons = async (): Promise<void> => {
   metawebStudyService = null;
   chainContentHistoryStore = null;
   setChainContentHistoryStore(null);
+  engramStore = null;
+  engramPublisher = null;
+  setEngramStore(null);
+  setEngramPublisher(null);
   setStandingPageStore(null);
   contentSummaryService = null;
   serviceOrderLifecycleService = null;
@@ -5804,6 +5813,7 @@ const startSqliteDaemons = (): void => {
   noteSqliteDaemonsStarted();
   // Publish the chain write ledger store before any daemon/RPC flow can pin.
   getChainContentHistoryStore();
+  ensureEngramRuntime();
   // Group-chat ingest must know about the agent-game runtime and local bot
   // names from the very first inserted message, so both seams are wired here
   // rather than with the host they belong to.
@@ -15391,6 +15401,26 @@ const getChainContentHistoryStore = (): ChainContentHistoryStore => {
     setStandingPageStore(getStandingPageStore());
   }
   return chainContentHistoryStore;
+};
+
+const ensureEngramRuntime = (): { store: EngramStore; publisher: EngramPinPublisher } => {
+  if (!engramStore) {
+    const sqliteStore = getStore();
+    engramStore = new EngramStore(
+      sqliteStore.getDatabase(),
+      sqliteStore.getSaveFunction(),
+    );
+    setEngramStore(engramStore);
+  }
+  if (!engramPublisher) {
+    engramPublisher = new EngramPinPublisher({
+      engramStore,
+      metabotStore: getMetabotStore(),
+      userStore: getUserIdentityStore(),
+    });
+    setEngramPublisher(engramPublisher);
+  }
+  return { store: engramStore, publisher: engramPublisher };
 };
 
 const getMetawebStudyService = (): MetawebStudyService => {
@@ -28260,7 +28290,8 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // Chain write ledger: wire the store into the runtime accessor before the
     // RPC server / daemons can broadcast the first pin.
     getChainContentHistoryStore();
-    startupLog('chain content history store ready');
+    ensureEngramRuntime();
+    startupLog('chain content history store & engram runtime ready');
 
     const listenerConfig = getListenerConfigFromStore();
     startupLog(`listener config loaded (enabled=${shouldRunListener(listenerConfig)})`);

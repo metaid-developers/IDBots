@@ -1325,3 +1325,5 @@ blob-report/
 
 # Large-file MVC broadcast timeout, retries, and 3-stage diagnostics
 !tests/largeFileUploadBroadcastResilience.test.mjs
+
+!tests/engramMemorySystem.test.mjs

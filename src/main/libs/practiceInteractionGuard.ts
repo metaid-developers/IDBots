@@ -166,6 +166,7 @@ export const PRACTICE_READ_ONLY_INLINE_TOOLS: ReadonlySet<string> = new Set([
   'idbots_session_read_latest',
   // Chain / MetaWeb reads.
   'chain_history_recall',
+  'engram_trace',
   'search_metaweb',
   'read_metaweb_pin',
   'read_metaweb_pins_batch',

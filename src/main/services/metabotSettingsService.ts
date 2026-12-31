@@ -27,6 +27,10 @@ import {
   normalizeDailyReportEnabledValue,
   normalizeDailyReportHourValue,
 } from './dailyReportSettings';
+import {
+  ENGRAM_CHAIN_POLICY_KEY,
+  normalizeEngramChainPolicyValue,
+} from './engramSettings';
 
 /** Boolean toggle settings are persisted as '1' (on) / '0' (off). */
 const normalizeToggleValue = (value: unknown): string | null => {
@@ -52,6 +56,7 @@ const RENDERER_SETTING_DEFS: Record<string, RendererSettingDef> = {
   [SURF_CREATION_MODE_KEY]: { normalizeValue: normalizeSurfCreationModeValue },
   [DAILY_REPORT_ENABLED_KEY]: { normalizeValue: normalizeDailyReportEnabledValue },
   [DAILY_REPORT_HOUR_KEY]: { normalizeValue: normalizeDailyReportHourValue },
+  [ENGRAM_CHAIN_POLICY_KEY]: { normalizeValue: normalizeEngramChainPolicyValue },
 };
 
 export const RENDERER_METABOT_SETTING_KEYS: readonly string[] = Object.keys(RENDERER_SETTING_DEFS);

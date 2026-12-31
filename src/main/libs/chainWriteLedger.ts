@@ -23,6 +23,7 @@
  */
 
 import { getChainContentHistoryStore } from '../chainContentHistoryRuntime';
+import { getEngramStore } from '../engramRuntime';
 import type { MetaidDataPayload, CreatePinResult } from '../services/metaidCore';
 
 /** Protocol paths the MetaWeb listener already persists into chat tables. */
@@ -46,6 +47,7 @@ const EXCLUDED_ORIGINS: ReadonlySet<string> = new Set([
   'internal:private-chat',
   'internal:group-chat',
   'internal:identity-sync',
+  'internal:engram-pin',
 ]);
 
 /** True when one broadcast pin should be recorded in metabot_chain_writes. */
@@ -99,6 +101,7 @@ export function recordChainWriteFromCreatePin(
       }
     }
 
+    const occurredAtMs = Date.now();
     store.recordWrite({
       metabotId,
       pinId,
@@ -109,8 +112,33 @@ export function recordChainWriteFromCreatePin(
       contentBytes,
       contentType: metaidData?.contentType ?? null,
       origin: origin ?? null,
-      occurredAtMs: Date.now(),
+      occurredAtMs,
     });
+
+    // Best-effort mirror into the Engram synaptic graph so public chain
+    // publications immediately join the bot's traceable timeline.
+    try {
+      const engramStore = getEngramStore();
+      if (engramStore) {
+        const snippet = isText
+          ? String(payload).replace(/\s+/g, ' ').trim().slice(0, 260)
+          : `${metaidData?.contentType || 'binary'} (${contentBytes ?? 0} bytes)`;
+        engramStore.upsertNode({
+          metabotId,
+          nodeKind: 'chain_write',
+          memoryLayer: 'surface',
+          sourceRefType: 'chain_pin',
+          sourceRefId: pinId.toLowerCase(),
+          title: path ? `Published ${path}` : 'Published PIN',
+          contentSummary: snippet || pinId,
+          occurredAtMs,
+          pinId,
+          publishStatus: 'published',
+        });
+      }
+    } catch {
+      // Engram mirror is best-effort and never affects createPin.
+    }
   } catch (error) {
     console.warn('[ChainWriteLedger] Failed to record chain write:', error);
   }

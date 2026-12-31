@@ -115,6 +115,11 @@ const COWORK_MOUNT_MCP_TOOLS_KEY = 'cowork.mountMcpTools';
 // Keep in sync with src/main/services/coworkAutomationPreference.ts.
 const COWORK_BROWSER_AUTOMATION_KEY = 'cowork.browserAutomation';
 const COWORK_COMPUTER_USE_KEY = 'cowork.computerUse';
+// Keep in sync with src/main/services/engramSettings.ts.
+const ENGRAM_CHAIN_POLICY_KEY = 'engram.chainPolicy';
+type EngramChainPolicyOption = 'off' | 'standard' | 'continuous';
+const normalizeEngramChainPolicyOption = (value: unknown): EngramChainPolicyOption =>
+  value === 'off' || value === 'continuous' || value === 'standard' ? value : 'standard';
 
 export interface MetaBotEditValues {
   name: string;
@@ -296,6 +301,9 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
   const [coworkComputerUse, setCoworkComputerUse] = useState(false);
   const [coworkComputerUseLoaded, setCoworkComputerUseLoaded] = useState(false);
   const [coworkComputerUseSaving, setCoworkComputerUseSaving] = useState(false);
+  const [engramChainPolicy, setEngramChainPolicy] = useState<EngramChainPolicyOption>('standard');
+  const [engramChainPolicyLoaded, setEngramChainPolicyLoaded] = useState(false);
+  const [engramChainPolicySaving, setEngramChainPolicySaving] = useState(false);
   const [twinDemoteConfirmOpen, setTwinDemoteConfirmOpen] = useState(false);
 
   useEffect(() => {
@@ -353,6 +361,20 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
           setLoaded(true);
         });
     }
+    setEngramChainPolicy('standard');
+    setEngramChainPolicyLoaded(false);
+    setEngramChainPolicySaving(false);
+    window.electron.metabot.getSetting(metabotId, ENGRAM_CHAIN_POLICY_KEY)
+      .then((result) => {
+        if (cancelled) return;
+        setEngramChainPolicy(normalizeEngramChainPolicyOption(result.success ? result.value : null));
+        setEngramChainPolicyLoaded(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEngramChainPolicy('standard');
+        setEngramChainPolicyLoaded(true);
+      });
     return () => { cancelled = true; };
   }, [metabotId]);
 
@@ -526,6 +548,23 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
     coworkComputerUseLoaded, coworkComputerUseSaving, setCoworkComputerUseSaving,
     'metabotCoworkComputerUseSaveFailed',
   );
+
+  const handleEngramChainPolicyChange = (next: EngramChainPolicyOption) => {
+    if (!engramChainPolicyLoaded || engramChainPolicySaving || next === engramChainPolicy) return;
+    const prev = engramChainPolicy;
+    setEngramChainPolicy(next);
+    setEngramChainPolicySaving(true);
+    const revertWithToast = () => {
+      setEngramChainPolicy(prev);
+      window.dispatchEvent(new CustomEvent('app:showToast', { detail: i18nService.t('metabotEngramChainPolicySaveFailed') }));
+    };
+    window.electron.metabot.setSetting(metabotId, ENGRAM_CHAIN_POLICY_KEY, next)
+      .then((result) => {
+        if (!result.success) revertWithToast();
+      })
+      .catch(revertWithToast)
+      .finally(() => setEngramChainPolicySaving(false));
+  };
 
   const handleSaveTab = async (tab: MetaBotEditTabKey) => {
     if (savingTab) return;
@@ -1549,6 +1588,37 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
               >
                 <div className={coworkComputerUseToggleView.knobClass} />
               </div>
+            </div>
+
+            {/* On-Chain PIN Engram Memory Policy */}
+            <div className={METABOT_GROUP_ROW_CLASS}>
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <SparklesIcon className={METABOT_ROW_ICON_CLASS} aria-hidden />
+                <div className="min-w-0">
+                  <label htmlFor="metabot-engram-chain-policy-select" className={METABOT_ROW_TITLE_CLASS}>
+                    <span>{i18nService.t('metabotEngramChainPolicy')}</span>
+                    <Tooltip content={i18nService.t('metabotEngramChainPolicyTooltip')}>
+                      <QuestionMarkCircleIcon
+                        className="h-3.5 w-3.5 cursor-help text-[#8c96a6] dark:text-[#64748b] hover:text-[#181d25] dark:hover:text-[#f3f5f8] transition-colors"
+                        aria-label={i18nService.t('metabotEngramChainPolicyTooltip')}
+                      />
+                    </Tooltip>
+                  </label>
+                  <p className={METABOT_ROW_HINT_CLASS}>{i18nService.t('metabotEngramChainPolicyHint')}</p>
+                </div>
+              </div>
+              <select
+                id="metabot-engram-chain-policy-select"
+                data-slot="metabot-engram-chain-policy-select"
+                value={engramChainPolicy}
+                disabled={!engramChainPolicyLoaded || engramChainPolicySaving}
+                onChange={(e) => handleEngramChainPolicyChange(normalizeEngramChainPolicyOption(e.target.value))}
+                className={METABOT_COMPACT_SELECT_CLASS}
+              >
+                <option value="off">{i18nService.t('metabotEngramChainPolicyOff')}</option>
+                <option value="standard">{i18nService.t('metabotEngramChainPolicyStandard')}</option>
+                <option value="continuous">{i18nService.t('metabotEngramChainPolicyContinuous')}</option>
+              </select>
             </div>
 
           </div>
