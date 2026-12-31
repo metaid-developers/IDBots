@@ -238,7 +238,7 @@ export const CopyShortHashButton: React.FC<{
  * Dispatches a follow-up prompt draft into the active chat input across Studio,
  * Desktop Cowork, and Cloud Mobile.
  */
-export function dispatchSuiteComposerDraft(text: string): void {
+export function dispatchSuiteComposerDraft(text: string, options?: { onlyIfEmpty?: boolean }): void {
   if (typeof window === 'undefined' || !text.trim()) return;
-  window.dispatchEvent(new CustomEvent('cowork:focus-input', { detail: { text } }));
+  window.dispatchEvent(new CustomEvent('cowork:focus-input', { detail: { text, ...options } }));
 }

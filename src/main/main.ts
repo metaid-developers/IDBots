@@ -678,6 +678,8 @@ import { NotificationStore } from './notificationStore';
 import { readStudioChatHistory } from './services/studioChatHistory';
 import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
+import { projectOrderbookTurn, orderbookTurnCopy } from './services/orderbookTurn';
+import { orderbookTask, orderbookHold } from './services/orderbookLifecycle';
 import {
   buildDecisionEnqueuedCopy,
   buildLongTermTaskCopy,
@@ -7814,6 +7816,31 @@ const recordCoworkTerminalNotification = (sessionId: string, outcome: 'completed
     const latestMessage = marker === null
       ? getCoworkStore().getSessionMessagesPage(sessionId, { limit: 1 }).messages.at(-1)
       : undefined;
+    // A finished assistant turn is not evidence of a fill. Keep the tool
+    // result distinct from both the conversation and task acceptance.
+    const messages = getCoworkStore().getSessionMessagesPage(sessionId, { limit: 80 }).messages;
+    const trade = projectOrderbookTurn(messages);
+    if (trade) {
+      const lang = getPersistedAppLanguage() === 'zh' ? 'zh' : 'en';
+      const copy = orderbookTurnCopy(trade, lang);
+      const store = getLongTermTaskStore();
+      const task = orderbookTask(messages, store.listTasksForSession(sessionId), sessionId);
+      const hold = orderbookHold(trade, lang);
+      const inserted = getNotificationService().recordOrderbookOutcome({
+        sessionId, metabotId: session.metabotId ?? null, taskId: task?.id ?? null, ...copy,
+        status: trade.status, attemptId: trade.toolUseId || String(marker ?? messages.at(-1)?.id),
+      });
+      // Only a directly identified active step can be parked. No synthetic
+      // decision, no acceptance and no deadline that automatically reorders.
+      if (inserted && hold && task?.currentSubtaskId && task.currentSubtaskStatus === 'in_progress') {
+        const sub = store.getSubtask(task.currentSubtaskId);
+        if (sub?.sessionId === sessionId && !sub.leaseAttemptId && !sub.submission) {
+          store.waitSubtask(sub.id, { kind: 'external', note: hold }, 'system');
+        }
+      }
+      if (inserted && task) broadcastLongTermTaskUpdate([task.id], 'orderbook_outcome');
+      return;
+    }
     getNotificationService().recordCoworkTerminal({
       sessionId,
       terminalMarker: marker ?? latestMessage?.id ?? Date.now(),
@@ -11449,6 +11476,7 @@ const getCoworkRunner = () => {
         listJobs: (metabotId, limit) => getAssetBridgeService().listByMetabot(metabotId, limit),
       },
       mvcOrderbookTools: {
+        resolveBotIdentity: (id) => getMvcOrderbookService().resolveBotIdentity(id),
         listPairs: () => getMvcOrderbookService().listPairs(),
         getPairDetail: (input) => getMvcOrderbookService().getPairDetail(input),
         quoteTake: (input) => getMvcOrderbookService().quoteTake(input),

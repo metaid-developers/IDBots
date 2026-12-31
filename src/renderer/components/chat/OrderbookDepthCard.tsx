@@ -2,12 +2,12 @@ import React, { useState } from 'react';
 import type { OrderbookDepthCardData } from './orderbookCardSyntax';
 import {
   CopyShortHashButton,
-  dispatchSuiteComposerDraft,
   SuiteTokenAvatar,
   TK_BTN_SECONDARY,
   TK_CARD_SHELL,
   TK_INSET_BOX,
 } from './tokenSuiteUi';
+import { buildOrderbookQuoteDraft, dispatchOrderbookDraft, orderbookSnapshotLabel } from './orderbookDraft';
 import { ct } from '../commerce/commerceTradeI18n';
 
 export interface OrderbookDepthCardProps {
@@ -81,11 +81,15 @@ const OrderbookDepthCard: React.FC<OrderbookDepthCardProps> = ({ data }) => {
         </span>
       </div>
 
+      <div className="mt-1 text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2] [font-variant-numeric:tabular-nums]">
+        {orderbookSnapshotLabel(data.updatedAt)}
+      </div>
+
       {/* Price Headline Bar */}
       <div className={`mt-[10px] flex items-baseline justify-between gap-2 ${TK_INSET_BOX} [font-variant-numeric:tabular-nums]`}>
         <div>
           <div className="text-[10px] font-semibold text-[#8a94a6] dark:text-[#6f7887]">
-            {ct('Last Price', '最新成交价')}
+            {ct('Reference price', '参考价')}
           </div>
           <div className="mt-[1px] font-mono text-[17px] font-extrabold tracking-[-0.025em] text-[#1f2329] dark:text-[#f4f5f8]">
             {data.lastPrice}{' '}
@@ -148,14 +152,8 @@ const OrderbookDepthCard: React.FC<OrderbookDepthCardProps> = ({ data }) => {
                 <button
                   key={`ask-${idx}-${row.price}`}
                   type="button"
-                  onClick={() =>
-                    dispatchSuiteComposerDraft(
-                      ct(
-                        `Buy ${row.baseAmount} ${data.baseSymbol} on ${data.pairLabel} at limit price ${row.price} ${data.quoteSymbol}.`,
-                        `在 ${data.pairLabel} 以限价 ${row.price} ${data.quoteSymbol} 买入 ${row.baseAmount} ${data.baseSymbol}。`,
-                      ),
-                    )
-                  }
+                  title={ct('Draft a buy quote at this snapshot level', '按此档参考价填写买入询价草稿')}
+                  onClick={() => dispatchOrderbookDraft(buildOrderbookQuoteDraft(data, 'buy', row.price))}
                   className="relative grid w-full grid-cols-3 overflow-hidden rounded-[6px] px-1.5 py-[3.5px] font-mono text-[11px] transition hover:bg-[#dc2626]/[0.08] dark:hover:bg-[#f87171]/[0.1]"
                 >
                   <span
@@ -197,14 +195,8 @@ const OrderbookDepthCard: React.FC<OrderbookDepthCardProps> = ({ data }) => {
                 <button
                   key={`bid-${idx}-${row.price}`}
                   type="button"
-                  onClick={() =>
-                    dispatchSuiteComposerDraft(
-                      ct(
-                        `Sell ${row.baseAmount} ${data.baseSymbol} on ${data.pairLabel} at limit price ${row.price} ${data.quoteSymbol}.`,
-                        `在 ${data.pairLabel} 以限价 ${row.price} ${data.quoteSymbol} 卖出 ${row.baseAmount} ${data.baseSymbol}。`,
-                      ),
-                    )
-                  }
+                  title={ct('Draft a sell quote at this snapshot level', '按此档参考价填写卖出询价草稿')}
+                  onClick={() => dispatchOrderbookDraft(buildOrderbookQuoteDraft(data, 'sell', row.price))}
                   className="relative grid w-full grid-cols-3 overflow-hidden rounded-[6px] px-1.5 py-[3.5px] font-mono text-[11px] transition hover:bg-[#0f9d68]/[0.08] dark:hover:bg-[#34d399]/[0.1]"
                 >
                   <span
@@ -265,40 +257,29 @@ const OrderbookDepthCard: React.FC<OrderbookDepthCardProps> = ({ data }) => {
         </div>
       )}
 
+      <p className="mt-2 text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
+        {ct('Tap a level or action to draft a message. Enter your own quantity for a quote.', '点击档位或按钮只填入草稿。询价时请自行填写数量。')}
+      </p>
       {/* Action Buttons */}
       <div className="mt-[10px] flex items-center gap-1.5">
         <button
           type="button"
-          onClick={() =>
-            dispatchSuiteComposerDraft(
-              ct(
-                `Buy ${data.baseSymbol} on ${data.pairLabel} (current best ask ${data.bestAsk} ${data.quoteSymbol}). Quantity: `,
-                `在 ${data.pairLabel} 买入 ${data.baseSymbol}（当前卖一 ${data.bestAsk} ${data.quoteSymbol}），数量：`,
-              ),
-            )
-          }
+          onClick={() => dispatchOrderbookDraft(buildOrderbookQuoteDraft(data, 'buy'))}
           className="min-w-0 flex-1 truncate rounded-[10px] bg-[#0f9d68] px-[10px] py-[8px] text-center text-[12px] font-bold text-white transition hover:bg-[#0c8759] active:scale-[0.97]"
         >
-          {ct(`Buy ${data.baseSymbol}`, `买入 ${data.baseSymbol}`)}
+          {ct('Buy quote', '买入询价')}
         </button>
         <button
           type="button"
-          onClick={() =>
-            dispatchSuiteComposerDraft(
-              ct(
-                `Sell ${data.baseSymbol} on ${data.pairLabel} (current best bid ${data.bestBid} ${data.quoteSymbol}). Quantity: `,
-                `在 ${data.pairLabel} 卖出 ${data.baseSymbol}（当前买一 ${data.bestBid} ${data.quoteSymbol}），数量：`,
-              ),
-            )
-          }
+          onClick={() => dispatchOrderbookDraft(buildOrderbookQuoteDraft(data, 'sell'))}
           className="min-w-0 flex-1 truncate rounded-[10px] bg-[#dc2626] px-[10px] py-[8px] text-center text-[12px] font-bold text-white transition hover:bg-[#b91c1c] active:scale-[0.97]"
         >
-          {ct(`Sell ${data.baseSymbol}`, `卖出 ${data.baseSymbol}`)}
+          {ct('Sell quote', '卖出询价')}
         </button>
         <button
           type="button"
           onClick={() =>
-            dispatchSuiteComposerDraft(
+            dispatchOrderbookDraft(
               ct(`Show my open orders on ${data.pairLabel}.`, `查看我在 ${data.pairLabel} 的挂单。`),
             )
           }

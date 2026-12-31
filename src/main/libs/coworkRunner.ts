@@ -2240,6 +2240,8 @@ interface ActiveSession {
 interface PendingPermission {
   sessionId: string;
   resolve: (result: PermissionResult) => void;
+  /** Require a genuine owner submission before mapping a composer reply to consent. */
+  requireExplicitAnswer?: boolean;
   /**
    * True for owner-gated SUSPENDED waits (waitForPermissionResponse with
    * timeoutMs:null — A2A owner-gated sensitive approvals): no watchdog,
@@ -3934,7 +3936,7 @@ export class CoworkRunner extends EventEmitter {
   ):
     | { accepted: true; delivered: Promise<void> }
     | { accepted: false; reason: 'inactive' | 'closing' | 'sandbox' } {
-    const admission = this.trySubmitSteerInner(sessionId, submissionId, text);
+    const admission = this.trySubmitSteerInner(sessionId, submissionId, text, options.crossUserLocked);
     // CR-WSA-007: a steer submitted from the App Store iOS shell latches the
     // lock onto the running turn; tools mounted before it are caught by the
     // tool-policy backstop.
@@ -3948,7 +3950,8 @@ export class CoworkRunner extends EventEmitter {
   private trySubmitSteerInner(
     sessionId: string,
     submissionId: string,
-    text: string
+    text: string,
+    crossUserLocked = false,
   ):
     | { accepted: true; delivered: Promise<void> }
     | { accepted: false; reason: 'inactive' | 'closing' | 'sandbox' } {
@@ -3974,7 +3977,11 @@ export class CoworkRunner extends EventEmitter {
       && this.pendingPermissions.has(pendingPerm.requestId)
     ) {
       const gatePlan = planSafetyGateSteerAnswer(pendingPerm.toolInput, text);
-      if (gatePlan.action !== 'pass') {
+      // Scheduled submissions can enter the same composer path. Only a stored
+      // human reply from this session can answer an explicit owner question.
+      const canAnswer = !this.pendingPermissions.get(pendingPerm.requestId)?.requireExplicitAnswer
+        || (!crossUserLocked && this.isOrderbookOwnerInput(sessionId, submissionId));
+      if (gatePlan.action !== 'pass' && canAnswer) {
         this.respondToPermission(pendingPerm.requestId, gatePlan.action === 'deny'
           ? { behavior: 'deny', message: 'Operation denied from the chat composer.' }
           : { behavior: 'allow', updatedInput: { answers: gatePlan.answers } });
@@ -9459,8 +9466,9 @@ export class CoworkRunner extends EventEmitter {
     requestedToolName: string,
     requestedToolInput: Record<string, unknown>,
     timeoutDefault: PermissionTimeoutDefault = 'deny',
-    options?: { ownerOnly?: boolean },
+    options?: { ownerOnly?: boolean; requireExplicitAnswer?: boolean },
   ): Promise<'approved' | 'denied' | 'timeout' | 'aborted'> {
+    if (signal.aborted || activeSession.abortController.signal.aborted) return 'aborted';
     const request: PermissionRequest = {
       requestId: uuidv4(),
       toolName: 'AskUserQuestion',
@@ -9472,14 +9480,28 @@ export class CoworkRunner extends EventEmitter {
 
     stampPermissionDeadline(request, timeoutDefault);
     activeSession.pendingPermission = request;
-    this.emit('permissionRequest', sessionId, request);
-
     const result = await this.waitForPermissionResponse(sessionId, request.requestId, signal, {
+      emitRequest: request,
       timeoutBehavior: timeoutDefault,
       ownerOnly: options?.ownerOnly === true,
+      requireExplicitAnswer: options?.requireExplicitAnswer,
     });
-    if (activeSession.abortController.signal.aborted || signal.aborted) {
+    if (activeSession.abortController.signal.aborted || signal.aborted
+      || (result.behavior === 'deny' && result.message === 'Session aborted')) {
       return 'aborted';
+    }
+    // Orderbook confirmations are single-choice consent. The inline panel and
+    // the overlay both echo the question and its exact option label.
+    if (options?.requireExplicitAnswer && result.behavior !== 'deny') {
+      if (result.behavior !== 'allow') throw new Error('Invalid permission response.');
+      const input = result.updatedInput;
+      const choice = (input?.answers as Record<string, unknown> | undefined)?.[question];
+      if (choice === SAFETY_APPROVAL_DENY_OPTION || choice === SAFETY_APPROVAL_DENY_OPTION_EN) return 'denied';
+      if ((choice !== SAFETY_APPROVAL_ALLOW_OPTION && choice !== SAFETY_APPROVAL_ALLOW_OPTION_EN)
+        || input?.autoAnswered || input?.skippedQuestions) {
+        throw new Error('Missing explicit owner approval.');
+      }
+      return 'approved';
     }
     if (this.isSafetyApproval(result, question)) {
       return 'approved';
@@ -9865,7 +9887,6 @@ export class CoworkRunner extends EventEmitter {
     info:
       | WalletAssetActionConfirmationInfo
       | Mrc721AssetActionConfirmationInfo
-      | OrderbookAssetActionConfirmationInfo
       | NftMarketAssetActionConfirmationInfo,
   ): Promise<boolean> {
     const activeSession = this.activeSessions.get(sessionId);
@@ -9884,6 +9905,51 @@ export class CoworkRunner extends EventEmitter {
       { ownerOnly: true },
     );
     return outcome === 'approved';
+  }
+
+  private isOrderbookOwnerInput(sessionId: string, messageId: string): boolean {
+    const active = this.activeSessions.get(sessionId);
+    return Boolean(messageId && active?.acknowledgeOwner && !active.abortController.signal.aborted
+      && !active.autoApprove && !active.crossUserLocked && !active.imTrust
+      && active.confirmationMode === 'modal' && !this.hasTextPermissionRelay(sessionId)
+      && this.store.getConversationSourceContextBySession?.(sessionId)?.sourceChannel === 'cowork_ui'
+      && this.store.getLatestHumanMessageId?.(sessionId) === messageId);
+  }
+
+  /** Recheck each invocation. The same Studio session also hosts machine turns. */
+  private isOrderbookStudioOwnerSession(sessionId: string): boolean {
+    if (!this.resolveConversationProfile(sessionId).isStudioTwinFrontOffice) return false;
+    const message = this.getLatestUserMessage(sessionId);
+    return Boolean(message && this.isOrderbookOwnerInput(sessionId, message.id));
+  }
+
+  private async confirmOrderbookAction(
+    sessionId: string,
+    info: OrderbookAssetActionConfirmationInfo,
+  ): Promise<boolean> {
+    const active = this.activeSessions.get(sessionId);
+    const aborted = 'Orderbook approval was aborted because the session ended.';
+    if (!active || active.abortController.signal.aborted) throw new Error(aborted);
+    if (active.autoApprove || active.confirmationMode === 'text' || this.hasTextPermissionRelay(sessionId)) {
+      throw new Error('Orderbook approval request failed.');
+    }
+    const outcome = await this.requestSafetyApproval(
+      sessionId,
+      active.abortController.signal,
+      active,
+      tApp(info.summaryZh, info.summaryEn),
+      info.toolName,
+      info.details,
+      'deny',
+      { ownerOnly: true, requireExplicitAnswer: true },
+    ).catch(() => {
+      throw new Error('Orderbook approval request failed.');
+    });
+    if (active.abortController.signal.aborted || this.activeSessions.get(sessionId) !== active
+      || outcome === 'aborted') throw new Error(aborted);
+    if (outcome === 'timeout') throw new Error('Orderbook approval timed out after 60 seconds.');
+    if (outcome !== 'approved') throw new Error('Orderbook approval was denied by the owner.');
+    return true;
   }
 
   /**
@@ -12274,7 +12340,7 @@ export class CoworkRunner extends EventEmitter {
     this.pendingPermissions.delete(requestId);
 
     const activeSession = this.activeSessions.get(pending.sessionId);
-    if (activeSession) {
+    if (activeSession?.pendingPermission?.requestId === requestId) {
       activeSession.pendingPermission = null;
     }
   }
@@ -18655,7 +18721,8 @@ export class CoworkRunner extends EventEmitter {
           control: this.mvcOrderbookTools,
           sessionId,
           resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
-          confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),
+          isStudioOwnerSession: () => this.isOrderbookStudioOwnerSession(sessionId),
+          confirmAssetAction: (info) => this.confirmOrderbookAction(sessionId, info),
         })
       );
     }
@@ -21682,6 +21749,7 @@ export class CoworkRunner extends EventEmitter {
       emitRequest?: PermissionRequest;
       timeoutBehavior?: PermissionTimeoutDefault;
       ownerOnly?: boolean;
+      requireExplicitAnswer?: boolean;
     }
   ): Promise<PermissionResult> {
     // timeoutMs: null suspends the request INDEFINITELY (no watchdog) — for
@@ -21689,14 +21757,21 @@ export class CoworkRunner extends EventEmitter {
     // (A2A sensitive approvals), not burn the 60s default into an auto-deny.
     const timeoutMs = options?.timeoutMs === undefined ? PERMISSION_RESPONSE_TIMEOUT_MS : options.timeoutMs;
     const timeoutBehavior: PermissionTimeoutDefault = options?.timeoutBehavior === 'allow' ? 'allow' : 'deny';
-    return new Promise(resolve => {
+    const session = this.activeSessions.get(sessionId);
+    const deadline = options?.emitRequest?.expiresAt;
+    const timeoutResult = (): PermissionResult => timeoutBehavior === 'allow'
+      ? { behavior: 'allow' }
+      : { behavior: 'deny', message: 'Permission request timed out after 60s' };
+    return new Promise((resolve, reject) => {
       let settled = false;
       let timeoutId: ReturnType<typeof setTimeout> | null = null;
       const abortHandler = () => finalize({ behavior: 'deny', message: 'Session aborted' });
 
-      const finalize = (result: PermissionResult) => {
+      const finalize = (result: PermissionResult | Error) => {
         if (settled) return;
         settled = true;
+        // The event loop can deliver a late click before the watchdog runs.
+        const expired = options?.ownerOnly && deadline != null && Date.now() >= deadline;
         if (timeoutId) {
           clearTimeout(timeoutId);
           timeoutId = null;
@@ -21705,13 +21780,22 @@ export class CoworkRunner extends EventEmitter {
           signal.removeEventListener('abort', abortHandler);
         }
         this.pendingPermissions.delete(requestId);
+        if (session?.pendingPermission?.requestId === requestId) {
+          session.pendingPermission = null;
+        }
         // Let every listener (renderer queue, relays) drop their copy of the
         // prompt regardless of which path answered it — renderer reply, text
         // relay, auto-allow, the 60s watchdog, or an abort. Without this the
         // renderer's pendingPermissions keeps a stale entry whose overlay can
         // never be answered or dismissed.
-        this.emit('permissionResolved', sessionId, requestId);
-        resolve(result);
+        try {
+          this.emit('permissionResolved', sessionId, requestId);
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        if (result instanceof Error) reject(result);
+        else resolve(expired ? timeoutResult() : result);
       };
 
       this.pendingPermissions.set(requestId, {
@@ -21719,28 +21803,23 @@ export class CoworkRunner extends EventEmitter {
         resolve: finalize,
         suspended: timeoutMs === null,
         ownerOnly: options?.ownerOnly === true,
+        requireExplicitAnswer: options?.requireExplicitAnswer,
       });
 
-      // Optional raise-time emit (requestSuspendedApproval): broadcast only
-      // AFTER the entry is live so synchronous permissionRequest listeners
-      // can classify the request (suspended vs turn-scoped) at emit time.
-      if (options?.emitRequest) {
-        this.emit('permissionRequest', sessionId, options.emitRequest);
+      if (signal?.aborted) return abortHandler();
+      signal?.addEventListener('abort', abortHandler, { once: true });
+      if (timeoutMs !== null) {
+        timeoutId = setTimeout(() => finalize(timeoutResult()), timeoutMs);
       }
-
-      timeoutId = timeoutMs === null
-        ? null
-        : setTimeout(() => {
-          finalize(timeoutBehavior === 'allow'
-            ? { behavior: 'allow' }
-            : {
-              behavior: 'deny',
-              message: 'Permission request timed out after 60s',
-            });
-        }, timeoutMs);
-
-      if (signal) {
-        signal.addEventListener('abort', abortHandler, { once: true });
+      // Synchronous listeners must see ownerOnly / suspended, and an instant
+      // response or abort must be able to dispose of the timer and listener.
+      if (options?.emitRequest) {
+        try {
+          const delivered = this.emit('permissionRequest', sessionId, options.emitRequest);
+          if (!delivered && options.requireExplicitAnswer) finalize(new Error('No owner approval listener.'));
+        } catch (error) {
+          finalize(error instanceof Error ? error : new Error('Permission request failed.'));
+        }
       }
     });
   }

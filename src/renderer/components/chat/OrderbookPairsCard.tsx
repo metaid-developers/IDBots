@@ -1,11 +1,11 @@
 import React from 'react';
 import type { OrderbookPairsCardData, OrderbookPairsCardRow } from './orderbookCardSyntax';
 import {
-  dispatchSuiteComposerDraft,
   SuiteTokenAvatar,
   TK_CARD_SHELL,
   TK_CHIP_BTN,
 } from './tokenSuiteUi';
+import { dispatchOrderbookDraft, orderbookSnapshotLabel } from './orderbookDraft';
 import { ct } from '../commerce/commerceTradeI18n';
 
 export interface OrderbookPairsCardProps {
@@ -64,10 +64,14 @@ const OrderbookPairsCard: React.FC<OrderbookPairsCardProps> = ({ data }) => {
         </span>
       </div>
 
+      <div className="mt-1 text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2] [font-variant-numeric:tabular-nums]">
+        {orderbookSnapshotLabel(data.fetchedAt)}
+      </div>
+
       {/* Pair rows */}
       {pairs.length === 0 ? (
         <div className="mt-[10px] rounded-[11px] bg-[#f2f4f7] px-3 py-4 text-center text-[12px] text-[#5b6472] dark:bg-white/[0.045] dark:text-[#9aa3b2]">
-          {ct('No active Orderbook V3 pairs listed right now.', '当前暂无活跃的 Orderbook V3 交易对。')}
+          {ct('No active pairs in this snapshot.', '这份快照中没有活跃交易对。')}
         </div>
       ) : (
         <div className="mt-[10px] space-y-[6px] [font-variant-numeric:tabular-nums]">
@@ -75,7 +79,7 @@ const OrderbookPairsCard: React.FC<OrderbookPairsCardProps> = ({ data }) => {
             <button
               key={row.pairKey}
               type="button"
-              onClick={() => dispatchSuiteComposerDraft(buildInspectPairPrompt(row))}
+              onClick={() => dispatchOrderbookDraft(buildInspectPairPrompt(row))}
               className="group flex w-full items-center justify-between gap-2 rounded-[11px] border border-slate-900/[0.06] bg-[#f2f4f7] px-[10px] py-[8px] text-left transition hover:border-[#0ea5e9]/40 hover:bg-[#eaeef4] active:scale-[0.99] dark:border-white/[0.07] dark:bg-white/[0.045] dark:hover:border-[#38bdf8]/40 dark:hover:bg-white/[0.075]"
             >
               <div className="flex min-w-0 items-center gap-2">
@@ -121,13 +125,16 @@ const OrderbookPairsCard: React.FC<OrderbookPairsCardProps> = ({ data }) => {
         </div>
       )}
 
+      <p className="mt-2 text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
+        {ct('Tap a pair or action to draft a message. Send to fetch fresh data.', '点击交易对或按钮只填入草稿，发送后查询最新数据。')}
+      </p>
       {/* Footer quick actions */}
       <div className="mt-[10px] flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           className={TK_CHIP_BTN}
           onClick={() =>
-            dispatchSuiteComposerDraft(
+            dispatchOrderbookDraft(
               ct('Show my open MVC Orderbook orders and any refundable escrows.', '查看我在 MVC 订单簿的当前挂单和可退回托管资金。'),
             )
           }
@@ -138,12 +145,12 @@ const OrderbookPairsCard: React.FC<OrderbookPairsCardProps> = ({ data }) => {
           type="button"
           className={TK_CHIP_BTN}
           onClick={() =>
-            dispatchSuiteComposerDraft(
+            dispatchOrderbookDraft(
               ct('Refresh MVC Orderbook DEX listed pairs.', '刷新 MVC 订单簿 DEX 交易对行情。'),
             )
           }
         >
-          {ct('Refresh', '刷新行情')}
+          {ct('Request update', '查询最新行情')}
         </button>
       </div>
     </div>
