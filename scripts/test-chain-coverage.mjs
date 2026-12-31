@@ -14,8 +14,7 @@
  * This script defines the discipline (one formula, three tiers):
  *
  *   tracked tests (git ls-files, tests/*.test.{mjs,ts,tsx})
- *     = wired        — named by a package.json script / CI workflow / scripts/
- *                      file, or mentioned by a WIRED test file (fixture reuse);
+ *     = wired        — named in package.json scripts or a CI workflow;
  *     = excluded     — listed in tests/unwired-exclusions.json with a reason
  *                      (env-gated, manual-only, known-stale; each entry needs
  *                      one) and NOT run anywhere;
@@ -55,7 +54,9 @@ const trackedTests = () =>
     .filter((f) => TEST_FILE_RE.test(f))
     .sort();
 
-// Every textual `tests/...test.*` mention in chain-defining surfaces.
+// Count explicit mentions at the two test entry points, not transitive execution.
+// A risk ledger, a helper's log hint or another test's comment can mention a
+// file without running it. Keep that file in the sweep even if it runs twice.
 const wiredMentions = () => {
   const sources = [];
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -64,29 +65,9 @@ const wiredMentions = () => {
   if (fs.existsSync(wfDir)) {
     for (const entry of fs.readdirSync(wfDir)) sources.push(fs.readFileSync(path.join(wfDir, entry), 'utf8'));
   }
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (/\.(mjs|cjs|js|json|yml|yaml)$/.test(entry.name)) sources.push(fs.readFileSync(full, 'utf8'));
-    }
-  };
-  walk(path.join(repoRoot, 'scripts'));
   const found = new Set();
   for (const src of sources) for (const m of src.match(REF_RE) ?? []) found.add(m);
   return found;
-};
-
-// Files mentioned by a WIRED test file's source (fixture reuse: an orphan
-// imported by a wired test effectively runs in-chain).
-const wiredTestSources = () => {
-  const referenced = wiredMentions();
-  const out = [];
-  for (const f of referenced) {
-    const p = path.join(repoRoot, f);
-    if (fs.existsSync(p)) out.push(fs.readFileSync(p, 'utf8'));
-  }
-  return { referenced, sources: out };
 };
 
 const loadLedger = () => {
@@ -98,17 +79,12 @@ const loadLedger = () => {
 
 const classify = () => {
   const tracked = trackedTests();
-  const { referenced, sources } = wiredTestSources();
+  const referenced = wiredMentions();
   const ledger = loadLedger();
   const excluded = new Set(ledger.exclusions.map((e) => e.file));
-  const mentionedByWired = new Set();
-  const baseNames = new Map(tracked.map((f) => [path.basename(f), f]));
-  for (const src of sources) {
-    for (const [base] of baseNames) if (src.includes(base)) mentionedByWired.add(baseNames.get(base));
-  }
-  const wired = new Set([...referenced].filter((f) => TEST_FILE_RE.test(f)));
-  const strays = tracked.filter((f) => !wired.has(f) && !excluded.has(f) && !mentionedByWired.has(f));
-  return { tracked, referenced, ledger, wired, excluded, mentionedByWired, strays };
+  const wired = new Set(tracked.filter((f) => referenced.has(f)));
+  const strays = tracked.filter((f) => !wired.has(f) && !excluded.has(f));
+  return { tracked, ledger, wired, excluded, strays };
 };
 
 const check = () => {
