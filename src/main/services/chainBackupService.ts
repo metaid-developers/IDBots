@@ -43,6 +43,7 @@ import {
 import type { SqliteDatabase } from '../sqliteTypes';
 import type { MetabotStore } from '../metabotStore';
 import type { UserIdentityStore } from '../userIdentityStore';
+import { isWatchOnlyUserIdentity, WATCH_ONLY_MNEMONIC_ERROR } from '../types/userIdentity';
 import type { Metabot } from '../types/metabot';
 
 export { listChainBackupStates, type ChainBackupStateRow } from './chainBackupData';
@@ -213,8 +214,9 @@ export async function runChainBackup(deps: RunChainBackupDeps): Promise<ChainBac
   const emit = (progress: ChainBackupProgress) => deps.onProgress?.(progress);
 
   const identity = userStore.get();
-  if (!identity?.mnemonic || !identity.globalmetaid?.trim()) {
-    return { success: false, bots: [], totalBytes: 0, totalCostSats: 0, error: 'USER_IDENTITY_MISSING' };
+  if (!identity?.mnemonic?.trim() || !identity.globalmetaid?.trim()) {
+    const error = isWatchOnlyUserIdentity(identity) ? WATCH_ONLY_MNEMONIC_ERROR : 'USER_IDENTITY_MISSING';
+    return { success: false, bots: [], totalBytes: 0, totalCostSats: 0, error };
   }
   ensureChainBackupRunSchema(db);
   const backupKey = deriveBackupKey(identity.mnemonic, identity.globalmetaid.trim());

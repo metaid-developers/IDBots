@@ -1319,12 +1319,29 @@ async function applyMetabotUpdateAndSync(
     }
   }
 
+  const flags = buildEditSyncFlags(before, input);
+  // Resolve consent before writing a new owner locally. A watch-only owner
+  // must use the separate external signature flow after the bot exists.
+  let ownerBindingPayload: string | null | undefined;
+  if (flags.syncOwner) {
+    const bossGlobalMetaId = (input.boss_global_metaid ?? '').trim();
+    if (bossGlobalMetaId) {
+      const signResult = await deps.signOwnerBinding(bossGlobalMetaId, before.globalmetaid);
+      if (signResult.error || !signResult.payload) {
+        return { success: false, error: signResult.error || 'Owner signature required.' };
+      }
+      ownerBindingPayload = signResult.payload;
+    } else {
+      // Unbind: empty payload clears the on-chain /info/owner pin.
+      ownerBindingPayload = '';
+    }
+  }
+
   const local = applyMetabotUpdateLocal(store, id, input, deps);
   if (!local.success || !local.metabot) {
     return { success: false, error: local.error };
   }
 
-  const flags = buildEditSyncFlags(before, input);
   const attemptedStepKeys = flagsToStepKeys(flags);
   const emptyRemaining: EditSyncInput = emptyEditSyncPlan(id);
 
@@ -1336,23 +1353,6 @@ async function applyMetabotUpdateAndSync(
       ...(removedChatSkills ? { removedChatSkills } : {}),
       sync: { skipped: true, success: true, attemptedStepKeys, remainingSyncInput: emptyRemaining },
     };
-  }
-
-  // Resolve a signed owner payload once; reused across the initial attempt and
-  // the auto-retry (the signed string does not change between attempts).
-  let ownerBindingPayload: string | null | undefined;
-  if (flags.syncOwner) {
-    const bossGlobalMetaId = (input.boss_global_metaid ?? '').trim();
-    if (bossGlobalMetaId) {
-      const signResult = await deps.signOwnerBinding(bossGlobalMetaId, before.globalmetaid);
-      if (signResult.error) {
-        return { success: false, error: signResult.error };
-      }
-      ownerBindingPayload = signResult.payload ?? null;
-    } else {
-      // Unbind: empty payload clears the on-chain /info/owner pin.
-      ownerBindingPayload = '';
-    }
   }
 
   // Steps still owed from EARLIER attempts (e.g. a first-run create whose

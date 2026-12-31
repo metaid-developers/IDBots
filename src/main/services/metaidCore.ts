@@ -31,7 +31,9 @@ import {
   filterRecoveredCandidatesByProvider,
 } from './mvcFundingRecoveryService';
 import { buildMetabotInfoPayloads, buildMetabotHomepagePayload, type MetabotInfoPayload } from './metabotInfoPayload';
-import { OWNER_BINDING_PATH } from './ownerBindingService';
+import { buildOwnerBindingMessage, buildVerifiedExternalOwnerBindingPayload, OWNER_BINDING_PATH } from './ownerBindingService';
+import type { ExternalSignMessageResponse } from '../security/externalSignerProtocol';
+import type { UserIdentityPublic } from '../types/userIdentity';
 import { isMvcSubsidyGranted, requestMvcGasSubsidy } from './mvcSubsidyService';
 import {
   attachMvcFundingUserMessage,
@@ -1194,6 +1196,8 @@ type SyncMetaBotEditChangesDeps = {
   createPin?: typeof createPin;
   sleep?: typeof sleep;
   prepareNftAvatar?: typeof prepareNftAvatarForIdentity;
+  /** Supplied by the host only, never from renderer-controlled edit flags. */
+  externalOwner?: { identity: UserIdentityPublic; proof: ExternalSignMessageResponse };
 };
 
 type SyncMetaBotToChainDeps = {
@@ -1659,6 +1663,23 @@ export async function syncMetaBotEditChangesToChain(
   let metabotForSync = metabot;
   let plannedSteps: MetabotInfoSyncStep[];
   try {
+    if (deps.externalOwner) {
+      const { identity, proof } = deps.externalOwner;
+      const owner = identity.globalmetaid?.trim().toLowerCase();
+      if (!input.syncOwner || !metabot.globalmetaid || identity.signer_mode !== 'watch-only' || !owner
+        || proof.ownerGlobalMetaId.trim().toLowerCase() !== owner
+        || proof.ownerPublicKey.trim().toLowerCase() !== identity.public_key.toLowerCase()
+        || (proof.mvcAddress && proof.mvcAddress !== identity.mvc_address)
+        || proof.signedMessage !== buildOwnerBindingMessage(metabot.globalmetaid)) {
+        return { success: false, error: 'The Metalet response does not match the current owner and MetaBot.' };
+      }
+      const ownerBindingPayload = buildVerifiedExternalOwnerBindingPayload({
+        ownerGlobalMetaId: owner, ownerPublicKey: identity.public_key,
+        botGlobalMetaId: metabot.globalmetaid, signature: proof.signature,
+      });
+      // An external signature authorizes this binding only.
+      input = { metabotId, syncOwner: true, ownerBindingPayload };
+    }
     if ((input.syncAvatar || input.syncNftAvatar) && parseNftAvatarReference(metabot.avatar)) {
       const prepared = await (deps.prepareNftAvatar ?? prepareNftAvatarForIdentity)({
         reference: metabot.avatar!,
@@ -1745,7 +1766,11 @@ export async function syncMetaBotEditChangesToChain(
         // '' payload = unbind: clear the stored binding pin id.
         const ownerPinId = String(step.payload) === '' ? null : (result.pinId ?? `${txid}i0`);
         try {
-          metabotStore.updateMetabot(metabotId, { owner_binding_pinid: ownerPinId });
+          const updated = metabotStore.updateMetabot(metabotId, {
+            owner_binding_pinid: ownerPinId,
+            ...(deps.externalOwner ? { boss_global_metaid: deps.externalOwner.identity.globalmetaid } : {}),
+          });
+          if (!updated) throw new Error('MetaBot no longer exists.');
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           logErr('Owner pin sync succeeded but database update failed', { error: msg });
@@ -1771,7 +1796,7 @@ export async function syncMetaBotEditChangesToChain(
     }
   }
 
-  log('Edit sync completed successfully', { plannedSteps, syncedSteps, txidCount: txids.length });
+  log('Edit sync completed successfully', { plannedSteps: plannedSteps.map((step) => step.key), syncedSteps, txidCount: txids.length });
   return {
     success: true,
     txids,

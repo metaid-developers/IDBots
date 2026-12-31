@@ -11,6 +11,8 @@ import type {
 import type { KnowledgeBaseLearnStatusEvent } from '../renderer/types/knowledgeBase';
 import type { DailyReportRunNowResult } from './services/dailyReportService';
 import type { NftSwapOrderCompletedEvent } from './services/swapOrderTrackerService';
+import type { WatchOnlyChallengeInput } from './services/userIdentityService';
+import type { ExternalSignMessageResponse } from './security/externalSignerProtocol';
 
 // 暴露安全的 API 到渲染进程
 contextBridge.exposeInMainWorld('electron', {
@@ -1425,6 +1427,7 @@ contextBridge.exposeInMainWorld('electron', {
       syncChatSkills?: boolean;
       syncHomepage?: boolean;
       syncOwner?: boolean;
+      externalOwnerResponse?: string;
     }) => ipcRenderer.invoke('idbots:syncMetaBotEditChanges', input),
     createMetaBotOnChain: (input: {
       name: string;
@@ -1462,6 +1465,10 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('userIdentity:create', input),
     importFromMnemonic: (input: { mnemonic: string; path?: string }) =>
       ipcRenderer.invoke('userIdentity:import', input),
+    getExternalSignChallenge: (input?: Omit<WatchOnlyChallengeInput, 'requestId'>) =>
+      ipcRenderer.invoke('userIdentity:getExternalSignChallenge', input),
+    importWatchOnly: (raw: string | ExternalSignMessageResponse) =>
+      ipcRenderer.invoke('userIdentity:importWatchOnly', raw),
     updateName: (input: { name: string }) => ipcRenderer.invoke('userIdentity:updateName', input),
     updateAvatar: (input: { avatar: string | null }) =>
       ipcRenderer.invoke('userIdentity:updateAvatar', input),

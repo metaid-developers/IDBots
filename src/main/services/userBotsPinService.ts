@@ -15,6 +15,7 @@
  */
 
 import type { UserIdentityStore } from '../userIdentityStore';
+import { isWatchOnlyUserIdentity, WATCH_ONLY_MNEMONIC_ERROR } from '../types/userIdentity';
 import type { MetabotStore } from '../metabotStore';
 import {
   createPinForIdentity,
@@ -129,8 +130,9 @@ export async function syncUserBotsToMobile(
   const sleep = deps.sleep ?? defaultSleep;
 
   const identity = userStore.get();
-  if (!identity) {
-    return { success: false, botCount: 0, boundCount: 0, newlyBound: 0, skippedUnbound: [], txids: [], error: 'USER_IDENTITY_MISSING' };
+  if (!identity || isWatchOnlyUserIdentity(identity)) {
+    const error = identity ? WATCH_ONLY_MNEMONIC_ERROR : 'USER_IDENTITY_MISSING';
+    return { success: false, botCount: 0, boundCount: 0, newlyBound: 0, skippedUnbound: [], txids: [], error };
   }
   const ownerGlobalMetaId = (identity.globalmetaid ?? '').trim();
   if (!ownerGlobalMetaId) {

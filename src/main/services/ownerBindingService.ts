@@ -1,5 +1,5 @@
 /**
- * MetaBot owner binding: the local human user signs a binding statement over
+ * MetaBot owner binding: the human user signs a binding statement over
  * the MetaBot's GlobalMetaID with their MVC identity key (secp256k1, Bitcoin
  * Signed Message format). The signature is published by the MetaBot in an
  * /info/owner pin, so the binding carries both parties' consent:
@@ -14,7 +14,10 @@
  *      payload.ownerPublicKey
  */
 
+import { randomUUID } from 'crypto';
 import { mvc } from 'meta-contract';
+import { buildExternalSignUri } from '../security/externalSignerProtocol';
+import { isWatchOnlyUserIdentity, WATCH_ONLY_MNEMONIC_ERROR } from '../types/userIdentity';
 import { getMvcWallet, parseAddressIndexFromPath } from './metabotWalletService';
 import { decodeGlobalMetaIdPayload } from './globalMetaid';
 
@@ -39,12 +42,34 @@ export function buildOwnerBindingMessage(botGlobalMetaId: string): string {
   return `${OWNER_BINDING_MESSAGE_PREFIX}${(botGlobalMetaId ?? '').trim().toLowerCase()}`;
 }
 
-export function buildOwnerBindingPayload(input: {
+export function buildBotOwnerBindingExternalSignUri(input: {
+  botGlobalMetaId: string;
+  botName?: string;
+  requestId?: string;
+  callback?: string;
+  app?: 'idbots' | 'idbots-mobile';
+}): string {
+  const botId = input.botGlobalMetaId.trim().toLowerCase();
+  if (!botId) throw new Error('botGlobalMetaId is required');
+  return buildExternalSignUri({
+    action: 'signMessage',
+    requestId: input.requestId?.trim() || randomUUID(),
+    app: input.app ?? 'idbots',
+    chain: 'mvc',
+    message: buildOwnerBindingMessage(botId),
+    summary: `Confirm ownership of MetaBot ${input.botName?.trim() || botId} in IDBots`,
+    callback: input.callback,
+  });
+}
+
+interface OwnerBindingInput {
   ownerGlobalMetaId: string;
   ownerPublicKey: string;
   botGlobalMetaId: string;
   signature: string;
-}): string {
+}
+
+export function buildOwnerBindingPayload(input: OwnerBindingInput): string {
   const payload: OwnerBindingPayload = {
     version: OWNER_BINDING_VERSION,
     owner: input.ownerGlobalMetaId.trim().toLowerCase(),
@@ -54,6 +79,14 @@ export function buildOwnerBindingPayload(input: {
     algorithm: OWNER_BINDING_ALGORITHM,
   };
   return JSON.stringify(payload);
+}
+
+export function buildVerifiedExternalOwnerBindingPayload(input: OwnerBindingInput): string {
+  const payload = buildOwnerBindingPayload(input);
+  if (!verifyOwnerBinding(payload, input.botGlobalMetaId)) {
+    throw new Error('Invalid external owner binding signature.');
+  }
+  return payload;
 }
 
 export function parseOwnerBindingPayload(raw: string | null | undefined): OwnerBindingPayload | null {
@@ -80,6 +113,7 @@ export async function signOwnerBinding(
   identity: { mnemonic: string; path?: string; globalmetaid?: string | null },
   botGlobalMetaId: string,
 ): Promise<{ payload: string; signature: string; publicKey: string; signedMessage: string }> {
+  if (isWatchOnlyUserIdentity(identity)) throw new Error(WATCH_ONLY_MNEMONIC_ERROR);
   const ownerGlobalMetaId = (identity.globalmetaid ?? '').trim();
   if (!ownerGlobalMetaId) {
     throw new Error('User identity has no globalmetaid');
@@ -114,32 +148,33 @@ export function verifyOwnerBinding(
   if (payload.version !== OWNER_BINDING_VERSION) return false;
   if (payload.algorithm !== OWNER_BINDING_ALGORITHM) return false;
 
-  const expectedMessage = buildOwnerBindingMessage(expectedBotGlobalMetaId);
-  if (!expectedMessage || payload.signedMessage !== expectedMessage) return false;
+  if (!expectedBotGlobalMetaId?.trim() || payload.signedMessage !== buildOwnerBindingMessage(expectedBotGlobalMetaId)) {
+    return false;
+  }
+  return verifiedOwnerMvcAddress(payload) !== null;
+}
 
+/** Checks the public key, GlobalMetaID and compact Bitcoin message signature together. */
+export function verifiedOwnerMvcAddress(
+  payload: Pick<OwnerBindingPayload, 'owner' | 'ownerPublicKey' | 'signedMessage' | 'signature'>,
+): string | null {
   try {
-    // 1. The declared public key must hash to the owner GlobalMetaID's payload.
+    if (!payload.signedMessage.trim() || !/^(?:0[23][0-9a-f]{64}|04[0-9a-f]{128})$/i.test(payload.ownerPublicKey)) {
+      return null;
+    }
     const ownerDecoded = decodeGlobalMetaIdPayload(payload.owner);
-    if (!ownerDecoded || ownerDecoded.version !== ADDRESS_VERSION_P2PKH) return false;
+    if (!ownerDecoded || ownerDecoded.version !== ADDRESS_VERSION_P2PKH) return null;
     const publicKey = mvc.PublicKey.fromString(payload.ownerPublicKey);
     const pubkeyHash = mvc.crypto.Hash.sha256ripemd160(publicKey.toBuffer() as Buffer);
     const ownerHash = Buffer.from(ownerDecoded.payload);
-    if (pubkeyHash.length !== ownerHash.length || !pubkeyHash.equals(ownerHash)) return false;
+    if (!pubkeyHash.equals(ownerHash)) return null;
 
-    // 2. ECDSA-verify the Bitcoin Signed Message signature with that key.
+    // Message.verify also checks the compact recovery header against the key's address.
     const signatureBuffer = Buffer.from(payload.signature, 'base64');
-    if (signatureBuffer.length !== 65) return false;
-    const sig = (mvc.crypto.Signature as unknown as { fromCompact(buf: Buffer): unknown }).fromCompact(signatureBuffer);
-    // meta-contract's .d.ts misdeclares Message.magicHash as static and ECDSA
-    // as non-constructable; both are instance APIs at runtime (see tests).
-    const message = new mvc.Message(payload.signedMessage);
-    const hashbuf = (message as unknown as { magicHash(): Buffer }).magicHash();
-    const ecdsa = new (mvc.crypto.ECDSA as unknown as {
-      new (opts: { hashbuf: Buffer; sig: unknown; pubkey: unknown }): { verify(): unknown; verified?: boolean };
-    })({ hashbuf, sig, pubkey: publicKey });
-    ecdsa.verify();
-    return ecdsa.verified === true;
+    if (signatureBuffer.length !== 65 || signatureBuffer.toString('base64') !== payload.signature) return null;
+    const address = publicKey.toAddress('livenet').toString();
+    return new mvc.Message(payload.signedMessage).verify(address, payload.signature) ? address : null;
   } catch {
-    return false;
+    return null;
   }
 }
