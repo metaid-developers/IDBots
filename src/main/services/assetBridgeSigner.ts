@@ -1,5 +1,6 @@
 /** Signing primitives for the owner-confirmed Octopus asset bridge. */
 
+import * as bitcoin from 'bitcoinjs-lib';
 import { BtcWallet, SignType } from '@metalet/utxo-wallet-service';
 import type { MetabotStore } from '../metabotStore';
 import { getMvcWalletFromPath, parseAddressIndexFromPath } from './metabotWalletService';
@@ -111,12 +112,26 @@ export async function signBtcBridgeSend(params: {
     changeAddress: params.context.btcAddress,
   }) as unknown as { txId?: string; txid?: string; rawTx: string; fee?: number | string; txInputs?: Array<Record<string, unknown>> };
   const outputs = auditBtcOutputsSpendable(signed.rawTx);
+  const summary = summarizeRawTx(signed.rawTx);
+  const utxoMap = new Map(utxos.map((u) => [`${u.txId.toLowerCase()}:${u.outputIndex}`, u]));
+  const spentUtxos: AssetBridgeUtxo[] = [];
+  try {
+    const parsedTx = bitcoin.Transaction.fromHex(signed.rawTx);
+    for (const inp of parsedTx.ins) {
+      const txid = Buffer.from(inp.hash).reverse().toString('hex').toLowerCase();
+      const key = `${txid}:${inp.index}`;
+      const matched = utxoMap.get(key);
+      if (matched) spentUtxos.push(matched);
+    }
+  } catch {
+    // Non-standard rawTx in synthetic mocks — leave spentUtxos empty.
+  }
   return {
-    txid: signed.txId || signed.txid || '',
+    txid: signed.txId || signed.txid || summary.txid || '',
     txHex: signed.rawTx,
     feeSats: Math.ceil(Number(signed.fee ?? 0)),
     outputs,
-    spentUtxos: [],
+    spentUtxos,
   };
 }
 
@@ -217,46 +232,78 @@ export async function signRedeemBridgeTransactions(params: {
   deps?: AssetBridgeSignerDeps;
 }): Promise<AssetBridgeSignResult> {
   const buildBundle = params.deps?.buildMvcOrderedRawTxBundle ?? buildMvcOrderedRawTxBundle;
-  const bundle = await buildBundle(params.store, {
-    metabotId: params.metabotId,
-    steps: [
-      { kind: 'mvc_transfer', toAddress: params.mvcFeeAddress, amountSats: params.mvcFeeSats, feeRate: params.mvcFeeRate },
-      {
-        kind: 'mvc_ft_transfer',
-        token: {
-          codeHash: params.token.codeHash,
-          genesisHash: params.token.genesis,
-          tokenID: params.token.genesis,
-          decimal: (params.token as { decimal?: number }).decimal,
-        },
-        toAddress: params.bridgeAddress,
-        amount: params.amountBaseUnits,
-        feeRate: params.mvcFeeRate,
-        funding: { stepIndex: 0, useOutput: 'change' },
-      },
-    ],
-  });
-  const step0 = bundle.steps?.[0];
-  const step1 = bundle.steps?.[1];
+  const hasMvcFee = Number.isFinite(params.mvcFeeSats) && params.mvcFeeSats > 0 && Boolean(params.mvcFeeAddress?.trim());
+  const ftStepBase = {
+    kind: 'mvc_ft_transfer' as const,
+    token: {
+      codeHash: params.token.codeHash,
+      genesisHash: params.token.genesis,
+      tokenID: params.token.genesis,
+      decimal: (params.token as { decimal?: number }).decimal,
+    },
+    toAddress: params.bridgeAddress,
+    amount: params.amountBaseUnits,
+    feeRate: params.mvcFeeRate,
+  };
+
+  let bundle: any;
+  if (hasMvcFee) {
+    try {
+      bundle = await buildBundle(params.store, {
+        metabotId: params.metabotId,
+        steps: [
+          { kind: 'mvc_transfer', toAddress: params.mvcFeeAddress, amountSats: params.mvcFeeSats, feeRate: params.mvcFeeRate },
+          { ...ftStepBase, funding: { stepIndex: 0, useOutput: 'change' } },
+        ],
+      });
+    } catch (bundleErr) {
+      const msg = getErrorMessage(bundleErr);
+      if (/did not produce a change output|insufficient/i.test(msg)) {
+        // Fallback when step 0's single change output is absent or too small:
+        // allow step 1 to draw from the wallet's remaining unspent SPACE UTXOs.
+        bundle = await buildBundle(params.store, {
+          metabotId: params.metabotId,
+          steps: [
+            { kind: 'mvc_transfer', toAddress: params.mvcFeeAddress, amountSats: params.mvcFeeSats, feeRate: params.mvcFeeRate },
+            ftStepBase,
+          ],
+        });
+      } else {
+        throw bundleErr;
+      }
+    }
+  } else {
+    bundle = await buildBundle(params.store, {
+      metabotId: params.metabotId,
+      steps: [ftStepBase],
+    });
+  }
+
+  const step0 = hasMvcFee ? bundle.steps?.[0] : undefined;
+  const step1 = hasMvcFee ? bundle.steps?.[1] : bundle.steps?.[0];
   const amountCheckRawTx = step1?.amountCheckRawTx || step1?.amount_check_raw_tx;
   const ftRawTx = step1?.raw_tx || step1?.rawTx;
   const txid = step1?.txid;
-  if (!step0?.raw_tx && !step0?.rawTx) throw new Error('MVC service-fee transaction missing');
+  if (hasMvcFee && !step0?.raw_tx && !step0?.rawTx) throw new Error('MVC service-fee transaction missing');
   if (!amountCheckRawTx || !ftRawTx || !txid) throw new Error('MVC token transfer transaction missing');
-  const btc = await signBtcBridgeSend({
-    context: params.context,
-    outputs: [{ address: params.btcFeeAddress, satoshis: params.btcFeeSats }],
-    feeRate: params.btcFeeRate,
-    utxos: params.btcUtxos,
-  });
+
+  const hasBtcFee = Number.isFinite(params.btcFeeSats) && params.btcFeeSats > 0 && Boolean(params.btcFeeAddress?.trim());
+  const btc = hasBtcFee
+    ? await signBtcBridgeSend({
+        context: params.context,
+        outputs: [{ address: params.btcFeeAddress, satoshis: params.btcFeeSats }],
+        feeRate: params.btcFeeRate,
+        utxos: params.btcUtxos,
+      })
+    : null;
   return {
     scenario: params.token.codeHash ? 'mrc20_redeem' : 'btc_redeem',
     sourceTxid: txid,
     txid,
     txHexList: [amountCheckRawTx, ftRawTx],
-    mvcFeeTxHex: step0.raw_tx || step0.rawTx,
-    btcFeeTxHex: btc.txHex,
-    walletMinerBtcSats: btc.feeSats,
+    ...(step0 ? { mvcFeeTxHex: step0.raw_tx || step0.rawTx } : {}),
+    ...(btc ? { btcFeeTxHex: btc.txHex } : {}),
+    walletMinerBtcSats: btc?.feeSats ?? 0,
     walletMinerMvcSats: Math.max(0, Math.ceil(Number(params.walletMinerMvcSats ?? 0))),
     postSubmit: () => {
       try {
@@ -302,12 +349,17 @@ export async function signAssetBridgeScenario(params: {
   mrc20SubmitSigned?: ExecuteMrc20TransferOptions['submitSigned'];
 }): Promise<AssetBridgeSignResult> {
   if (params.scenario === 'btc_mint') {
+    const feeSats = Math.floor(Number(params.order.btcFeeSats ?? 0));
+    const feeAddr = String(params.order.btcFeeAddress || '').trim();
+    const outputs: Array<{ address: string; satoshis: number }> = [
+      { address: params.order.bridgeAddress, satoshis: Math.floor(Number(params.amount)) },
+    ];
+    if (feeSats > 0 && feeAddr) {
+      outputs.push({ address: feeAddr, satoshis: feeSats });
+    }
     const signed = await signBtcBridgeSend({
       context: params.context,
-      outputs: [
-        { address: params.order.bridgeAddress, satoshis: Math.floor(Number(params.amount)) },
-        { address: String(params.order.btcFeeAddress), satoshis: Math.floor(Number(params.order.btcFeeSats)) },
-      ],
+      outputs,
       feeRate: params.btcFeeRate,
     });
     return {

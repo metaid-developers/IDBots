@@ -9,20 +9,28 @@ import FtPortfolioCard from './FtPortfolioCard';
 import FtBridgeCard from './FtBridgeCard';
 import AssetBridgeCard from './AssetBridgeCard';
 import AssetBridgeNoticeCard from './AssetBridgeNoticeCard';
+import AssetBridgeAssetsCard from './AssetBridgeAssetsCard';
+import AssetBridgeHistoryCard from './AssetBridgeHistoryCard';
 import OrderbookPairsCard from './OrderbookPairsCard';
 import OrderbookDepthCard from './OrderbookDepthCard';
 import OrderbookQuoteCard from './OrderbookQuoteCard';
 import OrderbookMyOrdersCard from './OrderbookMyOrdersCard';
 import OrderbookReceiptCard from './OrderbookReceiptCard';
+import MarketTriggerCard from './MarketTriggerCard';
+import MarketTriggersCard from './MarketTriggersCard';
 import NftMarketCollectionsCard from './NftMarketCollectionsCard';
 import NftMarketListingsCard from './NftMarketListingsCard';
+import NftMarketCollectionItemsCard from './NftMarketCollectionItemsCard';
 import NftMarketItemCard from './NftMarketItemCard';
 import NftMarketActivityCard from './NftMarketActivityCard';
 import NftMarketWalletCard from './NftMarketWalletCard';
 import NftMarketReceiptCard from './NftMarketReceiptCard';
 import NftBlindboxListCard from './NftBlindboxListCard';
 import NftBlindboxDetailCard from './NftBlindboxDetailCard';
+import NftBlindboxOrdersCard from './NftBlindboxOrdersCard';
 import FtActionCard from './FtActionCard';
+import Mrc20MarketListCard from './Mrc20MarketListCard';
+import FtTradesCard from './FtTradesCard';
 import NftCard, { NftCardGroup } from './NftCard';
 import NftCollectionCard from './NftCollectionCard';
 import NftListingCard from './NftListingCard';
@@ -68,10 +76,18 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <FtBridgeCard data={segment.data} />;
     case 'ft-action-card':
       return <FtActionCard data={segment.data} />;
+    case 'mrc20-market-list-card':
+      return <Mrc20MarketListCard data={segment.data} />;
+    case 'ft-trades-card':
+      return <FtTradesCard data={segment.data} />;
     case 'asset-bridge-card':
       return <AssetBridgeCard data={segment.data} />;
     case 'asset-bridge-notice':
       return <AssetBridgeNoticeCard data={segment.data} />;
+    case 'asset-bridge-assets-card':
+      return <AssetBridgeAssetsCard data={segment.data} />;
+    case 'asset-bridge-history-card':
+      return <AssetBridgeHistoryCard data={segment.data} />;
     case 'orderbook-pairs-card':
       return <OrderbookPairsCard data={segment.data} />;
     case 'orderbook-depth-card':
@@ -82,10 +98,16 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <OrderbookMyOrdersCard data={segment.data} />;
     case 'orderbook-receipt-card':
       return <OrderbookReceiptCard data={segment.data} />;
+    case 'market-trigger-card':
+      return <MarketTriggerCard data={segment.data} />;
+    case 'market-triggers-card':
+      return <MarketTriggersCard data={segment.data} />;
     case 'nft-market-collections-card':
       return <NftMarketCollectionsCard data={segment.data} />;
     case 'nft-market-listings-card':
       return <NftMarketListingsCard data={segment.data} />;
+    case 'nft-market-collection-items-card':
+      return <NftMarketCollectionItemsCard data={segment.data} />;
     case 'nft-market-item-card':
       return <NftMarketItemCard data={segment.data} />;
     case 'nft-market-activity-card':
@@ -98,6 +120,8 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <NftBlindboxListCard data={segment.data} />;
     case 'nft-blindbox-detail-card':
       return <NftBlindboxDetailCard data={segment.data} />;
+    case 'nft-blindbox-orders-card':
+      return <NftBlindboxOrdersCard data={segment.data} />;
     case 'nft-card':
       return <NftCard data={segment.data} userSide={userSide} />;
     case 'nft-card-group':

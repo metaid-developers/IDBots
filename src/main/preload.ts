@@ -1627,12 +1627,73 @@ contextBridge.exposeInMainWorld('electron', {
     confirm: (input: { jobId: string }) => ipcRenderer.invoke('assetBridge:confirm', input),
     cancel: (input: { jobId: string }) => ipcRenderer.invoke('assetBridge:cancel', input),
     refreshQuote: (input: { jobId: string }) => ipcRenderer.invoke('assetBridge:refreshQuote', input),
+    list: (input?: { metabotId?: number; limit?: number }) => ipcRenderer.invoke('assetBridge:list', input ?? {}),
     setFocusedSession: (input: { sessionId: string | null }) => ipcRenderer.invoke('assetBridge:setFocusedSession', input),
     onJobUpdated: (callback: (payload: unknown) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
       ipcRenderer.on('assetBridge:jobUpdated', handler);
       return () => ipcRenderer.removeListener('assetBridge:jobUpdated', handler);
     },
+  },
+  orderbook: {
+    getDepth: (input: {
+      pair: string;
+      depthLevels?: number;
+      tradesLimit?: number;
+      klineInterval?: string;
+      klineLimit?: number;
+    }) => ipcRenderer.invoke('orderbook:getDepth', input),
+    getMyOrders: (input?: {
+      metabotId?: number;
+      address?: string;
+      pair?: string;
+      status?: 'open' | 'all';
+    }) => ipcRenderer.invoke('orderbook:getMyOrders', input ?? {}),
+    cancelOrder: (input: { metabotId?: number; outpoint: string }) =>
+      ipcRenderer.invoke('orderbook:cancelOrder', input),
+    refundFillers: (input?: { metabotId?: number; fillerOutpoints?: string[] }) =>
+      ipcRenderer.invoke('orderbook:refundFillers', input ?? {}),
+    onOrderFilled: (callback: (payload: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+      ipcRenderer.on('orderbook:orderFilled', handler);
+      return () => ipcRenderer.removeListener('orderbook:orderFilled', handler);
+    },
+  },
+  marketTrigger: {
+    list: (input?: {
+      metabotId?: number;
+      status?: 'active' | 'paused' | 'triggered' | 'executed' | 'failed' | 'expired' | 'cancelled' | 'all';
+      limit?: number;
+    }) => ipcRenderer.invoke('marketTrigger:list', input ?? {}),
+    get: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:get', input),
+    cancel: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:cancel', input),
+    pause: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:pause', input),
+    resume: (input: { triggerId: string }) => ipcRenderer.invoke('marketTrigger:resume', input),
+    onUpdated: (callback: (payload: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+      ipcRenderer.on('marketTrigger:updated', handler);
+      return () => ipcRenderer.removeListener('marketTrigger:updated', handler);
+    },
+  },
+  nftMarket: {
+    getListings: (input: {
+      collection: string;
+      currency?: string;
+      sort?: 'newest' | 'price_asc' | 'price_desc' | 'token_asc' | 'token_desc';
+      q?: string;
+      cursor?: string | number;
+      size?: number;
+    }) => ipcRenderer.invoke('nftMarket:getListings', input),
+    getCollectionItems: (input: {
+      collection: string;
+      startIndex?: number;
+      count?: number;
+      tokenIndices?: Array<number | string>;
+    }) => ipcRenderer.invoke('nftMarket:getCollectionItems', input),
+    cancelListing: (input: { metabotId?: number; outpoint: string }) =>
+      ipcRenderer.invoke('nftMarket:cancelListing', input),
+    refundDeposit: (input: { metabotId?: number; contractTxid?: string; tokenTxid?: string }) =>
+      ipcRenderer.invoke('nftMarket:refundDeposit', input),
   },
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) =>
@@ -1683,6 +1744,8 @@ contextBridge.exposeInMainWorld('electron', {
   ftTrade: {
     respondMandate: (input: { requestId: string; approved: boolean }) =>
       ipcRenderer.invoke('ftTrade:mandateRespond', input),
+    listPendingMandates: () =>
+      ipcRenderer.invoke('ftTrade:listPendingMandates'),
     getBatchProgress: (input: { batchGroupId: string }) =>
       ipcRenderer.invoke('ftTrade:getBatchProgress', input),
     cancelBatchOrders: (input: { batchGroupId: string }) =>

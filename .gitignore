@@ -1325,3 +1325,6 @@ blob-report/
 
 # Large-file MVC broadcast timeout, retries, and 3-stage diagnostics
 !tests/largeFileUploadBroadcastResilience.test.mjs
+
+!tests/mrc20MarketService.test.ts
+!tests/marketTriggerService.test.ts

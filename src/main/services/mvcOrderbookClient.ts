@@ -7,6 +7,7 @@
  */
 
 import crypto from 'node:crypto';
+import Decimal from 'decimal.js';
 import { isMvcFtV3CodeHash, MVC_FT_V3_TOKEN_CODEHASH as MVC_FT_V3_CODEHASH } from '../libs/mvcFtV3';
 
 export const DEFAULT_MVC_ORDERBOOK_API_BASE =
@@ -300,6 +301,7 @@ export interface OrderbookQuoteTakePayload {
   minPriceNum?: number;
   minPriceDen?: number;
   maxLegs?: number;
+  excludeOutpoints?: string[];
 }
 
 export interface OrderbookPreparePlacePayload {
@@ -336,6 +338,7 @@ export interface OrderbookPrepareTakePayload {
   minPriceNum?: number;
   minPriceDen?: number;
   maxLegs?: number;
+  excludeOutpoints?: string[];
   feeRate?: number;
   singleStep?: boolean;
 }
@@ -625,14 +628,26 @@ export function applyRawPriceSlippage(
   bps: number,
   direction: 'up' | 'down',
 ): { priceNum: string; priceDen: string } | null {
-  const cleaned = String(rawPrice ?? '').trim();
+  const rawStr = String(rawPrice ?? '').trim();
+  if (!rawStr) return null;
+  let cleaned = rawStr;
+  if (/[eE]/.test(cleaned)) {
+    try {
+      const dec = new Decimal(cleaned);
+      if (!dec.isFinite() || dec.lte(0)) return null;
+      cleaned = dec.toFixed();
+    } catch {
+      return null;
+    }
+  }
   if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const [whole = '0', frac = ''] = cleaned.split('.');
-  const digits = `${whole}${frac}`.replace(/^0+/, '') || '0';
+  const fracTrimmed = frac.replace(/0+$/, '');
+  const digits = `${whole}${fracTrimmed}`.replace(/^0+/, '') || '0';
   if (BigInt(digits) <= 0n) return null;
   const safeBps = BigInt(Math.max(0, Math.min(5000, Math.floor(Number(bps) || 0))));
   let num = BigInt(digits) * (direction === 'up' ? 10000n + safeBps : 10000n - safeBps);
-  let den = pow10BigInt(frac.length) * 10000n;
+  let den = pow10BigInt(fracTrimmed.length) * 10000n;
   if (num <= 0n || den <= 0n) return null;
   const g = gcdBigInt(num, den);
   num /= g;
@@ -649,7 +664,7 @@ export function formatHumanPriceNumber(num: number): string {
   else if (num >= 1) fixed = num.toFixed(4);
   else if (num >= 0.01) fixed = num.toFixed(6);
   else if (num >= 0.0001) fixed = num.toFixed(8);
-  else fixed = num.toFixed(10);
+  else fixed = num.toFixed(12);
   return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
 
@@ -867,7 +882,68 @@ export class MvcOrderbookClient {
     if (this.baseUrl.endsWith('/api/v1/orderbook')) {
       return `${this.baseUrl.slice(0, -'/api/v1/orderbook'.length)}/api/v1/auth/human-challenge`;
     }
+    if (this.baseUrl.endsWith('/orderbook')) {
+      return `${this.baseUrl.slice(0, -'/orderbook'.length)}/auth/human-challenge`;
+    }
     return `${this.baseUrl.replace(/\/+$/, '')}/auth/human-challenge`;
+  }
+
+  /**
+   * Client-side MVC Risk Sentinel check (`microvisionchain.space/api/risk/check`).
+   * Rejects explicitly tainted/blacklisted addresses before signing; fails open
+   * only when the external risk probe itself is unreachable (the orderbook server
+   * enforces its own strict Risk Oracle on prepare/submit).
+   */
+  async checkMvcAddressRisk(
+    address: string,
+  ): Promise<{ verdict: 'CLEAN' | 'TAINTED' | 'UNAVAILABLE'; reason?: string }> {
+    const addr = String(address || '').trim();
+    if (!addr) return { verdict: 'CLEAN' };
+    const riskBase = (
+      process.env.MVC_RISK_API_BASE || 'https://www.microvisionchain.space/api/risk/check'
+    ).trim().replace(/\/+$/, '');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_500);
+    try {
+      const res = await this.fetchImpl(`${riskBase}?address=${encodeURIComponent(addr)}`, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return { verdict: 'UNAVAILABLE' };
+      const json = (await res.json()) as {
+        code?: number;
+        data?: {
+          riskLevel?: string;
+          verdict?: string;
+          isHackerFunds?: boolean;
+          taintedAmountSats?: number;
+          matchedSeeds?: unknown[];
+          reason?: string;
+        };
+      };
+      if (json?.code !== 0 || !json?.data || typeof json.data !== 'object') {
+        return { verdict: 'UNAVAILABLE' };
+      }
+      const d = json.data;
+      const level = String(d.riskLevel || d.verdict || '').trim().toUpperCase();
+      const tainted =
+        Boolean(d.isHackerFunds) ||
+        Number(d.taintedAmountSats || 0) > 0 ||
+        (Array.isArray(d.matchedSeeds) && d.matchedSeeds.length > 0) ||
+        ['TAINTED', 'HIGH', 'CRITICAL', 'BLOCKED', 'BLACKLISTED', 'DANGEROUS'].includes(level);
+      if (tainted) {
+        return {
+          verdict: 'TAINTED',
+          reason: d.reason || `MVC Risk Sentinel flagged address (${level || 'TAINTED'})`,
+        };
+      }
+      return { verdict: 'CLEAN' };
+    } catch {
+      return { verdict: 'UNAVAILABLE' };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async fetchRawJson<T>(
@@ -1064,7 +1140,19 @@ export class MvcOrderbookClient {
     status?: 'open' | 'all';
   }): Promise<OrderbookLiveOrder[]> {
     const data = await this.get<{ orders: OrderbookLiveOrder[] }>('/orders', params);
-    return Array.isArray(data?.orders) ? data.orders : [];
+    const list = Array.isArray(data?.orders) ? data.orders : [];
+    return list.filter((ord) => {
+      if (isFrozenOrderbookPair({ pairKey: ord.pairKey, tokenID: ord.tokenID, quoteTokenID: ord.quoteTokenID })) {
+        return false;
+      }
+      if (ord.tokenCodeHash && !isMvcFtV3CodeHash(ord.tokenCodeHash)) {
+        return false;
+      }
+      if (ord.quoteTokenCodeHash && !isMvcFtV3CodeHash(ord.quoteTokenCodeHash)) {
+        return false;
+      }
+      return true;
+    });
   }
 
   async fetchRefundableFillers(address: string, limit = 80): Promise<OrderbookRefundableFiller[]> {

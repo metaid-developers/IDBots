@@ -12,7 +12,7 @@
  *   7. `ft-action-card`    — M1 (Genesis Issue certificate) & M2 (Transfer / Mint receipt)
  */
 
-export type FtCardRail = 'btc-psbt' | 'mvc-tokensell' | 'me-escrow' | 'mvc-swap';
+export type FtCardRail = 'btc-psbt' | 'mvc-tokensell' | 'mvc-orderbook-v3' | 'me-escrow' | 'mvc-swap';
 export type FtAssetChain = 'btc' | 'mvc' | 'doge';
 export type FtAssetStandard = 'idcoin' | 'mrc20' | 'mvc-ft' | 'native';
 
@@ -24,6 +24,8 @@ export const FT_PORTFOLIO_CARD_FENCE_TAG = 'ft-portfolio-card';
 export const FT_BRIDGE_CARD_FENCE_TAG = 'ft-bridge-card';
 export const FT_ACTION_CARD_FENCE_TAG = 'ft-action-card';
 export const FT_ORDERBOOK_CARD_FENCE_TAG = 'ft-orderbook-card';
+export const MRC20_MARKET_LIST_CARD_FENCE_TAG = 'mrc20-market-list-card';
+export const FT_TRADES_CARD_FENCE_TAG = 'ft-trades-card';
 
 const FT_QUOTE_FENCE_TAGS = new Set(['ft-quote-card', 'ft-quote', 'ftquotecard']);
 const FT_ORDER_FENCE_TAGS = new Set(['ft-order-card', 'ft-order', 'ftordercard']);
@@ -60,8 +62,16 @@ const FT_ORDERBOOK_FENCE_TAGS = new Set([
   'ft-orders-card',
   'token-orderbook-card',
 ]);
+const MRC20_MARKET_LIST_FENCE_TAGS = new Set([
+  'mrc20-market-list-card',
+  'mrc20marketlistcard',
+]);
+const FT_TRADES_FENCE_TAGS = new Set([
+  'ft-trades-card',
+  'fttradescard',
+]);
 
-const VALID_RAILS = new Set<FtCardRail>(['btc-psbt', 'mvc-tokensell', 'me-escrow', 'mvc-swap']);
+const VALID_RAILS = new Set<FtCardRail>(['btc-psbt', 'mvc-tokensell', 'mvc-orderbook-v3', 'me-escrow', 'mvc-swap']);
 const VALID_CHAINS = new Set<FtAssetChain>(['btc', 'mvc', 'doge']);
 const VALID_STANDARDS = new Set<FtAssetStandard>(['idcoin', 'mrc20', 'mvc-ft', 'native']);
 
@@ -144,6 +154,7 @@ export interface FtMyOrderItem {
   sellTxid?: string;
   sellOutputIndex?: number;
   sellPriceSats?: number;
+  priceMeMilli?: number;
   sellerAddress?: string;
 }
 
@@ -251,6 +262,47 @@ export interface FtOrderBookCardData {
   orders: FtOrderBookRow[];
 }
 
+export interface Mrc20MarketListRow {
+  mrc20Id: string;
+  tick: string;
+  name?: string;
+  kind: 'idcoin' | 'mrc20';
+  priceSats?: string;
+  floorSats?: string;
+  change24h?: string;
+  holders?: number;
+  mintable?: boolean;
+  icon?: string;
+}
+
+export interface Mrc20MarketListCardData {
+  category: 'hot' | 'newest' | 'idcoin' | 'all';
+  query?: string;
+  total: number;
+  items: Mrc20MarketListRow[];
+}
+
+export interface FtTradeRow {
+  txid?: string;
+  orderId?: string;
+  side?: 'buy' | 'sell';
+  amountDisplay: string;
+  unitPriceLabel: string;
+  totalPriceLabel: string;
+  timestamp?: number;
+  counterparty?: string;
+}
+
+export interface FtTradesCardData {
+  symbol: string;
+  assetKey: string;
+  scope: 'market' | 'mine';
+  rail?: FtCardRail;
+  address?: string;
+  total: number;
+  trades: FtTradeRow[];
+}
+
 function cleanStr(val: unknown, maxLen = 160): string {
   if (typeof val !== 'string') return '';
   return val.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLen);
@@ -296,6 +348,14 @@ export function isFtOrderBookCardFenceLanguage(lang: string | undefined | null):
   return FT_ORDERBOOK_FENCE_TAGS.has(normalizeFenceLang(lang));
 }
 
+export function isMrc20MarketListCardFenceLanguage(lang: string | undefined | null): boolean {
+  return MRC20_MARKET_LIST_FENCE_TAGS.has(normalizeFenceLang(lang));
+}
+
+export function isFtTradesCardFenceLanguage(lang: string | undefined | null): boolean {
+  return FT_TRADES_FENCE_TAGS.has(normalizeFenceLang(lang));
+}
+
 export function isAnyFtSuiteFenceLanguage(lang: string | undefined | null): boolean {
   const norm = normalizeFenceLang(lang);
   return (
@@ -306,7 +366,9 @@ export function isAnyFtSuiteFenceLanguage(lang: string | undefined | null): bool
     FT_PORTFOLIO_FENCE_TAGS.has(norm) ||
     FT_BRIDGE_FENCE_TAGS.has(norm) ||
     FT_ACTION_FENCE_TAGS.has(norm) ||
-    FT_ORDERBOOK_FENCE_TAGS.has(norm)
+    FT_ORDERBOOK_FENCE_TAGS.has(norm) ||
+    MRC20_MARKET_LIST_FENCE_TAGS.has(norm) ||
+    FT_TRADES_FENCE_TAGS.has(norm)
   );
 }
 
@@ -334,7 +396,7 @@ export function inferFtChainAndStandard(
     const ch = key.slice('native:'.length) as FtAssetChain;
     return { chain: VALID_CHAINS.has(ch) ? ch : 'mvc', standard: 'native' };
   }
-  if (rail === 'mvc-tokensell' || rail === 'mvc-swap') {
+  if (rail === 'mvc-tokensell' || rail === 'mvc-orderbook-v3' || rail === 'mvc-swap') {
     return { chain: 'mvc', standard: 'mvc-ft' };
   }
   return {
@@ -612,6 +674,7 @@ export function parseFtMyOrdersCardFence(raw: string): FtMyOrdersCardData | null
         ...(sellTxid ? { sellTxid } : {}),
         ...(typeof r.sellOutputIndex === 'number' ? { sellOutputIndex: Math.floor(r.sellOutputIndex) } : {}),
         ...(typeof r.sellPriceSats === 'number' ? { sellPriceSats: Math.floor(r.sellPriceSats) } : {}),
+        ...(typeof r.priceMeMilli === 'number' ? { priceMeMilli: Math.floor(r.priceMeMilli) } : {}),
         ...(sellerAddress ? { sellerAddress } : {}),
       });
     }
@@ -937,6 +1000,110 @@ export function formatFtActionCardFence(data: FtActionCardData): string {
   return `\`\`\`${FT_ACTION_CARD_FENCE_TAG}\n${JSON.stringify(data)}\n\`\`\``;
 }
 
+export function parseMrc20MarketListCardFence(raw: string): Mrc20MarketListCardData | null {
+  try {
+    const obj = JSON.parse(String(raw ?? '').trim()) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    if (!Array.isArray(obj.items)) return null;
+    const catRaw = cleanStr(obj.category, 16).toLowerCase();
+    const category: Mrc20MarketListCardData['category'] =
+      catRaw === 'hot' || catRaw === 'newest' || catRaw === 'idcoin' || catRaw === 'all'
+        ? catRaw
+        : 'hot';
+    const items: Mrc20MarketListRow[] = [];
+    for (const rawRow of obj.items.slice(0, 60)) {
+      if (!rawRow || typeof rawRow !== 'object') continue;
+      const r = rawRow as Record<string, unknown>;
+      const mrc20Id = cleanStr(r.mrc20Id, 120);
+      const tick = cleanSymbol(r.tick);
+      if (!mrc20Id && !tick) continue;
+      const name = cleanStr(r.name, 80);
+      const priceSats = cleanStr(r.priceSats, 48);
+      const floorSats = cleanStr(r.floorSats, 48);
+      const change24h = cleanStr(r.change24h, 24);
+      const icon = cleanStr(r.icon, 300);
+      const holders = Number(r.holders);
+      items.push({
+        mrc20Id: mrc20Id || tick,
+        tick: tick || 'MRC20',
+        ...(name ? { name } : {}),
+        kind: r.kind === 'idcoin' ? 'idcoin' : 'mrc20',
+        ...(priceSats ? { priceSats } : {}),
+        ...(floorSats ? { floorSats } : {}),
+        ...(change24h ? { change24h } : {}),
+        ...(Number.isFinite(holders) && holders >= 0 ? { holders: Math.floor(holders) } : {}),
+        ...(typeof r.mintable === 'boolean' ? { mintable: r.mintable } : {}),
+        ...(icon ? { icon } : {}),
+      });
+    }
+    const query = cleanStr(obj.query, 64);
+    const totalRaw = Number(obj.total);
+    return {
+      category,
+      ...(query ? { query } : {}),
+      total: Number.isFinite(totalRaw) && totalRaw >= items.length ? Math.floor(totalRaw) : items.length,
+      items,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseFtTradesCardFence(raw: string): FtTradesCardData | null {
+  try {
+    const obj = JSON.parse(String(raw ?? '').trim()) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const symbol = cleanSymbol(obj.symbol);
+    const assetKey = cleanStr(obj.assetKey, 180);
+    if (!symbol || !assetKey || !Array.isArray(obj.trades)) return null;
+    const trades: FtTradeRow[] = [];
+    for (const rawRow of obj.trades.slice(0, 60)) {
+      if (!rawRow || typeof rawRow !== 'object') continue;
+      const r = rawRow as Record<string, unknown>;
+      const amountDisplay = cleanStr(r.amountDisplay, 48);
+      const unitPriceLabel = cleanStr(r.unitPriceLabel, 64);
+      const totalPriceLabel = cleanStr(r.totalPriceLabel, 64);
+      if (!amountDisplay || !unitPriceLabel || !totalPriceLabel) continue;
+      const txid = cleanStr(r.txid, 80);
+      const orderId = cleanStr(r.orderId, 120);
+      const counterparty = cleanStr(r.counterparty, 80);
+      const ts = Number(r.timestamp);
+      trades.push({
+        ...(txid ? { txid } : {}),
+        ...(orderId ? { orderId } : {}),
+        ...(r.side === 'buy' || r.side === 'sell' ? { side: r.side } : {}),
+        amountDisplay,
+        unitPriceLabel,
+        totalPriceLabel,
+        ...(Number.isFinite(ts) && ts > 0 ? { timestamp: Math.floor(ts) } : {}),
+        ...(counterparty ? { counterparty } : {}),
+      });
+    }
+    const railRaw = cleanStr(obj.rail, 24) as FtCardRail;
+    const address = cleanStr(obj.address, 80);
+    const totalRaw = Number(obj.total);
+    return {
+      symbol,
+      assetKey,
+      scope: obj.scope === 'mine' ? 'mine' : 'market',
+      ...(VALID_RAILS.has(railRaw) ? { rail: railRaw } : {}),
+      ...(address ? { address } : {}),
+      total: Number.isFinite(totalRaw) && totalRaw >= trades.length ? Math.floor(totalRaw) : trades.length,
+      trades,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function formatFtOrderBookCardFence(data: FtOrderBookCardData): string {
   return `\`\`\`${FT_ORDERBOOK_CARD_FENCE_TAG}\n${JSON.stringify(data)}\n\`\`\``;
+}
+
+export function formatMrc20MarketListCardFence(data: Mrc20MarketListCardData): string {
+  return `\`\`\`${MRC20_MARKET_LIST_CARD_FENCE_TAG}\n${JSON.stringify(data)}\n\`\`\``;
+}
+
+export function formatFtTradesCardFence(data: FtTradesCardData): string {
+  return `\`\`\`${FT_TRADES_CARD_FENCE_TAG}\n${JSON.stringify(data)}\n\`\`\``;
 }

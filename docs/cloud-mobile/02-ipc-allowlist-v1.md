@@ -239,7 +239,19 @@ complete statement.
 | `assetBridge:confirm` | P1 | `[{ jobId }]` → owner tap settles an existing quote-state bridge job (CR-WSE-008; state machine gates it, signing stays desktop-side) |
 | `assetBridge:cancel` | P1 | `[{ jobId }]` → cancel an unconfirmed quote; prevents funds movement (CR-WSE-008) |
 | `assetBridge:refreshQuote` | P1 | `[{ jobId }]` → re-price the same job after expiry or fee drift; no funds move (CR-WSE-008) |
+| `assetBridge:list` | P1 | `[{ metabotId?, limit? }]` → recent bridge jobs for `asset-bridge-history-card` (CR-MARKET-001) |
 | `assetBridge:setFocusedSession` | N | Desktop renderer focus tracking; meaningless on mobile (CR-WSE-008 keeps it denied) |
+| `ftTrade:mandateRespond` | P1 | `[{ requestId, approved }]` → owner response to a pending FT mandate prompt (CR-MARKET-001) |
+| `ftTrade:listPendingMandates` | P1 | `[]` → active unexpired FT mandate prompts for reconnect resync (CR-MARKET-001) |
+| `ftTrade:getBatchProgress` | P1 | `[{ batchGroupId }]` → read multi-lot FT order progress (CR-MARKET-001) |
+| `ftTrade:cancelBatchOrders` | P1 | `[{ batchGroupId }]` → cancel remaining active orders in an FT batch (CR-MARKET-001) |
+| `goodsTrade:getBuyerBalance`, `goodsTrade:getContractBuyerPreview` | P1 | Read-only digital goods buyer balance and contract preview (CR-MARKET-001) |
+| `goodsTrade:buyWithMe`, `goodsTrade:buyWithContract` | N | Desktop-only modal purchase confirmation; denied on mobile gateway (CR-MARKET-001) |
+| `paybuzz:getItem`, `paybuzz:getUnlocked`, `paybuzz:unlock` | P1 | PayBuzz metadata, cache read, and unlock (CR-MARKET-001) |
+| `paybuzz:publish` | N | Desktop-only encrypted PayBuzz publishing (CR-MARKET-001) |
+| `marketTrigger:list`, `marketTrigger:get`, `marketTrigger:cancel`, `marketTrigger:pause`, `marketTrigger:resume` | P1 | Price-monitor alerts and conditional-order read/pause/resume/cancel card actions (CR-MARKET-001) |
+| `orderbook:getDepth`, `orderbook:getMyOrders`, `orderbook:cancelOrder`, `orderbook:refundFillers` | P1 | Orderbook V3 live card refresh and self-reclaim cancel/refund actions (CR-MARKET-001) |
+| `nftMarket:getListings`, `nftMarket:getCollectionItems`, `nftMarket:cancelListing`, `nftMarket:refundDeposit` | P1 | NFT Market V3 in-card pagination/browsing and self-reclaim cancel/refund actions (CR-MARKET-001) |
 
 ## Events
 
@@ -250,6 +262,10 @@ complete statement.
 | `scheduledTask:runUpdate`, `scheduledTask:statusUpdate`, `longtermTask:update` | P1 |
 | `skills:changed`, `metabot:dreamStatusChanged`, `metabot:surfStatusChanged` | P1 |
 | `assetBridge:jobUpdated` | P1 (CR-WSE-008: live bridge card updates; prompt half of the ftTrade:mandatePrompt confirmation family) |
+| `ftTrade:mandatePrompt`, `ftTrade:orderFilled` | P1 (CR-MARKET-001: FT mandate confirmation prompt and passive fill event) |
+| `goodsTrade:purchaseSettled`, `goodsTrade:autoSold`, `goodsTrade:orderRejected`, `nftSwap:orderCompleted` | P1 (CR-MARKET-001: settlement and swap completion notifications) |
+| `paybuzz:unlocked`, `paybuzz:unlockRejected`, `paybuzz:royaltyEarned` | P1 (CR-MARKET-001: PayBuzz unlock and royalty events) |
+| `marketTrigger:updated`, `orderbook:orderFilled` | P1 (CR-MARKET-001: live price-trigger state updates and passive Orderbook V3 fill notifications) |
 | `store:changed` | P1-R (only key `app_config`, redacted like R-store) |
 | `groupTask:statusChanged`, `groupTask:checkpointChanged`, `groupTask:turnActivityChanged`, `groupTask:ownerReportDelivery` | P2 |
 | `metatask:update`, `knowledgeBase:learnStatus`, `chainBackup:progress`, `providerDiscovery:changed`, `memoryHygiene:statusChanged`, `im:status:change`, `im:message:received` | P2 |

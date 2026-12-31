@@ -63,6 +63,17 @@ export interface TokenOrderWatcherDeps {
   ) => { sessionId?: string | null } | void;
   checkMvcTokenSellOrder?: (order: FtActiveOrderRecord) => Promise<OutpointSpendResolution>;
   checkBtcPsbtOrder?: (order: FtActiveOrderRecord) => Promise<OutpointSpendResolution>;
+  /** Optional authenticated lookup (Auth v2 `X-Session`) for `/api/v1/market/mrc20/order/detail`. */
+  getAuthenticatedBtcOrderDetail?: (
+    metabotId: number,
+    orderId: string,
+  ) => Promise<{
+    orderState?: number;
+    status?: string;
+    dealTxId?: string;
+    txId?: string;
+    buyerAddress?: string;
+  } | null>;
   fetchImpl?: typeof fetch;
   emitLog?: (msg: string) => void;
   now?: () => number;
@@ -272,7 +283,7 @@ async function defaultCheckMvcTokenSellOrder(
   // Fetch spending rawTx to distinguish buyer `take` vs seller `cancel`
   try {
     const rawRes = await fetchFn(
-      `${METALET_HOST}/wallet-api/v4/mvc/tx/raw?txId=${spendTxId}&net=mainnet`,
+      `${METALET_HOST}/wallet-api/v4/mvc/tx/raw?txId=${spendTxId}&net=livenet`,
     );
     if (rawRes.ok) {
       const rawJson = (await rawRes.json()) as { data?: { hex?: string } };
@@ -297,69 +308,138 @@ async function defaultCheckMvcTokenSellOrder(
 async function defaultCheckBtcPsbtOrder(
   order: FtActiveOrderRecord,
   fetchFn: typeof fetch,
+  getAuthenticatedDetail?: TokenOrderWatcherDeps['getAuthenticatedBtcOrderDetail'],
 ): Promise<OutpointSpendResolution> {
   // 1. If marketOrderId is recorded, check MetaID.market order detail endpoint first
-  // (`/api/v1/market/mrc20/order/detail`, falling back to legacy `/common/mrc20/market/order/info`).
+  // (preferring authenticated Auth v2 X-Session lookup when provided, falling back to public GET).
+  let marketReportedSold = false;
+  let marketSoldBuyer: string | undefined;
+
   if (order.marketOrderId) {
-    const encodedOrderId = encodeURIComponent(order.marketOrderId);
-    const marketEndpoints = [
-      `${METAID_MARKET_HOST}/api-market/api/v1/market/mrc20/order/detail?orderId=${encodedOrderId}`,
-      `${METAID_MARKET_HOST}/api-market/api/v1/common/mrc20/market/order/info?orderId=${encodedOrderId}`,
-    ];
-    for (const url of marketEndpoints) {
+    if (getAuthenticatedDetail) {
       try {
-        const mktRes = await fetchFn(url);
-        if (!mktRes.ok) continue;
-        const mktJson = (await mktRes.json()) as {
-          code?: number;
-          data?: {
-            orderState?: number;
-            status?: string;
-            txId?: string;
-            dealTxId?: string;
-            buyerAddress?: string;
-            buyer?: string;
-          };
-        };
-        if (mktJson?.code !== undefined && mktJson.code !== 0) continue;
-        const stateNum = Number(mktJson?.data?.orderState ?? 0);
-        const stateStr = String(mktJson?.data?.status ?? '').toLowerCase();
-        const dealTxId = String(mktJson?.data?.dealTxId ?? mktJson?.data?.txId ?? '').trim();
-        const buyerAddress = String(
-          mktJson?.data?.buyerAddress ?? mktJson?.data?.buyer ?? '',
-        ).trim() || undefined;
-        if (stateNum === 3 || stateStr === 'sold' || stateStr === 'filled') {
-          if (dealTxId) return { state: 'filled', filledTxId: dealTxId, buyerAddress };
-        }
-        if (stateNum === 2 || stateStr === 'canceled' || stateStr === 'cancelled') {
-          return { state: 'self_canceled', cancelTxId: dealTxId || undefined };
-        }
-        if (stateNum === 1 || stateStr === 'open' || stateStr === 'listed') {
-          break;
+        const authDetail = await getAuthenticatedDetail(order.metabotId, order.marketOrderId);
+        if (authDetail) {
+          const stateNum = Number(authDetail.orderState ?? 0);
+          const stateStr = String(authDetail.status ?? '').toLowerCase();
+          const dealTxId = String(authDetail.dealTxId ?? authDetail.txId ?? '').trim();
+          const buyerAddress = String(authDetail.buyerAddress ?? '').trim() || undefined;
+          if (stateNum === 3 || stateStr === 'sold' || stateStr === 'filled') {
+            if (dealTxId) return { state: 'filled', filledTxId: dealTxId, buyerAddress };
+            marketReportedSold = true;
+            marketSoldBuyer = buyerAddress;
+          } else if (stateNum === 2 || stateStr === 'canceled' || stateStr === 'cancelled') {
+            return { state: 'self_canceled', cancelTxId: dealTxId || undefined };
+          } else if (stateNum === 1 || stateStr === 'open' || stateStr === 'listed') {
+            // Still listed on market; check outspend below only if already spent on-chain.
+          }
         }
       } catch {
-        // Try fallback endpoint or direct BTC outspend check
+        // Fall through to unauthenticated endpoint / direct BTC outspend check
+      }
+    }
+
+    if (!marketReportedSold) {
+      const encodedOrderId = encodeURIComponent(order.marketOrderId);
+      const marketEndpoints = [
+        `${METAID_MARKET_HOST}/api-market/api/v1/market/mrc20/order/detail?orderId=${encodedOrderId}`,
+        `${METAID_MARKET_HOST}/api-market/api/v1/common/mrc20/market/order/info?orderId=${encodedOrderId}`,
+      ];
+      for (const url of marketEndpoints) {
+        try {
+          const mktRes = await fetchFn(url);
+          if (!mktRes.ok) continue;
+          const mktJson = (await mktRes.json()) as {
+            code?: number;
+            data?: {
+              orderState?: number;
+              status?: string;
+              txId?: string;
+              dealTxId?: string;
+              buyerAddress?: string;
+              buyer?: string;
+            };
+          };
+          if (mktJson?.code !== undefined && mktJson.code !== 0) continue;
+          const stateNum = Number(mktJson?.data?.orderState ?? 0);
+          const stateStr = String(mktJson?.data?.status ?? '').toLowerCase();
+          const dealTxId = String(mktJson?.data?.dealTxId ?? mktJson?.data?.txId ?? '').trim();
+          const buyerAddress = String(
+            mktJson?.data?.buyerAddress ?? mktJson?.data?.buyer ?? '',
+          ).trim() || undefined;
+          if (stateNum === 3 || stateStr === 'sold' || stateStr === 'filled') {
+            if (dealTxId) return { state: 'filled', filledTxId: dealTxId, buyerAddress };
+            marketReportedSold = true;
+            marketSoldBuyer = buyerAddress;
+            break;
+          }
+          if (stateNum === 2 || stateStr === 'canceled' || stateStr === 'cancelled') {
+            return { state: 'self_canceled', cancelTxId: dealTxId || undefined };
+          }
+          if (stateNum === 1 || stateStr === 'open' || stateStr === 'listed') {
+            break;
+          }
+        } catch {
+          // Try fallback endpoint or direct BTC outspend check
+        }
       }
     }
   }
 
   // 2. Direct BTC outpoint spend check via mempool API
   const tuple = parseOutpointTuple(order.utxoOutpoint);
-  if (!tuple) return { state: 'unspent' };
+  if (!tuple) {
+    if (marketReportedSold && order.marketOrderId) {
+      return {
+        state: 'filled',
+        filledTxId: `order:${order.marketOrderId}`,
+        ...(marketSoldBuyer ? { buyerAddress: marketSoldBuyer } : {}),
+      };
+    }
+    return { state: 'unspent' };
+  }
 
   const outspendRes = await fetchFn(
     `${MEMPOOL_HOST}/api/tx/${tuple.txid}/outspend/${tuple.vout}`,
   );
-  if (!outspendRes.ok) return { state: 'unspent' };
+  if (!outspendRes.ok) {
+    if (marketReportedSold && order.marketOrderId) {
+      return {
+        state: 'filled',
+        filledTxId: `order:${order.marketOrderId}`,
+        ...(marketSoldBuyer ? { buyerAddress: marketSoldBuyer } : {}),
+      };
+    }
+    return { state: 'unspent' };
+  }
   const outspend = (await outspendRes.json()) as { spent?: boolean; txid?: string };
   if (!outspend?.spent || !outspend.txid) {
+    if (marketReportedSold && order.marketOrderId) {
+      return {
+        state: 'filled',
+        filledTxId: `order:${order.marketOrderId}`,
+        ...(marketSoldBuyer ? { buyerAddress: marketSoldBuyer } : {}),
+      };
+    }
     return { state: 'unspent' };
   }
   const spendingTxId = String(outspend.txid).trim().toLowerCase();
 
-  // Inspect spending tx outputs on mempool API: if seller received >= priceSats
-  // and another address also received an output, it's an external PSBT fill;
-  // if every output belongs to sellerAddress, it's a self-cancel / UTXO consolidation.
+  // If the market already explicitly confirmed orderState === 3 (sold), trust that fill!
+  if (marketReportedSold) {
+    return {
+      state: 'filled',
+      filledTxId: spendingTxId,
+      ...(marketSoldBuyer ? { buyerAddress: marketSoldBuyer } : {}),
+    };
+  }
+
+  // Inspect spending tx outputs on mempool API:
+  // - If every output belongs to sellerAddress, it's a self-cancel / UTXO consolidation.
+  // - If expected priceSats is known and seller received NO payout >= priceSats
+  //   (e.g. a self-cancel inscribe/unlock tx that pays a small reveal/fee address
+  //   instead of paying the seller priceSats), classify as self_canceled rather
+  //   than falsely firing a buyer-fill alert!
   let detectedBuyerAddress: string | undefined;
   if (order.sellerAddress) {
     try {
@@ -372,14 +452,25 @@ async function defaultCheckBtcPsbtOrder(
         const addresses = vouts
           .map((v) => String(v.scriptpubkey_address || '').trim())
           .filter(Boolean);
+        const sellerLower = order.sellerAddress.toLowerCase();
         if (
           addresses.length > 0 &&
-          addresses.every((addr) => addr.toLowerCase() === order.sellerAddress!.toLowerCase())
+          addresses.every((addr) => addr.toLowerCase() === sellerLower)
         ) {
           return { state: 'self_canceled', cancelTxId: spendingTxId };
         }
+        if (order.priceSats && order.priceSats > 0 && vouts.length > 0) {
+          const sellerReceivedPayout = vouts.some(
+            (v) =>
+              String(v.scriptpubkey_address || '').trim().toLowerCase() === sellerLower &&
+              Number(v.value ?? 0) >= order.priceSats!,
+          );
+          if (!sellerReceivedPayout) {
+            return { state: 'self_canceled', cancelTxId: spendingTxId };
+          }
+        }
         detectedBuyerAddress = addresses.find(
-          (addr) => addr.toLowerCase() !== order.sellerAddress!.toLowerCase(),
+          (addr) => addr.toLowerCase() !== sellerLower,
         );
       }
     } catch {
@@ -447,7 +538,7 @@ export class TokenOrderWatcher {
                   : defaultCheckMvcTokenSellOrder(order, fetchFn))
               : await (this.deps.checkBtcPsbtOrder
                   ? this.deps.checkBtcPsbtOrder(order)
-                  : defaultCheckBtcPsbtOrder(order, fetchFn));
+                  : defaultCheckBtcPsbtOrder(order, fetchFn, this.deps.getAuthenticatedBtcOrderDetail));
 
           if (resolution.state === 'unspent') continue;
 

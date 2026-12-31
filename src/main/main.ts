@@ -306,13 +306,22 @@ import { executeMvcFtIssue, executeMvcFtMint, listMvcFtIssuances } from './servi
 import { executeMrc20Transfer, listMrc20Assets } from './services/mrc20Service';
 import { AssetBridgeService } from './services/assetBridgeService';
 import { MvcOrderbookService } from './services/mvcOrderbookService';
+import { MarketTriggerService } from './services/marketTriggerService';
+import { buildDepthCardData as buildOrderbookDepthCardData, buildMyOrdersCardData as buildOrderbookMyOrdersCardData } from './libs/mvcOrderbookAgentTools';
+import { formatOrderbookReceiptCardFence } from '../renderer/components/chat/orderbookCardSyntax';
+import { formatMarketTriggerCardFence } from '../renderer/components/chat/marketTriggerCardSyntax';
 import { MvcNftMarketService } from './services/mvcNftMarketService';
+import {
+  buildNftMarketCollectionItemsCardData,
+  buildNftMarketListingsCardData,
+} from './libs/mvcNftMarketAgentTools';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
   buildPassiveSellFillCardMessage,
   TokenOrderWatcher,
   type PassiveSellFillCardParams,
 } from './services/tokenOrderWatcher';
+import { Mrc20MarketService } from './services/mrc20MarketService';
 import { defaultFtMandateGate } from './services/ftMandateGateService';
 import { JsonFileFtMandatePersistence } from './services/ftMandatePersistence';
 import {
@@ -4818,9 +4827,116 @@ function getAssetBridgeService(): AssetBridgeService {
 let mvcOrderbookService: MvcOrderbookService | null = null;
 function getMvcOrderbookService(): MvcOrderbookService {
   if (!mvcOrderbookService) {
-    mvcOrderbookService = new MvcOrderbookService({ metabotStore: getMetabotStore() });
+    mvcOrderbookService = new MvcOrderbookService({
+      metabotStore: getMetabotStore(),
+      getFeeRate: () => getGlobalFeeRate('mvc'),
+    });
   }
   return mvcOrderbookService;
+}
+let marketTriggerService: MarketTriggerService | null = null;
+function getMarketTriggerService(): MarketTriggerService {
+  if (!marketTriggerService) {
+    marketTriggerService = new MarketTriggerService({
+      db: getStore().getDatabase(),
+      saveDb: getStore().getSaveFunction(),
+      orderbookService: getMvcOrderbookService(),
+      mandateGate: defaultFtMandateGate,
+      withWriteBudget: (label, fn) => withChainWriteBudget(label, fn),
+      emitTriggerUpdated: (view) => broadcastToRenderers('marketTrigger:updated', view),
+      emitOrderFilled: (payload) => broadcastToRenderers('orderbook:orderFilled', payload),
+      onTriggerSettled: ({ trigger, receipt }) => {
+        try {
+          const op = trigger.direction === 'lte' ? '≤' : '≥';
+          const isOk = trigger.status === 'executed';
+          const title = trigger.mode === 'alert'
+            ? tApp(`价格提醒触发 · ${trigger.pairLabel}`, `Price Alert Triggered · ${trigger.pairLabel}`)
+            : isOk
+              ? tApp(`条件单已成交 · ${trigger.pairLabel}`, `Conditional Order Executed · ${trigger.pairLabel}`)
+              : tApp(`条件单执行失败 · ${trigger.pairLabel}`, `Conditional Order Failed · ${trigger.pairLabel}`);
+          const body = trigger.mode === 'alert'
+            ? tApp(
+                `${trigger.pairLabel} 观测价 ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol} 已达到目标 (${op} ${trigger.targetPrice})。`,
+                `${trigger.pairLabel} reached ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol} (target ${op} ${trigger.targetPrice}).`,
+              )
+            : isOk
+              ? tApp(
+                  `${trigger.pairLabel} 条件${trigger.side === 'buy' ? '买入' : '卖出'} ${trigger.amount} ${trigger.baseSymbol} 已在 ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol} 执行。`,
+                  `Conditional ${trigger.side?.toUpperCase()} ${trigger.amount} ${trigger.baseSymbol} on ${trigger.pairLabel} executed at ${trigger.lastObservedPrice || trigger.targetPrice} ${trigger.quoteSymbol}.`,
+                )
+              : tApp(
+                  `${trigger.pairLabel} 条件单触发后执行失败：${trigger.errorMessage || '未知错误'}`,
+                  `Conditional order on ${trigger.pairLabel} failed: ${trigger.errorMessage || 'unknown error'}`,
+                );
+
+          const rec = marketTriggerService?.store.get(trigger.id);
+          const sessionId = rec?.sessionId || '';
+          getNotificationService().record({
+            eventId: `market_trigger:${trigger.id}:${trigger.status}`,
+            type: `marketTrigger.${trigger.status}`,
+            category: 'work',
+            metabotId: trigger.metabotId,
+            sessionId: sessionId || null,
+            taskId: null,
+            runId: trigger.id,
+            title,
+            body,
+            priority: trigger.status === 'failed' ? 'high' : 'normal',
+            target: sessionId
+              ? { kind: 'session', sessionId }
+              : { kind: 'bot_automation', metabotId: trigger.metabotId, section: 'daily_report' },
+          });
+
+          if (sessionId) {
+            const cStore = getCoworkStore();
+            if (cStore.getSessionWithoutMessages(sessionId)) {
+              const parts = [body, formatMarketTriggerCardFence({ trigger })];
+              if (receipt) {
+                parts.push(
+                  formatOrderbookReceiptCardFence({
+                    action: receipt.action,
+                    pairKey: receipt.pairKey,
+                    pairLabel: receipt.pairLabel,
+                    baseSymbol: receipt.baseSymbol,
+                    quoteSymbol: receipt.quoteSymbol,
+                    side: receipt.side,
+                    contractType: receipt.contractType,
+                    limitPrice: receipt.limitPrice,
+                    avgPrice: receipt.avgPrice,
+                    requestedAmount: receipt.requestedAmount,
+                    matchedAmount: receipt.matchedAmount,
+                    restingAmount: receipt.restingAmount,
+                    totalQuote: receipt.totalQuote,
+                    feeQuote: receipt.feeQuote,
+                    feeSymbol: receipt.feeSymbol,
+                    legsCount: receipt.legsCount,
+                    txids: receipt.txids,
+                    verified: receipt.verified,
+                    broadcasted: receipt.broadcasted,
+                    address: receipt.address,
+                    botName: receipt.botName,
+                    note: receipt.note,
+                  }),
+                );
+              }
+              const msg = cStore.addMessage(sessionId, {
+                type: 'assistant',
+                content: parts.join('\n\n'),
+                metadata: { marketTriggerNotice: { triggerId: trigger.id, status: trigger.status } },
+              });
+              emitCoworkStreamMessage(sessionId, msg);
+            }
+          }
+        } catch (err) {
+          console.warn('[MarketTrigger] failed to deliver settlement notice:', err);
+        }
+      },
+    });
+    void marketTriggerService.recoverStartup().catch((err) => {
+      console.warn('[MarketTrigger] startup recovery failed:', err);
+    });
+  }
+  return marketTriggerService;
 }
 let mvcNftMarketService: MvcNftMarketService | null = null;
 function getMvcNftMarketService(): MvcNftMarketService {
@@ -5234,6 +5350,18 @@ function pushPassiveFtSellCardToCowork(input: {
   }
 }
 
+let mrc20MarketService: Mrc20MarketService | null = null;
+function getMrc20MarketService(): Mrc20MarketService {
+  if (!mrc20MarketService) {
+    mrc20MarketService = new Mrc20MarketService({
+      getMetabotStore: () => getMetabotStore(),
+      getDb: () => getStore().getDatabase(),
+      saveDb: () => getStore().getSaveFunction()(),
+    });
+  }
+  return mrc20MarketService;
+}
+
 let tokenOrderWatcher: TokenOrderWatcher | null = null;
 function getTokenOrderWatcher(): TokenOrderWatcher {
   if (!tokenOrderWatcher) {
@@ -5241,6 +5369,8 @@ function getTokenOrderWatcher(): TokenOrderWatcher {
       getStore().getDatabase(),
       getStore().getSaveFunction(),
       {
+        getAuthenticatedBtcOrderDetail: (metabotId, orderId) =>
+          getMrc20MarketService().getOrderDetailAuthenticated(metabotId, orderId),
         emitToRenderer: (channel, data) => broadcastToRenderers(channel, data),
         onOrderFilledPassive: (event, order, meta) =>
           pushPassiveFtSellCardToCowork({
@@ -11487,26 +11617,111 @@ const getCoworkRunner = () => {
         getPairDetail: (input) => getMvcOrderbookService().getPairDetail(input),
         quoteTake: (input) => getMvcOrderbookService().quoteTake(input),
         getMyOrders: (input) => getMvcOrderbookService().getMyOrders(input),
-        placeLimitOrder: (input) => getMvcOrderbookService().placeLimitOrder(input),
-        executeMarketOrder: (input) => getMvcOrderbookService().executeMarketOrder(input),
-        cancelOrder: (input) => getMvcOrderbookService().cancelOrder(input),
-        refundFillers: (input) => getMvcOrderbookService().refundFillers(input),
+        getMyTrades: (input) => getMvcOrderbookService().getMyTrades(input),
+        placeLimitOrder: (input) => withChainWriteBudget('orderbook_place', () => getMvcOrderbookService().placeLimitOrder(input)),
+        executeMarketOrder: (input) => withChainWriteBudget('orderbook_take', () => getMvcOrderbookService().executeMarketOrder(input)),
+        cancelOrder: (input) => withChainWriteBudget('orderbook_cancel', () => getMvcOrderbookService().cancelOrder(input)),
+        cancelAllOrders: (input) => withChainWriteBudget('orderbook_cancel_all', () => getMvcOrderbookService().cancelAllOrders(input)),
+        refundFillers: (input) => withChainWriteBudget('orderbook_refund', () => getMvcOrderbookService().refundFillers(input)),
+      },
+      marketTriggerTools: {
+        createTrigger: (input) => getMarketTriggerService().createTrigger(input),
+        listTriggers: (metabotId, options) => getMarketTriggerService().listByMetabot(metabotId, options),
+        cancelTrigger: (id) => getMarketTriggerService().cancelTrigger(id),
       },
       mvcNftMarketTools: {
         getHome: () => getMvcNftMarketService().getHome(),
         getListings: (input) => getMvcNftMarketService().getListings(input),
+        getCollectionItems: (input) => getMvcNftMarketService().getCollectionItems(input),
         getItem: (collection, tokenIndex) => getMvcNftMarketService().getItem(collection, tokenIndex),
         getActivity: (input) => getMvcNftMarketService().getActivity(input),
         getMyWallet: (input) => getMvcNftMarketService().getMyWallet(input),
         quoteListing: (input) => getMvcNftMarketService().quoteListing(input),
-        listNft: (input) => getMvcNftMarketService().listNft(input),
-        buyNft: (input) => getMvcNftMarketService().buyNft(input),
-        cancelListing: (input) => getMvcNftMarketService().cancelListing(input),
-        refundDeposit: (input) => getMvcNftMarketService().refundDeposit(input),
+        listNft: (input) => withChainWriteBudget('nft_market_list', () => getMvcNftMarketService().listNft(input)),
+        buyNft: (input) => withChainWriteBudget('nft_market_buy', () => getMvcNftMarketService().buyNft(input)),
+        cancelListing: (input) => withChainWriteBudget('nft_market_cancel', () => getMvcNftMarketService().cancelListing(input)),
+        repriceListing: (input) => withChainWriteBudget('nft_market_reprice', () => getMvcNftMarketService().repriceListing(input)),
+        refundDeposit: (input) => withChainWriteBudget('nft_market_refund', () => getMvcNftMarketService().refundDeposit(input)),
         getBlindboxes: (input) => getMvcNftMarketService().getBlindboxes(input),
         getBlindbox: (boxId) => getMvcNftMarketService().getBlindbox(boxId),
         getMyBlindboxOrders: (input) => getMvcNftMarketService().getMyBlindboxOrders(input),
-        drawBlindbox: (input) => getMvcNftMarketService().drawBlindbox(input),
+        drawBlindbox: (input) => withChainWriteBudget('nft_blindbox_draw', () => getMvcNftMarketService().drawBlindbox(input)),
+      },
+      mrc20MarketTools: {
+        listMarketTokens: (input) => {
+          const client = getMrc20MarketService().client;
+          if (input.category === 'idcoin') {
+            return client.getIdCoinList({ cursor: input.cursor, size: input.size, searchTick: input.query });
+          }
+          if (input.category === 'newest') {
+            return client.getNewestList({ cursor: input.cursor, size: input.size });
+          }
+          if (input.category === 'all' || input.query) {
+            return client.getTickInfoList({ cursor: input.cursor, size: input.size, searchTick: input.query });
+          }
+          return client.getHotList({ cursor: input.cursor, size: input.size });
+        },
+        resolveToken: (query, address) => getMrc20MarketService().client.resolveToken({ query, address }),
+        getMarketTrades: (input) =>
+          getMrc20MarketService().client.getOrders({
+            tickId: input.tickId,
+            address: input.address,
+            orderState: 3,
+            sortKey: 'timestamp',
+            sortType: -1,
+            cursor: input.cursor ?? 0,
+            size: input.size ?? 20,
+          }),
+        buyOrder: (input) =>
+          withChainWriteBudget('mrc20_market_buy', () => getMrc20MarketService().buyOrder(input)),
+        listOrder: (input) =>
+          withChainWriteBudget('mrc20_market_list', () => getMrc20MarketService().listOrder(input)),
+        cancelOrder: (input) =>
+          withChainWriteBudget('mrc20_market_cancel', () => getMrc20MarketService().cancelOrder(input)),
+        mintIdCoin: (input) =>
+          withChainWriteBudget('idcoin_mint', () => getMrc20MarketService().mintIdCoin(input)),
+        redeemIdCoin: (input) =>
+          withChainWriteBudget('idcoin_redeem', () => getMrc20MarketService().redeemIdCoin(input)),
+        sendMrc20: async (input) => {
+          const mStore = getMetabotStore();
+          const bot = mStore.getMetabotById(input.metabotId);
+          if (!bot?.btc_address) {
+            throw new Error(`MetaBot #${input.metabotId} has no BTC address`);
+          }
+          const tok = await getMrc20MarketService().client.resolveToken({
+            query: input.query,
+            address: bot.btc_address,
+          });
+          const res = await withChainWriteBudget('wallet_mrc20_send', () =>
+            executeMrc20Transfer(mStore, {
+              metabotId: input.metabotId,
+              asset: {
+                mrc20Id: tok.mrc20Id,
+                decimal: tok.decimals,
+                address: bot.btc_address,
+                symbol: tok.tick,
+              },
+              toAddress: input.toAddress,
+              amount: input.amount,
+              feeRate: input.feeRate ?? getGlobalFeeRate('btc'),
+            }),
+          );
+          return {
+            symbol: tok.tick,
+            mrc20Id: tok.mrc20Id,
+            amount: input.amount,
+            toAddress: input.toAddress,
+            commitTxId: res.commitTxId,
+            revealTxId: res.revealTxId,
+            totalFeeSats: res.totalFeeSats,
+          };
+        },
+        getMetabotBtcAddress: (metabotId) => getMetabotStore().getMetabotById(metabotId)?.btc_address ?? null,
+        resolveMetabotBtcAddressByName: (name) => {
+          const target = name.trim().toLowerCase();
+          const bot = getMetabotStore().listMetabots().find((m) => m.name.trim().toLowerCase() === target);
+          return bot?.btc_address ?? null;
+        },
       },
       goodsTradeTools: {
         getMetabotIdentity: (metabotId) => {
@@ -17190,9 +17405,253 @@ if (!gotTheLock) {
     if (!input?.jobId) return { ok: false, error: 'jobId is required' };
     return await getAssetBridgeService().refreshQuote(input.jobId);
   });
+  registerIpcHandler('assetBridge:list', async (_event, input?: { metabotId?: number; limit?: number }) => {
+    const store = getMetabotStore();
+    let metabotId = Number(input?.metabotId);
+    if (!Number.isInteger(metabotId) || metabotId <= 0) {
+      const bots = store.listMetabots();
+      const twin = bots.find((b) => b.metabot_type === 'twin') ?? bots[0];
+      metabotId = twin?.id ?? 0;
+    }
+    if (!metabotId) return { ok: true, jobs: [] };
+    const limit = Math.max(1, Math.min(50, Number(input?.limit ?? 20) || 20));
+    return { ok: true, jobs: getAssetBridgeService().listByMetabot(metabotId, limit) };
+  });
   registerIpcHandler('assetBridge:setFocusedSession', async (_event, input: { sessionId?: string | null }) => {
     assetBridgeFocusedSessionId = typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : null;
     return { ok: true };
+  });
+
+  // Direct P1 in-card MVC Orderbook V3 IPCs (CR-MARKET-001)
+  const resolveDefaultOrderbookMetabotId = (requested?: number): number => {
+    const id = Number(requested);
+    if (Number.isInteger(id) && id > 0) return id;
+    const bots = getMetabotStore().listMetabots();
+    const twin = bots.find((b) => b.metabot_type === 'twin') ?? bots[0];
+    return twin?.id ?? 0;
+  };
+  registerIpcHandler('orderbook:getDepth', async (_event, input: {
+    pair?: string;
+    depthLevels?: number;
+    tradesLimit?: number;
+    klineInterval?: string;
+    klineLimit?: number;
+  }) => {
+    try {
+      const pair = String(input?.pair || '').trim();
+      if (!pair) return { ok: false, error: 'pair is required' };
+      const klineInterval = input?.klineInterval || '15m';
+      const detail = await getMvcOrderbookService().getPairDetail({
+        pair,
+        depthLevels: Math.max(1, Math.min(30, Number(input?.depthLevels ?? 8) || 8)),
+        tradesLimit: Math.max(1, Math.min(40, Number(input?.tradesLimit ?? 12) || 12)),
+        klineInterval,
+        klineLimit: Math.max(6, Math.min(48, Number(input?.klineLimit ?? 24) || 24)),
+      });
+      return { ok: true, data: buildOrderbookDepthCardData(detail, klineInterval) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('orderbook:getMyOrders', async (_event, input?: {
+    metabotId?: number;
+    address?: string;
+    pair?: string;
+    status?: 'open' | 'all';
+  }) => {
+    try {
+      const metabotId = input?.address ? undefined : resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!input?.address && !metabotId) {
+        return { ok: false, error: 'No MetaBot wallet available' };
+      }
+      const res = await getMvcOrderbookService().getMyOrders({
+        metabotId,
+        address: input?.address,
+        pair: input?.pair,
+        status: input?.status ?? 'open',
+        includeRefunds: true,
+      });
+      return { ok: true, data: buildOrderbookMyOrdersCardData(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('orderbook:cancelOrder', async (_event, input: {
+    metabotId?: number;
+    outpoint?: string;
+  }) => {
+    try {
+      if (!isChainWriteAllowed()) {
+        return { ok: false, error: 'This instance is read-only. No orderbook transaction was submitted.' };
+      }
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      const outpoint = String(input?.outpoint || '').trim();
+      if (!metabotId || !outpoint) {
+        return { ok: false, error: 'metabotId and outpoint are required' };
+      }
+      const receipt = await withChainWriteBudget('orderbook_cancel', () =>
+        getMvcOrderbookService().cancelOrder({ metabotId, outpoint }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('orderbook:refundFillers', async (_event, input?: {
+    metabotId?: number;
+    fillerOutpoints?: string[];
+  }) => {
+    try {
+      if (!isChainWriteAllowed()) {
+        return { ok: false, error: 'This instance is read-only. No orderbook transaction was submitted.' };
+      }
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) {
+        return { ok: false, error: 'No MetaBot wallet available' };
+      }
+      const receipt = await withChainWriteBudget('orderbook_refund', () =>
+        getMvcOrderbookService().refundFillers({
+          metabotId,
+          fillerOutpoints: input?.fillerOutpoints,
+        }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Direct P1 in-card Market Trigger IPCs (CR-MARKET-001)
+  registerIpcHandler('marketTrigger:list', async (_event, input?: {
+    metabotId?: number;
+    status?: 'active' | 'paused' | 'triggered' | 'executed' | 'failed' | 'expired' | 'cancelled' | 'all';
+    limit?: number;
+  }) => {
+    try {
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) return { ok: true, triggers: [] };
+      const triggers = getMarketTriggerService().listByMetabot(metabotId, {
+        status: input?.status ?? 'all',
+        limit: input?.limit ?? 30,
+      });
+      return { ok: true, triggers };
+    } catch (err) {
+      return { ok: false, triggers: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('marketTrigger:get', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return null;
+    return getMarketTriggerService().get(id);
+  });
+  registerIpcHandler('marketTrigger:cancel', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return { ok: false, error: 'triggerId is required' };
+    return getMarketTriggerService().cancelTrigger(id);
+  });
+  registerIpcHandler('marketTrigger:pause', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return { ok: false, error: 'triggerId is required' };
+    return getMarketTriggerService().pauseTrigger(id);
+  });
+  registerIpcHandler('marketTrigger:resume', async (_event, input: { triggerId?: string }) => {
+    const id = String(input?.triggerId || '').trim();
+    if (!id) return { ok: false, error: 'triggerId is required' };
+    return getMarketTriggerService().resumeTrigger(id);
+  });
+
+  // Direct P1 in-card NFT Market IPCs (CR-MARKET-001)
+  registerIpcHandler('nftMarket:getListings', async (_event, input: {
+    collection?: string;
+    currency?: string;
+    sort?: 'newest' | 'price_asc' | 'price_desc' | 'token_asc' | 'token_desc';
+    q?: string;
+    cursor?: string | number;
+    size?: number;
+  }) => {
+    try {
+      const collection = String(input?.collection || '').trim();
+      if (!collection) return { ok: false, error: 'collection is required' };
+      const filter = {
+        ...(input?.currency ? { currency: String(input.currency) } : {}),
+        ...(input?.sort ? { sort: String(input.sort) } : {}),
+        ...(input?.q ? { q: String(input.q) } : {}),
+      };
+      const page = await getMvcNftMarketService().getListings({
+        collection,
+        currency: filter.currency,
+        sort: input?.sort,
+        q: filter.q,
+        cursor: input?.cursor,
+        size: input?.size ?? 20,
+      });
+      return { ok: true, data: buildNftMarketListingsCardData(page, filter) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('nftMarket:getCollectionItems', async (_event, input: {
+    collection?: string;
+    startIndex?: number;
+    count?: number;
+    tokenIndices?: Array<number | string>;
+  }) => {
+    try {
+      const collection = String(input?.collection || '').trim();
+      if (!collection) return { ok: false, error: 'collection is required' };
+      const page = await getMvcNftMarketService().getCollectionItems({
+        collection,
+        startIndex: input?.startIndex,
+        count: input?.count ?? 12,
+        tokenIndices: input?.tokenIndices,
+      });
+      return { ok: true, data: buildNftMarketCollectionItemsCardData(page) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('nftMarket:cancelListing', async (_event, input: { metabotId?: number; outpoint?: string }) => {
+    try {
+      if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
+      const outpoint = String(input?.outpoint || '').trim();
+      if (!outpoint) return { ok: false, error: 'outpoint is required' };
+      const receipt = await withChainWriteBudget('nft_market_cancel', () =>
+        getMvcNftMarketService().cancelListing({ metabotId, outpoint }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('nftMarket:refundDeposit', async (_event, input: {
+    metabotId?: number;
+    contractTxid?: string;
+    tokenTxid?: string;
+  }) => {
+    try {
+      if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
+      const wallet = await getMvcNftMarketService().getMyWallet({ metabotId });
+      const contract = String(input?.contractTxid || '').trim().toLowerCase();
+      const token = String(input?.tokenTxid || '').trim().toLowerCase();
+      const candidates = wallet.deposits.filter((d) =>
+        d.refundable
+        && (!contract || d.contractTxid.toLowerCase() === contract)
+        && (!token || d.tokenTxid.toLowerCase() === token),
+      );
+      if (candidates.length === 0) {
+        return { ok: false, error: 'No matching refundable FT deposit found on this wallet.' };
+      }
+      const receipt = await withChainWriteBudget('nft_market_refund', () =>
+        getMvcNftMarketService().refundDeposit({ metabotId, deposit: candidates[0] }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
 
   // Host setting: 「阻止设备休眠」 (General settings). Stored in the app kv
@@ -25315,6 +25774,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     }
   });
 
+  registerIpcHandler('ftTrade:listPendingMandates', async () => {
+    try {
+      return { success: true, prompts: defaultFtMandateGate.listPendingPrompts() };
+    } catch (error) {
+      return { success: false, prompts: [], error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
   registerIpcHandler('ftTrade:getBatchProgress', async (_event, rawInput: unknown) => {
     try {
       const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<string, unknown>;
@@ -25345,10 +25812,43 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       const txids: string[] = [];
       const errors: string[] = [];
 
+      const mStore = getMetabotStore();
+      const broadcastFtSellCancelPin = async (order: typeof activeOrders[number]): Promise<void> => {
+        try {
+          const bot = mStore.getMetabotById(order.metabotId);
+          if (!bot) return;
+          await withChainWriteBudget('ft_sell_cancel_pin', () => createPin(
+            mStore,
+            order.metabotId,
+            {
+              operation: 'create',
+              path: '/protocols/ft-sell',
+              encryption: '0',
+              version: '1.0',
+              contentType: 'application/json',
+              payload: JSON.stringify({
+                version: '1.0',
+                active: false,
+                listingKey: order.listingKey,
+                batchGroupId: order.batchGroupId || order.listingKey,
+                asset: { assetKey: order.assetKey },
+                lot: { utxoOutpoint: order.utxoOutpoint || '' },
+                seller: { globalMetaId: bot.globalmetaid || '', botMvcAddress: bot.mvc_address },
+                rails: {},
+              }),
+            },
+            { network: 'mvc', feeRate: getGlobalFeeRate('mvc') },
+          ));
+        } catch {
+          // Non-fatal: local cancellation succeeded; MetaSo indexer deactivation is best-effort
+        }
+      };
+
       for (const order of activeOrders) {
         try {
           if (order.rail === 'me-escrow') {
             updateFtOrderStatus(db, order.listingKey, 'canceled', {}, saveFn);
+            await broadcastFtSellCancelPin(order);
             canceledKeys.push(order.listingKey);
             continue;
           }
@@ -25381,7 +25881,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
                 // Keep synthesized tuple fallback
               }
             }
-            const res = await executeMvcTokenSellTrade(getMetabotStore(), {
+            const res = await executeMvcTokenSellTrade(mStore, {
               metabotId: order.metabotId,
               action: 'cancel',
               listing: listingRef,
@@ -25389,11 +25889,27 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
             });
             updateFtOrderStatus(db, order.listingKey, 'canceled', { filledTxId: res.txId }, saveFn);
             markFtOrdersCanceledByOutpoint(db, order.metabotId, order.utxoOutpoint, Date.now(), saveFn);
+            await broadcastFtSellCancelPin(order);
             canceledKeys.push(order.listingKey);
             txids.push(res.txId);
             continue;
           }
-          errors.push(`BTC PSBT order ${order.listingKey} requires skill-assisted PSBT cancel`);
+          if (order.rail === 'btc-psbt' && order.marketOrderId) {
+            const cancelRes = await withChainWriteBudget('mrc20_market_cancel', () =>
+              getMrc20MarketService().cancelOrder({
+                metabotId: order.metabotId,
+                orderId: order.marketOrderId!,
+                feeRate: getGlobalFeeRate('btc'),
+              }),
+            );
+            updateFtOrderStatus(db, order.listingKey, 'canceled', {}, saveFn);
+            canceledKeys.push(order.listingKey);
+            if (cancelRes.unlockResult?.revealTxId) {
+              txids.push(cancelRes.unlockResult.revealTxId);
+            }
+            continue;
+          }
+          errors.push(`BTC PSBT order ${order.listingKey} is missing marketOrderId for native cancel`);
         } catch (err) {
           errors.push(
             `${order.listingKey}: ${err instanceof Error ? err.message : String(err)}`,
@@ -28049,6 +28565,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       getAssetBridgeService();
     } catch (assetBridgeError) {
       console.warn('[AssetBridge] startup recovery failed to initialize:', assetBridgeError);
+    }
+    try {
+      getMarketTriggerService();
+    } catch (triggerError) {
+      console.warn('[MarketTrigger] startup recovery failed to initialize:', triggerError);
     }
 
     // T-C layer (b): startup self-check of the session-log first-frame

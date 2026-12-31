@@ -940,7 +940,7 @@ export class MvcNftMarketClient {
 
   /** Gives a reserved-but-unpaid draw back. */
   async cancelBlindboxDraw(payload: { orderId: string; buyerAddress: string }): Promise<{ canceled?: boolean }> {
-    return this.post<{ canceled?: boolean }>('/blindbox/draw/cancel', payload);
+    return this.postWithHumanVerify<{ canceled?: boolean }>('/blindbox/draw/cancel', payload);
   }
 }
 

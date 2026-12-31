@@ -1184,3 +1184,99 @@ test('MRC-20 OrderBook Card: wallet_token_orders + buildFtOrderBookCardSnapshot 
   const studioPrompt = buildOwnerInteractionPrompt({ surface: 'desktop_studio', hasDesktopBrowser: true } as any);
   assert.match(studioPrompt, /wallet_token_orders/);
 });
+
+test('Phase 2.1: general MEXC spot price (ETH), merged idcoin+mrc20 zero-price fallback, Orderbook V3 live quote & USD sweep', async () => {
+  const metaidMrc20Id = '8ce590913d2e84f84437412276a45b25b583546141a8d7a98301060b2b8b78f4i0';
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/wallet-api/v3/coin/price') && url.includes('coin=ETH')) {
+      return Response.json({ code: 0, data: { priceInfo: { eth: 3250.5 } } });
+    }
+    if (url.includes('/wallet-api/v3/coin/price')) {
+      return Response.json({ code: 0, data: { priceInfo: { btc: 100000, space: 0.25, doge: 0.2 } } });
+    }
+    if (url.includes('/wallet-api/v3/coin/mrc20/price')) {
+      return Response.json({ code: 0, data: { priceInfo: { [`${metaidMrc20Id}/METAID`]: 0.02 } } });
+    }
+    if (url.includes('/wallet-api/v3/coin/contract/ft/price')) {
+      return Response.json({ code: 0, data: { priceInfo: {} } });
+    }
+    if (url.includes('/api/v1/id-coins/coins-info')) {
+      // Simulate id-coins endpoint returning marketPrice: 0 and omitting holders/supply
+      return Response.json({
+        code: 0,
+        data: { tick: 'METAID', mrc20Id: metaidMrc20Id, marketPrice: 0, followersCount: 888 },
+      });
+    }
+    if (url.includes('/api/v1/common/mrc20/tick/info')) {
+      return Response.json({
+        code: 0,
+        data: { tick: 'METAID', mrc20Id: metaidMrc20Id, decimals: 8, holders: 4200, supply: '21000000', totalSupply: '21000000', floorPrice: 20 },
+      });
+    }
+    if (url.includes('/api/v1/orderbook/pairs')) {
+      return Response.json({
+        code: 0,
+        data: {
+          pairs: [
+            {
+              pairKey: 'f3bf58064d4a814149df16fea71d3f69c30460ee:dfbc332ba68f99f42ac66b3cf058acc17ef7847b',
+              baseSymbol: 'METAID',
+              quoteSymbol: 'MBTC',
+              baseCodeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
+              baseGenesis: 'dfbc332ba68f99f42ac66b3cf058acc17ef7847b',
+              bestAskHuman: '0.0000002',
+              lastPriceHuman: '0.00000019',
+              askCount: 7,
+              bidCount: 5,
+              isTokenPair: true,
+            },
+          ],
+        },
+      });
+    }
+    if (url.includes('/api/v1/market/mrc20/orders')) {
+      return Response.json({
+        code: 0,
+        data: {
+          list: [
+            { orderId: 'btc_1', mrc20Id: metaidMrc20Id, tick: 'METAID', amountStr: '1000', priceAmount: 20000 },
+          ],
+          total: 1,
+        },
+      });
+    }
+    if (url.includes('/api/ft/market/listings')) {
+      return Response.json({ code: 0, data: { list: [] } });
+    }
+    return Response.json({ code: 0, data: {} });
+  };
+
+  // 1. ETH resolves via Metalet single-coin spot API without error
+  const ethSnap = await buildTokenCardSnapshot({ query: 'ETH', mode: 'simple' }, { fetchImpl: mockFetch });
+  assert.equal(ethSnap.card.symbol, 'ETH');
+  assert.equal(ethSnap.card.assetKey, 'spot:ETH');
+  assert.equal(ethSnap.card.priceMain, '$3,250.50');
+  assert.equal(ethSnap.card.caVerified, true);
+
+  // 2. ID-Coin + MRC-20 merge preserves holders from /tick/info and falls back from marketPrice:0 -> floorPrice:20
+  const metaidSnap = await buildTokenCardSnapshot({ query: '$METAID', mode: 'detailed' }, { fetchImpl: mockFetch });
+  assert.equal(metaidSnap.card.standard, 'idcoin');
+  assert.equal(metaidSnap.card.holdersCount, 4200);
+  assert.equal(metaidSnap.card.followersCount, 888);
+  assert.equal(metaidSnap.card.priceMain, '20');
+
+  // 3. Live Orderbook V3 quote replaces MVCSwap coming_soon + USD budget sweep simulates sats conversion
+  const quoteSnap = await buildFtQuoteCardSnapshot(
+    { query: '$METAID', budget: '$25', budgetUnit: 'usd' },
+    { fetchImpl: mockFetch },
+  );
+  const v3Row = quoteSnap.card.quotes.find((q) => q.rail === 'mvc-orderbook-v3');
+  assert.ok(v3Row, 'live Orderbook V3 row must appear when /orderbook/pairs matches');
+  assert.equal(v3Row.status, 'active');
+  assert.equal(quoteSnap.card.quotes.some((q) => q.rail === 'mvc-swap'), false);
+  assert.match(quoteSnap.card.suggestion ?? '', /BTC PSBT 可扫入 1 单约 1,000 METAID/);
+  const quoteHtml = renderToStaticMarkup(<FtQuoteCard data={quoteSnap.card} />);
+  assert.match(quoteHtml, /Orderbook V3/);
+  assert.doesNotMatch(quoteHtml, /MVCSwap/);
+});

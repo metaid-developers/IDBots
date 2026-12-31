@@ -880,3 +880,60 @@ test('a draw that fails after signing names its order; a draw that never complet
   await assert.rejects(() => stuck.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /needed more than 4 signing rounds \(draw order bb_space_1\)/);
   assert.equal(stuck.calls.sign.length, 4);
 });
+
+test('Phase 5 service upgrades: symbol currency resolution, full-album gallery, untruncated wallet, and blindbox payoutAddress', async () => {
+  const genesis = '6aca98fc4cff5ca8890bac9335b56960ec80ae75';
+  const mbtcKey = `f3bf58064d4a814149df16fea71d3f69c30460ee:${'b1'.repeat(20)}`;
+  const mbtc = { key: mbtcKey, symbol: 'mBTC', kind: 'ft', codeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee', tokenId: 'b1'.repeat(20), decimals: 8, enabled: 1 };
+  const owned45 = Array.from({ length: 45 }, (_, idx) => ({ codeHash: NFT_V3_CODE_HASH, genesis, tokenIndex: idx + 1 }));
+  const { service, calls } = makeService({
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    currencies: [SPACE, mbtc],
+    collections: [{ codeHash: NFT_V3_CODE_HASH, genesis, name: 'MetaBot Avatar', stats: { supply: 100 } }],
+    item: (_gen, idx) => {
+      if (Number(idx) === 1) {
+        return {
+          tokenIndex: 1,
+          name: 'Avatar #1',
+          owner: { address: fxAddress('owner1') },
+          listing: { outpoint: `${'aa'.repeat(32)}:0`, txid: 'aa'.repeat(32), vout: 0, kind: 'space', codeHash: NFT_V3_CODE_HASH, genesis, tokenIndex: 1, seller: fxAddress('owner1'), price: '100000000', buyerFee: '2500000', total: '102500000', currency: SPACE },
+        };
+      }
+      if (Number(idx) === 2) {
+        return { tokenIndex: 2, name: 'Avatar #2', owner: { address: fxAddress('owner2') }, listing: null };
+      }
+      return null;
+    },
+    wallet: { owned: owned45, listings: [], deposits: [] },
+    blindboxes: [{
+      id: 21, title: 'Payout Box', collectionName: 'MetaBot Avatar',
+      creatorAddress: fxAddress('creator'), payoutAddress: fxAddress('payout'),
+      currencyKey: 'SPACE', currencySymbol: 'SPACE', currencyKind: 'space', currencyDecimals: 8,
+      unitPrice: '100000000', saleFeeBps: 500, allowMultiDraw: 1, status: 'active', salePhase: 'live', availableCount: 10,
+    }],
+  }, { seller: fxAddress('bot') });
+
+  // Symbol "mBTC" resolves to its canonical codeHash:tokenId key before hitting /listings
+  await service.getListings({ collection: 'MetaBot Avatar', currency: 'mBTC' });
+  const listingsCall = calls.read.find(([name]) => name === 'getListings');
+  assert.equal(listingsCall?.[1]?.currency, mbtcKey);
+
+  // getCollectionItems loads both listed and unlisted items and computes nextStartIndex
+  const gallery = await service.getCollectionItems({ collection: 'MetaBot Avatar', startIndex: 0, count: 5 });
+  assert.equal(gallery.items.length, 2);
+  assert.equal(gallery.items[0].listed, true);
+  assert.equal(gallery.items[0].listing?.price, '1');
+  assert.equal(gallery.items[1].listed, false);
+  assert.equal(gallery.items[1].owner?.address, fxAddress('owner2'));
+  assert.equal(gallery.nextStartIndex, 5);
+
+  // getMyWallet never truncates past 30 owned items
+  const wallet = await service.getMyWallet({ metabotId: 7 });
+  assert.equal(wallet.owned.length, 45);
+  assert.equal(wallet.owned[44].tokenIndex, 45);
+
+  // Blindbox view exposes payoutAddress distinct from creatorAddress
+  const detail = await service.getBlindbox(21);
+  assert.equal(detail.box.payoutAddress, fxAddress('payout'));
+  assert.notEqual(detail.box.payoutAddress, detail.box.creatorAddress);
+});

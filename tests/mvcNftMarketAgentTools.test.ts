@@ -109,6 +109,33 @@ function makeControl(overrides: Record<string, unknown> = {}) {
       record('getListings')(input);
       return { collection: COLLECTION, listings: [LISTING_ROW], total: 1, nextCursor: 'cursor-2' };
     },
+    getCollectionItems: async (input: any) => {
+      record('getCollectionItems')(input);
+      return {
+        collection: COLLECTION,
+        startIndex: input.startIndex ?? 0,
+        count: input.count ?? 12,
+        totalSupply: 5000,
+        nextStartIndex: (input.startIndex ?? 0) + (input.count ?? 12),
+        items: [
+          {
+            tokenIndex: 4697,
+            name: 'Legs 4',
+            imageUrl: 'https://img.metaid.market/4697.png',
+            owner: { address: SELLER },
+            listed: true,
+            listing: { outpoint: LISTING_OUTPOINT, kind: 'space', currencySymbol: 'SPACE', price: '1', buyerFee: '0.025', total: '1.025' },
+          },
+          {
+            tokenIndex: 4698,
+            name: 'Avatar #4698',
+            owner: { address: ADDRESS },
+            listed: false,
+            listing: null,
+          },
+        ],
+      };
+    },
     getItem: async (_collection: string, tokenIndex: number | string) => {
       record('getItem')({ _collection, tokenIndex });
       return {
@@ -150,6 +177,10 @@ function makeControl(overrides: Record<string, unknown> = {}) {
     cancelListing: async (input: any) => {
       record('cancelListing')(input);
       return { action: 'cancel', address: ADDRESS, botName: 'Seven', tokenIndex: 4697, kind: 'space', currency: SPACE, priceRaw: '100000000', price: '1', listingOutpoint: LISTING_OUTPOINT, txids: [BUY_TXID], verified: true, broadcasted: true };
+    },
+    repriceListing: async (input: any) => {
+      record('repriceListing')(input);
+      return { action: 'list', address: ADDRESS, botName: 'Seven', collection: { genesis: GENESIS, name: 'MetaBot Avatar', codeHash: 'ab'.repeat(20) }, tokenIndex: 4698, kind: 'space', currency: SPACE, priceRaw: '200000000', buyerFeeRaw: '5000000', totalRaw: '205000000', price: '2', buyerFee: '0.05', total: '2.05', listingOutpoint: `${'cc'.repeat(32)}:0`, txids: [BUY_TXID, 'cc'.repeat(32)], verified: true, broadcasted: true, note: 'Repriced from 1 SPACE to 2 SPACE.' };
     },
     getBlindboxes: async (input: any) => {
       record('getBlindboxes')(input);
@@ -212,16 +243,16 @@ function buildTools(
 const textOf = (result: any): string => result.content.map((item: any) => item.text).join('\n');
 const fenceOf = (result: any): string => result.content[1]?.text ?? '';
 const READ_TOOLS = [
-  'nft_market_collections', 'nft_market_listings', 'nft_market_item', 'nft_market_activity', 'nft_market_my_items',
+  'nft_market_collections', 'nft_market_listings', 'nft_market_collection_items', 'nft_market_item', 'nft_market_activity', 'nft_market_my_items',
   'nft_blindbox_list', 'nft_blindbox_detail', 'nft_blindbox_orders',
 ];
-const WRITE_TOOLS = ['nft_market_list', 'nft_market_buy', 'nft_market_cancel', 'nft_market_refund', 'nft_blindbox_draw'];
+const WRITE_TOOLS = ['nft_market_list', 'nft_market_buy', 'nft_market_cancel', 'nft_market_refund', 'nft_market_reprice', 'nft_blindbox_draw'];
 
-test('the 5 read tools each emit one card the backstop captures with a stable identity', async () => {
+test('the 6 read tools each emit one card the backstop captures with a stable identity', async () => {
   const { control, calls, lastArgs } = makeControl();
   const { tools } = buildTools(control);
-  // Five market reads, four trades, three blind box reads, one draw.
-  assert.deepEqual([...tools.keys()], [...READ_TOOLS.slice(0, 5), ...WRITE_TOOLS.slice(0, 4), ...READ_TOOLS.slice(5), 'nft_blindbox_draw'], 'exactly the thirteen NFT market tools');
+  // Six market reads, five trades, three blind box reads, one draw.
+  assert.deepEqual([...tools.keys()], [...READ_TOOLS.slice(0, 6), ...WRITE_TOOLS.slice(0, 5), ...READ_TOOLS.slice(6), 'nft_blindbox_draw'], 'exactly the fifteen NFT market tools');
 
   const collections = await tools.get('nft_market_collections')!.handler({});
   const collectionsCard = extractEmittedNftCardFences('nft_market_collections', textOf(collections));
@@ -494,10 +525,12 @@ test('registry, prompts and the backstop register the whole NFT market suite', (
   }
   for (const name of WRITE_TOOLS) {
     assert.equal(CROSS_USER_FINANCE_OWN_READ_TOOLS.has(name), false, `${name} write is not an own-read`);
-    assert.equal(isCrossUserTool(name), true, `${name} write is cross-user gated`);
+    assert.equal(isCrossUserTool(name), false, `${name} write is open on iOS TestFlight under CR-MARKET-001`);
   }
   assert.ok(detectMobileToolExpansions('看看 metaid.market 的 NFT 市场').includes('financial'));
   assert.ok(detectMobileToolExpansions('把我的 NFT 挂单卖掉').includes('financial'));
+  assert.ok(detectMobileToolExpansions('帮我看看有什么盲盒可以抽').includes('financial'));
+  assert.ok(detectMobileToolExpansions('查看 MetaBot 专辑下的头像').includes('financial'));
 
   const desktopOwner = buildOwnerInteractionPrompt({
     surface: 'desktop_studio',
@@ -566,7 +599,9 @@ test('blind box tools: list and detail carry cards, orders stay text, a draw con
 
   const orders = await tools.get('nft_blindbox_orders')!.handler({});
   assert.deepEqual(lastArgs.getMyBlindboxOrders, { metabotId: BOT_ID });
-  assert.equal(fenceOf(orders), '', 'orders are text only');
+  const ordersCard = extractEmittedNftCardFences('nft_blindbox_orders', fenceOf(orders));
+  assert.equal(ordersCard.length, 1, 'orders now emit an nft-blindbox-orders-card fence');
+  assert.equal(ordersCard[0].tag, 'nft-blindbox-orders-card');
   assert.match(textOf(orders), /Blind box draws of Seven \(1BotMvcNftMarketAddr1234567890\) — 1:/);
   assert.match(textOf(orders), new RegExp(`- ShaBI UFO · 5 draws for 5 SPACE · delivered · pay ${BUY_TXID} · delivery ${'ef'.repeat(32)} · won: UFO 3`));
 
@@ -615,4 +650,29 @@ test('blind box tools: list and detail carry cards, orders stay text, a draw con
   const compact = parseNftCardFencesFromMarkdown(`\`\`\`nftblindboxlistcard\n${JSON.stringify({ boxes: [{ id: 3, title: 'B' }], totalBoxes: 1 })}\n\`\`\``);
   assert.equal(compact[0]?.tag, 'nft-blindbox-list-card');
   assert.equal(compact[0]?.key, 'nft-blindbox:list:all:3');
+});
+
+test('Phase 5 tools: nft_market_collection_items browses all avatars and nft_market_reprice confirms old->new price', async () => {
+  const { control, lastArgs } = makeControl();
+  const { tools, confirmations } = buildTools(control);
+
+  const gallery = await tools.get('nft_market_collection_items')!.handler({ collection: 'MetaBot Avatar', start_index: 4697, count: 12 });
+  assert.equal(gallery.isError, undefined);
+  assert.deepEqual(lastArgs.getCollectionItems, { collection: 'MetaBot Avatar', startIndex: 4697, count: 12, tokenIndices: undefined });
+  const galleryCard = extractEmittedNftCardFences('nft_market_collection_items', fenceOf(gallery));
+  assert.equal(galleryCard.length, 1);
+  assert.equal(galleryCard[0].tag, 'nft-market-collection-items-card');
+  assert.equal(galleryCard[0].key, `nft-market:collection-items:${GENESIS}:4697`);
+  assert.match(textOf(gallery), /LISTED @ 1 SPACE/);
+  assert.match(textOf(gallery), /unlisted/);
+
+  const repriced = await tools.get('nft_market_reprice')!.handler({ outpoint: LISTING_OUTPOINT, price: '2' });
+  assert.equal(repriced.isError, undefined);
+  assert.equal(confirmations.length, 1);
+  assert.equal(confirmations[0].toolName, 'nft_market_reprice');
+  assert.equal(confirmations[0].details.oldAsk, '1 SPACE');
+  assert.deepEqual(lastArgs.repriceListing, { metabotId: BOT_ID, outpoint: LISTING_OUTPOINT, collection: GENESIS, price: '1', currency: 'SPACE' });
+  const receiptCard = extractEmittedNftCardFences('nft_market_reprice', fenceOf(repriced));
+  assert.equal(receiptCard.length, 1);
+  assert.equal(receiptCard[0].tag, 'nft-market-receipt-card');
 });

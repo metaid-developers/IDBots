@@ -24,7 +24,7 @@ const NftMarketItemCard: React.FC<NftMarketItemCardProps> = ({ data }) => {
     <div data-nft-market-card="item" data-nft-market-listed={listing ? 'true' : 'false'} className={TK_CARD_SHELL}>
       {/* Media + identity */}
       <div className="flex items-start gap-2.5">
-        <NftMarketThumb imageUrl={data.imageUrl} name={data.name} className="h-[76px] w-[76px] rounded-[14px] text-[24px]" />
+        <NftMarketThumb imageUrl={data.imageUrl} name={data.name} zoomable className="h-[76px] w-[76px] rounded-[14px] text-[24px]" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14.5px] font-bold tracking-[-0.02em]">
@@ -140,6 +140,17 @@ const NftMarketItemCard: React.FC<NftMarketItemCardProps> = ({ data }) => {
           }
         >
           {ct('Collection listings', '合集挂单')}
+        </button>
+        <button
+          type="button"
+          className={TK_CHIP_BTN}
+          onClick={() =>
+            dispatchSuiteComposerDraft(
+              ct(`Browse all avatars/NFTs in ${data.collection.name}.`, `浏览合集 ${data.collection.name} 的全部头像/NFT。`),
+            )
+          }
+        >
+          {ct('All items', '合集全集')}
         </button>
         <button
           type="button"

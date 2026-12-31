@@ -18,10 +18,10 @@ type ProjectionOptions = { finished?: boolean; pending?: unknown };
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-type OrderbookWriteTool = 'orderbook_take' | 'orderbook_place' | 'orderbook_cancel' | 'orderbook_refund';
+type OrderbookWriteTool = 'orderbook_take' | 'orderbook_place' | 'orderbook_cancel' | 'orderbook_cancel_all' | 'orderbook_refund';
 
 export function isOrderbookWriteTool(name: unknown): name is OrderbookWriteTool {
-  return typeof name === 'string' && /^orderbook_(take|place|cancel|refund)$/.test(name);
+  return typeof name === 'string' && /^orderbook_(take|place|cancel|cancel_all|refund)$/.test(name);
 }
 
 export function orderbookApprovalTool(request: unknown): string | null {
@@ -73,7 +73,10 @@ function receiptFromResult(content: string): Record<string, unknown> | undefined
 function readReceipt(call: Attempt, receipt: Record<string, unknown>): Attempt {
   const unknown: Attempt = { ...call, status: 'unknown' };
   const action = receipt.action;
-  if (action !== call.toolName.slice('orderbook_'.length)
+  const expectedAction = call.toolName === 'orderbook_cancel_all'
+    ? 'cancel'
+    : call.toolName.slice('orderbook_'.length);
+  if (action !== expectedAction
     || (call.side && receipt.side != null && receipt.side !== call.side)
     || !Array.isArray(receipt.txids) || !receipt.txids.length
     || !receipt.txids.every(id => typeof id === 'string' && /^[\da-f]{64}$/i.test(id))) return unknown;
@@ -111,13 +114,13 @@ function readResult(call: Attempt, message: CoworkMessage): Attempt {
   const meta = message.metadata;
   const content = [meta?.toolResult, message.content, meta?.error]
     .find((value): value is string => typeof value === 'string' && !!value.trim())?.trim() ?? '';
-  const reason = content.replace(/^Error:\s*/i, '').replace(/^orderbook_(?:take|place|cancel|refund) failed:\s*/i, '');
+  const reason = content.replace(/^Error:\s*/i, '').replace(/^orderbook_(?:take|place|cancel_all|cancel|refund) failed:\s*/i, '');
   const outcome = meta?.orderbookOutcome;
   const result = (status: OrderbookTurn['status']): Attempt => ({ ...call, status });
   if (outcome === 'unknown' || outcome === 'denied' || outcome === 'expired'
     || outcome === 'not_submitted' || outcome === 'execution_error') return result(outcome);
   if (/^Orderbook approval (?:timed out\b|expired\b)/i.test(reason)) return result('expired');
-  if (/^(?:Orderbook approval was denied by the owner|(?:Market order execution|Order placement|Order cancellation|Escrow OP_REFUND) was (?:cancelled|declined) by the owner)\b/i.test(reason)) {
+  if (/^(?:Orderbook approval was denied by the owner|(?:Market order execution|Order placement|Order cancellation|Batch order cancellation|Escrow OP_REFUND) was (?:cancelled|declined) by the owner)\b/i.test(reason)) {
     return result('denied');
   }
   if (/^(?:Real chain write refused:|This instance is read-only\. No orderbook transaction was submitted\.|Orderbook approval (?:was aborted because the session ended|request failed)\.|Owner confirmation is unavailable in this session|No active MetaBot wallet is bound to this session|No refundable stranded escrow fillers found)/i.test(reason)) {
@@ -227,7 +230,8 @@ export function orderbookTurnCopy(
       const [zh, en] = turn.toolName === 'orderbook_take' ? ['成交已核实', 'Fill verified']
         : turn.toolName === 'orderbook_place' ? ['限价单提交已核实', 'Limit order placement verified']
           : turn.toolName === 'orderbook_cancel' ? ['撤单已核实', 'Cancellation verified']
-            : ['退款已核实', 'Refund verified'];
+            : turn.toolName === 'orderbook_cancel_all' ? ['批量撤单已核实', 'Batch cancellation verified']
+              : ['退款已核实', 'Refund verified'];
       return copy(zh, en, '交易回执已核实。', 'The transaction receipt was verified.');
     }
   }

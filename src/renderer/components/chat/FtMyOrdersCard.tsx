@@ -38,7 +38,6 @@ const FtMyOrdersCard: React.FC<FtMyOrdersCardProps> = ({ data }) => {
     try {
       if (
         order.batchGroupId &&
-        order.rail !== 'btc-psbt' &&
         typeof window !== 'undefined' &&
         window.electron?.ftTrade?.cancelBatchOrders
       ) {

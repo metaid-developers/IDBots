@@ -4,9 +4,11 @@ import type { OrderbookReceiptCardData } from './orderbookCardSyntax';
 import {
   CopyShortHashButton,
   TK_BENTO_CELL,
+  TK_BTN_SECONDARY,
   TK_CARD_SHELL,
   TK_INSET_BOX,
 } from './tokenSuiteUi';
+import { dispatchOrderbookDraft } from './orderbookDraft';
 import { ct } from '../commerce/commerceTradeI18n';
 
 export interface OrderbookReceiptCardProps {
@@ -215,6 +217,22 @@ const OrderbookReceiptCard: React.FC<OrderbookReceiptCardProps> = ({ data }) => 
           {data.note}
         </div>
       )}
+
+      <div className="mt-[9px] flex items-center justify-end">
+        <button
+          type="button"
+          onClick={() =>
+            dispatchOrderbookDraft(
+              data.pairLabel
+                ? ct(`Show my open orders on ${data.pairLabel}.`, `查看我在 ${data.pairLabel} 的挂单。`)
+                : ct('Show my open MVC Orderbook orders.', '查看我的 MVC 订单簿挂单。'),
+            )
+          }
+          className={TK_BTN_SECONDARY}
+        >
+          {ct('View My Orders', '查看我的挂单')}
+        </button>
+      </div>
     </div>
   );
 };

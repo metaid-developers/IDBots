@@ -68,6 +68,8 @@ const EXPECTED_GATE_IMPORTER_FILES = [
   // Sign-only exit: the WO-06A local sign-inputs RPC returns broadcastable
   // signatures without POSTing itself, so it passes the gate too.
   'services/mvcInputSigner.ts',
+  // BTC MRC-20 & ID-Coin market PSBT signer/submitter (metaid.market/mrc20 & /idcoin).
+  'services/mrc20MarketService.ts',
 ]
 
 /** ABS-mediated and faucet exits (no /tx/broadcast string to enumerate from). */

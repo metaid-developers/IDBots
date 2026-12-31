@@ -1,6 +1,6 @@
 {
   "contractVersion": "1.0.0",
-  "allowlistVersion": "1.5.0",
+  "allowlistVersion": "1.6.0",
   "source": "src/main/preload.ts",
   "methods": [
     {
@@ -206,6 +206,14 @@
       "path": "assetBridge.get",
       "kind": "invoke",
       "channel": "assetBridge:get",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "assetBridge.list",
+      "kind": "invoke",
+      "channel": "assetBridge:list",
       "args": [
         "input"
       ]
@@ -1504,6 +1512,12 @@
       ]
     },
     {
+      "path": "ftTrade.listPendingMandates",
+      "kind": "invoke",
+      "channel": "ftTrade:listPendingMandates",
+      "args": []
+    },
+    {
       "path": "ftTrade.onMandatePrompt",
       "kind": "on",
       "channel": "ftTrade:mandatePrompt"
@@ -2528,6 +2542,51 @@
       ]
     },
     {
+      "path": "marketTrigger.cancel",
+      "kind": "invoke",
+      "channel": "marketTrigger:cancel",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.get",
+      "kind": "invoke",
+      "channel": "marketTrigger:get",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.list",
+      "kind": "invoke",
+      "channel": "marketTrigger:list",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.onUpdated",
+      "kind": "on",
+      "channel": "marketTrigger:updated"
+    },
+    {
+      "path": "marketTrigger.pause",
+      "kind": "invoke",
+      "channel": "marketTrigger:pause",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "marketTrigger.resume",
+      "kind": "invoke",
+      "channel": "marketTrigger:resume",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "mcp.create",
       "kind": "invoke",
       "channel": "mcp:create",
@@ -2966,6 +3025,38 @@
       ]
     },
     {
+      "path": "nftMarket.cancelListing",
+      "kind": "invoke",
+      "channel": "nftMarket:cancelListing",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "nftMarket.getCollectionItems",
+      "kind": "invoke",
+      "channel": "nftMarket:getCollectionItems",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "nftMarket.getListings",
+      "kind": "invoke",
+      "channel": "nftMarket:getListings",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "nftMarket.refundDeposit",
+      "kind": "invoke",
+      "channel": "nftMarket:refundDeposit",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "nftSwap.onOrderCompleted",
       "kind": "on",
       "channel": "nftSwap:orderCompleted"
@@ -3039,6 +3130,43 @@
       "path": "openTeamCollab.listMessages",
       "kind": "invoke",
       "channel": "openTeamCollab:listMessages",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.cancelOrder",
+      "kind": "invoke",
+      "channel": "orderbook:cancelOrder",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.getDepth",
+      "kind": "invoke",
+      "channel": "orderbook:getDepth",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.getMyOrders",
+      "kind": "invoke",
+      "channel": "orderbook:getMyOrders",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.onOrderFilled",
+      "kind": "on",
+      "channel": "orderbook:orderFilled"
+    },
+    {
+      "path": "orderbook.refundFillers",
+      "kind": "invoke",
+      "channel": "orderbook:refundFillers",
       "args": [
         "input"
       ]

@@ -920,7 +920,7 @@ test('Host wallet tools, capability registry, prompts, and turn backstop wire FT
   for (const tag of [
     'ft-my-orders-card',
     'ft-portfolio-card',
-    'ft-bridge-card',
+    'asset-bridge-card',
     'ft-action-card',
   ]) {
     assert.ok(projectorZh.includes(tag), `zh prompt missing ${tag}`);

@@ -468,10 +468,19 @@ import {
   type OrderbookAssetActionConfirmationInfo,
 } from './mvcOrderbookAgentTools';
 import {
+  buildMarketTriggerAgentTools,
+  type MarketTriggerToolsControl,
+} from './marketTriggerAgentTools';
+import {
   buildMvcNftMarketAgentTools,
   type MvcNftMarketToolsControl,
   type NftMarketAssetActionConfirmationInfo,
 } from './mvcNftMarketAgentTools';
+import {
+  buildMrc20MarketAgentTools,
+  type Mrc20MarketAssetActionConfirmationInfo,
+  type Mrc20MarketToolsControl,
+} from './mrc20MarketAgentTools';
 import {
   buildGoodsTradeAgentTools,
   type GoodsPurchaseConfirmationInfo,
@@ -2915,8 +2924,12 @@ export interface CoworkRunnerOptions {
   assetBridgeTools?: AssetBridgeToolsControl;
   /** Built-in MetaID Market MVC Orderbook V3 DEX tools (metaid.market/book). */
   mvcOrderbookTools?: MvcOrderbookToolsControl;
+  /** Built-in MVC Orderbook V3 price alerts & conditional execution triggers. */
+  marketTriggerTools?: MarketTriggerToolsControl;
   /** Built-in metaid.market NFT market tools (metaid.market/nft). */
   mvcNftMarketTools?: MvcNftMarketToolsControl;
+  /** Built-in metaid.market BTC MRC-20 & ID-Coin market tools (/mrc20 & /idcoin). */
+  mrc20MarketTools?: Mrc20MarketToolsControl;
   /**
    * WS-D: Digital goods discovery & ME Points Escrow buyer tools
    * (goods_market_summary, goods_market_search, goods_holder_lookup,
@@ -3362,7 +3375,9 @@ export class CoworkRunner extends EventEmitter {
   private nftSwapTools?: NftSwapToolsControl;
   private assetBridgeTools?: AssetBridgeToolsControl;
   private mvcOrderbookTools?: MvcOrderbookToolsControl;
+  private marketTriggerTools?: MarketTriggerToolsControl;
   private mvcNftMarketTools?: MvcNftMarketToolsControl;
+  private mrc20MarketTools?: Mrc20MarketToolsControl;
   private goodsTradeTools?: GoodsTradeToolsControl;
   private escrowTools?: { control: EscrowAgentToolsControl; orders: EscrowOrderStore };
   private meChargeTools?: MeChargeToolsControl;
@@ -3645,7 +3660,9 @@ export class CoworkRunner extends EventEmitter {
     this.nftSwapTools = options?.nftSwapTools;
     this.assetBridgeTools = options?.assetBridgeTools;
     this.mvcOrderbookTools = options?.mvcOrderbookTools;
+    this.marketTriggerTools = options?.marketTriggerTools;
     this.mvcNftMarketTools = options?.mvcNftMarketTools;
+    this.mrc20MarketTools = options?.mrc20MarketTools;
     this.goodsTradeTools = options?.goodsTradeTools;
     this.escrowTools = options?.escrowTools;
     this.meChargeTools = options?.meChargeTools;
@@ -9888,7 +9905,8 @@ export class CoworkRunner extends EventEmitter {
     info:
       | WalletAssetActionConfirmationInfo
       | Mrc721AssetActionConfirmationInfo
-      | NftMarketAssetActionConfirmationInfo,
+      | NftMarketAssetActionConfirmationInfo
+      | Mrc20MarketAssetActionConfirmationInfo,
   ): Promise<boolean> {
     const activeSession = this.activeSessions.get(sessionId);
     if (!activeSession) {
@@ -18727,11 +18745,32 @@ export class CoworkRunner extends EventEmitter {
         })
       );
     }
+    if (this.marketTriggerTools && mountFinancialTools) {
+      memoryTools.push(
+        ...buildMarketTriggerAgentTools({
+          tool,
+          control: this.marketTriggerTools,
+          sessionId,
+          resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
+        })
+      );
+    }
     if (this.mvcNftMarketTools && mountFinancialTools) {
       memoryTools.push(
         ...buildMvcNftMarketAgentTools({
           tool,
           control: this.mvcNftMarketTools,
+          sessionId,
+          resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
+          confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),
+        })
+      );
+    }
+    if (this.mrc20MarketTools && mountFinancialTools) {
+      memoryTools.push(
+        ...buildMrc20MarketAgentTools({
+          tool,
+          control: this.mrc20MarketTools,
           sessionId,
           resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
           confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),

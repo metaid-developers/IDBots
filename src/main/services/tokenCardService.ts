@@ -4,6 +4,10 @@ import type { MvcFtIssuanceRecord } from './mvcFtIssueService';
 import type { MvcFtTokenBalance } from './mvcTokenSellService';
 import type { WalletBalanceQueryResult, WalletQueryChain } from './walletQueryService';
 import {
+  findOfficialMvcFtV3TokenBySymbol,
+  isOfficialMvcFtV3Token,
+} from '../libs/mvcFtV3';
+import {
   deriveChangeDir,
   sanitizeTokenIconUrl,
   serializeTokenCardFence,
@@ -147,6 +151,118 @@ function parseFiniteNum(val: unknown): number | undefined {
     if (Number.isFinite(n)) return n;
   }
   return undefined;
+}
+
+function parsePositiveNum(val: unknown): number | undefined {
+  const n = parseFiniteNum(val);
+  return n !== undefined && n > 0 ? n : undefined;
+}
+
+/**
+ * Major spot coins traded on MEXC/Metalet whose bare ticker query (without an
+ * explicit chain or assetKey) should resolve to the Metalet general spot price
+ * API rather than accidentally matching an unverified copycat MRC-20 ticker.
+ */
+const MAJOR_SPOT_COIN_SYMBOLS = new Set([
+  'ETH', 'SOL', 'USDT', 'USDC', 'BNB', 'XRP', 'ADA', 'TON', 'SUI', 'AVAX',
+  'TRX', 'LINK', 'ARB', 'OP', 'WBTC', 'PEPE', 'SHIB', 'WIF', 'BCH', 'LTC',
+  'BSV', 'KAS', 'DOT', 'NEAR', 'APT', 'SEI', 'UNI', 'AAVE', 'ATOM', 'FIL',
+  'POL', 'MATIC', 'XLM', 'HBAR', 'ICP', 'ETC', 'OKB', 'CRO', 'TAO', 'RENDER',
+  'FET', 'INJ', 'BONK', 'FLOKI',
+]);
+
+async function fetchMetaletSingleCoinPrice(
+  fetchImpl: typeof fetch,
+  symbol: string,
+  timeoutMs: number,
+): Promise<number | undefined> {
+  const norm = normalizeTicker(symbol);
+  if (!norm || !/^[A-Z0-9._-]{1,20}$/.test(norm)) return undefined;
+  const json = await fetchJsonWithTimeout<{
+    code?: number;
+    data?: Record<string, unknown>;
+  }>(
+    fetchImpl,
+    `${METALET_HOST}/wallet-api/v3/coin/price?net=livenet&coin=${encodeURIComponent(norm)}`,
+    timeoutMs,
+  );
+  const rawData = json?.data;
+  if (!rawData || typeof rawData !== 'object') return undefined;
+  const info =
+    rawData.priceInfo && typeof rawData.priceInfo === 'object'
+      ? (rawData.priceInfo as Record<string, unknown>)
+      : rawData.coinPrice && typeof rawData.coinPrice === 'object'
+        ? (rawData.coinPrice as Record<string, unknown>)
+        : rawData;
+  return (
+    parsePositiveNum(info[norm]) ??
+    parsePositiveNum(info[norm.toLowerCase()]) ??
+    parsePositiveNum(info.price) ??
+    parsePositiveNum(rawData.price)
+  );
+}
+
+interface OrderbookV3PairSummary {
+  pairKey: string;
+  baseSymbol: string;
+  quoteSymbol: string;
+  baseCodeHash?: string;
+  baseGenesis?: string;
+  lastPrice?: number;
+  bestAsk?: number;
+  bestBid?: number;
+  askCount?: number;
+  bidCount?: number;
+  volume24hBase?: number;
+  isSpaceBase?: boolean;
+  isTokenPair?: boolean;
+}
+
+async function fetchOrderbookV3Pairs(
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<OrderbookV3PairSummary[]> {
+  const json = await fetchJsonWithTimeout<{
+    code?: number;
+    data?: { pairs?: Record<string, unknown>[]; list?: Record<string, unknown>[] } | Record<string, unknown>[];
+  }>(
+    fetchImpl,
+    `${METAID_MARKET_BASE}/api/v1/orderbook/pairs`,
+    timeoutMs,
+  );
+  if (!json || (json.code !== undefined && json.code !== 0)) return [];
+  const rawList: Record<string, unknown>[] = Array.isArray(json.data)
+    ? json.data
+    : Array.isArray((json.data as { pairs?: unknown[] } | undefined)?.pairs)
+      ? ((json.data as { pairs: Record<string, unknown>[] }).pairs ?? [])
+      : Array.isArray((json.data as { list?: unknown[] } | undefined)?.list)
+        ? ((json.data as { list: Record<string, unknown>[] }).list ?? [])
+        : [];
+
+  const out: OrderbookV3PairSummary[] = [];
+  for (const row of rawList) {
+    if (!row || typeof row !== 'object') continue;
+    const baseSym = String(row.baseSymbol ?? row.symbol ?? '').trim().toUpperCase();
+    const quoteSym = String(row.quoteSymbol ?? (row.isTokenPair ? 'MBTC' : 'SPACE')).trim().toUpperCase();
+    const pairKey = String(row.pairKey ?? row.pair ?? '').trim();
+    if (!baseSym || !pairKey) continue;
+    out.push({
+      pairKey,
+      baseSymbol: baseSym,
+      quoteSymbol: quoteSym || 'SPACE',
+      baseCodeHash: String(row.codeHash ?? row.baseCodeHash ?? '').trim().toLowerCase() || undefined,
+      baseGenesis: String(row.genesis ?? row.baseGenesis ?? '').trim().toLowerCase() || undefined,
+      lastPrice: parsePositiveNum(row.lastPriceHuman ?? row.lastPrice),
+      bestAsk: parsePositiveNum(row.bestAskHuman ?? row.bestAsk),
+      bestBid: parsePositiveNum(row.bestBidHuman ?? row.bestBid),
+      askCount: parseFiniteNum(row.askCount),
+      bidCount: parseFiniteNum(row.bidCount),
+      volume24hBase: parseFiniteNum(row.volume24hBaseHuman ?? row.volume24hBase),
+      isSpaceBase: row.isSpaceBase === true,
+      isTokenPair: row.isTokenPair === true,
+    });
+  }
+  return out;
 }
 
 function formatWithCommas(intPart: string): string {
@@ -316,6 +432,25 @@ async function fetchMetaletMrc20PriceMap(
   return entries;
 }
 
+let verifiedMrc20IdCache: { ids: Set<string>; fetchedAt: number } | null = null;
+const VERIFIED_MRC20_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export async function fetchVerifiedMrc20IdSet(
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 2_500,
+): Promise<Set<string>> {
+  const now = Date.now();
+  if (fetchImpl === fetch && verifiedMrc20IdCache && now - verifiedMrc20IdCache.fetchedAt < VERIFIED_MRC20_CACHE_TTL_MS) {
+    return verifiedMrc20IdCache.ids;
+  }
+  const entries = await fetchMetaletMrc20PriceMap(fetchImpl, timeoutMs).catch(() => []);
+  const ids = new Set<string>(entries.map((e) => e.mrc20Id.toLowerCase()));
+  if (fetchImpl === fetch && ids.size > 0) {
+    verifiedMrc20IdCache = { ids, fetchedAt: now };
+  }
+  return ids;
+}
+
 async function fetchMetaletMvcFtPriceMap(
   fetchImpl: typeof fetch,
   timeoutMs: number,
@@ -397,8 +532,18 @@ async function fetchMetaidMarketToken(
 
   const idData = idCoinJson?.code === 0 ? unwrapItem(idCoinJson.data) : null;
   const mrcData = mrc20Json?.code === 0 ? unwrapItem(mrc20Json.data) : null;
-  const chosen = idData ?? mrcData;
-  if (!chosen) return null;
+  if (!idData && !mrcData) return null;
+
+  // Merge both responses when both exist so `/tick/info` fields (holders, supply,
+  // txCount, decimals, metaData) are not lost when `/id-coins/coins-info` omits them.
+  const chosen: Record<string, unknown> = { ...(mrcData ?? {}) };
+  if (idData) {
+    for (const [key, value] of Object.entries(idData)) {
+      if (value !== undefined && value !== null && value !== '') {
+        chosen[key] = value;
+      }
+    }
+  }
 
   const kind: 'idcoin' | 'mrc20' = idData ? 'idcoin' : 'mrc20';
   const deployerUser =
@@ -407,9 +552,10 @@ async function fetchMetaidMarketToken(
       : null;
 
   let metaIcon: string | undefined;
-  if (typeof chosen.metaData === 'string' && chosen.metaData.trim().startsWith('{')) {
+  const rawMetaData = chosen.metaData ?? mrcData?.metaData;
+  if (typeof rawMetaData === 'string' && rawMetaData.trim().startsWith('{')) {
     try {
-      const parsedMeta = JSON.parse(chosen.metaData) as Record<string, unknown>;
+      const parsedMeta = JSON.parse(rawMetaData) as Record<string, unknown>;
       metaIcon = sanitizeTokenIconUrl(parsedMeta.icon);
     } catch {
       // Ignore malformed metadata JSON
@@ -417,9 +563,25 @@ async function fetchMetaidMarketToken(
   }
   const avatarIcon = deployerUser ? sanitizeTokenIconUrl(deployerUser.avatar) : undefined;
 
+  // Never let `marketPrice: 0` short-circuit away valid `price` or `floorPrice` fields.
   const rawPriceSats =
-    parseFiniteNum(chosen.marketPrice) ??
-    (kind === 'mrc20' ? parseFiniteNum(chosen.price) : undefined);
+    parsePositiveNum(chosen.marketPrice) ??
+    parsePositiveNum(mrcData?.marketPrice) ??
+    parsePositiveNum(chosen.price) ??
+    parsePositiveNum(mrcData?.price) ??
+    parsePositiveNum(chosen.floorPrice) ??
+    parsePositiveNum(mrcData?.floorPrice);
+  const rawPriceUsd =
+    parsePositiveNum(chosen.marketPriceUsd) ??
+    parsePositiveNum(mrcData?.marketPriceUsd) ??
+    parsePositiveNum(chosen.priceUsd) ??
+    parsePositiveNum(mrcData?.priceUsd);
+  const rawFloorSats =
+    parsePositiveNum(chosen.floorPrice) ??
+    parsePositiveNum(mrcData?.floorPrice);
+  const rawFloorUsd =
+    parsePositiveNum(chosen.floorPriceUsd) ??
+    parsePositiveNum(mrcData?.floorPriceUsd);
 
   return {
     kind,
@@ -428,22 +590,22 @@ async function fetchMetaidMarketToken(
     mrc20Id: String(chosen.mrc20Id || '').trim(),
     decimals: Number.isInteger(Number(chosen.decimals)) ? Number(chosen.decimals) : 8,
     mintable: typeof chosen.mintable === 'boolean' ? chosen.mintable : undefined,
-    holders: parseFiniteNum(chosen.holders),
+    holders: parseFiniteNum(chosen.holders ?? mrcData?.holders),
     followersCount: parseFiniteNum(chosen.followersCount),
-    txCount: parseFiniteNum(chosen.txCount),
-    supply: chosen.supply != null ? String(chosen.supply) : undefined,
-    totalSupply: chosen.totalSupply != null ? String(chosen.totalSupply) : undefined,
+    txCount: parseFiniteNum(chosen.txCount ?? mrcData?.txCount),
+    supply: chosen.supply != null && String(chosen.supply) !== '0' ? String(chosen.supply) : mrcData?.supply != null ? String(mrcData.supply) : undefined,
+    totalSupply: chosen.totalSupply != null && String(chosen.totalSupply) !== '0' ? String(chosen.totalSupply) : mrcData?.totalSupply != null ? String(mrcData.totalSupply) : undefined,
     amtPerMint: chosen.amtPerMint != null ? String(chosen.amtPerMint) : undefined,
     mintCount: chosen.mintCount != null ? String(chosen.mintCount) : undefined,
     totalMinted: chosen.totalMinted != null ? String(chosen.totalMinted) : undefined,
-    marketPriceSats: rawPriceSats && rawPriceSats > 0 ? rawPriceSats : undefined,
-    marketPriceUsd: parseFiniteNum(chosen.marketPriceUsd ?? chosen.priceUsd),
-    floorPriceSats: parseFiniteNum(chosen.floorPrice),
-    floorPriceUsd: parseFiniteNum(chosen.floorPriceUsd),
-    change24h: normalizeChange24h(chosen.change24h),
-    marketCapSats: parseFiniteNum(chosen.marketCap),
-    marketCapUsd: parseFiniteNum(chosen.marketCapUsd),
-    totalVolumeSats: parseFiniteNum(chosen.totalVolume),
+    marketPriceSats: rawPriceSats,
+    marketPriceUsd: rawPriceUsd,
+    floorPriceSats: rawFloorSats,
+    floorPriceUsd: rawFloorUsd,
+    change24h: normalizeChange24h(chosen.change24h ?? mrcData?.change24h),
+    marketCapSats: parsePositiveNum(chosen.marketCap ?? mrcData?.marketCap),
+    marketCapUsd: parsePositiveNum(chosen.marketCapUsd ?? mrcData?.marketCapUsd),
+    totalVolumeSats: parsePositiveNum(chosen.totalVolume ?? mrcData?.totalVolume),
     icon: metaIcon ?? avatarIcon,
   };
 }
@@ -686,6 +848,42 @@ export async function buildTokenCardSnapshot(
     };
   }
 
+  // 1b. Major general market / MEXC coins (e.g. ETH, SOL, WBTC, PEPE) when no explicit chain/FT key was requested
+  if (!isExplicitFtKey && !input.chain && MAJOR_SPOT_COIN_SYMBOLS.has(tickerCandidate)) {
+    const [singleUsd, spotPrices] = await Promise.all([
+      fetchMetaletSingleCoinPrice(fetchImpl, tickerCandidate, timeoutMs),
+      fetchCoinSpotPrices(fetchImpl, timeoutMs),
+    ]);
+    if (singleUsd !== undefined && singleUsd > 0) {
+      const priceUsdFormatted = formatUsdPrice(singleUsd)!;
+      const btcEquivText =
+        spotPrices.btcUsd && spotPrices.btcUsd > 0
+          ? `≈ ${(singleUsd / spotPrices.btcUsd).toFixed(6).replace(/\.?0+$/, '')} BTC`
+          : undefined;
+      const card: TokenCardData = {
+        mode,
+        symbol: tickerCandidate,
+        chain: 'btc',
+        standard: 'native',
+        assetKey: `spot:${tickerCandidate}`,
+        caVerified: true,
+        snapshotAt: nowIso,
+        priceMain: priceUsdFormatted,
+        priceUnit: 'USD',
+        ...(btcEquivText ? { priceNativeText: btcEquivText } : {}),
+        ...(botName ? { botName } : {}),
+        botBalanceText: `0 ${tickerCandidate}`,
+        botZeroHolding: true,
+      };
+      const fence = serializeTokenCardFence(card);
+      return {
+        card,
+        fence,
+        summaryText: buildToolSummaryText(card, fence),
+      };
+    }
+  }
+
   // 2. Parse explicit FT keys if provided
   let explicitMrc20Id: string | undefined;
   let explicitMvcCodehash: string | undefined;
@@ -805,10 +1003,17 @@ export async function buildTokenCardSnapshot(
     icon?: string;
   } | null = null;
 
+  const officialMvcSpec = !explicitMvcGenesis ? findOfficialMvcFtV3TokenBySymbol(tickerCandidate) : undefined;
   const targetMvcCodehash =
-    explicitMvcCodehash || walletMvcMatch?.codeHash?.toLowerCase() || localMvcIssuance?.codehash?.toLowerCase();
+    explicitMvcCodehash ||
+    walletMvcMatch?.codeHash?.toLowerCase() ||
+    localMvcIssuance?.codehash?.toLowerCase() ||
+    officialMvcSpec?.codeHash;
   const targetMvcGenesis =
-    explicitMvcGenesis || walletMvcMatch?.genesis?.toLowerCase() || localMvcIssuance?.genesis?.toLowerCase();
+    explicitMvcGenesis ||
+    walletMvcMatch?.genesis?.toLowerCase() ||
+    localMvcIssuance?.genesis?.toLowerCase() ||
+    officialMvcSpec?.genesis;
 
   if ((preferMvc || !mrc20Merged?.mrc20Id) && targetMvcCodehash && targetMvcGenesis) {
     const ftInfoJson = await fetchJsonWithTimeout<{
@@ -1016,7 +1221,9 @@ export async function buildTokenCardSnapshot(
       mvcContractInfo.symbol,
       Math.min(timeoutMs, 2_500),
     );
-    const caVerified = metasoSummary?.caVerified === true;
+    const caVerified =
+      metasoSummary?.caVerified === true ||
+      isOfficialMvcFtV3Token(mvcContractInfo.codehash, mvcContractInfo.genesis);
 
     const spaceUsd = spotPrices.spaceUsd;
     const priceUsd =
@@ -1116,6 +1323,39 @@ export async function buildTokenCardSnapshot(
     };
   }
 
+  // 7. General market / MEXC coin fallback via Metalet single-coin price API
+  if (!isExplicitFtKey && tickerCandidate) {
+    const singleUsd = await fetchMetaletSingleCoinPrice(fetchImpl, tickerCandidate, timeoutMs);
+    if (singleUsd !== undefined && singleUsd > 0) {
+      const priceUsdFormatted = formatUsdPrice(singleUsd)!;
+      const btcEquivText =
+        spotPrices.btcUsd && spotPrices.btcUsd > 0
+          ? `≈ ${(singleUsd / spotPrices.btcUsd).toFixed(6).replace(/\.?0+$/, '')} BTC`
+          : undefined;
+      const card: TokenCardData = {
+        mode,
+        symbol: tickerCandidate,
+        chain: 'btc',
+        standard: 'native',
+        assetKey: `spot:${tickerCandidate}`,
+        caVerified: true,
+        snapshotAt: nowIso,
+        priceMain: priceUsdFormatted,
+        priceUnit: 'USD',
+        ...(btcEquivText ? { priceNativeText: btcEquivText } : {}),
+        ...(botName ? { botName } : {}),
+        botBalanceText: `0 ${tickerCandidate}`,
+        botZeroHolding: true,
+      };
+      const fence = serializeTokenCardFence(card);
+      return {
+        card,
+        fence,
+        summaryText: buildToolSummaryText(card, fence),
+      };
+    }
+  }
+
   throw new Error(
     `Token "${rawQuery}" could not be resolved on BTC (MRC-20 / ID-Coin), MVC (MetaContract FT), or native L1 chains. ` +
       'If it is a newly issued MVC token not yet in this Bot wallet, pass its canonical asset_key ("mvc-ft:<codehash>:<genesis>") or mrc20Id ("<64hex>i0").',
@@ -1179,7 +1419,7 @@ export interface BuildFtQuoteCardResult {
   summaryText: string;
 }
 
-const KNOWN_BRIDGED_FT_SYMBOLS = new Set(['METAID', 'MSP']);
+const KNOWN_BRIDGED_FT_SYMBOLS = new Set(['METAID', 'MC', 'MBTC', 'MSP']);
 
 interface ParsedQuoteOrder {
   rail: 'btc-psbt' | 'mvc-tokensell' | 'me-escrow';
@@ -1629,8 +1869,8 @@ export async function buildFtQuoteCardSnapshot(
     .trim()
     .toUpperCase();
 
-  // Fetch BTC PSBT orderbook + MetaSo verification in parallel when BTC leg exists
-  const [btcOrdersJson, metasoVerify] = await Promise.all([
+  // Fetch BTC PSBT orderbook + MetaSo verification + live Orderbook V3 pairs in parallel
+  const [btcOrdersJson, metasoVerify, orderbookV3Pairs] = await Promise.all([
     resolvedMrc20Id
       ? fetchJsonWithTimeout<{ code?: number; data?: { list?: Record<string, unknown>[] } }>(
           fetchImpl,
@@ -1655,6 +1895,7 @@ export async function buildFtQuoteCardSnapshot(
       finalSymbol,
       Math.min(timeoutMs, 2_500),
     ),
+    fetchOrderbookV3Pairs(fetchImpl, Math.min(timeoutMs, 2_500)),
   ]);
 
   const rawMetasoList: Record<string, unknown>[] = Array.isArray(metasoListingsJson?.data)
@@ -1819,7 +2060,42 @@ export async function buildFtQuoteCardSnapshot(
     });
   }
 
-  if (hasMvcLeg) {
+  const matchedV3Pair = orderbookV3Pairs.find((p) => {
+    if (resolvedMvcCodehash && resolvedMvcGenesis && p.baseCodeHash && p.baseGenesis) {
+      return p.baseCodeHash === resolvedMvcCodehash && p.baseGenesis === resolvedMvcGenesis;
+    }
+    return p.baseSymbol === finalSymbol;
+  });
+
+  if (matchedV3Pair) {
+    const v3AskOrLast = matchedV3Pair.bestAsk ?? matchedV3Pair.lastPrice;
+    const v3QuoteSym = matchedV3Pair.quoteSymbol;
+    const v3UnitUsd =
+      v3AskOrLast && v3QuoteSym === 'SPACE' && spotPrices.spaceUsd
+        ? v3AskOrLast * spotPrices.spaceUsd
+        : v3AskOrLast && v3QuoteSym === 'MBTC' && spotPrices.btcUsd
+          ? v3AskOrLast * spotPrices.btcUsd
+          : undefined;
+    const orderCountLabel =
+      matchedV3Pair.askCount !== undefined
+        ? `${matchedV3Pair.askCount} 卖单 / ${matchedV3Pair.bidCount ?? 0} 买单`
+        : '实时合约撮合';
+    quotes.push({
+      rail: 'mvc-orderbook-v3',
+      label: `Orderbook V3 (${matchedV3Pair.baseSymbol}/${v3QuoteSym})`,
+      floorUnit: v3AskOrLast
+        ? `${formatTokenAmountDisplay(v3AskOrLast.toFixed(10), 8)} ${v3QuoteSym}`
+        : '暂无卖单',
+      depthDisplay:
+        matchedV3Pair.volume24hBase !== undefined && matchedV3Pair.volume24hBase > 0
+          ? `24h 量 ${formatTokenAmountDisplay(matchedV3Pair.volume24hBase, 4)} ${matchedV3Pair.baseSymbol}`
+          : orderCountLabel,
+      status: 'active',
+      ...(v3UnitUsd ? { usdHint: formatUsdPrice(v3UnitUsd) } : {}),
+      chainStandardHint: 'MVC · Orderbook V3 DEX',
+      subMeta: `metaid.market/book 链上合约订单簿 · ${orderCountLabel}`,
+    });
+  } else if (hasMvcLeg) {
     quotes.push({
       rail: 'mvc-swap',
       label: 'MVCSwap 流动性池',
@@ -1881,6 +2157,37 @@ export async function buildFtQuoteCardSnapshot(
           `${budgetParsed.label} 预算可在 BTC PSBT 订单簿扫入 ${sim.sweptLots} 单，共约 ${formatTokenAmountDisplay(sim.sweptTokens, 4)} ${finalSymbol}（订单总价 ${Math.round(sim.spentNative).toLocaleString('en-US')} sats，另需 BTC 矿工费）。`,
         );
       }
+    }
+  } else if (budgetParsed.amount && budgetParsed.unit === 'usd') {
+    const usdCandidates: Array<{ rail: FtCardRail; tokens: number; desc: string }> = [];
+    if (btcOrders.length > 0 && spotPrices.btcUsd && spotPrices.btcUsd > 0) {
+      const budgetSats = (budgetParsed.amount / spotPrices.btcUsd) * SATOSHI_PER_COIN;
+      const sim = simulateLotSweep(btcOrders, budgetSats);
+      if (sim.sweptLots > 0) {
+        usdCandidates.push({
+          rail: 'btc-psbt',
+          tokens: sim.sweptTokens,
+          desc: `BTC PSBT 可扫入 ${sim.sweptLots} 单约 ${formatTokenAmountDisplay(sim.sweptTokens, 4)} ${finalSymbol}（约 ${Math.round(sim.spentNative).toLocaleString('en-US')} sats）`,
+        });
+      }
+    }
+    if (mvcOrders.length > 0 && spotPrices.spaceUsd && spotPrices.spaceUsd > 0) {
+      const budgetMvcSats = (budgetParsed.amount / spotPrices.spaceUsd) * SATOSHI_PER_COIN;
+      const sim = simulateLotSweep(mvcOrders, budgetMvcSats);
+      if (sim.sweptLots > 0) {
+        usdCandidates.push({
+          rail: 'mvc-tokensell',
+          tokens: sim.sweptTokens,
+          desc: `MVC TokenSell 可扫入 ${sim.sweptLots} 单约 ${formatTokenAmountDisplay(sim.sweptTokens, 4)} ${finalSymbol}（约 ${formatTokenAmountDisplay((sim.spentNative / SATOSHI_PER_COIN).toFixed(8), 6)} SPACE）`,
+        });
+      }
+    }
+    if (usdCandidates.length > 0) {
+      usdCandidates.sort((a, b) => b.tokens - a.tokens);
+      recommendedRail = usdCandidates[0].rail;
+      suggestionParts.push(
+        `${budgetParsed.label} 预算换算结果：${usdCandidates.map((c) => c.desc).join('；')}。`,
+      );
     }
   }
 
@@ -2119,6 +2426,7 @@ export async function fetchLiveFtSellerOrders(
             lotSummaryText: `1/1 份 · ${parsed.amountDisplayStr} ${parsed.symbol}`,
             filledLots: 0,
             totalLots: 1,
+            priceMeMilli: Math.round(parsed.lotTotalNative * 1000),
             ...(parsed.sellerAddress ? { sellerAddress: parsed.sellerAddress } : {}),
           });
         }

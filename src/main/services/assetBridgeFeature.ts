@@ -30,10 +30,10 @@ export const ASSET_BRIDGE_PROMPT = ASSET_BRIDGE_ENABLED
       /** "...FT" + suiteTitle + " card suite (...)" */
       suiteTitle: ' & Asset Bridge',
       /** "...`wallet_token_my_orders`, " + toolNames + "`wallet_resolve_global_metaid`)" */
-      toolNames: '`asset_bridge_assets`, `asset_bridge_quote`, `asset_bridge_status`, ',
+      toolNames: '`asset_bridge_assets`, `asset_bridge_quote`, `asset_bridge_status`, `asset_bridge_history`, ',
       /** "...cancel management; " + usage + "use `wallet_resolve_global_metaid`..." */
       usage:
-        'call `asset_bridge_assets` to check supported MetaID Market Bridge pairs/limits (BTC ⇄ mBTC, MRC-20 ⇄ MVC such as MC and METAID), `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge), and `asset_bridge_status` for bridge job status; ',
+        'call `asset_bridge_assets` to check supported MetaID Market Bridge pairs/limits (BTC ⇄ mBTC, MRC-20 ⇄ MVC such as MC and METAID), `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge), `asset_bridge_status` for one bridge job, and `asset_bridge_history` for recent cross-chain bridge records; ',
       /** "NFT/digital goods" + mobileWebSearchException + " queries when financial tools are active" */
       mobileWebSearchException: ', and asset bridge',
       /** "NFTs/digital goods" + mobileCardCapability + ")" */

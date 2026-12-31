@@ -137,7 +137,7 @@ const NftBlindboxDetailCard: React.FC<NftBlindboxDetailCardProps> = ({ data }) =
         </button>
         <span className="inline-flex min-w-0 items-center font-mono text-[10px] text-[#8a94a6] dark:text-[#6f7887]">
           {ct('payout ', '收款 ')}
-          <CopyShortHashButton value={box.creatorAddress} />
+          <CopyShortHashButton value={box.payoutAddress || box.creatorAddress} />
         </span>
       </div>
     </div>

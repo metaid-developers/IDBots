@@ -42,6 +42,7 @@ import {
   type OrderbookPairsCardData,
   type OrderbookReceiptCardData,
 } from '../../renderer/components/chat/orderbookCardSyntax';
+import { formatFtTradesCardFence } from '../../renderer/components/chat/ftCardSyntax';
 
 const ORDERBOOK_TAKE_SLIPPAGE_BPS = 300; // ±3% host-enforced price bound on market/taker sweeps
 
@@ -53,7 +54,7 @@ type SdkToolFactory = (
 ) => unknown;
 
 export interface OrderbookAssetActionConfirmationInfo {
-  toolName: 'orderbook_place' | 'orderbook_take' | 'orderbook_cancel' | 'orderbook_refund';
+  toolName: 'orderbook_place' | 'orderbook_take' | 'orderbook_cancel' | 'orderbook_cancel_all' | 'orderbook_refund';
   summaryZh: string;
   summaryEn: string;
   details: Record<string, unknown>;
@@ -108,6 +109,38 @@ export interface MvcOrderbookToolsControl {
     orderTxid?: string;
     orderVout?: number;
   }): Promise<OrderbookExecutionReceipt>;
+  cancelAllOrders?(input: {
+    metabotId: number;
+    pair?: string;
+  }): Promise<{
+    address: string;
+    botName: string;
+    canceledCount: number;
+    txids: string[];
+    errors: string[];
+    pairLabel?: string;
+  }>;
+  getMyTrades?(input: {
+    metabotId: number;
+    pair: string;
+    limit?: number;
+  }): Promise<{
+    pair: OrderbookPairSummary;
+    pairLabel: string;
+    baseSymbol: string;
+    quoteSymbol: string;
+    address: string;
+    trades: Array<{
+      txid: string;
+      mySide: 'buy' | 'sell';
+      humanPrice: string;
+      humanBase: string;
+      humanQuote: string;
+      tradeTime: number;
+    }>;
+    totalBaseVolume: string;
+    totalQuoteVolume: string;
+  }>;
   refundFillers(input: {
     metabotId: number;
     fillerOutpoints?: string[];
@@ -273,10 +306,21 @@ function buildPairsCardData(
   };
 }
 
-function buildDepthCardData(detail: OrderbookPairDetailResult): OrderbookDepthCardData {
+export function buildDepthCardData(detail: OrderbookPairDetailResult, klineInterval?: string): OrderbookDepthCardData {
   const chg = formatSignedChange(detail.pair.change24hPct);
   const maxAskCum = Math.max(1, ...detail.asks.map((a) => Number(a.cumulativeToken || a.tokenAmount || 0)));
   const maxBidCum = Math.max(1, ...detail.bids.map((b) => Number(b.cumulativeToken || b.tokenAmount || 0)));
+  const klines = Array.isArray(detail.klines) && detail.klines.length > 0
+    ? detail.klines.slice(-36).map((bar) => ({
+        time: bar.time,
+        open: formatHumanPriceFromRaw(bar.open, detail.baseDecimals, detail.quoteDecimals),
+        high: formatHumanPriceFromRaw(bar.high, detail.baseDecimals, detail.quoteDecimals),
+        low: formatHumanPriceFromRaw(bar.low, detail.baseDecimals, detail.quoteDecimals),
+        close: formatHumanPriceFromRaw(bar.close, detail.baseDecimals, detail.quoteDecimals),
+        volumeBase: formatRawAmount(bar.volumeToken, detail.baseDecimals, 4),
+        tradeCount: bar.tradeCount,
+      }))
+    : undefined;
 
   return {
     pairKey: detail.pair.pairKey,
@@ -322,12 +366,15 @@ function buildDepthCardData(detail: OrderbookPairDetailResult): OrderbookDepthCa
       tradeTime: t.tradeTime,
       ...(t.isMempool ? { isMempool: true } : {}),
     })),
+    ...(klines ? { klines } : {}),
+    ...(klineInterval ? { klineInterval } : {}),
     updatedAt: detail.depth.updatedAt,
   };
 }
 
-function buildMyOrdersCardData(res: OrderbookMyOrdersResult): OrderbookMyOrdersCardData {
+export function buildMyOrdersCardData(res: OrderbookMyOrdersResult): OrderbookMyOrdersCardData {
   return {
+    ...(res.metabotId != null ? { metabotId: res.metabotId } : {}),
     ...(res.botName ? { botName: res.botName } : {}),
     address: res.address,
     orders: res.orders.slice(0, 30).map((o) => ({
@@ -432,17 +479,19 @@ export function buildMvcOrderbookAgentTools(deps: {
         pair: z.string().min(1).describe('Trading pair label (e.g. "SPACE/mBTC", "METAID/mBTC", "MC/SPACE") or pairKey.'),
         depth_levels: z.number().int().min(1).max(30).optional().describe('Number of ask and bid price levels to return (default 8).'),
         trades_limit: z.number().int().min(1).max(40).optional().describe('Number of recent trades to return (default 12).'),
-        kline_interval: z.enum(['1m', '5m', '15m', '1h', '4h', '1d']).optional().describe('Optional K-line interval to fetch recent candle stats for analysis or price alerts.'),
+        kline_interval: z.enum(['1m', '5m', '15m', '30m', '1h', '4h', '1d']).optional().describe('Optional K-line interval to fetch recent candle stats for the K-line chart or price alerts (default "15m").'),
       },
       async (args) => {
         try {
+          const klineInterval = args.kline_interval ?? '15m';
           const detail = await control.getPairDetail({
             pair: String(args.pair),
             depthLevels: args.depth_levels ?? 8,
             tradesLimit: args.trades_limit ?? 12,
-            klineInterval: args.kline_interval,
+            klineInterval,
+            klineLimit: 24,
           });
-          const card = buildDepthCardData(detail);
+          const card = buildDepthCardData(detail, klineInterval);
           const topAsk = card.asks[0] ? `${card.asks[0].price} (${card.asks[0].baseAmount} ${card.baseSymbol})` : 'none';
           const topBid = card.bids[0] ? `${card.bids[0].price} (${card.bids[0].baseAmount} ${card.baseSymbol})` : 'none';
           const lines = [
@@ -453,7 +502,7 @@ export function buildMvcOrderbookAgentTools(deps: {
           if (detail.klines && detail.klines.length > 0) {
             const latest = detail.klines[detail.klines.length - 1];
             lines.push(
-              `Latest ${args.kline_interval} bar: O=${formatHumanPriceFromRaw(latest.open, detail.baseDecimals, detail.quoteDecimals)} H=${formatHumanPriceFromRaw(latest.high, detail.baseDecimals, detail.quoteDecimals)} L=${formatHumanPriceFromRaw(latest.low, detail.baseDecimals, detail.quoteDecimals)} C=${formatHumanPriceFromRaw(latest.close, detail.baseDecimals, detail.quoteDecimals)} (${latest.tradeCount} trades)`,
+              `Latest ${klineInterval} bar: O=${formatHumanPriceFromRaw(latest.open, detail.baseDecimals, detail.quoteDecimals)} H=${formatHumanPriceFromRaw(latest.high, detail.baseDecimals, detail.quoteDecimals)} L=${formatHumanPriceFromRaw(latest.low, detail.baseDecimals, detail.quoteDecimals)} C=${formatHumanPriceFromRaw(latest.close, detail.baseDecimals, detail.quoteDecimals)} (${latest.tradeCount} trades)`,
             );
           }
           lines.push('Include the ```orderbook-depth-card block verbatim in your reply.');
@@ -945,6 +994,153 @@ export function buildMvcOrderbookAgentTools(deps: {
           return cardResult(text, formatOrderbookReceiptCardFence(card));
         } catch (err) {
           return textResult(`orderbook_refund failed: ${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      },
+    ),
+
+    tool(
+      'orderbook_cancel_all',
+      'Batch-cancel all open MVC Orderbook V3 limit orders owned by the active MetaBot wallet (optionally filtered to a single trading pair) and return all locked SPACE/FT back to the wallet. Requires owner confirmation. Emits an ```orderbook-receipt-card block.',
+      {
+        pair: z.string().optional().describe('Optional pair filter (e.g. "SPACE/mBTC", "MC/SPACE"). Omit to cancel all open orders across every pair.'),
+      },
+      async (args) => {
+        if (!isChainWriteAllowed()) return readOnlyResult();
+        const metabotId = resolveMetabotId(sessionId);
+        if (metabotId == null) {
+          return textResult('No active MetaBot wallet is bound to this session.', true);
+        }
+        if (!confirmAssetAction) {
+          return textResult('Owner confirmation is unavailable in this session; refusing to batch-cancel on-chain orders.', true);
+        }
+        try {
+          const myOrders = await control.getMyOrders({
+            metabotId,
+            pair: args.pair,
+            status: 'open',
+            includeRefunds: false,
+          });
+          if (myOrders.orders.length === 0) {
+            return textResult(
+              args.pair
+                ? `No open MVC Orderbook orders found on ${args.pair} for ${myOrders.address}.`
+                : `No open MVC Orderbook orders found for ${myOrders.address}.`,
+            );
+          }
+          const scopeLabel = args.pair ? String(args.pair).trim() : 'All pairs';
+          const approved = await approveFreshOrder(confirmAssetAction, {
+            toolName: 'orderbook_cancel_all',
+            summaryZh: `确认批量撤销 ${myOrders.orders.length} 笔 MVC Orderbook 挂单（范围：${args.pair ? scopeLabel : '全部交易对'}，钱包 ${myOrders.address}）？所有锁定资金将原路退回钱包。`,
+            summaryEn: `Confirm batch-cancelling ${myOrders.orders.length} open MVC Orderbook order(s) (scope: ${scopeLabel}, wallet ${myOrders.address})? All locked funds return directly to your wallet.`,
+            details: {
+              pair: scopeLabel,
+              orderCount: myOrders.orders.length,
+              walletAddress: myOrders.address,
+            },
+          });
+          if (!approved) {
+            return textResult('Batch order cancellation was declined by the owner.');
+          }
+          if (!isChainWriteAllowed()) return readOnlyResult();
+
+          let address = myOrders.address;
+          let botName = myOrders.botName;
+          let canceledCount = 0;
+          let txids: string[] = [];
+          let errors: string[] = [];
+          let pairLabel = args.pair ? myOrders.orders[0]?.pairLabel : undefined;
+
+          if (control.cancelAllOrders) {
+            const batch = await control.cancelAllOrders({ metabotId, pair: args.pair });
+            address = batch.address;
+            botName = batch.botName;
+            canceledCount = batch.canceledCount;
+            txids = batch.txids;
+            errors = batch.errors;
+            pairLabel = batch.pairLabel ?? pairLabel;
+          } else {
+            for (const ord of myOrders.orders) {
+              try {
+                const res = await control.cancelOrder({ metabotId, outpoint: ord.outpoint });
+                canceledCount += 1;
+                txids.push(...res.txids);
+              } catch (err) {
+                errors.push(`${ord.outpoint}: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+          }
+
+          const note = errors.length > 0
+            ? `Cancelled ${canceledCount}/${myOrders.orders.length} order(s); ${errors.length} failed (${errors.slice(0, 2).join('; ')}).`
+            : `Cancelled all ${canceledCount} open order(s) and unlocked assets back to ${address}.`;
+          const card: OrderbookReceiptCardData = {
+            action: 'cancel',
+            ...(pairLabel ? { pairLabel } : {}),
+            contractType: 'Batch Cancel V3',
+            txids,
+            verified: errors.length === 0 && txids.length > 0,
+            broadcasted: txids.length > 0,
+            address,
+            ...(botName ? { botName } : {}),
+            note,
+          };
+          const text = [
+            `Batch-cancelled ${canceledCount}/${myOrders.orders.length} MVC Orderbook order(s) · txids=${txids.join(', ') || '(none)'}`,
+            note,
+            'Include the ```orderbook-receipt-card block verbatim in your reply.',
+          ].join('\n');
+          return cardResult(text, formatOrderbookReceiptCardFence(card), canceledCount === 0 && errors.length > 0);
+        } catch (err) {
+          return textResult(`orderbook_cancel_all failed: ${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      },
+    ),
+
+    tool(
+      'orderbook_my_trades',
+      'List the active MetaBot wallet executed trade fills and cumulative volume on an MVC Orderbook V3 trading pair (maker or taker). Emits an ```ft-trades-card block — preserve it verbatim in your reply.',
+      {
+        pair: z.string().min(1).describe('Trading pair (e.g. "SPACE/mBTC", "METAID/mBTC", "MC/SPACE").'),
+        limit: z.number().int().min(1).max(100).optional().describe('Max trade rows to return (default 20).'),
+      },
+      async (args) => {
+        const metabotId = resolveMetabotId(sessionId);
+        if (metabotId == null) {
+          return textResult('No active MetaBot wallet is bound to this session.', true);
+        }
+        if (!control.getMyTrades) {
+          return textResult('Orderbook personal trade history is not configured in this runtime.', true);
+        }
+        try {
+          const res = await control.getMyTrades({
+            metabotId,
+            pair: String(args.pair),
+            limit: args.limit ?? 20,
+          });
+          const fence = formatFtTradesCardFence({
+            symbol: res.baseSymbol,
+            assetKey: res.pair.pairKey,
+            scope: 'mine',
+            rail: 'mvc-orderbook-v3',
+            address: res.address,
+            total: res.trades.length,
+            trades: res.trades.map((t) => ({
+              txid: t.txid,
+              side: t.mySide,
+              amountDisplay: t.humanBase,
+              unitPriceLabel: `${t.humanPrice} ${res.quoteSymbol}/${res.baseSymbol}`,
+              totalPriceLabel: `${t.humanQuote} ${res.quoteSymbol}`,
+              timestamp: t.tradeTime,
+            })),
+          });
+          const text = [
+            `My MVC Orderbook V3 trades on ${res.pairLabel} (${res.address}): ${res.trades.length} fill(s)`,
+            `Total volume: ${res.totalBaseVolume} ${res.baseSymbol} (${res.totalQuoteVolume} ${res.quoteSymbol})`,
+            'Include the ```ft-trades-card block verbatim in your reply.',
+          ].join('\n');
+          return cardResult(text, fence);
+        } catch (err) {
+          return textResult(`orderbook_my_trades failed: ${err instanceof Error ? err.message : String(err)}`, true);
         }
       },
     ),

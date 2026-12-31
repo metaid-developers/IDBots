@@ -19,7 +19,7 @@
  */
 
 import { mvc } from 'meta-contract';
-import { getMvcWallet, parseAddressIndexFromPath } from '../services/metabotWalletService';
+import { getMvcWalletFromPath } from '../services/metabotWalletService';
 import { selectMvcFundingUtxos } from '../services/tokenTransferAdapters';
 import { fetchMvcFundingUtxos, type MvcNftUpstreamOptions } from './mvcNftWorkerApi';
 import {
@@ -187,8 +187,7 @@ async function main(): Promise<void> {
     fail('saltHex must be 16 hex characters (8 bytes)');
   }
 
-  const addressIndex = parseAddressIndexFromPath(pathStr);
-  const mvcWallet = await getMvcWallet(mnemonic, addressIndex);
+  const mvcWallet = await getMvcWalletFromPath(mnemonic, pathStr);
   const traderAddress = mvcWallet.getAddress();
   const traderKey = mvc.PrivateKey.fromWIF(mvcWallet.getPrivateKey());
 

@@ -40,7 +40,7 @@ import {
 } from './nftCardMarkdown';
 import { withNftCardHostStamp } from './tradeActivityStamp';
 import Decimal from 'decimal.js';
-import { assertMvcFtV3CodeHash, isMvcFtV3CodeHash } from './mvcFtV3';
+import { assertMvcFtV3CodeHash, isMvcFtV3CodeHash, isOfficialMvcFtV3Token } from './mvcFtV3';
 import {
   convertGlobalMetaIdToAddresses,
   convertToGlobalMetaId,
@@ -51,6 +51,7 @@ import {
   buildFtQuoteCardSnapshot,
   buildTokenCardSnapshot,
   fetchLiveFtSellerOrders,
+  fetchVerifiedMrc20IdSet,
   formatTokenAmountDisplay,
   type BuildFtOrderBookCardInput,
   type BuildFtOrderBookCardResult,
@@ -64,13 +65,11 @@ import {
 import type { FtActiveOrderRecord, RegisterFtActiveOrderInput } from '../services/ftOrderStore';
 import {
   FT_ACTION_CARD_FENCE_TAG,
-  FT_BRIDGE_CARD_FENCE_TAG,
   FT_FILL_CARD_FENCE_TAG,
   FT_MY_ORDERS_CARD_FENCE_TAG,
   FT_ORDER_CARD_FENCE_TAG,
   FT_PORTFOLIO_CARD_FENCE_TAG,
   formatFtActionCardFence,
-  formatFtBridgeCardFence,
   formatFtFillCardFence,
   formatFtMyOrdersCardFence,
   formatFtOrderCardFence,
@@ -695,9 +694,11 @@ export interface WalletAssetActionConfirmationInfo {
     | 'wallet_nft_transfer'
     | 'wallet_nft_sell'
     | 'wallet_nft_buy'
+    | 'wallet_nft_cancel_sell'
     | 'wallet_token_transfer'
     | 'wallet_token_sell'
-    | 'wallet_token_buy';
+    | 'wallet_token_buy'
+    | 'wallet_token_cancel_sell';
   summaryZh: string;
   summaryEn: string;
   details: Record<string, unknown>;
@@ -1259,7 +1260,7 @@ export function buildWalletAgentTools(deps: {
         .string()
         .min(1)
         .describe('Target: local metabot_id (e.g. "15"), local bot name, or MVC address.'),
-      genesis: z.string().min(1).describe('NFT series genesis id (64 hex).'),
+      genesis: z.string().min(1).describe('NFT series genesis id (40 hex).'),
       codehash: z.string().min(1).describe('NFT series codehash (40 hex).'),
       token_index: z
         .string()
@@ -1592,7 +1593,7 @@ export function buildWalletAgentTools(deps: {
       'Verify the order disappeared with wallet_nft_sell_orders afterwards.',
     ].join(' '),
     {
-      genesis: z.string().min(1).describe('NFT series genesis id (64 hex).'),
+      genesis: z.string().min(1).describe('NFT series genesis id (40 hex).'),
       codehash: z.string().min(1).describe('NFT series codehash (40 hex).'),
       token_index: z.string().regex(/^\d+$/).describe('Token index of the listed NFT.'),
       sell_txid: z.string().optional().describe('Sell order txid from wallet_nft_sell_orders (optional; with sell_output_index).'),
@@ -1616,6 +1617,35 @@ export function buildWalletAgentTools(deps: {
         pinned = buildListingArg(args);
         if (!pinned) {
           return textResult('wallet_nft_cancel_sell: sell_txid must be 64 hex and sell_output_index a non-negative integer.', true);
+        }
+      }
+      if (deps.confirmAssetAction) {
+        const ownerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
+        const listingLabel = pinned ? `${pinned.listing.txId}:${pinned.listing.outputIndex}` : '(resolve on-chain)';
+        const approved = await deps.confirmAssetAction({
+          toolName: 'wallet_nft_cancel_sell',
+          summaryZh:
+            `Agent 准备撤销本机 MetaBot 钱包的 MetaContract NFT 链上挂单：\n` +
+            `- 卖家地址: ${ownerAddress}\n` +
+            `- NFT: #${tokenIndex} (genesis ${genesis})\n` +
+            `- 挂单点: ${listingLabel}\n` +
+            `撤单会广播链上交易并消耗少量 SPACE 矿工费，是否允许撤单？`,
+          summaryEn:
+            `The agent is about to cancel an on-chain MetaContract NFT listing:\n` +
+            `- seller: ${ownerAddress}\n` +
+            `- NFT: #${tokenIndex} (genesis ${genesis})\n` +
+            `- listing outpoint: ${listingLabel}\n` +
+            `Cancelling broadcasts on-chain transactions and spends a small SPACE miner fee. Allow cancel?`,
+          details: {
+            seller: ownerAddress,
+            genesis,
+            codehash,
+            token_index: tokenIndex,
+            ...(pinned ? { sell_txid: pinned.listing.txId, sell_output_index: pinned.listing.outputIndex } : {}),
+          },
+        });
+        if (!approved) {
+          return textResult('wallet_nft_cancel_sell cancelled: owner did not confirm cancelling this NFT listing.', true);
         }
       }
       try {
@@ -2599,6 +2629,40 @@ export function buildWalletAgentTools(deps: {
         }
       }
       try {
+        // Best-effort pre-resolve token metadata (symbol, decimals, amount) from
+        // the on-chain listing so the FtFillCard shows real token data instead of "FT / 1 Lot".
+        let fillSymbol = 'FT';
+        let fillAssetKey: string | undefined;
+        let fillCaVerified: boolean | undefined;
+        let fillTokenDisplay = '1 Lot';
+        try {
+          const verifiedListing = typeof control.verifyMvcTokenSellListing === 'function'
+            ? await control.verifyMvcTokenSellListing(listing).catch(() => null)
+            : null;
+          const rawTokenAmount = verifiedListing?.tokenAmount?.trim();
+          const tokenGenesis = (listing.token_genesis || '').trim().toLowerCase();
+          if (tokenGenesis && typeof control.listMvcFtTokens === 'function') {
+            const ftRes = await control.listMvcFtTokens({ metabotIds: [metabotId] }).catch(() => []);
+            const matchedTok = (ftRes[0]?.balance?.tokens ?? []).find(
+              (t) => t.genesis.toLowerCase() === tokenGenesis,
+            );
+            if (matchedTok) {
+              fillSymbol = String(matchedTok.symbol || 'FT').trim().toUpperCase();
+              const ch = matchedTok.codeHash.toLowerCase();
+              fillAssetKey = `mvc-ft:${ch}:${tokenGenesis}`;
+              fillCaVerified = isOfficialMvcFtV3Token(ch, tokenGenesis);
+              if (rawTokenAmount && /^\d+$/.test(rawTokenAmount)) {
+                fillTokenDisplay = formatBaseUnitToDisplay(rawTokenAmount, matchedTok.decimal ?? 0);
+              }
+            }
+          }
+          if (fillTokenDisplay === '1 Lot' && rawTokenAmount && /^\d+$/.test(rawTokenAmount)) {
+            fillTokenDisplay = rawTokenAmount;
+          }
+        } catch {
+          // Non-fatal: fall back to conservative defaults
+        }
+
         const result = await control.takeToken({
           metabotId,
           listing,
@@ -2615,11 +2679,13 @@ export function buildWalletAgentTools(deps: {
           .replace(/\.?0+$/, '');
         const fillFence = formatFtFillCardFence({
           side: 'buy',
-          symbol: 'FT',
+          ...(fillAssetKey ? { assetKey: fillAssetKey } : {}),
+          symbol: fillSymbol,
+          ...(fillCaVerified !== undefined ? { caVerified: fillCaVerified } : {}),
           rail: 'mvc-tokensell',
           chain: 'mvc',
           standard: 'mvc-ft',
-          totalTokenDisplay: '1 Lot',
+          totalTokenDisplay: fillTokenDisplay,
           filledOrderCount: 1,
           totalPaidLabel: `${spacePaid} SPACE`,
           txids: [result.txId],
@@ -2671,6 +2737,33 @@ export function buildWalletAgentTools(deps: {
       const listing = buildTokenListingArg(args);
       if (!listing) {
         return textResult('wallet_token_cancel_sell: sell_txid must be 64 hex, sell_output_index a non-negative integer, sell_price_sats a positive integer, seller_address required.', true);
+      }
+      if (deps.confirmAssetAction) {
+        const ownerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
+        const approved = await deps.confirmAssetAction({
+          toolName: 'wallet_token_cancel_sell',
+          summaryZh:
+            `Agent 准备撤销本机 MetaBot 钱包的 MVC FT TokenSell 链上挂单：\n` +
+            `- 卖家地址: ${ownerAddress}\n` +
+            `- 挂单点: ${listing.sell_txid}:${listing.sell_output_index}\n` +
+            `- 原挂单价: ${listing.sell_price_sats} sats\n` +
+            `撤单会广播链上交易并消耗少量 SPACE 矿工费，是否允许撤单？`,
+          summaryEn:
+            `The agent is about to cancel an on-chain MVC FT TokenSell listing:\n` +
+            `- seller: ${ownerAddress}\n` +
+            `- listing outpoint: ${listing.sell_txid}:${listing.sell_output_index}\n` +
+            `- ask price: ${listing.sell_price_sats} sats\n` +
+            `Cancelling broadcasts on-chain transactions and spends a small SPACE miner fee. Allow cancel?`,
+          details: {
+            seller: ownerAddress,
+            sell_txid: listing.sell_txid,
+            sell_output_index: listing.sell_output_index,
+            sell_price_sats: listing.sell_price_sats,
+          },
+        });
+        if (!approved) {
+          return textResult('wallet_token_cancel_sell cancelled: owner did not confirm cancelling this token listing.', true);
+        }
       }
       try {
         const result = await control.cancelTokenSell({ metabotId, listing });
@@ -3128,7 +3221,7 @@ export function buildWalletAgentTools(deps: {
 
       try {
         const summary = control.getMetabotSummary?.(targetId) ?? null;
-        const [nativeRes, mrc20Res, mvcFtRes] = await Promise.all([
+        const [nativeRes, mrc20Res, mvcFtRes, verifiedMrc20Ids] = await Promise.all([
           typeof control.getBalances === 'function'
             ? control.getBalances({ metabotIds: [targetId] }).catch(() => null)
             : Promise.resolve(null),
@@ -3138,6 +3231,7 @@ export function buildWalletAgentTools(deps: {
           typeof control.listMvcFtTokens === 'function'
             ? control.listMvcFtTokens({ metabotIds: [targetId] }).catch(() => [])
             : Promise.resolve([]),
+          fetchVerifiedMrc20IdSet().catch(() => new Set<string>()),
         ]);
 
         const activeOrders = control.listActiveFtOrders?.({ metabotId: targetId }) ?? [];
@@ -3166,7 +3260,7 @@ export function buildWalletAgentTools(deps: {
             ...(asset.tokenName ? { name: asset.tokenName } : {}),
             chain: 'btc',
             standard: 'mrc20',
-            caVerified: true,
+            caVerified: verifiedMrc20Ids.has(asset.mrc20Id.toLowerCase()),
             totalDisplay: formatTokenAmountDisplay(asset.balance.display, 6),
             ...(locked > 0
               ? {
@@ -3198,7 +3292,7 @@ export function buildWalletAgentTools(deps: {
             symbol: sym,
             chain: 'mvc',
             standard: 'mvc-ft',
-            caVerified: sym.toUpperCase() === 'METAID' || sym.toUpperCase() === 'MSP',
+            caVerified: isOfficialMvcFtV3Token(codehash, genesis),
             totalDisplay: totalDisp,
             ...(locked > 0
               ? {
@@ -3619,13 +3713,17 @@ export function buildWalletAgentTools(deps: {
             seenDedupKeys.add(`utxo:${sellTxid.toLowerCase()}:${sellOutputIndex}`);
           }
 
+          const localCaVerified =
+            first.chain === 'mvc'
+              ? isOfficialMvcFtV3Token(first.codehash, first.genesis)
+              : false;
+
           items.push({
             id: batchId,
             batchGroupId: batchId,
             assetKey: first.assetKey,
             symbol: first.symbol,
-            caVerified:
-              first.symbol.toUpperCase() === 'METAID' || first.symbol.toUpperCase() === 'MSP',
+            caVerified: localCaVerified,
             rail: first.rail,
             unitPriceLabel,
             lotSummaryText: `${first.amountDisplay} ${first.symbol} × ${lots.length} active`,
@@ -3634,6 +3732,7 @@ export function buildWalletAgentTools(deps: {
             ...(sellTxid ? { sellTxid } : {}),
             ...(sellOutputIndex !== undefined ? { sellOutputIndex } : {}),
             ...(first.priceSats != null ? { sellPriceSats: first.priceSats } : {}),
+            ...(first.priceMeMilli != null ? { priceMeMilli: first.priceMeMilli } : {}),
             ...(first.sellerAddress ? { sellerAddress: first.sellerAddress } : {}),
           });
         }
@@ -3654,13 +3753,17 @@ export function buildWalletAgentTools(deps: {
             ? await control.fetchLiveSellerFtOrders(liveInput).catch(() => null)
             : await fetchLiveFtSellerOrders(liveInput).catch(() => null);
           if (liveRes) {
+            let addedExtMeFromItems = 0;
+            let addedExtMeCount = 0;
             for (const extItem of liveRes.items) {
               if (symbolFilter && extItem.symbol.toUpperCase() !== symbolFilter) continue;
               if (railFilter && extItem.rail !== railFilter) continue;
+              const extIdLower = extItem.id.toLowerCase();
               const candKeys = [
-                extItem.id.toLowerCase(),
-                extItem.orderId ? `order:${extItem.orderId.toLowerCase()}` : '',
-                extItem.orderId ? `pin:${extItem.orderId.toLowerCase()}` : '',
+                extIdLower,
+                `order:${extIdLower}`,
+                `pin:${extIdLower}`,
+                extItem.batchGroupId ? extItem.batchGroupId.toLowerCase() : '',
                 extItem.sellTxid && extItem.sellOutputIndex !== undefined
                   ? `utxo:${extItem.sellTxid.toLowerCase()}:${extItem.sellOutputIndex}`
                   : '',
@@ -3672,9 +3775,16 @@ export function buildWalletAgentTools(deps: {
                 totalMvcSatsVal += extItem.sellPriceSats;
               } else if (extItem.rail === 'btc-psbt' && extItem.sellPriceSats) {
                 totalBtcSatsVal += extItem.sellPriceSats;
+              } else if (extItem.rail === 'me-escrow') {
+                addedExtMeCount += 1;
+                if (typeof extItem.priceMeMilli === 'number' && extItem.priceMeMilli > 0) {
+                  addedExtMeFromItems += extItem.priceMeMilli / 1000;
+                }
               }
             }
-            if (totalMeVal === 0 && liveRes.meTotal > 0) {
+            if (addedExtMeFromItems > 0) {
+              totalMeVal += addedExtMeFromItems;
+            } else if (addedExtMeCount > 0 && totalMeVal === 0 && liveRes.meTotal > 0) {
               totalMeVal += liveRes.meTotal;
             }
           }

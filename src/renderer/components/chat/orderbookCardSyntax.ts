@@ -62,6 +62,16 @@ export interface OrderbookRecentTradeRowData {
   isMempool?: boolean;
 }
 
+export interface OrderbookKlineRowData {
+  time: number;
+  open: string;
+  high: string;
+  low: string;
+  close: string;
+  volumeBase?: string;
+  tradeCount?: number;
+}
+
 export interface OrderbookDepthCardData {
   pairKey: string;
   pairLabel: string;
@@ -82,6 +92,8 @@ export interface OrderbookDepthCardData {
   asks: OrderbookDepthRowData[];
   bids: OrderbookDepthRowData[];
   trades: OrderbookRecentTradeRowData[];
+  klines?: OrderbookKlineRowData[];
+  klineInterval?: string;
   updatedAt?: number;
 }
 
@@ -132,6 +144,7 @@ export interface OrderbookRefundableRowData {
 }
 
 export interface OrderbookMyOrdersCardData {
+  metabotId?: number;
   botName?: string;
   address: string;
   orders: OrderbookMyOrderRowData[];
@@ -284,6 +297,24 @@ export function parseOrderbookDepthCardFence(rawBody: string): OrderbookDepthCar
           }))
       : [];
 
+    const klines: OrderbookKlineRowData[] | undefined = Array.isArray(parsed.klines)
+      ? parsed.klines
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && !Array.isArray(x)))
+          .map((x) => ({
+            time: cleanNum(x.time, 0),
+            open: cleanStr(x.open, 48) || '0',
+            high: cleanStr(x.high, 48) || '0',
+            low: cleanStr(x.low, 48) || '0',
+            close: cleanStr(x.close, 48) || '0',
+            ...(cleanStr(x.volumeBase, 48) ? { volumeBase: cleanStr(x.volumeBase, 48) } : {}),
+            ...(typeof x.tradeCount === 'number' && Number.isFinite(x.tradeCount)
+              ? { tradeCount: Math.max(0, Math.floor(x.tradeCount)) }
+              : {}),
+          }))
+          .filter((k) => k.time > 0)
+      : undefined;
+    const klineInterval = cleanStr(parsed.klineInterval, 16);
+
     return {
       pairKey,
       pairLabel,
@@ -304,6 +335,8 @@ export function parseOrderbookDepthCardFence(rawBody: string): OrderbookDepthCar
       asks: parseLevels(parsed.asks),
       bids: parseLevels(parsed.bids),
       trades,
+      ...(klines && klines.length > 0 ? { klines } : {}),
+      ...(klineInterval ? { klineInterval } : {}),
       ...(typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
         ? { updatedAt: parsed.updatedAt }
         : {}),
@@ -422,6 +455,9 @@ export function parseOrderbookMyOrdersCardFence(rawBody: string): OrderbookMyOrd
       : [];
 
     return {
+      ...(typeof parsed.metabotId === 'number' && Number.isInteger(parsed.metabotId) && parsed.metabotId > 0
+        ? { metabotId: parsed.metabotId }
+        : {}),
       ...(cleanStr(parsed.botName, 64) ? { botName: cleanStr(parsed.botName, 64) } : {}),
       address,
       orders,

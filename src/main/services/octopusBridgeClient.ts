@@ -21,6 +21,14 @@ export const FROZEN_LEGACY_FT_GENESIS_IDS: readonly string[] = [
   '22e943b4f74a13180fc959ffc78113e8fcbc202f', // legacy BTCDOG
 ];
 
+/** Retired v1/v2 MVC FT codeHashes replaced by hardened MCP02 FT v3. */
+export const FROZEN_LEGACY_FT_CODE_HASHES: readonly string[] = [
+  'e205939ad9956673ce7da9fbd40514b30f66dc35', // legacy FT v1
+  'c9cc7bbd1010b44873959a8b1a211742f92f6c1a', // legacy FT v2
+  'a2421f1e90c6048c36745edd44fad682e8644693', // legacy FT v2
+  '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04', // legacy FT v2
+];
+
 export interface OctopusAssetPair {
   network: 'BTC' | 'MRC20';
   originName?: string;
@@ -41,6 +49,10 @@ export interface OctopusAssetPair {
   isEnableRedeem?: boolean;
   isEnableMint?: boolean;
   mintPausedMessage?: string;
+  dailyMintCapAmount?: string | null;
+  remaining24hMintAmount?: string | null;
+  dailyRedeemCapAmount?: string | null;
+  remaining24hRedeemAmount?: string | null;
   price?: number;
 }
 
@@ -51,6 +63,7 @@ export interface OctopusAssetListData {
   amountLimitMaximum: string | number;
   amountLimitMinimum: string | number;
   confirmSequence: Array<[number, number | null | undefined, number, number]>;
+  assetConfirmPolicies?: Record<string, unknown>;
   transactionSize?: unknown;
   mintPaused?: boolean;
   mintPausedMessage?: string;
@@ -76,6 +89,8 @@ export interface OctopusFeeQuote {
   mvcFeeAddress: string;
   maxSingleMintAmount?: string | null;
   maxSingleRedeemAmount?: string | null;
+  dailyMintCapAmount?: string | null;
+  remaining24hMintAmount?: string | null;
   hotVaultReplenishingMessage?: string | null;
   [key: string]: unknown;
 }
@@ -171,11 +186,20 @@ export interface BridgeRecommendedBtcFees {
   minimumFee?: number;
 }
 
-export function isFrozenLegacyBridgeAsset(pair: Pick<OctopusAssetPair, 'targetTokenGenesis' | 'targetTokenId'>): boolean {
-  const candidates = [pair.targetTokenGenesis, pair.targetTokenId]
+export function isFrozenLegacyBridgeAsset(
+  pair: Pick<OctopusAssetPair, 'targetTokenGenesis' | 'targetTokenId' | 'targetTokenCodeHash'>,
+): boolean {
+  const genesisCandidates = [pair.targetTokenGenesis, pair.targetTokenId]
     .map((v) => String(v || '').trim().toLowerCase())
     .filter(Boolean);
-  return candidates.some((c) => FROZEN_LEGACY_FT_GENESIS_IDS.some((id) => c.includes(id)));
+  if (genesisCandidates.some((c) => FROZEN_LEGACY_FT_GENESIS_IDS.some((id) => c.includes(id)))) {
+    return true;
+  }
+  const codeHash = String(pair.targetTokenCodeHash || '').trim().toLowerCase();
+  if (codeHash && FROZEN_LEGACY_FT_CODE_HASHES.includes(codeHash)) {
+    return true;
+  }
+  return false;
 }
 
 export function normalizeBridgeSymbol(
@@ -445,6 +469,10 @@ export class OctopusBridgeClient {
       mrc20_redeem: 'submitPrepayOrderRedeemMrc20',
     }[scenario];
     return this.request('POST', `/${endpoint}`, input, this.submitTimeoutMs);
+  }
+
+  async cancelPrepayOrder(orderId: string): Promise<{ success?: boolean; msg?: string }> {
+    return this.request('POST', '/cancelPrepayOrder', { orderId });
   }
 
   async getOrderStatus(orderId: string): Promise<OctopusOrderStatusResult> {

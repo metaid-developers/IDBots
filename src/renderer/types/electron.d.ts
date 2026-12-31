@@ -20,6 +20,16 @@ import type {
   AgentNotificationListOptions,
 } from './notification';
 import type { AssetBridgeJobView } from '../components/chat/assetBridgeCardSyntax';
+import type {
+  OrderbookDepthCardData,
+  OrderbookMyOrdersCardData,
+  OrderbookReceiptCardData,
+} from '../components/chat/orderbookCardSyntax';
+import type { MarketTriggerView } from '../components/chat/marketTriggerCardSyntax';
+import type {
+  NftMarketCollectionItemsCardData,
+  NftMarketListingsCardData,
+} from '../components/chat/nftMarketCardSyntax';
 import type { OpenTeamCollabSummary, OpenTeamGuestInvite } from './openTeamCollab';
 import type {
   BrowserCommandResult as CoreBrowserCommandResult,
@@ -2944,8 +2954,57 @@ interface IElectronAPI {
     confirm: (input: { jobId: string }) => Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }>;
     cancel: (input: { jobId: string }) => Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }>;
     refreshQuote: (input: { jobId: string }) => Promise<{ ok: boolean; job?: AssetBridgeJobView; error?: string }>;
+    list?: (input?: { metabotId?: number; limit?: number }) => Promise<{ ok: boolean; jobs: AssetBridgeJobView[]; error?: string }>;
     setFocusedSession: (input: { sessionId: string | null }) => Promise<{ ok: boolean }>;
     onJobUpdated: (callback: (payload: AssetBridgeJobView) => void) => () => void;
+  };
+  orderbook?: {
+    getDepth: (input: {
+      pair: string;
+      depthLevels?: number;
+      tradesLimit?: number;
+      klineInterval?: string;
+      klineLimit?: number;
+    }) => Promise<{ ok: boolean; data?: OrderbookDepthCardData; error?: string }>;
+    getMyOrders: (input?: {
+      metabotId?: number;
+      address?: string;
+      pair?: string;
+      status?: 'open' | 'all';
+    }) => Promise<{ ok: boolean; data?: OrderbookMyOrdersCardData; error?: string }>;
+    cancelOrder: (input: { metabotId?: number; outpoint: string }) => Promise<{ ok: boolean; receipt?: OrderbookReceiptCardData; error?: string }>;
+    refundFillers: (input?: { metabotId?: number; fillerOutpoints?: string[] }) => Promise<{ ok: boolean; receipt?: OrderbookReceiptCardData; error?: string }>;
+    onOrderFilled: (callback: (payload: unknown) => void) => () => void;
+  };
+  marketTrigger?: {
+    list: (input?: {
+      metabotId?: number;
+      status?: 'active' | 'paused' | 'triggered' | 'executed' | 'failed' | 'expired' | 'cancelled' | 'all';
+      limit?: number;
+    }) => Promise<{ ok: boolean; triggers: MarketTriggerView[]; error?: string }>;
+    get: (input: { triggerId: string }) => Promise<MarketTriggerView | null>;
+    cancel: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
+    pause: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
+    resume: (input: { triggerId: string }) => Promise<{ ok: boolean; trigger?: MarketTriggerView; error?: string }>;
+    onUpdated: (callback: (payload: MarketTriggerView) => void) => () => void;
+  };
+  nftMarket?: {
+    getListings: (input: {
+      collection: string;
+      currency?: string;
+      sort?: 'newest' | 'price_asc' | 'price_desc' | 'token_asc' | 'token_desc';
+      q?: string;
+      cursor?: string | number;
+      size?: number;
+    }) => Promise<{ ok: boolean; data?: NftMarketListingsCardData; error?: string }>;
+    getCollectionItems: (input: {
+      collection: string;
+      startIndex?: number;
+      count?: number;
+      tokenIndices?: Array<number | string>;
+    }) => Promise<{ ok: boolean; data?: NftMarketCollectionItemsCardData; error?: string }>;
+    cancelListing: (input: { metabotId?: number; outpoint: string }) => Promise<{ ok: boolean; receipt?: unknown; error?: string }>;
+    refundDeposit: (input: { metabotId?: number; contractTxid?: string; tokenTxid?: string }) => Promise<{ ok: boolean; receipt?: unknown; error?: string }>;
   };
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) => Promise<{
@@ -3034,6 +3093,11 @@ interface IElectronAPI {
     respondMandate: (input: { requestId: string; approved: boolean }) => Promise<{
       success: boolean;
       matched?: boolean;
+      error?: string;
+    }>;
+    listPendingMandates?: () => Promise<{
+      success: boolean;
+      prompts?: FtMandatePromptEventPayload[];
       error?: string;
     }>;
     getBatchProgress: (input: { batchGroupId: string }) => Promise<{

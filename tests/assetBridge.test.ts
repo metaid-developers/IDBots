@@ -786,9 +786,9 @@ test('masked asset bridge mounts no agent tools', () => {
     sessionId: 's-masked-tools',
     resolveMetabotId: () => 1,
   });
-  if (ASSET_BRIDGE_ENABLED) assert.equal(tools.length, 3, 'enabled bridge mounts assets + quote + status');
+  if (ASSET_BRIDGE_ENABLED) assert.equal(tools.length, 4, 'enabled bridge mounts assets + quote + status + history');
   else assert.deepEqual(tools, [], 'masked bridge mounts no tool at all');
-  assert.equal(built, ASSET_BRIDGE_ENABLED ? 3 : 0);
+  assert.equal(built, ASSET_BRIDGE_ENABLED ? 4 : 0);
   // The runner must keep mounting through the gated builder, so the gate above
   // stays the single choke point for both tools.
   const runnerSource = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
@@ -877,9 +877,9 @@ test('asset bridge prompt seams are well-formed in both kill-switch states', () 
     assert.ok(prompt.includes(ASSET_BRIDGE_ENABLED ? enabledText : maskedText), `prompt lacks its ${ASSET_BRIDGE_ENABLED ? 'enabled' : 'masked'} seam text`);
   seam(desktop, '```ft-*-card, ```asset-bridge-card, and ```paybuzz-card render natively', '```ft-*-card, and ```paybuzz-card render natively');
   seam(desktop, '**Token, FT & Asset Bridge card suite (`wallet_token_card`,', '**Token, FT card suite (`wallet_token_card`,');
-  seam(desktop, '`wallet_token_my_orders`, `asset_bridge_assets`, `asset_bridge_quote`, `asset_bridge_status`, `wallet_resolve_global_metaid`).**', '`wallet_token_my_orders`, `wallet_resolve_global_metaid`).**');
-  seam(desktop, 'cancel management; call `asset_bridge_assets` to check supported MetaID Market Bridge pairs/limits (BTC ⇄ mBTC, MRC-20 ⇄ MVC such as MC and METAID), `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge), and `asset_bridge_status` for bridge job status; use `wallet_resolve_global_metaid`', 'cancel management; use `wallet_resolve_global_metaid`');
-  seam(desktop, 'every host-emitted ```token-card, ```ft-*-card, and ```asset-bridge-card fenced block verbatim', 'every host-emitted ```token-card, ```ft-*-card fenced block verbatim');
+  seam(desktop, '`wallet_mrc20_send`, `asset_bridge_assets`, `asset_bridge_quote`, `asset_bridge_status`, `asset_bridge_history`, `wallet_resolve_global_metaid`).**', '`wallet_mrc20_send`, `wallet_resolve_global_metaid`).**');
+  seam(desktop, 'cancel management; call `asset_bridge_assets` to check supported MetaID Market Bridge pairs/limits (BTC ⇄ mBTC, MRC-20 ⇄ MVC such as MC and METAID), `asset_bridge_quote` only to prepare an owner-confirmed MVC ⇄ BTC / MRC-20 ⇄ MVC bridge quote (it never starts a bridge), `asset_bridge_status` for one bridge job, and `asset_bridge_history` for recent cross-chain bridge records; use `wallet_resolve_global_metaid`', 'cancel management; use `wallet_resolve_global_metaid`');
+  seam(desktop, 'every host-emitted ```token-card, ```mrc20-market-list-card, ```ft-*-card, and ```asset-bridge-card fenced block verbatim', 'every host-emitted ```token-card, ```mrc20-market-list-card, ```ft-*-card fenced block verbatim');
   seam(mobile, '(except token/FT, NFT/digital goods, and asset bridge queries when financial tools are active', '(except token/FT, NFT/digital goods queries when financial tools are active');
   seam(mobileMode, '```ft-*-card, ```asset-bridge-card, ```nft-*-card', '```ft-*-card, ```nft-*-card');
   seam(mobileMode, 'NFTs/digital goods, or cross-chain asset bridges)', 'NFTs/digital goods)');
@@ -1081,4 +1081,64 @@ test('BUG-1: "max" stays signer-achievable — legacy 0 sats yield a 0 max even 
   const job = await service.createQuote({ sessionId: 's-bug1c', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: 'max' });
   assert.equal(job.amountDisplay, '0.00000000', 'max never counts the not-yet-signable SegWit leg');
   assert.ok(job.blockers.some((b) => b.code === 'insufficient_asset'));
+});
+
+test('Phase 4 hardening: mBTC alias on BTC, originTokenId lookup, BTC precision check, and offline startup resilience', async () => {
+  const { service, db } = await makeService(fakeClient());
+  // mBTC / WBTC accepted when fromChain is btc
+  assert.equal(service.resolveScenario(assetList() as any, 'mBTC', 'btc').scenario, 'btc_mint');
+  assert.equal(service.resolveScenario(assetList() as any, 'WBTC', 'btc').scenario, 'btc_mint');
+  // MRC-20 disambiguation by originTokenId or targetTokenGenesis
+  assert.equal(service.resolveScenario(assetList() as any, 'mrc-id', 'btc').scenario, 'mrc20_mint');
+  assert.equal(service.resolveScenario(assetList() as any, 'ee'.repeat(32), 'mvc').scenario, 'mrc20_redeem');
+
+  // BTC precision > 8 decimal places raises precision blocker instead of truncating silently
+  const badPrecision = await service.createQuote({ sessionId: 's-p4', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.000050001' });
+  assert.ok(badPrecision.blockers.some((b) => b.code === 'precision'), '9-decimal BTC amount must produce a precision blocker');
+
+  // Startup recovery during transient offline/5xx network error on a signing row with an order keeps job bridging (never fundsMoved: false)
+  const q = await service.createQuote({ sessionId: 's-offline', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  const store = new AssetBridgeStore(db);
+  store.update(q.jobId, {
+    view: { ...q, state: 'signing', orderId: 'aa'.repeat(32), updatedAt: Date.now() },
+    orderJson: { orderId: 'aa'.repeat(32), bridgeAddress: '1Bridge11111111111111111111', btcFeeSats: 1000, btcFeeAddress: '1FeeAddress111111111111111111111', confirmNumber: 2 },
+  });
+
+  const offlineClient = fakeClient({
+    getOrderStatus: async () => { throw new Error('ECONNRESET network down'); },
+  });
+  const { service: recoveredSvc } = await makeService(offlineClient, {}, db);
+  await recoveredSvc.recoverStartup();
+  const after = recoveredSvc.get(q.jobId);
+  assert.equal(after?.state, 'bridging', 'offline startup recovery must not mark an order-created signing job as fundsMoved:false');
+  assert.equal(after?.stage, 'confirming');
+  assert.equal(after?.error?.fundsMoved, true);
+  recoveredSvc.stopPolling();
+});
+
+test('Phase 4 cards: asset_bridge_assets and asset_bridge_history emit card fences', async () => {
+  const { service } = await makeService(fakeClient());
+  const q = await service.createQuote({ sessionId: 's-tools', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+  const tools = new Map<string, (args: any) => Promise<any>>();
+  buildAssetBridgeAgentTools({
+    tool: (name, _desc, _schema, handler) => { tools.set(name, handler); return { name }; },
+    control: {
+      listSupportedAssets: () => service.listSupportedAssets(),
+      createQuote: (input) => service.createQuote(input),
+      getJob: (id) => service.get(id),
+      listJobs: (metabotId, limit) => service.listByMetabot(metabotId, limit),
+    },
+    sessionId: 's-tools',
+    resolveMetabotId: () => 1,
+  });
+
+  const assetsRes = await tools.get('asset_bridge_assets')!({});
+  const assetsText = assetsRes.content.map((c: any) => c.text).join('\n');
+  assert.match(assetsText, /```asset-bridge-assets-card/);
+  assert.match(assetsText, /METAID/);
+
+  const historyRes = await tools.get('asset_bridge_history')!({ limit: 10 });
+  const historyText = historyRes.content.map((c: any) => c.text).join('\n');
+  assert.match(historyText, /```asset-bridge-history-card/);
+  assert.ok(historyText.includes(q.jobId));
 });

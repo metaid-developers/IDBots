@@ -8,6 +8,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   formatNftMarketActivityCardFence,
+  formatNftMarketCollectionItemsCardFence,
   formatNftMarketCollectionsCardFence,
   formatNftMarketItemCardFence,
   formatNftMarketListingsCardFence,
@@ -15,12 +16,16 @@ import {
   formatNftMarketWalletCardFence,
   formatNftBlindboxDetailCardFence,
   formatNftBlindboxListCardFence,
+  formatNftBlindboxOrdersCardFence,
   isAnyNftMarketSuiteFenceLanguage,
   isNftBlindboxDetailCardFenceLanguage,
   isNftBlindboxListCardFenceLanguage,
+  isNftBlindboxOrdersCardFenceLanguage,
+  isNftMarketCollectionItemsCardFenceLanguage,
   isNftMarketReceiptCardFenceLanguage,
   isNftMarketWalletCardFenceLanguage,
   parseNftMarketActivityCardFence,
+  parseNftMarketCollectionItemsCardFence,
   parseNftMarketCollectionsCardFence,
   parseNftMarketItemCardFence,
   parseNftMarketListingsCardFence,
@@ -28,9 +33,12 @@ import {
   parseNftMarketWalletCardFence,
   parseNftBlindboxDetailCardFence,
   parseNftBlindboxListCardFence,
+  parseNftBlindboxOrdersCardFence,
   type NftBlindboxDetailCardData,
   type NftBlindboxListCardData,
+  type NftBlindboxOrdersCardData,
   type NftMarketActivityCardData,
+  type NftMarketCollectionItemsCardData,
   type NftMarketCollectionsCardData,
   type NftMarketItemCardData,
   type NftMarketListingsCardData,
@@ -414,4 +422,86 @@ test('the states an owner meets: an unlisted item, an empty wallet, every receip
   assert.match(drawHtml, /UFO 3/);
   assert.match(drawHtml, /src="https:\/\/img\.metaid\.market\/3\.png"/);
   assert.match(drawHtml, /Draw order/);
+});
+
+test('Phase 5 cards: collection-items gallery, blindbox-orders, payoutAddress, and metafile:// image URLs', () => {
+  const galleryData: NftMarketCollectionItemsCardData = {
+    collection: { genesis: GENESIS, name: 'MetaBot Avatar', codeHash: CODE_HASH },
+    startIndex: 0,
+    count: 12,
+    totalSupply: 5000,
+    nextStartIndex: 12,
+    items: [
+      {
+        tokenIndex: 1,
+        name: 'MetaBot #1',
+        imageUrl: `metafile://${'ab'.repeat(32)}i0`,
+        owner: { address: SELLER },
+        listed: true,
+        listing: { outpoint: LISTING_OUTPOINT, kind: 'space', currencySymbol: 'SPACE', price: '1', buyerFee: '0.025', total: '1.025' },
+      },
+      {
+        tokenIndex: 2,
+        name: 'MetaBot #2',
+        owner: { address: ADDRESS },
+        listed: false,
+        listing: null,
+      },
+    ],
+  };
+  const ordersData: NftBlindboxOrdersCardData = {
+    address: ADDRESS,
+    botName: 'Seven',
+    total: 1,
+    orders: [
+      {
+        orderId: 'bb_order_99',
+        boxId: 8,
+        boxTitle: 'ShaBI UFO',
+        drawCount: 5,
+        currencySymbol: 'SPACE',
+        total: '5',
+        fee: '0.25',
+        payTxid: 'aa'.repeat(32),
+        deliveryTxid: 'bb'.repeat(32),
+        status: 'delivered',
+        wonItems: [{ tokenIndex: 3, name: 'UFO 3', imageUrl: IMAGE }],
+      },
+    ],
+  };
+
+  assert.equal(isNftMarketCollectionItemsCardFenceLanguage('nft-market-collection-items-card'), true);
+  assert.equal(isNftBlindboxOrdersCardFenceLanguage('nft-blindbox-orders-card'), true);
+  assert.equal(isAnyNftMarketSuiteFenceLanguage('nft-market-collection-items-card'), true);
+  assert.equal(isAnyNftMarketSuiteFenceLanguage('nft-blindbox-orders-card'), true);
+  assert.deepEqual(parseNftMarketCollectionItemsCardFence(JSON.stringify(galleryData)), galleryData);
+  assert.deepEqual(parseNftBlindboxOrdersCardFence(JSON.stringify(ordersData)), ordersData);
+
+  const galleryFence = formatNftMarketCollectionItemsCardFence(galleryData);
+  const ordersFence = formatNftBlindboxOrdersCardFence(ordersData);
+  const segs = splitTokenCardMessageSegments(`${galleryFence}\n\n${ordersFence}`);
+  assert.deepEqual(segs.map((s) => s.kind), ['nft-market-collection-items-card', 'nft-blindbox-orders-card']);
+
+  const galleryHtml = renderToStaticMarkup(React.createElement(MarkdownContent, { content: galleryFence }));
+  assert.match(galleryHtml, /data-nft-market-card="collection-items"/);
+  assert.match(galleryHtml, /https:\/\/man\.metaid\.io\/content\//, 'metafile:// thumbnail resolves to man.metaid.io');
+  assert.match(galleryHtml, /Unlisted/);
+
+  const ordersHtml = renderToStaticMarkup(React.createElement(MarkdownContent, { content: ordersFence }));
+  assert.match(ordersHtml, /data-nft-market-card="blindbox-orders"/);
+  assert.match(ordersHtml, /ShaBI UFO/);
+  assert.match(ordersHtml, /Delivered/);
+
+  // Blindbox detail card shows payoutAddress when distinct from creatorAddress
+  const payoutAddr = '1PayoutAddressSeparateFromCreator111';
+  const detailHtml = renderToStaticMarkup(
+    React.createElement(TokenSuiteSegmentCard, {
+      segment: {
+        kind: 'nft-blindbox-detail-card',
+        data: { ...BLINDBOX_DETAIL, box: { ...BLINDBOX_DETAIL.box, payoutAddress: payoutAddr } },
+        rawFence: '',
+      } as any,
+    }),
+  );
+  assert.match(detailHtml, /1Payou/, 'payout field displays payoutAddress instead of creatorAddress');
 });

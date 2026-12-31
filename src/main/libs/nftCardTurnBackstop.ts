@@ -42,20 +42,28 @@ export type NftCardBackstopTag =
   | 'ft-portfolio-card'
   | 'ft-bridge-card'
   | 'asset-bridge-card'
+  | 'asset-bridge-assets-card'
+  | 'asset-bridge-history-card'
   | 'ft-action-card'
+  | 'mrc20-market-list-card'
+  | 'ft-trades-card'
   | 'orderbook-pairs-card'
   | 'orderbook-depth-card'
   | 'orderbook-quote-card'
   | 'orderbook-my-orders-card'
   | 'orderbook-receipt-card'
+  | 'market-trigger-card'
+  | 'market-triggers-card'
   | 'nft-market-collections-card'
   | 'nft-market-listings-card'
+  | 'nft-market-collection-items-card'
   | 'nft-market-item-card'
   | 'nft-market-activity-card'
   | 'nft-market-wallet-card'
   | 'nft-market-receipt-card'
   | 'nft-blindbox-list-card'
-  | 'nft-blindbox-detail-card';
+  | 'nft-blindbox-detail-card'
+  | 'nft-blindbox-orders-card';
 
 export interface CapturedNftCardFence {
   /** Canonical deduplication key (`nft:pin:...`, `col:...`, `token:...`, `ft-...`, `nft-...`). */
@@ -109,24 +117,42 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
   'wallet_token_take',
   'wallet_token_portfolio',
   'wallet_token_my_orders',
+  'mrc20_market_tokens',
+  'mrc20_market_trades',
+  'mrc20_my_trades',
+  'mrc20_market_buy',
+  'mrc20_market_list',
+  'mrc20_market_cancel',
+  'idcoin_mint',
+  'idcoin_redeem',
+  'wallet_mrc20_send',
+  'asset_bridge_assets',
   'asset_bridge_quote',
   'asset_bridge_status',
+  'asset_bridge_history',
   'orderbook_pairs',
   'orderbook_depth',
   'orderbook_quote',
   'orderbook_my_orders',
+  'orderbook_my_trades',
   'orderbook_place',
   'orderbook_take',
   'orderbook_cancel',
+  'orderbook_cancel_all',
   'orderbook_refund',
+  'market_trigger_create',
+  'market_trigger_list',
+  'market_trigger_cancel',
   'nft_market_collections',
   'nft_market_listings',
+  'nft_market_collection_items',
   'nft_market_item',
   'nft_market_activity',
   'nft_market_my_items',
   'nft_market_list',
   'nft_market_buy',
   'nft_market_cancel',
+  'nft_market_reprice',
   'nft_market_refund',
   'nft_blindbox_list',
   'nft_blindbox_detail',
@@ -135,16 +161,22 @@ const ANNOUNCING_NFT_CARD_TOOLS = new Set<string>([
 ]);
 
 const NFT_CARD_FENCE_RE =
-  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|ft-action-card|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-quote-card|orderbookquotecard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
+  /```(nft-card|nft-collection-card|nft-listing-card|nftlistingcard|nft-fill-card|nftfillcard|nft-my-listings-card|nftmylistingscard|nft-portfolio-card|nftportfoliocard|nft-swap-card|nftswapcard|nft-action-card|nftactioncard|nft-negotiate-card|nftnegotiatecard|token-card|tokencard|ft-orderbook-card|ft-orders-card|ftorderbookcard|token-orderbook-card|ft-order-card|ft-quote-card|ft-fill-card|ft-my-orders-card|ft-portfolio-card|ft-bridge-card|asset-bridge-card|asset-bridge-assets-card|assetbridgeassetscard|asset-bridge-history-card|assetbridgehistorycard|ft-action-card|mrc20-market-list-card|mrc20marketlistcard|ft-trades-card|fttradescard|orderbook-pairs-card|orderbookpairscard|orderbook-depth-card|orderbookdepthcard|orderbook-quote-card|orderbookquotecard|orderbook-my-orders-card|orderbookmyorderscard|orderbook-receipt-card|orderbookreceiptcard|market-trigger-card|markettriggercard|market-triggers-card|markettriggerscard|nft-market-(?:collections|listings|collection-items|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|collectionitems|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail|orders)-card|nftblindbox(?:list|detail|orders)card)[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
 
 const FAST_BACKSTOP_HINT_RE =
-  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action)-card|asset-bridge-card|orderbook-(?:pairs|depth|quote|my-orders|receipt)-card|orderbook(?:pairs|depth|quote|myorders|receipt)card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)/i;
+  /```(?:nft-(?:card|collection-card|listing-card|fill-card|my-listings-card|portfolio-card|swap-card|action-card|negotiate-card)|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|token-card|tokencard|token-orderbook-card|ftorderbookcard|ft-(?:orderbook|orders|order|quote|fill|my-orders|portfolio|bridge|action|trades)-card|fttradescard|mrc20-market-list-card|mrc20marketlistcard|asset-bridge-(?:card|assets-card|history-card)|assetbridge(?:assets|history)card|orderbook-(?:pairs|depth|quote|my-orders|receipt)-card|orderbook(?:pairs|depth|quote|myorders|receipt)card|market-triggers?-card|markettriggers?card|nft-market-(?:collections|listings|collection-items|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|collectionitems|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail|orders)-card|nftblindbox(?:list|detail|orders)card)/i;
 
 const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   tokencard: 'token-card',
   'ft-orders-card': 'ft-orderbook-card',
   'token-orderbook-card': 'ft-orderbook-card',
   ftorderbookcard: 'ft-orderbook-card',
+  mrc20marketlistcard: 'mrc20-market-list-card',
+  fttradescard: 'ft-trades-card',
+  assetbridgeassetscard: 'asset-bridge-assets-card',
+  assetbridgehistorycard: 'asset-bridge-history-card',
+  markettriggercard: 'market-trigger-card',
+  markettriggerscard: 'market-triggers-card',
   nftlistingcard: 'nft-listing-card',
   nftfillcard: 'nft-fill-card',
   nftmylistingscard: 'nft-my-listings-card',
@@ -159,12 +191,14 @@ const COMPACT_TAG_ALIASES: Record<string, NftCardBackstopTag> = {
   orderbookreceiptcard: 'orderbook-receipt-card',
   nftmarketcollectionscard: 'nft-market-collections-card',
   nftmarketlistingscard: 'nft-market-listings-card',
+  nftmarketcollectionitemscard: 'nft-market-collection-items-card',
   nftmarketitemcard: 'nft-market-item-card',
   nftmarketactivitycard: 'nft-market-activity-card',
   nftmarketwalletcard: 'nft-market-wallet-card',
   nftmarketreceiptcard: 'nft-market-receipt-card',
   nftblindboxlistcard: 'nft-blindbox-list-card',
   nftblindboxdetailcard: 'nft-blindbox-detail-card',
+  nftblindboxorderscard: 'nft-blindbox-orders-card',
 };
 
 export function normalizeHostToolBaseName(toolName: string): string {
@@ -260,6 +294,18 @@ function deriveCardIdentityKey(
     return jobId ? `asset-bridge:job:${jobId}` : null;
   }
 
+  if (tag === 'mrc20-market-list-card') {
+    const cat = cleanKeyField(parsed.category) || 'hot';
+    const q = cleanKeyField(parsed.query);
+    return `mrc20-market:list:${cat}:${q}`;
+  }
+
+  if (tag === 'ft-trades-card') {
+    const key = cleanKeyField(parsed.assetKey) || cleanKeyField(parsed.symbol) || 'ft';
+    const scope = cleanKeyField(parsed.scope) || 'market';
+    return `ft-trades:${scope}:${key}`;
+  }
+
   if (tag === 'orderbook-pairs-card') {
     return 'orderbook:pairs';
   }
@@ -299,6 +345,18 @@ function deriveCardIdentityKey(
   if (tag === 'nft-blindbox-detail-card') {
     const boxId = nestedFields(parsed.box).id;
     return typeof boxId === 'number' && Number.isFinite(boxId) ? `nft-blindbox:detail:${boxId}` : null;
+  }
+
+  if (tag === 'nft-blindbox-orders-card') {
+    const addr = cleanKeyField(parsed.address) || 'active';
+    return `nft-blindbox:orders:${addr}`;
+  }
+
+  if (tag === 'nft-market-collection-items-card') {
+    const genesis = cleanKeyField(nestedFields(parsed.collection).genesis);
+    if (!genesis) return null;
+    const start = typeof parsed.startIndex === 'number' && Number.isFinite(parsed.startIndex) ? String(parsed.startIndex) : '0';
+    return `nft-market:collection-items:${genesis}:${start}`;
   }
 
   if (tag === 'nft-market-listings-card') {
@@ -349,6 +407,32 @@ function deriveCardIdentityKey(
         : cleanKeyField(parsed.tokenIndex);
     const genesis = cleanKeyField(parsed.collectionGenesis);
     return genesis && tokenIndex ? `nft-market:receipt:${action}:${genesis}:${tokenIndex}` : `nft-market:receipt:${action}`;
+  }
+
+  if (tag === 'asset-bridge-assets-card') {
+    return 'asset-bridge:assets';
+  }
+
+  if (tag === 'asset-bridge-history-card') {
+    const botId =
+      typeof parsed.metabotId === 'number' && Number.isFinite(parsed.metabotId)
+        ? String(parsed.metabotId)
+        : 'active';
+    return `asset-bridge:history:${botId}`;
+  }
+
+  if (tag === 'market-trigger-card') {
+    const trig = nestedFields(parsed.trigger);
+    const id = cleanKeyField(trig.id) || cleanKeyField(parsed.id) || 'single';
+    return `market-trigger:${id}`;
+  }
+
+  if (tag === 'market-triggers-card') {
+    const botId =
+      typeof parsed.metabotId === 'number' && Number.isFinite(parsed.metabotId)
+        ? String(parsed.metabotId)
+        : 'active';
+    return `market-triggers:${botId}`;
   }
 
   if (tag === 'ft-action-card') {

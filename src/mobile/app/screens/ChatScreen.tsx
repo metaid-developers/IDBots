@@ -9,6 +9,8 @@ import {
 import { MobileMediaCard, MediaCardStreamingPlaceholder } from '../components/media/MobileMediaCard';
 import { hasMediaCardSegment, splitMediaCardSegments } from '../chat/mediaCardSegments';
 import CoworkPermissionPanel from '@/components/cowork/CoworkPermissionPanel';
+import { isOrderbookApproval } from '@/components/cowork/orderbookApproval';
+import { OrderbookApprovalCardView } from '@/components/cowork/OrderbookApprovalCardView';
 import { AssistantActivityIndicator } from '@/components/cowork/AssistantActivityIndicator';
 import { composerPrefillConflict } from '@/components/cowork/coworkComposerPrefill';
 import { coworkAttachmentAdmission } from '@/components/cowork/coworkComposerAttachments';
@@ -448,6 +450,19 @@ function BotPickerSheet(props: { chat: Chat; bots: MockMetabot[]; open: boolean;
 function PermissionSheet({ chat }: { chat: Chat }): JSX.Element | null {
   const permission = chat.permission;
   if (!permission) return null;
+  if (isOrderbookApproval(permission.request)) {
+    return (
+      <BottomSheet title={t('mobile.chat.permissionTitle')} onClose={chat.dismissPermission}>
+        <OrderbookApprovalCardView
+          permission={permission.request}
+          onRespond={async (_requestId, result) => {
+            const res = await chat.respondPermission(result);
+            return res.status !== 'failed';
+          }}
+        />
+      </BottomSheet>
+    );
+  }
   return (
     <BottomSheet title={t('mobile.chat.permissionTitle')} onClose={chat.dismissPermission}>
       <CoworkPermissionPanel

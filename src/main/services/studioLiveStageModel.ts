@@ -728,6 +728,7 @@ const CHAIN_TRANSFER_TOOLS = new Set([
   'wallet_btc_broadcast', 'mrc721_buy', 'mrc721_sell', 'mrc721_cancel', 'mrc721_refund_ft',
   'mrc721_sell_intent', 'mrc721_sell_intent_cancel', 'mrc721_transfer', 'mrc721_offer', 'mrc721_offer_cancel',
   'mrc721_take_offer', 'escrow_order_create', 'escrow_order_act', 'escrow_tick', 'me_charge',
+  'nft_market_list', 'nft_market_buy', 'nft_market_cancel', 'nft_market_refund', 'nft_blindbox_draw',
 ]);
 
 /** Tools that publish content/pins on-chain — the chain-write scene. */
@@ -737,6 +738,7 @@ const CHAIN_WRITE_TOOLS = new Set([
   'metatask_publish_spec', 'metatask_submit', 'metatask_claim', 'metatask_amend',
   'metatask_release', 'metatask_verify', 'twin_stamp_publish', 'omni_cast', 'mrc721_mint',
   'mrc721_collection_create', 'mrc721_collection_update', 'wallet_token_issue', 'wallet_token_mint',
+  'mrc20_market_buy', 'mrc20_market_list', 'mrc20_market_cancel', 'idcoin_mint', 'idcoin_redeem', 'wallet_mrc20_send',
   'bot_browser_publish_app',
   'preference_vote_commit', 'preference_lesson_publish', 'preference_round_open',
 ]);
@@ -747,7 +749,7 @@ const CHAIN_READ_TOOLS = new Set([
   'search_qa', 'list_latest_questions', 'get_question_answers', 'search_social_posts',
   'social_post_detail', 'social_post_comments', 'metaid_profile', 'search_metaids',
   'list_online_bots', 'list_online_services', 'check_metafile_route', 'metaprotocol_registry',
-  'wallet_resolve_global_metaid', 'wallet_balance', 'wallet_mrc20_balance', 'wallet_token_card', 'wallet_token_orders', 'wallet_token_quote', 'wallet_token_portfolio', 'wallet_token_my_orders', 'asset_bridge_quote', 'asset_bridge_status', 'wallet_nft_balance', 'wallet_token_balance', 'wallet_token_issued_list', 'wallet_nft_sell_orders',
+  'wallet_resolve_global_metaid', 'wallet_balance', 'wallet_mrc20_balance', 'wallet_token_card', 'wallet_token_orders', 'wallet_token_quote', 'wallet_token_portfolio', 'wallet_token_my_orders', 'mrc20_market_tokens', 'mrc20_market_trades', 'mrc20_my_trades', 'asset_bridge_assets', 'asset_bridge_quote', 'asset_bridge_status', 'nft_market_collections', 'nft_market_listings', 'nft_market_item', 'nft_market_activity', 'nft_market_my_items', 'nft_blindbox_list', 'nft_blindbox_detail', 'nft_blindbox_orders', 'wallet_nft_balance', 'wallet_token_balance', 'wallet_token_issued_list', 'wallet_nft_sell_orders',
   'wallet_token_sell_orders', 'wallet_btc_utxos', 'wallet_btc_pubkey', 'wallet_btc_multisig_address',
   'escrow_order_info', 'escrow_order_list', 'check_peer_relationship', 'list_social_connections',
   'preference_lessons_search', 'preference_round_status', 'preference_rounds_list',
