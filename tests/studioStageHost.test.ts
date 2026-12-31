@@ -143,6 +143,24 @@ test('a draft and chapters of one Twin share exactly one frame, different Twins 
   assert.equal(host.getSnapshot().frames.length, 2);
 });
 
+test('a foreign background chapter cannot replace the selected Twin stage', async () => {
+  const host = createStudioStageHost(async () => url);
+  const selected = await host.ensure(owner, stage, show);
+  const replacement = stage.replace('default-123', 'default-456');
+  await assert.rejects(
+    host.ensure({ ...owner, sessionId: 'studio-b' }, replacement, background),
+    /cannot replace another session/,
+  );
+  const retained = host.getSnapshot();
+  assert.equal(retained.selectedId, selected.id);
+  assert.equal(retained.sessionId, owner.sessionId);
+  assert.equal(retained.frames.find(frame => frame.id === selected.id)?.uri, stage);
+
+  const ownReplacement = await host.ensure(owner, replacement, background);
+  assert.equal(host.getSnapshot().selectedId, ownReplacement.id);
+  assert.equal(host.getSnapshot().sessionId, owner.sessionId);
+});
+
 test('card dedup requires a visible, ready frame for the foreground session', async () => {
   const host = createStudioStageHost(async () => url);
   const frame = await host.ensure(owner, stage, show);

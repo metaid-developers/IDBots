@@ -146,6 +146,12 @@ export function createStudioStageHost(resolve: (uri: string) => Promise<string> 
     const view = viewRevision;
     const old = find(key);
     let frame = old;
+    // A foreign background chapter cannot retarget the selected frame while
+    // leaving its session owner attached to another conversation's document.
+    if (!options.select && old && old.id === state.selectedId && old.uri !== uri
+      && owner.sessionId !== state.sessionId) {
+      throw new Error("A background session cannot replace another session's selected Studio Stage.");
+    }
     if (!frame || frame.uri !== uri) {
       const requestKey = JSON.stringify([key, uri]);
       const request = pending.get(requestKey) ?? materialize(key, uri);

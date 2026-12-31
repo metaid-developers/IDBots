@@ -149,6 +149,13 @@ test('opening a Bot Browser URI selects the browser pane inside Bot Internet', (
   assert.match(src, /const controlTabs[\s\S]*setInternetPane\('browser'\)/);
 });
 
+test('selecting Browser from the rail also leaves Live Stage', () => {
+  const src = fs.readFileSync(path.join(root, 'src/renderer/features/botBrowser/useBotBrowserShell.ts'), 'utf8');
+  const start = src.indexOf('const selectInternetPane =');
+  const handler = src.slice(start, src.indexOf('const waitForBrowserSurface', start));
+  assert.match(handler, /if \(pane === 'browser'\) studioStageHost\.showBrowser\(\);/);
+});
+
 test('Bot Internet keeps the Co-Work panel visible for Hub and Meta Apps', () => {
   const src = fs.readFileSync(path.join(root, 'src/renderer/components/Sidebar.tsx'), 'utf8');
   const internetBranch = src.slice(src.indexOf("mode === 'home'"));

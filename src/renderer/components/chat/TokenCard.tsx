@@ -11,6 +11,7 @@ import {
 } from './tokenCardSyntax';
 import { ct } from '../commerce/commerceTradeI18n';
 import { i18nService } from '../../services/i18n';
+import { dispatchSuiteComposerDraft } from './tokenSuiteUi';
 
 export interface TokenCardProps {
   data: TokenCardData;
@@ -180,13 +181,8 @@ const TokenCard: React.FC<TokenCardProps> = ({ data }) => {
 
   const handleQuickAction = useCallback(
     (action: TokenCardQuickAction) => {
-      if (typeof window === 'undefined') return;
       const text = buildQuickActionPrompt(action, data);
-      window.dispatchEvent(
-        new CustomEvent('cowork:focus-input', {
-          detail: { text },
-        }),
-      );
+      dispatchSuiteComposerDraft(text, { onlyIfEmpty: true });
     },
     [data],
   );

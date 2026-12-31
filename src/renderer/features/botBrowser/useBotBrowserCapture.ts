@@ -170,9 +170,10 @@ export function registerBrowserCaptureTarget(target: CaptureTarget): () => void 
           ...(typeof quality === 'number' ? { quality } : {}),
         });
         const current = iframe.getBoundingClientRect();
-        if (input.workbench && (!targets.has(surface) || surface.iframeRef.current !== iframe
-          || tabId !== activeTabId(iframe) || current.left !== outerRect.left || current.top !== outerRect.top
-          || current.width !== outerRect.width || current.height !== outerRect.height)) {
+        const targetChanged = !targets.has(surface) || surface.iframeRef.current !== iframe
+          || current.left !== outerRect.left || current.top !== outerRect.top
+          || current.width !== outerRect.width || current.height !== outerRect.height;
+        if (targetChanged || (input.workbench && tabId !== activeTabId(iframe))) {
           respond({ success: false, error: 'The browser changed during capture.' });
           return;
         }

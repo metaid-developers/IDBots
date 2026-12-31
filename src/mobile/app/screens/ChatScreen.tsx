@@ -10,6 +10,7 @@ import { MobileMediaCard, MediaCardStreamingPlaceholder } from '../components/me
 import { hasMediaCardSegment, splitMediaCardSegments } from '../chat/mediaCardSegments';
 import CoworkPermissionPanel from '@/components/cowork/CoworkPermissionPanel';
 import { AssistantActivityIndicator } from '@/components/cowork/AssistantActivityIndicator';
+import { composerPrefillConflict } from '@/components/cowork/coworkComposerPrefill';
 import { coworkAttachmentAdmission } from '@/components/cowork/coworkComposerAttachments';
 import ChatComposerAttachments from '../components/ChatComposerAttachments';
 import { rememberRecentEmoji } from '../components/emojiRecents';
@@ -1041,8 +1042,15 @@ export default function ChatScreen(props: {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleFocusInput = (event: Event) => {
-      const detail = (event as CustomEvent<{ text?: string; clear?: boolean }>).detail;
+      const detail = (event as CustomEvent<{ text?: string; clear?: boolean; onlyIfEmpty?: boolean }>).detail;
       if (typeof detail?.text === 'string') {
+        if (detail.onlyIfEmpty) {
+          const conflict = composerPrefillConflict({ text: draft, attachments, uploading: chat.isUploading });
+          if (conflict) {
+            showVoiceHint(conflict);
+            return;
+          }
+        }
         setVoiceComposerMode('text');
         chat.setDraft(detail.text);
       } else if (detail?.clear) {
@@ -1054,7 +1062,7 @@ export default function ChatScreen(props: {
     };
     window.addEventListener('cowork:focus-input', handleFocusInput);
     return () => window.removeEventListener('cowork:focus-input', handleFocusInput);
-  }, [chat]);
+  }, [chat, draft, attachments, showVoiceHint]);
 
   const pinToBottomIfSticky = useCallback(() => {
     const list = listRef.current;

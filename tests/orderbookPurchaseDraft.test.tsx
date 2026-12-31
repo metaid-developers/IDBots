@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import OrderbookDepthCard from '../src/renderer/components/chat/OrderbookDepthCard';
@@ -94,4 +95,25 @@ test('a draft, attachment, pending upload or quoted selection blocks the prefill
   for (const content of [{ text: 'unsent' }, { text: ' ' }, { attachments: [{}] }, { quotedSelections: [{}] }, { uploading: true }]) {
     assert.ok(composerPrefillConflict(content));
   }
+});
+
+test('mobile checks empty-only prefill before changing voice mode, draft or focus', () => {
+  const source = readFileSync(new URL('../src/mobile/app/screens/ChatScreen.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('const handleFocusInput =');
+  const handler = source.slice(start, source.indexOf("window.addEventListener('cowork:focus-input'", start));
+  assert.match(handler, /if \(detail\.onlyIfEmpty\) \{\s*const conflict = composerPrefillConflict\(\{ text: draft, attachments, uploading: chat\.isUploading \}\)/);
+  const guard = handler.indexOf('showVoiceHint(conflict)');
+  const stop = handler.indexOf('return;', guard);
+  assert.ok(guard >= 0 && stop > guard);
+  for (const update of ["setVoiceComposerMode('text')", 'chat.setDraft(detail.text)', 'textareaRef.current?.focus()']) {
+    assert.ok(handler.indexOf(update) > stop, update);
+  }
+});
+
+test('TokenCard quick actions use the same empty-only prefill contract', () => {
+  const source = readFileSync(new URL('../src/renderer/components/chat/TokenCard.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('const handleQuickAction =');
+  const handler = source.slice(start, source.indexOf('const renderAvatar', start));
+  assert.match(handler, /dispatchSuiteComposerDraft\(text, \{ onlyIfEmpty: true \}\)/);
+  assert.doesNotMatch(handler, /detail: \{ text \}/);
 });
