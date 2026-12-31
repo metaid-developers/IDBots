@@ -12,7 +12,9 @@ import {
 } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
 import {
+  CAPTCHA_ANSWER_LENGTH,
   describeRemoteAccessError,
+  sanitizeCaptchaAnswer,
   type RemoteAccessErrorKind,
 } from './remoteAccessErrors';
 import type { DesktopRemoteStatus } from '../../types/electron';
@@ -87,14 +89,17 @@ const RemoteAccessSettings: React.FC = () => {
   const [verifyingSms, setVerifyingSms] = useState(false);
   const [smsCooldownSec, setSmsCooldownSec] = useState(0);
 
-  // Human verification (graphical captcha) shown before an SMS code is sent
+  // Human verification (graphical captcha) shown in a focused modal before an SMS code is sent
   const [captchaChallenge, setCaptchaChallenge] = useState<{
     challengeId: string;
     imageDataUrl: string;
     expiresInSec: number;
   } | null>(null);
   const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaComposing, setCaptchaComposing] = useState(false);
   const [loadingCaptcha, setLoadingCaptcha] = useState(false);
+  const captchaInputRef = useRef<HTMLInputElement | null>(null);
+  const smsCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Inline rename state
   const [editingName, setEditingName] = useState(false);
@@ -192,6 +197,14 @@ const RemoteAccessSettings: React.FC = () => {
     return () => clearInterval(timer);
   }, [smsCooldownSec]);
 
+  useEffect(() => {
+    if (!captchaChallenge || loadingCaptcha || sendingSms) return;
+    const frame = window.requestAnimationFrame(() => {
+      captchaInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [captchaChallenge, loadingCaptcha, sendingSms]);
+
   const requestCaptcha = async (
     trimmedPhone: string,
     options?: { keepError?: boolean },
@@ -202,6 +215,7 @@ const RemoteAccessSettings: React.FC = () => {
       if (!res.success || !res.challenge) {
         setCaptchaChallenge(null);
         setCaptchaAnswer('');
+        setCaptchaComposing(false);
         if (!options?.keepError) {
           applyRemoteError('send', res.code, res.error);
         }
@@ -209,9 +223,12 @@ const RemoteAccessSettings: React.FC = () => {
       }
       setCaptchaChallenge(res.challenge);
       setCaptchaAnswer('');
+      setCaptchaComposing(false);
       return true;
     } catch (err) {
       setCaptchaChallenge(null);
+      setCaptchaAnswer('');
+      setCaptchaComposing(false);
       if (!options?.keepError) {
         showActionError(err instanceof Error ? err.message : String(err));
       }
@@ -223,16 +240,31 @@ const RemoteAccessSettings: React.FC = () => {
 
   const handleRequestCaptcha = async () => {
     const trimmed = phone.trim();
-    if (!trimmed || loadingCaptcha || sendingSms || smsCooldownSec > 0) return;
+    if (!trimmed || loadingCaptcha || sendingSms || smsCooldownSec > 0 || captchaChallenge) return;
     clearError();
     setNoticeMessage(null);
     await requestCaptcha(trimmed);
   };
 
+  const handleRefreshCaptcha = async () => {
+    const trimmed = phone.trim();
+    if (!trimmed || loadingCaptcha || sendingSms) return;
+    clearError();
+    await requestCaptcha(trimmed);
+  };
+
   const handleSubmitCaptcha = async () => {
     const trimmedPhone = phone.trim();
-    const trimmedAnswer = captchaAnswer.trim();
-    if (!captchaChallenge || !trimmedPhone || !trimmedAnswer || sendingSms || loadingCaptcha) return;
+    const trimmedAnswer = sanitizeCaptchaAnswer(captchaAnswer);
+    if (
+      !captchaChallenge
+      || !trimmedPhone
+      || trimmedAnswer.length < CAPTCHA_ANSWER_LENGTH
+      || sendingSms
+      || loadingCaptcha
+    ) {
+      return;
+    }
     clearError();
     setNoticeMessage(null);
     setSendingSms(true);
@@ -253,14 +285,28 @@ const RemoteAccessSettings: React.FC = () => {
           // The challenge was consumed or locked: fetch a fresh image so the
           // user can retry immediately while keeping the error copy visible.
           await requestCaptcha(trimmedPhone, { keepError: true });
+        } else {
+          // Non-captcha send failure (e.g. rate limit or upstream SMS error):
+          // the one-time challenge has already been consumed on the server, so
+          // close the modal and surface the error on the main binding card.
+          setCaptchaChallenge(null);
+          setCaptchaAnswer('');
+          setCaptchaComposing(false);
         }
       } else {
         setCaptchaChallenge(null);
         setCaptchaAnswer('');
+        setCaptchaComposing(false);
         setSmsCooldownSec(res.resendAfterSec ?? 60);
         setNoticeMessage(i18nService.t('remoteAccessSmsSentNotice'));
+        window.requestAnimationFrame(() => {
+          smsCodeInputRef.current?.focus({ preventScroll: true });
+        });
       }
     } catch (err) {
+      setCaptchaChallenge(null);
+      setCaptchaAnswer('');
+      setCaptchaComposing(false);
       showActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSendingSms(false);
@@ -271,6 +317,8 @@ const RemoteAccessSettings: React.FC = () => {
     if (sendingSms || loadingCaptcha) return;
     setCaptchaChallenge(null);
     setCaptchaAnswer('');
+    setCaptchaComposing(false);
+    clearError();
   };
 
   const handleVerifyBind = async () => {
@@ -489,8 +537,8 @@ const RemoteAccessSettings: React.FC = () => {
           </div>
         )}
 
-        {/* Transient errors / notices */}
-        {(errorMessage || status.lastError) && (
+        {/* Transient errors / notices (captcha errors render inside the captcha modal while it is open) */}
+        {!captchaChallenge && (errorMessage || status.lastError) && (
           <div className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
             <div className="min-w-0 space-y-1">
               <p className="leading-relaxed">{errorMessage || status.lastError}</p>
@@ -699,6 +747,7 @@ const RemoteAccessSettings: React.FC = () => {
                       if (captchaChallenge) {
                         setCaptchaChallenge(null);
                         setCaptchaAnswer('');
+                        setCaptchaComposing(false);
                       }
                     }}
                     onKeyDown={(e) => {
@@ -720,15 +769,20 @@ const RemoteAccessSettings: React.FC = () => {
                   />
                   <button
                     type="button"
-                    disabled={!status.encryptionAvailable || !phone.trim() || loadingCaptcha || sendingSms || smsCooldownSec > 0}
+                    data-testid="remote-access-send-code"
+                    disabled={!status.encryptionAvailable || !phone.trim() || loadingCaptcha || sendingSms || smsCooldownSec > 0 || Boolean(captchaChallenge)}
                     onClick={() => void handleRequestCaptcha()}
                     className="shrink-0 rounded-lg border border-claude-border dark:border-claude-darkBorder px-3 py-2 text-xs font-medium text-claude-text dark:text-claude-darkText hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:opacity-50"
                   >
                     {smsCooldownSec > 0
                       ? `${smsCooldownSec}s`
-                      : loadingCaptcha
+                      : sendingSms
                         ? i18nService.t('remoteAccessSendingCode')
-                        : i18nService.t('remoteAccessSendCode')}
+                        : loadingCaptcha
+                          ? i18nService.t('remoteAccessCaptchaFetching')
+                          : captchaChallenge
+                            ? i18nService.t('remoteAccessCaptchaPending')
+                            : i18nService.t('remoteAccessSendCode')}
                   </button>
                 </div>
               </div>
@@ -738,6 +792,7 @@ const RemoteAccessSettings: React.FC = () => {
                   {i18nService.t('remoteAccessCodeLabel')}
                 </label>
                 <input
+                  ref={smsCodeInputRef}
                   type="text"
                   inputMode="numeric"
                   value={smsCode}
@@ -758,75 +813,178 @@ const RemoteAccessSettings: React.FC = () => {
 
             {captchaChallenge && (
               <div
-                data-testid="remote-access-captcha"
-                className="space-y-2.5 rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-bg/60 dark:bg-claude-darkBg/60 p-3"
+                data-testid="remote-access-captcha-backdrop"
+                className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.target === e.currentTarget && !sendingSms && !loadingCaptcha) {
+                    handleCancelCaptcha();
+                  }
+                }}
               >
-                <div>
-                  <p className="text-xs font-medium text-claude-text dark:text-claude-darkText">
-                    {i18nService.t('remoteAccessCaptchaTitle')}
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                <div
+                  data-testid="remote-access-captcha"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={i18nService.t('remoteAccessCaptchaTitle')}
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleCancelCaptcha();
+                    }
+                  }}
+                  className="w-full max-w-md space-y-4 rounded-2xl border border-claude-border dark:border-claude-darkBorder bg-claude-surface dark:bg-claude-darkSurface p-5 shadow-modal"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-claude-accent/15 text-claude-accent">
+                        <ShieldCheckIcon className="h-4 w-4" />
+                      </span>
+                      <span className="text-sm font-semibold text-claude-text dark:text-claude-darkText">
+                        {i18nService.t('remoteAccessCaptchaTitle')}
+                      </span>
+                      <span className="rounded-full border border-claude-border dark:border-claude-darkBorder px-2 py-0.5 text-[11px] text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                        {i18nService.t('remoteAccessCaptchaCaseHint')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="remote-access-captcha-close"
+                      disabled={sendingSms || loadingCaptcha}
+                      onClick={handleCancelCaptcha}
+                      aria-label={i18nService.t('remoteAccessCaptchaCancel')}
+                      className="rounded-md p-1 text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text dark:text-claude-darkTextSecondary dark:hover:bg-claude-darkSurfaceHover dark:hover:text-claude-darkText disabled:opacity-50"
+                    >
+                      <XMarkIcon className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs leading-relaxed text-claude-textSecondary dark:text-claude-darkTextSecondary">
                     {i18nService.t('remoteAccessCaptchaHint')}
                   </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <img
-                    src={captchaChallenge.imageDataUrl}
-                    alt={i18nService.t('remoteAccessCaptchaTitle')}
-                    className="h-14 w-auto select-none rounded-md border border-claude-border dark:border-claude-darkBorder bg-white"
-                    draggable={false}
-                  />
-                  <input
-                    type="text"
-                    inputMode="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    maxLength={4}
-                    value={captchaAnswer}
-                    onChange={(e) => setCaptchaAnswer(e.target.value.toUpperCase())}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void handleSubmitCaptcha();
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleCancelCaptcha();
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-claude-border/80 dark:border-claude-darkBorder/80 bg-claude-bg/60 dark:bg-claude-darkBg/60 p-3">
+                    <button
+                      type="button"
+                      data-testid="remote-access-captcha-image"
+                      disabled={loadingCaptcha || sendingSms}
+                      onClick={() => void handleRefreshCaptcha()}
+                      aria-label={i18nService.t('remoteAccessCaptchaRefresh')}
+                      className="overflow-hidden rounded-lg border border-claude-border dark:border-claude-darkBorder bg-white p-0 transition-opacity hover:opacity-90 disabled:opacity-60"
+                    >
+                      <img
+                        src={captchaChallenge.imageDataUrl}
+                        alt={i18nService.t('remoteAccessCaptchaTitle')}
+                        className={`block h-[62px] w-[186px] select-none object-contain ${loadingCaptcha ? 'opacity-50' : ''}`}
+                        draggable={false}
+                      />
+                    </button>
+                    <div className="flex flex-col items-start gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="remote-access-captcha-refresh"
+                        disabled={loadingCaptcha || sendingSms}
+                        onClick={() => void handleRefreshCaptcha()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-surface dark:bg-claude-darkSurface px-3 py-1.5 text-xs font-medium text-claude-text dark:text-claude-darkText hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:opacity-50"
+                      >
+                        <ArrowPathIcon className={`h-3.5 w-3.5 ${loadingCaptcha ? 'animate-spin' : ''}`} />
+                        {loadingCaptcha
+                          ? i18nService.t('remoteAccessCaptchaLoading')
+                          : i18nService.t('remoteAccessCaptchaRefresh')}
+                      </button>
+                      <span className="text-[11px] text-claude-textSecondary dark:text-claude-darkTextSecondary">
+                        {i18nService.t('remoteAccessCaptchaImageHint')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      ref={captchaInputRef}
+                      data-testid="remote-access-captcha-input"
+                      type="text"
+                      inputMode="email"
+                      autoCapitalize="characters"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      maxLength={16}
+                      value={captchaAnswer}
+                      onCompositionStart={() => {
+                        setCaptchaComposing(true);
+                      }}
+                      onCompositionEnd={(e) => {
+                        setCaptchaComposing(false);
+                        setCaptchaAnswer(sanitizeCaptchaAnswer(e.currentTarget.value));
+                        if (errorMessage) clearError();
+                      }}
+                      onChange={(e) => {
+                        const composing =
+                          captchaComposing
+                          || Boolean((e.nativeEvent as { isComposing?: boolean } | null)?.isComposing);
+                        setCaptchaAnswer(
+                          composing ? e.target.value : sanitizeCaptchaAnswer(e.target.value),
+                        );
+                        if (errorMessage) clearError();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const composing =
+                            captchaComposing
+                            || Boolean((e.nativeEvent as { isComposing?: boolean } | null)?.isComposing)
+                            || e.keyCode === 229;
+                          if (composing) {
+                            e.stopPropagation();
+                            return;
+                          }
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleSubmitCaptcha();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleCancelCaptcha();
+                        }
+                      }}
+                      placeholder={i18nService.t('remoteAccessCaptchaPlaceholder')}
+                      disabled={sendingSms || loadingCaptcha}
+                      className="flex-1 rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-bg dark:bg-claude-darkBg px-3 py-2 text-sm font-mono uppercase tracking-[0.24em] text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-2 focus:ring-claude-accent disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      data-testid="remote-access-captcha-submit"
+                      disabled={
+                        sendingSms
+                        || loadingCaptcha
+                        || sanitizeCaptchaAnswer(captchaAnswer).length < CAPTCHA_ANSWER_LENGTH
                       }
-                    }}
-                    placeholder={i18nService.t('remoteAccessCaptchaPlaceholder')}
-                    disabled={sendingSms || loadingCaptcha}
-                    className="w-28 rounded-lg border border-claude-border dark:border-claude-darkBorder bg-claude-surface dark:bg-claude-darkSurface px-3 py-2 text-sm uppercase tracking-[0.2em] text-claude-text dark:text-claude-darkText focus:outline-none focus:ring-1 focus:ring-claude-accent disabled:opacity-50"
-                  />
-                  <button
-                    type="button"
-                    disabled={loadingCaptcha || sendingSms}
-                    onClick={() => void handleRequestCaptcha()}
-                    className="rounded-lg border border-claude-border dark:border-claude-darkBorder px-3 py-2 text-xs font-medium text-claude-text dark:text-claude-darkText hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover disabled:opacity-50"
-                  >
-                    {loadingCaptcha
-                      ? i18nService.t('remoteAccessCaptchaLoading')
-                      : i18nService.t('remoteAccessCaptchaRefresh')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={sendingSms || loadingCaptcha || !captchaAnswer.trim()}
-                    onClick={() => void handleSubmitCaptcha()}
-                    className="rounded-lg bg-claude-accent px-3 py-2 text-xs font-medium text-claude-accentInk hover:opacity-95 disabled:opacity-50"
-                  >
-                    {sendingSms
-                      ? i18nService.t('remoteAccessSendingCode')
-                      : i18nService.t('remoteAccessCaptchaConfirm')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={sendingSms || loadingCaptcha}
-                    onClick={handleCancelCaptcha}
-                    className="rounded-lg px-2 py-2 text-xs text-claude-textSecondary dark:text-claude-darkTextSecondary hover:underline disabled:opacity-50"
-                  >
-                    {i18nService.t('remoteAccessCaptchaCancel')}
-                  </button>
+                      onClick={() => void handleSubmitCaptcha()}
+                      className="shrink-0 rounded-lg bg-claude-accent px-4 py-2 text-xs font-medium text-claude-accentInk hover:opacity-95 disabled:opacity-50"
+                    >
+                      {sendingSms
+                        ? i18nService.t('remoteAccessSendingCode')
+                        : i18nService.t('remoteAccessCaptchaConfirm')}
+                    </button>
+                  </div>
+
+                  {errorMessage && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 space-y-1"
+                    >
+                      <p className="leading-relaxed">{errorMessage}</p>
+                      {errorDetail && (
+                        <p
+                          className="break-words font-mono text-[11px] opacity-70"
+                          data-testid="remote-access-error-detail"
+                        >
+                          {i18nService.t('remoteAccessErrDetailLabel')}: {errorDetail}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

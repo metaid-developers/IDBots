@@ -4,7 +4,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describeRemoteAccessError } from '../src/renderer/components/settings/remoteAccessErrors';
+import {
+  describeRemoteAccessError,
+  sanitizeCaptchaAnswer,
+} from '../src/renderer/components/settings/remoteAccessErrors';
 
 /**
  * Desktop Remote Access failure copy + Mobile "My Desktop" binding guidance.
@@ -97,11 +100,15 @@ test('every mapped key exists in both renderer languages', () => {
     'remoteAccessErrHumanVerificationRateLimited',
     'remoteAccessCaptchaTitle',
     'remoteAccessCaptchaHint',
+    'remoteAccessCaptchaCaseHint',
+    'remoteAccessCaptchaImageHint',
     'remoteAccessCaptchaPlaceholder',
     'remoteAccessCaptchaConfirm',
     'remoteAccessCaptchaRefresh',
     'remoteAccessCaptchaCancel',
     'remoteAccessCaptchaLoading',
+    'remoteAccessCaptchaFetching',
+    'remoteAccessCaptchaPending',
     'remoteAccessErrInvalidPhone',
     'remoteAccessErrSmsSendFailed',
     'remoteAccessErrNetwork',
@@ -127,6 +134,42 @@ test('desktop binding requests a graphical human-verification challenge before s
   assert.match(settingsSource, /captchaAnswer: trimmedAnswer/);
   assert.match(settingsSource, /HUMAN_VERIFICATION_ATTEMPTS_EXCEEDED/);
   assert.doesNotMatch(settingsSource, /sendBindSms\(trimmedPhone\)/);
+});
+
+test('sanitizeCaptchaAnswer handles lowercase, Pinyin IME apostrophes, full-width characters, and length cap', () => {
+  assert.equal(sanitizeCaptchaAnswer('ab7k'), 'AB7K');
+  assert.equal(sanitizeCaptchaAnswer("p'r'v'2"), 'PRV2');
+  assert.equal(sanitizeCaptchaAnswer('  a b 7 k  '), 'AB7K');
+  assert.equal(sanitizeCaptchaAnswer('ａｂ７ｋ'), 'AB7K');
+  assert.equal(sanitizeCaptchaAnswer('ＡＢ７Ｋ'), 'AB7K');
+  assert.equal(sanitizeCaptchaAnswer('２３４５'), '2345');
+  assert.equal(sanitizeCaptchaAnswer('啊b7k2'), 'B7K2');
+  assert.equal(sanitizeCaptchaAnswer('abcdef'), 'ABCD');
+  assert.equal(sanitizeCaptchaAnswer(''), '');
+});
+
+test('desktop captcha renders as a focused modal with distinct loading/pending button states, autofocus, and IME-safe input', () => {
+  assert.match(settingsSource, /data-testid="remote-access-captcha-backdrop"/);
+  assert.match(settingsSource, /data-testid="remote-access-captcha"/);
+  assert.match(settingsSource, /role="dialog"/);
+  assert.match(settingsSource, /aria-modal="true"/);
+  assert.match(settingsSource, /data-testid="remote-access-captcha-image"/);
+  assert.match(settingsSource, /h-\[62px\] w-\[186px\]/);
+  assert.match(settingsSource, /data-testid="remote-access-captcha-input"/);
+  assert.match(settingsSource, /data-testid="remote-access-captcha-submit"/);
+  // Send-code button must not show "Sending..." while fetching only the captcha image,
+  // and must show Pending + disable while the captcha modal is open.
+  assert.match(settingsSource, /loadingCaptcha[\s\S]*?remoteAccessCaptchaFetching/);
+  assert.match(settingsSource, /captchaChallenge[\s\S]*?remoteAccessCaptchaPending/);
+  assert.match(settingsSource, /Boolean\(captchaChallenge\)/);
+  // Autofocus on captcha open/refresh and on SMS code input after send.
+  assert.match(settingsSource, /captchaInputRef\.current\?\.focus\(/);
+  assert.match(settingsSource, /smsCodeInputRef\.current\?\.focus\(/);
+  // Chinese Pinyin IME composition safety (maxLength >= 16, composition handlers, Enter guard).
+  assert.match(settingsSource, /maxLength=\{16\}/);
+  assert.match(settingsSource, /onCompositionStart=/);
+  assert.match(settingsSource, /onCompositionEnd=/);
+  assert.match(settingsSource, /keyCode === 229/);
 });
 
 test('settings panel renders friendly copy plus a muted technical detail', () => {
