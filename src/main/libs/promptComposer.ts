@@ -94,6 +94,12 @@ export const PROMPT_SECTION_ORDER = {
   CHAIN_IDS: 45,
   /** Skill routing block (`## Skills`). Rendered after METAAPPS; see METAAPPS. */
   SKILLS: 46,
+  /**
+   * TwinBot tacit engineering craft (`idbots:tacit-craft`). Lazily mounted
+   * (Tier 0 -> 1) only when a Twin session engages a real workspace / dev
+   * environment or runs back-office supervision; casual chat drops it (0 bytes).
+   */
+  TACIT_CRAFT: 47,
   /** Caller-provided base prompt (renderer-combined routing + user config). */
   BASE: 50,
   /**

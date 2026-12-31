@@ -218,6 +218,16 @@ import { hasEmbeddedSkillCatalog } from './skillPromptMarkers';
 import { buildMetabotPersonaPrompt } from './metabotPersonaPrompt';
 import { readBootstrapDoc } from './welcomeBootstrap';
 import { buildTwinProductPrimerSection, readTwinProductPrimer } from './twinProductPrimer';
+import {
+  buildTwinTacitCraftPrompt,
+  nextTacitCraftTier,
+  probeWorkspaceEnvironment,
+  shouldIncludeTacitCraft,
+  type TacitCraftMode,
+  type TacitCraftSurface,
+  type TacitCraftTier,
+  type WorkspaceEnvironmentSignals,
+} from './twinTacitCraft';
 import { buildTwinFirstWorkerNudge } from './twinTeamNudge';
 import { evaluateStudioTwinToolGuard } from './studioToolGuard';
 import {
@@ -3452,6 +3462,11 @@ export class CoworkRunner extends EventEmitter {
   // Bound to the SDK session generation like the volatile-dedup state: a
   // reset SDK session starts fresh at Tier 0.
   private metawebTierBySessionId = new Map<string, { generation: string | null; tier: MetawebPromptTier }>();
+  private tacitCraftTierBySessionId = new Map<string, {
+    generation: string | null;
+    tier: TacitCraftTier;
+    env?: WorkspaceEnvironmentSignals;
+  }>();
   private volatileDedupBySessionId: Map<string, VolatileDedupState> = new Map();
   /** Latest estimated thinking-token count from SDK thinking_tokens events. */
   private thinkingTokensBySessionId: Map<string, number> = new Map();
@@ -8197,6 +8212,85 @@ export class CoworkRunner extends EventEmitter {
     }
   }
 
+  /** Current tacit-craft prompt tier for a Twin session, reset per SDK session generation. */
+  private getTacitCraftTier(sessionId: string, activeSession?: ActiveSession | null): TacitCraftTier {
+    const generation = activeSession?.claudeSessionId ?? null;
+    const entry = this.tacitCraftTierBySessionId.get(sessionId);
+    if (!entry || entry.generation !== generation) {
+      return 0;
+    }
+    return entry.tier;
+  }
+
+  /** Monotonic Tier 0 -> 1 bump when a Twin session engages a workspace or delegation tool. */
+  private noteToolCallForTacitCraftTier(sessionId: string, toolName: string): void {
+    if (!this.isTwinSession(sessionId)) return;
+    const activeSession = this.activeSessions.get(sessionId);
+    const generation = activeSession?.claudeSessionId ?? null;
+    const entry = this.tacitCraftTierBySessionId.get(sessionId);
+    const current: TacitCraftTier = entry && entry.generation === generation ? entry.tier : 0;
+    const next = nextTacitCraftTier(current, String(toolName ?? ''));
+    if (next !== current) {
+      this.tacitCraftTierBySessionId.set(sessionId, {
+        generation,
+        tier: next,
+        env: entry && entry.generation === generation ? entry.env : undefined,
+      });
+      coworkLog('INFO', 'twinTacitCraft', 'Twin session reached Tacit Craft Tier 1 — engineering reflexes mount from the next turn', { sessionId, toolName });
+    }
+  }
+
+  /**
+   * Build the lazily mounted Twin tacit engineering craft section.
+   * Casual Studio chat, Mobile chat, A2A, and non-Twin sessions return '' (0 bytes).
+   */
+  private async buildTacitCraftPromptForSession(
+    sessionId: string,
+    activeSession: ActiveSession | null | undefined,
+    sessionCwd: string,
+    conversationProfile: ReturnType<CoworkRunner['resolveConversationProfile']>,
+    currentPrompt: string,
+  ): Promise<string> {
+    if (!this.isTwinSession(sessionId)) return '';
+    if (conversationProfile.isMobileOwnerChat) return '';
+    const sessionMeta = this.getSessionMeta(sessionId);
+    if (sessionMeta?.sessionType === 'a2a') return '';
+
+    const isSupervision = Boolean(
+      sessionMeta?.title?.startsWith('[督办]')
+      || currentPrompt.includes('<studio_back_office_supervision>'),
+    );
+    const surface: TacitCraftSurface = isSupervision
+      ? 'supervision'
+      : conversationProfile.isStudioOwnerChat
+        ? 'studio'
+        : 'botworks';
+    const mode: TacitCraftMode = surface === 'studio' ? 'tiered' : 'always';
+    const tier = this.getTacitCraftTier(sessionId, activeSession);
+    if (!shouldIncludeTacitCraft(mode, tier)) return '';
+
+    const generation = activeSession?.claudeSessionId ?? null;
+    const cached = this.tacitCraftTierBySessionId.get(sessionId);
+    let env = cached && cached.generation === generation ? cached.env : undefined;
+    if (!env) {
+      let localWorkerCount = 0;
+      if (this.listLocalWorkers) {
+        try {
+          const directory = await this.listLocalWorkers(sessionId);
+          localWorkerCount = directory.workers.filter((w) => w.type !== 'twin' && w.enabled).length;
+        } catch {
+          localWorkerCount = 0;
+        }
+      }
+      env = probeWorkspaceEnvironment(sessionCwd, {
+        hasBrowserPreview: conversationProfile.hostEnv === 'desktop',
+        localWorkerCount,
+      });
+      this.tacitCraftTierBySessionId.set(sessionId, { generation, tier, env });
+    }
+    return buildTwinTacitCraftPrompt({ surface, env });
+  }
+
   private composeEffectiveSystemPrompt(
     baseSystemPrompt: string,
     workspaceRoot: string,
@@ -8212,7 +8306,8 @@ export class CoworkRunner extends EventEmitter {
     projectorMode = false,
     projectorHeld = false,
     mobileMode = false,
-    ownerCapabilities?: OwnerPromptCapabilities
+    ownerCapabilities?: OwnerPromptCapabilities,
+    tacitCraftSection?: string
   ): string {
     const ownerInteractionCapabilities: OwnerPromptCapabilities | null =
       assistantMode || mobileMode
@@ -8287,6 +8382,7 @@ export class CoworkRunner extends EventEmitter {
       // their own inline skills block, and for sandbox-planned sessions the
       // caller passes the full catalog-inline section instead.
       { name: 'idbots:skills', order: PROMPT_SECTION_ORDER.SKILLS, text: skillsSection ?? '' },
+      { name: 'idbots:tacit-craft', order: PROMPT_SECTION_ORDER.TACIT_CRAFT, text: tacitCraftSection ?? '' },
       { name: 'idbots:base', order: PROMPT_SECTION_ORDER.BASE, text: baseSystemPrompt?.trim() },
       // Shared owner-interaction contract: mounted once before surface-specific
       // Studio/Mobile mode sections so language, <instant_ack>, owner_update,
@@ -11128,6 +11224,13 @@ export class CoworkRunner extends EventEmitter {
             mobileExpansions: mobileExpansionsForPrompt,
           }
         : undefined;
+      const tacitCraftSection = await this.buildTacitCraftPromptForSession(
+        sessionId,
+        activeSession,
+        sessionCwd,
+        conversationProfile,
+        prompt,
+      );
       const effectiveSystemPrompt = this.composeEffectiveSystemPrompt(
         baseSystemPrompt,
         this.normalizeWorkspaceRoot(activeSession.workspaceRoot, sessionCwd),
@@ -11146,7 +11249,8 @@ export class CoworkRunner extends EventEmitter {
         conversationProfile.isProjectorMode,
         conversationProfile.isProjectorMode && this.isProjectorHeldByStage?.(sessionId) === true,
         conversationProfile.isMobileOwnerChat,
-        ownerPromptCapabilities
+        ownerPromptCapabilities,
+        tacitCraftSection
       );
       this.trackSystemPromptHash(activeSession, sessionId, effectiveSystemPrompt);
 
@@ -11321,6 +11425,13 @@ export class CoworkRunner extends EventEmitter {
             mobileExpansions: mobileExpansionsForPrompt,
           }
         : undefined;
+      const tacitCraftSection = await this.buildTacitCraftPromptForSession(
+        sessionId,
+        activeSession,
+        sessionCwd,
+        conversationProfile,
+        prompt,
+      );
       const effectiveSystemPrompt = this.composeEffectiveSystemPrompt(
         baseSystemPrompt,
         this.normalizeWorkspaceRoot(activeSession.workspaceRoot, sessionCwd),
@@ -11339,7 +11450,8 @@ export class CoworkRunner extends EventEmitter {
         conversationProfile.isProjectorMode,
         conversationProfile.isProjectorMode && this.isProjectorHeldByStage?.(sessionId) === true,
         conversationProfile.isMobileOwnerChat,
-        ownerPromptCapabilities
+        ownerPromptCapabilities,
+        tacitCraftSection
       );
       this.trackSystemPromptHash(activeSession, sessionId, effectiveSystemPrompt);
 
@@ -12466,6 +12578,7 @@ export class CoworkRunner extends EventEmitter {
     // -> Tier 1 trigger; the deep sections mount from the NEXT turn's
     // session/ensure, keeping the in-flight request shape stable.
     this.noteHostToolCallForMetawebTier(sessionId, toolName);
+    this.noteToolCallForTacitCraftTier(sessionId, toolName);
     const rawInput = payload.toolInput ?? payload.input ?? {};
     const toolInput =
       rawInput && typeof rawInput === 'object'
@@ -21298,6 +21411,7 @@ export class CoworkRunner extends EventEmitter {
       if (blockType === 'tool_use') {
         flushTextParts();
         const toolName = String(record.name ?? 'unknown');
+        this.noteToolCallForTacitCraftTier(sessionId, toolName);
         const toolInputRaw = record.input ?? {};
         const toolInput = toolInputRaw && typeof toolInputRaw === 'object'
           ? (toolInputRaw as Record<string, unknown>)

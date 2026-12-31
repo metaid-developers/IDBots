@@ -43,6 +43,7 @@ import { formatCompactTwinTodosPromptBlock } from '../libs/twinTodoAgentTools';
 import type { TwinTodoItem } from '../twinTodoStore';
 import { isServerMode } from '../server/serverMode';
 import { sanitizeTurnAckReplyForInput, type StudioWaitReassuranceInput } from '../libs/turnAckReply';
+import { buildPremiseCheckGuard, summarizeStepFailures } from '../libs/twinTacitCraft';
 
 export const STUDIO_CHIEF_OF_STAFF_INTERVAL_MS = 5_000;
 export const DEFAULT_SUPERVISION_COALESCE_MS = 1_200;
@@ -321,6 +322,8 @@ export interface StudioChiefOfStaffDeps {
   listPendingTwinTodos?: (twinMetabotId: number) => TwinTodoItem[];
   hasDefiningDraftForSession?: (sessionId: string) => boolean;
   listOpenSiblingDelegations?: (studioSessionId: string, longtermTaskId?: string | null) => StudioSiblingDelegationSummary[];
+  /** Attempt history for an orchestration step — powers the structural >=2-failure premise stop-loss guard. */
+  listStepAttempts?: (stepId: string) => OrchestrationAttempt[];
   projectShowcaseHtml?: (input: {
     sessionId: string;
     localPath: string;
@@ -663,6 +666,7 @@ export function buildSupervisionPrompt(params: {
   events: StudioWorkerSettlementEvent[];
   openSiblings: StudioSiblingDelegationSummary[];
   pendingTodosBlock?: string;
+  premiseCheckBlock?: string;
   reportsDir: string;
   language: 'zh' | 'en';
 }): string {
@@ -673,6 +677,7 @@ export function buildSupervisionPrompt(params: {
     events,
     openSiblings,
     pendingTodosBlock,
+    premiseCheckBlock,
     reportsDir,
     language,
   } = params;
@@ -707,6 +712,7 @@ export function buildSupervisionPrompt(params: {
     ...eventLines,
     '',
     siblingBlock,
+    ...(premiseCheckBlock ? ['', premiseCheckBlock] : []),
     ...(pendingTodosBlock ? ['', pendingTodosBlock] : []),
     '',
     '### Mandatory Chief-of-Staff Back-Office Protocol',
@@ -2200,6 +2206,19 @@ export class StudioChiefOfStaffService {
       pendingTodosBlock = '';
     }
     const language = this.deps.getAppLanguage?.() ?? 'zh';
+    const premiseCheckBlock = h
+      ? ''
+      : buildPremiseCheckGuard(
+          summarizeStepFailures(
+            batch.events.map((entry) => ({
+              stepId: entry.attempt.stepId,
+              workerName: entry.workerName,
+              latestOutcome: entry.outcome,
+              latestDetail: entry.detail ?? entry.attempt.error ?? null,
+            })),
+            this.deps.listStepAttempts,
+          ),
+        );
     const prompt = h ? [
       '<studio_back_office_supervision>',
       `The owner accepted the required Worker inputs for task ${h.taskId}. Read task_get for that task and the original request. Only the pending consolidation step ${h.finalStepId} may proceed. Check that all its dependencies are accepted and it has no open decision before beginning that step.`,
@@ -2215,6 +2234,7 @@ export class StudioChiefOfStaffService {
       events: batch.events,
       openSiblings,
       pendingTodosBlock,
+      premiseCheckBlock,
       reportsDir,
       language,
     });
