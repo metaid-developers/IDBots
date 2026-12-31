@@ -5,7 +5,7 @@ import { i18nService } from '../../services/i18n';
 import { coworkSurface, type CoworkSurface } from '../../../shared/coworkSurface';
 import { coworkService } from '../../services/cowork';
 import type { CoworkPermissionRequest, CoworkPermissionResult, CoworkSessionSummary } from '../../types/cowork';
-import { explicitApprovalOption, parseQuestions, parseSafetyContext, summarizeToolInput } from './CoworkPermissionPanel';
+import { parseExplicitApproval, parseQuestions, parseSafetyContext, summarizeToolInput } from './CoworkPermissionPanel';
 import CoworkQuestionDialog from './CoworkQuestionDialog';
 import { PermissionCountdownLabel, usePermissionCountdown } from './permissionCountdown';
 import { a2aApprovalOf, packPermissionColumns } from './permissionPromptLayout';
@@ -54,13 +54,11 @@ export const buildAllowResult = (permission: CoworkPermissionRequest): CoworkPer
     return { behavior: 'allow', updatedInput: permission.toolInput };
   }
   if (isOrderbookApproval(permission) || isManualQuestion(permission)) return null;
-  const questions = parseQuestions(permission);
-  const allow = explicitApprovalOption(questions);
-  if (!allow) return null;
-  const [question] = questions;
+  const approval = parseExplicitApproval(permission);
+  if (!approval) return null;
   return {
     behavior: 'allow',
-    updatedInput: { ...permission.toolInput, answers: { [question.question]: allow.label } },
+    updatedInput: { ...permission.toolInput, answers: { [approval.question]: approval.allow } },
   };
 };
 

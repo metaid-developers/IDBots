@@ -106,14 +106,22 @@ export const parseQuestions = (permission: CoworkPermissionRequest): QuestionIte
     .filter(Boolean) as QuestionItem[];
 };
 
-/** The host accepts a fixed bilingual confirmation. Question order cannot convey consent. */
-export function explicitApprovalOption(questions: readonly QuestionItem[]): QuestionOption | null {
-  if (questions.length !== 1 || questions[0].multiSelect) return null;
-  const { options } = questions[0];
-  if (options.length !== 2) return null;
-  const allow = options.find(({ label }) => label === '允许本次操作' || label === 'Allow this operation');
-  const deny = options.find(({ label }) => label === '拒绝本次操作' || label === 'Deny this operation');
-  return allow && deny ? allow : null;
+/** Read the original host prompt. The display parser drops malformed entries. */
+export function parseExplicitApproval(permission: CoworkPermissionRequest) {
+  if (permission.toolName !== 'AskUserQuestion') return null;
+  const questions = permission.toolInput.questions;
+  if (!Array.isArray(questions) || questions.length !== 1) return null;
+  const prompt = toRecord(questions[0]);
+  if (!prompt || typeof prompt.question !== 'string' || !prompt.question.trim()) return null;
+  if (prompt.multiSelect !== undefined && prompt.multiSelect !== false) return null;
+  if (prompt.multi_select !== undefined && prompt.multi_select !== false) return null;
+  const { options } = prompt;
+  if (!Array.isArray(options) || options.length !== 2) return null;
+  // Relays may send plain labels. The host's choice names, never their order, identify consent.
+  const labels = options.map(option => typeof option === 'string' ? option : toRecord(option)?.label);
+  const allow = labels.find(label => label === '允许本次操作' || label === 'Allow this operation');
+  const deny = labels.some(label => label === '拒绝本次操作' || label === 'Deny this operation');
+  return allow && deny ? { question: prompt.question, allow } : null;
 }
 
 export const parseSafetyContext = (permission: CoworkPermissionRequest): SafetyContext | null => {

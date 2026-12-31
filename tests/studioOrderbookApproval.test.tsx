@@ -217,6 +217,24 @@ test('Studio only receives a trade while its mounted session is visible and hist
   assert.equal(seat(permission.sessionId, true), '');
 });
 
+const hostOptions = [{ label: 'Allow this operation' }, { label: 'Deny this operation' }];
+const hostQuestion = { question, options: hostOptions };
+for (const [defect, questions] of [
+  ['an extra malformed question', [hostQuestion, null]],
+  ['an extra malformed option', [{ question, options: [...hostOptions, {}] }]],
+  ['an invalid selection mode', [{ ...hostQuestion, multi_select: 'true' }]],
+] as const) {
+  test(`a trade with ${defect} disables confirmation but keeps cancellation available`, () => {
+    const permission = request();
+    permission.toolInput.questions = questions;
+    assert.equal(orderbookApprovalResult(permission), null);
+    const markup = card(permission);
+    assert.match(markup, /role="alert"/);
+    assert.match(markup, /<button(?![^>]* disabled=)[^>]*>(Cancel|取消)<\/button>/);
+    assert.match(markup, /<button[^>]*disabled=""[^>]*>(Confirm buy|确认买入)<\/button>/);
+  });
+}
+
 test('the trade response echoes only a named owner choice from a single explicit confirmation', () => {
   const original = request();
   const withInput = (input: Record<string, unknown>) => ({
