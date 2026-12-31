@@ -1014,7 +1014,7 @@ const MetabotsManager: React.FC<MetabotsManagerProps> = ({
       const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const SYNC_RETRY_DELAY_MS = 2500;
       let result = await window.electron.idbots.syncMetaBot(metabot.id);
-      if (!result.success) {
+      if (!result.success && !('busy' in result && result.busy)) {
         await delay(SYNC_RETRY_DELAY_MS);
         result = await window.electron.idbots.syncMetaBot(metabot.id);
       }

@@ -483,6 +483,8 @@ import {
   recordFullSyncOutcome,
   listAutoResyncCandidates,
   resyncPendingChainStepsCore,
+  METABOT_SYNC_BUSY,
+  tryBeginMetabotSync,
   requireMetabotLlmIdForCreate,
   normalizeMetabotLlmEffort,
   resumeMetabotSetupCore,
@@ -23205,7 +23207,24 @@ if (!gotTheLock) {
     });
   });
 
+  // Reserve the bot before any signing path can consume an owner response.
+  // The caller holds the reservation through publication and progress writes.
+  const beginManualMetabotSync = (metabotId: number) => {
+    try {
+      const store = getMetabotStore();
+      const metabot = store.getMetabotById(metabotId);
+      if (!metabot) return { success: false, error: `MetaBot ${metabotId} not found` } as const;
+      const release = tryBeginMetabotSync(store, metabotId);
+      if (!release) return METABOT_SYNC_BUSY;
+      return { success: true, metabot, release } as const;
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) } as const;
+    }
+  };
+
   registerIpcHandler('idbots:syncMetaBot', async (_event, metabotId: number) => {
+    const sync = beginManualMetabotSync(metabotId);
+    if (sync.success === false) return sync;
     try {
       console.log('[MetaBot] idbots:syncMetaBot requested', { metabotId });
       const store = getMetabotStore();
@@ -23230,6 +23249,8 @@ if (!gotTheLock) {
       const errMsg = error instanceof Error ? error.message : String(error);
       console.error('[MetaBot] idbots:syncMetaBot failed:', errMsg);
       return { success: false, error: errMsg };
+    } finally {
+      sync.release();
     }
   });
 
@@ -23267,15 +23288,14 @@ if (!gotTheLock) {
     syncHomepage?: boolean;
     syncOwner?: boolean;
   }) => {
+    const sync = beginManualMetabotSync(input?.metabotId);
+    if (sync.success === false) return sync;
+    const { metabot } = sync;
     try {
       console.log('[MetaBot] idbots:syncMetaBotEditChanges requested', input);
       const store = getMetabotStore();
       let ownerBindingPayload: string | undefined;
       if (input.syncOwner) {
-        const metabot = store.getMetabotById(input.metabotId);
-        if (!metabot) {
-          return { success: false, error: `MetaBot ${input.metabotId} not found` };
-        }
         const bossGlobalMetaId = (metabot.boss_global_metaid ?? '').trim();
         if (bossGlobalMetaId) {
           const signResult = await signOwnerBindingForLocalUser(bossGlobalMetaId, metabot.globalmetaid);
@@ -23303,6 +23323,8 @@ if (!gotTheLock) {
       const errMsg = error instanceof Error ? error.message : String(error);
       console.error('[MetaBot] idbots:syncMetaBotEditChanges failed:', errMsg);
       return { success: false, error: errMsg };
+    } finally {
+      sync.release();
     }
   });
 
