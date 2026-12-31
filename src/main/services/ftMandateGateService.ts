@@ -747,6 +747,17 @@ export class FtMandateGate {
       ttlMs?: number;
       promptTimeoutMs?: number;
       nowMs?: number;
+      /**
+       * Host-internal display summary computed strictly from validated host
+       * state (e.g. MarketTriggerService conditional orders). Never accepted
+       * from untrusted HTTP RPC payloads; applied only to the confirmation
+       * prompt so the persisted record keeps its canonical schema.
+       */
+      trustedHostSummary?: {
+        strategySummary?: string;
+        totalTokenDisplay?: string;
+        maxSpendDisplay?: string;
+      };
     },
   ): Promise<FtMandateConfirmResult> {
     const draft = validateFtMandateDraft(rawDraft);
@@ -762,10 +773,25 @@ export class FtMandateGate {
 
     this.pruneExpired(now);
 
+    const promptDraft: FtMandateDraft = options?.trustedHostSummary
+      ? {
+          ...draft,
+          ...(options.trustedHostSummary.strategySummary
+            ? { strategySummary: options.trustedHostSummary.strategySummary }
+            : {}),
+          ...(options.trustedHostSummary.totalTokenDisplay
+            ? { totalTokenDisplay: options.trustedHostSummary.totalTokenDisplay }
+            : {}),
+          ...(options.trustedHostSummary.maxSpendDisplay
+            ? { maxSpendDisplay: options.trustedHostSummary.maxSpendDisplay }
+            : {}),
+        }
+      : draft;
+
     const requestId = `ftreq_${crypto.randomBytes(12).toString('hex')}`;
     const promptEvent: FtMandatePromptEvent = {
       requestId,
-      draft,
+      draft: promptDraft,
       expiresAt: now + promptTimeoutMs,
       timeoutMs: promptTimeoutMs,
     };

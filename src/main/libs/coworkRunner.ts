@@ -469,6 +469,7 @@ import {
 } from './mvcOrderbookAgentTools';
 import {
   buildMarketTriggerAgentTools,
+  type MarketTriggerAssetActionConfirmationInfo,
   type MarketTriggerToolsControl,
 } from './marketTriggerAgentTools';
 import {
@@ -9916,7 +9917,8 @@ export class CoworkRunner extends EventEmitter {
       | WalletAssetActionConfirmationInfo
       | Mrc721AssetActionConfirmationInfo
       | NftMarketAssetActionConfirmationInfo
-      | Mrc20MarketAssetActionConfirmationInfo,
+      | Mrc20MarketAssetActionConfirmationInfo
+      | MarketTriggerAssetActionConfirmationInfo,
   ): Promise<boolean> {
     const activeSession = this.activeSessions.get(sessionId);
     if (!activeSession || activeSession.abortController.signal.aborted) {
@@ -18765,6 +18767,7 @@ export class CoworkRunner extends EventEmitter {
           control: this.marketTriggerTools,
           sessionId,
           resolveMetabotId: (sid) => this.getMemoryBackend().resolveMetabotIdForMemory(sid) ?? undefined,
+          confirmAssetAction: (info) => this.confirmAssetAction(sessionId, info),
         })
       );
     }

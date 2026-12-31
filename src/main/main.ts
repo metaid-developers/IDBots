@@ -7685,6 +7685,14 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
   stopGroupTaskDaemon();
   stopOpenTeamGuestDaemon();
   stopOpenTeamInviteWatchers();
+  if (marketTriggerService) {
+    try {
+      marketTriggerService.dispose();
+    } catch (error) {
+      console.warn('[SQLiteRecovery] Failed to dispose MarketTriggerService:', error);
+    }
+    marketTriggerService = null;
+  }
   await resetSqliteBackedSingletons();
   return restartState;
 };
@@ -11627,7 +11635,8 @@ const getCoworkRunner = () => {
       marketTriggerTools: {
         createTrigger: (input) => getMarketTriggerService().createTrigger(input),
         listTriggers: (metabotId, options) => getMarketTriggerService().listByMetabot(metabotId, options),
-        cancelTrigger: (id) => getMarketTriggerService().cancelTrigger(id),
+        cancelTrigger: (id, metabotId) =>
+          getMarketTriggerService().cancelTrigger(id, metabotId != null ? { metabotId } : undefined),
       },
       mvcNftMarketTools: {
         getHome: () => getMvcNftMarketService().getHome(),
@@ -28281,6 +28290,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     botBrowserMetaAppCacheService = null;
     botBrowserTabBridge?.dispose();
     botBrowserTabBridge = null;
+    if (marketTriggerService) {
+      try {
+        marketTriggerService.dispose();
+      } catch (error) {
+        console.warn('[MarketTrigger] Failed to dispose service during cleanup:', error);
+      }
+      marketTriggerService = null;
+    }
     await runSharedAppCleanup({
       destroyTray,
       stopSkillWatching: () => {

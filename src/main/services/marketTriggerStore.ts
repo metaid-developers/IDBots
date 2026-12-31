@@ -217,6 +217,14 @@ export class MarketTriggerStore {
     ).map(rowToRecord);
   }
 
+  listByStatus(status: MarketTriggerStatus): MarketTriggerRecord[] {
+    return queryRows(
+      this.db,
+      'SELECT * FROM market_price_triggers WHERE status = ? ORDER BY created_at ASC',
+      [status],
+    ).map(rowToRecord);
+  }
+
   /**
    * Atomically claim an active trigger for single-shot execution.
    * Returns true ONLY for the single caller that transitions `active -> triggered`,
