@@ -1344,6 +1344,11 @@ const App: React.FC = () => {
     return () => window.removeEventListener('resize', fitSidebarToWindow);
   }, [botBrowserShell.surfaceMode, homeSeamCollapsed, studioSeamState, sidebarWidth]);
 
+  // A center may open mid-drag. Release the full-window resize shield too.
+  useEffect(() => {
+    if (activity.mode) sidebarResizeRef.current?.finish('mode-change');
+  }, [activity.mode]);
+
   // Shared-width ruling (2026-11-11 evening): both faces read the ONE shared
   // storage key, so this restore is a same-value re-clamp on every switch —
   // the seam never jumps between faces. The finish('mode-change') still ends
@@ -2468,6 +2473,7 @@ const App: React.FC = () => {
           role="separator"
           aria-orientation="vertical"
           data-slot="panel-boundary-handle"
+          hidden={!!activity.mode}
           data-collapsed={isSidebarCollapsed ? 'true' : 'false'}
           data-seam-state={showHomeSurface ? (homeSeamCollapsed ? 'left' : 'split') : studioSeamState}
           onMouseDown={middleColumnResizable ? handleSidebarResizeStart : undefined}

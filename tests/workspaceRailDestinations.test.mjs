@@ -272,6 +272,8 @@ test('a collapsed middle column is recoverable from the boundary handle alone', 
   assert.ok(handleStart > 0 && rightColumnStart > handleStart, 'handle sits before the right column');
   const handleBlock = appSource.slice(handleStart, rightColumnStart);
   assert.match(handleBlock, /data-slot="panel-boundary-handle"/);
+  assert.match(handleBlock, /data-slot="panel-boundary-handle"[^>]*hidden=\{!!activity\.mode\}/,
+    'an open center must take clicks and focus over both the resize strip and its toggle');
   assert.match(handleBlock, /aria-orientation="vertical"/);
   assert.match(handleBlock, /data-slot="panel-toggle"/);
   // 接缝按钮双向化 2026-11-09: the seam publishes its per-face state instead
