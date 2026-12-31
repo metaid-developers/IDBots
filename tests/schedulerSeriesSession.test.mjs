@@ -122,6 +122,12 @@ function createHarness({
       touchTaskRunning: () => {},
       recordSkippedRun: () => ({}),
       releaseStuckRunningTask: () => {},
+      bindRunSession: (runId, taskId, sessionId) => {
+        const run = runs.get(runId);
+        assert.equal(run.status, 'running');
+        assert.equal(run.taskId, taskId);
+        run.sessionId = sessionId;
+      },
       completeRun: (runId, status, sessionId, durationMs, error) => {
         const completed = { ...runs.get(runId), status, sessionId, durationMs, error };
         runs.set(runId, completed);
@@ -197,7 +203,8 @@ function createHarness({
     },
     getCoworkRunner: () => ({
       startSession: async (sessionId, prompt, options) => {
-        recording.runnerCalls.push({ sessionId, prompt, options });
+        const live = runs.get(`run-${runIndex}`);
+        recording.runnerCalls.push({ sessionId, prompt, options, liveSessionId: live.sessionId });
         activeIds.delete(sessionId);
       },
       stopSession: () => {},
@@ -301,6 +308,7 @@ test('first fire of a series task opens "[定时] <name>" and seats it as the st
   assert.equal(recording.createdSessions[0].title, '[定时] Daily check');
   assert.deepEqual(recording.seatedSeries, ['session-1']);
   assert.equal(recording.runnerCalls[0].sessionId, 'session-1');
+  assert.equal(recording.runnerCalls[0].liveSessionId, 'session-1');
   // A first standing conversation carries no continuity note.
   assert.equal(recording.runnerCalls[0].prompt.includes('[Standing conversation]'), false);
 });
@@ -319,6 +327,7 @@ test('later fires continue the standing conversation with the continuity note in
   assert.deepEqual(recording.seatedSeries, []);
   assert.deepEqual(recording.runnerCalls.map((call) => call.sessionId), ['standing-1', 'standing-1']);
   for (const call of recording.runnerCalls) {
+    assert.equal(call.liveSessionId, 'standing-1');
     assert.ok(call.prompt.includes('[Standing conversation] Earlier fires of this task ran in this same conversation'));
     assert.ok(call.prompt.endsWith('Run the check'));
   }

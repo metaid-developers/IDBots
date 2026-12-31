@@ -1,0 +1,69 @@
+.id-activity[data-mode="task"] .th-board {
+  display:flex; flex:1 1 0%; min-width:0; min-height:0; gap:12px;
+  padding:12px 14px; overflow-x:auto; overscroll-behavior:contain;
+}
+.id-activity .tb-lane {
+  display:flex; flex-direction:column; flex:1 0 214px; min-width:0; min-height:0;
+  --tb-tone:var(--ac-hint);
+}
+.id-activity .tb-lane[data-lane="owner"] { --tb-tone:var(--ac-gold) }
+.id-activity .tb-lane[data-lane="running"] { --tb-tone:var(--pi-live) }
+.id-activity .tb-lane[data-lane="waiting"] { --tb-tone:#5364a5 }
+.dark .id-activity .tb-lane[data-lane="waiting"] { --tb-tone:#abbcfb }
+.id-activity .tb-lane h2 {
+  display:flex; align-items:center; gap:7px; flex:none;
+  margin:0; padding:3px 5px 8px; font-size:14px;
+}
+.id-activity .tb-lane h2 svg { color:var(--tb-tone); stroke-width:1.8 }
+.id-activity .tb-lane h2 span {
+  font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; color:var(--ac-hint);
+}
+.id-activity .tb-deck {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(296px,100%),1fr)); gap:10px;
+  grid-auto-rows:max-content;
+  align-content:start; overflow-y:auto; overscroll-behavior-y:contain;
+  padding:4px 4px 10px; min-height:0;
+}
+.id-activity .tb-card {
+  width:100%; flex-direction:column; align-items:stretch; justify-content:flex-start;
+  gap:5px; padding:11px 13px; border:1px solid var(--ac-line); border-radius:12px;
+  background:var(--ac-pane); box-shadow:0 1px 2px #0d172908;
+  cursor:pointer; text-align:left; line-height:1.45; color:var(--ac-ink);
+  transition:border-color .15s,box-shadow .15s;
+}
+.id-activity .tb-card:hover, .id-activity .tb-card:focus-visible {
+  border-color:color-mix(in srgb,var(--tb-tone) 52%,var(--ac-line));
+  background:var(--ac-pane); box-shadow:0 2px 8px #0d172913;
+}
+.id-activity .tb-card:focus-visible { outline-offset:1px }
+.id-activity .tb-card strong {
+  flex:none;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+  overflow-wrap:anywhere; line-height:1.5; font-size:14px;
+}
+.id-activity .tb-card svg { width:15px; height:15px }
+.id-activity .tb-line,.id-activity .tb-person,.id-activity .tb-hint {
+  display:flex; align-items:center; gap:5px; min-width:0; color:var(--ac-hint);
+  font-size:12px; font-variant-numeric:tabular-nums;
+}
+.id-activity .tb-line { justify-content:space-between; gap:10px }
+.id-activity .tb-phase { color:var(--tb-tone); font-weight:500 }
+.id-activity .tb-hint { color:var(--ac-text); font-size:13px }
+.id-activity .tb-foot { margin-top:auto; padding-top:5px }
+.id-activity .tb-foot > span:last-child { flex-shrink:0; max-width:70% }
+.id-activity :is(.tb-line,.tb-person,.tb-hint) > span:not(.tb-person) {
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.id-activity .tb-more { grid-column:1/-1; color:var(--ac-text) }
+@container (min-width:960px) {
+  /* Divide an uneven pair into thirds when only one lane needs a second column. */
+  .id-activity .tb-lane[data-wide="true"] { flex-grow:3 }
+}
+@container (max-width:925px) {
+  .id-activity[data-mode="task"] .th-board { gap:8px; padding-inline:8px }
+}
+@container (max-width:700px) {
+  .id-activity[data-mode="task"] .th-board { display:block; overflow-y:auto }
+  .id-activity .tb-deck { overflow:visible }
+  .id-activity .tb-lane + .tb-lane { margin-top:8px }
+}

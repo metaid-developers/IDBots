@@ -170,6 +170,10 @@ class CoworkService {
 
     // Message listener - also check if session exists (for IM-created sessions)
     const messageCleanup = cowork.onStreamMessage(async ({ sessionId, message }) => {
+      // Daily reports belong to the activity centers. A missing summary would
+      // otherwise trigger a direct fetch and bring the report back as unread.
+      if (message.type === 'assistant' && message.metadata?.origin === 'daily_report') return;
+
       // Whole-message loss detection runs before anything awaitable: a dropped
       // base event is exactly the case where the rest of this handler may be
       // the only signal that ever arrives.
@@ -1518,7 +1522,11 @@ class CoworkService {
     }
   }
 
-  async loadSession(sessionId: string, options: { onlyIfCurrent?: boolean } = {}): Promise<CoworkSession | null> {
+  async loadSession(sessionId: string, options: {
+    onlyIfCurrent?: boolean;
+    /** Return false to handle a link on its own surface before selecting a chat. */
+    beforeSelect?: (session: CoworkSession) => boolean;
+  } = {}): Promise<CoworkSession | null> {
     const cowork = window.electron?.cowork;
     if (!cowork) return null;
 
@@ -1533,6 +1541,7 @@ class CoworkService {
       if (options.onlyIfCurrent && store.getState().cowork.currentSessionId !== sessionId) {
         return result.session;
       }
+      if (options.beforeSelect && !options.beforeSelect(result.session)) return null;
       store.dispatch(setCurrentSession(result.session));
       store.dispatch(setStreaming(result.session.status === 'running'));
       this.noteSessionSnapshotSeq(result.session);

@@ -373,6 +373,7 @@ export type DreamPerformChat = (
 
 export interface DreamServiceDeps {
   coworkStore: CoworkStore;
+  practiceReviews?: (bot: number, endMs: number) => Array<{ title: string; note: string }>;
   metabotStore: DreamMetabotStoreLike;
   dreamStore: DreamStore;
   performChat?: DreamPerformChat;
@@ -413,6 +414,7 @@ export interface DreamServiceDeps {
    * exams are skipped (tests, slim harnesses).
    */
   runExamSession?: (input: { metabotId: number; userMessage: string }) => Promise<string>;
+  hasPracticeCapacity?: (metabotId: number) => boolean;
   createPracticeScheduledTask?: (input: {
     metabotId: number;
     name: string;
@@ -1135,6 +1137,11 @@ export class DreamService {
     // the practice_proposals output contract — default installs stop paying
     // the output tokens for proposals that would be discarded at write time.
     const practiceEnabled = this.isPracticePipelineEnabled(metabot.id);
+    let practiceReviews: Array<{ title: string; note: string }> = [];
+    if (practiceEnabled && this.deps.practiceReviews) {
+      try { practiceReviews = this.deps.practiceReviews(metabot.id,getDayBoundsMs(date).endMs); }
+      catch { console.warn('[DreamService] Twin review context unavailable.'); }
+    }
     // The weekly long-dream review rides every nightly dream as cross-day
     // context (P2b) — reference, not constraint.
     const weeklyReview = this.buildWeeklyReviewText(metabot.id);
@@ -1151,6 +1158,7 @@ export class DreamService {
         surfReport,
         weeklyReview,
         practiceOutcomes,
+        practiceReviews,
         predictionCalibration: dreamExtras?.predictionCalibration,
         rollbackNotice: dreamExtras?.rollbackNotice,
         falsifiedHypotheses: dreamExtras?.falsifiedHypotheses,
@@ -1184,6 +1192,7 @@ export class DreamService {
         surfReport,
         weeklyReview,
         practiceOutcomes,
+        practiceReviews,
         predictionCalibration: dreamExtras?.predictionCalibration,
         rollbackNotice: dreamExtras?.rollbackNotice,
         falsifiedHypotheses: dreamExtras?.falsifiedHypotheses,
@@ -1237,6 +1246,7 @@ export class DreamService {
       surfReport,
       weeklyReview,
       practiceOutcomes,
+      practiceReviews,
       predictionCalibration: dreamExtras?.predictionCalibration,
       rollbackNotice: dreamExtras?.rollbackNotice,
       falsifiedHypotheses: dreamExtras?.falsifiedHypotheses,
@@ -3457,10 +3467,14 @@ export class DreamService {
       let autoApproved = 0;
       let materialized = 0;
       for (const proposal of pending) {
+        // Keep it pending for the next pass. An approval without a scheduled
+        // run would disappear from the pending queue.
+        if (this.deps.hasPracticeCapacity?.(metabot.id) === false) break;
         if (!this.deps.coworkStore.approveDreamPracticeProposal({ id: proposal.id, metabotId: metabot.id })) {
           continue;
         }
         autoApproved += 1;
+        let created = false;
         try {
           const task = createTask({
             metabotId: metabot.id,
@@ -3473,6 +3487,7 @@ export class DreamService {
               proposalId: proposal.id,
             }),
           });
+          created = true;
           const marked = this.deps.coworkStore.markDreamPracticeProposalScheduled({
             id: proposal.id,
             metabotId: metabot.id,
@@ -3482,8 +3497,10 @@ export class DreamService {
             materialized += 1;
           }
         } catch (error) {
-          // A single bad proposal never aborts the rest of the batch; the row
-          // stays approved and can be retried by a later pass.
+          // A link failure after creation must not enqueue a second job.
+          if (!created && this.deps.coworkStore.deferUnscheduledPractice?.(proposal.id,metabot.id)) {
+            autoApproved -= 1;
+          }
           console.warn(
             `[DreamService] Practice proposal #${proposal.id} materialization failed for metabot ${metabot.id}: ` +
             `${error instanceof Error ? error.message : String(error)}`,

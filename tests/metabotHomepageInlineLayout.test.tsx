@@ -138,7 +138,7 @@ test('Studio Linear MetaBotListCard renders both twinStrip and worker tile varia
   assert.doesNotMatch(partialWorkerHtml, /data-slot="metabot-twin-badge"/);
 });
 
-test('Studio Linear MetaBotEditTabs mounts all 6 tabs with scoped homepage save and Twin daily report', () => {
+test('Studio Linear MetaBotEditTabs mounts all 6 tabs with scoped homepage save and leaves daily briefings to Notification Center', () => {
   const html = renderToStaticMarkup(
     <MetaBotEditTabs
       headerSlot={<div data-slot="test-edit-header">AI_Sunny</div>}
@@ -162,7 +162,7 @@ test('Studio Linear MetaBotEditTabs mounts all 6 tabs with scoped homepage save 
     assert.match(html, new RegExp(`data-slot="metabot-edit-panel-${tab}"`));
   }
   assert.match(html, /data-slot="metabot-edit-save-advanced"/);
-  assert.match(html, /data-slot="metabot-daily-report-section"/);
+  assert.doesNotMatch(html, /data-slot="metabot-daily-report-section"/);
   assert.match(html, /data-slot="metabot-advanced-chain-wallet-card"/);
   assert.match(html, /data-slot="metabot-advanced-danger-card"/);
 

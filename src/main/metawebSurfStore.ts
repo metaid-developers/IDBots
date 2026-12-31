@@ -226,6 +226,7 @@ export function ensureMetawebSurfSchema(db: Database): void {
       report_markdown TEXT,
       report_json TEXT,
       briefing_markdown TEXT,
+      session_id TEXT,
       error TEXT,
       started_at TEXT NOT NULL,
       finished_at TEXT,
@@ -264,6 +265,9 @@ export function ensureMetawebSurfSchema(db: Database): void {
     const runColumns = (runCols[0]?.values ?? []).map((row) => String(row[1]));
     if (!runColumns.includes('briefing_markdown')) {
       db.run('ALTER TABLE metaweb_surf_runs ADD COLUMN briefing_markdown TEXT;');
+    }
+    if (!runColumns.includes('session_id')) {
+      db.run('ALTER TABLE metaweb_surf_runs ADD COLUMN session_id TEXT;');
     }
   } catch (error) {
     console.warn('[MetawebSurfStore] Failed to migrate metaweb surf tables:', error);
@@ -327,6 +331,17 @@ export class MetawebSurfStore {
     const created = this.getRun(input.id);
     if (!created) throw new Error('Failed to create surf run');
     return created;
+  }
+
+  /** Some runs skip the model entirely. Only bind a real host-created turn. */
+  bindRunSession(runId: string, metabotId: number, sessionId: string): void {
+    if (!sessionId.trim()) return;
+    this.db.run(
+      `UPDATE metaweb_surf_runs SET session_id = ?
+       WHERE id = ? AND metabot_id = ? AND status = 'running' AND session_id IS NULL`,
+      [sessionId, runId, metabotId],
+    );
+    this.saveDb();
   }
 
   finishRun(

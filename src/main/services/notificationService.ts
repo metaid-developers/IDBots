@@ -232,6 +232,18 @@ export class NotificationService {
     });
   }
 
+  recordReminder(task: ScheduledTask, run: ScheduledTaskRun, body: string, zh: boolean): boolean {
+    const preview = run.trigger === 'manual';
+    return this.record({
+      eventId: `scheduled:${run.id}`,
+      type: preview ? 'scheduled.reminder_preview' : 'scheduled.reminder',
+      category: 'work', metabotId: task.metabotId, sessionId: null, taskId: task.id, runId: run.id,
+      title: preview ? (zh ? '提醒预览' : 'Reminder preview') : (zh ? '到点提醒' : 'Reminder'),
+      body, priority: 'normal',
+      target: { kind: 'scheduled_run', taskId: task.id, runId: run.id, sessionId: null },
+    });
+  }
+
   recordScheduledRun(input: { task: ScheduledTask; run: ScheduledTaskRun; language?: string }): boolean {
     const succeeded = input.run.status === 'completed' || input.run.status === 'completed_empty' || input.run.status === 'success';
     const failed = input.run.status === 'crashed' || input.run.status === 'timeout' || input.run.status === 'error';

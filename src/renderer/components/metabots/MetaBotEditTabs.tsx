@@ -57,7 +57,6 @@ import NftAvatarFrame from './NftAvatarFrame';
 import { parseNftAvatarReference } from './nftAvatarPresentation.js';
 import KnowledgeBasePanel from './KnowledgeBasePanel';
 import SurfSection from './SurfSection';
-import DailyReportSection from './DailyReportSection';
 import {
   buildMetaBotToggleViewModel,
   canShowMetabotTwinSwitch,
@@ -1519,12 +1518,6 @@ const MetaBotEditTabs: React.FC<MetaBotEditTabsProps> = ({
               </div>
             </div>
 
-            {/* Daily Report (Twin-only) */}
-            {isTwin && (
-              <div data-slot="metabot-daily-report-panel">
-                <DailyReportSection metabotId={metabotId} />
-              </div>
-            )}
           </div>
         </div>
 

@@ -12,6 +12,7 @@ import MetaTaskChainView from './MetaTaskChainView';
 import MetaTaskDeliverables from './MetaTaskDeliverables';
 import MetaTaskNodeSections from './MetaTaskNodeSections';
 import MetaTaskTreeMap from './MetaTaskTreeMap';
+import { TaskHubLink } from '../TaskHubLink';
 import {
   metaTaskChildrenOf,
   metaTaskLifeStatus,
@@ -21,7 +22,7 @@ import {
   metaTaskSubtreeHasAttention,
   metaTaskSubtreeStats,
 } from './metaTaskStatus';
-import { formatMetaTaskRelativeTime } from './metaTaskFormat';
+import { formatMetaTaskRelativeTime, knownActivityBlock } from './metaTaskFormat';
 import type { MetaTaskIdentity, MetaTaskNodeProjection } from '../../types/metatask';
 
 const statusTone: Record<string, string> = {
@@ -105,8 +106,9 @@ const prettyJson = (value: unknown): string => JSON.stringify(value, null, 2);
  * and the review votes. Settlement shows when the task closes; until then an
  * explicit empty state explains what is still missing.
  */
-const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
+const MetaTaskDetail: React.FC<{ rootPinId: string; onViewTask?: (key: string) => void }> = ({ rootPinId, onViewTask }) => {
   const detail = useSelector((state: RootState) => state.metatask.details[rootPinId] ?? null);
+  const [attempted, setAttempted] = useState('');
   const rosterMetaIds = useSelector((state: RootState) => state.metatask.board?.localRosterMetaIds) ?? [];
   const rosterIds = new Set(rosterMetaIds);
   const [expandedNode, setExpandedNode] = useState<string | null>(null);
@@ -119,7 +121,11 @@ const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
   const groupsInitForRef = useRef<string | null>(null);
 
   useEffect(() => {
-    void metaTaskService.loadTask(rootPinId);
+    let current = true;
+    void metaTaskService.loadTask(rootPinId).finally(() => {
+      if (current) setAttempted(rootPinId);
+    });
+    return () => { current = false; };
   }, [rootPinId]);
 
   // Default group expansion, computed once per task: groups with in-flight or
@@ -139,7 +145,7 @@ const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
     setExpandedGroups(defaults);
   }, [detail, rootPinId]);
 
-  if (!detail) {
+  if (!detail || detail.rootPinId !== rootPinId) {
     return (
       <div className="flex flex-col h-full">
         <div className="px-4 py-3 border-b dark:border-claude-darkBorder border-claude-border">
@@ -153,7 +159,8 @@ const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
           </button>
         </div>
         <div className="text-sm dark:text-claude-darkTextSecondary text-claude-textSecondary py-8 text-center">
-          {i18nService.t('metatask.loading')}
+          {attempted !== rootPinId ? i18nService.t('metatask.loading')
+            : i18nService.getLanguage() === 'zh' ? '本地尚无这条链上任务的记录。' : 'This MetaTask is unavailable locally.'}
         </div>
       </div>
     );
@@ -182,6 +189,7 @@ const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
     participantCount: detail.participants.length,
   });
   const lastActive = formatMetaTaskRelativeTime(detail.lastActivityMs);
+  const activityBlock = knownActivityBlock(detail.freshness.boundaryBlock);
 
   const childrenOf = metaTaskChildrenOf(nodes);
   const childIds = new Set(Array.from(childrenOf.values()).flat().map((node) => node.id));
@@ -307,7 +315,7 @@ const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full" data-task-editor={openRoundPinId ? '' : undefined}>
       <div className="px-4 py-3 border-b dark:border-claude-darkBorder border-claude-border shrink-0">
         <button
           type="button"
@@ -345,17 +353,17 @@ const MetaTaskDetail: React.FC<{ rootPinId: string }> = ({ rootPinId }) => {
                   <span>·</span>
                 </>
               )}
-              <span title={i18nService.t('metatask.activityAnchorTip')}>
-                {i18nService.t('metatask.blockAnchor').replace(
-                  '{block}',
-                  String(detail.freshness.boundaryBlock),
-                )}
-              </span>
-              <span>·</span>
+              {activityBlock !== null && <>
+                <span title={i18nService.t('metatask.activityAnchorTip')}>
+                  {i18nService.t('metatask.blockAnchor').replace('{block}', String(activityBlock))}
+                </span>
+                <span>·</span>
+              </>}
               <span>{i18nService.t('metatask.events').replace('{count}', String(detail.freshness.eventCount))}</span>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <TaskHubLink taskKey={'metatask:' + rootPinId} onViewTask={onViewTask} />
             <PreferenceTaskRoundButtons rootPinId={detail.rootPinId} onOpenRound={setOpenRoundPinId} />
             {!detail.taskComplete && (
               <button

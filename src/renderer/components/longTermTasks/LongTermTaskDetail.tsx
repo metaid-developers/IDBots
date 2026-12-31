@@ -13,6 +13,7 @@ import {
   PauseIcon,
   PlayIcon,
   SparklesIcon,
+  XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { RootState } from '../../store';
 import { selectTask } from '../../store/slices/longTermTaskSlice';
@@ -27,6 +28,7 @@ import {
 import { formatRelativeTime } from './LongTermTaskCard';
 import { visibleTaskEvents } from '../../utils/taskEventHistory';
 import { taskHtmlOpenHandler } from './taskHtmlPreview';
+import { boardReviewIds, discussionLinks, TaskCenterLinks, taskProgressLabel, useTaskConversation } from './TaskCenterLinks';
 import TwinReview from './TwinReview';
 import CopyIdChip from './CopyIdChip';
 import DeliveryHistory from './DeliveryHistory';
@@ -43,12 +45,37 @@ import {
   formatBudgetCompact,
   formatEventKindBadge,
   formatShortId,
-  jumpToCoworkSession,
   openEvidenceUri,
-  openTaskDiscussionDraft,
   resolveParticipant,
   sessionRoleLabel,
+  taskWaitBrief,
 } from './taskCanvasUi';
+
+function TaskFile({ uri, kind, note }: { uri: string; kind: string; note?: string }) {
+  const name = uri.split(/[\\/]/).filter(Boolean).pop() || uri;
+  const description = note?.trim();
+  return (
+    <div className="min-w-0 flex-1">
+      <LocalFileLink
+        filePath={uri}
+        onOpen={taskHtmlOpenHandler(uri, kind === 'dir')}
+        isDirectory={kind === 'dir'}
+        wrapperClassName="inline-flex min-w-0 max-w-full items-center"
+        className="inline-flex min-w-0 items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
+      >
+        <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
+      </LocalFileLink>
+      {description && description !== name && description !== uri && (
+        /\b[a-f0-9]{64}\b/i.test(description)
+          ? <details className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <summary className="cursor-pointer">{i18nService.t('longTermTask.subtask.evidenceNote')}</summary>
+              <p className="mt-1 select-text whitespace-pre-line [overflow-wrap:anywhere]">{description}</p>
+            </details>
+          : <p className="select-text whitespace-pre-line text-xs text-slate-500 dark:text-slate-400">{description}</p>
+      )}
+    </div>
+  );
+}
 
 const SUBTASK_GLYPH: Record<LongTermSubtaskStatus, string> = {
   accepted: '✓',
@@ -107,34 +134,91 @@ function TaskHistory({ taskId, participants }: {
   );
 }
 
-const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
+// The task window initially focuses the parent dialog. Inspect the whole
+// detail because a draft may still be open after focus leaves the field.
+export function handleTaskDetailEscape(event: KeyboardEvent, root: HTMLElement | null, onBack: () => void) {
+  if (!root || event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
+  const { activeElement: active, body } = root.ownerDocument;
+  if (active !== body && active !== root.parentElement && !root.contains(active)) return;
+  if (active?.matches('input, textarea, select, [contenteditable="true"]')
+      || root.querySelector('[data-task-editor], [data-task-confirmation], [role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  onBack();
+}
+
+type TaskAction = () => Promise<{ error: string | null }>;
+type TaskForm =
+  | { kind: 'complete'; version: string }
+  | { kind: 'cancelTask' }
+  | { kind: 'reject' | 'skip'; version: string; stepId: string };
+
+// The service resolves refused writes with an error. Only a successful write
+// on this same detail may dismiss a form or navigate away.
+export async function runTaskDetailAction(action: TaskAction, view: {
+  pending: { current: symbol | null };
+  setSubmitting: (busy: boolean) => void;
+  setError: (error: string | null) => void;
+}, onSuccess?: () => void) {
+  if (view.pending.current) return;
+  const request = Symbol();
+  view.pending.current = request;
+  view.setSubmitting(true);
+  view.setError(null);
+  let error: string | null;
+  try {
+    ({ error } = await action());
+  } catch (reason) {
+    error = reason instanceof Error ? reason.message : String(reason);
+  }
+  if (view.pending.current !== request) return;
+  view.pending.current = null;
+  view.setSubmitting(false);
+  if (error !== null) view.setError(error || (i18nService.getLanguage() === 'zh' ? '任务操作失败' : 'Task action failed'));
+  else onSuccess?.();
+}
+
+const LongTermTaskDetail: React.FC<{ taskId: string; onBack?: () => void; onClose?: () => void }> = ({ taskId, onBack, onClose }) => {
+  const panel = React.useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onBack) return;
+    const onKey = (event: KeyboardEvent) => handleTaskDetailEscape(event, panel.current, onBack);
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [onBack]);
   const dispatch = useDispatch();
   const detail = useSelector((state: RootState) => state.longTermTask.details[taskId]);
+  const error = useSelector((state: RootState) => state.longTermTask.error);
+  const zh = i18nService.getLanguage() === 'zh';
   const boardCards = useSelector((state: RootState) => state.longTermTask.board?.cards ?? []);
 
+  const reviewStepId = useSelector((state: RootState) =>
+    state.longTermTask.selectedTaskId === taskId ? state.longTermTask.reviewStepId : null);
   const [browseHistory, setBrowseHistory] = useState(false);
-  const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(null);
-  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(reviewStepId);
+  const conversation = useTaskConversation(detail);
+  const [form, setForm] = useState<TaskForm | null>(null);
   const [rejectText, setRejectText] = useState('');
-  const [skippingId, setSkippingId] = useState<string | null>(null);
   const [skipReason, setSkipReason] = useState('');
-  const [confirming, setConfirming] = useState<'complete' | 'cancelTask' | 'acceptAll' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const pending = React.useRef<symbol | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     setBrowseHistory(false);
-    setSelectedSubtaskId(null);
-    setRejectingId(null);
-    setSkippingId(null);
-    setConfirming(null);
+    setSelectedSubtaskId(reviewStepId);
+    setForm(null);
     setActionError(null);
+    setSubmitting(false);
     void longTermTaskService.loadTask(taskId);
-  }, [taskId]);
+    return () => { pending.current = null; };
+  }, [taskId, reviewStepId]);
 
   const selectedSubtask: LongTermSubtask | null = useMemo(() => {
     if (!detail) return null;
     const wanted = selectedSubtaskId ?? detail.currentSubtaskId;
-    return detail.subtasks.find((sub) => sub.id === wanted) ?? detail.subtasks[0] ?? null;
+    // Stale links must never put the verdict controls on a different step.
+    return detail.subtasks.find((sub) => sub.id === wanted) ?? (selectedSubtaskId ? null : detail.subtasks[0] ?? null);
   }, [detail, selectedSubtaskId]);
 
   const selectedMetataskRoot = selectedSubtask?.metataskRoot ?? null;
@@ -154,10 +238,19 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
     return linked;
   }, [detail?.subtasks]);
 
-  const waitingOwnerIds = useMemo(
-    () => (detail?.subtasks ?? []).filter((sub) => sub.status === 'waiting_owner').map((sub) => sub.id),
-    [detail?.subtasks],
-  );
+  const waitingOwnerIds = useMemo(() => detail ? boardReviewIds(detail) : [], [detail]);
+
+  // Hold the version from the moment the owner opened the form. A queue
+  // binding can also appear independently of changes to the task itself.
+  const version = detail?.decisionVersion?.trim() ? detail.decisionVersion : null;
+  const reviewVersion = form && 'version' in form ? form.version : null;
+  const staleForm = reviewVersion !== null && (reviewVersion !== version ||
+    !!detail?.studioDecisions?.some(d => form?.kind === 'complete' || (form && 'stepId' in form && form.stepId === d.stepId)));
+  useEffect(() => {
+    if (!staleForm || submitting) return;
+    setForm(null);
+    setActionError(i18nService.t('longTermTask.decisionChanged'));
+  }, [staleForm, submitting]);
 
   const childTasks = useMemo(
     () => boardCards.filter((card) => card.parentTaskId === taskId),
@@ -171,48 +264,77 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
 
   if (!detail) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#f5f7fa] text-[13px] text-[#64748b] dark:bg-[#0f1724] dark:text-[#8fa3bc]">
-        {i18nService.t('longTermTask.loading')}
+      <div ref={panel} className="flex h-full items-center justify-center bg-[#f5f7fa] text-[13px] text-[#64748b] dark:bg-[#0f1724] dark:text-[#8fa3bc]">
+        {error ? <p role="alert">{error}</p> : i18nService.t('longTermTask.loading')}
+        {onBack && <button type="button" className="ml-4 underline" onClick={onBack}>{zh ? '返回任务' : 'Back to tasks'}</button>}
       </div>
     );
   }
 
-  const backToBoard = () => dispatch(selectTask(null));
+  const backToBoard = onBack ?? (() => dispatch(selectTask(null)));
   const switchToTask = (nextId: string) => {
     dispatch(selectTask(nextId));
     void longTermTaskService.loadTask(nextId);
   };
 
-  const runAction = async (action: () => Promise<{ error: string | null }>) => {
-    setActionError(null);
-    const { error } = await action();
-    if (error) setActionError(error);
-  };
+  const runAction = (action: TaskAction, onSuccess?: () => void) =>
+    runTaskDetailAction(action, { pending, setSubmitting, setError: setActionError }, onSuccess);
 
   const isClosed = detail.stage === 'done' || detail.stage === 'cancelled';
   const remainingOpenCount = detail.subtasks.filter(
     (s) => s.status !== 'accepted' && s.status !== 'skipped',
   ).length;
-  const sessionLinks = detail.sessionLinks ?? [];
-  const selectedAssignee = resolveParticipant(detail.participants, selectedSubtask?.assigneeMetabotId);
+  // On an active task, skipping the last open step also closes the task.
+  // Keep the step form (including the optional reason) as the only way to do that.
+  const skipClosesTask = detail.stage === 'active' && remainingOpenCount === 1 && !!selectedSubtask
+    && selectedSubtask.status !== 'accepted' && selectedSubtask.status !== 'skipped';
+  const singleStep = detail.subtasks.length === 1 && !!selectedSubtask && !detail.isLongTerm
+    && !detail.parentTaskId && childTasks.length === 0;
+  const studio = detail.originChannel === 'studio';
+  const localReport = studio && detail.finalAcceptance === 'twin_local';
+  const ownerReviewOnly = studio && !localReport && detail.subtasks.length === 1 && !childTasks.length;
+  const delegationKey = !studio ? 'longTermTask.delegateAcceptance'
+    : localReport ? 'longTermTask.delegateLocalReport' : 'longTermTask.delegateIntermediate';
+  const taskTitle = detail.title.trim();
+  const stepTitle = selectedSubtask?.title.trim();
+  const goal = detail.goal?.trim();
+  const description = selectedSubtask?.description?.trim();
+  const showGoal = goal && goal !== taskTitle && goal !== stepTitle;
+  const showDescription = description && description !== goal && description !== stepTitle && description !== taskTitle;
+  const brief = taskWaitBrief(selectedSubtask?.waitNote);
+  const sessionLinks = discussionLinks(detail.sessionLinks);
+  const decision = detail.studioDecisions?.find(d => d.stepId === selectedSubtask?.id);
+  const canComplete = !detail.studioDecisions?.length && (detail.stage === 'active' || detail.stage === 'paused');
+  const reviewing = !decision && !isClosed && selectedSubtask?.status === 'waiting_owner' && brief.proposal;
+  const reviewHeading = singleStep && reviewing && stepTitle === taskTitle;
+  const confirming = form?.kind;
+  const showConfirmation = !isClosed && !staleForm &&
+    (confirming === 'complete' ? canComplete : confirming === 'cancelTask');
+  const selectStep = (id: string) => {
+    if (form && 'stepId' in form && form.stepId !== id) setForm(null);
+    setSelectedSubtaskId(id);
+  };
+  const assigneeId = selectedSubtask?.assigneeMetabotId;
+  const selectedAssignee = assigneeId == null ? null
+    : resolveParticipant(detail.participants, assigneeId)?.name || 'Bot #' + assigneeId;
 
   return (
-    <div className="flex h-full flex-col bg-[#f5f7fa] dark:bg-[#0f1724]">
+    <div ref={panel} aria-busy={submitting} className="flex h-full flex-col bg-[#f5f7fa] dark:bg-[#0f1724]">
       {/* Sticky Identity Header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] bg-white px-4 py-2.5 dark:border-[#1e2d42] dark:bg-[#121c2b]">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={backToBoard}
             className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[#dce3ed] bg-[#f8fafc] px-2.5 text-[12px] font-medium text-[#334155] transition hover:border-[#cbd5e1] hover:bg-white hover:text-[#181d25] dark:border-[#24344c] dark:bg-[#162234] dark:text-[#cbd5e1] dark:hover:border-[#374f70] dark:hover:text-white"
           >
             <ArrowLeftIcon className="h-3.5 w-3.5" />
-            <span>{i18nService.t('longTermTask.back')}</span>
+            <span>{onBack ? zh ? '返回任务' : 'Back to tasks' : i18nService.t('longTermTask.back')}</span>
           </button>
 
           <div className="h-4 w-px bg-[#e2e8f0] dark:bg-[#233349]" />
 
-          <h1 className="max-w-[360px] truncate text-[14.5px] font-semibold text-[#181d25] dark:text-[#f3f5f8]">
+          <h1 title={detail.title} className="line-clamp-2 min-w-0 max-w-[360px] text-[14.5px] [overflow-wrap:anywhere] font-semibold text-[#181d25] dark:text-[#f3f5f8]">
             {detail.title}
           </h1>
 
@@ -235,126 +357,134 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
           <CopyIdChip id={detail.id} />
         </div>
 
-        {/* Right Controls: Studio Linear Delegate Toggle + Lifecycle Controls */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={detail.acceptanceDelegate}
-            title={i18nService.t('longTermTask.delegateAcceptanceHint')}
-            onClick={() =>
-              void runAction(() =>
-                longTermTaskService.updateTask({
-                  taskId: detail.id,
-                  acceptanceDelegate: !detail.acceptanceDelegate,
-                }),
-              )
-            }
-            className="inline-flex h-8 items-center gap-2 rounded-[7px] border border-[#dce3ed] bg-[#f8fafc] px-2.5 text-[11.5px] font-medium text-[#475569] transition hover:border-[#cbd5e1] dark:border-[#24344c] dark:bg-[#162234] dark:text-[#cbd5e1] dark:hover:border-[#364d6d]"
-          >
-            <span>{i18nService.t('longTermTask.delegateAcceptance')}</span>
-            <span
-              className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors ${
-                detail.acceptanceDelegate
-                  ? 'bg-[#FFDC51]'
-                  : 'bg-[#cbd5e1] dark:bg-[#2a3b52]'
-              }`}
+        {!isClosed && (
+          <div className="flex flex-wrap items-center gap-2">
+            {ownerReviewOnly ? (
+              <span className="text-xs font-medium text-[#475569] dark:text-[#cbd5e1]">
+                {i18nService.t('longTermTask.ownerFinalReview')}
+              </span>
+            ) : (
+              <button
+                type="button"
+                role="switch"
+                disabled={submitting}
+                aria-checked={detail.acceptanceDelegate}
+                title={i18nService.t(delegationKey + 'Hint')}
+                onClick={() =>
+                  void runAction(() =>
+                    longTermTaskService.updateTask({
+                      taskId: detail.id,
+                      acceptanceDelegate: !detail.acceptanceDelegate,
+                    }),
+                  )
+                }
+                className="inline-flex h-8 items-center gap-2 rounded-[7px] border border-[#dce3ed] bg-[#f8fafc] px-2.5 text-[11.5px] font-medium text-[#475569] transition hover:border-[#cbd5e1] dark:border-[#24344c] dark:bg-[#162234] dark:text-[#cbd5e1] dark:hover:border-[#364d6d]"
+              >
+                <span>{i18nService.t(delegationKey)}</span>
+                <span
+                  className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors ${
+                    detail.acceptanceDelegate
+                      ? 'bg-[#FFDC51]'
+                      : 'bg-[#cbd5e1] dark:bg-[#2a3b52]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-[14px] w-[14px] rounded-full shadow-xs transition-transform ${
+                      detail.acceptanceDelegate
+                        ? 'translate-x-[16px] bg-[#24210c]'
+                        : 'translate-x-[2px] bg-white dark:bg-[#94a3b8]'
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
+
+            {detail.stage === 'paused' ? (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void runAction(() => longTermTaskService.setStage({ taskId: detail.id, action: 'resume' }))}
+                className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[#dce3ed] bg-white px-2.5 text-[11.5px] font-medium text-[#181d25] transition hover:border-[#cbd5e1] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#e2e8f0]"
+              >
+                <PlayIcon className="h-3.5 w-3.5" />
+                {i18nService.t('longTermTask.action.resume')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void runAction(() => longTermTaskService.setStage({ taskId: detail.id, action: 'pause' }))}
+                className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[#dce3ed] bg-white px-2.5 text-[11.5px] font-medium text-[#475569] transition hover:border-[#cbd5e1] hover:text-[#181d25] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#cbd5e1]"
+              >
+                <PauseIcon className="h-3.5 w-3.5" />
+                {i18nService.t('longTermTask.action.pause')}
+              </button>
+            )}
+
+            {!version && <button type="button" className="text-xs text-amber-700 underline dark:text-amber-300"
+              disabled={submitting} onClick={() => void longTermTaskService.loadTask(taskId)}>
+              {i18nService.t('longTermTask.refreshDecision')}
+            </button>}
+            {canComplete && !skipClosesTask && <button
+              type="button"
+              title={remainingOpenCount ? i18nService.t('longTermTask.action.completeHint') : undefined}
+              disabled={submitting || !version}
+              onClick={() => version && setForm({ kind: 'complete', version })}
+              className="inline-flex h-8 items-center rounded-[7px] border border-[#dce3ed] px-2.5 text-[11.5px] font-medium text-[#475569] transition hover:border-[#cbd5e1] disabled:opacity-50 dark:border-[#2a3b52] dark:text-[#cbd5e1]"
             >
-              <span
-                className={`inline-block h-[14px] w-[14px] rounded-full shadow-xs transition-transform ${
-                  detail.acceptanceDelegate
-                    ? 'translate-x-[16px] bg-[#24210c]'
-                    : 'translate-x-[2px] bg-white dark:bg-[#94a3b8]'
-                }`}
-              />
-            </span>
-          </button>
+              {i18nService.t(remainingOpenCount ? 'longTermTask.action.complete' : 'longTermTask.action.close')}
+            </button>}
 
-          {!isClosed && (
-            <>
-              {detail.stage === 'paused' ? (
-                <button
-                  type="button"
-                  onClick={() => void runAction(() => longTermTaskService.setStage({ taskId: detail.id, action: 'resume' }))}
-                  className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[#dce3ed] bg-white px-2.5 text-[11.5px] font-medium text-[#181d25] transition hover:border-[#cbd5e1] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#e2e8f0]"
-                >
-                  <PlayIcon className="h-3.5 w-3.5" />
-                  {i18nService.t('longTermTask.action.resume')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void runAction(() => longTermTaskService.setStage({ taskId: detail.id, action: 'pause' }))}
-                  className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[#dce3ed] bg-white px-2.5 text-[11.5px] font-medium text-[#475569] transition hover:border-[#cbd5e1] hover:text-[#181d25] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#cbd5e1]"
-                >
-                  <PauseIcon className="h-3.5 w-3.5" />
-                  {i18nService.t('longTermTask.action.pause')}
-                </button>
-              )}
-
-              <button
-                type="button"
-                title={i18nService.t('longTermTask.action.completeHint')}
-                onClick={() => setConfirming('complete')}
-                className="inline-flex h-8 items-center gap-1 rounded-[7px] bg-[#FFDC51] px-2.5 text-[11.5px] font-semibold text-[#24210c] transition hover:bg-[#f7d23c]"
-              >
-                <CheckIcon className="h-3.5 w-3.5 stroke-[2.2]" />
-                {i18nService.t('longTermTask.action.complete')}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setConfirming('cancelTask')}
-                className="inline-flex h-8 items-center rounded-[7px] border border-red-500/35 px-2.5 text-[11.5px] font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400"
-              >
-                {i18nService.t('longTermTask.action.cancelTask')}
-              </button>
-            </>
-          )}
-        </div>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setForm({ kind: 'cancelTask' })}
+              className="inline-flex h-8 items-center rounded-[7px] border border-red-500/35 px-2.5 text-[11.5px] font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400"
+            >
+              {i18nService.t('longTermTask.action.cancelTask')}
+            </button>
+          </div>
+        )}
+        {onClose && <button type="button" className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+          aria-label={zh ? '关闭' : 'Close'} onClick={onClose}><XMarkIcon className="h-5 w-5"/></button>}
       </header>
 
       {/* Inline confirmation / error bar */}
-      {(confirming || actionError) && (
+      {(showConfirmation || actionError) && (
         <div className="shrink-0 space-y-2 border-b border-[#e2e8f0] bg-white/90 px-4 py-2.5 dark:border-[#1e2d42] dark:bg-[#152133]">
-          {confirming && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-amber-400/45 bg-amber-50/75 px-3 py-2 text-[12px] dark:border-amber-500/35 dark:bg-amber-500/[0.08]">
+          {showConfirmation && (
+            <div data-task-confirmation="" className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-amber-400/45 bg-amber-50/75 px-3 py-2 text-[12px] dark:border-amber-500/35 dark:bg-amber-500/[0.08]">
               <span className="text-[#181d25] dark:text-[#f1f5f9]">
                 {confirming === 'complete'
-                  ? i18nService.t('longTermTask.completeConfirmBody').replace('{count}', String(remainingOpenCount))
-                  : confirming === 'cancelTask'
-                    ? i18nService.t('longTermTask.cancelConfirmBody')
-                    : i18nService.t('longTermTask.acceptAllConfirmBody').replace('{count}', String(waitingOwnerIds.length))}
+                  ? i18nService.t(remainingOpenCount ? 'longTermTask.completeConfirmBody' : 'longTermTask.closeConfirmBody')
+                      .replace('{count}', String(remainingOpenCount))
+                  : i18nService.t('longTermTask.cancelConfirmBody')}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={() => {
-                    const mode = confirming;
-                    setConfirming(null);
-                    if (mode === 'complete') {
-                      void runAction(() => longTermTaskService.completeTask(detail.id));
-                    } else if (mode === 'cancelTask') {
-                      void runAction(() => longTermTaskService.setStage({ taskId: detail.id, action: 'cancel' })).then(backToBoard);
-                    } else {
-                      void runAction(() => longTermTaskService.acceptAllProposals(detail.id, waitingOwnerIds));
+                    if (confirming === 'complete' && reviewVersion) {
+                      void runAction(() => longTermTaskService.completeTask(detail.id, reviewVersion), () => setForm(null));
+                    } else if (confirming === 'cancelTask') {
+                      void runAction(() => longTermTaskService.setStage({ taskId: detail.id, action: 'cancel' }), backToBoard);
                     }
                   }}
                   className={`rounded-[6px] px-2.5 py-1 text-[11.5px] font-semibold ${
                     confirming === 'cancelTask'
                       ? 'bg-red-500 text-white hover:bg-red-600'
-                      : 'bg-[#FFDC51] text-[#24210c] hover:bg-[#f7d23c]'
+                      : 'bg-slate-800 text-white hover:bg-slate-700 dark:bg-slate-200 dark:text-slate-900'
                   }`}
                 >
                   {confirming === 'complete'
-                    ? i18nService.t('longTermTask.completeConfirmOk')
-                    : confirming === 'cancelTask'
-                      ? i18nService.t('longTermTask.cancelConfirmOk')
-                      : i18nService.t('longTermTask.acceptAllConfirmOk')}
+                    ? i18nService.t(remainingOpenCount ? 'longTermTask.completeConfirmOk' : 'longTermTask.action.close')
+                    : i18nService.t('longTermTask.cancelConfirmOk')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirming(null)}
+                  disabled={submitting}
+                  onClick={() => setForm(null)}
                   className="rounded-[6px] border border-[#dce3ed] px-2.5 py-1 text-[11.5px] text-[#64748b] dark:border-[#2a3b52] dark:text-[#94a3b8]"
                 >
                   {i18nService.t('cancel')}
@@ -363,7 +493,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
             </div>
           )}
           {actionError && (
-            <div className="rounded-[7px] border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[12px] text-red-600 dark:text-red-400">
+            <div role="alert" className="rounded-[7px] border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[12px] text-red-600 dark:text-red-400">
               {actionError}
             </div>
           )}
@@ -371,9 +501,9 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
       )}
 
       {/* 3-Zone Studio Task Hub Body */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="th-plan flex min-h-0 flex-1 overflow-hidden">
         {/* ZONE 1 · Left Milestone Outline (~268px) */}
-        <aside className="flex w-[268px] shrink-0 flex-col border-r border-[#e2e8f0] bg-white/85 dark:border-[#1e2d42] dark:bg-[#121c2b]/95">
+        {!singleStep && <aside className="flex w-[268px] shrink-0 flex-col border-r border-[#e2e8f0] bg-white/85 dark:border-[#1e2d42] dark:bg-[#121c2b]/95">
           {/* Progress summary header */}
           <div className="shrink-0 border-b border-[#e8edf5] p-3.5 dark:border-[#1e2d42]">
             <div className="flex items-center justify-between text-[11.5px]">
@@ -391,15 +521,18 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
               />
             </div>
 
-            {waitingOwnerIds.length >= 2 && (
+            {!isClosed && waitingOwnerIds.length >= 2 && (
               <button
                 type="button"
-                title={i18nService.t('longTermTask.acceptAllHint')}
-                onClick={() => setConfirming('acceptAll')}
+                disabled={submitting}
+                onClick={() => {
+                  const index = waitingOwnerIds.indexOf(selectedSubtask?.id ?? '');
+                  selectStep(waitingOwnerIds[(index + 1) % waitingOwnerIds.length]);
+                }}
                 className="mt-2.5 inline-flex w-full items-center justify-center gap-1 rounded-[7px] bg-[#FFDC51] px-2.5 py-1.5 text-[11.5px] font-semibold text-[#24210c] transition hover:bg-[#f7d23c]"
               >
                 <SparklesIcon className="h-3.5 w-3.5" />
-                {i18nService.t('longTermTask.action.acceptAll').replace('{count}', String(waitingOwnerIds.length))}
+                {i18nService.t('longTermTask.reviewIndividually').replace('{count}', String(waitingOwnerIds.length))}
               </button>
             )}
           </div>
@@ -416,7 +549,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
               return (
                 <div
                   key={sub.id}
-                  onClick={() => setSelectedSubtaskId(sub.id)}
+                  onClick={() => selectStep(sub.id)}
                   className={`group flex cursor-pointer items-start gap-2 rounded-[8px] border px-2.5 py-2 transition ${
                     isSelected
                       ? 'border-[#FFDC51] bg-[#fffdf3] dark:border-[#FFDC51]/80 dark:bg-[#1c2b41]'
@@ -474,7 +607,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                       <div className="flex flex-col opacity-0 transition-opacity group-hover:opacity-100">
                         <button
                           type="button"
-                          disabled={idx === 0}
+                          disabled={submitting || idx === 0}
                           title={i18nService.t('longTermTask.moveUp')}
                           onClick={() => void runAction(() => longTermTaskService.moveSubtask(detail.id, sub.id, 'up'))}
                           className="rounded p-0.5 text-[#64748b] hover:bg-[#e2e8f0] disabled:opacity-30 dark:text-[#8fa3bc] dark:hover:bg-[#24344c]"
@@ -483,7 +616,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                         </button>
                         <button
                           type="button"
-                          disabled={idx === detail.subtasks.length - 1}
+                          disabled={submitting || idx === detail.subtasks.length - 1}
                           title={i18nService.t('longTermTask.moveDown')}
                           onClick={() => void runAction(() => longTermTaskService.moveSubtask(detail.id, sub.id, 'down'))}
                           className="rounded p-0.5 text-[#64748b] hover:bg-[#e2e8f0] disabled:opacity-30 dark:text-[#8fa3bc] dark:hover:bg-[#24344c]"
@@ -540,20 +673,20 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
               )}
             </div>
           )}
-        </aside>
+        </aside>}
 
         {/* ZONE 2 · Center Subtask Deep Canvas */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto px-5 py-4">
+        <main className={`flex min-w-0 flex-1 flex-col overflow-hidden ${singleStep ? 'col-span-full' : ''}`}>
+          <div className="min-w-0 flex-1 overflow-y-auto px-5 py-4 [overflow-wrap:anywhere]">
             <div className="mx-auto max-w-[780px] space-y-4">
             {/* Goal & Plan Banner */}
-            <section className="rounded-[10px] border border-[#e2e8f0] bg-white px-4 py-3 dark:border-[#223248] dark:bg-[#162234]">
+            {(showGoal || detail.planArtifactUri) && <section className="rounded-[10px] border border-[#e2e8f0] bg-white px-4 py-3 dark:border-[#223248] dark:bg-[#162234]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#94a3b8] dark:text-[#6f849f]">
+                {showGoal && <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#94a3b8] dark:text-[#6f849f]">
                   {i18nService.t('longTermTask.goal')}
-                </span>
+                </span>}
                 {detail.planArtifactUri && (
-                  <div className="inline-flex items-center gap-1.5 text-[11.5px]">
+                  <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11.5px]">
                     <DocumentTextIcon className="h-3.5 w-3.5 text-sky-500" />
                     <span className="text-[#64748b] dark:text-[#8fa3bc]">
                       {i18nService.t('longTermTask.planPage')}:
@@ -569,6 +702,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     ) : (
                       <LocalFileLink
                         filePath={detail.planArtifactUri}
+                        wrapperClassName="inline-flex min-w-0 max-w-full items-center"
                         onOpen={taskHtmlOpenHandler(detail.planArtifactUri)}
                         className="inline-flex items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
                       >
@@ -578,10 +712,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                   </div>
                 )}
               </div>
-              <p className="mt-1.5 whitespace-pre-line text-[13px] leading-relaxed text-[#334155] dark:text-[#cbd5e1]">
-                {detail.goal || detail.title}
-              </p>
-            </section>
+              {showGoal && <p className="mt-1.5 whitespace-pre-line text-[13px] leading-relaxed text-[#334155] dark:text-[#cbd5e1]">
+                {goal}
+              </p>}
+            </section>}
 
             {detail.blockage && (
               <section role="status" className="rounded-lg bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
@@ -608,30 +742,30 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                         {SUBTASK_GLYPH[selectedSubtask.status] || selectedSubtask.ordinal}
                       </span>
                       <h2 className="text-[15.5px] font-semibold leading-snug text-[#181d25] dark:text-[#f3f5f8]">
-                        {selectedSubtask.title}
+                        {reviewHeading ? i18nService.t('longTermTask.subtask.review') : selectedSubtask.title}
                       </h2>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span
+                      {!reviewHeading && <span
                         className={`inline-flex items-center rounded-[6px] border px-2 py-0.5 text-[11px] font-medium ${SUBTASK_STATUS_CHIP_CLASS[selectedSubtask.status]}`}
                       >
-                        {i18nService.t(LONG_TERM_SUBTASK_STATUS_LABEL_KEYS[selectedSubtask.status])}
-                      </span>
+                        {i18nService.t(reviewing ? 'longTermTask.subtask.review' : LONG_TERM_SUBTASK_STATUS_LABEL_KEYS[selectedSubtask.status])}
+                      </span>}
                       <CopyIdChip id={selectedSubtask.id} />
                     </div>
                   </div>
 
                   {/* Metadata row: Assignee + Expected Budget + MetaTask link + Dependencies */}
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11.5px] text-[#64748b] dark:text-[#8fa3bc]">
-                    <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#e6ebf2] bg-[#f8fafc] px-2 py-0.5 dark:border-[#24344c] dark:bg-[#121c2b]">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11.5px] text-[#64748b] empty:hidden dark:text-[#8fa3bc]">
+                    {selectedAssignee && <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#e6ebf2] bg-[#f8fafc] px-2 py-0.5 dark:border-[#24344c] dark:bg-[#121c2b]">
                       <span>{i18nService.t('longTermTask.detail.assigneeLabel')}:</span>
                       <span className="font-medium text-[#181d25] dark:text-[#e2e8f0]">
-                        {selectedAssignee ? selectedAssignee.name : i18nService.t('longTermTask.detail.noAssignee')}
+                        {selectedAssignee}
                       </span>
-                    </span>
+                    </span>}
 
-                    {selectedSubtask.expectedMinutes !== null && (
+                    {selectedSubtask.expectedMinutes != null && (
                       <span className="inline-flex items-center rounded-[6px] border border-[#e6ebf2] bg-[#f8fafc] px-2 py-0.5 tabular-nums dark:border-[#24344c] dark:bg-[#121c2b]">
                         {i18nService
                           .t('longTermTask.detail.budgetMinutes')
@@ -661,9 +795,9 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     )}
                   </div>
 
-                  {selectedSubtask.description && (
+                  {showDescription && (
                     <p className="mt-3 whitespace-pre-line text-[13px] leading-relaxed text-[#475569] dark:text-[#a6b8cf]">
-                      {selectedSubtask.description}
+                      {description}
                     </p>
                   )}
                 </div>
@@ -672,7 +806,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                 <div className="space-y-4 px-5 py-4">
                   {/* Structured Wait Note / Decision Brief (preserves whitespace-pre-line + waitingOn contract) */}
                   {(selectedSubtask.status === 'waiting_owner' || selectedSubtask.status === 'waiting_external') &&
-                    selectedSubtask.waitNote && (
+                    brief.text && (
                       <div
                         className={`rounded-[8px] border p-3.5 ${
                           selectedSubtask.status === 'waiting_owner'
@@ -681,9 +815,8 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                         }`}
                       >
                         <div className="whitespace-pre-line text-[12.5px] leading-relaxed text-[#181d25] dark:text-[#f1f5f9]">
-                          {i18nService
-                            .t('longTermTask.subtask.waitingOn')
-                            .replace('{note}', selectedSubtask.waitNote)}
+                          {brief.proposal ? brief.text
+                            : i18nService.t('longTermTask.subtask.waitingOn').replace('{note}', () => brief.text)}
                         </div>
                       </div>
                     )}
@@ -693,7 +826,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     <div className="rounded-[8px] border border-sky-400/40 bg-sky-50/70 px-3.5 py-2.5 text-[12.5px] text-sky-800 dark:border-sky-500/35 dark:bg-sky-500/[0.08] dark:text-sky-200">
                       {i18nService
                         .t('longTermTask.liveProgressPrefix')
-                        .replace('{note}', selectedSubtask.progressNote)}
+                        .replace('{note}', taskProgressLabel(selectedSubtask.progressNote))}
                     </div>
                   )}
 
@@ -711,7 +844,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                           {formatRelativeTime(selectedSubtask.submission.submittedAt)}
                         </span>
                       </div>
-                      {selectedSubtask.submission.summary && (
+                      {selectedSubtask.submission.summary && !(reviewing && brief.text === selectedSubtask.submission.summary.trim()) && (
                         <p className="mt-1.5 whitespace-pre-line text-[12.5px] leading-relaxed text-[#181d25] dark:text-[#e2e8f0]">
                           {selectedSubtask.submission.summary}
                         </p>
@@ -730,14 +863,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                                 {art.kind}
                               </span>
                               {art.kind === 'dir' || art.kind === 'file' ? (
-                                <LocalFileLink
-                                  filePath={art.uri}
-                                  onOpen={taskHtmlOpenHandler(art.uri, art.kind === 'dir')}
-                                  isDirectory={art.kind === 'dir'}
-                                  className="inline-flex items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
-                                >
-                                  <span className="truncate">{art.label || art.uri}</span>
-                                </LocalFileLink>
+                                <TaskFile uri={art.uri} kind={art.kind} note={art.label} />
                               ) : (
                                 <button
                                   type="button"
@@ -825,19 +951,12 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                               key={`${item.uri}-${idx}`}
                               className="flex items-center justify-between gap-2 rounded-[7px] border border-[#e6ebf2] bg-[#f8fafc] px-3 py-2 text-[12px] dark:border-[#233349] dark:bg-[#121c2b]"
                             >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className="shrink-0 rounded-[4px] bg-[#e8edf5] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#475569] dark:bg-[#1e2e45] dark:text-[#94a3b8]">
+                              <div className="flex min-w-0 flex-1 items-center gap-2">
+                                {!isLocal && <span className="shrink-0 rounded-[4px] bg-[#e8edf5] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#475569] dark:bg-[#1e2e45] dark:text-[#94a3b8]">
                                   {item.kind}
-                                </span>
+                                </span>}
                                 {isLocal ? (
-                                  <LocalFileLink
-                                    filePath={item.uri}
-                                    onOpen={taskHtmlOpenHandler(item.uri, item.kind === 'dir')}
-                                    isDirectory={item.kind === 'dir'}
-                                    className="inline-flex items-center gap-1 truncate text-sky-600 hover:underline dark:text-sky-400"
-                                  >
-                                    <span className="truncate">{item.note || item.uri}</span>
-                                  </LocalFileLink>
+                                  <TaskFile uri={item.uri} kind={item.kind} note={item.note} />
                                 ) : (
                                   <button
                                     type="button"
@@ -881,23 +1000,26 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
             <div className="shrink-0 border-t border-[#e2e8f0] bg-white/95 px-5 py-3 dark:border-[#1e2d42] dark:bg-[#121c2b]/95">
               <div className="mx-auto max-w-[780px]">
                 <div className="flex flex-wrap items-center gap-2">
-                  {selectedSubtask.status === 'waiting_owner' && (
+                  {!decision && !isClosed && selectedSubtask.status === 'waiting_owner' && (
                     <>
                       <button
                         type="button"
+                        key={selectedSubtask.id + ':' + version}
+                        disabled={submitting || !version || staleForm || !!form}
                         onClick={() =>
-                          void runAction(() => longTermTaskService.acceptSubtask(detail.id, selectedSubtask.id))
+                          version && void runAction(() => longTermTaskService.acceptSubtask(detail.id, version, selectedSubtask.id), () => setForm(null))
                         }
-                        className="inline-flex h-8 items-center gap-1 rounded-[7px] bg-[#FFDC51] px-3 text-[12px] font-semibold text-[#24210c] transition hover:bg-[#f7d23c]"
+                        className="inline-flex h-8 items-center gap-1 rounded-[7px] bg-[#FFDC51] px-3 text-[12px] font-semibold text-[#24210c] transition hover:bg-[#f7d23c] disabled:opacity-50"
                       >
                         <CheckIcon className="h-3.5 w-3.5 stroke-[2.2]" />
                         {i18nService.t('longTermTask.action.accept')}
                       </button>
                       <button
                         type="button"
+                        disabled={submitting || !version}
                         onClick={() => {
                           setRejectText('');
-                          setRejectingId((curr) => (curr === selectedSubtask.id ? null : selectedSubtask.id));
+                          if (version) setForm(form?.kind === 'reject' ? null : { kind: 'reject', version, stepId: selectedSubtask.id });
                         }}
                         className="inline-flex h-8 items-center rounded-[7px] border border-red-500/40 px-3 text-[12px] font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400"
                       >
@@ -906,9 +1028,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     </>
                   )}
 
-                  {(selectedSubtask.status === 'pending' || selectedSubtask.status === 'rejected') && !isClosed && (
+                  {!decision && (selectedSubtask.status === 'pending' || selectedSubtask.status === 'rejected') && !isClosed && (
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() =>
                         void runAction(() => longTermTaskService.beginSubtask(detail.id, selectedSubtask.id))
                       }
@@ -918,9 +1041,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     </button>
                   )}
 
-                  {selectedSubtask.status === 'waiting_external' && !isClosed && (
+                  {!decision && selectedSubtask.status === 'waiting_external' && !isClosed && (
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() =>
                         void runAction(() => longTermTaskService.unblockSubtask(detail.id, selectedSubtask.id))
                       }
@@ -930,19 +1054,11 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     </button>
                   )}
 
-                  {selectedSubtask.sessionId ? (
+                  <TaskCenterLinks taskId={detail.id} decision={decision}/>
+                  {!conversation.studio && !selectedSubtask.sessionId && (
                     <button
                       type="button"
-                      onClick={() => jumpToCoworkSession(selectedSubtask.sessionId!)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[#dce3ed] bg-white px-3 text-[12px] font-medium text-[#334155] transition hover:border-[#cbd5e1] hover:text-[#181d25] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#cbd5e1] dark:hover:border-[#3e5779] dark:hover:text-white"
-                    >
-                      <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" />
-                      {i18nService.t('longTermTask.openBoundSession')}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => openTaskDiscussionDraft(detail, selectedSubtask, false)}
+                      onClick={() => conversation.discuss(selectedSubtask)}
                       className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[#dce3ed] bg-white px-3 text-[12px] font-medium text-[#334155] transition hover:border-[#cbd5e1] hover:text-[#181d25] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#cbd5e1] dark:hover:border-[#3e5779] dark:hover:text-white"
                     >
                       <ChatBubbleLeftRightIcon className="h-3.5 w-3.5" />
@@ -952,31 +1068,34 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
 
                   <button
                     type="button"
-                    onClick={() => openTaskDiscussionDraft(detail, selectedSubtask, true)}
+                    onClick={() => conversation.discuss(selectedSubtask, true)}
                     className="inline-flex h-8 items-center rounded-[7px] border border-[#dce3ed] bg-white px-2.5 text-[11.5px] font-medium text-[#64748b] transition hover:border-[#cbd5e1] hover:text-[#181d25] dark:border-[#2a3b52] dark:bg-[#182538] dark:text-[#94a3b8] dark:hover:text-[#e2e8f0]"
                   >
                     {i18nService.t('longTermTask.action.editViaChat')}
                   </button>
 
-                  {!isClosed && selectedSubtask.status !== 'accepted' && selectedSubtask.status !== 'skipped' && (
+                  {!decision && !isClosed && selectedSubtask.status !== 'accepted' && selectedSubtask.status !== 'skipped' && (
                     <button
                       type="button"
-                      title={i18nService.t('longTermTask.action.skipHint')}
+                      disabled={submitting || !version}
+                      title={i18nService.t(skipClosesTask ? 'longTermTask.skipLastConfirmBody' : 'longTermTask.action.skipHint')}
                       onClick={() => {
                         setSkipReason('');
-                        setSkippingId((curr) => (curr === selectedSubtask.id ? null : selectedSubtask.id));
+                        if (version) setForm(form?.kind === 'skip' ? null : { kind: 'skip', version, stepId: selectedSubtask.id });
                       }}
-                      className="ml-auto inline-flex h-8 items-center rounded-[7px] px-2.5 text-[11.5px] font-medium text-[#94a3b8] transition hover:bg-[#e8edf5] hover:text-[#475569] dark:text-[#6f849f] dark:hover:bg-[#1e2e45] dark:hover:text-[#cbd5e1]"
+                      className="ml-auto inline-flex h-8 items-center rounded-[7px] px-2.5 text-[11.5px] font-medium text-slate-500 transition hover:bg-[#e8edf5] hover:text-[#475569] disabled:opacity-50 dark:text-slate-400 dark:hover:bg-[#1e2e45] dark:hover:text-[#cbd5e1]"
                     >
-                      {i18nService.t('longTermTask.action.skip')}
+                      {i18nService.t(skipClosesTask ? 'longTermTask.action.skipLast' : 'longTermTask.action.skip')}
                     </button>
                   )}
                 </div>
 
                 {/* Inline Reject Feedback Form */}
-                {rejectingId === selectedSubtask.id && (
-                  <div className="mt-2.5 space-y-2 rounded-[8px] border border-red-500/35 bg-[#fafbfd] p-3 dark:bg-[#162234]">
+                {!decision && !isClosed && selectedSubtask.status === 'waiting_owner' && form?.kind === 'reject'
+                  && form.stepId === selectedSubtask.id && reviewVersion && !staleForm && (
+                  <div data-task-editor="" className="mt-2.5 space-y-2 rounded-[8px] border border-red-500/35 bg-[#fafbfd] p-3 dark:bg-[#162234]">
                     <textarea
+                      disabled={submitting}
                       value={rejectText}
                       onChange={(event) => setRejectText(event.target.value)}
                       placeholder={i18nService.t('longTermTask.rejectPlaceholder')}
@@ -986,19 +1105,19 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={!rejectText.trim()}
-                        onClick={() =>
-                          void runAction(() =>
-                            longTermTaskService.rejectSubtask(detail.id, selectedSubtask.id, rejectText.trim()),
-                          ).then(() => setRejectingId(null))
-                        }
+                        disabled={submitting || !rejectText.trim()}
+                        onClick={() => void runAction(
+                          () => longTermTaskService.rejectSubtask(detail.id, reviewVersion, selectedSubtask.id, rejectText.trim()),
+                          () => setForm(null),
+                        )}
                         className="rounded-[6px] bg-red-500 px-3 py-1 text-[11.5px] font-medium text-white hover:bg-red-600 disabled:opacity-50"
                       >
                         {i18nService.t('longTermTask.rejectConfirm')}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRejectingId(null)}
+                        disabled={submitting}
+                        onClick={() => setForm(null)}
                         className="rounded-[6px] border border-[#dce3ed] px-3 py-1 text-[11.5px] text-[#64748b] dark:border-[#2a3b52] dark:text-[#94a3b8]"
                       >
                         {i18nService.t('cancel')}
@@ -1008,13 +1127,15 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                 )}
 
                 {/* Inline Skip Confirmation Form */}
-                {skippingId === selectedSubtask.id && (
-                  <div className="mt-2.5 space-y-2 rounded-[8px] border border-[#dce3ed] bg-[#fafbfd] p-3 dark:border-[#2a3b52] dark:bg-[#162234]">
+                {!decision && !isClosed && selectedSubtask.status !== 'accepted' && selectedSubtask.status !== 'skipped'
+                  && form?.kind === 'skip' && form.stepId === selectedSubtask.id && reviewVersion && !staleForm && (
+                  <div data-task-editor="" className="mt-2.5 space-y-2 rounded-[8px] border border-[#dce3ed] bg-[#fafbfd] p-3 dark:border-[#2a3b52] dark:bg-[#162234]">
                     <div className="text-[11.5px] text-[#475569] dark:text-[#9cb0c9]">
-                      {i18nService.t('longTermTask.skipConfirmBody')}
+                      {i18nService.t(skipClosesTask ? 'longTermTask.skipLastConfirmBody' : 'longTermTask.skipConfirmBody')}
                     </div>
                     <input
                       type="text"
+                      disabled={submitting}
                       value={skipReason}
                       onChange={(event) => setSkipReason(event.target.value)}
                       placeholder={i18nService.t('longTermTask.skipPlaceholder')}
@@ -1023,22 +1144,19 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          void runAction(() =>
-                            longTermTaskService.skipSubtask(
-                              detail.id,
-                              selectedSubtask.id,
-                              skipReason.trim() || undefined,
-                            ),
-                          ).then(() => setSkippingId(null))
-                        }
+                        disabled={submitting}
+                        onClick={() => void runAction(
+                          () => longTermTaskService.skipSubtask(detail.id, reviewVersion, selectedSubtask.id, skipReason.trim() || undefined),
+                          () => setForm(null),
+                        )}
                         className="rounded-[6px] bg-[#181d25] px-3 py-1 text-[11.5px] font-medium text-white dark:bg-[#e2e8f0] dark:text-[#0f1724]"
                       >
-                        {i18nService.t('longTermTask.skipConfirm')}
+                        {i18nService.t(skipClosesTask ? 'longTermTask.completeConfirmOk' : 'longTermTask.skipConfirm')}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setSkippingId(null)}
+                        disabled={submitting}
+                        onClick={() => setForm(null)}
                         className="rounded-[6px] border border-[#dce3ed] px-3 py-1 text-[11.5px] text-[#64748b] dark:border-[#2a3b52] dark:text-[#94a3b8]"
                       >
                         {i18nService.t('cancel')}
@@ -1054,7 +1172,8 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
         {/* ZONE 3 · Right Sessions & Live Activity Dock (~308px) */}
         <aside className="flex w-[308px] shrink-0 flex-col border-l border-[#e2e8f0] bg-white/85 dark:border-[#1e2d42] dark:bg-[#121c2b]/95">
           <div className="flex-1 space-y-5 overflow-y-auto p-3.5">
-            {/* Section A · Sessions around this task */}
+            {!selectedSubtask && <TaskCenterLinks taskId={detail.id}/>}
+            {/* Section A · Discussions around this task */}
             <section>
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-[11.5px] font-semibold text-[#475569] dark:text-[#9cb0c9]">
@@ -1065,10 +1184,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                 </h3>
                 <button
                   type="button"
-                  onClick={() => openTaskDiscussionDraft(detail, selectedSubtask, false)}
+                  onClick={() => conversation.discuss(selectedSubtask)}
                   className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
                 >
-                  + {i18nService.t('longTermTask.sessions.newDiscussion')}
+                  {conversation.label}
                 </button>
               </div>
 
@@ -1086,7 +1205,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                       <button
                         key={link.sessionId}
                         type="button"
-                        onClick={() => jumpToCoworkSession(link.sessionId)}
+                        onClick={() => conversation.open(link)}
                         className={`flex w-full items-start justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-left transition ${
                           isUrgent
                             ? 'border-amber-400/50 bg-amber-50/65 hover:border-amber-400 dark:border-amber-500/40 dark:bg-amber-500/[0.08]'
@@ -1109,7 +1228,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                             )}
                           </div>
                           <div className="mt-1 truncate text-[12px] font-medium text-[#181d25] dark:text-[#e2e8f0]">
-                            {link.sessionTitle || `${i18nService.t('longTermTask.sessions.untitled')} · ${formatShortId(link.sessionId)}`}
+                            {conversation.title(link) || `${i18nService.t('longTermTask.sessions.untitled')} · ${formatShortId(link.sessionId)}`}
                           </div>
                           <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[#94a3b8] dark:text-[#6f849f]">
                             {bot && <span className="truncate">{bot.name}</span>}
@@ -1160,10 +1279,10 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
             )}
 
             {/* Section C · Live Activity Stream */}
-            <section>
-              <h3 className="mb-2 text-[11.5px] font-semibold text-[#475569] dark:text-[#9cb0c9]">
+            <details key={taskId}>
+              <summary className="mb-2 cursor-pointer text-[11.5px] font-semibold text-[#475569] dark:text-[#9cb0c9]">
                 {i18nService.t('longTermTask.detail.liveActivity')}
-              </h3>
+              </summary>
               {detail.events.length > 40 && (
                 <button type="button" className="mb-2 text-xs text-sky-600 dark:text-sky-400"
                   onClick={() => setBrowseHistory(value => !value)}>
@@ -1202,7 +1321,7 @@ const LongTermTaskDetail: React.FC<{ taskId: string }> = ({ taskId }) => {
                   })}
                 </ol>
               )}
-            </section>
+            </details>
           </div>
         </aside>
       </div>

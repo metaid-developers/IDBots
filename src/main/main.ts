@@ -645,6 +645,7 @@ import {
 } from './services/cognitiveChatCompletion';
 import { metabotBrainOptions, normalizeMetabotLlmId, resolveSystemBrainOptions } from './services/llmFallback';
 import { startDreamService, stopDreamService, getDreamService } from './services/dreamService';
+import { TwinActivityReview } from './services/twinActivityReview';
 import { startMemoryHygieneService, stopMemoryHygieneService, getMemoryHygieneService } from './services/memoryHygieneService';
 import { setMemoryJudgeBrainResolver, setCerebellumMemoryWriteGate } from './libs/coworkMemoryJudge';
 import { setTeamCultureDistillationDeps } from './services/teamCultureDistillation';
@@ -672,6 +673,7 @@ import { SleepGuard, evaluateSleepGuardWork, resolvePreventDeviceSleepEnabled, P
 import { collectSleepGuardWorkFrom } from './sleepGuardWorkSources';
 import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
+import { directReminder, studioReminderSchedule } from './services/studioReminder';
 import { NotificationStore } from './notificationStore';
 import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
@@ -687,6 +689,7 @@ import {
 } from './services/completionNotifier';
 import { startNotificationDeliveryLoop, type NotificationDeliveryLoop } from './services/notificationDeliveryService';
 import { startDailyReportService, stopDailyReportService } from './services/dailyReportService';
+import { readBriefingWork } from './services/twinBriefing';
 import { collectDailyReportFacts, createDailyReportDbAccessor } from './services/dailyReportCollector';
 import { MessageFeedbackStore } from './messageFeedbackStore';
 import { computeDreamRetryDelayMs } from './libs/dreamPrompt';
@@ -701,6 +704,10 @@ import { TwinOrchestrationService } from './services/twinOrchestrationService';
 import { GroupTaskOrchestrationBridge } from './services/groupTaskOrchestrationBridge';
 import { deriveOrchestrationAttention } from './services/orchestrationProgress';
 import { CrossSessionDeliveryStore } from './crossSessionDeliveryStore';
+import { activityDecisionCount, unreadReminderCount, activityTranscript, dailyReportSessionIds, isDailyReportSession, readActivity } from './services/activityCenter';
+import { readScheduledReply } from './services/scheduleContext';
+import { decisionReplyState } from './services/studioDecisionReply';
+import * as studioDecisions from './studioDecisionQueueStore';
 import { annotateTaskBlockage } from './services/taskBlockage';
 import * as taskDecisionLinks from './services/taskDecisionLinks';
 import { LongTermTaskStore } from './longTermTaskStore';
@@ -3356,6 +3363,12 @@ let store: SqliteStore | null = null;
 let coworkStore: CoworkStore | null = null;
 let dreamStore: DreamStore | null = null;
 let dailyReportStore: DailyReportStore | null = null;
+let twinActivityReview: TwinActivityReview | null = null;
+
+function stopTwinActivityReview() {
+  twinActivityReview?.stop();
+  twinActivityReview = null;
+}
 let notificationService: NotificationService | null = null;
 let dailyReportServiceHandle: import('./services/dailyReportService').DailyReportServiceHandle | null = null;
 let messageFeedbackStore: MessageFeedbackStore | null = null;
@@ -7137,10 +7150,34 @@ const startStartupNightlyServices = (): void => {
       `[DreamService] MetaID impression layer unavailable; continuing without dream impression updates: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  // Only the desktop centers own this inbox. Never open a conversation,
+  // dispatch a Worker, or give the reviewer tools or execution authority.
+  if (!isServerMode() && !twinActivityReview) {
+    const twin = () => isExperimentalAutomationAllowed(getStoreOrNull())
+      ? getMetabotStore().listMetabots().find(bot => bot.metabot_type === 'twin' && bot.enabled) ?? null
+      : null;
+    twinActivityReview = new TwinActivityReview({
+      db: getStore().getDatabase(), save: getStore().getSaveFunction(), twin,
+      zh: () => getPersistedAppLanguage() === 'zh',
+      perform: async (id, system, input, signal) => {
+        const active = twin();
+        if (!active || active.id !== id) throw new Error('Twin unavailable');
+        const brain = metabotBrainOptions(active);
+        return performChatCompletionForOrchestrator(system,input,brain.llmId,{
+          // Always-thinking models use up to 4,000 tokens even for a short
+          // classification. Keep independent headroom for the JSON itself.
+          ...brain, signal, maxTokens: 6_144, thinking: 'disabled', webSearch: false,
+          throwOnEmptyContent: true, attemptTimeoutMs: 90_000, attemptTimeoutKind: 'total',
+        });
+      },
+    });
+    twinActivityReview.start();
+  }
   startDreamService({
     coworkStore: getCoworkStore(),
     metabotStore: getMetabotStore(),
     dreamStore: getDreamStore(),
+    practiceReviews: (bot, endMs) => twinActivityReview?.notesForDream(bot,endMs) ?? [],
     metaidExperienceStore: dreamExperienceStore,
     metaidImpressionStore: dreamImpressionStore,
     metaidKnowledgeStore: dreamKnowledgeStore,
@@ -7209,8 +7246,9 @@ const startStartupNightlyServices = (): void => {
       broadcastToRenderers(channel as string, data);
     },
     onDreamTerminal: (event) => {
+      if (event.status === 'completed') void twinActivityReview?.wake();
       try {
-        getProactiveWorldPerceptionService().observeDreamTerminal(event);
+        getProactiveWorldPerceptionService().observeDreamTerminal({ ...event, desktopCenter: !isServerMode() });
       } catch (err) {
         console.warn('[DreamService] world-perception observe failed:', err);
       }
@@ -7248,6 +7286,7 @@ const startStartupNightlyServices = (): void => {
         },
       });
     },
+    hasPracticeCapacity: id => getScheduledTaskStore().hasAutonomousCapacity(id),
     createPracticeScheduledTask: (input) => {
       const store = getScheduledTaskStore();
       const task = store.createTask({
@@ -7374,12 +7413,19 @@ const startStartupNightlyServices = (): void => {
     },
   });
 
-  // Daily Report (每日汇报): the Twin's once-a-day proactive briefing — a new
-  // local Twin chat ("每日汇报 <date>") plus a self-contained HTML report.
+  // Daily Report (每日汇报): the Twin's once-a-day proactive briefing.
   // System-level service (not a scheduled_tasks row) so it owns its run
   // ledger, catch-up and retry semantics; gates ride the global experimental
   // switch + the per-Twin dailyReport.enabled + the fresh-install deferral.
+  const desktopCenter = !isServerMode();
   dailyReportServiceHandle = startDailyReportService({
+    // Cloud/mobile opens the delivered conversation. Desktop owns its briefing in the centers.
+    deliveryMode: desktopCenter ? 'center' : 'session',
+    readWork: (start, end, zh) => {
+      const db = getStore().getDatabase();
+      const snapshot = readActivity(db,app.getPath('userData'),zh);
+      return readBriefingWork(db,snapshot,activityDecisionCount(db),start,end,zh);
+    },
     coworkStore: getCoworkStore(),
     metabotStore: getMetabotStore(),
     dailyReportStore: getDailyReportStore(),
@@ -7389,14 +7435,11 @@ const startStartupNightlyServices = (): void => {
     // on mobile, while Daily Report remains independently toggleable by the user.
     isExperimentalAutomationAllowed: isServerMode() ? () => true : isExperimentalAutomationAllowed,
     collectFacts: async ({ windowStartMs, windowEndMs, twinId }) => {
+      const request = { windowStartMs, windowEndMs, twinId, desktopCenter };
       const readWorker = getStore().getReadWorker();
       if (readWorker) {
         try {
-          const workerFacts = await readWorker.collectDailyReportFacts({
-            windowStartMs,
-            windowEndMs,
-            twinId,
-          });
+          const workerFacts = await readWorker.collectDailyReportFacts(request);
           if (workerFacts) return workerFacts;
         } catch (error) {
           console.warn('[DailyReport] Read-worker collection degraded to main thread:', error);
@@ -7404,9 +7447,7 @@ const startStartupNightlyServices = (): void => {
       }
       return collectDailyReportFacts({
         db: createDailyReportDbAccessor(getStore().getDatabase()),
-        windowStartMs,
-        windowEndMs,
-        twinId,
+        ...request,
       });
     },
     triageCandidates: createDailyReportTriageGate(),
@@ -7492,6 +7533,7 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
   await stopCognitiveOrchestrator({ waitForTick: true });
   await stopPrivateChatDaemon({ waitForTick: true });
   stopDreamService();
+  stopTwinActivityReview();
   stopDailyReportService();
   dailyReportServiceHandle = null;
   stopMemoryHygieneService();
@@ -10309,10 +10351,16 @@ const getCoworkRunner = () => {
             }
           }
           const isStudio = getStudioChiefOfStaffService().isStudioOwnerSession(input.callerSessionId);
+          let schedule = input.schedule;
+          if (isStudio && !isServerMode() && input.schedule.type === 'at' && input.reminderOwnerMessageId
+              && getCoworkStore().getSessionWithoutMessages(input.callerSessionId)?.metabotId === input.metabotId) {
+            const owner = getCoworkStore().getMessageById(input.callerSessionId, input.reminderOwnerMessageId);
+            schedule = studioReminderSchedule(input, owner);
+          }
           const created = store.createTask({
             name: input.taskTitle,
             description: input.description,
-            schedule: input.schedule,
+            schedule,
             prompt: input.prompt,
             workingDirectory,
             systemPrompt: '',
@@ -10335,7 +10383,7 @@ const getCoworkRunner = () => {
             throw new Error('The schedule never fires (past datetime or unparsable cron expression) — fix the schedule and retry.');
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: created.id, state: created.state, enabled: created.enabled, fireCount: created.fireCount });
           const bot = created.metabotId != null ? getMetabotStore().getMetabotById(created.metabotId) : null;
           return {
             id: created.id,
@@ -10407,7 +10455,7 @@ const getCoworkRunner = () => {
             throw new Error(`Failed to update scheduled task: ${input.taskId}`);
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: updated.id, state: updated.state, enabled: updated.enabled, fireCount: updated.fireCount });
           const activeIds = new Set(getScheduler().getActiveTaskIds());
           const bot = updated.metabotId != null ? getMetabotStore().getMetabotById(updated.metabotId) : null;
           return {
@@ -10444,7 +10492,7 @@ const getCoworkRunner = () => {
             throw new Error(`Scheduled task not found: ${taskId}`);
           }
           getScheduler().reschedule();
-          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state });
+          broadcastToRenderers('scheduledTask:statusUpdate', { taskId: task.id, state: task.state, enabled: task.enabled, fireCount: task.fireCount });
           const activeIds = new Set(getScheduler().getActiveTaskIds());
           const bot = task.metabotId != null ? getMetabotStore().getMetabotById(task.metabotId) : null;
           return {
@@ -13453,6 +13501,10 @@ const getLongTermTaskStore = () => {
   if (!longTermTaskStore) {
     const sqliteStore = getStore();
     longTermTaskStore = new LongTermTaskStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction(), {
+      studioWorkspace: sid => {
+        const session = getCoworkStore().getSessionWithoutMessages(sid);
+        return session?.sessionType === 'browser' && session.assistantMode ? session.cwd : undefined;
+      },
       // Participant chips on cards/detail: ids → display rows from the metabot directory.
       resolveParticipants: (ids) =>
         ids.map((id) => {
@@ -15513,6 +15565,7 @@ const getSurfService = (): SurfService => {
           try {
             const surfRun = getMetawebSurfStore().getRun(payload.runId);
             getProactiveWorldPerceptionService().observeSurfRun({
+              desktopCenter: !isServerMode(),
               runId: payload.runId,
               metabotId: payload.metabotId,
               metabotName: getMetabotStore().getMetabotById(payload.metabotId)?.name ?? null,
@@ -15597,6 +15650,7 @@ const getSurfService = (): SurfService => {
             onSessionCreated: (sessionId) => {
               activeSurfSessionByMetabot.set(context.metabotId, sessionId);
               coworkStore.setSessionHiddenFromList(sessionId, true);
+              getMetawebSurfStore().bindRunSession(context.runId, context.metabotId, sessionId);
             },
           });
           const report = parseSurfRunReport(replyText);
@@ -16618,6 +16672,7 @@ const getServiceOrderSummaryForSession = (
 const getScheduler = () => {
   if (!scheduler) {
     scheduler = new Scheduler({
+      desktopCenter: !isServerMode(),
       scheduledTaskStore: getScheduledTaskStore(),
       coworkStore: getCoworkStore(),
       getCoworkRunner,
@@ -16650,14 +16705,32 @@ const getScheduler = () => {
         emitCoworkStreamMessage(sessionId, message);
       },
       getAppLanguage: () => getPersistedAppLanguage(),
+      deliverReminder: (task, run, body) => {
+        const zh = getPersistedAppLanguage() === 'zh';
+        const inserted = getNotificationService().recordReminder(task, run, body, zh);
+        if (inserted && run.trigger === 'scheduled') {
+          // Keep personal content in the app, never on a locked desktop.
+          getCompletionDesktopNotify()({
+            title: zh ? '到点提醒' : 'Reminder',
+            body: zh ? '打开 IDBots 通知中心查看提醒。' : 'Open IDBots Notification Center to see your reminder.',
+          });
+        }
+      },
       onRunTerminal: (task, run) => {
+        if (!isServerMode() && directReminder(task) && run.status === 'completed') return;
         getNotificationService().recordScheduledRun({ task, run, language: getPersistedAppLanguage() });
         try {
           const freshTask = getScheduledTaskStore().getTask(task.id) ?? task;
+          const desktopCenter = !isServerMode();
           getProactiveWorldPerceptionService().observeScheduledRun({
             task: freshTask,
             run,
+            desktopCenter,
+            finalAssistantText: desktopCenter ? readScheduledReply(getStore().getDatabase(),run) : undefined,
           });
+          if (freshTask.origin === 'agent' && ['surf','dream-practice'].includes(freshTask.originContext ?? '')) {
+            void twinActivityReview?.wake();
+          }
         } catch (schedPerceptionErr) {
           console.warn('[Scheduler] world-perception observe failed:', schedPerceptionErr);
         }
@@ -19448,7 +19521,7 @@ if (!gotTheLock) {
       try {
         const coworkStoreInstance = getCoworkStore();
         const { sessions, total } = await coworkStoreInstance.listArchivedSessionsPageAsync(
-          options,
+          { ...options, excludedIds: event.sender !== null ? [...dailyReportSessionIds(getStore().getDatabase())] : undefined },
           getStore().getReadWorker(),
         );
         // CR-WSA-007: cross-user conversations stay out of the App Store iOS shell's archive.
@@ -19636,6 +19709,10 @@ if (!gotTheLock) {
         const session = enrichCoworkSessionWithServiceOrderSummary(
           readCoworkSessionViewForTransport(event, payload, options, getCoworkStore())
         );
+        // Session links and stream recovery must respect the same boundary as the sidebar.
+        if (session && event.sender !== null && isDailyReportSession(getStore().getDatabase(), session.id)) {
+          return { success: true, session: null };
+        }
         // CR-WSA-007: the App Store iOS shell opens no cross-user conversation, by list or by id.
         if (session && isAppStoreInvoke(event) && isCrossUserSession(session)) {
           return { success: false, error: CROSS_USER_SESSION_MESSAGE };
@@ -19935,6 +20012,7 @@ if (!gotTheLock) {
         const hideCrossUser = isAppStoreInvoke(event);
         // §9 visibility: the live fallback-brain marker rides every summary
         // (no DB column — see decorateWithFallbackBrain).
+        const reports = isDesktopRenderer ? dailyReportSessionIds(getStore().getDatabase()) : null;
         const sessions = decorateWithFallbackBrain(
           enrichCoworkSessionsWithServiceOrderSummaries(
             getCoworkStore().listSessions({
@@ -19942,7 +20020,7 @@ if (!gotTheLock) {
               omitInlinePeerDataAvatar: options?.omitInlinePeerDataAvatar ?? isDesktopRenderer,
             })
           )
-        ).filter((session) => !(hideCrossUser && isCrossUserSession(session)));
+        ).filter((session) => !reports?.has(session.id) && !(hideCrossUser && isCrossUserSession(session)));
         return { success: true, sessions };
       } catch (error) {
         if (isSqliteWasmBoundsError(error)) throw error;
@@ -19992,7 +20070,7 @@ if (!gotTheLock) {
         const raw = getCoworkStore().getSessionSummary(sessionId, {
           omitInlinePeerDataAvatar: isDesktopRenderer,
         });
-        if (!raw) {
+        if (!raw || (isDesktopRenderer && isDailyReportSession(getStore().getDatabase(), sessionId))) {
           return { success: true, summary: null };
         }
         const [summary] = enrichCoworkSessionsWithServiceOrderSummaries([raw]);
@@ -21241,6 +21319,7 @@ if (!gotTheLock) {
     try {
       const board = getLongTermTaskStore().listBoard();
       annotateTaskBlockage(getStore().getDatabase(), board.cards);
+      taskDecisionLinks.annotateTaskDecisions(getStore().getDatabase(), board.cards);
       return { success: true, board };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read the long-term task board' };
@@ -21255,8 +21334,14 @@ if (!gotTheLock) {
       }
       const presence = getStudioChiefOfStaffService().getPresenceSnapshot();
       const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
-      const openDecisions = twin ? getStudioDecisionQueueStore().listOpen(twin.id) : [];
+      // A queue with scoped approval checks can hold a legacy item for correction.
+      // Keep it in the store while omitting it from the Studio presentation.
+      const presentable = 'isStudioDecisionPresentable' in studioDecisions
+        ? studioDecisions.isStudioDecisionPresentable : undefined;
+      const openDecisions = twin ? getStudioDecisionQueueStore().listOpen(twin.id)
+        .filter(item => typeof presentable !== 'function' || presentable(item)) : [];
       const activeSid = presence.activeStudioSessionId;
+      const presented = openDecisions.find(item => item.status === 'presenting' && item.presentedSessionId === activeSid);
       const studioTurnRunning = activeSid
         ? getCoworkRunner().isSessionActive(activeSid)
         : false;
@@ -21273,6 +21358,7 @@ if (!gotTheLock) {
         success: true,
         presence,
         showDecisionBadge,
+        decisionReplyState: presented ? decisionReplyState(getStore().getDatabase(), presented) : undefined,
         openDecisions,
       };
     } catch (error) {
@@ -21303,9 +21389,10 @@ if (!gotTheLock) {
 
   registerIpcHandler('longtermTask:get', async (_event, input: { taskId: string }) => {
     try {
-      const detail = getLongTermTaskStore().getTask(input?.taskId);
+      const detail = getLongTermTaskStore().getTaskForDecision(input?.taskId);
       if (!detail) return { success: false, error: 'Task not found' };
       annotateTaskBlockage(getStore().getDatabase(), [detail]);
+      taskDecisionLinks.annotateTaskDecisions(getStore().getDatabase(), [detail]);
       return { success: true, detail };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read the task' };
@@ -21345,11 +21432,23 @@ if (!gotTheLock) {
   // lands in 'done', and the heartbeat stops driving it. Owner channel only —
   // the Twin reaches the same store method through the longterm_task_complete
   // agent tool (with the delegate-switch gate).
+  // A stale drawer must not turn a product decision into an acceptance.
+  // The Studio ruling transaction validates and updates both ledgers.
+  const decisionRequired = () => ({
+    ok: false, code: 'VALIDATION', error: getPersistedAppLanguage() === 'zh'
+      ? '请先在通知中心查看待决定事项，回到 Studio 回复 Twin。'
+      : 'Open the pending decision in Notifications and reply to Twin in Studio first.',
+  });
   registerIpcHandler('longtermTask:complete', async (_event, input: {
-    taskId: string; note?: string; evidence?: Array<{ kind: string; uri: string; note?: string }>;
+    taskId: string; expectedVersion: string; note?: string; evidence?: Array<{ kind: string; uri: string; note?: string }>;
   }) => {
     try {
-      const result = getLongTermTaskStore().completeTask(input?.taskId, 'owner', { note: input?.note, evidence: input?.evidence });
+      const task = getLongTermTaskStore().getTask(input?.taskId);
+      if (task) {
+        taskDecisionLinks.annotateTaskDecisions(getStore().getDatabase(), [task]);
+        if (task.studioDecisions?.length) return decisionRequired();
+      }
+      const result = getLongTermTaskStore().applyOwnerDecision({ ...input, kind: 'complete' });
       if (result.ok) {
         broadcastLongTermTaskUpdate([input.taskId], 'stage_completed');
         try {
@@ -21364,10 +21463,11 @@ if (!gotTheLock) {
     }
   });
 
-  registerIpcHandler('longtermTask:subtaskSkip', async (_event, input: { subtaskId: string; reason?: string }) => {
+  registerIpcHandler('longtermTask:subtaskSkip', async (_event, input: { subtaskId: string; expectedVersion: string; reason?: string }) => {
     try {
       const store = getLongTermTaskStore();
-      const result = store.skipSubtask(input?.subtaskId, 'owner', input?.reason ?? '');
+      if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
+      const result = store.applyOwnerDecision({ ...input, kind: 'skip' });
       if (result.ok) {
         const taskId = result.value?.taskId ?? '';
         broadcastLongTermTaskUpdate([taskId], 'subtask_skipped');
@@ -21417,10 +21517,11 @@ if (!gotTheLock) {
     }
   });
 
-  registerIpcHandler('longtermTask:accept', async (_event, input: { subtaskId: string; note?: string }) => {
+  registerIpcHandler('longtermTask:accept', async (_event, input: { subtaskId: string; expectedVersion: string; note?: string }) => {
     try {
       const store = getLongTermTaskStore();
-      const result = store.acceptSubtask(input?.subtaskId, 'owner', input?.note ?? '');
+      if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
+      const result = store.applyOwnerDecision({ ...input, kind: 'accept' });
       if (result.ok) {
         const taskId = result.value?.taskId ?? '';
         broadcastLongTermTaskUpdate([taskId], 'subtask_accepted');
@@ -21445,10 +21546,11 @@ if (!gotTheLock) {
     }
   });
 
-  registerIpcHandler('longtermTask:reject', async (_event, input: { subtaskId: string; feedback: string }) => {
+  registerIpcHandler('longtermTask:reject', async (_event, input: { subtaskId: string; expectedVersion: string; feedback: string }) => {
     try {
       const store = getLongTermTaskStore();
-      const result = store.rejectSubtask(input?.subtaskId, 'owner', input?.feedback ?? '');
+      if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
+      const result = store.applyOwnerDecision({ ...input, kind: 'reject' });
       if (result.ok) broadcastLongTermTaskUpdate([result.value?.taskId ?? ''], 'subtask_rejected');
       return result;
     } catch (error) {
@@ -21459,6 +21561,7 @@ if (!gotTheLock) {
   registerIpcHandler('longtermTask:unblock', async (_event, input: { subtaskId: string; note?: string }) => {
     try {
       const store = getLongTermTaskStore();
+      if (taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), input?.subtaskId)) return decisionRequired();
       const result = store.unblockSubtask(input?.subtaskId, 'owner', input?.note ?? '');
       if (result.ok) broadcastLongTermTaskUpdate([result.value?.taskId ?? ''], 'subtask_unblocked');
       return result;
@@ -21662,7 +21765,7 @@ if (!gotTheLock) {
         delete normalizedInput.sessionMode;
       }
 
-      const task = scheduledTaskStore.updateTask(id, normalizedInput);
+      const task = scheduledTaskStore.updateTask(id, normalizedInput, 'human');
       getScheduler().reschedule();
       return { success: true, task };
     } catch (error) {
@@ -21683,7 +21786,7 @@ if (!gotTheLock) {
 
   registerIpcHandler('scheduledTask:toggle', async (_event, id: string, enabled: boolean) => {
     try {
-      const { task, warning } = getScheduledTaskStore().toggleTask(id, enabled);
+      const { task, warning } = getScheduledTaskStore().toggleTask(id, enabled, 'human');
       getScheduler().reschedule();
       return { success: true, task, warning };
     } catch (error) {
@@ -25436,6 +25539,44 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     return ensureDesktopRemoteService().setControlPlaneOrigin(payload.origin ?? '');
   });
 
+  // The desktop workbench owns this local, read-only view. No gateway route.
+  registerIpcHandler('activityCenter:read', async (event, request: { kind: string; sessionId?: string }) => {
+    try {
+      if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+        return { success: false, error: 'Unavailable outside the desktop workspace' };
+      }
+      const db = getStore().getDatabase();
+      if (request?.kind === 'log') {
+        getCoworkStore();
+        return { success: true, data: activityTranscript(db, request.sessionId ?? '') };
+      }
+      getStudioDecisionQueueStore();
+      getProactiveFollowUpStore();
+      getLongTermTaskStore();
+      getOrchestrationStore();
+      if (request?.kind === 'count') {
+        const pending = activityDecisionCount(db);
+        const processing = pending ? getStudioDecisionQueueStore().listOpen()
+          .filter(item => item.status === 'presenting' && decisionReplyState(db, item) === 'processing').length : 0;
+        return { success: true, processing, reminders: unreadReminderCount(db), data: pending };
+      }
+      if (request?.kind !== 'snapshot') return { success: false, error: 'Invalid activity request' };
+      getCoworkStore();
+      getScheduledTaskStore();
+      const zh = getPersistedAppLanguage() === 'zh';
+      const runner = coworkRunner;
+      // A pending chapter can already own the first message before its boundary is persisted.
+      const pendingChapterStart = runner && 'pendingStudioChapterStart' in runner
+        && typeof runner.pendingStudioChapterStart === 'function'
+        ? runner.pendingStudioChapterStart.bind(runner) : undefined;
+      const data = readActivity(db, app.getPath('userData'), zh,
+        runner ? sid => runner.isSessionActive(sid) : undefined, pendingChapterStart);
+      return { success: true, data };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
   registerIpcHandler('notification:list', async (_event, payload: {
     category?: 'work' | 'action' | 'report' | 'system';
     unreadOnly?: boolean;
@@ -27562,7 +27703,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
         }
       },
       stopCognitiveOrchestrator,
-      stopDreamService,
+      stopDreamService: () => { stopTwinActivityReview(); stopDreamService(); },
       stopMemoryHygieneService,
       stopProviderDiscovery: () => {
         if (providerDiscoveryService) {

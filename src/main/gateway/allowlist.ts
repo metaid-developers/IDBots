@@ -118,6 +118,8 @@ const COWORK_INVOKE: Record<string, AllowlistEntry> = {
   'cowork:sandbox:status': { tier: 'N', note: '`02`: sandbox execution is disabled in server mode.' },
   // Studio left-panel worker-status poll (desktop surface only); not in `02`
   // v1.0.0 — denied by default-deny pending a change request.
+  'longtermTask:deliveryHistory': { tier: 'N', note: 'Desktop-only delivery evidence.' },
+  'activityCenter:read': { tier: 'N', note: 'Desktop-only process details and local logs.' },
   'longtermTask:eventPage': { tier: 'N', note: 'Desktop-only task history browser.' },
   'cowork:studio:openDelegations': { tier: 'N', note: 'Studio panel worker-status row; desktop-only surface, not in `02` v1.0.0 — denied by default-deny pending a change request.' },
 };

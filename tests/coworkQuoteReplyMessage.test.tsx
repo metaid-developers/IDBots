@@ -44,7 +44,7 @@ import {
   runComposerSubmission,
 } from '../src/renderer/components/cowork/coworkPromptSubmission';
 import { shouldShowAssistantBubbleActions } from '../src/renderer/components/cowork/assistantTurnPresentation.js';
-import { shouldFollowPendingQuoteReply } from '../src/renderer/components/cowork/CoworkSessionDetail';
+import { QUOTE_JUMP_HIGHLIGHT_MS, shouldFollowPendingQuoteReply } from '../src/renderer/components/cowork/CoworkSessionDetail';
 import CoworkQuotedSelectionTiles from '../src/renderer/components/cowork/CoworkQuotedSelectionTiles';
 import CoworkSentQuoteBlock from '../src/renderer/components/cowork/CoworkSentQuoteBlock';
 import CoworkMessageActionsMenu from '../src/renderer/components/cowork/CoworkMessageActionsMenu';
@@ -761,6 +761,18 @@ test('a quoted position resolves back to its message id, and the jump prefers th
   }
 });
 
+test('a structured heading is display-only and never changes a hand-picked passage', () => {
+  const raw = { id: '1', role: 'other' as const, text: 'First line\n[task:53]\nKeep the conditions', truncated: false };
+  const structured = { ...raw, previewText: 'Which date?' };
+  const render = (selection: typeof raw) => renderToStaticMarkup(
+    <CoworkQuotedSelectionTiles selections={[selection]} onRemove={() => {}} />,
+  );
+  assert.match(render(raw), /First line \[task:53\] Keep the conditions/);
+  assert.match(render(structured), /Which date\?/);
+  assert.doesNotMatch(render(structured), /\[task:53\]/);
+  assert.equal(buildQuotedSelectionsBlock([structured], labels()), buildQuotedSelectionsBlock([raw], labels()));
+});
+
 test('the sent quote block renders as a clickable control, and the composer-side jump is gone', () => {
   const block = '> #3 助手消息：\n> quoted excerpt';
   const originalWindow = globalThis.window;
@@ -800,15 +812,12 @@ test('the sent quote block renders as a clickable control, and the composer-side
   assert.match(detailSource, /findTranscriptMessageElement\(container, messageId\)/);
   assert.match(detailSource, /const QUOTE_JUMP_HIGHLIGHT_CLASSES = \['ring-1', 'ring-claude-accent'\]/);
   assert.match(detailSource, /classList\.add\(\.\.\.QUOTE_JUMP_HIGHLIGHT_CLASSES\)/);
-  assert.match(detailSource, /}, 2500\);/);
-  // The ring must wrap the message's bubble, never the full-width wrapper:
-  // both bubbles carry the id, so the innermost-match lookup lands on the
-  // bubble's own outline (w-fit width, its 22px radius).
-  assert.equal(
-    (detailSource.match(/data-message-id=\{message\.id\}/g) ?? []).length,
-    3,
-    'the assistant message wrapper and both message bubbles carry the id',
-  );
+  assert.equal(QUOTE_JUMP_HIGHLIGHT_MS, 2500);
+  assert.match(detailSource, /transientHighlight\(\s*transientHighlightTimerRef,\s*container,\s*element,\s*QUOTE_JUMP_HIGHLIGHT_MS,/);
+  // Verify the actual destinations, including the segmented token-card rows.
+  for (const target of ['cowork-user-bubble', 'assistant-bubble', 'relative', 'flex flex-col items-end', 'flex flex-col items-start']) {
+    assert.match(detailSource, new RegExp('className="' + target + '[^"]*"\\s+data-message-id=\\{message\\.id\\}'));
+  }
   assert.match(sentBlockSource, /i18nService\.t\('coworkQuoteJumpToMessage'\)/);
 
   // The composer-side jump is fully gone: no button branch, no props, no

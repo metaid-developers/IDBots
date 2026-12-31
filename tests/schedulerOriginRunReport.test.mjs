@@ -59,14 +59,16 @@ function createTask(overrides = {}) {
  * Slim harness: fresh-session path only (no submitToSession unless provided),
  * with the cross-session seam mocked to record run-report deliveries.
  */
-function createHarness({ task, startSessionError, latestReply } = {}) {
+function createHarness({ task, startSessionError, latestReply, desktopCenter, source } = {}) {
   const { Scheduler } = loadSchedulerWithElectronStub();
-  const recording = { deliveries: [], createdSessions: [], runnerCalls: [] };
+  const recording = { deliveries: [], createdSessions: [], runnerCalls: [], terminals: [] };
   let runIndex = 0;
   let sessionIndex = 0;
   const runs = new Map();
 
   const scheduler = new Scheduler({
+    desktopCenter,
+    onRunTerminal: (_task, run) => recording.terminals.push(run),
     scheduledTaskStore: {
       getNextDueTimeMs: () => null,
       getDueTasks: () => [],
@@ -96,6 +98,7 @@ function createHarness({ task, startSessionError, latestReply } = {}) {
     },
     coworkStore: {
       getConfig: () => ({ workingDirectory: '/tmp', systemPrompt: '', executionMode: 'local' }),
+      getSessionWithoutMessages: id => id === 'origin-session' ? source : null,
       createSession: (title, cwd, systemPrompt, executionMode, activeSkillIds, metabotId) => {
         const session = { id: `worker-session-${++sessionIndex}` };
         recording.createdSessions.push({ title, session });
@@ -257,4 +260,34 @@ test('a one-shot task without an origin session records nothing', async () => {
   const world = createHarness({ task: createTask({ originSessionId: null }) });
   await world.scheduler.executeTask(createTask({ originSessionId: null }), 'manual');
   assert.equal(world.recording.deliveries.length, 0);
+});
+
+test('desktop surf handoffs report through the terminal hook without reawakening a hidden surf', async () => {
+  const task = createTask({ origin: 'agent', originContext: 'surf', metabotId: 7 });
+  const source = { hiddenFromSessionList: true, autoOrigin: 'orchestration', metabotId: 7 };
+  const fire = async options => {
+    const { scheduler, recording } = createHarness({ task, desktopCenter: true, source, ...options });
+    scheduler.start();
+    try {
+      await scheduler.executeTask(options.task ?? task, 'scheduled');
+      assert.equal(recording.terminals.length, 1);
+      return recording;
+    } finally {
+      scheduler.stop();
+    }
+  };
+  for (const startSessionError of [undefined, 'provider outage']) {
+    const recording = await fire({ startSessionError });
+    assert.deepEqual(recording.deliveries, []);
+    assert.equal(recording.terminals[0].status, startSessionError ? 'crashed' : 'completed');
+  }
+  for (const options of [
+    { desktopCenter: false },
+    { source: { ...source, hiddenFromSessionList: false } },
+    { source: { ...source, autoOrigin: null } },
+    { source: { ...source, metabotId: 9 } },
+    { task: { ...task, originContext: 'studio' } },
+  ]) {
+    assert.equal((await fire(options)).deliveries.length, 1);
+  }
 });

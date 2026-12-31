@@ -1192,6 +1192,8 @@ export interface CoworkQuotedSelection {
   role: CoworkQuotedSelectionRole;
   /** The excerpt text, newline-normalized and trimmed (never empty). */
   text: string;
+  /** Display-only heading for structured references. The prompt always uses text. */
+  previewText?: string;
   /** True when the excerpt had to be cut down to the per-fragment cap. */
   truncated: boolean;
   /**

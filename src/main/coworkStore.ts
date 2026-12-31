@@ -689,6 +689,18 @@ export type CoworkSessionStatus = 'idle' | 'running' | 'completed' | 'error' | '
 export type CoworkMessageType = 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'system';
 export type CoworkExecutionMode = 'auto' | 'local' | 'sandbox';
 export type CoworkSessionType = 'standard' | 'a2a' | 'browser' | 'group_task' | 'longterm';
+
+interface ArchiveQuery {
+  excludedIds?: readonly string[];
+  metabotId?: number | null;
+  query?: string;
+  searchContent?: boolean;
+  sessionType?: CoworkSessionType;
+  /** The local archive must retain older local types while excluding online peers. */
+  excludeOnline?: boolean;
+  limit?: number;
+  offset?: number;
+}
 /**
  * Why a session was created without a human asking for it. Mirrors the
  * `auto_origin` column on cowork_sessions; NULL means human-initiated.
@@ -5721,17 +5733,18 @@ export class CoworkStore implements MemoryBackend {
    * content. Content search is intentionally a LIKE scan (the UI accepts
    * slower results in exchange for finding older conversation bodies).
    */
-  private buildArchivedSessionFilter(options?: {
-    metabotId?: number | null;
-    query?: string;
-    /** When true, also match archived conversations whose message bodies contain the query. */
-    searchContent?: boolean;
-    /** Restrict to one session type ('a2a' = MetaBot↔MetaBot). */
-    sessionType?: CoworkSessionType;
-  }): { clauses: string[]; params: Array<string | number> } {
+  private buildArchivedSessionFilter(options?: ArchiveQuery): { clauses: string[]; params: Array<string | number> } {
     const clauses: string[] = ['s.archived_at IS NOT NULL'];
     const params: Array<string | number> = [];
+    // Exclude legacy desktop briefings before both pagination and counting.
+    if (options?.excludedIds?.length) {
+      clauses.push('s.id NOT IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(options.excludedIds));
+    }
 
+    if (options?.excludeOnline) {
+      clauses.push("COALESCE(s.session_type, 'standard') NOT IN ('a2a', 'agent_agent')");
+    }
     const sessionType = options?.sessionType;
     if (sessionType) {
       if (sessionType === 'a2a') {
@@ -5780,12 +5793,7 @@ export class CoworkStore implements MemoryBackend {
   }
 
   /** Total archived sessions matching the same filters (for pagination). */
-  countArchivedSessions(options?: {
-    metabotId?: number | null;
-    query?: string;
-    searchContent?: boolean;
-    sessionType?: CoworkSessionType;
-  }): number {
+  countArchivedSessions(options?: ArchiveQuery): number {
     const { clauses, params } = this.buildArchivedSessionFilter(options);
     const row = this.getOne<{ count: number }>(`
       SELECT COUNT(*) AS count
@@ -5996,14 +6004,7 @@ export class CoworkStore implements MemoryBackend {
     };
   }
 
-  listArchivedSessions(options?: {
-    metabotId?: number | null;
-    query?: string;
-    searchContent?: boolean;
-    sessionType?: CoworkSessionType;
-    limit?: number;
-    offset?: number;
-  }): CoworkSessionSummary[] {
+  listArchivedSessions(options?: ArchiveQuery): CoworkSessionSummary[] {
     const { clauses, params } = this.buildArchivedSessionFilter(options);
     const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
     const offset = Math.max(0, Math.floor(options?.offset ?? 0));
@@ -6023,14 +6024,7 @@ export class CoworkStore implements MemoryBackend {
   }
 
   async listArchivedSessionsPageAsync(
-    options?: {
-      metabotId?: number | null;
-      query?: string;
-      searchContent?: boolean;
-      sessionType?: CoworkSessionType;
-      limit?: number;
-      offset?: number;
-    },
+    options?: ArchiveQuery,
     readWorker?: SqliteReadWorkerLike | null,
   ): Promise<{ sessions: CoworkSessionSummary[]; total: number }> {
     if (!readWorker) {
@@ -10963,6 +10957,17 @@ export class CoworkStore implements MemoryBackend {
     // TTL sweep first: a stale pending proposal reads as expired and refuses.
     this.expireStaleDreamPracticeProposals();
     return this.transitionDreamPracticeProposal({ ...input, from: ['pending'], to: 'approved' });
+  }
+
+  /** Undo only the automatic approval whose synchronous create just failed.
+   * Never retry an already linked proposal or revive a rejected one. */
+  deferUnscheduledPractice(id: number, botId: number): boolean {
+    this.db.run(`UPDATE dream_practice_proposals SET status='pending',updated_at=?
+      WHERE id=? AND metabot_id=? AND status='approved' AND risk_class='read_only'
+        AND scheduled_task_id IS NULL AND run_id IS NULL`,[Date.now(),id,botId]);
+    if (!this.db.getRowsModified?.()) return false;
+    this.saveDb();
+    return true;
   }
 
   /** pending|approved → rejected: the owner may reject at any point before scheduled. */

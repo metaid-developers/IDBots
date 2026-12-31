@@ -14,7 +14,7 @@ import type { GroupTaskTypeVariant } from './groupTasks/GroupTaskSidebarList';
 import { OPEN_TEAM_COLLAB_POLL_INTERVAL_MS } from './groupTasks/OpenTeamCollabsSection';
 import { openTeamCollabService } from '../services/openTeamCollabService';
 import { selectCollab, selectTask as selectGroupTask } from '../store/slices/groupTasksSlice';
-import { selectTask as selectLongTermTask } from '../store/slices/longTermTaskSlice';
+import { isBotWorksConversation } from './sidebar/taskRoutes';
 import { clearCurrentSession, setNewTaskMetabotId, setNewTaskOrigin } from '../store/slices/coworkSlice';
 import type { OpenTeamCollabSummary } from '../types/openTeamCollab';
 import { buildUnifiedTaskList } from '../utils/unifiedTaskList';
@@ -57,8 +57,9 @@ interface SidebarProps {
   onShowLogin?: () => void;
   onShowSkills: () => void;
   onShowCowork: () => void;
-  onShowScheduledTasks: () => void;
-  onShowGroupTasks: () => void;
+  onViewManagedTask: (taskId: string) => void;
+  taskComposerRequested?: boolean;
+  onShowGroupTasks: (scope?: 'local' | 'host' | 'guest', id?: string) => void;
   mode: BotBrowserSurfaceMode;
   /** Bot Home: which of the three list sections is expanded. The left rail is
    * the ONLY selector that sets it — the middle column renders the body of
@@ -158,10 +159,11 @@ const Sidebar: React.FC<SidebarProps> = ({
   onShowSettings,
   onShowSkills,
   onShowCowork,
-  onShowScheduledTasks,
+  onViewManagedTask,
+  taskComposerRequested,
   onShowGroupTasks,
   mode,
-  homeSection,
+  homeSection: requestedSection,
   onSelectHome,
   onSelectSurface,
   onSelectBrowserSession,
@@ -172,14 +174,13 @@ const Sidebar: React.FC<SidebarProps> = ({
   updateBadge,
 }) => {
   const sessions = useSelector((state: RootState) => state.cowork.sessions);
-  // Bot Browser co-work sessions (session_type = 'browser') live on the Bot
-  // Internet surface: the panel's own history overlay is their entry point.
-  // Bot Home is the task surface — browser chat rows no longer mix into its
-  // history list (two-surface split, owner ruling 2026-11-08). Reachability is
-  // preserved two ways: selecting a browser row from search still routes back
-  // to the Bot Browser surface (handleSelectSession below), and the panel
-  // history still lists every browser session.
-  const homeSessions = sessions;
+  // BotWorks keeps its own conversation list. Studio searches messages
+  // across the Twin's history independently of those list summaries.
+  const unifiedTasks = Boolean(window.electron?.activityCenter);
+  const homeSection = unifiedTasks ? 'records' : requestedSection;
+  const homeSessions = useMemo(() => unifiedTasks
+    ? sessions.filter(row => row.sessionType === 'browser' || isBotWorksConversation(row))
+    : sessions, [sessions, unifiedTasks]);
   const currentSessionId = useSelector((state: RootState) => state.cowork.currentSessionId);
   // The Bot Internet face's open session pointer + its title fallback (both
   // primitive selectors — no re-render per streamed message). The pointer
@@ -213,6 +214,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     queuedCount: number;
     presenting: boolean;
     showBadge: boolean;
+    replyState?: 'processing' | 'unresolved';
   }>({ queuedCount: 0, presenting: false, showBadge: false });
   const studioHeaderRef = useRef<HTMLDivElement>(null);
   const studioIdentityRowRef = useRef<HTMLDivElement>(null);
@@ -265,10 +267,18 @@ const Sidebar: React.FC<SidebarProps> = ({
     const ltApi = window.electron?.longtermTask;
     if (!ltApi?.studioStatus) return undefined;
     let cancelled = false;
+    let request = 0;
+    let recheck: ReturnType<typeof setTimeout> | undefined;
     const syncStudioStatus = async () => {
+      const ticket = ++request;
       try {
+        // This IPC also tells Chief of Staff which Studio conversation should
+        // receive decisions. Keep that binding on every switch, including null.
         const res = await ltApi.studioStatus({ activeSessionId: browserOpenSessionId });
-        if (!cancelled && res?.success && res.presence) {
+        if (unifiedTasks) return;
+        if (!cancelled && ticket === request && res?.success && res.presence) {
+          clearTimeout(recheck);
+          if (res.decisionReplyState === 'processing') recheck = setTimeout(syncStudioStatus, 2500);
           const presenting = res.presence.presentingItem != null;
           const queuedCount = res.presence.queuedCount ?? 0;
           const showBadge = typeof res.showDecisionBadge === 'boolean'
@@ -278,13 +288,15 @@ const Sidebar: React.FC<SidebarProps> = ({
             queuedCount,
             presenting,
             showBadge,
+            replyState: res.decisionReplyState,
           });
         }
       } catch {
-        // Best-effort status badge sync.
+        // Best-effort presence and legacy badge sync.
       }
     };
     void syncStudioStatus();
+    if (unifiedTasks) return undefined;
     const unsub = ltApi.onUpdate ? ltApi.onUpdate(() => { void syncStudioStatus(); }) : undefined;
     const coworkApi = window.electron?.cowork;
     const unsubMsg = coworkApi?.onStreamMessage
@@ -305,12 +317,13 @@ const Sidebar: React.FC<SidebarProps> = ({
       : undefined;
     return () => {
       cancelled = true;
+      clearTimeout(recheck);
       unsub?.();
       unsubMsg?.();
       unsubComplete?.();
       unsubError?.();
     };
-  }, [mode, browserOpenSessionId]);
+  }, [mode, browserOpenSessionId, unifiedTasks]);
   // Which task-record category the home history list shows. Persisted across
   // app restarts; the header + tabs stay fixed while only the list scrolls.
   const [taskRecordTab, setTaskRecordTab] = useState<TaskRecordTab>(loadTaskRecordTab);
@@ -485,6 +498,10 @@ const Sidebar: React.FC<SidebarProps> = ({
         .filter((card): card is LongTermTaskSummary => Boolean(card)),
     );
   }, [longTermBoard]);
+
+  useEffect(() => {
+    if (taskComposerRequested) setPanelHistoryOpen(false);
+  }, [taskComposerRequested]);
 
   useEffect(() => {
     const handleSearch = () => {
@@ -689,12 +706,17 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   /** Open a group task from the sidebar: switch to the Group Tasks view and select the task. */
   const handleSelectGroupTask = (taskId: number) => {
+    if (unifiedTasks) {
+      onShowGroupTasks(taskTypeById.get(taskId) === 'openteam-host' ? 'host' : 'local', String(taskId));
+      return;
+    }
     onShowGroupTasks();
     dispatch(selectGroupTask(taskId));
   };
 
   /** Open a joined OpenTeam collab from the sidebar records list. */
   const handleSelectOpenTeamCollab = (collabId: number) => {
+    if (unifiedTasks) return onShowGroupTasks('guest', String(collabId));
     onShowGroupTasks();
     dispatch(selectCollab(collabId));
   };
@@ -778,7 +800,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       >
         <MagnifyingGlassIcon className="h-4 w-4" />
       </button>
-      <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />
+      {!unifiedTasks && <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />}
       <SleepGuardBadge />
     </>
   ) : (
@@ -835,17 +857,23 @@ const Sidebar: React.FC<SidebarProps> = ({
       ) : null}
       <div className="absolute right-0 top-0 flex h-9 items-center gap-0.5">
         {updateBadge}
-        {studioDecisionQueueSummary.showBadge ? (
+        {!unifiedTasks && (studioDecisionQueueSummary.replyState === 'processing' ? (
+          <span role="status" className="mr-1 rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+            {i18nService.t('studioDecisionProcessingBadge')}
+          </span>
+        ) : studioDecisionQueueSummary.showBadge ? (
           <span
             data-slot="studio-decision-queue-badge"
             className="mr-1 inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-            {studioDecisionQueueSummary.presenting
+            {studioDecisionQueueSummary.replyState === 'unresolved'
+              ? i18nService.t('studioDecisionUnresolvedBadge')
+              : studioDecisionQueueSummary.presenting
               ? i18nService.t('studioDecisionPresentingBadge')
               : i18nService.t('studioDecisionQueueBadge').replace('{count}', String(studioDecisionQueueSummary.queuedCount))}
           </span>
-        ) : null}
+        ) : null)}
         <button
           type="button"
           data-slot="cowork-new-session"
@@ -880,7 +908,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         >
           <ClockIcon className="h-4 w-4" />
         </button>
-        <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />
+        {!unifiedTasks && <BackgroundTasksBadge onShowGroupTasks={onShowGroupTasks} />}
         <SleepGuardBadge />
       </div>
     </div>
@@ -930,10 +958,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     key={card.id}
                     type="button"
-                    onClick={() => {
-                      dispatch(selectLongTermTask(card.id));
-                      onShowScheduledTasks();
-                    }}
+                    onClick={() => onViewManagedTask(card.id)}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-claude-surfaceHover dark:hover:bg-claude-darkSurfaceHover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-claude-accent/40"
                   >
                     <span

@@ -49,10 +49,12 @@ test('the 定时任务 rail entry carries no dot by default, an amber running do
   assert.equal(running.indicatorLabel, undefined, 'the running dot stays unlabelled (historic behaviour)');
 });
 
-test('the decision dot rides the Studio tasks entry with its own count label; the BotWorks scheduled-tasks entry never carries it', () => {
-  // Studio migration: the parked-decision dot moved to the Internet rail's
-  // Studio `tasks` entry; the BotWorks 定时任务 entry only ever carries the
-  // plain running dot (see the previous test).
+test('the legacy Studio board is hidden with the unified hub, even for pending decisions', () => {
+  const items = getRailInternetNavModel({ t, needsDecisionCount: 2, unifiedTasks: true });
+  assert.deepEqual(items.filter(item => !item.hidden).map(item => item.id), ['browser', 'metaapps', 'myBots']);
+});
+
+test('the legacy Studio task board has an owner indicator when Notifications is unavailable', () => {
   const studioTasks = (needsDecisionCount) =>
     getRailInternetNavModel({ t, needsDecisionCount }).find((item) => item.id === 'tasks');
 

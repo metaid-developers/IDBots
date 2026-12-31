@@ -4,6 +4,26 @@
   "source": "src/main/preload.ts",
   "methods": [
     {
+      "path": "activityCenter.count",
+      "kind": "invoke",
+      "channel": "activityCenter:read",
+      "args": []
+    },
+    {
+      "path": "activityCenter.log",
+      "kind": "invoke",
+      "channel": "activityCenter:read",
+      "args": [
+        "sessionId"
+      ]
+    },
+    {
+      "path": "activityCenter.snapshot",
+      "kind": "invoke",
+      "channel": "activityCenter:read",
+      "args": []
+    },
+    {
       "path": "agentGame.listPendingConsent",
       "kind": "invoke",
       "channel": "agentGame:listPendingConsent",

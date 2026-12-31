@@ -634,6 +634,20 @@ test('static wiring: selection, projection, launch, and browser events share the
   assert.match(projectionSource, /sessionId: input\.sessionId/);
 });
 
+test('Studio shortcuts reveal the existing Twin input and history without resetting the chat', () => {
+  const app = readSource('../src/renderer/App.tsx');
+  const sidebar = readSource('../src/renderer/components/Sidebar.tsx');
+  assert.match(app, /taskComposerRequested=\{taskComposerRequested\}/);
+  assert.match(app, /'cowork:focus-input', \{ detail: \{ targetScope: 'botBrowser' \} \}/);
+  assert.match(sidebar, /if \(taskComposerRequested\) setPanelHistoryOpen\(false\)/);
+  const shortcuts = app.slice(app.indexOf('if (matchesShortcut(event, activeShortcuts.newChat)'),
+    app.indexOf('if (matchesShortcut(event, activeShortcuts.settings)'));
+  assert.match(shortcuts, /if \(isHomeSurfaceMode\) \{\s*handleBlankNewChat\(\);\s*\} else \{/);
+  assert.match(shortcuts, /revealMiddleColumn\(\);\s*setTaskComposerRequested\(true\)/);
+  assert.match(shortcuts, /if \(!isHomeSurfaceMode\) revealMiddleColumn\(\);\s*window\.dispatchEvent\(new CustomEvent\('cowork:shortcut:search'/);
+  assert.doesNotMatch(shortcuts, /openTaskStudio|setActivityQuote|setPreviewName|clearSession|setDraftPrompt/);
+});
+
 // ---------------------------------------------------------------------------
 // Fixed stage/showcase roles (owner ruling 2026-11-12)
 // ---------------------------------------------------------------------------

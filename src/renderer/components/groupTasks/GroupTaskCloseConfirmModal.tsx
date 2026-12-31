@@ -1,3 +1,4 @@
+import TaskSourceDialog from '../TaskSourceDialog';
 import React, { useState } from 'react';
 import { i18nService } from '../../services/i18n';
 import { ExclamationTriangleIcon, CheckCircleIcon } from '@heroicons/react/24/outline';
@@ -37,9 +38,10 @@ const GroupTaskCloseConfirmModal: React.FC<GroupTaskCloseConfirmModalProps> = ({
   };
 
   return (
-    <div
+    <TaskSourceDialog
+      label={i18nService.t(titleKey)}
       className="fixed inset-0 z-[9999] flex items-center justify-center"
-      onClick={closing ? undefined : onCancel}
+      onDismiss={closing ? undefined : onCancel}
     >
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 dark:bg-black/60" />
@@ -125,7 +127,7 @@ const GroupTaskCloseConfirmModal: React.FC<GroupTaskCloseConfirmModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </TaskSourceDialog>
   );
 };
 

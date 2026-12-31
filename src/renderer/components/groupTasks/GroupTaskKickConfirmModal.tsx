@@ -1,3 +1,4 @@
+import TaskSourceDialog from '../TaskSourceDialog';
 import React from 'react';
 import { i18nService } from '../../services/i18n';
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
@@ -23,9 +24,10 @@ const GroupTaskKickConfirmModal: React.FC<GroupTaskKickConfirmModalProps> = ({
   onCancel,
 }) => {
   return (
-    <div
+    <TaskSourceDialog
+      label={i18nService.t('groupTasksRemoveMember')}
       className="fixed inset-0 z-[9999] flex items-center justify-center"
-      onClick={kicking ? undefined : onCancel}
+      onDismiss={kicking ? undefined : onCancel}
     >
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 dark:bg-black/60" />
@@ -78,7 +80,7 @@ const GroupTaskKickConfirmModal: React.FC<GroupTaskKickConfirmModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </TaskSourceDialog>
   );
 };
 

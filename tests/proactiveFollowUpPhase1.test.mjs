@@ -35,6 +35,7 @@ const {
   extractWorkerOwnerActionSignal,
 } = require('../dist-electron/main/services/proactiveWorldPerceptionService.js');
 const {
+  DEFAULT_FOLLOWUP_BRIEFING_MIN_GAP_MS,
   StudioChiefOfStaffService,
 } = require('../dist-electron/main/services/studioChiefOfStaffService.js');
 const {
@@ -740,8 +741,18 @@ test('Worker Bot A2A funnel + Omnichannel Cloud/Mobile server mode: auto-decline
       'ManagedTask is durably linked to origin Worker A2A session as channel_bridge',
     );
 
-    // Tick 2: Now `inform(declined)` is delivered into that SAME primary Twin session and AUTO-CLOSES to `delivered` (0 owner turns)!
-    clockMs += 10_000;
+    // All tiers share one pacing window. Promotion releases the presentation
+    // lock, but the next FYI must stay queued until the window has elapsed.
+    assert.equal(itemDeclined.reportingGranularity, 'immediate');
+    clockMs += DEFAULT_FOLLOWUP_BRIEFING_MIN_GAP_MS - 1;
+    const held = await cos.runHeartbeatTick(clockMs);
+    assert.equal(held.presentedFollowUpId ?? null, null);
+    assert.equal(followUpStore.getById(itemDeclined.id).status, 'queued');
+    assert.equal(spokenSessions.length, 1);
+    assert.equal(notifEvents.length, 1, 'no notification before the FYI is spoken');
+
+    // The FYI uses the same primary stream and auto-closes without an owner turn.
+    clockMs += 1;
     const tick2 = await cos.runHeartbeatTick(clockMs);
     assert.equal(tick2.presentedFollowUpId, itemDeclined.id);
     assert.equal(spokenSessions[1].sid, createdPrimaryTwinSession.id, 'reuses the same unified primary Twin stream');
@@ -913,13 +924,16 @@ test('Clean read-only Worker completion auto-steers A2A without self-excitation,
       now: () => clockMs,
     });
     const queuedVolatileCtx = cos.buildVolatileTurnContext(twinMobileSession.id);
-    assert.ok(
-      queuedVolatileCtx.includes('<followup_queue_awareness>'),
-      'injects followup_queue_awareness while queued items wait quietly',
-    );
+    assert.match(queuedVolatileCtx, /<studio_inbox presenting="0" queued="2" decisions="0" followups="2">/);
+    assert.doesNotMatch(queuedVolatileCtx, /<followup_queue_awareness>|<active_followup_briefing>/);
+    assert.ok(allOpen.every(item => queuedVolatileCtx.includes(item.id)), 'both queued follow-ups appear in the unified inbox');
 
     followUpStore.claimNextForPresentation(1, twinMobileSession.id, new Date(clockMs).toISOString());
     const activeVolatileCtx = cos.buildVolatileTurnContext(twinMobileSession.id);
+    assert.match(activeVolatileCtx, /<studio_inbox presenting="1" queued="1" decisions="0" followups="2">/);
+    const queuedBlock = activeVolatileCtx.match(/<studio_inbox [^>]*>[\s\S]*?<\/studio_inbox>/)?.[0];
+    assert.ok(queuedBlock?.includes(openAfterClean[0].id), 'the FYI remains queued behind the decision');
+    assert.ok(!queuedBlock.includes(directItem.id), 'the presenting decision is not duplicated in the waiting list');
     assert.ok(
       activeVolatileCtx.includes('<active_followup_briefing>'),
       'injects active_followup_briefing on Mobile/Cloud primary Twin session',

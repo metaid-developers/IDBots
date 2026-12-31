@@ -20,6 +20,7 @@ interface LongTermTaskState {
   error: string | null;
   /** Currently open task (pure UI state, never persisted). */
   selectedTaskId: string | null;
+  reviewStepId: string | null;
   /** Monotonic push seq — frames arriving out of order are dropped. */
   lastSeq: number;
 }
@@ -32,6 +33,7 @@ const initialState: LongTermTaskState = {
   loading: false,
   error: null,
   selectedTaskId: null,
+  reviewStepId: null,
   lastSeq: 0,
 };
 
@@ -66,6 +68,11 @@ const longTermTaskSlice = createSlice({
     },
     selectTask(state, action: PayloadAction<string | null>) {
       state.selectedTaskId = action.payload;
+      state.reviewStepId = null;
+    },
+    openTaskReview(state, action: PayloadAction<{ taskId: string; stepId: string }>) {
+      state.selectedTaskId = action.payload.taskId;
+      state.reviewStepId = action.payload.stepId;
     },
     setLastSeq(state, action: PayloadAction<number>) {
       state.lastSeq = action.payload;
@@ -81,6 +88,7 @@ export const {
   upsertDetail,
   dropDetail,
   selectTask,
+  openTaskReview,
   setLastSeq,
 } = longTermTaskSlice.actions;
 

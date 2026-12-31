@@ -113,6 +113,7 @@ parentPort.on('message', (msg) => {
         windowStartMs: msg.windowStartMs,
         windowEndMs: msg.windowEndMs,
         twinId: msg.twinId,
+        desktopCenter: msg.desktopCenter,
       });
       parentPort.postMessage({ id, ok: true, result: facts });
       return;
@@ -303,6 +304,7 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
     windowStartMs: number;
     windowEndMs: number;
     twinId: number;
+    desktopCenter?: boolean;
   }): Promise<DailyReportFacts | null> {
     const collectorModulePath = resolveDailyReportCollectorModulePath(input.collectorModulePath);
     if (!collectorModulePath) return null;
@@ -312,6 +314,7 @@ export class SqliteReadWorker implements SqliteReadWorkerLike {
       windowStartMs: input.windowStartMs,
       windowEndMs: input.windowEndMs,
       twinId: input.twinId,
+      desktopCenter: input.desktopCenter,
     });
   }
 

@@ -6,6 +6,7 @@ import type {
 } from '@/types/longTermTask';
 import { getMobileElectron } from '../appBridge';
 import { resolveLongTermResultSession } from '../activity';
+import { isStaleDecision, submitTaskDecision, type TaskDecision } from '../unifiedTaskDecision';
 import { resolveSubtaskSession } from '../unifiedTaskPresentation';
 import { reduceLongTermUpdate, type OpenWorkSession } from './useWorkActivity';
 import { t } from '../../i18n';
@@ -31,6 +32,7 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [decisionChanged, setDecisionChanged] = useState(false);
   const boardRequestRef = useRef(0);
   const detailRequestsRef = useRef(new Map<string, number>());
   const selectedTaskRef = useRef<string | null>(null);
@@ -105,11 +107,13 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
 
   const openDetail = useCallback((taskId: string) => {
     setActionError(null);
+    setDecisionChanged(false);
     setSelectedTaskId(taskId);
     void loadDetail(taskId);
   }, [loadDetail]);
 
   const closeDetail = useCallback(() => {
+    setDecisionChanged(false);
     setSelectedTaskId(null);
     setActionError(null);
   }, []);
@@ -147,12 +151,19 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
     setPending(true);
     setActionError(null);
     try {
+      setDecisionChanged(false);
       const result = await invoke(getMobileElectron().longtermTask);
+      if (!result?.ok && isStaleDecision(result)) throw new Error('STALE_DECISION');
       if (!result?.ok) throw new Error(result?.error || t('mobile.taskCenter.actionFailed'));
       await Promise.all([reload(), loadDetail(taskId)]);
       return true;
     } catch (cause) {
-      setActionError(errorText(cause, t('mobile.taskCenter.actionFailed')));
+      if (isStaleDecision(cause)) {
+        await Promise.all([reload(), loadDetail(taskId)]);
+        if (selectedTaskRef.current === taskId) setDecisionChanged(true);
+      } else {
+        setActionError(errorText(cause, t('mobile.taskCenter.actionFailed')));
+      }
       return false;
     } finally {
       setPending(false);
@@ -165,27 +176,12 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
   const setStage = useCallback((taskId: string, action: 'pause' | 'resume' | 'cancel') => (
     runAction(taskId, (api) => api.setStage({ taskId, action }))
   ), [runAction]);
-  const completeTask = useCallback((taskId: string) => (
-    runAction(taskId, (api) => api.complete({ taskId }))
-  ), [runAction]);
-  const acceptSubtask = useCallback((taskId: string, subtaskId: string) => (
-    runAction(taskId, (api) => api.accept({ subtaskId }))
-  ), [runAction]);
-  const acceptAll = useCallback((taskId: string, subtaskIds: string[]) => (
-    runAction(taskId, async (api) => {
-      let firstError: string | null = null;
-      for (const subtaskId of subtaskIds) {
-        const result = await api.accept({ subtaskId });
-        if (!result.ok && !firstError) firstError = result.error ?? t('mobile.taskCenter.actionFailed');
-      }
-      return firstError ? { ok: false, error: firstError } : { ok: true };
-    })
-  ), [runAction]);
-  const rejectSubtask = useCallback((taskId: string, subtaskId: string, feedback: string) => (
-    runAction(taskId, (api) => api.reject({ subtaskId, feedback }))
-  ), [runAction]);
-  const skipSubtask = useCallback((taskId: string, subtaskId: string, reason: string) => (
-    runAction(taskId, (api) => api.subtaskSkip({ subtaskId, reason }))
+  const decide = useCallback((decision: TaskDecision) => (
+    runAction(decision.taskId, (api) => submitTaskDecision(
+      api,
+      selectedTaskRef.current === decision.taskId ? detailsRef.current[decision.taskId] ?? null : null,
+      decision,
+    ))
   ), [runAction]);
   const unblockSubtask = useCallback((taskId: string, subtaskId: string) => (
     runAction(taskId, (api) => api.unblock({ subtaskId }))
@@ -207,17 +203,14 @@ export function useUnifiedTasks({ resyncCounter = 0, onOpenSession }: UnifiedTas
     pending,
     error,
     actionError,
+    decisionChanged,
     reload,
     openDetail,
     closeDetail,
     openTaskChat,
     updateTask,
     setStage,
-    completeTask,
-    acceptSubtask,
-    acceptAll,
-    rejectSubtask,
-    skipSubtask,
+    decide,
     unblockSubtask,
     beginSubtask,
     moveSubtask,

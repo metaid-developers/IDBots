@@ -1,3 +1,4 @@
+import TaskSourceDialog from '../TaskSourceDialog';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveBoxIcon, ClipboardDocumentIcon, PencilSquareIcon } from '@heroicons/react/24/outline';
 import { i18nService } from '../../services/i18n';
@@ -55,6 +56,16 @@ const MENU_WIDTH = 180;
 const MENU_HEIGHT = 160;
 const PADDING = 8;
 
+// The task window contains fixed-position descendants. Its origin differs
+// from the viewport coordinates reported by buttons and context clicks.
+export function groupMenuPosition(clientX: number, clientY: number, height: number,
+  bounds: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>) {
+  return {
+    x: Math.max(PADDING, Math.min(clientX - bounds.left, bounds.width - MENU_WIDTH - PADDING)),
+    y: Math.max(PADDING, Math.min(clientY - bounds.top, bounds.height - height - PADDING)),
+  };
+}
+
 /**
  * Context menu for one group-task list item — copy group ID / rename (local
  * display name) / pin / archive, mirroring the cowork session item menu.
@@ -90,15 +101,13 @@ const GroupTaskItemMenu: React.FC<GroupTaskItemMenuProps> = ({
     }
   }, [isRenaming, task.displayName, task.title]);
 
+  const menuBounds = () =>
+    actionButtonRef.current?.closest('[data-task-sources]')?.getBoundingClientRect() ??
+    { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
   const calculateMenuPosition = (height: number) => {
     const rect = actionButtonRef.current?.getBoundingClientRect();
     if (!rect) return null;
-    const x = Math.min(
-      Math.max(PADDING, rect.right - MENU_WIDTH),
-      window.innerWidth - MENU_WIDTH - PADDING
-    );
-    const y = Math.min(rect.bottom + 8, window.innerHeight - height - PADDING);
-    return { x, y };
+    return groupMenuPosition(rect.right - MENU_WIDTH, rect.bottom + PADDING, height, menuBounds());
   };
 
   const openMenu = (e: React.MouseEvent) => {
@@ -118,16 +127,8 @@ const GroupTaskItemMenu: React.FC<GroupTaskItemMenuProps> = ({
   /** Open the menu at the mouse position (right-click entry point). */
   const openMenuAt = (clientX: number, clientY: number) => {
     if (isRenaming) return;
-    const x = Math.min(
-      Math.max(PADDING, clientX),
-      window.innerWidth - MENU_WIDTH - PADDING
-    );
-    const y = Math.min(
-      Math.max(PADDING, clientY),
-      window.innerHeight - MENU_HEIGHT - PADDING
-    );
     menuPositionFromContextMenuRef.current = true;
-    setMenuPosition({ x, y });
+    setMenuPosition(groupMenuPosition(clientX, clientY, MENU_HEIGHT, menuBounds()));
     setShowConfirmArchive(false);
   };
 
@@ -303,9 +304,10 @@ const GroupTaskItemMenu: React.FC<GroupTaskItemMenuProps> = ({
 
   const renderArchiveConfirm = () =>
     showConfirmArchive ? (
-      <div
+      <TaskSourceDialog
+        label={i18nService.t('groupTaskArchiveConfirmTitle')}
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-        onClick={handleCancelArchive}
+        onDismiss={handleCancelArchive}
       >
         <div
           className="w-full max-w-sm mx-4 dark:bg-claude-darkSurface bg-claude-surface rounded-2xl shadow-xl overflow-hidden"
@@ -339,7 +341,7 @@ const GroupTaskItemMenu: React.FC<GroupTaskItemMenuProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </TaskSourceDialog>
     ) : null;
 
   const api: GroupTaskItemMenuRenderApi = {
