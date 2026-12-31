@@ -8,17 +8,20 @@ export type BotBrowserTabAction =
   | 'get-content'
   | 'get-tab-info';
 
+/** Bound by the desktop runner, never derived from agent arguments. */
+export type BotBrowserWorkbench = Readonly<{ sessionId: string; metabotId: number }>;
+
 export type BotBrowserTabCommand = {
+  /** A separate ABC surface. Never route these commands to Studio. */
+  workbench?: BotBrowserWorkbench;
   action: BotBrowserTabAction;
   uri?: string;
   tabId?: number;
   /** Studio session whose live tab should own this command. */
   sessionId?: string;
   /**
-   * Fixed per-session tab role. 'stage' is the host-owned Live Stage tab;
-   * 'showcase' (the default when omitted) holds reports, MetaApp previews and
-   * ordinary opens. Stage tabs are never navigated or closed by generic
-   * commands.
+   * 'stage' addresses a host-owned Studio frame with a private numeric
+   * handle. Only 'showcase' (the default) addresses real browser tabs.
    */
   role?: 'stage' | 'showcase';
   /** Display label for a newly opened tab (open-tab only). */
@@ -112,7 +115,7 @@ export type BotBrowserTabBridge = {
 };
 
 export function createBotBrowserTabBridge(options: {
-  getWindows(): BrowserTabBridgeWindow[];
+  getWindows(workbench?: BotBrowserWorkbench): BrowserTabBridgeWindow[];
   timeoutMs?: number;
   /** Responses slower than this are logged (default 2s). */
   slowCommandMs?: number;
@@ -137,7 +140,7 @@ export function createBotBrowserTabBridge(options: {
       return Promise.reject(new Error('Bot Browser tab bridge is disposed'));
     }
 
-    const targetWindow = options.getWindows().find((window) => (
+    const targetWindow = options.getWindows(command.workbench).find((window) => (
       !window.isDestroyed() && !window.webContents.isDestroyed()
     ));
     if (!targetWindow) {
@@ -181,7 +184,9 @@ export function createBotBrowserTabBridge(options: {
       // patches, interaction drains and background-session browser mirrors
       // ride the bridge on every state update, and raising the window from
       // whatever app the owner is in was the reported focus steal.
-      if (opts?.focusWindow !== false && command.background !== true) {
+      // Workbench navigation may reveal the current conversation's pane in
+      // the renderer, but never raise the app over another window.
+      if (!command.workbench && opts?.focusWindow !== false && command.background !== true) {
         if (targetWindow.isMinimized()) targetWindow.restore();
         if (!targetWindow.isVisible()) targetWindow.show();
         targetWindow.focus();

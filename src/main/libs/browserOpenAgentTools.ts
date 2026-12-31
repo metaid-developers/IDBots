@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { formatBotBrowserTabs, type BotBrowserControl } from './botBrowserAgentTools';
+import { browserSurfaceHint, formatBotBrowserTabs, type BotBrowserControl } from './botBrowserAgentTools';
 
 /** Minimal shape of the claude-agent-sdk tool() helper we depend on. */
 type SdkToolFactory = (
@@ -15,8 +15,6 @@ function textResult(text: string, isError = false) {
     ...(isError ? { isError: true } : {}),
   };
 }
-
-const SURFACE_HINT = 'The Bot Browser surface may not be open; ask the user to switch to Bot Browser mode.';
 
 // Target normalization ported verbatim from the retired metabot-browser-open
 // skill (SKILLs/metabot-browser-open/scripts/index.js) — the on-chain URI
@@ -99,8 +97,7 @@ export function normalizeBrowserOpenTarget(text: string): { uri?: string; error?
 
 /**
  * Inline MCP tool that opens on-chain targets in the host Bot Browser from ANY
- * cowork session surface (unlike bot_browser_open_uri, which is browser-session
- * only). Replaces the external metabot-browser-open skill; the natural-language
+ * cowork session surface. Replaces the external metabot-browser-open skill; the natural-language
  * action inference is dropped in favor of an explicit action param.
  */
 export function buildBrowserOpenAgentTools(deps: {
@@ -134,10 +131,9 @@ export function buildBrowserOpenAgentTools(deps: {
         .positive()
         .optional()
         .describe('Tab id for close_tab/switch_tab; call list_tabs first to obtain ids.'),
-      actor_id: z
-        .string()
-        .optional()
-        .describe('Optional actor identity hint forwarded to the Bot Browser open request.'),
+      ...(controlBotBrowser.workbench ? {} : {
+        actor_id: z.string().optional().describe('Optional actor identity hint forwarded to the Bot Browser open request.'),
+      }),
     },
     async (args: {
       action?: 'open' | 'open_tab' | 'close_tab' | 'switch_tab' | 'list_tabs' | 'get_active_tab';
@@ -192,11 +188,15 @@ export function buildBrowserOpenAgentTools(deps: {
           return textResult(`Opened ${uri} in a new tab. Current tabs (* = active):\n${formatBotBrowserTabs(result)}`);
         }
 
-        await controlBotBrowser.openUri({ uri, actorId: args.actor_id?.trim() || undefined });
+        if (controlBotBrowser.workbench) {
+          await controlBotBrowser.execute({ action: 'navigate-tab', uri, activate: true });
+        } else {
+          await controlBotBrowser.openUri({ uri, actorId: args.actor_id?.trim() || undefined });
+        }
         return textResult(`Opened ${uri} in the Bot Browser.`);
       } catch (error) {
         return textResult(
-          `Failed to control Bot Browser: ${error instanceof Error ? error.message : String(error)}. ${SURFACE_HINT}`,
+          `Failed to control Bot Browser: ${error instanceof Error ? error.message : String(error)}. ${browserSurfaceHint(controlBotBrowser)}`,
           true,
         );
       }

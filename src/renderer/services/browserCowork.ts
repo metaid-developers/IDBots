@@ -235,11 +235,13 @@ class BrowserCoworkService {
     await coworkService.stopSession(session.id);
   }
 
-  async loadSession(sessionId: string): Promise<void> {
+  async loadSession(sessionId: string, canApply?: (session: CoworkSession) => boolean): Promise<CoworkSession | null> {
     const result = await window.electron?.cowork?.getSession(sessionId);
-    if (result?.success && result.session) {
+    if (result?.success && result.session && (!canApply || canApply(result.session))) {
       this.applySession(result.session);
+      return result.session;
     }
+    return null;
   }
 
   async loadEarlierMessages(): Promise<number> {

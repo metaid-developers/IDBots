@@ -71,8 +71,11 @@
     });
   });
 
+  let hostVisible = true;
+  const stageHidden = () => document.hidden || !hostVisible;
+
   function effectiveReduced() {
-    return reducedMedia.matches || !state.enabled || document.hidden;
+    return reducedMedia.matches || !state.enabled || stageHidden();
   }
 
   const textChannels = [
@@ -392,23 +395,32 @@
 
   function retryFailedOrb() {
     clearOrbRecoveryTimer();
-    if (!orbFailed || orbStarting || !state.enabled || document.hidden) return;
+    if (!orbFailed || orbStarting || !state.enabled || stageHidden()) return;
     orbFailed = false;
     syncOrb();
   }
 
   function scheduleOrbRecovery() {
     clearOrbRecoveryTimer();
-    if (document.hidden) return;
+    if (stageHidden()) return;
     orbRecoveryTimer = setTimeout(retryFailedOrb, ORB_RECOVERY_RETRY_MS);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      clearOrbRecoveryTimer();
-      return;
-    }
-    if (orbFailed) retryFailedOrb();
+  function updateVisibility() {
+    if (stageHidden()) clearOrbRecoveryTimer();
+    else if (orbFailed) retryFailedOrb();
+    applyState();
+  }
+
+  // Studio keeps this document alive behind the browser. Stop continuous
+  // scene motion there, but keep accepting patches and interaction expiry.
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (event.source !== window.parent || data?.source !== 'idbots-studio'
+      || data.type !== 'stage-visibility' || typeof data.visible !== 'boolean'
+      || data.visible === hostVisible) return;
+    hostVisible = data.visible;
+    updateVisibility();
   });
 
   function failOrbLayer(layer, previous, error) {
@@ -458,7 +470,7 @@
   }
 
   function mountOrb(family) {
-    if (orbStarting || orbFailed || !state.enabled || document.hidden) return;
+    if (orbStarting || orbFailed || !state.enabled || stageHidden()) return;
     const previous = orb;
     const params = window.liquidOrbParamsForFamily(family);
     const style = params.style;
@@ -641,8 +653,7 @@
     return answers;
   }
 
-  // Primary return path: hand the click to the Bot Browser shell bridge the
-  // moment it happens (stage → shell → renderer → main). The in-page queue +
+  // Hand the click to the Studio host immediately. The in-page queue +
   // host poll stays as the fallback; the host dedupes by requestId/token, so
   // a click delivered through both paths resolves exactly once.
   function emitInteraction(entry) {
@@ -1072,7 +1083,7 @@
   window.__liveStageBackend = 'loading';
   const elapsedTimer = setInterval(updateElapsed, 1000);
   reducedMedia.addEventListener('change', applyState);
-  document.addEventListener('visibilitychange', applyState);
+  document.addEventListener('visibilitychange', updateVisibility);
   window.addEventListener('pagehide', () => {
     disposeAllOrbLayers();
     clearOrbRecoveryTimer();

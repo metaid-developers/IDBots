@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AgentNotificationChangedEvent } from '../renderer/types/notification';
+import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import type {
   CoworkA2AGuidanceRequest,
   CoworkA2AOwnerMessageRequest,
@@ -121,6 +123,7 @@ contextBridge.exposeInMainWorld('electron', {
         uri?: string;
         tabId?: number;
         sessionId?: string;
+        workbench?: { sessionId: string; metabotId: number };
         label?: string;
         activate?: boolean;
         dedupe?: boolean;
@@ -139,6 +142,7 @@ contextBridge.exposeInMainWorld('electron', {
     }) => ipcRenderer.send('botBrowser:tab-command:response', response),
     onCaptureRequest: (callback: (input: {
       requestId: string;
+      workbench?: { sessionId: string; metabotId: number };
       tabId?: number;
       fullSurface?: boolean;
     }) => void) => {
@@ -508,6 +512,8 @@ contextBridge.exposeInMainWorld('electron', {
       limit?: number;
     }) =>
       ipcRenderer.invoke('cowork:session:getMessagesPage', input),
+    getStudioChatHistory: (input: StudioChatHistoryQuery) =>
+      ipcRenderer.invoke('cowork:studio:getChatHistory', input),
     setMessageFeedback: (input: { messageId: string; rating: 'up' | 'down' | null; comment?: string | null }) =>
       ipcRenderer.invoke('cowork:message:setFeedback', input),
     listSessionFeedback: (input: { sessionId: string }) =>
@@ -859,8 +865,8 @@ contextBridge.exposeInMainWorld('electron', {
     getUnreadCount: (category?: string) => ipcRenderer.invoke('notification:getUnreadCount', category),
     markRead: (eventIds: string[]) => ipcRenderer.invoke('notification:markRead', eventIds),
     markAllRead: (category?: string) => ipcRenderer.invoke('notification:markAllRead', category),
-    onChanged: (callback: (payload: { eventId: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: { eventId: string }) => callback(payload);
+    onChanged: (callback: (payload: AgentNotificationChangedEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: AgentNotificationChangedEvent) => callback(payload);
       ipcRenderer.on('notification:changed', handler);
       return () => ipcRenderer.removeListener('notification:changed', handler);
     },

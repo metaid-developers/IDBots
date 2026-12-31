@@ -141,7 +141,7 @@ export function getRailInternetNavModel({ t, needsDecisionCount = 0, unifiedTask
   return [
     {
       id: 'browser',
-      label: t('botBrowser'),
+      label: t('railStudioWorkspace'),
       icon: 'globe',
     },
     {

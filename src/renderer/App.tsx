@@ -45,10 +45,15 @@ import { themeService } from './services/theme';
 import { coworkService } from './services/cowork';
 import { browserCoworkService } from './services/browserCowork';
 import { sessionTabBinding } from './services/sessionTabBinding';
+import { StudioWorkspace, StudioWorkspaceHeader } from './features/botBrowser/StudioWorkspace';
+import { StudioCatalogContext } from './features/botBrowser/studioCatalog';
+import { isStudioBrowserVisible, studioStageHost, visibleStageSession } from './features/botBrowser/studioStageHost';
+import { routeWorkbenchCommand } from './features/botBrowser/workbenchTabRouter';
 import { store } from './store';
 import { agentGameService } from './services/agentGame';
 import { enqueuePendingConsent, dequeuePendingConsent } from './store/slices/agentGameSlice';
 import { scheduledTaskService } from './services/scheduledTask';
+import { listenForNotificationSounds } from './services/notificationSounds';
 import { groupTaskService } from './services/groupTaskService';
 import { checkForAppUpdate, type AppUpdateInfo, type AppUpdateDownloadProgress, type ChangeLogEntry } from './services/appUpdate';
 import { runAppUpdateCheck, type UpdateCheckResult } from './services/appUpdateCheck';
@@ -244,6 +249,7 @@ const App: React.FC = () => {
   });
   const [isInitialized, setIsInitialized] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
+  const launchTwinIdRef = useRef<number | null>(null);
   // First-run welcome flow: set during boot when the machine holds no Twin Bot.
   const [showWelcomeFlow, setShowWelcomeFlow] = useState(false);
   const activity = useActivity(isInitialized && !showWelcomeFlow);
@@ -375,6 +381,7 @@ const App: React.FC = () => {
   const currentSessionId = useSelector((state: RootState) => state.cowork.currentSessionId);
   // The Studio chat's live session (browserCowork slice) — drives the stage
   // card's overlay-dedup seat below.
+  const studioState = React.useSyncExternalStore(studioStageHost.subscribe, studioStageHost.getSnapshot, studioStageHost.getSnapshot);
   const browserSessionId = useSelector((state: RootState) => state.browserCowork.currentSession?.id ?? null);
   // An uninserted report suggestion belongs to the conversation where
   // the owner viewed it. Never carry it into a fresh Studio screen.
@@ -670,7 +677,8 @@ const App: React.FC = () => {
         if (rosterResult) {
           const bots = rosterResult.success && Array.isArray(rosterResult.list) ? rosterResult.list : [];
           hasExistingBots = bots.length > 0;
-          hasTwin = bots.some((bot) => bot.metabot_type === 'twin');
+          launchTwinIdRef.current = bots.find((bot) => bot.metabot_type === 'twin')?.id ?? null;
+          hasTwin = launchTwinIdRef.current != null;
         }
         currentVersion = typeof versionResult === 'string' && versionResult.trim() ? versionResult.trim() : null;
         kvSurfaceMode = kvSurfaceResult;
@@ -769,6 +777,11 @@ const App: React.FC = () => {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isInitialized || showWelcomeFlow) return;
+    return listenForNotificationSounds();
+  }, [isInitialized, showWelcomeFlow]);
 
   // Persist the active view + open conversation so a renderer reload returns
   // the user where they were (see services/viewState). Skipped until boot has
@@ -1037,6 +1050,7 @@ const App: React.FC = () => {
   // identity change; the binding itself lives module-level.
   useEffect(() => {
     sessionTabBinding.attach({
+      stage: studioStageHost,
       controlTabs: (command) => botBrowserShell.controlTabsSilent(command),
       getOpenSession: () => store.getState().browserCowork.currentSession,
       getSessionBotId: (sessionId) => {
@@ -1047,20 +1061,16 @@ const App: React.FC = () => {
         const summary = store.getState().cowork.sessions.find((entry) => entry.id === sessionId);
         return typeof summary?.metabotId === 'number' ? summary.metabotId : null;
       },
-      openSession: async (sessionId) => {
+      openSession: async (sessionId, canApply) => {
         try {
-          await browserCoworkService.loadSession(sessionId);
-          const loaded = store.getState().browserCowork.currentSession;
-          return loaded?.id === sessionId ? loaded : null;
+          return await browserCoworkService.loadSession(sessionId, canApply);
         } catch {
           return null;
         }
       },
-      listBrowserSessions: async () => {
-        await coworkService.loadSessions();
-        return store.getState().cowork.sessions.filter(
-          (entry) => entry.sessionType === 'browser',
-        );
+      listBrowserSessions: async (metabotId) => {
+        const result = await window.electron.cowork.listSessions({ metabotId, omitInlinePeerDataAvatar: true });
+        return result.success ? result.sessions ?? [] : [];
       },
     });
     // controlTabsSilent is a stable useCallback; everything else injected above
@@ -1082,7 +1092,7 @@ const App: React.FC = () => {
     if (!isInitialized || launchRestoreDecidedRef.current) return;
     launchRestoreDecidedRef.current = true;
     if (showWelcomeFlow) return;
-    void sessionTabBinding.restoreLastSession();
+    void sessionTabBinding.restoreLastSession(launchTwinIdRef.current);
   }, [isInitialized, showWelcomeFlow]);
 
   // ---- Face-scoped seam derivation (接缝按钮双向化 2026-11-09) -----------
@@ -1138,10 +1148,10 @@ const App: React.FC = () => {
   }, [botBrowserShell.selectInternetPane]);
 
   const handleRevealStudioBrowser = useCallback((): boolean => {
-    const wasBrowserVisible = botBrowserShell.internetPane === 'browser';
+    const wasBrowserVisible = isStudioBrowserVisible(studioStageHost.getSnapshot(), botBrowserShell.isBrowserPaneVisible);
     botBrowserShell.selectInternetPane('browser');
     return wasBrowserVisible;
-  }, [botBrowserShell.internetPane, botBrowserShell.selectInternetPane]);
+  }, [botBrowserShell.isBrowserPaneVisible, botBrowserShell.selectInternetPane]);
 
   const openTaskStudio = useCallback((context = '') => {
     activity.setMode(null);
@@ -1407,12 +1417,14 @@ const App: React.FC = () => {
   useEffect(() => {
     return window.electron.botBrowser.onTabCommand(({ requestId, command }) => {
       const execute = async () => {
+        if ('workbench' in command && command.workbench !== undefined) return routeWorkbenchCommand(command);
         if (command.sessionId) {
           if (command.background !== true) await botBrowserShell.openBrowserHome();
           return sessionTabBinding.controlSessionTab(
             command as typeof command & { sessionId: string },
           );
         }
+        if (command.role === 'stage') return studioStageHost.frameInfo(command);
         const controlTabs = command.background === true
           ? botBrowserShell.controlTabsSilent
           : botBrowserShell.controlTabs;
@@ -2246,6 +2258,8 @@ const App: React.FC = () => {
   const showInternetCatalog = botBrowserShell.surfaceMode === 'browser' && !botBrowserShell.isBrowserPaneVisible;
   /** The one right-column renderer currently mounted (see `data-pane-view`). */
   const rightPaneKey = showHomeSurface ? homePaneKey : internetPaneKey;
+  const catalog = showInternetCatalog ? botBrowserShell.activeCatalog : null;
+  const showWorkspaceHeader = botBrowserShell.isBrowserPaneVisible || !!catalog;
   // Bot Home's THREE-COLUMN final ruling 2026-11-09 (supersedes the 2026-11-08
   // 14:22 two-column degradation): the Home face now mounts the SAME shell
   // shape as the Internet face — 64px icon rail | user-resizable records
@@ -2290,7 +2304,7 @@ const App: React.FC = () => {
       <CoworkPermissionOverlay
         {...permissionRoutes}
         inlineSessionId={mainView === 'cowork' && showHomeSurface ? currentSessionId : null}
-        stageSessionId={botBrowserShell.isBrowserPaneVisible ? browserSessionId : null}
+        stageSessionId={visibleStageSession(studioState, botBrowserShell.isBrowserPaneVisible, browserSessionId)}
       />
       {!unifiedTasks && isNewGroupTaskOpen && (
         <Suspense fallback={null}>
@@ -2566,17 +2580,30 @@ const App: React.FC = () => {
       <div
         data-slot="app-right-column"
         style={{ gridColumn: 4 }}
-        className="relative flex flex-1 min-w-0 min-h-0 overflow-hidden"
+        className="relative flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden"
       >
+        {showWorkspaceHeader && (
+          <StudioWorkspaceHeader
+            state={studioState}
+            pane={botBrowserShell.internetPane}
+            tabs={botBrowserShell.catalogTabs}
+            onSelect={botBrowserShell.selectInternetPane}
+            onClose={botBrowserShell.closeCatalogTab}
+          >
+            {isWindows && <WindowTitleBar inline isOverlayActive={isOverlayActive} />}
+          </StudioWorkspaceHeader>
+        )}
         {showHomeSurface || showInternetCatalog ? (
           <div
             data-pane-view={rightPaneKey}
-            className={`flex-1 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
+            className={catalog ? 'min-h-0 min-w-0 flex-1' : `flex-1 min-h-0 min-w-0 py-1.5 pr-1.5 ${isSidebarCollapsed ? 'pl-1.5' : ''}`}
           >
-            <div className="h-full rounded-xl dark:bg-claude-darkBg bg-claude-bg overflow-hidden">
+            <div className={`h-full dark:bg-claude-darkBg bg-claude-bg overflow-hidden ${catalog ? '' : 'rounded-xl'}`}>
               <PaneErrorBoundary resetKey={`${showHomeSurface ? 'home' : 'browser'}:${rightPaneKey}`}>
                 <Suspense fallback={<AppLoadingIndicator />}>
-                  {showHomeSurface ? homeContent : internetCatalogContent}
+                  <StudioCatalogContext.Provider value={catalog}>
+                    {showHomeSurface ? homeContent : internetCatalogContent}
+                  </StudioCatalogContext.Provider>
                 </Suspense>
               </PaneErrorBoundary>
             </div>
@@ -2587,17 +2614,17 @@ const App: React.FC = () => {
             data-pane-view={botBrowserShell.isBrowserPaneVisible ? 'botBrowserSurface' : undefined}
             className={botBrowserShell.isBrowserPaneVisible ? 'relative flex flex-1 min-w-0 flex-col' : 'hidden'}
           >
-            {isWindows ? (
-              <div className="draggable relative h-9 shrink-0 dark:bg-claude-darkSurfaceMuted bg-claude-surfaceMuted">
-                <WindowTitleBar isOverlayActive={isOverlayActive} />
-              </div>
-            ) : null}
-            <div className="flex-1 min-h-0">
+            <StudioWorkspace
+              state={studioState}
+              visible={botBrowserShell.isBrowserPaneVisible}
+              sessionId={browserSessionId}
+              onError={showToast}
+            >
               <PaneErrorBoundary resetKey="botBrowserSurface">
                 <Suspense fallback={<AppLoadingIndicator />}>
                   <BotBrowserSurface
                     ref={botBrowserShell.browserRef}
-                    visible={botBrowserShell.isBrowserPaneVisible}
+                    visible={isStudioBrowserVisible(studioState, botBrowserShell.isBrowserPaneVisible)}
                     onOpenConversation={handleBrowserOpenConversation}
                     onError={showToast}
                     onReady={botBrowserShell.onBrowserReady}
@@ -2605,7 +2632,7 @@ const App: React.FC = () => {
                   />
                 </Suspense>
               </PaneErrorBoundary>
-            </div>
+            </StudioWorkspace>
           </div>
         ) : null}
       </div>

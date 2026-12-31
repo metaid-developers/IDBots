@@ -1,15 +1,4 @@
-/**
- * Pure date-filter model for the Studio session-history panel (owner spec
- * 2026-11-11 17:28, item ③): an INLINE "browse by date" block — year/month
- * dropdowns plus a Monday-first calendar grid (the reference "选择发送日期"
- * popup's form, embedded instead of popping) — where picking a day narrows
- * the list to that day's sessions and days that hold sessions carry a light
- * dot. All math lives here so the behavior is testable without a DOM.
- *
- * Day attribution follows the session row's own displayed timestamp: the
- * `updatedAt` activity anchor (the same field the timeline grouping and the
- * row's relative time use), in the machine's LOCAL time.
- */
+/** Local calendar math shared by Studio chat history and the dream diary. */
 
 export interface PanelHistoryCalendarCell {
   /** Real calendar day number for this grid slot (1-based). */
@@ -36,10 +25,6 @@ export const localDayKey = (timestamp: number): string => {
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 };
-
-/** The day key a session's row belongs to (its displayed activity anchor). */
-export const sessionDayKey = (session: { updatedAt: number }): string =>
-  localDayKey(session.updatedAt);
 
 /**
  * The Monday-first calendar grid for a viewed month (owner reference form:
@@ -114,32 +99,4 @@ export const yearOptions = (
     if (Number.isFinite(year)) years.add(year);
   }
   return [...years].sort((a, b) => b - a);
-};
-
-/**
- * Days of the viewed month that hold at least one scoped session — the dots
- * the grid marks. Keys are local day keys, so the grid matches them by cell.
- */
-export const activeDayKeysOfMonth = (
-  sessions: ReadonlyArray<{ updatedAt: number }>,
-  year: number,
-  month: number,
-): Set<string> => {
-  const keys = new Set<string>();
-  for (const session of sessions) {
-    if (!isValidActivityTimestamp(session.updatedAt)) continue;
-    const key = sessionDayKey(session);
-    const [keyYear, keyMonth] = key.split('-').map(Number);
-    if (keyYear === year && keyMonth - 1 === month) keys.add(key);
-  }
-  return keys;
-};
-
-/** The narrowed list for a picked day; no pick (null) returns the input unchanged. */
-export const filterSessionsByDay = <T extends { updatedAt: number }>(
-  sessions: readonly T[],
-  selectedDayKey: string | null,
-): T[] => {
-  if (!selectedDayKey) return [...sessions];
-  return sessions.filter((session) => sessionDayKey(session) === selectedDayKey);
 };

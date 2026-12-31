@@ -20,7 +20,8 @@ import {
   createBrowserElementSelectionsBridge,
   type BrowserElementSelectionsBridge,
 } from './browserElementSelectionsBridge';
-import { elementSelectionsStore } from './elementSelectionsStore';
+import { ElementSelectionsStore, elementSelectionsStore as studioSelectionsStore } from './elementSelectionsStore';
+import { sameWorkbench, workbenchFrameName } from './browserWorkbench';
 import { useBotBrowserCapture } from './useBotBrowserCapture';
 import { CommerceIntentConfirmModal } from '../../components/commerce/CommerceIntentConfirmModal';
 import { PromoAmmoPackModal } from '../../components/commerce/PromoAmmoPackModal';
@@ -43,10 +44,14 @@ import type {
   BotBrowserSurfaceHandle,
   BotBrowserTabCommand,
   BotBrowserTabCommandResult,
+  BotBrowserWorkbench,
 } from './types';
 import type { SessionBrowserEvent } from '../../services/sessionTabBinding';
 
+export { registerWorkbench } from './workbenchTabRouter';
+
 export interface BotBrowserSurfaceProps {
+  workbench?: BotBrowserWorkbench;
   visible: boolean;
   onOpenConversation(request: BotBrowserConversationRequest): Promise<void>;
   onError(message: string): void;
@@ -59,6 +64,11 @@ type BrowserIframeMessage =
   | {
       source: 'idbots-browser-iframe-bridge';
       type: 'browser-ready';
+    }
+  | {
+      source: 'idbots-browser-iframe-bridge';
+      type: 'browser-runtime-error';
+      message: string;
     }
   | {
       source: 'idbots-browser-iframe-bridge';
@@ -171,9 +181,19 @@ function endpointErrorResponse(error: unknown): BrowserEndpointShimResponse {
   };
 }
 
+// A scope change must dispose the old iframe, pending requests and picker
+// cache even if the caller reuses the same React slot.
 export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurfaceProps>(
-  function BotBrowserSurface(
+  function BotBrowserSurface(props, ref) {
+    const key = props.workbench ? workbenchFrameName(props.workbench) : 'studio';
+    return <BotBrowserInstance key={key} {...props} ref={ref} />;
+  },
+);
+
+const BotBrowserInstance = forwardRef<BotBrowserSurfaceHandle, BotBrowserSurfaceProps>(
+  function BotBrowserInstance(
     {
+      workbench: scope,
       visible,
       onOpenConversation,
       onError,
@@ -182,6 +202,10 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
     },
     ref,
   ) {
+    const [workbench] = useState(() => scope && { ...scope });
+    const [elementSelectionsStore] = useState(() => workbench ? new ElementSelectionsStore() : studioSelectionsStore);
+    const [runtimeError, setRuntimeError] = useState<string | null>(null);
+    const runtimeErrorRef = useRef<string | null>(null);
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const srcDocRef = useRef<string | null>(null);
     const buildPromiseRef = useRef<Promise<void> | null>(null);
@@ -214,10 +238,11 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
     };
 
     // Handle screenshot capture requests from the main-process capture bridge.
-    useBotBrowserCapture({ iframeRef, visible });
+    useBotBrowserCapture({ iframeRef, visible: visible && !runtimeError, workbench });
 
     if (!endpointShimRef.current) {
       const adapter = createIdbotsBrowserHostAdapter({
+        workbench,
         listMetabots: async () => {
           const result = await window.electron.metabot.list();
           return result?.list ?? [];
@@ -275,6 +300,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
     // The default Bot Browser actor (same resolver ABC uses), needed for the
     // promo-pack ownership gate. Refreshed on actor changes.
     useEffect(() => {
+      if (workbench) return;
       let cancelled = false;
       const loadActor = async () => {
         try {
@@ -299,7 +325,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
         cancelled = true;
         unsubscribe();
       };
-    }, []);
+    }, [workbench]);
 
     const respondCommerce = useCallback((
       relayId: string,
@@ -443,6 +469,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
         try {
           const definition = injectBrowserIframeBridge(
             buildBrowserPageDefinition(),
+            workbench,
           );
           // Do NOT post-process the rendered HTML to widen the MetaApp iframe
           // sandbox: the iframe (and its sandbox attribute) is built at runtime
@@ -469,7 +496,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
 
       buildPromiseRef.current = buildPromise;
       return buildPromise;
-    }, []);
+    }, [workbench]);
 
     useEffect(() => {
       if (!visible) return;
@@ -482,7 +509,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
     useEffect(() => {
       return window.electron.botBrowser.onActorsChanged(() => {
         if (!srcDocRef.current) return;
-        if (readyRef.current) {
+        if (readyRef.current || runtimeErrorRef.current) {
           postToIframe({ type: 'refresh-runtime' });
         } else {
           pendingRefreshRuntimeRef.current = true;
@@ -523,8 +550,8 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
       };
     }, []);
 
-    // Publish the live read to the shared picker store so the Co-Work panel
-    // can capture marks at send time (elementSelectionsStore.captureForTurn).
+    // Studio shares a picker store with its Co-Work panel. Each BotWorks
+    // instance owns its fetcher and snapshots, even for identical tab ids.
     // The read itself never switches panes or steals focus — it is a plain
     // postMessage into the already-mounted Browser frame.
     useEffect(() => {
@@ -533,6 +560,15 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
         const bridge = selectionsBridgeRef.current;
         return bridge ? bridge.getElementSelections(tabId) : Promise.resolve(null);
       });
+    }, []);
+
+    const rejectTabCommands = useCallback((message: string) => {
+      for (const pending of pendingTabResponsesRef.current.values()) {
+        window.clearTimeout(pending.timeout);
+        pending.reject(new Error(message));
+      }
+      pendingTabResponsesRef.current.clear();
+      for (const pending of pendingTabCommandsRef.current.splice(0)) pending.reject(new Error(message));
     }, []);
 
     useEffect(() => {
@@ -549,7 +585,19 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
           return;
         }
         if (data.source !== 'idbots-browser-iframe-bridge') return;
+        if (data.type === 'browser-runtime-error' && workbench) {
+          const message = data.message || 'The Bot is unavailable.';
+          readyRef.current = false;
+          runtimeErrorRef.current = message;
+          setRuntimeError(message);
+          pendingOpenUrisRef.current.length = 0;
+          rejectTabCommands(message);
+          callbacksRef.current.onError(message);
+          return;
+        }
         if (data.type === 'browser-ready') {
+          runtimeErrorRef.current = null;
+          setRuntimeError(null);
           readyRef.current = true;
           postThemeToIframe();
           callbacksRef.current.onReady?.();
@@ -589,11 +637,13 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
         // anything (2026-11-12: the poll fallback proved fragile, this is
         // the primary delivery path).
         if (data.type === 'stage-interaction') {
+          if (workbench) return;
           void window.electron.cowork.submitStageInteractionAnswer(data.entry);
           return;
         }
 
         if (data.type === 'commerce-intent') {
+          if (workbench) return;
           handleCommerceIntent(data);
           return;
         }
@@ -621,24 +671,23 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
       handleCommerceIntent,
       postThemeToIframe,
       postToIframe,
+      rejectTabCommands,
+      workbench,
     ]);
 
-    useEffect(() => {
-      return () => {
-        for (const pending of pendingTabResponsesRef.current.values()) {
-          window.clearTimeout(pending.timeout);
-          pending.reject(new Error('Bot Browser surface was closed.'));
-        }
-        pendingTabResponsesRef.current.clear();
-        const queued = pendingTabCommandsRef.current.splice(0);
-        for (const pending of queued) {
-          pending.reject(new Error('Bot Browser surface was closed.'));
-        }
-      };
-    }, []);
+    useEffect(() => () => rejectTabCommands('Bot Browser surface was closed.'), [rejectTabCommands]);
 
     const controlTabs = useCallback((command: BotBrowserTabCommand): Promise<BotBrowserTabCommandResult> => {
       return new Promise((resolve, reject) => {
+        if ((command.workbench !== undefined && !sameWorkbench(command.workbench, workbench))
+          || (workbench && (command.role === 'stage' || (command.sessionId && command.sessionId !== workbench.sessionId)))) {
+          reject(new Error('This command belongs to another browser.'));
+          return;
+        }
+        if (runtimeErrorRef.current) {
+          reject(new Error(runtimeErrorRef.current));
+          return;
+        }
         const pending = { command, resolve, reject };
         if (readyRef.current && postTabCommand(pending)) {
           return;
@@ -653,9 +702,10 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
           }
         });
       });
-    }, [ensureSrcDoc, postTabCommand]);
+    }, [ensureSrcDoc, postTabCommand, workbench]);
 
     const getElementSelections = useCallback(async (tabId?: number | string) => {
+      if (runtimeErrorRef.current) return null;
       if (!readyRef.current) {
         await ensureSrcDoc().catch(() => {});
       }
@@ -669,6 +719,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
     }, [ensureSrcDoc]);
 
     const clearElementSelections = useCallback(async (tabId?: number | string) => {
+      if (runtimeErrorRef.current) return null;
       if (!readyRef.current) {
         await ensureSrcDoc().catch(() => {});
       }
@@ -677,6 +728,7 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
 
     useImperativeHandle(ref, () => ({
       async openUri(input: BotBrowserOpenUriInput): Promise<void> {
+        if (runtimeErrorRef.current) throw new Error(runtimeErrorRef.current);
         if (!readyRef.current) {
           pendingOpenUrisRef.current.push(input);
           await ensureSrcDoc().catch(() => {});
@@ -695,6 +747,10 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
       },
       async refreshRuntime(): Promise<void> {
         if (!readyRef.current) {
+          if (runtimeErrorRef.current) {
+            postToIframe({ type: 'refresh-runtime' });
+            return;
+          }
           pendingRefreshRuntimeRef.current = true;
           await ensureSrcDoc().catch(() => {});
           return;
@@ -731,12 +787,14 @@ export const BotBrowserSurface = forwardRef<BotBrowserSurfaceHandle, BotBrowserS
         {srcDoc ? (
           <iframe
             ref={iframeRef}
+            name={workbench && workbenchFrameName(workbench)}
             title="Bot Browser"
             srcDoc={srcDoc}
             className="h-full w-full"
-            style={{ border: 0, display: 'block' }}
+            style={{ border: 0, display: runtimeError ? 'none' : 'block' }}
           />
         ) : null}
+        {runtimeError && <div className="p-4 text-sm" role="alert">{runtimeError}</div>}
         {showLoading ? (
           <div className="flex h-full w-full items-center justify-center dark:text-claude-darkText text-claude-text">
             {i18nService.t('loading')}

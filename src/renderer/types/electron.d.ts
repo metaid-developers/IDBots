@@ -1,4 +1,5 @@
 import type { McpServerConfig, McpServerFormData } from './mcp';
+import type { StudioChatHistoryPage, StudioChatHistoryQuery } from '../../shared/studioChatHistory';
 import type { ProjectFormData, ProjectRecord } from './project';
 import type { GroupChatTranscriptMessage, GroupTaskMemberSummary } from './groupTask';
 import type {
@@ -1291,6 +1292,7 @@ interface IElectronAPI {
     }) => void;
     onCaptureRequest: (callback: (input: {
       requestId: string;
+      workbench?: { sessionId: string; metabotId: number };
       tabId?: number;
       fullSurface?: boolean;
     }) => void) => () => void;
@@ -1551,6 +1553,7 @@ interface IElectronAPI {
     getPlanMode: (options: { sessionId: string }) => Promise<{ ok: boolean; plan?: { active: boolean; pending?: boolean } | null; reason?: string }>;
     getSession: (sessionId: string, options?: { messageLimit?: number }) => Promise<{ success: boolean; session?: CoworkSession; error?: string }>;
     refreshPeerProfile: (input: { sessionId: string; force?: boolean }) => Promise<{ success: boolean; changed?: boolean; error?: string }>;
+    getStudioChatHistory: (input: StudioChatHistoryQuery) => Promise<{ success: boolean; page?: StudioChatHistoryPage; error?: string }>;
     getSessionMessagesPage: (input: { sessionId: string; beforeSequence?: number | null; beforeTranscriptCursor?: string | null; limit?: number }) => Promise<{ success: boolean; page?: CoworkMessagePage; error?: string }>;
     setMessageFeedback: (input: { messageId: string; rating: 'up' | 'down' | null; comment?: string | null }) => Promise<{ success: boolean; feedback?: CoworkMessageFeedbackRecord | null; error?: string }>;
     listSessionFeedback: (input: { sessionId: string }) => Promise<{ success: boolean; feedback?: CoworkMessageFeedbackRecord[]; error?: string }>;

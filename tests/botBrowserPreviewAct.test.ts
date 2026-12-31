@@ -184,7 +184,7 @@ test('coworkRunner registers the act tool for every surface next to screenshot',
   assert.match(runner, /buildBotBrowserActTool/);
   assert.match(
     runner,
-    /buildBotBrowserScreenshotTool\(\{ tool, controlBotBrowser: this\.controlBotBrowser, sessionId \}\)[\s\S]*?if \(this\.controlBotBrowser\.act\) \{[\s\S]*?buildBotBrowserActTool/,
+    /buildBotBrowserScreenshotTool\(\{ tool, controlBotBrowser, sessionId \}\)[\s\S]*?if \(controlBotBrowser\.act\) \{[\s\S]*?buildBotBrowserActTool\(\{ tool, controlBotBrowser, sessionId \}\)/,
     'act must be registered right after the screenshot block, gated on controlBotBrowser.act',
   );
 });

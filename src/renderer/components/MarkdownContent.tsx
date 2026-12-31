@@ -9,6 +9,7 @@ import type { ChatExperienceMode } from '../config';
 import LocalFileLink from './ui/LocalFileLink';
 import MobileFileLink from './ui/MobileFileLink';
 import InlineHtmlReportBlock from './cowork/InlineHtmlReportBlock';
+import { useWorkbenchLink } from '../features/botBrowser/WorkbenchLinkContext';
 import InlineMetaAppBlock from './cowork/InlineMetaAppBlock';
 import { parseMetaAppEmbedUri } from './cowork/inlineMetaAppBridge';
 import { dispatchViewSession, parseIdbotsSessionUri } from '../utils/sessionDeepLink';
@@ -1501,13 +1502,15 @@ const MarkdownContent = React.memo(({
   content,
   className = '',
   compact = false,
-  onOpenBotBrowserUri,
+  onOpenBotBrowserUri: explicitBrowser,
   resolveLocalFilePath,
   onOpenLocalFile,
   chatExperienceMode = 'professional',
   emojiImages = false,
   isStreaming = false,
 }: MarkdownContentProps) => {
+  const workbenchLink = useWorkbenchLink();
+  const onOpenBotBrowserUri = explicitBrowser ?? workbenchLink;
   const components = useMemo(
     () => createMarkdownComponents(resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode),
     [resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode]

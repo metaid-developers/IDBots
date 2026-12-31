@@ -675,6 +675,8 @@ import { DreamStore } from './dreamStore';
 import { DailyReportStore } from './dailyReportStore';
 import { directReminder, studioReminderSchedule } from './services/studioReminder';
 import { NotificationStore } from './notificationStore';
+import { readStudioChatHistory } from './services/studioChatHistory';
+import type { StudioChatHistoryQuery } from '../shared/studioChatHistory';
 import { NotificationService, setCrossUserSessionClassifier } from './services/notificationService';
 import {
   buildDecisionEnqueuedCopy,
@@ -9085,6 +9087,7 @@ const getCoworkRunner = () => {
       },
       resolveMetaAppUrl: async (input) => {
         return resolveMetaAppUrl({
+          workbenchPreview: input.workbenchPreview,
           appId: input.appId,
           targetPath: input.targetPath,
           manager: getMetaAppManager(),
@@ -12460,10 +12463,15 @@ const getBotBrowserHostService = () => {
   return botBrowserHostService;
 };
 
+// Only the desktop shell hosts conversation browsers. A popup, splash or
+// secondary window must never receive commands for a WorkBot session.
+const getWorkbenchWindows = () => mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : [];
+
 const getBotBrowserTabBridge = () => {
   if (!botBrowserTabBridge) {
     botBrowserTabBridge = createBotBrowserTabBridge({
-      getWindows: () => {
+      getWindows: (workbench) => {
+        if (workbench) return getWorkbenchWindows();
         const windows = BrowserWindow.getAllWindows();
         return mainWindow && !mainWindow.isDestroyed()
           ? [mainWindow, ...windows.filter((window) => window !== mainWindow)]
@@ -13063,8 +13071,11 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
         return tab ? { id: tab.id, uri: tab.uri ?? null } : null;
       },
       getTabUri: async (tabId) => {
-        const result = await getBotBrowserTabBridge().execute({ action: 'get-tabs' }, { focusWindow: false });
-        return result.tabs.find((tab) => tab.id === tabId)?.uri ?? null;
+        const result = await getBotBrowserTabBridge().execute(
+          { action: 'get-tab-info', role: 'stage', tabId, background: true },
+          { focusWindow: false },
+        );
+        return result.info?.uri ?? null;
       },
       // Host-side stage patches and interaction drains run on every state
       // update — they must never raise the window over the owner's current
@@ -13173,7 +13184,7 @@ const getStudioGenesisStageService = (): StudioGenesisStageService => {
 const executeBotBrowserAct = (input: BotBrowserPreviewActRequest) =>
   executeBotBrowserPreviewAct(
     {
-      getWindows: () => BrowserWindow.getAllWindows(),
+      getWindows: (workbench) => workbench ? getWorkbenchWindows() : BrowserWindow.getAllWindows(),
       // Host-side renderer/frame lookups — acting on a page (attended or a
       // background session) never raises the window over the owner's app.
       executeTabCommand: (command) => getBotBrowserTabBridge().execute(command, { focusWindow: false }),
@@ -13184,7 +13195,7 @@ const executeBotBrowserAct = (input: BotBrowserPreviewActRequest) =>
 const getBotBrowserCaptureBridge = () => {
   if (!botBrowserCaptureBridge) {
     botBrowserCaptureBridge = createBotBrowserCaptureBridge({
-      getWindows: () => BrowserWindow.getAllWindows(),
+      getWindows: (workbench) => workbench ? getWorkbenchWindows() : BrowserWindow.getAllWindows(),
     });
   }
   return botBrowserCaptureBridge;
@@ -19835,6 +19846,25 @@ if (!gotTheLock) {
     const force = input?.force === true;
     const result = await runA2APeerProfileRefresh(sessionId, { force });
     return { success: true, changed: result.changed };
+  });
+
+  // Only the local desktop workspace can query the owner's chat across chapters.
+  registerIpcHandler('cowork:studio:getChatHistory', async (event, input: StudioChatHistoryQuery) => {
+    if (isGatewayInvokeEvent(event) || !mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+      return { success: false, error: 'Unavailable outside the desktop workspace' };
+    }
+    return withSqliteRecovery('cowork:studio:getChatHistory', async () => {
+      try {
+        if (!Number.isSafeInteger(input?.metabotId) || getMetabotStore().getMetabotById(input.metabotId)?.metabot_type !== 'twin') {
+          return { success: false, error: 'Studio Twin unavailable' };
+        }
+        getCoworkStore(); // Ensure the existing Studio session migrations ran.
+        return { success: true, page: readStudioChatHistory(getStore().getDatabase(), input, getPersistedAppLanguage() === 'zh') };
+      } catch (error) {
+        if (isSqliteWasmBoundsError(error)) throw error;
+        return { success: false, error: 'Failed to load Studio chat history' };
+      }
+    });
   });
 
   registerIpcHandler('cowork:session:getMessagesPage', async (event, input: {

@@ -486,13 +486,7 @@ interface BotBrowserCoworkPanelProps {
    * MetaApps, My Bots). Returns true when Bot Browser was already visible.
    */
   onRevealBrowser?: () => boolean | void;
-  /**
-   * Session-records overlay state (owner spec 2026-11-08 21:31). The records
-   * toggle lives in the shared surface header bar — beside the surface pill,
-   * where the owner's screenshot puts it — so the panel receives the open
-   * state and its setter. Both are optional: a standalone mount keeps the
-   * previous internal toggle.
-   */
+  /** Studio search and the header open the same read-only message history. */
   historyOpen?: boolean;
   onHistoryOpenChange?: (open: boolean) => void;
 }
@@ -640,8 +634,7 @@ function loadPersistedWorkspaceSelection(): CoworkWorkspaceSelection | null {
  * `browserCoworkService`; the Agent controls the browser via bot_browser_*
  * tools. Rendering is intentionally minimal: user messages and final agent
  * answers only — tool calls, thinking, and system noise stay out of view.
- * History is a toggleable overlay; sessions remember the browser URI they
- * were about.
+ * History is read-only and never rebinds the live browser tab.
  */
 const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   onShowSkills,
@@ -657,7 +650,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   const waitingForOwner = useSelector((state: RootState) => Boolean(
     currentSession && state.cowork.pendingPermissions.some((permission) => permission.sessionId === currentSession.id),
   ));
-  const sessions = useSelector((state: RootState) => state.cowork.sessions);
   const activeSkillIds = useSelector((state: RootState) => state.skill.activeSkillIds);
   // Controlled by the shared surface header bar when the parent passes it; a
   // standalone mount (tests, future hosts) falls back to an internal toggle.
@@ -845,11 +837,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // renders ONE fixed compact form (name row + invitation + sub line), with
   // no width state that could disagree with the seam.
 
-  const browserSessions = useMemo(
-    () => sessions.filter((session) => session.sessionType === 'browser'),
-    [sessions]
-  );
-
   const messages = currentSession?.messages ?? [];
   const visibleMessages = useMemo(
     () => filterVisiblePanelMessages(messages),
@@ -987,7 +974,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     }
     if (!draftPrewarmRef.current) {
       draftPrewarmRef.current = true;
-      void sessionTabBinding.prepareDraftTab()
+      void sessionTabBinding.prepareDraftTab(effectiveMetabotId)
         .then((tabId) => {
           if (tabId == null) draftPrewarmRef.current = false;
         })
@@ -1014,15 +1001,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     centerQuote.clear();
   }, [centerQuote, quoteHeading, twinReady]);
 
-  const [historyBotId, setHistoryBotId] = useState<number | null>(null);
-  useEffect(() => {
-    if (showHistory) {
-      setHistoryBotId(chipMetabot?.id ?? null);
-    }
-  }, [showHistory, chipMetabot?.id]);
-  const historyMetabot = historyBotId === chipMetabot?.id
-    ? chipMetabot
-    : metabots.find((metabot) => metabot.id === historyBotId) ?? null;
   // Pending model+effort for the session about to start from this panel. The
   // whole state being null = follow the selected bot's brain (its model and
   // effort); inside a pick, effort null is an EXPLICIT "Default" choice.
@@ -1253,6 +1231,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       });
     }
     const captureOutgoingPrompt = async () => {
+      // A hidden browser keeps its selection cache for when the owner returns.
+      if (!wasBrowserVisible) return prompt;
       // Element-picker capture (ABC v0.10.0): live marks first, then the
       // pre-navigation cache. First sends pass this preparation into start so
       // the optimistic bubble does not wait for the bridge read.
@@ -1303,24 +1283,6 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
     if (skillIds.length > 0) {
       dispatch(clearActiveSkills());
     }
-  };
-
-  const handleSelectHistory = async (sessionId: string) => {
-    setShowHistory(false);
-    await browserCoworkService.loadSession(sessionId);
-    await sessionTabBinding.revealSessionTab(sessionId);
-  };
-
-  const handleDeleteHistory = async (sessionId: string) => {
-    await browserCoworkService.archiveSession(sessionId);
-  };
-
-  const handleToggleHistoryPin = async (sessionId: string, pinned: boolean) => {
-    await coworkService.setSessionPinned(sessionId, pinned);
-  };
-
-  const handleRenameHistory = async (sessionId: string, title: string) => {
-    await coworkService.renameSession(sessionId, title);
   };
 
   const handleOpenUri = useCallback((uri: string) => {
@@ -1752,16 +1714,18 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
 
       {showHistory ? (
         <CoworkHistoryPanel
-          key={historyBotId ?? 'no-bot'}
-          sessions={browserSessions}
-          bot={historyMetabot}
-          bots={metabots}
-          onSelectBot={(nextBot) => setHistoryBotId(nextBot.id)}
-          currentSessionId={currentSession?.id ?? null}
-          onSelectSession={handleSelectHistory}
-          onDeleteSession={handleDeleteHistory}
-          onTogglePin={handleToggleHistoryPin}
-          onRenameSession={handleRenameHistory}
+          key={chipMetabot?.id ?? 'no-twin'}
+          twin={twinReady ? chipMetabot : null}
+          latestId={isStreaming ? undefined : visibleMessages[visibleMessages.length - 1]?.id}
+          onQuote={(message) => {
+            // Quote the visible text only. An old task or decision must not
+            // bring a hidden routing marker into today's conversation.
+            const quote = createQuotedSelection(message.content, message.type);
+            if (!quote || !promptInputRef.current || !twinReady) return;
+            promptInputRef.current.addQuotedSelection(quote);
+            setShowHistory(false);
+            promptInputRef.current.focus();
+          }}
           onClose={() => setShowHistory(false)}
         />
       ) : null}

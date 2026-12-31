@@ -131,7 +131,7 @@ test('My Bots subscribes to the shared broadcast and refetches silently', () => 
 test('Studio single-stream and decision-queue copy exists in both locales and retired appointment copy stays gone', () => {
   for (const key of [
     'studioClearScreen',
-    'studioHistoryChapters',
+    'studioChatHistory',
     'studioDecisionQueueBadge',
     'studioDecisionPresentingBadge',
     'botInternetNeedsBot',

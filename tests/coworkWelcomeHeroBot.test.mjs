@@ -34,8 +34,8 @@ test('description copy switches by bot type with the generic line as fallback', 
 });
 
 test('twin and professional description keys exist in both locales', () => {
-  assert.match(i18n, /coworkDescriptionTwin: '你选择的是 TwinBot，你可以和他说出你任何想法，他会帮你搞定一切'/);
+  assert.match(i18n, /coworkDescriptionTwin: '在这里，Twin 会亲自和你一起工作。需要其他 Bot 协作时，告诉它就好。'/);
   assert.match(i18n, /coworkDescriptionPro: '你选择是专业 Bot，可以让他做其所擅长的工作'/);
-  assert.match(i18n, /coworkDescriptionTwin: "You've chosen your TwinBot/);
+  assert.match(i18n, /coworkDescriptionTwin: "Work directly with your Twin here\. Ask if you want other Bots to join\."/);
   assert.match(i18n, /coworkDescriptionPro: "You've chosen a specialized Bot/);
 });

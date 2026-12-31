@@ -84,6 +84,7 @@ test('Bot Internet rail lists browser, the Studio tasks entry, hidden Bot Hub, M
 
   assert.deepEqual(items.map((item) => item.id), ['browser', 'tasks', 'gigSquare', 'metaapps', 'myBots']);
   assert.equal(items[0].icon, 'globe');
+  assert.equal(items[0].label, 'railStudioWorkspace');
   // Studio tasks = the long-term task board: the roadmap (clock token → Map),
   // NOT the scheduled-tasks bell that lives on the BotWorks rail.
   assert.equal(items[1].icon, 'clock');
@@ -163,13 +164,14 @@ test('Studio prompt submission switches the right pane to Bot Browser and preser
 
   assert.match(
     appSrc,
-    /const handleRevealStudioBrowser = useCallback\(\(\): boolean => \{\s*const wasBrowserVisible = botBrowserShell\.internetPane === 'browser';\s*botBrowserShell\.selectInternetPane\('browser'\);\s*return wasBrowserVisible;/,
+    /const handleRevealStudioBrowser = useCallback\(\(\): boolean => \{\s*const wasBrowserVisible = isStudioBrowserVisible\(studioStageHost\.getSnapshot\(\), botBrowserShell\.isBrowserPaneVisible\);\s*botBrowserShell\.selectInternetPane\('browser'\);\s*return wasBrowserVisible;/,
   );
+  assert.match(appSrc, /visible=\{isStudioBrowserVisible\(studioState, botBrowserShell\.isBrowserPaneVisible\)\}/);
   assert.match(appSrc, /onRevealBrowser=\{handleRevealStudioBrowser\}/);
   assert.match(sidebarSrc, /onRevealBrowser=\{onRevealBrowser\}/);
 
   const submitStart = panelSrc.indexOf('const handleSubmit = async');
-  const submitEnd = panelSrc.indexOf('const handleSelectHistory = async');
+  const submitEnd = panelSrc.indexOf('const handleOpenUri =', submitStart);
   assert.ok(submitStart !== -1 && submitEnd > submitStart, 'BotBrowserCoworkPanel handleSubmit block exists');
   const submitBlock = panelSrc.slice(submitStart, submitEnd);
   assert.match(submitBlock, /const wasBrowserVisible = onRevealBrowser\?\.\(\) === true/);

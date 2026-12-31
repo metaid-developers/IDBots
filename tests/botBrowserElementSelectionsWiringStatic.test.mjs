@@ -102,7 +102,7 @@ test('panel captures picker marks at submit time and prepends the block', () => 
     'const handleSubmit = async (prompt: string, skillPrompt?: string) => {',
     'if (skillIds.length > 0) {',
   );
-  assert.match(submit, /elementSelectionsStore\.capturePromptBlock\(\)/);
+  assert.match(submit, /if \(!wasBrowserVisible\) return prompt;[\s\S]*?await elementSelectionsStore\.capturePromptBlock\(\)/);
   assert.match(submit, /return markedElementsBlock \? `\$\{markedElementsBlock\}\\n\\n\$\{prompt\}` : prompt;/);
   assert.match(submit, /const text = await captureOutgoingPrompt\(\);/);
   assert.match(submit, /const outgoingPrompt = await prepareReviewPrompt\(\);/);

@@ -1,9 +1,87 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import postcss from 'postcss';
+import { buildBrowserPageDefinition, renderBrowserPageHtml } from '@openagentinternet/agent-browser-ui/browser';
 
 import * as bridgeModule from '../src/renderer/features/botBrowser/browserIframeBridge.ts';
 
 const { buildBrowserIframeBridgeScript } = bridgeModule;
+
+test('embedded browser starts with real page tabs and keeps native controls in both themes', async () => {
+  const original = buildBrowserPageDefinition();
+  const embedded = bridgeModule.injectBrowserIframeBridge(original);
+  assert.doesNotMatch(original.contentHtml, /data-idbots-embedded-tabs/);
+  for (const theme of ['dark', 'light']) {
+    const html = await renderBrowserPageHtml(embedded, 'en', { theme });
+    const [style] = html.match(/<style data-idbots-embedded-tabs>[\s\S]*?<\/style>/g) ?? [];
+    assert.ok(style && html.indexOf(style) < html.indexOf('<section class="browser-shell"'));
+    assert.match(style, /\.browser-tabstrip-brand \{ display: none; \}/);
+    assert.match(html, /data-browser-tabs-panel role="menu"/);
+    assert.match(html, /data-browser-tabstrip[^>]*>\s*<div class="browser-tabstrip-brand">/);
+    assert.match(html, /data-browser-tabs-container>\s*<div class="browser-tab is-active"[^>]*role="tab"/);
+    assert.match(html, /data-browser-topbar/);
+  }
+});
+
+test('wide and compact tabs share selection styling without changing the native layout or drag motion', () => {
+  const { contentHtml } = bridgeModule.injectBrowserIframeBridge(buildBrowserPageDefinition());
+  const css = contentHtml.match(/<style data-idbots-embedded-tabs>([\s\S]*?)<\/style>/)?.[1];
+  const root = postcss.parse(css);
+  const shared = root.nodes.find(rule => rule.selector?.includes('.browser-tab.is-active')
+    && rule.selector.includes('.browser-tab-row.is-active'));
+  assert.ok(shared, 'keep the narrow tab list and the full browser strip in sync');
+  assert.equal(shared.nodes.find(node => node.prop === 'background')?.value, 'var(--tab-selected)');
+  root.walkRules(rule => {
+    if (rule.parent.type !== 'rule') {
+      for (const selector of rule.selectors) assert.ok(selector.includes('[data-browser-shell]'), selector);
+    }
+  });
+  root.walkDecls(decl => {
+    if (decl.prop === 'grid-template-rows') {
+      assert.equal(decl.parent.parent.params, '(min-width: 769px)', 'leave the native narrow tab menu intact');
+      assert.equal(decl.value, '36px auto auto minmax(0, 1fr) 32px');
+    }
+    assert.ok(!['transition', 'animation'].includes(decl.prop));
+    if (decl.prop === 'transform') assert.match(decl.parent.selector, /::(before|after)/);
+    if (decl.prop === 'display') assert.match(decl.parent.selector, /\.browser-tabstrip-brand$/);
+  });
+});
+
+test('the embedded document is flush and gives the address, actor and navigation a common control height', () => {
+  const { contentHtml } = bridgeModule.injectBrowserIframeBridge(buildBrowserPageDefinition());
+  const css = contentHtml.match(/<style data-idbots-embedded-tabs>([\s\S]*?)<\/style>/)?.[1];
+  const root = postcss.parse(css);
+  const has = (target, prop, value) => root.nodes.some(rule => rule.selector?.includes(target)
+    && rule.nodes.some(node => node.prop === prop && node.value === value));
+  assert.ok(has('body:has(> [data-browser-shell])', 'margin', '0'));
+  assert.ok(has('[data-browser-tabstrip].browser-tabstrip', 'background', 'var(--workbench)'));
+  assert.ok(has('[data-browser-topbar].browser-topbar', 'background', 'var(--workbench)'));
+  for (const target of ['.browser-icon-button', '.browser-address-form', '.browser-using-chip']) {
+    assert.ok(has(target, 'height', '32px'), target);
+  }
+  assert.ok(has('.browser-address-form:focus-within', 'border-color', 'var(--browser-accent)'));
+});
+
+test('tab sizes depend only on available space, pinned count and page count, never title width', () => {
+  const { contentHtml } = bridgeModule.injectBrowserIframeBridge(buildBrowserPageDefinition());
+  const css = contentHtml.match(/<style data-idbots-embedded-tabs>([\s\S]*?)<\/style>/)?.[1];
+  const root = postcss.parse(css);
+  const properties = selector => Object.fromEntries(root.nodes
+    .filter(node => node.selector === '[data-browser-shell] [data-browser-tabs-container] ' + selector)
+    .flatMap(rule => rule.nodes.map(node => [node.prop, node.value])));
+  const tab = properties('.browser-tab');
+  assert.equal(tab.flex, '1 1 0px');
+  assert.equal(tab['min-width'], '76px');
+  assert.equal(tab['max-width'], '224px');
+  assert.equal(properties('.browser-tab.is-pinned').flex, '0 0 80px');
+  assert.equal(properties('.browser-tab-new').flex, 'none');
+  assert.equal(properties('.browser-tab-title')['text-overflow'], 'ellipsis');
+  root.walkRules(rule => {
+    if (rule.selector.includes('.browser-tab.is-active')) {
+      assert.ok(rule.nodes.every(node => !/^(flex|width|min-width|max-width|padding|margin)/.test(node.prop)));
+    }
+  });
+});
 
 test('bridge gates browser-ready on runtime readiness without DOM timer readiness', () => {
   const script = buildBrowserIframeBridgeScript();
