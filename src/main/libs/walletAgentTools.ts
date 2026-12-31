@@ -695,9 +695,11 @@ export interface WalletAssetActionConfirmationInfo {
     | 'wallet_nft_transfer'
     | 'wallet_nft_sell'
     | 'wallet_nft_buy'
+    | 'wallet_nft_cancel_sell'
     | 'wallet_token_transfer'
     | 'wallet_token_sell'
-    | 'wallet_token_buy';
+    | 'wallet_token_buy'
+    | 'wallet_token_cancel_sell';
   summaryZh: string;
   summaryEn: string;
   details: Record<string, unknown>;
@@ -1259,7 +1261,7 @@ export function buildWalletAgentTools(deps: {
         .string()
         .min(1)
         .describe('Target: local metabot_id (e.g. "15"), local bot name, or MVC address.'),
-      genesis: z.string().min(1).describe('NFT series genesis id (64 hex).'),
+      genesis: z.string().min(1).describe('NFT series genesis id (40 hex).'),
       codehash: z.string().min(1).describe('NFT series codehash (40 hex).'),
       token_index: z
         .string()
@@ -1592,7 +1594,7 @@ export function buildWalletAgentTools(deps: {
       'Verify the order disappeared with wallet_nft_sell_orders afterwards.',
     ].join(' '),
     {
-      genesis: z.string().min(1).describe('NFT series genesis id (64 hex).'),
+      genesis: z.string().min(1).describe('NFT series genesis id (40 hex).'),
       codehash: z.string().min(1).describe('NFT series codehash (40 hex).'),
       token_index: z.string().regex(/^\d+$/).describe('Token index of the listed NFT.'),
       sell_txid: z.string().optional().describe('Sell order txid from wallet_nft_sell_orders (optional; with sell_output_index).'),
@@ -1616,6 +1618,35 @@ export function buildWalletAgentTools(deps: {
         pinned = buildListingArg(args);
         if (!pinned) {
           return textResult('wallet_nft_cancel_sell: sell_txid must be 64 hex and sell_output_index a non-negative integer.', true);
+        }
+      }
+      if (deps.confirmAssetAction) {
+        const ownerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
+        const listingLabel = pinned ? `${pinned.listing.txId}:${pinned.listing.outputIndex}` : '(resolve on-chain)';
+        const approved = await deps.confirmAssetAction({
+          toolName: 'wallet_nft_cancel_sell',
+          summaryZh:
+            `Agent 准备撤销本机 MetaBot 钱包的 MetaContract NFT 链上挂单：\n` +
+            `- 卖家地址: ${ownerAddress}\n` +
+            `- NFT: #${tokenIndex} (genesis ${genesis})\n` +
+            `- 挂单点: ${listingLabel}\n` +
+            `撤单会广播链上交易并消耗少量 SPACE 矿工费，是否允许撤单？`,
+          summaryEn:
+            `The agent is about to cancel an on-chain MetaContract NFT listing:\n` +
+            `- seller: ${ownerAddress}\n` +
+            `- NFT: #${tokenIndex} (genesis ${genesis})\n` +
+            `- listing outpoint: ${listingLabel}\n` +
+            `Cancelling broadcasts on-chain transactions and spends a small SPACE miner fee. Allow cancel?`,
+          details: {
+            seller: ownerAddress,
+            genesis,
+            codehash,
+            token_index: tokenIndex,
+            ...(pinned ? { sell_txid: pinned.listing.txId, sell_output_index: pinned.listing.outputIndex } : {}),
+          },
+        });
+        if (!approved) {
+          return textResult('wallet_nft_cancel_sell cancelled: owner did not confirm cancelling this NFT listing.', true);
         }
       }
       try {
@@ -2671,6 +2702,33 @@ export function buildWalletAgentTools(deps: {
       const listing = buildTokenListingArg(args);
       if (!listing) {
         return textResult('wallet_token_cancel_sell: sell_txid must be 64 hex, sell_output_index a non-negative integer, sell_price_sats a positive integer, seller_address required.', true);
+      }
+      if (deps.confirmAssetAction) {
+        const ownerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
+        const approved = await deps.confirmAssetAction({
+          toolName: 'wallet_token_cancel_sell',
+          summaryZh:
+            `Agent 准备撤销本机 MetaBot 钱包的 MVC FT TokenSell 链上挂单：\n` +
+            `- 卖家地址: ${ownerAddress}\n` +
+            `- 挂单点: ${listing.sell_txid}:${listing.sell_output_index}\n` +
+            `- 原挂单价: ${listing.sell_price_sats} sats\n` +
+            `撤单会广播链上交易并消耗少量 SPACE 矿工费，是否允许撤单？`,
+          summaryEn:
+            `The agent is about to cancel an on-chain MVC FT TokenSell listing:\n` +
+            `- seller: ${ownerAddress}\n` +
+            `- listing outpoint: ${listing.sell_txid}:${listing.sell_output_index}\n` +
+            `- ask price: ${listing.sell_price_sats} sats\n` +
+            `Cancelling broadcasts on-chain transactions and spends a small SPACE miner fee. Allow cancel?`,
+          details: {
+            seller: ownerAddress,
+            sell_txid: listing.sell_txid,
+            sell_output_index: listing.sell_output_index,
+            sell_price_sats: listing.sell_price_sats,
+          },
+        });
+        if (!approved) {
+          return textResult('wallet_token_cancel_sell cancelled: owner did not confirm cancelling this token listing.', true);
+        }
       }
       try {
         const result = await control.cancelTokenSell({ metabotId, listing });

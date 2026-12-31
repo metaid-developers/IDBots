@@ -409,3 +409,14 @@ test('buildMvcNftTradeRawTx sends the Market V2 worker payload and summarizes th
   assert.equal(seen.length, 2);
 });
 
+test('buildMvcNftTradeRawTxWorker derives MVC wallet from stored BIP44 path (supports coinType 236)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const workerSource = fs.readFileSync(
+    path.join(process.cwd(), 'src/main/libs/buildMvcNftTradeRawTxWorker.ts'),
+    'utf8',
+  );
+  assert.match(workerSource, /getMvcWalletFromPath\(mnemonic,\s*pathStr\)/);
+  assert.doesNotMatch(workerSource, /\bgetMvcWallet\(/);
+});
+

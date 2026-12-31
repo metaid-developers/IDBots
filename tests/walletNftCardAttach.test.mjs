@@ -112,13 +112,14 @@ const extractCardJson = (text) => {
   return JSON.parse(match[1]);
 };
 
-const buildTools = (harness) => {
+const buildTools = (harness, extraDeps = {}) => {
   const { buildWalletAgentTools } = loadWalletAgentTools();
   buildWalletAgentTools({
     tool: harness.tool,
     control: harness.control,
     sessionId: 's1',
     resolveMetabotId: () => 15,
+    ...extraDeps,
   });
 };
 
@@ -244,12 +245,21 @@ test('wallet_nft_buy appends a bought card with the ask price and the buyer as o
 
 test('wallet_nft_cancel_sell appends a delisted card without a price', async () => {
   const harness = createHarness();
-  buildTools(harness);
+  let confirmCalls = 0;
+  buildTools(harness, {
+    confirmAssetAction: async (req) => {
+      confirmCalls += 1;
+      assert.equal(req.toolName, 'wallet_nft_cancel_sell');
+      assert.equal(req.details.token_index, '5028');
+      return true;
+    },
+  });
   const result = await harness.handlers.wallet_nft_cancel_sell.handler({
     genesis: GENESIS,
     codehash: CODEHASH,
     token_index: '5028',
   });
+  assert.equal(confirmCalls, 1, 'owner approval gate must fire before cancelling an NFT listing');
   assert.equal(result.isError, undefined);
   const text = result.content[0].text;
   assert.match(text, /NFT sell order cancelled on-chain\./);
@@ -258,6 +268,26 @@ test('wallet_nft_cancel_sell appends a delisted card without a price', async () 
   assert.equal(card.action, 'delisted');
   assert.equal(card.priceSats, undefined);
   assert.equal(card.owner, '1AxUdSkVdDyDreYSYVoDRFeyS1pvQdvcJx');
+});
+
+test('wallet_nft_cancel_sell aborts without cancelling when owner declines confirmation', async () => {
+  const harness = createHarness();
+  let cancelCalled = false;
+  harness.control.cancelNftSell = async () => {
+    cancelCalled = true;
+    throw new Error('must not be called');
+  };
+  buildTools(harness, {
+    confirmAssetAction: async () => false,
+  });
+  const result = await harness.handlers.wallet_nft_cancel_sell.handler({
+    genesis: GENESIS,
+    codehash: CODEHASH,
+    token_index: '5028',
+  });
+  assert.equal(result.isError, true);
+  assert.equal(cancelCalled, false);
+  assert.match(result.content[0].text, /owner did not confirm/i);
 });
 
 test('failure results never carry a card and never break the action error path', async () => {
