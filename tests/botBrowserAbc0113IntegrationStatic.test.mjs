@@ -2,15 +2,13 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-// Pins the Agent Browser Core v0.11.2 integration contract: the five direct
-// ABC dependencies move together, the allow-forms sandbox patch is re-issued
-// against the 0.11.2 package (never a mechanical key rename — 0.11.2 reworked
-// app.js with the native Chrome-style tab drag and added a tabDragCss injection
-// layer to the page's theme CSS chain, so the patch hunks had to be located
-// semantically), the installed tree actually carries the patched renderer, the
-// tab drag is now native to core (the host-side injection layer was retired in
-// the same bump so the two implementations cannot stack), and the unrelated
-// third-party abitype@0.10.0 pin is left alone.
+// Pins the Agent Browser Core v0.11.3 integration contract: the five direct
+// ABC dependencies move together, both IDBots patches (core special-char URI
+// handling and ui allow-forms/clipboard-write/local-preview/repaint) are
+// re-issued against 0.11.3 while preserving 0.11.3's sandbox-free PDF iframe
+// fix, the installed tree actually carries the patched core and renderer, the
+// tab drag remains native to core, and viem 2.17.11 (upgraded in 0.11.3 to
+// clear the ws Dependabot alerts) brings abitype 1.0.5.
 
 const rootUrl = new URL('..', import.meta.url);
 
@@ -27,18 +25,18 @@ const ABC_DIRECT_DEPS = [
 ];
 const ABC_ALL_PACKAGES = [...ABC_DIRECT_DEPS];
 const PATCHED_UI_PACKAGE = '@openagentinternet/agent-browser-ui';
-const PATCH_KEY = `${PATCHED_UI_PACKAGE}@0.11.2`;
+const PATCH_KEY = `${PATCHED_UI_PACKAGE}@0.11.3`;
 const PATCHED_CORE_PACKAGE = '@openagentinternet/agent-browser-core';
-const CORE_PATCH_KEY = `${PATCHED_CORE_PACKAGE}@0.11.2`;
+const CORE_PATCH_KEY = `${PATCHED_CORE_PACKAGE}@0.11.3`;
 
-test('all five direct ABC dependencies pin 0.11.2 in package.json', () => {
+test('all five direct ABC dependencies pin 0.11.3 in package.json', () => {
   const manifest = readJson('package.json');
   for (const name of ABC_DIRECT_DEPS) {
-    assert.equal(manifest.dependencies?.[name], '0.11.2', `${name} must pin 0.11.2`);
+    assert.equal(manifest.dependencies?.[name], '0.11.3', `${name} must pin 0.11.3`);
   }
 });
 
-test('minimumReleaseAgeExclude lists 0.11.2 for every ABC package', () => {
+test('minimumReleaseAgeExclude lists 0.11.3 for every ABC package', () => {
   const workspaceYaml = readText('pnpm-workspace.yaml');
   for (const name of ABC_ALL_PACKAGES) {
     const entry = workspaceYaml
@@ -46,20 +44,24 @@ test('minimumReleaseAgeExclude lists 0.11.2 for every ABC package', () => {
       .find((line) => line.trim().startsWith(`- '${name}@`));
     assert.ok(entry, `minimumReleaseAgeExclude must keep an entry for ${name}`);
     assert.ok(
-      entry.includes('0.11.2'),
-      `${name} exclusion expression must include 0.11.2`,
+      entry.includes('0.11.3'),
+      `${name} exclusion expression must include 0.11.3`,
     );
   }
 });
 
-test('patchedDependencies re-issues the allow-forms patch against 0.11.2', () => {
+test('patchedDependencies re-issues the allow-forms patch against 0.11.3', () => {
   const workspaceYaml = readText('pnpm-workspace.yaml');
   // pnpm patch-commit may serialize the mapping in block or flow style, so
   // extract the patch path with a regex instead of line layout assumptions.
   const patchEntry = workspaceYaml.match(
-    new RegExp(`'${PATCH_KEY.replace('.', '\\.')}':\\s*(patches/[^'\\s}]+)`),
+    new RegExp(`'${PATCH_KEY.replace(/\./g, '\\.')}':\\s*(patches/[^'\\s}]+)`),
   );
   assert.ok(patchEntry, `patchedDependencies must key ${PATCH_KEY}`);
+  assert.ok(
+    !/agent-browser-ui@0\.11\.1/.test(workspaceYaml),
+    'the stale 0.11.1 patchedDependencies key must be gone',
+  );
   assert.ok(
     !/agent-browser-ui@0\.11\.0/.test(workspaceYaml),
     'the stale 0.11.0 patchedDependencies key must be gone',
@@ -68,16 +70,20 @@ test('patchedDependencies re-issues the allow-forms patch against 0.11.2', () =>
     !/agent-browser-ui@0\.10\./.test(workspaceYaml),
     'the stale 0.10.x patchedDependencies keys must be gone',
   );
-  // The 0.11.1 key is kept on purpose as the rollback target after the bump;
-  // pnpm 11 only tolerates the unused key via allowUnusedPatches, so the flag
+  // The 0.11.2 keys are kept on purpose as the rollback target after the bump;
+  // pnpm 11 only tolerates unused keys via allowUnusedPatches, so the flag
   // must stay.
   assert.ok(
-    /'@openagentinternet\/agent-browser-ui@0\.11\.1':/.test(workspaceYaml),
-    'the 0.11.1 rollback key must stay in patchedDependencies',
+    /'@openagentinternet\/agent-browser-ui@0\.11\.2':/.test(workspaceYaml),
+    'the 0.11.2 UI rollback key must stay in patchedDependencies',
+  );
+  assert.ok(
+    /'@openagentinternet\/agent-browser-core@0\.11\.2':/.test(workspaceYaml),
+    'the 0.11.2 core rollback key must stay in patchedDependencies',
   );
   assert.ok(
     /^allowUnusedPatches:\s*true$/m.test(workspaceYaml),
-    'allowUnusedPatches: true must stay while the 0.11.1 rollback key is kept',
+    'allowUnusedPatches: true must stay while the 0.11.2 rollback keys are kept',
   );
 
   const patchFile = patchEntry[1];
@@ -85,18 +91,22 @@ test('patchedDependencies re-issues the allow-forms patch against 0.11.2', () =>
   assert.ok(existsSync(new URL(`./${patchFile}`, rootUrl)), `patch file must exist: ${patchFile}`);
 
   const lockfile = readText('pnpm-lock.yaml');
-  const hashMatch = lockfile.match(/'@openagentinternet\/agent-browser-ui@0\.11\.2': ([0-9a-f]{64})/);
-  assert.ok(hashMatch, 'lockfile must register the 0.11.2 patch hash');
-  // historical patch files stay in patches/, but the lockfile resolves 0.11.2 only.
-  // Exception: the tolerated 0.11.1 rollback key still records its hash in the
+  const hashMatch = lockfile.match(/'@openagentinternet\/agent-browser-ui@0\.11\.3': ([0-9a-f]{64})/);
+  assert.ok(hashMatch, 'lockfile must register the 0.11.3 patch hash');
+  // historical patch files stay in patches/, but the lockfile resolves 0.11.3 only.
+  // Exception: the tolerated 0.11.2 rollback keys still record their hashes in the
   // patchedDependencies section, so ignore those hash lines before asserting.
   const lockfileWithoutPatchHashLines = lockfile
     .split('\n')
-    .filter((line) => !/^\s*'@openagentinternet\/agent-browser-ui@\d+\.\d+\.\d+':\s*[0-9a-f]{64}\s*$/.test(line))
+    .filter((line) => !/^\s*'@openagentinternet\/agent-browser-(?:ui|core)@\d+\.\d+\.\d+':\s*[0-9a-f]{64}\s*$/.test(line))
     .join('\n');
   assert.ok(
+    !lockfileWithoutPatchHashLines.includes('agent-browser-ui@0.11.2'),
+    'lockfile must not resolve agent-browser-ui 0.11.2 anywhere outside the rollback hash line',
+  );
+  assert.ok(
     !lockfileWithoutPatchHashLines.includes('agent-browser-ui@0.11.1'),
-    'lockfile must not resolve agent-browser-ui 0.11.1 anywhere outside the rollback hash line',
+    'lockfile must not reference agent-browser-ui 0.11.1 anywhere',
   );
   assert.ok(
     !lockfileWithoutPatchHashLines.includes('agent-browser-ui@0.11.0'),
@@ -104,13 +114,15 @@ test('patchedDependencies re-issues the allow-forms patch against 0.11.2', () =>
   );
 });
 
-test('installed tree ships the five ABC packages at 0.11.2 and leaves abitype alone', () => {
+test('installed tree ships the five ABC packages at 0.11.3 and viem 2.17.11 / abitype 1.0.5', () => {
   for (const name of ABC_ALL_PACKAGES) {
     const pkg = readJson(`node_modules/${name}/package.json`);
-    assert.equal(pkg.version, '0.11.2', `installed ${name} must be 0.11.2`);
+    assert.equal(pkg.version, '0.11.3', `installed ${name} must be 0.11.3`);
   }
+  const viem = readJson('node_modules/viem/package.json');
+  assert.equal(viem.version, '2.17.11', 'agent-browser-name-resolvers@0.11.3 pins viem 2.17.11');
   const abitype = readJson('node_modules/abitype/package.json');
-  assert.equal(abitype.version, '0.10.0', 'unrelated abitype must stay at 0.10.0');
+  assert.equal(abitype.version, '1.0.5', 'viem 2.17.11 resolves abitype 1.0.5');
 });
 
 test('installed agent-browser-ui renderer carries the allow-forms sandbox patch', () => {
@@ -175,20 +187,37 @@ test('installed agent-browser-ui html-iframe delegates clipboard-write so previe
   }
 });
 
-test('the PDF viewer iframe intentionally keeps its sandbox without allow-forms', () => {
-  const clientScript = readText(
-    'node_modules/@openagentinternet/agent-browser-ui/dist/browserClientScript.js',
-  );
-  const pdfIndex = clientScript.indexOf("class=\"browser-pdf\" sandbox=\"");
-  assert.notEqual(pdfIndex, -1, 'PDF iframe sandbox attribute must stay present');
-  const sandboxAttribute = clientScript
-    .slice(pdfIndex)
-    .match(/sandbox="([^"]*)"/)?.[1];
-  assert.ok(sandboxAttribute, 'PDF iframe sandbox attribute must be readable');
-  assert.ok(
-    !sandboxAttribute.includes('allow-forms'),
-    'PDF viewer sandbox must not gain allow-forms (kept intentionally narrow)',
-  );
+test('the PDF viewer iframe omits sandbox so Chromium PDF plugin can render inline (ABC 0.11.3)', () => {
+  const uiRoot = 'node_modules/@openagentinternet/agent-browser-ui';
+  for (const file of [
+    'dist/browser/app.js',
+    'dist/browserClientScript.js',
+    'dist-cjs/browser/app.js',
+    'dist-cjs/browserClientScript.js',
+  ]) {
+    const source = readText(`${uiRoot}/${file}`);
+    assert.ok(
+      !source.includes('class="browser-pdf" sandbox='),
+      `${file} must not put a sandbox attribute on the PDF viewer iframe`,
+    );
+    assert.ok(
+      source.includes('class="browser-pdf" src='),
+      `${file} must still render the sandbox-free browser-pdf iframe`,
+    );
+  }
+  for (const file of ['dist/renderers.js', 'dist-cjs/renderers.js']) {
+    const source = readText(`${uiRoot}/${file}`);
+    const pdfBranch = source.match(/if \(tag === 'iframe' && className === 'browser-pdf'\) \{[\s\S]*?\n\s*\}/)?.[0];
+    assert.ok(pdfBranch, `${file} must contain the browser-pdf iframe branch`);
+    assert.ok(
+      !pdfBranch.includes('sandbox='),
+      `${file} browser-pdf branch must not set a sandbox attribute`,
+    );
+    assert.ok(
+      pdfBranch.includes('<iframe class="${className}" src='),
+      `${file} browser-pdf branch must still render the PDF iframe`,
+    );
+  }
 });
 
 test('installed agent-browser-ui ships native tab drag (the host injection layer is retired)', () => {
@@ -221,18 +250,18 @@ test('installed agent-browser-ui ships native tab drag (the host injection layer
   }
 });
 
-test('patchedDependencies registers the 0.11.2 agent-browser-core special-char URI patch', () => {
+test('patchedDependencies registers the 0.11.3 agent-browser-core special-char URI patch', () => {
   const workspaceYaml = readText('pnpm-workspace.yaml');
   const patchEntry = workspaceYaml.match(
-    new RegExp(`'${CORE_PATCH_KEY.replace('.', '\\.')}':\\s*(patches/[^'\\s}]+)`),
+    new RegExp(`'${CORE_PATCH_KEY.replace(/\./g, '\\.')}':\\s*(patches/[^'\\s}]+)`),
   );
   assert.ok(patchEntry, `patchedDependencies must key ${CORE_PATCH_KEY}`);
   const patchFile = patchEntry[1];
   assert.ok(existsSync(new URL(`./${patchFile}`, rootUrl)), `patch file must exist: ${patchFile}`);
 
   const lockfile = readText('pnpm-lock.yaml');
-  const hashMatch = lockfile.match(/'@openagentinternet\/agent-browser-core@0\.11\.2': ([0-9a-f]{64})/);
-  assert.ok(hashMatch, 'lockfile must register the 0.11.2 agent-browser-core patch hash');
+  const hashMatch = lockfile.match(/'@openagentinternet\/agent-browser-core@0\.11\.3': ([0-9a-f]{64})/);
+  assert.ok(hashMatch, 'lockfile must register the 0.11.3 agent-browser-core patch hash');
 
   const coreRoot = 'node_modules/@openagentinternet/agent-browser-core';
   for (const variant of ['dist', 'dist-cjs']) {
