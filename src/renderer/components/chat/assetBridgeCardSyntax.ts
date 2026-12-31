@@ -8,6 +8,8 @@
 
 export const ASSET_BRIDGE_CARD_FENCE_TAG = 'asset-bridge-card';
 export const ASSET_BRIDGE_NOTICE_FENCE_TAG = 'asset-bridge-notice';
+export const ASSET_BRIDGE_ASSETS_CARD_FENCE_TAG = 'asset-bridge-assets-card';
+export const ASSET_BRIDGE_HISTORY_CARD_FENCE_TAG = 'asset-bridge-history-card';
 
 export type AssetBridgeScenario = 'btc_mint' | 'mrc20_mint' | 'btc_redeem' | 'mrc20_redeem';
 export type AssetBridgeChain = 'btc' | 'mvc';
@@ -122,6 +124,50 @@ export interface AssetBridgeNoticeFenceData {
   reasonZh?: string;
 }
 
+export interface AssetBridgeAssetRow {
+  network: 'BTC' | 'MRC20';
+  originSymbol: string;
+  originTokenId: string;
+  targetSymbol: string;
+  targetTokenGenesis: string;
+  decimals: number;
+  isEnableMint: boolean;
+  isEnableRedeem: boolean;
+  dailyMintCapAmount?: string;
+  remaining24hMintAmount?: string;
+}
+
+export interface AssetBridgeAssetsCardData {
+  net?: string;
+  feeBtc: number;
+  feeMvc: number;
+  amountLimitMinimum: string;
+  amountLimitMaximum: string;
+  mintPaused?: boolean;
+  mintPausedMessage?: string;
+  assets: AssetBridgeAssetRow[];
+}
+
+export interface AssetBridgeHistoryRow {
+  jobId: string;
+  scenario: AssetBridgeScenario;
+  sourceChain: AssetBridgeChain;
+  targetChain: AssetBridgeChain;
+  symbol: string;
+  targetSymbol: string;
+  amountDisplay: string;
+  state: AssetBridgeState;
+  sourceTxid?: string;
+  targetTxid?: string;
+  updatedAt: number;
+}
+
+export interface AssetBridgeHistoryCardData {
+  metabotId?: number;
+  jobs: AssetBridgeHistoryRow[];
+  total: number;
+}
+
 const JOB_ID_RE = /^ab_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCENARIOS = new Set<AssetBridgeScenario>(['btc_mint', 'mrc20_mint', 'btc_redeem', 'mrc20_redeem']);
 const STATES = new Set<AssetBridgeState>(['quote', 'signing', 'bridging', 'completed', 'failed', 'expired', 'cancelled']);
@@ -149,6 +195,25 @@ export function isAssetBridgeCardFenceLanguage(lang: string | undefined | null):
 
 export function isAssetBridgeNoticeFenceLanguage(lang: string | undefined | null): boolean {
   return String(lang ?? '').trim().toLowerCase() === ASSET_BRIDGE_NOTICE_FENCE_TAG;
+}
+
+export function isAssetBridgeAssetsCardFenceLanguage(lang: string | undefined | null): boolean {
+  const norm = String(lang ?? '').trim().toLowerCase();
+  return norm === ASSET_BRIDGE_ASSETS_CARD_FENCE_TAG || norm === 'assetbridgeassetscard';
+}
+
+export function isAssetBridgeHistoryCardFenceLanguage(lang: string | undefined | null): boolean {
+  const norm = String(lang ?? '').trim().toLowerCase();
+  return norm === ASSET_BRIDGE_HISTORY_CARD_FENCE_TAG || norm === 'assetbridgehistorycard';
+}
+
+export function isAnyAssetBridgeFenceLanguage(lang: string | undefined | null): boolean {
+  return (
+    isAssetBridgeCardFenceLanguage(lang)
+    || isAssetBridgeNoticeFenceLanguage(lang)
+    || isAssetBridgeAssetsCardFenceLanguage(lang)
+    || isAssetBridgeHistoryCardFenceLanguage(lang)
+  );
 }
 
 export function isAssetBridgeJobId(value: unknown): value is string {
@@ -220,4 +285,76 @@ export function parseAssetBridgeNoticeFence(raw: string): AssetBridgeNoticeFence
     ...(reasonEn ? { reasonEn } : {}),
     ...(reasonZh ? { reasonZh } : {}),
   };
+}
+
+export function parseAssetBridgeAssetsCardFence(raw: string): AssetBridgeAssetsCardData | null {
+  const obj = parseJsonObject(raw);
+  if (!obj || !Array.isArray(obj.assets)) return null;
+  const assets: AssetBridgeAssetRow[] = obj.assets
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+    .map((item) => ({
+      network: item.network === 'BTC' ? ('BTC' as const) : ('MRC20' as const),
+      originSymbol: cleanStr(item.originSymbol, 32),
+      originTokenId: cleanStr(item.originTokenId, 120),
+      targetSymbol: cleanStr(item.targetSymbol, 32),
+      targetTokenGenesis: cleanStr(item.targetTokenGenesis, 80),
+      decimals: Math.max(0, Math.floor(Number(item.decimals ?? 8) || 0)),
+      isEnableMint: item.isEnableMint !== false,
+      isEnableRedeem: item.isEnableRedeem !== false,
+      ...(cleanStr(item.dailyMintCapAmount, 48) ? { dailyMintCapAmount: cleanStr(item.dailyMintCapAmount, 48) } : {}),
+      ...(cleanStr(item.remaining24hMintAmount, 48) ? { remaining24hMintAmount: cleanStr(item.remaining24hMintAmount, 48) } : {}),
+    }))
+    .filter((row) => Boolean(row.originSymbol && row.targetSymbol));
+  return {
+    ...(cleanStr(obj.net, 24) ? { net: cleanStr(obj.net, 24) } : {}),
+    feeBtc: Math.max(0, Number(obj.feeBtc ?? 0) || 0),
+    feeMvc: Math.max(0, Number(obj.feeMvc ?? 0) || 0),
+    amountLimitMinimum: cleanStr(String(obj.amountLimitMinimum ?? '0'), 48) || '0',
+    amountLimitMaximum: cleanStr(String(obj.amountLimitMaximum ?? '0'), 48) || '0',
+    ...(obj.mintPaused === true ? { mintPaused: true } : {}),
+    ...(cleanStr(obj.mintPausedMessage, 200) ? { mintPausedMessage: cleanStr(obj.mintPausedMessage, 200) } : {}),
+    assets,
+  };
+}
+
+export function parseAssetBridgeHistoryCardFence(raw: string): AssetBridgeHistoryCardData | null {
+  const obj = parseJsonObject(raw);
+  if (!obj || !Array.isArray(obj.jobs)) return null;
+  const jobs: AssetBridgeHistoryRow[] = obj.jobs
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+    .map((item) => {
+      const scenario = cleanStr(item.scenario, 24) as AssetBridgeScenario;
+      const state = cleanStr(item.state, 24) as AssetBridgeState;
+      const sourceChain = (item.sourceChain === 'mvc' ? 'mvc' : 'btc') as AssetBridgeChain;
+      const targetChain = (item.targetChain === 'btc' ? 'btc' : 'mvc') as AssetBridgeChain;
+      return {
+        jobId: cleanStr(item.jobId, 80),
+        scenario: SCENARIOS.has(scenario) ? scenario : 'btc_mint',
+        sourceChain,
+        targetChain,
+        symbol: cleanStr(item.symbol, 32),
+        targetSymbol: cleanStr(item.targetSymbol, 32),
+        amountDisplay: cleanStr(item.amountDisplay, 64),
+        state: STATES.has(state) ? state : 'quote',
+        ...(cleanStr(item.sourceTxid, 80) ? { sourceTxid: cleanStr(item.sourceTxid, 80) } : {}),
+        ...(cleanStr(item.targetTxid, 80) ? { targetTxid: cleanStr(item.targetTxid, 80) } : {}),
+        updatedAt: Math.max(0, Math.floor(Number(item.updatedAt ?? 0) || 0)),
+      };
+    })
+    .filter((row) => Boolean(row.jobId && row.symbol && row.targetSymbol));
+  return {
+    ...(typeof obj.metabotId === 'number' && Number.isInteger(obj.metabotId) && obj.metabotId > 0
+      ? { metabotId: obj.metabotId }
+      : {}),
+    jobs,
+    total: Math.max(jobs.length, Math.floor(Number(obj.total ?? jobs.length) || jobs.length)),
+  };
+}
+
+export function formatAssetBridgeAssetsCardFence(data: AssetBridgeAssetsCardData): string {
+  return `\`\`\`${ASSET_BRIDGE_ASSETS_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
+}
+
+export function formatAssetBridgeHistoryCardFence(data: AssetBridgeHistoryCardData): string {
+  return `\`\`\`${ASSET_BRIDGE_HISTORY_CARD_FENCE_TAG}\n${JSON.stringify(data, null, 2)}\n\`\`\``;
 }

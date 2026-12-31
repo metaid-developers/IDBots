@@ -9,6 +9,8 @@ import FtPortfolioCard from './FtPortfolioCard';
 import FtBridgeCard from './FtBridgeCard';
 import AssetBridgeCard from './AssetBridgeCard';
 import AssetBridgeNoticeCard from './AssetBridgeNoticeCard';
+import AssetBridgeAssetsCard from './AssetBridgeAssetsCard';
+import AssetBridgeHistoryCard from './AssetBridgeHistoryCard';
 import OrderbookPairsCard from './OrderbookPairsCard';
 import OrderbookDepthCard from './OrderbookDepthCard';
 import OrderbookQuoteCard from './OrderbookQuoteCard';
@@ -80,6 +82,10 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
       return <AssetBridgeCard data={segment.data} />;
     case 'asset-bridge-notice':
       return <AssetBridgeNoticeCard data={segment.data} />;
+    case 'asset-bridge-assets-card':
+      return <AssetBridgeAssetsCard data={segment.data} />;
+    case 'asset-bridge-history-card':
+      return <AssetBridgeHistoryCard data={segment.data} />;
     case 'orderbook-pairs-card':
       return <OrderbookPairsCard data={segment.data} />;
     case 'orderbook-depth-card':

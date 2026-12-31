@@ -80,11 +80,18 @@ import {
   type EscrowCardData,
 } from './escrowCardCore';
 import {
+  isAnyAssetBridgeFenceLanguage,
+  isAssetBridgeAssetsCardFenceLanguage,
   isAssetBridgeCardFenceLanguage,
+  isAssetBridgeHistoryCardFenceLanguage,
   isAssetBridgeNoticeFenceLanguage,
+  parseAssetBridgeAssetsCardFence,
   parseAssetBridgeCardFence,
+  parseAssetBridgeHistoryCardFence,
   parseAssetBridgeNoticeFence,
+  type AssetBridgeAssetsCardData,
   type AssetBridgeCardFenceData,
+  type AssetBridgeHistoryCardData,
   type AssetBridgeNoticeFenceData,
 } from './assetBridgeCardSyntax';
 import {
@@ -246,6 +253,8 @@ export type TokenCardMessageSegment =
   | { kind: 'ft-bridge-card'; data: FtBridgeCardData; rawFence: string }
   | { kind: 'asset-bridge-card'; data: AssetBridgeCardFenceData; rawFence: string }
   | { kind: 'asset-bridge-notice'; data: AssetBridgeNoticeFenceData; rawFence: string }
+  | { kind: 'asset-bridge-assets-card'; data: AssetBridgeAssetsCardData; rawFence: string }
+  | { kind: 'asset-bridge-history-card'; data: AssetBridgeHistoryCardData; rawFence: string }
   | { kind: 'orderbook-pairs-card'; data: OrderbookPairsCardData; rawFence: string }
   | { kind: 'orderbook-depth-card'; data: OrderbookDepthCardData; rawFence: string }
   | { kind: 'orderbook-quote-card'; data: OrderbookQuoteCardData; rawFence: string }
@@ -484,7 +493,7 @@ export function serializeTokenCardFence(data: TokenCardData): string {
 }
 
 const FAST_HINT_RE =
-  /```[ \t]*(?:token-card|tokencard|ft-(?:quote|order|orderbook|orders|fill|my-orders|portfolio|bridge|action|receipt|trades)(?:-card)?|ft(?:quote|order|orderbook|fill|myorders|portfolio|bridge|action|trades)card|mrc20-market-list-card|mrc20marketlistcard|token-(?:orderbook|my-orders|portfolio|bridge|action)-card|nft-card-group|nft-collection-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft|escrow-card|escrowcard|asset-bridge-card|asset-bridge-notice|orderbook-(?:pairs|depth|quote|my-orders|receipt)-card|orderbook(?:pairs|depth|quote|myorders|receipt)card|market-triggers?-card|markettriggers?card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)\b/i;
+  /```[ \t]*(?:token-card|tokencard|ft-(?:quote|order|orderbook|orders|fill|my-orders|portfolio|bridge|action|receipt|trades)(?:-card)?|ft(?:quote|order|orderbook|fill|myorders|portfolio|bridge|action|trades)card|mrc20-market-list-card|mrc20marketlistcard|token-(?:orderbook|my-orders|portfolio|bridge|action)-card|nft-card-group|nft-collection-card|nft-(?:listing|fill|my-listings|portfolio|swap|action|negotiate)-card|nft(?:listing|fill|mylistings|portfolio|swap|action|negotiate)card|nft-card|nftcard|nft|escrow-card|escrowcard|asset-bridge-(?:card|notice|assets-card|history-card)|assetbridge(?:assets|history)card|orderbook-(?:pairs|depth|quote|my-orders|receipt)-card|orderbook(?:pairs|depth|quote|myorders|receipt)card|market-triggers?-card|markettriggers?card|nft-market-(?:collections|listings|item|activity|wallet|receipt)-card|nftmarket(?:collections|listings|item|activity|wallet|receipt)card|nft-blindbox-(?:list|detail)-card|nftblindbox(?:list|detail)card)\b/i;
 
 const STREAMING_CARD_FENCE_TAGS = [
   'token-card', 'tokencard', 'nft-card', 'nft-card-group', 'nft-collection-card',
@@ -493,7 +502,7 @@ const STREAMING_CARD_FENCE_TAGS = [
   'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
   'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'ft-trades-card',
   'mrc20-market-list-card', 'asset-bridge-card',
-  'asset-bridge-notice', 'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card',
+  'asset-bridge-notice', 'asset-bridge-assets-card', 'asset-bridge-history-card', 'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card',
   'orderbook-my-orders-card', 'orderbook-receipt-card', 'market-trigger-card', 'market-triggers-card', 'escrow-card', 'pay-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
   'nft-market-activity-card', 'nft-market-wallet-card', 'nft-market-receipt-card',
@@ -573,6 +582,14 @@ function parseStandaloneTokenSuiteFence(
   if (isAssetBridgeNoticeFenceLanguage(fenceLang)) {
     const data = parseAssetBridgeNoticeFence(rawBody);
     return data ? { kind: 'asset-bridge-notice', data, rawFence } : null;
+  }
+  if (isAssetBridgeAssetsCardFenceLanguage(fenceLang)) {
+    const data = parseAssetBridgeAssetsCardFence(rawBody);
+    return data ? { kind: 'asset-bridge-assets-card', data, rawFence } : null;
+  }
+  if (isAssetBridgeHistoryCardFenceLanguage(fenceLang)) {
+    const data = parseAssetBridgeHistoryCardFence(rawBody);
+    return data ? { kind: 'asset-bridge-history-card', data, rawFence } : null;
   }
   if (isOrderbookPairsCardFenceLanguage(fenceLang)) {
     const data = parseOrderbookPairsCardFence(rawBody);
@@ -778,8 +795,7 @@ export function splitTokenCardMessageSegments(
     const exactSuiteCandidate =
       isTokenCardFenceLanguage(fenceLang) ||
       isAnyFtSuiteFenceLanguage(fenceLang) ||
-      isAssetBridgeCardFenceLanguage(fenceLang) ||
-      isAssetBridgeNoticeFenceLanguage(fenceLang) ||
+      isAnyAssetBridgeFenceLanguage(fenceLang) ||
       isAnyOrderbookSuiteFenceLanguage(fenceLang) ||
       isAnyMarketTriggerFenceLanguage(fenceLang) ||
       isAnyNftMarketSuiteFenceLanguage(fenceLang) ||

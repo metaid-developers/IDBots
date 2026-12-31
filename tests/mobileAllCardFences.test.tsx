@@ -19,7 +19,12 @@ import {
 } from '../src/renderer/components/chat/ftCardSyntax';
 import { serializeTokenCardFence } from '../src/renderer/components/chat/tokenCardSyntax';
 import { serializeEscrowCardFence } from '../src/renderer/components/chat/escrowCardSyntax';
-import { formatAssetBridgeCardFence, formatAssetBridgeNoticeFence } from '../src/renderer/components/chat/assetBridgeCardSyntax';
+import {
+  formatAssetBridgeAssetsCardFence,
+  formatAssetBridgeCardFence,
+  formatAssetBridgeHistoryCardFence,
+  formatAssetBridgeNoticeFence,
+} from '../src/renderer/components/chat/assetBridgeCardSyntax';
 import {
   formatOrderbookDepthCardFence,
   formatOrderbookMyOrdersCardFence,
@@ -173,6 +178,46 @@ const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
     kind: 'asset-bridge-notice',
     fence: formatAssetBridgeNoticeFence({ v: 1, jobId: 'ab_123e4567-e89b-42d3-a456-426614174000', status: 'completed', scenario: 'btc_redeem', symbol: 'mBTC', targetSymbol: 'BTC', amountDisplay: '0.01', targetChain: 'btc', durationSec: 180, targetTxid: TX }),
     marker: /data-asset-bridge-notice="true"/,
+  },
+  {
+    kind: 'asset-bridge-assets-card',
+    fence: formatAssetBridgeAssetsCardFence({
+      net: 'livenet',
+      feeBtc: 3,
+      feeMvc: 1,
+      amountLimitMinimum: '1000',
+      amountLimitMaximum: '5000000',
+      assets: [{
+        network: 'BTC',
+        originSymbol: 'BTC',
+        originTokenId: 'BTC',
+        targetSymbol: 'mBTC',
+        targetTokenGenesis: 'b1ce7fc93d7c291b8ac489057d7bfbd126ed2480',
+        decimals: 8,
+        isEnableMint: true,
+        isEnableRedeem: true,
+      }],
+    }),
+    marker: /data-asset-bridge-card="assets"/,
+  },
+  {
+    kind: 'asset-bridge-history-card',
+    fence: formatAssetBridgeHistoryCardFence({
+      metabotId: 1,
+      total: 1,
+      jobs: [{
+        jobId: 'ab_123e4567-e89b-42d3-a456-426614174000',
+        scenario: 'btc_redeem',
+        sourceChain: 'mvc',
+        targetChain: 'btc',
+        symbol: 'mBTC',
+        targetSymbol: 'BTC',
+        amountDisplay: '0.01',
+        state: 'completed',
+        updatedAt: Date.now(),
+      }],
+    }),
+    marker: /data-asset-bridge-card="history"/,
   },
   {
     kind: 'orderbook-pairs-card',

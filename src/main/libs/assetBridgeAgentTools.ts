@@ -1,6 +1,10 @@
 import { z } from 'zod';
-import type { AssetBridgeJobView } from '../../renderer/components/chat/assetBridgeCardSyntax';
-import { buildAssetBridgeCardFence } from '../../renderer/components/chat/assetBridgeCardSyntax';
+import {
+  buildAssetBridgeCardFence,
+  formatAssetBridgeAssetsCardFence,
+  formatAssetBridgeHistoryCardFence,
+  type AssetBridgeJobView,
+} from '../../renderer/components/chat/assetBridgeCardSyntax';
 import { ASSET_BRIDGE_ENABLED } from '../services/assetBridgeFeature';
 import type { OctopusAssetListData } from '../services/octopusBridgeClient';
 
@@ -72,7 +76,7 @@ export function buildAssetBridgeAgentTools(deps: {
   return [
     tool(
       'asset_bridge_assets',
-      'Read-only lookup of supported MetaID Market Bridge (metaid.market/bridge) cross-chain asset pairs (BTC <-> mBTC, MRC-20 <-> MVC FT v3 such as MC and METAID), mint/redeem availability, min/max limits, and default fee rates.',
+      'Read-only lookup of supported MetaID Market Bridge (metaid.market/bridge) cross-chain asset pairs (BTC <-> mBTC, MRC-20 <-> MVC FT v3 such as MC and METAID), mint/redeem availability, min/max limits, and default fee rates. Emits an ```asset-bridge-assets-card block — preserve it verbatim in your reply.',
       {},
       async () => {
         try {
@@ -83,7 +87,32 @@ export function buildAssetBridgeAgentTools(deps: {
           if (!data.assetList?.length) {
             return textResult('MetaID Market Bridge currently reports no online asset pairs.');
           }
-          return textResult(formatAssetListSummary(data));
+          const fence = formatAssetBridgeAssetsCardFence({
+            net: data.net,
+            feeBtc: data.feeBtc,
+            feeMvc: data.feeMvc,
+            amountLimitMinimum: String(data.amountLimitMinimum ?? '0'),
+            amountLimitMaximum: String(data.amountLimitMaximum ?? '0'),
+            ...(data.mintPaused ? { mintPaused: true, mintPausedMessage: data.mintPausedMessage } : {}),
+            assets: data.assetList.map((pair) => ({
+              network: pair.network,
+              originSymbol: pair.originSymbol,
+              originTokenId: pair.originTokenId,
+              targetSymbol: pair.targetSymbol,
+              targetTokenGenesis: pair.targetTokenGenesis,
+              decimals: pair.decimals,
+              isEnableMint: pair.isEnableMint !== false,
+              isEnableRedeem: pair.isEnableRedeem !== false,
+              ...(pair.dailyMintCapAmount ? { dailyMintCapAmount: pair.dailyMintCapAmount } : {}),
+              ...(pair.remaining24hMintAmount ? { remaining24hMintAmount: pair.remaining24hMintAmount } : {}),
+            })),
+          });
+          return {
+            content: [
+              { type: 'text' as const, text: `${formatAssetListSummary(data)}\nInclude the \`\`\`asset-bridge-assets-card block verbatim in your reply.` },
+              { type: 'text' as const, text: fence },
+            ],
+          };
         } catch (error) {
           return textResult(`Failed to load supported bridge assets: ${error instanceof Error ? error.message : String(error)}`, true);
         }
@@ -147,6 +176,48 @@ export function buildAssetBridgeAgentTools(deps: {
           return cardResult(text, jobs[0]);
         } catch (error) {
           return textResult(`Failed to read bridge status: ${error instanceof Error ? error.message : String(error)}`, true);
+        }
+      },
+    ),
+    tool(
+      'asset_bridge_history',
+      'List recent cross-chain bridge jobs (BTC <-> mBTC, MRC-20 <-> MVC FT v3) for the active MetaBot wallet with live status and txids. Emits an ```asset-bridge-history-card block — preserve it verbatim in your reply.',
+      {
+        limit: z.number().int().min(1).max(30).optional().describe('Max recent bridge jobs to show (default 15).'),
+      },
+      async (args: { limit?: number }) => {
+        try {
+          const metabotId = resolveMetabotId(sessionId);
+          if (!metabotId) return textResult('Unable to resolve the session MetaBot.', true);
+          const jobs = control.listJobs(metabotId, args.limit ?? 15);
+          const fence = formatAssetBridgeHistoryCardFence({
+            metabotId,
+            total: jobs.length,
+            jobs: jobs.map((j) => ({
+              jobId: j.jobId,
+              scenario: j.scenario,
+              sourceChain: j.sourceChain,
+              targetChain: j.targetChain,
+              symbol: j.symbol,
+              targetSymbol: j.targetSymbol,
+              amountDisplay: j.amountDisplay,
+              state: j.state,
+              ...(j.sourceTxid ? { sourceTxid: j.sourceTxid } : {}),
+              ...(j.targetTxid ? { targetTxid: j.targetTxid } : {}),
+              updatedAt: j.updatedAt,
+            })),
+          });
+          const text = jobs.length
+            ? `Recent cross-chain bridge jobs (${jobs.length}):\n${jobs.map(summarize).join('\n')}\nInclude the \`\`\`asset-bridge-history-card block verbatim in your reply.`
+            : 'No cross-chain bridge jobs recorded yet for this MetaBot wallet.\nInclude the ```asset-bridge-history-card block verbatim in your reply.';
+          return {
+            content: [
+              { type: 'text' as const, text },
+              { type: 'text' as const, text: fence },
+            ],
+          };
+        } catch (error) {
+          return textResult(`Failed to load bridge history: ${error instanceof Error ? error.message : String(error)}`, true);
         }
       },
     ),

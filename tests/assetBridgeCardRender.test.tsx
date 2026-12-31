@@ -4,9 +4,13 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AssetBridgeCardView } from '../src/renderer/components/chat/AssetBridgeCard';
 import AssetBridgeNoticeCard from '../src/renderer/components/chat/AssetBridgeNoticeCard';
+import AssetBridgeAssetsCard from '../src/renderer/components/chat/AssetBridgeAssetsCard';
+import AssetBridgeHistoryCard from '../src/renderer/components/chat/AssetBridgeHistoryCard';
 import type { AssetBridgeCardFenceData, AssetBridgeJobView } from '../src/renderer/components/chat/assetBridgeCardSyntax';
 import {
+  formatAssetBridgeAssetsCardFence,
   formatAssetBridgeCardFence,
+  formatAssetBridgeHistoryCardFence,
   formatAssetBridgeNoticeFence,
 } from '../src/renderer/components/chat/assetBridgeCardSyntax';
 import { splitTokenCardMessageSegments } from '../src/renderer/components/chat/tokenCardSyntax';
@@ -419,4 +423,76 @@ test('AssetBridgeCardView renders pending_manual_review stage and MetaID Market 
     error: { messageEn: 'Payout failed', messageZh: '打款失败', fundsMoved: true },
   }));
   assert.match(failedMovedHtml, /MetaID Market Bridge support/);
+});
+
+test('AssetBridgeAssetsCard and AssetBridgeHistoryCard render via suite and markdown paths', () => {
+  const assetsFence = formatAssetBridgeAssetsCardFence({
+    net: 'livenet',
+    feeBtc: 3,
+    feeMvc: 1,
+    amountLimitMinimum: '1000',
+    amountLimitMaximum: '5000000',
+    assets: [
+      {
+        network: 'BTC',
+        originSymbol: 'BTC',
+        originTokenId: 'BTC',
+        targetSymbol: 'mBTC',
+        targetTokenGenesis: 'b1ce7fc93d7c291b8ac489057d7bfbd126ed2480',
+        decimals: 8,
+        isEnableMint: true,
+        isEnableRedeem: true,
+        remaining24hMintAmount: '1.5',
+      },
+      {
+        network: 'MRC20',
+        originSymbol: 'METAID',
+        originTokenId: 'abc',
+        targetSymbol: 'METAID',
+        targetTokenGenesis: 'def',
+        decimals: 8,
+        isEnableMint: true,
+        isEnableRedeem: true,
+      },
+    ],
+  });
+  const historyFence = formatAssetBridgeHistoryCardFence({
+    metabotId: 1,
+    total: 1,
+    jobs: [
+      {
+        jobId: JOB_ID,
+        scenario: 'btc_redeem',
+        sourceChain: 'mvc',
+        targetChain: 'btc',
+        symbol: 'mBTC',
+        targetSymbol: 'BTC',
+        amountDisplay: '0.01',
+        state: 'completed',
+        sourceTxid: SOURCE_TXID,
+        targetTxid: TARGET_TXID,
+        updatedAt: NOW,
+      },
+    ],
+  });
+
+  const segments = splitTokenCardMessageSegments(`${assetsFence}\n\n${historyFence}`);
+  const assetsSeg = segments.find((s) => s.kind === 'asset-bridge-assets-card');
+  const historySeg = segments.find((s) => s.kind === 'asset-bridge-history-card');
+  assert.ok(assetsSeg && assetsSeg.kind === 'asset-bridge-assets-card');
+  assert.ok(historySeg && historySeg.kind === 'asset-bridge-history-card');
+
+  const assetsHtml = renderToStaticMarkup(React.createElement(AssetBridgeAssetsCard, { data: assetsSeg.data }));
+  assert.match(assetsHtml, /data-asset-bridge-card="assets"/);
+  assert.match(assetsHtml, /mBTC/);
+  assert.match(assetsHtml, /METAID/);
+
+  const historyHtml = renderToStaticMarkup(React.createElement(AssetBridgeHistoryCard, { data: historySeg.data }));
+  assert.match(historyHtml, /data-asset-bridge-card="history"/);
+  assert.match(historyHtml, /0\.01 mBTC/);
+
+  const mdAssets = renderToStaticMarkup(React.createElement(MarkdownContent, { content: assetsFence }));
+  assert.match(mdAssets, /data-asset-bridge-card="assets"/);
+  const mdHistory = renderToStaticMarkup(React.createElement(MarkdownContent, { content: historyFence }));
+  assert.match(mdHistory, /data-asset-bridge-card="history"/);
 });

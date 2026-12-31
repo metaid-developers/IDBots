@@ -45,6 +45,7 @@ const BTC_DUST_MIN = 1000;
 
 function nowMs(): number { return Date.now(); }
 function num(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined || value === '') return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
@@ -215,9 +216,10 @@ export class AssetBridgeService {
   resolveScenario(assetList: OctopusAssetListData, assetInput: string, fromChain: 'btc' | 'mvc'): ResolvedScenario {
     const asset = String(assetInput || '').trim().replace(/^\$+/, '');
     const upper = asset.toUpperCase();
+    const lower = asset.toLowerCase();
     const pairs = assetList.assetList ?? [];
     const btcPair = pairs.find((pair) => pair.network === 'BTC');
-    if (upper === 'BTC' && fromChain === 'btc') {
+    if ((upper === 'BTC' || upper === 'MBTC' || upper === 'WBTC') && fromChain === 'btc') {
       if (!btcPair) throw new Error(`Unknown asset ${assetInput}. Supported: ${this.supportedSymbols(assetList).join(', ')}`);
       return { scenario: 'btc_mint', pair: btcPair, network: 'BTC', direction: 'mint' };
     }
@@ -228,7 +230,12 @@ export class AssetBridgeService {
     const pair = pairs.find(
       (candidate) =>
         candidate.network === 'MRC20'
-        && (candidate.originSymbol.toUpperCase() === upper || candidate.targetSymbol.toUpperCase() === upper),
+        && (
+          candidate.originTokenId.toLowerCase() === lower
+          || candidate.targetTokenGenesis.toLowerCase() === lower
+          || candidate.originSymbol.toUpperCase() === upper
+          || candidate.targetSymbol.toUpperCase() === upper
+        ),
     );
     if (!pair) throw new Error(`Unknown asset ${assetInput}. Supported: ${this.supportedSymbols(assetList).join(', ')}`);
     return {
@@ -412,21 +419,31 @@ export class AssetBridgeService {
       }
     }
 
+    const rawAmountInput = amountDisplay;
+    const ftScaleDecimals = typeof ftAsset?.decimal === 'number' && Number.isFinite(ftAsset.decimal)
+      ? Math.max(0, Math.floor(ftAsset.decimal))
+      : precisionDecimals;
     if (resolved.scenario === 'btc_mint') {
+      if (!requestedMax && hasPrecisionOverflow(rawAmountInput, 8)) {
+        blockers.push(blocker('precision', 'BTC amount supports at most 8 decimal places.', 'BTC 数量最多支持 8 位小数。'));
+      }
       amountSats = requestedMax ? amountSats : Math.floor(dec(amountDisplay).mul(1e8).toNumber());
       amountDisplay = dec(amountSats).div(1e8).toFixed(8);
     } else if (resolved.scenario === 'mrc20_mint') {
       amountBaseUnits = amountDisplay;
     } else {
-      amountBaseUnits = baseFromDisplay(amountDisplay, precisionDecimals);
-      if (resolved.scenario === 'btc_redeem') amountSats = Math.floor(num(amountBaseUnits));
+      amountBaseUnits = baseFromDisplay(amountDisplay, ftScaleDecimals);
+      if (resolved.scenario === 'btc_redeem') amountSats = Math.floor(dec(amountDisplay).mul(1e8).toNumber());
     }
 
     if (!dec(amountDisplay).isFinite() || dec(amountDisplay).lte(0)) {
       blockers.push(blocker('insufficient_asset', 'Amount must be positive.', '数量必须大于 0。'));
     }
-    if ((resolved.scenario === 'mrc20_mint' || resolved.scenario === 'mrc20_redeem') && hasPrecisionOverflow(amountDisplay, precisionDecimals)) {
+    if ((resolved.scenario === 'mrc20_mint' || resolved.scenario === 'mrc20_redeem') && hasPrecisionOverflow(rawAmountInput, precisionDecimals)) {
       blockers.push(blocker('precision', `Amount supports at most ${precisionDecimals} decimal places.`, `数量最多支持 ${precisionDecimals} 位小数。`));
+    }
+    if (resolved.scenario === 'btc_redeem' && hasPrecisionOverflow(rawAmountInput, 8)) {
+      blockers.push(blocker('precision', 'mBTC amount supports at most 8 decimal places.', 'mBTC 数量最多支持 8 位小数。'));
     }
     if (dec(amountDisplay).gt(dec(sourceAssetDisplay))) {
       blockers.push(blocker('insufficient_asset', `Need ${amountDisplay}, available ${sourceAssetDisplay}.`, `需要 ${amountDisplay}，当前可用 ${sourceAssetDisplay}。`));
@@ -473,12 +490,15 @@ export class AssetBridgeService {
       try {
         const signBtc = this.deps.signBtc ?? signBtcBridgeSend;
         if (resolved.scenario === 'btc_mint') {
+          const dryOutputs: Array<{ address: string; satoshis: number }> = [
+            { address: quote.btcFeeAddress, satoshis: Math.max(BTC_DUST_MIN, amountSats) },
+          ];
+          if (Math.ceil(serviceBtc) > 0 && quote.btcFeeAddress) {
+            dryOutputs.push({ address: quote.btcFeeAddress, satoshis: Math.max(BTC_DUST_MIN, Math.ceil(serviceBtc)) });
+          }
           const dry = await signBtc({
             context,
-            outputs: [
-              { address: quote.btcFeeAddress, satoshis: Math.max(BTC_DUST_MIN, amountSats) },
-              { address: quote.btcFeeAddress, satoshis: Math.max(BTC_DUST_MIN, Math.ceil(serviceBtc)) },
-            ],
+            outputs: dryOutputs,
             feeRate: btcFeeRate,
             utxos: btcUtxos as any,
           });
@@ -502,13 +522,18 @@ export class AssetBridgeService {
           });
           fees.walletMinerBtcSats = Math.ceil(num(dry.totalFeeSats));
         } else {
-          const dry = await signBtc({
-            context,
-            outputs: [{ address: quote.btcFeeAddress, satoshis: Math.max(BTC_DUST_MIN, Math.ceil(serviceBtc + bridgeMinerBtc)) }],
-            feeRate: btcFeeRate,
-            utxos: btcUtxos as any,
-          });
-          fees.walletMinerBtcSats = dry.feeSats;
+          const redeemBtcFeeSats = Math.ceil(serviceBtc + bridgeMinerBtc);
+          if (redeemBtcFeeSats > 0 && quote.btcFeeAddress) {
+            const dry = await signBtc({
+              context,
+              outputs: [{ address: quote.btcFeeAddress, satoshis: Math.max(BTC_DUST_MIN, redeemBtcFeeSats) }],
+              feeRate: btcFeeRate,
+              utxos: btcUtxos as any,
+            });
+            fees.walletMinerBtcSats = dry.feeSats;
+          } else {
+            fees.walletMinerBtcSats = 0;
+          }
         }
       } catch (error) {
         const message = errMsg(error);
@@ -595,6 +620,7 @@ export class AssetBridgeService {
         amountBaseUnits,
         amountSats,
         precisionDecimals,
+        ftScaleDecimals,
         publicKey: context.publicKey,
         publicKeySign: context.publicKeySign,
         mvcPublicKey: context.mvcPublicKey ?? context.publicKey,
@@ -656,6 +682,9 @@ export class AssetBridgeService {
     const record = this.applyLazyExpiry(this.store.get(jobId));
     if (!record) return { ok: false, error: 'job not found' };
     if (record.view.state !== 'quote') return { ok: false, error: 'Only an unconfirmed quote can be cancelled' };
+    if (record.orderJson?.orderId && typeof this.client.cancelPrepayOrder === 'function') {
+      void this.client.cancelPrepayOrder(String(record.orderJson.orderId)).catch(() => undefined);
+    }
     record.view.state = 'cancelled';
     this.save(record);
     return { ok: true, job: structuredClone(record.view) };
@@ -800,7 +829,11 @@ export class AssetBridgeService {
         amountBaseUnits: String(record.quoteJson.amountBaseUnits),
         btcFeeRate: record.view.fees.btcFeeRate,
         mvcFeeRate: num(assetList.feeMvc, 1),
-        token: { codeHash: resolved.pair.targetTokenCodeHash, genesis: resolved.pair.targetTokenGenesis, decimal: num(record.quoteJson.precisionDecimals) },
+        token: {
+          codeHash: resolved.pair.targetTokenCodeHash,
+          genesis: resolved.pair.targetTokenGenesis,
+          decimal: num(record.quoteJson.ftScaleDecimals, num(record.quoteJson.precisionDecimals)),
+        },
         mrc20TokenId: resolved.pair.originTokenId,
         mrc20Decimal: num(resolved.pair.decimals),
         walletMinerMvcSats: record.view.fees.walletMinerMvcSats,
@@ -835,6 +868,7 @@ export class AssetBridgeService {
           console.warn(`[assetBridge] submit failed after server persisted source tx ${serverTxid}: ${errMsg(submitError)}`);
           record.view.error = null;
           this.markBridging(record);
+          signed.postSubmit?.();
         } else if (this.isDefinitiveSubmitRejection(submitError)) {
           this.failBeforeBroadcast(record, errMsg(submitError));
         } else {
@@ -921,10 +955,25 @@ export class AssetBridgeService {
           if (status.kind === 'ok' && status.data.sourceTxid) {
             record.view.sourceTxid = status.data.sourceTxid;
             this.markBridging(record);
-          } else this.failBeforeBroadcast(record, 'Interrupted before broadcast');
-        } else this.failBeforeBroadcast(record, 'Interrupted before broadcast');
+          } else if (status.kind === 'ok' || status.kind === 'not_found') {
+            this.failBeforeBroadcast(record, 'Interrupted before broadcast');
+          } else if (record.view.sourceTxid) {
+            // /orderStatus unsupported while a signed sourceTxid exists — keep tracking!
+            this.markSubmitUncertain(record);
+          } else {
+            this.failBeforeBroadcast(record, 'Interrupted before broadcast');
+          }
+        } else {
+          this.failBeforeBroadcast(record, 'Interrupted before broadcast');
+        }
       } catch {
-        this.failBeforeBroadcast(record, 'Interrupted before broadcast');
+        // Offline / transient 5xx on startup: never falsely claim funds did not move
+        // if an order was already created or signed — reconcile via the poller instead.
+        if (record.orderJson?.orderId || record.signedJson || record.view.sourceTxid) {
+          this.markSubmitUncertain(record);
+        } else {
+          this.failBeforeBroadcast(record, 'Interrupted before broadcast');
+        }
       }
     }
     if (this.store.listByState('bridging').length) this.startPolling();

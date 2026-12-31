@@ -63,6 +63,8 @@ import FtPortfolioCard from './chat/FtPortfolioCard';
 import FtBridgeCard from './chat/FtBridgeCard';
 import AssetBridgeCard from './chat/AssetBridgeCard';
 import AssetBridgeNoticeCard from './chat/AssetBridgeNoticeCard';
+import AssetBridgeAssetsCard from './chat/AssetBridgeAssetsCard';
+import AssetBridgeHistoryCard from './chat/AssetBridgeHistoryCard';
 import OrderbookPairsCard from './chat/OrderbookPairsCard';
 import OrderbookDepthCard from './chat/OrderbookDepthCard';
 import OrderbookQuoteCard from './chat/OrderbookQuoteCard';
@@ -97,9 +99,13 @@ import {
   parseMrc20MarketListCardFence,
 } from './chat/ftCardSyntax';
 import {
+  isAssetBridgeAssetsCardFenceLanguage,
   isAssetBridgeCardFenceLanguage,
+  isAssetBridgeHistoryCardFenceLanguage,
   isAssetBridgeNoticeFenceLanguage,
+  parseAssetBridgeAssetsCardFence,
   parseAssetBridgeCardFence,
+  parseAssetBridgeHistoryCardFence,
   parseAssetBridgeNoticeFence,
 } from './chat/assetBridgeCardSyntax';
 import {
@@ -134,7 +140,7 @@ const MOBILE_STRUCTURED_CARD_FENCE_TAGS = new Set([
   'nft-my-listings-card', 'nft-portfolio-card', 'nft-swap-card', 'nft-action-card', 'nft-negotiate-card',
   'ft-quote-card', 'ft-orderbook-card', 'ft-order-card', 'ft-fill-card', 'ft-my-orders-card',
   'ft-portfolio-card', 'ft-bridge-card', 'ft-action-card', 'ft-trades-card', 'mrc20-market-list-card',
-  'asset-bridge-card', 'asset-bridge-notice',
+  'asset-bridge-card', 'asset-bridge-notice', 'asset-bridge-assets-card', 'asset-bridge-history-card',
   'orderbook-pairs-card', 'orderbook-depth-card', 'orderbook-quote-card', 'orderbook-my-orders-card', 'orderbook-receipt-card',
   'market-trigger-card', 'market-triggers-card',
   'nft-market-collections-card', 'nft-market-listings-card', 'nft-market-item-card',
@@ -902,6 +908,18 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
       const assetBridgeNoticeData = parseAssetBridgeNoticeFence(trimmedCodeText);
       if (assetBridgeNoticeData) {
         return <AssetBridgeNoticeCard data={assetBridgeNoticeData} />;
+      }
+    }
+    if (isAssetBridgeAssetsCardFenceLanguage(fenceLanguage)) {
+      const assetBridgeAssetsData = parseAssetBridgeAssetsCardFence(trimmedCodeText);
+      if (assetBridgeAssetsData) {
+        return <AssetBridgeAssetsCard data={assetBridgeAssetsData} />;
+      }
+    }
+    if (isAssetBridgeHistoryCardFenceLanguage(fenceLanguage)) {
+      const assetBridgeHistoryData = parseAssetBridgeHistoryCardFence(trimmedCodeText);
+      if (assetBridgeHistoryData) {
+        return <AssetBridgeHistoryCard data={assetBridgeHistoryData} />;
       }
     }
     if (isOrderbookPairsCardFenceLanguage(fenceLanguage)) {
