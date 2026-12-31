@@ -1,5 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentNotification, AgentNotificationTarget } from '@/types/notification';
+import type { FtMandatePromptEventPayload } from '@/types/electron';
+import {
+  buildSocialFriendPromptDraft,
+  IDBOTS_COMMERCE_INTENT_EVENT,
+  IDBOTS_SOCIAL_FRIEND_PROMPT_EVENT,
+  resolveCommerceIntentAction,
+  type CommerceIntentDetail,
+  type SocialFriendPromptDetail,
+} from '@/components/commerce/commerceTradeEvents';
+import type { PaybuzzReaderPayload } from '@/components/commerce/PaybuzzReaderView';
+
+const IDBOTS_PAYBUZZ_OPEN_READER_EVENT = 'idbots:paybuzz-open-reader';
 import { t } from '../i18n';
 import { getMobileElectron, hasAppBridge } from './appBridge';
 import { resolveTwinMetabotId } from './activity';
@@ -49,6 +61,8 @@ const MePurchaseScreen = lazy(() => import('./screens/MePurchaseScreen'));
 const RechargeScreen = lazy(() => import('./screens/RechargeScreen'));
 const MobileBrowserScreen = lazy(() => import('./browser/MobileBrowserScreen'));
 const NotificationsScreen = lazy(() => import('./screens/NotificationsScreen'));
+const FtMandateConfirmModal = lazy(() => import('@/components/commerce/FtMandateConfirmModal'));
+const PaybuzzReaderView = lazy(() => import('@/components/commerce/PaybuzzReaderView'));
 
 const ACTIVE_TAB_STORAGE_KEY = 'idbots.mobile.activeTab.v1';
 const MOBILE_TABS: readonly MobileTab[] = ['chat', 'browser', 'tasks', 'me'];
@@ -104,6 +118,8 @@ export default function MobileApp(): JSX.Element {
   );
 
   const [nodeSwitcherOpen, setNodeSwitcherOpen] = useState(false);
+  const [ftMandatePrompt, setFtMandatePrompt] = useState<FtMandatePromptEventPayload | null>(null);
+  const [paybuzzArticle, setPaybuzzArticle] = useState<PaybuzzReaderPayload | null>(null);
   const keyboardInset = useKeyboardInset();
   const iosKeyboardOpen = typeof document !== 'undefined'
     && document.documentElement.classList.contains('mobile-os-ios')
@@ -234,6 +250,105 @@ export default function MobileApp(): JSX.Element {
   useEffect(() => {
     if (resyncCounter > 0) void reloadBots();
   }, [resyncCounter, reloadBots]);
+
+  // CR-MARKET-001: subscribe to FT mandate prompts & recover any pending
+  // mandate on reconnect so mobile never silently drops signing approvals.
+  useEffect(() => {
+    if (!hasAppBridge()) return undefined;
+    const ftTrade = window.electron?.ftTrade;
+    const unsub = ftTrade?.onMandatePrompt?.((payload) => {
+      const candidate = payload as unknown as FtMandatePromptEventPayload | null;
+      if (candidate?.requestId && candidate?.draft) {
+        setFtMandatePrompt(candidate);
+      }
+    });
+    const syncPending = async () => {
+      try {
+        const res = await ftTrade?.listPendingMandates?.();
+        const first = Array.isArray(res?.prompts) ? res.prompts[0] : null;
+        if (first?.requestId && first?.draft) {
+          setFtMandatePrompt((current) => current ?? first);
+        }
+      } catch {
+        // Older tenants without ftTrade:listPendingMandates degrade cleanly.
+      }
+    };
+    void syncPending();
+    return () => {
+      unsub?.();
+    };
+  }, [resyncCounter]);
+
+  // Bridge card deep-links, commerce intents, and PayBuzz reader on mobile.
+  useEffect(() => {
+    const onViewSession = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+      const targetSessionId = typeof detail?.sessionId === 'string' ? detail.sessionId.trim() : '';
+      if (targetSessionId) {
+        void openWorkSession(targetSessionId);
+      }
+    };
+    const onOpenBrowserUri = (event: Event) => {
+      const detail = (event as CustomEvent<{ uri?: string }>).detail;
+      const uri = typeof detail?.uri === 'string' ? detail.uri.trim() : '';
+      if (uri) openBrowser(uri);
+    };
+    const onNewChatWithDraft = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      const text = typeof detail?.text === 'string' ? detail.text.trim() : '';
+      if (text) openTaskDraft(text);
+    };
+    const onCommerceIntent = (event: Event) => {
+      const detail = (event as CustomEvent<CommerceIntentDetail>).detail;
+      const action = resolveCommerceIntentAction(detail);
+      if (!action) return;
+      if (action.kind === 'open_uri') {
+        openBrowser(action.uri);
+        return;
+      }
+      if (action.kind === 'draft_chat') {
+        openTaskDraft(action.text);
+        return;
+      }
+      if (action.kind === 'open_confirm_modal') {
+        const target = action.target;
+        const label = target.itemName || target.itemPinId;
+        const outpoint = target.contractListing?.listingOutpoint;
+        const draft = target.contractListing
+          ? `Buy digital item ${label} (pin ${target.itemPinId}${outpoint ? `, outpoint ${outpoint}` : ''}) via on-chain contract swap.`
+          : target.selectedToken
+            ? `Buy digital item ${label} (pin ${target.itemPinId}) paying ${target.selectedToken.amountDisplay} ${target.selectedToken.symbol}.`
+            : `Buy digital item ${label} (pin ${target.itemPinId}) via ME escrow.`;
+        openTaskDraft(draft);
+      }
+    };
+    const onSocialFriendPrompt = (event: Event) => {
+      const detail = (event as CustomEvent<SocialFriendPromptDetail>).detail;
+      const draft = buildSocialFriendPromptDraft(detail);
+      if (draft) openTaskDraft(draft);
+    };
+    const onOpenPaybuzzReader = (event: Event) => {
+      const detail = (event as CustomEvent<PaybuzzReaderPayload>).detail;
+      if (detail?.paybuzzPinId && typeof detail.decryptedMarkdown === 'string') {
+        setPaybuzzArticle(detail);
+      }
+    };
+
+    window.addEventListener('cowork:viewSession', onViewSession);
+    window.addEventListener('botBrowser:openUri', onOpenBrowserUri);
+    window.addEventListener('cowork:newChatWithDraft', onNewChatWithDraft);
+    window.addEventListener(IDBOTS_COMMERCE_INTENT_EVENT, onCommerceIntent);
+    window.addEventListener(IDBOTS_SOCIAL_FRIEND_PROMPT_EVENT, onSocialFriendPrompt);
+    window.addEventListener(IDBOTS_PAYBUZZ_OPEN_READER_EVENT, onOpenPaybuzzReader);
+    return () => {
+      window.removeEventListener('cowork:viewSession', onViewSession);
+      window.removeEventListener('botBrowser:openUri', onOpenBrowserUri);
+      window.removeEventListener('cowork:newChatWithDraft', onNewChatWithDraft);
+      window.removeEventListener(IDBOTS_COMMERCE_INTENT_EVENT, onCommerceIntent);
+      window.removeEventListener(IDBOTS_SOCIAL_FRIEND_PROMPT_EVENT, onSocialFriendPrompt);
+      window.removeEventListener(IDBOTS_PAYBUZZ_OPEN_READER_EVENT, onOpenPaybuzzReader);
+    };
+  }, [openBrowser, openTaskDraft, openWorkSession]);
   useEffect(() => {
     const coordinator = getPushNotificationCoordinator();
     void coordinator.load();
@@ -650,6 +765,24 @@ export default function MobileApp(): JSX.Element {
           onRefresh={activeNode.refreshNodes}
           onClose={() => setNodeSwitcherOpen(false)}
         />
+      ) : null}
+      {ftMandatePrompt ? (
+        <Suspense fallback={null}>
+          <FtMandateConfirmModal
+            open
+            prompt={ftMandatePrompt}
+            onResolved={() => setFtMandatePrompt(null)}
+          />
+        </Suspense>
+      ) : null}
+      {paybuzzArticle ? (
+        <Suspense fallback={null}>
+          <PaybuzzReaderView
+            open
+            article={paybuzzArticle}
+            onClose={() => setPaybuzzArticle(null)}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

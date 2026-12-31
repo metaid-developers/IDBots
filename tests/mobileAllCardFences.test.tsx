@@ -17,7 +17,25 @@ import {
 } from '../src/renderer/components/chat/ftCardSyntax';
 import { serializeTokenCardFence } from '../src/renderer/components/chat/tokenCardSyntax';
 import { serializeEscrowCardFence } from '../src/renderer/components/chat/escrowCardSyntax';
-import { formatAssetBridgeCardFence } from '../src/renderer/components/chat/assetBridgeCardSyntax';
+import { formatAssetBridgeCardFence, formatAssetBridgeNoticeFence } from '../src/renderer/components/chat/assetBridgeCardSyntax';
+import {
+  formatOrderbookDepthCardFence,
+  formatOrderbookMyOrdersCardFence,
+  formatOrderbookPairsCardFence,
+  formatOrderbookQuoteCardFence,
+  formatOrderbookReceiptCardFence,
+} from '../src/renderer/components/chat/orderbookCardSyntax';
+import {
+  formatNftBlindboxDetailCardFence,
+  formatNftBlindboxListCardFence,
+  formatNftMarketActivityCardFence,
+  formatNftMarketCollectionsCardFence,
+  formatNftMarketItemCardFence,
+  formatNftMarketListingsCardFence,
+  formatNftMarketReceiptCardFence,
+  formatNftMarketWalletCardFence,
+} from '../src/renderer/components/chat/nftMarketCardSyntax';
+import { OrderbookApprovalCardView } from '../src/renderer/components/cowork/OrderbookApprovalCardView';
 import { formatPaybuzzCardFence } from '../src/renderer/utils/paybuzzCardSyntax';
 import {
   buildNftActionCardFence,
@@ -146,6 +164,168 @@ const suiteFixtures: Array<{ kind: string; fence: string; marker: RegExp }> = [
     marker: /data-asset-bridge-card="true"/,
   },
   {
+    kind: 'asset-bridge-notice',
+    fence: formatAssetBridgeNoticeFence({ v: 1, jobId: 'ab_123e4567-e89b-42d3-a456-426614174000', status: 'completed', scenario: 'btc_redeem', symbol: 'mBTC', targetSymbol: 'BTC', amountDisplay: '0.01', targetChain: 'btc', durationSec: 180, targetTxid: TX }),
+    marker: /data-asset-bridge-notice="true"/,
+  },
+  {
+    kind: 'orderbook-pairs-card',
+    fence: formatOrderbookPairsCardFence({
+      fetchedAt: Date.now(),
+      totalPairs: 1,
+      pairs: [{
+        pairKey: 'f3bf58064d4a814149df16fea71d3f69c30460ee:871ce05289f5dc9f701bd3d4008c487a6d3e5008',
+        pairLabel: 'MC/SPACE', baseSymbol: 'MC', quoteSymbol: 'SPACE',
+        lastPrice: '0.021', bestBid: '0.02', bestAsk: '0.022',
+        change24hPct: '+1.20%', changeDir: 'up', volume24hBase: '100', volume24hQuote: '2.1',
+        askCount: 1, bidCount: 1,
+      }],
+    }),
+    marker: /data-orderbook-card="pairs"/,
+  },
+  {
+    kind: 'orderbook-depth-card',
+    fence: formatOrderbookDepthCardFence({
+      pairKey: 'f3bf58064d4a814149df16fea71d3f69c30460ee:871ce05289f5dc9f701bd3d4008c487a6d3e5008',
+      pairLabel: 'MC/SPACE', baseSymbol: 'MC', quoteSymbol: 'SPACE',
+      lastPrice: '0.021', bestBid: '0.020', bestAsk: '0.022', spreadPct: '9.52%',
+      change24hPct: '+1.20%', changeDir: 'up', askCount: 1, bidCount: 1, updatedAt: Date.now(),
+      asks: [{ price: '0.022', baseAmount: '100', quoteTotal: '2.2', orderCount: 1, depthPct: 100 }],
+      bids: [{ price: '0.020', baseAmount: '150', quoteTotal: '3.0', orderCount: 1, depthPct: 100 }],
+      trades: [],
+    }),
+    marker: /data-orderbook-card="depth"/,
+  },
+  {
+    kind: 'orderbook-quote-card',
+    fence: formatOrderbookQuoteCardFence({
+      pairLabel: 'MC/SPACE', side: 'buy', baseSymbol: 'MC', quoteSymbol: 'SPACE',
+      requestedAmount: '10', filledBase: '10', unfilledBase: '0',
+      avgPrice: '0.022', totalQuote: '0.22', feeQuote: '0.001', feeSymbol: 'SPACE',
+      legsCount: 1, fetchedAt: Date.now(),
+    }),
+    marker: /data-orderbook-card="quote"/,
+  },
+  {
+    kind: 'orderbook-my-orders-card',
+    fence: formatOrderbookMyOrdersCardFence({
+      address: ADDR, totalOpenCount: 1, totalRefundableCount: 0,
+      orders: [{
+        outpoint: `${TX}:0`, txid: TX, vout: 0, pairKey: 'k', pairLabel: 'MC/SPACE',
+        side: 'buy', contractSide: 'bid', baseSymbol: 'MC', quoteSymbol: 'SPACE',
+        price: '0.02', remainBase: '50', remainQuote: '1.0', status: 'open',
+      }],
+      refundableFillers: [],
+    }),
+    marker: /data-orderbook-card="my-orders"/,
+  },
+  {
+    kind: 'orderbook-receipt-card',
+    fence: formatOrderbookReceiptCardFence({
+      action: 'take', side: 'buy', pairLabel: 'MC/SPACE', baseSymbol: 'MC', quoteSymbol: 'SPACE',
+      requestedAmount: '10', matchedAmount: '10', avgPrice: '0.022', totalQuote: '0.22',
+      txids: [TX], verified: true, broadcasted: true, address: ADDR,
+    }),
+    marker: /data-orderbook-card="receipt"/,
+  },
+  {
+    kind: 'nft-market-collections-card',
+    fence: formatNftMarketCollectionsCardFence({
+      totalCollections: 1,
+      collections: [{
+        genesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75',
+        codeHash: '6d21e1b3cfe22730b567489c003e96e22a23388b',
+        name: 'MetaBot Avatar', listedCount: 16, supply: 9560, sales24h: 2,
+        floors: [{ key: 'SPACE', symbol: 'SPACE', amount: '100' }],
+        volume24h: [], allowedCurrencies: ['SPACE'],
+      }],
+    }),
+    marker: /data-nft-market-card="collections"/,
+  },
+  {
+    kind: 'nft-market-listings-card',
+    fence: formatNftMarketListingsCardFence({
+      collection: { genesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75', name: 'MetaBot Avatar', codeHash: '6d21e1b3cfe22730b567489c003e96e22a23388b' },
+      total: 1,
+      listings: [{
+        outpoint: `${TX}:0`, txid: TX, vout: 0, tokenIndex: 4541, kind: 'ft', seller: ADDR,
+        name: 'MetaBot Avatar #4541', currencySymbol: 'METAID',
+        price: '50', buyerFee: '1.25', total: '51.25', confirmed: true, locked: false,
+      }],
+    }),
+    marker: /data-nft-market-card="listings"/,
+  },
+  {
+    kind: 'nft-market-item-card',
+    fence: formatNftMarketItemCardFence({
+      collection: { genesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75', name: 'MetaBot Avatar', codeHash: '6d21e1b3cfe22730b567489c003e96e22a23388b' },
+      tokenIndex: 4541, name: 'MetaBot Avatar #4541', owner: { address: ADDR },
+      listing: {
+        outpoint: `${TX}:0`, seller: ADDR, kind: 'ft', currencySymbol: 'METAID',
+        price: '50', buyerFee: '1.25', total: '51.25', confirmed: true, locked: false,
+      },
+      trades: [],
+    }),
+    marker: /data-nft-market-card="item"/,
+  },
+  {
+    kind: 'nft-market-activity-card',
+    fence: formatNftMarketActivityCardFence({
+      total: 1,
+      activity: [{
+        kind: 'sale', collectionGenesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75',
+        collectionName: 'MetaBot Avatar', tokenIndex: 4541, nftName: 'MetaBot Avatar #4541',
+        currencySymbol: 'METAID', price: '50', fee: '1.25', seller: ADDR, buyer: ADDR, txid: TX,
+      }],
+    }),
+    marker: /data-nft-market-card="activity"/,
+  },
+  {
+    kind: 'nft-market-wallet-card',
+    fence: formatNftMarketWalletCardFence({
+      address: ADDR, refundableCount: 0,
+      owned: [{ genesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75', codeHash: '6d21e1b3cfe22730b567489c003e96e22a23388b', tokenIndex: 1, name: 'MetaBot Avatar #1', collectionName: 'MetaBot Avatar' }],
+      listings: [],
+      deposits: [],
+    }),
+    marker: /data-nft-market-card="wallet"/,
+  },
+  {
+    kind: 'nft-market-receipt-card',
+    fence: formatNftMarketReceiptCardFence({
+      action: 'buy', address: ADDR, collectionGenesis: '6aca98fc4cff5ca8890bac9335b56960ec80ae75',
+      collectionName: 'MetaBot Avatar', tokenIndex: 4541,
+      nftName: 'MetaBot Avatar #4541', total: '51.25', currencySymbol: 'METAID', txids: [TX],
+    }),
+    marker: /data-nft-market-card="receipt"/,
+  },
+  {
+    kind: 'nft-blindbox-list-card',
+    fence: formatNftBlindboxListCardFence({
+      totalBoxes: 1,
+      boxes: [{
+        id: 1, title: 'Demo Box', collectionName: 'Demo', unitPrice: '10',
+        currencySymbol: 'MC', saleFeeBps: 250, totalSupply: 100, soldCount: 5,
+        availableCount: 95, multiDraw: true, open: true, salePhase: 'live',
+      }],
+    }),
+    marker: /data-nft-market-card="blindbox-list"/,
+  },
+  {
+    kind: 'nft-blindbox-detail-card',
+    fence: formatNftBlindboxDetailCardFence({
+      box: {
+        id: 1, title: 'Demo Box', collectionName: 'Demo', unitPrice: '10',
+        currencySymbol: 'MC', saleFeeBps: 250, totalSupply: 100, soldCount: 5,
+        availableCount: 95, multiDraw: true, open: true, salePhase: 'live',
+        creatorAddress: ADDR, maxPerWallet: 10, assetStandard: 'mcp01-v3',
+      },
+      prices: [{ draws: 1, total: '10' }],
+      activity: [],
+    }),
+    marker: /data-nft-market-card="blindbox-detail"/,
+  },
+  {
     kind: 'ft-bridge-card',
     fence: formatFtBridgeCardFence({ symbol: 'METAID', assetKey: MVCFT, direction: 'mvc-to-btc', status: 'bridging', sendAmountDisplay: '10', receiveAmountDisplay: '10', stepCurrent: 1, txid: TX }),
     marker: /data-ft-card="bridge"/,
@@ -252,4 +432,33 @@ test('a malformed structured card fence degrades to an honest mobile card notice
   assert.match(html, /data-mobile-card-unavailable="true"/);
   assert.match(html, /data-mobile-card-fence="ft-orderbook-card"/);
   assert.doesNotMatch(html, /language-ft-orderbook-card/);
+});
+
+test('OrderbookApprovalCardView renders on mobile without Redux Provider', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(OrderbookApprovalCardView, {
+      permission: {
+        requestId: 'mob-ob-1',
+        sessionId: 'sess-mob',
+        toolName: 'AskUserQuestion',
+        expiresAt: Date.now() + 60_000,
+        timeoutDefault: 'deny',
+        toolInput: {
+          questions: [{ question: 'Buy 10 MC on MC/SPACE?', options: [{ label: 'Allow this operation' }, { label: 'Deny this operation' }] }],
+          context: {
+            requestedToolName: 'orderbook_take',
+            requestedToolInput: {
+              side: 'buy', pair: 'MC/SPACE', requestedAmount: '10 MC', estimatedFill: '10 MC',
+              approvedAmount: '10 MC', avgPrice: '0.022 SPACE/MC', totalQuote: '0.22 SPACE',
+              maxTotalQuote: '0.2266 SPACE', priceGuard: 'slippage ±3%',
+            },
+          },
+          answers: {},
+        },
+      },
+      onRespond: async () => true,
+    }),
+  );
+  assert.match(html, /data-orderbook-approval="mob-ob-1"/);
+  assert.match(html, /MC\/SPACE/);
 });
