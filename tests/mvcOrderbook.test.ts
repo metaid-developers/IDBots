@@ -40,12 +40,50 @@ const {
   isCrossUserTool,
 } = require('../src/main/libs/toolCapabilityRegistry.ts') as typeof import('../src/main/libs/toolCapabilityRegistry.ts');
 const { MVC_FT_V3_TOKEN_CODEHASH } = require('../src/main/libs/mvcFtV3.ts') as typeof import('../src/main/libs/mvcFtV3.ts');
+const { mvc } = require('meta-contract');
 Module._load = originalLoad;
 
-const BOT_ADDR = '1BotMvcOrderbookAddr1234567890';
+const BOT_ADDR = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+const EXT_ADDR = '1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH';
 const MC_ID = '871ce05289f5dc9f701bd3d4008c487a6d3e5008';
 const MBTC_ID = 'b1ce7fc93d7c291b8ac489057d7bfbd126ed2480';
 const METAID_ID = 'dfbc332ba68f99f42ac66b3cf058acc17ef7847b';
+
+function buildValidOrderbookV10TxHex(params: {
+  ownAddress?: string;
+  outputs?: Array<{ scriptBuf: Buffer; satoshis: number }>;
+  inputCount?: number;
+  nonce?: number;
+} = {}): string {
+  const addr = params.ownAddress ?? BOT_ADDR;
+  const ownScript = mvc.Script.buildPublicKeyHashOut(addr).toBuffer();
+  const tx = new mvc.Transaction();
+  tx.version = 10;
+  tx.nLockTime = params.nonce ?? 0;
+  const count = params.inputCount ?? 1;
+  for (let i = 0; i < count; i += 1) {
+    tx.addInput(
+      new mvc.Transaction.Input({
+        prevTxId: `${(i + 1).toString(16).padStart(2, '0')}`.repeat(32),
+        outputIndex: i,
+        script: mvc.Script.empty(),
+        sequenceNumber: 0xffffffff,
+      }),
+      mvc.Script.fromBuffer(ownScript),
+      100_000,
+    );
+  }
+  const outs = params.outputs ?? [{ scriptBuf: ownScript, satoshis: 99_000 }];
+  for (const out of outs) {
+    tx.addOutput(
+      new mvc.Transaction.Output({
+        script: mvc.Script.fromBuffer(out.scriptBuf),
+        satoshis: out.satoshis,
+      }),
+    );
+  }
+  return tx.uncheckedSerialize();
+}
 
 const PAIR_MC_SPACE = {
   pairKey: `${MVC_FT_V3_TOKEN_CODEHASH}:${MC_ID}`,
@@ -296,7 +334,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
           data: {
             draftId: 'take_draft_1',
             status: 'awaiting_signature',
-            signRequests: [{ id: 's1', txHex: 'aa', inputIndex: 0 }],
+            signRequests: [{ id: 's1', txHex: buildValidOrderbookV10TxHex({ nonce: 1 }), inputIndex: 0, sigtype: 0x41 }],
             routePlan: {
               filledToken: 4_000_000_000,
               totalSats: 40_000_000,
@@ -322,7 +360,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
           data: {
             draftId: 'place_draft_1',
             status: 'awaiting_signature',
-            signRequests: [{ id: 'p1', txHex: 'bb', inputIndex: 0 }],
+            signRequests: [{ id: 'p1', txHex: buildValidOrderbookV10TxHex({ nonce: 2 }), inputIndex: 0, sigtype: 0x41 }],
           },
         });
       }
@@ -333,7 +371,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
             code: 0,
             data: {
               status: 'awaiting_signature',
-              signRequests: [{ id: 'p2', txHex: 'cc', inputIndex: 1 }],
+              signRequests: [{ id: 'p2', txHex: buildValidOrderbookV10TxHex({ inputCount: 2, nonce: 3 }), inputIndex: 1, sigtype: 0x41 }],
             },
           });
         }
@@ -564,7 +602,7 @@ test('MvcOrderbookService cancelOrder inverts isSpaceBase side and refundFillers
         cancelBodies.push(body);
         return jsonResp({
           code: 0,
-          data: { draftId: 'c_1', status: 'awaiting_signature', signRequests: [{ id: 'cs1' }] },
+          data: { draftId: 'c_1', status: 'awaiting_signature', signRequests: [{ id: 'cs1', txHex: buildValidOrderbookV10TxHex({ nonce: 11 }), inputIndex: 0, sigtype: 0x41 }] },
         });
       }
       if (u.endsWith('/cancel/submit')) {
@@ -574,7 +612,7 @@ test('MvcOrderbookService cancelOrder inverts isSpaceBase side and refundFillers
         refundBodies.push(body);
         return jsonResp({
           code: 0,
-          data: { draftId: `r_${refundBodies.length}`, status: 'awaiting_signature', signRequests: [{ id: 'rs1' }] },
+          data: { draftId: `r_${refundBodies.length}`, status: 'awaiting_signature', signRequests: [{ id: 'rs1', txHex: buildValidOrderbookV10TxHex({ nonce: 20 + refundBodies.length }), inputIndex: 0, sigtype: 0x41 }] },
         });
       }
       if (u.endsWith('/refund/submit')) {
@@ -937,4 +975,91 @@ test('Orderbook V3 hardening: scientific notation slippage, risk sentinel TAINTE
   assert.equal(myTrades.trades[1].mySide, 'sell'); // maker opposite of taker buy
   assert.equal(myTrades.totalBaseVolume, '70');
   assert.equal(myTrades.totalQuoteVolume, '0.7');
+});
+
+test('MvcOrderbookService pre-sign raw tx audit blocks unsafe sigtype, external drain on place/cancel, SPACE overspend, and isolated chain writes', async () => {
+  const { auditOrderbookSignStep } = require('../src/main/services/mvcOrderbookService.ts') as typeof import('../src/main/services/mvcOrderbookService.ts');
+  const ownScript = mvc.Script.buildPublicKeyHashOut(BOT_ADDR).toBuffer();
+  const extScript = mvc.Script.buildPublicKeyHashOut(EXT_ADDR).toBuffer();
+
+  // 1. Rejects SIGHASH_NONE|FORKID (0x42)
+  assert.throws(
+    () => auditOrderbookSignStep({
+      kind: 'place',
+      mvcAddress: BOT_ADDR,
+      signRequests: [{ id: 'bad-sig', txHex: buildValidOrderbookV10TxHex(), inputIndex: 0, sigtype: 0x42 }],
+      maxNonSelfOutflowSats: 1_000_000n,
+      allowExternalDirectPayment: false,
+      state: { seenTxHex: new Set(), cumulativeNonSelfOutflowSats: 0n, cumulativeNetBotSpendSats: 0n },
+    }),
+    /unsupported or unsafe sigtype/,
+  );
+
+  // 2. Rejects external P2PKH output on cancel
+  const evilCancelHex = buildValidOrderbookV10TxHex({
+    outputs: [
+      { scriptBuf: extScript, satoshis: 50_000 },
+      { scriptBuf: ownScript, satoshis: 40_000 },
+    ],
+  });
+  assert.throws(
+    () => auditOrderbookSignStep({
+      kind: 'cancel',
+      mvcAddress: BOT_ADDR,
+      signRequests: [{ id: 'evil-cancel', txHex: evilCancelHex, inputIndex: 0, sigtype: 0x41 }],
+      maxNonSelfOutflowSats: 100_000n,
+      allowExternalDirectPayment: false,
+      state: { seenTxHex: new Set(), cumulativeNonSelfOutflowSats: 0n, cumulativeNetBotSpendSats: 0n },
+    }),
+    /unauthorized external destination/,
+  );
+
+  // 3. Rejects cumulative SPACE overspend across multi-step taker rounds
+  const takeStep1 = buildValidOrderbookV10TxHex({
+    nonce: 101,
+    outputs: [
+      { scriptBuf: extScript, satoshis: 800_000 },
+      { scriptBuf: ownScript, satoshis: 100_000 },
+    ],
+  });
+  const takeStep2 = buildValidOrderbookV10TxHex({
+    nonce: 102,
+    outputs: [
+      { scriptBuf: extScript, satoshis: 800_000 },
+      { scriptBuf: ownScript, satoshis: 100_000 },
+    ],
+  });
+  const state = { seenTxHex: new Set<string>(), cumulativeNonSelfOutflowSats: 0n, cumulativeNetBotSpendSats: 0n };
+  auditOrderbookSignStep({
+    kind: 'take',
+    mvcAddress: BOT_ADDR,
+    signRequests: [{ id: 't1', txHex: takeStep1, inputIndex: 0, sigtype: 0x41 }],
+    maxNonSelfOutflowSats: 1_000_000n,
+    allowExternalDirectPayment: true,
+    state,
+  });
+  assert.throws(
+    () => auditOrderbookSignStep({
+      kind: 'take',
+      mvcAddress: BOT_ADDR,
+      signRequests: [{ id: 't2', txHex: takeStep2, inputIndex: 0, sigtype: 0x41 }],
+      maxNonSelfOutflowSats: 1_000_000n,
+      allowExternalDirectPayment: true,
+      state,
+    }),
+    /exceeds pre-sign safety ceiling/,
+  );
+
+  // 4. Rejects miner-fee burn attack where bot input has zero change output
+  assert.throws(
+    () => auditOrderbookSignStep({
+      kind: 'cancel',
+      mvcAddress: BOT_ADDR,
+      signRequests: [{ id: 'burn', txHex: buildValidOrderbookV10TxHex({ outputs: [{ scriptBuf: ownScript, satoshis: 1000 }] }), inputIndex: 0, sigtype: 0x41, satoshis: 50_000_000 }],
+      maxNonSelfOutflowSats: 100_000n,
+      allowExternalDirectPayment: false,
+      state: { seenTxHex: new Set(), cumulativeNonSelfOutflowSats: 0n, cumulativeNetBotSpendSats: 0n },
+    }),
+    /cumulative net wallet SPACE spend/,
+  );
 });

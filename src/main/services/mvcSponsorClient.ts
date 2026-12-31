@@ -1206,6 +1206,7 @@ export async function signMvcPreparedUserInputs(input: {
   preparedTxHex: string;
   userInputs: SponsorMvcUtxo[];
   userInputIndexes: number[];
+  expectedDraftTxHex?: string;
 }): Promise<{ txHex: string }> {
   const addressIndex = parseAddressIndexFromPath(input.walletPath);
   const network = mvc.Networks.livenet;
@@ -1222,12 +1223,97 @@ export async function signMvcPreparedUserInputs(input: {
   if (!Number.isInteger(preparedTx.version) || preparedTx.version < 10) {
     throw new Error(`Unsupported MVC transaction version ${preparedTx.version}; minimum required version is 10.`);
   }
-  const txComposer = new TxComposer(preparedTx);
+  if (!Array.isArray(preparedTx.outputs) || preparedTx.outputs.length === 0) {
+    throw new Error('Sponsor-prepared MVC transaction has no outputs; refusing to sign.');
+  }
+  if (input.userInputIndexes.length !== input.userInputs.length) {
+    if (input.userInputIndexes.length > input.userInputs.length) {
+      throw new Error(
+        `Missing user-owned MVC UTXO descriptor for prepared input index ${input.userInputIndexes[input.userInputs.length]}.`,
+      );
+    }
+    throw new Error(
+      `Sponsor userInputIndexes count (${input.userInputIndexes.length}) does not match userInputs count (${input.userInputs.length}); refusing to sign.`,
+    );
+  }
+
+  // Verify every input we are asked to sign matches our exact selected UTXO outpoint.
+  const seenIndexes = new Set<number>();
   for (const [userInputOffset, inputIndex] of input.userInputIndexes.entries()) {
     const utxo = input.userInputs[userInputOffset];
     if (!utxo) {
       throw new Error(`Missing user-owned MVC UTXO descriptor for prepared input index ${inputIndex}.`);
     }
+    if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= preparedTx.inputs.length) {
+      throw new Error(`Prepared MVC input index ${inputIndex} is out of bounds; refusing to sign.`);
+    }
+    if (seenIndexes.has(inputIndex)) {
+      throw new Error(`Duplicate prepared MVC input index ${inputIndex}; refusing to sign.`);
+    }
+    seenIndexes.add(inputIndex);
+    if (utxo.address !== input.mvcAddress) {
+      throw new Error(`User UTXO address (${utxo.address}) does not match wallet address (${input.mvcAddress}); refusing to sign.`);
+    }
+    const txInput = preparedTx.inputs[inputIndex];
+    const actualTxId = Buffer.isBuffer(txInput.prevTxId)
+      ? txInput.prevTxId.toString('hex').toLowerCase()
+      : String(txInput.prevTxId || '').toLowerCase();
+    const expectedTxId = String(utxo.txId || '').trim().toLowerCase();
+    if (actualTxId !== expectedTxId || txInput.outputIndex !== utxo.outputIndex) {
+      throw new Error(
+        `Sponsor-prepared input[${inputIndex}] outpoint (${actualTxId}:${txInput.outputIndex}) does not match expected user UTXO (${expectedTxId}:${utxo.outputIndex}); refusing to sign.`,
+      );
+    }
+  }
+
+  // Verify all draft outputs (PIN carrier, OP_RETURN payload, and user change) survive verbatim.
+  if (input.expectedDraftTxHex) {
+    const draftTx = new mvc.Transaction(input.expectedDraftTxHex);
+    const remainingPrepared = preparedTx.outputs.map((out) => ({
+      scriptHex: out.script.toBuffer().toString('hex').toLowerCase(),
+      satoshis: Number(out.satoshis),
+      matched: false,
+    }));
+    for (let i = 0; i < draftTx.outputs.length; i += 1) {
+      const expectedOut = draftTx.outputs[i];
+      const expectedScriptHex = expectedOut.script.toBuffer().toString('hex').toLowerCase();
+      const expectedSats = Number(expectedOut.satoshis);
+      const found = remainingPrepared.find(
+        (candidate) => !candidate.matched && candidate.scriptHex === expectedScriptHex && candidate.satoshis === expectedSats,
+      );
+      if (!found) {
+        throw new Error(
+          `Sponsor-prepared MVC transaction altered or omitted draft output[${i}] (${expectedSats} sats); refusing to sign.`,
+        );
+      }
+      found.matched = true;
+    }
+  } else if (input.userInputs.length > 0) {
+    const ownP2pkh = mvc.Script.buildPublicKeyHashOut(new mvc.Address(input.mvcAddress, network as never)).toBuffer();
+    let ownOutputSats = 0;
+    let nonSelfValueOutSats = 0;
+    for (const out of preparedTx.outputs) {
+      const scriptBuf = out.script.toBuffer();
+      const sats = Number(out.satoshis || 0);
+      if (scriptBuf.equals(ownP2pkh)) {
+        ownOutputSats += sats;
+      } else if (!(sats === 0 && (scriptBuf[0] === 0x6a || (scriptBuf[0] === 0x00 && scriptBuf[1] === 0x6a)))) {
+        nonSelfValueOutSats += sats;
+      }
+    }
+    if (ownOutputSats < 1) {
+      throw new Error('Sponsor-prepared MVC transaction returns no output to the user address; refusing to sign.');
+    }
+    if (preparedTx.inputs.length === input.userInputs.length && nonSelfValueOutSats > 0) {
+      throw new Error(
+        `Sponsor-prepared MVC transaction sends ${nonSelfValueOutSats} sats to an unexpected non-user output without sponsor inputs; refusing to sign.`,
+      );
+    }
+  }
+
+  const txComposer = new TxComposer(preparedTx);
+  for (const [userInputOffset, inputIndex] of input.userInputIndexes.entries()) {
+    const utxo = input.userInputs[userInputOffset];
     txComposer.tx.inputs[inputIndex].output = new mvc.Transaction.Output({
       script: mvc.Script.buildPublicKeyHashOut(new mvc.Address(utxo.address, mvc.Networks.livenet as never)),
       satoshis: utxo.satoshis,
