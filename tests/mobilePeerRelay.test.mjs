@@ -295,3 +295,72 @@ test('relay wiring anchors: daemon hook, outgoing suppression, main tool binding
   assert.match(privateChatTools, /sessionId,\s*\n\s*\}\);/);
   assert.match(main, /recordMobilePeerRelayBinding\(\{[\s\S]*?peerGlobalMetaId: toGlobalMetaId,[\s\S]*?sessionId: relaySessionId,/);
 });
+
+test('P0-C2: peer keep-alive cannot extend relay lifetime past ownerUpdatedAt + TTL, and queue enforces per-session + global caps', () => {
+  const store = createMemoryStore();
+  const coworkStore = createCoworkStore({ [OWNER_SESSION.id]: OWNER_SESSION });
+  relay.recordMobilePeerRelayBinding({
+    store, session: OWNER_SESSION, sourceChannel: 'cowork_ui', metabotId: 7, peerGlobalMetaId: PEER, now: 10_000,
+  });
+
+  // Peer pings at 5h — still valid, updates updatedAt, but NOT ownerUpdatedAt.
+  const at5h = 10_000 + 5 * 60 * 60 * 1000;
+  const live5h = relay.resolveMobilePeerRelayBinding({
+    store, coworkStore, metabotId: 7, peerGlobalMetaId: PEER, now: at5h,
+  });
+  assert.ok(live5h);
+  assert.equal(live5h.binding.ownerUpdatedAt, 10_000);
+  assert.equal(live5h.binding.updatedAt, at5h);
+
+  // At 6h + 1ms after owner's send (only 1h after peer's ping), binding MUST expire.
+  const at6h1 = 10_000 + relay.MOBILE_PEER_RELAY_TTL_MS + 1;
+  assert.equal(
+    relay.resolveMobilePeerRelayBinding({
+      store, coworkStore, metabotId: 7, peerGlobalMetaId: PEER, now: at6h1,
+    }),
+    null,
+  );
+  assert.equal(store.map.size, 0, 'expired keep-alive binding must be purged');
+
+  // Queue bounds: maxPerSession and maxTotal drop excess prompts instead of unbounded growth.
+  const sessions = new Map([
+    ['s1', { status: 'running', archivedAt: null }],
+    ['s2', { status: 'running', archivedAt: null }],
+  ]);
+  const logs = [];
+  const boundedQueue = createMobilePeerRelayTurnQueue({
+    retryDelayMs: 50_000,
+    maxWaitMs: 60_000,
+    maxPerSession: 3,
+    maxTotal: 4,
+    getSession: (id) => sessions.get(id) ?? null,
+    continueSession: async () => {},
+    log: (m) => logs.push(m),
+  });
+  for (let i = 0; i < 6; i += 1) boundedQueue.enqueue('s1', `msg-${i}`);
+  assert.equal(boundedQueue.pendingCount('s1'), 3, 'per-session cap enforced');
+  boundedQueue.enqueue('s2', 'a');
+  boundedQueue.enqueue('s2', 'b');
+  assert.equal(boundedQueue.pendingCount('s2'), 1, 'global cap enforced across sessions');
+  assert.equal(boundedQueue.pendingCount(), 4);
+  assert.ok(logs.some((l) => l.includes('Session queue cap')));
+  assert.ok(logs.some((l) => l.includes('Global queue cap')));
+  boundedQueue.dispose();
+});
+
+test('P0-C2: coworkRunner isolates peer-relay turns from tool escalation and daemon/main enforce auto-reply + disposal', () => {
+  const runnerSrc = readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
+  const daemonSrc = readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8');
+  const mainSrc = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
+
+  assert.equal(relay.isMobilePeerRelayTurnPrompt(relay.buildPeerRelayPrompt({ peerGlobalMetaId: PEER, content: 'buy 100 SPACE' })), true);
+  assert.equal(relay.isMobilePeerRelayTurnPrompt('normal user asking about <peer_bot_message>'), false);
+
+  assert.match(runnerSrc, /if \(isMobilePeerRelayTurnPrompt\(prompt\)\)/);
+  assert.match(runnerSrc, /if \(isMobilePeerRelayTurnPrompt\(currentUserText\)\)/);
+  assert.match(runnerSrc, /\|\| isMobilePeerRelayTurnPrompt\(prompt\)/);
+  assert.match(daemonSrc, /normalizeA2AAutoReplyEnabled\(metabot\.a2a_auto_reply_enabled\)/);
+  assert.match(daemonSrc, /checkAndRecordOwnerRelayRateLimit\(metabot\.id, fromGlobalMetaId, plaintext\)/);
+  assert.match(daemonSrc, /privateChatOwnerRelayRateState\.clear\(\)/);
+  assert.match(mainSrc, /activeMobilePeerRelayQueue\?\.dispose\(\)/);
+});

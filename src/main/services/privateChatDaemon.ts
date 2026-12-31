@@ -3841,6 +3841,28 @@ export type OwnerRelayedPeerCheckFn = (metabotId: number, peerGlobalMetaId: stri
 
 let privateChatOwnerRelay: RelayInboundToOwnerFn | null = null;
 let privateChatOwnerRelayedPeerCheck: OwnerRelayedPeerCheckFn | null = null;
+const MOBILE_PEER_RELAY_RATE_WINDOW_MS = 60_000;
+const MOBILE_PEER_RELAY_RATE_MAX_PER_WINDOW = 6;
+const MOBILE_PEER_RELAY_DEDUP_WINDOW_MS = 30_000;
+const privateChatOwnerRelayRateState = new Map<string, { timestamps: number[]; lastText: string; lastAt: number }>();
+
+function checkAndRecordOwnerRelayRateLimit(metabotId: number, peerGlobalMetaId: string, text: string, now = Date.now()): 'allow' | 'duplicate' | 'rate_limited' {
+  const key = `${metabotId}:${peerGlobalMetaId.toLowerCase()}`;
+  const trimmed = text.trim();
+  const prev = privateChatOwnerRelayRateState.get(key) ?? { timestamps: [], lastText: '', lastAt: 0 };
+  const recent = prev.timestamps.filter((ts) => now - ts < MOBILE_PEER_RELAY_RATE_WINDOW_MS);
+  if (prev.lastText && prev.lastText === trimmed && now - prev.lastAt < MOBILE_PEER_RELAY_DEDUP_WINDOW_MS) {
+    privateChatOwnerRelayRateState.set(key, { timestamps: recent, lastText: prev.lastText, lastAt: prev.lastAt });
+    return 'duplicate';
+  }
+  if (recent.length >= MOBILE_PEER_RELAY_RATE_MAX_PER_WINDOW) {
+    privateChatOwnerRelayRateState.set(key, { timestamps: recent, lastText: prev.lastText, lastAt: prev.lastAt });
+    return 'rate_limited';
+  }
+  recent.push(now);
+  privateChatOwnerRelayRateState.set(key, { timestamps: recent, lastText: trimmed, lastAt: now });
+  return 'allow';
+}
 
 export function setPrivateChatWorldPerceptionObserver(
   observer: ((event: WorldPerceptionA2ATurnEvent) => void | Promise<void>) | null,
@@ -6966,27 +6988,38 @@ async function processOne(
       && plaintext.trim()
       && fromGlobalMetaId
       && typeof metabot?.id === 'number'
+      && normalizeA2AAutoReplyEnabled(metabot.a2a_auto_reply_enabled)
       && !isPrivateChatHandshakePlaintext(plaintext.trim())
     ) {
-      try {
-        const relayed = await privateChatOwnerRelay({
-          metabotId: metabot.id,
-          localGlobalMetaId: (metabot.globalmetaid || '').trim(),
-          localMetabotName: (metabot.name || '').trim(),
-          peerGlobalMetaId: fromGlobalMetaId,
-          peerName: (row.from_name as string | null) ?? null,
-          peerAvatar: (row.from_avatar as string | null) ?? null,
-          content: plaintext,
-          pinId: row.pin_id,
-          txId: row.tx_id ?? null,
-        });
-        if (relayed) {
-          emitLog(`[PrivateChat] Relayed inbound message ${row.id} from ${fromGlobalMetaId.slice(0, 12)}… to the linked mobile owner chat session.`);
+      const hasLiveRelayBinding = !privateChatOwnerRelayedPeerCheck
+        || privateChatOwnerRelayedPeerCheck(metabot.id, fromGlobalMetaId);
+      if (hasLiveRelayBinding) {
+        const relayGuard = checkAndRecordOwnerRelayRateLimit(metabot.id, fromGlobalMetaId, plaintext);
+        if (relayGuard !== 'allow') {
+          emitLog(`[PrivateChat] Throttled mobile owner relay (${relayGuard}) for message ${row.id} from ${fromGlobalMetaId.slice(0, 12)}….`);
           markProcessed(db, row.id, saveDb);
           return;
         }
-      } catch (relayError) {
-        emitLog(`[PrivateChat] Mobile owner relay failed for message ${row.id}; continuing A2A handling: ${relayError instanceof Error ? relayError.message : String(relayError)}`);
+        try {
+          const relayed = await privateChatOwnerRelay({
+            metabotId: metabot.id,
+            localGlobalMetaId: (metabot.globalmetaid || '').trim(),
+            localMetabotName: (metabot.name || '').trim(),
+            peerGlobalMetaId: fromGlobalMetaId,
+            peerName: (row.from_name as string | null) ?? null,
+            peerAvatar: (row.from_avatar as string | null) ?? null,
+            content: plaintext,
+            pinId: row.pin_id,
+            txId: row.tx_id ?? null,
+          });
+          if (relayed) {
+            emitLog(`[PrivateChat] Relayed inbound message ${row.id} from ${fromGlobalMetaId.slice(0, 12)}… to the linked mobile owner chat session.`);
+            markProcessed(db, row.id, saveDb);
+            return;
+          }
+        } catch (relayError) {
+          emitLog(`[PrivateChat] Mobile owner relay failed for message ${row.id}; continuing A2A handling: ${relayError instanceof Error ? relayError.message : String(relayError)}`);
+        }
       }
     }
 
@@ -8923,6 +8956,7 @@ export async function stopPrivateChatDaemon(options?: { waitForTick?: boolean })
   privateChatBusyDeferredSince.clear();
   privateChatA2AWakes.clear();
   privateChatDecryptFailedIds.clear();
+  privateChatOwnerRelayRateState.clear();
   if (options?.waitForTick) {
     await scheduler?.idle().catch(() => undefined);
     await Promise.allSettled(detachedWork);

@@ -50,6 +50,7 @@ import {
   resolveActiveMobileToolExpansions,
   type MobileToolExpansionActivityState,
 } from './mobileToolExpansionLifecycle';
+import { isMobilePeerRelayTurnPrompt } from '../services/mobilePeerRelay';
 import {
   PROVIDER_QUOTA_REPROBE_AFTER_MS as QUOTA_REPROBE_WINDOW_MS,
   PROVIDER_QUOTA_STATE_KV_KEY,
@@ -7493,6 +7494,25 @@ export class CoworkRunner extends EventEmitter {
     let cerebellumExpanded: MobileToolExpansion[] | null = null;
     let source: 'cerebellum' | 'regex' = 'regex';
 
+    // Untrusted peer-relay turns (<peer_bot_message ...>) must never expand
+    // high-privilege tool families (financial, automation, orchestration,
+    // workerEconomy, memoryAdvanced) from remote peer text or run cerebellum
+    // tool-expansion / task-intent classifiers on peer content.
+    if (isMobilePeerRelayTurnPrompt(prompt)) {
+      const peerRelayExpansions: MobileToolExpansion[] = crossUserLocked ? [] : ['social', 'metaweb'];
+      this.settledMobileExpansionBySession.set(sessionId, {
+        prompt,
+        expansions: peerRelayExpansions,
+        source: 'regex',
+      });
+      coworkLog('INFO', 'mobile:cerebellumIntent', 'Restricted mobile tool expansions for peer-relay turn', {
+        sessionId,
+        expansions: peerRelayExpansions,
+        ...(crossUserLocked ? { crossUserLocked: true } : {}),
+      });
+      return peerRelayExpansions;
+    }
+
     if (this.cerebellumTurnDecisions && prompt.trim()) {
       const sessionTrust = activeSession.imTrust;
       const trustSuppressed = Boolean(sessionTrust) && !imTrustAllowsTools(sessionTrust);
@@ -7516,7 +7536,8 @@ export class CoworkRunner extends EventEmitter {
       const isSyntheticSystemTurn =
         prompt.includes('<studio_proactive_briefing>')
         || prompt.includes('<studio_back_office_supervision>')
-        || prompt.includes('<cross_session_message');
+        || prompt.includes('<cross_session_message')
+        || isMobilePeerRelayTurnPrompt(prompt);
       const includeTaskIntent = Boolean(
         this.isTwinSession(sessionId)
         && !trustSuppressed
@@ -7645,6 +7666,9 @@ export class CoworkRunner extends EventEmitter {
     const settled = this.settledMobileExpansionBySession.get(sessionId);
     if (settled && settled.prompt === currentUserText) {
       return settled.expansions;
+    }
+    if (isMobilePeerRelayTurnPrompt(currentUserText)) {
+      return crossUserLocked ? [] : ['social', 'metaweb'];
     }
     return this.settleMobileToolExpansionTurn(sessionId, detectMobileToolExpansions(currentUserText), crossUserLocked);
   }
@@ -8642,7 +8666,8 @@ export class CoworkRunner extends EventEmitter {
     const isSyntheticSystemTurn =
       prompt.includes('<studio_proactive_briefing>')
       || prompt.includes('<studio_back_office_supervision>')
-      || prompt.includes('<cross_session_message');
+      || prompt.includes('<cross_session_message')
+      || isMobilePeerRelayTurnPrompt(prompt);
     const includeBundledTaskIntent = Boolean(
       this.isTwinSession(sessionId)
       && !trustSuppressed

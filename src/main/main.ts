@@ -553,7 +553,10 @@ import {
   recordMobilePeerRelayBinding,
   resolveMobilePeerRelayBinding,
 } from './services/mobilePeerRelay';
-import { createMobilePeerRelayTurnQueue } from './services/mobilePeerRelayQueue';
+import {
+  createMobilePeerRelayTurnQueue,
+  type MobilePeerRelayTurnQueue,
+} from './services/mobilePeerRelayQueue';
 import {
   startPrivateChatBackfill,
   stopPrivateChatBackfill,
@@ -3390,6 +3393,7 @@ function stopTwinActivityReview() {
 }
 let notificationService: NotificationService | null = null;
 let dailyReportServiceHandle: import('./services/dailyReportService').DailyReportServiceHandle | null = null;
+let activeMobilePeerRelayQueue: MobilePeerRelayTurnQueue | null = null;
 let messageFeedbackStore: MessageFeedbackStore | null = null;
 let coworkStoreHeavyMaintenanceScheduled = false;
 let coworkStoreHeavyMaintenanceFinished = false;
@@ -6296,11 +6300,13 @@ const startStartupMessageTier = (): void => {
   // started from an interactive owner session delivers the peer's replies
   // back into that same session, so the mobile PWA (which has no A2A screen)
   // sees the peer's store list, payment QR and pickup code in one conversation.
+  activeMobilePeerRelayQueue?.dispose();
   const mobilePeerRelayQueue = createMobilePeerRelayTurnQueue({
     getSession: (sessionId) => getCoworkStore().getSessionWithoutMessages(sessionId),
     continueSession: (sessionId, prompt) => getCoworkRunner().continueSession(sessionId, prompt, { skipUserMessage: true }),
     log: (message, error) => console.warn(message, error),
   });
+  activeMobilePeerRelayQueue = mobilePeerRelayQueue;
   const relayInboundToMobileOwner = async (input: RelayInboundToOwnerInput): Promise<boolean> => {
     if (!isServerMode()) return false;
     const resolved = resolveMobilePeerRelayBinding({
@@ -7671,6 +7677,8 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
     scheduler = null;
   }
   await stopCognitiveOrchestrator({ waitForTick: true });
+  activeMobilePeerRelayQueue?.dispose();
+  activeMobilePeerRelayQueue = null;
   await stopPrivateChatDaemon({ waitForTick: true });
   stopDreamService();
   stopTwinActivityReview();
@@ -28357,7 +28365,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       // quit must not block on it. The generation bump stops new ticks and
       // new rows immediately, and the in-flight turn fails soft
       // (DshShutdownError) once closeDshRuntime runs.
-      stopPrivateChatDaemon: () => stopPrivateChatDaemon(),
+      stopPrivateChatDaemon: () => {
+        activeMobilePeerRelayQueue?.dispose();
+        activeMobilePeerRelayQueue = null;
+        return stopPrivateChatDaemon();
+      },
       stopGroupTaskDaemon,
       stopOpenTeamGuestDaemon,
       guardSessionLogs: async () => {
