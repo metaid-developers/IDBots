@@ -3021,6 +3021,7 @@ export class CoworkStore implements MemoryBackend {
    */
   closeStudioChapter(sessionId: string, patch: {
     chapterIndex?: number;
+    endedAt?: number;
     closeReason: string;
     title?: string;
     summaryMarkdown?: string;
@@ -3042,7 +3043,8 @@ export class CoworkStore implements MemoryBackend {
             token_watermark = COALESCE(?, token_watermark), llm_id = COALESCE(?, llm_id)
         WHERE session_id = ? AND chapter_index = ? AND ended_at IS NULL
       `, [
-        now,
+        patch.closeReason === 'semantic_boundary' && patch.endedAt != null
+          && patch.endedAt >= target.startedAt && patch.endedAt <= now ? patch.endedAt : now,
         patch.closeReason,
         now,
         patch.title ?? target.title,
