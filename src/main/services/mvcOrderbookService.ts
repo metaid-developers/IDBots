@@ -9,6 +9,7 @@
 
 import type { MetabotStore } from '../metabotStore';
 import { signMetabotMvcInputs, type SignMvcInputsResult } from './mvcInputSigner';
+import { classifyOrderbookSubmit } from './orderbookSubmitIssue';
 import {
   DEFAULT_ORDERBOOK_DEPTH_LIMIT,
   DEFAULT_ORDERBOOK_PRECISION,
@@ -250,7 +251,7 @@ export class MvcOrderbookService {
       this.client.fetchDepth(pair.pairKey, DEFAULT_ORDERBOOK_PRECISION, DEFAULT_ORDERBOOK_DEPTH_LIMIT),
       this.client.fetchTrades(pair.pairKey, tradesLimit),
       input.klineInterval
-        ? this.client.fetchKlines(pair.pairKey, input.klineInterval, input.klineLimit ?? 24)
+        ? this.client.fetchKlines(pair.pairKey, input.klineInterval, input.klineLimit ?? 24).catch(() => undefined)
         : Promise.resolve(undefined),
     ]);
 
@@ -299,6 +300,7 @@ export class MvcOrderbookService {
     amount: string | number;
     limitPrice?: string | number;
     maxLegs?: number;
+    excludeOutpoints?: string[];
   }): Promise<OrderbookQuoteResult> {
     const { pair } = await this.resolvePairOrThrow(input.pair);
     const meta = getPairSymbolsAndDecimals(pair);
@@ -333,6 +335,9 @@ export class MvcOrderbookService {
       side: input.side,
       targetToken: Number(amountRaw),
       ...(input.maxLegs ? { maxLegs: input.maxLegs } : {}),
+      ...(input.excludeOutpoints && input.excludeOutpoints.length > 0
+        ? { excludeOutpoints: input.excludeOutpoints }
+        : {}),
       ...priceLimit,
     });
 
@@ -445,6 +450,14 @@ export class MvcOrderbookService {
     prepareFn: () => Promise<OrderbookPrepareResult>,
     opts?: { validateDraft?: (draft: OrderbookPrepareResult) => void },
   ): Promise<PreparedDraftExecutionResult> {
+    // Client-side MVC Risk Sentinel pre-check for value-moving orderbook writes
+    if (kind === 'place' || kind === 'take') {
+      const risk = await this.client.checkMvcAddressRisk(mvcAddress);
+      if (risk.verdict === 'TAINTED') {
+        throw new Error(`RISK_TAINTED: ${risk.reason || 'Wallet address flagged by MVC Risk Sentinel.'}`);
+      }
+    }
+
     let draft: OrderbookPrepareResult;
     try {
       draft = await prepareFn();
@@ -469,6 +482,14 @@ export class MvcOrderbookService {
       if (pendingReqs.length === 0) {
         throw new Error(`Orderbook ${kind} draft "${draft.draftId}" returned no signing requests.`);
       }
+      // Pre-sign address binding check: refuse to sign any input belonging to another address
+      for (const req of pendingReqs) {
+        if (req.address && req.address.trim() !== mvcAddress) {
+          throw new Error(
+            `Orderbook ${kind} signRequest address mismatch (${req.address} != ${mvcAddress}); refusing to sign.`,
+          );
+        }
+      }
       const signed = await this.signInputs(this.store, {
         metabotId,
         signRequests: pendingReqs,
@@ -483,10 +504,17 @@ export class MvcOrderbookService {
           broadcast: true,
         });
       } catch (err) {
-        const formatted = formatOrderbookError(err instanceof Error ? err.message : String(err));
-        throw new Error(formatted.detail && formatted.detail !== formatted.summary
+        const rawErr = err instanceof Error ? err.message : String(err);
+        const submitIssue = classifyOrderbookSubmit(rawErr);
+        const formatted = formatOrderbookError(rawErr);
+        const baseMsg = formatted.detail && formatted.detail !== formatted.summary
           ? `${formatted.summary} (${formatted.detail})`
-          : formatted.summary);
+          : formatted.summary;
+        const wrapped = new Error(submitIssue && !baseMsg.includes(submitIssue) ? `${baseMsg} [${submitIssue}]` : baseMsg);
+        if (submitIssue) {
+          (wrapped as Error & { submitIssue?: string }).submitIssue = submitIssue;
+        }
+        throw wrapped;
       }
 
       if (
@@ -675,7 +703,11 @@ export class MvcOrderbookService {
       baseSymbol: meta.baseSymbol,
       quoteSymbol: meta.quoteSymbol,
       side: input.side,
-      contractType: meta.isTokenPair ? 'OrderTokenV2' : input.side === 'buy' ? 'OrderAskV3Guarded' : 'OrderBidV2',
+      contractType: meta.isTokenPair
+        ? 'OrderTokenV3'
+        : meta.isSpaceBase
+          ? input.side === 'buy' ? 'OrderBidV3' : 'OrderAskV3Guarded'
+          : input.side === 'buy' ? 'OrderAskV3Guarded' : 'OrderBidV3',
       ...(input.limitPrice !== undefined ? { limitPrice: String(input.limitPrice) } : {}),
       avgPrice,
       requestedAmount: formatRawAmount(requestedRaw, meta.baseDecimals, 8),
@@ -842,7 +874,7 @@ export class MvcOrderbookService {
       if (!pair.quoteTokenCodeHash || !pair.quoteTokenID) {
         throw new Error(`Quote token metadata is missing for FT/FT pair ${getPairDisplayLabel(pair)}.`);
       }
-      contractType = 'OrderTokenV2';
+      contractType = 'OrderTokenV3';
       if (input.side === 'sell') {
         placePayload = {
           side: 'token',
@@ -894,7 +926,7 @@ export class MvcOrderbookService {
           );
         }
       } else if (input.side === 'sell') {
-        contractType = 'OrderBidV2';
+        contractType = 'OrderBidV3';
         if (remainingRaw < MVC_DUST_SATS) {
           if (matchedTotalRaw > 0n) {
             skipReason = 'Matched crossing liquidity; tiny remainder (< 600 sats) was not posted.';
@@ -971,7 +1003,7 @@ export class MvcOrderbookService {
         ...(feeRate ? { feeRate } : {}),
       };
     } else {
-      contractType = 'OrderBidV2';
+      contractType = 'OrderBidV3';
       const spendSats = (remainingRaw * pNum + pDen - 1n) / pDen;
       restingQuoteRaw = spendSats;
       if (spendSats < MVC_DUST_SATS) {
@@ -1123,10 +1155,10 @@ export class MvcOrderbookService {
 
     const contractType =
       matched.contractSide === 'token'
-        ? 'OrderTokenV2'
+        ? 'OrderTokenV3'
         : matched.contractSide === 'ask'
           ? 'OrderAskV3Guarded'
-          : 'OrderBidV2';
+          : 'OrderBidV3';
 
     return {
       action: 'cancel',
@@ -1226,6 +1258,120 @@ export class MvcOrderbookService {
       address: mvcAddress,
       botName,
       note: `Reclaimed ${refundSummary} from ${selected.length} stranded escrow filler(s) back to ${mvcAddress}.`,
+    };
+  }
+
+  /**
+   * Batch cancel all open orders owned by this MetaBot (optionally filtered to one pair).
+   */
+  async cancelAllOrders(input: {
+    metabotId: number;
+    pair?: string;
+  }): Promise<{
+    address: string;
+    botName: string;
+    canceledCount: number;
+    txids: string[];
+    errors: string[];
+    pairLabel?: string;
+  }> {
+    const { mvcAddress, botName } = this.resolveBotIdentity(input.metabotId);
+    const my = await this.getMyOrders({
+      metabotId: input.metabotId,
+      pair: input.pair,
+      status: 'open',
+      includeRefunds: false,
+    });
+    if (my.orders.length === 0) {
+      return { address: mvcAddress, botName, canceledCount: 0, txids: [], errors: [] };
+    }
+    const txids: string[] = [];
+    const errors: string[] = [];
+    let canceledCount = 0;
+    for (let i = 0; i < my.orders.length; i += 1) {
+      const ord = my.orders[i];
+      try {
+        const res = await this.cancelOrder({ metabotId: input.metabotId, outpoint: ord.outpoint });
+        canceledCount += 1;
+        txids.push(...res.txids);
+      } catch (err) {
+        errors.push(`${ord.outpoint}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (i + 1 < my.orders.length) {
+        await sleep(this.batchDelayMs);
+      }
+    }
+    return {
+      address: mvcAddress,
+      botName,
+      canceledCount,
+      txids,
+      errors,
+      ...(my.orders[0]?.pairLabel && input.pair ? { pairLabel: my.orders[0].pairLabel } : {}),
+    };
+  }
+
+  /**
+   * Query this MetaBot's executed Orderbook V3 trades on a pair (maker or taker)
+   * along with aggregate volume stats.
+   */
+  async getMyTrades(input: {
+    metabotId: number;
+    pair: string;
+    limit?: number;
+  }): Promise<{
+    pair: OrderbookPairSummary;
+    pairLabel: string;
+    baseSymbol: string;
+    quoteSymbol: string;
+    address: string;
+    trades: Array<
+      OrderbookTradeRecord & {
+        mySide: 'buy' | 'sell';
+        humanPrice: string;
+        humanBase: string;
+        humanQuote: string;
+      }
+    >;
+    totalBaseVolume: string;
+    totalQuoteVolume: string;
+  }> {
+    const { mvcAddress } = this.resolveBotIdentity(input.metabotId);
+    const { pair } = await this.resolvePairOrThrow(input.pair);
+    const meta = getPairSymbolsAndDecimals(pair);
+    const addrLower = mvcAddress.toLowerCase();
+    const rawTrades = await this.client.fetchTrades(pair.pairKey, Math.max(50, Math.min(200, input.limit ?? 50)));
+    let totalBaseRaw = 0n;
+    let totalQuoteRaw = 0n;
+    const mine = rawTrades
+      .filter(
+        (t) =>
+          (t.makerAddr && t.makerAddr.toLowerCase() === addrLower) ||
+          (t.takerAddr && t.takerAddr.toLowerCase() === addrLower),
+      )
+      .slice(0, input.limit ?? 30)
+      .map((t) => {
+        const isTaker = Boolean(t.takerAddr && t.takerAddr.toLowerCase() === addrLower);
+        const mySide: 'buy' | 'sell' = isTaker ? t.side : t.side === 'buy' ? 'sell' : 'buy';
+        totalBaseRaw += BigInt(Math.max(0, Math.round(t.fillToken || 0)));
+        totalQuoteRaw += BigInt(Math.max(0, Math.round(t.satsAmount || 0)));
+        return {
+          ...t,
+          mySide,
+          humanPrice: formatHumanPriceFromRaw(t.price, meta.baseDecimals, meta.quoteDecimals),
+          humanBase: formatRawAmount(t.fillToken, meta.baseDecimals, 6),
+          humanQuote: formatRawAmount(t.satsAmount, meta.quoteDecimals, 6),
+        };
+      });
+    return {
+      pair,
+      pairLabel: getPairDisplayLabel(pair),
+      baseSymbol: meta.baseSymbol,
+      quoteSymbol: meta.quoteSymbol,
+      address: mvcAddress,
+      trades: mine,
+      totalBaseVolume: formatRawAmount(totalBaseRaw, meta.baseDecimals, 6),
+      totalQuoteVolume: formatRawAmount(totalQuoteRaw, meta.quoteDecimals, 6),
     };
   }
 }

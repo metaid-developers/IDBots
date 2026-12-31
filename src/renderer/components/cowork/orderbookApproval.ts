@@ -9,7 +9,7 @@ export function openOrderbookApproval(requestId: string): void {
   window.dispatchEvent(new CustomEvent(REVIEW_ORDERBOOK_APPROVAL, { detail: { requestId } }));
 }
 
-const orderbookActions = new Set(['orderbook_take', 'orderbook_place', 'orderbook_cancel', 'orderbook_refund']);
+const orderbookActions = new Set(['orderbook_take', 'orderbook_place', 'orderbook_cancel', 'orderbook_cancel_all', 'orderbook_refund']);
 
 export function isOrderbookApproval(permission: CoworkPermissionRequest): boolean {
   const context = permission.toolInput?.context as { requestedToolName?: string } | undefined;
@@ -105,6 +105,14 @@ export function describeOrderbookApproval(permission: CoworkPermissionRequest) {
     row(ct('Order outpoint', '挂单输出点'), value('outpoint'));
     note = ct('Locked funds return to your wallet.', '锁定资金将退回钱包。');
     complete = Boolean(value('pair') && value('price') && value('remaining') && value('outpoint'));
+  } else if (action === 'orderbook_cancel_all') {
+    heading = ct(`Cancel ${value('orderCount')} open order(s)`, `批量撤销 ${value('orderCount')} 笔挂单`);
+    confirm = ct('Confirm cancel all', '确认全部撤单');
+    row(ct('Scope', '撤单范围'), value('pair') || ct('All pairs', '全部交易对'));
+    row(ct('Open orders', '挂单笔数'), value('orderCount'));
+    row(ct('Wallet', '钱包地址'), value('walletAddress'));
+    note = ct('All locked funds return to your wallet.', '全部锁定资金将退回钱包。');
+    complete = Boolean(value('orderCount') && value('walletAddress'));
   } else if (action === 'orderbook_refund') {
     heading = ct('Reclaim escrow', '取回托管资金');
     confirm = ct('Confirm refund', '确认取回');

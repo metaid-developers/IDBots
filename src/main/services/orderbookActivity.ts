@@ -52,7 +52,7 @@ const events = `
  FROM notification_events e
  JOIN cowork_messages m ON m.session_id=e.session_id AND m.type='tool_use'
    AND json_valid(m.metadata) AND json_extract(m.metadata,'$.toolUseId')=e.run_id
-   AND json_extract(m.metadata,'$.toolName') IN ('orderbook_take','orderbook_place','orderbook_cancel','orderbook_refund')
+   AND json_extract(m.metadata,'$.toolName') IN ('orderbook_take','orderbook_place','orderbook_cancel','orderbook_cancel_all','orderbook_refund')
  WHERE e.category='work' AND e.type IN ('orderbook.not_submitted','orderbook.denied','orderbook.expired',
     'orderbook.execution_error','orderbook.unknown','orderbook.partial','orderbook.verified')
  ORDER BY e.created_at DESC LIMIT 200`;

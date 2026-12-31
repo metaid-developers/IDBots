@@ -1635,6 +1635,30 @@ contextBridge.exposeInMainWorld('electron', {
       return () => ipcRenderer.removeListener('assetBridge:jobUpdated', handler);
     },
   },
+  orderbook: {
+    getDepth: (input: {
+      pair: string;
+      depthLevels?: number;
+      tradesLimit?: number;
+      klineInterval?: string;
+      klineLimit?: number;
+    }) => ipcRenderer.invoke('orderbook:getDepth', input),
+    getMyOrders: (input?: {
+      metabotId?: number;
+      address?: string;
+      pair?: string;
+      status?: 'open' | 'all';
+    }) => ipcRenderer.invoke('orderbook:getMyOrders', input ?? {}),
+    cancelOrder: (input: { metabotId?: number; outpoint: string }) =>
+      ipcRenderer.invoke('orderbook:cancelOrder', input),
+    refundFillers: (input?: { metabotId?: number; fillerOutpoints?: string[] }) =>
+      ipcRenderer.invoke('orderbook:refundFillers', input ?? {}),
+    onOrderFilled: (callback: (payload: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+      ipcRenderer.on('orderbook:orderFilled', handler);
+      return () => ipcRenderer.removeListener('orderbook:orderFilled', handler);
+    },
+  },
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) =>
       ipcRenderer.invoke('goodsTrade:getBuyerBalance', input ?? {}),

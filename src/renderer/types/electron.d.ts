@@ -20,6 +20,11 @@ import type {
   AgentNotificationListOptions,
 } from './notification';
 import type { AssetBridgeJobView } from '../components/chat/assetBridgeCardSyntax';
+import type {
+  OrderbookDepthCardData,
+  OrderbookMyOrdersCardData,
+  OrderbookReceiptCardData,
+} from '../components/chat/orderbookCardSyntax';
 import type { OpenTeamCollabSummary, OpenTeamGuestInvite } from './openTeamCollab';
 import type {
   BrowserCommandResult as CoreBrowserCommandResult,
@@ -2947,6 +2952,24 @@ interface IElectronAPI {
     list?: (input?: { metabotId?: number; limit?: number }) => Promise<{ ok: boolean; jobs: AssetBridgeJobView[]; error?: string }>;
     setFocusedSession: (input: { sessionId: string | null }) => Promise<{ ok: boolean }>;
     onJobUpdated: (callback: (payload: AssetBridgeJobView) => void) => () => void;
+  };
+  orderbook?: {
+    getDepth: (input: {
+      pair: string;
+      depthLevels?: number;
+      tradesLimit?: number;
+      klineInterval?: string;
+      klineLimit?: number;
+    }) => Promise<{ ok: boolean; data?: OrderbookDepthCardData; error?: string }>;
+    getMyOrders: (input?: {
+      metabotId?: number;
+      address?: string;
+      pair?: string;
+      status?: 'open' | 'all';
+    }) => Promise<{ ok: boolean; data?: OrderbookMyOrdersCardData; error?: string }>;
+    cancelOrder: (input: { metabotId?: number; outpoint: string }) => Promise<{ ok: boolean; receipt?: OrderbookReceiptCardData; error?: string }>;
+    refundFillers: (input?: { metabotId?: number; fillerOutpoints?: string[] }) => Promise<{ ok: boolean; receipt?: OrderbookReceiptCardData; error?: string }>;
+    onOrderFilled: (callback: (payload: unknown) => void) => () => void;
   };
   goodsTrade: {
     getBuyerBalance: (input?: { metabotId?: number }) => Promise<{

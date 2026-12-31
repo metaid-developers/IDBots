@@ -3058,6 +3058,43 @@
       ]
     },
     {
+      "path": "orderbook.cancelOrder",
+      "kind": "invoke",
+      "channel": "orderbook:cancelOrder",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.getDepth",
+      "kind": "invoke",
+      "channel": "orderbook:getDepth",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.getMyOrders",
+      "kind": "invoke",
+      "channel": "orderbook:getMyOrders",
+      "args": [
+        "input"
+      ]
+    },
+    {
+      "path": "orderbook.onOrderFilled",
+      "kind": "on",
+      "channel": "orderbook:orderFilled"
+    },
+    {
+      "path": "orderbook.refundFillers",
+      "kind": "invoke",
+      "channel": "orderbook:refundFillers",
+      "args": [
+        "input"
+      ]
+    },
+    {
       "path": "p2p.getContactDetail",
       "kind": "invoke",
       "channel": "metaid:contacts:detail",

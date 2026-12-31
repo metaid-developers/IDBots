@@ -253,4 +253,43 @@ test('TokenSuiteSegmentCard and MarkdownContent SSR-render all 4 Orderbook DEX c
   );
   assert.match(refundHtml, /data-orderbook-action="refund"/);
   assert.match(refundHtml, /15 MC \+ 0\.001 mBTC/);
+  assert.match(refundHtml, /View My Orders|查看我的挂单/);
+
+  // Verify non-open order hides Cancel button and >4 refundables show "+N more"
+  const closedOrdersHtml = renderToStaticMarkup(
+    React.createElement(TokenSuiteSegmentCard, {
+      segment: {
+        kind: 'orderbook-my-orders-card',
+        data: {
+          ...MY_ORDERS_SAMPLE,
+          orders: [
+            { ...MY_ORDERS_SAMPLE.orders[0], status: 'filled' },
+          ],
+          refundableFillers: Array.from({ length: 6 }, (_, i) => ({
+            kind: 'bid_filler' as const,
+            fillerOutpoint: `${'c'.repeat(63)}${i}:0`,
+            tokenSymbol: 'MC',
+            humanAmount: String(i + 1),
+          })),
+          totalRefundableCount: 6,
+        },
+        rawFence: '',
+      },
+    }),
+  );
+  assert.doesNotMatch(closedOrdersHtml, />Cancel<|>撤单</);
+  assert.match(closedOrdersHtml, /\+2 more|另有 2 笔/);
+
+  // Verify K-line data parses cleanly on OrderbookDepthCardData
+  const parsedDepthWithKlines = parseOrderbookDepthCardFence(
+    JSON.stringify({
+      ...DEPTH_SAMPLE,
+      klineInterval: '15m',
+      klines: [
+        { time: 1_700_000_000, open: '0.00000038', high: '0.00000043', low: '0.00000037', close: '0.00000041', volumeBase: '500' },
+      ],
+    }),
+  );
+  assert.equal(parsedDepthWithKlines?.klineInterval, '15m');
+  assert.equal(parsedDepthWithKlines?.klines?.length, 1);
 });

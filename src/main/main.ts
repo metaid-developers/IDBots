@@ -306,6 +306,7 @@ import { executeMvcFtIssue, executeMvcFtMint, listMvcFtIssuances } from './servi
 import { executeMrc20Transfer, listMrc20Assets } from './services/mrc20Service';
 import { AssetBridgeService } from './services/assetBridgeService';
 import { MvcOrderbookService } from './services/mvcOrderbookService';
+import { buildDepthCardData as buildOrderbookDepthCardData, buildMyOrdersCardData as buildOrderbookMyOrdersCardData } from './libs/mvcOrderbookAgentTools';
 import { MvcNftMarketService } from './services/mvcNftMarketService';
 import { formatAssetBridgeNoticeFence } from '../renderer/components/chat/assetBridgeCardSyntax';
 import {
@@ -4819,7 +4820,10 @@ function getAssetBridgeService(): AssetBridgeService {
 let mvcOrderbookService: MvcOrderbookService | null = null;
 function getMvcOrderbookService(): MvcOrderbookService {
   if (!mvcOrderbookService) {
-    mvcOrderbookService = new MvcOrderbookService({ metabotStore: getMetabotStore() });
+    mvcOrderbookService = new MvcOrderbookService({
+      metabotStore: getMetabotStore(),
+      getFeeRate: () => getGlobalFeeRate('mvc'),
+    });
   }
   return mvcOrderbookService;
 }
@@ -11502,10 +11506,12 @@ const getCoworkRunner = () => {
         getPairDetail: (input) => getMvcOrderbookService().getPairDetail(input),
         quoteTake: (input) => getMvcOrderbookService().quoteTake(input),
         getMyOrders: (input) => getMvcOrderbookService().getMyOrders(input),
-        placeLimitOrder: (input) => getMvcOrderbookService().placeLimitOrder(input),
-        executeMarketOrder: (input) => getMvcOrderbookService().executeMarketOrder(input),
-        cancelOrder: (input) => getMvcOrderbookService().cancelOrder(input),
-        refundFillers: (input) => getMvcOrderbookService().refundFillers(input),
+        getMyTrades: (input) => getMvcOrderbookService().getMyTrades(input),
+        placeLimitOrder: (input) => withChainWriteBudget('orderbook_place', () => getMvcOrderbookService().placeLimitOrder(input)),
+        executeMarketOrder: (input) => withChainWriteBudget('orderbook_take', () => getMvcOrderbookService().executeMarketOrder(input)),
+        cancelOrder: (input) => withChainWriteBudget('orderbook_cancel', () => getMvcOrderbookService().cancelOrder(input)),
+        cancelAllOrders: (input) => withChainWriteBudget('orderbook_cancel_all', () => getMvcOrderbookService().cancelAllOrders(input)),
+        refundFillers: (input) => withChainWriteBudget('orderbook_refund', () => getMvcOrderbookService().refundFillers(input)),
       },
       mvcNftMarketTools: {
         getHome: () => getMvcNftMarketService().getHome(),
@@ -17296,6 +17302,105 @@ if (!gotTheLock) {
   registerIpcHandler('assetBridge:setFocusedSession', async (_event, input: { sessionId?: string | null }) => {
     assetBridgeFocusedSessionId = typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : null;
     return { ok: true };
+  });
+
+  // Direct P1 in-card MVC Orderbook V3 IPCs (CR-MARKET-001)
+  const resolveDefaultOrderbookMetabotId = (requested?: number): number => {
+    const id = Number(requested);
+    if (Number.isInteger(id) && id > 0) return id;
+    const bots = getMetabotStore().listMetabots();
+    const twin = bots.find((b) => b.metabot_type === 'twin') ?? bots[0];
+    return twin?.id ?? 0;
+  };
+  registerIpcHandler('orderbook:getDepth', async (_event, input: {
+    pair?: string;
+    depthLevels?: number;
+    tradesLimit?: number;
+    klineInterval?: string;
+    klineLimit?: number;
+  }) => {
+    try {
+      const pair = String(input?.pair || '').trim();
+      if (!pair) return { ok: false, error: 'pair is required' };
+      const klineInterval = input?.klineInterval || '15m';
+      const detail = await getMvcOrderbookService().getPairDetail({
+        pair,
+        depthLevels: Math.max(1, Math.min(30, Number(input?.depthLevels ?? 8) || 8)),
+        tradesLimit: Math.max(1, Math.min(40, Number(input?.tradesLimit ?? 12) || 12)),
+        klineInterval,
+        klineLimit: Math.max(6, Math.min(48, Number(input?.klineLimit ?? 24) || 24)),
+      });
+      return { ok: true, data: buildOrderbookDepthCardData(detail, klineInterval) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('orderbook:getMyOrders', async (_event, input?: {
+    metabotId?: number;
+    address?: string;
+    pair?: string;
+    status?: 'open' | 'all';
+  }) => {
+    try {
+      const metabotId = input?.address ? undefined : resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!input?.address && !metabotId) {
+        return { ok: false, error: 'No MetaBot wallet available' };
+      }
+      const res = await getMvcOrderbookService().getMyOrders({
+        metabotId,
+        address: input?.address,
+        pair: input?.pair,
+        status: input?.status ?? 'open',
+        includeRefunds: true,
+      });
+      return { ok: true, data: buildOrderbookMyOrdersCardData(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('orderbook:cancelOrder', async (_event, input: {
+    metabotId?: number;
+    outpoint?: string;
+  }) => {
+    try {
+      if (!isChainWriteAllowed()) {
+        return { ok: false, error: 'This instance is read-only. No orderbook transaction was submitted.' };
+      }
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      const outpoint = String(input?.outpoint || '').trim();
+      if (!metabotId || !outpoint) {
+        return { ok: false, error: 'metabotId and outpoint are required' };
+      }
+      const receipt = await withChainWriteBudget('orderbook_cancel', () =>
+        getMvcOrderbookService().cancelOrder({ metabotId, outpoint }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  registerIpcHandler('orderbook:refundFillers', async (_event, input?: {
+    metabotId?: number;
+    fillerOutpoints?: string[];
+  }) => {
+    try {
+      if (!isChainWriteAllowed()) {
+        return { ok: false, error: 'This instance is read-only. No orderbook transaction was submitted.' };
+      }
+      const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
+      if (!metabotId) {
+        return { ok: false, error: 'No MetaBot wallet available' };
+      }
+      const receipt = await withChainWriteBudget('orderbook_refund', () =>
+        getMvcOrderbookService().refundFillers({
+          metabotId,
+          fillerOutpoints: input?.fillerOutpoints,
+        }),
+      );
+      return { ok: true, receipt };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
 
   // Host setting: 「阻止设备休眠」 (General settings). Stored in the app kv

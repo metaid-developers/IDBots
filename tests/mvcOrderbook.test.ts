@@ -367,7 +367,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
   assert.equal(spaceQuote.feeQuote, '0.002');
   assert.equal(spaceQuote.legsCount, 1);
 
-  // 2. Crossing + resting MC/SPACE limit buy (100 MC @ 0.01 SPACE -> 40 MC matched + 60 MC resting OrderBidV2)
+  // 2. Crossing + resting MC/SPACE limit buy (100 MC @ 0.01 SPACE -> 40 MC matched + 60 MC resting OrderBidV3)
   const receipt = await service.placeLimitOrder({
     metabotId: 1,
     pair: 'MC/SPACE',
@@ -377,7 +377,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
     autoMatch: true,
   });
   assert.equal(receipt.action, 'place');
-  assert.equal(receipt.contractType, 'OrderBidV2');
+  assert.equal(receipt.contractType, 'OrderBidV3');
   assert.equal(receipt.matchedAmount, '40');
   assert.equal(receipt.restingAmount, '60');
   assert.deepEqual(receipt.txids, ['tx_take_1', 'tx_place_1']);
@@ -401,7 +401,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
   assert.equal(lastSpacePayload.priceNum, '2000000');
   assert.equal(lastSpacePayload.priceDen, '1');
 
-  // 4. METAID/mBTC resting buy (autoMatch=false) -> OrderTokenV2 selling quoteToken with inverted priceNum/priceDen
+  // 4. METAID/mBTC resting buy (autoMatch=false) -> OrderTokenV3 selling quoteToken with inverted priceNum/priceDen
   const ftPairPlace = await service.placeLimitOrder({
     metabotId: 1,
     pair: 'METAID/mBTC',
@@ -410,7 +410,7 @@ test('MvcOrderbookService quotes SPACE/mBTC fee in SPACE and handles crossing + 
     amount: '50',
     autoMatch: false,
   });
-  assert.equal(ftPairPlace.contractType, 'OrderTokenV2');
+  assert.equal(ftPairPlace.contractType, 'OrderTokenV3');
   const lastFtPayload = preparedPlaces[preparedPlaces.length - 1];
   assert.equal(lastFtPayload.side, 'token');
   assert.equal(lastFtPayload.sellTokenID, MBTC_ID);
@@ -734,8 +734,10 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
     [...toolsMap.keys()].sort(),
     [
       'orderbook_cancel',
+      'orderbook_cancel_all',
       'orderbook_depth',
       'orderbook_my_orders',
+      'orderbook_my_trades',
       'orderbook_pairs',
       'orderbook_place',
       'orderbook_quote',
@@ -788,8 +790,8 @@ test('buildMvcOrderbookAgentTools enforces owner confirmation on writes and emit
 });
 
 test('tool capability registry, mobile expansion patterns, and prompts register all MVC Orderbook V3 DEX tools', () => {
-  const reads = ['orderbook_pairs', 'orderbook_depth', 'orderbook_quote', 'orderbook_my_orders'];
-  const writes = ['orderbook_place', 'orderbook_take', 'orderbook_cancel', 'orderbook_refund'];
+  const reads = ['orderbook_pairs', 'orderbook_depth', 'orderbook_quote', 'orderbook_my_orders', 'orderbook_my_trades'];
+  const writes = ['orderbook_place', 'orderbook_take', 'orderbook_cancel', 'orderbook_cancel_all', 'orderbook_refund'];
 
   for (const name of [...reads, ...writes]) {
     assert.equal(TOOL_CAPABILITY_REGISTRY.get(name)?.domain, 'financial', `${name} must live in financial domain`);
@@ -829,4 +831,110 @@ test('tool capability registry, mobile expansion patterns, and prompts register 
 
   assert.match(buildProjectorModePrompt(), /orderbook-receipt-card/);
   assert.match(buildMobileModePrompt({ includeSharedOwnerRules: false }), /orderbook-\*-card/);
+});
+
+test('Orderbook V3 hardening: scientific notation slippage, risk sentinel TAINTED block, signRequest address binding, cancelAllOrders and getMyTrades', async () => {
+  // 1. Scientific notation price string (e.g. SPACE/mBTC 4e-7) expands cleanly
+  const sciSlip = applyRawPriceSlippage('4e-7', 300, 'up');
+  assert.ok(sciSlip, 'applyRawPriceSlippage should accept scientific notation');
+  assert.equal(BigInt(sciSlip.priceNum) * 10_000_000_000n / BigInt(sciSlip.priceDen), 4120n);
+
+  // 2. MVC Risk Sentinel TAINTED blocks before prepare/sign
+  let prepareCalled = false;
+  const taintedClient = new MvcOrderbookClient({
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/api/risk/check')) {
+        return jsonResp({ code: 0, data: { riskLevel: 'TAINTED', isHackerFunds: true, reason: 'Matched tainted seed' } });
+      }
+      if (u.endsWith('/pairs')) {
+        return jsonResp({ code: 0, data: { lastSeq: 1, pairs: [PAIR_MC_SPACE] } });
+      }
+      prepareCalled = true;
+      return jsonResp({ code: 0, data: {} });
+    },
+  });
+  const taintedSvc = new MvcOrderbookService({
+    metabotStore: fakeStore(),
+    client: taintedClient,
+    batchDelayMs: 0,
+  });
+  await assert.rejects(
+    () => taintedSvc.placeLimitOrder({ metabotId: 1, pair: 'MC/SPACE', side: 'buy', price: '0.01', amount: '10', autoMatch: false }),
+    /RISK_TAINTED/,
+  );
+  assert.equal(prepareCalled, false, 'TAINTED address must block before prepare/sign');
+
+  // 3. Pre-sign signRequest.address mismatch refuses to sign
+  let signCalled = false;
+  const mismatchClient = new MvcOrderbookClient({
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/api/risk/check')) {
+        return jsonResp({ code: 0, data: { riskLevel: 'CLEAN', isHackerFunds: false } });
+      }
+      if (u.endsWith('/pairs')) {
+        return jsonResp({ code: 0, data: { lastSeq: 1, pairs: [PAIR_MC_SPACE] } });
+      }
+      if (u.endsWith('/auth/human-challenge')) {
+        return jsonResp({ code: 0, data: { challenge: 'ch_mm', difficulty: 4, expiresIn: 120 } });
+      }
+      if (u.endsWith('/place/prepare')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            draftId: 'd_mm',
+            action: 'place',
+            status: 'awaiting_signature',
+            signRequests: [{ id: 's1', address: '1AttackerAddrDifferentFromWallet', txHex: '00', inputIndex: 0 }],
+          },
+        });
+      }
+      return jsonResp({ code: 0, data: {} });
+    },
+  });
+  const mismatchSvc = new MvcOrderbookService({
+    metabotStore: fakeStore(),
+    client: mismatchClient,
+    batchDelayMs: 0,
+    signInputs: async () => {
+      signCalled = true;
+      return { address: BOT_ADDR, signatures: [] } as any;
+    },
+  });
+  await assert.rejects(
+    () => mismatchSvc.placeLimitOrder({ metabotId: 1, pair: 'MC/SPACE', side: 'buy', price: '0.01', amount: '10', autoMatch: false }),
+    /signRequest address mismatch/,
+  );
+  assert.equal(signCalled, false, 'Must refuse to sign inputs targeting a foreign address');
+
+  // 4. getMyTrades filters to own maker/taker fills and aggregates volume
+  const tradesClient = new MvcOrderbookClient({
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith('/pairs')) {
+        return jsonResp({ code: 0, data: { lastSeq: 1, pairs: [PAIR_MC_SPACE] } });
+      }
+      if (u.includes('/trades')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            trades: [
+              { txid: '1'.repeat(64), side: 'buy', price: '0.01', fillToken: 5000000000, satsAmount: 50000000, tradeTime: 1700000001, takerAddr: BOT_ADDR, makerAddr: '1Other' },
+              { txid: '2'.repeat(64), side: 'buy', price: '0.01', fillToken: 2000000000, satsAmount: 20000000, tradeTime: 1700000002, takerAddr: '1Other', makerAddr: BOT_ADDR },
+              { txid: '3'.repeat(64), side: 'sell', price: '0.01', fillToken: 9000000000, satsAmount: 90000000, tradeTime: 1700000003, takerAddr: '1OtherA', makerAddr: '1OtherB' },
+            ],
+          },
+        });
+      }
+      return jsonResp({ code: 0, data: {} });
+    },
+  });
+  const tradesSvc = new MvcOrderbookService({ metabotStore: fakeStore(), client: tradesClient, batchDelayMs: 0 });
+  const myTrades = await tradesSvc.getMyTrades({ metabotId: 1, pair: 'MC/SPACE' });
+  assert.equal(myTrades.trades.length, 2);
+  assert.equal(myTrades.trades[0].mySide, 'buy');
+  assert.equal(myTrades.trades[1].mySide, 'sell'); // maker opposite of taker buy
+  assert.equal(myTrades.totalBaseVolume, '70');
+  assert.equal(myTrades.totalQuoteVolume, '0.7');
 });
