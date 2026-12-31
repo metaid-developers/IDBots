@@ -30,5 +30,16 @@ test('mobile checks the opt-in flag before updating the voice mode, draft or foc
   for (const update of ["setVoiceComposerMode('text')", 'chat.setDraft(detail.text)', 'textareaRef.current?.focus()']) {
     assert.ok(handler.indexOf(update) > stop, update);
   }
-  assert.match(handler, /else if \(detail\?\.clear\) \{\s*chat\.setDraft\(''\)/);
+  assert.match(handler, /else if \(detail\?\.clear\) \{\s*(?:setVoiceHint\(null\);\s*)?chat\.setDraft\(''\)/);
+});
+
+test('successful prefill and explicit clear dismiss an earlier conflict hint', () => {
+  const source = readFileSync(new URL('../src/mobile/app/screens/ChatScreen.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('const handleFocusInput =');
+  const handler = source.slice(start, source.indexOf("window.addEventListener('cowork:focus-input'", start));
+  const stop = handler.indexOf('return;', handler.indexOf('showVoiceHint(conflict)'));
+  const clearHint = handler.indexOf('setVoiceHint(null)', stop);
+  const updateDraft = handler.indexOf('chat.setDraft(detail.text)', stop);
+  assert.ok(clearHint > stop && clearHint < updateDraft);
+  assert.match(handler, /else if \(detail\?\.clear\) \{\s*setVoiceHint\(null\);\s*chat\.setDraft\(''\)/);
 });

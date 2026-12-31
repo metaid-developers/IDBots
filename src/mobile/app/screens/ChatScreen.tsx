@@ -1051,9 +1051,11 @@ export default function ChatScreen(props: {
             return;
           }
         }
+        setVoiceHint(null);
         setVoiceComposerMode('text');
         chat.setDraft(detail.text);
       } else if (detail?.clear) {
+        setVoiceHint(null);
         chat.setDraft('');
       }
       window.requestAnimationFrame(() => {
