@@ -74,6 +74,8 @@ export interface DelegateLocalWorkerInput {
   idempotencyKey?: string | null;
   longtermTaskId?: string | null;
   longtermSubtaskId?: string | null;
+  /** Exact intermediate delivery to revise within an active local report. */
+  reviseAcceptedRevision?: number;
   /** Optional parent Task id (`ltt_...`) when this delegation creates a rework/companion child task under an existing task. */
   parentTaskId?: string | null;
   /**
@@ -115,6 +117,8 @@ export interface TwinStepAcceptanceInput {
 }
 
 export interface TwinStepAcceptanceResult {
+  /** A verified delegation may still need acceptance on its parent task. */
+  next?: { tool: 'task_subtask_accept'; subtaskId: string; guidance: string };
   task: OrchestrationTask;
   step: OrchestrationStep;
   /** True for a replay. The supplied evidence has not been appended. */
@@ -272,7 +276,7 @@ const TWIN_DELEGATION_SKILL_TURN_TIMEOUT_MS = 30 * 60 * 1000;
 const TWIN_DELEGATION_WRAP_UP_GRACE_MS = 5 * 60_000;
 const TWIN_DELEGATION_WRAP_UP_EXTENSION_RATIO = 0.5;
 
-function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationTask, step: OrchestrationStep): string {
+function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationTask, step: OrchestrationStep, localReview: boolean): string {
   return [
     '<twin_delegation>',
     `  <task_id>${task.id}</task_id>`,
@@ -290,6 +294,7 @@ function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationT
     jsonBlock(input.permissionScope ?? { workspace: 'read_write', network: 'read_only' }),
     '  </permission_scope>',
     '  <handoff_contract>',
+    localReview ? 'For local review, call task_subtask_submit with kind=file and the absolute draft path in artifacts. Optional checks go in evidence[].note with the same file URI, not in artifacts. No folders or invented URIs. Fix validation errors before handoff. Once recorded, do not resubmit. Return the handoff and leave the final report to the Twin.' : null,
     'Return a concise structured handoff with summary, deliverables, verification evidence, and blockers. Do not claim an external action succeeded without evidence.',
     task.longtermTaskId
       ? `For task_get, longterm_task_get and task_context_read, use <longterm_task_id> as taskId (e.g. task_get(${JSON.stringify({ taskId: task.longtermTaskId })})). <task_id> identifies only the orchestration.`
@@ -694,7 +699,8 @@ export class TwinOrchestrationService {
                   : handoff.state === 'blocked'
                     ? 'blocked'
                     : 'ready_for_review';
-            ltStore.submitSubtaskWork(
+            const localReview = outcome === 'ready_for_review' && ltStore.hasActiveLocalReview?.(ltSub.taskId);
+            const registered = ltStore.submitSubtaskWork(
               ltSub.id,
               {
                 outcome,
@@ -704,13 +710,20 @@ export class TwinOrchestrationService {
                 summary:
                   (handoff.summary || replyText).trim().slice(0, 1200) || `Worker ${worker.name} finished turn`,
                 artifacts: (handoff.deliverables ?? []).map((item) => ({
-                  kind: 'other',
+                  kind: localReview && typeof item === 'string' ? 'file' : 'other',
                   uri: String(item ?? '').trim(),
                 })).filter((a) => Boolean(a.uri)),
                 blockers: handoff.blockers ?? [],
               },
               `worker:${worker.id}`,
             );
+            if (localReview && !registered.ok && registered.error.startsWith('LOCAL_FILES_ONLY:')) {
+              // A handoff without self-registration cannot retry in its own turn.
+              // Release this attempt and tell the Twin, never mark it reviewable.
+              ltStore.releaseSubtaskLease(ltSub.id, attempt.id);
+              handoff.state = 'failed';
+              handoff.blockers = [registered.error];
+            }
           } else {
             ltStore.releaseSubtaskLease(ltSub.id, attempt.id);
           }
@@ -754,6 +767,16 @@ export class TwinOrchestrationService {
       }
       store.updateTaskStatus(currentTask.id, desiredStatus);
     }
+    if (desiredStatus === 'review' && currentTask.longtermTaskId && currentTask.longtermSubtaskId
+        && ltStore?.getSubtask(currentTask.longtermSubtaskId)?.status === 'skipped') {
+      // A late reply can arrive after the parent was closed. A failed
+      // reconciliation must not change the result of a finished attempt.
+      try {
+        if (store.retireSkippedReviews(currentTask.longtermTaskId).includes(currentTask.id)) return;
+      } catch (error) {
+        console.warn('[Orchestration] Could not reconcile late review', error);
+      }
+    }
 
     const latestAttempt = store.getAttempt(attempt.id) ?? attempt;
     this.notifyTwinTerminalState(
@@ -773,9 +796,10 @@ export class TwinOrchestrationService {
     worker: Metabot,
     input: DelegateLocalWorkerInput,
   ): Promise<void> {
-    const prompt = buildWorkerPrompt(input, task, step);
     const attemptId = attempt.id;
     try {
+      const localReview = Boolean(task.longtermTaskId && this.deps.longTermTaskStore?.()?.hasActiveLocalReview?.(task.longtermTaskId));
+      const prompt = buildWorkerPrompt(input, task, step, localReview);
       const replyText = await this.runWorkerTurn({
         systemPrompt: 'You are a persistent Worker Bot executing one delegated step for the owner Twin Bot. Use your own persona, memories, skills, wallet, and permissions. Do not broaden the permission scope or claim unverifiable completion.',
         userMessage: prompt,
@@ -1056,6 +1080,13 @@ export class TwinOrchestrationService {
       || (rawStepId.startsWith('lts_') ? rawStepId : '');
     const effectiveOrchTaskId = rawTaskId && !rawTaskId.startsWith('ltt_') ? rawTaskId : null;
     const effectiveOrchStepId = rawStepId && !rawStepId.startsWith('lts_') ? rawStepId : null;
+    const localRevision = input.reviseAcceptedRevision === undefined ? undefined : {
+      version: input.reviseAcceptedRevision, caller: { sessionId:sourceSessionId, metabotId:twin.id },
+    };
+    if (localRevision && (mode !== 'delegate' || !input.longtermTaskId?.trim() || !input.longtermSubtaskId?.trim()
+        || effectiveOrchTaskId || effectiveOrchStepId || input.parentTaskId || !this.deps.longTermTaskStore?.())) {
+      throw new Error('LOCAL_REVISION_REQUIRES_ORIGINAL_TASK_AND_SUBTASK');
+    }
 
     const requestedIdempotencyKey = String(input.idempotencyKey ?? '').trim();
     if (requestedIdempotencyKey) {
@@ -1071,7 +1102,8 @@ export class TwinOrchestrationService {
           throw new Error('ORCHESTRATION_ATTEMPT_ASSIGNEE_MISMATCH');
         }
         if ((effectiveOrchTaskId && existingTask.id !== effectiveOrchTaskId)
-          || (effectiveOrchStepId && existingStep.id !== effectiveOrchStepId)) {
+          || (effectiveOrchStepId && existingStep.id !== effectiveOrchStepId)
+          || (localRevision && (existingTask.longtermTaskId !== input.longtermTaskId || existingTask.longtermSubtaskId !== input.longtermSubtaskId))) {
           throw new Error('ORCHESTRATION_IDEMPOTENCY_TARGET_MISMATCH');
         }
         const previousResult = existingAttempt.result && typeof existingAttempt.result === 'object'
@@ -1128,7 +1160,7 @@ export class TwinOrchestrationService {
               ? detail.subtasks.find((item) => item.id === explicitSubtaskId)
               : detail.subtasks.find((item) => item.id === detail.currentSubtaskId) ?? detail.subtasks[0])
           : null;
-        if (!sub) throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+        if (!sub) throw new Error(localRevision ? 'LOCAL_REVISION_STALE_OR_OUT_OF_SCOPE' : 'ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
         if (detail && sub) {
           // Guard 1 (Studio separate-Worker quick card protection): if the Twin
           // accidentally passed a 1-subtask `quick` card onto an unrelated
@@ -1221,12 +1253,12 @@ export class TwinOrchestrationService {
         //  1) explicit `input.parentTaskId`;
         //  2) task whose decision/acceptance was JUST resolved in this session;
         //  3) focused open task sharing domain keywords + rework/companion cues.
+        const recentRulingTask = this.deps.getRecentDecisionTaskForSession?.(sourceSessionId) ?? null;
         const inferParentTaskId = (): string | null => {
           const explicitParent = String(input.parentTaskId ?? '').trim();
           if (explicitParent) {
             return ltStore.resolveRootParentTaskId(explicitParent);
           }
-          const recentRulingTask = this.deps.getRecentDecisionTaskForSession?.(sourceSessionId) ?? null;
           if (recentRulingTask) {
             return ltStore.resolveRootParentTaskId(recentRulingTask);
           }
@@ -1260,11 +1292,13 @@ export class TwinOrchestrationService {
           },
           'twin',
         );
-        if (quickCreated.ok && quickCreated.value && quickCreated.value.subtasks[0]) {
+        if (!quickCreated.ok) throw new Error(quickCreated.error || 'ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+        if (quickCreated.value && quickCreated.value.subtasks[0]) {
           if (resolvedParentId) {
             ltStore.supersedeCompletedWorkerSiblingChildren({
               parentTaskId: resolvedParentId,
               newChildTaskId: quickCreated.value.id,
+              reviewedChildId: input.parentTaskId?.trim() || recentRulingTask,
               workerMetabotId: worker.id,
               hasActiveAttemptForTask: (sibTaskId) => {
                 const sibSubId = ltStore.getTask(sibTaskId)?.subtasks[0]?.id;
@@ -1286,6 +1320,7 @@ export class TwinOrchestrationService {
     const courseCorrection = isStudioSession && input.parallelSameWorker !== true && !effectiveOrchTaskId;
     const store = this.deps.orchestrationStore;
     const supersededTaskIds = new Set<string>();
+    let revisionCriteria: string[] | undefined;
     const replaces = (attempt: OrchestrationAttempt) =>
       mode === 'reassign' && attempt.id === step?.activeAttemptId && attempt.stepId === step.id;
     // Resolve all explicit, inherited and session-bound targets before changing
@@ -1297,8 +1332,28 @@ export class TwinOrchestrationService {
     if (ltStore && longtermContext) {
       const { taskId, subtaskId } = longtermContext;
       const sub = ltStore.getSubtask(subtaskId);
-      if (!sub || sub.taskId !== taskId || sub.status === 'accepted' || sub.status === 'skipped') {
+      if (!sub || sub.taskId !== taskId || (!localRevision && sub.status === 'accepted') || sub.status === 'skipped') {
         throw new Error('ORCHESTRATION_TASK_BINDING_UNAVAILABLE');
+      }
+      // Reject before creating an orchestration task, cancelling another run
+      // or claiming a lease. This also covers implicit supervision bindings.
+      if (ltStore.isReservedLocalFinal(sub)) {
+        const detail = ltStore.getTask(taskId);
+        const candidates = detail ? ltStore.localRevisionInputs(detail,worker.id) : [];
+        throw new Error('LOCAL_FINAL_NOT_WORKER: the last step is reserved for Twin HTML. '
+          + (candidates.length ? 'To revise an accepted input call local_worker_delegate with the matching original binding below, a corrective objective and acceptanceCriteria. No parentTaskId. ' + JSON.stringify(candidates)
+            : 'For work under review use twin_task_reassign on the original step. Never create an extra task.'));
+      }
+      if (localRevision && !ltStore.canReviseLocalInput(sub,worker.id,localRevision.version,localRevision.caller)) {
+        throw new Error('LOCAL_REVISION_STALE_OR_OUT_OF_SCOPE');
+      }
+      if (localRevision || (sub.submission && ltStore.getTask(taskId)?.finalAcceptance === 'twin_local')) {
+        // Persist the correction on the same assignment as the new lease.
+        // A short replacement brief cannot silently drop an earlier check.
+        const additional = (input.acceptanceCriteria ?? []).filter((value): value is string =>
+          typeof value === 'string' && Boolean(value.trim())).map(value => value.trim());
+        revisionCriteria = [...new Set([...sub.acceptanceCriteria, ...additional])];
+        input = { ...input, acceptanceCriteria: [...new Set([...revisionCriteria, ...(step?.acceptanceCriteria ?? [])])] };
       }
       // Accepting or rejecting an outstanding proposal clears its lease. Even
       // an explicit retry must wait until the owner returns the work.
@@ -1326,7 +1381,7 @@ export class TwinOrchestrationService {
       }
       // Assignment and rejection both reopen the subtask while preserving the
       // old submission as evidence. A new dispatch must not erase pending work.
-      if (sub.submission?.outcome === 'ready_for_review'
+      if (!localRevision && sub.submission?.outcome === 'ready_for_review'
         && ltStore.getLatestSubtaskEventOfKinds(taskId, subtaskId, ['submitted', 'assigned', 'rejected'])?.kind === 'submitted') {
         const previous = step?.activeAttemptId ? store.getAttempt(step.activeAttemptId) : null;
         if (!previous || previous.workerSessionId !== sub.submission.workerSessionId
@@ -1442,6 +1497,8 @@ export class TwinOrchestrationService {
         {
           assigneeMetabotId: worker.id,
           attemptId: attempt.id,
+          ...(localRevision ? { localRevision } : {}),
+          revisionCriteria,
         },
         'twin',
       );
@@ -1562,10 +1619,24 @@ export class TwinOrchestrationService {
       const acceptance = acceptances[acceptances.length - 1];
       if (acceptance) return { task, step, acceptance, acceptances, alreadyAccepted: true };
     }
+    let next: TwinStepAcceptanceResult['next'];
     if (task.longtermSubtaskId) {
-      const linked = this.deps.longTermTaskStore?.()?.getSubtask(task.longtermSubtaskId);
+      const store = this.deps.longTermTaskStore?.();
+      const linked = store?.getSubtask(task.longtermSubtaskId);
       const blocker = linked && reviewBlocker(linked);
       if (blocker) throw new StepAcceptanceRefusal('TWIN_REVIEW_REQUIRED', blocker);
+      const review = linked?.submission?.twinVerification;
+      if (linked?.status === 'in_progress' && linked.taskId === task.longtermTaskId
+          && review?.passed && !review.invalidatedAt && review.requestMessageId) {
+        const parent = store?.getTask(linked.taskId);
+        if (parent?.stage === 'active' && parent.finalAcceptance === 'twin_local'
+            && parent.originMessageId === review.requestMessageId && !store?.isReservedLocalFinal(linked)) {
+          next = {
+            tool: 'task_subtask_accept', subtaskId: linked.id,
+            guidance: 'Only the delegation was accepted. If this input meets the original request, accept this parent subtask now. After all inputs are accepted, write and preview the final HTML anew before final acceptance.',
+          };
+        }
+      }
     }
     const acceptance = this.deps.orchestrationStore.recordStepAcceptance({
       stepId: step.id,
@@ -1607,6 +1678,7 @@ export class TwinOrchestrationService {
       );
     }
     return {
+      ...(next && taskAutoCompleted ? { next } : {}),
       task: this.deps.orchestrationStore.getTask(task.id)!,
       step: this.deps.orchestrationStore.getStep(step.id)!,
       acceptance,

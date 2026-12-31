@@ -116,6 +116,9 @@ import {
   generateStudioChapterCard,
   resolveActiveChapterOpenLoops,
   studioChapterCardToJson,
+  studioDeliveryContext,
+  chapterDeliveries,
+  studioChapterDialogue,
   STUDIO_CHAPTER_CARD_TIMEOUT_MS,
 } from './studioChapterCard';
 import { resolveStudioChapterAutoClose } from './studioChapterTriggers';
@@ -405,6 +408,8 @@ import {
   type NativeScheduledTaskAgentControl,
 } from './scheduledTaskAgentTools';
 import { buildLongTermTaskAgentTools, type LongTermTaskAgentControl } from './longTermTaskAgentTools';
+import { LOCAL_REVISION_GUIDANCE, localReportPreviewInstruction } from '../shared/studioLocalAcceptance';
+import { LOCAL_ACCEPTANCE_TURN_GUIDANCE, localAcceptanceForOwnerTurn } from './studioLocalAcceptanceTurn';
 import {
   buildPortableTaskIntentRubricSpec,
   formatTaskIntentPromptHint,
@@ -1932,6 +1937,8 @@ interface ActiveSession {
    * topic context. Re-captured per turn at the entry arm site.
    */
   assistantOwnerTurnUserText?: string;
+  /** The exact Studio owner message, only for the lifetime of its local turn. */
+  localAcceptanceMessageId?: string | null;
   /** Persistence-only flag; it does not identify whether the owner initiated the turn. */
   skipInitialUserMessage: boolean;
   /** Explicit owner-initiated turn, including UI starts whose user message is already persisted. */
@@ -5423,6 +5430,12 @@ export class CoworkRunner extends EventEmitter {
     if (chapterBlocks.length === 0 && hits.length === 0) {
       return 'No chapter cards or earlier messages in this conversation match the query.';
     }
+    if (chapterBlocks.length) {
+      const ledger = studioDeliveryContext(chapterDeliveries(
+        chapterHits.map(hit => hit.chapter), this.longTermTaskTools?.store().listStudioLocalDeliveries(sessionId),
+      ));
+      if (ledger) chapterBlocks.push(ledger);
+    }
     const messageBlocks = hits.map((hit) => {
       const date = new Date(hit.createdAt || 0);
       const pad = (value: number): string => String(value).padStart(2, '0');
@@ -7744,8 +7757,10 @@ export class CoworkRunner extends EventEmitter {
       'In Studio conversations, cleanly separate casual chat from deliverable tasks: if a message needs no persistent local file, code change, media output, or on-chain write, reply conversationally with zero task overhead; if it requires concrete deliverables, align requirements up front (calling studio_presence_mark({ mode: "shaping" }) when waiting on owner clarification), record it in the task ledger, and delegate execution to Workers while staying immediately responsive to the owner. Under the Studio Chief-of-Staff boundary, keep `bash` strictly to read-only inspection and verification (never author deliverables, edit source files, or run mutating/build scripts via `bash` — only `reports/*.html` projector pages may be written directly); read-only MetaTask/Escrow (`metatask_list`/`metatask_get`/`metatask_replay`, `escrow_order_list`/`escrow_order_info`) and social/MetaWeb lookup tools are open for verification. Social write tools are mounted on this surface for the Twin\'s own chain identity (post_buzz / post_simplenote / post_simplequestion / post_simpleanswer / post_simplelog / omni_cast / comment_pin / like_pin / group_chat / send_private_chat) — send them only when the owner explicitly asks for that social action; heavy worker-economy write families (MetaTask, escrow, Agentpedia governance, prediction ledger) remain off-surface. For Twin-signed on-chain publication of Worker-verified deliverables after owner approval, prefer twin_stamp_publish so broadcast runs asynchronously without blocking chat. For scheduled or recurring tasks across yourself or any local Worker Bot, call the native scheduled_task_create / scheduled_task_list / scheduled_task_update / scheduled_task_toggle / scheduled_task_run / scheduled_task_runs / scheduled_task_delete tools directly (setting metabotId to the target specialist Worker when appropriate, always supplying exitCondition on recurring schedules) — never shell out to curl or /tmp scripts.',
       'Speak in plain user language, not internal jargon: align with what the owner sees in the UI, lead with the conclusion, and never hand the owner homework. Own the task lifecycle: when the goal is met, lead with that conclusion, summarize the delivered result, and move the task to review — or close out a finished one-off yourself — instead of stalling in executing and asking the owner what to do next. The UI the owner sees is the source of truth: refer to tasks by title (never #id), use the UI status words, and leave zero ambiguity about what happened and what, if anything, you still need from the owner.',
       'Your closing message IS the delivery: lead with the result itself and where it lives, showing every on-chain artifact as a full-text MetaWeb URI markdown link (pin:// / metaapp:// / metafile:// — complete URI, never ellipsized); verification notes and retries come after, briefly — the owner wants the outcome, not a process narrative.',
-      'When delegating, define observable acceptanceCriteria with expected outcomes. Before proposing a Worker delivery for acceptance, independently check each criterion using your own authorized tools and record the results via task_subtask_verify. Keep failed checks in rework. The owner retains final approval.',
-      'Tasks are first-class entities across all sessions and channels (Studio, BotWorks, Mobile, IM/Telegram); sessions are merely interaction channels. Recall in-flight or historical tasks immediately with `task_list_active` / `task_search`, create cards via `task_create` whenever an intent produces a deliverable — no permission-asking — coordinate through the shared Task object (`task_get`, `task_context_read`, Worker `task_subtask_submit`), and park finished proposals/deliverables in `waiting_owner` (`task_subtask_propose` / `studio_decision_enqueue`) for final sign-off. NEVER use `ask_user_question` for deliverable acceptance, approval rulings, or selecting among produced plans/articles/designs (`ask_user_question` is only for pre-task initial surveys); always present the full file/HTML on the right projector with clickable `preview-file://` / `preview-metaapp://` links and let the owner reply A or B in the left chat input.',
+      'When delegating, define observable acceptanceCriteria with expected outcomes. Independently check each criterion using your own authorized tools and record the results via task_subtask_verify before accepting Worker submissions. Keep failed checks in rework.',
+      LOCAL_REVISION_GUIDANCE,
+      'Tasks are first-class entities across all sessions and channels (Studio, BotWorks, Mobile, IM/Telegram); sessions are merely interaction channels. Recall in-flight or historical tasks immediately with `task_list_active` / `task_search`, create cards via `task_create` whenever an intent produces a deliverable — no permission-asking — coordinate through the shared Task object (`task_get`, `task_context_read`, Worker `task_subtask_submit`). By default park finished proposals/deliverables in `waiting_owner` (`task_subtask_propose` / `studio_decision_enqueue`) for final sign-off. NEVER use `ask_user_question` for deliverable acceptance, approval rulings, or selecting among produced plans/articles/designs (`ask_user_question` is only for pre-task initial surveys). For owner decisions, present the full file/HTML on the right projector with clickable `preview-file://` / `preview-metaapp://` links and let the owner reply A or B in the left chat input.',
+      'For multi-Worker Studio local reports, plan a separate last Twin consolidation step depending on every Worker branch. Only a `task_get` result with top-level finalAcceptance="twin_local" permits Twin final acceptance for that task. Never infer or grant it yourself. In this case use local Workers only. Once every Worker submission is verified and accepted and no decision remains, use write for the static reports/*.html summary (no CSS comments, scripts, forms, links or images). ' + localReportPreviewInstruction() + ' Then call task_subtask_accept with absolute reportHtmlPath and checks in note. Omit ownerApprovedInChat. On success, let the notification deliver the result without a decision card. No extra permissions, external actions or publishing.',
       buildPortableTaskIntentRubricSpec(),
     ].join('\n');
   }
@@ -8429,7 +8444,11 @@ export class CoworkRunner extends EventEmitter {
    * by the current user text and carries user facts.
    */
   private buildSessionChaptersPromptBlock(sessionId: string): string {
-    return formatStudioChaptersPromptBlock(this.store.listStudioChapters(sessionId));
+    const chapters = this.store.listStudioChapters(sessionId);
+    const lastClosed = chapters.filter(chapter => chapter.endedAt != null).at(-1);
+    return formatStudioChaptersPromptBlock(chapters, lastClosed
+      ? chapterDeliveries([lastClosed], this.longTermTaskTools?.store().listStudioLocalDeliveries(sessionId))
+      : undefined);
   }
 
   /** Build a bounded, recent-only context for shadow chapter-boundary scoring. */
@@ -11805,13 +11824,11 @@ export class CoworkRunner extends EventEmitter {
     if (!chapter) {
       return { success: false, error: 'Chapter bookkeeping is unavailable right now.' };
     }
-    const chapterMessages = (this.store.getSession(sessionId)?.messages ?? [])
-      .filter((message) => (message.timestamp ?? 0) >= chapter.startedAt)
+    const chapterMessages = studioChapterDialogue(this.store.getSession(sessionId)?.messages ?? [], chapter)
       .filter((message) => options.boundaryBeforeSequence == null
         || (message.sequence != null
           ? message.sequence < options.boundaryBeforeSequence
-          : (message.timestamp ?? 0) < (options.newChapterStartedAt ?? Number.POSITIVE_INFINITY)))
-      .filter((message) => message.type === 'user' || message.type === 'assistant');
+          : (message.timestamp ?? 0) < (options.newChapterStartedAt ?? Number.POSITIVE_INFINITY)));
     if (chapterMessages.filter((message) => String(message.content ?? '').trim().length > 0).length === 0) {
       return { success: false, error: 'This chapter has no conversation to close yet.' };
     }
@@ -11826,12 +11843,17 @@ export class CoworkRunner extends EventEmitter {
       const priorClosedChapters = this.store.listStudioChapters(sessionId).filter((item) => item.endedAt != null);
       const previousOpenLoops = resolveActiveChapterOpenLoops(priorClosedChapters);
       let card = buildStudioChapterCardFallback(chapterMessages, previousOpenLoops);
-      let cardSource: 'llm' | 'fallback' = 'fallback';
+      let cardSource: 'llm' | 'fallback' | 'receipt' = 'fallback';
       let segmentCount = 1;
       try {
         const generated = await generateStudioChapterCard({
           messages: chapterMessages,
           previousOpenLoops,
+          deliveries: chapterDeliveries([chapter],
+            this.longTermTaskTools?.store().listStudioLocalDeliveries(sessionId, options.newChapterStartedAt)),
+          localDelivery: closeReason === 'task_boundary'
+            ? messageId => this.longTermTaskTools?.store().getSoloStudioLocalDelivery(sessionId, messageId, chapter.startedAt) ?? null
+            : undefined,
           callLlm: (sysPrompt, usrPrompt) =>
             performChatCompletionForOrchestrator(sysPrompt, usrPrompt, cardModelId, {
               llmProvider: cardProvider,
@@ -12386,6 +12408,8 @@ export class CoworkRunner extends EventEmitter {
           idempotencyKey: typeof toolInput.idempotencyKey === 'string' ? toolInput.idempotencyKey : null,
           longtermTaskId: typeof toolInput.longtermTaskId === 'string' ? toolInput.longtermTaskId : null,
           longtermSubtaskId: typeof toolInput.longtermSubtaskId === 'string' ? toolInput.longtermSubtaskId : null,
+          parentTaskId: typeof toolInput.parentTaskId === 'string' ? toolInput.parentTaskId : null,
+          reviseAcceptedRevision: typeof toolInput.reviseAcceptedRevision === 'number' ? toolInput.reviseAcceptedRevision : undefined,
           parallelSameWorker: toolInput.parallelSameWorker === true,
         });
         this.studioChiefOfStaffTools?.markPresence(sessionId, 'idle');
@@ -14161,6 +14185,9 @@ export class CoworkRunner extends EventEmitter {
     // runner build and the host-tool build inside ONE turn).
     if (!this.isMobileOwnerChatSession(sessionId) && this.isAssistantModeOwnerChatSession(sessionId)) {
       this.settledMobileExpansionBySession.delete(sessionId);
+    }
+    if (activeSession.localAcceptanceMessageId) {
+      dshUserPrompt = `${LOCAL_ACCEPTANCE_TURN_GUIDANCE}\n\n${dshUserPrompt}`;
     }
     this.updateMobileToolExpansions(sessionId, prompt, activeSession.crossUserLocked);
     const hub = this.ensureDshTurnHub();
@@ -17615,6 +17642,7 @@ export class CoworkRunner extends EventEmitter {
             longtermTaskId: z.string().optional().describe('Optional Managed Task Tree id (ltt_...) to bind this Worker delegation to.'),
             longtermSubtaskId: z.string().optional().describe('Optional Managed Task Tree subtask id (lts_...) to bind this Worker delegation to.'),
             parentTaskId: z.string().optional().describe('Optional parent Task id (ltt_...) when delegating a rework, companion asset (e.g. illustrations), or follow-up revision spawned from an existing task so it indents cleanly under that parent task.'),
+            reviseAcceptedRevision: z.number().int().positive().optional().describe('Only for an already Twin-accepted intermediate of an active twin_local task. Pass its exact submission.revision with original longtermTaskId, longtermSubtaskId, same worker and corrective objective. Omit parentTaskId. For drafts under review use twin_task_reassign instead.'),
             parallelSameWorker: z.boolean().optional().describe('Leave false/omitted when updating or revising an in-flight instruction for the SAME Worker (the host will automatically stop their obsolete in-flight run and replace it cleanly). Set true ONLY when you intentionally want the exact same Worker running two separate parallel jobs at once.'),
           },
           async (args) => {
@@ -18346,6 +18374,7 @@ export class CoworkRunner extends EventEmitter {
         ...buildLongTermTaskAgentTools({
           tool,
           control: this.longTermTaskTools,
+          localAcceptanceMessageId: () => this.activeSessions.get(sessionId)?.localAcceptanceMessageId ?? null,
           // The calling session: longterm_task_create defaults
           // definitionSessionId to it, so a task born in chat keeps its birth
           // conversation visible to the heartbeat's venue rules — same
@@ -19340,7 +19369,13 @@ export class CoworkRunner extends EventEmitter {
     );
     activeSession.executionMode = 'local';
     this.store.updateSession(sessionId, { executionMode: 'local' });
-    await this.runLocalKernel(activeSession, effectivePrompt, resolvedCwd, systemPrompt);
+    const messageId = localAcceptanceForOwnerTurn(this.store, activeSession, prompt);
+    activeSession.localAcceptanceMessageId = messageId;
+    try {
+      await this.runLocalKernel(activeSession, effectivePrompt, resolvedCwd, systemPrompt);
+    } finally {
+      if (activeSession.localAcceptanceMessageId === messageId) activeSession.localAcceptanceMessageId = null;
+    }
   }
 
   private retireSandboxVm(activeSession: ActiveSession): void {

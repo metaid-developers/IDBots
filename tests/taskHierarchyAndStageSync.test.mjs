@@ -268,7 +268,10 @@ test('Issue 2: Rework & companion tasks auto-bind parentTaskId (19d9aafd flow: p
     });
     const v3Task = ltStore.getTask(dV3.task.longtermTaskId);
     assert.equal(v3Task.parentTaskId, parentId, 'Grandchild v3 flattens cleanly to root parent task');
-    assert.equal(ltStore.getTask(v2Task.id).stage, 'done', 'Superseded v2 child task for Lucy is auto-closed');
+    const priorDraft = ltStore.getTask(v2Task.id);
+    assert.equal(priorDraft.stage, 'done', 'Superseded v2 child task for Lucy is auto-closed');
+    assert.equal(priorDraft.subtasks[0].status, 'skipped', 'replacing a draft does not sign it');
+    assert.equal(priorDraft.subtasks[0].acceptedBy, null);
   } finally {
     try { sqliteStore.close?.(); } catch {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}

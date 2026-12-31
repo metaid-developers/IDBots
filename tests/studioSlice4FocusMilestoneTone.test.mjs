@@ -568,6 +568,47 @@ test('Slice 4 Part B: Milestone & anomaly-driven Worker supervision updates fire
   }
 });
 
+test('DC-50: routine sibling handoffs and silent supervision do not post duplicate Studio bubbles', async () => {
+  const harness = await createSqliteHarness('idbots-dc50-quiet-');
+  try {
+    const sid = 'studio-quiet';
+    const cowork = createInMemoryCoworkStore([{
+      id:sid, sessionType:'browser', assistantMode:true, metabotId:1,
+      messages:[{ id:'m', type:'user', content:'Prepare a local report', timestamp:1 }],
+    }]);
+    let now = 1000;
+    const workers = ['Nova','Echo'].map((workerName, i) => ({
+      workerName, workerMetabotId:i+2, attemptId:'attempt'+i, startedAt:1, title:'Inspect', longtermTaskId:'quiet',
+    }));
+    const generated = [];
+    const service = new StudioChiefOfStaffService({
+      now:()=>now, waitingReassuranceIntervalsMs:[60000], milestoneUpdateCooldownMs:60000,
+      coworkStore:()=>cowork, coworkRunner:()=>({isSessionActive:()=>false}),
+      decisionQueueStore:()=>new StudioDecisionQueueStore(harness.db,harness.saveDb),
+      followUpStore:()=>new ProactiveFollowUpStore(harness.db,harness.saveDb),
+      resolveTwinMetabotId:()=>1, getPreferredStudioSessionId:()=>sid,
+      listOpenSiblingDelegations:()=>workers, isQuietLocalTask:id=>id==='quiet',
+      generateWaitingReassurance:async input=>{ generated.push(input); return '正在处理普通任务。'; },
+    });
+    const tick = async () => { now+=120000; await service.checkProgressiveWaitingReassurance(sid,now); };
+    await tick();
+    const supervisor = workers.pop();
+    await tick();
+    service.activeReviews.set({originStudioSessionId:sid},supervisor);
+    assert.equal(service.getActiveSupervisionForSession(sid),supervisor);
+    const last = workers.pop();
+    await tick();
+    assert.equal(generated.length,0);
+    workers.push(last,{...last,attemptId:'other',workerName:'Other',longtermTaskId:'normal'});
+    await tick();
+    await tick();
+    assert.ok(generated.length>0);
+    assert.deepEqual(generated[0].workers.map(w=>w.workerName),['Other']);
+  } finally {
+    disposeTempStore(harness.sqliteStore,harness.dir);
+  }
+});
+
 test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stutters while preserving Turn-1 greetings and new tasks, and prompts enforce proportional Chief-of-Staff tone', () => {
   // 1. Turn 1 cold-start greetings and brand-new tasks are NOT suppressed.
   assert.equal(

@@ -75,6 +75,14 @@ test('worker attempt terminals wire the owner push through the orchestration ser
 });
 
 
+test('DC-50: only successful scoped work is quiet, never failed runs or final delivery', () => {
+  assert.match(main,/outcome === 'completed' && getLongTermTaskStore\(\)\.isQuietLocalSession/);
+  assert.match(main,/event\.outcome === 'completed'\s+&& getLongTermTaskStore\(\)\.isQuietLocalTask/);
+  const transitions=main.slice(main.indexOf('longTermTaskStore.onSubtaskStatusChange'),main.indexOf('recordLongTermTask({'));
+  assert.match(transitions,/change\.status === 'waiting_owner'/);
+  assert.doesNotMatch(transitions,/isQuietLocal/);
+});
+
 test('inbound A2A owner notifications are wired through the accepted-message hook with local-peer suppression', () => {
   assert.match(main, /recordA2AInboundOwnerNotification\(getNotificationService\(\), inboundEvent/);
   assert.match(main, /ownGlobalMetaIds: getMetabotStore\(\)\.listMetabots\(\)/);

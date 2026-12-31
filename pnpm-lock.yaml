@@ -188,6 +188,9 @@ importers:
       meta-contract:
         specifier: ^0.4.20
         version: 0.4.20
+      parse5:
+        specifier: 8.1.1
+        version: 8.1.1
       pdfjs-dist:
         specifier: ^6.2.108
         version: 6.2.108

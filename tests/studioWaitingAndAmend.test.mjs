@@ -476,10 +476,11 @@ test('Session 0bf9184a regressions: continuous wait timing survives retries & ve
     assert.ok(t1.reassuranceMessageId);
     assert.equal(seenInputs[0].waitedMinutes, 5);
 
+    const batch = {originStudioSessionId:'new-studio-0bf9184a'};
     // T + 11m: Attempt 1 fails -> back-office [督办] starts with a newer startedAt!
     clock += 6 * 60_000;
     openWorkers = [];
-    cos['activeSupervisionsBySession'].set('new-studio-0bf9184a', {
+    cos.activeReviews.set(batch, {
       attemptId: 'att-1',
       workerMetabotId: 2,
       workerName: 'Builder阿码',
@@ -490,7 +491,7 @@ test('Session 0bf9184a regressions: continuous wait timing survives retries & ve
 
     // T + 13m: [督办] re-delegates Attempt 2 with startedAt = T + 13m!
     clock += 2 * 60_000;
-    cos['activeSupervisionsBySession'].delete('new-studio-0bf9184a');
+    cos.activeReviews.delete(batch);
     openWorkers = [
       {
         attemptId: 'att-2',
@@ -513,7 +514,7 @@ test('Session 0bf9184a regressions: continuous wait timing survives retries & ve
     // T + 25m: Attempt 2 finishes -> [督办] verification starts with startedAt = T + 25m!
     clock += 10 * 60_000;
     openWorkers = [];
-    cos['activeSupervisionsBySession'].set('new-studio-0bf9184a', {
+    cos.activeReviews.set(batch, {
       attemptId: 'att-2',
       workerMetabotId: 2,
       workerName: 'Builder阿码',
@@ -541,7 +542,7 @@ test('Session 0bf9184a regressions: continuous wait timing survives retries & ve
     assert.equal(studioMessages.length, beforeEmptyCount, 'duplicate LLM output is dropped');
 
     // 3. [督办] finishes verification and enqueues decision for new-studio-0bf9184a!
-    cos['activeSupervisionsBySession'].delete('new-studio-0bf9184a');
+    cos.activeReviews.delete(batch);
     const newItem = queue.enqueue({
       dedupeKey: 'batch-receipt-fix-acceptance',
       twinMetabotId: 1,

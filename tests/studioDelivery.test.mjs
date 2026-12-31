@@ -39,7 +39,7 @@ async function fixture(t) {
     reportHtmlPath: files[1],
     evidence: files.map((uri, i) => ({ kind: 'file', uri, ...(i === 2 ? { primaryDeliverable: true } : {}) })),
   };
-  return { tasks, task, sub, card, queue, files };
+  return { tasks, task, sub, card, queue, files, db: stores[0], save: stores[1] };
 }
 
 test('DC-49: the marked HTML survives the tool schema and owner acceptance separately from the briefing', async t => {
@@ -112,4 +112,46 @@ test('only an explicit acceptance of the exact waiting step in the presenting se
   }
   assert.equal(queue.getById(item.id).status, 'presenting');
   assert.equal(tasks.getSubtask(sub.id).status, 'waiting_owner');
+});
+
+test('DC-49 integrated ruling rolls back both sides and pins the approved version exactly once', async t => {
+  const { applyStudioRuling } = require('../dist-electron/main/services/studioRuling.js');
+  const { queue, tasks, task, sub, card, files, db, save } = await fixture(t);
+  assert.equal(tasks.waitSubtask(sub.id, { kind: 'owner', note: 'Review' }, 'twin').ok, true);
+  const { item } = queue.enqueue(card);
+  queue.claimNextForPresentation(1, 'studio');
+  const signOff = () => applyStudioRuling(db, save, queue, tasks, item.id, 'Accepted', 'accept', 'studio');
+  fs.writeFileSync(files[2], 'unreviewed');
+  assert.throws(signOff, /DELIVERY_CHANGED/);
+  fs.writeFileSync(files[2], path.basename(files[2]));
+  const resolve = queue.resolve;
+  queue.resolve = () => null;
+  assert.throws(signOff, /QUEUE_RESOLUTION_FAILED/);
+  queue.resolve = resolve;
+  assert.equal(queue.getById(item.id).status, 'presenting');
+  assert.equal(tasks.getSubtask(sub.id).status, 'waiting_owner');
+  assert.equal(tasks.getSubtask(sub.id).evidence.length, 0);
+  assert.equal(signOff().item.status, 'resolved');
+  assert.equal(signOff().replay, true);
+  assert.equal(tasks.getTask(task.id).stage, 'done');
+  assert.equal(tasks.listEvents(task.id).filter(e => e.kind === 'completed').length, 1);
+  assert.deepEqual(tasks.getSubtask(sub.id).evidence, [
+    { kind: 'file', uri: files[2], acceptedReport: true, acceptedDecisionId: item.id },
+  ]);
+});
+
+test('DC-49: an unresolved layout choice prevents a separate Twin call from advancing the exact step', async t => {
+  const { applyStudioRuling } = require('../dist-electron/main/services/studioRuling.js');
+  const { queue, tasks, sub, card, db, save } = await fixture(t);
+  const { item } = queue.enqueue({ ...card, evidence: [], question: 'Summary first?' });
+  queue.claimNextForPresentation(1, 'studio');
+  assert.ok(tasks.waitSubtask(sub.id, { kind: 'owner', note: 'Layout' }, 'twin').ok);
+  const premature = tasks.acceptSubtask(sub.id, 'twin', 'Choice recorded');
+  assert.equal(premature.ok, false);
+  assert.match(premature.error, /STUDIO_DECISION_PENDING/);
+  assert.equal(tasks.getSubtask(sub.id).status, 'waiting_owner');
+  assert.equal(queue.getById(item.id).status, 'presenting');
+  applyStudioRuling(db, save, queue, tasks, item.id, 'B', 'continue', 'studio');
+  assert.equal(tasks.getSubtask(sub.id).status, 'in_progress');
+  assert.ok(tasks.acceptSubtask(sub.id, 'twin', 'Layout applied').ok);
 });

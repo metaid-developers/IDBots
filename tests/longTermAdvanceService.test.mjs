@@ -1985,3 +1985,20 @@ test('Studio owner venue stamps owner-attention as resolved on first park so sta
   assert.equal(store.getTask(taskId).subtasks[0].status, 'in_progress', 'stale attention key must not re-park subtask into waiting_owner');
   assert.equal(second.escalated.length, 0, JSON.stringify(second));
 });
+
+test('DC-62: a restored Studio handoff stays in its supervisor without spawning a second conversation', async () => {
+  const {store,cowork,deps} = await openWorld();
+  const created = store.createUnifiedTask({ title:'Summary', originChannel:'studio',
+    originSessionId:'studio', originMessageId:'request',
+    subtasks:[{title:'Input'}, {title:'Consolidate',preferredChannel:'owner_together',dependsOnOrdinals:[1]}],
+  },'twin');
+  assert.ok(created.ok);
+  assert.ok(store.acceptSubtask(created.value.subtasks[0].id,'owner').ok);
+  const routed = [];
+  const advance = new LongTermAdvanceService({...deps, resumeStudioHandoff(id) { routed.push(id); return true; }});
+  const result = await advance.run();
+  assert.deepEqual(routed,[created.value.id]);
+  assert.equal(result.escalated.length,0);
+  assert.equal(cowork.calls.create.length,0);
+  assert.equal(cowork.calls.message.length,0);
+});

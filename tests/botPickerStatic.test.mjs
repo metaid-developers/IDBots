@@ -46,7 +46,10 @@ test('the Studio header rests at identity height, previews title on hover/focus,
   const sidebarSource = read('src/renderer/components/Sidebar.tsx');
   assert.match(panelSource, /import \{ createPortal \} from 'react-dom';/);
   assert.match(panelSource, /cowork-header-identity-anchor/);
-  assert.match(panelSource, /className="flex items-center justify-end gap-0\.5 pb-1\.5"/);
+  const toolsSource = read('src/renderer/features/botBrowser/StudioComposerTools.tsx');
+  assert.match(panelSource, /<StudioComposerTools\b[\s\S]*?folderButtonRef[\s\S]*?<\/StudioComposerTools>/);
+  assert.match(toolsSource, /className="flex flex-wrap items-center justify-end gap-1 pb-1\.5"/);
+  assert.match(toolsSource, /className="flex min-w-0 items-center gap-0\.5">\{children\}/);
 
   const headerStart = sidebarSource.indexOf('data-slot="studio-task-header"');
   const headerTagEnd = sidebarSource.indexOf('>', headerStart);

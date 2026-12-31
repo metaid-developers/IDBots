@@ -196,7 +196,7 @@ test('bot_browser_open_uri newTab=true still lands in the session showcase tab',
   // newTab is accepted for compatibility: there is exactly one showcase tab
   // per session, so the open goes through open-tab bound to that role.
   assert.deepEqual(calls.execute, [
-    { action: 'open-tab', uri: 'metaapp://xyz', sessionId: 'session-1', role: 'showcase' },
+    { action: 'open-tab', uri: 'metaapp://xyz', sessionId: 'session-1', role: 'showcase', activate: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
   ]);
@@ -229,7 +229,7 @@ test('bot_browser_preview_local opens preview-metaapp URI in the showcase tab by
   const { calls, byName } = makeHarness();
   const result = await byName.bot_browser_preview_local.handler({ path: process.cwd() });
   assert.deepEqual(calls.execute, [
-    { action: 'open-tab', uri: `preview-metaapp://localhost${process.cwd()}`, sessionId: 'session-1', role: 'showcase' },
+    { action: 'open-tab', uri: `preview-metaapp://localhost${process.cwd()}`, sessionId: 'session-1', role: 'showcase', activate: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
     { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
   ]);
@@ -266,7 +266,7 @@ test('bot_browser_preview_local previews a markdown file via preview-file', asyn
     const { calls, byName } = makeHarness();
     const result = await byName.bot_browser_preview_local.handler({ path: filePath });
     assert.deepEqual(calls.execute, [
-      { action: 'open-tab', uri: `preview-file://localhost${filePath}`, sessionId: 'session-1', role: 'showcase' },
+      { action: 'open-tab', uri: `preview-file://localhost${filePath}`, sessionId: 'session-1', role: 'showcase', activate: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
     ]);
@@ -285,7 +285,7 @@ test('bot_browser_preview_local keeps html files and directories on preview-meta
     const { calls, byName } = makeHarness();
     await byName.bot_browser_preview_local.handler({ path: filePath });
     assert.deepEqual(calls.execute, [
-      { action: 'open-tab', uri: `preview-metaapp://localhost${filePath}`, sessionId: 'session-1', role: 'showcase' },
+      { action: 'open-tab', uri: `preview-metaapp://localhost${filePath}`, sessionId: 'session-1', role: 'showcase', activate: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
     ]);
@@ -302,7 +302,7 @@ test('bot_browser_preview_local percent-encodes path segments', async () => {
     const { calls, byName } = makeHarness();
     await byName.bot_browser_preview_local.handler({ path: filePath });
     assert.deepEqual(calls.execute, [
-      { action: 'open-tab', uri: `preview-file://localhost${dir}/${encodeURIComponent('a b#c.md')}`, sessionId: 'session-1', role: 'showcase' },
+      { action: 'open-tab', uri: `preview-file://localhost${dir}/${encodeURIComponent('a b#c.md')}`, sessionId: 'session-1', role: 'showcase', activate: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'stage', background: true },
       { action: 'get-tabs', sessionId: 'session-1', role: 'showcase', background: true },
     ]);
@@ -843,4 +843,66 @@ test('search_preference_comparisons reports honest empties and unavailable valid
   const result = await unavailable.search_preference_comparisons.handler({ chainName: 'mvc' });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /Validated preference aggregation is not yet available/);
+});
+
+test('DC-81: private report text follows the intact two-line receipt only for the local reviewer', async () => {
+  const { calls, byName } = makeScreenshotHarness({control:{
+    isBackgroundSession:()=>true,
+    inspectLocalReport:async()=>({data:'Zm9v',mimeType:'image/png',width:1120,height:800,digest:'b'.repeat(64),
+      reviewText:'Review the last checklist'}),
+  }});
+  const result = await byName.bot_browser_screenshot.handler({uri:'preview-metaapp://localhost/tmp/final.html'});
+  assert.deepEqual(result.content[1].text.split('\n'),[
+    'Captured Bot Browser local review — 1120x800 px, PNG.', 'Local HTML SHA-256: ' + 'b'.repeat(64), 'Review the last checklist',
+  ]);
+  assert.deepEqual(calls.execute, []);
+  assert.deepEqual(calls.screenshot, []);
+});
+
+test('DC-80: inspecting a background report never reads or restores a foreground tab', async () => {
+  const uri = 'preview-metaapp://localhost/tmp/final.html';
+  for (const failed of [false,true]) {
+    const { calls, byName } = makeScreenshotHarness({control:{
+      isBackgroundSession:()=>true,
+      inspectLocalReport: async (sessionId,file) => {
+        assert.equal(sessionId,'session-1');
+        assert.equal(file,'/tmp/final.html');
+        if (failed) throw new Error('LOCAL_REPORT_CHANGED_DURING_PREVIEW');
+        return {data:'Zm9v',mimeType:'image/png',width:1120,height:800,digest:'a'.repeat(64)};
+      },
+    }});
+    const result = await byName.bot_browser_screenshot.handler({uri,waitMs:0});
+    if (failed) {
+      assert.equal(result.isError,true);
+      assert.match(result.content[0].text,/LOCAL_REPORT_CHANGED/);
+    } else {
+      assert.equal(result.content[0].type,'image');
+      assert.match(result.content[1].text,/^Captured Bot Browser local review — .*\nLocal HTML SHA-256: a{64}$/);
+    }
+    assert.deepEqual(calls.execute,[]);
+    assert.deepEqual(calls.screenshot,[]);
+  }
+});
+
+test('local HTML preview evidence is bound to one active tab and the same bytes throughout capture', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-shot-'));
+  t.after(() => { try { fs.rmSync(dir, {recursive:true,force:true}); } catch {} });
+  const file = path.join(dir, 'brief.html');
+  const uri = (await import('node:url')).pathToFileURL(file).href.replace('file:', 'preview-metaapp:');
+  for (const scenario of ['same','switch','rewrite','window','tab','crop']) {
+    fs.writeFileSync(file,'<p>Local report</p>');
+    let id = 5;
+    const { byName } = makeScreenshotHarness({control:{
+      execute: async () => ({activeTab: {id,uri},tabs:[]}),
+      screenshot: async () => {
+        if (scenario==='switch') id++;
+        if (scenario==='rewrite') fs.writeFileSync(file,'<p>Changed</p>');
+        return {data:'Zm9v',mimeType:'image/png',width:800,height:600};
+      },
+    }});
+    const extra = { window: {fullSurface:true}, tab: {tabId:0}, crop: {clip:{x:0,y:0,width:32,height:32}} };
+    const result = await byName.bot_browser_screenshot.handler({uri,waitMs:0,...extra[scenario]});
+    assert.equal(result.isError, undefined);
+    assert.equal(/Local HTML SHA-256: [a-f0-9]{64}/.test(result.content[1].text), scenario==='same');
+  }
 });

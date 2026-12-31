@@ -94,8 +94,11 @@ test('botBrowserAgentTools reuses shared encodeLocalPreviewPath instead of a non
     path.resolve(import.meta.dirname, '..', 'src/main/libs/botBrowserAgentTools.ts'),
     'utf8',
   );
-  assert.match(source, /import \{ encodeLocalPreviewPath \} from '\.\/localPreviewUri';/);
+  assert.match(source, /import \{ encodeLocalPreviewPath(?:, localFilesystemPathFromArtifactRef)? \} from '\.\/localPreviewUri';/);
   assert.doesNotMatch(source, /function encodeLocalPreviewPath\(/);
+  for (const scheme of ['preview-file', 'preview-metaapp']) {
+    assert.ok(source.includes(scheme + '://localhost${encodeLocalPreviewPath(localPath)}'), scheme);
+  }
   assert.equal(
     `preview-file://localhost${encodeLocalPreviewPath('C:\\Users\\Alice\\report.md')}`,
     'preview-file://localhost/C:/Users/Alice/report.md',

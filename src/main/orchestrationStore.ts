@@ -592,6 +592,39 @@ export class OrchestrationStore {
     return row ? taskFromRow(row) : null;
   }
 
+  /**
+   * An owner can discard a redundant variant after its Worker has finished.
+   * Keep the attempt and its output for audit. Cancel only the outstanding
+   * review, never mark a skipped step accepted. Safe to replay after restart.
+   */
+  retireSkippedReviews(parentId?: string): string[] {
+    if (!this.getOne(`SELECT 1 FROM orchestration_tasks
+          WHERE origin='twin_delegate' AND status='review' AND longterm_subtask_id IS NOT NULL LIMIT 1`)) return [];
+    const schema = this.getAll<{ name: string }>(`SELECT name FROM sqlite_master WHERE type='table'
+      AND name IN ('long_term_tasks','long_term_subtasks','long_term_events','studio_decision_queue')`);
+    if (schema.length !== 4) return [];
+    const candidates = this.getAll<{ id: string }>(`SELECT o.id FROM orchestration_tasks o
+      JOIN long_term_tasks t ON t.id=o.longterm_task_id
+      JOIN long_term_subtasks s ON s.task_id=t.id AND s.id=o.longterm_subtask_id
+      WHERE t.stage='done' AND t.origin_channel='studio' AND s.status='skipped' AND s.lease_attempt_id IS NULL
+        AND o.origin='twin_delegate' AND o.status='review' AND o.closure_at IS NULL
+        AND (? IS NULL OR t.id=?)
+        AND EXISTS (SELECT 1 FROM long_term_events e WHERE e.task_id=t.id AND e.subtask_id=s.id
+          AND e.kind='skipped' AND e.actor='owner')
+        AND NOT EXISTS (SELECT 1 FROM studio_decision_queue q WHERE q.status IN ('queued','presenting')
+          AND (q.longterm_task_id=t.id OR q.orchestration_task_id=o.id OR q.longterm_subtask_id=s.id))
+        AND EXISTS (SELECT 1 FROM orchestration_steps st WHERE st.task_id=o.id)
+        AND NOT EXISTS (SELECT 1 FROM orchestration_steps st WHERE st.task_id=o.id AND (
+          st.status!='completed'
+          OR EXISTS (SELECT 1 FROM orchestration_step_acceptances v WHERE v.step_id=st.id)
+          OR NOT EXISTS (SELECT 1 FROM orchestration_attempts a WHERE a.step_id=st.id)
+          OR EXISTS (SELECT 1 FROM orchestration_attempts a WHERE a.step_id=st.id
+            AND (a.status!='completed' OR a.finished_at IS NULL))
+        ))`, [parentId ?? null,parentId ?? null]);
+    for (const {id} of candidates) this.updateTaskStatus(id,'cancelled');
+    return candidates.map(c => c.id);
+  }
+
   updateTaskStatus(id: string, status: OrchestrationTaskStatus): OrchestrationTask {
     const current = this.getTask(id);
     if (!current) throw new Error(`Orchestration task ${id} not found`);

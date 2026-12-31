@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { decisionHeadline } from '../../shared/decisionPresentation';
 import path from 'node:path';
 import type { StudioDecisionEvidence, StudioDecisionQueueItem } from '../studioDecisionQueueStore';
 import {
@@ -139,6 +140,7 @@ export function buildStudioDecisionReportHtml(input: {
   const lang = input.language ?? 'zh';
   const { item } = input;
   const displayTitle = dedupeTitle(item.title);
+  const displayQuestion = decisionHeadline(item.question || '', displayTitle, lang === 'zh');
   const displayProgress = cleanMachineFallback(
     item.progressSummary,
     lang === 'zh' ? '已完成后台核验' : 'Verified in back office',
@@ -235,6 +237,8 @@ export function buildStudioDecisionReportHtml(input: {
   .box h3{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#64748b;margin-bottom:6px}
   .box p{font-size:13px;color:#1e293b;white-space:pre-line}
   .decision-hero{background:#fffbeb;border:1px solid #fde68a;border-radius:14px;padding:16px 18px;margin-bottom:18px}
+  .decision-hero details{font-size:13px;margin-top:8px;white-space:pre-line;overflow-wrap:anywhere}
+  .decision-hero summary{cursor:pointer;color:#92400e}
   .decision-hero h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#b45309;margin-bottom:6px}
   .decision-hero p{font-size:15px;font-weight:600;color:#1e293b;white-space:pre-line}
   .section{margin-bottom:18px}
@@ -279,7 +283,9 @@ export function buildStudioDecisionReportHtml(input: {
     </div>
     <section class="decision-hero">
       <h2>${lang === 'zh' ? '需要你拍板的事项' : 'Decision Required'}</h2>
-      <p>${esc(item.question)}</p>
+      <p>${esc(displayQuestion)}</p>
+      ${item.question && displayQuestion !== item.question.trim()
+        ? `<details><summary>${lang === 'zh' ? '查看完整说明' : 'Read the full request'}</summary><div>${esc(item.question)}</div></details>` : ''}
     </section>
     ${optionsHtml}
     ${visualGalleryHtml}

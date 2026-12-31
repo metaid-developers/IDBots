@@ -1,3 +1,5 @@
+import { inspectLocalReport } from './services/studioReportInspection';
+import { readOwnerHandoff } from './services/studioOwnerHandoff';
 import { auditStudioClosure } from './services/studioClosureAudit';
 import { bindJointOptions, acceptJointDecision } from './services/studioJointAcceptance';
 import { app, BrowserWindow, ipcMain, session, nativeTheme, dialog, shell, nativeImage, systemPreferences, Menu, powerSaveBlocker, powerMonitor, Notification, screen } from 'electron';
@@ -31,6 +33,7 @@ import { runServerBootstrap, ServerBootstrapStore, type ServerBootstrapRun } fro
 import { createServerBootstrapFacts, createServerBootstrapStepExecutors } from './server/bootstrapSteps';
 import { SqliteStore } from './sqliteStore';
 import { isAllowedPaymentLaunchUrl } from './paymentLaunchUrl';
+import { localReportPreviewInstruction } from './shared/studioLocalAcceptance';
 import { localFilesystemPathFromArtifactRef } from './libs/localPreviewUri';
 import {
   registerLocalSecretProvider,
@@ -177,7 +180,7 @@ import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
 import { applyStudioRuling } from './services/studioRuling';
-import { StudioDecisionQueueStore, reviewStudioDelivery } from './studioDecisionQueueStore';
+import { isStudioDecisionPresentable, observeCancelledTaskReviews, StudioDecisionQueueStore } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
 import { TwinTodoStore } from './twinTodoStore';
@@ -185,7 +188,6 @@ import { inferProjectKeyFromWorkspace } from './libs/twinTodoAgentTools';
 import {
   StudioChiefOfStaffService,
   STUDIO_CHIEF_OF_STAFF_INTERVAL_MS,
-  classifyStudioDecisionResolutionIntent,
 } from './services/studioChiefOfStaffService';
 import { DEFAULT_DEFINING_DRAFT_HOLD_TTL_MS } from './services/studioPresenceState';
 import { MetabotStore } from './metabotStore';
@@ -700,6 +702,7 @@ import { GroupTaskOrchestrationBridge } from './services/groupTaskOrchestrationB
 import { deriveOrchestrationAttention } from './services/orchestrationProgress';
 import { CrossSessionDeliveryStore } from './crossSessionDeliveryStore';
 import { annotateTaskBlockage } from './services/taskBlockage';
+import * as taskDecisionLinks from './services/taskDecisionLinks';
 import { LongTermTaskStore } from './longTermTaskStore';
 import { MetaTaskProjectionStore } from './services/metatask/projectionStore';
 import { MetaTaskRefresher } from './services/metatask/refresher';
@@ -7759,6 +7762,9 @@ const recordCoworkTerminalNotification = (sessionId: string, outcome: 'completed
   try {
     const session = getCoworkStore().getSessionWithoutMessages(sessionId);
     if (!session) return;
+    if (outcome === 'completed' && getLongTermTaskStore().isQuietLocalSession(
+      sessionId, () => getCoworkStore().getLatestHumanMessageId(sessionId),
+    )) return;
     const turn = getCoworkStore().getSessionTurnOutcome(sessionId);
     const marker = outcome === 'completed' ? turn.lastCompletedAtMs : turn.lastFailedAtMs;
     const latestMessage = marker === null
@@ -9147,6 +9153,9 @@ const getCoworkRunner = () => {
           }
           return outcome;
         },
+        inspectLocalReport: (sessionId, file) => inspectLocalReport(
+          file, () => getLongTermTaskStore().localReviewWorkspace(sessionId), options => new BrowserWindow(options),
+        ),
         screenshot: (input) => getBotBrowserCaptureBridge().capture(input ?? {}),
         act: (input) => executeBotBrowserAct(input),
         forkMetaApp: async ({ sessionId, uri }) => {
@@ -9664,6 +9673,9 @@ const getCoworkRunner = () => {
           const originSid = input.originStudioSessionId
             ?? (getStudioChiefOfStaffService().isStudioOwnerSession(sid) ? sid : getStudioChiefOfStaffService().resolveActiveStudioSessionId(twin.id));
           // Validate before enqueue: the queue can raise a desktop notification immediately.
+          if (input.evidence?.some(e => e.primaryDeliverable === true) && !input.longtermSubtaskId) {
+            return { ok: false, error: 'STUDIO_DELIVERY_REQUIRES_ONE_FILE_AND_TARGET' };
+          }
           if (input.kind === 'acceptance' && input.longtermTaskId) {
             const task = getLongTermTaskStore().getTask(input.longtermTaskId);
             const targetId = input.longtermSubtaskId || task?.currentSubtaskId;
@@ -9673,21 +9685,34 @@ const getCoworkRunner = () => {
             if (blocker) return { ok: false, error: blocker };
             input = { ...input, longtermSubtaskId: target.id, progressSummary: reviewSummary(target, input.progressSummary) };
           }
+          let options = input.options;
+          if (options?.some(o => o.acceptSubtaskIds)) {
+            try {
+              options = bindJointOptions(getLongTermTaskStore(), input);
+            } catch (error) {
+              return { ok: false, error: String(error) };
+            }
+          }
           let enqueued: ReturnType<StudioDecisionQueueStore['enqueue']>;
           try {
             if (input.evidence?.some(e => e.primaryDeliverable === true)) {
+              if (options?.some(o => o.acceptSubtaskIds)) return { ok: false, error: 'STUDIO_DELIVERY_SINGLE_TARGET_ONLY' };
               const task = getLongTermTaskStore().getTask(input.longtermTaskId ?? '');
               const target = task?.subtasks.find(step => step.id === input.longtermSubtaskId);
               if (task?.stage !== 'active' || !target || !['in_progress', 'waiting_owner'].includes(target.status)) {
                 return { ok: false, error: 'STUDIO_DELIVERY_TARGET_NOT_FOUND' };
               }
+              const blocker = reviewBlocker(target);
+              if (blocker) return { ok: false, error: blocker };
             }
-            let options = input.options;
-            if (options?.some(o => o.acceptSubtaskIds)) {
-              options = bindJointOptions(getLongTermTaskStore(), input);
-            }
-            enqueued = getStudioDecisionQueueStore().enqueue({
+            const queue = getStudioDecisionQueueStore();
+            const repairKey = getStudioChiefOfStaffService().isStudioOwnerSession(sid)
+              ? queue.quotedRepairKey(input, {
+                  sessionId: sid, twinId: twin.id, messageId: getCoworkStore().getLatestHumanMessageId(sid),
+                }) : undefined;
+            enqueued = queue.enqueue({
               ...input,
+              dedupeKey: repairKey ?? input.dedupeKey,
               options,
               twinMetabotId: twin.id,
               originStudioSessionId: originSid,
@@ -9737,7 +9762,7 @@ const getCoworkRunner = () => {
         listOpenDecisions: () => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
           if (!twin) return [];
-          return getStudioDecisionQueueStore().listOpen(twin.id);
+          return getStudioDecisionQueueStore().listOpen(twin.id).filter(isStudioDecisionPresentable);
         },
         listInbox: (_sid, options) => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
@@ -9746,24 +9771,23 @@ const getCoworkRunner = () => {
           });
         },
         resolveDecision: (sid, queueItemId, resolutionNote, action) => {
-          const queue = getStudioDecisionQueueStore();
-          const pending = queue.getById(queueItemId);
-          if (pending?.options.some(o => o.acceptSubtaskIds)
-            && classifyStudioDecisionResolutionIntent(pending.kind, resolutionNote, action) === 'accept') {
-            return { ok: false, error: 'JOINT_ACCEPTANCE_REQUIRES_EXPLICIT_OPTION' };
-          }
-          let delivery: string | undefined;
-          const marked = pending?.evidence.some(e => e?.primaryDeliverable === true);
-          if (pending && marked && pending.status !== 'resolved' && pending.status !== 'cancelled') {
-            try { delivery = reviewStudioDelivery(pending, sid, action, getLongTermTaskStore()); } catch (error) {
-              return { ok: false, error: error instanceof Error ? error.message : String(error) };
-            }
-          }
           let ruling: ReturnType<typeof applyStudioRuling>;
           try {
             const sqlite = getStore();
+            const ownerMessageId = getCoworkStore().getLatestHumanMessageId(sid);
+            const lastOwnerMessageAt = ownerMessageId ? getCoworkStore().getMessageById(sid, ownerMessageId)?.timestamp : undefined;
+            const chief = getStudioChiefOfStaffService();
+            const queue = getStudioDecisionQueueStore();
+            const studio = chief.isStudioOwnerSession(sid);
+            // Cloud/mobile owner conversations have their own submission transport.
+            // A background session must never take this path for a Studio card.
+            const otherOwnerChannel = !studio && chief.isTwinOwnerFrontOfficeSession(sid)
+              && queue.getById(queueItemId)?.presentedSessionId === sid;
             ruling = applyStudioRuling(sqlite.getDatabase(), sqlite.getSaveFunction(),
-              queue, getLongTermTaskStore(), queueItemId, resolutionNote, action, delivery);
+              queue, getLongTermTaskStore(), queueItemId, resolutionNote, action, sid, lastOwnerMessageAt,
+              otherOwnerChannel ? undefined : {
+                sessionId: sid, twinId: studio ? getCoworkStore().getMetabotIdForSession(sid) : null, messageId: ownerMessageId,
+              });
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -9820,7 +9844,11 @@ const getCoworkRunner = () => {
                   openSubtaskIds: openSubtasks.map((s) => s.id),
                   ...(ltDetailAfter.stage === 'active'
                     ? {
-                        reminder: `Linked Managed Task ${ltDetailAfter.id} ("${ltDetailAfter.title}") is STILL ACTIVE on the Live Stage HUD (${openSubtasks.length} open subtask(s): ${openSubtasks.map((s) => s.id).join(', ') || 'none'}). If the owner's ruling finishes, accepts, or cancels this task and no further Worker execution is needed, close it immediately in this SAME turn (` +
+                        reminder: !ltDetailAfter.acceptanceDelegate && ltDetailAfter.originChannel === 'studio'
+                          ? `Owner-only review. The recorded ruling covers only its bound step. Read task_get for ${ltDetailAfter.id}. Preserve accepted steps. For remaining verified Worker submissions issue a scoped acceptance (acceptSubtaskIds for multiple). When dependencies pass, advance the original summary step and present the final file for owner review. Do not repeat the old ruling, re-dispatch completed work or claim completion.`
+                          : ltDetailAfter.finalAcceptance === 'twin_local' && openSubtasks.length === 1 && !openSubtasks[0].assigneeMetabotId
+                          ? `Recheck task_get for ${ltDetailAfter.id}. A product choice does not approve a deliverable. If finalAcceptance="twin_local" still applies and only Twin consolidation remains, verify the Workers, write the local static HTML and check it. ${localReportPreviewInstruction()} Then use task_subtask_accept with reportHtmlPath and a review note.`
+                          : `Linked Managed Task ${ltDetailAfter.id} ("${ltDetailAfter.title}") is STILL ACTIVE on the Live Stage HUD (${openSubtasks.length} open subtask(s): ${openSubtasks.map((s) => s.id).join(', ') || 'none'}). If the owner's ruling finishes, accepts, or cancels this task and no further Worker execution is needed, close it immediately in this SAME turn (` +
                           `task_subtask_accept / longterm_task_complete / longterm_task_update(action="cancel")) so it clears from the Live Stage HUD.`,
                       }
                     : {}),
@@ -9842,15 +9870,12 @@ const getCoworkRunner = () => {
             return { ok: false, error: 'OWNER_STUDIO_REQUIRED' };
           }
           try {
-            const queue = getStudioDecisionQueueStore();
-            const card = queue.getById(id);
-            const delivery = card?.evidence.some(e => e?.primaryDeliverable === true)
-              ? reviewStudioDelivery(card, sid, 'accept', getLongTermTaskStore())
-              : undefined;
+            const messageId = getCoworkStore().getLatestHumanMessageId(sid);
             const result = acceptJointDecision({
+              studioOwner: { sessionId: sid, twinId: twin, messageId },
               db: getStore().getDatabase(), save: getStore().getSaveFunction(),
-              queue, tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(),
-            }, { id, label, note, sid, twin, delivery });
+              queue: getStudioDecisionQueueStore(), tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(),
+            }, { id, label, note, sid, twin });
             broadcastLongTermTaskUpdate(result.acceptedTaskIds, 'studio_joint_acceptance');
             return { ok: true, ...result };
           } catch (error) {
@@ -12878,7 +12903,7 @@ const getStudioLiveStageService = (): StudioLiveStageService => {
             || getStudioChiefOfStaffService().isSupervisionBusy()
           ),
         );
-        const rawQueuedDecisions = twin ? getStudioDecisionQueueStore().listOpen(twin.id).length : 0;
+        const rawQueuedDecisions = twin ? getStudioDecisionQueueStore().listOpen(twin.id).filter(isStudioDecisionPresentable).length : 0;
         const openCards = board.cards.filter(
           (card) => card.stage !== 'done' && card.stage !== 'cancelled' && card.managedState != null,
         );
@@ -13388,6 +13413,9 @@ const getOrchestrationStore = () => {
     const sqliteStore = getStore();
     orchestrationStore = new OrchestrationStore(sqliteStore.getDatabase(), sqliteStore.getSaveFunction());
     const recovered = orchestrationStore.recoverAfterRestartWithDetails();
+    try { orchestrationStore.retireSkippedReviews(); } catch (error) {
+      console.warn('[Orchestration] Could not reconcile skipped reviews at startup', error);
+    }
     if (recovered.attempts > 0) {
       console.warn(`[Orchestration] Recovered ${recovered.attempts} in-flight attempt(s) after restart`);
       const notifyTimer = setTimeout(() => {
@@ -13520,6 +13548,7 @@ const getLongTermTaskStore = () => {
             && !studioTurnAlreadySpeaking
             && !isQuickStudioCard
             && !getStudioDecisionQueueStore().hasRecentOrOpenForTask(twin.id, detail.id)
+            && !taskDecisionLinks.hasOpenTaskDecision(getStore().getDatabase(), subtask.id)
           ) {
             const note = subtask.waitNote.trim() || `${detail.title}`;
             const title = detail.title === subtask.title
@@ -13567,12 +13596,19 @@ const getLongTermTaskStore = () => {
         }
       }
     });
+    observeCancelledTaskReviews(longTermTaskStore, () => getStudioDecisionQueueStore());
     // Task-ledger changes (Worker submit, progress checkpoint, accept, stage
     // move, task edit) reach the Live Stage HUD as they land: agent tools and
     // the heartbeat write straight to the store, so there is no persisted chat
     // message for the existing hook to ride on. Same 1500ms trailing debounce
     // as the chat hook — this adds a trigger, not a poller.
     longTermTaskStore.onTaskChanged(() => scheduleLiveStageCompanionsRefresh());
+    longTermTaskStore.onTaskChanged(({ taskId, reason }) => {
+      if (!['subtask_accepted','subtask_skipped','task_completed'].includes(reason)) return;
+      try { getOrchestrationStore().retireSkippedReviews(taskId); } catch (error) {
+        console.warn('[Orchestration] Could not reconcile skipped reviews', error);
+      }
+    });
   }
   return longTermTaskStore;
 };
@@ -13676,6 +13712,7 @@ const getLongTermAdvanceService = () => {
           return false;
         }
       },
+      resumeStudioHandoff: (id) => getStudioChiefOfStaffService().resumeOwnerHandoff(id),
       isStudioOwnerSession: (sid) => getStudioChiefOfStaffService().isStudioOwnerSession(sid),
     });
   }
@@ -14355,6 +14392,15 @@ let studioChiefOfStaffService: StudioChiefOfStaffService | null = null;
 const getStudioChiefOfStaffService = () => {
   if (!studioChiefOfStaffService) {
     studioChiefOfStaffService = new StudioChiefOfStaffService({
+      resolveWorkerName: id => getMetabotStore().getMetabotById(id)?.name?.trim(),
+      supervisionRecovery: () => {
+        // Both decision tables are initialized lazily by their stores.
+        getStudioDecisionQueueStore();
+        getProactiveFollowUpStore();
+        return { tasks: getLongTermTaskStore(), jobs: getOrchestrationStore(), db: getStore().getDatabase() };
+      },
+      readOwnerHandoff: (id, stepId) => readOwnerHandoff(getLongTermTaskStore().getTask(id), stepId,
+        taskId => auditStudioClosure(getStore().getDatabase(), taskId)),
       decisionQueueStore: () => getStudioDecisionQueueStore(),
       followUpStore: () => getProactiveFollowUpStore(),
       isServerMode: () => isServerMode(),
@@ -14438,6 +14484,7 @@ const getStudioChiefOfStaffService = () => {
         if (!ltTaskId) return null;
         return getLongTermTaskStore().getTask(ltTaskId)?.currentProgressNote ?? null;
       },
+      isQuietLocalTask: id => getLongTermTaskStore().isQuietLocalTask(id),
       getTaskMilestoneSnapshot: (ltTaskId) => {
         if (!ltTaskId) return null;
         const task = getLongTermTaskStore().getTask(ltTaskId);
@@ -14566,6 +14613,8 @@ const getTwinOrchestrationService = () => new TwinOrchestrationService({
   // UNIQUE(attempt_id, outcome).
   notifyOwnerCompletion: (event) => {
     try {
+      if (event.outcome === 'completed'
+          && getLongTermTaskStore().isQuietLocalTask(getOrchestrationStore().getTask(event.taskId)?.longtermTaskId)) return;
       notifyOwnerCompletion(
         {
           record: () => getNotificationService().recordOrchestrationAttempt({
@@ -21375,6 +21424,13 @@ if (!gotTheLock) {
       if (result.ok) {
         const taskId = result.value?.taskId ?? '';
         broadcastLongTermTaskUpdate([taskId], 'subtask_accepted');
+        // The verdict is already committed. A failed wake must not invite a
+        // duplicate signing. The ordinary advancement tick can recover it.
+        try {
+          if (taskId) getStudioChiefOfStaffService().resumeOwnerHandoff(taskId, input.subtaskId);
+        } catch (error) {
+          console.warn('[Studio] Could not resume the approved task', error);
+        }
         if (taskId && store.getTask(taskId)?.stage === 'done') {
           try {
             getCoworkRunner().noteStudioTaskBoundary('', taskId);
@@ -27382,6 +27438,13 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
   let isCleanupInProgress = false;
 
   const runAppCleanup = async (): Promise<void> => {
+    // Stop the queued private turn before stopping its runner. Neither a
+    // delayed settlement nor a review in flight may start a new turn here.
+    try {
+      studioChiefOfStaffService?.prepareForShutdown();
+    } catch (error) {
+      console.warn('[StudioChiefOfStaff] Could not checkpoint local reviews', error);
+    }
     // Flush Chromium session storage (localStorage / IndexedDB) before
     // before-quit calls app.exit(0), so recent renderer UI preferences (like
     // the active Studio vs BotWorks mode) survive immediate quits.

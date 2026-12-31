@@ -26,7 +26,9 @@ import {
   type ComposerModelEffortPick,
 } from '../../services/modelCatalog';
 import { ActiveSkillBadge } from '../../components/skills';
-import { RootState } from '../../store';
+import { RootState, store } from '../../store';
+import { quoteLocalAcceptanceMarker, requestLocalAcceptance } from '../../../main/shared/studioLocalAcceptance';
+import { StudioComposerTools } from './StudioComposerTools';
 import { clearActiveSkills } from '../../store/slices/skillSlice';
 import { updateBrowserSessionModel } from '../../store/slices/browserCoworkSlice';
 import { browserCoworkService } from '../../services/browserCowork';
@@ -955,6 +957,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   const chipMetabot = currentSession ? (liveSessionMetabot ?? selectedMetabot) : selectedMetabot;
   const invitation = studioInvitation(chipMetabot, currentSession?.metabotId);
   const effectiveMetabotId = selectedMetabotId;
+  const twinReady = chipMetabot?.metabot_type === 'twin' &&
+    (currentSession?.metabotId == null || currentSession.metabotId === chipMetabot.id);
 
   // First-send prewarm (2026-11-12): a draft with no session still owns the
   // Bot Browser draft tab — point it at the persistent stage entry once per
@@ -964,6 +968,15 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
   // family) and repeats when the draft's bot selection changes.
   const draftPrewarmRef = useRef(false);
   const draftIdentityRef = useRef<number | null | undefined>(undefined);
+  const canRequestLocalAcceptance = twinReady && !isStreaming && (!currentSession || (
+    currentSession.sessionType === 'browser' && currentSession.assistantMode && !currentSession.autoOrigin
+    && currentSession.metabotId != null && !currentSession.id.startsWith('optimistic-browser-')
+  ));
+  const [localAcceptance, setLocalAcceptance] = useState(false);
+  useLayoutEffect(() => {
+    setLocalAcceptance(false);
+  }, [sessionId, chipMetabot?.id, canRequestLocalAcceptance]);
+  const language = i18nService.getLanguage() === 'zh' ? 'zh' : 'en';
   useEffect(() => {
     if (currentSession) {
       draftPrewarmRef.current = false;
@@ -1213,6 +1226,8 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
 
   const handleSubmit = async (prompt: string, skillPrompt?: string) => {
     if (!currentSession && selectedMetabotId == null) return; // botless machines never start sessions here
+    const requestReview = canRequestLocalAcceptance && localAcceptance;
+    setLocalAcceptance(false);
     setShowHistory(false);
     pinListToBottom();
     const wasBrowserVisible = onRevealBrowser?.() === true;
@@ -1232,6 +1247,10 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       const markedElementsBlock = await elementSelectionsStore.capturePromptBlock();
       return markedElementsBlock ? `${markedElementsBlock}\n\n${prompt}` : prompt;
     };
+    const prepareReviewPrompt = async () => {
+      const text = await captureOutgoingPrompt();
+      return requestReview ? requestLocalAcceptance(text, language) : quoteLocalAcceptanceMarker(text);
+    };
     // Pinned-skill snapshot, same contract as the home composer: the ids ride
     // the submitted turn (persisted main-side for the session, driving
     // per-skill env overrides), and the inlined `## Skill:` blocks embed into
@@ -1244,7 +1263,9 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
       ? { prompt: skillPrompt, activeSkillIds: skillIds }
       : undefined;
     if (currentSession) {
-      const outgoingPrompt = await captureOutgoingPrompt();
+      const outgoingPrompt = await prepareReviewPrompt();
+      // The selection bridge can settle after the owner switches sessions.
+      if (store.getState().browserCowork.currentSession?.id !== currentSession.id) return;
       await browserCoworkService.send(outgoingPrompt, skills);
     } else {
       // Only project/folder selections carry a concrete cwd; bot workspace
@@ -1261,7 +1282,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         model: pendingModelEffort?.modelId ?? undefined,
         modelProvider: pendingModelEffort?.providerKey ?? undefined,
         effort: effortForSessionStart(pendingModelEffort),
-      }, skills, startProjectId, prompt, captureOutgoingPrompt);
+      }, skills, startProjectId, prompt, prepareReviewPrompt);
       if (started) {
         setPendingModelEffort(null);
         savePersistedPendingModelEffort(null);
@@ -1552,13 +1573,12 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
         )
       ) : null}
 
-      {/* The composer tool row keeps only its right cluster (model/effort,
-          active skill, workspace folder) — the identity line that used to
-          sit on this row's LEFT is gone (owner 18:21 final ruling), so the
-          row hugs its tools right and the composer's top edge carries no
-          identity anymore. */}
-      <div className="flex items-center justify-end gap-0.5 pb-1.5">
-        <div className="flex shrink-0 items-center gap-0.5">
+      {/* Local report review is a one-send choice, never a saved chat preference. */}
+      <StudioComposerTools
+        language={language}
+        localAcceptance={canRequestLocalAcceptance ? localAcceptance : null}
+        onToggle={() => setLocalAcceptance(value => !value)}
+      >
           {/* Manual chapter close is gone from the composer (owner ruling
               2026-11-19): chapters close automatically at the turn-end
               evaluation (budget / task boundary), and a user-facing button
@@ -1682,8 +1702,7 @@ const BotBrowserCoworkPanel: React.FC<BotBrowserCoworkPanelProps> = ({
             anchorRef={folderButtonRef as React.RefObject<HTMLElement>}
             currentFolder={selectedWorkspaceCwd}
           />
-        </div>
-      </div>
+      </StudioComposerTools>
 
       {needsBootstrap ? null : (
         <CoworkPromptInput

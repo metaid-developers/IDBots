@@ -508,6 +508,27 @@ test('ambiguous targets, cancelled questions and refused task writes do not cons
   assert.equal(queue.getById(id).status, 'queued');
 });
 
+test('DC-60: a parked review stays in the inbox and cannot starve a fresh ruling',async () => {
+  const {dir,sqliteStore,db,saveDb}=await createSqliteHarness();
+  try {
+    const q=new StudioDecisionQueueStore(db,saveDb);
+    const input={twinMetabotId:1,originStudioSessionId:'studio',kind:'acceptance',title:'Earlier review',
+      question:'Accept?',backgroundSummary:'Ready',progressSummary:'Done',nextStep:'Close'};
+    const old=q.enqueue({...input,dedupeKey:'old'}).item;
+    const presented=q.claimNextForPresentation(1,'studio');
+    q.deferPresenting(old.id);
+    const focus={ownerTurnAt:Date.parse(presented.presentedAt)+1};
+    assert.equal(q.peekNextForPresentation(1,'studio',focus),null);
+    const current=q.enqueue({...input,kind:'blocker',dedupeKey:'current',title:'Urgent'}).item;
+    assert.equal(q.peekNextForPresentation(1,'studio',focus).id,current.id);
+    assert.equal(q.claimNextForPresentation(1,'studio',undefined,focus).id,current.id);
+    q.resolve(current.id,'Fixed');
+    assert.equal(q.listOpen(1)[0].id,old.id);
+    assert.equal(q.peekNextForPresentation(1,'studio',{chapterStartedAt:Date.now()+1}),null);
+    assert.equal(q.peekNextForPresentation(1,'studio').id,old.id);
+  } finally {disposeTempStore(sqliteStore,dir);}
+});
+
 test('a storage error after RELEASE can retry persistence without applying a second ruling', async t => {
   const { db, tasks, queue, a, enqueue } = await rulingFixture(t);
   const id = enqueue('specific', a);
