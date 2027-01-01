@@ -112,6 +112,9 @@ export interface MvcNftMarketToolsControl {
     collection: string;
     tokenIndex: number | string;
     maxTotal?: string;
+    expectedOutpoint?: string;
+    expectedCurrencyKey?: string;
+    expectedKind?: 'space' | 'ft';
   }): Promise<MvcNftMarketTradeReceipt>;
   cancelListing(input: { metabotId: number; outpoint: string }): Promise<MvcNftMarketTradeReceipt>;
   repriceListing?(input: {
@@ -135,6 +138,9 @@ export interface MvcNftMarketToolsControl {
     boxId: number | string;
     drawCount: number;
     maxTotal?: string;
+    expectedCurrencyKey?: string;
+    expectedPayoutAddress?: string;
+    expectedSaleFeeBps?: number;
   }): Promise<MvcBlindboxDrawReceipt>;
 }
 
@@ -890,13 +896,16 @@ export function buildMvcNftMarketAgentTools(deps: {
             return textResult('The purchase was cancelled by the owner (no transaction signed or broadcast).');
           }
 
-          // The total the owner just saw is the ceiling: a listing that
-          // changed in between is refused, not re-quoted.
+          // Pin the exact listing outpoint, currency, kind and total the owner
+          // just approved so a relist / currency swap in between is refused.
           const receipt = await control.buyNft({
             metabotId,
             collection: view.collection.genesis,
             tokenIndex,
             maxTotal: listing.total,
+            expectedOutpoint: listing.outpoint,
+            expectedCurrencyKey: currency.key,
+            expectedKind: listing.kind,
           });
           return receiptResult(
             `Bought ${view.collection.name} #${tokenIndex} for ${receipt.total} ${currency.symbol} (ask ${receipt.price} + platform fee ${receipt.buyerFee})`,
@@ -1227,8 +1236,9 @@ export function buildMvcNftMarketAgentTools(deps: {
           }
           if (drawCount > 1 && !box.multiDraw) return textResult(`"${box.title}" sells one draw at a time.`, true);
           if (box.availableCount < drawCount) return textResult(`"${box.title}" has only ${box.availableCount} draws left.`, true);
+          if (!price || BigInt(price.totalRaw) <= 0n) return textResult(`"${box.title}" does not publish a price.`, true);
           const { currency } = box;
-          if (args.max_total !== undefined && String(args.max_total).trim() !== '' && price) {
+          if (args.max_total !== undefined && String(args.max_total).trim() !== '') {
             let ceiling: bigint;
             try {
               ceiling = parseNftMarketPriceToRaw(args.max_total, currency.decimals);
@@ -1262,8 +1272,17 @@ export function buildMvcNftMarketAgentTools(deps: {
             return textResult('The draw was cancelled by the owner (no transaction signed or broadcast).');
           }
 
-          // The total the owner just saw is the ceiling handed to the service.
-          const receipt = await control.drawBlindbox({ metabotId, boxId: box.id, drawCount, maxTotal: price?.total });
+          // Pin the exact currency, payout address, fee rate and total the owner
+          // just approved so a server-side swap in between is refused.
+          const receipt = await control.drawBlindbox({
+            metabotId,
+            boxId: box.id,
+            drawCount,
+            maxTotal: price.total,
+            expectedCurrencyKey: currency.key,
+            ...(box.payoutAddress ? { expectedPayoutAddress: box.payoutAddress } : {}),
+            expectedSaleFeeBps: box.saleFeeBps,
+          });
           const won = receipt.wonItems.map((item) => item.name || `#${item.tokenIndex ?? '?'}`).join(', ');
           const lines = [
             `Drew ${receipt.drawCount} from "${receipt.boxTitle}" for ${receipt.total} ${currency.symbol} · ${receipt.status}${won ? ` · won: ${won}` : ''} · txids=${receipt.txids.join(', ') || '(none)'}`,

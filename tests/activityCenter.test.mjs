@@ -1055,3 +1055,47 @@ test('DC-61: the same Studio session can finish old and new work in the new chap
   db.run("UPDATE cowork_session_chapters SET ended_at=NULL WHERE id='c1'");
   assert.deepEqual(duringClose(), [1,undefined], 'the old chapter must not claim a new dispatch during summarization');
 });
+
+test('P0-D1: stat-validated delivery cache detects tampering immediately and skips legacy cowork_messages scan without quick tasks', async t => {
+  const { createHash } = await import('node:crypto');
+  const { db, directory, read } = await setup(t);
+  const file = path.join(directory, 'verified-report.html');
+  const body = '<html><body><h1>Final Report</h1></body></html>';
+  fs.writeFileSync(file, body);
+  // Backdate mtime past the 2s freshness guard so the stat-validated cache engages on the second poll.
+  const past = new Date(Date.now() - 10_000);
+  fs.utimesSync(file, past, past);
+  const sha = createHash('sha256').update(body).digest('hex');
+
+  db.run("INSERT INTO long_term_tasks(id,title,goal,stage,created_at,updated_at) VALUES ('t_cache','Report','Goal','done',1,2)");
+  db.run("INSERT INTO long_term_subtasks(id,task_id,ordinal,title,status,accepted_by,evidence_json,created_at,updated_at) VALUES ('s_cache','t_cache',1,'Deliver','accepted','owner',?,1,2)",
+    [JSON.stringify([{ kind: 'file', uri: file, acceptedReport: true, acceptedDecisionId: 'q_cache' }])]);
+  db.run("INSERT INTO studio_decision_queue(id,dedupe_key,twin_metabot_id,longterm_task_id,longterm_subtask_id,kind,title,question,status,evidence_json,created_at,updated_at) VALUES ('q_cache','q_cache',1,'t_cache','s_cache','acceptance','Check','Review','resolved',?,1,2)",
+    [JSON.stringify([{ kind: 'file', uri: file, primaryDeliverable: true, deliverySha256: sha }])]);
+
+  // First and second reads both pass cleanly without deliveryUnavailable.
+  assert.equal(read().processes.find(p => p.id === 'task:t_cache').deliveryUnavailable, undefined);
+  assert.equal(read().processes.find(p => p.id === 'task:t_cache').deliveryUnavailable, undefined);
+
+  // Tampering with the file on disk must invalidate the stat cache immediately.
+  fs.writeFileSync(file, '<html><body><h1>Tampered!</h1></body></html>');
+  const afterTamper = read().processes.find(p => p.id === 'task:t_cache');
+  assert.equal(afterTamper.deliveryUnavailable, true);
+  assert.equal(afterTamper.deliveryIssue, 'changed');
+
+  // Deleting the file must immediately report missing.
+  fs.unlinkSync(file);
+  const afterDelete = read().processes.find(p => p.id === 'task:t_cache');
+  assert.equal(afterDelete.deliveryUnavailable, true);
+  assert.equal(afterDelete.deliveryIssue, 'missing');
+
+  // When no quick long_term_tasks exist, attachOrderbookActivity never queries cowork_messages for legacy refusals.
+  let scannedMessages = false;
+  const origExec = db.exec.bind(db);
+  db.exec = (sql, args) => {
+    if (typeof sql === 'string' && sql.includes('Real chain write refused')) scannedMessages = true;
+    return origExec(sql, args);
+  };
+  read();
+  assert.equal(scannedMessages, false, 'legacy refusal scan must be skipped when no quick tasks exist');
+});

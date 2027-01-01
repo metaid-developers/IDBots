@@ -770,6 +770,7 @@ test('Issue #4a: wallet_token_sell accepts 40-hex & 64-hex genesis, auto-splits 
     tool: mockToolFactory,
     sessionId: 'sess-sell',
     resolveMetabotId: () => 1,
+    confirmAssetAction: async () => true,
     control: {
       getMetabotMvcAddress: () => sunnyMvc,
       listIssuedTokens: () => [

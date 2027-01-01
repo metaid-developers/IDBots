@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const main = fs.readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
-const scheduler = fs.readFileSync(new URL('../src/main/libs/scheduler.ts', import.meta.url), 'utf8');
-const allowlist = fs.readFileSync(new URL('../src/main/gateway/allowlist.ts', import.meta.url), 'utf8');
-const privateChatDaemon = fs.readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8');
+const main = fs.readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const scheduler = fs.readFileSync(new URL('../src/main/libs/scheduler.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const allowlist = fs.readFileSync(new URL('../src/main/gateway/allowlist.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const privateChatDaemon = fs.readFileSync(new URL('../src/main/services/privateChatDaemon.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 test('cowork terminal outcomes feed the notification service before the existing stream event', () => {
   assert.ok(main.indexOf("recordCoworkTerminalNotification(sessionId, 'completed')") < main.indexOf("broadcastToRenderers('cowork:stream:complete'"));
@@ -91,7 +91,7 @@ test('inbound A2A owner notifications are wired through the accepted-message hoo
 });
 
 test('a DSH user stop ends the stream without a false work-completed notification', () => {
-  const runner = fs.readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8');
+  const runner = fs.readFileSync(new URL('../src/main/libs/coworkRunner.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(runner, /turnStoppedByUser: true[\s\S]{0,900}emit\('complete', sessionId, activeSession.claudeSessionId, 'aborted'\)/);
   assert.match(runner, /dshTurnStalled: true[\s\S]{0,900}emit\('complete', sessionId, activeSession.claudeSessionId, 'stalled'\)/);
   assert.match(main, /if \(disposition !== 'aborted'\) \{\s*if \(disposition === 'stalled'\) recordCoworkTerminalNotification\(sessionId, 'failed'\);\s*else recordCoworkTerminalNotification\(sessionId, 'completed'\);\s*\}\s*broadcastToRenderers\('cowork:stream:complete'/);

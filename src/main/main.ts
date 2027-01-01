@@ -553,7 +553,10 @@ import {
   recordMobilePeerRelayBinding,
   resolveMobilePeerRelayBinding,
 } from './services/mobilePeerRelay';
-import { createMobilePeerRelayTurnQueue } from './services/mobilePeerRelayQueue';
+import {
+  createMobilePeerRelayTurnQueue,
+  type MobilePeerRelayTurnQueue,
+} from './services/mobilePeerRelayQueue';
 import {
   startPrivateChatBackfill,
   stopPrivateChatBackfill,
@@ -3390,6 +3393,7 @@ function stopTwinActivityReview() {
 }
 let notificationService: NotificationService | null = null;
 let dailyReportServiceHandle: import('./services/dailyReportService').DailyReportServiceHandle | null = null;
+let activeMobilePeerRelayQueue: MobilePeerRelayTurnQueue | null = null;
 let messageFeedbackStore: MessageFeedbackStore | null = null;
 let coworkStoreHeavyMaintenanceScheduled = false;
 let coworkStoreHeavyMaintenanceFinished = false;
@@ -6296,11 +6300,13 @@ const startStartupMessageTier = (): void => {
   // started from an interactive owner session delivers the peer's replies
   // back into that same session, so the mobile PWA (which has no A2A screen)
   // sees the peer's store list, payment QR and pickup code in one conversation.
+  activeMobilePeerRelayQueue?.dispose();
   const mobilePeerRelayQueue = createMobilePeerRelayTurnQueue({
     getSession: (sessionId) => getCoworkStore().getSessionWithoutMessages(sessionId),
     continueSession: (sessionId, prompt) => getCoworkRunner().continueSession(sessionId, prompt, { skipUserMessage: true }),
     log: (message, error) => console.warn(message, error),
   });
+  activeMobilePeerRelayQueue = mobilePeerRelayQueue;
   const relayInboundToMobileOwner = async (input: RelayInboundToOwnerInput): Promise<boolean> => {
     if (!isServerMode()) return false;
     const resolved = resolveMobilePeerRelayBinding({
@@ -7671,6 +7677,8 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
     scheduler = null;
   }
   await stopCognitiveOrchestrator({ waitForTick: true });
+  activeMobilePeerRelayQueue?.dispose();
+  activeMobilePeerRelayQueue = null;
   await stopPrivateChatDaemon({ waitForTick: true });
   stopDreamService();
   stopTwinActivityReview();
@@ -7685,6 +7693,14 @@ const stopSqliteBackedServicesForRecovery = async (): Promise<SqliteBackedRestar
   stopGroupTaskDaemon();
   stopOpenTeamGuestDaemon();
   stopOpenTeamInviteWatchers();
+  if (marketTriggerService) {
+    try {
+      marketTriggerService.dispose();
+    } catch (error) {
+      console.warn('[SQLiteRecovery] Failed to dispose MarketTriggerService:', error);
+    }
+    marketTriggerService = null;
+  }
   await resetSqliteBackedSingletons();
   return restartState;
 };
@@ -11627,7 +11643,8 @@ const getCoworkRunner = () => {
       marketTriggerTools: {
         createTrigger: (input) => getMarketTriggerService().createTrigger(input),
         listTriggers: (metabotId, options) => getMarketTriggerService().listByMetabot(metabotId, options),
-        cancelTrigger: (id) => getMarketTriggerService().cancelTrigger(id),
+        cancelTrigger: (id, metabotId) =>
+          getMarketTriggerService().cancelTrigger(id, metabotId != null ? { metabotId } : undefined),
       },
       mvcNftMarketTools: {
         getHome: () => getMvcNftMarketService().getHome(),
@@ -11672,6 +11689,7 @@ const getCoworkRunner = () => {
             cursor: input.cursor ?? 0,
             size: input.size ?? 20,
           }),
+        previewBuyOrder: (input) => getMrc20MarketService().previewBuyOrder(input),
         buyOrder: (input) =>
           withChainWriteBudget('mrc20_market_buy', () => getMrc20MarketService().buyOrder(input)),
         listOrder: (input) =>
@@ -27975,6 +27993,38 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       }
     });
 
+    // Guard subframes against cross-origin hijacking and srcdoc shell escape:
+    // - Never allow an `about:srcdoc` shell frame (Bot Browser host iframe) to
+    //   be navigated away from `about:srcdoc` to another URL (which would let
+    //   an attacker control `iframeRef.current.contentWindow`).
+    // - Restrict all subframe navigations to loopback preview servers and app
+    //   origins, matching the CSP `frame-src` allowlist.
+    win.webContents.on('will-frame-navigate', (details) => {
+      if (details.isMainFrame) return;
+      const targetUrl = String(details.url || '').trim();
+      const currentFrameUrl = String(details.frame?.url || '').trim();
+      if (currentFrameUrl === 'about:srcdoc' && targetUrl !== 'about:srcdoc' && targetUrl !== 'about:blank') {
+        details.preventDefault();
+        return;
+      }
+      if (targetUrl === 'about:blank' || targetUrl === 'about:srcdoc' || targetUrl.startsWith('blob:')) {
+        return;
+      }
+      try {
+        const parsed = new URL(targetUrl);
+        const isLoopbackHttp = parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+        const isAppFile = parsed.protocol === 'file:';
+        const devOrigin = new URL(DEV_SERVER_URL).origin;
+        const isDevSameOrigin = isDev && parsed.origin === devOrigin;
+        if (isLoopbackHttp || isAppFile || isDevSameOrigin) {
+          return;
+        }
+      } catch {
+        // Treat malformed subframe URLs as blocked.
+      }
+      details.preventDefault();
+    });
+
     // 处理窗口关闭：生产环境隐藏到托盘，开发环境真正关闭
     win.on('close', (e) => {
       if (!isQuitting && !isDev) {
@@ -28280,6 +28330,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     botBrowserMetaAppCacheService = null;
     botBrowserTabBridge?.dispose();
     botBrowserTabBridge = null;
+    if (marketTriggerService) {
+      try {
+        marketTriggerService.dispose();
+      } catch (error) {
+        console.warn('[MarketTrigger] Failed to dispose service during cleanup:', error);
+      }
+      marketTriggerService = null;
+    }
     await runSharedAppCleanup({
       destroyTray,
       stopSkillWatching: () => {
@@ -28307,7 +28365,11 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
       // quit must not block on it. The generation bump stops new ticks and
       // new rows immediately, and the in-flight turn fails soft
       // (DshShutdownError) once closeDshRuntime runs.
-      stopPrivateChatDaemon: () => stopPrivateChatDaemon(),
+      stopPrivateChatDaemon: () => {
+        activeMobilePeerRelayQueue?.dispose();
+        activeMobilePeerRelayQueue = null;
+        return stopPrivateChatDaemon();
+      },
       stopGroupTaskDaemon,
       stopOpenTeamGuestDaemon,
       guardSessionLogs: async () => {

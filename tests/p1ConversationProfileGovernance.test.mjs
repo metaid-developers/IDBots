@@ -42,7 +42,7 @@ function extractAllRegisteredHostTools() {
   const files = fs.readdirSync(libsDir).filter((file) => file.endsWith('AgentTools.ts') || file === 'coworkRunner.ts');
   const names = new Set();
   for (const file of files) {
-    const src = fs.readFileSync(path.join(libsDir, file), 'utf8');
+    const src = fs.readFileSync(path.join(libsDir, file), 'utf8').replace(/\r\n/g, '\n');
     for (const match of src.matchAll(/\b(?:tool|passthrough)\(\s*\n?\s*['"]([a-zA-Z0-9_]+)['"]/g)) {
       names.add(match[1]);
     }

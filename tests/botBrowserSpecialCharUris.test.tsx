@@ -257,6 +257,13 @@ test('projected HTML internal-link bridge forwards preview-file/preview-metaapp 
   assert.equal(localTab.canNavigate('pin://abc123i0'), true);
   assert.equal(localTab.canNavigate('javascript:alert(1)'), false);
   assert.equal(localTab.canNavigate('preview-file://'), false);
+  // P0-C1: remote UNC/SMB hosts and parent directory traversals must be rejected
+  assert.equal(localTab.canNavigate('file://evil-smb/share/secret.pdf'), false);
+  assert.equal(localTab.canNavigate('preview-file://evil.example/etc/passwd'), false);
+  assert.equal(localTab.canNavigate('preview-file:///Users/me/../etc/passwd'), false);
+  assert.equal(localTab.canNavigate('preview-file:///Users/me/%2e%2e/etc/passwd'), false);
+  assert.equal(localTab.canNavigate('file:///Users/me/report.md'), true);
+  assert.equal(localTab.canNavigate('file://localhost/Users/me/report.md'), true);
 
   // Untrusted on-chain MetaApp tab CANNOT navigate to local preview-file://, preview-metaapp://, or file://
   const chainTab = makeHarness('metaapp', 'metaapp://84b78cchi0');

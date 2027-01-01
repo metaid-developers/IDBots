@@ -9,11 +9,18 @@
  * durable on chain for a follow-up).
  */
 
+export const DEFAULT_MOBILE_PEER_RELAY_MAX_PER_SESSION = 8;
+export const DEFAULT_MOBILE_PEER_RELAY_MAX_TOTAL = 64;
+
 export interface MobilePeerRelayTurnQueueDeps {
   getSession(sessionId: string): { status?: string | null; archivedAt?: number | null } | null | undefined;
   continueSession(sessionId: string, prompt: string): Promise<void>;
   retryDelayMs?: number;
   maxWaitMs?: number;
+  /** Maximum queued prompts retained per owner session (default 8). */
+  maxPerSession?: number;
+  /** Maximum queued prompts retained across all sessions globally (default 64). */
+  maxTotal?: number;
   now?: () => number;
   setTimeoutFn?: (callback: () => void, ms: number) => unknown;
   clearTimeoutFn?: (handle: unknown) => void;
@@ -31,6 +38,8 @@ const BUSY_TURN_RE = /active local turn|cannot continue session|already running|
 export function createMobilePeerRelayTurnQueue(deps: MobilePeerRelayTurnQueueDeps): MobilePeerRelayTurnQueue {
   const retryDelayMs = Math.max(1, deps.retryDelayMs ?? 2_000);
   const maxWaitMs = Math.max(retryDelayMs, deps.maxWaitMs ?? 5 * 60_000);
+  const maxPerSession = Math.max(1, Math.floor(deps.maxPerSession ?? DEFAULT_MOBILE_PEER_RELAY_MAX_PER_SESSION));
+  const maxTotal = Math.max(maxPerSession, Math.floor(deps.maxTotal ?? DEFAULT_MOBILE_PEER_RELAY_MAX_TOTAL));
   const now = deps.now ?? (() => Date.now());
   const schedule = deps.setTimeoutFn ?? ((cb: () => void, ms: number) => {
     const handle = setTimeout(cb, ms);
@@ -127,19 +136,31 @@ export function createMobilePeerRelayTurnQueue(deps: MobilePeerRelayTurnQueueDep
     }
   };
 
+  const totalPending = (): number => {
+    let total = 0;
+    for (const queue of queues.values()) total += queue.length;
+    return total;
+  };
+
   return {
     enqueue(sessionId: string, prompt: string) {
       if (disposed || !sessionId.trim() || !prompt.trim()) return;
       const current = queues.get(sessionId) ?? [];
+      if (current.length >= maxPerSession) {
+        deps.log?.(`[MobileRelay] Session queue cap (${maxPerSession}) reached for ${sessionId}; dropping excess relay prompt.`);
+        return;
+      }
+      if (totalPending() >= maxTotal) {
+        deps.log?.(`[MobileRelay] Global queue cap (${maxTotal}) reached; dropping excess relay prompt for ${sessionId}.`);
+        return;
+      }
       current.push(prompt);
       queues.set(sessionId, current);
       void drain(sessionId);
     },
     pendingCount(sessionId?: string) {
       if (sessionId) return queues.get(sessionId)?.length ?? 0;
-      let total = 0;
-      for (const queue of queues.values()) total += queue.length;
-      return total;
+      return totalPending();
     },
     dispose() {
       disposed = true;

@@ -706,7 +706,7 @@ const openExternalViaAnchorFallback = (url: string): void => {
   document.body.removeChild(anchor);
 };
 
-const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
+const CodeBlock: React.FC<any> = ({ node, className, children, disableDirectActions = false, ...props }) => {
   const normalizedClassName = Array.isArray(className)
     ? className.join(' ')
     : className || '';
@@ -942,7 +942,7 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
     if (isOrderbookMyOrdersCardFenceLanguage(fenceLanguage)) {
       const obMyOrdersData = parseOrderbookMyOrdersCardFence(trimmedCodeText);
       if (obMyOrdersData) {
-        return <OrderbookMyOrdersCard data={obMyOrdersData} />;
+        return <OrderbookMyOrdersCard data={obMyOrdersData} disableDirectActions={disableDirectActions} />;
       }
     }
     if (isOrderbookReceiptCardFenceLanguage(fenceLanguage)) {
@@ -954,17 +954,17 @@ const CodeBlock: React.FC<any> = ({ node, className, children, ...props }) => {
     if (isMarketTriggerCardFenceLanguage(fenceLanguage)) {
       const trigData = parseMarketTriggerCardFence(trimmedCodeText);
       if (trigData) {
-        return <MarketTriggerCard data={trigData} />;
+        return <MarketTriggerCard data={trigData} disableDirectActions={disableDirectActions} />;
       }
     }
     if (isMarketTriggersCardFenceLanguage(fenceLanguage)) {
       const trigsData = parseMarketTriggersCardFence(trimmedCodeText);
       if (trigsData) {
-        return <MarketTriggersCard data={trigsData} />;
+        return <MarketTriggersCard data={trigsData} disableDirectActions={disableDirectActions} />;
       }
     }
     // metaid.market NFT market cards (collections, listings, item, activity, wallet, receipt).
-    const nftMarketCard = renderNftMarketCard(fenceLanguage, trimmedCodeText);
+    const nftMarketCard = renderNftMarketCard(fenceLanguage, trimmedCodeText, { disableDirectActions });
     if (nftMarketCard) {
       return nftMarketCard;
     }
@@ -1195,7 +1195,8 @@ const createMarkdownComponents = (
   resolveLocalFilePath?: (href: string, text: string) => string | null,
   onOpenBotBrowserUri?: (uri: string) => void,
   onOpenLocalFile?: (filePath: string, event: React.MouseEvent) => boolean | void,
-  chatExperienceMode: ChatExperienceMode = 'professional'
+  chatExperienceMode: ChatExperienceMode = 'professional',
+  disableDirectActions = false,
 ) => ({
   p: ({ node, className, children, ...props }: any) => (
     <p className="my-[16px] first:mt-0 last:mb-0 leading-[24px] dark:text-claude-darkText text-claude-text" {...props}>
@@ -1242,7 +1243,7 @@ const createMarkdownComponents = (
       {children}
     </blockquote>
   ),
-  code: CodeBlock,
+  code: (codeProps: any) => <CodeBlock {...codeProps} disableDirectActions={disableDirectActions} />,
   table: ({ node, className, children, ...props }: any) => (
     <div className="my-4 overflow-x-auto rounded-xl border dark:border-claude-darkBorder border-claude-border">
       <table className="border-collapse w-full" {...props}>
@@ -1544,6 +1545,8 @@ interface MarkdownContentProps {
   chatExperienceMode?: ChatExperienceMode;
   /** When true, freezes completed top-level prefix blocks so only the active tail re-parses per frame. */
   isStreaming?: boolean;
+  /** Disable 1-click IPC / composer write actions on cards rendered in untrusted surfaces (A2A, group chat, surf reports, document viewers). */
+  disableDirectActions?: boolean;
 }
 
 const MemoizedMarkdownBlock = React.memo(({
@@ -1574,12 +1577,13 @@ const MarkdownContent = React.memo(({
   chatExperienceMode = 'professional',
   emojiImages = false,
   isStreaming = false,
+  disableDirectActions = false,
 }: MarkdownContentProps) => {
   const workbenchLink = useWorkbenchLink();
   const onOpenBotBrowserUri = explicitBrowser ?? workbenchLink;
   const components = useMemo(
-    () => createMarkdownComponents(resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode),
-    [resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode]
+    () => createMarkdownComponents(resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode, disableDirectActions),
+    [resolveLocalFilePath, onOpenBotBrowserUri, onOpenLocalFile, chatExperienceMode, disableDirectActions]
   );
   const remarkPlugins = useMemo(
     () => (emojiImages

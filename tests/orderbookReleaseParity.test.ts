@@ -8,6 +8,7 @@ import { parseOrderbookReceiptCardFence } from '../src/renderer/components/chat/
 
 // Keep the native signer and wallet dependencies out of this in-memory test.
 const require = Module.createRequire(import.meta.url);
+const { mvc } = require('meta-contract');
 const { MvcOrderbookService } = (() => {
   const loader = Module as typeof Module & { _load: (id: string, ...args: unknown[]) => unknown };
   const original = loader._load;
@@ -37,7 +38,25 @@ const plan = {
   legs: [{ fillToken: 100_000_000, satsAmount: 2_220_000 }],
 };
 const txid = 'b'.repeat(64);
-const signRequests = [{ txIndex: 0, inputIndex: 0, txHex: 'aa', sigtype: 65 }];
+const OFFLINE_ADDR = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+const parityTxHex = (() => {
+  const ownScript = mvc.Script.buildPublicKeyHashOut(OFFLINE_ADDR);
+  const tx = new mvc.Transaction();
+  tx.version = 10;
+  tx.addInput(
+    new mvc.Transaction.Input({
+      prevTxId: '11'.repeat(32),
+      outputIndex: 0,
+      script: mvc.Script.empty(),
+      sequenceNumber: 0xffffffff,
+    }),
+    ownScript,
+    3_000_000,
+  );
+  tx.addOutput(new mvc.Transaction.Output({ script: ownScript, satoshis: 750_000 }));
+  return tx.uncheckedSerialize();
+})();
+const signRequests = [{ txIndex: 0, inputIndex: 0, txHex: parityTxHex, sigtype: 65 }];
 const signatures = [{ txIndex: 0, inputIndex: 0, sig: 'stub', publicKey: 'stub' }];
 // Deliberately synthetic. The server's action vocabulary is not established by this fixture.
 const draft = { draftId: 'fixture-one', action: 'synthetic-action', step: 0, totalSteps: 1 };
@@ -63,7 +82,7 @@ async function take(approve: boolean, submitError = false) {
         }
         events.push('prepare');
         assert.equal(body.singleStep, true);
-        assert.equal(body.takerAddress, 'offline');
+        assert.equal(body.takerAddress, OFFLINE_ADDR);
         assert.equal(body.maxPriceNum * 1_000_000, body.maxPriceDen * 22_866);
         return ok({ ...draft, status: 'awaiting_signature', signRequests, routePlan: plan });
       }
@@ -76,11 +95,11 @@ async function take(approve: boolean, submitError = false) {
   });
   const service = new MvcOrderbookService({
     client,
-    metabotStore: { getMetabotById: () => ({ name: 'Fixture', mvc_address: 'offline' }) } as any,
+    metabotStore: { getMetabotById: () => ({ name: 'Fixture', mvc_address: OFFLINE_ADDR }) } as any,
     signInputs: async (_store, params) => {
       events.push('sign');
-      assert.deepEqual(params, { metabotId: 17, address: 'offline', signRequests });
-      return { address: 'offline', publicKey: 'stub', signatures };
+      assert.deepEqual(params, { metabotId: 17, address: OFFLINE_ADDR, signRequests });
+      return { address: OFFLINE_ADDR, publicKey: 'stub', signatures };
     },
   });
   const tools = new Map<string, (args: object) => Promise<unknown>>();

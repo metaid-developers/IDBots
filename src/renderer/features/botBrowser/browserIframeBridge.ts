@@ -7,15 +7,39 @@ import { embeddedBrowserTabs } from './embeddedBrowserTabs';
 
 export const BROWSER_INIT_MARKER = "if (document.readyState === 'loading') {";
 
-export function buildBrowserIframeBridgeScript(workbench?: BotBrowserWorkbench): string {
+export function createBrowserBridgeToken(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function buildBrowserIframeBridgeScript(
+  workbench?: BotBrowserWorkbench,
+  bridgeToken?: string,
+): string {
   const fixedActor = workbench ? buildLocalMetabotActorId(workbench.metabotId) : '';
+  const safeBridgeToken = typeof bridgeToken === 'string' ? bridgeToken.trim() : '';
   return `
 ${buildLegacyWebViewUrlCompatibilityScript()}
 (function installIdbotsBrowserIframeBridge() {
   var BRIDGE_SOURCE = 'idbots-browser-iframe-bridge';
   var PARENT_SOURCE = 'idbots-browser-surface';
-  var targetOrigin = '*';
+  var bridgeToken = ${JSON.stringify(safeBridgeToken)};
+  var targetOrigin = (window.location && window.location.origin && window.location.origin !== 'null')
+    ? window.location.origin
+    : '*';
   var workbenchActorId = ${JSON.stringify(fixedActor)};
+  function postToParent(payload) {
+    var message = Object.assign({ source: BRIDGE_SOURCE }, payload);
+    if (bridgeToken) message.bridgeToken = bridgeToken;
+    window.parent.postMessage(message, targetOrigin);
+  }
   var nativeFetch = typeof globalThis.fetch === 'function'
     ? globalThis.fetch.bind(globalThis)
     : null;
@@ -101,20 +125,20 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
       delete commercePending[relayId];
       respondCommerceError(entry.source, requestId, 'commerce_timeout', 'The host did not answer the commerce request in time.');
     }, 120000);
-    window.parent.postMessage({
-      source: BRIDGE_SOURCE,
+    postToParent({
       type: 'commerce-intent',
       relayId: relayId,
       requestId: requestId,
       intent: intent,
       params: params
-    }, targetOrigin);
+    });
   }, true);
 
   window.addEventListener('message', function (event) {
     var data = event && event.data;
     if (!data || typeof data !== 'object' || data.type !== 'commerce-intent-response') return;
     if (event.source !== window.parent) return;
+    if (bridgeToken && data.bridgeToken !== bridgeToken) return;
     var entry = commercePending[data.relayId];
     if (!entry) return;
     delete commercePending[data.relayId];
@@ -205,12 +229,11 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
     var dy = event.screenY - windowDragState.y;
     if (!dx && !dy) return;
     windowDragState = { x: event.screenX, y: event.screenY };
-    window.parent.postMessage({
-      source: BRIDGE_SOURCE,
+    postToParent({
       type: 'window-drag-move',
       dx: dx,
       dy: dy
-    }, targetOrigin);
+    });
   }, true);
   document.addEventListener('mouseup', function () {
     windowDragState = null;
@@ -352,12 +375,11 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
         }, waitMs)
       };
 
-      window.parent.postMessage({
-        source: BRIDGE_SOURCE,
+      postToParent({
         type: 'endpoint-request',
         id: id,
         request: request
-      }, targetOrigin);
+      });
     });
 
     return new Response(JSON.stringify(response.body), {
@@ -384,18 +406,16 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
   function postReady() {
     if (readyPosted) return;
     readyPosted = true;
-    window.parent.postMessage({
-      source: BRIDGE_SOURCE,
+    postToParent({
       type: 'browser-ready'
-    }, targetOrigin);
+    });
   }
 
   function postRuntimeError(message) {
-    window.parent.postMessage({
-      source: BRIDGE_SOURCE,
+    postToParent({
       type: 'browser-runtime-error',
       message: String(message || 'Browser runtime failed.')
-    }, targetOrigin);
+    });
   }
 
   function runtimeApisReady() {
@@ -576,21 +596,19 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
         throw new Error('Unsupported Bot Browser tab action: ' + action);
       }
 
-      window.parent.postMessage({
-        source: BRIDGE_SOURCE,
+      postToParent({
         type: 'tab-command-response',
         id: id,
         success: true,
         result: Object.assign(tabCommandResult(action, openedTabId), extra || {})
-      }, targetOrigin);
+      });
     } catch (error) {
-      window.parent.postMessage({
-        source: BRIDGE_SOURCE,
+      postToParent({
         type: 'tab-command-response',
         id: id,
         success: false,
         error: error && error.message ? error.message : String(error)
-      }, targetOrigin);
+      });
     }
   }
 
@@ -695,16 +713,16 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
         && typeof entry.token === 'string' && entry.token
         && (entry.behavior === 'allow' || entry.behavior === 'deny');
       if (stageFrame && event.source === stageFrame && entryShapeOk) {
-        window.parent.postMessage({
-          source: PARENT_SOURCE,
+        postToParent({
           type: 'stage-interaction',
           entry: entry
-        }, '*');
+        });
       }
       return;
     }
     if (event.source !== window.parent) return;
     if (!data || data.source !== PARENT_SOURCE) return;
+    if (bridgeToken && data.bridgeToken !== bridgeToken) return;
     if (data.type === 'endpoint-response') {
       endpointResponse(data);
       return;
@@ -757,8 +775,9 @@ ${buildLegacyWebViewUrlCompatibilityScript()}
 export function injectBrowserIframeBridge(
   definition: BrowserPageDefinition,
   workbench?: BotBrowserWorkbench,
+  bridgeToken?: string,
 ): BrowserPageDefinition {
-  const bridgeScript = buildBrowserIframeBridgeScript(workbench);
+  const bridgeScript = buildBrowserIframeBridgeScript(workbench, bridgeToken);
   let sourceScript = definition.script || '';
   if (workbench) {
     // ABC initializes bookmarks, history, tab order and identity grants from

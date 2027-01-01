@@ -38,7 +38,11 @@ import {
 } from './nftMarketCardSyntax';
 
 /** The card for a fence, or null when the language tag is not one of ours or the body does not parse. */
-export function renderNftMarketCard(fenceLanguage: string, rawBody: string): React.ReactElement | null {
+export function renderNftMarketCard(
+  fenceLanguage: string,
+  rawBody: string,
+  options?: { disableDirectActions?: boolean },
+): React.ReactElement | null {
   if (isNftMarketCollectionsCardFenceLanguage(fenceLanguage)) {
     const data = parseNftMarketCollectionsCardFence(rawBody);
     return data ? <NftMarketCollectionsCard data={data} /> : null;
@@ -61,7 +65,7 @@ export function renderNftMarketCard(fenceLanguage: string, rawBody: string): Rea
   }
   if (isNftMarketWalletCardFenceLanguage(fenceLanguage)) {
     const data = parseNftMarketWalletCardFence(rawBody);
-    return data ? <NftMarketWalletCard data={data} /> : null;
+    return data ? <NftMarketWalletCard data={data} disableDirectActions={options?.disableDirectActions} /> : null;
   }
   if (isNftMarketReceiptCardFenceLanguage(fenceLanguage)) {
     const data = parseNftMarketReceiptCardFence(rawBody);

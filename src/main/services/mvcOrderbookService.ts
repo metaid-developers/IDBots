@@ -7,8 +7,14 @@
  * stranded escrow OP_REFUND — signing every input locally via `signMetabotMvcInputs`.
  */
 
+import { mvc, FROZEN_FT_V3_CODEHASHES } from 'meta-contract';
 import type { MetabotStore } from '../metabotStore';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import { signMetabotMvcInputs, type SignMvcInputsResult } from './mvcInputSigner';
+const mcp02TokenProto = require('meta-contract/dist/mcp02/contract-proto/token.proto.js') as {
+  getContractCodeHash: (scriptBuf: Buffer) => string;
+  getTokenAddress: (scriptBuf: Buffer) => string;
+};
 import { classifyOrderbookSubmit } from './orderbookSubmitIssue';
 import {
   DEFAULT_ORDERBOOK_DEPTH_LIMIT,
@@ -42,6 +48,237 @@ const MVC_DUST_SATS = 600n;
 const MAX_SIGNING_STEPS = 8;
 const MAX_ROUTING_BATCHES = 5;
 const REFUND_BATCH_SIZE = 4;
+const MAX_ORDERBOOK_DRAFT_TXS = 12;
+const MAX_ORDERBOOK_MINER_FEE_ALLOWANCE_SATS = 5_000_000n; // 0.05 SPACE cumulative miner-fee ceiling across a draft
+const ORDERBOOK_ALLOWED_SIGTYPES = new Set<number>([
+  0x41, // SIGHASH_ALL | SIGHASH_FORKID
+  0xc1, // SIGHASH_ALL | SIGHASH_FORKID | SIGHASH_ANYONECANPAY
+]);
+const OB_OFFICIAL_FT_V3_CODEHASH = String(FROZEN_FT_V3_CODEHASHES.tokenCodeHash || '').toLowerCase();
+const OB_OFFICIAL_FT_HELPER_CODEHASHES = new Set<string>([
+  ...FROZEN_FT_V3_CODEHASHES.transferCheckCodeHashArray.map((h: string) => h.toLowerCase()),
+  ...FROZEN_FT_V3_CODEHASHES.unlockContractCodeHashArray.map((h: string) => h.toLowerCase()),
+]);
+
+function isObOpReturn(scriptBuf: Buffer): boolean {
+  return (
+    (scriptBuf.length > 0 && scriptBuf[0] === 0x6a)
+    || (scriptBuf.length > 1 && scriptBuf[0] === 0x00 && scriptBuf[1] === 0x6a)
+  );
+}
+
+function findObCodeOpReturnOffset(scriptBuf: Buffer): number {
+  let pos = 0;
+  while (pos < scriptBuf.length) {
+    const op = scriptBuf[pos];
+    if (op === 0x6a) return pos;
+    if (op >= 0x01 && op <= 0x4b) pos += 1 + op;
+    else if (op === 0x4c) {
+      if (pos + 2 > scriptBuf.length) return -1;
+      pos += 2 + scriptBuf[pos + 1];
+    } else if (op === 0x4d) {
+      if (pos + 3 > scriptBuf.length) return -1;
+      pos += 3 + scriptBuf.readUInt16LE(pos + 1);
+    } else if (op === 0x4e) {
+      if (pos + 5 > scriptBuf.length) return -1;
+      pos += 5 + scriptBuf.readUInt32LE(pos + 1);
+    } else {
+      pos += 1;
+    }
+  }
+  return -1;
+}
+
+function isObDirectExternalScript(
+  scriptBuf: Buffer,
+  ownP2pkh: Buffer,
+  ownHash160: Buffer,
+  ownHash160Hex: string,
+  batchContractHashes: Set<string>,
+): boolean {
+  if (scriptBuf.equals(ownP2pkh)) return false;
+  if (scriptBuf.length === 0) return true;
+  const firstOp = scriptBuf[0];
+  const lastOp = scriptBuf[scriptBuf.length - 1];
+  if (
+    (scriptBuf.length === 25 && scriptBuf[0] === 0x76 && scriptBuf[1] === 0xa9 && scriptBuf[2] === 0x14 && scriptBuf[23] === 0x88 && scriptBuf[24] === 0xac)
+    || (scriptBuf.length === 23 && scriptBuf[0] === 0xa9 && scriptBuf[1] === 0x14 && scriptBuf[22] === 0x87)
+    || (scriptBuf.length === 35 && scriptBuf[0] === 0x21 && scriptBuf[34] === 0xac)
+    || (scriptBuf.length === 67 && scriptBuf[0] === 0x41 && scriptBuf[66] === 0xac)
+    || lastOp === 0xae
+    || lastOp === 0xaf
+    || firstOp === 0x61
+    || firstOp === 0xb0
+    || (firstOp >= 0xb3 && firstOp <= 0xb9)
+    || firstOp === 0x51
+    || firstOp === 0x4f
+  ) {
+    return true;
+  }
+  try {
+    const codeHash = String(mcp02TokenProto.getContractCodeHash(scriptBuf) || '').toLowerCase();
+    if (codeHash === OB_OFFICIAL_FT_V3_CODEHASH) {
+      const tokenAddr = String(mcp02TokenProto.getTokenAddress(scriptBuf) || '').toLowerCase();
+      return !(tokenAddr === ownHash160Hex || batchContractHashes.has(tokenAddr));
+    }
+  } catch {
+    // Non-FT script
+  }
+  const opReturnPos = findObCodeOpReturnOffset(scriptBuf);
+  if (scriptBuf.length < 80 || opReturnPos < 20) return true;
+  const codeHash = mvc.crypto.Hash.sha256ripemd160(scriptBuf.subarray(0, opReturnPos)).toString('hex').toLowerCase();
+  if (OB_OFFICIAL_FT_HELPER_CODEHASHES.has(codeHash)) return false;
+  return !scriptBuf.includes(ownHash160);
+}
+
+interface OrderbookDraftAuditState {
+  seenTxHex: Set<string>;
+  cumulativeNonSelfOutflowSats: bigint;
+  cumulativeNetBotSpendSats: bigint;
+}
+
+export function auditOrderbookSignStep(params: {
+  kind: 'place' | 'take' | 'cancel' | 'refund';
+  mvcAddress: string;
+  signRequests: OrderbookSignRequestItem[];
+  maxNonSelfOutflowSats: bigint;
+  allowExternalDirectPayment: boolean;
+  state: OrderbookDraftAuditState;
+}): void {
+  const ownP2pkh = mvc.Script.buildPublicKeyHashOut(params.mvcAddress).toBuffer();
+  const ownHash160 = ownP2pkh.subarray(3, 23);
+  const ownHash160Hex = ownHash160.toString('hex').toLowerCase();
+
+  const parsedStep: Array<{
+    req: OrderbookSignRequestItem;
+    canonicalHex: string;
+    tx: mvc.Transaction;
+  }> = [];
+
+  for (let idx = 0; idx < params.signRequests.length; idx += 1) {
+    const req = params.signRequests[idx];
+    if (req.address && req.address.trim() !== params.mvcAddress) {
+      throw new Error(
+        `Orderbook ${params.kind} signRequest address mismatch (${req.address} != ${params.mvcAddress}); refusing to sign.`,
+      );
+    }
+    const sigtype = req.sigtype;
+    if (typeof sigtype !== 'number' || !ORDERBOOK_ALLOWED_SIGTYPES.has(sigtype)) {
+      throw new Error(
+        `Orderbook ${params.kind} signRequest[${idx}] has unsupported or unsafe sigtype (${String(sigtype)}); refusing to sign.`,
+      );
+    }
+    const rawHex = String(req.txHex ?? '').trim();
+    if (!rawHex || rawHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(rawHex)) {
+      throw new Error(`Orderbook ${params.kind} signRequest[${idx}] is missing a valid raw txHex; refusing to sign.`);
+    }
+    let tx: mvc.Transaction;
+    try {
+      tx = new mvc.Transaction(rawHex);
+    } catch {
+      throw new Error(`Orderbook ${params.kind} signRequest[${idx}] contains an unparseable MVC transaction; refusing to sign.`);
+    }
+    const canonicalHex = tx.uncheckedSerialize().toLowerCase();
+    if (canonicalHex !== rawHex.toLowerCase()) {
+      throw new Error(`Orderbook ${params.kind} signRequest[${idx}] txHex is non-canonical or has trailing bytes; refusing to sign.`);
+    }
+    if (!Number.isInteger(tx.version) || tx.version < 10) {
+      throw new Error(`Orderbook ${params.kind} signRequest[${idx}] has unsupported MVC tx version (${tx.version}); refusing to sign.`);
+    }
+    if (!Number.isInteger(req.inputIndex) || req.inputIndex < 0 || req.inputIndex >= tx.inputs.length) {
+      throw new Error(`Orderbook ${params.kind} signRequest[${idx}] inputIndex (${req.inputIndex}) is out of bounds; refusing to sign.`);
+    }
+    if (!Array.isArray(tx.outputs) || tx.outputs.length === 0) {
+      throw new Error(`Orderbook ${params.kind} signRequest[${idx}] transaction has no outputs; refusing to sign.`);
+    }
+    parsedStep.push({ req, canonicalHex, tx });
+  }
+
+  // Collect verified maker-bound contract hashes across this signing step so
+  // legitimate Orderbook FT escrow locks in the same step pass maker audits.
+  const batchContractHashes = new Set<string>();
+  const stepUniqueTxs = new Map<string, { tx: mvc.Transaction; signedInputSats: bigint; seenInputIndices: Set<number> }>();
+  for (const item of parsedStep) {
+    let entry = stepUniqueTxs.get(item.canonicalHex);
+    if (!entry) {
+      entry = { tx: item.tx, signedInputSats: 0n, seenInputIndices: new Set<number>() };
+      stepUniqueTxs.set(item.canonicalHex, entry);
+      for (const out of item.tx.outputs) {
+        const sb = out?.script?.toBuffer?.();
+        if (!sb || sb.equals(ownP2pkh) || isObOpReturn(sb)) continue;
+        const opRet = findObCodeOpReturnOffset(sb);
+        if (sb.length >= 500 && opRet >= 200 && sb.includes(ownHash160)) {
+          batchContractHashes.add(mvc.crypto.Hash.sha256ripemd160(sb).toString('hex').toLowerCase());
+          batchContractHashes.add(mvc.crypto.Hash.sha256ripemd160(sb.subarray(0, opRet)).toString('hex').toLowerCase());
+        }
+      }
+    }
+    if (!entry.seenInputIndices.has(item.req.inputIndex)) {
+      entry.seenInputIndices.add(item.req.inputIndex);
+      if (typeof item.req.satoshis === 'number' && Number.isSafeInteger(item.req.satoshis) && item.req.satoshis > 0) {
+        entry.signedInputSats += BigInt(item.req.satoshis);
+      }
+    }
+  }
+
+  for (const [canonicalHex, entry] of stepUniqueTxs.entries()) {
+    if (params.state.seenTxHex.has(canonicalHex)) continue;
+    params.state.seenTxHex.add(canonicalHex);
+    if (params.state.seenTxHex.size > MAX_ORDERBOOK_DRAFT_TXS) {
+      throw new Error(
+        `Orderbook ${params.kind} draft exceeds maximum unique transactions (${MAX_ORDERBOOK_DRAFT_TXS}); refusing to sign.`,
+      );
+    }
+
+    let ownOutputSats = 0n;
+    let txNonSelfOutflowSats = 0n;
+    for (let outIdx = 0; outIdx < entry.tx.outputs.length; outIdx += 1) {
+      const output = entry.tx.outputs[outIdx];
+      const scriptBuf = output?.script?.toBuffer?.();
+      if (!scriptBuf) {
+        throw new Error(`Orderbook ${params.kind} tx output[${outIdx}] has unreadable script; refusing to sign.`);
+      }
+      const satVal = Number(output.satoshis);
+      if (!Number.isSafeInteger(satVal) || satVal < 0) {
+        throw new Error(`Orderbook ${params.kind} tx output[${outIdx}] has invalid satoshis; refusing to sign.`);
+      }
+      const sats = BigInt(satVal);
+      if (scriptBuf.equals(ownP2pkh)) {
+        ownOutputSats += sats;
+        continue;
+      }
+      if (isObOpReturn(scriptBuf) && sats === 0n) {
+        continue;
+      }
+      txNonSelfOutflowSats += sats;
+      if (
+        !params.allowExternalDirectPayment
+        && isObDirectExternalScript(scriptBuf, ownP2pkh, ownHash160, ownHash160Hex, batchContractHashes)
+      ) {
+        throw new Error(
+          `Orderbook ${params.kind} tx output[${outIdx}] pays an unauthorized external destination (${sats.toString()} sats); refusing to sign.`,
+        );
+      }
+    }
+
+    params.state.cumulativeNonSelfOutflowSats += txNonSelfOutflowSats;
+    if (entry.signedInputSats > ownOutputSats) {
+      params.state.cumulativeNetBotSpendSats += entry.signedInputSats - ownOutputSats;
+    }
+
+    if (params.state.cumulativeNonSelfOutflowSats > params.maxNonSelfOutflowSats) {
+      throw new Error(
+        `Orderbook ${params.kind} cumulative non-self SPACE outflow (${params.state.cumulativeNonSelfOutflowSats.toString()} sats) exceeds pre-sign safety ceiling (${params.maxNonSelfOutflowSats.toString()} sats); refusing to sign.`,
+      );
+    }
+    const maxNetSpend = params.maxNonSelfOutflowSats + MAX_ORDERBOOK_MINER_FEE_ALLOWANCE_SATS;
+    if (params.state.cumulativeNetBotSpendSats > maxNetSpend) {
+      throw new Error(
+        `Orderbook ${params.kind} cumulative net wallet SPACE spend (${params.state.cumulativeNetBotSpendSats.toString()} sats) exceeds pre-sign ceiling (${maxNetSpend.toString()} sats); refusing to sign.`,
+      );
+    }
+  }
+}
 
 export interface MvcOrderbookServiceDeps {
   metabotStore: MetabotStore;
@@ -452,8 +689,12 @@ export class MvcOrderbookService {
     mvcAddress: string,
     kind: 'place' | 'take' | 'cancel' | 'refund',
     prepareFn: () => Promise<OrderbookPrepareResult>,
-    opts?: { validateDraft?: (draft: OrderbookPrepareResult) => void },
+    opts?: {
+      validateDraft?: (draft: OrderbookPrepareResult) => void;
+      resolveMaxNonSelfOutflowSats?: (draft: OrderbookPrepareResult) => bigint;
+    },
   ): Promise<PreparedDraftExecutionResult> {
+    assertChainWriteAllowed();
     // Client-side MVC Risk Sentinel pre-check for value-moving orderbook writes
     if (kind === 'place' || kind === 'take') {
       const risk = await this.client.checkMvcAddressRisk(mvcAddress);
@@ -475,6 +716,19 @@ export class MvcOrderbookService {
     // never produces a signature (and never consumes a signing mandate).
     if (typeof opts?.validateDraft === 'function') opts.validateDraft(draft);
 
+    const maxNonSelfOutflowSats = opts?.resolveMaxNonSelfOutflowSats
+      ? opts.resolveMaxNonSelfOutflowSats(draft)
+      : kind === 'cancel'
+        ? 100_000n
+        : kind === 'refund'
+          ? 250_000n
+          : 500_000n;
+    const auditState: OrderbookDraftAuditState = {
+      seenTxHex: new Set<string>(),
+      cumulativeNonSelfOutflowSats: 0n,
+      cumulativeNetBotSpendSats: 0n,
+    };
+
     let pendingReqs: OrderbookSignRequestItem[] = Array.isArray(draft.signRequests)
       ? draft.signRequests
       : [];
@@ -486,14 +740,16 @@ export class MvcOrderbookService {
       if (pendingReqs.length === 0) {
         throw new Error(`Orderbook ${kind} draft "${draft.draftId}" returned no signing requests.`);
       }
-      // Pre-sign address binding check: refuse to sign any input belonging to another address
-      for (const req of pendingReqs) {
-        if (req.address && req.address.trim() !== mvcAddress) {
-          throw new Error(
-            `Orderbook ${kind} signRequest address mismatch (${req.address} != ${mvcAddress}); refusing to sign.`,
-          );
-        }
-      }
+      // Pre-sign raw MVC transaction audit: verify v10 canonical tx, safe sigtype,
+      // address binding, maker/cancel/refund external-output prohibition, and SPACE ceilings.
+      auditOrderbookSignStep({
+        kind,
+        mvcAddress,
+        signRequests: pendingReqs,
+        maxNonSelfOutflowSats,
+        allowExternalDirectPayment: kind === 'take',
+        state: auditState,
+      });
       const signed = await this.signInputs(this.store, {
         metabotId,
         signRequests: pendingReqs,
@@ -661,6 +917,29 @@ export class MvcOrderbookService {
                 );
               }
             },
+            resolveMaxNonSelfOutflowSats: (draft) => {
+              const planned = draft.routePlan ?? freshPlan;
+              const legsCount = BigInt(Math.max(1, Array.isArray(planned?.legs) ? planned.legs.length : 1));
+              const feeSats = BigInt(Math.max(0, Math.trunc(Number(planned?.totalFeeSats ?? 0))));
+              const minerFee = BigInt(Math.max(0, Math.trunc(Number(planned?.estimatedMinerFee ?? 0))));
+              const dustAllowance = 500_000n + legsCount * 20_000n;
+              const paysSpace =
+                (!meta.isTokenPair && !meta.isSpaceBase && input.side === 'buy')
+                || (meta.isSpaceBase && input.side === 'sell');
+              if (!paysSpace) {
+                return feeSats + minerFee + dustAllowance;
+              }
+              const plannedSpacePrincipal = meta.isSpaceBase
+                ? BigInt(Math.max(0, Math.trunc(Number(planned?.filledToken ?? remainingRaw))))
+                : BigInt(Math.max(0, Math.trunc(Number(planned?.totalTakerSats ?? planned?.totalSats ?? 0))));
+              const remainingQuoteCap = maxTotalQuoteCap !== null && !meta.isSpaceBase
+                ? (maxTotalQuoteCap > totalQuoteRaw ? maxTotalQuoteCap - totalQuoteRaw : 0n)
+                : null;
+              const boundedPrincipal = remainingQuoteCap !== null && remainingQuoteCap < plannedSpacePrincipal
+                ? remainingQuoteCap
+                : plannedSpacePrincipal;
+              return boundedPrincipal + feeSats + minerFee + dustAllowance;
+            },
           },
         );
       } catch (err) {
@@ -810,6 +1089,29 @@ export class MvcOrderbookService {
             ...(feeRate ? { feeRate } : {}),
             ...priceLimitPayload,
           }),
+          {
+            resolveMaxNonSelfOutflowSats: (draft) => {
+              const planned = draft.routePlan ?? crossQuote;
+              const legsCount = BigInt(Math.max(1, Array.isArray(planned?.legs) ? planned.legs.length : 1));
+              const feeSats = BigInt(Math.max(0, Math.trunc(Number(planned?.totalFeeSats ?? 0))));
+              const minerFee = BigInt(Math.max(0, Math.trunc(Number(planned?.estimatedMinerFee ?? 0))));
+              const dustAllowance = 500_000n + legsCount * 20_000n;
+              const paysSpace =
+                (!meta.isTokenPair && !meta.isSpaceBase && input.side === 'buy')
+                || (meta.isSpaceBase && input.side === 'sell');
+              if (!paysSpace) {
+                return feeSats + minerFee + dustAllowance;
+              }
+              const limitBoundSpace = meta.isSpaceBase
+                ? remainingRaw
+                : (remainingRaw * BigInt(frac.priceNum) + BigInt(frac.priceDen) - 1n) / BigInt(frac.priceDen);
+              const plannedSpace = meta.isSpaceBase
+                ? BigInt(Math.max(0, Math.trunc(Number(planned?.filledToken ?? remainingRaw))))
+                : BigInt(Math.max(0, Math.trunc(Number(planned?.totalTakerSats ?? planned?.totalSats ?? 0))));
+              const boundedPrincipal = plannedSpace <= limitBoundSpace ? plannedSpace : limitBoundSpace;
+              return boundedPrincipal + feeSats + minerFee + dustAllowance;
+            },
+          },
         );
 
         const usedPlan = takeRes.draft.routePlan ?? crossQuote;
@@ -1066,8 +1368,16 @@ export class MvcOrderbookService {
       };
     }
 
-    const placeRes = await this.executePreparedDraft(input.metabotId, mvcAddress, 'place', () =>
-      this.client.preparePlace(placePayload!),
+    const placeMaxNonSelfOutflowSats =
+      placePayload.side === 'bid' && 'spendSats' in placePayload
+        ? BigInt(placePayload.spendSats) + 500_000n
+        : 500_000n;
+    const placeRes = await this.executePreparedDraft(
+      input.metabotId,
+      mvcAddress,
+      'place',
+      () => this.client.preparePlace(placePayload!),
+      { resolveMaxNonSelfOutflowSats: () => placeMaxNonSelfOutflowSats },
     );
 
     const allTxids = [...matchedTxids, ...placeRes.txids];

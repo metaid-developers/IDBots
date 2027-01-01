@@ -47,6 +47,8 @@ export interface TokenSuiteSegmentCardProps {
   segment: Exclude<TokenCardMessageSegment, { kind: 'markdown' }>;
   /** True when rendered on the user's right-aligned message side. */
   userSide?: boolean;
+  /** Disable direct IPC / composer write actions on untrusted peer surfaces. */
+  disableDirectActions?: boolean;
 }
 
 /**
@@ -56,6 +58,7 @@ export interface TokenSuiteSegmentCardProps {
 export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
   segment,
   userSide = false,
+  disableDirectActions = false,
 }) => {
   switch (segment.kind) {
     case 'token-card':
@@ -95,13 +98,13 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
     case 'orderbook-quote-card':
       return <OrderbookQuoteCard data={segment.data} />;
     case 'orderbook-my-orders-card':
-      return <OrderbookMyOrdersCard data={segment.data} />;
+      return <OrderbookMyOrdersCard data={segment.data} disableDirectActions={disableDirectActions} />;
     case 'orderbook-receipt-card':
       return <OrderbookReceiptCard data={segment.data} />;
     case 'market-trigger-card':
-      return <MarketTriggerCard data={segment.data} />;
+      return <MarketTriggerCard data={segment.data} disableDirectActions={disableDirectActions} />;
     case 'market-triggers-card':
-      return <MarketTriggersCard data={segment.data} />;
+      return <MarketTriggersCard data={segment.data} disableDirectActions={disableDirectActions} />;
     case 'nft-market-collections-card':
       return <NftMarketCollectionsCard data={segment.data} />;
     case 'nft-market-listings-card':
@@ -113,7 +116,7 @@ export const TokenSuiteSegmentCard: React.FC<TokenSuiteSegmentCardProps> = ({
     case 'nft-market-activity-card':
       return <NftMarketActivityCard data={segment.data} />;
     case 'nft-market-wallet-card':
-      return <NftMarketWalletCard data={segment.data} />;
+      return <NftMarketWalletCard data={segment.data} disableDirectActions={disableDirectActions} />;
     case 'nft-market-receipt-card':
       return <NftMarketReceiptCard data={segment.data} />;
     case 'nft-blindbox-list-card':

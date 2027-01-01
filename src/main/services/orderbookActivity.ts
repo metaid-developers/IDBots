@@ -17,12 +17,31 @@ function read(db: SqliteDatabase, query: string, args: unknown[] = []): Row[] {
 // Before orderbook-specific events, Studio emitted a generic "completed"
 // when the assistant finished explaining a refusal. Recover only positively
 // identified pre-signing refusals with a linked step echo in the same turn.
+// Scope the scan strictly to origin sessions of existing quick tasks so
+// cowork_messages is queried via its session_id index (and skipped completely
+// when no quick tasks exist) instead of full-table scanning every refresh.
 // This projection never writes, unblocks, authorizes or replays old orders.
-const legacy = `
+function readLegacyRefusals(db: SqliteDatabase): Row[] {
+  const quickSessions = read(
+    db,
+    `SELECT DISTINCT origin_session_id AS sid
+     FROM long_term_tasks
+     WHERE task_kind='quick' AND origin_session_id IS NOT NULL AND origin_session_id != ''`,
+  )
+    .map((row) => row.sid)
+    .filter(Boolean);
+  if (quickSessions.length === 0) return [];
+  const results: Row[] = [];
+  const CHUNK_SIZE = 200;
+  for (let offset = 0; offset < quickSessions.length; offset += CHUNK_SIZE) {
+    const batch = quickSessions.slice(offset, offset + CHUNK_SIZE);
+    const placeholders = batch.map(() => '?').join(',');
+    const query = `
  WITH failures AS (
    SELECT session_id, sequence, created_at, json_extract(metadata,'$.toolUseId') AS op
    FROM cowork_messages
-   WHERE type='tool_result' AND content LIKE 'Error: orderbook_take failed: Real chain write refused:%'
+   WHERE session_id IN (${placeholders})
+     AND type='tool_result' AND content LIKE 'Error: orderbook_take failed: Real chain write refused:%'
      AND json_valid(metadata)
    ORDER BY created_at DESC LIMIT 100
  )
@@ -45,6 +64,10 @@ const legacy = `
     AND m.sequence>u.sequence AND m.sequence<r.sequence AND m.type='user')
    AND NOT EXISTS (SELECT 1 FROM notification_events e WHERE e.session_id=f.session_id
     AND e.run_id=f.op AND e.type LIKE 'orderbook.%')`;
+    results.push(...read(db, query, batch));
+  }
+  return results;
+}
 
 const events = `
  SELECT e.session_id AS session, m.sequence AS seq, e.created_at AS at, e.run_id AS op, e.task_id AS task, substr(e.type,11) AS status,
@@ -234,7 +257,7 @@ export function attachOrderbookActivity(db: SqliteDatabase, all: Map<string,Acti
     return group.some(a => a.op !== r.op && ids.has(a.op)) ? [r] : group;
   });
   const linked = expanded.map(attempt => linkRetry(db,attempt,expanded));
-  const rows = [...linked, ...read(db, legacy)].sort((a,b) => Number(b.at) - Number(a.at));
+  const rows = [...linked, ...readLegacyRefusals(db)].sort((a,b) => Number(b.at) - Number(a.at));
   const seen = new Set<string>();
   for (const r of rows) {
     const at = Number(r.at);

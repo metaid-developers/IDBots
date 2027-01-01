@@ -177,6 +177,7 @@ export class MarketTriggerService {
   private pollingInFlight = false;
   private readonly watchedAddresses = new Set<string>();
   private readonly pairMetaCache = new Map<string, { baseDecimals: number; quoteDecimals: number }>();
+  private readonly lastObservedPersistAt = new Map<string, number>();
 
   constructor(deps: MarketTriggerServiceDeps) {
     this.store = new MarketTriggerStore(deps.db, deps.saveDb);
@@ -194,7 +195,9 @@ export class MarketTriggerService {
     } else if (this.enableNetworkWatchers) {
       this.wsClient = new OrderbookWsClient({
         onPriceTick: (tick) => {
-          void this.handleWsPriceTick(tick);
+          void this.handleWsPriceTick(tick).catch((err) => {
+            console.warn('[MarketTrigger] WS price tick handling failed:', err instanceof Error ? err.message : String(err));
+          });
         },
         onOrderEvent: (ev) => {
           this.handleWsOrderEvent(ev);
@@ -313,20 +316,38 @@ export class MarketTriggerService {
 
       const mandateAction = mode === 'orderbook_take' ? 'orderbook-taker' : 'orderbook-maker';
       const mandateAssetKey = buildOrderbookMandateAssetKey(pairLabel);
-      const confirmRes = await this.mandateGate.requestMandate({
-        metabotId: input.metabotId,
-        action: mandateAction,
-        assetKey: mandateAssetKey,
-        symbol: pairLabel,
-        rail: 'mvc-orderbook-v3',
-        totalTokenDisplay: `${amountStr} ${baseSymbol}`,
-        lotCount: 1,
-        maxSpendAmount: mandateSpaceCeiling.toString(),
-        maxSpendDisplay: `${new Decimal(quoteCapRaw.toString()).div(new Decimal(10).pow(quoteDecimals)).toFixed()} ${quoteSymbol}`,
-        estimatedGasDisplay: '~1,500 sats SPACE',
-        sessionId: input.sessionId,
-        ttlMs,
-      });
+      const quoteCapDisplay = `${new Decimal(quoteCapRaw.toString()).div(new Decimal(10).pow(quoteDecimals)).toFixed()} ${quoteSymbol}`;
+      const spaceCeilingDisplay = `${new Decimal(mandateSpaceCeiling.toString()).div(new Decimal(10).pow(SPACE_DECIMALS)).toFixed()} SPACE`;
+      const condDirOp = direction === 'lte' ? '<=' : '>=';
+      const condModeLabel = mode === 'orderbook_take' ? 'Auto Market' : 'Auto Limit (resting)';
+      const condSlipLabel = limitPriceStr
+        ? `limit ${limitPriceStr} ${quoteSymbol}`
+        : `max slippage ${(maxSlippageBps / 100).toFixed(2)}%`;
+      const confirmRes = await this.mandateGate.requestMandate(
+        {
+          metabotId: input.metabotId,
+          action: mandateAction,
+          assetKey: mandateAssetKey,
+          symbol: pairLabel,
+          rail: 'mvc-orderbook-v3',
+          totalTokenDisplay: `${amountStr} ${baseSymbol}`,
+          lotCount: 1,
+          maxSpendAmount: mandateSpaceCeiling.toString(),
+          maxSpendDisplay: quoteCapDisplay,
+          estimatedGasDisplay: '~1,500 sats SPACE',
+          sessionId: input.sessionId,
+          ttlMs,
+        },
+        {
+          trustedHostSummary: {
+            strategySummary: `Conditional ${condModeLabel} ${side.toUpperCase()} ${amountStr} ${baseSymbol} on ${pairLabel} when ${metric} ${condDirOp} ${targetPrice} ${quoteSymbol} (${condSlipLabel})`,
+            totalTokenDisplay: `${side.toUpperCase()} ${amountStr} ${baseSymbol} (1 shot)`,
+            maxSpendDisplay: quoteSymbol.toUpperCase() === 'SPACE'
+              ? spaceCeilingDisplay
+              : `${quoteCapDisplay} (SPACE cap ${spaceCeilingDisplay})`,
+          },
+        },
+      );
 
       if (!confirmRes.confirmed || !confirmRes.mandateToken) {
         throw new Error(
@@ -385,9 +406,15 @@ export class MarketTriggerService {
     return view;
   }
 
-  cancelTrigger(id: string): { ok: boolean; trigger?: MarketTriggerView; error?: string } {
+  cancelTrigger(
+    id: string,
+    opts?: { metabotId?: number },
+  ): { ok: boolean; trigger?: MarketTriggerView; error?: string } {
     const rec = this.store.get(id);
     if (!rec) return { ok: false, error: `Trigger "${id}" not found.` };
+    if (opts?.metabotId != null && rec.metabotId !== opts.metabotId) {
+      return { ok: false, error: `Trigger "${id}" belongs to a different MetaBot wallet.` };
+    }
     if (rec.status !== 'active' && rec.status !== 'paused') {
       return { ok: false, error: `Trigger "${id}" is already ${rec.status}.`, trigger: toMarketTriggerView(rec) };
     }
@@ -398,15 +425,22 @@ export class MarketTriggerService {
       status: 'cancelled',
       note: 'Cancelled by owner.',
     })!;
+    this.lastObservedPersistAt.delete(id);
     const view = toMarketTriggerView(updated);
     this.emitTriggerUpdated?.(view);
     this.syncWatchers();
     return { ok: true, trigger: view };
   }
 
-  pauseTrigger(id: string): { ok: boolean; trigger?: MarketTriggerView; error?: string } {
+  pauseTrigger(
+    id: string,
+    opts?: { metabotId?: number },
+  ): { ok: boolean; trigger?: MarketTriggerView; error?: string } {
     const rec = this.store.get(id);
     if (!rec) return { ok: false, error: `Trigger "${id}" not found.` };
+    if (opts?.metabotId != null && rec.metabotId !== opts.metabotId) {
+      return { ok: false, error: `Trigger "${id}" belongs to a different MetaBot wallet.` };
+    }
     if (rec.status !== 'active') {
       return { ok: false, error: `Only active triggers can be paused (currently ${rec.status}).`, trigger: toMarketTriggerView(rec) };
     }
@@ -417,9 +451,16 @@ export class MarketTriggerService {
     return { ok: true, trigger: view };
   }
 
-  resumeTrigger(id: string, nowMs = Date.now()): { ok: boolean; trigger?: MarketTriggerView; error?: string } {
+  resumeTrigger(
+    id: string,
+    nowMs = Date.now(),
+    opts?: { metabotId?: number },
+  ): { ok: boolean; trigger?: MarketTriggerView; error?: string } {
     const rec = this.store.get(id);
     if (!rec) return { ok: false, error: `Trigger "${id}" not found.` };
+    if (opts?.metabotId != null && rec.metabotId !== opts.metabotId) {
+      return { ok: false, error: `Trigger "${id}" belongs to a different MetaBot wallet.` };
+    }
     if (rec.status !== 'paused') {
       return { ok: false, error: `Only paused triggers can be resumed (currently ${rec.status}).`, trigger: toMarketTriggerView(rec) };
     }
@@ -452,6 +493,23 @@ export class MarketTriggerService {
   }
 
   async recoverStartup(nowMs = Date.now()): Promise<void> {
+    // Reconcile any triggers interrupted mid-execution before a crash/restart:
+    // revoke their persisted signing mandate immediately so it cannot linger for 24h.
+    const stuckTriggered = this.store.listByStatus('triggered');
+    for (const rec of stuckTriggered) {
+      if (rec.mandateToken) {
+        this.mandateGate.revokeMandate(rec.mandateToken);
+      }
+      const failed = this.store.update(rec.id, {
+        status: 'failed',
+        errorMessage: 'Interrupted during execution before restart; mandate revoked. Inspect order history before recreating.',
+        updatedAt: nowMs,
+      });
+      if (failed) {
+        this.emitTriggerUpdated?.(toMarketTriggerView(failed));
+      }
+    }
+
     const active = this.store.listActive();
     for (const rec of active) {
       this.pairMetaCache.set(rec.pairKey.toLowerCase(), {
@@ -549,7 +607,11 @@ export class MarketTriggerService {
 
       if (!matchesPriceCondition(observed, rec.targetPrice, rec.direction)) {
         if (rec.lastObservedPrice !== observed) {
-          this.store.update(rec.id, { lastObservedPrice: observed, updatedAt: nowMs });
+          const lastSavedAt = this.lastObservedPersistAt.get(rec.id) ?? 0;
+          if (nowMs - lastSavedAt >= 30_000) {
+            this.lastObservedPersistAt.set(rec.id, nowMs);
+            this.store.update(rec.id, { lastObservedPrice: observed, updatedAt: nowMs });
+          }
         }
         continue;
       }
@@ -633,6 +695,9 @@ export class MarketTriggerService {
         );
       } else {
         const limitPrice = rec.limitPrice || rec.targetPrice;
+        // `orderbook_place` is authorized under an `orderbook-maker` mandate
+        // (`allowExternalP2pkh: false`); force resting maker placement only so
+        // it never crosses as an uncapped taker.
         receipt = await this.withWriteBudget('market_trigger_place', () =>
           this.orderbookService.placeLimitOrder({
             metabotId: rec.metabotId,
@@ -640,7 +705,7 @@ export class MarketTriggerService {
             side: rec.side!,
             price: limitPrice,
             amount: rec.amount!,
-            autoMatch: true,
+            autoMatch: false,
           }),
         );
       }
@@ -648,13 +713,19 @@ export class MarketTriggerService {
       // Consume & revoke single-shot mandate so it cannot be reused
       if (rec.mandateToken) {
         try {
+          let consumedSpaceSats = 0n;
+          if (rec.quoteSymbol.toUpperCase() === 'SPACE' && rec.side === 'buy' && rec.maxSpendRaw && /^\d+$/.test(rec.maxSpendRaw)) {
+            consumedSpaceSats = BigInt(rec.maxSpendRaw);
+          } else if (rec.baseSymbol.toUpperCase() === 'SPACE' && rec.side === 'sell' && rec.amount) {
+            consumedSpaceSats = parseAmountToRaw(rec.amount, SPACE_DECIMALS);
+          }
           this.mandateGate.consumeMandate({
             mandateToken: rec.mandateToken,
             metabotId: rec.metabotId,
             action: mandateAction,
             assetKey: mandateAssetKey,
             rail: 'mvc-orderbook-v3',
-            spendAmount: 0n,
+            spendAmount: consumedSpaceSats,
             lots: 1,
             nowMs,
           });
@@ -775,7 +846,9 @@ export class MarketTriggerService {
 
     if (this.enableNetworkWatchers && pairKeys.size > 0 && !this.pollTimer) {
       this.pollTimer = setInterval(() => {
-        void this.pollOnce();
+        void this.pollOnce().catch((err) => {
+          console.warn('[MarketTrigger] Poll tick failed:', err instanceof Error ? err.message : String(err));
+        });
       }, this.pollIntervalMs);
       if (typeof (this.pollTimer as NodeJS.Timeout).unref === 'function') {
         (this.pollTimer as NodeJS.Timeout).unref();

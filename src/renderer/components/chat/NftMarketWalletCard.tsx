@@ -6,6 +6,8 @@ import { NftMarketBadge, NftMarketThumb } from './nftMarketCardUi';
 
 export interface NftMarketWalletCardProps {
   data: NftMarketWalletCardData;
+  /** Disable 1-click IPC / composer mutations on untrusted or read-only surfaces. */
+  disableDirectActions?: boolean;
 }
 
 const DEFAULT_ROWS = 12;
@@ -20,7 +22,10 @@ function sectionTitle(en: string, zh: string, count: number): React.ReactElement
   );
 }
 
-const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
+const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
+  data,
+  disableDirectActions = false,
+}) => {
   const [cancelledOutpoints, setCancelledOutpoints] = useState<Set<string>>(() => new Set());
   const [refundedContracts, setRefundedContracts] = useState<Set<string>>(() => new Set());
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -40,6 +45,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
     ct(`Refund my stranded NFT market deposit ${row.contractTxid}:${row.contractVout}.`, `取回我滞留在 NFT 市场的托管存款 ${row.contractTxid}:${row.contractVout}。`);
 
   const handleCancel = async (row: NftMarketWalletListingCardRow) => {
+    if (disableDirectActions) return;
     const api = window.electron?.nftMarket?.cancelListing;
     if (!api) {
       dispatchSuiteComposerDraft(cancelPrompt(row));
@@ -63,6 +69,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
   };
 
   const handleRefund = async (row: NftMarketWalletDepositCardRow) => {
+    if (disableDirectActions) return;
     const api = window.electron?.nftMarket?.refundDeposit;
     if (!api) {
       dispatchSuiteComposerDraft(refundPrompt(row));
@@ -146,24 +153,26 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
                     </div>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={busyKey !== null}
-                    className={TK_CHIP_BTN}
-                    onClick={() => dispatchSuiteComposerDraft(repricePrompt(row))}
-                  >
-                    {ct('Reprice', '改价')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyKey !== null}
-                    className={TK_BTN_SECONDARY}
-                    onClick={() => void handleCancel(row)}
-                  >
-                    {busyKey === `cancel:${row.outpoint}` ? ct('…', '…') : ct('Cancel', '撤单')}
-                  </button>
-                </div>
+                {!disableDirectActions && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      className={TK_CHIP_BTN}
+                      onClick={() => dispatchSuiteComposerDraft(repricePrompt(row))}
+                    >
+                      {ct('Reprice', '改价')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      className={TK_BTN_SECONDARY}
+                      onClick={() => void handleCancel(row)}
+                    >
+                      {busyKey === `cancel:${row.outpoint}` ? ct('…', '…') : ct('Cancel', '撤单')}
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -202,7 +211,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
                       </span>
                     </div>
                   </div>
-                  {row.refundable && !reclaimed && (
+                  {!disableDirectActions && row.refundable && !reclaimed && (
                     <button
                       type="button"
                       disabled={busyKey !== null}
@@ -230,27 +239,45 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
           <>
             <div className="mt-[4px] grid grid-cols-2 gap-[6px] [font-variant-numeric:tabular-nums]">
               {owned.map((item) => (
-                <button
-                  key={`${item.genesis}:${item.tokenIndex}`}
-                  type="button"
-                  onClick={() =>
-                    dispatchSuiteComposerDraft(
-                      ct(`List my ${item.collectionName} #${item.tokenIndex} for sale on the NFT market.`, `把我的 ${item.collectionName} #${item.tokenIndex} 挂到 NFT 市场出售。`),
-                    )
-                  }
-                  className="group flex min-w-0 items-center gap-2 rounded-[10px] bg-[#f2f4f7] px-[8px] py-[6px] text-left transition hover:bg-[#e8ecf2] active:scale-[0.99] dark:bg-white/[0.045] dark:hover:bg-white/[0.075]"
-                >
-                  <NftMarketThumb imageUrl={item.imageUrl} name={item.name} zoomable className="h-[32px] w-[32px] rounded-[9px]" />
-                  <div className="min-w-0">
-                    <div className="truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">{item.collectionName}</div>
-                    <div className="truncate text-[12px] font-semibold text-[#1f2329] dark:text-[#f4f5f8]">
-                      #{item.tokenIndex}
-                      {item.name && item.name !== `#${item.tokenIndex}` ? (
-                        <span className="font-normal text-[#5b6472] dark:text-[#9aa3b2]"> {item.name}</span>
-                      ) : null}
+                disableDirectActions ? (
+                  <div
+                    key={`${item.genesis}:${item.tokenIndex}`}
+                    className="group flex min-w-0 items-center gap-2 rounded-[10px] bg-[#f2f4f7] px-[8px] py-[6px] text-left dark:bg-white/[0.045]"
+                  >
+                    <NftMarketThumb imageUrl={item.imageUrl} name={item.name} zoomable className="h-[32px] w-[32px] rounded-[9px]" />
+                    <div className="min-w-0">
+                      <div className="truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">{item.collectionName}</div>
+                      <div className="truncate text-[12px] font-semibold text-[#1f2329] dark:text-[#f4f5f8]">
+                        #{item.tokenIndex}
+                        {item.name && item.name !== `#${item.tokenIndex}` ? (
+                          <span className="font-normal text-[#5b6472] dark:text-[#9aa3b2]"> {item.name}</span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
-                </button>
+                ) : (
+                  <button
+                    key={`${item.genesis}:${item.tokenIndex}`}
+                    type="button"
+                    onClick={() =>
+                      dispatchSuiteComposerDraft(
+                        ct(`List my ${item.collectionName} #${item.tokenIndex} for sale on the NFT market.`, `把我的 ${item.collectionName} #${item.tokenIndex} 挂到 NFT 市场出售。`),
+                      )
+                    }
+                    className="group flex min-w-0 items-center gap-2 rounded-[10px] bg-[#f2f4f7] px-[8px] py-[6px] text-left transition hover:bg-[#e8ecf2] active:scale-[0.99] dark:bg-white/[0.045] dark:hover:bg-white/[0.075]"
+                  >
+                    <NftMarketThumb imageUrl={item.imageUrl} name={item.name} zoomable className="h-[32px] w-[32px] rounded-[9px]" />
+                    <div className="min-w-0">
+                      <div className="truncate text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">{item.collectionName}</div>
+                      <div className="truncate text-[12px] font-semibold text-[#1f2329] dark:text-[#f4f5f8]">
+                        #{item.tokenIndex}
+                        {item.name && item.name !== `#${item.tokenIndex}` ? (
+                          <span className="font-normal text-[#5b6472] dark:text-[#9aa3b2]"> {item.name}</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  </button>
+                )
               ))}
             </div>
             {allOwned.length > DEFAULT_ROWS && (
@@ -266,22 +293,24 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({ data }) => {
         )}
       </div>
 
-      <div className="mt-[10px] flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          className={TK_CHIP_BTN}
-          onClick={() => dispatchSuiteComposerDraft(ct('Refresh my NFT market wallet.', '刷新我的 NFT 市场钱包。'))}
-        >
-          {ct('Refresh', '刷新')}
-        </button>
-        <button
-          type="button"
-          className={TK_CHIP_BTN}
-          onClick={() => dispatchSuiteComposerDraft(ct('Show the NFT market collections.', '查看 NFT 市场的合集。'))}
-        >
-          {ct('Browse market', '逛市场')}
-        </button>
-      </div>
+      {!disableDirectActions && (
+        <div className="mt-[10px] flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className={TK_CHIP_BTN}
+            onClick={() => dispatchSuiteComposerDraft(ct('Refresh my NFT market wallet.', '刷新我的 NFT 市场钱包。'))}
+          >
+            {ct('Refresh', '刷新')}
+          </button>
+          <button
+            type="button"
+            className={TK_CHIP_BTN}
+            onClick={() => dispatchSuiteComposerDraft(ct('Show the NFT market collections.', '查看 NFT 市场的合集。'))}
+          >
+            {ct('Browse market', '逛市场')}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

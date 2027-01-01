@@ -14,7 +14,8 @@ const rootUrl = new URL('..', import.meta.url);
 
 const readJson = (relativePath) =>
   JSON.parse(readFileSync(new URL(relativePath, rootUrl), 'utf8'));
-const readText = (relativePath) => readFileSync(new URL(relativePath, rootUrl), 'utf8');
+const readText = (relativePath) =>
+  readFileSync(new URL(relativePath, rootUrl), 'utf8').replace(/\r\n/g, '\n');
 
 const ABC_DIRECT_DEPS = [
   '@openagentinternet/agent-browser-core',
@@ -187,7 +188,7 @@ test('installed agent-browser-ui html-iframe delegates clipboard-write so previe
   }
 });
 
-test('the PDF viewer iframe omits sandbox so Chromium PDF plugin can render inline (ABC 0.11.3)', () => {
+test('the PDF viewer iframe omits sandbox only for trusted loopback URLs and sandboxes remote URLs (P0-C1)', () => {
   const uiRoot = 'node_modules/@openagentinternet/agent-browser-ui';
   for (const file of [
     'dist/browser/app.js',
@@ -197,12 +198,16 @@ test('the PDF viewer iframe omits sandbox so Chromium PDF plugin can render inli
   ]) {
     const source = readText(`${uiRoot}/${file}`);
     assert.ok(
-      !source.includes('class="browser-pdf" sandbox='),
-      `${file} must not put a sandbox attribute on the PDF viewer iframe`,
+      source.includes('function isTrustedLocalPdfUrl('),
+      `${file} must guard sandbox-free PDF rendering with isTrustedLocalPdfUrl`,
     );
     assert.ok(
-      source.includes('class="browser-pdf" src='),
-      `${file} must still render the sandbox-free browser-pdf iframe`,
+      source.includes('sandbox="allow-downloads"'),
+      `${file} must sandbox non-loopback PDF iframes with allow-downloads only`,
+    );
+    assert.ok(
+      source.includes('class="browser-pdf"'),
+      `${file} must still render the browser-pdf iframe`,
     );
   }
   for (const file of ['dist/renderers.js', 'dist-cjs/renderers.js']) {
@@ -210,12 +215,12 @@ test('the PDF viewer iframe omits sandbox so Chromium PDF plugin can render inli
     const pdfBranch = source.match(/if \(tag === 'iframe' && className === 'browser-pdf'\) \{[\s\S]*?\n\s*\}/)?.[0];
     assert.ok(pdfBranch, `${file} must contain the browser-pdf iframe branch`);
     assert.ok(
-      !pdfBranch.includes('sandbox='),
-      `${file} browser-pdf branch must not set a sandbox attribute`,
+      pdfBranch.includes('127\\.0\\.0\\.1|localhost') && pdfBranch.includes('sandbox="allow-downloads"'),
+      `${file} browser-pdf branch must omit sandbox only for loopback preview URLs and sandbox remote URLs`,
     );
     assert.ok(
-      pdfBranch.includes('<iframe class="${className}" src='),
-      `${file} browser-pdf branch must still render the PDF iframe`,
+      pdfBranch.includes('<iframe class="${className}"${pdfSandbox} src='),
+      `${file} browser-pdf branch must render the guarded PDF iframe`,
     );
   }
 });

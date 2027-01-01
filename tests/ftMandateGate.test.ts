@@ -1024,5 +1024,63 @@ test('FtMandateGate: listPendingPrompts surfaces active prompts for reconnect re
   );
   assert.equal(gate.hasActiveMandateForRail({ metabotId: 8, rails: ['btc-psbt'] }), false);
   assert.equal(gate.hasActiveMandateForRail({ metabotId: 7, rails: ['mvc-tokensell'] }), false);
+
+  // Session rail mandate enforcement: requires explicit token, asset match, budget, and lot consumption
+  assert.throws(
+    () => gate.consumeSessionRailMandate({
+      mandateToken: '',
+      metabotId: 7,
+      rails: ['btc-psbt'],
+      actions: ['buy-sweep'],
+      spendAmount: 50_000n,
+    }),
+    /mandateToken is required/,
+  );
+  assert.throws(
+    () => gate.consumeSessionRailMandate({
+      mandateToken: res.mandateToken!,
+      metabotId: 7,
+      rails: ['btc-psbt'],
+      actions: ['buy-sweep'],
+      assetKey: `mrc20:${'ff'.repeat(32)}i0`,
+      spendAmount: 10_000n,
+    }),
+    /cannot authorize/,
+  );
+  assert.throws(
+    () => gate.consumeSessionRailMandate({
+      mandateToken: res.mandateToken!,
+      metabotId: 7,
+      rails: ['btc-psbt'],
+      actions: ['buy-sweep'],
+      assetKey: MSP_ASSET_KEY,
+      spendAmount: 200_000n,
+    }),
+    /spend ceiling exceeded/,
+  );
+  const consumed = gate.consumeSessionRailMandate({
+    mandateToken: res.mandateToken!,
+    metabotId: 7,
+    rails: ['btc-psbt'],
+    actions: ['buy-sweep'],
+    assetKey: MSP_ASSET_KEY,
+    spendAmount: 50_000n,
+    lots: 1,
+  });
+  assert.equal(consumed.remainingLots, 0);
+  // Exhausted mandate can no longer authorize additional calls or pass hasActiveMandateForRail
+  assert.equal(gate.hasActiveMandateForRail({ metabotId: 7, rails: ['btc-psbt'] }), false);
+  assert.throws(
+    () => gate.consumeSessionRailMandate({
+      mandateToken: res.mandateToken!,
+      metabotId: 7,
+      rails: ['btc-psbt'],
+      actions: ['buy-sweep'],
+      assetKey: MSP_ASSET_KEY,
+      spendAmount: 1_000n,
+      lots: 1,
+    }),
+    /lot limit exceeded/,
+  );
   gate.resetForTesting();
 });

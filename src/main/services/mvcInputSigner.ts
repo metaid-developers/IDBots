@@ -19,7 +19,11 @@
  * - Validates all items atomically before signing any input.
  */
 
-import { mvc } from 'meta-contract';
+import { mvc, FROZEN_FT_V3_CODEHASHES } from 'meta-contract';
+const mcp02TokenProto = require('meta-contract/dist/mcp02/contract-proto/token.proto.js') as {
+  getContractCodeHash: (scriptBuf: Buffer) => string;
+  getTokenAddress: (scriptBuf: Buffer) => string;
+};
 import type { MetabotStore } from '../metabotStore';
 import { getMvcWalletFromPath } from './metabotWalletService';
 import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
@@ -230,39 +234,173 @@ function isOpReturnScript(scriptBuf: Buffer): boolean {
   );
 }
 
+const OFFICIAL_FT_HELPER_CODEHASHES = new Set<string>([
+  ...FROZEN_FT_V3_CODEHASHES.transferCheckCodeHashArray.map((h: string) => h.toLowerCase()),
+  ...FROZEN_FT_V3_CODEHASHES.unlockContractCodeHashArray.map((h: string) => h.toLowerCase()),
+]);
+const OFFICIAL_FT_V3_TOKEN_CODEHASH = String(FROZEN_FT_V3_CODEHASHES.tokenCodeHash || '').toLowerCase();
+
+function hash160Hex(buf: Buffer): string {
+  return mvc.crypto.Hash.sha256ripemd160(buf).toString('hex').toLowerCase();
+}
+
 /**
- * Detect standard direct-payment output scripts paying a party other than the
- * bound MetaBot wallet: external P2PKH, P2SH, or bare P2PK.
- *
- * Non-standard stateful contract scripts (such as Orderbook V3 OrderBidV3 /
- * OrderAskV3Guarded / OrderTokenV3 and MCP02 FT v3) return false here so an
- * `orderbook-maker` mandate can authorize contract locking/cancellation while
- * still unconditionally blocking direct external wallet transfers.
+ * Locate the OP_RETURN (0x6a) separator byte inside a stateful sCrypt locking
+ * script using proper Bitcoin Script chunk parsing so 0x6a bytes embedded inside
+ * pushdata operands are never mistaken for OP_RETURN.
  */
-function isStandardExternalPaymentScript(scriptBuf: Buffer, ownP2pkh: Buffer): boolean {
-  const isP2pkh =
-    scriptBuf.length === 25 &&
-    scriptBuf[0] === 0x76 &&
-    scriptBuf[1] === 0xa9 &&
-    scriptBuf[2] === 0x14 &&
-    scriptBuf[23] === 0x88 &&
-    scriptBuf[24] === 0xac;
-  if (isP2pkh) {
-    return !scriptBuf.equals(ownP2pkh);
+function findCodeOpReturnOffset(scriptBuf: Buffer): number {
+  let pos = 0;
+  while (pos < scriptBuf.length) {
+    const op = scriptBuf[pos];
+    if (op === 0x6a) {
+      return pos;
+    }
+    if (op >= 0x01 && op <= 0x4b) {
+      pos += 1 + op;
+    } else if (op === 0x4c) {
+      if (pos + 2 > scriptBuf.length) return -1;
+      pos += 2 + scriptBuf[pos + 1];
+    } else if (op === 0x4d) {
+      if (pos + 3 > scriptBuf.length) return -1;
+      pos += 3 + scriptBuf.readUInt16LE(pos + 1);
+    } else if (op === 0x4e) {
+      if (pos + 5 > scriptBuf.length) return -1;
+      pos += 5 + scriptBuf.readUInt32LE(pos + 1);
+    } else {
+      pos += 1;
+    }
   }
-  const isP2sh =
-    scriptBuf.length === 23 &&
-    scriptBuf[0] === 0xa9 &&
-    scriptBuf[1] === 0x14 &&
-    scriptBuf[22] === 0x87;
-  if (isP2sh) {
+  return -1;
+}
+
+function isTrivialOrPaddedDirectPaymentScript(scriptBuf: Buffer): boolean {
+  if (scriptBuf.length === 0) return true;
+  // Standard P2PKH / P2SH / P2PK
+  if (
+    (scriptBuf.length === 25 && scriptBuf[0] === 0x76 && scriptBuf[1] === 0xa9 && scriptBuf[2] === 0x14 && scriptBuf[23] === 0x88 && scriptBuf[24] === 0xac)
+    || (scriptBuf.length === 23 && scriptBuf[0] === 0xa9 && scriptBuf[1] === 0x14 && scriptBuf[22] === 0x87)
+    || (scriptBuf.length === 35 && scriptBuf[0] === 0x21 && scriptBuf[34] === 0xac)
+    || (scriptBuf.length === 67 && scriptBuf[0] === 0x41 && scriptBuf[66] === 0xac)
+  ) {
     return true;
   }
-  const isCompressedP2pk =
-    scriptBuf.length === 35 && scriptBuf[0] === 0x21 && scriptBuf[34] === 0xac;
-  const isUncompressedP2pk =
-    scriptBuf.length === 67 && scriptBuf[0] === 0x41 && scriptBuf[66] === 0xac;
-  return isCompressedP2pk || isUncompressedP2pk;
+  // Bare multisig: OP_m <pubkeys...> OP_n OP_CHECKMULTISIG(VERIFY)
+  const lastOp = scriptBuf[scriptBuf.length - 1];
+  if (lastOp === 0xae || lastOp === 0xaf) {
+    return true;
+  }
+  // Leading OP_NOP / OP_TRUE / OP_1..OP_16 / OP_1NEGATE padding or anyone-can-spend
+  const firstOp = scriptBuf[0];
+  if (
+    firstOp === 0x61 // OP_NOP
+    || firstOp === 0xb0 // OP_NOP1
+    || (firstOp >= 0xb3 && firstOp <= 0xb9) // OP_NOP4..OP_NOP10
+    || firstOp === 0x51 // OP_TRUE / OP_1
+    || firstOp === 0x4f // OP_1NEGATE
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function tryInspectMcp02FtV3Script(scriptBuf: Buffer): { tokenAddressHex: string } | null {
+  try {
+    const codeHash = String(mcp02TokenProto.getContractCodeHash(scriptBuf) || '').toLowerCase();
+    if (codeHash !== OFFICIAL_FT_V3_TOKEN_CODEHASH) {
+      return null;
+    }
+    const tokenAddressHex = String(mcp02TokenProto.getTokenAddress(scriptBuf) || '').toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(tokenAddressHex)) {
+      return null;
+    }
+    return { tokenAddressHex };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Determine whether a non-self output script is an external direct-payment or
+ * unauthorized transfer script (forbidden under `orderbook-maker` mandates).
+ *
+ * Unlike a naive 25-byte P2PKH deny-list, this enforces an allow-list for
+ * maker-safe contract outputs so padded P2PKH (`OP_NOP` + P2PKH), bare
+ * multisig, `OP_TRUE`, arbitrary attacker scripts, and MCP02 FT v3 transfers
+ * paying an external party are all classified as external payments and blocked
+ * under `orderbook-maker` (`allowExternalP2pkh: false`).
+ */
+function isExternalOrUnauthorizedMakerScript(
+  scriptBuf: Buffer,
+  ownP2pkh: Buffer,
+  ownHash160: Buffer,
+  ownHash160Hex: string,
+  batchContractHashes: Set<string>,
+): boolean {
+  if (scriptBuf.equals(ownP2pkh)) {
+    return false;
+  }
+  if (isTrivialOrPaddedDirectPaymentScript(scriptBuf)) {
+    return true;
+  }
+
+  // 1. Official MCP02 FT v3 token outputs: under orderbook-maker, tokens may ONLY
+  //    remain owned by this wallet (`ownHash160`) or lock into a verified
+  //    maker-bound Orderbook contract output in the same signing batch.
+  const ftInfo = tryInspectMcp02FtV3Script(scriptBuf);
+  if (ftInfo) {
+    if (ftInfo.tokenAddressHex === ownHash160Hex || batchContractHashes.has(ftInfo.tokenAddressHex)) {
+      return false;
+    }
+    return true;
+  }
+
+  // 2. Require stateful contract layout: >= 80 bytes with a real OP_RETURN state
+  //    separator after >= 20 bytes of executable contract bytecode.
+  const opReturnPos = findCodeOpReturnOffset(scriptBuf);
+  if (scriptBuf.length < 80 || opReturnPos < 20) {
+    return true;
+  }
+
+  // 3. Official MetaContract FT transfer/unlock check helper contracts.
+  const codePartHash = hash160Hex(scriptBuf.subarray(0, opReturnPos));
+  if (OFFICIAL_FT_HELPER_CODEHASHES.has(codePartHash)) {
+    return false;
+  }
+
+  // 4. Stateful Orderbook / MetaContract escrow outputs must bind the maker's
+  //    own 20-byte hash160 inside the script so arbitrary third-party contracts
+  //    cannot siphon SPACE or FT under an orderbook-maker mandate.
+  if (!scriptBuf.includes(ownHash160)) {
+    return true;
+  }
+
+  return false;
+}
+
+function collectVerifiedMakerContractHashes(
+  uniqueTxs: mvc.Transaction[],
+  ownP2pkh: Buffer,
+  ownHash160: Buffer,
+): Set<string> {
+  const hashes = new Set<string>();
+  for (const tx of uniqueTxs) {
+    if (!Array.isArray(tx.outputs)) continue;
+    for (const output of tx.outputs) {
+      const scriptBuf = output?.script?.toBuffer?.();
+      if (!scriptBuf || scriptBuf.equals(ownP2pkh)) continue;
+      if (isOpReturnScript(scriptBuf) || isTrivialOrPaddedDirectPaymentScript(scriptBuf)) continue;
+      if (tryInspectMcp02FtV3Script(scriptBuf)) continue;
+      // Only substantial stateful contracts (>= 500 bytes) that bind ownHash160
+      // may serve as contract-owned FT escrow recipients in the same batch.
+      const opReturnPos = findCodeOpReturnOffset(scriptBuf);
+      if (scriptBuf.length >= 500 && opReturnPos >= 200 && scriptBuf.includes(ownHash160)) {
+        hashes.add(hash160Hex(scriptBuf));
+        hashes.add(hash160Hex(scriptBuf.subarray(0, opReturnPos)));
+      }
+    }
+  }
+  return hashes;
 }
 
 function readOutputSatoshisBigInt(output: mvc.Transaction.Output, label: string): bigint {
@@ -293,18 +431,28 @@ export function inspectSessionScopedMvcOutputs(
   walletAddress: string,
 ): SessionScopedMvcOutputInspection {
   const ownP2pkh = mvc.Script.buildPublicKeyHashOut(walletAddress).toBuffer();
+  const ownHash160 = ownP2pkh.subarray(3, 23);
+  const ownHash160Hex = ownHash160.toString('hex').toLowerCase();
   const seenTxHex = new Set<string>();
+  const uniqueRequests: Array<{ txHex: string; prefix: string; tx: mvc.Transaction }> = [];
+  for (const req of requests) {
+    const canonicalHex = req.txHex.toLowerCase();
+    if (seenTxHex.has(canonicalHex)) continue;
+    seenTxHex.add(canonicalHex);
+    uniqueRequests.push(req);
+  }
+  const batchContractHashes = collectVerifiedMakerContractHashes(
+    uniqueRequests.map((r) => r.tx),
+    ownP2pkh,
+    ownHash160,
+  );
   let hasNonSelfOutputs = false;
   let hasExternalP2pkh = false;
   let nonSelfOutflowSats = 0n;
   let nonSelfTxCount = 0;
   let firstBlockedDetail: SessionScopedMvcOutputInspection['firstBlockedDetail'];
 
-  for (const req of requests) {
-    const canonicalHex = req.txHex.toLowerCase();
-    if (seenTxHex.has(canonicalHex)) continue;
-    seenTxHex.add(canonicalHex);
-
+  for (const req of uniqueRequests) {
     const { tx, prefix } = req;
     if (!Array.isArray(tx.outputs) || tx.outputs.length === 0) {
       throw new Error(`${prefix}.txHex has no outputs; session-scoped signing is refused`);
@@ -328,7 +476,13 @@ export function inspectSessionScopedMvcOutputs(
       txHasNonSelf = true;
       hasNonSelfOutputs = true;
       nonSelfOutflowSats += outSats;
-      const isExtPay = isStandardExternalPaymentScript(scriptBuf, ownP2pkh);
+      const isExtPay = isExternalOrUnauthorizedMakerScript(
+        scriptBuf,
+        ownP2pkh,
+        ownHash160,
+        ownHash160Hex,
+        batchContractHashes,
+      );
       if (isExtPay) {
         hasExternalP2pkh = true;
       }

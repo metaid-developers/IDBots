@@ -273,3 +273,64 @@ test('only the active Stage frame can open its own final report via openTab', as
     'preview-metaapp://localhost/C:/work/other/final-report.html',
   ]);
 });
+
+test('P0-C1: bridgeToken authenticates parent/iframe traffic and rejects spoofed or untokenized commands', async () => {
+  const vm = await import('node:vm');
+  const token = bridgeModule.createBrowserBridgeToken();
+  assert.match(token, /^[0-9a-f]{48}$/);
+  const listeners = [];
+  const posted = [];
+  const opened = [];
+  const parentWin = { postMessage: (msg, origin) => posted.push({ msg, origin }) };
+  const context = {
+    URL,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    location: { origin: 'https://app.idbots.local' },
+    document: { readyState: 'complete', addEventListener: () => {} },
+    parent: parentWin,
+    addEventListener: (type, listener) => listeners.push({ type, listener }),
+    AgentBrowserTabs: {
+      openTab: (uri) => { opened.push(uri); return 1; },
+      closeTab: () => {},
+      switchTab: () => {},
+      getTabs: () => [],
+      getActiveTab: () => null,
+    },
+    loadRuntime: async () => ({}),
+    selectUsingIdentity: async () => {},
+    navigateTo: async () => true,
+  };
+  context.window = context;
+  vm.runInNewContext(buildBrowserIframeBridgeScript(undefined, token), context);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const readyMsg = posted.find((entry) => entry.msg?.type === 'browser-ready');
+  assert.ok(readyMsg, 'bridge emits browser-ready');
+  assert.equal(readyMsg.msg.bridgeToken, token, 'outgoing bridge message carries the per-mount bridgeToken');
+  assert.equal(readyMsg.origin, 'https://app.idbots.local', 'outgoing bridge message pins non-null origin');
+
+  const messageListeners = listeners.filter((e) => e.type === 'message').map((e) => e.listener);
+  // Command without token or with wrong token must be ignored.
+  for (const listener of messageListeners) {
+    listener({ source: parentWin, data: { source: 'idbots-browser-surface', type: 'open-uri', input: { uri: 'pin://wrong1', newTab: true } } });
+    listener({ source: parentWin, data: { source: 'idbots-browser-surface', bridgeToken: 'wrong', type: 'open-uri', input: { uri: 'pin://wrong2', newTab: true } } });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(opened, [], 'unauthenticated commands from parent must not execute');
+
+  // Command with exact bridgeToken succeeds.
+  for (const listener of messageListeners) {
+    listener({ source: parentWin, data: { source: 'idbots-browser-surface', bridgeToken: token, type: 'open-uri', input: { uri: 'pin://ok1', newTab: true } } });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(opened, ['pin://ok1']);
+});
+
+test('P0-C1: main process installs will-frame-navigate guard blocking srcdoc shell escape', async () => {
+  const { readFileSync } = await import('node:fs');
+  const mainSrc = readFileSync(new URL('../src/main/main.ts', import.meta.url), 'utf8');
+  assert.match(mainSrc, /win\.webContents\.on\('will-frame-navigate'/);
+  assert.match(mainSrc, /currentFrameUrl === 'about:srcdoc'/);
+});

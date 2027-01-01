@@ -70,6 +70,8 @@ const EXPECTED_GATE_IMPORTER_FILES = [
   'services/mvcInputSigner.ts',
   // BTC MRC-20 & ID-Coin market PSBT signer/submitter (metaid.market/mrc20 & /idcoin).
   'services/mrc20MarketService.ts',
+  // MVC Orderbook V3 DEX prepare/sign/finalize broadcast path (metaid.market/book).
+  'services/mvcOrderbookService.ts',
 ]
 
 /** ABS-mediated and faucet exits (no /tx/broadcast string to enumerate from). */

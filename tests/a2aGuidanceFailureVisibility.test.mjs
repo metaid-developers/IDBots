@@ -21,11 +21,11 @@ import test from 'node:test';
 const mainSource = readFileSync(
   new URL('../src/main/main.ts', import.meta.url),
   'utf8',
-);
+).replace(/\r\n/g, '\n');
 const runnerSource = readFileSync(
   new URL('../src/main/libs/coworkRunner.ts', import.meta.url),
   'utf8',
-);
+).replace(/\r\n/g, '\n');
 
 test('guided-restart failure lands in the transcript with the preserved-guidance notice', () => {
   const catchStart = mainSource.indexOf('catch (restartError)');

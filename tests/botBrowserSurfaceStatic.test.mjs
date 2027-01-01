@@ -83,7 +83,7 @@ const SANDBOX_RELAXATION_RE = /relaxMetaAppIframeSandbox/;
 test('surface renders the packaged Browser HTML without rewriting the iframe sandbox', () => {
   assert.match(
     source,
-    /import \{ injectBrowserIframeBridge \} from '\.\/browserIframeBridge';/,
+    /import \{ createBrowserBridgeToken, injectBrowserIframeBridge \} from '\.\/browserIframeBridge';/,
   );
   assert.match(
     source,
@@ -113,8 +113,9 @@ test('negative control: the sandbox-relaxation guard flags the retired relaxatio
 test('surface builds the ABC page definition without the retired nav-button sync patch', () => {
   assert.match(
     source,
-    /const definition = injectBrowserIframeBridge\(\s*buildBrowserPageDefinition\(\),\s*workbench,\s*\);/,
+    /const definition = injectBrowserIframeBridge\(\s*buildBrowserPageDefinition\(\),\s*workbench,\s*bridgeToken,\s*\);/,
   );
+  assert.match(source, /if \(data\.bridgeToken !== bridgeToken\) return;/);
   assert.doesNotMatch(source, /patchBrowserNavButtonSync/);
 });
 

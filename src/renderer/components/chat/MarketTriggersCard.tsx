@@ -11,6 +11,8 @@ import { ct } from '../commerce/commerceTradeI18n';
 
 export interface MarketTriggersCardProps {
   data: MarketTriggersCardData;
+  /** Disable 1-click IPC pause/resume/cancel/refresh mutations on untrusted surfaces. */
+  disableDirectActions?: boolean;
 }
 
 const PAGE_SIZE = 5;
@@ -28,7 +30,10 @@ function statusPillClass(status: MarketTriggerView['status']): string {
   return 'bg-slate-900/[0.06] text-[#5b6472] dark:bg-white/[0.08] dark:text-[#9aa3b2]';
 }
 
-const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({ data }) => {
+const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({
+  data,
+  disableDirectActions = false,
+}) => {
   const [triggers, setTriggers] = useState<MarketTriggerView[]>(data.triggers ?? []);
   const [page, setPage] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -39,6 +44,7 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({ data }) => {
   }, [data.triggers]);
 
   useEffect(() => {
+    if (disableDirectActions) return;
     const api = typeof window !== 'undefined' ? window.electron?.marketTrigger : undefined;
     if (!api?.onUpdated) return;
     return api.onUpdated((updated) => {
@@ -51,16 +57,16 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({ data }) => {
         return copy;
       });
     });
-  }, []);
+  }, [disableDirectActions]);
 
   const activeCount = triggers.filter((t) => t.status === 'active').length;
   const totalPages = Math.max(1, Math.ceil(triggers.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
   const slice = triggers.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
-  const api = typeof window !== 'undefined' ? window.electron?.marketTrigger : undefined;
+  const api = disableDirectActions ? undefined : (typeof window !== 'undefined' ? window.electron?.marketTrigger : undefined);
 
   const handleRefresh = async () => {
-    if (!api?.list || refreshing) return;
+    if (disableDirectActions || !api?.list || refreshing) return;
     setRefreshing(true);
     try {
       const res = await api.list({ metabotId: data.metabotId, status: 'all', limit: 30 });

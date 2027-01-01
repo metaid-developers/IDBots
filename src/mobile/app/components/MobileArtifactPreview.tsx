@@ -243,7 +243,7 @@ export default function MobileArtifactPreview({ path, onClose }: { path: string;
         ) : null}
         {!loading && !failed && kind === 'markdown' && document.text !== null ? (
           <div data-testid="artifact-markdown" className="max-h-[60dvh] overflow-y-auto rounded-lg bg-[var(--bg-main)] p-3">
-            <MarkdownContent content={document.text} compact />
+            <MarkdownContent content={document.text} compact disableDirectActions />
           </div>
         ) : null}
         {!loading && !failed && kind === 'html' && inline.url ? (

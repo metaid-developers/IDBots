@@ -119,6 +119,7 @@ const buildTools = (harness, extraDeps = {}) => {
     control: harness.control,
     sessionId: 's1',
     resolveMetabotId: () => 15,
+    confirmAssetAction: async () => true,
     ...extraDeps,
   });
 };

@@ -557,6 +557,8 @@ const SENSITIVE_BASENAMES = new Set([
   'cowork.sqlite-shm',
   'cowork.sqlite-journal',
   'metaid-rpc-token',
+  'orderbook-v3.key',
+  'orderbook-v3.json',
   '.env',
   'id_rsa',
   'id_ed25519',
@@ -567,6 +569,7 @@ const SENSITIVE_BASENAMES = new Set([
 const SENSITIVE_PATH_SEGMENTS = new Set([
   'dsh-skill-env',
   '.dsh-skill-env',
+  'ft-mandates',
   '.ssh',
   '.gnupg',
   '.aws',

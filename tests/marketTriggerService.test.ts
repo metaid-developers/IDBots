@@ -375,3 +375,101 @@ test('market trigger agent tools, card syntax round-trip, backstop, and SSR rend
   svc.dispose();
   db.close();
 });
+
+test('MarketTrigger hardening: modal receives accurate terms, orderbook_place enforces autoMatch=false, crash-stuck triggered revokes mandate, and cross-bot cancel fails closed', async () => {
+  const db = await memoryDb();
+  const gate = new FtMandateGate();
+  const capturedPrompts: any[] = [];
+  gate.setDirectApprover(async (ev) => {
+    capturedPrompts.push(ev.draft);
+    return { approved: true };
+  });
+
+  const placeCalls: any[] = [];
+  const svc = new MarketTriggerService({
+    db,
+    orderbookService: makeFakeOrderbookService({ onPlaceLimit: (x) => placeCalls.push(x) }),
+    mandateGate: gate,
+    enableNetworkWatchers: false,
+  });
+
+  // 1. Mandate prompt shows exact conditional trigger terms (side, amount, target, slippage) instead of generic "1 tx(s)"
+  const placeTrig = await svc.createTrigger({
+    metabotId: 1,
+    sessionId: 'sess-hardening',
+    pair: 'SPACE/mBTC',
+    mode: 'orderbook_place',
+    side: 'buy',
+    direction: 'lte',
+    targetPrice: '0.00000038',
+    amount: '500',
+  });
+  assert.equal(capturedPrompts.length, 1);
+  assert.match(capturedPrompts[0].strategySummary, /BUY 500 SPACE.*SPACE\/mBTC.*0\.00000038/i);
+  assert.match(capturedPrompts[0].totalTokenDisplay, /BUY 500 SPACE/i);
+  assert.match(capturedPrompts[0].maxSpendDisplay, /mBTC/);
+
+  // 2. orderbook_place executes with autoMatch: false (never crosses as taker under orderbook-maker)
+  await svc.evaluatePriceTick(PAIR_KEY, { last: '0.00000038' });
+  assert.equal(placeCalls.length, 1);
+  assert.equal(placeCalls[0].autoMatch, false);
+
+  // 3. Crash-stuck 'triggered' row is reconciled on recoverStartup() and its mandate is revoked
+  const crashTrig = await svc.createTrigger({
+    metabotId: 1,
+    sessionId: 'sess-crash',
+    pair: 'SPACE/mBTC',
+    mode: 'orderbook_take',
+    side: 'sell',
+    direction: 'gte',
+    targetPrice: '0.00000060',
+    amount: '100',
+  });
+  const crashToken = svc.store.get(crashTrig.id)!.mandateToken!;
+  assert.equal(svc.store.claimForExecution(crashTrig.id, '0.00000061'), true);
+  await svc.recoverStartup();
+  assert.equal(svc.get(crashTrig.id)?.status, 'failed');
+  assert.equal(gate.getMandateSnapshot(crashToken), null, 'recoverStartup must revoke mandate of crash-stuck triggered row');
+
+  // 4. Cross-bot cancel refused & conditional tool creation fails closed without confirmAssetAction
+  const bot1Trig = await svc.createTrigger({
+    metabotId: 1,
+    sessionId: 'sess-owner-1',
+    pair: 'SPACE/mBTC',
+    mode: 'alert',
+    direction: 'lte',
+    targetPrice: '0.00000030',
+  });
+  assert.equal(svc.cancelTrigger(bot1Trig.id, { metabotId: 2 }).ok, false);
+  assert.equal(svc.get(bot1Trig.id)?.status, 'active');
+
+  const noConfirmTools = new Map<string, (args: any) => Promise<any>>();
+  buildMarketTriggerAgentTools({
+    tool: (name, _d, _s, handler) => { noConfirmTools.set(name, handler); return { name }; },
+    control: {
+      createTrigger: (input) => svc.createTrigger(input),
+      listTriggers: (metabotId, options) => svc.listByMetabot(metabotId, options),
+      cancelTrigger: (id, metabotId) => svc.cancelTrigger(id, metabotId != null ? { metabotId } : undefined),
+    },
+    sessionId: 'sess-bot-2',
+    resolveMetabotId: () => 2,
+  });
+  const blockedCond = await noConfirmTools.get('market_trigger_create')!({
+    pair: 'SPACE/mBTC',
+    mode: 'orderbook_take',
+    side: 'buy',
+    direction: 'lte',
+    target_price: '0.00000038',
+    amount: '100',
+  });
+  assert.equal(blockedCond.isError, true);
+  assert.match(blockedCond.content[0].text, /interactive owner confirmation handler/i);
+
+  const crossCancel = await noConfirmTools.get('market_trigger_cancel')!({ trigger_id: bot1Trig.id });
+  assert.equal(crossCancel.isError, true);
+  assert.match(crossCancel.content[0].text, /different MetaBot wallet/i);
+  assert.equal(svc.get(bot1Trig.id)?.status, 'active');
+
+  svc.dispose();
+  db.close();
+});

@@ -63,6 +63,12 @@ export interface Mrc20MarketToolsControl {
     cursor?: number;
     size?: number;
   }): Promise<{ list: Mrc20MarketOrderRow[]; total: number }>;
+  previewBuyOrder?(input: {
+    metabotId: number;
+    query: string;
+    orderId?: string;
+    quantity?: string;
+  }): Promise<{ token: Mrc20TokenItem; order: Mrc20MarketOrderRow; buyerAddress: string }>;
   buyOrder(input: Mrc20BuyOrderInput): Promise<Mrc20BuyOrderResult>;
   listOrder(input: Mrc20ListOrderInput): Promise<Mrc20ListOrderResult>;
   cancelOrder(input: Mrc20CancelOrderInput): Promise<Mrc20CancelOrderResult>;
@@ -295,45 +301,81 @@ export function buildMrc20MarketAgentTools(deps: {
       if (metabotId == null) {
         return textResult('mrc20_market_buy could not resolve the active session MetaBot.', true);
       }
-      const buyerAddr = control.getMetabotBtcAddress(metabotId) ?? '(unknown)';
-      if (confirmAssetAction) {
-        const approved = await confirmAssetAction({
-          toolName: 'mrc20_market_buy',
-          summaryZh:
-            `准备使用本机 MetaBot BTC 钱包在 metaid.market 购买 MRC-20 / ID-Coin（不可撤销）：\n` +
-            `- 代币: ${args.token}\n` +
-            `- 买家地址: ${buyerAddr}\n` +
-            (args.order_id ? `- 指定订单: ${args.order_id}\n` : '') +
-            (args.quantity ? `- 匹配数量: ${args.quantity}\n` : '- 选单策略: 最低单价卖单\n') +
-            (args.max_price_sats ? `- 最高出价上限: ${args.max_price_sats.toLocaleString('en-US')} sats\n` : '') +
-            `是否允许签名并提交买单？`,
-          summaryEn:
-            `About to buy an MRC-20 / ID-Coin order on metaid.market using this MetaBot's BTC wallet (irreversible):\n` +
-            `- token: ${args.token}\n` +
-            `- buyer BTC address: ${buyerAddr}\n` +
-            (args.order_id ? `- order_id: ${args.order_id}\n` : '') +
-            (args.quantity ? `- exact lot quantity: ${args.quantity}\n` : '- selection: lowest-priced open order\n') +
-            (args.max_price_sats ? `- max price guard: ${args.max_price_sats.toLocaleString('en-US')} sats\n` : '') +
-            `Allow signing and submitting this BTC PSBT purchase?`,
-          details: {
-            token: args.token,
-            buyer: buyerAddr,
-            ...(args.order_id ? { order_id: args.order_id } : {}),
-            ...(args.quantity ? { quantity: args.quantity } : {}),
-            ...(args.max_price_sats ? { max_price_sats: args.max_price_sats } : {}),
-          },
-        });
-        if (!approved) {
-          return textResult('mrc20_market_buy cancelled: owner did not confirm.', true);
+      if (!confirmAssetAction) {
+        return textResult('mrc20_market_buy blocked: owner confirmation handler is unavailable.', true);
+      }
+      let buyerAddr = control.getMetabotBtcAddress(metabotId) ?? '(unknown)';
+      let pinnedOrderId = args.order_id;
+      let pinnedMaxPriceSats = args.max_price_sats;
+      let previewInfo: { token: Mrc20TokenItem; order: Mrc20MarketOrderRow; buyerAddress: string } | null = null;
+      if (control.previewBuyOrder) {
+        try {
+          previewInfo = await control.previewBuyOrder({
+            metabotId,
+            query: args.token,
+            orderId: args.order_id,
+            quantity: args.quantity,
+          });
+          buyerAddr = previewInfo.buyerAddress || buyerAddr;
+          pinnedOrderId = previewInfo.order.orderId || pinnedOrderId;
+          const quotedPrice = Math.round(Number(previewInfo.order.priceAmount || 0));
+          if (args.max_price_sats !== undefined && quotedPrice > args.max_price_sats) {
+            return textResult(
+              `mrc20_market_buy aborted: order ${previewInfo.order.orderId} price (${quotedPrice.toLocaleString('en-US')} sats) exceeds max_price_sats (${args.max_price_sats.toLocaleString('en-US')} sats).`,
+              true,
+            );
+          }
+          if (quotedPrice > 0) {
+            pinnedMaxPriceSats =
+              pinnedMaxPriceSats !== undefined ? Math.min(pinnedMaxPriceSats, quotedPrice) : quotedPrice;
+          }
+        } catch (err) {
+          return textResult(`mrc20_market_buy failed: ${err instanceof Error ? err.message : String(err)}`, true);
         }
+      }
+      const orderQtyLabel = previewInfo ? (previewInfo.order.amountStr || previewInfo.order.amount) : args.quantity;
+      const orderPriceLabel = previewInfo ? formatBtcLabel(previewInfo.order.priceAmount) : undefined;
+      const approved = await confirmAssetAction({
+        toolName: 'mrc20_market_buy',
+        summaryZh:
+          `准备使用本机 MetaBot BTC 钱包在 metaid.market 购买 MRC-20 / ID-Coin（不可撤销）：\n` +
+          `- 代币: ${previewInfo ? `$${previewInfo.token.tick}` : args.token}\n` +
+          `- 买家地址: ${buyerAddr}\n` +
+          (pinnedOrderId ? `- 指定订单: ${pinnedOrderId}\n` : '') +
+          (previewInfo?.order.sellerAddress ? `- 卖家地址: ${previewInfo.order.sellerAddress}\n` : '') +
+          (orderQtyLabel ? `- 成交数量: ${orderQtyLabel}\n` : '- 选单策略: 最低单价卖单\n') +
+          (orderPriceLabel ? `- 订单总价: ${orderPriceLabel}\n` : '') +
+          (pinnedMaxPriceSats ? `- 最高出价上限: ${pinnedMaxPriceSats.toLocaleString('en-US')} sats\n` : '') +
+          `是否允许签名并提交买单？`,
+        summaryEn:
+          `About to buy an MRC-20 / ID-Coin order on metaid.market using this MetaBot's BTC wallet (irreversible):\n` +
+          `- token: ${previewInfo ? `$${previewInfo.token.tick}` : args.token}\n` +
+          `- buyer BTC address: ${buyerAddr}\n` +
+          (pinnedOrderId ? `- order_id: ${pinnedOrderId}\n` : '') +
+          (previewInfo?.order.sellerAddress ? `- seller BTC address: ${previewInfo.order.sellerAddress}\n` : '') +
+          (orderQtyLabel ? `- lot quantity: ${orderQtyLabel}\n` : '- selection: lowest-priced open order\n') +
+          (orderPriceLabel ? `- order total: ${orderPriceLabel}\n` : '') +
+          (pinnedMaxPriceSats ? `- max price guard: ${pinnedMaxPriceSats.toLocaleString('en-US')} sats\n` : '') +
+          `Allow signing and submitting this BTC PSBT purchase?`,
+        details: {
+          token: previewInfo ? previewInfo.token.tick : args.token,
+          buyer: buyerAddr,
+          ...(pinnedOrderId ? { order_id: pinnedOrderId } : {}),
+          ...(previewInfo?.order.sellerAddress ? { seller: previewInfo.order.sellerAddress } : {}),
+          ...(orderQtyLabel ? { quantity: orderQtyLabel } : {}),
+          ...(pinnedMaxPriceSats ? { max_price_sats: pinnedMaxPriceSats } : {}),
+        },
+      });
+      if (!approved) {
+        return textResult('mrc20_market_buy cancelled: owner did not confirm.', true);
       }
       try {
         const res = await control.buyOrder({
           metabotId,
           query: args.token,
-          orderId: args.order_id,
+          orderId: pinnedOrderId,
           quantity: args.quantity,
-          maxPriceSats: args.max_price_sats,
+          maxPriceSats: pinnedMaxPriceSats,
           feeRate: args.fee_rate,
         });
         const fence = formatFtFillCardFence({
@@ -399,33 +441,34 @@ export function buildMrc20MarketAgentTools(deps: {
           : args.unit_price_btc
             ? `${args.unit_price_btc} BTC / token`
             : '(missing price)';
-      if (confirmAssetAction) {
-        const approved = await confirmAssetAction({
-          toolName: 'mrc20_market_list',
-          summaryZh:
-            `准备在 metaid.market 上架挂单卖出 MRC-20 / ID-Coin：\n` +
-            `- 代币: ${args.token}\n` +
-            `- 挂单数量: ${args.quantity}\n` +
-            `- 价格: ${priceSummary}\n` +
-            `- 卖家地址: ${sellerAddr}\n` +
-            `（若钱包无精确面额 UTXO，将先自转拆分再签名挂单）是否确认？`,
-          summaryEn:
-            `About to list MRC-20 / ID-Coin for sale on metaid.market:\n` +
-            `- token: ${args.token}\n` +
-            `- quantity: ${args.quantity}\n` +
-            `- ask price: ${priceSummary}\n` +
-            `- seller BTC address: ${sellerAddr}\n` +
-            `(Will self-transfer to split an exact UTXO if needed.) Confirm listing?`,
-          details: {
-            token: args.token,
-            quantity: args.quantity,
-            seller: sellerAddr,
-            price: priceSummary,
-          },
-        });
-        if (!approved) {
-          return textResult('mrc20_market_list cancelled: owner did not confirm.', true);
-        }
+      if (!confirmAssetAction) {
+        return textResult('mrc20_market_list blocked: owner confirmation handler is unavailable.', true);
+      }
+      const approved = await confirmAssetAction({
+        toolName: 'mrc20_market_list',
+        summaryZh:
+          `准备在 metaid.market 上架挂单卖出 MRC-20 / ID-Coin：\n` +
+          `- 代币: ${args.token}\n` +
+          `- 挂单数量: ${args.quantity}\n` +
+          `- 价格: ${priceSummary}\n` +
+          `- 卖家地址: ${sellerAddr}\n` +
+          `（若钱包无精确面额 UTXO，将先自转拆分再签名挂单）是否确认？`,
+        summaryEn:
+          `About to list MRC-20 / ID-Coin for sale on metaid.market:\n` +
+          `- token: ${args.token}\n` +
+          `- quantity: ${args.quantity}\n` +
+          `- ask price: ${priceSummary}\n` +
+          `- seller BTC address: ${sellerAddr}\n` +
+          `(Will self-transfer to split an exact UTXO if needed.) Confirm listing?`,
+        details: {
+          token: args.token,
+          quantity: args.quantity,
+          seller: sellerAddr,
+          price: priceSummary,
+        },
+      });
+      if (!approved) {
+        return textResult('mrc20_market_list cancelled: owner did not confirm.', true);
       }
       try {
         const res = await control.listOrder({
@@ -480,16 +523,17 @@ export function buildMrc20MarketAgentTools(deps: {
       if (metabotId == null) {
         return textResult('mrc20_market_cancel could not resolve the active session MetaBot.', true);
       }
-      if (confirmAssetAction) {
-        const approved = await confirmAssetAction({
-          toolName: 'mrc20_market_cancel',
-          summaryZh: `准备撤回 metaid.market 上的 MRC-20 挂单 ${args.order_id}（如 UTXO 已锁定，撤单后将自转解锁回本机钱包）。是否确认撤单？`,
-          summaryEn: `About to cancel metaid.market MRC-20 order ${args.order_id} (and self-transfer to unlock the UTXO if locked). Confirm cancel?`,
-          details: { order_id: args.order_id, unlock_utxo: args.unlock_utxo !== false },
-        });
-        if (!approved) {
-          return textResult('mrc20_market_cancel cancelled: owner did not confirm.', true);
-        }
+      if (!confirmAssetAction) {
+        return textResult('mrc20_market_cancel blocked: owner confirmation handler is unavailable.', true);
+      }
+      const approved = await confirmAssetAction({
+        toolName: 'mrc20_market_cancel',
+        summaryZh: `准备撤回 metaid.market 上的 MRC-20 挂单 ${args.order_id}（如 UTXO 已锁定，撤单后将自转解锁回本机钱包）。是否确认撤单？`,
+        summaryEn: `About to cancel metaid.market MRC-20 order ${args.order_id} (and self-transfer to unlock the UTXO if locked). Confirm cancel?`,
+        details: { order_id: args.order_id, unlock_utxo: args.unlock_utxo !== false },
+      });
+      if (!approved) {
+        return textResult('mrc20_market_cancel cancelled: owner did not confirm.', true);
       }
       try {
         const res = await control.cancelOrder({
@@ -538,16 +582,17 @@ export function buildMrc20MarketAgentTools(deps: {
         return textResult('idcoin_mint could not resolve the active session MetaBot.', true);
       }
       const addr = control.getMetabotBtcAddress(metabotId) ?? '(unknown)';
-      if (confirmAssetAction) {
-        const approved = await confirmAssetAction({
-          toolName: 'idcoin_mint',
-          summaryZh: `准备在 metaid.market 铸造（Mint）ID-Coin ${args.token}（接收地址: ${addr}，将支付 BTC 铸造与矿工费）。是否确认？`,
-          summaryEn: `About to mint ID-Coin ${args.token} on metaid.market to ${addr} (spends BTC mint + miner fees). Confirm?`,
-          details: { token: args.token, address: addr },
-        });
-        if (!approved) {
-          return textResult('idcoin_mint cancelled: owner did not confirm.', true);
-        }
+      if (!confirmAssetAction) {
+        return textResult('idcoin_mint blocked: owner confirmation handler is unavailable.', true);
+      }
+      const approved = await confirmAssetAction({
+        toolName: 'idcoin_mint',
+        summaryZh: `准备在 metaid.market 铸造（Mint）ID-Coin ${args.token}（接收地址: ${addr}，将支付 BTC 铸造与矿工费）。是否确认？`,
+        summaryEn: `About to mint ID-Coin ${args.token} on metaid.market to ${addr} (spends BTC mint + miner fees). Confirm?`,
+        details: { token: args.token, address: addr },
+      });
+      if (!approved) {
+        return textResult('idcoin_mint cancelled: owner did not confirm.', true);
       }
       try {
         const res = await control.mintIdCoin({
@@ -593,16 +638,17 @@ export function buildMrc20MarketAgentTools(deps: {
       if (metabotId == null) {
         return textResult('idcoin_redeem could not resolve the active session MetaBot.', true);
       }
-      if (confirmAssetAction) {
-        const approved = await confirmAssetAction({
-          toolName: 'idcoin_redeem',
-          summaryZh: `准备在 metaid.market 赎回（Redeem）${args.amount} ${args.token} 换回 BTC（不可撤销）。是否确认？`,
-          summaryEn: `About to redeem ${args.amount} ${args.token} for BTC on metaid.market (irreversible). Confirm?`,
-          details: { token: args.token, amount: args.amount },
-        });
-        if (!approved) {
-          return textResult('idcoin_redeem cancelled: owner did not confirm.', true);
-        }
+      if (!confirmAssetAction) {
+        return textResult('idcoin_redeem blocked: owner confirmation handler is unavailable.', true);
+      }
+      const approved = await confirmAssetAction({
+        toolName: 'idcoin_redeem',
+        summaryZh: `准备在 metaid.market 赎回（Redeem）${args.amount} ${args.token} 换回 BTC（不可撤销）。是否确认？`,
+        summaryEn: `About to redeem ${args.amount} ${args.token} for BTC on metaid.market (irreversible). Confirm?`,
+        details: { token: args.token, amount: args.amount },
+      });
+      if (!approved) {
+        return textResult('idcoin_redeem cancelled: owner did not confirm.', true);
       }
       try {
         const res = await control.redeemIdCoin({
@@ -674,33 +720,34 @@ export function buildMrc20MarketAgentTools(deps: {
         toAddress = resolved;
       }
       const senderAddr = control.getMetabotBtcAddress(metabotId) ?? '(unknown)';
-      if (confirmAssetAction) {
-        const approved = await confirmAssetAction({
-          toolName: 'wallet_mrc20_send',
-          summaryZh:
-            `准备使用本机 MetaBot BTC 钱包转账 MRC-20 / ID-Coin（不可撤销）：\n` +
-            `- 代币: ${args.token}\n` +
-            `- 数量: ${args.amount}\n` +
-            `- 发送地址: ${senderAddr}\n` +
-            `- 接收地址: ${toAddress}${receiverLabel ? ` (${receiverLabel})` : ''}\n` +
-            `是否允许签名并广播链上转账？`,
-          summaryEn:
-            `About to transfer BTC MRC-20 / ID-Coin tokens on-chain (irreversible):\n` +
-            `- token: ${args.token}\n` +
-            `- amount: ${args.amount}\n` +
-            `- from: ${senderAddr}\n` +
-            `- to: ${toAddress}${receiverLabel ? ` (${receiverLabel})` : ''}\n` +
-            `Allow signing and broadcasting this transfer?`,
-          details: {
-            token: args.token,
-            amount: args.amount,
-            from: senderAddr,
-            to: toAddress,
-          },
-        });
-        if (!approved) {
-          return textResult('wallet_mrc20_send cancelled: owner did not confirm.', true);
-        }
+      if (!confirmAssetAction) {
+        return textResult('wallet_mrc20_send blocked: owner confirmation handler is unavailable.', true);
+      }
+      const approved = await confirmAssetAction({
+        toolName: 'wallet_mrc20_send',
+        summaryZh:
+          `准备使用本机 MetaBot BTC 钱包转账 MRC-20 / ID-Coin（不可撤销）：\n` +
+          `- 代币: ${args.token}\n` +
+          `- 数量: ${args.amount}\n` +
+          `- 发送地址: ${senderAddr}\n` +
+          `- 接收地址: ${toAddress}${receiverLabel ? ` (${receiverLabel})` : ''}\n` +
+          `是否允许签名并广播链上转账？`,
+        summaryEn:
+          `About to transfer BTC MRC-20 / ID-Coin tokens on-chain (irreversible):\n` +
+          `- token: ${args.token}\n` +
+          `- amount: ${args.amount}\n` +
+          `- from: ${senderAddr}\n` +
+          `- to: ${toAddress}${receiverLabel ? ` (${receiverLabel})` : ''}\n` +
+          `Allow signing and broadcasting this transfer?`,
+        details: {
+          token: args.token,
+          amount: args.amount,
+          from: senderAddr,
+          to: toAddress,
+        },
+      });
+      if (!approved) {
+        return textResult('wallet_mrc20_send cancelled: owner did not confirm.', true);
       }
       try {
         const res = await control.sendMrc20({

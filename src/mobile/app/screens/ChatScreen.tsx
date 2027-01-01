@@ -898,7 +898,6 @@ export default function ChatScreen(props: {
   const visibleMessages = useMemo(
     () => filterDismissedErrorMessages(chat.messages),
     // dismissedVersion invalidates the memo when a user dismisses an error bubble.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [chat.messages, dismissedVersion],
   );
   const sessionWindowKey = chat.sessionId ?? '__new__';

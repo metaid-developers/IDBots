@@ -1299,7 +1299,10 @@ export function buildWalletAgentTools(deps: {
         );
       }
 
-      if (toMetabotId == null && deps.confirmAssetAction) {
+      if (toMetabotId == null) {
+        if (!deps.confirmAssetAction) {
+          return textResult('wallet_nft_transfer blocked: owner confirmation handler is unavailable.', true);
+        }
         const senderAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
         const approved = await deps.confirmAssetAction({
           toolName: 'wallet_nft_transfer',
@@ -1499,7 +1502,10 @@ export function buildWalletAgentTools(deps: {
       if (priceSats < 22000) {
         return textResult('wallet_nft_sell: price_sats must be at least 22000 (the IDBots listing floor; 0.001 SPACE = 100000).', true);
       }
-      if (deps.confirmAssetAction) {
+      if (!deps.confirmAssetAction) {
+        return textResult('wallet_nft_sell blocked: owner confirmation handler is unavailable.', true);
+      }
+      {
         const sellerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
         const spaceStr = `${priceSats} sats (${(priceSats / SATOSHI_PER_UNIT).toFixed(8)} SPACE)`;
         const approved = await deps.confirmAssetAction({
@@ -1619,7 +1625,10 @@ export function buildWalletAgentTools(deps: {
           return textResult('wallet_nft_cancel_sell: sell_txid must be 64 hex and sell_output_index a non-negative integer.', true);
         }
       }
-      if (deps.confirmAssetAction) {
+      if (!deps.confirmAssetAction) {
+        return textResult('wallet_nft_cancel_sell blocked: owner confirmation handler is unavailable.', true);
+      }
+      {
         const ownerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
         const listingLabel = pinned ? `${pinned.listing.txId}:${pinned.listing.outputIndex}` : '(resolve on-chain)';
         const approved = await deps.confirmAssetAction({
@@ -1755,7 +1764,10 @@ export function buildWalletAgentTools(deps: {
       // The owner approves ask + platform fee; the signer never pays more.
       const maxTotalSpendSats = chainListing ? chainListing.price + feeSats : undefined;
 
-      if (deps.confirmAssetAction) {
+      if (!deps.confirmAssetAction) {
+        return textResult('wallet_nft_buy blocked: owner confirmation handler is unavailable.', true);
+      }
+      {
         const buyerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
         const space = (sats: number) => `${sats} sats (${(sats / SATOSHI_PER_UNIT).toFixed(8)} SPACE)`;
         const priceDesc = chainListing
@@ -2098,7 +2110,10 @@ export function buildWalletAgentTools(deps: {
       try {
         const preMeta = await resolveMvcFtMetaFromWallet(control, metabotId, genesis, codehash);
         const canonicalGenesis = preMeta.canonicalGenesis || genesis;
-        if (resolvedReceiver.toMetabotId == null && deps.confirmAssetAction) {
+        if (resolvedReceiver.toMetabotId == null) {
+          if (!deps.confirmAssetAction) {
+            return textResult('wallet_token_transfer blocked: owner confirmation handler is unavailable.', true);
+          }
           const senderAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
           const approved = await deps.confirmAssetAction({
             toolName: 'wallet_token_transfer',
@@ -2355,7 +2370,10 @@ export function buildWalletAgentTools(deps: {
           }
         }
 
-        if (deps.confirmAssetAction) {
+        if (!deps.confirmAssetAction) {
+          return textResult('wallet_token_sell blocked: owner confirmation handler is unavailable.', true);
+        }
+        {
           const sellerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
           const spaceStr = `${priceSats} sats (${(priceSats / SATOSHI_PER_UNIT).toFixed(8)} SPACE)`;
           const qtyLabel = displayAmountArg
@@ -2593,7 +2611,10 @@ export function buildWalletAgentTools(deps: {
         }
         receiverAddress = resolvedReceiver.address;
       }
-      if (deps.confirmAssetAction) {
+      if (!deps.confirmAssetAction) {
+        return textResult('wallet_token_buy blocked: owner confirmation handler is unavailable.', true);
+      }
+      {
         const buyerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
         const finalReceiver = receiverAddress || buyerAddress;
         const spaceStr = `${listing.sell_price_sats} sats (${(listing.sell_price_sats / SATOSHI_PER_UNIT).toFixed(8)} SPACE)`;
@@ -2738,7 +2759,10 @@ export function buildWalletAgentTools(deps: {
       if (!listing) {
         return textResult('wallet_token_cancel_sell: sell_txid must be 64 hex, sell_output_index a non-negative integer, sell_price_sats a positive integer, seller_address required.', true);
       }
-      if (deps.confirmAssetAction) {
+      if (!deps.confirmAssetAction) {
+        return textResult('wallet_token_cancel_sell blocked: owner confirmation handler is unavailable.', true);
+      }
+      {
         const ownerAddress = control.getMetabotMvcAddress(metabotId) ?? '(unknown)';
         const approved = await deps.confirmAssetAction({
           toolName: 'wallet_token_cancel_sell',

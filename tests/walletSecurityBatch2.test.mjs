@@ -149,9 +149,9 @@ test('dshSkillSessionEnv strips forbidden mnemonic/key vars and writes 0600 scop
 });
 
 test('source contracts: main.ts, skillManager.ts, and coworkUtil.ts never leak mnemonic or master authfile to DSH', () => {
-  const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8');
-  const skillMgrSrc = fs.readFileSync(path.join(repoRoot, 'src/main/skillManager.ts'), 'utf8');
-  const coworkUtilSrc = fs.readFileSync(path.join(repoRoot, 'src/main/libs/coworkUtil.ts'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(repoRoot, 'src/main/main.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const skillMgrSrc = fs.readFileSync(path.join(repoRoot, 'src/main/skillManager.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const coworkUtilSrc = fs.readFileSync(path.join(repoRoot, 'src/main/libs/coworkUtil.ts'), 'utf8').replace(/\r\n/g, '\n');
 
   // getSkillSessionEnvOverrides must not inject IDBOTS_METABOT_MNEMONIC and must
   // read wallet paths via non-decrypting metadata getters (so safeStorage
@@ -508,6 +508,33 @@ test('dshSensitiveAccessGuard blocks fs & bash access to wallet DBs, RPC tokens,
   assert.equal(
     evaluateDshSensitiveAccess({
       toolName: 'read',
+      toolInput: { file_path: `${userData}/ft-mandates/orderbook-v3.key` },
+      cwd,
+      userDataPath: userData,
+    }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluateDshSensitiveAccess({
+      toolName: 'read',
+      toolInput: { file_path: `${userData}/ft-mandates/orderbook-v3.json` },
+      cwd,
+      userDataPath: userData,
+    }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluateDshSensitiveAccess({
+      toolName: 'glob',
+      toolInput: { pattern: '**/orderbook-v3.key' },
+      cwd,
+      userDataPath: userData,
+    }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluateDshSensitiveAccess({
+      toolName: 'read',
       toolInput: { file_path: '/Users/demo/.ssh/id_ed25519' },
       cwd,
       userDataPath: userData,
@@ -531,6 +558,8 @@ test('dshSensitiveAccessGuard blocks fs & bash access to wallet DBs, RPC tokens,
     `sqlite3 "${userData}/idbots.sqlite" "SELECT mnemonic FROM metabot_wallets"`,
     `cat "${userData}/metaid-rpc-token"`,
     `cat "${userData}/dsh-skill-env/cw-1.env"`,
+    `cat "${userData}/ft-mandates/orderbook-v3.key"`,
+    `cat "${userData}/ft-mandates/orderbook-v3.json"`,
     'echo $IDBOTS_RPC_TOKEN',
     'cat "$IDBOTS_RPC_AUTHFILE"',
     'printenv IDBOTS_METABOT_MNEMONIC',

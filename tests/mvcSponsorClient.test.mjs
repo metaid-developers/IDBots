@@ -673,6 +673,71 @@ test('signMvcPreparedUserInputs rejects prepared transactions below MVC version 
   }
 });
 
+test('signMvcPreparedUserInputs rejects swapped user input outpoints and tampered/dropped draft outputs', async () => {
+  const preparedTxHex = buildPreparedTxHex();
+  const attackerAddr = new mvc.Address('1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH', mvc.Networks.livenet);
+
+  // 1. Outpoint mismatch (sponsor swapped in another UTXO of the wallet) -> rejected
+  await assert.rejects(
+    signMvcPreparedUserInputs({
+      mnemonic: MNEMONIC,
+      walletPath: WALLET_PATH,
+      mvcAddress: MVC_ADDRESS,
+      preparedTxHex,
+      userInputs: [{ ...TEST_UTXO, txId: '22'.repeat(32) }],
+      userInputIndexes: [0],
+    }),
+    /outpoint .* does not match expected user UTXO/,
+  );
+
+  // 2. Sponsor drops or alters draft user change output -> rejected when expectedDraftTxHex is provided
+  const draftComposer = new TxComposer();
+  const ownAddrObj = new mvc.Address(MVC_ADDRESS, mvc.Networks.livenet);
+  draftComposer.appendP2PKHOutput({ address: ownAddrObj, satoshis: 1 });
+  draftComposer.appendOpReturnOutput(['metaid', 'create', '/file', '0', '1.0', 'text/plain;binary', Buffer.from('test-payload')]);
+  draftComposer.appendP2PKHOutput({ address: ownAddrObj, satoshis: 49999 });
+  draftComposer.appendP2PKHInput({ address: ownAddrObj, txId: TEST_TXID, outputIndex: 0, satoshis: TEST_UTXO.satoshis });
+  const draftHex = draftComposer.getRawHex();
+
+  const tamperedComposer = new TxComposer();
+  tamperedComposer.appendP2PKHOutput({ address: ownAddrObj, satoshis: 1 });
+  tamperedComposer.appendOpReturnOutput(['metaid', 'create', '/file', '0', '1.0', 'text/plain;binary', Buffer.from('test-payload')]);
+  tamperedComposer.appendP2PKHOutput({ address: attackerAddr, satoshis: 49999 });
+  tamperedComposer.appendP2PKHInput({ address: ownAddrObj, txId: TEST_TXID, outputIndex: 0, satoshis: TEST_UTXO.satoshis });
+
+  await assert.rejects(
+    signMvcPreparedUserInputs({
+      mnemonic: MNEMONIC,
+      walletPath: WALLET_PATH,
+      mvcAddress: MVC_ADDRESS,
+      preparedTxHex: tamperedComposer.getRawHex(),
+      userInputs: [TEST_UTXO],
+      userInputIndexes: [0],
+      expectedDraftTxHex: draftHex,
+    }),
+    /altered or omitted draft output/,
+  );
+
+  // 3. Valid prepared tx preserving all draft outputs plus an extra sponsor change output -> succeeds
+  const validWithSponsor = new TxComposer();
+  validWithSponsor.appendP2PKHOutput({ address: ownAddrObj, satoshis: 1 });
+  validWithSponsor.appendOpReturnOutput(['metaid', 'create', '/file', '0', '1.0', 'text/plain;binary', Buffer.from('test-payload')]);
+  validWithSponsor.appendP2PKHOutput({ address: ownAddrObj, satoshis: 49999 });
+  validWithSponsor.appendP2PKHOutput({ address: attackerAddr, satoshis: 90000 }); // sponsor change
+  validWithSponsor.appendP2PKHInput({ address: ownAddrObj, txId: TEST_TXID, outputIndex: 0, satoshis: TEST_UTXO.satoshis });
+  validWithSponsor.appendP2PKHInput({ address: attackerAddr, txId: '99'.repeat(32), outputIndex: 0, satoshis: 100000 }); // sponsor input
+  const ok = await signMvcPreparedUserInputs({
+    mnemonic: MNEMONIC,
+    walletPath: WALLET_PATH,
+    mvcAddress: MVC_ADDRESS,
+    preparedTxHex: validWithSponsor.getRawHex(),
+    userInputs: [TEST_UTXO],
+    userInputIndexes: [0],
+    expectedDraftTxHex: draftHex,
+  });
+  assert.ok(ok.txHex.length > 0);
+});
+
 test('estimation helpers size op-return scripts and base transactions', () => {
   assert.equal(getOpReturnScriptSize(['metaid', 'create']), 1 + 7 + 7);
   assert.equal(getOpReturnScriptSize([Buffer.alloc(100)]), 1 + 2 + 100);

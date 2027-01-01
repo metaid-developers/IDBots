@@ -14,11 +14,16 @@ import { ct } from '../commerce/commerceTradeI18n';
 
 export interface OrderbookMyOrdersCardProps {
   data: OrderbookMyOrdersCardData;
+  /** Disable 1-click IPC / composer mutations on untrusted or read-only surfaces. */
+  disableDirectActions?: boolean;
 }
 
 const PAGE_SIZE = 5;
 
-const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({ data }) => {
+const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({
+  data,
+  disableDirectActions = false,
+}) => {
   const [liveData, setLiveData] = useState<OrderbookMyOrdersCardData>(data);
   const [page, setPage] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -40,12 +45,12 @@ const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({ data }) =
 
   const safePage = Math.min(page, totalPages - 1);
   const pageOrders = orders.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
-  const canDirectRefresh = typeof window !== 'undefined' && typeof window.electron?.orderbook?.getMyOrders === 'function';
-  const canDirectCancel = typeof window !== 'undefined' && typeof window.electron?.orderbook?.cancelOrder === 'function';
-  const canDirectRefund = typeof window !== 'undefined' && typeof window.electron?.orderbook?.refundFillers === 'function';
+  const canDirectRefresh = !disableDirectActions && typeof window !== 'undefined' && typeof window.electron?.orderbook?.getMyOrders === 'function';
+  const canDirectCancel = !disableDirectActions && typeof window !== 'undefined' && typeof window.electron?.orderbook?.cancelOrder === 'function';
+  const canDirectRefund = !disableDirectActions && typeof window !== 'undefined' && typeof window.electron?.orderbook?.refundFillers === 'function';
 
   const handleRefresh = async () => {
-    if (!canDirectRefresh || refreshing) return;
+    if (disableDirectActions || !canDirectRefresh || refreshing) return;
     setRefreshing(true);
     try {
       const res = await window.electron!.orderbook!.getMyOrders({
@@ -66,6 +71,7 @@ const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({ data }) =
   };
 
   const handleCancelOrder = async (order: OrderbookMyOrdersCardData['orders'][number]) => {
+    if (disableDirectActions) return;
     const isBuy = order.side === 'buy';
     if (!canDirectCancel) {
       dispatchOrderbookDraft(
@@ -109,6 +115,7 @@ const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({ data }) =
   };
 
   const handleRefundAll = async () => {
+    if (disableDirectActions) return;
     if (!canDirectRefund) {
       dispatchOrderbookDraft(
         ct(
@@ -245,7 +252,7 @@ const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({ data }) =
                     )}
                   </div>
 
-                  {isOpen ? (
+                  {isOpen && !disableDirectActions ? (
                     <button
                       type="button"
                       disabled={Boolean(cancellingOutpoint)}
@@ -331,21 +338,23 @@ const OrderbookMyOrdersCard: React.FC<OrderbookMyOrdersCardProps> = ({ data }) =
               </div>
             )}
           </div>
-          <button
-            type="button"
-            disabled={refunding}
-            onClick={() => void handleRefundAll()}
-            className={`mt-[8px] w-full disabled:opacity-50 ${TK_BTN_PRIMARY}`}
-          >
-            {refunding
-              ? ct('Reclaiming…', '正在取回…')
-              : ct('Reclaim All via OP_REFUND', '一键取回全部滞留资金')}
-          </button>
+          {!disableDirectActions && (
+            <button
+              type="button"
+              disabled={refunding}
+              onClick={() => void handleRefundAll()}
+              className={`mt-[8px] w-full disabled:opacity-50 ${TK_BTN_PRIMARY}`}
+            >
+              {refunding
+                ? ct('Reclaiming…', '正在取回…')
+                : ct('Reclaim All via OP_REFUND', '一键取回全部滞留资金')}
+            </button>
+          )}
         </div>
       )}
 
       {/* Footer when empty */}
-      {orders.length === 0 && refundables.length === 0 && (
+      {!disableDirectActions && orders.length === 0 && refundables.length === 0 && (
         <div className="mt-[10px] flex">
           <button
             type="button"

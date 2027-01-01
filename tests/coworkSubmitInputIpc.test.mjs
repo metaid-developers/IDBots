@@ -7,7 +7,8 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const readSource = (...segments) => fs.readFileSync(path.join(projectRoot, ...segments), 'utf8');
+const readSource = (...segments) =>
+  fs.readFileSync(path.join(projectRoot, ...segments), 'utf8').replace(/\r\n/g, '\n');
 
 const mainSource = readSource('src', 'main', 'main.ts');
 const preloadSource = readSource('src', 'main', 'preload.ts');
@@ -50,7 +51,9 @@ test('mirrors the exact submit request and discriminated result union without an
 
 test('renderer service returns steer, continue, IPC failure, and unavailable fallback honestly', async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-submit-input-'));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(() => {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore Windows EPERM */ }
+  });
   const outputFile = path.join(tempDir, 'cowork-service.mjs');
 
   await build({

@@ -625,13 +625,14 @@ test('a draft that fails after signing surfaces what the market reported; market
   await assert.rejects(() => locked.service.listNft({ metabotId: 7, collection: fx.queryGenesis, tokenIndex: 802, price: '0.001' }), /Someone else is buying it right now/);
   assert.equal(locked.calls.sign.length, 0);
 
-  // A draft that never completes is bounded.
+  // A draft that replays an already-audited phase is refused immediately before re-signing (P0-B5).
   const looped = makeService({
     config: { feeBps: 0, feeMinUnits: '0' },
     prepare: { list: awaiting(listRequests(fx, listed, sellerUtxos), 1, 1) },
     finalize: Array.from({ length: 10 }, () => awaiting(listRequests(fx, listed, sellerUtxos), 1, 2)),
   }, { seller: fx.addresses.seller, fx, listing: listed.listing });
-  await assert.rejects(() => looped.service.listNft({ metabotId: 7, collection: fx.queryGenesis, tokenIndex: 802, price: '0.001' }), /exceeded 8 signing rounds/);
+  await assert.rejects(() => looped.service.listNft({ metabotId: 7, collection: fx.queryGenesis, tokenIndex: 802, price: '0.001' }), /repeats phase "list_fund"/);
+  assert.equal(looped.calls.sign.length, 1, 'never signs a replayed phase');
 });
 
 test('helpers: strict price parsing, outpoint parsing and error humanizing', () => {
@@ -877,8 +878,154 @@ test('a draw that fails after signing names its order; a draw that never complet
       finalize: Array.from({ length: 10 }, () => ({ orderId: 'bb_space_1', boxId: 8, status: 'awaiting_signature', draftId: 'draft-bb-space', signRequests: m.draft().signRequests })),
     },
   }, { seller: m.buyer, fx: m.fx, listing: undefined });
-  await assert.rejects(() => stuck.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /needed more than 4 signing rounds \(draw order bb_space_1\)/);
-  assert.equal(stuck.calls.sign.length, 4);
+  await assert.rejects(() => stuck.service.drawBlindbox({ metabotId: 7, boxId: 8, drawCount: 1 }), /needed more than 1 signing round \(draw order bb_space_1\)/);
+  assert.equal(stuck.calls.sign.length, 1, 'a SPACE draw never signs more than 1 payment round');
+});
+
+test('P0-B1..B3: FT blindbox signed prep txid matching, replay refusal, and buy/blindbox TOCTOU pinning', async () => {
+  const { signMvcInputsWithPrivateKey } = require('../dist-electron/main/services/mvcInputSigner.js');
+  const { mvc, Common, DUST, hex, vaultRequests } = await import('./harness/mvcNftMarketDraftFixtures.mjs');
+
+  // P0-B1: with real P2PKH signatures, Round 2 MUST spend the SIGNED prep txid (not unsigned).
+  const m = await blindboxFtFixture();
+  const realPrivKey = m.fx.keys.buyer;
+  const realBuyerWif = realPrivKey.toWIF();
+  // Pre-compute the exact signed prep txid using the real local signer.
+  const round1Reqs = m.draft().signRequests;
+  const realRound1Sig = signMvcInputsWithPrivateKey({
+    privateKeyWif: realBuyerWif,
+    walletAddress: m.buyer,
+    signRequests: round1Reqs.map((r) => ({
+      txIndex: r.txIndex, inputIndex: r.inputIndex, txHex: r.txHex, scriptHex: r.scriptHex,
+      satoshis: r.satoshis, sigtype: r.sighashType, address: r.address,
+    })),
+    expectedAddress: m.buyer,
+  });
+  const signedPrep = new mvc.Transaction(round1Reqs[0].txHex);
+  signedPrep.inputs[0].setScript(
+    new mvc.Script()
+      .add(Buffer.from(realRound1Sig.signatures[0].sig, 'hex'))
+      .add(Buffer.from(realRound1Sig.signatures[0].publicKey, 'hex')),
+  );
+  assert.notEqual(signedPrep.id, m.prep.id, 'signed MVC prep txid differs from unsigned txid');
+
+  // Build Round 2 pay tx spending the SIGNED prep txid (matching real mainnet behavior).
+  const signedPay = new mvc.Transaction(unsigned(m.pay));
+  signedPay.inputs[2].prevTxId = Buffer.from(signedPrep.id, 'hex');
+  signedPay.inputs[3].prevTxId = Buffer.from(signedPrep.id, 'hex');
+  const signedPrepChange = { txId: signedPrep.id, outputIndex: 1, satoshis: 995_000 };
+  const realRound2 = {
+    orderId: 'bb_ft_real', boxId: 9, status: 'awaiting_signature', step: 2, totalSteps: 2, draftId: 'draft-bb-ft',
+    signRequests: [
+      { txIndex: 0, inputIndex: 0, txHex: unsigned(signedPay), scriptHex: hex(m.tokenInA), satoshis: DUST, sighashType: 65, address: m.buyer, kind: 'token_transfer' },
+      { txIndex: 0, inputIndex: 1, txHex: unsigned(signedPay), scriptHex: hex(m.tokenInB), satoshis: DUST, sighashType: 65, address: m.buyer, kind: 'token_transfer' },
+      ...vaultRequests(signedPay, [signedPrepChange], m.buyer, 'Step 2/2: Pay blind box draw'),
+    ],
+  };
+  const ftBox = {
+    id: 9, title: 'MFT Box', collectionName: 'ft-box', payoutAddress: m.creator,
+    currencyKey: m.currency.key, currencySymbol: 'MFT', currencyKind: 'ft', currencyDecimals: 8,
+    ftCodeHash: m.currency.codeHash, ftTokenId: m.currency.tokenId, unitPrice: m.total.toString(), saleFeeBps: 500,
+    allowMultiDraw: 1, status: 'active', salePhase: 'live', availableCount: 5,
+  };
+  const realState = {
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    currencies: [m.currency],
+    blindboxes: [ftBox],
+    blindbox: {
+      platform: m.platform,
+      prepare: () => ({ ...m.draft(), orderId: 'bb_ft_real' }),
+      finalize: [realRound2, { orderId: 'bb_ft_real', boxId: 9, status: 'delivered', payTxid: 'ab'.repeat(32), wonItems: [] }],
+    },
+  };
+  const { market, calls: realCalls } = stubMarket(realState, m.fx);
+  const realStore = { getMetabotById: (id) => (id === 7 ? { id, name: 'Seven', mvc_address: m.buyer } : undefined) };
+  const realSignInputs = async (_store, params) => {
+    realCalls.sign.push(params);
+    return signMvcInputsWithPrivateKey({
+      privateKeyWif: realBuyerWif,
+      walletAddress: m.buyer,
+      signRequests: params.signRequests,
+      expectedAddress: params.address,
+    });
+  };
+  const realService = new MvcNftMarketService({ metabotStore: realStore, client: market, signInputs: realSignInputs });
+  const realReceipt = await realService.drawBlindbox({
+    metabotId: 7, boxId: 9, drawCount: 1,
+    expectedCurrencyKey: m.currency.key, expectedPayoutAddress: m.creator, expectedSaleFeeBps: 500,
+  });
+  assert.equal(realReceipt.status, 'delivered');
+  assert.equal(realCalls.sign.length, 2);
+
+  // P0-B2: FT blindbox refuses a 3rd signing round and refuses a replayed prep in round 2.
+  const ftReplayPrep = makeService({
+    ...realState,
+    blindbox: {
+      platform: m.platform,
+      prepare: () => m.draft(),
+      finalize: [{ orderId: 'bb_ft_1', boxId: 9, status: 'awaiting_signature', draftId: 'draft-bb-ft', signRequests: m.draft().signRequests }],
+    },
+  }, { seller: m.buyer, fx: m.fx, listing: m.listing });
+  await assert.rejects(
+    () => ftReplayPrep.service.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1 }),
+    /expected the FT transfer tx in round 2, got a prep tx instead/,
+  );
+  assert.equal(ftReplayPrep.calls.sign.length, 1);
+
+  const ftThirdRound = makeService({
+    ...realState,
+    blindbox: {
+      platform: m.platform,
+      prepare: () => m.draft(),
+      finalize: [m.awaitingTransfer(), m.awaitingTransfer()],
+    },
+  }, { seller: m.buyer, fx: m.fx, listing: m.listing });
+  await assert.rejects(
+    () => ftThirdRound.service.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1 }),
+    /needed more than 2 signing rounds/,
+  );
+  assert.equal(ftThirdRound.calls.sign.length, 2);
+
+  // P0-B3: drawBlindbox refuses currency, payoutAddress, or saleFeeBps TOCTOU swap before preparing draft.
+  const { service: pinBlindboxSvc, calls: pinBlindboxCalls } = makeService(realState, { seller: m.buyer, fx: m.fx, listing: m.listing });
+  await assert.rejects(
+    () => pinBlindboxSvc.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1, expectedCurrencyKey: 'SPACE' }),
+    /blind box currency changed since approval/,
+  );
+  await assert.rejects(
+    () => pinBlindboxSvc.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1, expectedPayoutAddress: fxAddress('other-creator') }),
+    /blind box payout address changed since approval/,
+  );
+  await assert.rejects(
+    () => pinBlindboxSvc.drawBlindbox({ metabotId: 7, boxId: 9, drawCount: 1, expectedSaleFeeBps: 250 }),
+    /blind box platform fee rate changed since approval/,
+  );
+  assert.equal(pinBlindboxCalls.prepare.length, 0);
+
+  // P0-B3: buyNft refuses outpoint / currency / kind swap between approval and execution.
+  const ftBuyState = {
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    collections: [collectionOf(m.fx, { allowedCurrencies: [m.currency.key] })],
+    currencies: [m.currency],
+    item: { name: 'NFT #802', listing: listingRow(m.fx, m.listing, m.currency) },
+    prepare: { buy: awaiting(m.prepRequests(), 1, 3) },
+    finalize: [],
+  };
+  const { service: pinBuySvc, calls: pinBuyCalls } = makeService(ftBuyState, { seller: m.buyer, fx: m.fx, listing: m.listing });
+  await assert.rejects(
+    () => pinBuySvc.buyNft({ metabotId: 7, collection: m.fx.queryGenesis, tokenIndex: 802, maxTotal: '1', expectedCurrencyKey: 'SPACE' }),
+    /listing currency changed since approval/,
+  );
+  await assert.rejects(
+    () => pinBuySvc.buyNft({ metabotId: 7, collection: m.fx.queryGenesis, tokenIndex: 802, maxTotal: '1', expectedKind: 'space' }),
+    /listing currency kind changed since approval/,
+  );
+  await assert.rejects(
+    () => pinBuySvc.buyNft({ metabotId: 7, collection: m.fx.queryGenesis, tokenIndex: 802, maxTotal: '1', expectedOutpoint: `${'00'.repeat(32)}:0` }),
+    /listing changed since approval/,
+  );
+  assert.equal(pinBuyCalls.prepare.length, 0);
+  void Common;
 });
 
 test('Phase 5 service upgrades: symbol currency resolution, full-album gallery, untruncated wallet, and blindbox payoutAddress', async () => {

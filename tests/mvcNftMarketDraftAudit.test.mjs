@@ -85,11 +85,28 @@ test('list: a two-step draft carries the listing hash from round 1 into the tran
 
   const carried = auditNftMarketSignRequests(
     transferRequests,
-    listExpectation(fx, { knownListingContractHash: round1.listingContractHash }),
+    listExpectation(fx, {
+      knownListingContractHash: round1.listingContractHash,
+      knownListingNftID: round1.listingNftID,
+      knownListingNftGenesis: round1.listingNftGenesis,
+    }),
   );
   assert.equal(carried.transactions, 1);
-  // Without the carried hash the NFT's destination is unknown and must not be signed.
+  // Without the carried hash or NFT identity the transfer must not be signed.
   assert.throws(() => auditNftMarketSignRequests(transferRequests, listExpectation(fx)), /arrived without the listing it locks into/);
+  assert.throws(
+    () => auditNftMarketSignRequests(transferRequests, listExpectation(fx, { knownListingContractHash: round1.listingContractHash })),
+    /arrived without the listing NFT identity it locks into/,
+  );
+  // Mismatched listing nftID / genesisHash must be refused (P0-B4).
+  assert.throws(
+    () => auditNftMarketSignRequests(transferRequests, listExpectation(fx, {
+      knownListingContractHash: round1.listingContractHash,
+      knownListingNftID: 'ff'.repeat(20),
+      knownListingNftGenesis: round1.listingNftGenesis,
+    })),
+    /genesis \/ nftID does not match the listing contract/,
+  );
 });
 
 test('list: the platform fee baked into the listing must match the market rule exactly', async () => {
@@ -466,5 +483,66 @@ test('blind box FT draw: round 1 pins the approved split in the transfer check, 
   assert.throws(
     () => auditBlindboxDrawSignRequests(transfer.map((r, index) => (index === 0 ? { ...r, scriptHex: hex(m.tokenScript(hash160Of(fxAddress('stranger')), 6000n)) } : r)), carried),
     /refused to sign: .*input 0 is not an FT held by the wallet/,
+  );
+
+  // P0-B2: strict phase enforcement prevents replaying prep in round 2 or transfer in round 1.
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(m.draft().signRequests, { ...carried, expectedPhase: 'transfer' }),
+    /expected the FT transfer tx in round 2, got a prep tx instead/,
+  );
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(transfer, { ...carried, expectedPhase: 'prep' }),
+    /expected the FT prep tx in round 1, got an FT transfer tx instead/,
+  );
+  // P0-B5a: forged OP_TRUE + OP_RETURN transfer-check script is refused because codeHash is not FT v3.
+  const dataOffset = m.check.lastIndexOf(Buffer.from([0x6a, 0x4c]));
+  const forgedCheck = Buffer.concat([Buffer.from([0x51]), m.check.subarray(dataOffset)]);
+  const forgedPrep = withOutputScript(m.prep, 0, new mvc.Script(forgedCheck));
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(vaultRequests(forgedPrep, m.buyerUtxos, m.buyer), exp),
+    /FT prep must create exactly one 546-sat transfer check/,
+  );
+});
+
+test('P0-B5: prep refuses arbitrary non-whitelisted scripts, repeated phases, and cumulative miner-fee overflow', async () => {
+  const { fx, listing, prepRequests, purchaseRequests, result } = await buyFixture({ platformFee: true });
+  const expectation = {
+    action: 'buy', walletAddress: fx.addresses.buyer, maxMinerFeeSats: MAX_FEE,
+    listing, listingOutpoint: { txid: listing.txId, vout: 0 },
+  };
+  // Replace the official NftUnlockCheckV3 output with an arbitrary OP_TRUE script (546 sats).
+  const opTruePrep = withOutputScript(result.fundingTx, 0, new mvc.Script(Buffer.from([0x51])));
+  assert.throws(
+    () => auditNftMarketSignRequests(prepRequests.map((r) => ({ ...r, txHex: unsigned(opTruePrep) })), expectation),
+    /unexpected unknown output|neither the prep, the purchase nor the settle/,
+  );
+  // Replace with P2SH script (OP_HASH160 <20 bytes> OP_EQUAL).
+  const p2shBuf = Buffer.concat([Buffer.from([0xa9, 0x14]), Buffer.alloc(20, 0xaa), Buffer.from([0x87])]);
+  const p2shPrep = withOutputScript(result.fundingTx, 0, new mvc.Script(p2shBuf));
+  assert.throws(
+    () => auditNftMarketSignRequests(prepRequests.map((r) => ({ ...r, txHex: unsigned(p2shPrep) })), expectation),
+    /unexpected unknown output|neither the prep, the purchase nor the settle/,
+  );
+
+  // Repeated phase across rounds is refused.
+  const prepReport = auditNftMarketSignRequests(prepRequests, expectation);
+  assert.deepEqual(prepReport.phases, ['prep']);
+  assert.throws(
+    () => auditNftMarketSignRequests(prepRequests, { ...expectation, seenPhases: new Set(prepReport.phases) }),
+    /buy draft repeats phase "prep"/,
+  );
+  // Out-of-order prep after space_buy is refused.
+  assert.throws(
+    () => auditNftMarketSignRequests(prepRequests, { ...expectation, seenPhases: new Set(['space_buy']) }),
+    /out-of-order prep phase/,
+  );
+  // Cumulative miner fee across rounds cannot exceed maxMinerFeeSats.
+  assert.throws(
+    () => auditNftMarketSignRequests(purchaseRequests, {
+      ...expectation,
+      seenPhases: new Set(['prep']),
+      priorMinerFeeSats: MAX_FEE - 1n,
+    }),
+    /burns up to \d+ sats cumulatively as miner fee/,
   );
 });

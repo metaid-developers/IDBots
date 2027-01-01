@@ -259,7 +259,7 @@ export function signP2PKHInput(
   if (!sigs || sigs.length === 0) {
     throw new Error(`signP2PKHInput: failed to sign input ${inputIndex} (pubkey hash mismatch?)`)
   }
-  ;(tx.inputs[inputIndex] as any).addSignature(tx, sigs[0])
+  (tx.inputs[inputIndex] as any).addSignature(tx, sigs[0])
 }
 
 /**

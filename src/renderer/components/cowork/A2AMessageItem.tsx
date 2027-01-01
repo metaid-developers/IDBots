@@ -1433,7 +1433,7 @@ const A2AMessageItem: React.FC<A2AMessageItemProps> = ({
           if (!hasStandaloneTokenCardSegment(a2aSegments)) {
             return (
               <div className={messengerBubbleClassName(displayRight)} data-message-id={message.id}>
-                <MarkdownContent content={mapWechatBracketCodesForDisplay(peerBodyToRender)} className={markdownClassName} emojiImages />
+                <MarkdownContent content={mapWechatBracketCodesForDisplay(peerBodyToRender)} className={markdownClassName} emojiImages disableDirectActions />
                 {peerImagePaths.length > 0 && <ImagePreviewStrip imagePaths={peerImagePaths} inline scope={peerAttachmentScope} />}
               </div>
             );
@@ -1452,13 +1452,13 @@ const A2AMessageItem: React.FC<A2AMessageItemProps> = ({
                       data-standalone-card-kind={seg.kind}
                       className={seg.kind === 'nft-card-group' ? 'w-full max-w-full' : 'w-full max-w-[364px]'}
                     >
-                      <TokenSuiteSegmentCard segment={seg} />
+                      <TokenSuiteSegmentCard segment={seg} disableDirectActions />
                     </div>
                   );
                 }
                 return (
                   <div key={`a2a-md-${segIdx}`} className={messengerBubbleClassName(displayRight)}>
-                    <MarkdownContent content={mapWechatBracketCodesForDisplay(seg.content)} className={markdownClassName} emojiImages />
+                    <MarkdownContent content={mapWechatBracketCodesForDisplay(seg.content)} className={markdownClassName} emojiImages disableDirectActions />
                   </div>
                 );
               })}

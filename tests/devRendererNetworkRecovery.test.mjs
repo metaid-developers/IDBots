@@ -208,5 +208,5 @@ test('App and useBotBrowserShell wrap lazy pane switches in startTransition and 
   assert.match(appSource, /<PaneErrorBoundary resetKey=\{`\$\{showHomeSurface \? 'home' : 'browser'\}:\$\{rightPaneKey\}`\}>/);
   assert.match(appSource, /<PaneErrorBoundary resetKey="botBrowserSurface">/);
   assert.match(appSource, /startTransition\(\(\) => \{\s*setMainView\('scheduledTasks'\);/);
-  assert.match(shellSource, /const selectInternetPane = useCallback\(\(pane: BotInternetPane\) => \{\s*startTransition\(\(\) => \{/);
+  assert.match(shellSource, /const selectInternetPane = useCallback\(\(pane: BotInternetPane\) => \{[\s\S]{0,120}startTransition\(\(\) => \{/);
 });

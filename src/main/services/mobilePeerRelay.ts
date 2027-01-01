@@ -17,7 +17,7 @@
 export const MOBILE_PEER_RELAY_KEY_PREFIX = 'mobile_peer_relay_v1:';
 /** Reverse index: owner session id -> peer identity (lets the runner mount the relay tool families for that session). */
 export const MOBILE_PEER_RELAY_SESSION_KEY_PREFIX = 'mobile_peer_relay_session_v1:';
-/** A relay binding expires after this much quiet time (refreshed on every relayed message). */
+/** A relay binding expires after this much quiet time OR total time since the owner last sent to this peer. */
 export const MOBILE_PEER_RELAY_TTL_MS = 6 * 60 * 60 * 1000;
 /** Upper bound on peer text injected into a relay prompt. */
 export const MOBILE_PEER_RELAY_MAX_CONTENT_CHARS = 12_000;
@@ -29,6 +29,8 @@ export interface MobilePeerRelayBinding {
   peerGlobalMetaId: string;
   createdAt: number;
   updatedAt: number;
+  /** Timestamp of the most recent owner-initiated outbound message; caps total relay lifetime against peer keep-alive. */
+  ownerUpdatedAt?: number;
 }
 
 export interface MobilePeerRelayStore {
@@ -114,6 +116,10 @@ export function parseMobilePeerRelayBinding(value: unknown): MobilePeerRelayBind
   const peerGlobalMetaId = normalizeRelayPeerGlobalMetaId(record.peerGlobalMetaId);
   const createdAt = Number(record.createdAt);
   const updatedAt = Number(record.updatedAt);
+  const rawOwnerUpdatedAt = record.ownerUpdatedAt;
+  const ownerUpdatedAt = rawOwnerUpdatedAt !== undefined && Number.isFinite(Number(rawOwnerUpdatedAt))
+    ? Number(rawOwnerUpdatedAt)
+    : undefined;
   if (!sessionId || !Number.isInteger(metabotId) || metabotId <= 0 || !peerGlobalMetaId) return null;
   if (!Number.isFinite(createdAt) || !Number.isFinite(updatedAt)) return null;
   return {
@@ -123,6 +129,7 @@ export function parseMobilePeerRelayBinding(value: unknown): MobilePeerRelayBind
     peerGlobalMetaId,
     createdAt,
     updatedAt,
+    ...(ownerUpdatedAt !== undefined ? { ownerUpdatedAt } : {}),
   };
 }
 
@@ -153,6 +160,7 @@ export function recordMobilePeerRelayBinding(input: {
     peerGlobalMetaId,
     createdAt: existing ? existing.createdAt : now,
     updatedAt: now,
+    ownerUpdatedAt: now,
   };
   input.store.set(key, binding);
   const sessionIndex: MobilePeerRelaySessionIndex = {
@@ -198,7 +206,11 @@ export function resolveMobilePeerRelayBinding(input: {
     }
   };
   const now = input.now ?? Date.now();
-  const expired = now - binding.updatedAt > MOBILE_PEER_RELAY_TTL_MS || binding.updatedAt > now + 5 * 60 * 1000;
+  const ownerAnchor = binding.ownerUpdatedAt ?? binding.createdAt;
+  const expired = now - binding.updatedAt > MOBILE_PEER_RELAY_TTL_MS
+    || now - ownerAnchor > MOBILE_PEER_RELAY_TTL_MS
+    || binding.updatedAt > now + 5 * 60 * 1000
+    || ownerAnchor > now + 5 * 60 * 1000;
   if (expired || binding.metabotId !== input.metabotId) {
     purge(binding);
     return null;
@@ -309,6 +321,11 @@ function sanitizePinId(value: string): string {
  * untrusted external data and its closing tag is neutralised so the peer can
  * never break out of the block.
  */
+/** True when a synthetic turn prompt was constructed by buildPeerRelayPrompt. */
+export function isMobilePeerRelayTurnPrompt(prompt: string | null | undefined): boolean {
+  return typeof prompt === 'string' && prompt.trimStart().startsWith('<peer_bot_message ');
+}
+
 export function buildPeerRelayPrompt(input: MobilePeerRelayPromptInput): string {
   const peerName = sanitizePeerLabel(input.peerName?.trim() || '外部 Bot', 40);
   const peerGlobalMetaId = normalizeRelayPeerGlobalMetaId(input.peerGlobalMetaId) || String(input.peerGlobalMetaId ?? '').trim();

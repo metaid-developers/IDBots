@@ -740,6 +740,7 @@ export async function uploadMvcSponsorDirectFile(
       preparedTxHex: pre.preparedTxHex,
       userInputs: draft.userInputs,
       userInputIndexes: pre.userInputIndexes,
+      expectedDraftTxHex: draft.unsignedTxHex,
     })).txHex;
   } catch (error) {
     // Local signing failure: the sponsor never received a signed tx, so the

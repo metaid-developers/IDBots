@@ -320,7 +320,7 @@ const GroupTaskMessageItem = React.memo(({
             // Display-time WeChat bracket-code mapping; raw transcript text
             // (fold labels, copying, chain data) stays untouched. emojiImages:
             // catalog emoji render as bundled Twemoji artwork (display-only).
-            <MarkdownContent content={mapWechatBracketCodesForDisplay(rawContent)} className={markdownClassName} emojiImages />
+            <MarkdownContent content={mapWechatBracketCodesForDisplay(rawContent)} className={markdownClassName} emojiImages disableDirectActions />
           )}
           {(longDeliverable || acceptanceSummaryFold) && deliverableExpanded && (
             <button

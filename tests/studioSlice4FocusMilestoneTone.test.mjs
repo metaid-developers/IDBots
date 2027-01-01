@@ -402,7 +402,7 @@ test('Slice 4 Part A: resolveStudioContextualEffortFloor clamps terse stateful t
   const runnerSrc = fs.readFileSync(
     path.join(process.cwd(), 'src/main/libs/coworkRunner.ts'),
     'utf8',
-  );
+  ).replace(/\r\n/g, '\n');
   assert.match(runnerSrc, /resolveStudioContextualEffortFloor\(/);
   assert.match(runnerSrc, /studioContextualEffortFloor != null && !sessionEffortPicked && modelOptions\?\.thinking\?\.type === 'disabled'/);
 });
@@ -728,7 +728,7 @@ test('Slice 4 Part C: shouldSuppressContextualTurnAck suppresses double-ack stut
   const partCRunnerSrc = fs.readFileSync(
     path.join(process.cwd(), 'src/main/libs/coworkRunner.ts'),
     'utf8',
-  );
+  ).replace(/\r\n/g, '\n');
   const rulingStart = partCRunnerSrc.indexOf('private isTerseFollowUpRulingPrompt(');
   assert.ok(rulingStart > 0, 'isTerseFollowUpRulingPrompt exists in coworkRunner');
   const rulingBody = partCRunnerSrc.slice(rulingStart, partCRunnerSrc.indexOf('private async emitTurnAckReplyBubble(', rulingStart));
