@@ -229,6 +229,7 @@ export interface NftMarketDepositRow extends NftMarketDeposit {
 
 export interface NftMarketMyWalletResult {
   address: string;
+  metabotId?: number;
   botName?: string;
   collection?: NftMarketCollection;
   owned: NftMarketWalletOwnedRow[];
@@ -1010,6 +1011,7 @@ export class MvcNftMarketService {
     });
     return {
       address,
+      ...(input.metabotId != null && !input.address?.trim() ? { metabotId: input.metabotId } : {}),
       ...(identity?.botName ? { botName: identity.botName } : {}),
       ...(collection ? { collection } : {}),
       owned,

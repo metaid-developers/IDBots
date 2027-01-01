@@ -17631,6 +17631,9 @@ if (!gotTheLock) {
   registerIpcHandler('nftMarket:cancelListing', async (_event, input: { metabotId?: number; outpoint?: string }) => {
     try {
       if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      if (input?.metabotId !== undefined && (!Number.isSafeInteger(Number(input.metabotId)) || Number(input.metabotId) <= 0)) {
+        return { ok: false, error: 'Invalid metabotId' };
+      }
       const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
       if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
       const outpoint = String(input?.outpoint || '').trim();
@@ -17650,6 +17653,9 @@ if (!gotTheLock) {
   }) => {
     try {
       if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      if (input?.metabotId !== undefined && (!Number.isSafeInteger(Number(input.metabotId)) || Number(input.metabotId) <= 0)) {
+        return { ok: false, error: 'Invalid metabotId' };
+      }
       const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
       if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
       const wallet = await getMvcNftMarketService().getMyWallet({ metabotId });

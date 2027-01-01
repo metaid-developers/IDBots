@@ -18,7 +18,18 @@ const MAX_PACKAGE_FILES = 512;
 // get a larger budget than binary ones (images …).
 const MAX_DATA_URL_BYTES = 8 * 1024 * 1024;
 const MAX_BINARY_DATA_URL_BYTES = 2 * 1024 * 1024;
+// Cumulative ceiling on inlined data: URLs per preview package so base64/URL
+// expansion + the injected resource map never blow the 25 MB upload limit.
+const MAX_TOTAL_INLINE_BYTES = 10 * 1024 * 1024;
 const DATA_URL_EXTENSIONS = new Set(['css', 'js', 'json', 'markdown', 'md', 'mjs', 'txt', 'xml']);
+
+function encodeDataUrlComponent(text: string): string {
+  // encodeURIComponent leaves ', (, ), !, and * unescaped, which breaks
+  // single-quoted HTML attributes (src='...') and CSS url(...).
+  return encodeURIComponent(text).replace(/[!'()*]/g, (ch) =>
+    `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
 
 function encodeBase64(data: Uint8Array): string {
   let binary = '';
@@ -70,6 +81,7 @@ async function shrinkImageForInline(data: Uint8Array, mime: string): Promise<{ b
 const MIME_BY_EXTENSION: Record<string, string> = {
   css: 'text/css',
   gif: 'image/gif',
+  htm: 'text/html',
   html: 'text/html',
   jpeg: 'image/jpeg',
   jpg: 'image/jpeg',
@@ -122,7 +134,14 @@ function rewriteCssResources(css: string, fromPath: string, objectUrls: Readonly
   return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/giu, (match, quote: string, reference: string) => {
     const resolved = resolvePackageReference(reference, fromPath);
     const replacement = resolved ? objectUrls.get(resolved) : '';
-    return replacement ? `url(${quote}${replacement}${quote})` : match;
+    if (!replacement) return match;
+    const effectiveQuote = quote || '"';
+    const safeReplacement = replacement
+      .replace(/"/g, '%22')
+      .replace(/'/g, '%27')
+      .replace(/\(/g, '%28')
+      .replace(/\)/g, '%29');
+    return `url(${effectiveQuote}${safeReplacement}${effectiveQuote})`;
   });
 }
 
@@ -424,13 +443,18 @@ async function localizeExternalScripts(args: {
   fetchImpl: typeof fetch;
   publishEntry: (path: string, data: Uint8Array) => Promise<string>;
 }): Promise<string> {
-  const urls = [...new Set([...args.html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"']+)["']/giu)]
-    .map((match) => match[1])
+  const scriptSrcRe = /(<script\b[^>]*\bsrc\s*=\s*)(["'])(https?:\/\/[^"']+)\2/giu;
+  const urls = [...new Set([...args.html.matchAll(scriptSrcRe)]
+    .map((match) => match[3])
     .filter((url) => !url.startsWith('https://metaapp.local/')))];
   const replacements = await Promise.all(urls.map(async (url, index) => {
     try {
       const response = await args.fetchImpl(url, { credentials: 'omit', signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(`MetaApp dependency download failed with HTTP ${response.status}.`);
+      const declaredLength = Number(response.headers.get('content-length') ?? 0);
+      if (Number.isFinite(declaredLength) && declaredLength > 5 * 1024 * 1024) {
+        throw new Error('MetaApp dependency exceeds the 5 MB preview limit.');
+      }
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (bytes.byteLength > 5 * 1024 * 1024) throw new Error('MetaApp dependency exceeds the 5 MB preview limit.');
       return {
@@ -441,11 +465,15 @@ async function localizeExternalScripts(args: {
       return { url, previewUrl: url };
     }
   }));
-  let html = args.html;
-  for (const replacement of replacements) html = html.split(replacement.url).join(replacement.previewUrl);
-  // Preserve author-declared script loading attributes: injecting `defer` onto
-  // classic external scripts breaks inline scripts that depend on them synchronously.
-  return html;
+  const replacementByUrl = new Map(replacements.map((item) => [item.url, item.previewUrl]));
+  // Scope replacement strictly to `<script ... src=...>` attributes so prose,
+  // JSON literals, comments, and `<a href=...>` links mentioning the same URL
+  // are never corrupted. Preserve author-declared loading attributes.
+  return args.html.replace(scriptSrcRe, (match, prefix: string, quote: string, url: string) => {
+    const previewUrl = replacementByUrl.get(url);
+    if (!previewUrl || previewUrl === url) return match;
+    return `${prefix}${quote}${previewUrl}${quote}`;
+  });
 }
 
 function contentUrls(reference: string): string[] {
@@ -514,12 +542,19 @@ export function createMobileMetaAppPreviewSession(
     const isZip = input.contentType.includes('zip')
       || packageResult.contentType.includes('zip')
       || (new Uint8Array(bytes, 0, 4).join(',') === '80,75,3,4');
+    let totalInlinedUrlChars = 0;
+    const tryBudgetInline = (dataUrl: string): string | null => {
+      if (totalInlinedUrlChars + dataUrl.length > MAX_TOTAL_INLINE_BYTES) return null;
+      totalInlinedUrlChars += dataUrl.length;
+      return dataUrl;
+    };
     const publishEntry = async (path: string, data: Uint8Array): Promise<string> => {
       const extension = extensionOf(path);
       const mime = MIME_BY_EXTENSION[extension] ?? 'application/octet-stream';
       if (DATA_URL_EXTENSIONS.has(extension) && data.byteLength <= MAX_DATA_URL_BYTES) {
         const text = new TextDecoder().decode(data);
-        return `data:${mime};charset=utf-8,${encodeURIComponent(text)}`;
+        const budgeted = tryBudgetInline(`data:${mime};charset=utf-8,${encodeDataUrlComponent(text)}`);
+        if (budgeted) return budgeted;
       }
       // Binary assets (images …) and the HTML entry. The entry stays on /files
       // because the frame navigates to it (navigation is same-site and carries
@@ -528,14 +563,16 @@ export function createMobileMetaAppPreviewSession(
       if (extension !== 'html' && extension !== 'htm') {
         if (data.byteLength <= MAX_BINARY_DATA_URL_BYTES) {
           const shrunk = await shrinkImageForInline(data, mime);
-          return `data:${shrunk.mime};base64,${encodeBase64(shrunk.bytes)}`;
+          const budgeted = tryBudgetInline(`data:${shrunk.mime};base64,${encodeBase64(shrunk.bytes)}`);
+          if (budgeted) return budgeted;
         }
         if (mime.startsWith('image/')) {
           // Over-budget raster images (including a >2 MB one) may still fit
           // once re-encoded; only publish when they stay too large.
           const shrunk = await shrinkImageForInline(data, mime);
           if (shrunk.bytes.byteLength <= MAX_BINARY_DATA_URL_BYTES) {
-            return `data:${shrunk.mime};base64,${encodeBase64(shrunk.bytes)}`;
+            const budgeted = tryBudgetInline(`data:${shrunk.mime};base64,${encodeBase64(shrunk.bytes)}`);
+            if (budgeted) return budgeted;
           }
         }
       }
@@ -593,7 +630,7 @@ export function createMobileMetaAppPreviewSession(
     await forEachWithConcurrency(normalizedEntries, 4, async (item) => {
       const path = item.path;
       const extension = extensionOf(path);
-      if (['html', 'css', 'js', 'mjs', 'md', 'markdown'].includes(extension)) return;
+      if (['html', 'htm', 'css', 'js', 'mjs', 'md', 'markdown'].includes(extension)) return;
       const content = await item.entry.async('uint8array');
       uncompressedBytes += content.byteLength;
       if (uncompressedBytes > MAX_PACKAGE_BYTES * 2) throw new Error('MetaApp package expands beyond the mobile preview limit.');
@@ -610,7 +647,7 @@ export function createMobileMetaAppPreviewSession(
       if (uncompressedBytes > MAX_PACKAGE_BYTES * 2) throw new Error('MetaApp package expands beyond the mobile preview limit.');
       urlByPath.set(path, '');
     });
-    for (const extension of ['js', 'mjs', 'css', 'md', 'markdown', 'html'] as const) {
+    for (const extension of ['js', 'mjs', 'css', 'md', 'markdown', 'html', 'htm'] as const) {
       await forEachWithConcurrency(normalizedEntries, 4, async (item) => {
         const path = item.path;
         if (extensionOf(path) !== extension) return;
@@ -618,7 +655,7 @@ export function createMobileMetaAppPreviewSession(
         if (!['js', 'mjs'].includes(extension)) uncompressedBytes += new TextEncoder().encode(text).byteLength;
         if (uncompressedBytes > MAX_PACKAGE_BYTES * 2) throw new Error('MetaApp package expands beyond the mobile preview limit.');
         let rewritten: string;
-        if (extension === 'html') {
+        if (extension === 'html' || extension === 'htm') {
           const rewrittenHtml = rewriteMobileMetaAppHtml(text, path, urlByPath);
           const importMaps = extractMobileMetaAppImportMaps(rewrittenHtml, path, urlByPath);
           rewritten = prepareHtml(await localizeExternalScripts({

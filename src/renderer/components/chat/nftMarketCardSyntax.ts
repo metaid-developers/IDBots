@@ -200,6 +200,8 @@ export interface NftMarketWalletDepositCardRow {
 }
 
 export interface NftMarketWalletCardData {
+  metabotId?: number;
+  readOnly?: boolean;
   botName?: string;
   address: string;
   collection?: { genesis: string; name: string };
@@ -651,7 +653,14 @@ export function parseNftMarketWalletCardFence(rawBody: string): NftMarketWalletC
       : undefined;
 
     const refundableCount = deposits.filter((d) => d.refundable).length;
+    const rawMetabotId = parsed.metabotId;
+    const metabotId = typeof rawMetabotId === 'number' && Number.isSafeInteger(rawMetabotId) && rawMetabotId > 0
+      ? rawMetabotId
+      : undefined;
+    const readOnly = parsed.readOnly === true ? true : undefined;
     return {
+      ...(metabotId != null ? { metabotId } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
       ...(cleanStr(parsed.botName, 64) ? { botName: cleanStr(parsed.botName, 64) } : {}),
       address,
       ...(collection && collection.genesis && collection.name ? { collection } : {}),

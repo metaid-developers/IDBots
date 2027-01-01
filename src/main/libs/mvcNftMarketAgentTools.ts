@@ -335,7 +335,10 @@ function buildNftMarketActivityCardData(rows: NftMarketActivityRow[]): NftMarket
   };
 }
 
-export function buildNftMarketWalletCardData(view: NftMarketMyWalletResult): NftMarketWalletCardData {
+export function buildNftMarketWalletCardData(
+  view: NftMarketMyWalletResult,
+  options?: { metabotId?: number; readOnly?: boolean },
+): NftMarketWalletCardData {
   const deposits = view.deposits.slice(0, 20).map((deposit) => ({
     contractTxid: deposit.contractTxid,
     contractVout: deposit.contractVout,
@@ -345,7 +348,14 @@ export function buildNftMarketWalletCardData(view: NftMarketMyWalletResult): Nft
     amount: deposit.amountDisplay ?? deposit.amount ?? '0',
     refundable: deposit.refundable,
   }));
+  const resolvedMetabotId = options?.readOnly
+    ? undefined
+    : (options?.metabotId ?? view.metabotId);
   return {
+    ...(resolvedMetabotId != null && Number.isSafeInteger(resolvedMetabotId) && resolvedMetabotId > 0
+      ? { metabotId: resolvedMetabotId }
+      : {}),
+    ...(options?.readOnly ? { readOnly: true } : {}),
     ...(view.botName ? { botName: view.botName } : {}),
     address: view.address,
     ...(view.collection ? { collection: { genesis: view.collection.genesis, name: view.collection.name } } : {}),
@@ -724,11 +734,15 @@ export function buildMvcNftMarketAgentTools(deps: {
           if (!args.address && metabotId == null) {
             return textResult('No active MetaBot wallet is bound to this session.', true);
           }
+          const explicitAddress = args.address ? String(args.address).trim() : '';
           const view = await control.getMyWallet({
-            ...(args.address ? { address: String(args.address) } : { metabotId }),
+            ...(explicitAddress ? { address: explicitAddress } : { metabotId }),
             ...(args.collection ? { collection: String(args.collection) } : {}),
           });
-          const card = buildNftMarketWalletCardData(view);
+          const card = buildNftMarketWalletCardData(
+            view,
+            explicitAddress ? { readOnly: true } : { metabotId },
+          );
           const text = [
             `NFT market wallet of ${card.botName || card.address} (${card.address}):`,
             `- NFTs held: ${card.owned.length}`,

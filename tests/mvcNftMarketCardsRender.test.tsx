@@ -505,3 +505,45 @@ test('Phase 5 cards: collection-items gallery, blindbox-orders, payoutAddress, a
   );
   assert.match(detailHtml, /1Payou/, 'payout field displays payoutAddress instead of creatorAddress');
 });
+
+test('P1-12: wallet card carries metabotId, hides mutation controls on readOnly external addresses, and forwards metabotId to IPC', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { parseNftMarketWalletCardFence, formatNftMarketWalletCardFence } = await import('../src/renderer/components/chat/nftMarketCardSyntax.ts');
+
+  const workerWallet: NftMarketWalletCardData = { ...WALLET, metabotId: 42 };
+  const parsedWorker = parseNftMarketWalletCardFence(JSON.stringify(workerWallet));
+  assert.equal(parsedWorker?.metabotId, 42, 'parser preserves positive integer metabotId');
+  assert.equal(parsedWorker?.readOnly, undefined);
+
+  const externalWallet: NftMarketWalletCardData = { ...WALLET, readOnly: true };
+  const parsedExternal = parseNftMarketWalletCardFence(JSON.stringify(externalWallet));
+  assert.equal(parsedExternal?.readOnly, true, 'parser preserves readOnly flag for external addresses');
+  assert.equal(parsedExternal?.metabotId, undefined);
+
+  // Owned worker wallet renders Cancel / Reprice / Refund actions.
+  const ownedHtml = renderToStaticMarkup(
+    React.createElement(MarkdownContent, { content: formatNftMarketWalletCardFence(workerWallet) }),
+  );
+  assert.match(ownedHtml, /My NFT Market/);
+  assert.match(ownedHtml, />Cancel</);
+  assert.match(ownedHtml, />Refund</);
+
+  // External read-only wallet hides Cancel / Reprice / Refund / Refresh actions.
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(MarkdownContent, { content: formatNftMarketWalletCardFence(externalWallet) }),
+  );
+  assert.match(readOnlyHtml, /NFT Market Wallet/);
+  assert.doesNotMatch(readOnlyHtml, />Cancel</, 'external address card must not expose Cancel');
+  assert.doesNotMatch(readOnlyHtml, />Reprice</, 'external address card must not expose Reprice');
+  assert.doesNotMatch(readOnlyHtml, />Refund</, 'external address card must not expose Refund');
+
+  // Static check: NftMarketWalletCard forwards data.metabotId on both IPC calls.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const walletCardSource = readFileSync(join(here, '../src/renderer/components/chat/NftMarketWalletCard.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(
+    walletCardSource.includes('...(data.metabotId != null ? { metabotId: data.metabotId } : {})'),
+    'NftMarketWalletCard must forward data.metabotId to cancelListing and refundDeposit IPC calls',
+  );
+});
