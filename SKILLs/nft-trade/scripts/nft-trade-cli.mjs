@@ -91,6 +91,8 @@ const RETRY_DELAY_MS = 750;
 // can echo a truthy "0" cursor — see mvcNftService.ts; the cap is belt and
 // braces so an unexpected wire shape can never loop forever).
 const MAX_PAGES = 50;
+const FETCH_TIMEOUT_MS = 30_000;
+const WORKER_TIMEOUT_MS = 120_000;
 const TRADE_WORKER_FILE = path.join('libs', 'buildMvcNftTradeRawTxWorker.js');
 const TRANSFER_WORKER_FILE = path.join('libs', 'buildMvcNftTransferRawTxWorker.js');
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -211,9 +213,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function fetchWithTimeout(url, init = {}) {
+  const signal = init.signal ?? (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(FETCH_TIMEOUT_MS) : undefined);
+  return io.fetch(url, signal ? { ...init, signal } : init);
+}
+
 /** Broadcast one raw tx; returns the txid (code 0 means data, already-known means the id the worker computed). */
 async function broadcastTx(rawTx, expectedTxid) {
-  const response = await io.fetch(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
+  const response = await fetchWithTimeout(`${METALET_HOST}/wallet-api/v3/tx/broadcast`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chain: 'mvc', net: NET, rawTx }),
@@ -271,18 +278,21 @@ async function deriveMvcWallet() {
 // worker pick their own funding set.
 // ---------------------------------------------------------------------------
 
-async function fetchMvcFundingUtxos(address) {
+export async function fetchMvcFundingUtxos(address) {
   const all = [];
-  let flag;
+  let flag = '';
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const params = new URLSearchParams({ address, net: NET, ...(flag ? { flag } : {}) });
-    const res = await io.fetch(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
+    const res = await fetchWithTimeout(`${METALET_HOST}/wallet-api/v4/mvc/address/utxo-list?${params}`);
     const json = await res.json();
     const list = json?.data?.list ?? [];
     if (!list.length) break;
     all.push(...list.filter((u) => u.value >= 600));
-    flag = list[list.length - 1]?.flag;
-    if (!flag) break;
+    const rawFlag = list[list.length - 1]?.flag;
+    const nextFlag = rawFlag == null ? '' : String(rawFlag).trim();
+    // Metalet v4 returns terminal cursor "0" (truthy string) or repeats the cursor on the last page.
+    if (!nextFlag || nextFlag === '0' || nextFlag === flag) break;
+    flag = nextFlag;
   }
   return all;
 }
@@ -414,10 +424,29 @@ async function spawnWalletWorker(workerPath, payload) {
     const child = spawn(runnerExecPath, [workerPath], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    const timeoutMs = Number(process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS) > 0
+      ? Number(process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS)
+      : WORKER_TIMEOUT_MS;
+    const watchdog = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill(); } catch { /* ignore */ }
+      reject(new Error(`Wallet worker timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    watchdog.unref?.();
     child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-    child.once('error', (err) => reject(err instanceof Error ? err : new Error(String(err))));
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
     child.once('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
       const lines = (stdout.trim() || stderr.trim()).split('\n').map((line) => line.trim()).filter(Boolean);
       let parsed;
       try {
@@ -488,7 +517,7 @@ async function modeSellOrders(address) {
     usageAndExit();
   }
   const url = `${METALET_HOST}/wallet-api/v4/mvc/address/contract/nft/sell/utxo-list?net=${NET}&address=${encodeURIComponent(address)}`;
-  const res = await io.fetch(url);
+  const res = await fetchWithTimeout(url);
   const json = await res.json();
   // Live wire shape is {code, message, data:{list}}; older deployments answered {list}.
   const rows = Array.isArray(json?.data?.list) ? json.data.list : Array.isArray(json?.list) ? json.list : [];

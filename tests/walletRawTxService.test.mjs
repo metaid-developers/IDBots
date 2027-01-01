@@ -451,3 +451,39 @@ test('buildMvcOrderedRawTxBundle chains the previous change output into later bu
   assert.equal(result.steps[1].amount_check_raw_tx, 'amount-check-raw');
   assert.equal(result.steps[1].resolved_funding_outpoint, mvcSummary.changeOutpoint);
 });
+
+test('P2-3: wallet worker watchdog terminates hung worker subprocesses and rejects instead of hanging forever', async () => {
+  let killed = false;
+  const hungSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = {
+      write(_data, cb) { cb?.(); },
+      end() {},
+    };
+    child.kill = () => {
+      killed = true;
+      return true;
+    };
+    return child;
+  };
+  const svc = loadWalletRawTxServiceWithSpawnStub(hungSpawn);
+  const prevTimeout = process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS;
+  process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS = '60';
+  try {
+    await assert.rejects(
+      () => svc.buildMvcTransferRawTx(createStore(), {
+        metabotId: 1,
+        toAddress: getSampleRecipientAddress(),
+        amountSats: 1000,
+        feeRate: 1,
+      }),
+      /timed out after 60ms/i,
+    );
+    assert.equal(killed, true, 'watchdog must kill the hung worker child process');
+  } finally {
+    if (prevTimeout === undefined) delete process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS;
+    else process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS = prevTimeout;
+  }
+});

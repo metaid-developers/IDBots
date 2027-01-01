@@ -403,6 +403,49 @@ test('P1-7: skill CLI resolves packaged app.asar Electron runtime and routes mod
   }
 });
 
+test('P2-3: fetchMvcFundingUtxos stops on terminal flag "0" or repeated cursor and passes a timeout signal', async () => {
+  let calls = 0;
+  let sawSignal = false;
+  skillCli.setCliIo({
+    fetch: async (_url, init) => {
+      calls += 1;
+      if (init?.signal) sawSignal = true;
+      return {
+        json: async () => ({
+          data: {
+            list: [{ txid: 'a'.repeat(64), outIndex: 0, value: 5000, height: 100, flag: '0' }],
+          },
+        }),
+      };
+    },
+  });
+  try {
+    const utxos = await skillCli.fetchMvcFundingUtxos(SELLER);
+    assert.equal(calls, 1, 'terminal flag "0" must stop pagination immediately instead of looping 50 pages');
+    assert.equal(sawSignal, true, 'network calls must carry a timeout AbortSignal');
+    assert.equal(utxos.length, 1);
+
+    // Repeated cursor across pages must also stop immediately.
+    calls = 0;
+    skillCli.setCliIo({
+      fetch: async () => {
+        calls += 1;
+        return {
+          json: async () => ({
+            data: {
+              list: [{ txid: 'b'.repeat(64), outIndex: 0, value: 5000, height: 100, flag: 'cursor-1' }],
+            },
+          }),
+        };
+      },
+    });
+    await skillCli.fetchMvcFundingUtxos(SELLER);
+    assert.equal(calls, 2, 'repeated cursor "cursor-1" must terminate pagination instead of looping 50 pages');
+  } finally {
+    skillCli.setCliIo(null);
+  }
+});
+
 function runProcess(command, args) {
   const env = { ...process.env, NO_COLOR: '1' };
   delete env.IDBOTS_METABOT_MNEMONIC;
