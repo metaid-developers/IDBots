@@ -153,11 +153,23 @@ const NftMarketListingsCard: React.FC<NftMarketListingsCardProps> = ({ data }) =
       ) : (
         <div className="mt-[10px] space-y-[6px] [font-variant-numeric:tabular-nums]">
           {visibleListings.map((row) => (
-            <button
+            <div
               key={row.outpoint}
-              type="button"
-              onClick={() => dispatchSuiteComposerDraft(inspectPrompt(row))}
-              className="group flex w-full items-center justify-between gap-2 rounded-[11px] border border-slate-900/[0.06] bg-[#f2f4f7] px-[10px] py-[8px] text-left transition hover:border-[#8b5cf6]/40 hover:bg-[#eaeef4] active:scale-[0.99] dark:border-white/[0.07] dark:bg-white/[0.045] dark:hover:border-[#a78bfa]/40 dark:hover:bg-white/[0.075]"
+              role="button"
+              tabIndex={0}
+              onClick={(e) => {
+                const interactive = (e.target as HTMLElement | null)?.closest('button, a, input, [role="button"]');
+                if (interactive && interactive !== e.currentTarget) return;
+                dispatchSuiteComposerDraft(inspectPrompt(row));
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  dispatchSuiteComposerDraft(inspectPrompt(row));
+                }
+              }}
+              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-[11px] border border-slate-900/[0.06] bg-[#f2f4f7] px-[10px] py-[8px] text-left transition hover:border-[#8b5cf6]/40 hover:bg-[#eaeef4] active:scale-[0.99] dark:border-white/[0.07] dark:bg-white/[0.045] dark:hover:border-[#a78bfa]/40 dark:hover:bg-white/[0.075]"
             >
               <div className="flex min-w-0 items-center gap-2">
                 <NftMarketThumb imageUrl={row.imageUrl} name={row.name} zoomable className="h-[36px] w-[36px] rounded-[10px]" />
@@ -190,7 +202,7 @@ const NftMarketListingsCard: React.FC<NftMarketListingsCardProps> = ({ data }) =
                   +{row.buyerFee} {ct('fee', '费')} · {ct('total', '合计')} {row.total}
                 </div>
               </div>
-            </button>
+            </div>
           ))}
         </div>
       )}

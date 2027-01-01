@@ -266,15 +266,27 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <button
+                  <div
                     key={`${item.genesis}:${item.tokenIndex}`}
-                    type="button"
-                    onClick={() =>
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      const interactive = (e.target as HTMLElement | null)?.closest('button, a, input, [role="button"]');
+                      if (interactive && interactive !== e.currentTarget) return;
                       dispatchSuiteComposerDraft(
                         ct(`List my ${item.collectionName} #${item.tokenIndex} for sale on the NFT market.`, `把我的 ${item.collectionName} #${item.tokenIndex} 挂到 NFT 市场出售。`),
-                      )
-                    }
-                    className="group flex min-w-0 items-center gap-2 rounded-[10px] bg-[#f2f4f7] px-[8px] py-[6px] text-left transition hover:bg-[#e8ecf2] active:scale-[0.99] dark:bg-white/[0.045] dark:hover:bg-white/[0.075]"
+                      );
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        dispatchSuiteComposerDraft(
+                          ct(`List my ${item.collectionName} #${item.tokenIndex} for sale on the NFT market.`, `把我的 ${item.collectionName} #${item.tokenIndex} 挂到 NFT 市场出售。`),
+                        );
+                      }
+                    }}
+                    className="group flex min-w-0 cursor-pointer items-center gap-2 rounded-[10px] bg-[#f2f4f7] px-[8px] py-[6px] text-left transition hover:bg-[#e8ecf2] active:scale-[0.99] dark:bg-white/[0.045] dark:hover:bg-white/[0.075]"
                   >
                     <NftMarketThumb imageUrl={item.imageUrl} name={item.name} zoomable className="h-[32px] w-[32px] rounded-[9px]" />
                     <div className="min-w-0">
@@ -286,7 +298,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
                         ) : null}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 )
               ))}
             </div>

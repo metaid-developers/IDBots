@@ -547,3 +547,26 @@ test('P1-12: wallet card carries metabotId, hides mutation controls on readOnly 
     'NftMarketWalletCard must forward data.metabotId to cancelListing and refundDeposit IPC calls',
   );
 });
+
+test('P2-11: NFT market cards never render nested interactive <button> or role="button" elements inside <button>', () => {
+  const renderedCards: Array<[string, string]> = [
+    ['collections', renderToStaticMarkup(React.createElement(MarkdownContent, { content: formatNftMarketCollectionsCardFence(COLLECTIONS) }))],
+    ['listings', renderToStaticMarkup(React.createElement(MarkdownContent, { content: formatNftMarketListingsCardFence(LISTINGS) }))],
+    ['item', renderToStaticMarkup(React.createElement(MarkdownContent, { content: formatNftMarketItemCardFence(ITEM) }))],
+    ['activity', renderToStaticMarkup(React.createElement(MarkdownContent, { content: formatNftMarketActivityCardFence(ACTIVITY) }))],
+    ['wallet', renderToStaticMarkup(React.createElement(MarkdownContent, { content: formatNftMarketWalletCardFence(WALLET) }))],
+  ];
+
+  const nestedButtonRe = /<button\b[^>]*>(?:(?!<\/button>).)*<button\b/s;
+  const nestedRoleButtonRe = /<button\b[^>]*>(?:(?!<\/button>).)*role="button"/s;
+
+  for (const [name, html] of renderedCards) {
+    assert.doesNotMatch(html, nestedButtonRe, `${name} card must not nest <button> inside <button>`);
+    assert.doesNotMatch(html, nestedRoleButtonRe, `${name} card must not nest role="button" inside <button>`);
+  }
+
+  const listingsHtml = renderedCards.find(([name]) => name === 'listings')![1];
+  const walletHtml = renderedCards.find(([name]) => name === 'wallet')![1];
+  assert.match(listingsHtml, /<div role="button" tabindex="0"/, 'NftMarketListingsCard rows stay keyboard-accessible');
+  assert.match(walletHtml, /<div role="button" tabindex="0"/, 'NftMarketWalletCard owned rows stay keyboard-accessible');
+});
