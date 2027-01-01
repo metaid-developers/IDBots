@@ -66,7 +66,7 @@ patchedDependencies:
   '@openagentinternet/agent-browser-core@0.11.2': 6ef27d1b09f082f4d6786fc127989824536adb5871f4db894ae62c4c5ef53329
   '@openagentinternet/agent-browser-core@0.11.3': 951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123
   '@openagentinternet/agent-browser-ui@0.11.2': 3fdac6349fdd7801cebc6b2a73dbe105738a62e733130074aac6f560f3cc971d
-  '@openagentinternet/agent-browser-ui@0.11.3': ab3a4588a81e43a03acdf89f1bf55907af6cbb71583c7af7a537d73e3e329c26
+  '@openagentinternet/agent-browser-ui@0.11.3': a409fbf6f447dc3a6847a3aa1544e7e2d168498513ea8d3a37fa158dfac74a0c
 
 importers:
 
@@ -113,7 +113,7 @@ importers:
         version: 0.11.3
       '@openagentinternet/agent-browser-ui':
         specifier: 0.11.3
-        version: 0.11.3(patch_hash=ab3a4588a81e43a03acdf89f1bf55907af6cbb71583c7af7a537d73e3e329c26)
+        version: 0.11.3(patch_hash=a409fbf6f447dc3a6847a3aa1544e7e2d168498513ea8d3a37fa158dfac74a0c)
       '@reduxjs/toolkit':
         specifier: ^2.2.1
         version: 2.11.2(react-redux@9.2.0(@types/react@18.3.28)(react@18.3.1)(redux@5.0.1))(react@18.3.1)
@@ -5465,7 +5465,7 @@ snapshots:
       highlight.js: 11.12.0
       marked: 18.0.13
 
-  '@openagentinternet/agent-browser-ui@0.11.3(patch_hash=ab3a4588a81e43a03acdf89f1bf55907af6cbb71583c7af7a537d73e3e329c26)':
+  '@openagentinternet/agent-browser-ui@0.11.3(patch_hash=a409fbf6f447dc3a6847a3aa1544e7e2d168498513ea8d3a37fa158dfac74a0c)':
     dependencies:
       '@openagentinternet/agent-browser-core': 0.11.3(patch_hash=951d25e93edf8a017c1cd55bdffba183cea720f23a72a27d03d1c8a7b44c2123)
       '@openagentinternet/agent-browser-host-contract': 0.11.3

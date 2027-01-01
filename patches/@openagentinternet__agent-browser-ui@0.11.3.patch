@@ -1,5 +1,5 @@
 diff --git a/dist/browser/app.js b/dist/browser/app.js
-index f8df11147d406deec58207e6a9100b52d3f543d0..4ca9fea8847ace3993cf56f3afae870c80fae8d8 100644
+index f8df11147d406deec58207e6a9100b52d3f543d0..0b4af20fc7ccb9ea899b0d79465e711bac1915a9 100644
 --- a/dist/browser/app.js
 +++ b/dist/browser/app.js
 @@ -1137,6 +1137,14 @@ function openTab(uri, actorIdOrOptions, options) {
@@ -45,7 +45,52 @@ index f8df11147d406deec58207e6a9100b52d3f543d0..4ca9fea8847ace3993cf56f3afae870c
  function currentBrowserHtmlFrameWindow() {
    // Resolve the frame inside the ACTIVE tab's pane only. Hidden tab panes keep
    // running their (untrusted) apps, so a viewport-wide lookup could attribute a
-@@ -4655,7 +4684,7 @@ function handleBrowserBridgeMessage(event) {
+@@ -3809,6 +3838,12 @@ function validateNftBuyParams(params) {
+   if (typeof priceSats !== 'number' || !isFinite(priceSats) || !isIntegerValue(priceSats) || priceSats <= 0 || priceSats > 1e15) {
+     return { ok: false, error: { code: 'invalid_params', message: 'NFT buy requires priceSats (positive integer sats).' } };
+   }
++  var buyerFeeSats = input.buyerFeeSats;
++  if (buyerFeeSats !== undefined) {
++    if (!isIntegerValue(buyerFeeSats) || buyerFeeSats < 0 || buyerFeeSats > 1e15) {
++      return { ok: false, error: { code: 'invalid_params', message: 'NFT buy buyerFeeSats must be a non-negative integer (sats).' } };
++    }
++  }
+   var sellTxid = textValue(input.sellTxid);
+   var sellOutputIndex = input.sellOutputIndex;
+   if (sellTxid || sellOutputIndex !== undefined) {
+@@ -3825,6 +3860,9 @@ function validateNftBuyParams(params) {
+     tokenIndex: tokenIndex,
+     priceSats: priceSats
+   };
++  if (buyerFeeSats !== undefined) {
++    value.buyerFeeSats = buyerFeeSats;
++  }
+   var sellerAddress = textValue(input.sellerAddress);
+   if (sellerAddress) {
+     if (sellerAddress.length > 128 || /[\\r\\n]/.test(sellerAddress)) {
+@@ -3900,6 +3938,12 @@ function nftBuyConfirmationHtml(confirmation) {
+   var orderOutpoint = sellUtxo && textValue(sellUtxo.txId)
+     ? shortId(textValue(sellUtxo.txId)) + ':' + (typeof sellUtxo.outputIndex === 'number' ? sellUtxo.outputIndex : 0)
+     : '';
++  var buyerFeeSats = typeof confirmation.buyerFeeSats === 'number' && isFinite(confirmation.buyerFeeSats) && confirmation.buyerFeeSats > 0
++    ? confirmation.buyerFeeSats
++    : 0;
++  var totalSats = typeof confirmation.totalSats === 'number' && isFinite(confirmation.totalSats) && confirmation.totalSats > 0
++    ? confirmation.totalSats
++    : (typeof confirmation.priceSats === 'number' && isFinite(confirmation.priceSats) ? confirmation.priceSats + buyerFeeSats : 0);
+   return '<div class="browser-pin-write-confirmation browser-nft-buy-confirmation">' +
+     '<div class="browser-pin-write-intro">' +
+       '<span class="browser-pin-write-mark">' + iconHtml('shield') + '</span>' +
+@@ -3921,6 +3965,8 @@ function nftBuyConfirmationHtml(confirmation) {
+     '</div>' +
+     '<dl class="browser-pin-write-details">' +
+       nftBuyConfirmationField(browserText('nftBuy.price', 'Price'), formatSatsAmount(confirmation.priceSats), 'browser-nft-buy-price') +
++      (buyerFeeSats > 0 ? nftBuyConfirmationField(browserText('nftBuy.platformFee', 'Platform fee'), formatSatsAmount(buyerFeeSats), 'browser-nft-buy-fee') : '') +
++      (buyerFeeSats > 0 ? nftBuyConfirmationField(browserText('nftBuy.total', 'Total'), formatSatsAmount(totalSats), 'browser-nft-buy-total') : '') +
+       nftBuyConfirmationField(browserText('nftBuy.seller', 'Seller'), textValue(display.sellerAddress) ? shortAddress(textValue(display.sellerAddress)) : '', 'browser-pin-write-code') +
+       nftBuyConfirmationField(browserText('nftBuy.order', 'Sell order'), orderOutpoint, 'browser-pin-write-code') +
+       nftBuyConfirmationField(browserText('nftBuy.genesis', 'Genesis'), shortId(textValue(confirmation.genesis)), 'browser-pin-write-code') +
+@@ -4655,7 +4701,7 @@ function handleBrowserBridgeMessage(event) {
    if (!sourceWindow || event.source !== sourceWindow) return;
    if (data.type === 'agent-browser:navigate') {
      var uri = textValue(data.uri);
@@ -54,7 +99,7 @@ index f8df11147d406deec58207e6a9100b52d3f543d0..4ca9fea8847ace3993cf56f3afae870c
      navigateTo(uri);
      return;
    }
-@@ -9997,12 +10026,12 @@ function htmlFrameSandbox(url) {
+@@ -9997,12 +10043,12 @@ function htmlFrameSandbox(url) {
    // safe only because it is NOT the Browser page origin, so the app can never
    // script the UI or call its same-origin API — plus downloads. Frames served
    // same-origin with the page stay fully opaque (no allow-same-origin).
@@ -69,7 +114,7 @@ index f8df11147d406deec58207e6a9100b52d3f543d0..4ca9fea8847ace3993cf56f3afae870c
    } catch (error) {
      return base;
    }
-@@ -10060,18 +10089,20 @@ function renderRenderer(current) {
+@@ -10060,18 +10106,20 @@ function renderRenderer(current) {
      return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
    }
    if (type === 'html-iframe') {
@@ -100,7 +145,7 @@ index f8df11147d406deec58207e6a9100b52d3f543d0..4ca9fea8847ace3993cf56f3afae870c
    }
    if (type === 'image') {
      return '<img class="browser-image" src="' + escapeHtml(url) + '" alt="" />';
-@@ -10140,6 +10171,10 @@ async function resolveUri(uri, options) {
+@@ -10140,6 +10188,10 @@ async function resolveUri(uri, options) {
      // tab is still the one the user is looking at. Otherwise, leave the active
      // tab's mirrors and viewport untouched (switchTab re-renders from cache).
      if (originTabId !== state.activeTabId) {
@@ -111,7 +156,7 @@ index f8df11147d406deec58207e6a9100b52d3f543d0..4ca9fea8847ace3993cf56f3afae870c
        clearLoadingState();
        return result;
      }
-@@ -10172,6 +10207,8 @@ async function resolveUri(uri, options) {
+@@ -10172,6 +10224,8 @@ async function resolveUri(uri, options) {
      errorTab.errorCode = state.lastResolveError.code;
      // Only sync mirrors + render when the originating tab is still active.
      if (originTabId !== state.activeTabId) {
@@ -227,7 +272,7 @@ index c0440b89c889aac19a37586f9ccfa96f8fe58bea..3d551fe9eb446bcdb593d93a2035ee8b
      if (tag === 'iframe') {
          return `<iframe class="${className}" src="${escapeHtml(url)}" title="Document preview"></iframe>`;
 diff --git a/dist-cjs/browser/app.js b/dist-cjs/browser/app.js
-index ff94965aa06b4fd7b9360fadba60e6b59fa55582..dc45f456f9dcf3bba0d7a25b647663001f25f682 100644
+index ff94965aa06b4fd7b9360fadba60e6b59fa55582..c1de698c3b5608d5ecde47c7ed4d9cb80b88bbb1 100644
 --- a/dist-cjs/browser/app.js
 +++ b/dist-cjs/browser/app.js
 @@ -1140,6 +1140,14 @@ function openTab(uri, actorIdOrOptions, options) {
@@ -273,7 +318,52 @@ index ff94965aa06b4fd7b9360fadba60e6b59fa55582..dc45f456f9dcf3bba0d7a25b64766300
  function currentBrowserHtmlFrameWindow() {
    // Resolve the frame inside the ACTIVE tab's pane only. Hidden tab panes keep
    // running their (untrusted) apps, so a viewport-wide lookup could attribute a
-@@ -4658,7 +4687,7 @@ function handleBrowserBridgeMessage(event) {
+@@ -3812,6 +3841,12 @@ function validateNftBuyParams(params) {
+   if (typeof priceSats !== 'number' || !isFinite(priceSats) || !isIntegerValue(priceSats) || priceSats <= 0 || priceSats > 1e15) {
+     return { ok: false, error: { code: 'invalid_params', message: 'NFT buy requires priceSats (positive integer sats).' } };
+   }
++  var buyerFeeSats = input.buyerFeeSats;
++  if (buyerFeeSats !== undefined) {
++    if (!isIntegerValue(buyerFeeSats) || buyerFeeSats < 0 || buyerFeeSats > 1e15) {
++      return { ok: false, error: { code: 'invalid_params', message: 'NFT buy buyerFeeSats must be a non-negative integer (sats).' } };
++    }
++  }
+   var sellTxid = textValue(input.sellTxid);
+   var sellOutputIndex = input.sellOutputIndex;
+   if (sellTxid || sellOutputIndex !== undefined) {
+@@ -3828,6 +3863,9 @@ function validateNftBuyParams(params) {
+     tokenIndex: tokenIndex,
+     priceSats: priceSats
+   };
++  if (buyerFeeSats !== undefined) {
++    value.buyerFeeSats = buyerFeeSats;
++  }
+   var sellerAddress = textValue(input.sellerAddress);
+   if (sellerAddress) {
+     if (sellerAddress.length > 128 || /[\\r\\n]/.test(sellerAddress)) {
+@@ -3903,6 +3941,12 @@ function nftBuyConfirmationHtml(confirmation) {
+   var orderOutpoint = sellUtxo && textValue(sellUtxo.txId)
+     ? shortId(textValue(sellUtxo.txId)) + ':' + (typeof sellUtxo.outputIndex === 'number' ? sellUtxo.outputIndex : 0)
+     : '';
++  var buyerFeeSats = typeof confirmation.buyerFeeSats === 'number' && isFinite(confirmation.buyerFeeSats) && confirmation.buyerFeeSats > 0
++    ? confirmation.buyerFeeSats
++    : 0;
++  var totalSats = typeof confirmation.totalSats === 'number' && isFinite(confirmation.totalSats) && confirmation.totalSats > 0
++    ? confirmation.totalSats
++    : (typeof confirmation.priceSats === 'number' && isFinite(confirmation.priceSats) ? confirmation.priceSats + buyerFeeSats : 0);
+   return '<div class="browser-pin-write-confirmation browser-nft-buy-confirmation">' +
+     '<div class="browser-pin-write-intro">' +
+       '<span class="browser-pin-write-mark">' + iconHtml('shield') + '</span>' +
+@@ -3924,6 +3968,8 @@ function nftBuyConfirmationHtml(confirmation) {
+     '</div>' +
+     '<dl class="browser-pin-write-details">' +
+       nftBuyConfirmationField(browserText('nftBuy.price', 'Price'), formatSatsAmount(confirmation.priceSats), 'browser-nft-buy-price') +
++      (buyerFeeSats > 0 ? nftBuyConfirmationField(browserText('nftBuy.platformFee', 'Platform fee'), formatSatsAmount(buyerFeeSats), 'browser-nft-buy-fee') : '') +
++      (buyerFeeSats > 0 ? nftBuyConfirmationField(browserText('nftBuy.total', 'Total'), formatSatsAmount(totalSats), 'browser-nft-buy-total') : '') +
+       nftBuyConfirmationField(browserText('nftBuy.seller', 'Seller'), textValue(display.sellerAddress) ? shortAddress(textValue(display.sellerAddress)) : '', 'browser-pin-write-code') +
+       nftBuyConfirmationField(browserText('nftBuy.order', 'Sell order'), orderOutpoint, 'browser-pin-write-code') +
+       nftBuyConfirmationField(browserText('nftBuy.genesis', 'Genesis'), shortId(textValue(confirmation.genesis)), 'browser-pin-write-code') +
+@@ -4658,7 +4704,7 @@ function handleBrowserBridgeMessage(event) {
    if (!sourceWindow || event.source !== sourceWindow) return;
    if (data.type === 'agent-browser:navigate') {
      var uri = textValue(data.uri);
@@ -282,7 +372,7 @@ index ff94965aa06b4fd7b9360fadba60e6b59fa55582..dc45f456f9dcf3bba0d7a25b64766300
      navigateTo(uri);
      return;
    }
-@@ -10000,12 +10029,12 @@ function htmlFrameSandbox(url) {
+@@ -10000,12 +10046,12 @@ function htmlFrameSandbox(url) {
    // safe only because it is NOT the Browser page origin, so the app can never
    // script the UI or call its same-origin API — plus downloads. Frames served
    // same-origin with the page stay fully opaque (no allow-same-origin).
@@ -297,7 +387,7 @@ index ff94965aa06b4fd7b9360fadba60e6b59fa55582..dc45f456f9dcf3bba0d7a25b64766300
    } catch (error) {
      return base;
    }
-@@ -10063,18 +10092,20 @@ function renderRenderer(current) {
+@@ -10063,18 +10109,20 @@ function renderRenderer(current) {
      return FILE_VIEWER_STYLE + '<iframe class="browser-file-viewer" sandbox="allow-popups allow-popups-to-escape-sandbox" src="' + escapeHtml(fileViewerUrl(url)) + '"></iframe>';
    }
    if (type === 'html-iframe') {
@@ -328,7 +418,7 @@ index ff94965aa06b4fd7b9360fadba60e6b59fa55582..dc45f456f9dcf3bba0d7a25b64766300
    }
    if (type === 'image') {
      return '<img class="browser-image" src="' + escapeHtml(url) + '" alt="" />';
-@@ -10143,6 +10174,10 @@ async function resolveUri(uri, options) {
+@@ -10143,6 +10191,10 @@ async function resolveUri(uri, options) {
      // tab is still the one the user is looking at. Otherwise, leave the active
      // tab's mirrors and viewport untouched (switchTab re-renders from cache).
      if (originTabId !== state.activeTabId) {
@@ -339,7 +429,7 @@ index ff94965aa06b4fd7b9360fadba60e6b59fa55582..dc45f456f9dcf3bba0d7a25b64766300
        clearLoadingState();
        return result;
      }
-@@ -10175,6 +10210,8 @@ async function resolveUri(uri, options) {
+@@ -10175,6 +10227,8 @@ async function resolveUri(uri, options) {
      errorTab.errorCode = state.lastResolveError.code;
      // Only sync mirrors + render when the originating tab is still active.
      if (originTabId !== state.activeTabId) {

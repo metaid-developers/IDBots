@@ -287,3 +287,23 @@ test('patchedDependencies registers the 0.11.3 agent-browser-core special-char U
     );
   }
 });
+
+test('P1-6: installed agent-browser-ui preserves buyerFeeSats and renders platform fee + total on nft.buy card', () => {
+  const appFiles = [
+    'node_modules/@openagentinternet/agent-browser-ui/dist/browser/app.js',
+    'node_modules/@openagentinternet/agent-browser-ui/dist-cjs/browser/app.js',
+  ];
+  for (const file of appFiles) {
+    const source = readText(file);
+    assert.ok(
+      source.includes('var buyerFeeSats = input.buyerFeeSats;')
+      && source.includes('value.buyerFeeSats = buyerFeeSats;'),
+      `${file} validateNftBuyParams must validate and preserve buyerFeeSats`,
+    );
+    assert.ok(
+      source.includes("browserText('nftBuy.platformFee', 'Platform fee')")
+      && source.includes("browserText('nftBuy.total', 'Total')"),
+      `${file} nftBuyConfirmationHtml must render Platform fee and Total rows when buyerFeeSats > 0`,
+    );
+  }
+});
