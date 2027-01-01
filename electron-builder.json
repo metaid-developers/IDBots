@@ -11,6 +11,7 @@
     "dist/**/*",
     "dist-electron/**/*",
     "!dist-electron/.tsbuildinfo*",
+    "!dist-electron/.electron-dev-build-ready*",
     "sandbox/agent-runner/AGENT_SYSTEM_PROMPT.md",
     "sandbox/agent-runner/Bootstrap.md",
     "sandbox/agent-runner/IDBotsPrimer.md"
