@@ -815,8 +815,11 @@ export async function getBundleMeters(): Promise<BundleMeters> {
 
 type RegisterIpcHandlerFn = (channel: string, handler: (event: any, ...args: any[]) => any) => void;
 
-export function registerBundleIpcHandlers(deps: { registerIpcHandler: RegisterIpcHandlerFn }): void {
-  const { registerIpcHandler } = deps;
+export function registerBundleIpcHandlers(deps: {
+  registerIpcHandler: RegisterIpcHandlerFn;
+  onBundleCredited?: () => void;
+}): void {
+  const { registerIpcHandler, onBundleCredited } = deps;
   registerIpcHandler('bundle:getPlans', async () => {
     try {
       return { success: true, plans: await getBundlePlans() };
@@ -839,7 +842,14 @@ export function registerBundleIpcHandlers(deps: { registerIpcHandler: RegisterIp
   });
   registerIpcHandler('bundle:getOrder', async (_event, input: { orderId?: unknown }) => {
     try {
-      return { success: true, order: await getBundleOrder(input ?? {}) };
+      const order = await getBundleOrder(input ?? {});
+      const status = typeof (order as { status?: unknown })?.status === 'string'
+        ? String((order as { status?: unknown }).status).trim().toLowerCase()
+        : '';
+      if (['paid', 'completed', 'succeeded', 'active', 'settled'].includes(status)) {
+        onBundleCredited?.();
+      }
+      return { success: true, order };
     } catch (error) {
       return { success: false, error: getErrorMessage(error) };
     }

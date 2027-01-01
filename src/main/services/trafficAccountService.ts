@@ -1776,8 +1776,21 @@ function getErrorPayload(error: unknown): { error: string; errorCode?: string } 
   return { error: getErrorMessage(error), ...(errorCode ? { errorCode } : {}) };
 }
 
-export function registerTrafficAccountIpcHandlers(deps: { registerIpcHandler: RegisterIpcHandlerFn }): void {
-  const { registerIpcHandler } = deps;
+const SETTLED_ORDER_STATUSES = new Set(['paid', 'completed', 'succeeded', 'settled', 'credited', 'active']);
+
+function isSettledOrderStatus(order: unknown): boolean {
+  if (!order || typeof order !== 'object') return false;
+  const record = order as Record<string, unknown>;
+  const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : '';
+  return SETTLED_ORDER_STATUSES.has(status) || Boolean(record.paidAt);
+}
+
+export function registerTrafficAccountIpcHandlers(deps: {
+  registerIpcHandler: RegisterIpcHandlerFn;
+  onBalanceCredited?: () => void;
+}): void {
+  const { registerIpcHandler, onBalanceCredited } = deps;
+  let lastObservedAvailableBalance = 0;
   registerIpcHandler('traffic:ensureAccount', async () => {
     try {
       return { success: true, account: await ensureTrafficAccount() };
@@ -1794,7 +1807,17 @@ export function registerTrafficAccountIpcHandlers(deps: { registerIpcHandler: Re
   });
   registerIpcHandler('traffic:getBalance', async (_event, input: { forceRefresh?: boolean }) => {
     try {
-      return { success: true, balance: await getTrafficBalance(input ?? {}) };
+      const balance = await getTrafficBalance(input ?? {});
+      const available = Number((balance as { availableBalance?: unknown; balance?: unknown })?.availableBalance
+        ?? (balance as { balance?: unknown })?.balance
+        ?? 0);
+      if (Number.isFinite(available) && available > 0 && (input?.forceRefresh === true || available > lastObservedAvailableBalance)) {
+        onBalanceCredited?.();
+      }
+      if (Number.isFinite(available) && available >= 0) {
+        lastObservedAvailableBalance = available;
+      }
+      return { success: true, balance };
     } catch (error) {
       return { success: false, error: getErrorMessage(error) };
     }
@@ -1879,14 +1902,18 @@ export function registerTrafficAccountIpcHandlers(deps: { registerIpcHandler: Re
   });
   registerIpcHandler('traffic:getRechargeOrder', async (_event, input: { orderId?: string }) => {
     try {
-      return { success: true, order: await getRechargeOrder(String(input?.orderId ?? '')) };
+      const order = await getRechargeOrder(String(input?.orderId ?? ''));
+      if (isSettledOrderStatus(order)) onBalanceCredited?.();
+      return { success: true, order };
     } catch (error) {
       return { success: false, error: getErrorMessage(error) };
     }
   });
   registerIpcHandler('traffic:mockConfirmRechargeOrder', async (_event, input: { orderId?: string }) => {
     try {
-      return { success: true, order: await mockConfirmRechargeOrder(String(input?.orderId ?? '')) };
+      const order = await mockConfirmRechargeOrder(String(input?.orderId ?? ''));
+      onBalanceCredited?.();
+      return { success: true, order };
     } catch (error) {
       return { success: false, error: getErrorMessage(error) };
     }
@@ -1900,14 +1927,18 @@ export function registerTrafficAccountIpcHandlers(deps: { registerIpcHandler: Re
   });
   registerIpcHandler('traffic:claimFreeGrant', async () => {
     try {
-      return { success: true, claim: await claimFreeGrant() };
+      const claim = await claimFreeGrant();
+      onBalanceCredited?.();
+      return { success: true, claim };
     } catch (error) {
       return { success: false, ...getErrorPayload(error) };
     }
   });
   registerIpcHandler('traffic:redeemCode', async (_event, input: { code?: string }) => {
     try {
-      return { success: true, result: await redeemTrafficCode(String(input?.code ?? '')) };
+      const result = await redeemTrafficCode(String(input?.code ?? ''));
+      onBalanceCredited?.();
+      return { success: true, result };
     } catch (error) {
       return { success: false, ...getErrorPayload(error) };
     }

@@ -13227,7 +13227,11 @@ export class CoworkRunner extends EventEmitter {
     this.loadPersistedProviderQuotaExhaustion();
     const entry = this.providerQuotaExhausted.get(provider);
     if (!entry) return null;
-    return Date.now() - entry.lastProbeAt < CoworkRunner.PROVIDER_QUOTA_REPROBE_AFTER_MS ? entry : null;
+    const elapsed = Date.now() - entry.lastProbeAt;
+    if (elapsed < 0 || elapsed >= CoworkRunner.PROVIDER_QUOTA_REPROBE_AFTER_MS) {
+      return null;
+    }
+    return entry;
   }
 
   /**
@@ -13255,13 +13259,30 @@ export class CoworkRunner extends EventEmitter {
     this.persistProviderQuotaExhaustion();
   }
 
-  private clearProviderQuotaExhausted(provider: string): void {
+  public clearProviderQuotaExhausted(provider?: string | readonly string[]): void {
     this.loadPersistedProviderQuotaExhaustion();
-    this.providerQuotaExhausted.delete(provider);
-    this.persistProviderQuotaExhaustion();
-    for (const [sessionId, noticed] of this.quotaBypassNoticeBySession) {
-      if (noticed.provider === provider) this.quotaBypassNoticeBySession.delete(sessionId);
+    if (provider === undefined) {
+      this.providerQuotaExhausted.clear();
+      this.quotaBypassNoticeBySession.clear();
+    } else {
+      const targets = Array.isArray(provider) ? provider : [provider];
+      const targetSet = new Set<string>();
+      for (const raw of targets) {
+        if (typeof raw !== 'string' || !raw) continue;
+        targetSet.add(raw);
+        if (isFreeQuotaProvider(raw)) {
+          targetSet.add('idbots');
+          targetSet.add('metaid-free');
+        }
+      }
+      for (const target of targetSet) {
+        this.providerQuotaExhausted.delete(target);
+      }
+      for (const [sessionId, noticed] of this.quotaBypassNoticeBySession) {
+        if (targetSet.has(noticed.provider)) this.quotaBypassNoticeBySession.delete(sessionId);
+      }
     }
+    this.persistProviderQuotaExhaustion();
   }
 
   /**
@@ -16152,14 +16173,18 @@ export class CoworkRunner extends EventEmitter {
           // error (not a user ME exhaustion code), park that `(provider, model)`
           // route briefly so subsequent turns bypass straight to the healthy bot
           // brain without falsely telling the user their ME balance ran out.
-          if (
-            hopQuota
+          const isRelayUpstreamQuotaNotUserMe = hopQuota
             && isFreeQuotaProvider(gateSourceRoute.provider)
             && !extractOfficialRelayMeErrorCode(outcome.error?.message)
             && !extractRelayQuotaExhaustedCode(outcome.error?.message)
-            && !/INSUFFICIENT_ME/i.test(outcome.error?.message ?? '')
-          ) {
+            && !/INSUFFICIENT_ME/i.test(outcome.error?.message ?? '');
+          if (isRelayUpstreamQuotaNotUserMe) {
             this.markRouteUpstreamUnavailable(gateSourceRoute.provider, gateSourceRoute.model);
+          } else if (hopQuota) {
+            // Remember the exhausted primary provider BEFORE fallback rescue
+            // overwrites `lastAttemptRoute`, so a successful fallback clears
+            // only the fallback provider and subsequent turns skip the dead primary.
+            this.markProviderQuotaExhausted(gateSourceRoute.provider);
           }
 
           // Brain candidates first (bot primary if distinct from session override,

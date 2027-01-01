@@ -239,3 +239,36 @@ test('manual flags, a later message and a replaced marker are not consumed',asyn
   assert.equal(one('SELECT follow_up_source FROM cowork_sessions'),'ask_user');
   assert.equal(one('SELECT count(*) FROM twin_activity_reviews'),0);
 });
+
+test('P1-10: ISO-8601 follow_up_at strings (production format) are reviewed and cleared with optimistic lock',async t=>{
+  const {db,one,hint,service,calls,deps,start}=await harness(t);
+  hint('A procedural lesson with ISO follow_up_at.');
+  // Overwrite follow_up_at with production ISO-8601 TEXT timestamp.
+  const isoStamp = new Date(start + 10).toISOString();
+  db.run("UPDATE cowork_sessions SET follow_up_at=? WHERE id='s'",[isoStamp]);
+  await service.wake();
+  assert.equal(calls(),1,'ISO-8601 follow_up_at must be discovered and reviewed');
+  assert.equal(one("SELECT follow_up_state FROM cowork_sessions WHERE id='s'"),null,'ISO-8601 follow_up_at must match optimistic lock and clear');
+  assert.equal(one("SELECT follow_up_at FROM cowork_sessions WHERE id='s'"),null);
+
+  // An expired ISO timestamp older than TTL must be skipped cleanly.
+  const expiredIso = new Date(start - 30 * 86_400_000).toISOString();
+  db.run("DELETE FROM twin_activity_reviews");
+  db.run("UPDATE cowork_sessions SET follow_up_state='pending', follow_up_source='cerebellum', follow_up_at=? WHERE id='s'",[expiredIso]);
+  db.run("UPDATE scheduled_task_runs SET started_at=?, finished_at=? WHERE id='run'",[expiredIso, expiredIso]);
+  await service.wake();
+  assert.equal(calls(),1,'expired ISO-8601 follow_up_at must not be reviewed');
+
+  // Mid-review optimistic lock change on ISO string must prevent clobbering.
+  const freshStart = deps.now() - 5000;
+  const freshIso = new Date(freshStart + 10).toISOString();
+  db.run("UPDATE cowork_sessions SET follow_up_state='pending', follow_up_source='cerebellum', follow_up_at=? WHERE id='s'",[freshIso]);
+  db.run("UPDATE scheduled_task_runs SET started_at=?, finished_at=? WHERE id='run'",[new Date(freshStart).toISOString(), new Date(freshStart + 12).toISOString()]);
+  db.run("UPDATE cowork_messages SET created_at=? WHERE id='m'",[freshStart + 5]);
+  deps.perform = async () => {
+    db.run("UPDATE cowork_sessions SET follow_up_at=? WHERE id='s'",[new Date(freshStart + 11).toISOString()]);
+    return guidance;
+  };
+  await service.wake();
+  assert.equal(one("SELECT follow_up_state FROM cowork_sessions WHERE id='s'"),'pending','optimistic lock must preserve row modified mid-review');
+});

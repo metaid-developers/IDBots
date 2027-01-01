@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   run,
   parseManifestYaml,
+  fileMatchesExpectations,
   cdnAssetName,
   cdnCandidatesFor,
   yamlCandidatesFor,
@@ -156,6 +157,60 @@ test("release-runbook tolerates a forwarded -- before the command and wires down
     assert.match(source, /rawArgs\.includes\("--gh-only"\)/);
     assert.match(source, /cdnCandidatesFor\(version, entry\.assetName\)/);
     assert.match(source, /parseManifestYaml\(readFileSync\(join\(assetDir, yml\), "utf8"\)\)/);
+  } finally {
+    disposeDir(dir);
+  }
+});
+
+test("P1-9: fileMatchesExpectations rejects a stale same-size cached manifest YAML before accepting it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-runbook-p19-"));
+  try {
+    const stalePath = join(dir, "latest.yml");
+    const freshPath = join(dir, "latest-fresh.yml");
+    const staleYaml = [
+      "version: 1.1.6",
+      "files:",
+      "  - url: IDBots-Setup-1.1.6.exe",
+      "    sha512: AAAA1111==",
+      "    size: 123456789",
+      "path: IDBots-Setup-1.1.6.exe",
+      "sha512: AAAA1111==",
+      "",
+    ].join("\n");
+    const freshYaml = [
+      "version: 1.1.7",
+      "files:",
+      "  - url: IDBots-Setup-1.1.7.exe",
+      "    sha512: BBBB2222==",
+      "    size: 123456789",
+      "path: IDBots-Setup-1.1.7.exe",
+      "sha512: BBBB2222==",
+      "",
+    ].join("\n");
+    assert.equal(Buffer.byteLength(staleYaml), Buffer.byteLength(freshYaml), "test fixture must have identical byte sizes");
+    writeFileSync(stalePath, staleYaml, "utf8");
+    writeFileSync(freshPath, freshYaml, "utf8");
+
+    const expectations = {
+      size: Buffer.byteLength(freshYaml),
+      manifestVersion: "1.1.7",
+      manifestFileSize: 123456789,
+    };
+    assert.equal(
+      fileMatchesExpectations(stalePath, expectations),
+      false,
+      "same-size stale CDN manifest for 1.1.6 must fail verification for 1.1.7",
+    );
+    assert.equal(
+      fileMatchesExpectations(freshPath, expectations),
+      true,
+      "matching 1.1.7 manifest with sha512 and expected installer size must pass",
+    );
+    assert.equal(
+      fileMatchesExpectations(freshPath, { ...expectations, manifestFileSize: 999999999 }),
+      false,
+      "manifest whose declared installer size differs from GitHub Release must fail",
+    );
   } finally {
     disposeDir(dir);
   }

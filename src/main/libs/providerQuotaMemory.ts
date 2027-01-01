@@ -44,7 +44,9 @@ export function parseProviderQuotaExhaustionState(
       const sinceMs = typeof entry?.sinceMs === 'number' && Number.isFinite(entry.sinceMs) ? entry.sinceMs : null;
       const lastProbeAt = typeof entry?.lastProbeAt === 'number' && Number.isFinite(entry.lastProbeAt) ? entry.lastProbeAt : null;
       if (sinceMs == null || lastProbeAt == null) continue;
-      if (nowMs - lastProbeAt >= reprobeAfterMs) continue;
+      // Guard against backward wall-clock skew (`lastProbeAt > nowMs`) so a
+      // future timestamp cannot lock out a provider beyond the re-probe window.
+      if (lastProbeAt > nowMs || nowMs - lastProbeAt >= reprobeAfterMs) continue;
       entries.set(provider, { sinceMs, lastProbeAt });
     }
   } catch {

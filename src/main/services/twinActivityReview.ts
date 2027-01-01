@@ -12,7 +12,7 @@ type Candidate = {
   risk: string;
   why: string;
   evidence: string;
-  version: number;
+  version: number | string;
   session: string;
   attempts: number;
 };
@@ -33,6 +33,18 @@ const ttl = PRACTICE_PROPOSAL_TTL_DAYS * 86_400_000;
 const retryMinutes = [5, 30, 180];
 const rows = (db: SqliteDatabase, sql: string, params: unknown[]) =>
   db.exec(sql,params)[0]?.values ?? [];
+
+/** Parse either epoch-ms (number or numeric string) or ISO-8601 TEXT timestamps. */
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return NaN;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
+    return Date.parse(trimmed);
+  }
+  return NaN;
+}
 
 // An optional self-curriculum suggestion is never a commission from the owner.
 // The runner alone materializes read-only practice. A manual approval or a
@@ -66,7 +78,7 @@ function hints(db: SqliteDatabase, now: number, zh: boolean): Candidate[] {
     JOIN metabots b ON b.id=t.metabot_id AND b.enabled=1 AND b.metabot_type='worker'
     LEFT JOIN twin_activity_reviews v ON v.source='run' AND v.source_id=r.id AND v.bot_id=b.id
     WHERE s.follow_up_state='pending' AND s.follow_up_source='cerebellum' AND s.auto_origin='schedule'
-      AND s.archived_at IS NULL AND s.status='completed' AND s.follow_up_at>=?
+      AND s.archived_at IS NULL AND s.status='completed' AND s.follow_up_at IS NOT NULL
       AND t.origin='agent' AND t.origin_context IN ('surf','dream-practice')
       AND r.trigger_type='scheduled' AND r.status IN ('completed','success') AND r.finished_at IS NOT NULL
       AND r.rowid=(SELECT rr.rowid FROM scheduled_task_runs rr WHERE rr.session_id=s.id
@@ -77,11 +89,13 @@ function hints(db: SqliteDatabase, now: number, zh: boolean): Candidate[] {
         AND f.tier!='inform' AND (f.status IN ('queued','presenting')
           OR f.source_marker IN ('sched_owner:'||r.id,'sched_fail:'||r.id)))
       AND (v.source_id IS NULL OR v.retry_at<=?)
-    ORDER BY s.follow_up_at DESC LIMIT 64`,[now-ttl,now]);
+    ORDER BY r.finished_at DESC LIMIT 64`,[now]);
   const work: Candidate[] = [];
   for (const [id,bot,title,risk,why,sid,start,end,marked,attempts] of found) {
-    const from = Date.parse(String(start)), to = Date.parse(String(end));
-    if (!(from <= Number(marked) && Number(marked) <= to + 30_000)) continue;
+    const from = parseTimestampMs(start), to = parseTimestampMs(end), markedMs = parseTimestampMs(marked);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(markedMs)) continue;
+    if (markedMs < now - ttl) continue;
+    if (!(from <= markedMs && markedMs <= to + 30_000)) continue;
     if (rows(db,'SELECT 1 FROM cowork_messages WHERE session_id=? AND created_at>? LIMIT 1',[sid,to]).length) continue;
     const reply = readScheduledReply(db,{sessionId:String(sid),startedAt:String(start),finishedAt:String(end)});
     // A later sentence may contain the actual dependency. Never dismiss a
@@ -90,7 +104,7 @@ function hints(db: SqliteDatabase, now: number, zh: boolean): Candidate[] {
       || parseFollowUpDeclaration(reply)==='owner' || hasForceFollowUpSignal(reply)
       || extractWorkerOwnerActionSignal(reply).needsOwnerRuling) continue;
     work.push({ source:'run', id:String(id), bot:Number(bot), subject:String(title), risk:String(risk),
-      why:String(why ?? ''), evidence:reply, version:Number(marked), session:String(sid), attempts:Number(attempts) });
+      why:String(why ?? ''), evidence:reply, version:typeof marked === 'number' ? marked : String(marked), session:String(sid), attempts:Number(attempts) });
   }
   return work;
 }

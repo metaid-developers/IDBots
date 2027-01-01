@@ -1475,8 +1475,11 @@ export function registerMePointsIpcHandlers(deps: {
   getSavedPaymentInfo?: () => { qrContent?: string; qrImageDataUrl?: string };
   /** kvStore access for the local ME point settings (credit-pack auto-deduct toggle); null until the store is ready. */
   getSettingsStore?: () => MePointSettingsStore | null;
+  /** Invoked when ME balance/subscription/refill recovery makes the free relay spendable again. */
+  onQuotaRecovered?: () => void;
 }): void {
-  const { registerIpcHandler } = deps;
+  const { registerIpcHandler, onQuotaRecovered } = deps;
+  let lastObservedSpendableMilli = 0;
   const wrap = (
     channel: string,
     run: (input: Record<string, unknown>) => Promise<Record<string, unknown> | unknown[]>,
@@ -1501,9 +1504,19 @@ export function registerMePointsIpcHandlers(deps: {
   wrap('me:getPlans', async () => ({ plans: await getMePlans() }));
   wrap('me:getRates', async () => ({ rates: await getMeRates() }));
   wrap('me:getTopupPackages', async () => ({ topupPackages: await getMeTopupPackages() }));
-  wrap('me:getBalance', async (input) => ({
-    balance: await getMeBalance({ forceRefresh: input.forceRefresh === true }),
-  }));
+  wrap('me:getBalance', async (input) => {
+    const balance = await getMeBalance({ forceRefresh: input.forceRefresh === true });
+    const spendable = typeof balance.spendableMilli === 'number' && Number.isFinite(balance.spendableMilli)
+      ? balance.spendableMilli
+      : (Number.isFinite(balance.totalAvailable) ? balance.totalAvailable : 0);
+    if (spendable > 0 && (input.forceRefresh === true || spendable > lastObservedSpendableMilli)) {
+      onQuotaRecovered?.();
+    }
+    if (Number.isFinite(spendable) && spendable >= 0) {
+      lastObservedSpendableMilli = spendable;
+    }
+    return { balance };
+  });
   wrap('me:getSubscription', async () => ({ subscription: await getMeSubscription() }));
   wrap('me:getHistory', async (input) => ({
     history: await getMeHistory({
@@ -1547,11 +1560,13 @@ export function registerMePointsIpcHandlers(deps: {
   wrap('me:getSubscriptionOrders', async () => ({ orders: await getMeSubscriptionOrders() }));
   wrap('me:getInviteStatus', async () => ({ inviteStatus: await getMeInviteStatus() }));
   wrap('me:generateInviteCode', async () => ({ inviteStatus: await generateMeInviteCode() }));
-  wrap('me:claimInviteRefill', async (input) => ({
-    refillResult: await claimMeInviteRefill({
+  wrap('me:claimInviteRefill', async (input) => {
+    const refillResult = await claimMeInviteRefill({
       idempotencyKey: normalizeText(input.idempotencyKey) || undefined,
-    }),
-  }));
+    });
+    onQuotaRecovered?.();
+    return { refillResult };
+  });
   // 积分增量包 toggle: the server flag (/v1/me/settings) is authoritative;
   // the kvStore keeps a mirror for degraded reads (server unreachable / no
   // identity). Writes only mirror AFTER a server confirmation — see
@@ -1583,6 +1598,9 @@ export function registerMePointsIpcHandlers(deps: {
     // balance — drop the cache so the UI reflects the toggle immediately
     // instead of for up to the cache TTL.
     state.balanceCache = null;
+    if (remote.autoDeductFromPersistent) {
+      onQuotaRecovered?.();
+    }
     return {
       settings: { autoDeductFromPersistent: remote.autoDeductFromPersistent },
       source: 'server',
