@@ -65,8 +65,34 @@ import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import {
   extractBroadcastDiagnostics,
   normalizeBroadcastDiagnostics,
+  resolveBroadcastRetryConfig,
+  resolveBroadcastTimeoutMs,
   type BroadcastDiagnostics,
 } from '../libs/metaletGateway';
+
+export const DEFAULT_CREATE_PIN_WORKER_MIN_TIMEOUT_MS = 240_000;
+
+export function resolveCreatePinWorkerTimeoutMs(
+  payloadBytes: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const specificRaw = Number(env.IDBOTS_CREATE_PIN_WORKER_TIMEOUT_MS);
+  if (Number.isFinite(specificRaw) && specificRaw > 0) {
+    return Math.floor(specificRaw);
+  }
+  const sharedRaw = Number(env.IDBOTS_WALLET_WORKER_TIMEOUT_MS);
+  if (Number.isFinite(sharedRaw) && sharedRaw > 0) {
+    return Math.floor(sharedRaw);
+  }
+  const safeBytes = Number.isFinite(payloadBytes) && payloadBytes > 0 ? payloadBytes : 0;
+  const perAttemptMs = resolveBroadcastTimeoutMs(safeBytes * 2, { env });
+  const retryConfig = resolveBroadcastRetryConfig({ env });
+  const retryDelaySumMs = retryConfig.retryDelaysMs.reduce((sum, ms) => sum + ms, 0);
+  return Math.max(
+    DEFAULT_CREATE_PIN_WORKER_MIN_TIMEOUT_MS,
+    perAttemptMs * retryConfig.attempts + retryDelaySumMs + 60_000,
+  );
+}
 
 const MANAPI_BASE = 'https://manapi.metaid.io';
 
@@ -750,6 +776,12 @@ export async function spawnCreatePinWorker(params: SpawnCreatePinWorkerParams): 
   // Never use app.getAppPath() as cwd in packaged mode (it may be app.asar file).
   // A file cwd makes spawn fail with ENOENT/ENOTDIR on Windows first-run paths.
   const spawnCwd = app?.getPath?.('userData') ?? process.cwd();
+  const workerPayload = JSON.stringify({
+    ...JSON.parse(payloadStr),
+    excludeOutpoints: sessionSnapshot?.excludeOutpoints ?? [],
+    preferredFundingUtxos: sessionSnapshot?.preferredFundingUtxos ?? [],
+  });
+  const timeoutMs = resolveCreatePinWorkerTimeoutMs(Buffer.byteLength(workerPayload, 'utf8'), env);
   return new Promise<CreatePinWorkerSuccess>((resolve, reject) => {
     const child = spawn(electronExe, [workerPath], {
       cwd: spawnCwd,
@@ -760,19 +792,56 @@ export async function spawnCreatePinWorker(params: SpawnCreatePinWorkerParams): 
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupTimers = () => {
+      clearTimeout(watchdogTimer);
+      if (killEscalationTimer) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = null;
+      }
+    };
+
+    const watchdogTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        // best effort
+      }
+      killEscalationTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // best effort
+        }
+      }, 3_000);
+      killEscalationTimer.unref?.();
+      appendMetaidLog('ERROR', 'createPinWorker timed out', {
+        timeoutMs,
+        stderrPreview: stderr.slice(-500),
+      });
+      reject(new Error(`createPinWorker timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    watchdogTimer.unref?.();
+
     child.stdout?.on('data', (d) => { stdout += d.toString(); });
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
-    const workerPayload = JSON.stringify({
-      ...JSON.parse(payloadStr),
-      excludeOutpoints: sessionSnapshot?.excludeOutpoints ?? [],
-      preferredFundingUtxos: sessionSnapshot?.preferredFundingUtxos ?? [],
-    });
+    child.stdin?.on('error', () => {});
     child.stdin?.write(workerPayload, () => child.stdin?.end());
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
       appendMetaidLog('ERROR', 'Worker spawn failed', { error: String(err) });
       reject(err);
     });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
       try {
         resolve(parseCreatePinWorkerResult({ stdout, stderr, exitCode: code }));
       } catch (error) {

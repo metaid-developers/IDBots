@@ -29,7 +29,10 @@ export function isTxnAlreadyKnownError(message: string): boolean {
     || normalized.includes('txn-already-in-mempool')
     || normalized.includes('already in block chain')
     || normalized.includes('transaction already in block chain')
-    || normalized.includes('already exists');
+    || normalized.includes('transaction already exists')
+    || normalized.includes('tx already exists')
+    || normalized.includes('already exists in mempool')
+    || normalized.includes('already exists in block');
 }
 
 export function isRetryableMvcBroadcastError(message: string): boolean {

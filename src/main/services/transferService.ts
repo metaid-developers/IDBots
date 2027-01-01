@@ -414,6 +414,22 @@ function getErrorMessage(err: unknown): string {
   return String(err);
 }
 
+export const DEFAULT_TRANSFER_MVC_WORKER_TIMEOUT_MS = 240_000;
+
+export function resolveTransferMvcWorkerTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const specificRaw = Number(env.IDBOTS_TRANSFER_MVC_WORKER_TIMEOUT_MS);
+  if (Number.isFinite(specificRaw) && specificRaw > 0) {
+    return Math.floor(specificRaw);
+  }
+  const sharedRaw = Number(env.IDBOTS_WALLET_WORKER_TIMEOUT_MS);
+  if (Number.isFinite(sharedRaw) && sharedRaw > 0) {
+    return Math.floor(sharedRaw);
+  }
+  return DEFAULT_TRANSFER_MVC_WORKER_TIMEOUT_MS;
+}
+
 /**
  * Run MVC transfer in a subprocess worker to avoid meta-contract "instanceof" issues in Electron main.
  * The worker owns UTXO selection + broadcast retries and returns the final txid.
@@ -468,6 +484,7 @@ async function runMvcTransferWorker(params: {
     excludeOutpoints: params.excludeOutpoints ?? [],
     preferredFundingUtxos: params.preferredFundingUtxos ?? [],
   });
+  const timeoutMs = resolveTransferMvcWorkerTimeoutMs(env);
 
   return new Promise((resolve) => {
     const child = spawn(electronExe, [workerPath], {
@@ -478,14 +495,53 @@ async function runMvcTransferWorker(params: {
     });
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupTimers = () => {
+      clearTimeout(watchdogTimer);
+      if (killEscalationTimer) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = null;
+      }
+    };
+
+    const watchdogTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        // best effort
+      }
+      killEscalationTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // best effort
+        }
+      }, 3_000);
+      killEscalationTimer.unref?.();
+      console.error(`[Transfer] MVC worker timed out after ${timeoutMs}ms`);
+      resolve({ success: false, error: `MVC transfer worker timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
+    watchdogTimer.unref?.();
+
     child.stdout?.on('data', (d) => { stdout += d.toString(); });
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
+    child.stdin?.on('error', () => {});
     child.stdin?.write(payloadStr, () => child.stdin?.end());
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
       console.error('[Transfer] MVC worker spawn error:', getErrorMessage(err));
       resolve({ success: false, error: getErrorMessage(err) });
     });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
       const output = stdout.trim() || stderr.trim();
       if (stderr.trim()) console.log('[Transfer] MVC worker stderr:', stderr.trim());
       if (code !== 0) console.error('[Transfer] MVC worker exit code:', code, 'stderr:', stderr || '(none)');
