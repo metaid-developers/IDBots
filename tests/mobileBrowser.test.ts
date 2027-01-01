@@ -722,3 +722,78 @@ test('large raster images are downscaled to WebP before inlining so image-heavy 
     if (prevCanvas === undefined) delete g.OffscreenCanvas; else g.OffscreenCanvas = prevCanvas;
   }
 });
+
+test('P1-13: mobile MetaApp preview percent-encodes data URL delimiters, scopes external script rewrites, enforces inline budget, and processes .htm files', async () => {
+  const zip = new JSZip();
+  zip.file(
+    'index.htm',
+    `<html><head><link rel='stylesheet' href='style.css'><script src='app.js'></script><script src="https://cdn.example/sdk.js"></script></head><body><a href="https://cdn.example/sdk.js">Docs</a><p data-url="https://cdn.example/sdk.js">https://cdn.example/sdk.js</p></body></html>`,
+  );
+  zip.file('app.js', "const msg = 'hello (world)!*'; console.log(msg);");
+  zip.file('style.css', 'body { background: url(icon.svg); }');
+  zip.file('icon.svg', '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
+  let entryHtml = '';
+  const published: string[] = [];
+  const session = createMobileMetaAppPreviewSession(async (url) => {
+    if (String(url) === 'https://cdn.example/sdk.js') {
+      return new Response("window.sdk = 'ok(1)';", { status: 200, headers: { 'content-type': 'text/javascript' } });
+    }
+    return new Response(bytes, { status: 200, headers: { 'content-type': 'application/zip' } });
+  }, async (file) => {
+    published.push(file.name);
+    if (file.name.endsWith('index.htm')) entryHtml = new TextDecoder().decode(file.data);
+    return previewPublisher(file);
+  });
+  try {
+    const res = await session.createPreviewSession({
+      ...previewInput('https://example.com/htm-app.zip'),
+      indexFile: 'index.htm',
+    });
+    assert.ok(res.localPreviewUrl.startsWith('https://preview.test/'), '.htm entry must publish cleanly');
+    assert.ok(entryHtml.includes('globalThis.__idbotsMobileMetaAppResourcesV1'), '.htm entry must receive resource scripts like .html');
+    // Delimiters inside single-quoted `<script src='...'>` must be percent-encoded.
+    const appScriptMatch = entryHtml.match(/<script src='(data:text\/javascript;charset=utf-8,[^']*)'><\/script>/);
+    assert.ok(appScriptMatch, "single-quoted <script src='data:...'> must stay intact even when JS contains single quotes and parens");
+    assert.ok(appScriptMatch[1].includes('%27') && appScriptMatch[1].includes('%28') && appScriptMatch[1].includes('%29'));
+    // External script rewrite must ONLY rewrite `<script src="...">`, leaving `<a href>` and text intact!
+    assert.ok(entryHtml.includes('<script src="data:text/javascript;charset=utf-8,'), 'external script src should be localized');
+    assert.ok(entryHtml.includes('<a href="https://cdn.example/sdk.js">Docs</a>'), 'link href mentioning the same URL must NOT be rewritten');
+    assert.ok(entryHtml.includes('>https://cdn.example/sdk.js</p>'), 'prose mentioning the same URL must NOT be rewritten');
+  } finally {
+    session.dispose();
+  }
+
+  // Cumulative inline byte budget: 8 binary files of 1.6 MiB each would exceed 10 MiB once base64-encoded,
+  // so overflow files must spill to publish() instead of blowing the 25 MB HTML upload limit.
+  const budgetZip = new JSZip();
+  budgetZip.file('index.html', '<html><body><p>Big gallery</p></body></html>');
+  const chunk = new Uint8Array(1_600_000);
+  for (let i = 0; i < 7; i += 1) {
+    budgetZip.file(`assets/blob-${i}.bin`, chunk);
+  }
+  const budgetBytes = await budgetZip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+  const spilled: string[] = [];
+  let budgetEntryBytes = 0;
+  const budgetSession = createMobileMetaAppPreviewSession(async () => new Response(budgetBytes, {
+    status: 200,
+    headers: { 'content-type': 'application/zip' },
+  }), async (file) => {
+    spilled.push(file.name);
+    if (file.name.endsWith('index.html')) budgetEntryBytes = file.data.byteLength;
+    return previewPublisher(file);
+  });
+  try {
+    await budgetSession.createPreviewSession(previewInput('https://example.com/budget.zip'));
+    assert.ok(
+      spilled.some((name) => name.includes('assets-blob-')),
+      'assets beyond cumulative inline budget must spill to publish() instead of inflating HTML past 25 MB',
+    );
+    assert.ok(
+      budgetEntryBytes < 24 * 1024 * 1024,
+      `entry HTML (${budgetEntryBytes} bytes) must stay comfortably below the 25 MB upload limit`,
+    );
+  } finally {
+    budgetSession.dispose();
+  }
+});

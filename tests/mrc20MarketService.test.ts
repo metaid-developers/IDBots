@@ -711,3 +711,198 @@ test('buildMrc20MarketAgentTools: fails closed when confirmAssetAction is omitte
   }
   assert.equal(called, false);
 });
+
+test('P1-1: buyOrder protects other MRC-20 ticks across paginated UTXO pages and fails closed on indexer errors', async () => {
+  const OTHER_ASSET_TXID = '77'.repeat(32);
+  const SAFE_PAY_TXID = '88'.repeat(32);
+  const validPsbt = buildValidTakerPsbtHex({
+    sellerAddress: SELLER_P2WPKH,
+    priceAmount: 10_000,
+    assetTxId: ASSET_TXID,
+    assetVout: 0,
+  });
+
+  // 1) Pagination + cross-tick protection: page 0 returns 200 rows (none for OTHER_ASSET_TXID),
+  //    page 1 returns OTHER_ASSET_TXID belonging to a DIFFERENT tick. buyOrder must NOT spend it.
+  let seenTickIdOnAssetQuery: string | null = null;
+  let pagesQueried = 0;
+  let signedPsbtHex = '';
+  const paginatedFetch = (async (urlInput: string | URL | Request) => {
+    const url = String(urlInput);
+    if (url.endsWith('/api/v1/auth/challenge')) {
+      return Response.json({ code: 0, data: { message: 'm1', nonce: 'n1' } });
+    }
+    if (url.endsWith('/api/v1/auth/login')) {
+      return Response.json({ code: 0, data: { token: 's1' } });
+    }
+    if (url.includes('/api/v1/id-coins/coins-info')) {
+      return Response.json({ code: 0, data: { tick: 'METAID', mrc20Id: TICK_ID, decimals: 8, mintable: false } });
+    }
+    if (url.includes('/api/v1/common/mrc20/tick/info')) {
+      return Response.json({ code: 0, data: { tick: 'METAID', mrc20Id: TICK_ID, decimals: 8 } });
+    }
+    if (url.includes('/api/v1/market/mrc20/orders')) {
+      return Response.json({
+        code: 0,
+        data: {
+          list: [
+            {
+              orderId: 'ord_p1_1',
+              tickId: TICK_ID,
+              tick: 'METAID',
+              decimals: 8,
+              sellerAddress: SELLER_P2WPKH,
+              priceAmount: 10_000,
+              amountStr: '10',
+              tokenPriceRate: 1000,
+              utxoId: `${ASSET_TXID}_0`,
+              orderState: 1,
+            },
+          ],
+        },
+      });
+    }
+    if (url.includes('/api/v1/market/mrc20/order/psbt')) {
+      return Response.json({
+        code: 0,
+        data: {
+          orderId: 'ord_p1_1',
+          takePsbt: validPsbt,
+          sellerAddress: SELLER_P2WPKH,
+          priceAmount: 10_000,
+          utxoId: `${ASSET_TXID}_0`,
+        },
+      });
+    }
+    if (url.includes('/api/v1/common/mrc20/address/utxo')) {
+      const parsed = new URL(url);
+      if (parsed.searchParams.get('tickId')) seenTickIdOnAssetQuery = parsed.searchParams.get('tickId');
+      const cursor = Number(parsed.searchParams.get('cursor') ?? 0);
+      pagesQueried += 1;
+      if (cursor === 0) {
+        const page0 = Array.from({ length: 200 }, (_, i) => ({
+          txId: i.toString(16).padStart(64, '0'),
+          outputIndex: 0,
+          satoshis: 546,
+          mrc20s: [{ mrc20Id: `${'bb'.repeat(32)}i0`, tick: 'OTHER', amount: '1' }],
+        }));
+        return Response.json({ code: 0, data: { list: page0 } });
+      }
+      return Response.json({
+        code: 0,
+        data: {
+          list: [
+            {
+              txId: OTHER_ASSET_TXID,
+              outputIndex: 1,
+              satoshis: 50_000,
+              mrc20s: [{ mrc20Id: `${'cc'.repeat(32)}i0`, tick: 'RARE', amount: '5' }],
+            },
+          ],
+        },
+      });
+    }
+    if (url.includes('/api/v1/market/mrc20/order/take')) {
+      return Response.json({ code: 0, data: { txId: '99'.repeat(32) } });
+    }
+    return Response.json({ code: 0, data: { halfHourFee: 2 } });
+  }) as unknown as typeof fetch;
+
+  const client = new Mrc20MarketClient({ fetchImpl: paginatedFetch, baseUrl: 'https://api.metaid.market' });
+  const service = new Mrc20MarketService({
+    client,
+    getMetabotStore: () => ({} as any),
+    openWallet: () => ({
+      address: BUYER_P2WPKH,
+      publicKey: '02' + '11'.repeat(32),
+      signMessage: () => 'sig',
+      signPsbt: ({ psbtHex }: { psbtHex: string }) => {
+        signedPsbtHex = psbtHex;
+        return { psbtHex };
+      },
+    }),
+    fetchUtxos: async () => [
+      // Larger UTXO carrying a DIFFERENT MRC-20 token on page 2 — must be skipped!
+      { txId: OTHER_ASSET_TXID, outputIndex: 1, satoshis: 50_000, confirmed: true },
+      // Clean BTC payment UTXO
+      { txId: SAFE_PAY_TXID, outputIndex: 0, satoshis: 25_000, confirmed: true },
+    ],
+  });
+
+  await service.buyOrder({ metabotId: 1, query: '$METAID', feeRate: 2 });
+  assert.equal(seenTickIdOnAssetQuery, null, 'collectAllAssetOutpoints must query ALL ticks, not just the bought tick');
+  assert.equal(pagesQueried, 2, 'must paginate beyond the first 200 MRC-20 UTXO rows');
+  const finalPsbt = bitcoin.Psbt.fromHex(signedPsbtHex, { network: bitcoin.networks.bitcoin });
+  const spentInputs = finalPsbt.txInputs.map((inp) => `${Buffer.from(inp.hash).reverse().toString('hex')}:${inp.index}`);
+  assert.ok(!spentInputs.includes(`${OTHER_ASSET_TXID}:1`), 'must NOT burn other MRC-20 UTXO from page 2');
+  assert.ok(spentInputs.includes(`${SAFE_PAY_TXID}:0`), 'must fund using clean BTC UTXO');
+
+  // 2) Fail-closed on indexer error: must refuse to sign instead of burning assets
+  const failingFetch = (async (url: string) => {
+    if (url.includes('/api/v1/common/mrc20/address/utxo')) {
+      return { ok: false, status: 503, text: async () => JSON.stringify({ code: 503, message: 'indexer down' }) };
+    }
+    return paginatedFetch(url);
+  }) as unknown as typeof fetch;
+
+  const failService = new Mrc20MarketService({
+    client: new Mrc20MarketClient({ fetchImpl: failingFetch, baseUrl: 'https://api.metaid.market' }),
+    getMetabotStore: () => ({} as any),
+    openWallet: () => ({
+      address: BUYER_P2WPKH,
+      publicKey: '02' + '11'.repeat(32),
+      signMessage: () => 'sig',
+      signPsbt: () => {
+        throw new Error('must not sign when asset protection lookup failed');
+      },
+    }),
+    fetchUtxos: async () => [{ txId: SAFE_PAY_TXID, outputIndex: 0, satoshis: 25_000, confirmed: true }],
+  });
+
+  await assert.rejects(
+    () => failService.buyOrder({ metabotId: 1, query: '$METAID', feeRate: 2 }),
+    /Failed to verify protected MRC-20 UTXOs/i,
+  );
+});
+
+test('P1-3: wallet_mrc20_send resolves MetaBot names starting with M/N/1/3 instead of mistaking them for BTC addresses', async () => {
+  const { buildMrc20MarketAgentTools, isLikelyBtcAddress } = require('../dist-electron/main/libs/mrc20MarketAgentTools.js');
+  assert.equal(isLikelyBtcAddress('MetaBot'), false);
+  assert.equal(isLikelyBtcAddress('Maya'), false);
+  assert.equal(isLikelyBtcAddress('Nova'), false);
+  assert.equal(isLikelyBtcAddress('1stBot'), false);
+  assert.equal(isLikelyBtcAddress('3DPrinter'), false);
+  assert.equal(isLikelyBtcAddress(SELLER_P2PKH), true);
+  assert.equal(isLikelyBtcAddress(SELLER_P2WPKH), true);
+
+  let sentTo = '';
+  const tools = buildMrc20MarketAgentTools({
+    tool: (name: string, description: string, schema: unknown, handler: (...a: any[]) => any) => ({ name, description, schema, handler }),
+    sessionId: 'sess-p1-3',
+    resolveMetabotId: () => 1,
+    confirmAssetAction: async () => true,
+    control: {
+      listMarketTokens: async () => ({ total: 0, list: [] }),
+      resolveToken: async () => ({ kind: 'idcoin', tick: 'METAID', tokenName: 'METAID', mrc20Id: TICK_ID, decimals: 8, mintable: true, raw: {} }),
+      getMarketTrades: async () => ({ total: 0, list: [] }),
+      buyOrder: async () => { throw new Error('unused'); },
+      listOrder: async () => { throw new Error('unused'); },
+      cancelOrder: async () => { throw new Error('unused'); },
+      mintIdCoin: async () => { throw new Error('unused'); },
+      redeemIdCoin: async () => { throw new Error('unused'); },
+      resolveMetabotBtcAddressByName: (name: string) => (name === 'Maya' || name === 'MetaBot' || name === 'Nova' ? SELLER_P2WPKH : null),
+      sendMrc20: async (input: { toAddress: string }) => {
+        sentTo = input.toAddress;
+        return { symbol: 'METAID', mrc20Id: TICK_ID, amount: '10', toAddress: input.toAddress, revealTxId: 'aa'.repeat(32), commitTxId: 'bb'.repeat(32), totalFeeSats: 800 };
+      },
+      getMetabotBtcAddress: () => BUYER_P2WPKH,
+    },
+  });
+  const sendTool = tools.find((t: any) => t.name === 'wallet_mrc20_send');
+  for (const botName of ['MetaBot', 'Maya', 'Nova']) {
+    sentTo = '';
+    const res = await sendTool.handler({ token: '$METAID', to: botName, amount: '10' });
+    assert.equal(res.isError, undefined, `${botName} should resolve cleanly`);
+    assert.equal(sentTo, SELLER_P2WPKH, `${botName} should resolve to local MetaBot BTC address`);
+  }
+});

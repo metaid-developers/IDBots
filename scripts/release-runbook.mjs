@@ -326,13 +326,24 @@ function sha256FromDigest(digest) {
   return match ? match[1] : null;
 }
 
-function fileMatchesExpectations(filePath, expectations) {
+export function fileMatchesExpectations(filePath, expectations) {
   if (!existsSync(filePath)) return false;
-  const { size, sha512, sha256 } = expectations;
+  const { size, sha512, sha256, manifestVersion, manifestFileSize } = expectations;
   const stats = statSync(filePath);
   if (size != null && stats.size !== size) return false;
   if (sha512 != null && computeSha512Base64(filePath) !== sha512) return false;
   if (sha256 != null && computeSha256Hex(filePath) !== sha256) return false;
+  if (manifestVersion != null || manifestFileSize != null) {
+    let manifest;
+    try {
+      manifest = parseManifestYaml(readFileSync(filePath, "utf8"));
+    } catch {
+      return false;
+    }
+    if (manifestVersion != null && manifest.version !== manifestVersion) return false;
+    if (!manifest.sha512) return false;
+    if (manifestFileSize != null && manifest.size !== manifestFileSize) return false;
+  }
   return true;
 }
 
@@ -479,24 +490,39 @@ async function downloadArtifacts(options = {}) {
 
     // 1) Manifests first: they carry the sha512/size the installers must match.
     //    (latest.yml from the OSS/CDN mirror is the hyphen-name variant and is
-    //    intentionally not byte-identical to the GitHub dot-name asset, so a
-    //    manifest is verified by size here and by its content when the
-    //    installers are checked against the sha512/size it declares.)
+    //    intentionally not byte-identical to the GitHub dot-name asset, so we
+    //    verify version, non-empty sha512, and installer size inside
+    //    ensureVerifiedAsset so a stale same-size CDN cache is rejected and
+    //    falls through cleanly to GitHub Release instead of poisoning disk.)
     const manifests = {};
+    const planByManifest = new Map(plan.map((entry) => [entry.manifest, entry]));
     for (const yml of yamlNames) {
       const asset = byName.get(yml);
+      const pairedEntry = planByManifest.get(yml);
+      const pairedAsset = pairedEntry ? byName.get(pairedEntry.assetName) : null;
+      const manifestExpectations = {
+        size: asset.size,
+        manifestVersion: version,
+        ...(pairedAsset ? { manifestFileSize: pairedAsset.size } : {}),
+        ...(yml !== "latest.yml" && sha256FromDigest(asset.digest) ? { sha256: sha256FromDigest(asset.digest) } : {}),
+      };
       await ensureVerifiedAsset({
         assetName: yml,
         destName: yml,
-        expectations: { size: asset.size },
+        expectations: manifestExpectations,
         candidates: options.ghOnly ? [] : yamlCandidatesFor(yml),
         allowGhDownload: true,
         tag,
         assetDir,
       });
       const manifest = parseManifestYaml(readFileSync(join(assetDir, yml), "utf8"));
-      if (manifest.version && manifest.version !== version) {
-        throw new Error(`${yml} describes version ${manifest.version}, expected ${version}`);
+      if (manifest.version !== version) {
+        try {
+          unlinkSync(join(assetDir, yml));
+        } catch {
+          // best effort
+        }
+        throw new Error(`${yml} describes version ${manifest.version || "<missing>"}, expected ${version}`);
       }
       manifests[yml] = manifest;
     }

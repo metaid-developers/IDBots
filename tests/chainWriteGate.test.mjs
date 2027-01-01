@@ -72,6 +72,9 @@ const EXPECTED_GATE_IMPORTER_FILES = [
   'services/mrc20MarketService.ts',
   // MVC Orderbook V3 DEX prepare/sign/finalize broadcast path (metaid.market/book).
   'services/mvcOrderbookService.ts',
+  // Octopus cross-chain asset bridge confirm & raw-tx signing exits (P1-2).
+  'services/assetBridgeService.ts',
+  'services/assetBridgeSigner.ts',
 ]
 
 /** ABS-mediated and faucet exits (no /tx/broadcast string to enumerate from). */

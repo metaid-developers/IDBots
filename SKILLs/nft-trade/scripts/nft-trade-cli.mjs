@@ -92,6 +92,7 @@ const RETRY_DELAY_MS = 750;
 // braces so an unexpected wire shape can never loop forever).
 const MAX_PAGES = 50;
 const TRADE_WORKER_FILE = path.join('libs', 'buildMvcNftTradeRawTxWorker.js');
+const TRANSFER_WORKER_FILE = path.join('libs', 'buildMvcNftTransferRawTxWorker.js');
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -325,6 +326,40 @@ async function prepareFundingUtxos(address, wif, { excludeOutpoints = new Set() 
 // the repo-level scripts/nft-trade-cli.mjs and the host all share.
 // ---------------------------------------------------------------------------
 
+function asarArchivePathOf(filePath) {
+  const normalized = path.resolve(filePath);
+  const marker = `${path.sep}app.asar${path.sep}`;
+  const idx = normalized.indexOf(marker);
+  return idx >= 0 ? normalized.slice(0, idx + `${path.sep}app.asar`.length) : null;
+}
+
+/**
+ * Locate the Electron executable paired with a packaged `app.asar` so a plain
+ * `node` caller can spawn workers inside `app.asar` with `ELECTRON_RUN_AS_NODE=1`.
+ */
+export function resolveElectronBinaryForAsar(workerPath, env = process.env) {
+  if (process.versions.electron) return process.execPath;
+  if (env.IDBOTS_ELECTRON_BIN?.trim() && existsSync(env.IDBOTS_ELECTRON_BIN.trim())) {
+    return path.resolve(env.IDBOTS_ELECTRON_BIN.trim());
+  }
+  const asarPath = asarArchivePathOf(workerPath);
+  if (!asarPath) return null;
+  const resourcesDir = path.dirname(asarPath);
+  const candidates = [
+    path.resolve(resourcesDir, '..', 'MacOS', 'IDBots'),
+    path.resolve(resourcesDir, '..', 'IDBots.exe'),
+    path.resolve(resourcesDir, '..', 'idbots'),
+    path.resolve(resourcesDir, '..', 'IDBots'),
+  ];
+  return candidates.find((bin) => existsSync(bin)) ?? null;
+}
+
+function workerPathIsLaunchable(workerPath, env = process.env) {
+  if (existsSync(workerPath)) return true;
+  const asarPath = asarArchivePathOf(workerPath);
+  return Boolean(asarPath && existsSync(asarPath) && resolveElectronBinaryForAsar(workerPath, env));
+}
+
 /** Where `dist-electron/main` lives: env override first, then an IDBots install or checkout next to this skill. */
 export function resolveDistMainPath(env = process.env) {
   const candidates = [];
@@ -341,23 +376,26 @@ export function resolveDistMainPath(env = process.env) {
     path.join(root, 'app.asar', 'dist-electron', 'main'),
     path.join(root, 'app', 'dist-electron', 'main'),
   );
-  return candidates.find((dir) => existsSync(path.join(dir, TRADE_WORKER_FILE))) ?? candidates[0];
+  return candidates.find((dir) => workerPathIsLaunchable(path.join(dir, TRADE_WORKER_FILE), env)) ?? candidates[0];
 }
 
 /**
  * Spawn the compiled trade worker the way the Electron host does (env
- * mnemonic + stdin JSON payload) under the current node binary, and return
- * its last stdout line parsed as JSON (success objects only). The worker
- * only builds and verifies the two chained txs; it never broadcasts.
+ * mnemonic + stdin JSON payload) under the current node binary (or the
+ * packaged Electron binary with ELECTRON_RUN_AS_NODE=1 for app.asar), and
+ * return its last stdout line parsed as JSON (success objects only).
  */
 async function spawnWalletWorker(workerPath, payload) {
   const mnemonic = process.env.IDBOTS_METABOT_MNEMONIC?.trim();
   if (!mnemonic) {
     throw new Error('IDBOTS_METABOT_MNEMONIC is required in the environment for signing modes (transfer/sell/cancel-sell/buy); never pass it as an argument');
   }
-  if (!existsSync(workerPath)) {
+  const asarPath = asarArchivePathOf(workerPath);
+  const useAsarElectron = Boolean(!existsSync(workerPath) && asarPath && existsSync(asarPath));
+  const runnerExecPath = useAsarElectron ? resolveElectronBinaryForAsar(workerPath) : process.execPath;
+  if ((!useAsarElectron && !existsSync(workerPath)) || !runnerExecPath) {
     throw new Error(
-      `IDBots trade worker not found at ${workerPath}. Point $IDBOTS_DIST_MAIN_PATH (the dist-electron/main directory) or $IDBOTS_APP_PATH at an IDBots install or checkout, or run the IDBots electron build first.`,
+      `IDBots trade worker not found at ${workerPath}. Point $IDBOTS_DIST_MAIN_PATH (the dist-electron/main directory), $IDBOTS_APP_PATH, or $IDBOTS_ELECTRON_BIN at an IDBots install or checkout, or run the IDBots electron build first.`,
     );
   }
 
@@ -368,11 +406,12 @@ async function spawnWalletWorker(workerPath, payload) {
   if (process.env.IDBOTS_METABOT_PATH?.trim()) {
     env.IDBOTS_METABOT_PATH = process.env.IDBOTS_METABOT_PATH.trim();
   }
-  // Under an Electron-as-node CLI process the child must stay a plain node.
-  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+  // Under Electron (either already Electron-as-node or launching the packaged
+  // Electron binary to read app.asar), keep the child in plain-node mode.
+  if (process.versions.electron || useAsarElectron) env.ELECTRON_RUN_AS_NODE = '1';
 
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [workerPath], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(runnerExecPath, [workerPath], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
@@ -511,35 +550,60 @@ async function modeTransfer(args) {
     usageAndExit();
   }
 
-  const metaContract = await import('meta-contract');
-  const { wif, address: senderAddress } = await deriveMvcWallet();
-  const manager = new metaContract.NftManager({
-    network: metaContract.API_NET.MAIN,
-    apiTarget: metaContract.API_TARGET.APIMVC,
-    purse: wif,
-    feeb: feeRate,
-  });
+  const transferWorkerPath = path.join(io.distMainPath(), TRANSFER_WORKER_FILE);
+  const useCompiledTransferWorker = workerPathIsLaunchable(transferWorkerPath);
 
-  const buildTransfer = async (excludeOutpoints) => {
-    const utxos = await prepareFundingUtxos(senderAddress, wif, { excludeOutpoints });
-    if (utxos.length === 0) throw new Error('No spendable MVC UTXOs after exclusions');
-    // Pitfall #4: NftManager.transfer does NOT check the caller holds the
-    // token — verify on-chain first (utxo-list) before firing a live build.
-    const result = await manager.transfer({
-      genesis,
-      codehash,
-      tokenIndex,
-      senderWif: wif,
-      receiverAddress,
-      utxos,
-      noBroadcast: true,
-    });
-    return {
-      txHex: result.txHex,
-      txid: result.txid,
-      spentOutpoints: spentOutpointsOf(metaContract, result.txHex),
+  let buildTransfer;
+  if (useCompiledTransferWorker) {
+    buildTransfer = async (excludeOutpoints) => {
+      const parsed = await io.runWalletWorker(transferWorkerPath, {
+        genesis: genesis.toLowerCase(),
+        codehash: codehash.toLowerCase(),
+        tokenIndex,
+        toAddress: receiverAddress,
+        feeRate,
+        excludeOutpoints: Array.from(excludeOutpoints),
+      });
+      if (!parsed.txHex || typeof parsed.txHex !== 'string') {
+        throw new Error('Transfer worker did not return txHex');
+      }
+      return {
+        txHex: parsed.txHex,
+        txid: parsed.txid,
+        spentOutpoints: Array.isArray(parsed.spentOutpoints) ? parsed.spentOutpoints : [],
+      };
     };
-  };
+  } else {
+    const metaContract = await import('meta-contract');
+    const { wif, address: senderAddress } = await deriveMvcWallet();
+    const manager = new metaContract.NftManager({
+      network: metaContract.API_NET.MAIN,
+      apiTarget: metaContract.API_TARGET.APIMVC,
+      purse: wif,
+      feeb: feeRate,
+    });
+
+    buildTransfer = async (excludeOutpoints) => {
+      const utxos = await prepareFundingUtxos(senderAddress, wif, { excludeOutpoints });
+      if (utxos.length === 0) throw new Error('No spendable MVC UTXOs after exclusions');
+      // Pitfall #4: NftManager.transfer does NOT check the caller holds the
+      // token — verify on-chain first (utxo-list) before firing a live build.
+      const result = await manager.transfer({
+        genesis,
+        codehash,
+        tokenIndex,
+        senderWif: wif,
+        receiverAddress,
+        utxos,
+        noBroadcast: true,
+      });
+      return {
+        txHex: result.txHex,
+        txid: result.txid,
+        spentOutpoints: spentOutpointsOf(metaContract, result.txHex),
+      };
+    };
+  }
 
   if (args.dry) {
     const built = await buildTransfer(new Set());

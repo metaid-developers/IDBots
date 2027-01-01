@@ -22,6 +22,7 @@ const {
   parseAmountToRaw,
   resolveCancelContractSide,
   resolveOrderbookPair,
+  solveHumanPoWAsync,
   solveHumanPoWSync,
 } = require('../src/main/services/mvcOrderbookClient.ts') as typeof import('../src/main/services/mvcOrderbookClient.ts');
 const { MvcOrderbookService } = require('../src/main/services/mvcOrderbookService.ts') as typeof import('../src/main/services/mvcOrderbookService.ts');
@@ -167,6 +168,24 @@ test('solveHumanPoWSync solves SHA-256 leading-zero challenges deterministically
     .update(`${challenge}:${powNonce}`)
     .digest('hex');
   assert.ok(digest.startsWith('00'), `expected digest starting with 00 (8 leading zero bits), got ${digest}`);
+});
+
+test('P1-4: solveHumanPoWAsync yields to the event loop, matches sync nonce, and honors AbortSignal', async () => {
+  const challenge = 'ch_async_p1_4_test';
+  const syncNonce = solveHumanPoWSync(challenge, 12);
+  let timerFiredDuringSolve = false;
+  const timer = setTimeout(() => { timerFiredDuringSolve = true; }, 0);
+  const asyncNonce = await solveHumanPoWAsync(challenge, 12, { chunkSize: 64 });
+  clearTimeout(timer);
+  assert.equal(asyncNonce, syncNonce, 'async solver must produce the exact same deterministic nonce as sync');
+  assert.equal(timerFiredDuringSolve, true, 'async solver must yield to the event loop between hash slices');
+
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () => solveHumanPoWAsync(challenge, 20, { signal: controller.signal }),
+    /aborted/i,
+  );
 });
 
 test('contract math, pair lookup, and cancel contract-side inversion cover all 3 pair orientations', () => {

@@ -229,6 +229,7 @@ export interface NftMarketDepositRow extends NftMarketDeposit {
 
 export interface NftMarketMyWalletResult {
   address: string;
+  metabotId?: number;
   botName?: string;
   collection?: NftMarketCollection;
   owned: NftMarketWalletOwnedRow[];
@@ -1010,6 +1011,7 @@ export class MvcNftMarketService {
     });
     return {
       address,
+      ...(input.metabotId != null && !input.address?.trim() ? { metabotId: input.metabotId } : {}),
       ...(identity?.botName ? { botName: identity.botName } : {}),
       ...(collection ? { collection } : {}),
       owned,
@@ -1194,6 +1196,8 @@ export class MvcNftMarketService {
         listing,
         listingOutpoint: { txid: listing.txId, vout: listing.outputIndex },
         ...(carried.escrowHash ? { knownEscrowHash: carried.escrowHash } : {}),
+        ...(carried.escrowNftOutpoint ? { knownEscrowNftOutpoint: carried.escrowNftOutpoint } : {}),
+        ...(carried.escrowExpectedHashOutputs ? { knownEscrowExpectedHashOutputs: carried.escrowExpectedHashOutputs } : {}),
         seenPhases: carried.seenPhases,
         priorMinerFeeSats: carried.cumulativeMinerFeeSats,
       }),
@@ -1721,6 +1725,8 @@ export class MvcNftMarketService {
       listingNftID?: string;
       listingNftGenesis?: string;
       escrowHash?: string;
+      escrowNftOutpoint?: string;
+      escrowExpectedHashOutputs?: string;
       seenPhases: ReadonlySet<NftMarketDraftPhase>;
       cumulativeMinerFeeSats: bigint;
     }) => NftDraftAuditExpectation;
@@ -1737,6 +1743,8 @@ export class MvcNftMarketService {
       listingNftID?: string;
       listingNftGenesis?: string;
       escrowHash?: string;
+      escrowNftOutpoint?: string;
+      escrowExpectedHashOutputs?: string;
       seenPhases: Set<NftMarketDraftPhase>;
       cumulativeMinerFeeSats: bigint;
     } = {
@@ -1769,6 +1777,8 @@ export class MvcNftMarketService {
       if (report.listingNftID) carried.listingNftID = report.listingNftID;
       if (report.listingNftGenesis) carried.listingNftGenesis = report.listingNftGenesis;
       if (report.escrowHash) carried.escrowHash = report.escrowHash;
+      if (report.escrowNftOutpoint) carried.escrowNftOutpoint = report.escrowNftOutpoint;
+      if (report.escrowExpectedHashOutputs) carried.escrowExpectedHashOutputs = report.escrowExpectedHashOutputs;
       for (const phase of report.phases) carried.seenPhases.add(phase);
       carried.cumulativeMinerFeeSats += report.minerFeeSats;
 

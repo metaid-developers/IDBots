@@ -433,7 +433,7 @@ export async function buildMarketV2ListTxs(params: BuildMarketV2ListParams): Pro
     pool: orderPool(params.fundingUtxos, changeUtxoOf(fund.tx, 1, params.sellerAddress)),
     exclude: new Set(fund.picked.map(utxoKey)),
     feeRate: params.feeRate,
-    minChange: 1,
+    minChange: DUST_LIMIT,
     maxInputs: MAX_FUNDING_INPUTS,
     assemble: (picked) => {
       const tx = newMarketV2Tx();
@@ -441,7 +441,7 @@ export async function buildMarketV2ListTxs(params: BuildMarketV2ListParams): Pro
       const walletInputIndexes = picked.map((utxo) => addP2pkhInput(tx, utxo));
       addTxOutput(tx, getNewNftScript(nft.lockingScript, contractHash), nftOutputSatoshis);
       addTxOutput(tx, p2pkhScriptFromAddress(params.sellerAddress).toBuffer(), 0);
-      const changeOutputIndex = 1;
+      let changeOutputIndex = 1;
       return {
         tx,
         changeOutputIndex,
@@ -458,10 +458,17 @@ export async function buildMarketV2ListTxs(params: BuildMarketV2ListParams): Pro
             receiverAddr: contractHash,
             nftOutputSatoshis,
             changeAddress: sellerHash,
-            changeSatoshis: Number(tx.outputs[changeOutputIndex].satoshis),
+            changeSatoshis: changeOutputIndex >= 0 ? Number(tx.outputs[changeOutputIndex].satoshis) : 0,
           });
           tx.inputs[0].setScript(call.unlockingScript);
           signP2pkhInputs(tx, walletInputIndexes, params.sellerKey);
+        },
+        dropChangeOutput: () => {
+          if (changeOutputIndex >= 0) {
+            tx.outputs.splice(changeOutputIndex, 1);
+            changeOutputIndex = -1;
+          }
+          return -1;
         },
       };
     },
@@ -677,7 +684,7 @@ export async function buildMarketV2CancelTxs(params: BuildMarketV2CancelParams):
     pool: orderPool(params.fundingUtxos, changeUtxoOf(prep.tx, 1, params.sellerAddress)),
     exclude: new Set(prep.picked.map(utxoKey)),
     feeRate: params.feeRate,
-    minChange: 1,
+    minChange: DUST_LIMIT,
     maxInputs: MAX_FUNDING_INPUTS,
     assemble: (picked) => {
       const tx = newMarketV2Tx();
@@ -687,7 +694,7 @@ export async function buildMarketV2CancelTxs(params: BuildMarketV2CancelParams):
       const walletInputIndexes = picked.map((utxo) => addP2pkhInput(tx, utxo));
       addTxOutput(tx, getNewNftScript(nft.lockingScript, sellerHash), nftOutputSatoshis);
       addTxOutput(tx, p2pkhScriptFromAddress(params.sellerAddress).toBuffer(), 0);
-      const changeOutputIndex = 1;
+      let changeOutputIndex = 1;
       return {
         tx,
         changeOutputIndex,
@@ -706,6 +713,13 @@ export async function buildMarketV2CancelTxs(params: BuildMarketV2CancelParams):
           tx.inputs[0].setScript(cancelCall.unlockingScript);
           applyListingSpendUnlocks(tx, { nft, listingTx, checkInst, checkVariantIndex: checkVariant.index, amountCheckTx: prep.tx });
           signP2pkhInputs(tx, walletInputIndexes, params.sellerKey);
+        },
+        dropChangeOutput: () => {
+          if (changeOutputIndex >= 0) {
+            tx.outputs.splice(changeOutputIndex, 1);
+            changeOutputIndex = -1;
+          }
+          return -1;
         },
       };
     },

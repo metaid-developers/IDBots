@@ -32,6 +32,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showAllOwned, setShowAllOwned] = useState(false);
 
+  const actionsDisabled = disableDirectActions || data.readOnly === true;
   const allOwned = data.owned ?? [];
   const owned = showAllOwned ? allOwned : allOwned.slice(0, DEFAULT_ROWS);
   const listings = (data.listings ?? []).filter((row) => !cancelledOutpoints.has(row.outpoint)).slice(0, 30);
@@ -45,7 +46,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
     ct(`Refund my stranded NFT market deposit ${row.contractTxid}:${row.contractVout}.`, `取回我滞留在 NFT 市场的托管存款 ${row.contractTxid}:${row.contractVout}。`);
 
   const handleCancel = async (row: NftMarketWalletListingCardRow) => {
-    if (disableDirectActions) return;
+    if (actionsDisabled) return;
     const api = window.electron?.nftMarket?.cancelListing;
     if (!api) {
       dispatchSuiteComposerDraft(cancelPrompt(row));
@@ -54,7 +55,10 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
     setBusyKey(`cancel:${row.outpoint}`);
     setActionMsg(null);
     try {
-      const res = await api({ outpoint: row.outpoint });
+      const res = await api({
+        ...(data.metabotId != null ? { metabotId: data.metabotId } : {}),
+        outpoint: row.outpoint,
+      });
       if (res.ok) {
         setCancelledOutpoints((prev) => new Set([...prev, row.outpoint]));
         setActionMsg({ ok: true, text: ct(`Cancelled listing for #${row.tokenIndex}.`, `已撤销 #${row.tokenIndex} 的挂单。`) });
@@ -69,7 +73,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
   };
 
   const handleRefund = async (row: NftMarketWalletDepositCardRow) => {
-    if (disableDirectActions) return;
+    if (actionsDisabled) return;
     const api = window.electron?.nftMarket?.refundDeposit;
     if (!api) {
       dispatchSuiteComposerDraft(refundPrompt(row));
@@ -79,7 +83,11 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
     setBusyKey(`refund:${key}`);
     setActionMsg(null);
     try {
-      const res = await api({ contractTxid: row.contractTxid, tokenTxid: row.tokenTxid });
+      const res = await api({
+        ...(data.metabotId != null ? { metabotId: data.metabotId } : {}),
+        contractTxid: row.contractTxid,
+        tokenTxid: row.tokenTxid,
+      });
       if (res.ok) {
         setRefundedContracts((prev) => new Set([...prev, key]));
         setActionMsg({ ok: true, text: ct(`Reclaimed ${row.amount} ${row.currencySymbol}.`, `已取回 ${row.amount} ${row.currencySymbol}。`) });
@@ -100,7 +108,9 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
           <NftMarketThumb name="NFT" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[14.5px] font-bold tracking-[-0.02em]">{ct('My NFT Market', '我的 NFT 市场')}</span>
+              <span className="text-[14.5px] font-bold tracking-[-0.02em]">
+                {data.readOnly ? ct('NFT Market Wallet', 'NFT 市场钱包') : ct('My NFT Market', '我的 NFT 市场')}
+              </span>
               <NftMarketBadge />
             </div>
             <div className="mt-[2px] flex items-center gap-1 text-[10.5px] text-[#5b6472] dark:text-[#9aa3b2]">
@@ -153,7 +163,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
                     </div>
                   </div>
                 </div>
-                {!disableDirectActions && (
+                {!actionsDisabled && (
                   <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
@@ -211,7 +221,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
                       </span>
                     </div>
                   </div>
-                  {!disableDirectActions && row.refundable && !reclaimed && (
+                  {!actionsDisabled && row.refundable && !reclaimed && (
                     <button
                       type="button"
                       disabled={busyKey !== null}
@@ -239,7 +249,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
           <>
             <div className="mt-[4px] grid grid-cols-2 gap-[6px] [font-variant-numeric:tabular-nums]">
               {owned.map((item) => (
-                disableDirectActions ? (
+                actionsDisabled ? (
                   <div
                     key={`${item.genesis}:${item.tokenIndex}`}
                     className="group flex min-w-0 items-center gap-2 rounded-[10px] bg-[#f2f4f7] px-[8px] py-[6px] text-left dark:bg-white/[0.045]"
@@ -293,7 +303,7 @@ const NftMarketWalletCard: React.FC<NftMarketWalletCardProps> = ({
         )}
       </div>
 
-      {!disableDirectActions && (
+      {!actionsDisabled && (
         <div className="mt-[10px] flex flex-wrap items-center gap-1.5">
           <button
             type="button"

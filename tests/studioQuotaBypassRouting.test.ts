@@ -179,3 +179,33 @@ test('quota failures re-mark the dead provider and successful turns clear it', (
     'coworkRunner: the serving-route tracker must seed from the bypass route, or the settlement would blame the dead primary',
   );
 });
+
+test('P1-11: backward clock skew drops future quota timestamps, fallback-rescued quota death marks primary, and settings/ME recovery clears memory', () => {
+  const now = 1_800_000_000_000;
+  const futureSerialized = serializeProviderQuotaExhaustionState(new Map([
+    ['deepseek', { sinceMs: now + 60_000, lastProbeAt: now + 60_000 }],
+  ]));
+  assert.equal(
+    parseProviderQuotaExhaustionState(futureSerialized, now).size,
+    0,
+    'future lastProbeAt from backward clock skew must be dropped immediately instead of locking out provider',
+  );
+  assert.ok(
+    /if \(elapsed < 0 \|\| elapsed >= CoworkRunner\.PROVIDER_QUOTA_REPROBE_AFTER_MS\)/.test(source),
+    'coworkRunner: quotaExhaustedBypassEntry must reject negative elapsed time on backward clock skew',
+  );
+  assert.ok(
+    source.includes('this.markProviderQuotaExhausted(gateSourceRoute.provider);'),
+    'coworkRunner: primary quota death must be recorded before fallback rescue overwrites lastAttemptRoute',
+  );
+  assert.ok(
+    source.includes('public clearProviderQuotaExhausted('),
+    'coworkRunner: clearProviderQuotaExhausted must be public so settings save and ME top-up clear exhaustion immediately',
+  );
+  const mainSource = readFileSync(join(here, '../src/main/main.ts'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(
+    mainSource.includes("coworkRunner?.clearProviderQuotaExhausted(['idbots', 'metaid-free'])")
+    && mainSource.includes('coworkRunner?.clearProviderQuotaExhausted(changedProviders)'),
+    'main.ts must clear provider quota exhaustion on ME credit recovery and provider config edits',
+  );
+});

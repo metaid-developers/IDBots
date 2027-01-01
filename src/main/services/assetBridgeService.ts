@@ -36,6 +36,7 @@ import { fetchBtcUtxosForTransfer } from './transferService';
 import { btcSameKeyAddressForms } from './globalMetaid';
 import { getWalletTxStatus } from './walletTxStatusService';
 import { summarizeRawTx } from './btcMultisigScript';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 
 const QUOTE_TTL_MS = 10 * 60_000;
 const POLL_FAST_MS = 30_000;
@@ -142,6 +143,82 @@ class SubmitOutcomeUnknownError extends Error {
     super(detail);
     this.name = 'SubmitOutcomeUnknownError';
   }
+}
+
+function normalizeAddressForCompare(address: string): string {
+  const trimmed = String(address || '').trim();
+  return /^(?:bc1|tb1)/i.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+function sameAddress(a: string, b: string): boolean {
+  return normalizeAddressForCompare(a) === normalizeAddressForCompare(b);
+}
+
+function validateCreatedBridgeOrder(params: {
+  order: OctopusCreatedOrder;
+  quotedQuote: OctopusFeeQuote | null | undefined;
+  view: AssetBridgeJobView;
+  amountSats: number;
+  amountBaseUnits: string;
+  createdBtc: number;
+  createdMvc: number;
+}): string | null {
+  const { order, quotedQuote, view, amountSats, amountBaseUnits, createdBtc, createdMvc } = params;
+  const bridgeAddress = String(order.bridgeAddress || '').trim();
+  if (!bridgeAddress) {
+    return 'Bridge order is missing bridgeAddress; refusing to sign.';
+  }
+  const quotedBridgeAddress = typeof quotedQuote?.bridgeAddress === 'string' ? quotedQuote.bridgeAddress.trim() : '';
+  if (quotedBridgeAddress && !sameAddress(bridgeAddress, quotedBridgeAddress)) {
+    return `Bridge order bridgeAddress (${bridgeAddress}) does not match quoted address (${quotedBridgeAddress}); refusing to sign.`;
+  }
+
+  const orderBtcFeeAddr = String(order.btcFeeAddress || '').trim();
+  const quotedBtcFeeAddr = typeof quotedQuote?.btcFeeAddress === 'string' ? quotedQuote.btcFeeAddress.trim() : '';
+  if (createdBtc > 0 && !orderBtcFeeAddr) {
+    return 'Bridge order requires BTC fee payment but omitted btcFeeAddress; refusing to sign.';
+  }
+  if (orderBtcFeeAddr && quotedBtcFeeAddr && !sameAddress(orderBtcFeeAddr, quotedBtcFeeAddr)) {
+    return `Bridge order btcFeeAddress (${orderBtcFeeAddr}) does not match quoted fee address (${quotedBtcFeeAddr}); refusing to sign.`;
+  }
+
+  const orderMvcFeeAddr = String(order.mvcFeeAddress || '').trim();
+  const quotedMvcFeeAddr = typeof quotedQuote?.mvcFeeAddress === 'string' ? quotedQuote.mvcFeeAddress.trim() : '';
+  if (createdMvc > 0 && !orderMvcFeeAddr) {
+    return 'Bridge order requires MVC fee payment but omitted mvcFeeAddress; refusing to sign.';
+  }
+  if (orderMvcFeeAddr && quotedMvcFeeAddr && !sameAddress(orderMvcFeeAddr, quotedMvcFeeAddr)) {
+    return `Bridge order mvcFeeAddress (${orderMvcFeeAddr}) does not match quoted fee address (${quotedMvcFeeAddr}); refusing to sign.`;
+  }
+
+  const orderReceiveAddr = typeof order.receiveAddress === 'string' ? order.receiveAddress.trim() : '';
+  if (orderReceiveAddr && view.receiveAddress && !sameAddress(orderReceiveAddr, view.receiveAddress)) {
+    return `Bridge order receiveAddress (${orderReceiveAddr}) does not match expected wallet address (${view.receiveAddress}); refusing to sign.`;
+  }
+
+  const orderReceiveAmountRaw =
+    order.receiveAmount !== undefined && order.receiveAmount !== null
+      ? String(order.receiveAmount).trim()
+      : '';
+  if (orderReceiveAmountRaw) {
+    const actualReceive = dec(orderReceiveAmountRaw);
+    if (!actualReceive.isFinite() || actualReceive.lte(0)) {
+      return `Bridge order returned invalid receiveAmount (${orderReceiveAmountRaw}); refusing to sign.`;
+    }
+    const expectedDisplay = dec(view.receiveAmountDisplay);
+    const expectedCandidates: Decimal[] = [expectedDisplay];
+    if (view.scenario === 'btc_mint' && amountSats > 0) {
+      expectedCandidates.push(dec(amountSats));
+    } else if (amountBaseUnits && dec(amountBaseUnits).gt(0)) {
+      expectedCandidates.push(dec(amountBaseUnits));
+    }
+    const matched = expectedCandidates.some((candidate) => candidate.isFinite() && candidate.eq(actualReceive));
+    if (!matched) {
+      return `Bridge order receiveAmount (${orderReceiveAmountRaw}) does not match quoted receiveAmount (${view.receiveAmountDisplay}); refusing to sign.`;
+    }
+  }
+
+  return null;
 }
 
 export class AssetBridgeService {
@@ -697,6 +774,7 @@ export class AssetBridgeService {
     if (!record) return { ok: false, error: 'job not found' };
     if (record.view.state !== 'quote') return { ok: false, error: 'Quote is no longer confirmable' };
     if (record.view.blockers.length) return { ok: false, error: record.view.blockers[0].messageEn };
+    assertChainWriteAllowed();
     record.view.state = 'signing';
     this.save(record);
     try {
@@ -764,6 +842,21 @@ export class AssetBridgeService {
         record.view.error = { messageEn: 'Fees changed; please confirm again', messageZh: '费用已变化，请重新确认', fundsMoved: false };
         this.save(record);
         return { ok: false, job: structuredClone(record.view), error: 'Fees changed; please confirm again' };
+      }
+      const orderMismatch = validateCreatedBridgeOrder({
+        order,
+        quotedQuote: record.quoteJson.quote as OctopusFeeQuote | undefined,
+        view: record.view,
+        amountSats: Math.floor(num(record.quoteJson.amountSats)),
+        amountBaseUnits: String(record.quoteJson.amountBaseUnits ?? ''),
+        createdBtc,
+        createdMvc,
+      });
+      if (orderMismatch) {
+        if (order.orderId && typeof this.client.cancelPrepayOrder === 'function') {
+          void this.client.cancelPrepayOrder(String(order.orderId)).catch(() => undefined);
+        }
+        throw new Error(orderMismatch);
       }
       record.orderJson = order as Record<string, unknown>;
       record.view.orderId = order.orderId;

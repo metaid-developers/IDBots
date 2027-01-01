@@ -610,3 +610,90 @@ test('nftProto helpers agree byte-for-byte with meta-contract dist/mcp01/market-
   assert.equal(mv2.NFT_OP_TRANSFER, sdkNftProto.OP_TRANSFER);
   assert.equal(mv2.NFT_OP_UNLOCK_FROM_CONTRACT, sdkNftProto.OP_UNLOCK_FROM_CONTRACT);
 });
+
+test('P1-5: list and cancel drop sub-dust P2PKH change (<546 sats) to miner fee and still pass full sCrypt verification', async () => {
+  loaded();
+  // 1) First measure exact stage-2 fee for sell and cancel with generous funding.
+  const fxMeasure = createMarketV2Fixture();
+  const generousUtxos = fxMeasure.giveSpace(fxMeasure.addresses.seller, 3, 500_000);
+  const baseList = await mv2.buildMarketV2ListTxs({
+    reader: fxMeasure.reader,
+    sellerKey: fxMeasure.keys.seller,
+    sellerAddress: fxMeasure.addresses.seller,
+    nftUtxo: fxMeasure.nftUtxo,
+    priceSats: 100_000n,
+    feeRate: fxMeasure.feeRate,
+    fundingUtxos: generousUtxos,
+    expected: { codehash: NFT_V3_CODE_HASH, genesis: fxMeasure.queryGenesis, tokenIndex: '802' },
+    salt: Buffer.alloc(8, 9),
+  });
+  const stage1Fee = mv2.sumInputSatoshis(baseList.fundingTx) - mv2.sumOutputSatoshis(baseList.fundingTx);
+  const listStage2Fee = mv2.sumInputSatoshis(baseList.tx) - mv2.sumOutputSatoshis(baseList.tx);
+
+  // Give a single UTXO whose chained change after stage-1 lands stage-2 squarely
+  // inside the 1..545 sat sub-dust window (< DUST_LIMIT).
+  const fxSingle = createMarketV2Fixture();
+  const exactSingleAmount = 546 + stage1Fee + listStage2Fee + 250;
+  const singleUtxo = fxSingle.giveSpace(fxSingle.addresses.seller, 1, exactSingleAmount);
+  const listRes = await mv2.buildMarketV2ListTxs({
+    reader: fxSingle.reader,
+    sellerKey: fxSingle.keys.seller,
+    sellerAddress: fxSingle.addresses.seller,
+    nftUtxo: fxSingle.nftUtxo,
+    priceSats: 100_000n,
+    feeRate: fxSingle.feeRate,
+    fundingUtxos: singleUtxo,
+    expected: { codehash: NFT_V3_CODE_HASH, genesis: fxSingle.queryGenesis, tokenIndex: '802' },
+    salt: Buffer.alloc(8, 9),
+  });
+  for (const out of listRes.tx.outputs) {
+    assert.ok(Number(out.satoshis) >= 546, `list stage-2 must never emit a sub-dust P2PKH output (got ${out.satoshis} sats)`);
+  }
+  assert.equal(listRes.tx.outputs.length, 1, 'sub-dust list stage-2 change must be dropped cleanly to miner fee');
+  {
+    const { fee, size } = satoshisOf(listRes.tx);
+    const minimum = Math.ceil(size * 1);
+    assert.ok(fee >= minimum && fee < minimum + 546 + 64, `dust-dropped list stage-2 fee ${fee} should absorb only sub-dust change above ${minimum}`);
+  }
+
+  // 2) Same sub-dust change drop check for buildMarketV2CancelTxs!
+  const { fx: fxCancelBase, listed: listedBase, sellerUtxos: cancelGenerous } = await listedFixture();
+  const baseCancel = await mv2.buildMarketV2CancelTxs({
+    reader: fxCancelBase.reader,
+    sellerKey: fxCancelBase.keys.seller,
+    sellerAddress: fxCancelBase.addresses.seller,
+    listing: { txId: listedBase.listing.txId, outputIndex: 0 },
+    feeRate: fxCancelBase.feeRate,
+    fundingUtxos: cancelGenerous,
+    locateLockedNft: fxCancelBase.locateLockedNft,
+    expected: { codehash: NFT_V3_CODE_HASH, genesis: fxCancelBase.queryGenesis, tokenIndex: '802', priceSats: 100000n },
+  });
+  const cancelStage1Fee = mv2.sumInputSatoshis(baseCancel.fundingTx) - mv2.sumOutputSatoshis(baseCancel.fundingTx);
+  const cancelStage2Fee = mv2.sumInputSatoshis(baseCancel.tx) - mv2.sumOutputSatoshis(baseCancel.tx);
+  const { fx: fxCancelDust, listed: listedDust } = await listedFixture();
+  // Stage-2 receives listing (546) + check (546) + chained change; size single UTXO so stage-2 leftover is ~250 sats (<546).
+  const cancelSingleUtxo = fxCancelDust.giveSpace(
+    fxCancelDust.addresses.seller,
+    1,
+    Math.max(546 + cancelStage1Fee + cancelStage2Fee - 546 * 2 + 250, 2000),
+  );
+  const cancelDustRes = await mv2.buildMarketV2CancelTxs({
+    reader: fxCancelDust.reader,
+    sellerKey: fxCancelDust.keys.seller,
+    sellerAddress: fxCancelDust.addresses.seller,
+    listing: { txId: listedDust.listing.txId, outputIndex: 0 },
+    feeRate: fxCancelDust.feeRate,
+    fundingUtxos: cancelSingleUtxo,
+    locateLockedNft: fxCancelDust.locateLockedNft,
+    expected: { codehash: NFT_V3_CODE_HASH, genesis: fxCancelDust.queryGenesis, tokenIndex: '802', priceSats: 100000n },
+  });
+  for (const out of cancelDustRes.tx.outputs) {
+    assert.ok(Number(out.satoshis) >= 546, `cancel stage-2 must never emit a sub-dust P2PKH output (got ${out.satoshis} sats)`);
+  }
+  assert.equal(cancelDustRes.tx.outputs.length, 1, 'sub-dust cancel stage-2 change must be dropped cleanly to miner fee');
+  {
+    const { fee, size } = satoshisOf(cancelDustRes.tx);
+    const minimum = Math.ceil(size * 1);
+    assert.ok(fee >= minimum && fee < minimum + 546 + 64, `dust-dropped cancel stage-2 fee ${fee} should absorb only sub-dust change above ${minimum}`);
+  }
+});

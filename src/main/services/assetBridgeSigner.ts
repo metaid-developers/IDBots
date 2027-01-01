@@ -11,6 +11,7 @@ import { buildMvcOrderedRawTxBundle } from './walletRawTxService';
 import type { executeMrc20Transfer, ExecuteMrc20TransferOptions } from './mrc20Service';
 import { recordMvcSpentOutpoints } from './mvcSpendSessionState';
 import { recordMvcFtBundleSpendSession as defaultRecordMvcFtBundleSpendSession } from './mvcFtService';
+import { assertChainWriteAllowed } from '../libs/runtimeDataPaths';
 import type { AssetBridgeScenario } from '../../renderer/components/chat/assetBridgeCardSyntax';
 
 export interface AssetBridgeUtxo {
@@ -348,6 +349,7 @@ export async function signAssetBridgeScenario(params: {
   walletMinerMvcSats?: number;
   mrc20SubmitSigned?: ExecuteMrc20TransferOptions['submitSigned'];
 }): Promise<AssetBridgeSignResult> {
+  assertChainWriteAllowed();
   if (params.scenario === 'btc_mint') {
     const feeSats = Math.floor(Number(params.order.btcFeeSats ?? 0));
     const feeAddr = String(params.order.btcFeeAddress || '').trim();

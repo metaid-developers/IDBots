@@ -17631,6 +17631,9 @@ if (!gotTheLock) {
   registerIpcHandler('nftMarket:cancelListing', async (_event, input: { metabotId?: number; outpoint?: string }) => {
     try {
       if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      if (input?.metabotId !== undefined && (!Number.isSafeInteger(Number(input.metabotId)) || Number(input.metabotId) <= 0)) {
+        return { ok: false, error: 'Invalid metabotId' };
+      }
       const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
       if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
       const outpoint = String(input?.outpoint || '').trim();
@@ -17650,6 +17653,9 @@ if (!gotTheLock) {
   }) => {
     try {
       if (!isChainWriteAllowed()) return { ok: false, error: 'This instance is read-only. No NFT market transaction was submitted.' };
+      if (input?.metabotId !== undefined && (!Number.isSafeInteger(Number(input.metabotId)) || Number(input.metabotId) <= 0)) {
+        return { ok: false, error: 'Invalid metabotId' };
+      }
       const metabotId = resolveDefaultOrderbookMetabotId(input?.metabotId);
       if (!metabotId) return { ok: false, error: 'No active MetaBot wallet found' };
       const wallet = await getMvcNftMarketService().getMyWallet({ metabotId });
@@ -25291,7 +25297,14 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     getMetabotStore,
     getUserIdentityStore,
   });
-  registerTrafficAccountIpcHandlers({ registerIpcHandler });
+  const notifyFreeQuotaRecovered = (): void => {
+    coworkRunner?.clearProviderQuotaExhausted(['idbots', 'metaid-free']);
+    void quotaNudgeController?.refresh().catch(() => undefined);
+  };
+  registerTrafficAccountIpcHandlers({
+    registerIpcHandler,
+    onBalanceCredited: notifyFreeQuotaRecovered,
+  });
 
   // ME points (S9 积分 UI): /v1/me/* client. Identity-signed endpoints are
   // optional — a missing local identity only fails the signed calls; public
@@ -25302,6 +25315,7 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // 积分增量包 toggle: the kvStore may still be opening while early IPC
     // fires — getStoreOrNull reads as "default (ON)" until it is ready.
     getSettingsStore: getStoreOrNull,
+    onQuotaRecovered: notifyFreeQuotaRecovered,
     // S9 v1.2: reuse the S3 receiving-info row so ops can paste the payee QR
     // in 收款设置 and have the ME purchase flow pick it up without a rebuild.
     getSavedPaymentInfo: () => {
@@ -26135,7 +26149,10 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     getStore,
     getUserIdentityStore,
   });
-  registerBundleIpcHandlers({ registerIpcHandler });
+  registerBundleIpcHandlers({
+    registerIpcHandler,
+    onBundleCredited: notifyFreeQuotaRecovered,
+  });
 
   // Mobile gateway channels (REQ-A-24). `gateway:file:sign` mints a signed
   // download token with the RUNNING gateway's secret — on plain desktop it
@@ -29355,14 +29372,39 @@ registerIpcHandler('gigSquare:sendOrder', async (_event, params: {
     // the owner ever learning the brain settings. The one-shot startup
     // backfill above covers providers that already existed at boot; this
     // watch covers providers added (or re-enabled/keyed) while the app runs.
+    const snapshotProviderConfigFingerprints = (
+      cfg: { providers?: Record<string, { enabled?: boolean; apiKey?: string | null; baseUrl?: string | null } | undefined> } | undefined,
+    ): Map<string, string> => {
+      const map = new Map<string, string>();
+      for (const [key, provider] of Object.entries(cfg?.providers ?? {})) {
+        if (!provider) continue;
+        map.set(key, `${provider.enabled === true ? '1' : '0'}|${provider.apiKey ?? ''}|${provider.baseUrl ?? ''}`);
+      }
+      return map;
+    };
+    let lastProviderConfigFingerprints = snapshotProviderConfigFingerprints(
+      getStore().get<{ providers?: Record<string, { enabled?: boolean; apiKey?: string | null; baseUrl?: string | null }> }>('app_config'),
+    );
     let lastUsablePaidProviderKeys = collectUsablePaidProviderKeys(
       getStore().get<{ providers?: Record<string, { enabled?: boolean; apiKey?: string | null; models?: Array<{ id?: string }> }> }>('app_config'),
     );
     getStore().onDidChange('app_config', () => {
       try {
-        const currentKeys = collectUsablePaidProviderKeys(
-          getStore().get<{ providers?: Record<string, { enabled?: boolean; apiKey?: string | null; models?: Array<{ id?: string }> }> }>('app_config'),
-        );
+        const latestAppConfig = getStore().get<{
+          providers?: Record<string, { enabled?: boolean; apiKey?: string | null; baseUrl?: string | null; models?: Array<{ id?: string }> }>;
+        }>('app_config');
+        const nextFingerprints = snapshotProviderConfigFingerprints(latestAppConfig);
+        const changedProviders: string[] = [];
+        for (const [key, fp] of nextFingerprints) {
+          if (lastProviderConfigFingerprints.get(key) !== fp) {
+            changedProviders.push(key);
+          }
+        }
+        lastProviderConfigFingerprints = nextFingerprints;
+        if (changedProviders.length > 0) {
+          coworkRunner?.clearProviderQuotaExhausted(changedProviders);
+        }
+        const currentKeys = collectUsablePaidProviderKeys(latestAppConfig);
         const addedKeys = currentKeys.filter((key) => !lastUsablePaidProviderKeys.includes(key));
         lastUsablePaidProviderKeys = currentKeys;
         // Any provider-catalog change (add/remove/key edit/free-relay

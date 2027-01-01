@@ -96,7 +96,18 @@ const COPY_ARTIFACTS = copyJsSources.map((relativeSource) => ({
   from: `compile:electron copy (src/main/${relativeSource.split(path.sep).join('/')})`,
 }));
 
-const ARTIFACTS = [...ENTRY_ARTIFACTS, ...WORKER_ARTIFACTS, ...SERVICE_ARTIFACTS, ...COPY_ARTIFACTS];
+// --- 5) Compiled Market V2 runtime modules required by buildMvcNftTradeRawTxWorker.js.
+const marketV2Dir = path.join(SOURCE_ROOT, 'libs', 'mvc-nft-market-v2');
+const marketV2Sources = fs.existsSync(marketV2Dir)
+  ? fs.readdirSync(marketV2Dir).filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts')).map((name) => name.replace(/\.ts$/, ''))
+  : [];
+if (marketV2Sources.length === 0) die('no src/main/libs/mvc-nft-market-v2/*.ts found — update the artifact check');
+const MARKET_V2_ARTIFACTS = marketV2Sources.map((basename) => ({
+  file: path.join(OUT_MAIN, 'libs', 'mvc-nft-market-v2', `${basename}.js`),
+  from: `compile:electron (src/main/libs/mvc-nft-market-v2/${basename}.ts)`,
+}));
+
+const ARTIFACTS = [...ENTRY_ARTIFACTS, ...WORKER_ARTIFACTS, ...SERVICE_ARTIFACTS, ...COPY_ARTIFACTS, ...MARKET_V2_ARTIFACTS];
 
 // --- Verdict: every artifact must exist as a non-empty regular file.
 if (!fs.existsSync(OUT_ROOT)) {
