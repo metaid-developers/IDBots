@@ -35,6 +35,18 @@ import type { Mrc20MarketOrderRow, Mrc20TokenItem } from '../services/mrc20Marke
 import { convertGlobalMetaIdToAddresses, extractGlobalMetaIdCandidate } from '../services/globalMetaid';
 
 const SATOSHI_PER_BTC = 100_000_000;
+const BTC_BASE58_ADDRESS_RE = /^[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}$/;
+const BTC_BECH32_ADDRESS_RE = /^(?:bc1|tb1)[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{25,87}$/i;
+
+/**
+ * Strict BTC address format predicate so local MetaBot names starting with
+ * M/N/1/3 (e.g. "MetaBot", "Maya", "Nova") are never misclassified as raw BTC
+ * addresses during `wallet_mrc20_send` recipient resolution.
+ */
+export function isLikelyBtcAddress(value: string): boolean {
+  const trimmed = String(value || '').trim();
+  return BTC_BASE58_ADDRESS_RE.test(trimmed) || BTC_BECH32_ADDRESS_RE.test(trimmed);
+}
 
 export interface Mrc20MarketAssetActionConfirmationInfo {
   toolName:
@@ -711,7 +723,7 @@ export function buildMrc20MarketAgentTools(deps: {
         }
         receiverLabel = toAddress;
         toAddress = decoded.btcAddress;
-      } else if (!/^(1|3|bc1|tb1|m|n)/i.test(toAddress) && control.resolveMetabotBtcAddressByName) {
+      } else if (!isLikelyBtcAddress(toAddress) && control.resolveMetabotBtcAddressByName) {
         const resolved = control.resolveMetabotBtcAddressByName(toAddress);
         if (!resolved) {
           return textResult(`wallet_mrc20_send: "${toAddress}" is not a valid BTC address or local MetaBot name.`, true);

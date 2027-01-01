@@ -531,20 +531,46 @@ export class Mrc20MarketService {
     throw new Error('Failed to converge BTC funding selection for PSBT fee estimation.');
   }
 
-  private async collectAllAssetOutpoints(signer: Mrc20SessionSigner, tickId?: string): Promise<Set<string>> {
+  /**
+   * Collect EVERY MRC-20 asset outpoint owned by `signer.btcAddress` across ALL
+   * ticks and ALL pagination pages. Fails CLOSED on indexer errors so a partial
+   * or failed lookup can never cause BTC funding selection to burn another
+   * MRC-20 token sitting on a >=1000 sat UTXO.
+   */
+  private async collectAllAssetOutpoints(signer: Mrc20SessionSigner): Promise<Set<string>> {
     const out = new Set<string>();
+    const PAGE_SIZE = 200;
+    const MAX_PAGES = 25;
+    let cursor = 0;
     try {
-      const rows = await this.client.getAddressUtxos(signer, {
-        address: signer.btcAddress,
-        ...(tickId ? { tickId } : {}),
-        cursor: 0,
-        size: 200,
-      });
-      for (const r of rows) {
-        if (r.txId) out.add(utxoKey(r.txId, r.outputIndex));
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const rows = await this.client.getAddressUtxos(signer, {
+          address: signer.btcAddress,
+          cursor,
+          size: PAGE_SIZE,
+        });
+        const sizeBefore = out.size;
+        for (const r of rows) {
+          if (r.txId) out.add(utxoKey(r.txId, r.outputIndex));
+          for (const entry of r.mrc20s ?? []) {
+            if (!entry.txPoint) continue;
+            const [ptTx = '', ptIdx = ''] = String(entry.txPoint).split(':');
+            const parsedIdx = Number(ptIdx);
+            if (ptTx && Number.isInteger(parsedIdx) && parsedIdx >= 0) {
+              out.add(utxoKey(ptTx, parsedIdx));
+            }
+          }
+        }
+        if (rows.length < PAGE_SIZE || out.size === sizeBefore) {
+          break;
+        }
+        cursor += rows.length;
       }
-    } catch {
-      // Non-fatal: <1000 sat carrier floor still protects standard 546-sat carriers
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Failed to verify protected MRC-20 UTXOs for ${signer.btcAddress}; refusing BTC funding selection to protect MRC-20 assets (${msg}).`,
+      );
     }
     return out;
   }
@@ -686,7 +712,7 @@ export class Mrc20MarketService {
     const rawBuyerUtxos = this.deps.fetchUtxos
       ? await this.deps.fetchUtxos(wallet.address)
       : await fetchBtcUtxos(wallet.address, true);
-    const excludeUtxoIds = await this.collectAllAssetOutpoints(signer, token.mrc20Id);
+    const excludeUtxoIds = await this.collectAllAssetOutpoints(signer);
     const forbiddenInputOutpoints = new Set<string>(excludeUtxoIds);
     for (const u of rawBuyerUtxos) {
       if (u.txId) forbiddenInputOutpoints.add(utxoKey(u.txId, u.outputIndex));
@@ -1029,13 +1055,19 @@ export class Mrc20MarketService {
     }
 
     const feeRate = input.feeRate ?? (await this.client.getRecommendedFee());
-    const utxoRows = await this.client.getAddressUtxos(signer, {
-      address: wallet.address,
-      tickId: token.mrc20Id,
-      cursor: 0,
-      size: 200,
-    });
-    const knownAssetIds = new Set<string>(utxoRows.map((r) => utxoKey(r.txId, r.outputIndex)));
+    const [utxoRows, allProtectedOutpoints] = await Promise.all([
+      this.client.getAddressUtxos(signer, {
+        address: wallet.address,
+        tickId: token.mrc20Id,
+        cursor: 0,
+        size: 200,
+      }),
+      this.collectAllAssetOutpoints(signer),
+    ]);
+    const knownAssetIds = new Set<string>(allProtectedOutpoints);
+    for (const r of utxoRows) {
+      if (r.txId) knownAssetIds.add(utxoKey(r.txId, r.outputIndex));
+    }
     const unlockedRows = utxoRows.filter((r) => !r.orderId && r.blockHeight !== -1);
 
     let assetUtxo: { txId: string; outputIndex: number; satoshis: number } | null = null;
@@ -1205,7 +1237,10 @@ export class Mrc20MarketService {
         });
         const lockedRows = rows.filter((r) => r.orderId === input.orderId);
         if (lockedRows.length > 0) {
-          const knownAssetIds = new Set<string>(rows.map((r) => utxoKey(r.txId, r.outputIndex)));
+          const knownAssetIds = await this.collectAllAssetOutpoints(signer);
+          for (const r of rows) {
+            if (r.txId) knownAssetIds.add(utxoKey(r.txId, r.outputIndex));
+          }
           unlockResult = await this.executeSelfTransfer({
             wallet,
             signer,

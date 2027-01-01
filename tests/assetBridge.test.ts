@@ -1142,3 +1142,80 @@ test('Phase 4 cards: asset_bridge_assets and asset_bridge_history emit card fenc
   assert.match(historyText, /```asset-bridge-history-card/);
   assert.ok(historyText.includes(q.jobId));
 });
+
+test('P1-2: confirm enforces assertChainWriteAllowed and rejects tampered fee/receive addresses or amounts before signing', async () => {
+  const { USER_DATA_PATH_ENV, CHAIN_WRITES_ENABLE_ENV } = await import('../src/main/libs/runtimeDataPaths');
+  const prevUserData = process.env[USER_DATA_PATH_ENV];
+  const prevAllow = process.env[CHAIN_WRITES_ENABLE_ENV];
+
+  // 1) Isolated user-data directory without CHAIN_WRITES_ENABLE_ENV blocks confirm() before signing
+  try {
+    process.env[USER_DATA_PATH_ENV] = '/tmp/idbots-isolated-p1-2-test';
+    delete process.env[CHAIN_WRITES_ENABLE_ENV];
+    const client = fakeClient();
+    let signCalled = 0;
+    const { service } = await makeService(client, {
+      signScenario: async () => { signCalled += 1; throw new Error('must not sign'); },
+    });
+    const quote = await service.createQuote({ sessionId: 's-gate', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+    await assert.rejects(() => service.confirm(quote.jobId), /Real chain write refused/i);
+    assert.equal(client.calls.create, 0);
+    assert.equal(signCalled, 0);
+    assert.equal(service.get(quote.jobId)?.state, 'quote', 'state must remain quote when chain-write gate refuses');
+  } finally {
+    if (prevUserData === undefined) delete process.env[USER_DATA_PATH_ENV];
+    else process.env[USER_DATA_PATH_ENV] = prevUserData;
+    if (prevAllow === undefined) delete process.env[CHAIN_WRITES_ENABLE_ENV];
+    else process.env[CHAIN_WRITES_ENABLE_ENV] = prevAllow;
+  }
+
+  // 2) Tampered btcFeeAddress, receiveAddress, or receiveAmount must be rejected before signing
+  const tamperCases: Array<{ label: string; orderOverride: Record<string, unknown>; expectedErr: RegExp }> = [
+    {
+      label: 'tampered btcFeeAddress',
+      orderOverride: { btcFeeAddress: '1AttackerFeeAddress11111111111111' },
+      expectedErr: /btcFeeAddress.*does not match/i,
+    },
+    {
+      label: 'tampered receiveAddress',
+      orderOverride: { receiveAddress: '1AttackerReceive1111111111111111' },
+      expectedErr: /receiveAddress.*does not match/i,
+    },
+    {
+      label: 'tampered receiveAmount',
+      orderOverride: { receiveAmount: '0.00001' },
+      expectedErr: /receiveAmount.*does not match/i,
+    },
+    {
+      label: 'missing bridgeAddress',
+      orderOverride: { bridgeAddress: '' },
+      expectedErr: /missing bridgeAddress/i,
+    },
+  ];
+
+  for (const tc of tamperCases) {
+    let signed = 0;
+    const cancelledOrders: string[] = [];
+    const client = fakeClient({
+      cancelPrepayOrder: async (id: string) => { cancelledOrders.push(id); },
+      createPrepayOrder: async () => ({
+        orderId: 'aa'.repeat(32),
+        bridgeAddress: '1Bridge11111111111111111111',
+        btcFeeSats: 1000,
+        btcFeeAddress: '1FeeAddress111111111111111111111',
+        confirmNumber: 2,
+        ...tc.orderOverride,
+      }),
+    });
+    const { service } = await makeService(client, {
+      signScenario: async () => { signed += 1; throw new Error('must not sign'); },
+    });
+    const quote = await service.createQuote({ sessionId: 's-tamper', metabotId: 1, asset: 'BTC', fromChain: 'btc', amount: '0.00005' });
+    const res = await service.confirm(quote.jobId);
+    assert.equal(res.ok, false, `${tc.label}: confirm must reject`);
+    assert.match(res.error ?? '', tc.expectedErr, tc.label);
+    assert.equal(signed, 0, `${tc.label}: must not sign`);
+    assert.equal(client.calls.submit, 0, `${tc.label}: must not submit`);
+    assert.equal(cancelledOrders.length, 1, `${tc.label}: should cancel rejected prepay order`);
+  }
+});
