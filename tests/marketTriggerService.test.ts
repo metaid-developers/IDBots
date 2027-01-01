@@ -473,3 +473,40 @@ test('MarketTrigger hardening: modal receives accurate terms, orderbook_place en
   svc.dispose();
   db.close();
 });
+
+test('P2-12: MarketTriggerCard renders Expires At once without duplicating it when unobserved, and MarketTriggersCard catches IPC errors', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const db = await memoryDb();
+  const svc = new MarketTriggerService({
+    db,
+    orderbookService: makeFakeOrderbookService(),
+    mandateGate: new FtMandateGate(),
+    enableNetworkWatchers: false,
+  });
+  const trig = await svc.createTrigger({
+    metabotId: 1,
+    sessionId: 'sess-p212',
+    pair: 'SPACE/mBTC',
+    mode: 'alert',
+    direction: 'lte',
+    targetPrice: '0.00000038',
+  });
+  const unobserved = { ...trig, lastObservedPrice: undefined };
+  const html = renderToStaticMarkup(React.createElement(MarketTriggerCard, { data: { trigger: unobserved } }));
+  const expiresCount = (html.match(/Expires At|有效期至/g) ?? []).length;
+  assert.equal(expiresCount, 1, 'Expires At must appear exactly once even before the first price observation');
+  assert.match(html, /Latest Observed|最近观测价/);
+  assert.match(html, /Pending first check|待首次观测/);
+
+  const listSource = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '../src/renderer/components/chat/MarketTriggersCard.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  assert.equal((listSource.match(/catch \(err\)/g) ?? []).length >= 2, true, 'MarketTriggersCard must catch refresh and row-action errors');
+  assert.ok(listSource.includes('setActionError('), 'MarketTriggersCard must surface action errors in UI');
+
+  svc.dispose();
+  db.close();
+});

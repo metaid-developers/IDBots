@@ -41,3 +41,28 @@ test('a closed selector has one named focus target and no dangling active option
   assert.doesNotMatch(html, /aria-activedescendant|aria-controls/);
   assert.match(html, /中文/);
 });
+
+test('P2-12: ThemedSelect keeps preventDefault only on option items so native dropdown scrollbars remain draggable', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '../src/renderer/components/ui/ThemedSelect.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  const popoverBlock = source.match(/\{position && \(\s*<div[\s\S]*?<ul/)?.[0] ?? '';
+  assert.ok(popoverBlock, 'popover wrapper must exist');
+  assert.equal(
+    popoverBlock.includes('preventDefault'),
+    false,
+    'popover container must not call preventDefault on mousedown so scrollbar dragging works natively',
+  );
+  assert.ok(
+    source.includes('role="option"') && source.includes('onMouseDown={event => event.preventDefault()}'),
+    'option items must still suppress focus loss before onClick fires',
+  );
+  assert.ok(
+    source.includes("document.addEventListener('mousedown', onPointerDownOutside, true)"),
+    'clicking outside container must close the popover',
+  );
+});
