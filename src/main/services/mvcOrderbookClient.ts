@@ -840,6 +840,54 @@ export function solveHumanPoWSync(
   throw new Error('Failed to solve orderbook human verification PoW challenge');
 }
 
+/**
+ * Asynchronous event-loop-friendly solver for `HumanVerifyStrict` SHA-256 PoW:
+ * computes hashes in small slices (`chunkSize` iterations per tick) and yields
+ * via `setImmediate` between slices so the Electron main thread never stalls
+ * on high-difficulty challenges. Produces the exact same deterministic nonce
+ * as `solveHumanPoWSync`.
+ */
+export async function solveHumanPoWAsync(
+  challenge: string,
+  difficulty: number,
+  options: {
+    maxIterations?: number;
+    chunkSize?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<string> {
+  const maxIterations = Math.max(1, Math.floor(options.maxIterations ?? (1 << 23)));
+  const chunkSize = Math.max(64, Math.floor(options.chunkSize ?? 2_048));
+  const targetBits = Math.max(8, Math.min(24, Math.floor(difficulty || 14)));
+  const deadlineMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Date.now() + options.timeoutMs
+      : null;
+  const prefix = `${challenge}:`;
+
+  for (let start = 0; start < maxIterations; start += chunkSize) {
+    if (options.signal?.aborted) {
+      throw new OrderbookApiError('Orderbook human verification PoW aborted');
+    }
+    if (deadlineMs !== null && Date.now() > deadlineMs) {
+      throw new OrderbookApiError('Orderbook human verification PoW timed out');
+    }
+    const end = Math.min(start + chunkSize, maxIterations);
+    for (let i = start; i < end; i += 1) {
+      const nonce = i.toString(36);
+      const digest = crypto.createHash('sha256').update(prefix + nonce).digest();
+      if (countLeadingZeroBits(digest) >= targetBits) {
+        return nonce;
+      }
+    }
+    if (end < maxIterations) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  throw new Error('Failed to solve orderbook human verification PoW challenge');
+}
+
 export interface MvcOrderbookClientOptions {
   baseUrl?: string;
   timeoutMs?: number;
@@ -1062,7 +1110,9 @@ export class MvcOrderbookClient {
     if (!payload?.challenge || typeof payload.difficulty !== 'number') {
       throw new OrderbookApiError('Invalid human-challenge payload from Orderbook API');
     }
-    const nonce = solveHumanPoWSync(payload.challenge, payload.difficulty);
+    const nonce = await solveHumanPoWAsync(payload.challenge, payload.difficulty, {
+      timeoutMs: this.timeoutMs,
+    });
     return {
       'X-Client-Type': 'web',
       'X-PoW-Challenge': payload.challenge,
