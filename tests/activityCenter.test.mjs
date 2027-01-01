@@ -1099,3 +1099,49 @@ test('P0-D1: stat-validated delivery cache detects tampering immediately and ski
   read();
   assert.equal(scannedMessages, false, 'legacy refusal scan must be skipped when no quick tasks exist');
 });
+
+test('P2-5 & P2-9: unreadReminderCount counts beyond 200 newer rows without body scans, and daily report readWork initializes lazy stores', async t => {
+  const { db } = await setup(t);
+  const { unreadReminderCount } = require('../dist-electron/main/services/activityCenter.js');
+  // Seed 3 older unread reminders, then 210 newer read/preview rows that would
+  // push the unread rows past the old LIMIT 200 cutoff.
+  db.run(`CREATE TABLE IF NOT EXISTS notification_events (
+    event_id TEXT PRIMARY KEY,
+    task_id TEXT,
+    type TEXT,
+    body TEXT,
+    created_at INTEGER,
+    read_at INTEGER
+  )`);
+  const base = 1_700_000_000_000;
+  for (let i = 0; i < 3; i += 1) {
+    db.run(
+      `INSERT INTO notification_events (event_id, task_id, type, body, created_at, read_at) VALUES (?, ?, 'scheduled.reminder', ?, ?, NULL)`,
+      [`old-unread-${i}`, 'task-1', `Old unread ${i}`, base + i],
+    );
+  }
+  for (let i = 0; i < 210; i += 1) {
+    const type = i % 2 === 0 ? 'scheduled.reminder_preview' : 'scheduled.reminder';
+    const readAt = type === 'scheduled.reminder' ? base + 10_000 + i : null;
+    db.run(
+      `INSERT INTO notification_events (event_id, task_id, type, body, created_at, read_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      [`newer-${i}`, 'task-1', type, `Newer ${i}`, base + 1_000 + i, readAt],
+    );
+  }
+  assert.equal(unreadReminderCount(db), 3, 'unreadReminderCount must not be truncated by LIMIT 200');
+
+  // P2-5 static check: startDailyReportService.readWork must initialize lazy stores before querying activity tables.
+  const mainSource = fs.readFileSync(path.resolve(import.meta.dirname, '../src/main/main.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const readWorkMatch = mainSource.match(/readWork:\s*\(start,\s*end,\s*zh\)\s*=>\s*\{[\s\S]*?return readBriefingWork/);
+  assert.ok(readWorkMatch, 'startDailyReportService.readWork must exist in main.ts');
+  for (const initCall of [
+    'getCoworkStore();',
+    'getScheduledTaskStore();',
+    'getStudioDecisionQueueStore();',
+    'getProactiveFollowUpStore();',
+    'getLongTermTaskStore();',
+    'getOrchestrationStore();',
+  ]) {
+    assert.ok(readWorkMatch[0].includes(initCall), `startDailyReportService.readWork must initialize ${initCall}`);
+  }
+});
