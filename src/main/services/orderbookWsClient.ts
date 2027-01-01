@@ -120,6 +120,8 @@ export class OrderbookWsClient {
 
     const addedPairs = [...nextPairs].filter((p) => !this.pairs.has(p));
     const addedAddresses = [...nextAddresses].filter((a) => !this.addresses.has(a));
+    const removedPairs = [...this.pairs].filter((p) => !nextPairs.has(p));
+    const removedAddresses = [...this.addresses].filter((a) => !nextAddresses.has(a));
     this.pairs.clear();
     for (const p of nextPairs) this.pairs.add(p);
     this.addresses.clear();
@@ -131,6 +133,13 @@ export class OrderbookWsClient {
     }
 
     if (this.isConnected()) {
+      for (const pair of removedPairs) {
+        this.sendJson({ op: 'unsubscribe', channel: 'depth', pair });
+        this.sendJson({ op: 'unsubscribe', channel: 'trades', pair });
+      }
+      for (const address of removedAddresses) {
+        this.sendJson({ op: 'unsubscribe', channel: 'orders', address });
+      }
       for (const pair of addedPairs) {
         this.sendJson({ op: 'subscribe', channel: 'depth', pair });
         this.sendJson({ op: 'subscribe', channel: 'trades', pair });

@@ -313,6 +313,28 @@ test('OrderbookWsClient subscribes pairs/addresses and dispatches price ticks an
   assert.equal(ticks[0].bestBidRaw, '0.00000038');
   assert.equal(orders.length, 1);
   assert.equal(orders[0].event, 'filled');
+
+  // Removing a pair and address while keeping another subscription sends explicit unsubscribe ops
+  const PAIR_KEY_2 = 'metaid:11111111:22222222';
+  const BOT_ADDR_2 = '1TriggerTestBotAddr987654321';
+  sent.length = 0;
+  client.setSubscriptions({ pairs: [PAIR_KEY_2], addresses: [BOT_ADDR_2] });
+  assert.deepEqual(sent, [
+    { op: 'unsubscribe', channel: 'depth', pair: PAIR_KEY },
+    { op: 'unsubscribe', channel: 'trades', pair: PAIR_KEY },
+    { op: 'unsubscribe', channel: 'orders', address: BOT_ADDR },
+    { op: 'subscribe', channel: 'depth', pair: PAIR_KEY_2 },
+    { op: 'subscribe', channel: 'trades', pair: PAIR_KEY_2 },
+    { op: 'subscribe', channel: 'orders', address: BOT_ADDR_2 },
+  ]);
+
+  // Removing only the address leaves pair subscribed and unsubscribes orders channel
+  sent.length = 0;
+  client.setSubscriptions({ pairs: [PAIR_KEY_2], addresses: [] });
+  assert.deepEqual(sent, [
+    { op: 'unsubscribe', channel: 'orders', address: BOT_ADDR_2 },
+  ]);
+
   client.dispose();
 });
 

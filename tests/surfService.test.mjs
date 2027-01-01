@@ -879,6 +879,19 @@ test('digest-only harness (no session injected) never reports a skip', async () 
 
 const tmpReportDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-surf-report-'));
 
+const disposeDbAndDir = (db, dir) => {
+  try {
+    db?.close?.();
+  } catch {
+    // best-effort handle release for Windows CI
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // best-effort temp-dir cleanup for Windows CI
+  }
+};
+
 test('a finished run writes <date>-<runId>.md whose markdown equals the stored row', async () => {
   const db = createNativeSqliteDatabase(':memory:');
   const store = new MetawebSurfStore(db, () => {});
@@ -902,7 +915,7 @@ test('a finished run writes <date>-<runId>.md whose markdown equals the stored r
     assert.deepEqual(fs.readdirSync(dir), [expectedName], 'one file per run, nothing extra');
     assert.equal(fs.readFileSync(filePath, 'utf8'), run.reportMarkdown, 'file body must equal the stored markdown');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    disposeDbAndDir(db, dir);
   }
 });
 
@@ -932,7 +945,7 @@ test('a store-truncated report keeps the full text on disk with a truncation hea
     assert.ok(text.includes(reportMarkdown), 'the file carries the FULL report');
     assert.ok(text.length > reportMarkdown.length, 'header rides on top, body stays whole');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    disposeDbAndDir(db, dir);
   }
 });
 
@@ -949,7 +962,24 @@ test('no reportDir (or a failing write) never fails the run', async () => {
     assert.equal(run.status, 'done', 'a disk failure is best effort — the run still succeeds');
     assert.equal(run.reportMarkdown, '# Report');
   } finally {
-    fs.rmSync(path.dirname(blockedDir), { recursive: true, force: true });
+    disposeDbAndDir(db, path.dirname(blockedDir));
+  }
+});
+
+test('main.ts metaweb pagination loops guard against repeated or cyclic nextCursor', () => {
+  const mainSrc = fs
+    .readFileSync(path.resolve('src/main/main.ts'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  for (const label of ['fetchPredictionReception:', 'fetchSurfInbox:', 'fetchSurfReception:', 'fetchProtocolRadar:']) {
+    const start = mainSrc.indexOf(label);
+    assert.ok(start >= 0, `expected ${label} in src/main/main.ts`);
+    const snippet = mainSrc.slice(start, start + 1400);
+    assert.match(snippet, /const seenCursors = new Set<string>\(\);/, `${label} must track seenCursors`);
+    assert.match(
+      snippet,
+      /page\.nextCursor === cursor \|\| seenCursors\.has\(page\.nextCursor\)/,
+      `${label} must stop on repeated or cyclic nextCursor`,
+    );
   }
 });
 
