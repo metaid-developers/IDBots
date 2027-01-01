@@ -64,11 +64,19 @@ export interface StudioDecisionQueueItem {
   status: StudioDecisionStatus;
   presentedSessionId: string | null;
   presentedAt: string | null;
+  deferredAt: string | null;
+  deferUntil: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * Default cooldown applied when an owner-topic switch or explicit Twin deferral
+ * parks an active Studio decision card back into the Notification Center.
+ */
+export const DEFAULT_STUDIO_DECISION_DEFER_COOLDOWN_MS = 30 * 60_000;
 
 export interface EnqueueStudioDecisionInput {
   dedupeKey?: string | null;
@@ -178,16 +186,32 @@ export interface StudioPresentationFocus {
   onlyMatchingOriginSession?: boolean;
   chapterStartedAt?: number;
   ownerTurnAt?: number;
+  /** Current wall-clock timestamp (ms) used to evaluate explicit defer cooldowns. */
+  nowMs?: number;
 }
 
 // The inbox and transactional guards still see every open item. Only the
 // unsolicited Studio presentation is scoped to the current conversation.
 export function inStudioFocus(item: StudioDecisionQueueItem, sessionId: string, focus?: StudioPresentationFocus) {
-  if (!focus || (item.kind !== 'acceptance' && item.kind !== 'decision')) return true;
+  if (!focus) return true;
+  if (item.status === 'queued') {
+    if (item.deferUntil) {
+      const untilMs = Date.parse(item.deferUntil);
+      const nowMs = Number.isFinite(focus.nowMs) ? focus.nowMs! : Date.now();
+      if (Number.isFinite(untilMs) && nowMs < untilMs) return false;
+    }
+    if (item.presentedSessionId === sessionId) {
+      if (item.deferredAt) return false;
+      if ((item.kind === 'acceptance' || item.kind === 'decision')
+          && Date.parse(item.presentedAt ?? '') < (focus.ownerTurnAt ?? 0)) {
+        return false;
+      }
+    }
+  }
+  if (item.kind !== 'acceptance' && item.kind !== 'decision') return true;
   if (item.originStudioSessionId && item.originStudioSessionId !== sessionId) return true;
   if (item.kind === 'acceptance' && Date.parse(item.createdAt) < (focus.chapterStartedAt ?? 0)) return false;
-  return !(item.status === 'queued' && item.presentedSessionId === sessionId
-    && Date.parse(item.presentedAt ?? '') < (focus.ownerTurnAt ?? 0));
+  return true;
 }
 
 const VALID_KINDS = new Set<StudioDecisionKind>([
@@ -289,12 +313,23 @@ export class StudioDecisionQueueStore {
         status TEXT NOT NULL DEFAULT 'queued',
         presented_session_id TEXT,
         presented_at TEXT,
+        deferred_at TEXT,
+        defer_until TEXT,
         resolved_at TEXT,
         resolution_note TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
     `);
+    const existingColumns = new Set(
+      this.queryAll('PRAGMA table_info(studio_decision_queue)').map((col) => String(col.name ?? '')),
+    );
+    if (!existingColumns.has('deferred_at')) {
+      this.db.run('ALTER TABLE studio_decision_queue ADD COLUMN deferred_at TEXT');
+    }
+    if (!existingColumns.has('defer_until')) {
+      this.db.run('ALTER TABLE studio_decision_queue ADD COLUMN defer_until TEXT');
+    }
     this.db.run(`
       CREATE INDEX IF NOT EXISTS idx_studio_decision_queue_twin_status
         ON studio_decision_queue(twin_metabot_id, status, priority, created_at);
@@ -361,6 +396,8 @@ export class StudioDecisionQueueStore {
       status: (asString(row.status) || 'queued') as StudioDecisionStatus,
       presentedSessionId: asNullableString(row.presented_session_id),
       presentedAt: asNullableString(row.presented_at),
+      deferredAt: asNullableString(row.deferred_at),
+      deferUntil: asNullableString(row.defer_until),
       resolvedAt: asNullableString(row.resolved_at),
       resolutionNote: asNullableString(row.resolution_note),
       createdAt: String(row.created_at ?? ''),
@@ -566,6 +603,18 @@ export class StudioDecisionQueueStore {
         }
         return { item: existing, reused: true };
       }
+      const nextReportPath = asNullableString(input.reportHtmlPath) ?? existing.reportHtmlPath;
+      const contentChanged =
+        existing.title !== title
+        || existing.backgroundSummary !== asString(input.backgroundSummary)
+        || existing.progressSummary !== asString(input.progressSummary)
+        || existing.question !== question
+        || existing.recommendation !== asString(input.recommendation)
+        || existing.nextStep !== asString(input.nextStep)
+        || existing.reportHtmlPath !== nextReportPath
+        || !isDeepStrictEqual(existing.options, JSON.parse(optionsJson))
+        || !isDeepStrictEqual(existing.evidence, JSON.parse(evidenceJson));
+      const resetDeferral = existing.status === 'queued' && contentChanged;
       this.db.run(
         `UPDATE studio_decision_queue
             SET title = ?,
@@ -577,6 +626,10 @@ export class StudioDecisionQueueStore {
                 next_step = ?,
                 report_html_path = COALESCE(?, report_html_path),
                 evidence_json = ?,
+                presented_session_id = CASE WHEN ? = 1 THEN NULL ELSE presented_session_id END,
+                presented_at = CASE WHEN ? = 1 THEN NULL ELSE presented_at END,
+                deferred_at = CASE WHEN ? = 1 THEN NULL ELSE deferred_at END,
+                defer_until = CASE WHEN ? = 1 THEN NULL ELSE defer_until END,
                 updated_at = ?
           WHERE id = ?`,
         [
@@ -589,6 +642,10 @@ export class StudioDecisionQueueStore {
           asString(input.nextStep),
           asNullableString(input.reportHtmlPath),
           evidenceJson,
+          resetDeferral ? 1 : 0,
+          resetDeferral ? 1 : 0,
+          resetDeferral ? 1 : 0,
+          resetDeferral ? 1 : 0,
           atIso,
           existing.id,
         ],
@@ -753,6 +810,8 @@ export class StudioDecisionQueueStore {
           SET status = 'presenting',
               presented_session_id = ?,
               presented_at = ?,
+              deferred_at = NULL,
+              defer_until = NULL,
               updated_at = ?
         WHERE id = ? AND status = 'queued'`,
       [asString(presentedSessionId), atIso, atIso, next.id],
@@ -770,13 +829,23 @@ export class StudioDecisionQueueStore {
    * Return a presenting item back to `queued`.
    * - Default (`toBack: false` / owner preemption): boost priority to the front
    *   (`MIN(priority, 0)`) so the Twin enters 'shaping' cleanly and re-presents first.
-   * - `toBack: true` (same-session abandonment): rotate behind any currently
-   *   queued items (`MAX(priority) + 1`) so newer decisions are never starved.
+   * - `toBack: true` (same-session abandonment / explicit topic-switch defer):
+   *   rotate behind any currently queued items (`MAX(priority) + 1`) so newer
+   *   decisions are never starved.
+   * - `cooldownMs`: suppress automatic re-presentation until `atIso + cooldownMs`
+   *   (while keeping the item visible in `listOpen` / Notification Center).
+   * - `parked: true`: keep the unchanged card parked in the deferred session
+   *   until substantive new content arrives via `enqueue()`.
    */
   deferPresenting(
     idOrTwinMetabotId: string | number,
     atIso: string = nowIso(),
-    options?: { toBack?: boolean },
+    options?: {
+      toBack?: boolean;
+      cooldownMs?: number;
+      parked?: boolean;
+      deferredSessionId?: string | null;
+    },
   ): StudioDecisionQueueItem | null {
     const target = typeof idOrTwinMetabotId === 'number'
       ? this.getPresenting(idOrTwinMetabotId)
@@ -799,13 +868,27 @@ export class StudioDecisionQueueStore {
     } else {
       nextPriority = Math.min(target.priority, 0);
     }
+    const parsedAtMs = Date.parse(atIso);
+    const safeAtMs = Number.isFinite(parsedAtMs) ? parsedAtMs : Date.now();
+    const cooldownMs =
+      typeof options?.cooldownMs === 'number'
+      && Number.isFinite(options.cooldownMs)
+      && options.cooldownMs > 0
+        ? Math.trunc(options.cooldownMs)
+        : 0;
+    const deferredAt = options?.parked ? atIso : null;
+    const deferUntil = cooldownMs > 0 ? new Date(safeAtMs + cooldownMs).toISOString() : null;
+    const nextPresentedSessionId = asNullableString(options?.deferredSessionId) ?? target.presentedSessionId;
     this.db.run(
       `UPDATE studio_decision_queue
           SET status = 'queued',
               priority = ?,
+              presented_session_id = ?,
+              deferred_at = ?,
+              defer_until = ?,
               updated_at = ?
         WHERE id = ?`,
-      [nextPriority, atIso, target.id],
+      [nextPriority, nextPresentedSessionId, deferredAt, deferUntil, atIso, target.id],
     );
     this.saveDb();
     const deferred = this.getById(target.id);

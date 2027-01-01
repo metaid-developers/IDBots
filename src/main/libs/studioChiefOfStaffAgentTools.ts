@@ -405,7 +405,7 @@ export function buildStudioChiefOfStaffAgentTools(params: {
 
   const deferTool = tool(
     'studio_decision_defer',
-    'Defer the currently presenting Studio briefing back to the front of the Owner Decision Queue when the owner changes topic or asks to discuss a new request first. Twin Bot only. Call immediately when the owner preempts an active briefing with an unrelated demand so you can focus 100% on their new request without losing the pending decision.',
+    'Park the currently presenting Studio briefing back in the Notification Center with a cooldown when the owner changes topic or asks to discuss a new request first. Twin Bot only. The deferred card stays manually openable from the Notification Center and will not auto-reproject onto the right screen while unchanged.',
     {
       queueItemId: z.string().optional(),
     },
@@ -416,6 +416,8 @@ export function buildStudioChiefOfStaffAgentTools(params: {
         ok: true,
         id: res.item.id,
         status: res.item.status,
+        ...(res.item.deferredAt ? { deferredAt: res.item.deferredAt } : {}),
+        ...(res.item.deferUntil ? { deferUntil: res.item.deferUntil } : {}),
       }));
     },
   );

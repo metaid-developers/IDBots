@@ -12,7 +12,11 @@ import { hasOpenTaskDecision } from './taskDecisionLinks';
 import type { OrchestrationAttempt, OrchestrationStore, OrchestrationTask } from '../orchestrationStore';
 import { isDshShutdownError } from '../libs/dshShutdownError';
 import { handoffFromResult } from './orchestrationProgress';
-import { inStudioFocus, isStudioDecisionPresentable } from '../studioDecisionQueueStore';
+import {
+  DEFAULT_STUDIO_DECISION_DEFER_COOLDOWN_MS,
+  inStudioFocus,
+  isStudioDecisionPresentable,
+} from '../studioDecisionQueueStore';
 import type {
   EnqueueStudioDecisionInput,
   StudioDecisionEvidence,
@@ -1177,12 +1181,13 @@ export class StudioChiefOfStaffService {
     return this.activeSupervisionCount > 0 || this.queuedReviews.size > 0 || this.pendingBatches.size > 0;
   }
 
-  private presentationFocus(sessionId: string) {
+  private presentationFocus(sessionId: string, nowMs: number = this.now()) {
     const store = this.deps.coworkStore();
     const chapter = store.getActiveStudioChapter?.(sessionId);
     return {
       chapterStartedAt: chapter && chapter.chapterIndex > 1 ? chapter.startedAt : undefined,
       ownerTurnAt: store.getSessionEngagement?.(sessionId).lastOwnerMessageAtMs ?? undefined,
+      nowMs,
     };
   }
 
@@ -2346,14 +2351,25 @@ export class StudioChiefOfStaffService {
 
       const previousTopic = presentedSid && presentedSid === activeStudioSessionId
         && !this.deps.coworkRunner().isSessionActive(presentedSid)
-        && !inStudioFocus(presentingDecision, presentedSid, this.presentationFocus(presentedSid));
+        && !inStudioFocus(presentingDecision, presentedSid, this.presentationFocus(presentedSid, nowMs));
       if (previousTopic || !isStudioDecisionPresentable(presentingDecision) || crossSessionStale || sessionGoneOrArchived || sameSessionAbandoned) {
+        const parkInCurrentSession =
+          !crossSessionStale && !sessionGoneOrArchived && (sameSessionAbandoned || Boolean(previousTopic));
         // Rotate abandoned items to the back so newer queued decisions/follow-ups
         // are claimed next; keep cross-session/archived deferrals at the front.
         this.deps.decisionQueueStore().deferPresenting(
           presentingDecision.id,
           atIso,
-          { toBack: sameSessionAbandoned && !crossSessionStale && !sessionGoneOrArchived },
+          {
+            toBack: parkInCurrentSession,
+            ...(parkInCurrentSession
+              ? {
+                  cooldownMs: DEFAULT_STUDIO_DECISION_DEFER_COOLDOWN_MS,
+                  parked: true,
+                  deferredSessionId: presentedSid,
+                }
+              : {}),
+          },
         );
         this.emitLog(
           `[StudioChiefOfStaff] Auto-deferred stale presenting decision ${presentingDecision.id} ` +
@@ -2927,7 +2943,7 @@ export class StudioChiefOfStaffService {
     // items always precede passive `inform` notices.
     const studioSessionId = snapshot.activeStudioSessionId;
     const onlyMatchingOriginSession = Boolean(snapshot.backgroundWorkerActive);
-    const focus = studioSessionId && snapshot.queuedCount > 0 ? this.presentationFocus(studioSessionId) : {};
+    const focus = studioSessionId && snapshot.queuedCount > 0 ? this.presentationFocus(studioSessionId, nowMs) : {};
     const decisionCandidate =
       snapshot.queuedCount > 0 && studioSessionId && !this.deps.coworkRunner().isSessionCompacting?.(studioSessionId)
         ? this.deps.decisionQueueStore().peekNextForPresentation(
@@ -2968,13 +2984,21 @@ export class StudioChiefOfStaffService {
       }
     }
 
-    const claimed =
+    const claimNowMs = preferFollowUpFirst ? this.now() : nowMs;
+    const claimFocus =
       decisionCandidate && studioSessionId
+        ? (preferFollowUpFirst ? this.presentationFocus(studioSessionId, claimNowMs) : focus)
+        : {};
+    const claimed =
+      decisionCandidate
+      && studioSessionId
+      && !this.deps.coworkRunner().isSessionActive(studioSessionId)
+      && !this.deps.coworkRunner().isSessionCompacting?.(studioSessionId)
         ? this.deps.decisionQueueStore().claimNextForPresentation(
             twinId,
             studioSessionId,
-            new Date(nowMs).toISOString(),
-            { onlyMatchingOriginSession, ...focus },
+            new Date(claimNowMs).toISOString(),
+            { onlyMatchingOriginSession, ...claimFocus },
           )
         : null;
 
@@ -3057,28 +3081,41 @@ export class StudioChiefOfStaffService {
 
       // Project onto the right-hand showcase ONLY if the Twin kept this item
       // in `presenting` (meaning it genuinely requires an owner ruling right
-      // now — NOT auto-closed as already answered!) and did not already project
-      // its own fresh page during the turn.
+      // now — NOT auto-closed as already answered, NOT deferred during the
+      // turn, and NOT preempted by a newer owner turn!) and did not already
+      // project its own fresh page during the turn.
       const alreadyProjectedInTurn = Boolean(
         this.deps.didSessionProjectSince?.(studioSessionId, turnStartedMs),
       );
-      if (
-        postTurnItem?.status === 'presenting'
-        && !alreadyProjectedInTurn
-        && this.deps.projectShowcaseHtml
-      ) {
-        let reportPath = localFilesystemPathFromArtifactRef(postTurnItem.reportHtmlPath);
+      const isStillEligibleToProject = (): StudioDecisionQueueItem | null => {
+        if (alreadyProjectedInTurn || !this.deps.projectShowcaseHtml) return null;
+        const latest = this.deps.decisionQueueStore().getById(claimed.id);
+        if (!latest || latest.status !== 'presenting') return null;
+        if (latest.presentedSessionId !== studioSessionId || latest.presentedAt !== claimed.presentedAt) {
+          return null;
+        }
+        if (this.deps.coworkRunner().isSessionActive(studioSessionId)) return null;
+        const latestFocus = this.presentationFocus(studioSessionId, this.now());
+        if (!inStudioFocus(latest, studioSessionId, latestFocus)) return null;
+        if (typeof latestFocus.ownerTurnAt === 'number' && latestFocus.ownerTurnAt > turnStartedMs) {
+          return null;
+        }
+        return latest;
+      };
+      const eligibleForProjection = isStillEligibleToProject();
+      if (eligibleForProjection) {
+        let reportPath = localFilesystemPathFromArtifactRef(eligibleForProjection.reportHtmlPath);
         if (!reportPath || !fs.existsSync(reportPath)) {
           try {
             const workspace = this.deps.resolveTwinWorkspace(twinId);
             const reportsDir = path.join(workspace, 'reports');
             fs.mkdirSync(reportsDir, { recursive: true });
-            const fallbackPath = path.join(reportsDir, `briefing-${postTurnItem.id}.html`);
+            const fallbackPath = path.join(reportsDir, `briefing-${eligibleForProjection.id}.html`);
             const openAll = this.deps.decisionQueueStore().listOpen(twinId).filter(isStudioDecisionPresentable);
             fs.writeFileSync(
               fallbackPath,
               buildStudioDecisionReportHtml({
-                item: postTurnItem,
+                item: eligibleForProjection,
                 queuePosition: 1,
                 queueTotal: Math.max(1, openAll.length),
                 language,
@@ -3090,24 +3127,28 @@ export class StudioChiefOfStaffService {
             reportPath = null;
           }
         }
-        if (reportPath && fs.existsSync(reportPath)) {
+        const confirmedForProjection = reportPath && fs.existsSync(reportPath)
+          ? isStillEligibleToProject()
+          : null;
+        if (confirmedForProjection && reportPath) {
           try {
-            await this.deps.projectShowcaseHtml({
+            await this.deps.projectShowcaseHtml!({
               sessionId: studioSessionId,
               localPath: reportPath,
-              title: postTurnItem.title,
+              title: confirmedForProjection.title,
             });
           } catch (projErr) {
             this.emitLog(
-              `[StudioChiefOfStaff] Showcase projection failed for ${postTurnItem.id}: ` +
+              `[StudioChiefOfStaff] Showcase projection failed for ${confirmedForProjection.id}: ` +
                 `${projErr instanceof Error ? projErr.message : String(projErr)}`,
             );
           }
         }
       }
 
+      const finalItem = this.deps.decisionQueueStore().getById(claimed.id);
       return {
-        presentedItemId: postTurnItem?.status === 'presenting' ? claimed.id : null,
+        presentedItemId: finalItem?.status === 'presenting' ? claimed.id : null,
         presence: this.getPresenceSnapshot(this.now()),
       };
     } catch (error) {
