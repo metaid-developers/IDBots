@@ -180,6 +180,7 @@ import { reviewBlocker, reviewSummary } from './services/twinVerification';
 import { DialogueCognitionStore } from './dialogueCognitionStore';
 import { OrchestrationStore } from './orchestrationStore';
 import { applyStudioRuling } from './services/studioRuling';
+import { JepaWorldModelStore } from './services/jepaWorldModel';
 import { isStudioDecisionPresentable, observeCancelledTaskReviews, StudioDecisionQueueStore } from './studioDecisionQueueStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
@@ -9865,7 +9866,8 @@ const getCoworkRunner = () => {
               queue, getLongTermTaskStore(), queueItemId, resolutionNote, action, sid, lastOwnerMessageAt,
               otherOwnerChannel ? undefined : {
                 sessionId: sid, twinId: studio ? getCoworkStore().getMetabotIdForSession(sid) : null, messageId: ownerMessageId,
-              });
+              },
+              getJepaWorldModelStore());
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -9991,6 +9993,31 @@ const getCoworkRunner = () => {
         },
         dispatchTwinStampPublish: (sid, input) =>
           getStudioChiefOfStaffService().dispatchTwinStampPublish(sid, input),
+        jepaPlanAction: (sid, input) => {
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          const metabotId = getCoworkStore().getMetabotIdForSession(sid) ?? twin?.id ?? null;
+          if (metabotId == null) return { ok: false, error: 'TWIN_NOT_FOUND' };
+          return {
+            ok: true,
+            result: getJepaWorldModelStore().planAndPredictAction({
+              ...input,
+              metabotId,
+              sessionId: sid,
+            }),
+          };
+        },
+        jepaReconcileOutcome: (sid, input) => {
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          const metabotId = getCoworkStore().getMetabotIdForSession(sid) ?? twin?.id ?? null;
+          if (metabotId == null) return { ok: false, error: 'TWIN_NOT_FOUND' };
+          return {
+            ok: true,
+            result: getJepaWorldModelStore().reconcileOutcome({
+              ...input,
+              metabotId,
+            }),
+          };
+        },
       },
       twinTodoTools: {
         isEnabledForSession: (sid) => {
@@ -14054,8 +14081,19 @@ let studioDecisionQueueStore: StudioDecisionQueueStore | null = null;
 let proactiveFollowUpStore: ProactiveFollowUpStore | null = null;
 let proactiveWorldPerceptionService: ProactiveWorldPerceptionService | null = null;
 let twinTodoStore: TwinTodoStore | null = null;
+let jepaWorldModelStore: JepaWorldModelStore | null = null;
 let preferredStudioOpenSessionId: string | null = null;
 const lastStudioProjectionAtMs = new Map<string, number>();
+const getJepaWorldModelStore = () => {
+  if (!jepaWorldModelStore) {
+    const sqliteStore = getStore();
+    jepaWorldModelStore = new JepaWorldModelStore(
+      sqliteStore.getDatabase(),
+      sqliteStore.getSaveFunction(),
+    );
+  }
+  return jepaWorldModelStore;
+};
 const getTwinTodoStore = () => {
   if (!twinTodoStore) {
     const sqliteStore = getStore();
@@ -14513,6 +14551,7 @@ const getStudioChiefOfStaffService = () => {
         taskId => auditStudioClosure(getStore().getDatabase(), taskId)),
       decisionQueueStore: () => getStudioDecisionQueueStore(),
       followUpStore: () => getProactiveFollowUpStore(),
+      jepaWorldModelStore: () => getJepaWorldModelStore(),
       isServerMode: () => isServerMode(),
       onProactiveFollowUpDeliveredToSession: ({ item, sessionId, isPrimaryNonStudioFallback }) => {
         const windowForeground = Boolean(
