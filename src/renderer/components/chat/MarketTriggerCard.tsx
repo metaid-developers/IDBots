@@ -170,10 +170,12 @@ const MarketTriggerCard: React.FC<MarketTriggerCardProps> = ({
 
         <div className={TK_BENTO_CELL}>
           <div className="text-[10px] font-semibold text-[#8a94a6] dark:text-[#6f7887]">
-            {trigger.lastObservedPrice ? ct('Latest Observed', '最近观测价') : ct('Expires At', '有效期至')}
+            {ct('Latest Observed', '最近观测价')}
           </div>
           <div className="mt-[2px] truncate font-mono text-[12px] font-bold text-[#1f2329] dark:text-[#f4f5f8]">
-            {trigger.lastObservedPrice ? `${trigger.lastObservedPrice} ${trigger.quoteSymbol}` : formatExpiry(trigger.expiresAt)}
+            {trigger.lastObservedPrice
+              ? `${trigger.lastObservedPrice} ${trigger.quoteSymbol}`
+              : ct('Pending first check', '待首次观测')}
           </div>
         </div>
 

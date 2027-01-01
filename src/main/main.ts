@@ -7568,6 +7568,14 @@ const startStartupNightlyServices = (): void => {
     // Cloud/mobile opens the delivered conversation. Desktop owns its briefing in the centers.
     deliveryMode: desktopCenter ? 'center' : 'session',
     readWork: (start, end, zh) => {
+      // Ensure lazy activity/studio/task stores have materialized their tables
+      // before Daily Report runs on fresh or newly upgraded installs.
+      getCoworkStore();
+      getScheduledTaskStore();
+      getStudioDecisionQueueStore();
+      getProactiveFollowUpStore();
+      getLongTermTaskStore();
+      getOrchestrationStore();
       const db = getStore().getDatabase();
       const snapshot = readActivity(db,app.getPath('userData'),zh);
       return readBriefingWork(db,snapshot,activityDecisionCount(db),start,end,zh);

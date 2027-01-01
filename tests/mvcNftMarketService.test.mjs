@@ -1084,3 +1084,80 @@ test('Phase 5 service upgrades: symbol currency resolution, full-album gallery, 
   assert.equal(detail.box.payoutAddress, fxAddress('payout'));
   assert.notEqual(detail.box.payoutAddress, detail.box.creatorAddress);
 });
+
+test('P2-4: repriceListing pins collection genesis from active listing and refuses ambiguous tokenIndex across collections', async () => {
+  const { fx, listing, prepRequests, cancelRequests } = await cancelFixture();
+  const genesisA = 'aa'.repeat(20);
+  const genesisB = 'bb'.repeat(20);
+  const outpoint = `${listing.txId}:0`;
+
+  // 1) Wallet owns #802 in BOTH genesisA and genesisB; active listing is for genesisB.
+  //    repriceListing without `collection` must pin genesisB (from active listing), NOT genesisA!
+  const listedCalls = [];
+  const state = {
+    config: { feeBps: 250, feeMinUnits: '0.00002' },
+    collections: [
+      { genesis: genesisA, name: 'Collection A', codeHash: NFT_V3_CODE_HASH, allowedCurrencies: ['SPACE'] },
+      { genesis: genesisB, name: 'Collection B', codeHash: NFT_V3_CODE_HASH, allowedCurrencies: ['SPACE'] },
+    ],
+    wallet: {
+      owned: [
+        { genesis: genesisA, codeHash: NFT_V3_CODE_HASH, tokenIndex: 802, name: 'A #802' },
+        { genesis: genesisB, codeHash: NFT_V3_CODE_HASH, tokenIndex: 802, name: 'B #802' },
+      ],
+      listings: [
+        { outpoint, txid: listing.txId, vout: 0, kind: 'space', codeHash: NFT_V3_CODE_HASH, genesis: genesisB, tokenIndex: 802, price: '100000', currencyKey: 'SPACE' },
+      ],
+      deposits: [],
+    },
+    prepare: { cancel: awaiting(prepRequests) },
+    finalize: [awaiting(cancelRequests, 2, 2), completed({ kind: 'space' })],
+  };
+  const { service } = makeService(state, { seller: fx.addresses.seller, fx, listing });
+  service.listNft = async (params) => {
+    listedCalls.push(params);
+    return {
+      action: 'list',
+      address: fx.addresses.seller,
+      collectionGenesis: params.collection,
+      tokenIndex: params.tokenIndex,
+      kind: 'space',
+      currency: SPACE,
+      priceRaw: '200000',
+      price: '0.002',
+      txids: ['cc'.repeat(32)],
+      verified: true,
+      broadcasted: true,
+    };
+  };
+  const repriced = await service.repriceListing({ metabotId: 7, outpoint, price: '0.002' });
+  assert.equal(listedCalls.length, 1);
+  assert.equal(listedCalls[0].collection, genesisB, 'repriceListing must pin genesisB from the active listing rather than picking genesisA');
+  assert.equal(repriced.price, '0.002');
+
+  // 2) If active listing metadata is absent and wallet holds #802 in 2 collections (neither matching raw nftGenesis),
+  //    repriceListing must refuse instead of silently re-listing the wrong collection.
+  const ambiguousState = {
+    ...state,
+    wallet: {
+      owned: [
+        { genesis: genesisA, codeHash: NFT_V3_CODE_HASH, tokenIndex: 802, name: 'A #802' },
+        { genesis: genesisB, codeHash: NFT_V3_CODE_HASH, tokenIndex: 802, name: 'B #802' },
+      ],
+      listings: [],
+      deposits: [],
+    },
+    finalize: [awaiting(cancelRequests, 2, 2), completed({ kind: 'space' })],
+  };
+  const { service: ambiguousService } = makeService(ambiguousState, { seller: fx.addresses.seller, fx, listing });
+  let ambiguousListCalled = false;
+  ambiguousService.listNft = async () => {
+    ambiguousListCalled = true;
+    throw new Error('must not be called');
+  };
+  await assert.rejects(
+    () => ambiguousService.repriceListing({ metabotId: 7, outpoint, price: '0.002' }),
+    /multiple collections in this wallet hold #802/i,
+  );
+  assert.equal(ambiguousListCalled, false);
+});

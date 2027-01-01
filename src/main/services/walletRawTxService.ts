@@ -560,11 +560,24 @@ export function buildWalletWorkerEnv(
   };
 }
 
+export const DEFAULT_WALLET_WORKER_TIMEOUT_MS = 120_000;
+
+function resolveWalletWorkerTimeoutMs(override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return Math.floor(override);
+  }
+  const envRaw = Number(process.env.IDBOTS_WALLET_WORKER_TIMEOUT_MS);
+  if (Number.isFinite(envRaw) && envRaw > 0) {
+    return Math.floor(envRaw);
+  }
+  return DEFAULT_WALLET_WORKER_TIMEOUT_MS;
+}
+
 async function runWorker<T extends WorkerTransferResult = WorkerTransferResult>(
   workerBasename: string,
   payload: unknown,
   env: NodeJS.ProcessEnv,
-  options?: { requireTxHex?: boolean },
+  options?: { requireTxHex?: boolean; timeoutMs?: number },
 ): Promise<T> {
   const appPath = app?.getAppPath?.() ?? process.cwd();
   const candidatePaths = getMainWorkerCandidatePaths({
@@ -603,6 +616,7 @@ async function runWorker<T extends WorkerTransferResult = WorkerTransferResult>(
   }
 
   const workerEnv = buildWalletWorkerEnv(process.env, env, resolvedProxyUrl);
+  const timeoutMs = resolveWalletWorkerTimeoutMs(options?.timeoutMs);
 
   return await new Promise<T>((resolve, reject) => {
     const child = spawn(electronExe, [workerPath], {
@@ -614,6 +628,37 @@ async function runWorker<T extends WorkerTransferResult = WorkerTransferResult>(
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupTimers = () => {
+      clearTimeout(watchdogTimer);
+      if (killEscalationTimer) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = null;
+      }
+    };
+
+    const watchdogTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        // best effort
+      }
+      killEscalationTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // best effort
+        }
+      }, 3_000);
+      killEscalationTimer.unref?.();
+      reject(new Error(`${workerBasename} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    watchdogTimer.unref?.();
+
     child.stdout?.on('data', (chunk) => {
       stdout += chunk.toString();
     });
@@ -622,10 +667,16 @@ async function runWorker<T extends WorkerTransferResult = WorkerTransferResult>(
     });
 
     child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
       reject(new Error(getErrorMessage(err)));
     });
 
     child.once('close', () => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
       try {
         resolve(parseWorkerProcessOutput<T>(stdout, stderr, options));
       } catch (err) {

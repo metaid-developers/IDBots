@@ -417,12 +417,12 @@ const OrderbookDepthCard: React.FC<OrderbookDepthCardProps> = ({ data }) => {
               <button
                 key={iv}
                 type="button"
-                disabled={refreshing}
+                disabled={refreshing || !canDirectRefresh}
                 onClick={() => {
-                  setKlineInterval(iv);
+                  if (!canDirectRefresh || refreshing) return;
                   void handleRefresh(iv);
                 }}
-                className={`rounded-[6px] px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                className={`rounded-[6px] px-2 py-0.5 font-mono text-[10px] font-semibold transition disabled:opacity-50 ${
                   klineInterval === iv
                     ? 'bg-[#1f2329] text-white dark:bg-[#f4f5f8] dark:text-[#1f2329]'
                     : 'bg-[#f2f4f7] text-[#5b6472] hover:text-[#1f2329] dark:bg-white/[0.06] dark:text-[#9aa3b2]'

@@ -293,3 +293,21 @@ test('TokenSuiteSegmentCard and MarkdownContent SSR-render all 4 Orderbook DEX c
   assert.equal(parsedDepthWithKlines?.klineInterval, '15m');
   assert.equal(parsedDepthWithKlines?.klines?.length, 1);
 });
+
+test('P2-12: OrderbookDepthCard only updates klineInterval after a successful direct refresh', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '../src/renderer/components/chat/OrderbookDepthCard.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  const pillBlock = source.match(/KLINE_INTERVALS\.map\(\(iv\) => \([\s\S]*?<\/button>/)?.[0] ?? '';
+  assert.ok(pillBlock, 'K-line interval pills block must exist');
+  assert.ok(pillBlock.includes('disabled={refreshing || !canDirectRefresh}'), 'interval buttons must be disabled when direct refresh is unavailable');
+  assert.equal(
+    pillBlock.includes('setKlineInterval(iv)'),
+    false,
+    'clicking an interval pill must not optimistically flip klineInterval before handleRefresh succeeds',
+  );
+});

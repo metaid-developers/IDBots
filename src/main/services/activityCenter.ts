@@ -392,16 +392,23 @@ function blockedTasks(db: SqliteDatabase) {
 
 // A reminder is a delivery, never an owner decision. The event survives
 // subsequent edits to the rule, including deletion of the run history.
-function reminderEvents(db: SqliteDatabase) {
+function hasReminderEventsTable(db: SqliteDatabase): boolean {
   const columns = new Set(rows(db, 'PRAGMA table_info(notification_events)').map(r => r.name));
-  if (!['event_id','task_id','type','body','created_at','read_at'].every(k => columns.has(k))) return [];
+  return ['event_id','task_id','type','body','created_at','read_at'].every(k => columns.has(k));
+}
+
+function reminderEvents(db: SqliteDatabase) {
+  if (!hasReminderEventsTable(db)) return [];
   return rows(db, `SELECT event_id,task_id,type,body,created_at,read_at FROM notification_events
     WHERE type IN ('scheduled.reminder','scheduled.reminder_preview')
     ORDER BY created_at DESC,event_id DESC LIMIT 200`);
 }
 
 export function unreadReminderCount(db: SqliteDatabase) {
-  return reminderEvents(db).filter(e => !e.read_at && e.type === 'scheduled.reminder').length;
+  if (!hasReminderEventsTable(db)) return 0;
+  const row = rows(db, `SELECT COUNT(*) AS count FROM notification_events
+    WHERE type='scheduled.reminder' AND (read_at IS NULL OR read_at='' OR read_at=0)`)[0];
+  return Number(row?.count ?? 0);
 }
 
 function readReminders(db: SqliteDatabase, processes: Map<string,ActivityProcess>,

@@ -614,3 +614,91 @@ test('P1-8: FT prep rejects empty/tampered escrow nftOutpoint or expectedHashOut
     /settle tx outputs hash does not match the escrow expectedHashOutputs/,
   );
 });
+
+test('P2-4: blind box audit accepts official/self-issued boxes where creatorAddress === feeAddress (split or merged)', async () => {
+  // 1) SPACE draw: two split outputs to the same creator===platform address.
+  const spaceFx = blindboxSpaceFixture();
+  const sharedAddr = spaceFx.platform;
+  const splitTx = withOutputScript(spaceFx.pay, 0, p2pkh(sharedAddr));
+  const sharedSpaceExp = {
+    walletAddress: spaceFx.buyer,
+    maxMinerFeeSats: MAX_FEE,
+    currencyKind: 'space',
+    creatorAddress: sharedAddr,
+    creatorAmount: spaceFx.creatorAmount,
+    feeAddress: sharedAddr,
+    feeAmount: spaceFx.feeAmount,
+  };
+  assert.deepEqual(
+    auditBlindboxDrawSignRequests(requestsOf(splitTx, spaceFx.draft().signRequests), sharedSpaceExp),
+    { transactions: 1, signedInputs: 1 },
+  );
+
+  // 2) SPACE draw: single merged output of creatorAmount + feeAmount to creator===platform.
+  const mergedTx = edit(spaceFx.pay, (tx) => {
+    tx.outputs[0].setScript(p2pkh(sharedAddr));
+    tx.outputs[0].satoshis = Number(spaceFx.creatorAmount + spaceFx.feeAmount);
+    tx.outputs.splice(1, 1);
+  });
+  assert.deepEqual(
+    auditBlindboxDrawSignRequests(requestsOf(mergedTx, spaceFx.draft().signRequests), sharedSpaceExp),
+    { transactions: 1, signedInputs: 1 },
+  );
+  // Overpaying the merged output by 1 sat must still be rejected.
+  const overpaidMerged = withAmount(mergedTx, 0, Number(spaceFx.creatorAmount + spaceFx.feeAmount) + 1);
+  assert.throws(
+    () => auditBlindboxDrawSignRequests(requestsOf(overpaidMerged, spaceFx.draft().signRequests), sharedSpaceExp),
+    /must pay the creator\+platform address exactly 1000000 sats/,
+  );
+
+  // 3) FT draw: Round 1 + Round 2 both accept creatorAddress === feeAddress (split AND merged).
+  const ftFx = await blindboxFtFixture();
+  const ftSharedAddr = ftFx.platform;
+  const ftSharedHash = hash160Of(ftSharedAddr);
+  const sharedFtExp = {
+    walletAddress: ftFx.buyer,
+    maxMinerFeeSats: MAX_FEE,
+    currencyKind: 'ft',
+    token: { codeHash: ftFx.currency.codeHash, tokenId: ftFx.currency.tokenId },
+    creatorAddress: ftSharedAddr,
+    creatorAmount: ftFx.creatorAmount,
+    feeAddress: ftSharedAddr,
+    feeAmount: ftFx.feeAmount,
+  };
+  const splitPrep = withOutputScript(ftFx.prep, 0, new mvc.Script(transferCheckScript({
+    amounts: [ftFx.creatorAmount, ftFx.feeAmount, ftFx.ftChange],
+    receivers: [ftSharedAddr, ftSharedAddr, ftFx.buyer],
+    tokenCodeHash: ftFx.currency.codeHash,
+    tokenId: ftFx.currency.tokenId,
+  })));
+  const r1Split = auditBlindboxDrawSignRequests(vaultRequests(splitPrep, ftFx.buyerUtxos, ftFx.buyer), sharedFtExp);
+  const checkInputIndex = ftFx.pay.inputs.findIndex((inp) => inp.prevTxId.toString('hex') === ftFx.prep.id);
+  assert.ok(checkInputIndex >= 0, 'fixture pay tx must spend prep transfer check');
+  const splitTransferTx = edit(ftFx.pay, (tx) => {
+    tx.inputs[checkInputIndex].prevTxId = Buffer.from(splitPrep.id, 'hex');
+    tx.outputs[0].setScript(new mvc.Script(ftFx.tokenScript(ftSharedHash, ftFx.creatorAmount)));
+    tx.outputs[1].setScript(new mvc.Script(ftFx.tokenScript(ftSharedHash, ftFx.feeAmount)));
+  });
+  auditBlindboxDrawSignRequests(requestsOf(splitTransferTx, ftFx.awaitingTransfer().signRequests), {
+    ...sharedFtExp,
+    knownCheckOutpoint: r1Split.checkOutpoint,
+  });
+
+  // Merged FT output (creatorAmount + feeAmount in 1 FT output).
+  const mergedPrep = withOutputScript(ftFx.prep, 0, new mvc.Script(transferCheckScript({
+    amounts: [ftFx.creatorAmount + ftFx.feeAmount, ftFx.ftChange],
+    receivers: [ftSharedAddr, ftFx.buyer],
+    tokenCodeHash: ftFx.currency.codeHash,
+    tokenId: ftFx.currency.tokenId,
+  })));
+  const r1Merged = auditBlindboxDrawSignRequests(vaultRequests(mergedPrep, ftFx.buyerUtxos, ftFx.buyer), sharedFtExp);
+  const mergedTransferTx = edit(ftFx.pay, (tx) => {
+    tx.inputs[checkInputIndex].prevTxId = Buffer.from(mergedPrep.id, 'hex');
+    tx.outputs[0].setScript(new mvc.Script(ftFx.tokenScript(ftSharedHash, ftFx.creatorAmount + ftFx.feeAmount)));
+    tx.outputs.splice(1, 1);
+  });
+  auditBlindboxDrawSignRequests(requestsOf(mergedTransferTx, ftFx.awaitingTransfer().signRequests), {
+    ...sharedFtExp,
+    knownCheckOutpoint: r1Merged.checkOutpoint,
+  });
+});

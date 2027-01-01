@@ -1077,6 +1077,7 @@ export function auditBlindboxDrawSignRequests(
   if (exp.creatorAmount <= 0n) fail(`${BLINDBOX_LABEL}: must pay the creator`);
   if (hasFee && !exp.feeAddress) fail(`${BLINDBOX_LABEL}: carries a platform fee but its address is unknown`);
   const feeHash = hasFee && exp.feeAddress ? hash160FromAddress(exp.feeAddress) : null;
+  const sameCreatorAndFee = Boolean(feeHash && sameBytes(creatorHash, feeHash));
   const isP2pkhOnly = item.requests.every((r) => String(r.kind || 'p2pkh') === 'p2pkh');
 
   if (exp.currencyKind === 'space') {
@@ -1095,8 +1096,27 @@ export function auditBlindboxDrawSignRequests(
       }
       paid.add(hits[0].index);
     };
-    payOnce('creator', creatorHash, exp.creatorAmount);
-    if (feeHash) payOnce('platform', feeHash, exp.feeAmount);
+    if (sameCreatorAndFee) {
+      // Self-issued / official blind boxes may share creatorAddress and feeAddress;
+      // accept either one merged output (creatorAmount + feeAmount) or two split outputs.
+      const hits = outputs.filter((o) => isClass(o, 'p2pkh') && sameBytes(o.cls.hash160, creatorHash));
+      const combined = exp.creatorAmount + exp.feeAmount;
+      const isMerged = hits.length === 1 && hits[0].satoshis === combined;
+      const isSplit = hits.length === 2 && (
+        (hits[0].satoshis === exp.creatorAmount && hits[1].satoshis === exp.feeAmount)
+        || (hits[0].satoshis === exp.feeAmount && hits[1].satoshis === exp.creatorAmount)
+      );
+      if (!isMerged && !isSplit) {
+        fail(
+          `${BLINDBOX_LABEL}: must pay the creator+platform address exactly ${combined} sats`
+          + `${hits.length ? ` (found ${hits.map((h) => `${h.satoshis} at output ${h.index}`).join(', ')})` : ''}`,
+        );
+      }
+      for (const hit of hits) paid.add(hit.index);
+    } else {
+      payOnce('creator', creatorHash, exp.creatorAmount);
+      if (feeHash) payOnce('platform', feeHash, exp.feeAmount);
+    }
     const change = sumOwnChange(outputs, ctx, BLINDBOX_LABEL, (o) => paid.has(o.index));
     // What leaves for the creator and the platform is the price, not a fee.
     assertMinerFee(BLINDBOX_LABEL, signed, change + exp.creatorAmount + exp.feeAmount, bound, 0n);
@@ -1132,10 +1152,17 @@ export function auditBlindboxDrawSignRequests(
       fail(`${BLINDBOX_LABEL}: the FT prep carries output ${stray[0].index}, which is neither the transfer check nor the wallet's change`);
     }
     const check = parseTransferCheck(item.tx.outputs[checks[0].index].script.toBuffer()) as TransferCheckData;
-    const expected = [
-      { hash160: creatorHash, amount: exp.creatorAmount },
-      ...(feeHash ? [{ hash160: feeHash, amount: exp.feeAmount }] : []),
-    ];
+    const combinedFt = exp.creatorAmount + exp.feeAmount;
+    const mergedFirst = sameCreatorAndFee
+      && check.receivers.length >= 1
+      && sameBytes(check.receivers[0].hash160, creatorHash)
+      && check.receivers[0].amount === combinedFt;
+    const expected = mergedFirst
+      ? [{ hash160: creatorHash, amount: combinedFt }]
+      : [
+          { hash160: creatorHash, amount: exp.creatorAmount },
+          ...(feeHash ? [{ hash160: feeHash, amount: exp.feeAmount }] : []),
+        ];
     if (check.receivers.length < expected.length) {
       fail(`${BLINDBOX_LABEL}: the transfer check has ${check.receivers.length} recipients, expected at least ${expected.length}`);
     }
@@ -1178,12 +1205,15 @@ export function auditBlindboxDrawSignRequests(
     fail(`${BLINDBOX_LABEL}: the FT transfer carries output ${others[0].index}, which is neither an FT payment nor the wallet's change`);
   }
   const paidTo = new Set<string>();
+  const sameRecipientAmounts: bigint[] = [];
   let ftChange = 0n;
   for (const out of tokens) {
     if (out.cls.codeHash !== exp.token.codeHash || out.cls.tokenId !== exp.token.tokenId) {
       fail(`${BLINDBOX_LABEL}: the FT transfer pays out another FT`);
     }
-    if (sameBytes(out.cls.owner, creatorHash)) {
+    if (sameCreatorAndFee && sameBytes(out.cls.owner, creatorHash)) {
+      sameRecipientAmounts.push(out.cls.amount);
+    } else if (sameBytes(out.cls.owner, creatorHash)) {
       if (paidTo.has('creator') || out.cls.amount !== exp.creatorAmount) {
         fail(`${BLINDBOX_LABEL}: must pay the creator exactly ${exp.creatorAmount} units once`);
       }
@@ -1199,7 +1229,17 @@ export function auditBlindboxDrawSignRequests(
       fail(`${BLINDBOX_LABEL}: the FT transfer pays FT to someone other than the creator, the platform and the wallet`);
     }
   }
-  if (!paidTo.has('creator') || (feeHash && !paidTo.has('platform'))) {
+  if (sameCreatorAndFee) {
+    const combined = exp.creatorAmount + exp.feeAmount;
+    const isMerged = sameRecipientAmounts.length === 1 && sameRecipientAmounts[0] === combined;
+    const isSplit = sameRecipientAmounts.length === 2 && (
+      (sameRecipientAmounts[0] === exp.creatorAmount && sameRecipientAmounts[1] === exp.feeAmount)
+      || (sameRecipientAmounts[0] === exp.feeAmount && sameRecipientAmounts[1] === exp.creatorAmount)
+    );
+    if (!isMerged && !isSplit) {
+      fail(`${BLINDBOX_LABEL}: must pay the creator+platform address exactly ${combined} units`);
+    }
+  } else if (!paidTo.has('creator') || (feeHash && !paidTo.has('platform'))) {
     fail(`${BLINDBOX_LABEL}: the FT transfer must pay the creator${feeHash ? ' and the platform' : ''} once`);
   }
   const signedIn = tokenIn.reduce((sum, input) => sum + input.amount, 0n);

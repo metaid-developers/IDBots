@@ -38,6 +38,7 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({
   const [page, setPage] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     setTriggers(data.triggers ?? []);
@@ -68,11 +69,16 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({
   const handleRefresh = async () => {
     if (disableDirectActions || !api?.list || refreshing) return;
     setRefreshing(true);
+    setActionError(null);
     try {
       const res = await api.list({ metabotId: data.metabotId, status: 'all', limit: 30 });
       if (res.ok && Array.isArray(res.triggers)) {
         setTriggers(res.triggers);
+      } else if (res.error) {
+        setActionError(res.error);
       }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setRefreshing(false);
     }
@@ -81,6 +87,7 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({
   const handleRowAction = async (id: string, action: 'pause' | 'resume' | 'cancel') => {
     if (!api || busyId) return;
     setBusyId(id);
+    setActionError(null);
     try {
       const res =
         action === 'pause'
@@ -88,9 +95,13 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({
           : action === 'resume'
             ? await api.resume({ triggerId: id })
             : await api.cancel({ triggerId: id });
-      if (res.trigger) {
+      if (res.ok && res.trigger) {
         setTriggers((prev) => prev.map((t) => (t.id === id ? res.trigger! : t)));
+      } else if (res.error) {
+        setActionError(res.error);
       }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -122,6 +133,12 @@ const MarketTriggersCard: React.FC<MarketTriggersCardProps> = ({
           </button>
         )}
       </div>
+
+      {actionError && (
+        <div className="mt-[8px] rounded-[9px] bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+          {actionError}
+        </div>
+      )}
 
       {slice.length === 0 ? (
         <div className={`mt-[10px] text-center text-[12px] text-[#5b6472] dark:text-[#9aa3b2] ${TK_INSET_BOX}`}>

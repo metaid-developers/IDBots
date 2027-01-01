@@ -25,6 +25,7 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
   const [cursor, setCursor] = useState(0);
   const list = useRef<HTMLUListElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const container = useRef<HTMLDivElement>(null);
   const listId = React.useId();
   const active = Math.min(cursor, options.length - 1);
   const selectedOption = options.find(option => option.value === value);
@@ -42,13 +43,18 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
     const onScroll = (event: Event) => {
       if (event.target !== list.current) close();
     };
+    const onPointerDownOutside = (event: MouseEvent) => {
+      if (!container.current?.contains(event.target as Node | null)) close();
+    };
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', close);
     window.addEventListener('blur', close);
+    document.addEventListener('mousedown', onPointerDownOutside, true);
     return () => {
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', close);
       window.removeEventListener('blur', close);
+      document.removeEventListener('mousedown', onPointerDownOutside, true);
     };
   }, [position]);
 
@@ -88,7 +94,15 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
             {label}
           </label>
         )}
-        <div className="flex-1">
+        <div
+          ref={container}
+          className="flex-1"
+          onBlur={(event) => {
+            if (!container.current?.contains(event.relatedTarget as Node | null)) {
+              setPosition(null);
+            }
+          }}
+        >
           <button
             id={id}
             type="button"
@@ -96,7 +110,6 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
             role="combobox"
             onClick={() => position ? setPosition(null) : open()}
             onKeyDown={onKeyDown}
-            onBlur={() => setPosition(null)}
             aria-controls={position ? listId : undefined}
             aria-activedescendant={position && active >= 0 ? listId + '-' + active : undefined}
             className={`flex items-center justify-between w-full gap-1.5 rounded-[var(--shape-radius-sm)] border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface dark:text-claude-darkText text-claude-text transition-colors hover:border-claude-accent/60 ${compact ? 'px-2 py-1.5 text-xs' : 'px-3 py-2 text-sm'} ${className}`}
@@ -109,9 +122,9 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
 
           {position && (
             <div
-              className="fixed z-40 rounded-xl border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface shadow-2xl p-1 popover-enter"
+              tabIndex={-1}
+              className="fixed z-40 rounded-xl border dark:border-claude-darkBorder border-claude-border dark:bg-claude-darkSurface bg-claude-surface shadow-2xl p-1 popover-enter outline-none"
               style={{ top: position.top, bottom: position.bottom, left: position.left, width: position.width }}
-              onMouseDown={event => event.preventDefault()}
             >
               <ul ref={list} id={listId} role="listbox" aria-labelledby={id}
                 className="overflow-auto overscroll-contain text-xs" style={{ maxHeight: position.maxHeight }}>
@@ -128,6 +141,7 @@ const ThemedSelect: React.FC<ThemedSelectProps> = ({
                       }`}
                       role="option"
                       aria-selected={selected}
+                      onMouseDown={event => event.preventDefault()}
                       onClick={() => choose(option.value)}
                     >
                       <span className={`truncate ${selected ? 'font-medium' : ''}`}>{option.label}</span>
