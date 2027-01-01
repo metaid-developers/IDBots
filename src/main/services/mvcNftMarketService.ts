@@ -332,6 +332,8 @@ export interface MvcNftMarketTradeReceipt {
   address: string;
   botName?: string;
   collection?: { genesis: string; name: string; codeHash: string };
+  /** Raw on-chain 20-byte NFT genesis hash when resolved from a listing script. */
+  collectionGenesis?: string;
   tokenIndex?: number;
   nftName?: string;
   imageUrl?: string;
@@ -1259,6 +1261,7 @@ export class MvcNftMarketService {
       action: 'cancel',
       address: mvcAddress,
       ...(botName ? { botName } : {}),
+      ...(listing.nftGenesis?.length ? { collectionGenesis: hexOf(listing.nftGenesis) } : {}),
       tokenIndex: Number(listing.tokenIndex),
       kind: listing.kind,
       currency,
@@ -1285,13 +1288,46 @@ export class MvcNftMarketService {
     price: string;
     currency?: string;
   }): Promise<MvcNftMarketTradeReceipt> {
+    let collectionQuery = input.collection?.trim() || '';
+    const normalizedOutpoint = String(input.outpoint || '').trim().toLowerCase();
+    // Pin the canonical collection genesis from the active listing BEFORE cancelling
+    // so wallets holding the same tokenIndex across multiple collections never re-list
+    // the wrong NFT.
+    if (!collectionQuery && normalizedOutpoint) {
+      try {
+        const walletBefore = await this.getMyWallet({ metabotId: input.metabotId });
+        const activeListing = walletBefore.listings.find(
+          (row) => row.outpoint.toLowerCase() === normalizedOutpoint,
+        );
+        if (activeListing?.genesis) {
+          collectionQuery = activeListing.genesis;
+        }
+      } catch {
+        // Fall through to post-cancel disambiguation below.
+      }
+    }
     const cancelReceipt = await this.cancelListing({ metabotId: input.metabotId, outpoint: input.outpoint });
     const oldAsk = `${cancelReceipt.price ?? '?'} ${cancelReceipt.currency?.symbol || 'SPACE'}`;
-    let collectionQuery = input.collection?.trim() || '';
     if (!collectionQuery) {
       const wallet = await this.getMyWallet({ metabotId: input.metabotId });
-      const matched = wallet.owned.find((row) => row.tokenIndex === cancelReceipt.tokenIndex);
-      if (matched) collectionQuery = matched.genesis;
+      const byIndex = wallet.owned.filter((row) => row.tokenIndex === cancelReceipt.tokenIndex);
+      const exactGenesis = cancelReceipt.collectionGenesis?.toLowerCase();
+      const matched = exactGenesis
+        ? byIndex.find((row) => row.genesis.toLowerCase() === exactGenesis)
+        : undefined;
+      if (matched) {
+        collectionQuery = matched.genesis;
+      } else if (byIndex.length === 1) {
+        collectionQuery = byIndex[0].genesis;
+      } else if (byIndex.length > 1) {
+        throw new MvcNftMarketTradeFailure(
+          `Old listing (${oldAsk}) was cancelled and the NFT returned to wallet (txids=${cancelReceipt.txids.join(', ')}), `
+          + `but multiple collections in this wallet hold #${cancelReceipt.tokenIndex} (${byIndex.map((r) => r.collectionName || r.genesis).join(', ')}). `
+          + `Call nft_market_list with the exact collection name and #${cancelReceipt.tokenIndex}.`,
+          { partialReprice: true, cancelledOutpoint: cancelReceipt.listingOutpoint },
+          cancelReceipt.txids,
+        );
+      }
     }
     if (!collectionQuery) {
       throw new MvcNftMarketTradeFailure(
