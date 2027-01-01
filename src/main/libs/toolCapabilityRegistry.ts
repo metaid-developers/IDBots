@@ -155,6 +155,8 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'studio_inbox_list',
     'studio_presence_mark',
     'studio_task_focus',
+    'worldline_anchor_mint',
+    'worldline_anchor_recall',
     'twin_stamp_publish',
   ],
 

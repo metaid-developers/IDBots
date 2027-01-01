@@ -106,6 +106,28 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     longtermTaskId: string,
   ): { ok: true; taskId: string } | { ok: false; error: string };
+  mintWorldlineAnchor?(
+    sessionId: string,
+    input: {
+      kind: 'identity' | 'understanding' | 'work';
+      topicKey: string;
+      statement: string;
+      rationale?: string;
+      taskId?: string;
+    },
+  ): { ok: true; anchor: unknown; spentPriorIds: string[] } | { ok: false; error: string };
+  recallWorldlineAnchors?(
+    sessionId: string,
+    input: {
+      query?: string;
+      topicKey?: string;
+      taskId?: string;
+      localDate?: string;
+      traceAnchorId?: string;
+      includeSpent?: boolean;
+      limit?: number;
+    },
+  ): { ok: true; result: unknown } | { ok: false; error: string };
   dispatchTwinStampPublish?(
     sessionId: string,
     input: {
@@ -448,6 +470,50 @@ export function buildStudioChiefOfStaffAgentTools(params: {
           const res = control.focusTask!(sessionId, args.longtermTaskId);
           if ('error' in res) return textResult(`studio_task_focus refused: ${res.error}`, true);
           return textResult(JSON.stringify({ ok: true, focusedTaskId: res.taskId }));
+        },
+      ),
+    );
+  }
+
+  if (control.mintWorldlineAnchor) {
+    tools.push(
+      tool(
+        'worldline_anchor_mint',
+        'Mint a new unspent UTXO Worldline Anchor (automatically spending any prior live anchor on the same topicKey) when the owner establishes a lasting preference, consensus, principle, or work milestone in natural conversation. Twin Bot only.',
+        {
+          kind: z.enum(['identity', 'understanding', 'work']).default('understanding'),
+          topicKey: z.string().min(1).describe('Stable topic key (e.g. "style:communication", "design:product_tone", "task:ltt_...").'),
+          statement: z.string().min(1).describe('Concise single-sentence consensus or anchor statement.'),
+          rationale: z.string().optional().describe('Context or conversation moment where this consensus was established.'),
+          taskId: z.string().optional().describe('Optional linked Managed Task ID (ltt_...).'),
+        },
+        async (args) => {
+          const res = control.mintWorldlineAnchor!(sessionId, args);
+          if ('error' in res) return textResult(`worldline_anchor_mint refused: ${res.error}`, true);
+          return textResult(JSON.stringify(res, null, 2));
+        },
+      ),
+    );
+  }
+
+  if (control.recallWorldlineAnchors) {
+    tools.push(
+      tool(
+        'worldline_anchor_recall',
+        'Recall active (unspent) or historical (spent) UTXO Worldline Anchors and earned trust summaries by natural-language query, topicKey, date, or taskId — or trace the supersedes lineage of a specific anchorId. Read-only. Twin Bot only.',
+        {
+          query: z.string().optional(),
+          topicKey: z.string().optional(),
+          taskId: z.string().optional(),
+          localDate: z.string().optional().describe('Optional YYYY-MM-DD local calendar date filter.'),
+          traceAnchorId: z.string().optional().describe('Optional anchor ID to walk its full UTXO supersedes lineage.'),
+          includeSpent: z.boolean().optional(),
+          limit: z.number().int().min(1).max(30).optional(),
+        },
+        async (args) => {
+          const res = control.recallWorldlineAnchors!(sessionId, args);
+          if ('error' in res) return textResult(`worldline_anchor_recall refused: ${res.error}`, true);
+          return textResult(JSON.stringify(res.result, null, 2));
         },
       ),
     );

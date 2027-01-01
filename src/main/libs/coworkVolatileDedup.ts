@@ -61,7 +61,7 @@ export function hashVolatileSection(text: string): string {
 const RECENT_SESSIONS_REL_AGE_RE = /^(- )\((?:just now|\d+[mhd] ago)\)( IDBots:\/\/)/gm;
 const EXPERIENCE_SUBBLOCK_RE = /<(metabot_self_identity|value_boundaries|work_reviews|recent_daily_summaries|proven_techniques|knowledge|procedures)\b[^>]*>[\s\S]*?<\/\1>(?:\s*<instruction>[\s\S]*?<\/instruction>)?/g;
 const MEMORY_SUBBLOCK_RE = /<(ownerMemories|contactMemories|conversationMemories|ownerOperationalPreferences|botDirectives)\b[^>]*>[\s\S]*?<\/\1>/g;
-const STUDIO_COS_SUBBLOCK_RE = /<(studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox)\b[^>]*>[\s\S]*?<\/\1>/g;
+const STUDIO_COS_SUBBLOCK_RE = /<(studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|metabot_worldline_anchors|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox)\b[^>]*>[\s\S]*?<\/\1>/g;
 
 function normalizeHashInput(key: string, text: string): string {
   if (key === 'recent-sessions') {

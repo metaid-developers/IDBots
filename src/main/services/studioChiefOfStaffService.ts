@@ -33,6 +33,10 @@ import type {
   StudioUnifiedInboxToolSnapshot,
   TwinStampPublishItemInput,
 } from '../libs/studioChiefOfStaffAgentTools';
+import {
+  formatWorldlineAnchorsPromptBlock,
+  type WorldlineAnchorStore,
+} from './worldlineAnchorStore';
 import { buildStudioDecisionReportHtml } from '../libs/studioDecisionReportHtml';
 import {
   localFilesystemPathFromArtifactRef,
@@ -308,6 +312,7 @@ export interface StudioChiefOfStaffDeps {
   };
   readOwnerHandoff?: (taskId: string, approvedStepId?: string) => StudioOwnerHandoff | null;
   decisionQueueStore: () => StudioDecisionQueueStore;
+  worldlineAnchorStore?: () => WorldlineAnchorStore;
   coworkStore: () => StudioChiefOfStaffSessionStore;
   coworkRunner: () => StudioChiefOfStaffRunner;
   resolveTwinMetabotId: () => number | null;
@@ -441,7 +446,7 @@ export interface ConversationFocusAnchorInput {
 }
 
 const FOCUS_ANCHOR_XML_STRIP_RE =
-  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
+  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|metabot_worldline_anchors|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|metabot_worldline_anchors|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
 
 function unwrapFocusUserEnvelope(raw: string): string {
   const text = String(raw ?? '');
@@ -1585,6 +1590,21 @@ export class StudioChiefOfStaffService {
     });
     if (focusBlock) {
       blocks.push(focusBlock);
+    }
+
+    try {
+      const wl = this.deps.worldlineAnchorStore?.();
+      if (wl) {
+        const wlBlock = formatWorldlineAnchorsPromptBlock({
+          metabotId: twinId,
+          unspentAnchors: wl.getUnspentAnchors(twinId, { limit: 30 }),
+          trustSummaries: wl.getAllTrustSummaries(twinId),
+          focusedTaskId: this.getFocusedTaskId(sessionId),
+        });
+        if (wlBlock) blocks.push(wlBlock);
+      }
+    } catch {
+      // Worldline anchor injection is best-effort.
     }
 
     if (presenting) {
