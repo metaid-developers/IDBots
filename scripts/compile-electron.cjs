@@ -32,6 +32,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+const { isDevBuildMarkerFile } = require('./electron-dev-build-marker.cjs');
+
 const STATE_FILE_NAME = '.tsbuildinfo';
 const OUTPUTS_FILE_NAME = '.tsbuildinfo.outputs';
 
@@ -59,7 +61,11 @@ function listFiles(root, relative = '') {
   for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true })) {
     const child = relative ? `${relative}/${entry.name}` : entry.name;
     if (entry.isDirectory()) found = found.concat(listFiles(root, child));
-    else if (entry.name !== STATE_FILE_NAME && entry.name !== OUTPUTS_FILE_NAME) found.push(child);
+    else if (
+      entry.name !== STATE_FILE_NAME
+      && entry.name !== OUTPUTS_FILE_NAME
+      && !isDevBuildMarkerFile(entry.name)
+    ) found.push(child);
   }
   return found;
 }

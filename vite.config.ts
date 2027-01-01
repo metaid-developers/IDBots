@@ -36,18 +36,25 @@ if (!isProductionBuild && !process.env.IDBOTS_METAAPPS_ROOT) {
 const require = createRequire(import.meta.url);
 const { createElectronMainExternalPredicate } = require('./scripts/electron-main-externals.cjs');
 const { createDepsCacheBusterPlugin } = require('./scripts/vite-deps-cache-buster.cjs');
+const { createElectronDevBuildTracker } = require('./scripts/electron-dev-build-marker.cjs');
 const electronMainExternal = createElectronMainExternalPredicate();
+const electronDevBuildTracker = createElectronDevBuildTracker({
+  outDir: path.resolve(__dirname, 'dist-electron'),
+  entries: ['main', 'preload'],
+});
 
 export default defineConfig({
   cacheDir: desktopCacheDir,
   plugins: [
     createDepsCacheBusterPlugin(),
+    ...electronDevBuildTracker.createServerPlugins(),
     react(),
     electron([
       {
         // 主进程入口文件
         entry: 'src/main/main.ts',
         vite: {
+          plugins: [electronDevBuildTracker.createEntryPlugin('main')],
           build: {
             sourcemap: !isProductionBuild,
             outDir: 'dist-electron',
@@ -63,6 +70,7 @@ export default defineConfig({
         // 预加载脚本入口文件
         entry: 'src/main/preload.ts',
         vite: {
+          plugins: [electronDevBuildTracker.createEntryPlugin('preload')],
           build: {
             sourcemap: !isProductionBuild,
             outDir: 'dist-electron',
