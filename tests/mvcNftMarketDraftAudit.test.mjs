@@ -546,3 +546,71 @@ test('P0-B5: prep refuses arbitrary non-whitelisted scripts, repeated phases, an
     /burns up to \d+ sats cumulatively as miner fee/,
   );
 });
+
+test('P1-8: FT prep rejects empty/tampered escrow nftOutpoint or expectedHashOutputs and settle enforces carried escrow bindings', async () => {
+  const m = await ftBuyFixture();
+  const baseExp = {
+    action: 'buy',
+    walletAddress: m.buyer,
+    maxMinerFeeSats: MAX_FEE,
+    listing: m.listing,
+    listingOutpoint: { txid: m.listing.txId, vout: 0 },
+  };
+
+  // 1) Valid prep reports escrowNftOutpoint and escrowExpectedHashOutputs, and settle validates both.
+  const prepReport = auditNftMarketSignRequests(m.prepRequests(), {
+    ...baseExp,
+    expectedNftOutpoint: { txid: m.fx.nftUtxo.txId, vout: 0 },
+    expectedEscrowHashOutputs: m.expectedHashOutputsHex,
+  });
+  assert.equal(prepReport.escrowNftOutpoint, m.nftOutpointHex);
+  assert.equal(prepReport.escrowExpectedHashOutputs, m.expectedHashOutputsHex);
+
+  auditNftMarketSignRequests(m.settleRequests(), {
+    ...baseExp,
+    seenPhases: new Set(['prep', 'ft_deposit']),
+    knownEscrowNftOutpoint: prepReport.escrowNftOutpoint,
+    knownEscrowExpectedHashOutputs: prepReport.escrowExpectedHashOutputs,
+  });
+
+  // 2) Prep with all-zero nftOutpoint or expectedHashOutputs is refused.
+  const zeroNftPrep = withOutputScript(m.prep, 1, new mvc.Script(m.escrowWith({ nftOutpoint: Buffer.alloc(36, 0) })));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(m.prepRequests(), unsigned(zeroNftPrep)), baseExp),
+    /empty or invalid nftOutpoint/,
+  );
+  const zeroHashPrep = withOutputScript(m.prep, 1, new mvc.Script(m.escrowWith({ expectedHashOutputs: Buffer.alloc(32, 0) })));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(m.prepRequests(), unsigned(zeroHashPrep)), baseExp),
+    /empty or invalid expectedHashOutputs/,
+  );
+
+  // 3) Prep whose nftOutpoint or expectedHashOutputs diverges from expected is refused.
+  const wrongNftPrep = withOutputScript(m.prep, 1, new mvc.Script(m.escrowWith({ nftOutpoint: Buffer.alloc(36, 0xaa) })));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(m.prepRequests(), unsigned(wrongNftPrep)), {
+      ...baseExp,
+      expectedNftOutpoint: { txid: m.fx.nftUtxo.txId, vout: 0 },
+    }),
+    /escrow nftOutpoint does not match the locked NFT/,
+  );
+  const wrongHashPrep = withOutputScript(m.prep, 1, new mvc.Script(m.escrowWith({ expectedHashOutputs: Buffer.alloc(32, 0xbb) })));
+  assert.throws(
+    () => auditNftMarketSignRequests(m.replace(m.prepRequests(), unsigned(wrongHashPrep)), {
+      ...baseExp,
+      expectedEscrowHashOutputs: m.expectedHashOutputsHex,
+    }),
+    /escrow expectedHashOutputs does not match/,
+  );
+
+  // 4) Settle whose outputs hash diverges from the prep escrow expectedHashOutputs is refused.
+  assert.throws(
+    () => auditNftMarketSignRequests(m.settleRequests(), {
+      ...baseExp,
+      seenPhases: new Set(['prep', 'ft_deposit']),
+      knownEscrowNftOutpoint: prepReport.escrowNftOutpoint,
+      knownEscrowExpectedHashOutputs: 'ff'.repeat(32),
+    }),
+    /settle tx outputs hash does not match the escrow expectedHashOutputs/,
+  );
+});

@@ -167,7 +167,16 @@ async function ftFixture() {
 }
 
 /** The FT buy escrow (TokenBuyForNftV2, proto 109) for the fixture listing. */
-function escrowScript({ buyerHash, sellerHash, feeHash, tokenCodeHash, tokenId, listingOutpoint }) {
+function escrowScript({
+  buyerHash,
+  sellerHash,
+  feeHash,
+  tokenCodeHash,
+  tokenId,
+  listingOutpoint,
+  nftOutpoint = Common.getOutpoint('11'.repeat(32), 0),
+  expectedHashOutputs = Buffer.alloc(32, 0x22),
+}) {
   const inst = SDK.createTokenBuyForNftV2Instance({
     salt: Buffer.alloc(8, 3),
     buyerAddr: buyerHash,
@@ -176,8 +185,8 @@ function escrowScript({ buyerHash, sellerHash, feeHash, tokenCodeHash, tokenId, 
     tokenCodeHash,
     tokenID: tokenId,
     listingOutpoint,
-    nftOutpoint: Buffer.alloc(36, 0),
-    expectedHashOutputs: Buffer.alloc(32, 0),
+    nftOutpoint,
+    expectedHashOutputs,
   }, { sellerAddr: sellerHash, feeAddr: feeHash, tokenID: tokenId, tokenCodeHash });
   return inst.lockingScript.toBuffer();
 }
@@ -211,12 +220,27 @@ export async function ftBuyFixture() {
     ...mv2.parseMarketV2ListingScript(sellInst.lockingScript.toBuffer()),
     txId: 'ab'.repeat(32), outputIndex: 0, satoshis: DUST,
   };
-  const escrow = escrowScript({
-    buyerHash, sellerHash, feeHash, tokenCodeHash, tokenId: tokenIdBuf, listingOutpoint: Common.getOutpoint(listing.txId, 0),
-  });
-  const escrowHash = mvc.crypto.Hash.sha256ripemd160(escrow);
   const checkScript = (index) => SDK.createNftUnlockCheckV3Instance(nftCodeHash, nftId, index).lockingScript.toBuffer();
   const tokenScript = (ownerHash, amount) => assembly.getNewTokenScript(baseScript, ownerHash, amount);
+  const nftOutpoint = Common.getOutpoint(fx.nftUtxo.txId, 0);
+  const settleNftOut = Common.buildOutput(mv2.getNewNftScript(fx.nftScript, buyerHash), 100000);
+  const settlePadding = Buffer.concat(Array.from({ length: 6 }, () => Common.buildOutput(Buffer.from('006a', 'hex'), 0)));
+  const settleSellerOut = Common.buildOutput(tokenScript(sellerHash, 800n), DUST);
+  const settleFeeOut = Common.buildOutput(tokenScript(feeHash, 200n), DUST);
+  const expectedHashOutputs = mvc.crypto.Hash.sha256sha256(
+    Buffer.concat([settleNftOut, settlePadding, settleSellerOut, settleFeeOut]),
+  );
+  const escrow = escrowScript({
+    buyerHash,
+    sellerHash,
+    feeHash,
+    tokenCodeHash,
+    tokenId: tokenIdBuf,
+    listingOutpoint: Common.getOutpoint(listing.txId, 0),
+    nftOutpoint,
+    expectedHashOutputs,
+  });
+  const escrowHash = mvc.crypto.Hash.sha256ripemd160(escrow);
 
   // ---- round 1: prep — 3 checks + escrow at 546, a settle fee utxo, change ----
   const buyerUtxos = fx.giveSpace(buyer, 2, 1_000_000);
@@ -261,7 +285,17 @@ export async function ftBuyFixture() {
     escrowPayingFeeTo: (feeHash) => escrowScript({
       buyerHash, sellerHash, feeHash,
       tokenCodeHash, tokenId: tokenIdBuf, listingOutpoint: Common.getOutpoint(listing.txId, 0),
+      nftOutpoint, expectedHashOutputs,
     }),
+    /** Custom escrow builder for negative tests (e.g. zero/wrong nftOutpoint or expectedHashOutputs). */
+    escrowWith: (overrides) => escrowScript({
+      buyerHash, sellerHash, feeHash,
+      tokenCodeHash, tokenId: tokenIdBuf, listingOutpoint: Common.getOutpoint(listing.txId, 0),
+      nftOutpoint, expectedHashOutputs,
+      ...overrides,
+    }),
+    nftOutpointHex: hex(nftOutpoint),
+    expectedHashOutputsHex: hex(expectedHashOutputs),
     prepRequests: () => p2pkhRequests(prep, 0, buyerUtxos, buyer),
     depositRequests: () => [
       { txIndex: 0, inputIndex: 0, txHex: unsigned(deposit), scriptHex: hex(tokenInA), satoshis: DUST, sigtype: 65, address: buyer, kind: 'token_transfer' },

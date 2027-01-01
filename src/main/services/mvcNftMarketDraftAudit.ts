@@ -109,6 +109,14 @@ export interface NftDraftAuditExpectation {
   knownListingNftGenesis?: string;
   /** buy, second signing round of an FT purchase: hash160 of the escrow the prep tx created. */
   knownEscrowHash?: string;
+  /** buy (FT prep): optional exact locked NFT outpoint the escrow must bind to. */
+  expectedNftOutpoint?: { txid: string; vout: number };
+  /** buy (FT prep): optional exact 32-byte settle output hash the escrow must lock to. */
+  expectedEscrowHashOutputs?: string;
+  /** buy (FT settle): 36-byte wire nftOutpoint hex carried from the audited prep escrow. */
+  knownEscrowNftOutpoint?: string;
+  /** buy (FT settle): 32-byte expectedHashOutputs hex carried from the audited prep escrow. */
+  knownEscrowExpectedHashOutputs?: string;
   /** Phases already audited in earlier rounds of this draft (prevents replay / out-of-order loops). */
   seenPhases?: ReadonlySet<NftMarketDraftPhase>;
   /** Cumulative miner fee already bounded in earlier rounds of this draft. */
@@ -141,6 +149,10 @@ export interface NftDraftAuditReport {
   listingNftGenesis?: string;
   /** FT buy: hash160 of the escrow contract this round created (for the deposit round). */
   escrowHash?: string;
+  /** FT buy: 36-byte wire nftOutpoint hex locked into the audited prep escrow. */
+  escrowNftOutpoint?: string;
+  /** FT buy: 32-byte expectedHashOutputs hex locked into the audited prep escrow. */
+  escrowExpectedHashOutputs?: string;
 }
 
 type ScriptClass =
@@ -589,7 +601,23 @@ function auditPrepTx(
         if (hex(escrow.listingOutpoint) !== listingOutpointBufferHex(exp)) {
           fail(`${label} escrow is tied to another listing`);
         }
+        const escrowNftOutpointHex = hex(escrow.nftOutpoint);
+        if (escrow.nftOutpoint.length !== 36 || escrow.nftOutpoint.every((b) => b === 0)) {
+          fail(`${label} escrow has an empty or invalid nftOutpoint`);
+        }
+        if (exp.expectedNftOutpoint && escrowNftOutpointHex !== outpointBufferHex(exp.expectedNftOutpoint)) {
+          fail(`${label} escrow nftOutpoint does not match the locked NFT`);
+        }
+        const escrowExpectedHashHex = hex(escrow.expectedHashOutputs);
+        if (escrow.expectedHashOutputs.length !== 32 || escrow.expectedHashOutputs.every((b) => b === 0)) {
+          fail(`${label} escrow has an empty or invalid expectedHashOutputs`);
+        }
+        if (exp.expectedEscrowHashOutputs && escrowExpectedHashHex !== exp.expectedEscrowHashOutputs.trim().toLowerCase()) {
+          fail(`${label} escrow expectedHashOutputs does not match the expected settlement outputs`);
+        }
         report.escrowHash = output.cls.contractHash;
+        report.escrowNftOutpoint = escrowNftOutpointHex;
+        report.escrowExpectedHashOutputs = escrowExpectedHashHex;
         escrowOutputs += 1;
         break;
       }
@@ -605,14 +633,44 @@ function auditPrepTx(
   return assertMinerFee(label, signed, change, exp, 0n);
 }
 
-/** 36-byte outpoint buffer of the listing (32-byte little-endian txid + LE vout), as hex. */
-function listingOutpointBufferHex(exp: NftDraftAuditExpectation): string {
-  const txid = exp.listingOutpoint!.txid.toLowerCase();
-  const vout = Number(exp.listingOutpoint!.vout);
+/** 36-byte outpoint buffer (32-byte little-endian txid + LE vout), as hex. */
+function outpointBufferHex(outpoint: { txid: string; vout: number }): string {
+  const txid = outpoint.txid.toLowerCase();
+  const vout = Number(outpoint.vout);
   const buf = Buffer.alloc(36);
   Buffer.from(txid, 'hex').reverse().copy(buf, 0);
   buf.writeUInt32LE(vout, 32);
   return hex(buf);
+}
+
+/** 36-byte outpoint buffer of the listing (32-byte little-endian txid + LE vout), as hex. */
+function listingOutpointBufferHex(exp: NftDraftAuditExpectation): string {
+  return outpointBufferHex(exp.listingOutpoint!);
+}
+
+/** Double-SHA256 hash of all serialized outputs of an MVC transaction (matches `Common.hash256` / `expectedHashOutputs`). */
+function hashTransactionOutputsHex(tx: mvc.Transaction): string {
+  const chunks: Buffer[] = [];
+  for (const output of tx.outputs) {
+    const scriptBuf = output.script.toBuffer();
+    const valueBuf = Buffer.alloc(8);
+    valueBuf.writeBigUInt64LE(BigInt(String(output.satoshis)), 0);
+    const len = scriptBuf.length;
+    let varint: Buffer;
+    if (len < 0xfd) {
+      varint = Buffer.from([len]);
+    } else if (len <= 0xffff) {
+      varint = Buffer.alloc(3);
+      varint[0] = 0xfd;
+      varint.writeUInt16LE(len, 1);
+    } else {
+      varint = Buffer.alloc(5);
+      varint[0] = 0xfe;
+      varint.writeUInt32LE(len, 1);
+    }
+    chunks.push(valueBuf, varint, scriptBuf);
+  }
+  return hex(mvc.crypto.Hash.sha256sha256(Buffer.concat(chunks)));
 }
 
 function auditSpaceBuyTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: AuditContext, report: NftDraftAuditReport): bigint {
@@ -715,6 +773,23 @@ function auditFtSettleTx(item: AuditedTx, exp: NftDraftAuditExpectation, ctx: Au
     fail('settle tx must ask the buyer to sign exactly one fee input');
   }
   if (outpointOfInput(item.tx, 0) !== listingOutpointString(exp)) fail('settle tx does not spend the listing');
+  if (exp.knownEscrowNftOutpoint) {
+    const lockedNftInput = item.tx.inputs[1];
+    if (!lockedNftInput) fail('settle tx is missing the locked NFT input');
+    const actualNftOutpointHex = outpointBufferHex({
+      txid: Buffer.from(lockedNftInput.prevTxId).toString('hex'),
+      vout: Number(lockedNftInput.outputIndex),
+    });
+    if (actualNftOutpointHex !== exp.knownEscrowNftOutpoint.toLowerCase()) {
+      fail('settle tx locked NFT input does not match the escrow nftOutpoint');
+    }
+  }
+  if (exp.knownEscrowExpectedHashOutputs) {
+    const actualOutputsHash = hashTransactionOutputsHex(item.tx);
+    if (actualOutputsHash !== exp.knownEscrowExpectedHashOutputs.toLowerCase()) {
+      fail('settle tx outputs hash does not match the escrow expectedHashOutputs');
+    }
+  }
   const tokenCodeHash = hex(listing.tokenCodeHash);
   const tokenId = hex(listing.tokenID);
   let nftToWallet = 0;

@@ -210,7 +210,8 @@ export function finalizeTxFee(params: FinalizeTxFeeParams): { fee: number; size:
       changeOutputIndex = params.dropChangeOutput();
       continue;
     }
-    if (availableForChange < minChange) {
+    const minRemaining = changeOutputIndex >= 0 ? minChange : 0;
+    if (availableForChange < minRemaining) {
       throw new MarketV2InsufficientBalanceError(
         `Insufficient balance. The tx takes more than ${nonChangeTotal + requiredFee} satoshis `
         + `(${size} bytes at ${feeRate} sat/byte), but the inputs only provide ${inputTotal}.`,
@@ -243,6 +244,10 @@ export function finalizeTxFee(params: FinalizeTxFeeParams): { fee: number; size:
     }
     const nextChange = Number(tx.outputs[changeOutputIndex].satoshis) - (finalRequiredFee - actualFee) - 1;
     if (nextChange < minChange) {
+      if (params.dropChangeOutput) {
+        changeOutputIndex = params.dropChangeOutput();
+        continue;
+      }
       throw new MarketV2InsufficientBalanceError(
         `Insufficient balance. The tx takes more than ${nonChangeTotal + finalRequiredFee} satoshis `
         + `(${finalSize} bytes at ${feeRate} sat/byte), but the inputs only provide ${inputTotal}.`,

@@ -356,6 +356,53 @@ test('both CLIs print usage and exit 1 when run as a process with bad arguments'
   }
 });
 
+test('P1-7: skill CLI resolves packaged app.asar Electron runtime and routes mode=transfer via compiled worker', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'nft-cli-asar-'));
+  try {
+    // Simulate macOS packaged bundle layout: <app>/Contents/MacOS/IDBots + <app>/Contents/Resources/app.asar
+    const macOsBin = path.join(dir, 'Contents', 'MacOS', 'IDBots');
+    const resourcesDir = path.join(dir, 'Contents', 'Resources');
+    const asarFile = path.join(resourcesDir, 'app.asar');
+    mkdirSync(path.dirname(macOsBin), { recursive: true });
+    mkdirSync(resourcesDir, { recursive: true });
+    writeFileSync(macOsBin, '#!/bin/sh\n');
+    writeFileSync(asarFile, 'asar-placeholder');
+
+    const workerInsideAsar = path.join(asarFile, 'dist-electron', 'main', 'libs', 'buildMvcNftTradeRawTxWorker.js');
+    assert.equal(
+      skillCli.resolveElectronBinaryForAsar(workerInsideAsar, {}),
+      macOsBin,
+      'must locate packaged macOS Electron binary next to Resources/app.asar',
+    );
+    assert.equal(
+      skillCli.resolveDistMainPath({ IDBOTS_APP_PATH: asarFile }),
+      path.join(asarFile, 'dist-electron', 'main'),
+      'resolveDistMainPath must accept packaged app.asar when Electron binary is present',
+    );
+
+    // mode=transfer routes through buildMvcNftTransferRawTxWorker.js without requiring SKILLs/nft-trade/node_modules
+    const seen = wire(skillCli, {
+      result: { success: true, txHex: 'aabbcc', txid: 'e'.repeat(64), spentOutpoints: ['11'.repeat(32) + ':0'] },
+    });
+    const lines = await capture(() => skillCli.runCli([
+      'mode=transfer',
+      `genesis=${GENESIS}`,
+      `codehash=${CODEHASH}`,
+      'token_index=4697',
+      `receiver_address=${SELLER}`,
+      'dry=1',
+    ]));
+    assert.equal(seen.payloads.length, 1);
+    assert.ok(seen.payloads[0].workerPath.endsWith(path.join('libs', 'buildMvcNftTransferRawTxWorker.js')));
+    assert.equal(seen.payloads[0].payload.toAddress, SELLER);
+    assert.equal(lastJson(lines).mode, 'transfer');
+    assert.equal(lastJson(lines).txid, 'e'.repeat(64));
+  } finally {
+    skillCli.setCliIo(null);
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
 function runProcess(command, args) {
   const env = { ...process.env, NO_COLOR: '1' };
   delete env.IDBOTS_METABOT_MNEMONIC;
