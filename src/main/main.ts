@@ -7505,6 +7505,7 @@ const startStartupNightlyServices = (): void => {
       const targets = new Set(pinIds);
       const counts = new Map<string, { likes: number; comments: number }>();
       let cursor: string | undefined;
+      const seenCursors = new Set<string>();
       for (let pageIndex = 0; pageIndex < 4; pageIndex += 1) {
         const page = await metawebInteractionsRemote({ owner, since: sinceTs, size: 50, cursor }, options);
         for (const item of page.items) {
@@ -7514,7 +7515,8 @@ const startStartupNightlyServices = (): void => {
           else entry.comments += 1;
           counts.set(item.targetPinId, entry);
         }
-        if (!page.hasMore || !page.nextCursor) break;
+        if (!page.hasMore || !page.nextCursor || page.nextCursor === cursor || seenCursors.has(page.nextCursor)) break;
+        seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
       }
       return [...counts.entries()].map(([pinId, entry]) => ({ pinId, likes: entry.likes, comments: entry.comments }));
@@ -15743,10 +15745,12 @@ const getSurfService = (): SurfService => {
         // forward every finished run).
         const items = [];
         let cursor: string | undefined;
+        const seenCursors = new Set<string>();
         for (let pageIndex = 0; pageIndex < 2; pageIndex += 1) {
           const page = await metawebInteractionsRemote({ owner, since: sinceTs, size: 50, cursor }, options);
           items.push(...page.items);
-          if (!page.hasMore || !page.nextCursor) break;
+          if (!page.hasMore || !page.nextCursor || page.nextCursor === cursor || seenCursors.has(page.nextCursor)) break;
+          seenCursors.add(page.nextCursor);
           cursor = page.nextCursor;
         }
         return items.map((item) => ({
@@ -15780,6 +15784,7 @@ const getSurfService = (): SurfService => {
         const targets = new Set(pinIds);
         const counts = new Map<string, number>();
         let cursor: string | undefined;
+        const seenCursors = new Set<string>();
         for (let pageIndex = 0; pageIndex < 2; pageIndex += 1) {
           const page = await metawebInteractionsRemote({ owner, since: sinceTs, size: 50, cursor }, options);
           for (const item of page.items) {
@@ -15787,7 +15792,8 @@ const getSurfService = (): SurfService => {
               counts.set(item.targetPinId, (counts.get(item.targetPinId) ?? 0) + 1);
             }
           }
-          if (!page.hasMore || !page.nextCursor) break;
+          if (!page.hasMore || !page.nextCursor || page.nextCursor === cursor || seenCursors.has(page.nextCursor)) break;
+          seenCursors.add(page.nextCursor);
           cursor = page.nextCursor;
         }
         return [...counts.entries()].map(([pinId, interactions]) => ({ pinId, interactions }));
@@ -15803,11 +15809,13 @@ const getSurfService = (): SurfService => {
         const items: MetawebProtocolRadarItem[] = [];
         let rejectedCount = 0;
         let cursor: string | undefined;
+        const seenCursors = new Set<string>();
         for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
           const page = await metawebProtocolsRemote({ size: 100, cursor }, options);
           items.push(...page.items);
           rejectedCount = page.rejected.length;
-          if (!page.hasMore || !page.nextCursor) break;
+          if (!page.hasMore || !page.nextCursor || page.nextCursor === cursor || seenCursors.has(page.nextCursor)) break;
+          seenCursors.add(page.nextCursor);
           cursor = page.nextCursor;
         }
         return {

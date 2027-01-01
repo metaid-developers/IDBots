@@ -13,7 +13,11 @@
 
 import type { MetabotStore } from '../metabotStore';
 import type { UserIdentityStore } from '../userIdentityStore';
-import type { UserIdentity } from '../types/userIdentity';
+import {
+  isWatchOnlyUserIdentity,
+  WATCH_ONLY_MNEMONIC_ERROR,
+  type UserIdentity,
+} from '../types/userIdentity';
 import { createPin, createPinForIdentity } from './metaidCore';
 import { encryptGroupMessageECB } from './metaWebCrypto';
 import { getRate as getGlobalFeeRate } from './feeRateStore';
@@ -90,6 +94,9 @@ function getUserIdentity(): UserIdentity {
   const identity = userIdentityStoreGetter().get();
   if (!identity) {
     throw new Error('No user identity found: create or import a user identity first');
+  }
+  if (isWatchOnlyUserIdentity(identity)) {
+    throw new Error(WATCH_ONLY_MNEMONIC_ERROR);
   }
   return identity;
 }

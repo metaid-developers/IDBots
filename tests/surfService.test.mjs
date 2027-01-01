@@ -953,3 +953,20 @@ test('no reportDir (or a failing write) never fails the run', async () => {
   }
 });
 
+test('main.ts metaweb pagination loops guard against repeated or cyclic nextCursor', () => {
+  const mainSrc = fs
+    .readFileSync(path.resolve('src/main/main.ts'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  for (const label of ['fetchPredictionReception:', 'fetchSurfInbox:', 'fetchSurfReception:', 'fetchProtocolRadar:']) {
+    const start = mainSrc.indexOf(label);
+    assert.ok(start >= 0, `expected ${label} in src/main/main.ts`);
+    const snippet = mainSrc.slice(start, start + 1400);
+    assert.match(snippet, /const seenCursors = new Set<string>\(\);/, `${label} must track seenCursors`);
+    assert.match(
+      snippet,
+      /page\.nextCursor === cursor \|\| seenCursors\.has\(page\.nextCursor\)/,
+      `${label} must stop on repeated or cyclic nextCursor`,
+    );
+  }
+});
+

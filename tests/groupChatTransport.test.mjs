@@ -135,3 +135,28 @@ test('identity functions throw a clear error when no user identity exists', asyn
     h.cleanup();
   }
 });
+
+test('identity functions fail closed with WATCH_ONLY_MNEMONIC_ERROR for watch-only user identities', async () => {
+  const h = createHarness({
+    identity: {
+      mnemonic: '',
+      signer_mode: 'watch-only',
+      path: TEST_PATH,
+      name: 'Watch Only Owner',
+      globalmetaid: 'gmid-watch-only',
+    },
+  });
+  try {
+    await assert.rejects(
+      joinGroupChatAsIdentity(GROUP_ID),
+      /Watch-only user identity has no local mnemonic on this device\./,
+    );
+    await assert.rejects(
+      sendGroupChatMessageAsIdentity(GROUP_ID, { content: 'should not sign' }),
+      /Watch-only user identity has no local mnemonic on this device\./,
+    );
+    assert.equal(h.calls.length, 0, 'watch-only identity must never invoke createPinForIdentity');
+  } finally {
+    h.cleanup();
+  }
+});

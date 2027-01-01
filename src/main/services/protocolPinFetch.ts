@@ -272,6 +272,7 @@ interface PageWalkResult {
 async function fetchProtocolPinPages(input: PageWalkInput): Promise<PageWalkResult> {
   const rows: RawPinRow[] = [];
   let cursor: string | undefined;
+  const seenCursors = new Set<string>();
   let sourceOrder = input.sourceOrderStart;
   let stoppedAtMaxPages = false;
   let failed = false;
@@ -354,11 +355,14 @@ async function fetchProtocolPinPages(input: PageWalkInput): Promise<PageWalkResu
       }
     }
 
-    const nextCursor = (data as { nextCursor?: unknown }).nextCursor;
-    cursor = typeof nextCursor === 'string' && nextCursor.trim() ? nextCursor : undefined;
-    if (!cursor) {
+    const nextCursorRaw = (data as { nextCursor?: unknown }).nextCursor;
+    const nextCursor = typeof nextCursorRaw === 'string' && nextCursorRaw.trim() ? nextCursorRaw.trim() : undefined;
+    if (!nextCursor || nextCursor === cursor || seenCursors.has(nextCursor)) {
+      cursor = undefined;
       break;
     }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
     if (page + 1 >= input.maxPages) {
       // Stop only via the natural loop bound; remember that the cursor was
       // still live so the caller can tell truncation from completion.
