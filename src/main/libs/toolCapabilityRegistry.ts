@@ -155,6 +155,7 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'studio_inbox_list',
     'studio_presence_mark',
     'studio_task_focus',
+    'studio_work_context_get',
     'twin_stamp_publish',
   ],
 

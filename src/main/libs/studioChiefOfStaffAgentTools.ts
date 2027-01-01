@@ -106,6 +106,10 @@ export interface StudioChiefOfStaffToolsControl {
     sessionId: string,
     longtermTaskId: string,
   ): { ok: true; taskId: string } | { ok: false; error: string };
+  readWorkContext?(
+    sessionId: string,
+    longtermTaskId?: string,
+  ): { ok: true; context: unknown } | { ok: false; error: string };
   dispatchTwinStampPublish?(
     sessionId: string,
     input: {
@@ -440,14 +444,31 @@ export function buildStudioChiefOfStaffAgentTools(params: {
     tools.push(
       tool(
         'studio_task_focus',
-        'Pin a specific Managed Task Tree card (`ltt_...`) as the active/focused task at the top of the Studio Live Stage progress HUD when the owner shifts conversation to that task. Twin Bot only.',
+        'Switch the persisted Studio work-context focus pointer to a specific Managed Task (`ltt_...`) ONLY when the owner explicitly selects or switches to that task (e.g. "不是这条，是 A" / "切到 A"). Switches the pointer only — never modifies other tasks or auto-starts verification. Twin Bot only.',
         {
-          longtermTaskId: z.string().min(1).describe('Task ID (ltt_...) currently being discussed or advanced.'),
+          longtermTaskId: z.string().min(1).describe('Task ID (ltt_...) the owner explicitly chose to focus on.'),
         },
         async (args) => {
           const res = control.focusTask!(sessionId, args.longtermTaskId);
           if ('error' in res) return textResult(`studio_task_focus refused: ${res.error}`, true);
           return textResult(JSON.stringify({ ok: true, focusedTaskId: res.taskId }));
+        },
+      ),
+    );
+  }
+
+  if (control.readWorkContext) {
+    tools.push(
+      tool(
+        'studio_work_context_get',
+        'Read-only inspection of the host-persisted Resumable Work Context for this Studio session (or one specific `longtermTaskId`). Shows where work stopped, exact version-bound verified vs self-reported deliveries, blockers/unblock owner, and next step WITHOUT changing the session focus pointer and WITHOUT starting verification. Twin Bot only.',
+        {
+          longtermTaskId: z.string().optional().describe('Optional task ID (ltt_...) to inspect read-only without moving the session focus pointer.'),
+        },
+        async (args) => {
+          const res = control.readWorkContext!(sessionId, args.longtermTaskId);
+          if ('error' in res) return textResult(`studio_work_context_get refused: ${res.error}`, true);
+          return textResult(JSON.stringify(res.context, null, 2));
         },
       ),
     );

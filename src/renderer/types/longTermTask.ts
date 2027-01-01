@@ -177,6 +177,10 @@ export interface TwinCheckEvidence {
 export interface TwinVerification {
   sessionId: string;
   metabotId: number;
+  /** Immutable delivery ID this independent verification covers. */
+  deliveryId?: string;
+  /** Monotonic per-subtask delivery revision this verification covers. */
+  deliveryRevision?: number;
   /** If present, the final check covers the initiating Studio message. */
   requestMessageId?: string;
   reviewedAt: string;
@@ -192,8 +196,16 @@ export interface TwinVerification {
 }
 
 export interface TaskWorkerSubmission {
+  /** Immutable identifier minted at the source for this specific delivery. */
+  deliveryId?: string;
   /** Per-step submission sequence, independent of file contents. */
   revision?: number;
+  /**
+   * True when the version ordering came from a trusted monotonic source
+   * (e.g. Studio per-subtask sequence). False when external deliveries lack
+   * trusted version order — readers must NEVER infer order from arrival time.
+   */
+  versionOrderTrusted?: boolean;
   outcome: TaskWorkerSubmissionOutcome;
   workerMetabotId: number;
   workerSessionId: string | null;
