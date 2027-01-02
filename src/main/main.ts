@@ -10116,10 +10116,15 @@ const getCoworkRunner = () => {
             return { ok: false, error: String(error) };
           }
         },
-        deferDecision: (_sid, queueItemId) => {
+        deferDecision: (sid, queueItemId) => {
           const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
           if (!twin) return { ok: false, error: 'TWIN_NOT_FOUND' };
-          const deferred = getStudioDecisionQueueStore().deferPresenting(queueItemId || twin.id);
+          const deferred = getStudioDecisionQueueStore().deferPresenting(queueItemId || twin.id, undefined, {
+            toBack: true,
+            cooldownMs: studioDecisions.DEFAULT_STUDIO_DECISION_DEFER_COOLDOWN_MS,
+            parked: true,
+            deferredSessionId: sid,
+          });
           if (!deferred) return { ok: false, error: 'NO_PRESENTING_ITEM' };
           return { ok: true, item: deferred };
         },
