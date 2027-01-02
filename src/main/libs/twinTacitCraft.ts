@@ -257,7 +257,9 @@ export function summarizeStepFailures(
   const summaries: StepFailureSummary[] = [];
 
   for (const item of stepMeta) {
-    const stepId = item.stepId.trim();
+    // Worker settlements that are not bound to an orchestration step carry no
+    // step id; they have no per-step history to summarize.
+    const stepId = String(item.stepId ?? '').trim();
     if (!stepId || seen.has(stepId)) continue;
     seen.add(stepId);
 

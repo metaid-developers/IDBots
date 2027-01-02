@@ -185,6 +185,21 @@ test('summarizeStepFailures aggregates attempt history and deduplicates batch ev
   assert.deepEqual(summary[0].recentReasons, ['timeout on build', 'still fails after retry']);
 });
 
+test('summarizeStepFailures skips settlements that carry no orchestration step id', () => {
+  // A Worker settlement that is not bound to an orchestration step has no
+  // step id; summarizing it must not throw or block the supervision turn.
+  const summary = craft.summarizeStepFailures(
+    [
+      { stepId: undefined, workerName: 'W1', latestOutcome: 'completed' },
+      { stepId: 's1', workerName: 'W2', latestOutcome: 'failed', latestDetail: 'err' },
+    ],
+    undefined,
+  );
+  assert.equal(summary.length, 1);
+  assert.equal(summary[0].stepId, 's1');
+  assert.equal(summary[0].failedCount, 1);
+});
+
 test('buildWorkerExecutionCraftBlock mounts for writable workspaces and stays empty for read-only', () => {
   const rw = craft.buildWorkerExecutionCraftBlock({ workspace: 'read_write', network: 'read_only' });
   const defaulted = craft.buildWorkerExecutionCraftBlock(undefined);
