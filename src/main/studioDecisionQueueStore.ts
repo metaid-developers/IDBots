@@ -188,6 +188,8 @@ export interface StudioPresentationFocus {
   ownerTurnAt?: number;
   /** Current wall-clock timestamp (ms) used to evaluate explicit defer cooldowns. */
   nowMs?: number;
+  /** Keep bare auto-fallback cards (`ltt_wait_owner:` / `lt_status:`) queued while back-office supervision is still building its richer briefing. */
+  deferAutoFallback?: boolean;
 }
 
 // The inbox and transactional guards still see every open item. Only the
@@ -754,7 +756,10 @@ export class StudioDecisionQueueStore {
     // review before choosing the head. Filtering after LIMIT 1 starves work.
     if (!Number.isSafeInteger(twinMetabotId) || twinMetabotId <= 0) return null;
     const candidates = this.listOpen(twinMetabotId).filter(item =>
-      item.status === 'queued' && isStudioDecisionPresentable(item) && inStudioFocus(item, targetSessionId, options));
+      item.status === 'queued'
+      && isStudioDecisionPresentable(item)
+      && inStudioFocus(item, targetSessionId, options)
+      && (!options?.deferAutoFallback || !isStudioDecisionAutoFallbackDedupeKey(item.dedupeKey)));
     if (targetSessionId) {
       const local = candidates.find(item => item.originStudioSessionId === targetSessionId);
       if (local) return local;

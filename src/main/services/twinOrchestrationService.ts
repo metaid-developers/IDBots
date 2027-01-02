@@ -36,6 +36,7 @@ import type { Metabot } from '../types/metabot';
 import type { LongTermTaskStore } from '../longTermTaskStore';
 import { buildDelegationAnchorBlock, LONGTERM_ANCHOR_MARKER } from '../libs/longTermDelegationAnchor';
 import { getPersistedAppLanguage } from '../libs/appLanguage';
+import { buildWorkerExecutionCraftBlock } from '../libs/twinTacitCraft';
 import {
   deriveOrchestrationAttention,
   parseWorkerHandoff,
@@ -293,6 +294,7 @@ function buildWorkerPrompt(input: DelegateLocalWorkerInput, task: OrchestrationT
     '  <permission_scope>',
     jsonBlock(input.permissionScope ?? { workspace: 'read_write', network: 'read_only' }),
     '  </permission_scope>',
+    buildWorkerExecutionCraftBlock(input.permissionScope) || null,
     '  <handoff_contract>',
     localReview ? 'For local review, call task_subtask_submit with kind=file and the absolute draft path in artifacts. Optional checks go in evidence[].note with the same file URI, not in artifacts. No folders or invented URIs. Fix validation errors before handoff. Once recorded, do not resubmit. Return the handoff and leave the final report to the Twin.' : null,
     'Return a concise structured handoff with summary, deliverables, verification evidence, and blockers. Do not claim an external action succeeded without evidence.',

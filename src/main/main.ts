@@ -14833,6 +14833,7 @@ const getStudioChiefOfStaffService = () => {
             startedAt: entry.startedAt,
           };
         }),
+      listStepAttempts: (stepId) => getOrchestrationStore().listAttempts(stepId),
       getTaskWatermark: () =>
         computeActiveTaskWatermark(
           getLongTermTaskStore().listActiveTasksCompact(30),
