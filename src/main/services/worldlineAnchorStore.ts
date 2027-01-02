@@ -151,7 +151,7 @@ function tierGuidance(domain: EarnedTrustDomain, tier: EarnedTrustTier): string 
     return `HARD LOCK (${domain}): irreversible/value-bearing actions ALWAYS require explicit owner approval; never infer consent from continuation cues.`;
   }
   if (tier === 'trusted') {
-    return 'High earned trust: execute end-to-end to verified deliverable within authorized scope, skip redundant ceremony.';
+    return 'High earned trust: deliverables have been accepted as first drafts. Approval and confirmation requirements are unchanged.';
   }
   if (tier === 'aligned') {
     return 'Growing earned trust: proceed cleanly on established conventions, check in concisely at milestones.';
@@ -434,48 +434,58 @@ export class WorldlineAnchorStore {
     const pinStatus: WorldlineAnchorPinStatus =
       input.pinStatus ?? (pinId ? 'published' : 'local_only');
 
-    this.db.run(
-      `INSERT INTO metabot_worldline_anchors (
-        id, metabot_id, kind, topic_key, statement, rationale, status, task_id,
-        occurred_at_ms, local_date, supersedes_anchor_id, supersedes_pin_id,
-        spent_by_anchor_id, spent_at_ms, evidence_refs_json,
-        pin_id, txid, pin_status, created_at_ms, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, 'unspent', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        metabotId,
-        kind,
-        topicKey,
-        statement,
-        rationale,
-        asNullableText(input.taskId),
-        occurredAtMs,
-        localDate,
-        supersedesAnchorId,
-        supersedesPinId,
-        evidenceRefsJson,
-        pinId,
-        txid,
-        pinStatus,
-        nowMs,
-        nowMs,
-      ],
-    );
-
+    // Inserting the new anchor and spending its priors is one UTXO transition:
+    // a failure in between must not leave two unspent anchors on one topic.
     const spentPriorIds: string[] = [];
-    for (const prior of priorsToSpend) {
-      if (prior.status !== 'spent') {
-        this.db.run(
-          `UPDATE metabot_worldline_anchors
-              SET status = 'spent',
-                  spent_by_anchor_id = ?,
-                  spent_at_ms = ?,
-                  updated_at_ms = ?
-            WHERE id = ? AND status = 'unspent'`,
-          [id, occurredAtMs, nowMs, prior.id],
-        );
-        spentPriorIds.push(prior.id);
+    this.db.run('SAVEPOINT worldline_mint');
+    try {
+      this.db.run(
+        `INSERT INTO metabot_worldline_anchors (
+          id, metabot_id, kind, topic_key, statement, rationale, status, task_id,
+          occurred_at_ms, local_date, supersedes_anchor_id, supersedes_pin_id,
+          spent_by_anchor_id, spent_at_ms, evidence_refs_json,
+          pin_id, txid, pin_status, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, 'unspent', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          metabotId,
+          kind,
+          topicKey,
+          statement,
+          rationale,
+          asNullableText(input.taskId),
+          occurredAtMs,
+          localDate,
+          supersedesAnchorId,
+          supersedesPinId,
+          evidenceRefsJson,
+          pinId,
+          txid,
+          pinStatus,
+          nowMs,
+          nowMs,
+        ],
+      );
+
+      for (const prior of priorsToSpend) {
+        if (prior.status !== 'spent') {
+          this.db.run(
+            `UPDATE metabot_worldline_anchors
+                SET status = 'spent',
+                    spent_by_anchor_id = ?,
+                    spent_at_ms = ?,
+                    updated_at_ms = ?
+              WHERE id = ? AND status = 'unspent'`,
+            [id, occurredAtMs, nowMs, prior.id],
+          );
+          spentPriorIds.push(prior.id);
+        }
       }
+      this.db.run('RELEASE worldline_mint');
+    } catch (error) {
+      this.db.run('ROLLBACK TO worldline_mint');
+      this.db.run('RELEASE worldline_mint');
+      throw error;
     }
 
     this.saveDb();

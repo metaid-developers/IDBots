@@ -111,6 +111,45 @@ test('UTXO Anchor State Machine: minting on same topicKey spends prior anchor, p
   }
 });
 
+test('UTXO Anchor State Machine: a failed spend rolls back so one topic never keeps two unspent anchors', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-worldline-atomic-'));
+  const sqlite = await SqliteStore.create(dir);
+  try {
+    const realDb = sqlite.getDatabase();
+    let failNextSpend = false;
+    const db = {
+      run(query, args) {
+        if (failNextSpend && /^\s*UPDATE metabot_worldline_anchors/.test(query)) {
+          failNextSpend = false;
+          throw new Error('injected spend failure');
+        }
+        return realDb.run(query, args);
+      },
+      exec(query, args) {
+        return realDb.exec(query, args);
+      },
+    };
+    const store = new WorldlineAnchorStore(db, sqlite.getSaveFunction());
+
+    const v1 = store.mintAnchor({ metabotId: 1, kind: 'understanding', topicKey: 'atomicity', statement: 'First anchor' });
+    assert.deepEqual(v1.spentPriorIds, []);
+
+    failNextSpend = true;
+    assert.throws(
+      () => store.mintAnchor({ metabotId: 1, kind: 'understanding', topicKey: 'atomicity', statement: 'Second anchor' }),
+      /injected spend failure/,
+    );
+    const live = store.getUnspentAnchors(1, { kinds: ['understanding'] }).filter((anchor) => anchor.topicKey === 'atomicity');
+    assert.deepEqual(live.map((anchor) => anchor.id), [v1.anchor.id], 'the rolled-back mint leaves the prior anchor as the only live truth');
+
+    // The store is usable again after the rollback and completes the spend.
+    const v3 = store.mintAnchor({ metabotId: 1, kind: 'understanding', topicKey: 'atomicity', statement: 'Third anchor' });
+    assert.deepEqual(v3.spentPriorIds, [v1.anchor.id]);
+  } finally {
+    disposeDir(sqlite, dir);
+  }
+});
+
 test('Earned Trust Ledger: upgrades on clean streak, steps down immediately on rework/reject, and hard-locks onchain_and_funds forever', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idbots-worldline-trust-'));
   const sqlite = await SqliteStore.create(dir);
