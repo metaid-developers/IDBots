@@ -182,6 +182,7 @@ import { OrchestrationStore } from './orchestrationStore';
 import { applyStudioRuling } from './services/studioRuling';
 import { JepaWorldModelStore } from './services/jepaWorldModel';
 import { isStudioDecisionPresentable, observeCancelledTaskReviews, StudioDecisionQueueStore } from './studioDecisionQueueStore';
+import { WorldlineAnchorStore } from './services/worldlineAnchorStore';
 import { ProactiveFollowUpStore } from './proactiveFollowUpStore';
 import { ProactiveWorldPerceptionService } from './services/proactiveWorldPerceptionService';
 import { TwinTodoStore } from './twinTodoStore';
@@ -10036,7 +10037,8 @@ const getCoworkRunner = () => {
               otherOwnerChannel ? undefined : {
                 sessionId: sid, twinId: studio ? getCoworkStore().getMetabotIdForSession(sid) : null, messageId: ownerMessageId,
               },
-              getJepaWorldModelStore());
+              getJepaWorldModelStore(),
+              getWorldlineAnchorStore());
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -10180,6 +10182,43 @@ const getCoworkRunner = () => {
           const ctx = cos.getSessionWorkContext(studioSid);
           if (!ctx) return { ok: false, error: 'WORK_CONTEXT_UNAVAILABLE' };
           return { ok: true, context: ctx };
+        },
+        mintWorldlineAnchor: (_sid, input) => {
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          if (!twin) return { ok: false, error: 'TWIN_NOT_FOUND' };
+          try {
+            const minted = getWorldlineAnchorStore().mintAnchor({
+              metabotId: twin.id,
+              kind: input.kind,
+              topicKey: input.topicKey,
+              statement: input.statement,
+              rationale: input.rationale,
+              taskId: input.taskId ?? null,
+            });
+            return { ok: true, anchor: minted.anchor, spentPriorIds: minted.spentPriorIds };
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        },
+        recallWorldlineAnchors: (_sid, input) => {
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          if (!twin) return { ok: false, error: 'TWIN_NOT_FOUND' };
+          const store = getWorldlineAnchorStore();
+          if (input.traceAnchorId) {
+            return {
+              ok: true,
+              result: {
+                lineage: store.traceAnchorLineage(input.traceAnchorId),
+              },
+            };
+          }
+          return {
+            ok: true,
+            result: {
+              anchors: store.recallAnchors(twin.id, input),
+              trustSummaries: store.getAllTrustSummaries(twin.id),
+            },
+          };
         },
         dispatchTwinStampPublish: (sid, input) =>
           getStudioChiefOfStaffService().dispatchTwinStampPublish(sid, input),
@@ -14348,6 +14387,17 @@ const broadcastLongTermTaskUpdate = (taskIds: string[], reason: string): void =>
 };
 
 let studioDecisionQueueStore: StudioDecisionQueueStore | null = null;
+let worldlineAnchorStore: WorldlineAnchorStore | null = null;
+const getWorldlineAnchorStore = () => {
+  if (!worldlineAnchorStore) {
+    const sqlite = getStore();
+    worldlineAnchorStore = new WorldlineAnchorStore(
+      sqlite.getDatabase(),
+      sqlite.getSaveFunction(),
+    );
+  }
+  return worldlineAnchorStore;
+};
 let proactiveFollowUpStore: ProactiveFollowUpStore | null = null;
 let proactiveWorldPerceptionService: ProactiveWorldPerceptionService | null = null;
 let twinTodoStore: TwinTodoStore | null = null;
@@ -14821,6 +14871,7 @@ const getStudioChiefOfStaffService = () => {
         taskId => auditStudioClosure(getStore().getDatabase(), taskId)),
       decisionQueueStore: () => getStudioDecisionQueueStore(),
       longTermTaskStore: () => getLongTermTaskStore(),
+      worldlineAnchorStore: () => getWorldlineAnchorStore(),
       followUpStore: () => getProactiveFollowUpStore(),
       jepaWorldModelStore: () => getJepaWorldModelStore(),
       isServerMode: () => isServerMode(),

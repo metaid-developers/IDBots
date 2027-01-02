@@ -6,6 +6,7 @@ import { writeDecision } from '../decisionWrite';
 import { classifyStudioDecisionResolutionIntent } from './studioChiefOfStaffService';
 import { ownerBody, requireStudioApproval, studioOwnerReply, type StudioApproval } from './studioApproval';
 import type { JepaOutcomeKind, JepaWorldModelStore } from './jepaWorldModel';
+import { inferTrustDomainFromText, type WorldlineAnchorStore } from './worldlineAnchorStore';
 
 export function applyStudioRuling(
   db: SqliteDatabase, save: () => void, queue: StudioDecisionQueueStore,
@@ -13,6 +14,7 @@ export function applyStudioRuling(
   action?: Parameters<typeof classifyStudioDecisionResolutionIntent>[2], sessionId?: string, lastOwnerMessageAt?: number,
   studioOwner?: StudioApproval,
   jepa?: JepaWorldModelStore,
+  worldline?: WorldlineAnchorStore,
 ) {
   const item = queue.getById(id);
   if (!item) throw new Error('QUEUE_ITEM_NOT_FOUND');
@@ -120,5 +122,51 @@ export function applyStudioRuling(
     }
   }
 
+  if (worldline && !outcome.replay) {
+    try {
+      const intent = classifyStudioDecisionResolutionIntent(item.kind, note, action);
+      const domain = item.kind === 'stamp_publish'
+        ? 'onchain_and_funds'
+        : inferTrustDomainFromText(`${item.title} ${item.question} ${item.kind}`);
+      const trustOutcome =
+        intent === 'accept'
+          ? 'accepted_first_try'
+          : intent === 'reject'
+            ? 'reworked'
+            : intent === 'cancel'
+              ? 'cancelled'
+              : null;
+      if (trustOutcome) {
+        worldline.recordTrustOutcome({
+          metabotId: item.twinMetabotId,
+          domain,
+          outcome: trustOutcome,
+          taskId: item.longtermTaskId,
+          decisionId: item.id,
+          note: note.slice(0, 240),
+        });
+      }
+      const trimmedNote = String(note ?? '').trim();
+      if (trimmedNote.length >= 4) {
+        const topicKey = item.longtermTaskId
+          ? `ruling:task:${item.longtermTaskId}`
+          : `ruling:${item.kind}:${item.title.slice(0, 40)}`;
+        worldline.mintAnchor({
+          metabotId: item.twinMetabotId,
+          kind: item.kind === 'acceptance' ? 'work' : 'understanding',
+          topicKey,
+          statement: `Owner ruled on "${item.title}": ${trimmedNote}`.slice(0, 480),
+          rationale: item.question.slice(0, 300),
+          taskId: item.longtermTaskId,
+          evidenceRefs: [
+            { kind: 'decision', id: item.id },
+            ...(item.longtermTaskId ? [{ kind: 'task' as const, id: item.longtermTaskId }] : []),
+          ],
+        });
+      }
+    } catch {
+      // Worldline anchor & trust ledger telemetry must never roll back a committed ruling.
+    }
+  }
   return outcome;
 }
