@@ -102,21 +102,29 @@ export function applyStudioRuling(
 
   if (jepa && !outcome.replay) {
     try {
-      const rulingIntent = classifyStudioDecisionResolutionIntent(item.kind, note, action);
-      const actualOutcome: JepaOutcomeKind =
-        rulingIntent === 'cancel'
-          ? 'cancelled'
-          : action === 'rework' || rulingIntent === 'reject'
-            ? 'rework'
-            : 'accepted';
-      jepa.reconcileOutcome({
+      // Only a ruling on an action the Twin planned with `jepa_plan_action` is
+      // a prediction miss; an unplanned ruling must not be logged as a
+      // high-surprise lesson against the Twin.
+      const target = {
         metabotId: item.twinMetabotId,
         decisionQueueId: item.id,
         taskId: item.longtermTaskId,
-        domain: item.kind === 'stamp_publish' ? 'onchain_and_funds' : 'task_orchestration',
-        actualOutcome,
-        note,
-      });
+      };
+      if (jepa.hasPendingPrediction(target)) {
+        const rulingIntent = classifyStudioDecisionResolutionIntent(item.kind, note, action);
+        const actualOutcome: JepaOutcomeKind =
+          rulingIntent === 'cancel'
+            ? 'cancelled'
+            : action === 'rework' || rulingIntent === 'reject'
+              ? 'rework'
+              : 'accepted';
+        jepa.reconcileOutcome({
+          ...target,
+          domain: item.kind === 'stamp_publish' ? 'onchain_and_funds' : 'task_orchestration',
+          actualOutcome,
+          note,
+        });
+      }
     } catch {
       // JEPA critic reconciliation is post-commit best-effort; never fail an owner ruling.
     }

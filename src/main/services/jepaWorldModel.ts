@@ -919,6 +919,15 @@ export class JepaWorldModelStore {
   }
 
   /**
+   * True when a `jepa_plan_action` prediction is still awaiting an outcome for
+   * this queue item or task. Owner rulings only reconcile existing predictions:
+   * a ruling on an unplanned action is not a prediction miss.
+   */
+  hasPendingPrediction(input: Pick<JepaReconcileInput, 'metabotId' | 'predictionId' | 'decisionQueueId' | 'taskId'>): boolean {
+    return this.findPendingPrediction(input) !== null;
+  }
+
+  /**
    * Mechanism 5: Surprise-gated reconciliation + anti-collapse EMA critic update.
    */
   reconcileOutcome(input: JepaReconcileInput): JepaReconcileResult {
@@ -1090,7 +1099,9 @@ export class JepaWorldModelStore {
     };
   }
 
-  private findPendingPrediction(input: JepaReconcileInput): JepaPredictionRecord | null {
+  private findPendingPrediction(
+    input: Pick<JepaReconcileInput, 'metabotId' | 'predictionId' | 'decisionQueueId' | 'taskId'>,
+  ): JepaPredictionRecord | null {
     if (input.predictionId) {
       const exact = this.getPredictionById(input.predictionId);
       if (exact && exact.metabotId === input.metabotId) return exact;

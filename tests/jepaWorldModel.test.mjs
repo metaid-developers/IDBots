@@ -326,3 +326,67 @@ test('JEPA Studio integration: applyStudioRuling reconciles predictions, prompt 
   assert.equal(isMobileToolVisible('jepa_plan_action', 'twin', []), false);
   assert.equal(isMobileToolVisible('jepa_reconcile_outcome', 'twin', []), false);
 });
+
+test('JEPA Studio integration: a ruling on an unplanned action is not recorded as a surprise lesson', (t) => {
+  const db = createInMemoryDb(t);
+  db.run(`
+    CREATE TABLE cowork_sessions (id TEXT, metabot_id INTEGER, session_type TEXT, auto_origin TEXT, archived_at INTEGER);
+    INSERT INTO cowork_sessions VALUES ('studio-1', 1, 'browser', NULL, NULL);
+    CREATE TABLE cowork_messages (id TEXT, session_id TEXT, type TEXT, content TEXT, metadata TEXT, created_at INTEGER, sequence INTEGER);
+  `);
+  const save = () => {};
+  const tasks = new LongTermTaskStore(db, save);
+  const queue = new StudioDecisionQueueStore(db, save);
+  const jepa = new JepaWorldModelStore(db, save);
+
+  const created = tasks.createUnifiedTask({
+    title: 'Unplanned Studio Task',
+    originChannel: 'studio',
+    subtasks: [{ title: 'Deliverable B' }],
+  }, 'twin');
+  assert.ok(created.ok);
+  const stepId = created.value.subtasks[0].id;
+  assert.ok(tasks.waitSubtask(stepId, { kind: 'owner', note: 'Ready for review' }, 'twin').ok);
+
+  const enqueued = queue.enqueue({
+    twinMetabotId: 1,
+    kind: 'decision',
+    title: 'Choose direction',
+    backgroundSummary: 'bg',
+    progressSummary: 'prog',
+    question: 'Approve direction?',
+    options: [{ label: 'Proceed', recommended: true }, { label: 'Rework' }],
+    recommendation: 'Proceed',
+    nextStep: 'Continue',
+    longtermTaskId: created.value.id,
+    longtermSubtaskId: stepId,
+    originStudioSessionId: 'studio-1',
+  });
+  queue.claimNextForPresentation(1, 'studio-1');
+
+  // The Twin never ran jepa_plan_action for this card, so there is no
+  // prediction to reconcile and nothing to learn from the ruling.
+  assert.equal(
+    jepa.hasPendingPrediction({ metabotId: 1, decisionQueueId: enqueued.item.id, taskId: created.value.id }),
+    false,
+  );
+  const ruling = applyStudioRuling(
+    db,
+    save,
+    queue,
+    tasks,
+    enqueued.item.id,
+    '需要返工，方向不对',
+    'rework',
+    'studio-1',
+    Date.now() + 5_000,
+    undefined,
+    jepa,
+  );
+  assert.equal(ruling.replay, false);
+
+  assert.equal(jepa.listCriticEntries(1).length, 0);
+  assert.equal(jepa.listPendingPredictions(1).length, 0);
+  assert.equal(jepa.listRecentSurprises(1, { minSurprise: JEPA_SURPRISE_HIGH_MIN }).length, 0);
+  assert.equal(formatJepaWorldModelPromptBlock(jepa, 1), '');
+});
