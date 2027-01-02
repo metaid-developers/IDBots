@@ -5,12 +5,14 @@ import { reviewBlocker } from './twinVerification';
 import { writeDecision } from '../decisionWrite';
 import { classifyStudioDecisionResolutionIntent } from './studioChiefOfStaffService';
 import { ownerBody, requireStudioApproval, studioOwnerReply, type StudioApproval } from './studioApproval';
+import type { JepaOutcomeKind, JepaWorldModelStore } from './jepaWorldModel';
 
 export function applyStudioRuling(
   db: SqliteDatabase, save: () => void, queue: StudioDecisionQueueStore,
   tasks: LongTermTaskStore, id: string, note: string,
   action?: Parameters<typeof classifyStudioDecisionResolutionIntent>[2], sessionId?: string, lastOwnerMessageAt?: number,
   studioOwner?: StudioApproval,
+  jepa?: JepaWorldModelStore,
 ) {
   const item = queue.getById(id);
   if (!item) throw new Error('QUEUE_ITEM_NOT_FOUND');
@@ -22,7 +24,7 @@ export function applyStudioRuling(
     return { item, replay: true, closeReview: null };
   }
 
-  return writeDecision(db, save, () => {
+  const outcome = writeDecision(db, save, () => {
     if (item.options.some(o => o.acceptSubtaskIds)) {
       // Only the joint transaction can sign. An ordinary "continue" must
       // never dismiss the card and release just its anchor.
@@ -95,4 +97,28 @@ export function applyStudioRuling(
     queue.cancelSiblingQueuedForTask(item.twinMetabotId, item.longtermTaskId, id, `superseded by resolution of ${id}`);
     return { item: resolved, replay: false, closeReview };
   });
+
+  if (jepa && !outcome.replay) {
+    try {
+      const rulingIntent = classifyStudioDecisionResolutionIntent(item.kind, note, action);
+      const actualOutcome: JepaOutcomeKind =
+        rulingIntent === 'cancel'
+          ? 'cancelled'
+          : action === 'rework' || rulingIntent === 'reject'
+            ? 'rework'
+            : 'accepted';
+      jepa.reconcileOutcome({
+        metabotId: item.twinMetabotId,
+        decisionQueueId: item.id,
+        taskId: item.longtermTaskId,
+        domain: item.kind === 'stamp_publish' ? 'onchain_and_funds' : 'task_orchestration',
+        actualOutcome,
+        note,
+      });
+    } catch {
+      // JEPA critic reconciliation is post-commit best-effort; never fail an owner ruling.
+    }
+  }
+
+  return outcome;
 }

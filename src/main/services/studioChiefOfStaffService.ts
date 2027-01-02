@@ -55,6 +55,7 @@ import type { TwinTodoItem } from '../twinTodoStore';
 import { isServerMode } from '../server/serverMode';
 import { sanitizeTurnAckReplyForInput, type StudioWaitReassuranceInput } from '../libs/turnAckReply';
 import { buildPremiseCheckGuard, summarizeStepFailures } from '../libs/twinTacitCraft';
+import { formatJepaWorldModelPromptBlock, type JepaWorldModelStore } from './jepaWorldModel';
 
 export const STUDIO_CHIEF_OF_STAFF_INTERVAL_MS = 5_000;
 export const DEFAULT_SUPERVISION_COALESCE_MS = 1_200;
@@ -387,6 +388,8 @@ export interface StudioChiefOfStaffDeps {
   generateWaitingReassurance?: (input: StudioWaitReassuranceInput) => Promise<string>;
   /** Lightweight 3-tier Proactive Follow-Up queue (`inform` / `light_decision` / `task_proposal`). */
   followUpStore?: () => ProactiveFollowUpStore;
+  /** Action-conditioned JEPA World Model store for MPC energy planning & surprise-gated calibration. */
+  jepaWorldModelStore?: () => JepaWorldModelStore;
   /** True when running as a 24/7 headless Cloud Tenant (`IDBots --server`). */
   isServerMode?: () => boolean;
   /** Fired once a Proactive Follow-Up briefing turn completes cleanly in the primary Twin stream. */
@@ -456,7 +459,7 @@ export interface ConversationFocusAnchorInput {
 }
 
 const FOCUS_ANCHOR_XML_STRIP_RE =
-  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_work_context|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_work_context|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
+  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|metabot_jepa_world_model|conversation_focus_anchor|studio_work_context|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|metabot_jepa_world_model|conversation_focus_anchor|studio_work_context|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
 
 function unwrapFocusUserEnvelope(raw: string): string {
   const text = String(raw ?? '');
@@ -1563,6 +1566,13 @@ export class StudioChiefOfStaffService {
         : null;
 
     if (!isStudio) {
+      try {
+        const jepaStore = this.deps.jepaWorldModelStore?.();
+        const jepaBlock = jepaStore ? formatJepaWorldModelPromptBlock(jepaStore, twinId) : '';
+        if (jepaBlock) blocks.push(jepaBlock);
+      } catch {
+        // JEPA world model projection is best-effort.
+      }
       const focusBlock = buildConversationFocusAnchorBlock({
         messages: recentFocusMessages,
         presentingFollowUp: presentingFollowUpForFocus,
@@ -1651,6 +1661,16 @@ export class StudioChiefOfStaffService {
       }
     } catch {
       // Todo context injection is best-effort.
+    }
+
+    try {
+      const jepaStore = this.deps.jepaWorldModelStore?.();
+      const jepaBlock = jepaStore ? formatJepaWorldModelPromptBlock(jepaStore, twinId) : '';
+      if (jepaBlock) {
+        blocks.push(jepaBlock);
+      }
+    } catch {
+      // JEPA world model projection is best-effort.
     }
 
     if (openWorkers.length > 0) {

@@ -157,6 +157,8 @@ const TOOLS_BY_DOMAIN: Record<Exclude<ToolDomain, 'browser_automation'>, readonl
     'studio_task_focus',
     'studio_work_context_get',
     'twin_stamp_publish',
+    'jepa_plan_action',
+    'jepa_reconcile_outcome',
   ],
 
   desktop_browser: [

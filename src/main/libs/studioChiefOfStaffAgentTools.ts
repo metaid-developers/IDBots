@@ -6,6 +6,15 @@ import type {
   StudioDecisionOption,
   StudioDecisionQueueItem,
 } from '../studioDecisionQueueStore';
+import {
+  JEPA_ACTION_STRATEGIES,
+  JEPA_DOMAINS,
+  JEPA_OUTCOME_KINDS,
+  type JepaPlanInput,
+  type JepaPlanResult,
+  type JepaReconcileInput,
+  type JepaReconcileResult,
+} from '../services/jepaWorldModel';
 
 type ToolFactory = <Schema extends z.ZodRawShape>(
   name: string,
@@ -120,6 +129,14 @@ export interface StudioChiefOfStaffToolsControl {
       longtermSubtaskId?: string;
     },
   ): Promise<{ ok: true; jobId: string; count: number } | { ok: false; error: string }>;
+  jepaPlanAction?(
+    sessionId: string,
+    input: Omit<JepaPlanInput, 'metabotId' | 'sessionId'>,
+  ): { ok: true; result: JepaPlanResult } | { ok: false; error: string };
+  jepaReconcileOutcome?(
+    sessionId: string,
+    input: Omit<JepaReconcileInput, 'metabotId'>,
+  ): { ok: true; result: JepaReconcileResult } | { ok: false; error: string };
 }
 
 function textResult(text: string, isError = false) {
@@ -503,6 +520,62 @@ export function buildStudioChiefOfStaffAgentTools(params: {
             count: res.count,
             message: `Queued ${res.count} item(s) for background Twin-signed publication. The Studio chat remains free; verified pin:// links will be reported automatically once broadcast completes.`,
           }));
+        },
+      ),
+    );
+  }
+
+  if (control.jepaPlanAction) {
+    tools.push(
+      tool(
+        'jepa_plan_action',
+        'Run the MetaBot JEPA World Model MPC planner in abstract latent space before taking a non-trivial, risky, or uncertain move. Evaluates immutable intrinsic safety redlines, latent unknowns z (unknown owner preference, unverified deliverable, multi-task ambiguity, stale state), and EMA learned critic priors to pick the minimum-energy strategy (`execute_directly`, `verify_first`, `preview_small_sample`, `ask_owner_clarification`, `defer_quietly`, or `require_explicit_owner_gate`) at zero extra LLM cost.',
+        {
+          actionSummary: z.string().min(1).describe('Short description of the candidate action being planned.'),
+          domain: z.enum(JEPA_DOMAINS).optional(),
+          intent: z.enum(['execute_work', 'accept_or_ship', 'proactive_interrupt', 'external_reply', 'decision_proposal']).optional(),
+          reversibility: z.enum(['reversible', 'semi_reversible', 'irreversible']).optional(),
+          trustLevel: z.number().min(0).max(1).optional(),
+          verificationState: z.enum(['verified', 'partial', 'unverified']).optional(),
+          activeTaskCount: z.number().int().min(0).optional(),
+          ownerSessionFocused: z.boolean().optional(),
+          touchesOnchainOrFunds: z.boolean().optional(),
+          touchesProtectedBranchOrProd: z.boolean().optional(),
+          touchesExternalAudience: z.boolean().optional(),
+          ownerPreferenceKnown: z.boolean().optional(),
+          externalDependencyPending: z.boolean().optional(),
+          crossHostStateStale: z.boolean().optional(),
+          taskId: z.string().optional(),
+          decisionQueueId: z.string().optional(),
+        },
+        async (args) => {
+          const res = control.jepaPlanAction!(sessionId, args);
+          if ('error' in res) return textResult(`jepa_plan_action refused: ${res.error}`, true);
+          return textResult(JSON.stringify({ ok: true, ...res.result }));
+        },
+      ),
+    );
+  }
+
+  if (control.jepaReconcileOutcome) {
+    tools.push(
+      tool(
+        'jepa_reconcile_outcome',
+        'Reconcile a previously predicted JEPA World Model action against observed reality. Computes scalar Surprise Energy E in [0, 1], updates the anti-collapse EMA critic (alpha=0.25), stays silent on quiet matches (E < 0.25), and flags `shouldMintWorldlineAnchor` / `shouldEscalateRsi` only on genuine high surprises (E >= 0.55).',
+        {
+          actualOutcome: z.enum(JEPA_OUTCOME_KINDS),
+          predictionId: z.string().optional(),
+          decisionQueueId: z.string().optional(),
+          taskId: z.string().optional(),
+          domain: z.enum(JEPA_DOMAINS).optional(),
+          chosenStrategy: z.enum(JEPA_ACTION_STRATEGIES).optional(),
+          note: z.string().optional(),
+          harnessDefectSuspected: z.boolean().optional(),
+        },
+        async (args) => {
+          const res = control.jepaReconcileOutcome!(sessionId, args);
+          if ('error' in res) return textResult(`jepa_reconcile_outcome refused: ${res.error}`, true);
+          return textResult(JSON.stringify({ ok: true, ...res.result }));
         },
       ),
     );
