@@ -37,6 +37,13 @@ import type {
   StudioUnifiedInboxToolSnapshot,
   TwinStampPublishItemInput,
 } from '../libs/studioChiefOfStaffAgentTools';
+import {
+  buildStudioWorkContext,
+  buildTaskWorkContext,
+  formatStudioWorkContextBlock,
+  type StudioSessionWorkContext,
+  type TaskWorkContextSnapshot,
+} from './studioWorkContext';
 import { buildStudioDecisionReportHtml } from '../libs/studioDecisionReportHtml';
 import {
   localFilesystemPathFromArtifactRef,
@@ -313,6 +320,7 @@ export interface StudioChiefOfStaffDeps {
   };
   readOwnerHandoff?: (taskId: string, approvedStepId?: string) => StudioOwnerHandoff | null;
   decisionQueueStore: () => StudioDecisionQueueStore;
+  longTermTaskStore?: () => LongTermTaskStore;
   coworkStore: () => StudioChiefOfStaffSessionStore;
   coworkRunner: () => StudioChiefOfStaffRunner;
   resolveTwinMetabotId: () => number | null;
@@ -448,7 +456,7 @@ export interface ConversationFocusAnchorInput {
 }
 
 const FOCUS_ANCHOR_XML_STRIP_RE =
-  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
+  /<(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_work_context|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)\b[^>]*>[\s\S]*?<\/(?:studio_proactive_briefing|studio_back_office_supervision|studio_continuity_brief|dream_brief_task_reconciliation|twin_pending_todos|conversation_focus_anchor|studio_work_context|studio_active_workers|active_studio_briefing|active_followup_briefing|studio_inbox|studio_queue_awareness|followup_queue_awareness|session_chapters|active_tasks_radar|instant_ack|unanswered_previous_owner_message)>/gi;
 
 function unwrapFocusUserEnvelope(raw: string): string {
   const text = String(raw ?? '');
@@ -1124,10 +1132,45 @@ export class StudioChiefOfStaffService {
     return null;
   }
 
+  private hydrateSessionFocus(sid: string): void {
+    if (this.focusedTaskBySession.has(sid) || this.focusedTaskHistoryBySession.has(sid)) return;
+    const raw = this.deps.kv?.get<{
+      focusedTaskId?: string | null;
+      history?: string[];
+    }>(`studio_session_focus:${sid}`);
+    if (!raw || typeof raw !== 'object') return;
+    const focused = typeof raw.focusedTaskId === 'string' && raw.focusedTaskId.trim()
+      ? raw.focusedTaskId.trim()
+      : null;
+    if (focused) {
+      this.focusedTaskBySession.set(sid, focused);
+    }
+    if (Array.isArray(raw.history)) {
+      const cleaned = raw.history
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter(Boolean)
+        .slice(-12);
+      if (cleaned.length > 0) {
+        this.focusedTaskHistoryBySession.set(sid, new Set(cleaned));
+      }
+    }
+  }
+
+  private persistSessionFocus(sid: string): void {
+    const focusedTaskId = this.focusedTaskBySession.get(sid) ?? null;
+    const history = [...(this.focusedTaskHistoryBySession.get(sid) ?? [])].slice(-12);
+    this.deps.kv?.set(`studio_session_focus:${sid}`, {
+      focusedTaskId,
+      history,
+      updatedAtMs: this.now(),
+    });
+  }
+
   focusTask(sessionId: string | null | undefined, longtermTaskId: string | null | undefined): void {
     const sid = (sessionId ?? '').trim();
     const tid = (longtermTaskId ?? '').trim();
     if (!sid || !tid) return;
+    this.hydrateSessionFocus(sid);
     // Once a task is activated/focused for execution, any prior requirement-alignment
     // shaping hold on this session has completed its job and must not mute briefings.
     this.presenceTracker.clearShapingHold(sid);
@@ -1144,23 +1187,70 @@ export class StudioChiefOfStaffService {
       if (oldest.done) break;
       history.delete(oldest.value);
     }
+    this.persistSessionFocus(sid);
+  }
+
+  clearFocusedTask(sessionId: string | null | undefined): void {
+    const sid = (sessionId ?? '').trim();
+    if (!sid) return;
+    this.focusedTaskBySession.delete(sid);
+    this.focusedTaskHistoryBySession.delete(sid);
+    this.deps.kv?.set(`studio_session_focus:${sid}`, {
+      focusedTaskId: null,
+      history: [],
+      updatedAtMs: this.now(),
+    });
   }
 
   getFocusedTaskId(sessionId: string | null | undefined): string | null {
     const sid = (sessionId ?? '').trim();
     if (!sid) return null;
+    this.hydrateSessionFocus(sid);
     return this.focusedTaskBySession.get(sid) ?? null;
   }
 
   getFocusedTaskIds(sessionId: string | null | undefined): string[] {
     const sid = (sessionId ?? '').trim();
     if (!sid) return [];
+    this.hydrateSessionFocus(sid);
     const set = this.focusedTaskHistoryBySession.get(sid);
     if (!set || set.size === 0) {
       const single = this.focusedTaskBySession.get(sid);
       return single ? [single] : [];
     }
     return [...set].reverse();
+  }
+
+  getSessionWorkContext(sessionId: string): StudioSessionWorkContext | null {
+    const tasks = this.deps.longTermTaskStore?.();
+    if (!tasks) return null;
+    const twinId = this.deps.resolveTwinMetabotId();
+    return buildStudioWorkContext(
+      {
+        tasks,
+        getFocusedTaskId: (sid) => this.getFocusedTaskId(sid),
+        listOpenDecisions: () => (twinId != null ? this.deps.decisionQueueStore().listOpen(twinId) : []),
+      },
+      sessionId,
+    );
+  }
+
+  /**
+   * Read-only inspection of one task's Resumable Work Context.
+   * Never mutates `focusedTaskBySession` and never triggers verification.
+   */
+  readTaskWorkContext(taskId: string): TaskWorkContextSnapshot | null {
+    const tasks = this.deps.longTermTaskStore?.();
+    if (!tasks) return null;
+    const twinId = this.deps.resolveTwinMetabotId();
+    return buildTaskWorkContext(
+      {
+        tasks,
+        getFocusedTaskId: (sid) => this.getFocusedTaskId(sid),
+        listOpenDecisions: () => (twinId != null ? this.deps.decisionQueueStore().listOpen(twinId) : []),
+      },
+      taskId,
+    );
   }
 
   recordRecentDecisionTask(sessionId: string | null | undefined, taskId: string | null | undefined): void {
@@ -1598,6 +1688,16 @@ export class StudioChiefOfStaffService {
       blocks.push(focusBlock);
     }
 
+    try {
+      const workCtx = this.getSessionWorkContext(sessionId);
+      const workCtxBlock = workCtx ? formatStudioWorkContextBlock(workCtx) : '';
+      if (workCtxBlock) {
+        blocks.push(workCtxBlock);
+      }
+    } catch {
+      // Work context projection is best-effort.
+    }
+
     if (presenting) {
       blocks.push([
         '<active_studio_briefing>',
@@ -1920,7 +2020,8 @@ export class StudioChiefOfStaffService {
     batch.events.push(event);
     if (event.task.longtermTaskId) {
       batch.longtermTaskId = event.task.longtermTaskId;
-      this.focusTask(originSessionId, event.task.longtermTaskId);
+      // Background Worker settlements must NEVER hijack the owner's persisted
+      // Studio work-context focus pointer (Resumable Work Context invariant).
     }
     if (event.task.longtermSubtaskId) batch.longtermSubtaskId = event.task.longtermSubtaskId;
 
@@ -3048,9 +3149,8 @@ export class StudioChiefOfStaffService {
       };
     }
 
-    if (claimed.longtermTaskId) {
-      this.focusTask(studioSessionId, claimed.longtermTaskId);
-    }
+    // Proactive briefing claims must NEVER overwrite the owner's persisted
+    // session work-context focus pointer.
     this.heartbeatInFlight = true;
     this.presenceTracker.setBriefingTurnRunning(studioSessionId, true);
     this.deps.onStateChanged?.('briefing_started');

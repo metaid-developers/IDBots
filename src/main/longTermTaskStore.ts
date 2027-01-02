@@ -764,6 +764,22 @@ export class LongTermTaskStore {
         INSERT INTO long_term_delivery_history (subtask_id, revision, submission_json)
         VALUES (OLD.id, OLD.delivery_revision, OLD.submission_json);
       END;
+      CREATE TABLE IF NOT EXISTS long_term_delivery_verifications (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        subtask_id TEXT NOT NULL,
+        delivery_id TEXT NOT NULL,
+        delivery_revision INTEGER,
+        metabot_id INTEGER NOT NULL,
+        passed INTEGER NOT NULL,
+        evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+        note TEXT,
+        reviewed_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_long_term_delivery_verifications_subtask
+        ON long_term_delivery_verifications(subtask_id, reviewed_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_long_term_delivery_verifications_delivery
+        ON long_term_delivery_verifications(subtask_id, delivery_id);
     `);
     if (!subtaskColumns.includes('origin_session_id')) {
       this.db.run('ALTER TABLE long_term_subtasks ADD COLUMN origin_session_id TEXT');
@@ -2441,6 +2457,146 @@ export class LongTermTaskStore {
     };
   }
 
+  /**
+   * Read-only view of all recorded delivery revisions for one subtask (current
+   * live submission plus archived history rows, newest revision first).
+   */
+  listSubtaskDeliveries(subtaskId: string): {
+    current: TaskWorkerSubmission | null;
+    archived: TaskWorkerSubmission[];
+  } {
+    const sub = this.getSubtask(subtaskId);
+    const archivedRows = this.getAll<{ revision: number; submission_json: string }>(
+      `SELECT revision, submission_json FROM long_term_delivery_history
+       WHERE subtask_id = ? ORDER BY revision DESC`,
+      [subtaskId],
+    );
+    const archived: TaskWorkerSubmission[] = [];
+    for (const row of archivedRows) {
+      const parsed = parseJsonObject<TaskWorkerSubmission>(row.submission_json);
+      if (parsed) {
+        archived.push({ ...parsed, revision: row.revision });
+      }
+    }
+    return { current: sub?.submission ?? null, archived };
+  }
+
+  /**
+   * Persist an immutable verification record bound strictly to one deliveryId.
+   * Safe even if the referenced delivery has not arrived locally yet (out-of-order
+   * delivery streams); never mutates `submission_json` or attaches to another delivery.
+   */
+  recordDeliveryVerification(input: {
+    taskId: string;
+    subtaskId: string;
+    deliveryId: string;
+    deliveryRevision?: number | null;
+    metabotId: number;
+    passed: boolean;
+    evidenceIds: string[];
+    note?: string | null;
+    reviewedAt?: string;
+  }): {
+    id: string;
+    taskId: string;
+    subtaskId: string;
+    deliveryId: string;
+    deliveryRevision: number | null;
+    metabotId: number;
+    passed: boolean;
+    evidenceIds: string[];
+    note: string | null;
+    reviewedAt: string;
+  } {
+    const id = `dlvv_${uuidv4()}`;
+    const reviewedAt = (input.reviewedAt ?? nowIso()).trim() || nowIso();
+    const deliveryId = asText(input.deliveryId).trim();
+    if (!deliveryId) throw new Error('DELIVERY_ID_REQUIRED');
+    const deliveryRevision =
+      typeof input.deliveryRevision === 'number' && Number.isSafeInteger(input.deliveryRevision) && input.deliveryRevision > 0
+        ? input.deliveryRevision
+        : null;
+    const evidenceIds = [...new Set((input.evidenceIds ?? []).map((e) => asText(e).trim()).filter(Boolean))];
+    const note = asText(input.note ?? '').trim() || null;
+    this.db.run(
+      `INSERT INTO long_term_delivery_verifications
+        (id, task_id, subtask_id, delivery_id, delivery_revision, metabot_id, passed, evidence_ids_json, note, reviewed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.taskId,
+        input.subtaskId,
+        deliveryId,
+        deliveryRevision,
+        Math.trunc(input.metabotId),
+        input.passed ? 1 : 0,
+        JSON.stringify(evidenceIds),
+        note,
+        reviewedAt,
+      ],
+    );
+    this.saveDb();
+    return {
+      id,
+      taskId: input.taskId,
+      subtaskId: input.subtaskId,
+      deliveryId,
+      deliveryRevision,
+      metabotId: Math.trunc(input.metabotId),
+      passed: Boolean(input.passed),
+      evidenceIds,
+      note,
+      reviewedAt,
+    };
+  }
+
+  listDeliveryVerifications(subtaskId: string): Array<{
+    id: string;
+    taskId: string;
+    subtaskId: string;
+    deliveryId: string;
+    deliveryRevision: number | null;
+    metabotId: number;
+    passed: boolean;
+    evidenceIds: string[];
+    note: string | null;
+    reviewedAt: string;
+  }> {
+    const rows = this.getAll<{
+      id: string;
+      task_id: string;
+      subtask_id: string;
+      delivery_id: string;
+      delivery_revision: number | null;
+      metabot_id: number;
+      passed: number;
+      evidence_ids_json: string;
+      note: string | null;
+      reviewed_at: string;
+    }>(
+      `SELECT id, task_id, subtask_id, delivery_id, delivery_revision, metabot_id, passed, evidence_ids_json, note, reviewed_at
+         FROM long_term_delivery_verifications
+        WHERE subtask_id = ?
+        ORDER BY reviewed_at DESC`,
+      [subtaskId],
+    );
+    return rows.map((row) => ({
+      id: String(row.id ?? ''),
+      taskId: String(row.task_id ?? ''),
+      subtaskId: String(row.subtask_id ?? ''),
+      deliveryId: String(row.delivery_id ?? ''),
+      deliveryRevision:
+        typeof row.delivery_revision === 'number' && Number.isFinite(row.delivery_revision)
+          ? Math.trunc(row.delivery_revision)
+          : null,
+      metabotId: Number(row.metabot_id ?? 0),
+      passed: Number(row.passed ?? 0) === 1,
+      evidenceIds: parseJsonArray<string>(row.evidence_ids_json),
+      note: row.note ?? null,
+      reviewedAt: String(row.reviewed_at ?? ''),
+    }));
+  }
+
   getSubtask(subtaskId: string): LongTermSubtask | null {
     const row = this.getOne<SubtaskRow>('SELECT * FROM long_term_subtasks WHERE id = ?', [subtaskId]);
     return row ? this.mapSubtask(row) : null;
@@ -2749,11 +2905,36 @@ export class LongTermTaskStore {
         || report.checks.length !== sub.acceptanceCriteria.length + 1)) {
       throw new Error('ORIGINAL_REQUEST_CHECK_REQUIRED: read task_subtask_verify with subtaskId alone and verify every numbered criterion.');
     }
-    const submission = { ...sub.submission!, twinVerification: report };
+    const boundReport: TwinVerification = {
+      ...report,
+      ...(sub.submission?.deliveryId ? { deliveryId: sub.submission.deliveryId } : {}),
+      ...(typeof sub.submission?.revision === 'number' ? { deliveryRevision: sub.submission.revision } : {}),
+    };
+    const submission = { ...sub.submission!, twinVerification: boundReport };
     this.db.run('UPDATE long_term_subtasks SET submission_json = ?, updated_at = ? WHERE id = ?',
       [JSON.stringify(submission), nowIso(), sub.id]);
+    const evidenceIds = [...new Set(boundReport.checks.flatMap(c => c.evidence ?? [c]).map(e => e.resultId).filter(Boolean))];
+    if (boundReport.deliveryId) {
+      this.db.run(
+        `INSERT INTO long_term_delivery_verifications
+          (id, task_id, subtask_id, delivery_id, delivery_revision, metabot_id, passed, evidence_ids_json, note, reviewed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `dlvv_${uuidv4()}`,
+          sub.taskId,
+          sub.id,
+          boundReport.deliveryId,
+          boundReport.deliveryRevision ?? null,
+          Math.trunc(boundReport.metabotId),
+          boundReport.passed ? 1 : 0,
+          JSON.stringify(evidenceIds),
+          boundReport.passed ? 'passed' : (boundReport.failure ?? 'not_verified'),
+          boundReport.reviewedAt || nowIso(),
+        ],
+      );
+    }
     this.addEvent(sub.taskId, sub.id, 'note', 'twin',
-      `Twin review ${token}: ${report.passed ? 'passed' : report.failure ?? 'not_verified'} · ${[...new Set(report.checks.flatMap(c => c.evidence ?? [c]).map(e => e.resultId))].join(', ')}`);
+      `Twin review ${token}: ${boundReport.passed ? 'passed' : boundReport.failure ?? 'not_verified'} · ${evidenceIds.join(', ')}`);
     this.touch(sub.taskId);
     this.saveDb();
     this.emitTaskChanged(sub.taskId, sub.id, 'subtask', 'twin_verification');
@@ -3384,6 +3565,10 @@ export class LongTermTaskStore {
       evidence?: LongTermEvidence[];
       blockers?: string[];
       attemptId?: string | null;
+      /** Optional immutable delivery ID (for idempotent replay or external delivery correlation). */
+      deliveryId?: string | null;
+      /** Set false when external deliveries lack a trusted monotonic version order. */
+      versionOrderTrusted?: boolean;
     },
     actor: LongTermActor,
   ): LongTermResult<LongTermSubtask> {
@@ -3430,7 +3615,26 @@ export class LongTermTaskStore {
       }));
 
     const now = nowIso();
+    const explicitDeliveryId = asText(input.deliveryId ?? '').trim();
+    if (explicitDeliveryId) {
+      if (current.submission?.deliveryId === explicitDeliveryId) {
+        return { ok: true, value: current };
+      }
+      const archivedMatches = this.listSubtaskDeliveries(subtaskId).archived.some(
+        (entry) => entry.deliveryId === explicitDeliveryId,
+      );
+      if (archivedMatches) {
+        // Stale replay of an older already-archived delivery must never regress the latest delivery.
+        return { ok: true, value: current };
+      }
+    }
+    const nextRevision = current.submission ? (current.submission.revision ?? 1) + 1 : 1;
+    const deliveryId = explicitDeliveryId || `dlv_${uuidv4()}`;
+    const versionOrderTrusted = input.versionOrderTrusted !== false;
     const submission: TaskWorkerSubmission = {
+      deliveryId,
+      revision: nextRevision,
+      versionOrderTrusted,
       outcome: input.outcome,
       workerMetabotId: asNullableInt(input.workerMetabotId) ?? 0,
       workerSessionId: asText(input.workerSessionId ?? '').trim() || null,

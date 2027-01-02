@@ -69,6 +69,19 @@ export function applyStudioRuling(
         }
         const blocker = delivery && reviewBlocker(sub);
         if (blocker) throw new Error(blocker);
+        // Stale-delivery acceptance guard: if this card was bound to a specific
+        // deliveryId / deliveryRevision when enqueued, refuse acceptance when a
+        // newer delivery has superseded it (preserving prior verification history
+        // and keeping the newer delivery pending independent verification).
+        if (item.boundDeliveryId && sub.submission?.deliveryId !== item.boundDeliveryId) {
+          throw new Error('STUDIO_DELIVERY_SUPERSEDED');
+        }
+        if (
+          typeof item.boundDeliveryRevision === 'number'
+          && sub.submission?.revision !== item.boundDeliveryRevision
+        ) {
+          throw new Error('STUDIO_DELIVERY_SUPERSEDED');
+        }
         const result = tasks.acceptSubtask(sub.id, 'owner', note, delivery, item.id);
         if (!result.ok) throw new Error(result.error);
         closeReview = { taskId: task.id, subtaskId: sub.id };

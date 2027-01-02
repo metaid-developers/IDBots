@@ -9944,17 +9944,30 @@ const getCoworkRunner = () => {
               ? queue.quotedRepairKey(input, {
                   sessionId: sid, twinId: twin.id, messageId: getCoworkStore().getLatestHumanMessageId(sid),
                 }) : undefined;
+            const boundSubtask = input.longtermTaskId && input.longtermSubtaskId
+              ? getLongTermTaskStore().getTask(input.longtermTaskId)?.subtasks.find((s) => s.id === input.longtermSubtaskId) ?? null
+              : null;
+            const shouldBindDelivery =
+              Boolean(boundSubtask?.submission)
+              && !options?.some((o) => o.acceptSubtaskIds)
+              && (input.kind === 'acceptance' || input.kind === 'decision');
             enqueued = queue.enqueue({
               ...input,
               dedupeKey: repairKey ?? input.dedupeKey,
               options,
               twinMetabotId: twin.id,
               originStudioSessionId: originSid,
+              ...(shouldBindDelivery && boundSubtask?.submission
+                ? {
+                    boundDeliveryId: boundSubtask.submission.deliveryId ?? null,
+                    boundDeliveryRevision: boundSubtask.submission.revision ?? null,
+                  }
+                : {}),
             });
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
-          if (originSid && enqueued.item.longtermTaskId) {
+          if (originSid && sid === originSid && enqueued.item.longtermTaskId) {
             getStudioChiefOfStaffService().focusTask(originSid, enqueued.item.longtermTaskId);
           }
           // Owner Ruling #3: whenever a task decision or acceptance briefing is
@@ -10149,6 +10162,22 @@ const getCoworkRunner = () => {
           }
           broadcastLongTermTaskUpdate([detail.id], 'studio_task_focus');
           return { ok: true, taskId: detail.id };
+        },
+        readWorkContext: (sid, longtermTaskId) => {
+          const cos = getStudioChiefOfStaffService();
+          if (longtermTaskId && longtermTaskId.trim()) {
+            const snap = cos.readTaskWorkContext(longtermTaskId.trim());
+            if (!snap) return { ok: false, error: 'TASK_NOT_FOUND' };
+            return { ok: true, context: snap };
+          }
+          const twin = getMetabotStore().listMetabots().find((bot) => bot.metabot_type === 'twin' && bot.enabled);
+          const studioSid = cos.isStudioOwnerSession(sid)
+            ? sid
+            : cos.resolveActiveStudioSessionId(twin?.id ?? null);
+          if (!studioSid) return { ok: false, error: 'STUDIO_SESSION_NOT_FOUND' };
+          const ctx = cos.getSessionWorkContext(studioSid);
+          if (!ctx) return { ok: false, error: 'WORK_CONTEXT_UNAVAILABLE' };
+          return { ok: true, context: ctx };
         },
         dispatchTwinStampPublish: (sid, input) =>
           getStudioChiefOfStaffService().dispatchTwinStampPublish(sid, input),
@@ -13832,13 +13861,6 @@ const getLongTermTaskStore = () => {
     // every owner path remembering to broadcast.
     longTermTaskStore.onSubtaskStatusChange((change) => {
       const detailForFocus = longTermTaskStore?.getTask(change.taskId) ?? null;
-      try {
-        if (detailForFocus?.definitionSessionId && getStudioChiefOfStaffService().isStudioOwnerSession(detailForFocus.definitionSessionId)) {
-          getStudioChiefOfStaffService().focusTask(detailForFocus.definitionSessionId, detailForFocus.id);
-        }
-      } catch {
-        // Focus update is best-effort.
-      }
       broadcastLongTermTaskUpdate([change.taskId], `subtask_${change.reason}`);
       if (detailForFocus && (
         change.status === 'waiting_owner'
@@ -14760,6 +14782,7 @@ const getStudioChiefOfStaffService = () => {
       readOwnerHandoff: (id, stepId) => readOwnerHandoff(getLongTermTaskStore().getTask(id), stepId,
         taskId => auditStudioClosure(getStore().getDatabase(), taskId)),
       decisionQueueStore: () => getStudioDecisionQueueStore(),
+      longTermTaskStore: () => getLongTermTaskStore(),
       followUpStore: () => getProactiveFollowUpStore(),
       isServerMode: () => isServerMode(),
       onProactiveFollowUpDeliveredToSession: ({ item, sessionId, isPrimaryNonStudioFallback }) => {

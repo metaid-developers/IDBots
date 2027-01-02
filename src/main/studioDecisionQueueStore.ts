@@ -50,6 +50,8 @@ export interface StudioDecisionQueueItem {
   orchestrationTaskId: string | null;
   longtermTaskId: string | null;
   longtermSubtaskId: string | null;
+  boundDeliveryId: string | null;
+  boundDeliveryRevision: number | null;
   kind: StudioDecisionKind;
   priority: number;
   title: string;
@@ -85,6 +87,8 @@ export interface EnqueueStudioDecisionInput {
   orchestrationTaskId?: string | null;
   longtermTaskId?: string | null;
   longtermSubtaskId?: string | null;
+  boundDeliveryId?: string | null;
+  boundDeliveryRevision?: number | null;
   kind: StudioDecisionKind;
   priority?: number;
   title: string;
@@ -301,6 +305,8 @@ export class StudioDecisionQueueStore {
         orchestration_task_id TEXT,
         longterm_task_id TEXT,
         longterm_subtask_id TEXT,
+        bound_delivery_id TEXT,
+        bound_delivery_revision INTEGER,
         kind TEXT NOT NULL DEFAULT 'decision',
         priority INTEGER NOT NULL DEFAULT 100,
         title TEXT NOT NULL,
@@ -340,6 +346,12 @@ export class StudioDecisionQueueStore {
       CREATE INDEX IF NOT EXISTS idx_studio_decision_queue_dedupe
         ON studio_decision_queue(twin_metabot_id, dedupe_key, status);
     `);
+    if (!existingColumns.has('bound_delivery_id')) {
+      this.db.run('ALTER TABLE studio_decision_queue ADD COLUMN bound_delivery_id TEXT');
+    }
+    if (!existingColumns.has('bound_delivery_revision')) {
+      this.db.run('ALTER TABLE studio_decision_queue ADD COLUMN bound_delivery_revision INTEGER');
+    }
   }
 
   onChange(listener: StudioDecisionQueueListener): () => void {
@@ -384,6 +396,13 @@ export class StudioDecisionQueueStore {
       orchestrationTaskId: asNullableString(row.orchestration_task_id),
       longtermTaskId: asNullableString(row.longterm_task_id),
       longtermSubtaskId: asNullableString(row.longterm_subtask_id),
+      boundDeliveryId: asNullableString(row.bound_delivery_id),
+      boundDeliveryRevision:
+        typeof row.bound_delivery_revision === 'number' && Number.isFinite(row.bound_delivery_revision)
+          ? Math.trunc(row.bound_delivery_revision)
+          : (typeof row.bound_delivery_revision === 'string' && row.bound_delivery_revision.trim() && Number.isFinite(Number(row.bound_delivery_revision))
+              ? Math.trunc(Number(row.bound_delivery_revision))
+              : null),
       kind,
       priority: Number.isFinite(Number(row.priority)) ? Math.trunc(Number(row.priority)) : 100,
       title: String(row.title ?? ''),
@@ -617,6 +636,11 @@ export class StudioDecisionQueueStore {
         || !isDeepStrictEqual(existing.options, JSON.parse(optionsJson))
         || !isDeepStrictEqual(existing.evidence, JSON.parse(evidenceJson));
       const resetDeferral = existing.status === 'queued' && contentChanged;
+      const boundDeliveryId = asNullableString(input.boundDeliveryId);
+      const boundDeliveryRevision =
+        typeof input.boundDeliveryRevision === 'number' && Number.isSafeInteger(input.boundDeliveryRevision) && input.boundDeliveryRevision > 0
+          ? input.boundDeliveryRevision
+          : null;
       this.db.run(
         `UPDATE studio_decision_queue
             SET title = ?,
@@ -632,6 +656,8 @@ export class StudioDecisionQueueStore {
                 presented_at = CASE WHEN ? = 1 THEN NULL ELSE presented_at END,
                 deferred_at = CASE WHEN ? = 1 THEN NULL ELSE deferred_at END,
                 defer_until = CASE WHEN ? = 1 THEN NULL ELSE defer_until END,
+                bound_delivery_id = COALESCE(?, bound_delivery_id),
+                bound_delivery_revision = COALESCE(?, bound_delivery_revision),
                 updated_at = ?
           WHERE id = ?`,
         [
@@ -648,6 +674,8 @@ export class StudioDecisionQueueStore {
           resetDeferral ? 1 : 0,
           resetDeferral ? 1 : 0,
           resetDeferral ? 1 : 0,
+          boundDeliveryId,
+          boundDeliveryRevision,
           atIso,
           existing.id,
         ],
@@ -668,14 +696,20 @@ export class StudioDecisionQueueStore {
     }
 
     const id = `sdq_${uuidv4()}`;
+    const boundDeliveryId = asNullableString(input.boundDeliveryId);
+    const boundDeliveryRevision =
+      typeof input.boundDeliveryRevision === 'number' && Number.isSafeInteger(input.boundDeliveryRevision) && input.boundDeliveryRevision > 0
+        ? input.boundDeliveryRevision
+        : null;
     this.db.run(
       `INSERT INTO studio_decision_queue (
         id, dedupe_key, twin_metabot_id, origin_studio_session_id,
         orchestration_task_id, longterm_task_id, longterm_subtask_id,
+        bound_delivery_id, bound_delivery_revision,
         kind, priority, title, background_summary, progress_summary,
         question, options_json, recommendation, next_step,
         report_html_path, evidence_json, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
       [
         id,
         dedupeKey,
@@ -684,6 +718,8 @@ export class StudioDecisionQueueStore {
         asNullableString(input.orchestrationTaskId),
         asNullableString(input.longtermTaskId),
         asNullableString(input.longtermSubtaskId),
+        boundDeliveryId,
+        boundDeliveryRevision,
         kind,
         priority,
         title,
