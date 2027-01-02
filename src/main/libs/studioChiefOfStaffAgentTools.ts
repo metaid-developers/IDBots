@@ -428,9 +428,12 @@ export function buildStudioChiefOfStaffAgentTools(params: {
       }
       const res = control.resolveDecision(sessionId, args.queueItemId, args.resolutionNote, args.action);
       if ('error' in res) {
-        const hint = res.error.replace(/^Error: /, '') === 'STUDIO_EXPLICIT_OWNER_REVIEW_REQUIRED'
+        const code = res.error.replace(/^Error: /, '');
+        const hint = code === 'STUDIO_EXPLICIT_OWNER_REVIEW_REQUIRED'
           ? ' The decision is still open. Do not retry another acceptance tool, change the action, or record success. Ask for one explicit reply on this card: for a single report use 验收通过 or Approve; for a joint review use the full selected label. Stop and wait.'
-          : '';
+          : code === 'STUDIO_DELIVERY_SUPERSEDED'
+            ? ' This card was enqueued for an older delivery that a newer delivery has superseded. Do not retry accept on this card and do not report it as accepted. Call studio_decision_defer to park it, then enqueue a fresh acceptance card for the current delivery. Use rework or cancel only when the owner rejects the work.'
+            : '';
         return textResult(`studio_decision_resolve refused: ${res.error}${hint}`, true);
       }
       return textResult(JSON.stringify({

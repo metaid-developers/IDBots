@@ -210,3 +210,10 @@ test('DC-62: a refused approval gives Twin one recovery path instead of a second
   assert.equal(response.isError,true);
   assert.match(response.content[0].text,/still open.*Do not retry.*验收通过/);
 });
+
+test('DC-62: a superseded delivery tells Twin to park the stale card and enqueue a fresh acceptance card', async () => {
+  const resolve = resolver({resolveDecision: () => ({ok:false,error:'Error: STUDIO_DELIVERY_SUPERSEDED'})});
+  const response = await resolve({queueItemId:'single',action:'accept',resolutionNote:'验收通过'});
+  assert.equal(response.isError,true);
+  assert.match(response.content[0].text,/STUDIO_DELIVERY_SUPERSEDED.*superseded.*Do not retry accept.*studio_decision_defer.*fresh acceptance card/);
+});
